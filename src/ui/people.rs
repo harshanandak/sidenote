@@ -50,6 +50,7 @@ const HEADER_ROW_AT: f32 = 480.0;
 // The saved Our team and External tabs are 0 and 1. The retired import tab was 2.
 const EVERYONE: usize = 3;
 const TO_CONFIRM: usize = 4;
+const CONFLICTING_SIDES_REASON: &str = "Saved answers disagree on our team or external";
 
 fn on_tab(person: &Person, tab: usize) -> bool {
     match tab {
@@ -549,35 +550,44 @@ pub fn person_row(
             );
         }
     }
-    if person.suggested && !on_people_page {
-        let person_name = person.name.clone();
-        name = name.child(
-            row()
-                .flex_wrap()
-                .gap(8.0)
-                .items_center()
-                .child(
-                    roles::META
-                        .wrap("Suggested: Our team", p.soft)
-                        .shrink()
-                        .key(format!("person-suggestion-{id}")),
-                )
-                .child(
-                    super::widgets::button(
-                        "Confirm",
-                        &format!("person-confirm-{id}"),
-                        super::widgets::ButtonRole::Ghost,
-                        p,
-                    )
-                    .h(28.0)
-                    .button_disabled(s.edit_busy)
-                    .on_press(move |s: &mut State| {
-                        s.set_person_side(&person_name, Some(Side::OurTeam));
-                    }),
-                ),
-        );
-    } else if person.side.is_none() && !on_people_page {
-        name = name.child(roles::META.line("Relationship not set", p.faint));
+    if !on_people_page {
+        match person.suggestion.as_ref() {
+            Some(core::people::SuggestionEvidence::RosterName(_)) => {
+                let person_name = person.name.clone();
+                name = name.child(
+                    row()
+                        .flex_wrap()
+                        .gap(8.0)
+                        .items_center()
+                        .child(
+                            roles::META
+                                .wrap("Suggested: Our team", p.soft)
+                                .shrink()
+                                .key(format!("person-suggestion-{id}")),
+                        )
+                        .child(
+                            super::widgets::button(
+                                "Confirm",
+                                &format!("person-confirm-{id}"),
+                                super::widgets::ButtonRole::Ghost,
+                                p,
+                            )
+                            .h(28.0)
+                            .button_disabled(s.edit_busy)
+                            .on_press(move |s: &mut State| {
+                                s.set_person_side(&person_name, Some(Side::OurTeam));
+                            }),
+                        ),
+                );
+            }
+            Some(core::people::SuggestionEvidence::ConflictingSides) => {
+                name = name.child(roles::META.wrap(CONFLICTING_SIDES_REASON, p.soft));
+            }
+            None if person.side.is_none() => {
+                name = name.child(roles::META.line("Relationship not set", p.faint));
+            }
+            None => {}
+        }
     }
     let size = if on_people_page { 24.0 } else { 34.0 };
     let identity = row()
@@ -1082,7 +1092,7 @@ fn confirm_box(s: &State, people: &[&Person], p: Palette) -> El {
                 format!("Team roster lists {roster_name} by first name only")
             }
             core::people::SuggestionEvidence::ConflictingSides => {
-                "Saved answers disagree on our team or external".to_owned()
+                CONFLICTING_SIDES_REASON.to_owned()
             }
         };
         rows = rows.child(confirm_row(s, person, &reason, &next_focus, p));
@@ -1869,6 +1879,96 @@ mod tests {
         });
         settle(&mut rt);
         assert!(rt.find("confirm-person-avery reed").is_none());
+    }
+
+    #[test]
+    fn settings_people_rows_distinguish_roster_suggestions_from_conflicts() {
+        crate::test_paths::isolate();
+        let root = tempfile::tempdir().unwrap();
+        let meeting_dir = root.path().join("1800000000001-1");
+        std::fs::create_dir(&meeting_dir).unwrap();
+        std::fs::write(
+            meeting_dir.join("english-summary.json"),
+            serde_json::json!({"title": "Check-in", "people": ["Jamie", "Avery Reed"]}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            meeting_dir.join("manifest.json"),
+            serde_json::json!({"created_at_ms": 1800000000001_i64}).to_string(),
+        )
+        .unwrap();
+
+        let mut state = State::new();
+        state.store.root = root.path().into();
+        state.config.features.people = true;
+        state.view = tasks::View::Home;
+        state.selected = None;
+        state.hex_open = true;
+        state.meetings = core::scan_in(root.path()).0;
+        state.people.tab = EVERYONE;
+        state.people.prefs.people_existing_meetings = Some(BTreeSet::new());
+        state.people.prefs.people_since_ms = Some(1800000000001);
+        state.people.affiliations = core::people::Affiliations::with_roster(
+            &state.config,
+            "| Person | Role |\n|---|---|\n| Jamie | Designer |",
+        );
+        state.tasks.teams.teams.push(core::Team {
+            id: "conflict".into(),
+            name: "Conflict".into(),
+            members: vec!["Avery Reed".into()],
+            aliases: BTreeMap::from([
+                ("Avery".into(), "Avery Reed".into()),
+                ("Avery R".into(), "Avery Reed".into()),
+            ]),
+        });
+        state
+            .people
+            .prefs
+            .people_sides
+            .insert(core::people::key("Avery"), Side::OurTeam);
+        state
+            .people
+            .prefs
+            .people_sides
+            .insert(core::people::key("Avery R"), Side::External);
+        state.people.prefs.save(&state.store.root).unwrap();
+
+        let mut rt = rune::Runtime::with_text(
+            state,
+            |s: &State| {
+                let p = crate::ui::theme::palette(false);
+                let k = crate::ui::theme::kit(&p);
+                let mut layer = Vec::new();
+                content(s, &k, p, &mut layer)
+            },
+            (1320.0, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(
+                crate::ui::theme::fonts(),
+                (crate::ui::theme::SANS, "Inter Variable"),
+            ),
+        );
+        settle(&mut rt);
+
+        assert_eq!(rt.state.page(), nav::Page::Hex);
+        assert!(rt.find("person-suggestion-jamie").is_some());
+        assert!(rt.find("person-confirm-jamie").is_some());
+        assert!(rt.find("person-suggestion-avery reed").is_none());
+        assert!(rt.find("person-confirm-avery reed").is_none());
+        let elements = rt.elements();
+        assert!(
+            elements
+                .iter()
+                .any(|e| e.text.as_deref() == Some(CONFLICTING_SIDES_REASON)),
+            "missing conflict reason in Settings > People"
+        );
+        assert_eq!(
+            elements
+                .iter()
+                .filter(|e| e.text.as_deref() == Some("Suggested: Our team"))
+                .count(),
+            1
+        );
     }
 
     #[test]
