@@ -2246,7 +2246,7 @@ fn the_model_picker_shows_on_a_meeting_the_live_screen_and_a_new_chat() {
         focus_ask_card(&mut rt);
         tap(&mut rt, "ask-options");
         let model = element(&rt, "ask-options-model");
-        assert_eq!(model.label.as_deref(), Some("Model"), "{context}");
+        assert_eq!(model.label.as_deref(), Some("More models"), "{context}");
         tap(&mut rt, "ask-options-model");
         assert!(rt.state.runner_open, "{context}");
         assert!(rt.find("ask-model-picker-menu").is_some(), "{context}");
@@ -3342,14 +3342,14 @@ fn saved_meeting_ask_bounds_match_the_frame_in_reading_and_tabbed_modes() {
             true,
             [204.0, 48.0, 1116.0, 772.0],
             [442.0, 752.0, 640.0, 48.0],
-            [438.0, 714.0, 648.0, 90.0],
+            [442.0, 752.0, 640.0, 48.0],
         ),
         (
             (390.0, 780.0),
             false,
             [0.0, 48.0, 390.0, 732.0],
             [16.0, 712.0, 358.0, 48.0],
-            [12.0, 674.0, 366.0, 90.0],
+            [16.0, 712.0, 358.0, 48.0],
         ),
     ] {
         let mut rt = page_with_cited_point_at(size);
@@ -3587,25 +3587,26 @@ fn ask_bar_paint<'a>(rt: &'a Runtime<State>, key: &str) -> &'a rune::render::Ins
 fn assert_ask_bar_edge(
     rt: &Runtime<State>,
     ring: rune::Color,
-    shadow: (f32, f32),
+    ring_width: f32,
+    shadow: Option<(f32, f32)>,
     p: theme::Palette,
 ) {
     let paint = ask_bar_paint(rt, "ask-pill");
-    let width = if ring.a == 0.0 { 0.0 } else { 1.0 };
-    let edge = (paint.rect, width, ring.premul_srgb(1.0));
+    let edge = (paint.rect, ring_width, ring.premul_srgb(1.0));
     let matches = |i: &rune::render::Instance| (i.rect, i.params[0], i.border) == edge;
     assert!(rt.instances.iter().any(matches));
     assert_eq!(paint.radii[0], 24.0);
     let wrap_pose = rt.presented_pose("ask-wrap").unwrap();
     assert!(wrap_pose.shadows().is_empty(), "ask-wrap has no edge fade");
     let pose = rt.presented_pose("ask-pill").unwrap();
-    let [layer] = pose.shadows() else {
-        panic!("expected a single pill shadow");
-    };
-    assert_eq!(
-        (layer.y, layer.blur, layer.color),
-        (shadow.0, shadow.1, p.shadow)
-    );
+    if let Some((y, blur)) = shadow {
+        let [layer] = pose.shadows() else {
+            panic!("expected a single pill shadow");
+        };
+        assert_eq!((layer.y, layer.blur, layer.color), (y, blur, p.shadow));
+    } else {
+        assert!(pose.shadows().is_empty(), "focus replaces the pill shadow");
+    }
 }
 
 fn poll_ask_bar(rt: &mut Runtime<State>) {
@@ -3654,7 +3655,7 @@ fn progress_ask_bar(rt: &mut Runtime<State>, event: AskProgress) {
 #[test]
 fn ask_bar_idle_state_on_home_and_tasks() {
     on_ask_bar_pages("ask_bar_idle_state_on_home_and_tasks", |rt, p| {
-        assert_ask_bar_edge(rt, rune::Color::TRANSPARENT, (2.0, 12.0), p);
+        assert_ask_bar_edge(rt, rune::Color::TRANSPARENT, 0.0, Some((2.0, 12.0)), p);
         assert_eq!(ask_bar_paint(rt, "ask-pill").fill, p.card.premul_srgb(1.0));
         assert_eq!(rect_of(rt, "ask-pill")[3], 48.0);
         assert_eq!(rect_of(rt, "ask-send")[3], 32.0);
@@ -3675,10 +3676,7 @@ fn ask_bar_hover_fills_the_pill_with_chip() {
         poll_ask_bar(rt);
         rt.pointer_move(x, y);
         settle_ask_bar(rt);
-        assert_eq!(
-            ask_bar_paint(rt, "ask-pill").fill,
-            p.raised.premul_srgb(1.0)
-        );
+        assert_eq!(ask_bar_paint(rt, "ask-pill").fill, p.card.premul_srgb(1.0));
     });
 }
 
@@ -3731,10 +3729,7 @@ fn ask_bar_live_pause_focus_suppresses_hover() {
     rt.frame(0.0);
     poll_ask_bar(&mut rt);
     assert!(element(&rt, "meeting-pause").focused);
-    assert_eq!(
-        ask_bar_paint(&rt, "ask-pill").fill,
-        p.raised.premul_srgb(1.0)
-    );
+    assert_eq!(ask_bar_paint(&rt, "ask-pill").fill, p.card.premul_srgb(1.0));
 }
 
 fn ask_card_pages() -> impl Iterator<Item = (Runtime<State>, theme::Palette)> {
@@ -3952,7 +3947,7 @@ fn last_scroll_text_bottom(rt: &Runtime<State>, scroll_key: &str) -> f32 {
 const MOTION_PILL_H: f32 = 48.0;
 
 fn focused_card_geometry(_: &Runtime<State>) -> (f32, f32) {
-    (90.0, 28.0)
+    (MOTION_PILL_H, 24.0)
 }
 
 fn ask_wrap_rect(rt: &Runtime<State>, pill: [f32; 4]) -> [f32; 4] {
@@ -4019,7 +4014,7 @@ fn ask_card_focus_opens_one_surface_with_a_model_chip() {
         let card = rect_of(&rt, "ask-wrap");
         assert_eq!(presented_rect(&rt, "ask-pill"), rest);
         assert_eq!(card[3], focused_card_geometry(&rt).0);
-        assert_ask_bar_edge(&rt, p.accent, (12.0, 32.0), p);
+        assert_ask_bar_edge(&rt, p.accent, 1.5, None, p);
         for key in ["ask-input", "ask-options", "ask-send"] {
             assert!(inside(rect_of(&rt, key), card), "{key}");
         }
@@ -4109,7 +4104,10 @@ fn check_ask_card_model_picker(base: &str) {
             settle_ask_bar(&mut rt);
             focus_ask_card(&mut rt);
             tap(&mut rt, "ask-options");
-            assert_eq!(element(&rt, "ask-options-model").label.unwrap(), "Model");
+            assert_eq!(
+                element(&rt, "ask-options-model").label.unwrap(),
+                "More models"
+            );
             tap(&mut rt, "ask-options-model");
             settle_ask_bar(&mut rt);
             assert!(rt.state.runner_open);
@@ -4853,31 +4851,22 @@ fn ask_motion_card_grows_from_the_bottom_edge() {
     for (mut rt, p) in ask_card_pages() {
         let rest = presented_rect(&rt, "ask-pill");
         let (card_height, card_radius) = focused_card_geometry(&rt);
-        let towards_card = (card_radius - 24.0).signum();
         press_ask_input_for_motion(&mut rt);
         let frames = motion_frames(&mut rt, |rt| {
             assert_eq!(presented_rect(rt, "ask-pill"), rest);
             let wrap = element(rt, "ask-wrap");
-            let shadow = rt.presented_pose("ask-wrap").unwrap().shadows()[0].y;
-            (wrap.rect, wrap.radius, shadow)
+            (wrap.rect, wrap.radius, rt.presented_pose("ask-wrap").unwrap().shadows().len())
         });
-        assert_eq!(frames[0].0[3], MOTION_PILL_H, "the first frame is the pill");
+        assert_eq!((card_height, card_radius), (MOTION_PILL_H, 24.0));
         for frame in &frames {
+            assert_eq!(frame.0[3], MOTION_PILL_H, "the bar keeps its height {frame:?}");
+            assert_eq!(frame.1, 24.0, "the bar keeps its radius {frame:?}");
+            assert_eq!(frame.2, 0, "ask-wrap carries no shadow {frame:?}");
             assert!((bottom(frame.0) - bottom(rest)).abs() <= 1.0, "bottom edge {frame:?}");
-        }
-        for (before, after) in frames.iter().zip(&frames[1..]) {
-            assert!(after.0[3] + 0.01 >= before.0[3], "height only grows");
-            assert!(towards_card * (after.1 - before.1) >= -0.01, "radius moves toward the card");
-            assert!(after.2 + 0.01 >= before.2, "shadow only deepens");
-        }
-        for frame in [&frames[2], &frames[3]] {
-            assert!(frame.0[3] > MOTION_PILL_H && frame.0[3] < card_height, "height mid-flight {frame:?}");
-            assert!(frame.1 > card_radius.min(24.0) && frame.1 < card_radius.max(24.0), "radius mid-flight {frame:?}");
-            assert!(frame.2 > 2.0 && frame.2 < 12.0, "shadow mid-flight {frame:?}");
         }
         settle_ask_bar(&mut rt);
         let focus_ring = p.accent;
-        assert_ask_bar_edge(&rt, focus_ring, (12.0, 32.0), p);
+        assert_ask_bar_edge(&rt, focus_ring, 1.5, None, p);
         assert!((bottom(presented_rect(&rt, "ask-pill")) - bottom(rest)).abs() <= 1.0);
     }
 }
@@ -4936,17 +4925,12 @@ fn ask_motion_blur_reverses_in_140ms() {
         let rest = presented_rect(&rt, "ask-pill");
         focus_ask_card(&mut rt);
         let open = presented_rect(&rt, "ask-wrap");
+        assert_eq!(open[3], MOTION_PILL_H, "the open surface is the one-row bar");
         blur_ask_input_for_motion(&mut rt);
         let frames = motion_frames(&mut rt, |rt| ask_wrap_rect(rt, rest));
-        assert_eq!(frames[0][3], open[3], "the close starts from the open card");
         for frame in &frames {
+            assert_eq!(frame[3], MOTION_PILL_H, "height stays fixed {frame:?}");
             assert!((bottom(*frame) - bottom(rest)).abs() <= 1.0, "bottom edge {frame:?}");
-        }
-        for (before, after) in frames.iter().zip(&frames[1..]) {
-            assert!(after[3] <= before[3] + 0.01, "height only shrinks");
-        }
-        for frame in [&frames[2], &frames[3]] {
-            assert!(frame[3] > MOTION_PILL_H && frame[3] < open[3], "height mid-flight {frame:?}");
         }
         assert!((frames[4][3] - rest[3]).abs() <= 1.0, "back by 200 ms: {frames:?}");
         settle_ask_bar(&mut rt);
@@ -5006,12 +4990,12 @@ fn ask_motion_focus_reversal_is_continuous() {
         press_ask_input_for_motion(&mut rt);
         rt.frame(0.064);
         let last = presented_rect(&rt, "ask-wrap");
-        assert!(last[3] > MOTION_PILL_H && last[3] < card_height, "reversed mid-flight {last:?}");
+        assert_eq!(last[3], card_height, "reversal starts at the fixed bar height {last:?}");
         blur_ask_input_for_motion(&mut rt);
         let frames = motion_frames(&mut rt, |rt| ask_wrap_rect(rt, rest));
-        assert!((frames[0][3] - last[3]).abs() <= 0.01, "the reversal starts where the open was drawn: {last:?} then {frames:?}");
+        assert_eq!(frames[0][3], last[3], "the reversal starts where the open was drawn: {last:?} then {frames:?}");
         for frame in frames {
-            assert!(frame[3] + 1.0 >= rest[3] && frame[3] <= card_height + 1.0, "the reversal stays between the endpoints {frame:?}");
+            assert_eq!(frame[3], MOTION_PILL_H, "the reversal keeps the one-row height {frame:?}");
             assert!((bottom(frame) - bottom(rest)).abs() <= 1.0, "bottom edge {frame:?}");
         }
         settle_ask_bar(&mut rt);
@@ -5105,7 +5089,7 @@ fn ask_bar_sending_swaps_send_for_stop() {
         assert_eq!(element(rt, "ask-stop").label.as_deref(), Some("Stop"));
         assert_ask_button_paint(rt, "ask-stop", p.chip, p.ink);
         assert!(rt.find("ask-progress").is_some());
-        assert_ask_bar_edge(rt, rune::Color::TRANSPARENT, (2.0, 12.0), p);
+        assert_ask_bar_edge(rt, rune::Color::TRANSPARENT, 0.0, Some((2.0, 12.0)), p);
     });
 }
 
@@ -5128,7 +5112,7 @@ fn ask_bar_streaming_shows_answer_above_a_still_pill() {
             assert!(y + h <= pill[1]);
             assert_eq!(rt.presented("ask-pill").unwrap().0, pill);
             assert!(rt.find("ask-stop").is_some());
-            assert_ask_bar_edge(rt, rune::Color::TRANSPARENT, (2.0, 12.0), p);
+            assert_ask_bar_edge(rt, rune::Color::TRANSPARENT, 0.0, Some((2.0, 12.0)), p);
         },
     );
 }
@@ -5146,7 +5130,7 @@ fn ask_bar_done_has_no_disclaimer() {
         assert!(element(rt, "ask-send").inert);
         assert!(rt.find("ask-note").is_none());
         assert_rendered(rt, PARTIAL_ANSWER, true);
-        assert_ask_bar_edge(rt, rune::Color::TRANSPARENT, (2.0, 12.0), p);
+        assert_ask_bar_edge(rt, rune::Color::TRANSPARENT, 0.0, Some((2.0, 12.0)), p);
         rt.update(|s, _| s.clear_thread());
     });
 }
@@ -5171,7 +5155,7 @@ fn ask_bar_error_rings_the_pill_in_warn() {
         assert_eq!(banner.role, "alert");
         assert_eq!(banner.fill, p.warnbg);
         assert_ask_error_name(rt, message);
-        assert_ask_bar_edge(rt, p.warn, (12.0, 32.0), p);
+        assert_ask_bar_edge(rt, p.warn, 1.0, Some((2.0, 12.0)), p);
     });
 }
 

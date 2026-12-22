@@ -4757,7 +4757,23 @@ mod tests {
         );
         section_absent(&rt, "sec-context");
         if with_thread {
-            assert_eq!(element(&rt, "ask-thread").opacity > 0.0, height == 900.0);
+            let visible = element(&rt, "ask-thread").opacity > 0.0;
+            if visible {
+                let transcript = element(&rt, "meeting-transcript-surface").rect;
+                let minimum = element(&rt, "transcript-header").rect[3]
+                    + element(&rt, "transcript-intro").rect[3]
+                    + 56.0;
+                assert!(
+                    transcript[3] >= minimum,
+                    "size={size:?}: visible thread squeezed transcript to {} (< {minimum})",
+                    transcript[3]
+                );
+            } else {
+                assert_eq!(
+                    height, 480.0,
+                    "size={size:?}: tall window must keep the expanded thread visible"
+                );
+            }
         }
         let hide = with_thread && width == 1334.0 && height == 480.0;
         press_visible(&mut rt, if hide { "segment0" } else { "back-to-summary" });
