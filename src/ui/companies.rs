@@ -3222,13 +3222,30 @@ mod tests {
         assert!(rt.find("company-notice").is_some());
     }
 
-    /// Copies the format marker too: a peer without one counts as outdated and blocks the company move.
+    fn copy_tree(from: &Path, to: &Path) {
+        fs::create_dir_all(to).unwrap();
+        for entry in fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.path().is_dir() {
+                copy_tree(&entry.path(), &target);
+            } else {
+                fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+
+    /// A current-version peer that already synced this device's state, then saved one company.
     fn write_peer_company_journal(
         root: &Path,
         id: &str,
         name: &str,
     ) -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
         let peer_root = tempfile::tempdir().unwrap();
+        let own_state = root.join("state");
+        if own_state.is_dir() {
+            copy_tree(&own_state, &peer_root.path().join("state"));
+        }
         Companies::save_company(
             peer_root.path(),
             Company {
@@ -3242,7 +3259,10 @@ mod tests {
         let peer_dir = fs::read_dir(peer_root.path().join("state"))
             .unwrap()
             .filter_map(Result::ok)
-            .find(|entry| entry.path().join(&store_hash).is_dir())
+            .find(|entry| {
+                entry.path().join(&store_hash).is_dir()
+                    && !own_state.join(entry.file_name()).is_dir()
+            })
             .unwrap();
         let src_folder = peer_dir.path().join(&store_hash);
         let src_file = fs::read_dir(&src_folder)

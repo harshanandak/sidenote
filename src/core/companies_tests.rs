@@ -558,6 +558,13 @@ fn write_peer_company_journal(
     fs::create_dir_all(&dst_folder).unwrap();
     let dst_file = dst_folder.join(src_file.file_name().unwrap());
     fs::copy(&src_file, &dst_file).unwrap();
+    fs::copy(
+        peer_dir.path().join("graph-format.json"),
+        root.join("state")
+            .join(peer_dir.file_name())
+            .join("graph-format.json"),
+    )
+    .unwrap();
     (peer_root, dst_file, src_file)
 }
 
@@ -582,4 +589,30 @@ fn damaged_peer_journal_marks_load_and_migrate_degraded_until_restored() {
     let restored = Companies::load(&f.0).unwrap();
     assert!(!restored.degraded);
     assert!(restored.catalog.records.contains_key("peer-1"));
+}
+
+#[test]
+fn damaged_peer_journal_blocks_saves_and_migrations_until_restored() {
+    let f = Fixture::new();
+    let (_peer_root, path, backup) = write_peer_company_journal(&f.0, "peer-1", "Quarry Works");
+    let local = || Company {
+        id: "local-1".into(),
+        name: "Lantern Press".into(),
+        ..Default::default()
+    };
+    let store = crate::core::TaskStore::new(f.0.clone());
+
+    fs::write(&path, b"{damaged").unwrap();
+    let error = Companies::save_company(&f.0, local()).unwrap_err();
+    assert!(error.to_string().contains("Unreadable synced state"));
+    let error = store.migrate_legacy_all().unwrap_err();
+    assert!(error.to_string().contains("could not be read completely"));
+    assert!(store.orgs_snapshot().unwrap().orgs.is_empty());
+
+    fs::copy(&backup, &path).unwrap();
+    let saved = Companies::save_company(&f.0, local()).unwrap();
+    assert!(saved.catalog.records.contains_key("peer-1"));
+    assert!(saved.catalog.records.contains_key("local-1"));
+    store.migrate_legacy_all().unwrap();
+    assert_eq!(store.orgs_snapshot().unwrap().orgs.len(), 2);
 }

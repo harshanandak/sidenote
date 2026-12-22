@@ -132,7 +132,7 @@ impl Companies {
                 )?;
             }
         }
-        sync_state::update_checked(root, STORE, |file: &mut Self| {
+        Self::save(root, |file: &mut Self| {
             if file.catalog.migrated {
                 return Ok(());
             }
@@ -305,12 +305,16 @@ impl Companies {
             Ok(())
         })
     }
+    /// Refuses to save over a partial read, so a result is always the complete catalog.
+    fn save(root: &Path, change: impl FnOnce(&mut Self) -> io::Result<()>) -> io::Result<Self> {
+        sync_state::update_checked_complete(root, STORE, change, |_| Ok(()))
+    }
     fn change(
         root: &Path,
         label: &str,
         change: impl FnOnce(&mut Self) -> io::Result<()>,
     ) -> io::Result<Self> {
-        sync_state::update_checked(root, STORE, |file: &mut Self| {
+        Self::save(root, |file: &mut Self| {
             let before = file.catalog.clone();
             change(file)?;
             if file.catalog != before {
@@ -324,7 +328,7 @@ impl Companies {
         })
     }
     pub fn undo(root: &Path) -> io::Result<Self> {
-        sync_state::update_checked(root, STORE, |file: &mut Self| {
+        Self::save(root, |file: &mut Self| {
             let undo = file
                 .undo
                 .as_ref()
