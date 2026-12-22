@@ -2317,12 +2317,21 @@ fn notes_view(s: &State, k: &Kit, p: Palette, narrow: bool, more: Option<El>) ->
         }
         _ => notes_min_h,
     };
+    let listening = matches!(
+        RecordingStatus::for_live(s, s.live.as_ref()),
+        RecordingStatus::Starting | RecordingStatus::Recording
+    );
+    let placeholder = if listening {
+        "\u{2009}Write here, or just talk"
+    } else {
+        "\u{2009}Write notes\u{2026}"
+    };
     let field = rune::text_input(&s.live_notes, roles::READ.style())
         .key("live-notes-input")
         .w_full()
         .min_h(notes_h)
         .color(p.body)
-        .placeholder("\u{2009}Write here, or just talk", p.faint)
+        .placeholder(placeholder, p.faint)
         .caret(p.ink, k.selection())
         .label("Your notes");
     let field = if s.updates.applying || s.live_delete_running() {
@@ -4044,19 +4053,55 @@ mod writer_tests {
     #[test]
     fn empty_editor_placeholder_matches_benchmark() {
         use super::super::view;
-        let (_root, mut state) = close_fixture();
-        state.live_notes = TextEdit::new("");
-        state.live_open = true;
-        let mut rt = rune::Runtime::new(state, view, (1280.0, 900.0), rune::Env::default());
-        rt.settle_all();
-        rt.frame(0.0);
-        let placeholder = rt
-            .accessibility_tree()
-            .nodes
-            .iter()
-            .find(|(_, node)| node.author_id() == Some("live-notes-input"))
-            .and_then(|(_, node)| node.placeholder());
-        assert_eq!(placeholder, Some("\u{2009}Write here, or just talk"));
+        for (phase, start_failed, evidenced, expected) in [
+            (
+                Phase::Starting,
+                false,
+                false,
+                "\u{2009}Write here, or just talk",
+            ),
+            (
+                Phase::Recording,
+                false,
+                true,
+                "\u{2009}Write here, or just talk",
+            ),
+            (Phase::Paused, false, false, "\u{2009}Write notes\u{2026}"),
+            (Phase::Starting, true, false, "\u{2009}Write notes\u{2026}"),
+        ] {
+            let (_root, mut state) = close_fixture();
+            state.live_notes = TextEdit::new("");
+            state.live_open = true;
+            if let Some(live) = state.live.as_mut() {
+                live.phase = phase;
+                live.scene = false;
+                live.start_failed = start_failed;
+                if evidenced {
+                    let mut feed = live.feed.lock().unwrap();
+                    feed.lines = vec![LiveLine {
+                        seconds: 1,
+                        you: true,
+                        speaker: None,
+                        text: "Listening".into(),
+                    }];
+                    feed.last_words = Some(Instant::now());
+                }
+            }
+            let mut rt = rune::Runtime::new(state, view, (1280.0, 900.0), rune::Env::default());
+            rt.settle_all();
+            rt.frame(0.0);
+            let placeholder = rt
+                .accessibility_tree()
+                .nodes
+                .iter()
+                .find(|(_, node)| node.author_id() == Some("live-notes-input"))
+                .and_then(|(_, node)| node.placeholder());
+            assert_eq!(
+                placeholder,
+                Some(expected),
+                "{phase:?} failed={start_failed}"
+            );
+        }
     }
 
     #[test]
