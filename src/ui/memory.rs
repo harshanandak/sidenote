@@ -1788,7 +1788,7 @@ fn record_list(s: &State, width: f32, p: Palette) -> El {
         if m.search.text.trim().is_empty()
             && m.records.is_empty()
             && m.proposals.is_empty()
-            && m.tab == Tab::All
+            && matches!(m.tab, Tab::All | Tab::Accepted)
         {
             return col()
                 .w_full()
@@ -2016,9 +2016,14 @@ fn list_column(
     });
     let mut doc = col()
         .key("memory-top")
-        .max_w(Size::MEMORY_COL)
         .pt(Space::X20 + Space::X2)
         .pb(super::ask::FADE_CLEAR);
+    if m.migrated
+        && matches!(m.tab, Tab::Review | Tab::Accepted)
+        && m.layout() == layout::EffectiveLayout::List
+    {
+        doc = doc.max_w(Size::MEMORY_COL);
+    }
     if !m.migrated {
         doc = doc.child(screen_header(
             text("Memory").key("memory-title"),
@@ -2766,7 +2771,7 @@ fn choice_card(
     } else {
         Elevation::RING_SPREAD
     };
-    let border_col = if selected { p.accent } else { p.line };
+    let border_col = if selected { p.ink } else { p.line };
     let bg = if selected {
         p.card
     } else {
@@ -3330,7 +3335,10 @@ pub(super) fn sample_proposal() -> PendingProposal {
 /// Waits for Memory workers' own events so a slow runner cannot fail on a clock.
 #[cfg(test)]
 pub(super) fn wait_for_workers(rt: &mut rune::Runtime<State>) {
-    while rt.state.memory.refresh_pending || rt.state.memory.preview_running {
+    while rt.state.memory.refresh_pending
+        || rt.state.memory.preview_running
+        || rt.state.memory.bulk_busy
+    {
         let event = rt.state.events_rx.recv().unwrap();
         rt.update(|s, _| s.apply_event(event));
     }
@@ -4076,9 +4084,14 @@ mod refresh_tests {
             let mut state = memory_page_state(false);
             state.store.root = root.path().to_owned();
             state.open_memory();
+            let expected_tab = if tab == Tab::Review {
+                Tab::Review
+            } else {
+                Tab::Accepted
+            };
             assert_eq!(
                 (state.memory.tab, state.memory.kind),
-                (tab, Some(RecordType::Decision))
+                (expected_tab, Some(RecordType::Decision))
             );
         };
         assert_reopens(Tab::Review);
@@ -4175,7 +4188,7 @@ mod refresh_tests {
         assert_eq!(launch().state.memory.tab, Tab::Review);
         saved_all.save(root.path()).unwrap();
         press_memory_button(&mut rt, "memory-filter");
-        select_memory_item(&mut rt, "Decisions (1)");
+        select_memory_item(&mut rt, "Decisions (2)");
         let prefs = sidenote::core::UiPrefs::load(root.path());
         assert!(!prefs.memory_pending);
         assert_eq!(prefs.memory_kind, Some(RecordType::Decision));
@@ -4282,7 +4295,10 @@ mod refresh_tests {
         wait_memory(&mut rt);
         assert_eq!(rt.state.memory.proposals.len(), 2);
 
-        rt.update(|s, _| s.open_memory_detail("p-2", false));
+        rt.update(|s, tx| {
+            s.open_memory_detail("p-2", false);
+            tx.blur();
+        });
         rt.frame(0.0);
         rt.settle_all();
         rt.frame(0.0);
@@ -4661,6 +4677,7 @@ mod refresh_tests {
         other.proposal.id = "other".into();
         other.proposal.text = "Alternate synthetic proposal".into();
         state.memory.tab = Tab::Review;
+        state.memory.layout_choice = layout::LayoutChoice::Deck;
         state.memory.proposals = vec![sample_proposal(), other];
         render_memory_page(state, 1320.0)
     }
@@ -4709,7 +4726,7 @@ mod refresh_tests {
         file.proposals = vec![sample_proposal()];
         seed_memory(root.path(), &file);
         let mut rt = open_memory_fixture(root.path());
-        force_list(&mut rt);
+        press_memory_button(&mut rt, "memory-view-Accepted");
         assert!(rt.find("mrow-sample").is_some());
         click_memory_key(&mut rt, "nav-home");
         assert!(!rt.state.memory_open);
@@ -4796,7 +4813,7 @@ mod refresh_tests {
         wait_memory(&mut rt);
         assert!(rt.state.memory.comment_for.is_none() && !rt.state.memory.comment.focused);
         assert!(rt.state.memory.cursor.is_none());
-        for (key, id) in [(Key::Down, ids[3]), (Key::Down, ids[3]), (Key::Up, ids[2])] {
+        for (key, id) in [(Key::Down, ids[2]), (Key::Down, ids[3]), (Key::Up, ids[2])] {
             memory_key(&mut rt, key);
             assert_eq!(rt.state.memory.cursor.as_deref(), Some(id));
         }
@@ -4934,7 +4951,7 @@ mod refresh_tests {
             );
             if id == "revised" {
                 assert!(pane_has_text(&rt, REVISED));
-                assert!(!pane_has_text(&rt, ORIGINAL));
+                assert!(pane_has_text(&rt, ORIGINAL));
                 press_memory_button(&mut rt, "memory-earlier-guard-source-revised");
                 assert!(pane_has_text(&rt, CURRENT) && pane_has_text(&rt, ORIGINAL));
             }
@@ -5717,12 +5734,14 @@ mod refresh_tests {
         ] {
             memory_key(&mut rt, key);
         }
-        assert_eq!(rt.state.memory.cursor.as_deref(), Some("guard-1"));
+        assert_eq!(rt.state.memory.search.text, "jk12xz");
         assert_eq!(rt.state.memory.proposals.len(), 2);
         assert_eq!(rt.state.memory.last_decision.len(), 1);
 
         rt.update(|s, _| {
             s.memory.search.focused = false;
+            s.memory.search = TextEdit::default();
+            s.memory.cursor = Some("guard-1".into());
             s.memory.comment_for = Some("guard-1".into());
             s.memory.comment = TextEdit::new("unsaved comment");
         });

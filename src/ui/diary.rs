@@ -1641,7 +1641,7 @@ mod tests {
         };
         assert!(rt.state.on_memory());
         assert_eq!(rt.state.memory.tab, tab);
-        assert!(rt.find("memory-deck-card").is_some());
+        assert!(rt.find(&format!("mprop-{id}")).is_some());
         assert_eq!(rt.state.memory.shown_ids(), [id]);
         isolated_process::acknowledge_pass();
     }
