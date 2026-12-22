@@ -2,7 +2,6 @@
 
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -128,17 +127,27 @@ class PrePushHookTests(unittest.TestCase):
         self.assertIn("stale boundary inventory: src/fixture.rs", push.stderr)
 
     def test_no_rust_change_skips_check(self):
-        # Drop Python from PATH to prove the hook skips verification when no Rust file changed.
+        # Unusable interpreters come first on PATH, so a push that reaches the check fails.
+        stubs = self.root / "stubs"
+        stubs.mkdir()
+        for name in ("python3", "python"):
+            stub = stubs / name
+            stub.write_bytes(b"#!/bin/sh\nexit 1\n")
+            stub.chmod(0o755)
+        self.env["PATH"] = os.pathsep.join((str(stubs), self.env.get("PATH", "")))
+
         (self.work / "notes.md").write_text("updated\n", encoding="utf-8")
         self.git(self.work, "add", "notes.md")
         self.git(self.work, "commit", "-m", "non-rust commit")
-
-        orig_path = self.env.get("PATH", "")
-        self.env["PATH"] = os.pathsep.join(
-            p for p in orig_path.split(os.pathsep) if p and not shutil.which("python3", path=p) and not shutil.which("python", path=p)
-        )
         push = self.git(self.work, "push", "origin", "main", check=False)
         self.assertEqual(push.returncode, 0, push.stdout + push.stderr)
+
+        (self.work / "src" / "fixture.rs").write_text("fn example() {}\n", encoding="utf-8")
+        self.git(self.work, "add", "src/fixture.rs")
+        self.git(self.work, "commit", "-m", "rust commit")
+        push = self.git(self.work, "push", "origin", "main", check=False)
+        self.assertNotEqual(push.returncode, 0, "a push that needs the check must reach the stubs")
+        self.assertIn("could not find Python", push.stderr)
 
     def test_new_branch_and_branch_deletion(self):
         self.git(self.work, "switch", "-c", "feature/new")
