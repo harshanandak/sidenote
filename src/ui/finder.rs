@@ -22,7 +22,7 @@ const MEETING_ROWS: usize = 6;
 /// How many of the newest meetings an empty box lists.
 const RECENT_ROWS: usize = 5;
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
     Meeting(String),
     Company(Option<String>),
@@ -262,15 +262,8 @@ impl State {
     pub fn open_finder(&mut self) {
         let timing = super::Operation::new(super::TimedAction::Finder);
         self.updates.listener_open.set(None);
-        if self.config.features.people && !self.companies.read_error && self.orgs.orgs.is_empty() {
-            match core::orgs::OrgsSnapshot::load(&self.store.root) {
-                Ok(orgs) => {
-                    self.orgs = orgs;
-                    self.resolve_selected_org();
-                    self.companies.org_read_error = false;
-                }
-                Err(_) => self.companies.org_read_error = true,
-            }
+        if self.config.features.people {
+            self.load_missing_orgs();
         }
         self.finder_query = TextEdit::new("");
         self.finder_query.focused = true;

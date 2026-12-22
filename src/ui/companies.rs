@@ -331,15 +331,18 @@ impl State {
             Err(_) => self.companies.org_read_error = true,
         }
     }
+    pub(super) fn load_missing_orgs(&mut self) {
+        if !self.companies.read_error && self.orgs.orgs.is_empty() {
+            self.reload_orgs();
+        }
+    }
     pub fn open_company(&mut self, id: Option<String>) {
         if !self.config.features.people {
             return;
         }
         self.go_home();
         self.companies.reload(&self.store.root);
-        if !self.companies.read_error && self.orgs.orgs.is_empty() {
-            self.reload_orgs();
-        }
+        self.load_missing_orgs();
         self.migrate_orgs();
         self.show_company(id);
     }
