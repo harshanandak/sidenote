@@ -754,7 +754,9 @@ fn apply_accent_input(s: &mut State, system_dark: bool) {
         return;
     };
     s.hex.shell.appearance.accent_error = false;
-    edit_accent(s, dark, rgb);
+    if rgb != current_accent_rgb(s, dark) {
+        edit_accent(s, dark, rgb);
+    }
 }
 
 fn reset_accent(s: &mut State, system_dark: bool) {

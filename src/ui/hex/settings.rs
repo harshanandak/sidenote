@@ -266,12 +266,12 @@ pub(crate) fn navigate(s: &mut State, page: Page, tab: usize) {
         }
         return;
     }
+    let tab = tab.min(page.tabs().len().saturating_sub(1));
     let tab = if tab_visible(s, page, tab) { tab } else { 0 };
     if page == Page::ConnectedApps && !super::super::isolated() {
         s.connect_agents(false, None);
     }
-    let changed =
-        !s.on_hex() || s.hex.section != page.section(tab.min(page.tabs().len().saturating_sub(1)));
+    let changed = !s.on_hex() || s.hex.section != page.section(tab);
     let timing = if changed {
         crate::ui::Operation::new(crate::ui::TimedAction::Settings)
     } else {
@@ -290,7 +290,6 @@ pub(crate) fn navigate(s: &mut State, page: Page, tab: usize) {
         s.hex_check_settings();
     }
     s.hex.shell.navigation_open = false;
-    let tab = tab.min(page.tabs().len().saturating_sub(1));
     s.hex.section = page.section(tab);
     s.hex.select_open = None;
     s.hex.filter = TextEdit::default();
@@ -1294,14 +1293,8 @@ fn app_index() -> Vec<Destination> {
     ]
 }
 fn searchable_hex_key(st: &Setting) -> bool {
-    let (page, _, _) = location(st);
-    page != Page::Hex
-        || st.key.starts_with("meetings.")
-        || matches!(
-            st.key.as_str(),
-            "labs.meetings" | "labs.live_captions" | "labs.meeting_finished_event"
-        )
-        || matches!(place(st), Place::In(Section::Meetings))
+    let (page, tab, _) = location(st);
+    page != Page::Hex || tab > 0
 }
 fn index(s: &State) -> Vec<Destination> {
     index_for_channel(s, CHANNEL)
@@ -4107,8 +4100,8 @@ pub(in crate::ui) mod tests {
                     "{size:?} {key}: label inside row"
                 );
             }
-            let base = crate::ui::theme::palette(false);
-            let sidebar_p = crate::ui::theme::sidebar_palette(false, base);
+            let base = crate::ui::theme::palette(true);
+            let sidebar_p = crate::ui::theme::sidebar_palette(true, base);
             let active_row = elements
                 .iter()
                 .find(|element| element.key.as_deref() == Some("settings-page-Meetings"))
@@ -6107,7 +6100,7 @@ pub(in crate::ui) mod tests {
             } else {
                 format!("hs-{}", setting.key)
             };
-            if page == Page::Hex {
+            if page == Page::Hex && tab == 0 {
                 retired += 1;
                 assert!(
                     entries.iter().all(|destination| destination.key != key),
