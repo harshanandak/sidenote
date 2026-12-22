@@ -3743,7 +3743,32 @@ mod tests {
         ));
 
         let rt = enter_overview(s);
-        let has_text = |txt: &str| rt.elements().iter().any(|e| e.text.as_deref() == Some(txt));
+        let has_in = |section: &str, txt: &str| {
+            let prefix = format!("/{section}/");
+            rt.elements()
+                .iter()
+                .any(|e| e.path.contains(&prefix) && e.text.as_deref() == Some(txt))
+        };
+        assert!(rt.find("home-active-projects").is_some());
+        assert!(rt.find("home-teams").is_some());
+        assert!(rt.find("home-new-memory").is_none());
+        for shown in [
+            "QuestionProj",
+            "old-active-question",
+            "SoonProj",
+            "soon-task",
+        ] {
+            assert!(
+                has_in("home-active-projects", shown),
+                "{shown} must show in home-active-projects"
+            );
+        }
+        for shown in ["SoonTeam", "soon-task"] {
+            assert!(
+                has_in("home-teams", shown),
+                "{shown} must show in home-teams"
+            );
+        }
         for quiet in [
             "UndatedProj",
             "FarProj",
@@ -3756,16 +3781,10 @@ mod tests {
             "old-project-decision",
             "Old project meeting",
         ] {
-            assert!(!has_text(quiet), "{quiet} must stay off Home");
-        }
-        for shown in [
-            "QuestionProj",
-            "old-active-question",
-            "SoonProj",
-            "SoonTeam",
-            "soon-task",
-        ] {
-            assert!(has_text(shown), "{shown} must show on Home");
+            assert!(
+                !has_in("home-right-col", quiet),
+                "{quiet} must stay off home-right-col"
+            );
         }
         isolated_process::acknowledge_pass();
     }
