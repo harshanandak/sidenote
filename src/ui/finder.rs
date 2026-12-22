@@ -634,6 +634,7 @@ mod tests {
             (1280.0, 900.0),
             rune::Env::default(),
         );
+        rt.on_key = Some(super::super::on_key);
         for query in ["northstar", "northstar.example"] {
             rt.update(|s, _| {
                 s.companies.open = false;
@@ -642,7 +643,7 @@ mod tests {
                 s.finder_query.text = query.into();
                 s.finder_changed();
             });
-            rt.frame(0.0);
+            rt.frame(0.2);
             assert!(matches!(
                 rt.state
                     .finder
@@ -655,6 +656,7 @@ mod tests {
                 key: Key::Enter,
                 mods: rune::Mods::default(),
             });
+            rt.frame(0.2);
             assert!(rt.state.finder.is_none());
             assert!(rt.state.companies.open);
             assert_eq!(rt.state.companies.selected.as_deref(), Some("northstar"));
@@ -718,12 +720,13 @@ mod tests {
             (1280.0, 900.0),
             rune::Env::default(),
         );
+        rt.on_key = Some(super::super::on_key);
         rt.update(|s, _| {
             s.open_finder();
             s.finder_query.text = "northstar".into();
             s.finder_changed();
         });
-        rt.frame(0.0);
+        rt.frame(0.2);
         assert!(
             rt.elements()
                 .iter()
@@ -753,7 +756,7 @@ mod tests {
             assert!(applied);
             assert_eq!(s.finder_query.text, "northstar");
         });
-        rt.frame(0.0);
+        rt.frame(0.2);
         assert!(matches!(
             rt.state
                 .finder
@@ -766,6 +769,7 @@ mod tests {
             key: Key::Enter,
             mods: rune::Mods::default(),
         });
+        rt.frame(0.2);
         assert!(rt.state.finder.is_none());
         assert!(rt.state.companies.open);
         assert_eq!(rt.state.companies.selected.as_deref(), Some("northstar"));
