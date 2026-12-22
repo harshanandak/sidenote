@@ -30,7 +30,7 @@ const SETUP_STEPS: &str =
     "1. Install Claude Code. 2. Open a terminal, type claude, and sign in. 3. Press Check again.";
 pub const LOAD_ERROR: &str = "Sidenote could not load Meeting summary settings. Press Reload agent status. If it fails again, restart Sidenote.";
 pub const SAVE_ERROR: &str = "Sidenote could not save your instructions. Your text is still here. Try Save instructions again. If it fails twice, copy the text and restart Sidenote.";
-const SWITCH_CONFIRM: &str = "Built-in summaries use only the saved transcript. The extra Telugu and Hindi passes and the translation step from your scripts do not run yet. If your scripts also run from somewhere else, such as a scheduled task, turn that off, or both will write meeting summaries.";
+pub(in crate::ui) const SWITCH_CONFIRM: &str = "Built-in summaries use only the saved transcript. The extra Telugu and Hindi passes and the translation step from your scripts do not run yet. If your scripts also run from somewhere else, such as a scheduled task, turn that off, or both will write meeting summaries.";
 
 pub fn helper_fallback_message(helper: Helper) -> String {
     format!(
@@ -39,7 +39,7 @@ pub fn helper_fallback_message(helper: Helper) -> String {
     )
 }
 
-fn summary_agent(settings: &NotesSettings) -> Option<Helper> {
+pub(in crate::ui) fn summary_agent(settings: &NotesSettings) -> Option<Helper> {
     settings
         .effective_helper()
         .filter(|_| settings.engine == "app" && settings.enabled_at_ms.is_some())
@@ -415,8 +415,12 @@ impl State {
     pub(super) fn load_ai_notes(&mut self) {
         self.notes_work(Work::Load, "Loading Meeting summary...");
     }
+    pub(in crate::ui) fn test_helper(&mut self, index: usize) {
+        let model = self.ai_notes.models[index].text.clone();
+        self.notes_work(Work::Test(index, model), "Testing fixed sample text...");
+    }
     #[cfg(windows)]
-    fn open_notes_install_page(&mut self) {
+    pub(in crate::ui) fn open_notes_install_page(&mut self) {
         if self.ai_notes.scene {
             return;
         }
@@ -440,7 +444,7 @@ impl State {
         }
     }
     #[cfg(not(windows))]
-    fn open_notes_install_page(&mut self) {
+    pub(in crate::ui) fn open_notes_install_page(&mut self) {
         self.ai_notes.error = Some(format!("Open {INSTALL_URL} to install Claude Code."));
     }
     pub fn open_ai_notes(&mut self) {
@@ -725,7 +729,7 @@ pub(super) fn test_error(message: &str) -> String {
         "The sample failed. Claude Code did not answer. Open a terminal, type claude, sign in, then press Send a sample.".into()
     }
 }
-fn needs_sign_in(found: bool, sample: Option<&str>) -> bool {
+pub(in crate::ui) fn needs_sign_in(found: bool, sample: Option<&str>) -> bool {
     found
         && !sample.is_some_and(|result| {
             result.starts_with("Worked in ") || result.starts_with("Claude Code replied")
@@ -765,17 +769,17 @@ pub enum Part {
     Scripts,
     Privacy,
 }
-/// `extras` are lines inside the same card, under the picker: a status, a save in progress or
-/// a failed save.
-pub fn summary_model(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, extras: Vec<El>) -> El {
-    let Some(helper) = s
+pub(in crate::ui) fn summary_model_row(
+    s: &State,
+    k: &Kit,
+    p: Palette,
+    layer: &mut Vec<El>,
+) -> Option<El> {
+    let helper = s
         .ai_notes
         .settings
         .as_ref()
-        .and_then(NotesSettings::effective_helper)
-    else {
-        return rune::el();
-    };
+        .and_then(NotesSettings::effective_helper)?;
     let index = HELPERS.iter().position(|h| *h == helper).unwrap();
     let models = helper.models();
     let current = &s.ai_notes.models[index].text;
@@ -832,7 +836,7 @@ pub fn summary_model(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, extras
     } else if custom {
         control = control.child(roles::META.wrap(current, p.soft));
     }
-    let row = super::hex::settings::setting_row(
+    Some(super::hex::settings::setting_row(
         s,
         "notes-model-0",
         "Summary model",
@@ -840,7 +844,15 @@ pub fn summary_model(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, extras
         control,
         true,
         p,
-    );
+    ))
+}
+
+/// `extras` are lines inside the same card, under the picker: a status, a save in progress or
+/// a failed save.
+pub fn summary_model(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, extras: Vec<El>) -> El {
+    let Some(row) = summary_model_row(s, k, p, layer) else {
+        return rune::el();
+    };
     let mut card = super::hex::settings::panel(p)
         .key("notes-model-card")
         .child(row);
@@ -848,6 +860,70 @@ pub fn summary_model(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, extras
         card = card.child(extra);
     }
     card
+}
+
+pub(in crate::ui) fn summary_banners(s: &State, p: Palette) -> El {
+    let a = &s.ai_notes;
+    let inline_model_error = a.other_model
+        && a.helper_save
+        && a.settings
+            .as_ref()
+            .and_then(NotesSettings::effective_helper)
+            .is_some();
+    let mut c = col().w_full().gap(crate::ui::kit::tokens::Space::X8);
+    if let Some(pending) = a.pending {
+        c = c.child(roles::SMALL.wrap(pending, p.soft).role("status"));
+    }
+    if let Some(error) = &a.error
+        && a.editor_target.is_none()
+        && !inline_model_error
+    {
+        c = c.child(super::widgets::banner(
+            "Settings need attention",
+            error,
+            super::widgets::BannerKind::Problem,
+            p,
+        ));
+    }
+    if let Some(notice) = &a.notice {
+        c = c.child(roles::SMALL.wrap(notice, p.ok).role("status"));
+    }
+    if let Some(settings) = &a.settings {
+        if let Some(helper) = a.fallback.or(settings
+            .helper
+            .filter(|_| settings.helper_reason().is_some()))
+        {
+            c = c.child(super::widgets::banner(
+                "Saved choice not available",
+                helper_fallback_message(helper),
+                super::widgets::BannerKind::Info,
+                p,
+            ));
+        }
+        if let Some((id, job)) = a
+            .jobs
+            .iter()
+            .filter(|(_, j)| super::notes_status::is_failure(&j.state))
+            .max_by_key(|(_, j)| j.updated_at)
+        {
+            c = c.child(
+                super::widgets::banner(
+                    "Last summary problem",
+                    super::notes_status::message(job, settings.helper),
+                    super::widgets::BannerKind::Problem,
+                    p,
+                )
+                .children(super::notes_status::use_codex_button(
+                    s,
+                    id,
+                    job,
+                    "settings-use-codex",
+                    p,
+                )),
+            );
+        }
+    }
+    c
 }
 
 pub fn section(s: &State, k: &Kit, p: Palette, part: Part) -> El {

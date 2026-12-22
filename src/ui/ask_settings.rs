@@ -813,7 +813,7 @@ fn meeting_agent(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     menu.build(k, layer)
 }
 
-pub fn section(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
+pub(in crate::ui) fn assignment_rows(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let k = &row_field_kit(k, p);
     let options: Vec<String> = s
         .runners
@@ -858,13 +858,13 @@ pub fn section(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             })
             .build(k, layer);
     let model = model_choice(s, k, p, layer);
-    let body = col()
+    col()
         .w_full()
         .child(setting_row(
             s,
             "ask-agent-row",
-            "Agent",
-            "Answers Ask using an agent installed on this PC.",
+            "Ask",
+            "Questions in the Ask bar and chats.",
             agent,
             true,
             p,
@@ -880,8 +880,17 @@ pub fn section(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         ))
         .child(setting_row(
             s,
+            "ask-chat-thinking-row",
+            "Thinking in chats",
+            "The last level you choose outside meetings is remembered.",
+            thinking(s, k, p, layer, false),
+            true,
+            p,
+        ))
+        .child(setting_row(
+            s,
             "ask-meeting-agent-row",
-            "Agent during meetings",
+            "During meetings",
             "Used for questions while a meeting is live. Low thinking keeps answers fast.",
             meeting_agent(s, k, layer),
             true,
@@ -896,16 +905,10 @@ pub fn section(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             true,
             p,
         ))
-        .child(setting_row(
-            s,
-            "ask-chat-thinking-row",
-            "Thinking in chats",
-            "The last level you choose outside meetings is remembered.",
-            thinking(s, k, p, layer, false),
-            true,
-            p,
-        ));
-    card("Ask", body, p)
+}
+
+pub fn section(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
+    card("Ask", assignment_rows(s, k, p, layer), p)
 }
 
 #[cfg(test)]

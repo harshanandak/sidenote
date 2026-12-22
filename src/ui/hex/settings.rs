@@ -15,6 +15,7 @@ use sidenote::core::{
 };
 use std::collections::BTreeMap;
 
+mod agents;
 mod appearance;
 mod engine;
 #[cfg(windows)]
@@ -3182,17 +3183,7 @@ fn body(
         }
         (Page::Prompts, _) => super::super::prompt_library::view(s, p),
         (Page::People, _) => super::super::people::content(s, k, p, layer),
-        (Page::Helpers, 0) => col()
-            .w_full()
-            .children(ai_notes::setup_card(s, p))
-            .child(super::super::ask_settings::section(s, k, p, layer))
-            .child(super::super::cloud_ask::section(s, k, p, layer))
-            .child(roles::SMALL.bold().wrap("Meeting summary agent", p.soft).mt(roles::SECTION_TOP))
-            .child(ai_notes::section(s, k, p, ai_notes::Part::Helpers))
-            .child(ai_notes::summary_model(s, k, p, layer, Vec::new()))
-            .children(s.config.features.annotations.then(|| {
-                super::super::annotations::agents_section(s, k, p, layer)
-            })),
+        (Page::Helpers, 0) => agents::view(s, k, p, layer),
         (Page::Helpers, _) => col()
             .w_full()
             .child(
@@ -3442,7 +3433,12 @@ pub fn pane(
     let (page, tab) = active(s);
     let narrow = s.app_w.get() < DRAWER_AT;
     let gutter = if narrow { 16.0 } else { 40.0 };
-    let pane_width = PAGE_COLUMN + 2.0 * gutter;
+    let col_width = if (page, tab) == (Page::Helpers, 0) {
+        agents::COLUMN
+    } else {
+        PAGE_COLUMN
+    };
+    let pane_width = col_width + 2.0 * gutter;
     let drawer = drawer_open(s);
     let header_layer = layer.len();
     let page_note = super::page_note(s);
