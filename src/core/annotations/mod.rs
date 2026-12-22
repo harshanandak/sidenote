@@ -30,10 +30,32 @@ pub struct Scrawl {
     pub target: Target,
     #[serde(deserialize_with = "null_default")]
     pub transcript: Transcript,
+    #[serde(deserialize_with = "lenient_text")]
+    pub note: Option<String>,
+    #[serde(deserialize_with = "lenient_text")]
+    pub no_screen: Option<String>,
+    #[serde(deserialize_with = "lenient_text")]
+    pub source: Option<String>,
+    #[serde(deserialize_with = "lenient_option")]
+    pub device: Option<DeviceInfo>,
     #[serde(deserialize_with = "null_default")]
     pub marks: Vec<Mark>,
     #[serde(deserialize_with = "null_default")]
     pub keyframes: Vec<Keyframe>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DeviceInfo {
+    #[serde(deserialize_with = "lenient_text")]
+    pub name: Option<String>,
+    #[serde(deserialize_with = "lenient_text")]
+    pub model: Option<String>,
+    #[serde(deserialize_with = "lenient_text")]
+    pub system: Option<String>,
+    #[serde(deserialize_with = "lenient_text")]
+    pub app: Option<String>,
+    #[serde(deserialize_with = "lenient_text")]
+    pub app_short_version: Option<String>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -52,6 +74,16 @@ pub struct Transcript {
     pub segments: Vec<Word>,
     #[serde(deserialize_with = "null_default")]
     pub words: Vec<Word>,
+    #[serde(deserialize_with = "lenient_option")]
+    pub missing: Option<MissingTranscript>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MissingTranscript {
+    #[serde(deserialize_with = "lenient_text")]
+    pub reason: Option<String>,
+    #[serde(deserialize_with = "lenient_option")]
+    pub retry: Option<bool>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -252,6 +284,15 @@ fn null_default<'de, D: serde::Deserializer<'de>, T: Deserialize<'de> + Default>
     d: D,
 ) -> Result<T, D::Error> {
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+fn lenient_option<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(T::deserialize(value).ok())
+}
+fn lenient_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(lenient_option::<_, String>(d)?.filter(|s| !s.trim().is_empty()))
 }
 impl Capture {
     pub fn app(&self) -> &str {
