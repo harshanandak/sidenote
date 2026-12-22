@@ -394,7 +394,8 @@ impl Affiliations {
     pub fn suggested(&self, name: &str, teams: &Teams, prefs: &UiPrefs) -> bool {
         self.side(name, teams, prefs).is_none()
             && self.members.iter().any(|row| {
-                row.names.contains(&key(name)) || row.names.contains(&key(&teams.owner_name(name)))
+                row.names.contains(&key(name))
+                    || row.names.contains(&key(&self.owner_name(name, teams)))
             })
     }
 
@@ -407,7 +408,7 @@ impl Affiliations {
     fn automatic(&self, name: &str, teams: &Teams) -> bool {
         self.members.iter().any(|row| {
             row.automatic.contains(&key(name))
-                || row.automatic.contains(&key(&teams.owner_name(name)))
+                || row.automatic.contains(&key(&self.owner_name(name, teams)))
         })
     }
 
@@ -1231,5 +1232,46 @@ mod tests {
         ambiguous.your_name = "Avery R".into();
         assert!(!ambiguous.is_self("Avery Reed", &teams));
         assert!(!ambiguous.is_self("Avery Roe", &teams));
+    }
+
+    #[test]
+    fn owner_name_is_idempotent_across_local_and_knowledge_base_chains() {
+        let mut teams = Teams::default();
+        teams.teams.push(super::super::Team {
+            id: "eng".into(),
+            name: "Engineering".into(),
+            members: vec!["Avery Stone".into()],
+            aliases: BTreeMap::from([
+                ("A. Stone".into(), "Avery Stone".into()),
+                ("Avery Reed".into(), "Avery Stone".into()),
+            ]),
+        });
+        let mut evidence = Affiliations::with_roster(
+            &Config::default(),
+            "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | A. Reed |\n| Blake Bell | Designer | B. Bell |\n| Casey Roe | Ops | Shared Alias |\n| Drew Day | QA | Shared Alias |",
+        );
+        evidence.company = Some("Example Company".into());
+        assert_eq!(evidence.owner_name("A. Reed", &teams), "Avery Stone");
+        assert_eq!(
+            evidence.company_for("A. Reed", &teams),
+            evidence.company_for("Avery Stone", &teams)
+        );
+        for name in [
+            "Avery Stone",
+            "A. Stone",
+            "B. Bell",
+            "A. Reed",
+            "Shared Alias",
+            "Unknown Person",
+        ] {
+            let once = evidence.owner_name(name, &teams);
+            let twice = evidence.owner_name(&once, &teams);
+            assert_eq!(twice, once, "owner_name not idempotent for {name}");
+        }
+        assert_eq!(evidence.owner_name("Shared Alias", &teams), "Shared Alias");
+        assert_eq!(
+            evidence.owner_name("Unknown Person", &teams),
+            "Unknown Person"
+        );
     }
 }

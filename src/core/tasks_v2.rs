@@ -238,7 +238,10 @@ impl Teams {
     }
     pub(crate) fn owner_name_with_fallback(&self, owner: &str, fallback: &Teams) -> String {
         match self.owner_lookup(owner) {
-            OwnerLookup::Missing => fallback.owner_name(owner),
+            OwnerLookup::Missing => {
+                let resolved = fallback.owner_name(owner);
+                self.owner_name(&resolved)
+            }
             OwnerLookup::Unique(member) => member.to_owned(),
             OwnerLookup::Ambiguous => owner.to_owned(),
         }

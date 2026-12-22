@@ -319,12 +319,12 @@ fn org_view(s: &State, id: &str) -> (String, Companies) {
         },
     );
     for (person, link) in &s.companies.data.catalog.people {
+        let email = person_email(s, person);
         let belongs = match company_link(s, person) {
             Some(Some(org)) => org == canon,
             Some(None) => false,
             None if link.company_id.is_some() || link.explicitly_unlinked => false,
-            None => link
-                .email
+            None => email
                 .as_deref()
                 .and_then(email_domain)
                 .is_some_and(|host| domains.contains(&host)),
@@ -333,7 +333,7 @@ fn org_view(s: &State, id: &str) -> (String, Companies) {
             let link = core::companies::PersonLink {
                 explicitly_unlinked: false,
                 company_id: Some(canon.clone()),
-                email: link.email.clone(),
+                email,
             };
             view.catalog.people.insert(person.clone(), link);
         }
@@ -2735,6 +2735,96 @@ mod tests {
                 },
             );
             assert_eq!(person_email(s, "Avery Reed"), None);
+        });
+    }
+
+    #[test]
+    fn org_query_uses_resolved_email_for_domain_inference() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory(root.path());
+        rt.update(|s, _| {
+            let mut orgs = OrgsSnapshot::default();
+            orgs.orgs
+                .insert("a".into(), reg(org("Acme", &["acme.example"])));
+            orgs.orgs
+                .insert("b".into(), reg(org("Bolt", &["bolt.example"])));
+            set_orgs(s, orgs);
+            s.tasks.teams = core::Teams::default();
+            s.people.affiliations = core::people::Affiliations::with_roster(
+                &core::Config::default(),
+                "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R |",
+            );
+            s.people.prefs.people_existing_meetings = Some(Default::default());
+            s.people.prefs.people_since_ms = Some(0);
+            let meeting_dir = root.path().join("meetings").join("100-1");
+            fs::create_dir_all(&meeting_dir).unwrap();
+            fs::write(
+                meeting_dir.join("english-summary.json"),
+                r#"{"title":"Org email sync","people":["Avery Reed","Solo Person"],"todo":[]}"#,
+            )
+            .unwrap();
+            fs::write(
+                meeting_dir.join("manifest.json"),
+                r#"{"created_at_ms":1000}"#,
+            )
+            .unwrap();
+            let (meetings, errors) = core::scan_in(&root.path().join("meetings"));
+            assert!(errors.is_empty());
+            let people_names = |data: core::companies::CompanyData<'_>| -> Vec<String> {
+                data.people.into_iter().map(|p| p.name).collect()
+            };
+
+            let link = |email: &str| core::companies::PersonLink {
+                explicitly_unlinked: false,
+                company_id: None,
+                email: Some(email.into()),
+            };
+            s.companies
+                .data
+                .catalog
+                .people
+                .insert("avery r".into(), link("avery@acme.example"));
+            s.companies
+                .data
+                .catalog
+                .people
+                .insert("solo person".into(), link("solo@acme.example"));
+            assert_eq!(
+                people_names(org_query(s, "a", &meetings, &[])),
+                vec!["Avery Reed", "Solo Person"]
+            );
+            assert!(org_query(s, "b", &meetings, &[]).people.is_empty());
+
+            s.companies
+                .data
+                .catalog
+                .people
+                .insert("avery reed".into(), link("avery@bolt.example"));
+            assert_eq!(
+                people_names(org_query(s, "a", &meetings, &[])),
+                vec!["Solo Person"]
+            );
+            assert_eq!(
+                people_names(org_query(s, "b", &meetings, &[])),
+                vec!["Avery Reed"]
+            );
+            assert_eq!(
+                org_view(s, "b").1.catalog.people["avery r"]
+                    .email
+                    .as_deref(),
+                Some("avery@bolt.example")
+            );
+
+            s.companies
+                .data
+                .catalog
+                .people
+                .insert("avery reed".into(), link("   "));
+            assert_eq!(
+                people_names(org_query(s, "a", &meetings, &[])),
+                vec!["Solo Person"]
+            );
+            assert!(org_query(s, "b", &meetings, &[]).people.is_empty());
         });
     }
 
