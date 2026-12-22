@@ -3,7 +3,7 @@
 mod inspector;
 
 use super::{
-    ListGroup, ListItem, State, ask,
+    ListGroup, ListItem, ListKind, State, ask,
     nav::Filter,
     project, roles,
     theme::{PAGE_TITLE, Palette, display},
@@ -118,13 +118,17 @@ fn search_box(s: &State, k: &Kit, height: f32, placeholder: &str, p: Palette) ->
 }
 
 fn list_empty_state(s: &State, p: Palette) -> El {
-    let (title, body, action) = if s.meetings.is_empty() && s.launch_preview.is_some() {
+    let no_notes = s.list_total_count() == 0;
+    let load_failed = !s.scan_errors.is_empty()
+        || s.note_catalog.captures_unavailable
+        || s.note_catalog.notebooks_unavailable;
+    let (title, body, action) = if no_notes && s.launch_preview.is_some() {
         (
             "Loading your notes...",
             "They will appear here in a moment.",
             None,
         )
-    } else if s.meetings.is_empty() && !s.scan_errors.is_empty() {
+    } else if no_notes && load_failed {
         (
             "Could not read your notes",
             "Sidenote has not changed or deleted any files. Try again, or check the message above.",
@@ -133,7 +137,7 @@ fn list_empty_state(s: &State, p: Palette) -> El {
                     .on_press(|s: &mut State| s.request_refresh()),
             ),
         )
-    } else if s.meetings.is_empty() {
+    } else if no_notes {
         (
             "No meetings yet",
             "Choose New meeting to start a recording. It will appear here when it is ready.",
@@ -305,8 +309,38 @@ fn row_project(s: &State, id: &str, p: Palette) -> Option<El> {
     )
 }
 
+static PICTURE_ICON: rune::Icon = rune::Icon {
+    name: "solar-gallery-picture",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.8"><rect x="2.5" y="3.5" width="19" height="17" rx="4"/><circle cx="16" cy="8.5" r="1.7"/><path d="m3 15 3.2-2.8a2 2 0 0 1 2.7.1l4.2 4.2a2 2 0 0 0 2.6.2l.3-.2a2.4 2.4 0 0 1 3 .3l2 1.9"/></g>"#,
+};
+
+fn picture_count_label(count: u32) -> String {
+    if count == 1 {
+        "1 picture".into()
+    } else {
+        format!("{count} pictures")
+    }
+}
+
+fn picture_count(count: u32, p: Palette) -> Option<El> {
+    use crate::ui::kit::tokens::Space;
+    if count == 0 {
+        return None;
+    }
+    Some(
+        row()
+            .items_center()
+            .gap(Space::X5)
+            .label(picture_count_label(count))
+            .child(rune::icon(&PICTURE_ICON, super::icons::INLINE).color(p.soft))
+            .child(roles::META.line(count.to_string(), p.soft)),
+    )
+}
+
 const DAY_COL_W: f32 = 76.0;
 const TIME_COL_W: f32 = 44.0;
+const PICTURE_COL_W: f32 = 40.0;
 const PEOPLE_COL_W: f32 = 64.0;
 const PROJECT_COL_W: f32 = 104.0;
 const ACTION_COL_W: f32 = 180.0;
@@ -319,10 +353,11 @@ const INLINE_META_MIN_LIST_W: f32 = 2.0 * crate::ui::kit::tokens::Size::PAGE_GUT
     + ACTION_COL_W
     + 2.0 * crate::ui::kit::tokens::Elevation::RING_SPREAD
     + TIME_COL_W
+    + PICTURE_COL_W
     + PEOPLE_COL_W
     + PROJECT_COL_W
     + crate::ui::kit::tokens::Size::ICON_BUTTON
-    + 5.0 * crate::ui::kit::tokens::Space::X12;
+    + 6.0 * crate::ui::kit::tokens::Space::X12;
 
 const _: () = assert!(crate::ui::widgets::WIDE_WIDTH >= INLINE_META_MIN_LIST_W);
 
@@ -535,6 +570,7 @@ fn home_row(
         }
         top = top.child(row().w(TIME_COL_W).justify_end().child(time));
         if !stack_meta {
+            let picture_slot = row().w(PICTURE_COL_W).justify_start();
             let people_slot = row().w(PEOPLE_COL_W).justify_start();
             let people_slot = match people {
                 Some(ppl) => people_slot.child(ppl),
@@ -545,7 +581,10 @@ fn home_row(
                 Some(pj) => project_slot.child(pj),
                 None => project_slot,
             };
-            top = top.child(people_slot).child(project_slot);
+            top = top
+                .child(picture_slot)
+                .child(people_slot)
+                .child(project_slot);
         }
         top = top.child(more);
     }
@@ -581,6 +620,89 @@ fn home_row(
         out = out.child(form.mx(10.0).mb(6.0));
     }
     out
+}
+
+fn annotation_row(
+    s: &State,
+    item: &ListItem,
+    position: usize,
+    (narrow, stack_meta): (bool, bool),
+    p: Palette,
+) -> El {
+    use crate::ui::kit::tokens::{Radius, Size, Space};
+    let ListKind::Annotation {
+        catalog_id,
+        pictures,
+    } = &item.kind
+    else {
+        return col();
+    };
+    let Some(note) = s.note_catalog.rows.get(item.index) else {
+        return col();
+    };
+    let at = note
+        .at
+        .map(|t| t.format("%H:%M").to_string())
+        .unwrap_or_default();
+    let keyboard = (s.keyboard || !s.search.text.trim().is_empty()) && s.cursor == position;
+    let count = picture_count(*pictures, p);
+    let text_col = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(Space::X2)
+        .child(roles::TITLE.line(flat(&note.title), p.ink));
+    let id = catalog_id.clone();
+    let main = pressable(row().gap(Space::X12).items_center().child(text_col))
+        .key(format!("note-{catalog_id}"))
+        .press_on_return()
+        .label(&note.title)
+        .grow(1.0)
+        .min_w(0.0)
+        .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
+            s.open_annotation_catalog_row(&id);
+        });
+    let time = roles::meta(at, p);
+    let mut top = row().w_full().gap(Space::X12).child(main);
+    if narrow {
+        let mut right = col().items_end().gap(Space::X2).child(time);
+        if let Some(c) = count {
+            right = right.child(c);
+        }
+        top = top.items_start().child(right);
+    } else {
+        top = top
+            .items_center()
+            .child(row().w(TIME_COL_W).justify_end().child(time));
+        if !stack_meta {
+            let mut picture_slot = row().w(PICTURE_COL_W).justify_start();
+            if let Some(c) = count {
+                picture_slot = picture_slot.child(c);
+            }
+            top = top
+                .child(picture_slot)
+                .child(el().w(PEOPLE_COL_W))
+                .child(el().w(PROJECT_COL_W))
+                .child(el().w(Size::ICON_BUTTON));
+        } else if let Some(c) = count {
+            top = top.child(c);
+        }
+    }
+    let mut r = col()
+        .w_full()
+        .min_h(Size::ROW)
+        .justify_center()
+        .gap(Space::X6)
+        .px(Space::X10)
+        .py(Space::X6)
+        .radius(Radius::ROW)
+        .child(top);
+    if keyboard {
+        r = r.fill(p.chip);
+    }
+    col()
+        .key(format!("note-row-{catalog_id}"))
+        .w_full()
+        .child(r)
 }
 
 /// Meetings from the current calendar week (Monday to today, local time): how many there
@@ -691,9 +813,25 @@ fn meetings_version(s: &State, narrow: bool, p: Palette) -> (u64, u64, u64) {
         }
         for item in &group.items {
             hash.value(item.index as u64);
-            if let Some(m) = s.meetings.get(item.index) {
-                hash.text(&m.id);
-                hash.text(&m.title);
+            match &item.kind {
+                ListKind::Meeting => {
+                    hash.value(1);
+                    if let Some(m) = s.meetings.get(item.index) {
+                        hash.text(&m.id);
+                        hash.text(&m.title);
+                    }
+                }
+                ListKind::Annotation {
+                    catalog_id,
+                    pictures,
+                } => {
+                    hash.value(2);
+                    hash.text(catalog_id);
+                    hash.value(u64::from(*pictures));
+                    if let Some(row) = s.note_catalog.rows.get(item.index) {
+                        hash.text(&row.title);
+                    }
+                }
             }
             hash.value(u64::from(item.hit.is_some()));
         }
@@ -734,7 +872,7 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         return short_recordings(s, p, narrow);
     }
     // Bare count `24`, or `shown of total` when filtered or searched (old: `24 meetings`).
-    let total = s.meetings.len();
+    let total = s.list_total_count();
     let shown = s.row_count();
     let filtered = s.filter != Filter::All
         || s.meetings_view != MeetingsView::All
@@ -800,10 +938,7 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                     move |s: &State, i| {
                         flat_item(s, i).map_or_else(
                             || format!("meeting-row-missing-{i}").into(),
-                            |(_, item, _, _)| {
-                                let id = &s.meetings[item.index].id;
-                                format!("meeting-row-{id}").into()
-                            },
+                            |(_, item, _, _)| item.outer_row_key(&s.meetings).into(),
                         )
                     },
                     move |s: &State, i| {
@@ -827,16 +962,23 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                         } else {
                             el().w(DAY_COL_W)
                         };
-                        let mut scratch = Vec::new();
-                        let body = home_row(
-                            s,
-                            &kit,
-                            item,
-                            position,
-                            (narrow, wide, stack_meta),
-                            p,
-                            &mut scratch,
-                        );
+                        let body = match item.kind {
+                            ListKind::Meeting => {
+                                let mut scratch = Vec::new();
+                                home_row(
+                                    s,
+                                    &kit,
+                                    item,
+                                    position,
+                                    (narrow, wide, stack_meta),
+                                    p,
+                                    &mut scratch,
+                                )
+                            }
+                            ListKind::Annotation { .. } => {
+                                annotation_row(s, item, position, (narrow, stack_meta), p)
+                            }
+                        };
                         row()
                             .w_full()
                             .items_start()
@@ -3303,5 +3445,307 @@ mod tests {
             last_top >= list_top && last_top + last_height <= ask_top + 1.0,
             "the last note row scrolls clear above the floating Ask bar"
         );
+    }
+
+    fn synthetic_capture(
+        id: &str,
+        title: &str,
+        at_ms: i64,
+        keyframes: usize,
+    ) -> core::annotations::Capture {
+        core::annotations::Capture {
+            folder: std::path::PathBuf::from(format!("synthetic/{id}.scrawl")),
+            data: core::annotations::Scrawl {
+                id: id.into(),
+                created_at_ms: at_ms,
+                target: core::annotations::Target {
+                    window_title: Some(title.into()),
+                    ..Default::default()
+                },
+                keyframes: (0..keyframes)
+                    .map(|i| core::annotations::Keyframe {
+                        index: i as u64,
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+        }
+    }
+
+    fn synthetic_notebook(
+        id: &str,
+        title: &str,
+        captures: usize,
+    ) -> core::annotations::notebook::Notebook {
+        let mut book = core::annotations::notebook::Notebook::new(title);
+        book.id = id.into();
+        for i in 0..captures {
+            book.captures.push(core::annotations::notebook::Reference {
+                key: format!("cap-{i}"),
+                folder: std::path::PathBuf::from(format!("synthetic/cap-{i}.scrawl")),
+                title: format!("Capture {i}"),
+            });
+        }
+        book
+    }
+
+    fn mixed_state() -> State {
+        let today = chrono::Local::now().date_naive();
+        let at_today = |h: u32, m: u32| {
+            today
+                .and_hms_opt(h, m, 0)
+                .unwrap()
+                .and_local_timezone(chrono::Local)
+                .single()
+                .unwrap()
+        };
+        let mut meeting = synthetic_meeting("m-1", "Alpha meeting");
+        meeting.started = Some(at_today(10, 0));
+        meeting.summary.people = vec!["Ada".into()];
+        let cap = synthetic_capture(
+            "cap-1",
+            "Beta capture",
+            at_today(11, 0).timestamp_millis(),
+            4,
+        );
+        let book_at_ms = at_today(9, 0).timestamp_nanos_opt().unwrap();
+        let book = synthetic_notebook(&format!("{book_at_ms}-1-1"), "Gamma notebook", 1);
+        let mut state = home_state(vec![meeting]);
+        state.config.features.annotations = true;
+        state.note_catalog = core::note_catalog::catalog(
+            &state.meetings,
+            std::slice::from_ref(&cap),
+            Ok(vec![book.clone()]),
+        );
+        state.note_catalog.rows.push(core::note_catalog::NoteRow {
+            id: "unknown:skip-me".into(),
+            note_type: core::note_catalog::NoteType::Annotation,
+            title: "Unsupported kind".into(),
+            at: Some(at_today(12, 0)),
+            minutes: None,
+            steps: None,
+            annotations: None,
+        });
+        state.note_catalog_sources.seed(vec![cap], vec![book]);
+        state.refresh_list();
+        state
+    }
+
+    #[test]
+    fn mixed_list_orders_three_kinds_and_omits_unknown_prefix() {
+        crate::test_paths::isolate();
+        let state = mixed_state();
+        assert_eq!(state.list_total_count(), 3);
+        let keys: Vec<String> = state
+            .groups
+            .iter()
+            .flat_map(|g| &g.items)
+            .map(|item| item.row_key(&state.meetings))
+            .collect();
+        assert_eq!(keys.len(), 3);
+        assert_eq!(keys[0], "note-capture:cap-1");
+        assert_eq!(keys[1], "meeting-m-1");
+        assert!(keys[2].starts_with("note-notebook:"));
+        assert_eq!(state.groups.len(), 1);
+    }
+
+    #[test]
+    fn mixed_rows_open_their_page_by_press_and_enter() {
+        crate::test_paths::isolate();
+        let mut rt = render_home(mixed_state(), 390.0);
+        settle(&mut rt);
+        tap(&mut rt, "note-capture:cap-1");
+        settle(&mut rt);
+        assert!(rt.state.annotations.open);
+        assert_eq!(
+            rt.state.annotations.selected.as_deref(),
+            Some(std::path::Path::new("synthetic/cap-1.scrawl"))
+        );
+
+        let book_id = rt
+            .state
+            .note_catalog
+            .rows
+            .iter()
+            .find(|r| r.id.starts_with("notebook:"))
+            .unwrap()
+            .id
+            .clone();
+        let book_key = format!("note-{book_id}");
+        let raw_book_id = book_id.strip_prefix("notebook:").unwrap().to_owned();
+        rt.update(|s, _| s.go_meetings());
+        settle(&mut rt);
+        rt.update(|s, tx| {
+            s.keyboard = true;
+            s.cursor = 2;
+            tx.focus(&book_key, true);
+        });
+        settle(&mut rt);
+        key(&mut rt, Key::Enter);
+        settle(&mut rt);
+        assert!(rt.state.annotations.open);
+        assert_eq!(
+            rt.state.annotations.notebooks.selected.as_deref(),
+            Some(raw_book_id.as_str())
+        );
+
+        rt.update(|s, _| s.go_meetings());
+        settle(&mut rt);
+        tap(&mut rt, "meeting-m-1");
+        settle(&mut rt);
+        assert_eq!(rt.state.selected.as_deref(), Some("m-1"));
+        assert!(!rt.state.annotations.open);
+    }
+
+    #[test]
+    fn mixed_list_filters_tabs_search_and_project() {
+        crate::test_paths::isolate();
+        let mut state = mixed_state();
+        state.config.features.projects = true;
+        state
+            .nav
+            .meeting_project
+            .insert("m-1".into(), "Atlas".into());
+
+        state.set_meetings_view(MeetingsView::Mine);
+        let mine_keys: Vec<String> = state
+            .groups
+            .iter()
+            .flat_map(|g| &g.items)
+            .map(|item| item.row_key(&state.meetings))
+            .collect();
+        assert!(mine_keys.iter().any(|k| k == "note-capture:cap-1"));
+        assert!(mine_keys.iter().any(|k| k.starts_with("note-notebook:")));
+        assert!(!mine_keys.iter().any(|k| k == "meeting-m-1"));
+
+        state.set_meetings_view(MeetingsView::WithOthers);
+        let others_keys: Vec<String> = state
+            .groups
+            .iter()
+            .flat_map(|g| &g.items)
+            .map(|item| item.row_key(&state.meetings))
+            .collect();
+        assert_eq!(others_keys, vec!["meeting-m-1".to_string()]);
+
+        state.set_meetings_view(MeetingsView::All);
+        state.search = TextEdit::new("Beta");
+        state.on_search_changed();
+        assert_eq!(state.row_count(), 1);
+        assert_eq!(
+            state.row_at(0).unwrap().row_key(&state.meetings),
+            "note-capture:cap-1"
+        );
+
+        state.search = TextEdit::new("");
+        state.set_filter(Filter::Project("Atlas".into()));
+        assert_eq!(state.row_count(), 1);
+        assert_eq!(
+            state.row_at(0).unwrap().row_key(&state.meetings),
+            "meeting-m-1"
+        );
+    }
+
+    #[test]
+    fn picture_count_labels_and_absence_on_zero_and_no_meeting_actions() {
+        crate::test_paths::isolate();
+        assert_eq!(picture_count_label(1), "1 picture");
+        assert_eq!(picture_count_label(4), "4 pictures");
+        let p = super::super::theme::palette(false);
+        assert!(picture_count(0, p).is_none());
+        assert!(picture_count(1, p).is_some());
+
+        let mut rt = render_home(mixed_state(), 1280.0);
+        settle(&mut rt);
+        let elements = rt.elements();
+        assert!(
+            elements
+                .iter()
+                .any(|e| e.label.as_deref() == Some("4 pictures"))
+        );
+        assert!(
+            elements
+                .iter()
+                .any(|e| e.label.as_deref() == Some("1 picture"))
+        );
+        assert!(!elements.iter().any(|e| {
+            e.key.as_deref().is_some_and(|k| {
+                k.contains("more-row-capture:") || k.contains("notes-list-action-capture:")
+            })
+        }));
+    }
+
+    #[test]
+    fn partial_catalog_failure_keeps_rows_and_shows_notice() {
+        crate::test_paths::isolate();
+        let mut state = mixed_state();
+        state.note_catalog.captures_unavailable = true;
+        state.note_catalog.notebooks_unavailable = true;
+        let mut rt = render_home(state, 1280.0);
+        settle(&mut rt);
+        assert!(rt.find("note-capture:cap-1").is_some());
+        assert!(rt.find("refresh-notice").is_some());
+    }
+
+    #[test]
+    fn two_thousand_mixed_rows_virtualize_and_render_at_390_and_1280_light_dark() {
+        crate::test_paths::isolate();
+        let mut meetings = Vec::with_capacity(1000);
+        let mut rows = Vec::with_capacity(1000);
+        let today = chrono::Local::now().date_naive();
+        for i in 0..1000 {
+            let mut m = synthetic_meeting(&format!("m-{i}"), &format!("Meeting {i}"));
+            m.started = today
+                .and_hms_opt(10, 0, 0)
+                .unwrap()
+                .and_local_timezone(chrono::Local)
+                .single();
+            meetings.push(m);
+            rows.push(core::note_catalog::NoteRow {
+                id: format!("capture:c-{i}"),
+                note_type: core::note_catalog::NoteType::Annotation,
+                title: format!("Capture {i}"),
+                at: today
+                    .and_hms_opt(11, 0, 0)
+                    .unwrap()
+                    .and_local_timezone(chrono::Local)
+                    .single(),
+                minutes: None,
+                steps: Some(2),
+                annotations: None,
+            });
+        }
+        for (width, dark) in [
+            (390.0, false),
+            (390.0, true),
+            (1280.0, false),
+            (1280.0, true),
+        ] {
+            let mut state = home_state(meetings.clone());
+            state.config.features.annotations = true;
+            state.theme_mode = if dark {
+                core::ThemeMode::Dark
+            } else {
+                core::ThemeMode::Light
+            };
+            state.note_catalog.rows = rows.clone();
+            state.refresh_list();
+            assert_eq!(state.row_count(), 2000);
+            let mut rt = render_home(state, width);
+            settle(&mut rt);
+            let rendered_rows = rt
+                .elements()
+                .iter()
+                .filter(|e| {
+                    e.key.as_deref().is_some_and(|k| {
+                        k.starts_with("meeting-row-") || k.starts_with("note-row-")
+                    })
+                })
+                .count();
+            assert!(
+                rendered_rows > 0 && rendered_rows < 200,
+                "got {rendered_rows}"
+            );
+        }
     }
 }
