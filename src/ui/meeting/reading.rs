@@ -16,6 +16,7 @@ const POINT_GAP: f32 = 9.0;
 #[derive(Default)]
 pub(crate) struct RailVisit {
     done_open: bool,
+    people_open: bool,
     memory_open: bool,
     kept: BTreeSet<usize>,
 }
@@ -33,6 +34,11 @@ pub fn return_key(origin: &str) -> String {
 pub fn menu_items(s: &State, m: &Meeting, menu: El, p: Palette) -> El {
     let id = m.id.clone();
     let has_transcript = !m.lines.is_empty();
+    let template = if s.meeting_ui.summary_template_is_standard(&m.id) {
+        "Standard"
+    } else {
+        "Your instructions"
+    };
     menu.child(
         widgets::menu_row("Copy transcript", p, None, None, None)
             .disabled(!has_transcript)
@@ -47,6 +53,17 @@ pub fn menu_items(s: &State, m: &Meeting, menu: El, p: Palette) -> El {
         );
         s.question.focused = true;
     }))
+    .child(widgets::menu_separator(p))
+    .child(
+        widgets::menu_row("Summary template", p, Some(template), None, None)
+            .key("meeting-menu-summary-template")
+            .on_press(|s: &mut State| {
+                s.more_menu = None;
+                s.open_hex();
+                s.hex.section = crate::ui::hex::Section::PromptLibrary;
+                crate::ui::scene_scroll(s, "agent-instructions");
+            }),
+    )
     .children(super::transcribe_again::menu_rows(s, m, p))
 }
 
@@ -73,7 +90,6 @@ fn notes_fact(s: &State, m: &Meeting, p: Palette) -> Option<El> {
     use core::{
         meeting_parts::Phase,
         notes::{JobState, Request},
-        recording_guard::Eligibility,
     };
 
     let session = if m.device.is_none() {
@@ -90,16 +106,6 @@ fn notes_fact(s: &State, m: &Meeting, p: Palette) -> Option<El> {
     {
         return None;
     }
-    let short = || {
-        let receipt = |id: &str| core::recording_guard::receipt(&s.store.root, id);
-        match receipt(&m.id) {
-            Eligibility::Short => true,
-            Eligibility::Unknown => session.as_ref().is_some_and(|session| {
-                matches!(session.parts.as_slice(), [part] if receipt(&part.id) == Eligibility::Short)
-            }),
-            _ => false,
-        }
-    };
     let phase = session.as_ref().and_then(|session| {
         if session.phase == Phase::Paused {
             explicit_phase(&s.store.root, &m.id).unwrap_or(Some(Phase::Paused))
@@ -118,12 +124,6 @@ fn notes_fact(s: &State, m: &Meeting, p: Palette) -> Option<El> {
             };
             (label, p.danger, p.ink)
         }
-        _ if m.device.is_none() && short() => ("Too short for notes", p.warn, p.ink),
-        _ if m.has_summary()
-            && summary_has_content(&m.summary, next_steps(s, m).next().is_some()) =>
-        {
-            ("Notes are ready", p.ok, p.ok)
-        }
         _ => return None,
     };
     let status = roles::Role {
@@ -141,29 +141,25 @@ fn notes_fact(s: &State, m: &Meeting, p: Palette) -> Option<El> {
 }
 
 fn meeting_facts(m: &Meeting, p: Palette) -> Option<El> {
-    let date = m.started.map(|d| d.format("%a %-d %b, %H:%M").to_string());
-    let duration = m.minutes.map(|n| format!("{n} min"));
-    let name = match (&date, &duration) {
-        (Some(date), Some(duration)) => format!("Date: {date}. Duration: {duration}"),
-        (Some(date), None) => format!("Date: {date}"),
-        (None, Some(duration)) => format!("Duration: {duration}"),
-        (None, None) => return None,
-    };
-    let item = |icon: &'static rune::Icon, key: &str, label: String| {
-        fact(icon, p)
-            .key(key)
-            .child(META.line(label, p.soft).a11y_hidden())
-    };
+    let date = m
+        .started
+        .map(|d| d.format("%a %-d %b, %H:%M").to_string())?;
+    let name = format!("Date: {date}");
     Some(
         row()
             .key("meeting-facts")
+            .min_h(Space::X20)
             .gap(14.0)
+            .items_center()
             .role("text")
             .label(name)
             .focusable(true)
             .focus_ring(2.0, 1.0, p.accent)
-            .children(date.map(|date| item(&icons::DIARY, "meeting-date", date)))
-            .children(duration.map(|duration| item(&icons::CLOCK, "meeting-duration", duration))),
+            .child(
+                fact(&icons::DIARY, p)
+                    .key("meeting-date")
+                    .child(META.line(date, p.soft).a11y_hidden()),
+            ),
     )
 }
 
@@ -338,22 +334,6 @@ pub(super) fn status_chip(
     )
 }
 
-fn people_fact(names: String, p: Palette) -> El {
-    fact(&icons::PEOPLE, p)
-        .key("meeting-people")
-        .role("text")
-        .label(format!("People: {names}"))
-        .focusable(true)
-        .focus_ring(2.0, 1.0, p.accent)
-        .child(
-            META.line(names.clone(), p.soft)
-                .a11y_hidden()
-                .help_when_truncated(names)
-                .shrink(),
-        )
-        .shrink()
-}
-
 fn header(
     s: &State,
     k: &Kit,
@@ -378,16 +358,6 @@ fn header(
         });
     let mut facts_items: Vec<_> = notes_fact(s, m, p).into_iter().collect();
     facts_items.extend(meeting_facts(m, p));
-    let mut people = Vec::new();
-    for name in &m.summary.people {
-        let name = name.trim();
-        if !name.is_empty() && !people.contains(&name) {
-            people.push(name);
-        }
-    }
-    if !people.is_empty() {
-        facts_items.push(people_fact(people.join(", "), p));
-    }
     facts_items.extend(project::reading_chip(s, k, &m.id, p, layer));
     facts_items.extend(super::transcribe_again::progress(s, m, p));
     note_frame::NoteFrame {
@@ -993,11 +963,23 @@ fn rail_list(
         .children(tasks.iter().map(|task| rail_task(s, task, width, p)))
 }
 
+fn meeting_people(m: &Meeting) -> Vec<&str> {
+    let mut people = Vec::new();
+    for name in &m.summary.people {
+        let name = name.trim();
+        if !name.is_empty() && !people.contains(&name) {
+            people.push(name);
+        }
+    }
+    people
+}
+
 struct RailContent<'a> {
     folded: Vec<Cow<'a, TaskItem>>,
     items: Vec<Cow<'a, TaskItem>>,
     task_notice: bool,
     questions: bool,
+    people: Vec<&'a str>,
     memory: usize,
     suggestion: bool,
 }
@@ -1009,6 +991,7 @@ impl RailContent<'_> {
             || self.task_notice
             || self.questions
             || self.suggestion
+            || !self.people.is_empty()
             || self.memory > 0
     }
 }
@@ -1023,6 +1006,7 @@ fn rail_content<'a>(s: &'a State, m: &'a Meeting) -> RailContent<'a> {
         items,
         task_notice: notes_status::tasks_notice_shown(s, m),
         questions: !m.summary.to_settle.is_empty(),
+        people: meeting_people(m),
         suggestion: speaker_names::hint(s, m).is_some(),
         memory: crate::ui::memory::settled::meeting_count(s, m),
     }
@@ -1036,6 +1020,7 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
         items,
         task_notice: notice,
         questions,
+        people,
         memory,
         ..
     } = rail_content(s, m);
@@ -1153,6 +1138,30 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
             .child(label.key("meeting-questions-heading"))
             .child(list)
     });
+    let people_card = (!people.is_empty()).then(|| {
+        let label = rail_label("People", Some(people.len()), Some(visit.people_open), p);
+        rail_section(4.0)
+            .key("meeting-people-card")
+            .child(
+                rail_disclosure(label, "People", visit.people_open, p, |s| {
+                    s.meeting_ui.rail.people_open ^= true
+                })
+                .key("meeting-people-toggle"),
+            )
+            .children(visit.people_open.then(|| {
+                col()
+                    .w_full()
+                    .gap(Space::X4)
+                    .key("meeting-people-list")
+                    .children(people.into_iter().enumerate().map(|(i, name)| {
+                        META.line(name, p.soft)
+                            .key(format!("meeting-person-{i}"))
+                            .help_when_truncated(name)
+                            .w_full()
+                            .shrink()
+                    }))
+            }))
+    });
     let memory_card = (memory > 0).then(|| {
         let label = rail_label("Memory", Some(memory), Some(visit.memory_open), p);
         rail_section(4.0)
@@ -1175,6 +1184,7 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
         .children(speaker_names::suggestion_chip(s, m, p))
         .children(questions_card)
         .children(show_tasks.then(|| tasks_section.child(task_body)))
+        .children(people_card)
         .children(memory_card);
     let id = m.id.clone();
     rail.on_key(move |s: &mut State, e, tx| {
@@ -2227,10 +2237,7 @@ mod tests {
             element(&rt, "meeting-next-step-title-1").text.as_deref(),
             Some("Bring maps")
         );
-        assert_eq!(
-            element(&rt, "meeting-notes-state-text").text.as_deref(),
-            Some("Notes are ready")
-        );
+        section_absent(&rt, "meeting-notes-state-text");
         isolated_process::acknowledge_pass();
     }
 
@@ -2395,9 +2402,7 @@ mod tests {
         let open = |rt: &mut Runtime<State>, id: &str| {
             press_visible(rt, &format!("meeting-{id}"));
             press_visible(rt, "notes-inspector-open");
-            let status = element(rt, "meeting-notes-state-text");
-            assert_eq!(status.text.as_deref(), Some("Notes are ready"));
-            assert!(status.rect[0] + status.rect[2] <= element(rt, "meeting-date").rect[0]);
+            section_absent(rt, "meeting-notes-state-text");
         };
         open(&mut rt, &questions_only);
         shown(&rt, "summary-open-question-0", "Who has it?");
@@ -2511,14 +2516,17 @@ mod tests {
             ),
             (
                 r#"{"state":"done","fallback":false,"tasks_failed":false}"#,
-                "Notes are ready",
-                true,
+                "",
+                false,
             ),
         ] {
             std::fs::write(jobs.join(format!("{id}.json")), record).unwrap();
             refresh(&mut rt);
             if facts_chip {
                 shown(&rt, "meeting-notes-state-text", expected);
+            } else if expected.is_empty() {
+                section_absent(&rt, "meeting-notes-state-text");
+                section_absent(&rt, "notes-state-banner");
             } else {
                 section_absent(&rt, "meeting-notes-state-text");
                 assert_one_header_status(&rt, expected);
@@ -3981,10 +3989,7 @@ mod tests {
         let mut rt = header_list(HEADER_VIEWPORTS[0], false, &[&missing, &paused], None);
         press_visible(&mut rt, &format!("meeting-{missing}"));
         press_visible(&mut rt, "notes-inspector-open");
-        assert_eq!(
-            element(&rt, "meeting-notes-state-text").text.as_deref(),
-            Some("Notes are ready")
-        );
+        section_absent(&rt, "meeting-notes-state-text");
         press_visible(&mut rt, "meeting-back");
         press_visible(&mut rt, &format!("meeting-{paused}"));
         press_visible(&mut rt, "notes-inspector-open");
@@ -4136,10 +4141,7 @@ mod tests {
             section_absent(&rt, "meeting-task-0");
             assert_eq!(text_under(&rt, "meeting-next-step-1"), ["Sam", replacement]);
             assert_eq!(text_under(&rt, "meeting-task-1")[0], replacement);
-            assert_eq!(
-                element(&rt, "meeting-notes-state-text").text.as_deref(),
-                Some("Notes are ready")
-            );
+            section_absent(&rt, "meeting-notes-state-text");
             section_absent(&rt, "meeting-empty-summary");
         }
         isolated_process::acknowledge_pass();
@@ -5136,5 +5138,280 @@ mod tests {
         assert!(preview.watching_id().is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn title_line_shows_only_date_and_project_and_keeps_running_failed_and_short_states() {
+        if reading_test_in_parent(
+            "title_line_shows_only_date_and_project_and_keeps_running_failed_and_short_states",
+        ) {
+            return;
+        }
+        let ready = header_fixture(981, false, true, Some("routed"));
+        let short_id = header_fixture(982, false, false, None);
+        let store = core::settle::Store::new(core::state_dir(), core::meetings_dir());
+        store
+            .publish_projects(
+                &ready,
+                "Library open house",
+                &serde_json::json!({
+                    "meeting_project": "Very long pilot rollout planning workspace name that must truncate on one line",
+                    "tasks": [],
+                }),
+            )
+            .unwrap();
+
+        let mut rt = header_list(HEADER_VIEWPORTS[0], false, &[&ready, &short_id], None);
+        rt.update(|s, _| {
+            s.config.features.projects = true;
+            s.refresh_areas();
+            while s.areas.refresh_pending {
+                let event = s.events_rx.recv().expect("task fixture worker completion");
+                s.apply_event(event);
+            }
+        });
+        settle_reading(&mut rt);
+        press_visible(&mut rt, &format!("meeting-{ready}"));
+        press_visible(&mut rt, "notes-inspector-open");
+        element(&rt, "meeting-date");
+        section_absent(&rt, "meeting-duration");
+        section_absent(&rt, "meeting-people");
+        section_absent(&rt, "meeting-notes-state-text");
+        let project_key = format!("meeting-project-{ready}");
+        element(&rt, &project_key);
+
+        rt.set_viewport((360.0, 600.0), 1.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let pane = element(&rt, "meeting-pane").rect;
+        let chip = element(&rt, &project_key).rect;
+        assert!(chip[0] + chip[2] <= pane[0] + pane[2]);
+        assert_eq!(chip[3], 20.0);
+
+        rt.update(|s, _| s.config.features.projects = false);
+        settle_reading(&mut rt);
+        element(&rt, "meeting-date");
+        section_absent(&rt, &project_key);
+
+        rt.update(|s, _| {
+            let job = serde_json::from_str(r#"{"state":"running"}"#).unwrap();
+            s.ai_notes.jobs.insert(ready.clone(), job);
+        });
+        settle_reading(&mut rt);
+        section_absent(&rt, "meeting-notes-state-text");
+        assert_one_header_status(&rt, "Writing notes");
+
+        rt.update(|s, _| {
+            let job = serde_json::from_str(r#"{"state":"backend_error","exit":1}"#).unwrap();
+            s.ai_notes.jobs.insert(ready.clone(), job);
+        });
+        settle_reading(&mut rt);
+        assert_eq!(
+            element(&rt, "meeting-notes-state-text").text.as_deref(),
+            Some("Notes failed")
+        );
+        element(&rt, "notes-state-retry");
+        element(&rt, "notes-error-details");
+
+        rt.update(|s, _| {
+            s.ai_notes.jobs.remove(&ready);
+            s.meeting_ui.custom = false;
+        });
+        press_visible(&mut rt, &format!("more-meeting-{ready}-button"));
+        assert!(
+            text_under(&rt, "meeting-menu-summary-template")
+                .iter()
+                .any(|t| t == "Standard")
+        );
+        press_visible(&mut rt, "meeting-menu-summary-template");
+        assert!(rt.state.hex_open);
+        assert_eq!(rt.state.hex.section, crate::ui::hex::Section::PromptLibrary);
+
+        let guard_dir = core::state_dir().join("local/recording-guard");
+        std::fs::create_dir_all(&guard_dir).unwrap();
+        std::fs::write(
+            guard_dir.join(format!("{short_id}.json")),
+            r#"{"short":true,"detected_at":null,"kept":false}"#,
+        )
+        .unwrap();
+        rt.update(|s, tx| {
+            s.hex_open = false;
+            s.select(&short_id, tx);
+        });
+        settle_reading(&mut rt);
+        section_absent(&rt, "meeting-notes-state-text");
+        assert!(
+            text_under(&rt, "notes-state-banner")
+                .iter()
+                .any(|t| t == "Too short for notes")
+        );
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn summary_template_label_respects_per_meeting_override() {
+        if reading_test_in_parent("summary_template_label_respects_per_meeting_override") {
+            return;
+        }
+        let overridden = header_fixture(985, false, true, Some("routed"));
+        let plain = header_fixture(986, false, true, Some("routed"));
+        let unknown = header_fixture(987, false, true, Some("routed"));
+        let root = core::state_dir();
+        let mut prefs = core::UiPrefs::load(&root);
+        prefs
+            .meeting_summary_templates
+            .insert(overridden.clone(), "standard".into());
+        prefs
+            .meeting_summary_templates
+            .insert(unknown.clone(), "unexpected".into());
+        prefs.save(&root).unwrap();
+
+        let mut rt = header_list(
+            HEADER_VIEWPORTS[0],
+            false,
+            &[&overridden, &plain, &unknown],
+            None,
+        );
+        rt.update(|s, _| s.meeting_ui.custom = true);
+
+        press_visible(&mut rt, &format!("meeting-{overridden}"));
+        press_visible(&mut rt, "notes-inspector-open");
+        press_visible(&mut rt, &format!("more-meeting-{overridden}-button"));
+        assert!(
+            text_under(&rt, "meeting-menu-summary-template")
+                .iter()
+                .any(|t| t == "Standard")
+        );
+        rt.update(|s, _| s.more_menu = None);
+        settle_reading(&mut rt);
+
+        press_visible(&mut rt, "meeting-back");
+        press_visible(&mut rt, &format!("meeting-{plain}"));
+        press_visible(&mut rt, "notes-inspector-open");
+        press_visible(&mut rt, &format!("more-meeting-{plain}-button"));
+        assert!(
+            text_under(&rt, "meeting-menu-summary-template")
+                .iter()
+                .any(|t| t == "Your instructions")
+        );
+        rt.update(|s, _| s.more_menu = None);
+        settle_reading(&mut rt);
+
+        press_visible(&mut rt, "meeting-back");
+        press_visible(&mut rt, &format!("meeting-{unknown}"));
+        press_visible(&mut rt, "notes-inspector-open");
+        press_visible(&mut rt, &format!("more-meeting-{unknown}-button"));
+        assert!(
+            text_under(&rt, "meeting-menu-summary-template")
+                .iter()
+                .any(|t| t == "Your instructions")
+        );
+        rt.update(|s, _| s.more_menu = None);
+        settle_reading(&mut rt);
+
+        let mut prefs = core::UiPrefs::load(&rt.state.store.root);
+        prefs
+            .meeting_summary_templates
+            .insert(unknown.clone(), "standard".into());
+        prefs.save(&rt.state.store.root).unwrap();
+        press_visible(&mut rt, &format!("more-meeting-{unknown}-button"));
+        assert!(
+            text_under(&rt, "meeting-menu-summary-template")
+                .iter()
+                .any(|t| t == "Standard")
+        );
+        rt.update(|s, _| s.more_menu = None);
+        settle_reading(&mut rt);
+
+        let mut prefs = core::UiPrefs::load(&rt.state.store.root);
+        prefs.meeting_summary_templates.remove(&unknown);
+        prefs.save(&rt.state.store.root).unwrap();
+        press_visible(&mut rt, &format!("more-meeting-{unknown}-button"));
+        assert!(
+            text_under(&rt, "meeting-menu-summary-template")
+                .iter()
+                .any(|t| t == "Your instructions")
+        );
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn rail_people_section_deduplicates_toggles_and_truncates_narrow() {
+        const LONG_PERSON: &str =
+            "Priya Subramanian, Regional Operations and Pilot Rollout Coordinator for South Asia";
+        if reading_test_in_parent("rail_people_section_deduplicates_toggles_and_truncates_narrow") {
+            return;
+        }
+        let with_people = header_fixture(983, false, false, None);
+        let without_people = header_fixture(984, false, true, Some("routed"));
+        let summary = serde_json::json!({
+            "title": "Library open house",
+            "context": ["Plan the open house."],
+            "people": ["  Sam  ", "", "Sam", "   ", "Ravi", LONG_PERSON, "Ravi"],
+            "to_settle": [{"question": "Who opens up?"}],
+            "todo": [{"owner": "Sam", "task": "Send the map"}],
+        });
+        std::fs::write(
+            core::meetings_dir()
+                .join(&with_people)
+                .join("english-summary.json"),
+            summary.to_string(),
+        )
+        .unwrap();
+
+        let mut rt = header_list(
+            HEADER_VIEWPORTS[0],
+            false,
+            &[&with_people, &without_people],
+            None,
+        );
+        press_visible(&mut rt, &format!("meeting-{without_people}"));
+        press_visible(&mut rt, "notes-inspector-open");
+        section_absent(&rt, "meeting-people-card");
+        section_absent(&rt, "meeting-people-toggle");
+
+        press_visible(&mut rt, "meeting-back");
+        press_visible(&mut rt, &format!("meeting-{with_people}"));
+        press_visible(&mut rt, "notes-inspector-open");
+        let toggle = element(&rt, "meeting-people-toggle");
+        assert_eq!(toggle.label.as_deref(), Some("People"));
+        assert_eq!(toggle.expanded, Some(false));
+        assert!(element(&rt, "meeting-task-count").rect[1] < toggle.rect[1]);
+        assert_eq!(text_under(&rt, "meeting-people-toggle"), ["People", "3"]);
+        section_absent(&rt, "meeting-people-list");
+
+        press_visible(&mut rt, "meeting-people-toggle");
+        assert_eq!(element(&rt, "meeting-people-toggle").expanded, Some(true));
+        assert_eq!(
+            text_under(&rt, "meeting-people-list"),
+            ["Sam", "Ravi", LONG_PERSON]
+        );
+
+        press_visible(&mut rt, "meeting-people-toggle");
+        assert_eq!(element(&rt, "meeting-people-toggle").expanded, Some(false));
+        section_absent(&rt, "meeting-people-list");
+
+        section_focus(&mut rt, "meeting-people-toggle");
+        section_key(&mut rt, Key::Enter);
+        assert_eq!(element(&rt, "meeting-people-toggle").expanded, Some(true));
+        assert_eq!(
+            text_under(&rt, "meeting-people-list"),
+            ["Sam", "Ravi", LONG_PERSON]
+        );
+
+        rt.set_viewport((360.0, 600.0), 1.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let pane = element(&rt, "meeting-pane").rect;
+        let person = element(&rt, "meeting-person-2");
+        assert!(person.rect[0] + person.rect[2] <= pane[0] + pane[2]);
+        assert_eq!(person.rect[3], 16.0);
+        assert_eq!(person.help.as_deref(), Some(LONG_PERSON));
+
+        section_focus(&mut rt, "meeting-people-toggle");
+        section_key(&mut rt, Key::Enter);
+        assert_eq!(element(&rt, "meeting-people-toggle").expanded, Some(false));
+        section_absent(&rt, "meeting-people-list");
+        isolated_process::acknowledge_pass();
     }
 }
