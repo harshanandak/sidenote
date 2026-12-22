@@ -505,7 +505,7 @@ fn short_override_restores_prior_job_when_keep_in_fails() {
         .join("local/recording-guard")
         .join(format!("{ID}.json"));
     fs::create_dir_all(guard_path.parent().unwrap()).unwrap();
-    fs::write(&guard_path, b"{").unwrap();
+    fs::write(&guard_path, b"invalid").unwrap();
 
     let error = queue::enqueue_short(&root.0, ID, &settings).unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
@@ -526,7 +526,7 @@ fn short_override_removes_new_job_when_keep_in_fails_without_prior_row() {
         .join("local/recording-guard")
         .join(format!("{ID}.json"));
     fs::create_dir_all(guard_path.parent().unwrap()).unwrap();
-    fs::write(&guard_path, b"{").unwrap();
+    fs::write(&guard_path, b"invalid").unwrap();
 
     let error = queue::enqueue_short(&root.0, ID, &settings).unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
