@@ -1,0 +1,545 @@
+use super::{
+    El, Kit, Palette, State, TextEdit, TextInput, appearance, col, roles, row, row_field_kit,
+};
+use crate::ui::cards::panel;
+use crate::ui::kit::tokens::{Size, Space};
+use crate::ui::theme::{
+    ColourGroup, ColourToken, MIN_READABLE_ACCENT_CONTRAST, accent_color, format_hex_accent,
+    palette_for, parse_hex_accent, text_contrast_ratio,
+};
+use crate::ui::widgets::{ButtonRole, button};
+use rune::{Key, Mods, el};
+
+const TWO_COL_AT: f32 = 560.0;
+const HEX_INPUT_W: f32 = 112.0;
+
+fn editing_dark(s: &State, system_dark: bool) -> bool {
+    s.hex
+        .shell
+        .appearance
+        .editing_dark
+        .unwrap_or_else(|| s.theme_mode.is_dark(system_dark))
+}
+
+fn is_text_contrast_token(token: ColourToken) -> bool {
+    matches!(token.group(), ColourGroup::Text | ColourGroup::Status)
+        || matches!(token, ColourToken::Accent | ColourToken::Link)
+}
+
+fn select_mode(s: &mut State, dark: bool) {
+    let ui = &mut s.hex.shell.appearance;
+    ui.editing_dark = Some(dark);
+    ui.token_error = false;
+    let selected = ui.selected_token;
+    if let Some(token) = selected {
+        let hex = format_hex_accent(appearance::current_token_rgb(s, dark, token));
+        s.hex.shell.appearance.token_input = TextEdit::new(&hex);
+    }
+}
+
+fn toggle_token(s: &mut State, dark: bool, token: ColourToken) {
+    let ui = &mut s.hex.shell.appearance;
+    ui.token_error = false;
+    if ui.selected_token == Some(token) {
+        ui.selected_token = None;
+        return;
+    }
+    ui.selected_token = Some(token);
+    let hex = format_hex_accent(appearance::current_token_rgb(s, dark, token));
+    s.hex.shell.appearance.token_input = TextEdit::new(&hex);
+}
+
+fn apply_token_input(s: &mut State, system_dark: bool) {
+    let dark = editing_dark(s, system_dark);
+    let Some(token) = s.hex.shell.appearance.selected_token else {
+        return;
+    };
+    let text = s.hex.shell.appearance.token_input.text.clone();
+    let Some(rgb) = parse_hex_accent(&text) else {
+        s.hex.shell.appearance.token_error = true;
+        return;
+    };
+    s.hex.shell.appearance.token_error = false;
+    appearance::set_token_colour(s, dark, token, rgb);
+}
+
+fn base_rgb_for(s: &State, dark: bool, token: ColourToken) -> [u8; 3] {
+    let base_page = palette_for(dark, s.light_theme, s.dark_theme);
+    let base_side =
+        crate::ui::theme::sidebar_palette_for(dark, s.light_theme, s.dark_theme, base_page);
+    crate::ui::theme::token_rgb(token, base_page, base_side)
+}
+
+pub(super) fn tab(s: &State, k: &Kit, p: Palette, system_dark: bool) -> El {
+    let ui = &s.hex.shell.appearance;
+    let dark = editing_dark(s, system_dark);
+    let has_my = appearance::has_my_theme(s, dark);
+    let any_changed = ColourToken::ALL
+        .iter()
+        .any(|&token| appearance::token_is_changed(s, dark, token));
+    let heading_title = if has_my {
+        "My theme"
+    } else {
+        appearance::base_label(s, dark)
+    };
+    let heading_sub = if has_my {
+        format!("from {}", appearance::base_label(s, dark))
+    } else {
+        "Built-in theme. First change makes My theme.".into()
+    };
+    let mode_switch = row()
+        .key("colour-mode-toggle")
+        .role("radiogroup")
+        .label("Editing light or dark colours")
+        .items_center()
+        .gap(Space::X4)
+        .children(
+            [
+                (false, "Light", "colour-mode-light"),
+                (true, "Dark", "colour-mode-dark"),
+            ]
+            .into_iter()
+            .map(|(is_dark, label, key)| {
+                let role = if dark == is_dark {
+                    ButtonRole::Secondary
+                } else {
+                    ButtonRole::Ghost
+                };
+                button(label, key, role, p).on_press(move |s: &mut State| select_mode(s, is_dark))
+            }),
+        );
+    let header = row()
+        .key("colours-header")
+        .w_full()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(Space::X12)
+        .mt(Space::X16)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(Space::X0)
+                .gap(Space::X2)
+                .child(roles::CONTROL.bold().line(heading_title, p.ink))
+                .child(roles::SMALL.wrap(heading_sub, p.soft)),
+        )
+        .child(
+            row()
+                .items_center()
+                .gap(Space::X8)
+                .child(mode_switch)
+                .children((has_my || any_changed).then(|| {
+                    button("Reset all", "colours-reset-all", ButtonRole::Ghost, p).on_press(
+                        move |s: &mut State| {
+                            appearance::reset_all_colours(s, editing_dark(s, system_dark));
+                        },
+                    )
+                })),
+        );
+    let width = rune::memo::layout_with("colours-grid", |rect| rect[2]).unwrap_or(560.0);
+    let left = col()
+        .w_full()
+        .min_w(Space::X0)
+        .gap(Space::X16)
+        .child(group_card(s, p, dark, ColourGroup::Page))
+        .child(group_card(s, p, dark, ColourGroup::Text));
+    let right = col()
+        .w_full()
+        .min_w(Space::X0)
+        .gap(Space::X16)
+        .child(group_card(s, p, dark, ColourGroup::Accent))
+        .child(group_card(s, p, dark, ColourGroup::Sidebar))
+        .child(group_card(s, p, dark, ColourGroup::Status));
+    let grid = if width >= TWO_COL_AT {
+        row()
+            .key("colours-grid")
+            .w_full()
+            .min_w(Space::X0)
+            .equal_columns(2)
+            .gap(Space::X16)
+            .child(left)
+            .child(right)
+    } else {
+        col()
+            .key("colours-grid")
+            .w_full()
+            .min_w(Space::X0)
+            .gap(Space::X16)
+            .child(left)
+            .child(right)
+    };
+    col()
+        .key("sidenote-colours-tab")
+        .w_full()
+        .min_w(Space::X0)
+        .gap(Space::X16)
+        .child(header)
+        .child(grid)
+        .children(
+            ui.selected_token
+                .map(|token| picker_panel(s, k, p, dark, token, system_dark)),
+        )
+}
+
+fn group_card(s: &State, p: Palette, dark: bool, group: ColourGroup) -> El {
+    let tokens = ColourToken::ALL
+        .into_iter()
+        .filter(|token| token.group() == group)
+        .enumerate();
+    let card = panel(p)
+        .w_full()
+        .children(tokens.map(|(idx, token)| token_row(s, p, dark, token, idx > 0)));
+    col()
+        .w_full()
+        .min_w(Space::X0)
+        .gap(Space::X6)
+        .child(
+            roles::CONTROL
+                .bold()
+                .line(group.title(), p.soft)
+                .ml(Space::X4),
+        )
+        .child(card)
+}
+
+fn token_row(s: &State, p: Palette, dark: bool, token: ColourToken, bordered: bool) -> El {
+    let ui = &s.hex.shell.appearance;
+    let rgb = appearance::current_token_rgb(s, dark, token);
+    let hex = format_hex_accent(rgb);
+    let changed = appearance::token_is_changed(s, dark, token);
+    let selected = ui.selected_token == Some(token);
+    let row_key = format!("colour-row-{}", token.id());
+    let a11y_label = if changed {
+        format!("{} {}, changed", token.label(), hex)
+    } else {
+        format!("{} {}", token.label(), hex)
+    };
+    let swatch = el()
+        .w(Space::X20)
+        .h(Space::X20)
+        .radius(Space::X6)
+        .fill(accent_color(rgb))
+        .border(Space::X1, p.line)
+        .a11y_hidden();
+    let dot = changed.then(|| {
+        el().key(format!("colour-dot-{}", token.id()))
+            .w(Space::X6)
+            .h(Space::X6)
+            .radius(Space::X6)
+            .fill(p.button_fill)
+            .a11y_hidden()
+    });
+    let mut item = row()
+        .key(row_key)
+        .role("button")
+        .label(a11y_label)
+        .focusable(true)
+        .focus_ring(Space::X2, Space::X1, p.accent)
+        .cursor(rune::Cursor::Pointer)
+        .w_full()
+        .min_w(Space::X0)
+        .items_center()
+        .justify_between()
+        .gap(Space::X8)
+        .px(Space::X12)
+        .py(Space::X8)
+        .fill(if selected { p.sel } else { p.card })
+        .on_press(move |s: &mut State| toggle_token(s, dark, token))
+        .on_key(move |s, event, tx| {
+            if event.key != Key::Enter || event.mods != Mods::default() {
+                return false;
+            }
+            if !tx.key_repeat() {
+                toggle_token(s, dark, token);
+            }
+            true
+        })
+        .child(
+            row()
+                .grow(1.0)
+                .min_w(Space::X0)
+                .items_center()
+                .gap(Space::X8)
+                .child(swatch)
+                .child(roles::CONTROL.line(token.label(), p.ink).a11y_hidden())
+                .children(dot),
+        )
+        .child(
+            row()
+                .items_center()
+                .gap(Space::X8)
+                .child(roles::SMALL.line(&hex, p.soft).a11y_hidden())
+                .children(changed.then(|| {
+                    button(
+                        "Reset",
+                        &format!("colour-reset-{}", token.id()),
+                        ButtonRole::Ghost,
+                        p,
+                    )
+                    .on_press(move |s: &mut State| {
+                        appearance::reset_token_colour(s, dark, token);
+                    })
+                })),
+        );
+    if bordered {
+        item = item.border_sides([1.0, 0.0, 0.0, 0.0], p.line);
+    }
+    item
+}
+
+fn picker_panel(
+    s: &State,
+    k: &Kit,
+    p: Palette,
+    dark: bool,
+    token: ColourToken,
+    system_dark: bool,
+) -> El {
+    let ui = &s.hex.shell.appearance;
+    let rgb = appearance::current_token_rgb(s, dark, token);
+    let hex = format_hex_accent(rgb);
+    let changed = appearance::token_is_changed(s, dark, token);
+    let base_hex = format_hex_accent(base_rgb_for(s, dark, token));
+    let page_bg = accent_color(appearance::current_token_rgb(s, dark, ColourToken::Bg));
+    let ratio = text_contrast_ratio(rgb, page_bg);
+    let show_contrast = is_text_contrast_token(token);
+    let low_contrast = show_contrast && ratio < MIN_READABLE_ACCENT_CONTRAST;
+    let swatch = el()
+        .key("colour-picker-swatch")
+        .w(Space::X20)
+        .h(Space::X20)
+        .radius(Space::X6)
+        .fill(accent_color(rgb))
+        .border(Space::X1, p.line)
+        .a11y_hidden();
+    let input = TextInput::new(&ui.token_input)
+        .height(Size::CONTROL)
+        .label(format!("{} colour code", token.label()))
+        .placeholder(&hex)
+        .on_edit(|s: &mut State| &mut s.hex.shell.appearance.token_input)
+        .on_submit(move |s: &mut State, _| apply_token_input(s, system_dark))
+        .build(&row_field_kit(k, p))
+        .key("colour-picker-input")
+        .w(HEX_INPUT_W);
+    panel(p)
+        .key("colour-picker")
+        .w_full()
+        .min_w(Space::X0)
+        .px(Space::X14)
+        .py(Space::X12)
+        .child(
+            col()
+                .w_full()
+                .min_w(Space::X0)
+                .gap(Space::X8)
+                .child(
+                    row()
+                        .w_full()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(Space::X12)
+                        .child(
+                            row()
+                                .items_center()
+                                .gap(Space::X8)
+                                .child(swatch)
+                                .child(roles::CONTROL.bold().line(token.label(), p.ink))
+                                .child(
+                                    roles::SMALL
+                                        .line(token.picker_name(), p.soft)
+                                        .key("colour-picker-name"),
+                                ),
+                        )
+                        .child(
+                            row()
+                                .items_center()
+                                .gap(Space::X8)
+                                .child(input)
+                                .child(
+                                    button(
+                                        "Apply",
+                                        "colour-picker-apply",
+                                        ButtonRole::Secondary,
+                                        p,
+                                    )
+                                    .on_press(
+                                        move |s: &mut State| {
+                                            apply_token_input(s, system_dark);
+                                        },
+                                    ),
+                                )
+                                .children(changed.then(|| {
+                                    button(
+                                        format!("Back to {base_hex}"),
+                                        "colour-picker-reset",
+                                        ButtonRole::Ghost,
+                                        p,
+                                    )
+                                    .on_press(
+                                        move |s: &mut State| {
+                                            appearance::reset_token_colour(s, dark, token);
+                                        },
+                                    )
+                                })),
+                        ),
+                )
+                .children(ui.token_error.then(|| {
+                    roles::SMALL
+                        .wrap("Use six hex digits, like #5B7F3A.", p.warn)
+                        .key("colour-picker-error")
+                        .role("alert")
+                }))
+                .children(low_contrast.then(|| {
+                    roles::SMALL
+                        .wrap(
+                            "This colour is hard to read on this page (below 4.5:1).",
+                            p.warn,
+                        )
+                        .key("colour-picker-contrast-warning")
+                        .role("status")
+                }))
+                .children((show_contrast && !low_contrast).then(|| {
+                    roles::SMALL
+                        .wrap(format!("Easy to read, {ratio:.1} to 1."), p.soft)
+                        .key("colour-picker-contrast-ok")
+                        .role("status")
+                })),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::page_palette;
+    use crate::ui::theme::{palette_for, sidebar_palette_for};
+    use rune::KeyEvent;
+    use sidenote::core::{DarkTheme, LightTheme, ThemeMode, UiPrefs};
+
+    fn test_state() -> (tempfile::TempDir, State) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = sidenote::core::StateStore::new(dir.path().to_path_buf());
+        let mut s = State::new_in(Some(store), false);
+        s.theme_mode = ThemeMode::Light;
+        s.light_theme = LightTheme::Olive;
+        s.dark_theme = DarkTheme::OliveCharcoal;
+        appearance::load(&mut s);
+        (dir, s)
+    }
+
+    #[test]
+    fn colours_tab_changes_page_and_sidebar_keeps_modes_apart_and_survives_restart() {
+        let (dir, mut s) = test_state();
+        let base_page = palette_for(false, LightTheme::Olive, DarkTheme::OliveCharcoal);
+        let base_side = sidebar_palette_for(
+            false,
+            LightTheme::Olive,
+            DarkTheme::OliveCharcoal,
+            base_page,
+        );
+
+        toggle_token(&mut s, false, ColourToken::Bg);
+        assert_eq!(s.hex.shell.appearance.selected_token, Some(ColourToken::Bg));
+        s.hex.shell.appearance.token_input = TextEdit::new("#eef2e4");
+        apply_token_input(&mut s, false);
+        assert_eq!(page_palette(&s, false).bg, accent_color([0xee, 0xf2, 0xe4]));
+        assert_eq!(
+            page_palette(&s, true).bg,
+            palette_for(true, LightTheme::Olive, DarkTheme::OliveCharcoal).bg
+        );
+        assert_eq!(
+            palette_for(false, LightTheme::Olive, DarkTheme::OliveCharcoal).bg,
+            base_page.bg
+        );
+
+        select_mode(&mut s, true);
+        toggle_token(&mut s, true, ColourToken::SideBg);
+        s.hex.shell.appearance.token_input = TextEdit::new("#182030");
+        apply_token_input(&mut s, false);
+        let dark_page = page_palette(&s, true);
+        let dark_side = crate::ui::sidebar_palette_for_state(&s, true, dark_page);
+        assert_eq!(dark_side.side, accent_color([0x18, 0x20, 0x30]));
+        let light_page = page_palette(&s, false);
+        let light_side = crate::ui::sidebar_palette_for_state(&s, false, light_page);
+        assert_eq!(light_side.side, base_side.side);
+
+        let rebuilt = State::new_in(
+            Some(sidenote::core::StateStore::new(dir.path().to_path_buf())),
+            false,
+        );
+        assert_eq!(
+            page_palette(&rebuilt, false).bg,
+            accent_color([0xee, 0xf2, 0xe4])
+        );
+        let rebuilt_dark_page = page_palette(&rebuilt, true);
+        let rebuilt_dark_side =
+            crate::ui::sidebar_palette_for_state(&rebuilt, true, rebuilt_dark_page);
+        assert_eq!(rebuilt_dark_side.side, accent_color([0x18, 0x20, 0x30]));
+    }
+
+    #[test]
+    fn bad_code_changes_nothing_and_ctrl_z_respects_focused_picker_input() {
+        let (dir, mut s) = test_state();
+        let before = UiPrefs::load(dir.path());
+        toggle_token(&mut s, false, ColourToken::Ink);
+        s.hex.shell.appearance.token_input = TextEdit::new("not-a-hex");
+        apply_token_input(&mut s, false);
+        assert!(s.hex.shell.appearance.token_error);
+        assert_eq!(UiPrefs::load(dir.path()), before);
+
+        s.hex.shell.appearance.token_input = TextEdit::new("#112233");
+        apply_token_input(&mut s, false);
+        assert!(!s.hex.shell.appearance.token_error);
+        assert!(appearance::token_is_changed(&s, false, ColourToken::Ink));
+
+        let ctrl_z = KeyEvent {
+            key: Key::Text("z".into()),
+            mods: Mods {
+                ctrl: true,
+                ..Default::default()
+            },
+        };
+        s.hex.shell.appearance.token_input.focused = true;
+        let tx = crate::ui::Tx::default();
+        assert!(!appearance::on_key(&mut s, &ctrl_z, &tx));
+        assert!(appearance::token_is_changed(&s, false, ColourToken::Ink));
+
+        s.hex.shell.appearance.token_input.focused = false;
+        assert!(appearance::on_key(&mut s, &ctrl_z, &tx));
+        assert!(!appearance::token_is_changed(&s, false, ColourToken::Ink));
+    }
+
+    #[test]
+    fn contrast_warning_and_reset_one_and_reset_all_work_with_undo() {
+        let (_dir, mut s) = test_state();
+        let page_bg = page_palette(&s, false).bg;
+        assert!(text_contrast_ratio([245, 245, 235], page_bg) < MIN_READABLE_ACCENT_CONTRAST);
+        assert!(text_contrast_ratio([31, 33, 24], page_bg) >= MIN_READABLE_ACCENT_CONTRAST);
+
+        assert!(appearance::set_token_colour(
+            &mut s,
+            false,
+            ColourToken::Ink,
+            [245, 245, 235]
+        ));
+        assert!(appearance::set_token_colour(
+            &mut s,
+            false,
+            ColourToken::Ok,
+            [20, 120, 160]
+        ));
+        assert!(appearance::reset_token_colour(
+            &mut s,
+            false,
+            ColourToken::Ink
+        ));
+        assert!(!appearance::token_is_changed(&s, false, ColourToken::Ink));
+        assert!(appearance::token_is_changed(&s, false, ColourToken::Ok));
+
+        assert!(appearance::reset_all_colours(&mut s, false));
+        assert!(!appearance::token_is_changed(&s, false, ColourToken::Ok));
+        assert!(appearance::undo(&mut s));
+        assert!(appearance::token_is_changed(&s, false, ColourToken::Ok));
+    }
+}

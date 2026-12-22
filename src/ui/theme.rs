@@ -772,7 +772,6 @@ fn component_sidebar_palette(sidebar: SurfaceTokens, page: Palette) -> Palette {
 
 pub const MIN_READABLE_ACCENT_CONTRAST: f32 = 4.5;
 
-#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ColourGroup {
     Page,
@@ -780,6 +779,26 @@ pub enum ColourGroup {
     Accent,
     Sidebar,
     Status,
+}
+
+impl ColourGroup {
+    pub const ALL: [Self; 5] = [
+        Self::Page,
+        Self::Text,
+        Self::Accent,
+        Self::Sidebar,
+        Self::Status,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Page => "Page",
+            Self::Text => "Text",
+            Self::Accent => "Accent",
+            Self::Sidebar => "Sidebar",
+            Self::Status => "Status",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -830,7 +849,6 @@ const TOKEN_INFO: [(ColourToken, &str, &str); 20] = [
 ];
 
 impl ColourToken {
-    #[cfg(test)]
     pub const ALL: [Self; 20] = [
         Self::Bg,
         Self::Card,
@@ -870,7 +888,6 @@ impl ColourToken {
             .expect("every ColourToken has a label")
     }
 
-    #[cfg(test)]
     pub fn picker_name(self) -> &'static str {
         match self {
             Self::Bg => "bg",
@@ -896,7 +913,6 @@ impl ColourToken {
         }
     }
 
-    #[cfg(test)]
     pub fn group(self) -> ColourGroup {
         match self {
             Self::Bg | Self::Card | Self::Raised | Self::Chip | Self::Sel | Self::Line => {
@@ -1168,6 +1184,7 @@ pub fn sidebar_palette_for_overrides(
     component_sidebar_palette(tokens.sidebar, page)
 }
 
+#[cfg(test)]
 pub fn apply_accent(palette: Palette, rgb: [u8; 3]) -> Palette {
     let accent = accent_color(rgb);
     let ink = if contrast_ratio(Color::BLACK, accent) >= contrast_ratio(Color::WHITE, accent) {
@@ -1187,6 +1204,7 @@ pub fn apply_accent(palette: Palette, rgb: [u8; 3]) -> Palette {
     }
 }
 
+#[cfg(test)]
 pub fn palette_for_custom(
     dark: bool,
     light_theme: LightTheme,
@@ -1196,23 +1214,6 @@ pub fn palette_for_custom(
     let base = palette_for(dark, light_theme, dark_theme);
     match custom_accent {
         Some(rgb) => apply_accent(base, rgb),
-        None => base,
-    }
-}
-
-pub fn sidebar_palette_for_custom(
-    dark: bool,
-    light_theme: LightTheme,
-    dark_theme: DarkTheme,
-    custom_accent: Option<[u8; 3]>,
-    page: Palette,
-) -> Palette {
-    let base = sidebar_palette_for(dark, light_theme, dark_theme, page);
-    match custom_accent {
-        Some(rgb) => Palette {
-            logo_accent: accent_color(rgb),
-            ..base
-        },
         None => base,
     }
 }

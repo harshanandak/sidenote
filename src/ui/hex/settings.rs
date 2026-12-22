@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 
 mod agents;
 mod appearance;
+mod colours;
 mod engine;
 #[cfg(windows)]
 mod host;
@@ -156,6 +157,7 @@ impl Page {
             Self::Meetings => &["Summaries", "Daily check"],
             Self::Hex => &["Engine", "Microphone", "Call apps", "Meeting recording"],
             Self::Helpers => &["Agents", "Speech model"],
+            Self::Appearance => &["Theme", "Colours"],
             _ => &[],
         }
     }
@@ -3293,6 +3295,9 @@ fn body(
                     p,
                 )
             })),
+        (Page::Appearance, 1) => col()
+            .w_full()
+            .child(colours::tab(s, k, p, system_dark)),
         (Page::Appearance, _) => col()
             .w_full()
             .child(appearance::mode_picker(s, k, p, system_dark))
@@ -5457,6 +5462,60 @@ pub(in crate::ui) mod tests {
             }
         }
         isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn colours_tab_lays_out_at_390_and_1280_in_light_and_dark_with_dot_label() {
+        for (width, height) in [(390.0, 900.0), (1280.0, 900.0)] {
+            for dark in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let mut rt = appearance_runtime(dir.path(), (width, height));
+                rt.state.theme_mode = if dark {
+                    sidenote::core::ThemeMode::Dark
+                } else {
+                    sidenote::core::ThemeMode::Light
+                };
+                assert!(appearance::set_token_colour(
+                    &mut rt.state,
+                    dark,
+                    crate::ui::theme::ColourToken::Accent,
+                    [47, 100, 128],
+                ));
+                rt.state.hex.shell.appearance.selected_token =
+                    Some(crate::ui::theme::ColourToken::Accent);
+                rt.state.hex.shell.appearance.token_input = TextEdit::new("#2f6480");
+                tap_appearance(&mut rt, "settings-tab-1");
+                assert_eq!(active(&rt.state), (Page::Appearance, 1));
+                let elements = rt.elements();
+                let find = |key: &str| {
+                    elements
+                        .iter()
+                        .find(|item| item.key.as_deref() == Some(key))
+                        .unwrap_or_else(|| panic!("missing {key} at {width} dark={dark}"))
+                };
+                let tab = find("sidenote-colours-tab");
+                assert!(
+                    tab.rect[0] + tab.rect[2] <= width + 1.0,
+                    "overflow at {width} dark={dark}: {:?}",
+                    tab.rect
+                );
+                assert!(find("colour-dot-accent").rect[2] > 0.0);
+                let row = find("colour-row-accent");
+                assert!(
+                    row.label
+                        .as_deref()
+                        .is_some_and(|label| label.contains("changed")),
+                    "missing changed label at {width} dark={dark}: {:?}",
+                    row.label
+                );
+                let picker = find("colour-picker");
+                assert!(
+                    picker.rect[0] + picker.rect[2] <= width + 1.0,
+                    "picker overflow at {width} dark={dark}: {:?}",
+                    picker.rect
+                );
+            }
+        }
     }
 
     #[test]
