@@ -683,10 +683,6 @@ fn person_company_parts<'a>(s: &'a State, person: &'a Person) -> Option<(&'a str
     legacy_company(s, person).map(|c| company_parts(s, c))
 }
 
-fn explicitly_unlinked(s: &State, person: &Person) -> bool {
-    super::companies::company_link(s, &person.name) == core::people::ResolvedName::Value(None)
-}
-
 fn legacy_company<'a>(s: &'a State, person: &'a Person) -> Option<&'a core::companies::Company> {
     let fallback = || {
         person
@@ -2047,7 +2043,10 @@ mod tests {
             .iter()
             .find(|person| person.name == "Avery Reed")
             .unwrap();
-        assert!(!explicitly_unlinked(s, person));
+        assert_ne!(
+            super::super::companies::company_link(s, &person.name),
+            core::people::ResolvedName::Value(None)
+        );
         assert_eq!(linked_id(s, person), None);
         assert_eq!(legacy_company(s, person).map(|c| c.name.as_str()), None);
         assert_eq!(company_name(s, person), None);

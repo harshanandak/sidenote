@@ -225,32 +225,34 @@ impl Affiliations {
         use std::collections::btree_map::Entry;
         let mut kb_owners = BTreeMap::<String, KbOwner>::new();
         let mut kb_aliases = BTreeMap::<String, Vec<(usize, String)>>::new();
-        let mut record_owner = |lookup_key: String, member: &str, member_key: &str| match kb_owners
-            .entry(lookup_key)
-        {
-            Entry::Vacant(slot) => {
-                slot.insert(KbOwner::Unique(member.to_owned()));
-            }
-            Entry::Occupied(mut slot) => {
-                if let KbOwner::Unique(first) = slot.get()
-                    && key(first) != member_key
-                {
-                    slot.insert(KbOwner::Ambiguous);
+        let record_owner =
+            |owners: &mut BTreeMap<String, KbOwner>,
+             lookup_key: String,
+             member: &str,
+             member_key: &str| match owners.entry(lookup_key) {
+                Entry::Vacant(slot) => {
+                    slot.insert(KbOwner::Unique(member.to_owned()));
                 }
-            }
-        };
+                Entry::Occupied(mut slot) => {
+                    if let KbOwner::Unique(first) = slot.get()
+                        && key(first) != member_key
+                    {
+                        slot.insert(KbOwner::Ambiguous);
+                    }
+                }
+            };
         let mut order = 0usize;
         for row in &members {
             let single = row.people.len() == 1;
             for member in row.people.values() {
                 let member_key = key(member);
-                record_owner(member_key.clone(), member, &member_key);
+                record_owner(&mut kb_owners, member_key.clone(), member, &member_key);
                 if single {
                     let aliases = kb_aliases.entry(member_key.clone()).or_default();
                     for alias in &row.aliases {
                         let alias_key = key(alias);
                         if alias_key != member_key {
-                            record_owner(alias_key, member, &member_key);
+                            record_owner(&mut kb_owners, alias_key, member, &member_key);
                             aliases.push((order, alias.clone()));
                             order += 1;
                         }
