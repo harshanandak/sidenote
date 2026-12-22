@@ -451,7 +451,7 @@
 
   "src/core/tls12.rs": "e74799a8719a6f4ed8c5384c5af365c07e6dcfebed052a9721c49b6c9c69d6fc",
 
-  "src/core/ui_prefs.rs": "648da1fb2a937974cd83048770024e0f997cfb3b1a13b40f0f9760736aa3e411",
+  "src/core/ui_prefs.rs": "0582b6d2b58ee52adb70b6c6d4c4cf94658509f2b5108b6f4e2c747ce3e60de1",
 
   "src/core/workspace_trust.rs": "6381f180da3bd419ddc93d5fe539f8537b205850b39fd426e9ce403cfe2f4def",
 
