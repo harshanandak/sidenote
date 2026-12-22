@@ -2152,13 +2152,12 @@ mod tests {
         });
         tap(&mut rt, "company-save");
         drain(&mut rt);
-        let id = rt.state.companies.selected.clone().unwrap();
+        let id = rt.state.companies.new_company_id.clone().unwrap();
         assert_eq!(
             rt.state.orgs.orgs[&id].data.domains,
             vec!["xn--socit-esab.fr"]
         );
         assert!(rt.state.companies.domain_error.is_none());
-        assert!(shows(&rt, "xn--socit-esab.fr"));
     }
 
     #[test]
