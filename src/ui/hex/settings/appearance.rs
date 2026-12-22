@@ -57,14 +57,8 @@ const DARK_THEMES: [(DarkTheme, &str, &str); 5] = [
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LightChoice {
-    BuiltIn(LightTheme),
-    MyTheme,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DarkChoice {
-    BuiltIn(DarkTheme),
+enum Choice<T> {
+    BuiltIn(T),
     MyTheme,
 }
 
@@ -96,20 +90,20 @@ pub(super) struct AppearanceUi {
 
 pub(super) fn load(s: &mut State) {
     let prefs = UiPrefs::load(&s.store.root);
-    s.theme_mode = prefs.theme_mode;
-    s.light_theme = prefs.resolved_light_theme();
-    s.dark_theme = prefs.resolved_dark_theme();
-    s.hex.shell.appearance = AppearanceUi {
-        loaded: true,
+    let snap = Snapshot {
+        theme_mode: prefs.theme_mode,
+        light_theme: prefs.resolved_light_theme(),
+        dark_theme: prefs.resolved_dark_theme(),
         use_my_light_theme: prefs.is_my_light_active(),
         use_my_dark_theme: prefs.is_my_dark_active(),
         my_light_base: prefs.my_light_base,
         my_dark_base: prefs.my_dark_base,
         my_light_accent: prefs.custom_accent,
         my_dark_accent: prefs.my_dark_accent,
-        accent_input: TextEdit::default(),
-        undo_stack: Vec::new(),
     };
+    s.hex.shell.appearance.loaded = true;
+    s.hex.shell.appearance.undo_stack.clear();
+    apply_snapshot(s, snap);
     sync_accent_input(s, false);
 }
 
@@ -132,6 +126,12 @@ fn apply_snapshot(s: &mut State, snap: Snapshot) {
     s.theme_mode = snap.theme_mode;
     s.light_theme = snap.light_theme;
     s.dark_theme = snap.dark_theme;
+    s.light_theme_accent = (snap.use_my_light_theme && snap.my_light_base.is_some())
+        .then_some(snap.my_light_accent)
+        .flatten();
+    s.dark_theme_accent = (snap.use_my_dark_theme && snap.my_dark_base.is_some())
+        .then_some(snap.my_dark_accent)
+        .flatten();
     let ui = &mut s.hex.shell.appearance;
     ui.use_my_light_theme = snap.use_my_light_theme;
     ui.use_my_dark_theme = snap.use_my_dark_theme;
@@ -155,39 +155,13 @@ fn persist_snapshot(s: &State, snap: Snapshot) -> std::io::Result<()> {
     UiPrefs::save_my_theme_prefs(&s.store.root, &prefs)
 }
 
-fn active_light_accent(s: &State) -> Option<[u8; 3]> {
-    let ui = &s.hex.shell.appearance;
-    (ui.use_my_light_theme && ui.my_light_base.is_some())
-        .then_some(ui.my_light_accent)
-        .flatten()
-}
-
-fn active_dark_accent(s: &State) -> Option<[u8; 3]> {
-    let ui = &s.hex.shell.appearance;
-    (ui.use_my_dark_theme && ui.my_dark_base.is_some())
-        .then_some(ui.my_dark_accent)
-        .flatten()
-}
-
 fn current_accent_rgb(s: &State, dark: bool) -> [u8; 3] {
-    let ui = &s.hex.shell.appearance;
-    if dark {
-        let base = ui.my_dark_base.unwrap_or(s.dark_theme);
-        if ui.use_my_dark_theme && ui.my_dark_base.is_some() {
-            ui.my_dark_accent
-                .unwrap_or_else(|| base_accent_rgb(true, s.light_theme, base))
-        } else {
-            base_accent_rgb(true, s.light_theme, s.dark_theme)
-        }
+    let active = if dark {
+        s.dark_theme_accent
     } else {
-        let base = ui.my_light_base.unwrap_or(s.light_theme);
-        if ui.use_my_light_theme && ui.my_light_base.is_some() {
-            ui.my_light_accent
-                .unwrap_or_else(|| base_accent_rgb(false, base, s.dark_theme))
-        } else {
-            base_accent_rgb(false, s.light_theme, s.dark_theme)
-        }
-    }
+        s.light_theme_accent
+    };
+    active.unwrap_or_else(|| base_accent_rgb(dark, s.light_theme, s.dark_theme))
 }
 
 fn sync_accent_input(s: &mut State, dark: bool) {
@@ -264,35 +238,27 @@ pub(super) fn mode_picker(s: &State, k: &Kit, p: Palette, system_dark: bool) -> 
                 .into_iter()
                 .enumerate()
                 .map(|(index, (mode, key, label))| {
-                    let selected = s.theme_mode == mode;
                     let dark = mode.is_dark(system_dark);
-                    let light_base = if dark {
-                        s.light_theme
-                    } else if ui.use_my_light_theme {
-                        ui.my_light_base.unwrap_or(s.light_theme)
-                    } else {
-                        s.light_theme
-                    };
-                    let dark_base = if dark && ui.use_my_dark_theme {
-                        ui.my_dark_base.unwrap_or(s.dark_theme)
-                    } else {
-                        s.dark_theme
-                    };
                     let accent = if dark {
-                        active_dark_accent(s)
+                        s.dark_theme_accent
                     } else {
-                        active_light_accent(s)
+                        s.light_theme_accent
                     };
-                    let preview = palette_for_custom(dark, light_base, dark_base, accent);
-                    let preview_side =
-                        sidebar_palette_for_custom(dark, light_base, dark_base, accent, preview);
+                    let preview = palette_for_custom(dark, s.light_theme, s.dark_theme, accent);
+                    let preview_side = sidebar_palette_for_custom(
+                        dark,
+                        s.light_theme,
+                        s.dark_theme,
+                        accent,
+                        preview,
+                    );
                     radio_tile(
                         Tile {
                             key,
                             label,
                             index,
                             total: MODES.len(),
-                            selected,
+                            selected: s.theme_mode == mode,
                             preview,
                             preview_side,
                             height: 84.0,
@@ -316,90 +282,40 @@ pub(super) fn mode_picker(s: &State, k: &Kit, p: Palette, system_dark: bool) -> 
                 .wrap("Could not save the theme. Try again.", p.warn)
                 .role("alert")
         }));
-    let mut light_options: Vec<(LightChoice, &'static str, &'static str, Palette, Palette)> =
-        LIGHT_THEMES
-            .into_iter()
-            .map(|(theme, key, label)| {
-                let preview = palette_for(false, theme, s.dark_theme);
-                let preview_side = sidebar_palette_for(false, theme, s.dark_theme, preview);
-                (
-                    LightChoice::BuiltIn(theme),
-                    key,
-                    label,
-                    preview,
-                    preview_side,
-                )
-            })
-            .collect();
-    if let Some(base) = ui.my_light_base {
-        let preview = palette_for_custom(false, base, s.dark_theme, ui.my_light_accent);
-        let preview_side =
-            sidebar_palette_for_custom(false, base, s.dark_theme, ui.my_light_accent, preview);
-        light_options.push((
-            LightChoice::MyTheme,
-            "theme-light-my",
-            "My theme",
-            preview,
-            preview_side,
-        ));
-    }
-    let light_current = if ui.use_my_light_theme && ui.my_light_base.is_some() {
-        LightChoice::MyTheme
-    } else {
-        LightChoice::BuiltIn(s.light_theme)
-    };
-    let light_section = theme_group(ThemeGroup {
-        section_key: "sidenote-light-theme",
-        group_key: "sidenote-light-theme-options",
-        heading: "When it is light",
-        group_label: "Light theme",
-        options: light_options,
-        current: light_current,
-        page: p,
-        on_select: select_light_choice,
-    });
-    let mut dark_options: Vec<(DarkChoice, &'static str, &'static str, Palette, Palette)> =
-        DARK_THEMES
-            .into_iter()
-            .map(|(theme, key, label)| {
-                let preview = palette_for(true, s.light_theme, theme);
-                let preview_side = sidebar_palette_for(true, s.light_theme, theme, preview);
-                (
-                    DarkChoice::BuiltIn(theme),
-                    key,
-                    label,
-                    preview,
-                    preview_side,
-                )
-            })
-            .collect();
-    if let Some(base) = ui.my_dark_base {
-        let preview = palette_for_custom(true, s.light_theme, base, ui.my_dark_accent);
-        let preview_side =
-            sidebar_palette_for_custom(true, s.light_theme, base, ui.my_dark_accent, preview);
-        dark_options.push((
-            DarkChoice::MyTheme,
-            "theme-dark-my",
-            "My theme",
-            preview,
-            preview_side,
-        ));
-    }
-    let dark_current = if ui.use_my_dark_theme && ui.my_dark_base.is_some() {
-        DarkChoice::MyTheme
-    } else {
-        DarkChoice::BuiltIn(s.dark_theme)
-    };
-    let dark_section = theme_group(ThemeGroup {
-        section_key: "sidenote-dark-theme",
-        group_key: "sidenote-dark-theme-options",
-        heading: "When it is dark",
-        group_label: "Dark theme",
-        options: dark_options,
-        current: dark_current,
-        page: p,
-        on_select: select_dark_choice,
-    });
+    let light_section = build_theme_group(
+        PickerSpec {
+            section_key: "sidenote-light-theme",
+            group_key: "sidenote-light-theme-options",
+            heading: "When it is light",
+            group_label: "Light theme",
+            my_key: "theme-light-my",
+            builtins: &LIGHT_THEMES,
+            current: s.light_theme,
+            my_base: ui.my_light_base,
+            my_accent: ui.my_light_accent,
+            use_my: ui.use_my_light_theme,
+            page: p,
+            on_select: select_light_choice,
+        },
+        |theme, accent| preview_pair(false, theme, s.dark_theme, accent),
+    );
+    let dark_section = build_theme_group(
+        PickerSpec {
+            section_key: "sidenote-dark-theme",
+            group_key: "sidenote-dark-theme-options",
+            heading: "When it is dark",
+            group_label: "Dark theme",
+            my_key: "theme-dark-my",
+            builtins: &DARK_THEMES,
+            current: s.dark_theme,
+            my_base: ui.my_dark_base,
+            my_accent: ui.my_dark_accent,
+            use_my: ui.use_my_dark_theme,
+            page: p,
+            on_select: select_dark_choice,
+        },
+        |theme, accent| preview_pair(true, s.light_theme, theme, accent),
+    );
     col()
         .w_full()
         .min_w(Space::X0)
@@ -414,16 +330,77 @@ pub(super) fn mode_picker(s: &State, k: &Kit, p: Palette, system_dark: bool) -> 
         }))
 }
 
+struct PickerSpec<'a, T> {
+    section_key: &'static str,
+    group_key: &'static str,
+    heading: &'static str,
+    group_label: &'static str,
+    my_key: &'static str,
+    builtins: &'a [(T, &'static str, &'static str)],
+    current: T,
+    my_base: Option<T>,
+    my_accent: Option<[u8; 3]>,
+    use_my: bool,
+    page: Palette,
+    on_select: fn(&mut State, Choice<T>),
+}
+
+fn preview_pair(
+    dark: bool,
+    light: LightTheme,
+    night: DarkTheme,
+    accent: Option<[u8; 3]>,
+) -> (Palette, Palette) {
+    let preview = match accent {
+        Some(rgb) => palette_for_custom(dark, light, night, Some(rgb)),
+        None => palette_for(dark, light, night),
+    };
+    let side = match accent {
+        Some(rgb) => sidebar_palette_for_custom(dark, light, night, Some(rgb), preview),
+        None => sidebar_palette_for(dark, light, night, preview),
+    };
+    (preview, side)
+}
+
+fn build_theme_group<T: Copy + Eq + 'static>(
+    spec: PickerSpec<'_, T>,
+    pair: impl Fn(T, Option<[u8; 3]>) -> (Palette, Palette),
+) -> El {
+    let mut options: Vec<(Choice<T>, &'static str, &'static str, Palette, Palette)> = spec
+        .builtins
+        .iter()
+        .copied()
+        .map(|(theme, key, label)| {
+            let (preview, side) = pair(theme, None);
+            (Choice::BuiltIn(theme), key, label, preview, side)
+        })
+        .collect();
+    if let Some(base) = spec.my_base {
+        let (preview, side) = pair(base, spec.my_accent);
+        options.push((Choice::MyTheme, spec.my_key, "My theme", preview, side));
+    }
+    let current = if spec.use_my && spec.my_base.is_some() {
+        Choice::MyTheme
+    } else {
+        Choice::BuiltIn(spec.current)
+    };
+    theme_group(ThemeGroup {
+        section_key: spec.section_key,
+        group_key: spec.group_key,
+        heading: spec.heading,
+        group_label: spec.group_label,
+        options,
+        current,
+        page: spec.page,
+        on_select: spec.on_select,
+    })
+}
+
 fn my_theme_section(s: &State, k: &Kit, p: Palette, showing_dark: bool, system_dark: bool) -> El {
     let ui = &s.hex.shell.appearance;
     let accent_rgb = current_accent_rgb(s, showing_dark);
     let accent_hex = format_hex_accent(accent_rgb);
-    let (base_light, base_dark) = if showing_dark {
-        (s.light_theme, ui.my_dark_base.unwrap_or(s.dark_theme))
-    } else {
-        (ui.my_light_base.unwrap_or(s.light_theme), s.dark_theme)
-    };
-    let page_preview = palette_for(showing_dark, base_light, base_dark);
+    let page_preview = palette_for(showing_dark, s.light_theme, s.dark_theme);
     let low_contrast = !accent_is_readable(accent_rgb, page_preview.bg);
     let has_my_theme = if showing_dark {
         ui.my_dark_base.is_some()
@@ -671,15 +648,16 @@ fn select_mode(s: &mut State, mode: ThemeMode, system_dark: bool) {
     s.hex.shell.theme_mode_save_failed = !ok;
 }
 
-fn select_light_choice(s: &mut State, choice: LightChoice) {
+fn select_light_choice(s: &mut State, choice: Choice<LightTheme>) {
     let mut next = snapshot(s);
     match choice {
-        LightChoice::BuiltIn(theme) => {
+        Choice::BuiltIn(theme) => {
             next.light_theme = theme;
             next.use_my_light_theme = false;
         }
-        LightChoice::MyTheme => {
-            if next.my_light_base.is_some() {
+        Choice::MyTheme => {
+            if let Some(base) = next.my_light_base {
+                next.light_theme = base;
                 next.use_my_light_theme = true;
             }
         }
@@ -687,15 +665,16 @@ fn select_light_choice(s: &mut State, choice: LightChoice) {
     commit_change(s, next, s.theme_mode == ThemeMode::Dark);
 }
 
-fn select_dark_choice(s: &mut State, choice: DarkChoice) {
+fn select_dark_choice(s: &mut State, choice: Choice<DarkTheme>) {
     let mut next = snapshot(s);
     match choice {
-        DarkChoice::BuiltIn(theme) => {
+        Choice::BuiltIn(theme) => {
             next.dark_theme = theme;
             next.use_my_dark_theme = false;
         }
-        DarkChoice::MyTheme => {
-            if next.my_dark_base.is_some() {
+        Choice::MyTheme => {
+            if let Some(base) = next.my_dark_base {
+                next.dark_theme = base;
                 next.use_my_dark_theme = true;
             }
         }
@@ -810,6 +789,7 @@ fn mode_preview(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::page_palette;
     use crate::ui::theme::{palette_for, palette_for_custom};
 
     fn test_state() -> (tempfile::TempDir, State) {
@@ -855,7 +835,7 @@ mod tests {
         assert_eq!(reloaded.custom_accent, Some([18, 52, 86]));
         assert!(!reloaded.is_my_dark_active());
 
-        select_light_choice(&mut s, LightChoice::BuiltIn(LightTheme::Olive));
+        select_light_choice(&mut s, Choice::BuiltIn(LightTheme::Olive));
         assert!(!s.hex.shell.appearance.use_my_light_theme);
         assert_eq!(s.light_theme, LightTheme::Olive);
         assert_eq!(s.hex.shell.appearance.my_light_base, Some(LightTheme::Sage));
@@ -882,12 +862,58 @@ mod tests {
     }
 
     #[test]
+    fn app_palette_uses_my_theme_across_restart_builtin_switch_and_undo() {
+        let (dir, mut s) = test_state();
+        s.theme_mode = ThemeMode::Light;
+        s.light_theme = LightTheme::Sage;
+        s.dark_theme = DarkTheme::Charcoal;
+
+        assert!(edit_accent(&mut s, false, [18, 52, 86]));
+        assert_eq!(page_palette(&s, false).accent, accent_color([18, 52, 86]));
+        assert_eq!(
+            page_palette(&s, true).accent,
+            palette_for(true, LightTheme::Sage, DarkTheme::Charcoal).accent
+        );
+
+        assert!(edit_accent(&mut s, true, [200, 120, 40]));
+        assert_eq!(page_palette(&s, true).accent, accent_color([200, 120, 40]));
+
+        let rebuilt = State::new_in(
+            Some(sidenote::core::StateStore::new(dir.path().to_path_buf())),
+            false,
+        );
+        assert_eq!(
+            page_palette(&rebuilt, false).accent,
+            accent_color([18, 52, 86])
+        );
+        assert_eq!(
+            page_palette(&rebuilt, true).accent,
+            accent_color([200, 120, 40])
+        );
+
+        select_light_choice(&mut s, Choice::BuiltIn(LightTheme::Olive));
+        assert_eq!(
+            page_palette(&s, false).accent,
+            palette_for(false, LightTheme::Olive, DarkTheme::Charcoal).accent
+        );
+
+        assert!(undo(&mut s));
+        assert_eq!(page_palette(&s, false).accent, accent_color([18, 52, 86]));
+
+        assert!(undo(&mut s));
+        assert_eq!(
+            page_palette(&s, true).accent,
+            palette_for(true, LightTheme::Sage, DarkTheme::Charcoal).accent
+        );
+    }
+
+    #[test]
     fn undo_walks_back_through_pick_customise_and_accent_and_respects_text_focus() {
         let (_dir, mut s) = test_state();
         s.theme_mode = ThemeMode::Light;
         s.light_theme = LightTheme::Olive;
 
-        select_light_choice(&mut s, LightChoice::BuiltIn(LightTheme::Sage));
+        select_light_choice(&mut s, Choice::BuiltIn(LightTheme::Sage));
         customise_current(&mut s, false);
         assert!(edit_accent(&mut s, false, [10, 60, 120]));
         assert!(s.hex.shell.appearance.use_my_light_theme);
