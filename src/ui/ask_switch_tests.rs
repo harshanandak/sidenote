@@ -1304,7 +1304,7 @@ fn meeting_meta_facts_and_popover_work_by_keyboard() {
     press(&mut rt, Key::Tab, true);
     for (index, (key, name, height)) in [
         (more.as_str(), "More actions", 28.0),
-        ("meeting-facts", facts.as_str(), 16.0),
+        ("meeting-facts", facts.as_str(), 20.0),
         (&project, "Suggested project: Atlas 2. Change it", 20.0),
         ("segment0", "Summary", 24.0),
         ("meeting-status", "Transcript status: English only", 0.0),

@@ -148,7 +148,9 @@ fn meeting_facts(m: &Meeting, p: Palette) -> Option<El> {
     Some(
         row()
             .key("meeting-facts")
+            .min_h(20.0)
             .gap(14.0)
+            .items_center()
             .role("text")
             .label(name)
             .focusable(true)
@@ -5145,13 +5147,6 @@ mod tests {
         }
         let ready = header_fixture(981, false, true, Some("routed"));
         let short_id = header_fixture(982, false, false, None);
-        let guard_dir = core::state_dir().join("local/recording-guard");
-        std::fs::create_dir_all(&guard_dir).unwrap();
-        std::fs::write(
-            guard_dir.join(format!("{short_id}.json")),
-            r#"{"short":true}"#,
-        )
-        .unwrap();
         let store = core::settle::Store::new(core::state_dir(), core::meetings_dir());
         store
             .publish_projects(
@@ -5165,7 +5160,17 @@ mod tests {
             .unwrap();
 
         let mut rt = header_list(HEADER_VIEWPORTS[0], false, &[&ready, &short_id], None);
+        rt.update(|s, _| {
+            s.config.features.projects = true;
+            s.refresh_areas();
+            while s.areas.refresh_pending {
+                let event = s.events_rx.recv().expect("task fixture worker completion");
+                s.apply_event(event);
+            }
+        });
+        settle_reading(&mut rt);
         press_visible(&mut rt, &format!("meeting-{ready}"));
+        press_visible(&mut rt, "notes-inspector-open");
         element(&rt, "meeting-date");
         section_absent(&rt, "meeting-duration");
         section_absent(&rt, "meeting-people");
@@ -5220,11 +5225,18 @@ mod tests {
         assert!(rt.state.hex_open);
         assert_eq!(rt.state.hex.section, crate::ui::hex::Section::PromptLibrary);
 
-        rt.update(|s, _| {
+        let guard_dir = core::state_dir().join("local/recording-guard");
+        std::fs::create_dir_all(&guard_dir).unwrap();
+        std::fs::write(
+            guard_dir.join(format!("{short_id}.json")),
+            r#"{"short":true}"#,
+        )
+        .unwrap();
+        rt.update(|s, tx| {
             s.hex_open = false;
-            s.go_meetings();
+            s.select(&short_id, tx);
         });
-        press_visible(&mut rt, &format!("meeting-{short_id}"));
+        settle_reading(&mut rt);
         section_absent(&rt, "meeting-notes-state-text");
         assert!(
             text_under(&rt, "notes-state-banner")
@@ -5265,11 +5277,13 @@ mod tests {
             None,
         );
         press_visible(&mut rt, &format!("meeting-{without_people}"));
+        press_visible(&mut rt, "notes-inspector-open");
         section_absent(&rt, "meeting-people-card");
         section_absent(&rt, "meeting-people-toggle");
 
         press_visible(&mut rt, "meeting-back");
         press_visible(&mut rt, &format!("meeting-{with_people}"));
+        press_visible(&mut rt, "notes-inspector-open");
         let toggle = element(&rt, "meeting-people-toggle");
         assert_eq!(toggle.label.as_deref(), Some("People"));
         assert_eq!(toggle.expanded, Some(false));

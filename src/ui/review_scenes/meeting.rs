@@ -172,7 +172,15 @@ mod tests {
             };
             for e in expected {
                 let key = e["key"].as_str().unwrap();
-                assert!(shown(key), "{key} must be visible at {width}");
+                if key == "meeting-duration" {
+                    assert!(!shown(key), "meeting-duration must be absent at {width}");
+                    assert!(
+                        shown("meeting-date"),
+                        "meeting-date must be visible at {width}"
+                    );
+                } else {
+                    assert!(shown(key), "{key} must be visible at {width}");
+                }
             }
             assert!(shown("meeting-sections") != desktop);
             assert!(shown("sidebar-divider") == desktop);
@@ -259,6 +267,19 @@ mod tests {
             Env::default(),
             TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.find("meeting-tasks-column").is_some());
+        let people_toggle = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("meeting-people-toggle"))
+            .expect("meeting-people-toggle");
+        assert_eq!(people_toggle.label.as_deref(), Some("People"));
+        assert_eq!(people_toggle.expanded, Some(false));
+        rt.update(|s, _| {
+            s.meetings[0].summary.people.clear();
+        });
         rt.settle_all();
         rt.frame(0.0);
         assert!(rt.find("meeting-tasks-column").is_none());
