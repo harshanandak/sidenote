@@ -1041,6 +1041,12 @@ mod tests {
     }
     #[test]
     fn fallback_owner_names_yield_to_local_claims_and_refuse_ambiguity() {
+        fn lookup<'a>(teams: &'a Teams) -> impl Fn(&str) -> Option<&'a str> {
+            move |owner: &str| match teams.owner_lookup(owner) {
+                OwnerLookup::Unique(member) => Some(member),
+                OwnerLookup::Missing | OwnerLookup::Ambiguous => None,
+            }
+        }
         let local = Teams {
             teams: vec![Team {
                 id: String::new(),
@@ -1067,12 +1073,6 @@ mod tests {
         };
         let unique = Teams {
             teams: vec![fallback.teams[0].clone()],
-        };
-        let lookup = |teams: &Teams| {
-            move |owner: &str| match teams.owner_lookup(owner) {
-                OwnerLookup::Unique(member) => Some(member),
-                OwnerLookup::Missing | OwnerLookup::Ambiguous => None,
-            }
         };
         assert_eq!(
             local.owner_name_with_fallback(" avery   r ", lookup(&fallback)),
