@@ -410,6 +410,8 @@ pub struct State {
     pub config: core::Config,
     pub feature_error: Option<String>,
     pub meetings: Vec<Meeting>,
+    pub note_catalog: core::note_catalog::Catalog,
+    note_catalog_sources: refresh::RetainedNoteSources,
     pub scan_errors: Vec<String>,
     delete_recovery_failed: bool,
     pub short_recordings: Vec<core::recording_guard::ShortRecording>,
@@ -943,6 +945,8 @@ impl State {
             selected: None,
             notes_return: None,
             meetings,
+            note_catalog: core::note_catalog::Catalog::default(),
+            note_catalog_sources: refresh::RetainedNoteSources::default(),
             scan_errors,
             delete_recovery_failed: false,
             short_recordings: if previewing {
@@ -2462,6 +2466,7 @@ impl State {
                 };
                 let refresh::Data {
                     mut meetings,
+                    note_catalog_read,
                     short_recordings,
                     retained,
                     errors,
@@ -2511,6 +2516,13 @@ impl State {
                     self.refresh_list();
                 }
                 observe_refreshed(RefreshedStage::List);
+                if let Some(read) = note_catalog_read {
+                    let catalog = self.note_catalog_sources.build(&self.meetings, read);
+                    if self.note_catalog != catalog {
+                        self.note_catalog = catalog;
+                        content_changed = true;
+                    }
+                }
                 self.acknowledge_floating_draft();
                 if let Some(recordings) = short_recordings {
                     self.short_recordings = recordings;

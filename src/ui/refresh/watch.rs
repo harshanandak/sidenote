@@ -11,6 +11,7 @@ pub(super) struct Roots {
     pub(super) state: PathBuf,
     pub(super) meetings: PathBuf,
     pub(super) peers: PathBuf,
+    pub(super) captures: Vec<PathBuf>,
 }
 
 impl Roots {
@@ -19,11 +20,19 @@ impl Roots {
             state: core::state_dir(),
             meetings: core::meetings_dir(),
             peers: core::peers_dir(),
+            captures: core::annotations::annotation_roots(),
         }
     }
 
-    pub(super) fn all(&self) -> [&Path; 3] {
-        [&self.state, &self.meetings, &self.peers]
+    pub(super) fn all(&self) -> Vec<&Path> {
+        [
+            self.state.as_path(),
+            self.meetings.as_path(),
+            self.peers.as_path(),
+        ]
+        .into_iter()
+        .chain(self.captures.iter().map(PathBuf::as_path))
+        .collect()
     }
 }
 
@@ -35,13 +44,16 @@ pub(super) struct Registry {
 
 impl Registry {
     pub(super) fn sync(&mut self, watcher: &mut impl Watcher, roots: &Roots) -> notify::Result<()> {
-        for root in roots.all() {
+        for (index, root) in roots.all().into_iter().enumerate() {
+            let optional = index >= 3;
             if core::file_reads::directory(root) {
                 if self.recursive.insert(root.to_path_buf())
                     && let Err(error) = watcher.watch(root, RecursiveMode::Recursive)
                 {
                     self.recursive.remove(root);
-                    return Err(error);
+                    if !optional {
+                        return Err(error);
+                    }
                 }
             } else if self.recursive.remove(root) {
                 let _ = watcher.unwatch(root);
@@ -58,7 +70,9 @@ impl Registry {
                 && let Err(error) = watcher.watch(&parent, RecursiveMode::NonRecursive)
             {
                 self.parents.remove(&parent);
-                return Err(error);
+                if !optional {
+                    return Err(error);
+                }
             }
         }
         Ok(())
@@ -80,6 +94,8 @@ fn metadata_path(path: &Path, state: &Path) -> bool {
         return true;
     };
     matches!(extension, "json" | "md" | "ndjson")
+        || extension.eq_ignore_ascii_case("scrawl")
+        || extension.eq_ignore_ascii_case("hexannotation")
         || path.file_name() == Some(std::ffi::OsStr::new("sidenote-part-baselines.bin"))
 }
 
@@ -126,7 +142,10 @@ fn hint(path: &Path, roots: &Roots) -> Option<Hint> {
     if meeting_state_path(path, &roots.state) {
         return Some(Hint::Root(roots.meetings.clone()));
     }
-    if path.starts_with(&roots.state) || path.starts_with(&roots.peers) {
+    if path.starts_with(&roots.state)
+        || path.starts_with(&roots.peers)
+        || roots.captures.iter().any(|root| path.starts_with(root))
+    {
         return Some(Hint::Root(roots.state.clone()));
     }
     None
@@ -158,6 +177,7 @@ mod tests {
             state: PathBuf::from("/state"),
             meetings: PathBuf::from("/meetings"),
             peers: PathBuf::from("/peers"),
+            captures: vec![PathBuf::from("/captures")],
         };
         assert!(matches!(
             event_hint(
@@ -189,6 +209,26 @@ mod tests {
             &roots.state
         ));
         assert!(metadata_path(
+            Path::new("/captures/one.scrawl"),
+            &roots.state
+        ));
+        assert!(metadata_path(
+            Path::new("/captures/two.hexannotation"),
+            &roots.state
+        ));
+        assert!(matches!(
+            event_hint(Path::new("/captures/one.scrawl/scrawl.json"), &roots),
+            Some(Hint::Root(ref root)) if root == &roots.state
+        ));
+        assert!(matches!(
+            event_hint(Path::new("/captures/one.scrawl"), &roots),
+            Some(Hint::Root(ref root)) if root == &roots.state
+        ));
+        assert!(matches!(
+            event_hint(Path::new("/captures"), &roots),
+            Some(Hint::AllRoots)
+        ));
+        assert!(metadata_path(
             Path::new("/state/local/meeting-inputs/1/sidenote-part-baselines.bin"),
             &roots.state
         ));
@@ -205,6 +245,7 @@ mod tests {
             state: PathBuf::from("/state"),
             meetings: PathBuf::from("/meetings"),
             peers: PathBuf::from("/peers"),
+            captures: vec![PathBuf::from("/captures")],
         };
         for file in ["replica.sqlite", "replica.sqlite-wal"] {
             let path = roots.state.join("local/relay").join(file);
@@ -236,6 +277,7 @@ mod tests {
             state: PathBuf::from("/state"),
             meetings: PathBuf::from("/meetings"),
             peers: PathBuf::from("/peers"),
+            captures: vec![PathBuf::from("/captures")],
         };
         let hex = "0".repeat(64);
         let blob = roots
