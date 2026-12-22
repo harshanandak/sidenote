@@ -4,33 +4,27 @@
 use super::theme::{BODY, BODY_LH, Palette};
 use rune::{Color, El, Family, TextStyle, row, text};
 use sidenote::core::ui_prefs::{AppFont, DEFAULT_LINE_HEIGHT_TENTHS, DEFAULT_TEXT_SIZE_TENTHS};
-use std::sync::atomic::{AtomicU8, AtomicU16, Ordering};
+use std::cell::Cell;
 
-static ACTIVE_APP_FONT: AtomicU8 = AtomicU8::new(0);
-static ACTIVE_TEXT_SIZE_TENTHS: AtomicU16 = AtomicU16::new(DEFAULT_TEXT_SIZE_TENTHS);
-static ACTIVE_LINE_HEIGHT_TENTHS: AtomicU16 = AtomicU16::new(DEFAULT_LINE_HEIGHT_TENTHS);
+thread_local! {
+    static ACTIVE_APP_FONT: Cell<AppFont> = const { Cell::new(AppFont::Figtree) };
+    static ACTIVE_TEXT_SIZE_TENTHS: Cell<u16> = const { Cell::new(DEFAULT_TEXT_SIZE_TENTHS) };
+    static ACTIVE_LINE_HEIGHT_TENTHS: Cell<u16> = const { Cell::new(DEFAULT_LINE_HEIGHT_TENTHS) };
+}
 
 /// Updates the active text font, size and line-height preferences used by [`Role::style`].
 pub(in crate::ui) fn set_text_prefs(font: AppFont, text_size_tenths: u16, line_height_tenths: u16) {
-    let raw_font = match font {
-        AppFont::Figtree => 0,
-        AppFont::Inter => 1,
-    };
-    ACTIVE_APP_FONT.store(raw_font, Ordering::Relaxed);
-    ACTIVE_TEXT_SIZE_TENTHS.store(text_size_tenths, Ordering::Relaxed);
-    ACTIVE_LINE_HEIGHT_TENTHS.store(line_height_tenths, Ordering::Relaxed);
+    ACTIVE_APP_FONT.set(font);
+    ACTIVE_TEXT_SIZE_TENTHS.set(text_size_tenths);
+    ACTIVE_LINE_HEIGHT_TENTHS.set(line_height_tenths);
 }
 
 /// Returns the active text font, size and line-height preferences.
 pub(in crate::ui) fn text_prefs() -> (AppFont, u16, u16) {
-    let font = match ACTIVE_APP_FONT.load(Ordering::Relaxed) {
-        1 => AppFont::Inter,
-        _ => AppFont::Figtree,
-    };
     (
-        font,
-        ACTIVE_TEXT_SIZE_TENTHS.load(Ordering::Relaxed),
-        ACTIVE_LINE_HEIGHT_TENTHS.load(Ordering::Relaxed),
+        ACTIVE_APP_FONT.get(),
+        ACTIVE_TEXT_SIZE_TENTHS.get(),
+        ACTIVE_LINE_HEIGHT_TENTHS.get(),
     )
 }
 
@@ -47,10 +41,13 @@ pub(in crate::ui) fn apply_text_prefs_to_style(
     {
         let size_scale = text_size_tenths as f32 / DEFAULT_TEXT_SIZE_TENTHS as f32;
         let lh_scale = size_scale * (line_height_tenths as f32 / DEFAULT_LINE_HEIGHT_TENTHS as f32);
-        out = TextStyle::new(out.size * size_scale, out.weight)
-            .lh((out.line_height * lh_scale).round())
-            .tracking(out.tracking)
-            .features(out.features);
+        let base_line_height = if out.line_height > 0.0 {
+            out.line_height
+        } else {
+            out.size * 1.25
+        };
+        out.size *= size_scale;
+        out.line_height = (base_line_height * lh_scale).round();
     }
     if font == AppFont::Inter {
         out = out.family(Family::Named("Inter Variable"));
@@ -111,13 +108,16 @@ impl Role {
         }
     }
 
-    pub fn style(self) -> TextStyle {
-        let base = TextStyle::new(self.size, self.weight)
+    pub(in crate::ui) fn base_style(self) -> TextStyle {
+        TextStyle::new(self.size, self.weight)
             .lh(self.lh)
             .tracking(self.tracking)
-            .features(self.features);
+            .features(self.features)
+    }
+
+    pub fn style(self) -> TextStyle {
         let (font, size_tenths, lh_tenths) = text_prefs();
-        apply_text_prefs_to_style(base, font, size_tenths, lh_tenths)
+        apply_text_prefs_to_style(self.base_style(), font, size_tenths, lh_tenths)
     }
 
     /// Wrapping text in this role.
@@ -231,6 +231,69 @@ pub fn count(n: usize, p: Palette) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn active_text_title_and_icon_choices_are_thread_local() {
+        set_text_prefs(AppFont::Inter, 155, 18);
+        crate::ui::theme::set_title_font(sidenote::core::ui_prefs::TitleFont::Figtree);
+        crate::ui::icons::set_icon_lines(sidenote::core::ui_prefs::IconLines::Bold);
+
+        let (text, title, icon) = std::thread::spawn(|| {
+            let style = READ.style();
+            assert_eq!((style.size, style.line_height), (13.5, 22.0));
+            (
+                text_prefs(),
+                crate::ui::theme::active_title_font(),
+                crate::ui::icons::active_icon_weight(),
+            )
+        })
+        .join()
+        .unwrap();
+
+        assert_eq!(
+            text,
+            (
+                AppFont::Figtree,
+                DEFAULT_TEXT_SIZE_TENTHS,
+                DEFAULT_LINE_HEIGHT_TENTHS
+            )
+        );
+        assert_eq!(title, sidenote::core::ui_prefs::TitleFont::Fraunces);
+        assert_eq!(icon, crate::ui::icons::IconWeight::Regular);
+        assert_eq!(text_prefs(), (AppFont::Inter, 155, 18));
+        assert_eq!(
+            crate::ui::theme::active_title_font(),
+            sidenote::core::ui_prefs::TitleFont::Figtree
+        );
+        assert_eq!(
+            crate::ui::icons::active_icon_weight(),
+            crate::ui::icons::IconWeight::Bold
+        );
+    }
+
+    #[test]
+    fn applying_text_prefs_preserves_the_whole_style() {
+        let style = TextStyle::new(10.0, 500.0)
+            .mono()
+            .lh(20.0)
+            .tracking(0.2)
+            .features("'tnum' 1")
+            .variations("'opsz' 12")
+            .optical_size(12.0)
+            .italic();
+
+        let changed =
+            apply_text_prefs_to_style(style, AppFont::Figtree, DEFAULT_TEXT_SIZE_TENTHS, 20);
+
+        assert_eq!((changed.size, changed.line_height), (10.0, 25.0));
+        assert_eq!(changed.family, Family::Mono);
+        assert_eq!(changed.weight, 500.0);
+        assert_eq!(changed.tracking, 0.2);
+        assert_eq!(changed.features, "'tnum' 1");
+        assert_eq!(changed.variations, "'opsz' 12");
+        assert_eq!(changed.optical_size, rune::OpticalSize::Fixed(12.0));
+        assert!(changed.italic);
+    }
 
     #[test]
     fn roles_match_the_approved_type_scale() {

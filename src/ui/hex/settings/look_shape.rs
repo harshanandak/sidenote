@@ -55,7 +55,7 @@ fn preview_card(s: &State, p: Palette) -> El {
     let title_style = TextStyle::new(PAGE_TITLE, 400.0)
         .family(title_font_family(look.title_font))
         .lh(32.0);
-    let body_base = roles::READ.style();
+    let body_base = roles::READ.base_style();
     let body_style = roles::apply_text_prefs_to_style(
         body_base,
         look.app_font,
@@ -512,6 +512,9 @@ mod tests {
         assert_eq!(s.movement_mode, MovementMode::Off);
         assert_eq!(page_palette(&s, false).shadow, rune::Color::TRANSPARENT);
         assert!(s.movement_mode.is_reduced(false));
+        assert_eq!(roles::text_prefs(), (AppFont::Inter, 140, 17));
+        assert_eq!(theme::active_title_font(), TitleFont::Figtree);
+        assert_eq!(icons::active_icon_weight(), icons::IconWeight::Bold);
 
         let reloaded = UiPrefs::load(dir.path());
         assert_eq!(reloaded.app_font, AppFont::Inter);
@@ -528,7 +531,31 @@ mod tests {
         assert!(appearance::reset_look_shape(&mut s));
         assert_eq!(appearance::look_shape(&s), appearance::LookShape::default());
         assert!(appearance::undo(&mut s));
+        assert_eq!(s.app_font, AppFont::Inter);
+        assert_eq!(s.title_font, TitleFont::Figtree);
+        assert_eq!(s.text_size_tenths, 140);
+        assert_eq!(s.line_height_tenths, 17);
+        assert_eq!(s.icon_lines, IconLines::Bold);
         assert!(!s.shadows_enabled);
+        assert_eq!(s.movement_mode, MovementMode::Off);
+    }
+
+    #[test]
+    fn text_and_line_height_steps_clamp_at_their_bounds() {
+        let (_dir, mut s) = test_state();
+        s.text_size_tenths = MAX_TEXT_SIZE_TENTHS;
+        s.line_height_tenths = MAX_LINE_HEIGHT_TENTHS;
+        step_text_size(&mut s, true);
+        step_line_height(&mut s, true);
+        assert_eq!(s.text_size_tenths, MAX_TEXT_SIZE_TENTHS);
+        assert_eq!(s.line_height_tenths, MAX_LINE_HEIGHT_TENTHS);
+
+        s.text_size_tenths = MIN_TEXT_SIZE_TENTHS;
+        s.line_height_tenths = MIN_LINE_HEIGHT_TENTHS;
+        step_text_size(&mut s, false);
+        step_line_height(&mut s, false);
+        assert_eq!(s.text_size_tenths, MIN_TEXT_SIZE_TENTHS);
+        assert_eq!(s.line_height_tenths, MIN_LINE_HEIGHT_TENTHS);
     }
 
     #[test]
@@ -557,11 +584,13 @@ mod tests {
             (1280.0, true),
         ] {
             let (_dir, mut s) = test_state();
-            s.text_size_tenths = MAX_TEXT_SIZE_TENTHS;
-            s.line_height_tenths = MAX_LINE_HEIGHT_TENTHS;
-            s.app_font = AppFont::Inter;
-            s.title_font = TitleFont::Figtree;
-            s.icon_lines = IconLines::Bold;
+            let mut look = appearance::look_shape(&s);
+            look.text_size_tenths = MAX_TEXT_SIZE_TENTHS;
+            look.line_height_tenths = MAX_LINE_HEIGHT_TENTHS;
+            look.app_font = AppFont::Inter;
+            look.title_font = TitleFont::Figtree;
+            look.icon_lines = IconLines::Bold;
+            assert!(appearance::set_look_shape(&mut s, look));
             let mut rt = Runtime::with_text(
                 s,
                 move |st: &State, _cx: &mut Cx<State>| {
@@ -593,6 +622,13 @@ mod tests {
                 assert!(
                     rect[0] + rect[2] <= width + 0.5,
                     "{key} overflows {width} dark={dark}: {rect:?}"
+                );
+            }
+            if width == 1280.0 {
+                let body = rt.presented("look-sample-body").expect("sample body").0;
+                assert!(
+                    body[3] < 45.0,
+                    "sample body applies the text preferences more than once: {body:?}"
                 );
             }
         }

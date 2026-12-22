@@ -659,6 +659,8 @@
 
   "src/ui/relay.rs": "32d6578dcff6bc56acab4ee26112c89174dca7c5f38f3ab89460a4142928f6a9",
 
+  "src/ui/roles.rs": "81e9a44a2c8a7550dfebfd17a5d27499834dffcd6448013e2405fb622acf2ee8",
+
   "src/ui/tasks_board.rs": "21b2384913bae0950b8320461205d832f29deb8bf19bab5774673b92a72906ec",
 
   "src/ui/theme.rs": "92b076f84ed16762794772d7c2462ab6c19c41b6865288b910880f2a2a45f40e",

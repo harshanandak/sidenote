@@ -38,8 +38,10 @@ macro_rules! lucide {
     };
 }
 
-static ACTIVE_ICON_WEIGHT: std::sync::atomic::AtomicU8 =
-    std::sync::atomic::AtomicU8::new(IconWeight::Regular as u8);
+thread_local! {
+    static ACTIVE_ICON_WEIGHT: std::cell::Cell<IconWeight> =
+        const { std::cell::Cell::new(IconWeight::Regular) };
+}
 
 fn weight_for_lines(lines: sidenote::core::ui_prefs::IconLines) -> IconWeight {
     use sidenote::core::ui_prefs::IconLines;
@@ -52,19 +54,12 @@ fn weight_for_lines(lines: sidenote::core::ui_prefs::IconLines) -> IconWeight {
 
 /// Sets the active Solar icon stroke weight read by [`draw`].
 pub(in crate::ui) fn set_icon_lines(lines: sidenote::core::ui_prefs::IconLines) {
-    ACTIVE_ICON_WEIGHT.store(
-        weight_for_lines(lines) as u8,
-        std::sync::atomic::Ordering::Relaxed,
-    );
+    ACTIVE_ICON_WEIGHT.set(weight_for_lines(lines));
 }
 
 /// Returns the active Solar icon stroke weight.
 pub(in crate::ui) fn active_icon_weight() -> IconWeight {
-    match ACTIVE_ICON_WEIGHT.load(std::sync::atomic::Ordering::Relaxed) {
-        0 => IconWeight::Light,
-        2 => IconWeight::Bold,
-        _ => IconWeight::Regular,
-    }
+    ACTIVE_ICON_WEIGHT.get()
 }
 
 pub fn draw(icon: &'static Icon, size: f32, ink: Color) -> El {

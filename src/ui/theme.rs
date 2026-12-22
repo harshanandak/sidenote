@@ -1505,7 +1505,10 @@ pub const PAGE_TITLE: f32 = 26.0;
 /// Titles use bundled Fraunces by default on every platform, so Windows and Linux draw the same face.
 const DISPLAY: Family = Family::Named("Fraunces");
 
-static ACTIVE_TITLE_FONT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+thread_local! {
+    static ACTIVE_TITLE_FONT: std::cell::Cell<sidenote::core::ui_prefs::TitleFont> =
+        const { std::cell::Cell::new(sidenote::core::ui_prefs::TitleFont::Fraunces) };
+}
 
 /// Returns the bundled family for a stored title font choice.
 pub(in crate::ui) fn title_font_family(font: sidenote::core::ui_prefs::TitleFont) -> Family {
@@ -1519,23 +1522,12 @@ pub(in crate::ui) fn title_font_family(font: sidenote::core::ui_prefs::TitleFont
 
 /// Sets the active display font read by [`display`].
 pub(in crate::ui) fn set_title_font(font: sidenote::core::ui_prefs::TitleFont) {
-    use sidenote::core::ui_prefs::TitleFont;
-    let raw = match font {
-        TitleFont::Fraunces => 0,
-        TitleFont::Figtree => 1,
-        TitleFont::Inter => 2,
-    };
-    ACTIVE_TITLE_FONT.store(raw, std::sync::atomic::Ordering::Relaxed);
+    ACTIVE_TITLE_FONT.set(font);
 }
 
 /// Returns the active display font choice.
 pub(in crate::ui) fn active_title_font() -> sidenote::core::ui_prefs::TitleFont {
-    use sidenote::core::ui_prefs::TitleFont;
-    match ACTIVE_TITLE_FONT.load(std::sync::atomic::Ordering::Relaxed) {
-        1 => TitleFont::Figtree,
-        2 => TitleFont::Inter,
-        _ => TitleFont::Fraunces,
-    }
+    ACTIVE_TITLE_FONT.get()
 }
 
 pub fn display(size: f32) -> TextStyle {

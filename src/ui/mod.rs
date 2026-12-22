@@ -3740,6 +3740,9 @@ fn sidebar_palette_for_state(s: &State, dark: bool, p: theme::Palette) -> theme:
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    theme::set_title_font(s.title_font);
+    roles::set_text_prefs(s.app_font, s.text_size_tenths, s.line_height_tenths);
+    icons::set_icon_lines(s.icon_lines);
     let system_dark = cx.system_dark();
     let dark = s.theme_mode.is_dark(system_dark);
     let p = page_palette(s, dark);
@@ -3752,9 +3755,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let k = theme::kit(&p);
     let sidebar = sidebar_palette_for_state(s, dark, p);
     let sidebar_k = theme::kit(&sidebar);
-    theme::set_title_font(s.title_font);
-    roles::set_text_prefs(s.app_font, s.text_size_tenths, s.line_height_tenths);
-    icons::set_icon_lines(s.icon_lines);
     let reduced = s.movement_mode.is_reduced(cx.is_reduced_motion());
     s.ask_settings.reduced_motion.set(reduced);
     if s.movement_mode != core::ui_prefs::MovementMode::System {
