@@ -2608,7 +2608,6 @@ mod tests {
                         new: false,
                         mine: None,
                     }],
-                    ..Default::default()
                 },
             );
             s.meetings.push(synced);
