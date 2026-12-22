@@ -1558,18 +1558,7 @@ impl State {
                 };
                 self.go_home();
                 self.annotations.open = true;
-                let index = if let Some(pos) = self
-                    .annotations
-                    .captures
-                    .iter()
-                    .position(|c| c.folder == capture.folder)
-                {
-                    pos
-                } else {
-                    let pos = self.annotations.captures.len();
-                    self.annotations.captures.push(capture);
-                    pos
-                };
+                let index = self.annotations.include_capture(capture);
                 self.select_annotation(index);
                 self.nav_done();
             }
@@ -1579,17 +1568,7 @@ impl State {
                 };
                 self.go_home();
                 self.annotations.open = true;
-                if let Some(old) = self
-                    .annotations
-                    .notebooks
-                    .books
-                    .iter_mut()
-                    .find(|b| b.id == book.id)
-                {
-                    *old = book;
-                } else {
-                    self.annotations.notebooks.books.insert(0, book);
-                }
+                self.annotations.include_notebook(book);
                 self.open_notebook(raw_id);
                 self.nav_done();
             }

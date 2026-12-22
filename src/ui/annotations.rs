@@ -95,6 +95,36 @@ impl Annotations {
     pub(super) fn working(&self) -> bool {
         self.busy
     }
+
+    pub(super) fn include_capture(&mut self, capture: Capture) -> usize {
+        if let Some(at) = self
+            .captures
+            .iter()
+            .position(|c| c.folder == capture.folder)
+        {
+            return at;
+        }
+        self.captures.push(capture);
+        self.captures.len() - 1
+    }
+
+    pub(super) fn include_notebook(&mut self, book: annotations::notebook::Notebook) {
+        let books = &mut self.notebooks.books;
+        match books.iter_mut().find(|b| b.id == book.id) {
+            Some(old) => *old = book,
+            None => books.insert(0, book),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn selected_capture(&self) -> Option<&std::path::Path> {
+        self.selected.as_deref()
+    }
+
+    #[cfg(test)]
+    pub(super) fn selected_notebook(&self) -> Option<&str> {
+        self.notebooks.selected.as_deref()
+    }
 }
 pub enum Msg {
     Thumbnails(BTreeMap<PathBuf, Option<Image>>),

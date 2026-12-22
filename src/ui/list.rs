@@ -1309,7 +1309,9 @@ fn filter_button(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
                 "With pictures",
                 p,
                 None,
-                s.notes_filter.with_pictures.then_some(&super::icons::CHECK),
+                s.notes_filter
+                    .with_pictures
+                    .then_some(&*super::icons::CHECK),
                 None,
             )
             .key("meetings-filter-with-pictures")
@@ -1343,7 +1345,7 @@ fn filter_button(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
                 "meetings-filter-date-30d",
             ),
         ] {
-            let icon = (s.notes_filter.date == date).then_some(&super::icons::CHECK);
+            let icon = (s.notes_filter.date == date).then_some(&*super::icons::CHECK);
             menu = menu.child(menu_row(label, p, None, icon, None).key(key).on_press(
                 move |s: &mut State| {
                     s.more_menu = None;
@@ -1358,7 +1360,7 @@ fn filter_button(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             for name in names {
                 let name = name.as_str().to_owned();
                 let icon =
-                    (s.filter == Filter::Project(name.clone())).then_some(&super::icons::CHECK);
+                    (s.filter == Filter::Project(name.clone())).then_some(&*super::icons::CHECK);
                 menu = menu.child(
                     menu_row(name.clone(), p, None, icon, None)
                         .key(format!("meetings-filter-project-{name}"))
@@ -1374,7 +1376,7 @@ fn filter_button(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             for (person_key, display) in &s.notes_filter_people {
                 let target = person_key.clone();
                 let icon = (s.notes_filter.person_key.as_deref() == Some(target.as_str()))
-                    .then_some(&super::icons::CHECK);
+                    .then_some(&*super::icons::CHECK);
                 menu = menu.child(
                     menu_row(display.clone(), p, None, icon, None)
                         .key(format!("meetings-filter-person-{target}"))
@@ -3688,7 +3690,7 @@ mod tests {
         settle(&mut rt);
         assert!(rt.state.annotations.open);
         assert_eq!(
-            rt.state.annotations.selected.as_deref(),
+            rt.state.annotations.selected_capture(),
             Some(std::path::Path::new("synthetic/cap-1.scrawl"))
         );
 
@@ -3715,7 +3717,7 @@ mod tests {
         settle(&mut rt);
         assert!(rt.state.annotations.open);
         assert_eq!(
-            rt.state.annotations.notebooks.selected.as_deref(),
+            rt.state.annotations.selected_notebook(),
             Some(raw_book_id.as_str())
         );
 
