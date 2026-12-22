@@ -130,12 +130,14 @@ fn decide(s: &mut State, tx: &mut Tx, pp: &PendingProposal, accept: bool, next_f
     }
 }
 
+type RowAction = Rc<dyn Fn(&mut State, &mut Tx)>;
+
 fn action_button(
     icon: &'static rune::Icon,
     label: String,
     help: &'static str,
     key: String,
-    on_action: Rc<dyn Fn(&mut State, &mut Tx)>,
+    on_action: RowAction,
     p: Palette,
 ) -> El {
     let on_key_action = Rc::clone(&on_action);

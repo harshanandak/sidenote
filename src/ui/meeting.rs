@@ -858,7 +858,6 @@ struct TranscriptWindow {
     row_keys: Vec<String>,
     continuation: Vec<bool>,
     shown: usize,
-    words: usize,
     speakers: usize,
     speaker_order: HashMap<String, usize>,
     filter: String,
@@ -892,11 +891,9 @@ impl TranscriptWindow {
             }
         }
         let same_lines = Arc::ptr_eq(&prepared.lines, &m.lines);
-        let mut words = 0;
         let mut names = std::collections::HashSet::new();
         let mut order = HashMap::new();
         for line in prepared.lines.iter() {
-            words += line.text.split_whitespace().count();
             names.insert(line.who.trim());
             if same_lines
                 && line.who != "You"
@@ -919,7 +916,6 @@ impl TranscriptWindow {
             row_keys,
             continuation,
             shown,
-            words,
             speakers,
             speaker_order,
             filter,
