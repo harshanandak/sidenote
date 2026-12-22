@@ -13,7 +13,7 @@ use super::{
         state::{empty_state, error_state, loading_state},
     },
 };
-use rune::{El, TextEdit, TextStyle, col, row, text};
+use rune::{El, TextEdit, col, row};
 use rune_kit::{Kit, TextInput};
 use sidenote::core::{
     self,
@@ -1067,29 +1067,6 @@ fn task_columns(theirs: El, ours: El, narrow: bool) -> El {
     }
 }
 
-fn task_empty_state(title: String, body: String, p: Palette) -> El {
-    col()
-        .w_full()
-        .min_w(0.0)
-        .items_start()
-        .py(Space::X26)
-        .gap(Space::X6)
-        .child(
-            text(title)
-                .font(TextStyle::new(14.0, 600.0).lh(20.0))
-                .color(p.ink)
-                .wrap_anywhere()
-                .w_full(),
-        )
-        .child(
-            text(body)
-                .font(TextStyle::new(12.5, 400.0).lh(19.0))
-                .color(p.soft)
-                .wrap_anywhere()
-                .w_full(),
-        )
-}
-
 fn task_group(
     key: &str,
     title: String,
@@ -1099,7 +1076,7 @@ fn task_group(
     p: Palette,
 ) -> El {
     if tasks.is_empty() {
-        return task_empty_state(title, empty, p).key(key);
+        return empty_state(&title, &empty, None, p).key(key);
     }
     let mut out = col()
         .key(key)
