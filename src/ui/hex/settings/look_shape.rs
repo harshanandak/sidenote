@@ -541,6 +541,28 @@ mod tests {
     }
 
     #[test]
+    fn every_text_and_icon_choice_refreshes_cached_pages() {
+        let (_dir, mut s) = test_state();
+        let p = theme::palette(false);
+        let start = appearance::look_shape(&s);
+        let before = theme::palette_epoch(&p);
+        for change in [
+            |look: &mut appearance::LookShape| look.app_font = AppFont::Inter,
+            |look: &mut appearance::LookShape| look.title_font = TitleFont::Figtree,
+            |look: &mut appearance::LookShape| look.text_size_tenths = MAX_TEXT_SIZE_TENTHS,
+            |look: &mut appearance::LookShape| look.line_height_tenths = MAX_LINE_HEIGHT_TENTHS,
+            |look: &mut appearance::LookShape| look.icon_lines = IconLines::Bold,
+        ] {
+            let mut look = start;
+            change(&mut look);
+            assert!(appearance::set_look_shape(&mut s, look));
+            assert_ne!(theme::palette_epoch(&p), before);
+            assert!(appearance::set_look_shape(&mut s, start));
+            assert_eq!(theme::palette_epoch(&p), before);
+        }
+    }
+
+    #[test]
     fn text_and_line_height_steps_clamp_at_their_bounds() {
         let (_dir, mut s) = test_state();
         s.text_size_tenths = MAX_TEXT_SIZE_TENTHS;

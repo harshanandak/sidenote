@@ -109,8 +109,8 @@ impl Fnv {
     }
 }
 
-/// Every colour in the palette folded into one epoch: a theme or dark-mode
-/// change rebuilds memoized subtrees, an unchanged palette does not.
+/// Every colour in the palette and the active text and icon choices folded into one epoch:
+/// a change to any of them rebuilds memoized subtrees, an unchanged look does not.
 pub(super) fn palette_epoch(p: &Palette) -> u64 {
     let mut hash = Fnv::new();
     for color in [
@@ -160,6 +160,16 @@ pub(super) fn palette_epoch(p: &Palette) -> u64 {
         for part in [link.r, link.g, link.b, link.a] {
             hash.value(u64::from(part.to_bits()));
         }
+    }
+    let (font, size_tenths, line_height_tenths) = super::roles::text_prefs();
+    for choice in [
+        font as u64,
+        u64::from(size_tenths),
+        u64::from(line_height_tenths),
+        active_title_font() as u64,
+        super::icons::active_icon_weight() as u64,
+    ] {
+        hash.value(choice);
     }
     hash.finish()
 }
