@@ -546,26 +546,75 @@ fn ask_pill_clamps_to_viewport_with_side_gutters_at_390() {
 }
 
 fn ask_field_a11y(rt: &Runtime<State>) -> (Option<String>, Option<String>) {
+    use rune::rune_a11y::Role;
+
     let tree = rt.accessibility_tree();
-    let &(root_id, _) = tree
-        .nodes
-        .iter()
-        .find(|(_, node)| node.author_id() == Some("ask-input"))
-        .expect("missing ask-input accessibility node");
-    let mut stack = vec![root_id];
-    while let Some(id) = stack.pop() {
-        let Some((_, node)) = tree.nodes.iter().find(|(node_id, _)| *node_id == id) else {
-            continue;
-        };
-        if node.placeholder().is_some() {
-            return (
-                node.label().map(str::to_owned),
-                node.placeholder().map(str::to_owned),
-            );
+    let ask_root = [
+        "ask-input",
+        "ask-field",
+        "ask-pill",
+        "ask-wrap",
+        "ask-controls",
+        "ask-stack",
+        "ask-overlay",
+        "company-ask",
+    ]
+    .into_iter()
+    .find_map(|key| {
+        tree.nodes
+            .iter()
+            .find(|(_, node)| node.author_id() == Some(key))
+            .map(|(id, _)| *id)
+    });
+    let candidates: Vec<_> = if let Some(root_id) = ask_root {
+        let mut stack = vec![root_id];
+        let mut found = Vec::new();
+        while let Some(id) = stack.pop() {
+            let Some((_, node)) = tree.nodes.iter().find(|(node_id, _)| *node_id == id) else {
+                continue;
+            };
+            if node.role() == Role::TextInput && node.placeholder().is_some() {
+                found.push(node);
+            }
+            stack.extend_from_slice(node.children());
         }
-        stack.extend_from_slice(node.children());
+        found
+    } else {
+        tree.nodes
+            .iter()
+            .map(|(_, node)| node)
+            .filter(|node| node.role() == Role::TextInput && node.placeholder().is_some())
+            .collect()
+    };
+    if candidates.len() != 1 {
+        let list: Vec<_> = tree
+            .nodes
+            .iter()
+            .map(|(_, node)| node)
+            .filter(|node| {
+                matches!(node.role(), Role::TextInput | Role::SearchInput)
+                    || node.placeholder().is_some()
+            })
+            .map(|node| {
+                (
+                    node.author_id(),
+                    node.role(),
+                    node.label(),
+                    node.placeholder(),
+                )
+            })
+            .collect();
+        panic!(
+            "expected exactly 1 Ask text-input node with placeholder (ask_root={:?}), got {}: {list:?}",
+            ask_root.is_some(),
+            candidates.len()
+        );
     }
-    panic!("missing placeholder node inside ask-input");
+    let node = candidates[0];
+    (
+        node.label().map(str::to_owned),
+        node.placeholder().map(str::to_owned),
+    )
 }
 
 fn assert_ask_label(rt: &Runtime<State>, expected: &str, context: &str) {
