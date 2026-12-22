@@ -502,7 +502,7 @@ fn main_row(place: Place, icon: El, p: Palette) -> El {
 /// A place or a tool in the rail: the icon alone, with the place's dot on its corner.
 fn rail_item(place: Place, icon: El, p: Palette) -> El {
     let mut b = col().size(RAIL_ITEM_W, RAIL_ITEM_H).center().child(icon);
-    if let Some(c) = place.flag {
+    if let Some(c) = place.flag.or(place.count.map(|_| p.warn)) {
         b = b.child(
             signal(c)
                 .absolute(RAIL_ITEM_W - SIGNAL_INSET - SIGNAL_D, 5.0)
@@ -3960,6 +3960,32 @@ mod tests {
             .unwrap();
         assert!(mem.flag.is_none());
         assert_eq!(mem.count, Some(3));
+
+        rt.update(|s, _| {
+            set_recording(s);
+            s.sidebar_open.set(false);
+        });
+        settle(&mut rt);
+        let p = super::super::theme::sidebar_palette(dark, super::super::theme::palette(dark));
+        let rail_mem = el(&rt, "view-memory");
+        let rail_prefix = format!("{}/", rail_mem.path);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.path.starts_with(&rail_prefix) && e.fill == p.warn),
+            "collapsed rail should show warning dot for 3 proposals"
+        );
+
+        rt.update(|s, _| s.memory.proposals.clear());
+        settle(&mut rt);
+        let rail_mem = el(&rt, "view-memory");
+        let rail_prefix = format!("{}/", rail_mem.path);
+        assert!(
+            rt.elements()
+                .iter()
+                .all(|e| !(e.path.starts_with(&rail_prefix) && e.fill == p.warn)),
+            "collapsed rail should hide warning dot for 0 proposals"
+        );
     }
 
     #[test]
