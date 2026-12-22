@@ -265,6 +265,21 @@ fn email_domain(email: &str) -> Option<String> {
     Some(email.trim().rsplit_once('@')?.1.trim().to_ascii_lowercase())
 }
 
+/// Resolves a person's explicit company link across canonical and agreeing alias entries.
+pub(super) fn company_link(s: &State, name: &str) -> Option<Option<String>> {
+    s.people
+        .affiliations
+        .resolve_by_name(name, &s.tasks.teams, |k| {
+            let link = s.companies.data.catalog.people.get(k)?;
+            (link.explicitly_unlinked || link.company_id.is_some()).then(|| {
+                link.company_id
+                    .as_deref()
+                    .filter(|_| !link.explicitly_unlinked)
+                    .map(|id| s.orgs.resolve_org_id(id).0)
+            })
+        })
+}
+
 /// A catalog holding only this org and the person links that belong to it.
 fn org_view(s: &State, id: &str) -> (String, Companies) {
     let canon = s.orgs.resolve_org_id(id).0;
@@ -278,18 +293,17 @@ fn org_view(s: &State, id: &str) -> (String, Companies) {
         },
     );
     for (person, link) in &s.companies.data.catalog.people {
-        if link.explicitly_unlinked {
-            continue;
-        }
-        let linked = link
-            .company_id
-            .as_ref()
-            .map(|c| s.orgs.resolve_org_id(c).0 == canon);
-        let by_email = || {
-            let host = email_domain(link.email.as_deref()?)?;
-            Some(domains.contains(&host))
+        let belongs = match company_link(s, person) {
+            Some(Some(org)) => org == canon,
+            Some(None) => false,
+            None if link.company_id.is_some() || link.explicitly_unlinked => false,
+            None => link
+                .email
+                .as_deref()
+                .and_then(email_domain)
+                .is_some_and(|host| domains.contains(&host)),
         };
-        if linked.or_else(by_email).unwrap_or(false) {
+        if belongs {
             let link = core::companies::PersonLink {
                 explicitly_unlinked: false,
                 company_id: Some(canon.clone()),
@@ -2586,6 +2600,54 @@ mod tests {
             s.orgs = store.orgs_snapshot().unwrap();
             assert!(org_view(s, "a").1.catalog.people.contains_key("ada"));
             assert!(!org_view(s, "b").1.catalog.people.contains_key("ada"));
+        });
+    }
+
+    #[test]
+    fn org_view_applies_alias_precedence_and_hides_conflicts() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory(root.path());
+        let store = core::TaskStore::new(root.path().to_path_buf());
+        store.update_org("a", |o| o.name = "Acme".into()).unwrap();
+        store.update_org("b", |o| o.name = "Bolt".into()).unwrap();
+        let affiliations = core::people::Affiliations::with_roster(
+            &core::Config::default(),
+            "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R / A. Reed |",
+        );
+        rt.update(|s, _| {
+            s.orgs = store.orgs_snapshot().unwrap();
+            s.tasks.teams = core::Teams::default();
+            s.people.affiliations = affiliations;
+            s.companies.data =
+                Companies::link(root.path(), "Avery R", LinkIntent::Assign("a".into()), None)
+                    .unwrap();
+            s.companies.data = Companies::link(
+                root.path(),
+                "Avery Reed",
+                LinkIntent::Assign("b".into()),
+                None,
+            )
+            .unwrap();
+            assert!(org_view(s, "a").1.catalog.people.is_empty());
+            assert!(org_view(s, "b").1.catalog.people.contains_key("avery reed"));
+            assert!(org_view(s, "b").1.catalog.people.contains_key("avery r"));
+
+            s.companies.data =
+                Companies::link(root.path(), "Avery Reed", LinkIntent::Unlink, None).unwrap();
+            assert!(org_view(s, "a").1.catalog.people.is_empty());
+            assert!(org_view(s, "b").1.catalog.people.is_empty());
+
+            s.companies.data.catalog.people.remove("avery reed");
+            s.companies.data.catalog.people.insert(
+                "a. reed".into(),
+                core::companies::PersonLink {
+                    explicitly_unlinked: false,
+                    company_id: Some("b".into()),
+                    email: None,
+                },
+            );
+            assert!(org_view(s, "a").1.catalog.people.is_empty());
+            assert!(org_view(s, "b").1.catalog.people.is_empty());
         });
     }
 

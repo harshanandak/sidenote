@@ -237,7 +237,13 @@ impl State {
             return;
         }
         let mut prefs = self.people.prefs.clone();
-        match prefs.save_person_side(&self.store.root, person, &self.tasks.teams, side) {
+        match prefs.save_person_side(
+            &self.store.root,
+            person,
+            &self.tasks.teams,
+            &self.people.affiliations,
+            side,
+        ) {
             Ok(()) => {
                 self.people.prefs.people_sides = prefs.people_sides;
                 self.people.prefs.relay_people_base = prefs.relay_people_base;
@@ -667,18 +673,7 @@ pub fn person_row(
 }
 
 fn linked_id(s: &State, person: &Person) -> Option<String> {
-    s.people
-        .affiliations
-        .resolve_by_name(&person.name, &s.tasks.teams, |k| {
-            let link = s.companies.data.catalog.people.get(k)?;
-            (link.explicitly_unlinked || link.company_id.is_some()).then(|| {
-                link.company_id
-                    .as_deref()
-                    .filter(|_| !link.explicitly_unlinked)
-                    .map(|id| s.orgs.resolve_org_id(id).0)
-            })
-        })
-        .flatten()
+    super::companies::company_link(s, &person.name).flatten()
 }
 
 fn person_company_parts<'a>(s: &'a State, person: &'a Person) -> Option<(&'a str, String)> {
@@ -698,12 +693,7 @@ fn person_company_parts<'a>(s: &'a State, person: &'a Person) -> Option<(&'a str
 }
 
 fn explicitly_unlinked(s: &State, person: &Person) -> bool {
-    s.companies
-        .data
-        .catalog
-        .people
-        .get(&core::people::key(&person.name))
-        .is_some_and(|link| link.explicitly_unlinked)
+    super::companies::company_link(s, &person.name) == Some(None)
 }
 
 fn legacy_company<'a>(s: &'a State, person: &'a Person) -> Option<&'a core::companies::Company> {

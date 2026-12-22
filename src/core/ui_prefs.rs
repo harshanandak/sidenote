@@ -311,13 +311,16 @@ impl UiPrefs {
         root: &Path,
         person: &str,
         teams: &super::Teams,
+        affiliations: &super::people::Affiliations,
         side: Option<super::people::Side>,
     ) -> std::io::Result<()> {
         let _lock = store_io::lock(&root.join("local/ui.lock"))?;
         let prior = Self::load(root);
         let mut edited = prior.people_sides.clone();
-        let canonical = super::people::key(&teams.owner_name(person));
-        edited.retain(|name, _| super::people::key(&teams.owner_name(name)) != canonical);
+        let canonical = super::people::key(&affiliations.owner_name(person, teams));
+        edited.retain(|name, _| {
+            super::people::key(&affiliations.owner_name(name, teams)) != canonical
+        });
         if let Some(side) = side {
             edited.insert(canonical, side);
         }
@@ -684,6 +687,7 @@ mod tests {
                 root.path(),
                 "Avery",
                 &super::super::Teams::default(),
+                &super::super::people::Affiliations::default(),
                 Some(super::super::people::Side::OurTeam),
             )
             .unwrap();
@@ -692,13 +696,56 @@ mod tests {
             super::super::people::Side::OurTeam
         );
         prefs
-            .save_person_side(root.path(), "Avery", &super::super::Teams::default(), None)
+            .save_person_side(
+                root.path(),
+                "Avery",
+                &super::super::Teams::default(),
+                &super::super::people::Affiliations::default(),
+                None,
+            )
             .unwrap();
         let saved: serde_json::Value = store_io::read(&path).unwrap();
         assert!(saved["people_sides"].get("avery").is_none());
         assert_eq!(saved["people_sides"]["guest person"], "external");
         assert_eq!(saved["unknown_setting"], 42);
         assert_eq!(saved["show_full_titles"], true);
+    }
+
+    #[test]
+    fn reset_person_side_clears_knowledge_base_alias_entry() {
+        let root = tempfile::tempdir().unwrap();
+        let teams = super::super::Teams::default();
+        let affiliations = super::super::people::Affiliations::with_roster(
+            &super::super::Config::default(),
+            "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R |",
+        );
+        let mut prefs = UiPrefs::load(root.path());
+        prefs
+            .save_person_side(
+                root.path(),
+                "Avery R",
+                &teams,
+                &affiliations,
+                Some(super::super::people::Side::External),
+            )
+            .unwrap();
+        assert_eq!(
+            UiPrefs::load(root.path()).people_sides["avery reed"],
+            super::super::people::Side::External
+        );
+        let mut seeded = UiPrefs::load(root.path());
+        seeded.people_sides.remove("avery reed");
+        seeded
+            .people_sides
+            .insert("avery r".into(), super::super::people::Side::External);
+        store_io::write(&path(root.path()), &seeded).unwrap();
+        let mut prefs = UiPrefs::load(root.path());
+        prefs
+            .save_person_side(root.path(), "Avery Reed", &teams, &affiliations, None)
+            .unwrap();
+        let reloaded = UiPrefs::load(root.path());
+        assert!(!reloaded.people_sides.contains_key("avery r"));
+        assert!(!reloaded.people_sides.contains_key("avery reed"));
     }
 
     #[test]
