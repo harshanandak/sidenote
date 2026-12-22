@@ -125,7 +125,7 @@ class ReleaseCISelector(unittest.TestCase):
     def test_folded_main_push_topology_passes(self):
         api = API(linux_jobs=(), windows_jobs=())
         folded_names = (
-            "changes", "public VAD wav fixture", "windows-asr-msvc", "CI Gate",
+            "changes", "quick-checks", "public VAD wav fixture", "windows-asr-msvc", "CI Gate",
             "linux (stable-asr)", "linux (dev-asr)", "linux (baseline)",
             "windows (library-asr)", "windows (ui-asr)", "windows (admission-stress)",
             "windows (baseline-pipeline)", "windows (checks)", "windows (integration)",
@@ -139,7 +139,7 @@ class ReleaseCISelector(unittest.TestCase):
         api.routes[JOBS, True] = [dict(jobs=jobs[:8]), dict(jobs=jobs[8:])]
         self.assertEqual(api.select()["sha"], SELECTED)
 
-        for dropped in ("windows (checks)", "windows (integration)", "windows (ui-kit)", "linux (baseline)"):
+        for dropped in ("quick-checks", "windows (checks)", "windows (integration)", "windows (ui-kit)", "linux (baseline)"):
             with self.subTest(dropped=dropped):
                 api.routes[JOBS, True] = [
                     dict(jobs=[job for job in jobs if job["name"] != dropped])

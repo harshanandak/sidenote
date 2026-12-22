@@ -219,6 +219,60 @@ class InventoryContract(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate Windows entry name"):
             verify_shards({}, "windows", dup_name)
 
+    def test_full_and_reduced_runs_reject_dropped_parts(self):
+        full_win = shard_reports("windows")
+        core_entries = [
+            {"name": "checks-ui", "parts": ["checks", "ui-asr", "ui-kit"]},
+            {"name": "core-integration", "parts": ["library-asr", "admission-stress", "baseline-pipeline", "integration"]},
+        ]
+        core_artifacts = {
+            "checks-ui": full_win["ui-asr"],
+            "core-integration": [
+                *full_win["library-asr"], *full_win["admission-stress"],
+                *full_win["baseline-pipeline"], *full_win["integration"],
+            ],
+        }
+        verify_shards(core_artifacts, "windows", core_entries, full_run=True)
+        full_7_entries = [{"name": part, "parts": [part]} for part in (
+            "library-asr", "ui-asr", "admission-stress", "baseline-pipeline",
+            "checks", "integration", "ui-kit",
+        )]
+        verify_shards(full_win, "windows", full_7_entries, full_run=True)
+        for drop in ("library-asr", "ui-asr", "admission-stress", "baseline-pipeline",
+                     "checks", "integration", "ui-kit"):
+            with self.subTest(job="windows-full", drop=drop):
+                reduced_entries = [
+                    {"name": e["name"], "parts": [p for p in e["parts"] if p != drop]}
+                    for e in core_entries
+                ]
+                with self.assertRaisesRegex(ValueError, f"missing required full-run Windows part.*{drop}"):
+                    verify_shards(core_artifacts, "windows", reduced_entries, full_run=True)
+
+        full_linux = shard_reports("linux")
+        all_linux = ["stable-asr", "dev-asr", "baseline"]
+        verify_shards(full_linux, "linux", all_linux, full_run=True)
+        for drop in all_linux:
+            with self.subTest(job="linux-full", drop=drop):
+                subset = [s for s in all_linux if s != drop]
+                with self.assertRaisesRegex(ValueError, f"missing required full-run Linux part.*{drop}"):
+                    verify_shards({s: full_linux[s] for s in subset}, "linux", subset, full_run=True)
+
+        ui_entries = [{"name": "checks-ui", "parts": ["checks", "ui-asr", "ui-kit"]}]
+        verify_shards({"checks-ui": full_win["ui-asr"]}, "windows", ui_entries, require_minimum=True)
+        for drop in ("checks", "ui-asr", "ui-kit"):
+            with self.subTest(job="windows-reduced", drop=drop):
+                reduced_entries = [{"name": "checks-ui", "parts": [p for p in ui_entries[0]["parts"] if p != drop]}]
+                with self.assertRaisesRegex(ValueError, f"missing required reduced-run Windows part.*{drop}"):
+                    verify_shards({"checks-ui": full_win["ui-asr"]}, "windows", reduced_entries, require_minimum=True)
+
+        ui_linux = ["dev-asr", "baseline"]
+        verify_shards({s: full_linux[s] for s in ui_linux}, "linux", ui_linux, require_minimum=True)
+        for drop in ui_linux:
+            with self.subTest(job="linux-reduced", drop=drop):
+                subset = [s for s in ui_linux if s != drop]
+                with self.assertRaisesRegex(ValueError, f"missing required reduced-run Linux part.*{drop}"):
+                    verify_shards({s: full_linux[s] for s in subset}, "linux", subset, require_minimum=True)
+
     def test_windows_integration_fingerprints(self):
         for name, args in (
             ("sync", ["--locked", "-p", "sidenote-sync", "--lib", "--", "worker::tests::"]),

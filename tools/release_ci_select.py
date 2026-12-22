@@ -12,7 +12,7 @@ import sys
 CI_PATH = ".github/workflows/ci.yml"
 # Main pushes force the Linux matrix, so the fixture job must pass with it.
 REQUIRED = {"changes", "docs", "public VAD wav fixture", "windows-checks", "windows-integration", "CI Gate"}
-REQUIRED_FOLDED = {"changes", "public VAD wav fixture", "CI Gate"}
+REQUIRED_FOLDED = {"changes", "quick-checks", "public VAD wav fixture", "CI Gate"}
 # Jobs introduced after the runs this selector may pick: a run from before the
 # introducing commit cannot list them, so requiring their presence would make
 # the introducing PR/commit unselectable (no bootstrap). When such a job does

@@ -39,6 +39,10 @@ NON_INVENTORY_PARTS = {
     "windows": frozenset({"checks", "ui-kit"}),
     "linux": frozenset(),
 }
+MINIMUM_REDUCED_PARTS = {
+    "windows": frozenset({"checks", "ui-asr", "ui-kit"}),
+    "linux": frozenset({"dev-asr", "baseline"}),
+}
 # Windows argument vectors from the unsharded #585 artifact, run 46429579882,
 # plus the folded windows-integration commands (sync, integration).
 # dev_bin also selects the annotation source-removal witness.
@@ -136,44 +140,52 @@ def verify(reports, commands):
                     f"{context}: missing or inconsistent libtest summary")
 
 
-def normalize_expected_entries(job, selected):
+def normalize_expected_entries(job, selected, *, full_run=False, require_minimum=False):
     shards = SHARDS[job]
     non_inventory = NON_INVENTORY_PARTS[job]
+    known_parts = set(shards) | non_inventory
     if selected is None:
         return dict(shards)
     require(isinstance(selected, list) and selected, f"invalid expected {job.title()} shards")
     if all(isinstance(item, str) for item in selected):
         require(all(item in shards for item in selected) and len(set(selected)) == len(selected),
                 f"invalid expected {job.title()} shards")
-        return {item: shards[item] for item in selected}
-    require(job == "windows" and all(isinstance(item, dict) for item in selected),
-            f"invalid expected {job.title()} shards")
-    expected = {}
-    seen_names = set()
-    seen_parts = set()
-    known_parts = set(shards) | non_inventory
-    for entry in selected:
-        require(set(entry.keys()) == {"name", "parts"}, f"invalid expected {job.title()} entry")
-        name, parts = entry["name"], entry["parts"]
-        require(isinstance(name, str) and name and name not in seen_names,
-                f"invalid or duplicate {job.title()} entry name")
-        require(isinstance(parts, list) and parts and all(isinstance(p, str) for p in parts),
-                f"{name}: invalid {job.title()} parts list")
-        seen_names.add(name)
-        commands = []
-        for part in parts:
-            require(part in known_parts, f"{name}: unexpected {job.title()} part {part}")
-            require(part not in seen_parts, f"{name}: duplicate {job.title()} part {part}")
-            seen_parts.add(part)
-            if part in shards:
-                commands.extend(shards[part])
-        if commands:
-            expected[name] = tuple(commands)
+        seen_parts = set(selected)
+        expected = {item: shards[item] for item in selected}
+    else:
+        require(job == "windows" and all(isinstance(item, dict) for item in selected),
+                f"invalid expected {job.title()} shards")
+        expected = {}
+        seen_names = set()
+        seen_parts = set()
+        for entry in selected:
+            require(set(entry.keys()) == {"name", "parts"}, f"invalid expected {job.title()} entry")
+            name, parts = entry["name"], entry["parts"]
+            require(isinstance(name, str) and name and name not in seen_names,
+                    f"invalid or duplicate {job.title()} entry name")
+            require(isinstance(parts, list) and parts and all(isinstance(p, str) for p in parts),
+                    f"{name}: invalid {job.title()} parts list")
+            seen_names.add(name)
+            commands = []
+            for part in parts:
+                require(part in known_parts, f"{name}: unexpected {job.title()} part {part}")
+                require(part not in seen_parts, f"{name}: duplicate {job.title()} part {part}")
+                seen_parts.add(part)
+                if part in shards:
+                    commands.extend(shards[part])
+            if commands:
+                expected[name] = tuple(commands)
+    if full_run:
+        missing = sorted(known_parts - seen_parts)
+        require(not missing, f"missing required full-run {job.title()} part(s): {', '.join(missing)}")
+    if require_minimum:
+        missing = sorted(MINIMUM_REDUCED_PARTS[job] - seen_parts)
+        require(not missing, f"missing required reduced-run {job.title()} part(s): {', '.join(missing)}")
     return expected
 
 
-def verify_shards(shards, job, selected=None):
-    expected = normalize_expected_entries(job, selected)
+def verify_shards(shards, job, selected=None, *, full_run=False, require_minimum=False):
+    expected = normalize_expected_entries(job, selected, full_run=full_run, require_minimum=require_minimum)
     commands = {name: COMMANDS[job][name] for names in expected.values() for name in names}
     require(shards.keys() == expected.keys(), f"missing or unexpected {job.title()} shard artifact")
     for shard, reports in shards.items():
@@ -337,6 +349,12 @@ def main():
     target = os.environ["CARGO_BUILD_TARGET"]
     if mode in {"verify-linux", "verify-windows"}:
         job = mode.removeprefix("verify-")
+        full_run = False
+        require_minimum = False
+        if args and args[0] in {"--full", "--reduced"}:
+            flag = args.pop(0)
+            full_run = flag == "--full"
+            require_minimum = flag == "--reduced"
         require(len(args) <= 1, "expected at most one JSON shard list")
         selected = json.loads(args[0]) if args else None
         require(not args or isinstance(selected, list), "expected a JSON shard list")
@@ -344,7 +362,7 @@ def main():
         prefix = f"test-inventory-{job}-shard-"
         shards = {path.name.removeprefix(prefix): read_reports(path, target, shard_job=job)
                   for path in artifacts.glob(f"{prefix}*") if path.is_dir()}
-        verify_shards(shards, job, selected)
+        verify_shards(shards, job, selected, full_run=full_run, require_minimum=require_minimum)
         print(f"Verified all {len(shards)} {job.title()} shard inventories")
         return 0
     require(mode == "verify", f"unknown inventory operation: {mode}")

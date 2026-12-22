@@ -47,8 +47,19 @@ jobs:
         run: |
           python3 -I .github/ci_changes.py --self-test
           python3 -I .github/ci_changes.py
+
+  quick-checks:
+    needs: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        id: checkout
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - name: Check added Rust comments
-        if: "!cancelled() && steps.paths.outcome == 'success' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')"
+        if: "!cancelled() && steps.checkout.outcome == 'success' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')"
         env:
           GROUP_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
@@ -60,19 +71,19 @@ jobs:
           fi
           python3 -I .github/no_comments_diff.py "$base" HEAD
       - name: Check UI kit style guard self-test
-        if: "!cancelled() && steps.paths.outcome == 'success' && steps.paths.outputs.linux == 'true'"
+        if: "!cancelled() && steps.checkout.outcome == 'success' && needs.changes.outputs.linux == 'true'"
         run: python -I src/ui/kit/style_guard.py --self-test
       - name: Check UI kit style guard
-        if: "!cancelled() && steps.paths.outcome == 'success' && steps.paths.outputs.linux == 'true'"
+        if: "!cancelled() && steps.checkout.outcome == 'success' && needs.changes.outputs.linux == 'true'"
         run: python -I src/ui/kit/style_guard.py
       - name: List contributor checks
-        if: "!cancelled() && steps.paths.outcome == 'success'"
+        if: "!cancelled() && steps.checkout.outcome == 'success'"
         run: python3 -I tools/check.py --list
       - name: Run fast contributor checks
-        if: "!cancelled() && steps.paths.outcome == 'success'"
+        if: "!cancelled() && steps.checkout.outcome == 'success'"
         run: python3 -I tools/check.py --fast
       - name: Check THIRD_PARTY.md inventory
-        if: "!cancelled() && steps.paths.outcome == 'success'"
+        if: "!cancelled() && steps.checkout.outcome == 'success'"
         run: |
           python3 -I tools/check_third_party.py --self-test
           python3 -I tools/check_third_party.py
@@ -422,7 +433,6 @@ jobs:
         if: "!cancelled() && steps.cargo-cache.outcome == 'success' && (contains(matrix.entry.parts, 'admission-stress') || contains(matrix.entry.parts, 'ui-asr'))"
         shell: bash
         run: |
-          export SIDENOTE_DATA_DIR=$(cygpath -w "$RUNNER_TEMP/sidenote-stress")
           python -I - <<'PY'
           import os
           import subprocess
@@ -446,7 +456,9 @@ jobs:
           selected = [part for part in ("admission-stress", "ui-asr") if part in parts]
           for part in selected:
               target, prefix, tests = groups[part]
-              subprocess.run([*cargo, "--no-run", *target], check=True)
+              env = os.environ.copy()
+              env["SIDENOTE_DATA_DIR"] = os.path.join(os.environ["RUNNER_TEMP"], f"sidenote-stress-{part}")
+              subprocess.run([*cargo, "--no-run", *target], check=True, env=env)
               burners = []
               try:
                   for _ in range(os.cpu_count() or 1):
@@ -461,6 +473,7 @@ jobs:
                       [sys.executable, "-I", "tools/ci_test_inventory.py", "run", "stress_" + target[0][2:],
                        *cargo[2:], *target, "--", "--exact", *(prefix + test for test in tests)],
                       check=True,
+                      env=env,
                   )
               finally:
                   for burner in burners:
@@ -472,7 +485,7 @@ jobs:
         if: "!cancelled() && steps.cargo-cache.outcome == 'success' && contains(matrix.entry.parts, 'library-asr')"
         shell: bash
         run: |
-          export SIDENOTE_DATA_DIR=$(cygpath -w "$RUNNER_TEMP/sidenote-ci")
+          export SIDENOTE_DATA_DIR=$(cygpath -w "$RUNNER_TEMP/sidenote-library-asr")
           inventory() { python -I tools/ci_test_inventory.py "$@"; }
           # Child-process fixtures reserve a bare --skip token for their protocol.
           # The hexannotation_ filter includes the two source-removal witnesses.
@@ -526,7 +539,7 @@ jobs:
         if: "!cancelled() && steps.cargo-cache.outcome == 'success' && contains(matrix.entry.parts, 'admission-stress')"
         shell: bash
         run: |
-          export SIDENOTE_DATA_DIR=$(cygpath -w "$RUNNER_TEMP/sidenote-ci")
+          export SIDENOTE_DATA_DIR=$(cygpath -w "$RUNNER_TEMP/sidenote-no-asr")
           inventory() { python -I tools/ci_test_inventory.py "$@"; }
           # This test exists only in a build without the ASR feature.
           inventory run no_asr --locked --features dev -p sidenote --lib -- \
@@ -535,7 +548,7 @@ jobs:
         if: "!cancelled() && steps.cargo-cache.outcome == 'success' && contains(matrix.entry.parts, 'ui-asr')"
         shell: bash
         run: |
-          export SIDENOTE_DATA_DIR=$(cygpath -w "$RUNNER_TEMP/sidenote-ci")
+          export SIDENOTE_DATA_DIR=$(cygpath -w "$RUNNER_TEMP/sidenote-ui-asr")
           inventory() { python -I tools/ci_test_inventory.py "$@"; }
           inventory run dev_bin --locked --features dev,asr-runtime -p sidenote --bin sidenote -- \
             install_hooks_tests:: ui::models::dev40_ ui::models::provisioning_review_ \
@@ -606,7 +619,7 @@ jobs:
         if: "!cancelled() && steps.cargo-cache.outcome == 'success' && contains(matrix.entry.parts, 'baseline-pipeline')"
         shell: bash
         run: |
-          export SIDENOTE_DATA_DIR=$(cygpath -w "$RUNNER_TEMP/sidenote-ci")
+          export SIDENOTE_DATA_DIR=$(cygpath -w "$RUNNER_TEMP/sidenote-baseline")
           inventory() { python -I tools/ci_test_inventory.py "$@"; }
           inventory run boundary --locked -p sidenote --no-default-features --test channel_boundary
           inventory run desktop --locked -p sidenote --lib --bin sidenote -- \
@@ -798,13 +811,14 @@ jobs:
   gate:
     name: CI Gate
     if: always()
-    needs: [changes, vad-wav, linux, relay, tools, windows, windows-asr-msvc]
+    needs: [changes, quick-checks, vad-wav, linux, relay, tools, windows, windows-asr-msvc]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Verify required job results
         env:
           CHANGES: ${{ needs.changes.result }}
+          QUICK_CHECKS: ${{ needs.quick-checks.result }}
           VAD_WAV: ${{ needs.vad-wav.result }}/${{ needs.changes.outputs.linux }}
           LINUX: ${{ needs.linux.result }}/${{ needs.changes.outputs.linux }}
           WINDOWS: ${{ needs.windows.result }}/${{ needs.changes.outputs.windows }}
@@ -814,6 +828,7 @@ jobs:
         shell: bash
         run: |
           [[ "$CHANGES" == success ]] || { echo "changes: expected success, got $CHANGES"; exit 1; }
+          [[ "$QUICK_CHECKS" == success ]] || { echo "quick-checks: expected success, got $QUICK_CHECKS"; exit 1; }
           failed=0
           for job in VAD_WAV LINUX WINDOWS WINDOWS_ASR_MSVC RELAY TOOLS; do
             case "${!job}" in
@@ -837,10 +852,22 @@ jobs:
         env:
           CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
           EXPECTED_SHARDS: ${{ needs.changes.outputs.linux_shards }}
-        run: python3 -I tools/ci_test_inventory.py verify-linux "$EXPECTED_SHARDS"
+          FULL_RUST: ${{ needs.changes.outputs.full_rust }}
+        run: |
+          if [[ "$FULL_RUST" == true ]]; then
+            python3 -I tools/ci_test_inventory.py verify-linux --full "$EXPECTED_SHARDS"
+          else
+            python3 -I tools/ci_test_inventory.py verify-linux --reduced "$EXPECTED_SHARDS"
+          fi
       - name: Verify all Windows shard inventories
         if: *has_inventory
         env:
           CARGO_BUILD_TARGET: x86_64-pc-windows-gnu
           EXPECTED_SHARDS: ${{ needs.changes.outputs.windows_shards }}
-        run: python3 -I tools/ci_test_inventory.py verify-windows "$EXPECTED_SHARDS"
+          FULL_RUST: ${{ needs.changes.outputs.full_rust }}
+        run: |
+          if [[ "$FULL_RUST" == true ]]; then
+            python3 -I tools/ci_test_inventory.py verify-windows --full "$EXPECTED_SHARDS"
+          else
+            python3 -I tools/ci_test_inventory.py verify-windows --reduced "$EXPECTED_SHARDS"
+          fi
