@@ -32,6 +32,15 @@ pub(super) use workflow::new_button;
 use workflow::*;
 
 const SOURCE_UNAVAILABLE: &str = "Source unavailable. Sidenote could not find this capture in Hex.";
+const BLOCK_IMAGE_WIDTH: f32 = 260.0;
+const BLOCK_IMAGE_RADIUS: f32 = crate::ui::kit::tokens::Radius::ROW;
+const BLOCK_GAP: f32 = crate::ui::kit::tokens::Space::X20;
+const BLOCK_ROW_GAP: f32 = 22.0;
+const BLOCK_SIDE_BY_SIDE_MIN: f32 = 460.0;
+const MARK_OUTLINE: Color = Color::BLACK;
+const MARK_EDGE: Color = Color::WHITE;
+const MARK_BADGE_LARGE: f32 = 23.0;
+const MARK_BADGE_SMALL: f32 = 18.0;
 
 #[derive(Default)]
 pub struct Annotations {
@@ -550,15 +559,6 @@ fn facts(c: &Capture, p: Palette) -> El {
         p,
     )
 }
-fn number(n: usize, p: Palette) -> El {
-    col()
-        .w(24.0)
-        .h(24.0)
-        .center()
-        .radius(12.0)
-        .fill(p.ink)
-        .child(roles::CAPTION.line(n.to_string(), p.card))
-}
 fn words_text(words: &[&Word]) -> String {
     words
         .iter()
@@ -577,7 +577,7 @@ fn callout(c: &Capture, n: usize, mark: &Mark, p: Palette) -> El {
         row()
             .gap(8.0)
             .items_center()
-            .child(number(n, p))
+            .child(mark_badge(n, MARK_BADGE_LARGE))
             .child(roles::NAME.wrap(description, p.ink).grow(1.0).min_w(0.0)),
     );
     if let (Some(first), Some(last)) = (words.first(), words.last()) {
@@ -633,15 +633,74 @@ fn step_excerpt<'a>(c: &Capture, mark: &'a Mark) -> Option<(&'a str, String)> {
         .join(" ");
     (!excerpt.is_empty()).then_some((heading, excerpt))
 }
-fn mark_badge(n: usize) -> El {
+fn mark_badge(n: usize, size: f32) -> El {
+    let role = if size >= MARK_BADGE_LARGE {
+        roles::CAPTION
+    } else {
+        roles::META.bold()
+    };
     col()
-        .size(22.0, 22.0)
+        .size(size, size)
         .center()
-        .radius(11.0)
-        .fill(Color::BLACK)
-        .border(1.5, Color::WHITE)
-        .child(roles::CAPTION.line(n.to_string(), Color::WHITE))
+        .radius(size / 2.0)
+        .fill(MARK_OUTLINE)
+        .border(1.5, MARK_EDGE)
+        .child(role.line(n.to_string(), MARK_EDGE))
         .label(format!("Mark {n}"))
+}
+
+fn draw_marks(c: &Capture, frame: &Keyframe, width: f32, height: f32, compact: bool) -> Vec<El> {
+    let badge_size = if compact {
+        MARK_BADGE_SMALL
+    } else {
+        MARK_BADGE_LARGE
+    };
+    let half = badge_size / 2.0;
+    let mut overlays = Vec::new();
+    for (i, mark) in c.data.marks.iter().enumerate() {
+        if !c
+            .frame_for_mark(mark)
+            .is_some_and(|f| f.index == frame.index)
+        {
+            continue;
+        }
+        if let Some([x, y, w, h]) = mark.box_norm.filter(|b| b.iter().all(|n| n.is_finite())) {
+            let x = x.clamp(0.0, 1.0);
+            let y = y.clamp(0.0, 1.0);
+            let bw = w.clamp(0.0, 1.0 - x) * width;
+            let bh = h.clamp(0.0, 1.0 - y) * height;
+            let outline = el()
+                .absolute(x * width, y * height)
+                .w(bw)
+                .h(bh)
+                .border(1.5, MARK_EDGE)
+                .radius(4.0)
+                .child(
+                    el().absolute(1.5, 1.5)
+                        .w((bw - 3.0).max(0.0))
+                        .h((bh - 3.0).max(0.0))
+                        .border(1.5, MARK_OUTLINE)
+                        .radius(2.5),
+                );
+            let outline = if compact {
+                outline
+            } else {
+                outline.key(format!("annotation-box-{}", i + 1))
+            };
+            let badge = mark_badge(i + 1, badge_size).absolute(
+                (x * width - half).clamp(0.0, (width - badge_size).max(0.0)),
+                (y * height - half).clamp(0.0, (height - badge_size).max(0.0)),
+            );
+            let badge = if compact {
+                badge
+            } else {
+                badge.key(format!("annotation-badge-{}", i + 1))
+            };
+            overlays.push(outline);
+            overlays.push(badge);
+        }
+    }
+    overlays
 }
 
 fn frame_image(
@@ -650,6 +709,8 @@ fn frame_image(
     index: usize,
     frame: &Keyframe,
     width: f32,
+    radius: f32,
+    selected: bool,
     p: Palette,
 ) -> El {
     let unavailable = "Frame image unavailable";
@@ -679,51 +740,27 @@ fn frame_image(
         .w(width)
         .h(height)
         .pixels(image.pixels())
-        .clip_rounded(8.0)
+        .clip_rounded(radius)
         .role("img")
         .label(format!(
             "{}: {}",
             c.app(),
             frame.reason.as_deref().unwrap_or("Capture frame")
         ));
-    for (i, mark) in c.data.marks.iter().enumerate() {
-        if !c
-            .frame_for_mark(mark)
-            .is_some_and(|f| f.index == frame.index)
-        {
-            continue;
-        }
-        if let Some([x, y, w, h]) = mark.box_norm.filter(|b| b.iter().all(|n| n.is_finite())) {
-            let x = x.clamp(0.0, 1.0);
-            let y = y.clamp(0.0, 1.0);
-            let bw = w.clamp(0.0, 1.0 - x) * width;
-            let bh = h.clamp(0.0, 1.0 - y) * height;
-            canvas = canvas.child(
-                el().key(format!("annotation-box-{}", i + 1))
-                    .absolute(x * width, y * height)
-                    .w(bw)
-                    .h(bh)
-                    .border(1.5, Color::WHITE)
-                    .radius(4.0)
-                    .child(
-                        el().absolute(1.5, 1.5)
-                            .w((bw - 3.0).max(0.0))
-                            .h((bh - 3.0).max(0.0))
-                            .border(1.5, Color::BLACK)
-                            .radius(2.5),
-                    ),
-            );
-            canvas = canvas.child(
-                mark_badge(i + 1)
-                    .key(format!("annotation-badge-{}", i + 1))
-                    .absolute(
-                        (x * width - 11.0).clamp(0.0, (width - 22.0).max(0.0)),
-                        (y * height - 11.0).clamp(0.0, (height - 22.0).max(0.0)),
-                    ),
-            );
-        }
+    for overlay in draw_marks(c, frame, width, height, width < BLOCK_IMAGE_WIDTH) {
+        canvas = canvas.child(overlay);
     }
-    canvas
+    if selected {
+        let inset = filmstrip::RING_WIDTH + filmstrip::RING_OFFSET;
+        col().child(canvas).child(
+            el().absolute(-inset, -inset)
+                .size(width + 2.0 * inset, height + 2.0 * inset)
+                .radius(radius + inset)
+                .border(filmstrip::RING_WIDTH, p.ink),
+        )
+    } else {
+        canvas
+    }
 }
 fn capture_menu(s: &State, c: &Capture, p: Palette, layer: &mut Vec<El>) -> El {
     let trigger = super::widgets::icon_button(
@@ -820,15 +857,7 @@ fn capture_page(s: &State, c: &Capture, width: f32, p: Palette, layer: &mut Vec<
         return review_page(s, c, width, p, page, header);
     }
     let steps = c.data.keyframes.len();
-    let meta = roles::meta_line(
-        &[
-            c.app().to_owned(),
-            date(c),
-            time(c.data.duration_ms as f64 / 1000.0),
-            format!("{steps} {}", if steps == 1 { "step" } else { "steps" }),
-        ],
-        p,
-    );
+    let meta = roles::meta_line(&[date(c), c.app().to_owned()], p);
     let steps_tab = super::widgets::quiet_button("Steps", "annotation-steps", p)
         .fill(if s.annotations.transcript {
             Color::TRANSPARENT
@@ -921,22 +950,47 @@ fn capture_page(s: &State, c: &Capture, width: f32, p: Palette, layer: &mut Vec<
     page.child(header.child(body))
 }
 fn blocks(s: &State, c: &Capture, width: f32, p: Palette, mut page: El) -> El {
-    let side_by_side = width >= 640.0;
-    let image_width = width.min(360.0);
+    let side_by_side = width >= BLOCK_SIDE_BY_SIDE_MIN;
+    let image_width = width.min(BLOCK_IMAGE_WIDTH);
+    let selected_step = s
+        .annotations
+        .filmstrip_step
+        .min(c.data.keyframes.len().saturating_sub(1));
     for (index, frame) in c.data.keyframes.iter().enumerate() {
+        let selected = index == selected_step;
         let details = step_details(c, index, frame, p, false);
-        let visual = frame_image(s, c, index, frame, image_width, p);
+        let visual = pressable(frame_image(
+            s,
+            c,
+            index,
+            frame,
+            image_width,
+            BLOCK_IMAGE_RADIUS,
+            selected,
+            p,
+        ))
+        .label(format!("Step {}", index + 1))
+        .checked(selected)
+        .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
+            s.annotations.filmstrip_step = index;
+        });
         let body = if side_by_side {
-            row().items_start().gap(24.0).child(visual).child(details)
+            row()
+                .items_center()
+                .gap(BLOCK_GAP)
+                .child(visual)
+                .child(details)
         } else {
-            col().gap(12.0).child(visual).child(details)
+            col()
+                .gap(crate::ui::kit::tokens::Space::X12)
+                .child(visual)
+                .child(details)
         };
         page = page.child(
             col()
                 .w_full()
-                .gap(16.0)
                 .key(format!("annotation-frame-{}", frame.index))
-                .child(el().w_full().h(1.0).fill(p.line))
+                .pb(BLOCK_ROW_GAP)
                 .child(body.w_full()),
         );
     }
@@ -945,15 +999,6 @@ fn blocks(s: &State, c: &Capture, width: f32, p: Palette, mut page: El) -> El {
 
 fn step_details(c: &Capture, index: usize, frame: &Keyframe, p: Palette, filmstrip: bool) -> El {
     let step = index + 1;
-    let step_label = if filmstrip {
-        format!(
-            "Step {step} of {}{}",
-            c.data.keyframes.len(),
-            roles::DOT.trim_end()
-        )
-    } else {
-        format!("Step {step}{}", roles::DOT.trim_end())
-    };
     let timestamp = time(frame.t);
     let transcript_part = c
         .data
@@ -963,30 +1008,7 @@ fn step_details(c: &Capture, index: usize, frame: &Keyframe, p: Palette, filmstr
         .position(|word| word.t1 >= frame.t)
         .unwrap_or_else(|| c.data.transcript.words.len().saturating_sub(1))
         / TRANSCRIPT_CHUNK;
-    let mut details = col().grow(1.0).min_w(0.0).gap(8.0).child(
-        row()
-            .items_center()
-            .gap(4.0)
-            .child(roles::META.line(step_label, p.faint))
-            .child(
-                pressable(
-                    roles::TIME
-                        .line(&timestamp, p.soft)
-                        .decorations(vec![Span::new(0, timestamp.len()).underline(p.soft)]),
-                )
-                .key(format!("annotation-step-time-{step}"))
-                .role("link")
-                .label(format!("Transcript at {timestamp}"))
-                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-                    s.annotations.transcript = true;
-                    tx.scroll_to_y("annotations-pane", 0.0);
-                    tx.scroll_key_to(
-                        format!("annotation-transcript-part-{transcript_part}"),
-                        12.0,
-                    );
-                }),
-            ),
-    );
+    let mut details = col().grow(1.0).min_w(0.0).gap(6.0);
     for (i, mark) in c.data.marks.iter().enumerate() {
         if c.frame_for_mark(mark)
             .is_some_and(|f| f.index == frame.index)
@@ -1001,22 +1023,46 @@ fn step_details(c: &Capture, index: usize, frame: &Keyframe, p: Palette, filmstr
                     .gap(4.0)
                     .key(format!("annotation-callout-{}", i + 1))
                     .child(
-                        row().items_start().gap(8.0).child(mark_badge(i + 1)).child(
-                            roles::TITLE
-                                .wrap(heading, p.ink)
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .role("heading"),
-                        ),
+                        row()
+                            .items_start()
+                            .gap(8.0)
+                            .child(mark_badge(i + 1, MARK_BADGE_LARGE))
+                            .child(
+                                roles::TITLE
+                                    .bold()
+                                    .wrap(heading, p.ink)
+                                    .grow(1.0)
+                                    .min_w(0.0)
+                                    .role("heading"),
+                            ),
                     )
-                    .children(
-                        (!excerpt.is_empty())
-                            .then(|| roles::READ.wrap(excerpt, p.body).selectable(true)),
-                    ),
+                    .children((!excerpt.is_empty()).then(|| {
+                        roles::READ
+                            .wrap(excerpt, p.body)
+                            .max_w(500.0)
+                            .selectable(true)
+                    })),
             );
         }
     }
-    details
+    details.child(
+        pressable(
+            roles::TIME
+                .line(&timestamp, p.soft)
+                .decorations(vec![Span::new(0, timestamp.len()).underline(p.soft)]),
+        )
+        .key(format!("annotation-step-time-{step}"))
+        .role("link")
+        .label(format!("Transcript at {timestamp}"))
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+            s.annotations.transcript = true;
+            tx.scroll_to_y("annotations-pane", 0.0);
+            tx.scroll_key_to(
+                format!("annotation-transcript-part-{transcript_part}"),
+                12.0,
+            );
+        }),
+    )
 }
 
 impl Annotations {
@@ -1372,6 +1418,104 @@ mod tests {
         click(&mut rt, "annotations-back");
         assert!(rt.state.page() == nav::Page::Meetings);
         assert!(rt.state.annotations.selected.is_none());
+    }
+
+    #[test]
+    fn steps_sizes_arrows_and_text_focus_guard() {
+        use rune::{Env, Runtime, text::TextSystem};
+
+        let root = tempfile::tempdir().unwrap();
+        let store = sidenote::core::StateStore::new(root.path().to_path_buf());
+        let mut s = State::new_in(Some(store), false);
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        s.annotations.captures =
+            annotations::scan(&fixtures.join("tests/fixtures/annotations")).captures;
+        let capture = s.annotations.captures[0].clone();
+        s.annotations.selected = Some(capture.folder.clone());
+        s.annotations.images = images(&capture, Arc::new(|| {}), true);
+        s.annotations.open = true;
+        s.annotations.filmstrip = true;
+        if s.annotations.captures[0].data.keyframes.len() < 2 {
+            s.annotations.captures[0]
+                .data
+                .keyframes
+                .resize(2, Keyframe::default());
+        }
+        let pane_width = COLUMN + 2.0 * SIDE_GUTTER;
+        s.app_w.set(pane_width + nav::width(&s));
+        let mut rt = Runtime::with_text(
+            s,
+            |s, _| {
+                let p = theme::palette(false);
+                pane(s, &theme::kit(&p), p, false, &mut Vec::new())
+            },
+            (pane_width, 900.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.on_key = Some(super::super::on_key);
+        rt.settle_all();
+        rt.frame(0.0);
+
+        let press = |rt: &mut Runtime<State>, key: Key| {
+            rt.key(rune::KeyEvent {
+                key,
+                mods: rune::Mods::default(),
+            });
+            rt.frame(0.0);
+        };
+
+        // Filmstrip dimensions: 148-wide thumbnail, 640-wide main picture.
+        let thumb = rt.presented("annotation-thumbnail-1").unwrap().0;
+        assert_eq!(thumb[2], 148.0);
+        let main_img = rt
+            .presented(&format!(
+                "annotation-image-{}",
+                rt.state.annotations.captures[0].data.keyframes[0].index
+            ))
+            .unwrap()
+            .0;
+        assert_eq!(main_img[2], 640.0);
+
+        // Arrow keys move in Filmstrip.
+        press(&mut rt, Key::Right);
+        assert_eq!(rt.state.annotations.filmstrip_step, 1);
+        press(&mut rt, Key::Left);
+        assert_eq!(rt.state.annotations.filmstrip_step, 0);
+
+        // Switch to Blocks: 260-wide picture and arrow keys move steps.
+        rt.update(|s, _| s.annotations.filmstrip = false);
+        rt.frame(0.0);
+        let block_img = rt
+            .presented(&format!(
+                "annotation-image-{}",
+                rt.state.annotations.captures[0].data.keyframes[0].index
+            ))
+            .unwrap()
+            .0;
+        assert_eq!(block_img[2], 260.0);
+        press(&mut rt, Key::Down);
+        assert_eq!(rt.state.annotations.filmstrip_step, 1);
+        press(&mut rt, Key::Up);
+        assert_eq!(rt.state.annotations.filmstrip_step, 0);
+
+        // Focused text field blocks arrow navigation.
+        rt.update(|s, _| s.search.focused = true);
+        press(&mut rt, Key::Right);
+        assert_eq!(rt.state.annotations.filmstrip_step, 0);
+        rt.update(|s, _| {
+            s.search.focused = false;
+            s.annotations.model.focused = true;
+        });
+        press(&mut rt, Key::Down);
+        assert_eq!(rt.state.annotations.filmstrip_step, 0);
+        rt.update(|s, _| s.annotations.model.focused = false);
+        press(&mut rt, Key::Right);
+        assert_eq!(rt.state.annotations.filmstrip_step, 1);
+
+        // Mark colors stay fixed across light and dark palettes.
+        assert_eq!(MARK_OUTLINE, Color::BLACK);
+        assert_eq!(MARK_EDGE, Color::WHITE);
     }
 
     #[test]
