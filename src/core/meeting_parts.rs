@@ -1082,17 +1082,13 @@ impl Meeting {
         {
             return Ok(self);
         }
-        if let Some(since) = self.pending_start_ms {
-            let retire = match self.recover_pending_start(root, hex)? {
-                PendingStartRecovery::Unmatched => self.terminal_reason.is_some(),
-                PendingStartRecovery::Waiting => {
-                    self.pending_start_owned_by_other(root, hex, since)
-                }
-                PendingStartRecovery::Adopted => false,
-            };
-            if retire {
-                self = retire_start(root, &self.id, since, None)?.ok_or(io::ErrorKind::NotFound)?;
-            }
+        if matches!(
+            self.recover_pending_start(root, hex)?,
+            PendingStartRecovery::Unmatched
+        ) && self.terminal_reason.is_some()
+            && let Some(since) = self.pending_start_ms
+        {
+            self = retire_start(root, &self.id, since, None)?.ok_or(io::ErrorKind::NotFound)?;
         }
         self.restore_view(root, hex)
     }
@@ -1126,12 +1122,20 @@ impl Meeting {
             Ok(Some(candidate)) => {
                 if self.adopt_candidate(root, None, false, candidate)? {
                     PendingStartRecovery::Adopted
+                } else if self.pending_start_owned_by_other(root, hex, since) {
+                    PendingStartRecovery::Unmatched
                 } else {
                     PendingStartRecovery::Waiting
                 }
             }
             Ok(None) => PendingStartRecovery::Unmatched,
-            _ => PendingStartRecovery::Waiting,
+            Err(_) => {
+                if self.pending_start_owned_by_other(root, hex, since) {
+                    PendingStartRecovery::Unmatched
+                } else {
+                    PendingStartRecovery::Waiting
+                }
+            }
         })
     }
 

@@ -1725,7 +1725,7 @@ fn adoption_blocks_when_two_unowned_parts_share_the_window() {
 }
 
 #[test]
-fn recovery_stays_waiting_when_all_window_parts_are_owned_by_others() {
+fn recovery_reports_unmatched_when_all_window_parts_are_owned_by_others() {
     let root = tempfile::tempdir().unwrap();
     let state = root.path();
     let hex = state.join("hex");
@@ -1742,11 +1742,17 @@ fn recovery_stays_waiting_when_all_window_parts_are_owned_by_others() {
 
     assert!(matches!(
         a.recover_pending_start(state, &hex).unwrap(),
-        PendingStartRecovery::Waiting
+        PendingStartRecovery::Unmatched
     ));
     let saved_a = read(state, &a.id).unwrap().unwrap();
     assert_eq!(saved_a.pending_start_ms, Some(200));
     assert_eq!(saved_a.parts.len(), 1);
+    assert_eq!(owner(state, "210-2").unwrap().unwrap().id, b.id);
+    assert_eq!(owner(state, "220-3").unwrap().unwrap().id, c.id);
+
+    let retired = retire_start(state, &a.id, 200, None).unwrap().unwrap();
+    assert_eq!(retired.pending_start_ms, None);
+    assert_eq!(retired.parts.len(), 1);
     assert_eq!(owner(state, "210-2").unwrap().unwrap().id, b.id);
     assert_eq!(owner(state, "220-3").unwrap().unwrap().id, c.id);
 }
@@ -2665,7 +2671,7 @@ fn held_ids_and_pending_share_one_scan() {
 }
 
 #[test]
-fn restore_clears_pending_start_when_window_part_is_owned_by_another_meeting() {
+fn recovery_reports_unmatched_when_window_part_is_owned_by_another_meeting() {
     let temp = tempfile::tempdir().unwrap();
     let state = temp.path();
     let hex = state.join("hex");
@@ -2678,18 +2684,89 @@ fn restore_clears_pending_start_when_window_part_is_owned_by_another_meeting() {
     part(&hex, "200-2", 1_000, "complete");
     let b = Meeting::begin(state, "200-2", 200).unwrap();
 
-    let restored = read(state, &a.id)
-        .unwrap()
-        .unwrap()
-        .restore(state, &hex)
-        .unwrap();
+    assert!(matches!(
+        a.recover_pending_start(state, &hex).unwrap(),
+        PendingStartRecovery::Unmatched
+    ));
+    let still_pending = read(state, &a.id).unwrap().unwrap();
+    assert_eq!(still_pending.pending_start_ms, Some(200));
+    assert_eq!(owner(state, "200-2").unwrap().unwrap().id, b.id);
+
+    let retired = retire_start(state, &a.id, 200, None).unwrap().unwrap();
     let saved_a = read(state, &a.id).unwrap().unwrap();
-    for meeting in [&restored, &saved_a] {
+    for meeting in [&retired, &saved_a] {
         assert_eq!(meeting.pending_start_ms, None);
         assert_eq!(meeting.phase, Phase::Paused);
         assert_eq!(meeting.parts.len(), 1);
         assert_eq!(meeting.parts[0].id, "100-1");
     }
+    assert_eq!(owner(state, "200-2").unwrap().unwrap().id, b.id);
+    assert_eq!(read(state, &b.id).unwrap().unwrap().parts.len(), 1);
+}
+
+#[test]
+fn recovery_stays_waiting_when_owned_part_shares_window_with_bad_folder() {
+    for corrupt in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path();
+        let hex = state.join("hex");
+        part(&hex, "100-1", 1_000, "complete");
+        let mut a = Meeting::begin(state, "100-1", 100).unwrap();
+        a.pause(state).unwrap();
+        a.pending_start_ms = Some(200);
+        a.save(state).unwrap();
+
+        part(&hex, "200-2", 1_000, "complete");
+        let b = Meeting::begin(state, "200-2", 200).unwrap();
+        part(&hex, "210-3", 1_000, "complete");
+        if corrupt {
+            fs::write(hex.join("210-3/manifest.json"), b"{").unwrap();
+        } else {
+            store_io::write(
+                &hex.join("210-3/manifest.json"),
+                &serde_json::json!({
+                    "id": "999-9",
+                    "status": "complete",
+                    "created_at_ms": 210,
+                    "duration_ms": 1_000
+                }),
+            )
+            .unwrap();
+        }
+
+        assert!(matches!(
+            a.recover_pending_start(state, &hex).unwrap(),
+            PendingStartRecovery::Waiting
+        ));
+        assert_eq!(
+            read(state, &a.id).unwrap().unwrap().pending_start_ms,
+            Some(200)
+        );
+        assert_eq!(owner(state, "200-2").unwrap().unwrap().id, b.id);
+        assert!(owner(state, "210-3").unwrap().is_none());
+    }
+}
+
+#[test]
+fn recovery_reports_unmatched_for_empty_pending_start_when_window_part_is_owned() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path();
+    let hex = state.join("hex");
+    let mut pending = Meeting::pending(state, 200).unwrap();
+    part(&hex, "200-2", 1_000, "complete");
+    let b = Meeting::begin(state, "200-2", 200).unwrap();
+
+    assert!(matches!(
+        pending.recover_pending_start(state, &hex).unwrap(),
+        PendingStartRecovery::Unmatched
+    ));
+    assert!(
+        retire_start(state, &pending.id, 200, Some(Draft::Empty))
+            .unwrap()
+            .is_none()
+    );
+    assert!(read(state, &pending.id).unwrap().is_none());
+    assert!(!inputs(state).join(&pending.id).exists());
     assert_eq!(owner(state, "200-2").unwrap().unwrap().id, b.id);
     assert_eq!(read(state, &b.id).unwrap().unwrap().parts.len(), 1);
 }
