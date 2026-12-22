@@ -1,5 +1,5 @@
 //! Display-time roster from meeting names, owner identity and explicit team evidence.
-use super::{Config, Meeting, TaskItem, Team, Teams, UiPrefs};
+use super::{Config, Meeting, TaskItem, Teams, UiPrefs};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,30 +18,10 @@ struct RosterRow {
     names: BTreeSet<String>,
     automatic: BTreeSet<String>,
 }
-impl RosterRow {
-    fn teams(&self) -> Vec<Team> {
-        let single = self.people.len() == 1;
-        self.people
-            .values()
-            .map(|member| {
-                let canonical = key(member);
-                Team {
-                    id: String::new(),
-                    name: String::new(),
-                    members: vec![member.clone()],
-                    aliases: if single {
-                        self.aliases
-                            .iter()
-                            .filter(|alias| alias.as_str() != canonical.as_str())
-                            .map(|alias| (alias.clone(), member.clone()))
-                            .collect()
-                    } else {
-                        BTreeMap::new()
-                    },
-                }
-            })
-            .collect()
-    }
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum KbOwner {
+    Unique(String),
+    Ambiguous,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -49,7 +29,8 @@ pub struct Affiliations {
     pub your_name: String,
     pub company: Option<String>,
     members: Vec<RosterRow>,
-    owner_aliases: Teams,
+    kb_owners: BTreeMap<String, KbOwner>,
+    kb_aliases: BTreeMap<String, Vec<(usize, String)>>,
     pub notice: Option<String>,
 }
 impl PartialEq for Affiliations {
@@ -241,14 +222,68 @@ impl Affiliations {
     }
 
     fn set_members(&mut self, members: Vec<RosterRow>) {
-        self.owner_aliases = Teams {
-            teams: members.iter().flat_map(|row| row.teams()).collect(),
+        use std::collections::btree_map::Entry;
+        let mut kb_owners = BTreeMap::<String, KbOwner>::new();
+        let mut kb_aliases = BTreeMap::<String, Vec<(usize, String)>>::new();
+        let mut record_owner = |lookup_key: String, member: &str, member_key: &str| match kb_owners
+            .entry(lookup_key)
+        {
+            Entry::Vacant(slot) => {
+                slot.insert(KbOwner::Unique(member.to_owned()));
+            }
+            Entry::Occupied(mut slot) => {
+                if let KbOwner::Unique(first) = slot.get()
+                    && key(first) != member_key
+                {
+                    slot.insert(KbOwner::Ambiguous);
+                }
+            }
         };
+        let mut order = 0usize;
+        for row in &members {
+            let single = row.people.len() == 1;
+            for member in row.people.values() {
+                let member_key = key(member);
+                record_owner(member_key.clone(), member, &member_key);
+                if single {
+                    let aliases = kb_aliases.entry(member_key.clone()).or_default();
+                    for alias in &row.aliases {
+                        let alias_key = key(alias);
+                        if alias_key != member_key {
+                            record_owner(alias_key, member, &member_key);
+                            aliases.push((order, alias.clone()));
+                            order += 1;
+                        }
+                    }
+                }
+            }
+        }
+        self.kb_owners = kb_owners;
+        self.kb_aliases = kb_aliases;
         self.members = members;
     }
 
+    fn kb_owner(&self, owner: &str) -> Option<&str> {
+        match self.kb_owners.get(&key(owner))? {
+            KbOwner::Unique(member) => Some(member.as_str()),
+            KbOwner::Ambiguous => None,
+        }
+    }
+
+    fn local_names_for(&self, id: &str, teams: &Teams) -> Vec<String> {
+        let mut seen = BTreeSet::from([id.to_owned()]);
+        let mut names = vec![id.to_owned()];
+        for alias in teams.teams.iter().flat_map(|t| t.aliases.keys()) {
+            let alias_key = key(alias);
+            if key(&self.owner_name(alias, teams)) == id && seen.insert(alias_key.clone()) {
+                names.push(alias_key);
+            }
+        }
+        names
+    }
+
     pub fn owner_name(&self, name: &str, teams: &Teams) -> String {
-        teams.owner_name_with_fallback(name, &self.owner_aliases)
+        teams.owner_name_with_fallback(name, |owner| self.kb_owner(owner))
     }
 
     /// Returns unambiguous aliases (local Teams before knowledge base) for `name`.
@@ -256,11 +291,24 @@ impl Affiliations {
         let id = key(name);
         let mut seen = BTreeSet::new();
         let mut out = Vec::new();
+        let mut kb_candidates: Vec<(usize, &String)> = self
+            .local_names_for(&id, teams)
+            .into_iter()
+            .flat_map(|member| {
+                self.kb_aliases
+                    .get(&member)
+                    .into_iter()
+                    .flat_map(|aliases| aliases.iter().map(|(order, alias)| (*order, alias)))
+            })
+            .collect();
+        if kb_candidates.len() > 1 {
+            kb_candidates.sort_by_key(|(order, _)| *order);
+        }
         for alias in teams
             .teams
             .iter()
-            .chain(self.owner_aliases.teams.iter())
             .flat_map(|t| t.aliases.keys())
+            .chain(kb_candidates.into_iter().map(|(_, alias)| alias))
         {
             let alias_key = key(alias);
             if alias_key != id
@@ -412,17 +460,17 @@ impl Affiliations {
     }
 
     pub fn suggested(&self, name: &str, teams: &Teams, prefs: &UiPrefs) -> bool {
+        if self.side(name, teams, prefs).is_some() {
+            return false;
+        }
         let name_key = key(name);
         let owner_key = key(&self.owner_name(name, teams));
-        self.side(name, teams, prefs).is_none()
-            && self.members.iter().any(|row| {
-                row.names.contains(&name_key)
-                    || row.names.contains(&owner_key)
-                    || row
-                        .people
-                        .keys()
-                        .any(|person| key(&self.owner_name(person, teams)) == owner_key)
-            })
+        let sources = self.local_names_for(&owner_key, teams);
+        self.members.iter().any(|row| {
+            row.names.contains(&name_key)
+                || row.names.contains(&owner_key)
+                || sources.iter().any(|person| row.people.contains_key(person))
+        })
     }
 
     pub fn company_for(&self, name: &str, teams: &Teams) -> Option<&str> {
@@ -434,13 +482,13 @@ impl Affiliations {
     fn automatic(&self, name: &str, teams: &Teams) -> bool {
         let name_key = key(name);
         let owner_key = key(&self.owner_name(name, teams));
+        let sources = self.local_names_for(&owner_key, teams);
         self.members.iter().any(|row| {
             row.automatic.contains(&name_key)
                 || row.automatic.contains(&owner_key)
-                || row.people.keys().any(|person| {
-                    row.automatic.contains(person)
-                        && key(&self.owner_name(person, teams)) == owner_key
-                })
+                || sources
+                    .iter()
+                    .any(|person| row.automatic.contains(person) && row.people.contains_key(person))
         })
     }
 
@@ -608,6 +656,7 @@ pub fn roster(
 
 #[cfg(test)]
 mod tests {
+    use super::super::Team;
     use super::*;
     fn meetings() -> Vec<Meeting> {
         let root = tempfile::tempdir().unwrap();
@@ -1325,5 +1374,177 @@ mod tests {
         assert_eq!(evidence.owner_name("Avery R", &teams), "Blake Bell");
         assert_eq!(evidence.company_for("Blake Bell", &teams), None);
         assert!(!evidence.automatic("Blake Bell", &teams));
+    }
+
+    #[test]
+    fn indexed_kb_aliases_match_reference_scan_across_mixed_roster() {
+        let roster_text = "\
+| Person | Role | Aliases |
+|---|---|---|
+| Avery Reed | Engineer | A. Reed / Claimed A |
+| Casey Roe | Ops | Shared A |
+| Drew Day | QA | Shared A |
+| Morgan Lee, Quinn Park | Design | M. Lee |
+| Robin | Ops | |";
+        let teams = Teams {
+            teams: vec![Team {
+                id: "eng".into(),
+                name: "Engineering".into(),
+                members: vec!["Avery Stone".into(), "Blake Bell".into()],
+                aliases: BTreeMap::from([
+                    ("A. Stone".into(), "Avery Stone".into()),
+                    ("Avery Reed".into(), "Avery Stone".into()),
+                    ("Claimed A".into(), "Blake Bell".into()),
+                ]),
+            }],
+        };
+        let mut evidence = Affiliations::with_roster(&Config::default(), roster_text);
+        evidence.company = Some("Example Company".into());
+        let prefs = UiPrefs::default();
+
+        let ref_teams = Teams {
+            teams: evidence
+                .members
+                .iter()
+                .flat_map(|row| {
+                    let single = row.people.len() == 1;
+                    row.people.values().map(move |member| {
+                        let canonical = key(member);
+                        Team {
+                            id: String::new(),
+                            name: String::new(),
+                            members: vec![member.clone()],
+                            aliases: if single {
+                                row.aliases
+                                    .iter()
+                                    .filter(|alias| alias.as_str() != canonical.as_str())
+                                    .map(|alias| (alias.clone(), member.clone()))
+                                    .collect()
+                            } else {
+                                BTreeMap::new()
+                            },
+                        }
+                    })
+                })
+                .collect(),
+        };
+        let ref_owner_name = |name: &str| {
+            let local = teams.owner_name(name);
+            if key(&local) != key(name)
+                || teams.teams.iter().any(|t| {
+                    t.members.iter().any(|m| key(m) == key(name))
+                        || t.aliases.keys().any(|a| key(a) == key(name))
+                })
+            {
+                let matches: BTreeSet<_> = teams
+                    .teams
+                    .iter()
+                    .flat_map(|t| {
+                        t.members.iter().filter(|m| {
+                            key(m) == key(name)
+                                || t.aliases
+                                    .iter()
+                                    .any(|(a, target)| key(a) == key(name) && key(target) == key(m))
+                        })
+                    })
+                    .map(|m| key(m))
+                    .collect();
+                if matches.len() == 1 {
+                    return local;
+                }
+                if matches.len() > 1 {
+                    return name.to_owned();
+                }
+            }
+            let resolved = ref_teams.owner_name(name);
+            teams.owner_name(&resolved)
+        };
+        let ref_aliases_for = |name: &str| {
+            let id = key(name);
+            let mut seen = BTreeSet::new();
+            let mut out = Vec::new();
+            for alias in teams
+                .teams
+                .iter()
+                .chain(ref_teams.teams.iter())
+                .flat_map(|t| t.aliases.keys())
+            {
+                let alias_key = key(alias);
+                if alias_key != id && seen.insert(alias_key) && key(&ref_owner_name(alias)) == id {
+                    out.push(alias.clone());
+                }
+            }
+            out
+        };
+        let ref_automatic = |name: &str| {
+            let name_key = key(name);
+            let owner_key = key(&ref_owner_name(name));
+            evidence.members.iter().any(|row| {
+                row.automatic.contains(&name_key)
+                    || row.automatic.contains(&owner_key)
+                    || row.people.keys().any(|person| {
+                        row.automatic.contains(person) && key(&ref_owner_name(person)) == owner_key
+                    })
+            })
+        };
+        let ref_company_for = |name: &str| {
+            (evidence.is_self(name, &teams) || ref_automatic(name))
+                .then_some(evidence.company.as_deref())
+                .flatten()
+        };
+        let ref_suggested = |name: &str| {
+            let name_key = key(name);
+            let owner_key = key(&ref_owner_name(name));
+            evidence.side(name, &teams, &prefs).is_none()
+                && evidence.members.iter().any(|row| {
+                    row.names.contains(&name_key)
+                        || row.names.contains(&owner_key)
+                        || row
+                            .people
+                            .keys()
+                            .any(|person| key(&ref_owner_name(person)) == owner_key)
+                })
+        };
+
+        for candidate in [
+            "Avery Reed",
+            "  AVERY   reed ",
+            "A. Reed",
+            "  a.   rEeD ",
+            "Avery Stone",
+            "A. Stone",
+            "Claimed A",
+            "Blake Bell",
+            "Casey Roe",
+            "Drew Day",
+            "Shared A",
+            "Morgan Lee",
+            "Quinn Park",
+            "M. Lee",
+            "Robin",
+            "  rObIn  ",
+            "Unknown Person",
+        ] {
+            assert_eq!(
+                evidence.owner_name(candidate, &teams),
+                ref_owner_name(candidate),
+                "owner_name mismatch for {candidate:?}"
+            );
+            assert_eq!(
+                evidence.aliases_for(candidate, &teams),
+                ref_aliases_for(candidate),
+                "aliases_for mismatch for {candidate:?}"
+            );
+            assert_eq!(
+                evidence.company_for(candidate, &teams),
+                ref_company_for(candidate),
+                "company_for mismatch for {candidate:?}"
+            );
+            assert_eq!(
+                evidence.suggested(candidate, &teams, &prefs),
+                ref_suggested(candidate),
+                "suggested mismatch for {candidate:?}"
+            );
+        }
     }
 }

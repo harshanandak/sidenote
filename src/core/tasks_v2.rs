@@ -236,12 +236,16 @@ impl Teams {
             _ => owner.to_owned(),
         }
     }
-    pub(crate) fn owner_name_with_fallback(&self, owner: &str, fallback: &Teams) -> String {
+    pub(crate) fn owner_name_with_fallback<'a>(
+        &self,
+        owner: &str,
+        fallback: impl FnOnce(&str) -> Option<&'a str>,
+    ) -> String {
         match self.owner_lookup(owner) {
-            OwnerLookup::Missing => {
-                let resolved = fallback.owner_name(owner);
-                self.owner_name(&resolved)
-            }
+            OwnerLookup::Missing => match fallback(owner) {
+                Some(resolved) => self.owner_name(resolved),
+                None => owner.to_owned(),
+            },
             OwnerLookup::Unique(member) => member.to_owned(),
             OwnerLookup::Ambiguous => owner.to_owned(),
         }
@@ -1064,16 +1068,22 @@ mod tests {
         let unique = Teams {
             teams: vec![fallback.teams[0].clone()],
         };
+        let lookup = |teams: &Teams| {
+            move |owner: &str| match teams.owner_lookup(owner) {
+                OwnerLookup::Unique(member) => Some(member),
+                OwnerLookup::Missing | OwnerLookup::Ambiguous => None,
+            }
+        };
         assert_eq!(
-            local.owner_name_with_fallback(" avery   r ", &fallback),
+            local.owner_name_with_fallback(" avery   r ", lookup(&fallback)),
             "Avery Stone"
         );
         assert_eq!(
-            Teams::default().owner_name_with_fallback(" avery   r ", &unique),
+            Teams::default().owner_name_with_fallback(" avery   r ", lookup(&unique)),
             "Avery Reed"
         );
         assert_eq!(
-            Teams::default().owner_name_with_fallback("Avery R", &fallback),
+            Teams::default().owner_name_with_fallback("Avery R", lookup(&fallback)),
             "Avery R"
         );
     }
