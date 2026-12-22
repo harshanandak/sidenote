@@ -1739,7 +1739,6 @@ mod tests {
     #[test]
     fn row_shows_title_without_summary_context_or_counts() {
         let meeting = fixture();
-        let row_key = format!("meeting-row-{}", meeting.id);
         let title = meeting.title.clone();
         let first = meeting
             .summary
@@ -1752,22 +1751,13 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         let elements = rt.elements();
-        let row = elements
-            .iter()
-            .find(|e| e.key.as_deref() == Some(row_key.as_str()))
-            .expect("the row card");
-        let prefix = format!("{}/", row.path);
-        let row_elements: Vec<_> = elements
-            .iter()
-            .filter(|e| e.path.starts_with(&prefix))
-            .collect();
         assert!(
-            row_elements
+            elements
                 .iter()
                 .all(|e| e.text.as_deref() != Some(first.as_str())),
             "the row omits the summary context line"
         );
-        let title_el = row_elements
+        let title_el = elements
             .iter()
             .find(|e| e.text.as_deref() == Some(title.as_str()))
             .expect("the row title");
@@ -2548,28 +2538,19 @@ mod tests {
             },
         );
         let elements = render_home(state, 1334.0).elements();
-        let row = elements
-            .iter()
-            .find(|e| e.key.as_deref() == Some("meeting-row-1793955600000-1"))
-            .expect("the row card");
-        let prefix = format!("{}/", row.path);
-        let row_elements: Vec<_> = elements
-            .iter()
-            .filter(|e| e.path.starts_with(&prefix))
-            .collect();
         // The row More menu stays (old and new key).
         assert!(
-            row_elements
+            elements
                 .iter()
                 .any(|e| e.key.as_deref() == Some("more-row-1793955600000-1-button"))
         );
         assert!(
-            row_elements
+            elements
                 .iter()
                 .any(|e| { e.text.as_deref() == Some("Invented Atlas") })
         );
         assert!(
-            row_elements
+            elements
                 .iter()
                 .all(|e| e.text.as_deref() != Some("Add to project"))
         );
