@@ -661,10 +661,22 @@ impl State {
         true
     }
     pub(super) fn parts_drop_unstarted(&mut self, closing: bool) -> bool {
+        if !closing
+            && self
+                .live
+                .as_ref()
+                .is_none_or(|live| live.retirement_error.is_none())
+        {
+            return false;
+        }
+        self.parts_retire_unstarted(closing)
+    }
+
+    fn parts_retire_unstarted(&mut self, closing: bool) -> bool {
         if self.hex_stop_pending() {
             return false;
         }
-        let Some(live) = &mut self.live else {
+        let Some(live) = &self.live else {
             return false;
         };
         let text = self.live_notes.text.as_str();
@@ -694,15 +706,21 @@ impl State {
             .then(|| hex::recording_id(self))
             .flatten();
         let stopped = self.hex_stop_confirmed() || self.hex.stopped();
+        let can_close = self
+            .live
+            .as_ref()
+            .is_some_and(|live| live.can_close(&self.live_notes.text));
         let Some(live) = &mut self.live else {
             return false;
         };
         let Some(m) = &live.session else {
             return false;
         };
-        let Some(pending_ms) = m.pending_start_ms else {
+        let pending_ms = m.pending_start_ms;
+        let empty_parts = m.parts.is_empty();
+        if pending_ms.is_none() && (draft.is_none() || !empty_parts) {
             return false;
-        };
+        }
         let has_draft = draft.is_some();
         let id = m.id.clone();
         #[cfg(test)]
@@ -712,7 +730,13 @@ impl State {
             let root = get_root.map_or_else(core::state_dir, |get| get());
             #[cfg(not(test))]
             let root = core::state_dir();
-            meeting_parts::retire_start(&root, &id, pending_ms, draft)
+            if let Some(pending_ms) = pending_ms {
+                meeting_parts::retire_start(&root, &id, pending_ms, draft)
+            } else if let Some(draft) = draft {
+                meeting_parts::discard_empty(&root, &id, draft)
+            } else {
+                Ok(None)
+            }
         };
         let outcome = if let Some((scan, options, wake)) = refresh {
             let (done, result) = mpsc::sync_channel(0);
@@ -745,7 +769,8 @@ impl State {
         };
         match outcome {
             Ok(Some(saved)) if !has_draft || !saved.is_empty() => {
-                if saved.pending_start_ms.is_none() && !saved.parts.is_empty() {
+                let has_parts = !saved.parts.is_empty();
+                if saved.pending_start_ms.is_none() && has_parts {
                     if confirmed
                         .as_deref()
                         .is_some_and(|id| saved.parts.last().is_some_and(|p| p.id == id))
@@ -757,19 +782,26 @@ impl State {
                     }
                 }
                 live.session = Some(saved);
-                live.start_failed = false;
+                if has_draft || has_parts {
+                    live.start_failed = false;
+                }
                 live.retirement_error = None;
                 true
             }
             Ok(_) => {
+                if !has_draft && !can_close {
+                    return false;
+                }
                 self.live = None;
                 self.live_open = false;
                 self.request_refresh();
                 true
             }
             Err(_) => {
-                live.retirement_error = Some(pending_ms);
-                if has_draft {
+                if let Some(pending_ms) = pending_ms {
+                    live.retirement_error = Some(pending_ms);
+                }
+                if has_draft || empty_parts {
                     live.saved.clear();
                     live.edited_at = Some(Instant::now());
                     live.saving = Saving::Failed("Could not finish saving this meeting.".into());
@@ -837,8 +869,13 @@ impl State {
         }
         if m.parts.is_empty() {
             live.start_failed = true;
+            let keep_open = live.phase == Phase::Starting;
             self.live_flush();
-            self.parts_drop_unstarted(false);
+            if keep_open {
+                self.parts_retire_start(None, false);
+            } else {
+                self.parts_retire_unstarted(false);
+            }
         } else {
             live.phase = Phase::Paused;
             live.stopped = Some(Instant::now());
