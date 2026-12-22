@@ -188,6 +188,7 @@ impl Page {
             Self::ConnectedApps => Section::ConnectedApps,
             Self::Appearance => match tab {
                 1 => Section::Colours,
+                2 => Section::TextAndShape,
                 _ => Section::General,
             },
             Self::Sync => Section::Sync,
@@ -237,6 +238,7 @@ fn current(section: Section) -> (Page, usize) {
         Section::Diagnostics => (Page::Diagnostics, 0),
         Section::General => (Page::Appearance, 0),
         Section::Colours => (Page::Appearance, 1),
+        Section::TextAndShape => (Page::Appearance, 2),
         Section::Sync => (Page::Sync, 0),
         Section::Updates => (Page::Updates, 0),
         Section::Advanced => (Page::Diagnostics, 0),
