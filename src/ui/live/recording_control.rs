@@ -333,7 +333,6 @@ fn wave_graphic(p: Palette, status: RecordingStatus, reduced_motion: bool) -> El
     if animate {
         for i in 0..pill::WAVE_FRAME_COUNT {
             let icon = pill::wave_frame(i, p, status)
-                .opacity(if i == 0 { 1.0 } else { 0.0 })
                 .sequence(
                     Sequence::new(wave_frame_beats(i))
                         .repeating()
@@ -397,7 +396,7 @@ fn pause_capsule(s: &State, p: Palette, view: &meeting_state::MeetingView, id: S
         super::super::hex::stop_blocked(s).filter(|_| !s.hex_running() && !s.hex_recording())
     };
     let pause = if status == RecordingStatus::Unknown {
-        pause.label("Pause recording, Checking the recording\u{2026}")
+        pause.description(RecordingStatus::Unknown.label())
     } else {
         pause
     };
@@ -2133,12 +2132,12 @@ mod tests {
         settle_transcript(&mut rt);
         let pause = transcript_element(&rt, "meeting-pause");
         assert!(!pause.focusable);
+        assert_eq!(pause.label.as_deref(), Some("Pause recording"));
         assert!(
             pause
-                .label
+                .description
                 .as_deref()
-                .unwrap()
-                .contains("Checking the recording\u{2026}")
+                .is_some_and(|d| d.contains("Checking the recording\u{2026}"))
         );
         let help = pause.help.unwrap();
         assert_eq!(help.lines().next(), Some("Pause"));
@@ -2323,14 +2322,29 @@ mod tests {
                     assert_eq!((c[1], c[3]), (a[1], a[3]), "{context}");
                     assert_eq!(capsule.radius, ask.radius, "{context}");
                     assert!((a[0] - c[0] - c[2] - 12.0).abs() <= 0.5, "{context}");
-                    let (logo, mark) = if scene == "paused" {
-                        ("meeting-resume", "recording-pill-play")
+                    let logo = if scene == "paused" {
+                        "meeting-resume"
                     } else {
-                        ("meeting-pause", "recording-pill-wave")
+                        "meeting-pause"
                     };
                     let logo = transcript_element(&rt, logo);
                     assert_eq!(logo.fill, rune::Color::TRANSPARENT, "{context}");
-                    let mark = transcript_element(&rt, mark);
+                    let mark = transcript_element(&rt, "recording-pill-mark");
+                    if scene == "paused" {
+                        let play = transcript_element(&rt, "recording-pill-play");
+                        assert_eq!(play.rect[2], 14.0, "{context}: play width");
+                        assert_eq!(play.rect[3], 14.0, "{context}: play height");
+                        assert_eq!(
+                            play.rect[0],
+                            mark.rect[0] + (mark.rect[2] - play.rect[2]) / 2.0,
+                            "{context}: play x centered"
+                        );
+                        assert_eq!(
+                            play.rect[1],
+                            mark.rect[1] + (mark.rect[3] - play.rect[3]) / 2.0,
+                            "{context}: play y centered"
+                        );
+                    }
                     places.push((context, [c, a, logo.rect, mark.rect]));
                 }
             }
@@ -2338,6 +2352,38 @@ mod tests {
         for (context, place) in &places {
             assert_eq!(*place, places[0].1, "{context} moved");
         }
+    }
+
+    fn active_wave_frame(rt: &Runtime<State>, context: &str) -> usize {
+        assert_eq!(
+            rt.presented_pose("recording-pill-mark").unwrap().scale(),
+            1.0,
+            "{context}: mark never scales"
+        );
+        let elements = rt.elements();
+        let mut active = Vec::new();
+        for i in 0..pill::WAVE_FRAME_COUNT {
+            let key = if i == 0 {
+                "recording-pill-wave".to_owned()
+            } else {
+                format!("recording-pill-wave-{i}")
+            };
+            if let Some(el) = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key.as_str()))
+            {
+                assert!(
+                    el.opacity == 0.0 || el.opacity == 1.0,
+                    "{context} {key} opacity={} (must be 0 or 1)",
+                    el.opacity
+                );
+                if el.opacity == 1.0 {
+                    active.push(i);
+                }
+            }
+        }
+        assert_eq!(active.len(), 1, "{context} active frames={active:?}");
+        active[0]
     }
 
     #[test]
@@ -2389,34 +2435,7 @@ mod tests {
                     assert!(rt.find("recording-pill-play").is_some());
                     continue;
                 }
-                let elements = rt.elements();
-                let mut active = Vec::new();
-                for i in 0..pill::WAVE_FRAME_COUNT {
-                    let key = if i == 0 {
-                        "recording-pill-wave".to_owned()
-                    } else {
-                        format!("recording-pill-wave-{i}")
-                    };
-                    if let Some(el) = elements
-                        .iter()
-                        .find(|e| !e.exiting && e.key.as_deref() == Some(key.as_str()))
-                    {
-                        assert!(
-                            el.opacity == 0.0 || el.opacity == 1.0,
-                            "{status:?} step={step} {key} opacity={} (must be 0 or 1)",
-                            el.opacity
-                        );
-                        if el.opacity == 1.0 {
-                            active.push(i);
-                        }
-                    }
-                }
-                assert_eq!(
-                    active.len(),
-                    1,
-                    "{status:?} step={step} active frames={active:?}"
-                );
-                let frame = active[0];
+                let frame = active_wave_frame(&rt, &format!("{status:?} step={step}"));
                 seen_frames.insert(frame);
                 if step == 0 {
                     first_frame = Some(frame);
@@ -2856,20 +2875,15 @@ mod tests {
         assert_eq!(capsule_counts(&rt), (1, 1), "one capsule before clicking");
         assert!(rt.find("recording-elsewhere-pill").is_some());
         assert!(rt.find("recording-pill-wave").is_some());
-        let (mut low_before, mut high_before) = (f32::MAX, 0.0f32);
-        for _ in 0..28 {
+        let mut seen_before = std::collections::BTreeSet::new();
+        for step in 0..28 {
             rt.frame(0.05);
-            let opacity = transcript_element(&rt, "recording-pill-wave").opacity;
-            low_before = low_before.min(opacity);
-            high_before = high_before.max(opacity);
-            assert_eq!(
-                rt.presented_pose("recording-pill-mark").unwrap().scale(),
-                1.0
-            );
+            seen_before.insert(active_wave_frame(&rt, &format!("before step={step}")));
         }
         assert!(
-            low_before < 0.2 && high_before > 0.8,
-            "elsewhere active recording wave travels across frames: {low_before}..{high_before}"
+            seen_before.len() >= 10,
+            "elsewhere active recording wave advances through distinct frames: {}",
+            seen_before.len()
         );
 
         click(&mut rt, "recording-elsewhere-pill");
@@ -2891,23 +2905,18 @@ mod tests {
         assert!(rt.find("meeting-pause").is_some());
         assert!(rt.find("recording-pill-wave").is_some());
 
-        let (mut low_after, mut high_after) = (f32::MAX, 0.0f32);
+        let mut seen_after = std::collections::BTreeSet::new();
         for step in 0..28 {
             if step == 10 {
                 rt.update(|s, _| s.ask_open = false);
             }
             rt.frame(0.05);
-            let opacity = transcript_element(&rt, "recording-pill-wave").opacity;
-            low_after = low_after.min(opacity);
-            high_after = high_after.max(opacity);
-            assert_eq!(
-                rt.presented_pose("recording-pill-mark").unwrap().scale(),
-                1.0
-            );
+            seen_after.insert(active_wave_frame(&rt, &format!("after step={step}")));
         }
         assert!(
-            low_after < 0.2 && high_after > 0.8,
-            "active meeting wave travels across frames after clicking Open the active meeting: {low_after}..{high_after}"
+            seen_after.len() >= 10,
+            "active meeting wave advances through distinct frames after clicking Open the active meeting: {}",
+            seen_after.len()
         );
         isolated_process::acknowledge_pass();
     }

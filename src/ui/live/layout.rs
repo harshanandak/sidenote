@@ -1198,7 +1198,7 @@ mod tests {
                 "recording UI names no Hex"
             );
             let pane = element(&rt, "live-pane").rect;
-            let body_x = pane[0] + (pane[2] - 640.0) / 2.0 - 168.0;
+            let body_x = pane[0] + (pane[2] - 640.0) / 2.0;
             assert_eq!(element(&rt, "live-title-row").rect[0], body_x - 38.0);
             assert_eq!(
                 element(&rt, "live-notes").rect[0],

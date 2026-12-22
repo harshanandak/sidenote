@@ -3277,11 +3277,7 @@ fn the_bar_is_centered(name: &str, size: (f32, f32)) {
     assert_eq!(pane[1] + pane[3] - pill[1] - pill[3], 20.0);
     let left = pill[0] - pane[0];
     let right = pane[0] + pane[2] - (pill[0] + pill[2]);
-    assert_eq!(
-        right - left,
-        if size == DEFAULT_SIZE { 336.0 } else { 0.0 },
-        "pane margins {left} and {right}"
-    );
+    assert_eq!(right - left, 0.0, "pane margins {left} and {right}");
     assert!(pill[2] <= dock[2]);
     assert_eq!(pill[3], 48.0);
     assert_eq!(rect("ask-send")[3], 32.0);
