@@ -195,27 +195,57 @@ restart_test!(idless_polls_keep_the_adopted_and_recovered_clock, {
     manifest("10000-2", 10_000, "complete");
     meeting.parts[0].duration_ms = 724_000;
     meeting.pause(&root).unwrap();
-    manifest(ACTIVE, START, "recording");
-    meeting.resume(&root, ACTIVE, START).unwrap();
-    let mut live = crate::ui::live::Live::scene(Phase::Recording, None);
+    let active_start = i64::try_from(
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap()
+        - 65_000;
+    let active = format!("{active_start}-1");
+    let active_origin = SystemTime::UNIX_EPOCH + Duration::from_millis(active_start as u64);
+    manifest(&active, active_start, "recording");
+    meeting.resume(&root, &active, active_start).unwrap();
     let id = meeting.id.clone();
-    live.session = Some(meeting);
-    state.live = Some(live);
-    state.live_open = true;
-    status(&api, &mut state, "recording", Some(ACTIVE), START);
+    state.parts_sync();
+    state.live.as_mut().unwrap().phase = Phase::Recording;
     for restart in [false, true] {
         if restart {
             state.live = None;
-            growing_status(&api, &mut state, None, START);
+            state.hex.parts_restore_checked = false;
+            let wav = core::meetings_dir().join(&active).join("system.wav");
+            fs::write(&wav, vec![0; 44]).unwrap();
+            status(&api, &mut state, "recording", None, active_start);
+            fs::write(&wav, vec![0; 48]).unwrap();
+            status(&api, &mut state, "recording", None, active_start);
             assert_recovered(&mut state, &id);
         }
         for elapsed in if restart { 4..6 } else { 2..4 } {
             api.data.lock().unwrap().elapsed_seconds = elapsed;
-            status(&api, &mut state, "recording", None, START);
+            let before_secs = SystemTime::now()
+                .duration_since(active_origin)
+                .unwrap()
+                .as_secs();
+            status(&api, &mut state, "recording", None, active_start);
+            let after_secs = SystemTime::now()
+                .duration_since(active_origin)
+                .unwrap()
+                .as_secs();
             assert!(state.on_live());
-            assert_eq!(
-                crate::ui::nav::recording_words(&state, false),
-                "Recording 12:04"
+            let words = crate::ui::nav::recording_words(&state, false);
+            let clock = words
+                .strip_prefix("Recording ")
+                .unwrap_or_else(|| panic!("expected Recording clock, got {words:?}"));
+            let (mins, secs) = clock
+                .split_once(':')
+                .unwrap_or_else(|| panic!("expected mm:ss clock, got {words:?}"));
+            let shown_secs = mins.parse::<u64>().unwrap() * 60 + secs.parse::<u64>().unwrap();
+            let min_expected = 724 + before_secs;
+            let max_expected = 724 + after_secs + 5;
+            assert!(
+                (min_expected..=max_expected).contains(&shown_secs),
+                "expected clock in {min_expected}..={max_expected}s, got {words} ({shown_secs}s)"
             );
         }
     }
