@@ -164,7 +164,9 @@ pub(super) fn view(s: &State, c: &Capture, width: f32, p: Palette) -> El {
             .size(thumb_width, thumb_height)
             .clip_rounded(THUMB_RADIUS)
             .fill(p.card);
-        if let Some(Ok(image)) = s.annotations.images.get(i) {
+        if s.annotations.selected.as_ref() == Some(&c.folder)
+            && let Some(Ok(image)) = s.annotations.images.get(i)
+        {
             shot = shot.pixels_fit(image.pixels(), SurfaceFit::Fit);
             if image.error().is_none()
                 && let Some(rect) = image

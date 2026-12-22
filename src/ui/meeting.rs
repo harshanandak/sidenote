@@ -472,6 +472,9 @@ impl State {
             super::Operation::default()
         };
         self.meeting_tab = tab;
+        if tab == Tab::Steps {
+            self.sync_meeting_step_selection();
+        }
         if tab == Tab::Transcript
             && let Some((id, original, key)) = &self.meeting_ui.transcript_anchor
             && self.transcript_original == *original
@@ -1768,16 +1771,19 @@ fn document(
         Tab::Steps => {
             let pictures = s.meeting_pictures(&m.id);
             let width = (page_w(s) - 2.0 * SIDE_GUTTER).clamp(1.0, READING_COLUMN);
-            let switch = pictures.first().map(|c| {
+            let selected = super::annotations::selected_capture_for(s, &pictures);
+            let picker = super::annotations::capture_picker(s, &pictures, p);
+            let switch = selected.map(|c| {
                 super::annotations::view_switch_for(s, &super::annotations::capture_key_of(c), p)
             });
-            body.children(switch.map(|el| row().w_full().justify_end().mt(16.0).child(el)))
-                .child(
+            body.children(picker.map(|el| el.mt(Space::X16)))
+                .children(switch.map(|el| row().w_full().justify_end().mt(Space::X16).child(el)))
+                .children(selected.map(|c| {
                     col()
                         .w_full()
-                        .mt(14.0)
-                        .child(super::annotations::steps_view(s, &pictures, width, p, true)),
-                )
+                        .mt(Space::X14)
+                        .child(super::annotations::steps_view(s, c, width, p, true))
+                }))
         }
         Tab::Notes | Tab::Transcript => body
             .child(

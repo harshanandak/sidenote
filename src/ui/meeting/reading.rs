@@ -1384,7 +1384,9 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     } else if steps_open {
         let pictures = s.meeting_pictures(&m.id);
         let width = (page_w(s) - 2.0 * side).clamp(1.0, READING_COLUMN);
-        let switch = pictures.first().map(|c| {
+        let selected = crate::ui::annotations::selected_capture_for(s, &pictures);
+        let picker = crate::ui::annotations::capture_picker(s, &pictures, p);
+        let switch = selected.map(|c| {
             crate::ui::annotations::view_switch_for(
                 s,
                 &crate::ui::annotations::capture_key_of(c),
@@ -1395,14 +1397,9 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             .key("meeting-steps-view")
             .w_full()
             .gap(Space::X14)
+            .children(picker)
             .children(switch.map(|el| row().w_full().justify_end().child(el)))
-            .children(
-                s.note_pictures_status()
-                    .map(|msg| roles::SMALL.wrap(msg, p.soft).role("status")),
-            )
-            .child(crate::ui::annotations::steps_view(
-                s, &pictures, width, p, true,
-            ));
+            .children(selected.map(|c| crate::ui::annotations::steps_view(s, c, width, p, true)));
         if !wide {
             doc = doc.child(rail(s, m, p).mt(roles::SECTION_TOP));
         }
