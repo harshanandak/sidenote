@@ -203,7 +203,7 @@ pub fn decode(bytes: &[u8]) -> Result<PersonalNote, CodecError> {
         return Err(CodecError::UnsupportedVersion(version));
     }
     reject_unknown_fields(&value)?;
-    let note = serde_json::from_value(value).map_err(CodecError::Json)?;
+    let note = serde_json::from_str(json).map_err(CodecError::Json)?;
     validate(&note)?;
     Ok(note)
 }
@@ -348,5 +348,39 @@ mod tests {
     fn refuses_invalid_utf8_and_malformed_json() {
         assert!(matches!(decode(&[0xff]), Err(CodecError::InvalidUtf8)));
         assert!(matches!(decode(b"{"), Err(CodecError::Json(_))));
+    }
+
+    #[test]
+    fn rejects_duplicate_keys_at_top_level_and_inside_blocks() {
+        let base = format!(
+            r#"{{"version":1,"id":"{ID}","title":"t","created_at_ms":1,"updated_at_ms":2,"revision":1,"blocks":[{{"id":"b1","kind":"text","text":"hello"}}]}}"#
+        );
+        let id_field = format!(r#""id":"{ID}""#);
+        let id_dup = format!(r#""id":"{ID}","id":"{ID}""#);
+        assert!(decode(base.as_bytes()).is_ok());
+        for (old, new) in [
+            (r#""title":"t""#, r#""title":"first","title":"second""#),
+            (
+                r#""blocks":[{"id":"b1","kind":"text","text":"hello"}]"#,
+                r#""blocks":[{"id":"b1","kind":"text","text":"first"}],"blocks":[{"id":"b1","kind":"text","text":"second"}]"#,
+            ),
+            (id_field.as_str(), id_dup.as_str()),
+            (
+                r#""id":"b1","kind":"text","text":"hello""#,
+                r#""id":"b1","id":"b1","kind":"text","text":"hello""#,
+            ),
+            (
+                r#""kind":"text","text":"hello""#,
+                r#""kind":"checklist","kind":"text","text":"hello""#,
+            ),
+            (r#""text":"hello""#, r#""text":"first","text":"second""#),
+        ] {
+            let duplicate = base.replacen(old, new, 1);
+            assert_ne!(duplicate, base);
+            assert!(
+                matches!(decode(duplicate.as_bytes()), Err(CodecError::Json(_))),
+                "{duplicate}"
+            );
+        }
     }
 }

@@ -818,4 +818,28 @@ mod tests {
 
         assert_eq!(list_entries(&folder, entries), Listing::default());
     }
+
+    #[test]
+    fn duplicate_key_note_is_reported_cannot_load_and_is_unchanged() {
+        let root = tempfile::tempdir().unwrap();
+        let store = PersonalNotesStore::new(root.path());
+        fs::create_dir_all(store.notes_dir()).unwrap();
+        let uuid = "12121212-3434-4567-89ab-123456789abc";
+        let id: PersonalNoteId = format!("personal:{uuid}").parse().unwrap();
+        let bytes = format!(
+            r#"{{"version":1,"id":"{id}","title":"t","created_at_ms":1,"updated_at_ms":2,"revision":1,"blocks":[{{"id":"b1","kind":"text","text":"keep"}}],"blocks":[{{"id":"b1","kind":"text","text":"drop"}}]}}"#
+        )
+        .into_bytes();
+        let path = write_raw(&root, uuid, &bytes);
+
+        let listing = store.list().unwrap();
+        assert!(listing.notes.is_empty());
+        assert_eq!(listing.problems.len(), 1);
+        assert_eq!(listing.problems[0].file_name, format!("{uuid}.json"));
+        assert!(matches!(
+            store.load(&id),
+            Err(StoreError::Codec(CodecError::Json(_)))
+        ));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
 }
