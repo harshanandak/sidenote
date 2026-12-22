@@ -793,12 +793,8 @@ impl State {
                 if !has_draft && !can_close {
                     return false;
                 }
-                let session_id = live.session.as_ref().map(|session| session.id.clone());
                 self.live = None;
                 self.live_open = false;
-                if let Some(session_id) = session_id {
-                    self.discard_recording_pictures(session_id);
-                }
                 self.request_refresh();
                 true
             }

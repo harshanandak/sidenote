@@ -1,4 +1,4 @@
-//! Links newly arrived Hex captures to the note or live recording marked from.
+//! Links newly arrived Hex captures to the note where "Mark the screen" was pressed.
 use super::{Event, Msg, State};
 use sidenote::core::{
     annotations::Capture,
@@ -18,36 +18,30 @@ pub(super) struct Ui {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Target {
-    Note(String),
-    Recording(String),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reply {
     Ready,
     Ambiguous,
     Error,
 }
 
-/// Returns the saved note id or live `meeting_parts::Meeting::id` for an open page.
-/// `Meeting::id` stays stable across Pause/Resume, multiple parts, and app restarts.
-pub(super) fn open_target(s: &State) -> Option<Target> {
+/// Returns the stored note id for the recording, saved meeting or personal note open right now.
+/// A recording is saved under its session id, so its pictures can link before the save.
+pub(super) fn open_note_id(s: &State) -> Option<String> {
     if s.annotations.open {
         return None;
     }
     if s.live_open {
-        let id = s.live.as_ref()?.session.as_ref()?.id.as_str();
-        return (!id.is_empty()).then(|| Target::Recording(id.to_owned()));
+        let session = s.live.as_ref()?.session.as_ref()?;
+        return Some(note_catalog::meeting_id(&session.id));
     }
     let raw = s.selected.as_deref()?;
     if raw.is_empty() {
         return None;
     }
     if raw.parse::<PersonalNoteId>().is_ok() {
-        Some(Target::Note(raw.to_owned()))
+        Some(raw.to_owned())
     } else {
-        Some(Target::Note(note_catalog::meeting_id(raw)))
+        Some(note_catalog::meeting_id(raw))
     }
 }
 
@@ -61,13 +55,12 @@ pub(super) fn now_ms() -> i64 {
 
 pub(super) fn start_with(
     store: &NotePicturesStore,
-    target: Option<&Target>,
+    note_id: Option<&str>,
     pressed_at_ms: i64,
     start_hex: impl FnOnce() -> Result<(), String>,
 ) -> (Result<(), String>, Reply) {
-    let mut store_err = match target {
-        Some(Target::Note(id)) => store.begin(id, pressed_at_ms).is_err(),
-        Some(Target::Recording(id)) => store.begin_recording(id, pressed_at_ms).is_err(),
+    let mut store_err = match note_id {
+        Some(id) => store.begin(id, pressed_at_ms).is_err(),
         None => store.cancel().is_err(),
     };
     let result = start_hex();
@@ -85,12 +78,7 @@ pub(super) fn start_with(
 pub(super) fn arrive(store: &NotePicturesStore, captures: &[Capture]) -> Option<Reply> {
     match store.arrive(captures) {
         Ok(ArriveOutcome::Ambiguous) => Some(Reply::Ambiguous),
-        Ok(
-            ArriveOutcome::Linked { .. }
-            | ArriveOutcome::Recorded { .. }
-            | ArriveOutcome::Idle
-            | ArriveOutcome::Waiting,
-        ) => None,
+        Ok(ArriveOutcome::Linked { .. } | ArriveOutcome::Idle | ArriveOutcome::Waiting) => None,
         Err(_) => Some(Reply::Error),
     }
 }
@@ -107,40 +95,6 @@ impl State {
             let store = NotePicturesStore::new(root);
             if let Some(reply) = arrive(&store, &captures) {
                 let _ = sender.send(Event::Annotations(Msg::NoteLinks(reply)));
-                if let Some(w) = wake {
-                    w();
-                }
-            }
-        });
-    }
-
-    pub(in crate::ui) fn commit_recording_pictures(
-        &mut self,
-        recording_id: String,
-        note_id: String,
-    ) {
-        let root = self.store.root.clone();
-        let sender = self.events_tx.clone();
-        let wake = self.waker.clone();
-        std::thread::spawn(move || {
-            let store = NotePicturesStore::new(root);
-            if store.commit_recording(&recording_id, &note_id).is_err() {
-                let _ = sender.send(Event::Annotations(Msg::NoteLinks(Reply::Error)));
-                if let Some(w) = wake {
-                    w();
-                }
-            }
-        });
-    }
-
-    pub(in crate::ui) fn discard_recording_pictures(&mut self, recording_id: String) {
-        let root = self.store.root.clone();
-        let sender = self.events_tx.clone();
-        let wake = self.waker.clone();
-        std::thread::spawn(move || {
-            let store = NotePicturesStore::new(root);
-            if store.discard_recording(&recording_id).is_err() {
-                let _ = sender.send(Event::Annotations(Msg::NoteLinks(Reply::Error)));
                 if let Some(w) = wake {
                     w();
                 }
@@ -167,10 +121,7 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sidenote::core::{
-        annotations::{Scan, Scrawl},
-        meeting_parts::{self, Part, Phase},
-    };
+    use sidenote::core::annotations::{Scan, Scrawl};
     use std::{fs, path::PathBuf, time::Duration};
 
     const PERSONAL_ID: &str = "personal:11111111-2222-4333-8444-555555555555";
@@ -214,23 +165,6 @@ mod tests {
             shortcut: None,
             disabled: false,
             can_record: true,
-        }
-    }
-
-    fn session(id: &str, parts: Vec<&str>) -> meeting_parts::Meeting {
-        meeting_parts::Meeting {
-            id: id.to_owned(),
-            parts: parts
-                .into_iter()
-                .enumerate()
-                .map(|(i, p)| Part {
-                    id: p.to_owned(),
-                    started_ms: 1_000 + i as i64 * 100,
-                    duration_ms: 50,
-                })
-                .collect(),
-            phase: Phase::Recording,
-            ..meeting_parts::Meeting::default()
         }
     }
 
@@ -282,57 +216,6 @@ mod tests {
     }
 
     #[test]
-    fn live_recording_with_resume_parts_commits_all_pictures_and_discard_clears_pending() {
-        let (dir, mut s) = ready_state();
-        let store = NotePicturesStore::new(dir.path().to_path_buf());
-        s.live_open = true;
-        s.live = Some(crate::ui::live::Live::new_for_test_with_session(session(
-            "rec-100",
-            vec!["part-a"],
-        )));
-
-        s.start_annotation();
-        drain_events(&mut s);
-        let p1 = store.load().unwrap().waiting().unwrap().pressed_at_ms;
-        s.apply_annotations(scanned(vec![capture("shot-1", p1 + 5)], Vec::new()));
-        drain_events(&mut s);
-
-        s.live.as_mut().unwrap().session = Some(session("rec-100", vec!["part-a", "part-b"]));
-        s.start_annotation();
-        drain_events(&mut s);
-        let p2 = store.load().unwrap().waiting().unwrap().pressed_at_ms;
-        s.apply_annotations(scanned(
-            vec![capture("shot-1", p1 + 5), capture("shot-2", p2 + 5)],
-            Vec::new(),
-        ));
-        drain_events(&mut s);
-
-        assert_eq!(store.note_of("shot-1").unwrap(), None);
-        assert_eq!(store.note_of("shot-2").unwrap(), None);
-
-        s.commit_recording_pictures("rec-100".to_owned(), "meeting:rec-100".to_owned());
-        drain_events(&mut s);
-        assert_eq!(
-            store.note_of("shot-1").unwrap().as_deref(),
-            Some("meeting:rec-100")
-        );
-        assert_eq!(
-            store.note_of("shot-2").unwrap().as_deref(),
-            Some("meeting:rec-100")
-        );
-
-        s.live.as_mut().unwrap().session = Some(session("rec-200", vec!["part-c"]));
-        s.start_annotation();
-        drain_events(&mut s);
-        let p3 = store.load().unwrap().waiting().unwrap().pressed_at_ms;
-        s.apply_annotations(scanned(vec![capture("shot-3", p3 + 5)], Vec::new()));
-        drain_events(&mut s);
-        s.discard_recording_pictures("rec-200".to_owned());
-        drain_events(&mut s);
-        assert_eq!(store.note_of("shot-3").unwrap(), None);
-    }
-
-    #[test]
     fn press_from_list_captures_or_live_without_session_cancels_older_wait() {
         let (dir, mut s) = ready_state();
         let store = NotePicturesStore::new(dir.path().to_path_buf());
@@ -346,7 +229,6 @@ mod tests {
             };
             s.annotations.open = setup == 1;
             s.live_open = setup == 2;
-            s.live = None;
             s.start_annotation();
             drain_events(&mut s);
             assert_eq!(store.load().unwrap().waiting(), None, "case {setup}");
@@ -354,11 +236,38 @@ mod tests {
     }
 
     #[test]
+    fn press_during_recording_links_after_the_meeting_is_saved() {
+        let (dir, mut s) = ready_state();
+        let store = NotePicturesStore::new(dir.path().to_path_buf());
+        s.selected = Some("100-1".to_owned());
+        s.live_open = true;
+        s.live = Some(crate::ui::live::Live::with_session(
+            sidenote::core::meeting_parts::Meeting {
+                id: "200-1".to_owned(),
+                ..Default::default()
+            },
+        ));
+        s.start_annotation();
+        drain_events(&mut s);
+        let pressed = store.load().unwrap().waiting().unwrap().pressed_at_ms;
+
+        s.live = None;
+        s.live_open = false;
+        s.apply_annotations(scanned(vec![capture("shot-1", pressed + 5)], Vec::new()));
+        drain_events(&mut s);
+        assert_eq!(
+            store.note_of("shot-1").unwrap().as_deref(),
+            Some("meeting:200-1")
+        );
+    }
+
+    #[test]
     fn failed_start_cancels_wait() {
         let dir = tempfile::tempdir().unwrap();
         let store = NotePicturesStore::new(dir.path().to_path_buf());
-        let target = Target::Note("meeting:100-1".to_owned());
-        let (result, reply) = start_with(&store, Some(&target), 5_000, || Err("Hex failed".into()));
+        let (result, reply) = start_with(&store, Some("meeting:100-1"), 5_000, || {
+            Err("Hex failed".into())
+        });
         assert_eq!(result, Err("Hex failed".into()));
         assert_eq!(reply, Reply::Ready);
         assert_eq!(store.load().unwrap().waiting(), None);
