@@ -3695,13 +3695,13 @@ mod tests {
         assert_eq!(capture_source(&c).as_deref(), Some("custom field device"));
 
         c.data.device = Some(annotations::DeviceInfo {
-            name: Some("Harsha's Phone".into()),
+            name: Some("Test phone".into()),
             model: Some("iPhone17,2".into()),
             system: Some("iOS 19.0".into()),
             app: Some("Hex".into()),
             app_short_version: Some("1.2.3".into()),
         });
-        assert_eq!(capture_source(&c).as_deref(), Some("Harsha's Phone"));
+        assert_eq!(capture_source(&c).as_deref(), Some("Test phone"));
 
         c.data.source = Some("x".repeat(200));
         c.data.device = None;
