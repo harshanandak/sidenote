@@ -2,7 +2,7 @@ pub(super) mod local_picker;
 
 use super::{
     State,
-    hex::settings::{card, row_field_kit, setting_row, short_select_width},
+    hex::settings::{row_field_kit, setting_row, short_select_width},
     roles,
     theme::Palette,
 };
@@ -905,10 +905,6 @@ pub(in crate::ui) fn assignment_rows(s: &State, k: &Kit, p: Palette, layer: &mut
             true,
             p,
         ))
-}
-
-pub fn section(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
-    card("Ask", assignment_rows(s, k, p, layer), p)
 }
 
 #[cfg(test)]

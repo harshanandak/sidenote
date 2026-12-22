@@ -16,8 +16,13 @@ pub(super) const COLUMN: f32 = 700.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum AgentStatus {
     Ready,
+    Installed,
     NotSignedIn,
+    CheckFailed,
     NotInstalled,
+    NotSetUp,
+    NotReachable,
+    NoModels,
     Checking,
 }
 
@@ -25,8 +30,13 @@ impl AgentStatus {
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Ready => "Ready",
+            Self::Installed => "Installed",
             Self::NotSignedIn => "Not signed in",
+            Self::CheckFailed => "Check failed",
             Self::NotInstalled => "Not installed",
+            Self::NotSetUp => "Not set up",
+            Self::NotReachable => "Not reachable",
+            Self::NoModels => "No models",
             Self::Checking => "Checking",
         }
     }
@@ -34,9 +44,9 @@ impl AgentStatus {
     fn color(self, p: Palette) -> Color {
         match self {
             Self::Ready => p.ok,
-            Self::NotSignedIn => p.warn,
-            Self::NotInstalled => p.faint,
-            Self::Checking => p.soft,
+            Self::NotSignedIn | Self::CheckFailed | Self::NoModels => p.warn,
+            Self::NotInstalled | Self::NotSetUp | Self::NotReachable => p.faint,
+            Self::Installed | Self::Checking => p.soft,
         }
     }
 }
@@ -84,34 +94,36 @@ fn cli_agent_row(
     let sample = s.ai_notes.test_results.get(&index).map(String::as_str);
     let checking = s.ask_settings.runner_refresh.pending()
         || (s.ai_notes.testing == Some(index) && s.ai_notes.pending.is_some());
-    let sample_failed = sample
-        .is_some_and(|r| !r.starts_with("Worked in ") && !r.starts_with("Claude Code replied"));
     let (status, detail) = if checking {
-        (AgentStatus::Checking, "Checking availability.")
+        (AgentStatus::Checking, "Checking availability.".to_string())
     } else if !found {
         let msg = if offered {
             "Not found on this PC."
         } else {
             "Not found on this PC. Answers Ask only."
         };
-        (AgentStatus::NotInstalled, msg)
-    } else if sample_failed {
-        (
-            AgentStatus::NotSignedIn,
-            "Last sample failed. Sign in through its terminal command and retry.",
-        )
-    } else if sample.is_some() {
-        (
-            AgentStatus::Ready,
-            "Detected on this PC. Sample check passed.",
-        )
+        (AgentStatus::NotInstalled, msg.to_string())
+    } else if let Some(text) = sample {
+        if text.starts_with("Worked in ") {
+            (
+                AgentStatus::Ready,
+                "Detected on this PC. Sample check passed.".to_string(),
+            )
+        } else if text.to_ascii_lowercase().contains("sign in") {
+            (AgentStatus::NotSignedIn, text.to_string())
+        } else {
+            (AgentStatus::CheckFailed, text.to_string())
+        }
     } else if offered {
         (
-            AgentStatus::Ready,
-            "Detected on this PC. Sign-in has not been checked.",
+            AgentStatus::Installed,
+            "Detected on this PC. Sign-in has not been checked.".to_string(),
         )
     } else {
-        (AgentStatus::Ready, "Detected on this PC. Answers Ask only.")
+        (
+            AgentStatus::Installed,
+            "Detected on this PC. Answers Ask only.".to_string(),
+        )
     };
     let icon_id = match helper {
         Helper::Claude => "claude",
@@ -123,7 +135,7 @@ fn cli_agent_row(
         key: format!("notes-helper-{index}"),
         name,
         icon_id,
-        detail: detail.into(),
+        detail,
         status,
         is_default: default_name == Some(name),
         helper_index: Some(index),
@@ -139,7 +151,7 @@ fn local_agent_row(s: &State, default_name: Option<&str>) -> AgentRow {
     let model = conn.model.trim();
     let (status, detail) = if !is_local {
         (
-            AgentStatus::NotInstalled,
+            AgentStatus::NotSetUp,
             "No local endpoint configured.".to_string(),
         )
     } else {
@@ -154,7 +166,7 @@ fn local_agent_row(s: &State, default_name: Option<&str>) -> AgentRow {
                 (AgentStatus::Ready, text)
             }
             "no models" => (
-                AgentStatus::NotInstalled,
+                AgentStatus::NoModels,
                 "Local service found, no models loaded.".to_string(),
             ),
             _ => {
@@ -163,7 +175,7 @@ fn local_agent_row(s: &State, default_name: Option<&str>) -> AgentRow {
                 } else {
                     format!("{model} \u{b7} Local service offline or not checked.")
                 };
-                (AgentStatus::NotInstalled, text)
+                (AgentStatus::NotReachable, text)
             }
         }
     };
@@ -231,11 +243,7 @@ fn agent_actions(s: &State, item: &AgentRow, p: Palette) -> Option<El> {
                 );
             any = true;
         } else if item.found && item.offered {
-            if ai_notes::needs_sign_in(
-                item.found,
-                s.ai_notes.test_results.get(&index).map(String::as_str),
-            ) && item.status == AgentStatus::NotSignedIn
-            {
+            if item.status == AgentStatus::NotSignedIn {
                 let command = if helper == Helper::Codex {
                     "codex"
                 } else {
@@ -255,6 +263,13 @@ fn agent_actions(s: &State, item: &AgentRow, p: Palette) -> Option<El> {
                             .disabled(s.ai_notes.pending.is_some())
                             .on_press(move |s: &mut State| s.test_helper(index)),
                     );
+                any = true;
+            } else if item.status == AgentStatus::CheckFailed {
+                bar = bar.child(
+                    row_action("Retry", &format!("notes-test-{index}"), p)
+                        .disabled(s.ai_notes.pending.is_some())
+                        .on_press(move |s: &mut State| s.test_helper(index)),
+                );
                 any = true;
             }
             if item.selected_for_notes {
@@ -500,28 +515,79 @@ mod tests {
     #[test]
     fn each_agent_status_shows_expected_words() {
         let mut s = state_with_agents();
+        s.runner_found.insert("Codex".into());
+        s.runner_found.insert("OpenCode".into());
+        s.ai_notes.found.push((Helper::Codex, true));
+        s.ai_notes.found.push((Helper::OpenCode, true));
+
+        let rows = agent_rows(&s);
+        assert_eq!(rows[0].status, AgentStatus::Installed);
+        assert_eq!(rows[0].status.label(), "Installed");
+        assert_eq!(rows[2].status, AgentStatus::Installed);
+        assert_eq!(rows[3].status, AgentStatus::NotReachable);
+        assert_eq!(rows[3].status.label(), "Not reachable");
+
         s.ai_notes
             .test_results
-            .insert(1, "The sample failed.".into());
-        s.runner_found.insert("Codex".into());
-        s.ai_notes.found.push((Helper::Codex, true));
-        s.ai_notes.testing = Some(2);
-        s.ai_notes.pending = Some("Testing fixed sample text...");
-
+            .insert(0, "Worked in 2 s. Only fixed sample text was sent.".into());
+        s.ai_notes.test_results.insert(
+            1,
+            "The sample failed. Claude Code did not answer. Open a terminal, type claude, sign in, then press Send a sample.".into(),
+        );
         let rows = agent_rows(&s);
         assert_eq!(rows[0].status, AgentStatus::Ready);
         assert_eq!(rows[0].status.label(), "Ready");
         assert_eq!(rows[1].status, AgentStatus::NotSignedIn);
         assert_eq!(rows[1].status.label(), "Not signed in");
-        assert_eq!(rows[2].status, AgentStatus::Checking);
-        assert_eq!(rows[2].status.label(), "Checking");
-        assert_eq!(rows[3].status, AgentStatus::NotInstalled);
-        assert_eq!(rows[3].status.label(), "Not installed");
+        assert_eq!(rows[2].status, AgentStatus::Installed);
 
         let rt = mount(s, 1280.0, false);
-        for word in ["Ready", "Not signed in", "Checking", "Not installed"] {
+        for word in ["Ready", "Not signed in", "Installed", "Not reachable"] {
             assert!(has_text(&rt, word), "missing status word {word}");
         }
+        assert!(rt.find("notes-copy-command-1").is_some());
+        assert!(rt.find("notes-test-1").is_some());
+
+        let mut s = state_with_agents();
+        s.ai_notes.test_results.insert(
+            0,
+            "Claude Code replied, but Sidenote could not read the sample.".into(),
+        );
+        s.ai_notes.testing = Some(1);
+        s.ai_notes.pending = Some("Testing fixed sample text...");
+        s.ask_settings.connection.settings.base_url = "https://openrouter.ai/api/v1".into();
+        let rows = agent_rows(&s);
+        assert_eq!(rows[0].status, AgentStatus::CheckFailed);
+        assert_eq!(rows[0].status.label(), "Check failed");
+        assert_eq!(rows[1].status, AgentStatus::Checking);
+        assert_eq!(rows[1].status.label(), "Checking");
+        assert_eq!(rows[2].status, AgentStatus::NotInstalled);
+        assert_eq!(rows[2].status.label(), "Not installed");
+        assert_eq!(rows[3].status, AgentStatus::NotSetUp);
+        assert_eq!(rows[3].status.label(), "Not set up");
+
+        let rt = mount(s, 1280.0, false);
+        for word in [
+            "Check failed",
+            "Checking",
+            "Not installed",
+            "Not set up",
+            "Claude Code replied, but Sidenote could not read the sample.",
+        ] {
+            assert!(has_text(&rt, word), "missing status word {word}");
+        }
+        assert!(rt.find("notes-copy-command-0").is_none());
+        assert!(rt.find("notes-test-0").is_some());
+    }
+
+    #[test]
+    fn local_agent_status_matches_endpoint_and_probe_detail() {
+        let mut s = state_with_agents();
+        s.ask_settings.connection.settings.base_url = "https://openrouter.ai/api/v1".into();
+        assert_eq!(local_agent_row(&s, None).status, AgentStatus::NotSetUp);
+
+        s.ask_settings.connection.settings.base_url = sidenote::core::provider::LOCAL_URL.into();
+        assert_eq!(local_agent_row(&s, None).status, AgentStatus::NotReachable);
     }
 
     #[test]
