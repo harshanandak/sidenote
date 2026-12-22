@@ -5275,6 +5275,7 @@ mod tests {
         rt.update(|s, _| s.meeting_ui.custom = true);
 
         press_visible(&mut rt, &format!("meeting-{overridden}"));
+        press_visible(&mut rt, "notes-inspector-open");
         press_visible(&mut rt, &format!("more-meeting-{overridden}-button"));
         assert!(
             text_under(&rt, "meeting-menu-summary-template")
@@ -5286,6 +5287,7 @@ mod tests {
 
         press_visible(&mut rt, "meeting-back");
         press_visible(&mut rt, &format!("meeting-{plain}"));
+        press_visible(&mut rt, "notes-inspector-open");
         press_visible(&mut rt, &format!("more-meeting-{plain}-button"));
         assert!(
             text_under(&rt, "meeting-menu-summary-template")
@@ -5297,6 +5299,7 @@ mod tests {
 
         press_visible(&mut rt, "meeting-back");
         press_visible(&mut rt, &format!("meeting-{unknown}"));
+        press_visible(&mut rt, "notes-inspector-open");
         press_visible(&mut rt, &format!("more-meeting-{unknown}-button"));
         assert!(
             text_under(&rt, "meeting-menu-summary-template")
