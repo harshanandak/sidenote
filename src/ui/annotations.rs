@@ -1450,9 +1450,10 @@ fn blocks(s: &State, c: &Capture, width: f32, p: Palette, mut page: El) -> El {
         })
     {
         page = page.child(
-            loading_state("Loading frame images...", s, p)
-                .key("annotation-frames-loading")
+            el().key("annotation-frames-loading")
+                .absolute(0.0, 0.0)
                 .role("status")
+                .label("Loading frame images...")
                 .live_region(rune::LiveRegion::Polite),
         );
     }
