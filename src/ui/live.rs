@@ -4140,6 +4140,7 @@ mod writer_tests {
             MeetingState::Idle
         );
         assert!(rt.find("meeting-pause").is_none());
+        assert!(rt.find("recording-pill-time").is_none());
     }
 
     #[test]
