@@ -129,17 +129,18 @@ fn property_row(label: &str, value: El, p: Palette) -> El {
 #[derive(Default)]
 pub(super) struct HistoryPages {
     person: Option<String>,
-    shown: [usize; 2],
+    shown: [usize; 3],
 }
 
 enum History {
     Tasks,
     Meetings,
+    Pictures,
 }
 
 fn history_section(
     history: History,
-    shown: [usize; 2],
+    shown: [usize; 3],
     rows: impl ExactSizeIterator<Item = El>,
     p: Palette,
 ) -> Option<El> {
@@ -152,6 +153,7 @@ fn history_section(
             4,
             1,
         ),
+        History::Pictures => ("Pictures", "pictures", "people-pane-more-pictures", 3, 2),
     };
     let total = rows.len();
     let visible = shown[slot].max(initial);
@@ -308,7 +310,7 @@ fn prefill_ask(question: String) -> impl Fn(&mut State, &mut Tx) + Clone + 'stat
     }
 }
 
-fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2]) -> El {
+fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 3]) -> El {
     let id = key(&person.name);
     let teams = &s.tasks.teams;
     let affiliations = &s.people.affiliations;
@@ -398,6 +400,39 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
     .on_key(plain_enter(edit_company));
     let title = wrap(roles::TITLE.bold(), &person.name, p.ink).w_full();
     let address = email.map(|email| wrap(roles::META, email, p.soft).key("person-email-address"));
+    let mut picture_refs = Vec::new();
+    for task in &tasks {
+        if let Some(reference) = s.task_picture_ref(task) {
+            picture_refs.push(reference);
+        }
+    }
+    if s.config.features.annotations {
+        let mut memories: Vec<_> = s
+            .memory
+            .records
+            .iter()
+            .filter(|r| {
+                r.status == sidenote::core::memory::RecordStatus::Active
+                    && r.people
+                        .iter()
+                        .any(|name| key(&affiliations.owner_name(name, teams)) == id)
+            })
+            .collect();
+        memories.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        for record in memories {
+            for src in &record.sources {
+                if let Some(reference) = src.annotation_ref() {
+                    picture_refs.push(reference);
+                }
+            }
+        }
+    }
+    let picture_refs = State::unique_picture_refs(picture_refs);
+    let picture_rows: Vec<El> = picture_refs
+        .into_iter()
+        .enumerate()
+        .map(|(i, reference)| s.picture_link_row(reference, format!("person-picture-{i}"), p))
+        .collect();
     let task_rows = tasks.into_iter().map(|task| task_row(task, p));
     let meeting_rows = history
         .into_iter()
@@ -487,6 +522,12 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
         )
         .children(history_section(History::Tasks, shown, task_rows, p))
         .children(history_section(History::Meetings, shown, meeting_rows, p))
+        .children(history_section(
+            History::Pictures,
+            shown,
+            picture_rows.into_iter(),
+            p,
+        ))
 }
 
 pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
@@ -500,7 +541,7 @@ pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &
     let selected = person.and(s.people.detail.as_deref());
     if pages.person.as_deref() != selected {
         pages.person = selected.map(str::to_owned);
-        pages.shown = [0; 2];
+        pages.shown = [0; 3];
     }
     let shown = pages.shown;
     let team = s.people.team_editor_visible();

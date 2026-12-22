@@ -768,6 +768,92 @@ impl State {
             .map(|c| c.title())
     }
 
+    pub(in crate::ui) fn task_picture_ref(
+        &self,
+        task: &sidenote::core::TaskItem,
+    ) -> Option<AnnotationRef> {
+        if !self.config.features.annotations || !task.manual {
+            return None;
+        }
+        let id = task.meeting_id.strip_prefix("manual/")?;
+        self.tasks
+            .overrides
+            .manual
+            .iter()
+            .find(|m| m.id == id)
+            .and_then(manual_picture_source)
+            .and_then(|source| source.annotation_ref())
+    }
+
+    pub(in crate::ui) fn unique_picture_refs(refs: Vec<AnnotationRef>) -> Vec<AnnotationRef> {
+        let mut seen = std::collections::HashSet::new();
+        refs.into_iter()
+            .filter(|r| seen.insert((r.capture_id.clone(), r.keyframe_index)))
+            .collect()
+    }
+
+    pub(in crate::ui) fn picture_link_row(
+        &self,
+        reference: AnnotationRef,
+        key: String,
+        p: Palette,
+    ) -> El {
+        let step = reference.keyframe_index;
+        let Some(title) = self
+            .annotation_capture_title(&reference.capture_id)
+            .map(str::to_owned)
+        else {
+            return row()
+                .key(key)
+                .w_full()
+                .min_h(Size::NAV)
+                .gap(Space::X8)
+                .items_center()
+                .px(Space::X10)
+                .mx(-Space::X10)
+                .child(
+                    super::icons::draw(&super::icons::ANNOTATIONS, super::icons::INLINE, p.faint)
+                        .a11y_hidden(),
+                )
+                .child(
+                    roles::SMALL
+                        .line("Picture no longer on this computer", p.soft)
+                        .min_w(Space::X0)
+                        .grow(1.0),
+                );
+        };
+        pressable(
+            row()
+                .w_full()
+                .min_h(Size::NAV)
+                .gap(Space::X8)
+                .items_center()
+                .px(Space::X10)
+                .mx(-Space::X10)
+                .radius(Radius::ROW)
+                .child(
+                    super::icons::draw(&super::icons::ANNOTATIONS, super::icons::INLINE, p.soft)
+                        .a11y_hidden(),
+                )
+                .child(
+                    roles::SMALL
+                        .line(title.clone(), p.ink)
+                        .help(title.clone())
+                        .min_w(Space::X0)
+                        .grow(1.0),
+                )
+                .child(roles::META.line(format!("Step {step}"), p.faint)),
+        )
+        .key(key)
+        .label(format!("Open {title} at step {step}"))
+        .focus_ring(1.0, 0.0, p.line)
+        .hover(p.chip)
+        .focus_fill(p.chip)
+        .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
+            s.open_annotation_step(reference.clone());
+        })
+    }
+
     pub fn open_annotations(&mut self) {
         if !self.config.features.annotations {
             return;
@@ -4471,5 +4557,88 @@ mod tests {
             mark_number: 0,
         });
         assert!(s.annotations.open);
+    }
+
+    #[test]
+    fn unique_picture_refs_deduplicates_preserving_newest_first_order() {
+        let a = AnnotationRef {
+            capture_id: "cap-a".into(),
+            keyframe_index: 1,
+            mark_number: 0,
+        };
+        let b = AnnotationRef {
+            capture_id: "cap-b".into(),
+            keyframe_index: 2,
+            mark_number: 0,
+        };
+        let dup_a = AnnotationRef {
+            capture_id: "cap-a".into(),
+            keyframe_index: 1,
+            mark_number: 3,
+        };
+        let result = State::unique_picture_refs(vec![a.clone(), b.clone(), dup_a]);
+        assert_eq!(result, vec![a, b]);
+    }
+
+    #[test]
+    fn picture_link_row_shows_missing_as_plain_text_and_present_with_label() {
+        let root = tempfile::tempdir().unwrap();
+        let s = meeting_with_captures(root.path(), 1);
+        let present = AnnotationRef {
+            capture_id: s.annotations.captures[0].data.id.clone(),
+            keyframe_index: 2,
+            mark_number: 0,
+        };
+        let missing = AnnotationRef {
+            capture_id: "gone-cap".into(),
+            keyframe_index: 1,
+            mark_number: 0,
+        };
+        let mut rt = rune::Runtime::with_text(
+            s,
+            move |s, _| {
+                let p = theme::palette(false);
+                col()
+                    .w_full()
+                    .child(s.picture_link_row(present.clone(), "pic-present".into(), p))
+                    .child(s.picture_link_row(missing.clone(), "pic-missing".into(), p))
+            },
+            (390.0, 400.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let present_el = elements
+            .iter()
+            .find(|el| el.key.as_deref() == Some("pic-present"))
+            .unwrap();
+        assert!(present_el.label.as_deref().unwrap().contains("at step 2"));
+        assert!(elements.iter().any(|el| {
+            el.text.as_deref() == Some("Picture no longer on this computer")
+        }));
+    }
+
+    #[test]
+    fn task_picture_ref_respects_feature_flag_and_manual_flag() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = step_action_state(root.path(), true);
+        let capture = s.annotations.captures[0].clone();
+        let mut manual = ManualTask {
+            id: "t-1".into(),
+            ..ManualTask::default()
+        };
+        let source = MemorySource::for_annotation_step(&capture, 1).unwrap();
+        set_manual_picture_source(&mut manual, &source);
+        s.tasks.overrides.manual.push(manual);
+        let task = sidenote::core::TaskItem {
+            meeting_id: "manual/t-1".into(),
+            manual: true,
+            ..sidenote::core::TaskItem::default()
+        };
+        assert!(s.task_picture_ref(&task).is_some());
+        s.config.features.annotations = false;
+        assert!(s.task_picture_ref(&task).is_none());
     }
 }

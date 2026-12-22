@@ -18,7 +18,7 @@ use rune_kit::{Kit, Menu, MenuItem, Placement, TextInput};
 use sidenote::core::{
     self, DoneFilter, DueBucket, GroupKind, MANUAL, ManualTask, Meeting, Overrides, Pipeline,
     Projects, TaskCounts, TaskGroup, TaskGrouping, TaskItem, TaskOverride, TaskStore, TaskView,
-    UNSORTED, Urgency, Who, manual_picture_source,
+    UNSORTED, Urgency, Who,
 };
 use std::{
     collections::{BTreeSet, HashMap},
@@ -3778,22 +3778,17 @@ fn detail_property(name: &str, icon: &'static rune::Icon, control: El, p: Palett
 
 fn source_link(s: &State, t: &TaskItem, p: Palette) -> El {
     if t.manual {
-        let reference = s
-            .config
-            .features
-            .annotations
-            .then_some(t.meeting_id.as_str())
-            .and_then(|id| id.strip_prefix("manual/"))
-            .and_then(|id| s.tasks.overrides.manual.iter().find(|m| m.id == id))
-            .and_then(manual_picture_source)
-            .and_then(|source| source.annotation_ref());
-        let Some(reference) = reference else {
+        let Some(reference) = s.task_picture_ref(t) else {
             return roles::META.wrap("Added by you", p.soft);
         };
-        let title = s
+        let Some(title) = s
             .annotation_capture_title(&reference.capture_id)
-            .unwrap_or("Annotation note")
-            .to_string();
+            .map(str::to_owned)
+        else {
+            return roles::META
+                .wrap("This picture is no longer on this computer.", p.soft)
+                .key("task-source-missing");
+        };
         return cards::panel(p).child(
             pressable(
                 cards::row_shell()
