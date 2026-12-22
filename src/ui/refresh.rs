@@ -446,8 +446,7 @@ impl RetainedNoteSources {
 }
 
 fn read_note_catalog_sources(state: &Path, capture_roots: &[PathBuf]) -> NoteCatalogRead {
-    let mut captures = Vec::new();
-    let mut capture_errors = false;
+    let mut readable = Vec::new();
     let mut unreadable_roots = Vec::new();
     for root in capture_roots {
         if matches!(
@@ -457,14 +456,13 @@ fn read_note_catalog_sources(state: &Path, capture_roots: &[PathBuf]) -> NoteCat
             unreadable_roots.push(root.clone());
             continue;
         }
-        let scan = core::annotations::scan(root);
-        capture_errors |= !scan.errors.is_empty();
-        captures.extend(scan.captures);
+        readable.push(root.clone());
     }
+    let scan = core::annotations::scan_roots(&readable);
     let notebooks = core::annotations::notebook::list(state);
     NoteCatalogRead {
-        captures,
-        capture_errors,
+        captures: scan.captures,
+        capture_errors: !scan.errors.is_empty(),
         unreadable_roots,
         notebooks,
     }
@@ -2243,6 +2241,47 @@ mod note_catalog_tests {
         assert!(!cleared.notebooks_unavailable);
         let ids: Vec<_> = cleared.rows.iter().map(|row| row.id.as_str()).collect();
         assert_eq!(ids, ["capture:cap-fresh"]);
+    }
+
+    #[test]
+    fn duplicate_capture_id_prefers_legacy_scrawl_when_hex_root_is_first() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let hex_root = temp.path().join("hex");
+        let legacy_root = temp.path().join("scrawl");
+        for dir in [&state, &hex_root, &legacy_root] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let hex_folder = hex_root.join("dup.hexannotation");
+        fs::create_dir_all(&hex_folder).unwrap();
+        fs::write(
+            hex_folder.join("annotation.json"),
+            json!({
+                "formatVersion": 1,
+                "annotation": {
+                    "id": "duplicate",
+                    "createdAtMs": 1_000,
+                    "durationMs": 60_000,
+                    "target": {"windowTitle": "Hex copy"},
+                    "marks": [],
+                    "keyframes": []
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        write_capture(&legacy_root, "Legacy copy", "duplicate", 2_000);
+
+        let mut sources = RetainedNoteSources::default();
+        let catalog = sources.build(
+            &[],
+            read_note_catalog_sources(&state, &[hex_root, legacy_root]),
+        );
+        assert_eq!(catalog.rows.len(), 1);
+        let row = &catalog.rows[0];
+        assert_eq!(row.id, "capture:duplicate");
+        assert_eq!(row.title, "Legacy copy");
+        assert_eq!(row.at.unwrap().timestamp_millis(), 2_000);
     }
 
     #[test]
