@@ -893,7 +893,6 @@ fn tabs(s: &State, p: Palette, people: &[Person]) -> El {
             .on_press(move |s: &mut State| s.open_people_tab(tab_value))
             .on_key(plain_enter(move |s, _| s.open_people_tab(tab_value)))
     }))
-    .w_full()
     .flex_wrap()
     .key("settings-tabs")
     .role("tablist")
@@ -1345,14 +1344,14 @@ fn section<'a>(
     if p.is_dark() {
         search_input = search_input.border(Elevation::RING_SPREAD, p.field_line);
     }
-    let controls = row().w_full().gap(Space::X6).items_center();
-    let controls = if compact {
-        controls.flex_wrap()
-    } else {
-        controls
-    };
+    let mut tabs = tabs(s, p, people);
+    let mut controls = row().w_full().gap(Space::X6).items_center();
+    if compact {
+        tabs = tabs.w_full();
+        controls = controls.flex_wrap();
+    }
     let controls = controls
-        .child(tabs(s, p, people))
+        .child(tabs)
         .child(rune::el().grow(1.0))
         .child(search_input)
         .child(group);
