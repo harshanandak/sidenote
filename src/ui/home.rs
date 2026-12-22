@@ -405,7 +405,7 @@ fn tasks_card(
 fn project_status(s: &State) -> Option<&'static str> {
     if s.areas.has_projects_snapshot() {
         None
-    } else if s.areas.refresh_failed {
+    } else if s.areas.refresh_failed || s.areas.projects_unreadable {
         Some("Projects unavailable. Try reloading.")
     } else {
         Some("Loading projects...")
@@ -646,10 +646,11 @@ fn content(
         && (!on || t.all.is_empty())
         && summary.is_none()
         && !(s.config.features.projects
-            && s.areas.has_projects_snapshot()
-            && super::projects_page::project_entries(s)
-                .iter()
-                .any(|e| e.active))
+            && (s.areas.projects_unreadable
+                || (s.areas.has_projects_snapshot()
+                    && super::projects_page::project_entries(s)
+                        .iter()
+                        .any(|e| e.active))))
     {
         empty_state(
             "No meetings yet",
@@ -2398,6 +2399,120 @@ mod tests {
                 .any(|t| t == "First-name todo task")
         );
         assert!(waiting_ambiguous.iter().any(|t| t == "Casey"));
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn malformed_legacy_projects_shows_unavailable_on_home() {
+        if in_parent("malformed_legacy_projects_shows_unavailable_on_home") {
+            return;
+        }
+        let mut rt = projects_home(false, false);
+        settle_areas(&mut rt);
+        let path = sidenote::core::state_dir().join("projects.json");
+        let raw = b"{not valid json";
+        std::fs::write(&path, raw).unwrap();
+        rt.update(|s, _| s.refresh_areas());
+        settle_areas(&mut rt);
+        rt.update(|s, _| {
+            assert!(s.areas.projects_unreadable);
+            assert!(!s.areas.has_projects_snapshot());
+        });
+        assert_project_status(&rt, "Projects unavailable. Try reloading.");
+        assert_eq!(std::fs::read(&path).unwrap(), raw);
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn unreadable_project_journal_shows_unavailable_on_home() {
+        if in_parent("unreadable_project_journal_shows_unavailable_on_home") {
+            return;
+        }
+        let mut rt = projects_home(false, false);
+        settle_areas(&mut rt);
+        let owner = sidenote::core::DeviceSettings::load().unwrap().id;
+        let store_dir = sidenote::core::state_dir()
+            .join("state")
+            .join(owner)
+            .join(blake3::hash(b"projects.json").to_hex().as_str());
+        std::fs::create_dir_all(&store_dir).unwrap();
+        let journal = store_dir.join("bad.json");
+        let raw = b"{corrupt journal";
+        std::fs::write(&journal, raw).unwrap();
+        rt.update(|s, _| s.refresh_areas());
+        settle_areas(&mut rt);
+        rt.update(|s, _| {
+            assert!(s.areas.projects_unreadable);
+            assert!(!s.areas.has_projects_snapshot());
+        });
+        assert_project_status(&rt, "Projects unavailable. Try reloading.");
+        assert_eq!(std::fs::read(&journal).unwrap(), raw);
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn missing_and_empty_projects_store_are_not_unavailable() {
+        if in_parent("missing_and_empty_projects_store_are_not_unavailable") {
+            return;
+        }
+        let mut rt = projects_home(false, false);
+        settle_areas(&mut rt);
+        let path = sidenote::core::state_dir().join("projects.json");
+        std::fs::remove_file(&path).unwrap();
+        rt.update(|s, _| s.refresh_areas());
+        settle_areas(&mut rt);
+        rt.update(|s, _| {
+            assert!(!s.areas.projects_unreadable);
+            assert!(s.areas.has_projects_snapshot());
+        });
+        std::fs::write(&path, b"{}").unwrap();
+        rt.update(|s, _| s.refresh_areas());
+        settle_areas(&mut rt);
+        rt.update(|s, _| {
+            assert!(!s.areas.projects_unreadable);
+            assert!(s.areas.has_projects_snapshot());
+        });
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn newly_synced_meeting_counts_in_project_before_areas_snapshot() {
+        if in_parent("newly_synced_meeting_counts_in_project_before_areas_snapshot") {
+            return;
+        }
+        let mut rt = projects_home(false, false);
+        settle_areas(&mut rt);
+        let extra_root = tempfile::tempdir().unwrap();
+        let synced = meeting(extra_root.path(), TODAY, r#"{"title":"Synced standup"}"#);
+        let synced_id = synced.id.clone();
+        rt.update(|s, _| {
+            s.tasks.pipeline.insert(
+                synced_id.clone(),
+                sidenote::core::TasksFile {
+                    meeting_project: Some("Vendor pilot".into()),
+                    ..Default::default()
+                },
+            );
+            s.meetings.push(synced);
+            s.sync_new_meeting_projects();
+            let id = super::super::projects_page::project_entries(s)
+                .into_iter()
+                .find(|e| e.name == "Vendor pilot")
+                .unwrap()
+                .id;
+            s.areas.activity.projects.insert(id);
+            assert_eq!(s.nav.project_counts.get("Vendor pilot").copied(), Some(2));
+            assert_eq!(
+                s.nav.meeting_project.get(&synced_id).map(String::as_str),
+                Some("Vendor pilot")
+            );
+        });
+        settle(&mut rt);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("2 meetings · 0 open"))
+        );
         isolated_process::acknowledge_pass();
     }
 }

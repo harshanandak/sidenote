@@ -41,6 +41,7 @@ pub struct AreaUi {
     pub refresh_generation: u64,
     pub refresh_pending: bool,
     pub(super) refresh_failed: bool,
+    pub(super) projects_unreadable: bool,
     pub refresh_again: bool,
     pub alias_names: std::collections::BTreeSet<String>,
     pub own_device: String,
@@ -56,7 +57,7 @@ pub struct AreaUi {
 }
 impl AreaUi {
     pub(super) fn has_projects_snapshot(&self) -> bool {
-        self.has_snapshot && self.snapshot_projects_enabled
+        self.has_snapshot && self.snapshot_projects_enabled && !self.projects_unreadable
     }
 
     fn apply_snapshot(&mut self, diary_enabled: bool) -> bool {
@@ -78,6 +79,7 @@ pub struct Snapshot {
     task_notice: Option<String>,
     mutation_generation: u64,
     projects_enabled: bool,
+    projects_unreadable: bool,
     revision: String,
     inventory: Option<core::area_ops::Inventory>,
     undo_available: std::collections::BTreeSet<String>,
@@ -104,6 +106,31 @@ enum Job {
     Undo(String),
 }
 impl State {
+    /// Fills cached meeting-to-project entries for newly arrived meetings before the next
+    /// Areas snapshot finishes so nav counts agree with `self.meetings` without disk I/O.
+    pub(super) fn sync_new_meeting_projects(&mut self) {
+        let missing: Vec<_> = self
+            .meetings
+            .iter()
+            .filter(|m| !self.areas.meeting_projects.contains_key(&m.id))
+            .cloned()
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let cached = super::project::cache(
+            &self.tasks.projects,
+            &self.tasks.pipeline,
+            &self.tasks.overrides,
+            &self.tasks.all,
+            &missing,
+        );
+        for (id, value) in cached {
+            self.areas.meeting_projects.insert(id, value);
+        }
+        self.rebuild_nav();
+    }
+
     pub fn refresh_areas(&mut self) {
         if self.areas.refresh_pending {
             self.areas.refresh_again = true;
@@ -201,6 +228,8 @@ impl State {
                         )
                         .collect();
                     let own_device = core::DeviceSettings::load()?.id;
+                    let projects_unreadable =
+                        projects_enabled && core::areas::projects_store_unreadable(&store.root);
                     let mut checked = checked;
                     let tick_store = core::StateStore::new(store.root.clone());
                     for m in &meetings {
@@ -298,6 +327,7 @@ impl State {
                     Ok(Completion::Refreshed(Box::new(Snapshot {
                         mutation_generation,
                         projects_enabled,
+                        projects_unreadable,
                         revision: blake3::hash(&serde_json::to_vec(&projects)?)
                             .to_hex()
                             .to_string(),
@@ -580,6 +610,7 @@ impl State {
                 self.tasks.names = snapshot.task_names;
                 self.tasks.counts = snapshot.task_counts;
                 self.areas.snapshot_projects_enabled = snapshot.projects_enabled;
+                self.areas.projects_unreadable = snapshot.projects_unreadable;
                 self.areas.meeting_projects = snapshot.meeting_projects;
                 self.areas.project_labels = snapshot.project_labels;
                 self.areas.alias_names = snapshot.alias_names;

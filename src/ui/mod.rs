@@ -2595,6 +2595,7 @@ impl State {
                 self.tasks.pipeline = pipeline;
                 observe_refreshed(RefreshedStage::Pipeline);
                 observe_refreshed(RefreshedStage::Relay);
+                self.sync_new_meeting_projects();
                 self.refresh_areas();
                 self.live_scanned();
                 if let Some(check) = check {

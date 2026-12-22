@@ -854,3 +854,63 @@ pub fn running_meetings(root: &std::path::Path) -> io::Result<BTreeSet<String>> 
     }
     Ok(active)
 }
+
+/// Returns true when `projects.json` or its journal store cannot be cleanly read.
+/// Missing or empty stores return `false`. Original files are never modified.
+pub fn projects_store_unreadable(root: &std::path::Path) -> bool {
+    match super::sync_state::diagnostics::<Projects>(root, "projects.json") {
+        Ok(unreadable) => unreadable > 0,
+        Err(_) => true,
+    }
+}
+
+#[cfg(test)]
+mod projects_store_tests {
+    use super::projects_store_unreadable;
+
+    fn device_root() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = "0123456789abcdef0123456789abcdef";
+        std::fs::write(
+            dir.path().join("device.json"),
+            serde_json::to_vec(&serde_json::json!({"id": owner, "name": "test-device"})).unwrap(),
+        )
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn missing_and_empty_projects_stores_are_readable() {
+        let root = device_root();
+        assert!(!projects_store_unreadable(root.path()));
+        std::fs::write(root.path().join("projects.json"), b"{}").unwrap();
+        assert!(!projects_store_unreadable(root.path()));
+    }
+
+    #[test]
+    fn malformed_legacy_projects_is_unreadable_and_preserved() {
+        let root = device_root();
+        let path = root.path().join("projects.json");
+        let raw = b"{not valid json";
+        std::fs::write(&path, raw).unwrap();
+        assert!(projects_store_unreadable(root.path()));
+        assert_eq!(std::fs::read(&path).unwrap(), raw);
+    }
+
+    #[test]
+    fn unreadable_project_journal_is_unreadable_and_preserved() {
+        let root = device_root();
+        let owner = "0123456789abcdef0123456789abcdef";
+        let store_dir = root
+            .path()
+            .join("state")
+            .join(owner)
+            .join(blake3::hash(b"projects.json").to_hex().as_str());
+        std::fs::create_dir_all(&store_dir).unwrap();
+        let journal = store_dir.join("bad.json");
+        let raw = b"{corrupt journal";
+        std::fs::write(&journal, raw).unwrap();
+        assert!(projects_store_unreadable(root.path()));
+        assert_eq!(std::fs::read(&journal).unwrap(), raw);
+    }
+}
