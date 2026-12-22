@@ -836,6 +836,43 @@ fn hex_v1_crop_converts_corners_to_cropped_rect_by_hand() {
     assert_box_approx(capture.data.marks[1].box_norm, [0.0, 0.0, 0.5, 0.5]);
     assert_eq!(capture.data.marks[2].box_norm, None);
     assert_eq!(capture.data.marks[3].box_norm, None);
+
+    let edges = temp.hex_bundle(
+        "crop-edges",
+        r#"{
+          "formatVersion": 1,
+          "annotation": {
+            "id": "crop-edges",
+            "target": {"mode": "display", "frame": {"x": 0, "y": 0, "width": 1000, "height": 1000, "scale": 1}},
+            "autocrop": {
+              "crops": [{"index": 1, "x": 200, "y": 200, "width": 500, "height": 500}]
+            },
+            "keyframes": [{"index": 1, "t": 1000, "file": "frames/frame-01.png"}],
+            "marks": [
+              {"id": "touch-left", "t0": 1, "t1": 2, "frame": 1, "boxNorm": [0.0, 0.3, 0.2, 0.5]},
+              {"id": "touch-right", "t0": 3, "t1": 4, "frame": 1, "boxNorm": [0.7, 0.3, 0.9, 0.5]},
+              {"id": "touch-top", "t0": 5, "t1": 6, "frame": 1, "boxNorm": [0.3, 0.0, 0.5, 0.2]},
+              {"id": "touch-bottom", "t0": 7, "t1": 8, "frame": 1, "boxNorm": [0.3, 0.7, 0.5, 0.9]},
+              {"id": "overlap-left", "t0": 9, "t1": 10, "frame": 1, "boxNorm": [0.0, 0.3, 0.25, 0.5]},
+              {"id": "overlap-right", "t0": 11, "t1": 12, "frame": 1, "boxNorm": [0.65, 0.3, 0.9, 0.5]},
+              {"id": "overlap-top", "t0": 13, "t1": 14, "frame": 1, "boxNorm": [0.3, 0.0, 0.5, 0.25]},
+              {"id": "overlap-bottom", "t0": 15, "t1": 16, "frame": 1, "boxNorm": [0.3, 0.65, 0.5, 0.9]},
+              {"id": "flat-left-edge", "t0": 17, "t1": 18, "frame": 1, "boxNorm": [0.2, 0.3, 0.2, 0.5]},
+              {"id": "flat-top-edge", "t0": 19, "t1": 20, "frame": 1, "boxNorm": [0.3, 0.2, 0.5, 0.2]}
+            ]
+          }
+        }"#,
+    );
+    let edge_capture = read_capture(&edges).unwrap();
+    for (i, mark) in edge_capture.data.marks.iter().enumerate().take(4) {
+        assert_eq!(mark.box_norm, None, "mark {i}");
+    }
+    assert_box_approx(edge_capture.data.marks[4].box_norm, [0.0, 0.2, 0.1, 0.4]);
+    assert_box_approx(edge_capture.data.marks[5].box_norm, [0.9, 0.2, 0.1, 0.4]);
+    assert_box_approx(edge_capture.data.marks[6].box_norm, [0.2, 0.0, 0.4, 0.1]);
+    assert_box_approx(edge_capture.data.marks[7].box_norm, [0.2, 0.9, 0.4, 0.1]);
+    assert_box_approx(edge_capture.data.marks[8].box_norm, [0.0, 0.2, 0.01, 0.4]);
+    assert_box_approx(edge_capture.data.marks[9].box_norm, [0.2, 0.0, 0.4, 0.01]);
 }
 
 #[test]
@@ -1017,7 +1054,12 @@ fn ai_note_cutout_covers_marked_area_for_cropped_hex_capture() {
     let crop = image::open(approved.folder.join(crop_name))
         .unwrap()
         .to_rgba8();
-    assert_eq!(crop.dimensions(), (326, 280));
+    let (crop_w, crop_h) = crop.dimensions();
+    assert_eq!(crop_w, 326);
+    assert!(
+        matches!(crop_h, 260 | 261),
+        "expected height 260 or 261 (50..310 plus f32 ceil rounding), got {crop_h}"
+    );
     assert_eq!(crop.get_pixel(0, 0).0, [255, 255, 255, 255]);
     for y in 30..230 {
         for x in 38..288 {

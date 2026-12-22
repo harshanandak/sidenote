@@ -133,6 +133,7 @@ struct KeyframeCropMeta {
     height: f64,
 }
 const MIN_MARK_SIZE: f64 = 0.01;
+const EDGE_EPS: f64 = 1e-6;
 fn find_frame<'a>(keyframes: &'a [Keyframe], reference: Option<&FrameRef>) -> Option<&'a Keyframe> {
     match reference? {
         FrameRef::Index(index) => keyframes.iter().find(|f| f.index == *index),
@@ -195,10 +196,11 @@ fn convert_mark_box(
                 && cw > 0.0
                 && ch > 0.0
             {
-                let outside = (x1 < cx0 || (x1 == cx0 && x0 < cx0))
-                    || (x0 > cx1 || (x0 == cx1 && x1 > cx1))
-                    || (y1 < cy0 || (y1 == cy0 && y0 < cy0))
-                    || (y0 > cy1 || (y0 == cy1 && y1 > cy1));
+                let outside = (x1 < cx0 - EDGE_EPS
+                    || (x1 <= cx0 + EDGE_EPS && x0 < cx0 - EDGE_EPS))
+                    || (x0 > cx1 + EDGE_EPS || (x0 >= cx1 - EDGE_EPS && x1 > cx1 + EDGE_EPS))
+                    || (y1 < cy0 - EDGE_EPS || (y1 <= cy0 + EDGE_EPS && y0 < cy0 - EDGE_EPS))
+                    || (y0 > cy1 + EDGE_EPS || (y0 >= cy1 - EDGE_EPS && y1 > cy1 + EDGE_EPS));
                 if outside {
                     return None;
                 }
