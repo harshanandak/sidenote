@@ -48,6 +48,7 @@ pub struct Annotations {
     pub open: bool,
     notebooks: notebooks::Ui,
     captures: Vec<Capture>,
+    capture_roots: Vec<PathBuf>,
     thumbnails: BTreeMap<PathBuf, Option<Image>>,
     errors: Vec<String>,
     selected: Option<PathBuf>,
@@ -87,6 +88,7 @@ pub struct Annotations {
 impl Annotations {
     pub(super) fn with_view(mut self, view: usize) -> Self {
         self.filmstrip = view == 1;
+        self.capture_roots = annotations::annotation_roots();
         self
     }
 
@@ -108,6 +110,7 @@ pub enum Msg {
     },
     Scanned {
         scan: Scan,
+        roots: Vec<PathBuf>,
         shortcut: Option<String>,
         disabled: bool,
         can_record: bool,
@@ -314,6 +317,7 @@ impl State {
             let can_record = hex_program().is_ok();
             let _ = sender.send(Event::Annotations(Msg::Scanned {
                 scan,
+                roots,
                 shortcut,
                 disabled,
                 can_record,
@@ -386,11 +390,20 @@ impl State {
             Msg::Thumbnails(images) => self.annotations.thumbnails = images,
             Msg::Scanned {
                 scan,
+                roots,
                 shortcut,
                 disabled,
                 can_record,
             } => {
                 let timing = std::mem::take(&mut self.annotations.response_time);
+                if let Some(roots) =
+                    super::refresh::capture_roots_change(&self.annotations.capture_roots, roots)
+                {
+                    self.annotations.capture_roots = roots.clone();
+                    if let Some(handle) = &self.scan_tx {
+                        handle.update_capture_roots(roots);
+                    }
+                }
                 if !self.annotations.open {
                     super::response_time::superseded(timing);
                 } else if !scan.errors.is_empty() {
@@ -1893,6 +1906,27 @@ mod tests {
     }
 
     #[test]
+    fn scanned_capture_roots_are_normalized_and_kept_on_state() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = sidenote::core::StateStore::new(temp.path().join("state"));
+        let mut s = State::new_in(Some(store), false);
+        let reported = temp.path().join("engine-reported");
+        for roots in [
+            vec![reported.clone(), reported.clone()],
+            vec![reported.clone()],
+        ] {
+            s.apply_event(Event::Annotations(Msg::Scanned {
+                scan: Scan::default(),
+                roots,
+                shortcut: None,
+                disabled: false,
+                can_record: true,
+            }));
+        }
+        assert_eq!(s.annotations.capture_roots, vec![reported]);
+    }
+
+    #[test]
     fn vanished_source_cancels_job_and_explains_why() {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("sample.hexannotation");
@@ -1944,6 +1978,7 @@ mod tests {
         let deliver = |s: &mut State, scan| {
             s.apply_event(Event::Annotations(Msg::Scanned {
                 scan,
+                roots: vec![root.path().to_path_buf()],
                 shortcut: None,
                 disabled: false,
                 can_record: true,
