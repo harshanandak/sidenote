@@ -1,4 +1,5 @@
 use super::{El, Palette, State, UiPrefs, col, group_highlight, roles, row};
+use crate::ui::kit::tokens::Space;
 use crate::ui::theme::{palette_for, sidebar_palette_for};
 use rune::{Key, Mods, el};
 use sidenote::core::{DarkTheme, LightTheme, ThemeMode};
@@ -135,7 +136,7 @@ pub(super) fn mode_picker(s: &State, p: Palette, system_dark: bool) -> El {
     });
     col()
         .w_full()
-        .min_w(0.0)
+        .min_w(Space::X0)
         .child(mode_section)
         .child(light_section)
         .child(dark_section)
@@ -210,7 +211,7 @@ fn theme_group<T: Copy + Eq + 'static>(group: ThemeGroup<T>) -> El {
             row()
                 .w_full()
                 .equal_columns(columns)
-                .gap(12.0)
+                .gap(Space::X12)
                 .children(row_items),
         );
     }
@@ -220,17 +221,17 @@ fn theme_group<T: Copy + Eq + 'static>(group: ThemeGroup<T>) -> El {
         .label(group.group_label)
         .focus_group()
         .w_full()
-        .gap(12.0)
-        .px(4.0)
-        .py(14.0)
+        .gap(Space::X12)
+        .px(Space::X4)
+        .py(Space::X14)
         .border_sides([1.0, 0.0, 0.0, 0.0], group.page.line)
         .children(rows);
     col()
         .key(group.section_key)
         .w_full()
-        .min_w(0.0)
+        .min_w(Space::X0)
         .mt(16.0)
-        .gap(6.0)
+        .gap(Space::X6)
         .child(
             roles::CONTROL
                 .bold()
@@ -252,7 +253,7 @@ fn radio_tile(tile: Tile, on_pick: impl Fn(&mut State) + Clone + 'static) -> El 
         .focus_ring(2.0, 1.0, tile.page.accent)
         .cursor(rune::Cursor::Pointer)
         .items_center()
-        .gap(6.0)
+        .gap(Space::X6)
         .child(mode_preview(
             tile.key,
             tile.preview,
