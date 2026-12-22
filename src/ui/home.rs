@@ -2870,13 +2870,13 @@ mod tests {
             TODAY,
             r#"{"title":"Planning sync","todo":[{"task":"Send updated schedule"}]}"#,
         )];
+        s.refresh_areas();
+        wait_for_areas(&mut s);
         s.tasks.names.push("Pilot".into());
         s.areas
             .activity
             .projects
             .insert(sidenote::core::areas::project_id("Pilot"));
-        s.refresh_areas();
-        wait_for_areas(&mut s);
         let mut rt = enter_overview(s);
         let rect = |rt: &rune::Runtime<State>, key| rt.presented(key).expect(key).0;
         let close = |a: f32, b: f32| assert!((a - b).abs() <= 1.0, "{a} != {b}");
