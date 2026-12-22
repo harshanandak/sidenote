@@ -69,7 +69,7 @@ fn person_meetings<'a>(meetings: &'a [Meeting], teams: &Teams, id: &str) -> Vec<
             })
         })
         .collect();
-    history.sort_by_key(|m| std::cmp::Reverse(m.started));
+    history.sort_by(|a, b| Meeting::cmp_newest_first(a, b));
     history
 }
 
@@ -139,8 +139,14 @@ fn history_section(
     p: Palette,
 ) -> Option<El> {
     let (title, noun, control, initial, slot) = match history {
-        History::Tasks => ("Open tasks", "tasks", "person-more-tasks", 2, 0),
-        History::Meetings => ("Recent meetings", "meetings", "person-more-meetings", 4, 1),
+        History::Tasks => ("Open tasks", "tasks", "people-pane-more-tasks", 2, 0),
+        History::Meetings => (
+            "Recent meetings",
+            "meetings",
+            "people-pane-more-meetings",
+            4,
+            1,
+        ),
     };
     let total = rows.len();
     let visible = shown[slot].max(initial);
