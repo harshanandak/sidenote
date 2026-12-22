@@ -937,6 +937,10 @@ jobs:
         run: python3 -I tools/check.py --list
       - name: Run fast contributor checks
         run: python3 -I tools/check.py --fast
+      - name: Check THIRD_PARTY.md inventory
+        run: |
+          python3 -I tools/check_third_party.py --self-test
+          python3 -I tools/check_third_party.py
 
   gate:
     name: CI Gate
