@@ -44,13 +44,23 @@ impl RosterRow {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct Affiliations {
     pub your_name: String,
     pub company: Option<String>,
     members: Vec<RosterRow>,
+    owner_aliases: Teams,
     pub notice: Option<String>,
 }
+impl PartialEq for Affiliations {
+    fn eq(&self, other: &Self) -> bool {
+        self.your_name == other.your_name
+            && self.company == other.company
+            && self.members == other.members
+            && self.notice == other.notice
+    }
+}
+impl Eq for Affiliations {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RosterKey {
@@ -211,23 +221,27 @@ impl Affiliations {
             })
         });
         match rows {
-            Some(rows) => result.members = rows,
+            Some(rows) => result.set_members(rows),
             None => result.notice = Some("Could not read the configured Markdown team roster. Check the repository, revision and Person / Role table.".into()),
         }
         result
     }
 
     pub fn with_roster(config: &Config, text: &str) -> Self {
-        Self {
-            members: Self::parse_members(text).unwrap_or_default(),
-            ..Self::identity(config)
-        }
+        let mut result = Self::identity(config);
+        result.set_members(Self::parse_members(text).unwrap_or_default());
+        result
     }
 
-    fn alias_teams(&self) -> Teams {
-        Teams {
-            teams: self.members.iter().flat_map(|row| row.teams()).collect(),
-        }
+    fn set_members(&mut self, members: Vec<RosterRow>) {
+        self.owner_aliases = Teams {
+            teams: members.iter().flat_map(|row| row.teams()).collect(),
+        };
+        self.members = members;
+    }
+
+    pub fn owner_name(&self, name: &str, teams: &Teams) -> String {
+        teams.owner_name_with_fallback(name, &self.owner_aliases)
     }
 
     fn parse_members(text: &str) -> Option<Vec<RosterRow>> {
@@ -405,13 +419,13 @@ fn named(name: &str) -> bool {
         && !k.starts_with("speaker ")
         && !k.starts_with("them-")
 }
-fn names(m: &Meeting, teams: &Teams, fallback: &Teams) -> BTreeSet<String> {
+fn names(m: &Meeting, teams: &Teams, affiliations: &Affiliations) -> BTreeSet<String> {
     m.summary
         .people
         .iter()
         .map(String::as_str)
         .filter(|n| named(n))
-        .map(|n| teams.owner_name_with_fallback(n, fallback))
+        .map(|n| affiliations.owner_name(n, teams))
         .collect()
 }
 
@@ -460,14 +474,13 @@ pub fn roster(
     let Some(since) = prefs.people_since_ms else {
         return Vec::new();
     };
-    let fallback = affiliations.alias_teams();
     let eligible: BTreeSet<_> = meetings
         .iter()
         .filter(|m| {
             !existing.contains(&meeting_key(m))
                 && m.started.is_some_and(|d| d.timestamp_millis() >= since)
         })
-        .flat_map(|m| names(m, teams, &fallback))
+        .flat_map(|m| names(m, teams, affiliations))
         .map(|n| key(&n))
         .collect();
     if eligible.is_empty() {
@@ -477,7 +490,7 @@ pub fn roster(
     for m in meetings {
         // Multiple aliases of one person still count once per meeting.
         let mut seen = BTreeSet::new();
-        for name in names(m, teams, &fallback) {
+        for name in names(m, teams, affiliations) {
             let id = key(&name);
             if !eligible.contains(&id) || !seen.insert(id.clone()) {
                 continue;
@@ -516,7 +529,7 @@ pub fn roster(
     }
     for t in tasks.iter().filter(|t| !t.done) {
         if let Some(owner) = &t.owner {
-            let id = key(&teams.owner_name_with_fallback(owner, &fallback));
+            let id = key(&affiliations.owner_name(owner, teams));
             if let Some(person) = people.get_mut(&id) {
                 person.open += 1;
             }
@@ -549,14 +562,19 @@ mod tests {
         meeting
     }
     fn affiliations() -> Affiliations {
-        Affiliations {
+        let mut result = Affiliations {
             your_name: "Casey Morgan".into(),
             company: Some("Example Company".into()),
-            members: Affiliations::parse_members(
-                "# Team\n\n| Person | Role |\n|---|---|\n| Avery Reed / Avery R / A. Reed | Engineer |\n| Blake Bell, Drew Day | Designer |\n\nOutside contact: Jordan Guest",
-            ).unwrap(),
             notice: None,
-        }
+            ..Default::default()
+        };
+        result.set_members(
+            Affiliations::parse_members(
+                "# Team\n\n| Person | Role |\n|---|---|\n| Avery Reed / Avery R / A. Reed | Engineer |\n| Blake Bell, Drew Day | Designer |\n\nOutside contact: Jordan Guest",
+            )
+            .unwrap(),
+        );
+        result
     }
 
     #[test]
@@ -749,13 +767,11 @@ mod tests {
 
     #[test]
     fn first_name_only_is_a_suggestion_until_manually_confirmed() {
-        let evidence = Affiliations {
-            members: Affiliations::parse_members(
-                "| Person | Role |\n|---|---|\n| Avery | Engineer |",
-            )
-            .unwrap(),
-            ..Default::default()
-        };
+        let mut evidence = Affiliations::default();
+        evidence.set_members(
+            Affiliations::parse_members("| Person | Role |\n|---|---|\n| Avery | Engineer |")
+                .unwrap(),
+        );
         let teams = Teams::default();
         let mut prefs = UiPrefs::default();
         assert_eq!(evidence.side("Avery", &teams, &prefs), None);

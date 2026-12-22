@@ -423,7 +423,7 @@ pub fn query<'a>(
             m.summary
                 .people
                 .iter()
-                .any(|n| people.contains(&people::key(&teams.owner_name(n))))
+                .any(|n| people.contains(&people::key(&affiliations.owner_name(n, teams))))
         })
         .collect();
     found.sort_by_key(|m| std::cmp::Reverse(m.started));
@@ -431,9 +431,9 @@ pub fn query<'a>(
         .iter()
         .filter(|t| {
             !t.done
-                && t.owner
-                    .as_ref()
-                    .is_some_and(|n| people.contains(&people::key(&teams.owner_name(n))))
+                && t.owner.as_ref().is_some_and(|n| {
+                    people.contains(&people::key(&affiliations.owner_name(n, teams)))
+                })
         })
         .collect();
     let ours = tasks
@@ -444,7 +444,8 @@ pub fn query<'a>(
                 && t.owner.as_ref().is_some_and(|n| {
                     roster.iter().any(|p| {
                         p.side == Some(people::Side::OurTeam)
-                            && people::key(&p.name) == people::key(&teams.owner_name(n))
+                            && people::key(&p.name)
+                                == people::key(&affiliations.owner_name(n, teams))
                     })
                 })
         })
