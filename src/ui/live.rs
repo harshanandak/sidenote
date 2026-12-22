@@ -1090,6 +1090,7 @@ impl State {
         }
         self.go_home();
         self.live_open = true;
+        self.probe_annotation_recording();
         match sidenote::core::meeting_parts::Meeting::pending(
             &sidenote::core::state_dir(),
             chrono::Utc::now().timestamp_millis(),
@@ -1124,6 +1125,7 @@ impl State {
         }
         self.go_home();
         self.live_open = true;
+        self.probe_annotation_recording();
         self.nav_done();
     }
 
@@ -2516,11 +2518,18 @@ fn live_header_with_back(
     back: El,
 ) -> El {
     let frame = meeting::MeetingFrame::new(s);
+    let mark = crate::ui::list::mark_screen_button(s, "live-mark-screen", p);
+    let title_action = match (mark, more) {
+        (Some(mark), Some(more)) => row().gap(Space::X4).items_center().child(mark).child(more),
+        (Some(mark), None) => mark,
+        (None, Some(more)) => more,
+        (None, None) => el(),
+    };
     let head = NoteFrame {
         key_prefix: "live",
         title,
         back,
-        title_action: more.unwrap_or_else(el),
+        title_action,
         align_action_to_top: frame.phone,
         back_overhang: frame.back_overhang,
         reading_rhythm: true,
@@ -4168,6 +4177,92 @@ mod writer_tests {
             assert_eq!(rt.state.live.as_ref().map(|live| live.phase), Some(phase));
             assert_eq!(rt.state.live_notes.text, draft);
             assert!(rt.state.toast.is_some());
+        }
+    }
+
+    #[test]
+    fn mark_screen_button_on_live_and_paused() {
+        use super::super::view;
+        for phase in [Phase::Recording, Phase::Paused] {
+            for width in [390.0, 1280.0] {
+                for dark in [false, true] {
+                    let (_root, mut state) = close_fixture();
+                    crate::ui::updates::settings_fixture(&mut state);
+                    state.live_open = true;
+                    state.config.features.annotations = true;
+                    state.hex.status =
+                        Some(Ok(crate::ui::ask_switch_tests::hex_engine_recording()));
+                    state.annotation_recording_available(true);
+                    if let Some(live) = state.live.as_mut() {
+                        live.phase = phase;
+                        live.scene = false;
+                    }
+                    let mut rt =
+                        rune::Runtime::new(state, view, (width, 820.0), rune::Env::default());
+                    rt.set_system_dark(dark);
+                    rt.settle_all();
+                    rt.frame(0.0);
+                    let mark = rt.find("live-mark-screen").expect("live-mark-screen");
+                    assert_eq!(mark.label.as_deref(), Some("Mark the screen"));
+                    assert_eq!(mark.help.as_deref(), Some("Mark the screen"));
+                    let back = rt.find("live-back").expect("live-back").rect;
+                    assert!(back[0] + back[2] <= mark.rect[0]);
+                    assert!(mark.rect[0] + mark.rect[2] <= width);
+                }
+            }
+        }
+        let (_root, mut state) = close_fixture();
+        crate::ui::updates::settings_fixture(&mut state);
+        state.live_open = true;
+        state.config.features.annotations = false;
+        state.hex.status = Some(Ok(crate::ui::ask_switch_tests::hex_engine_recording()));
+        state.annotation_recording_available(true);
+        let mut rt = rune::Runtime::new(state, view, (1280.0, 820.0), rune::Env::default());
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.find("live-mark-screen").is_none());
+        rt.update(|s, _| {
+            s.config.features.annotations = true;
+            s.hex.status = None;
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.find("live-mark-screen").is_none());
+        rt.update(|s, _| {
+            s.hex.status = Some(Ok(crate::ui::ask_switch_tests::hex_engine_recording()));
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(!rt.state.annotation_record_busy());
+        rt.click("live-mark-screen");
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.annotation_record_busy());
+        assert!(rt.find("live-mark-screen").is_none());
+        for key in [rune::Key::Enter, rune::Key::Text(" ".into())] {
+            rt.update(|s, _| {
+                s.apply_event(crate::ui::Event::Annotations(
+                    crate::ui::annotations::Msg::Recording(Ok(())),
+                ));
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+            assert!(!rt.state.annotation_record_busy());
+            rt.update(|_, tx| tx.focus("live-mark-screen", true));
+            rt.frame(0.0);
+            assert!(
+                rt.find("live-mark-screen")
+                    .expect("live-mark-screen")
+                    .focused
+            );
+            rt.key(rune::KeyEvent {
+                key,
+                mods: rune::Mods::default(),
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+            assert!(rt.state.annotation_record_busy());
+            assert!(rt.find("live-mark-screen").is_none());
         }
     }
 }
