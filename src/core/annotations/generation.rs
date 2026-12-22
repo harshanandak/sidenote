@@ -601,15 +601,15 @@ fn publish_note(
     approved: &ApprovedCapture,
     value: &Value,
 ) -> Result<(), String> {
-    let guard = ticket.epoch.0.lock().unwrap_or_else(|e| e.into_inner());
-    if ticket.id != *guard || ticket.cancel.stopped() {
-        return Err("Stopped. The older job cannot replace this note.".into());
-    }
     approved.verify().map_err(|e| e.to_string())?;
     if super::media::source_fingerprint(capture).map_err(|e| e.to_string())?
         != approved.approval.source_fingerprint
     {
         return Err("Capture changed while the note was being written. Review it again.".into());
+    }
+    let guard = ticket.epoch.0.lock().unwrap_or_else(|e| e.into_inner());
+    if ticket.id != *guard || ticket.cancel.stopped() {
+        return Err("Stopped. The older job cannot replace this note.".into());
     }
     note::save(&approved.folder, value).map_err(|_| "Could not save the annotation note.")
 }
@@ -811,12 +811,28 @@ pub fn benchmark(variant: &str, root: &Path) -> Result<(), String> {
         mark.frame = Some(super::FrameRef::Index(3));
         capture.data.marks.push(mark);
         capture.data.id = "synthetic-three-frame-proof".into();
+        let before_boxes: Vec<Option<[f32; 4]>> =
+            capture.data.marks.iter().map(|m| m.box_norm).collect();
+        super::to_corner_boxes(&mut capture.data);
         crate::core::store_io::atomic_write(
             &folder.join("scrawl.json"),
             &serde_json::to_vec_pretty(&capture.data).map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
         capture = super::read_capture(&folder).map_err(|e| e.to_string())?;
+        let after_boxes: Vec<Option<[f32; 4]>> =
+            capture.data.marks.iter().map(|m| m.box_norm).collect();
+        assert_eq!(before_boxes.len(), after_boxes.len());
+        for (before, after) in before_boxes.iter().zip(&after_boxes) {
+            match (before, after) {
+                (Some(b), Some(a)) => {
+                    for (bv, av) in b.iter().zip(a.iter()) {
+                        assert!((bv - av).abs() < 1e-5, "{before:?} != {after:?}");
+                    }
+                }
+                _ => assert_eq!(before, after),
+            }
+        }
     }
     let review: Vec<_> = capture
         .data

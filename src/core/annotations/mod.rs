@@ -515,6 +515,13 @@ fn hex_times(mut data: Scrawl) -> Scrawl {
     }
     data
 }
+pub(super) fn to_corner_boxes(data: &mut Scrawl) {
+    for mark in &mut data.marks {
+        if let Some([x, y, w, h]) = mark.box_norm {
+            mark.box_norm = Some([x, y, x + w, y + h]);
+        }
+    }
+}
 fn read_manifest(folder: &Path) -> io::Result<(std::sync::Arc<[u8]>, Scrawl)> {
     if is_hex_package(folder) {
         let bytes = file_reads::read(&folder.join("annotation.json"), HEX_MANIFEST_MAX_BYTES)?;
@@ -529,7 +536,7 @@ fn read_manifest(folder: &Path) -> io::Result<(std::sync::Arc<[u8]>, Scrawl)> {
         if package.format_version != 1 {
             return Err(invalid("annotation.json formatVersion must be 1"));
         }
-        let crop_meta: CropMeta = serde_json::from_value(package.annotation.clone())
+        let crop_meta = CropMeta::deserialize(&package.annotation)
             .ok()
             .unwrap_or_default();
         let data: Scrawl = serde_json::from_value(package.annotation)
