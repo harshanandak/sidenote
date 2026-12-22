@@ -4163,13 +4163,11 @@ mod refresh_tests {
         let prefs = sidenote::core::UiPrefs::load(root.path());
         assert!(!prefs.memory_pending);
         assert_eq!(prefs.memory_kind, Some(RecordType::Decision));
-        {
-            let mut rt = launch();
-            press_memory_button(&mut rt, "memory-view-Pending");
-            assert!(!has_text(&rt, "Auto · Deck") && !has_text(&rt, "Auto · List"));
-            assert!(sidenote::core::UiPrefs::load(root.path()).memory_pending);
-            assert_eq!(launch().state.memory.tab, Tab::Review);
-        }
+        let mut rt = launch();
+        press_memory_button(&mut rt, "memory-view-Pending");
+        assert!(!has_text(&rt, "Auto · Deck") && !has_text(&rt, "Auto · List"));
+        assert!(sidenote::core::UiPrefs::load(root.path()).memory_pending);
+        assert_eq!(launch().state.memory.tab, Tab::Review);
         let mut rt = launch();
         rt.update(|s, _| s.set_memory_view(Tab::All));
         rt.frame(0.0);
