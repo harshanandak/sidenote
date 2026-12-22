@@ -262,20 +262,6 @@ fn flat(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Picture count shown only when the note holds at least one picture.
-/// An unread count (`None`) never renders as zero.
-fn row_picture_count(count: Option<u32>, p: Palette) -> Option<El> {
-    let n = count.filter(|&n| n > 0)?;
-    let label = format!("{n} {}", if n == 1 { "picture" } else { "pictures" });
-    Some(
-        row()
-            .items_center()
-            .gap(4.0)
-            .label(label)
-            .child(roles::META.line(format!("{n}"), p.soft)),
-    )
-}
-
 /// Compact avatar stack: up to 3 initial circles and "+n" for the rest.
 fn row_people(m: &Meeting, ring: rune::Color, p: Palette) -> Option<El> {
     let shown: Vec<&String> = m.summary.people.iter().take(3).collect();
@@ -374,7 +360,6 @@ fn home_row(
     } else {
         p.bg
     };
-    let mut pictures = row_picture_count(None, p);
     let mut people = row_people(m, ring, p);
     let mut project = row_project(s, &m.id, p);
     let device = m.device.as_deref().map(|d| format!("from {d}"));
@@ -406,11 +391,8 @@ fn home_row(
         text_col = text_col.child(roles::META.line(device, p.soft));
     }
     if narrow {
-        if people.is_some() || project.is_some() || pictures.is_some() {
+        if people.is_some() || project.is_some() {
             let mut meta_row = row().items_center().gap(Space::X8).flex_wrap().mt(2.0);
-            if let Some(pic) = pictures {
-                meta_row = meta_row.child(pic);
-            }
             if let Some(ppl) = people {
                 meta_row = meta_row.child(ppl);
             }
@@ -419,7 +401,6 @@ fn home_row(
             }
             text_col = text_col.child(meta_row);
         }
-        pictures = None;
         people = None;
         project = None;
     }
@@ -515,11 +496,6 @@ fn home_row(
         if let Some(button) = action {
             top = top.child(button);
         }
-        let pic_slot = row().w(40.0).justify_start();
-        let pic_slot = match pictures {
-            Some(pic) => pic_slot.child(pic),
-            None => pic_slot,
-        };
         let people_slot = row().w(64.0).justify_start();
         let people_slot = match people {
             Some(ppl) => people_slot.child(ppl),
@@ -532,7 +508,6 @@ fn home_row(
         };
         top = top
             .child(row().w(44.0).justify_end().child(time))
-            .child(pic_slot)
             .child(people_slot)
             .child(project_slot)
             .child(more);
@@ -875,6 +850,7 @@ fn new_note(p: Palette, narrow: bool) -> El {
         button("New note", "notes-new", ButtonRole::Primary, p)
     };
     control.on_press(|s: &mut State, tx: &mut rune::Tx| {
+        s.more_menu = None;
         super::nav::start_meeting_key(s, tx);
     })
 }
@@ -1706,15 +1682,6 @@ mod tests {
     }
 
     #[test]
-    fn row_picture_count_hides_none_and_zero() {
-        let p = super::super::theme::palette(false);
-        assert!(row_picture_count(None, p).is_none());
-        assert!(row_picture_count(Some(0), p).is_none());
-        assert!(row_picture_count(Some(1), p).is_some());
-        assert!(row_picture_count(Some(3), p).is_some());
-    }
-
-    #[test]
     fn row_puts_saved_line_breaks_on_one_line() {
         let mut meeting = synthetic_meeting("1793955600000-1", "Invented blueberry\nstandup");
         meeting.summary_raw = "{}".into();
@@ -2483,11 +2450,25 @@ mod tests {
         assert_eq!(rt.state.selected.as_deref(), Some("1793955600000-2"));
     }
 
+    fn blocked_listener_state() -> State {
+        let mut state = home_state(trio_meetings());
+        crate::ui::updates::settings_fixture(&mut state);
+        state.listener_probed(
+            Some(sidenote::updates::ListenerStatus {
+                ready: false,
+                preparing: true,
+                error: None,
+            }),
+            None,
+        );
+        state
+    }
+
     #[test]
-    fn new_note_fits_and_starts_recording_without_a_menu() {
+    fn new_note_fits_and_invokes_ctrl_n_without_a_menu() {
         crate::test_paths::isolate();
         for width in [1320.0, 390.0] {
-            let mut rt = render_home(home_state(trio_meetings()), width);
+            let mut rt = render_home(blocked_listener_state(), width);
             settle(&mut rt);
             let [x, y, w, h] = rt.presented("notes-new").unwrap().0;
             let [left, top, span, height] = rt.presented("meetings-title-row").unwrap().0;
@@ -2497,6 +2478,11 @@ mod tests {
             tap(&mut rt, "notes-new");
             assert!(rt.state.more_menu.is_none());
             assert!(rt.find("notes-new-actions-menu").is_none());
+            assert_eq!(
+                rt.state.toast.as_ref().map(|(text, _)| text.as_str()),
+                Some("Checking the meeting listener")
+            );
+            assert!(!rt.state.hex_record_busy() && !rt.state.on_live());
         }
     }
 
@@ -2586,20 +2572,27 @@ mod tests {
     #[test]
     fn new_note_clears_open_menus_and_reports_block() {
         crate::test_paths::isolate();
-        let mut state = home_state(trio_meetings());
-        crate::ui::updates::settings_fixture(&mut state);
-        state.listener_probed(
-            Some(sidenote::updates::ListenerStatus {
-                ready: false,
-                preparing: true,
-                error: None,
-            }),
-            None,
-        );
-        let mut rt = render_home(state, 1320.0);
-        tap(&mut rt, "meetings-title-more");
-        assert_eq!(rt.state.more_menu.as_deref(), Some(TITLE_MENU));
-        assert!(rt.find("meetings-title-menu-menu").is_some());
+        for (trigger, menu) in [
+            ("meetings-title-more", TITLE_MENU),
+            ("meetings-filter", FILTER_MENU),
+        ] {
+            let mut rt = render_home(blocked_listener_state(), 1320.0);
+            tap(&mut rt, trigger);
+            assert_eq!(rt.state.more_menu.as_deref(), Some(menu));
+            assert!(rt.find(&format!("{menu}-menu")).is_some());
+            tap(&mut rt, "notes-new");
+            // The first tap may only dismiss the menu overlay.
+            if rt.state.toast.is_none() {
+                tap(&mut rt, "notes-new");
+            }
+            assert!(rt.state.more_menu.is_none());
+            assert!(rt.find(&format!("{menu}-menu")).is_none());
+            assert_eq!(
+                rt.state.toast.as_ref().map(|(text, _)| text.as_str()),
+                Some("Checking the meeting listener")
+            );
+            assert!(!rt.state.hex_record_busy() && !rt.state.on_live());
+        }
     }
 
     #[test]
