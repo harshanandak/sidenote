@@ -1090,6 +1090,7 @@ impl State {
         }
         self.go_home();
         self.live_open = true;
+        self.probe_annotation_recording();
         match sidenote::core::meeting_parts::Meeting::pending(
             &sidenote::core::state_dir(),
             chrono::Utc::now().timestamp_millis(),
@@ -1124,6 +1125,7 @@ impl State {
         }
         self.go_home();
         self.live_open = true;
+        self.probe_annotation_recording();
         self.nav_done();
     }
 

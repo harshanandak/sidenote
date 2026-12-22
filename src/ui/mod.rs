@@ -1406,6 +1406,7 @@ impl State {
         self.notes_inspector = None;
         self.notes_return = None;
         self.selected = Some(id.to_string());
+        self.probe_annotation_recording();
         self.ask_settings.saved_all = false;
         self.refresh_speaker_suggestions();
         self.meeting_ui.rail = meeting::reading::RailVisit::default();
