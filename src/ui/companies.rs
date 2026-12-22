@@ -3257,17 +3257,28 @@ mod tests {
         fs::create_dir_all(&dst_folder).unwrap();
         let dst_file = dst_folder.join(src_file.file_name().unwrap());
         fs::copy(&src_file, &dst_file).unwrap();
+        // Without its format marker the peer counts as outdated and blocks the company move.
+        fs::copy(
+            peer_dir.path().join("graph-format.json"),
+            root.join("state")
+                .join(peer_dir.file_name())
+                .join("graph-format.json"),
+        )
+        .unwrap();
         (peer_root, dst_file, src_file)
     }
 
     #[test]
     fn damaged_peer_journal_keeps_last_complete_catalog_and_recovers_via_keyboard_retry() {
         let root = tempfile::tempdir().unwrap();
-        let (_peer, journal, backup) =
-            write_peer_company_journal(root.path(), "peer-co", "Harbor Labs");
-
         let mut rt = directory(root.path());
         drain(&mut rt);
+        let (_peer, journal, backup) =
+            write_peer_company_journal(root.path(), "peer-co", "Harbor Labs");
+        let clean = Companies::load(root.path()).unwrap();
+        assert!(!clean.degraded);
+        assert!(clean.catalog.records.contains_key("peer-co"));
+        refresh_catalog(&mut rt, Some(clean));
         assert!(
             rt.state
                 .companies
@@ -3378,6 +3389,13 @@ mod tests {
         fs::write(&journal, b"{damaged").unwrap();
 
         let mut rt = directory(root.path());
+        rt.update(|s, _| {
+            s.companies = CompanyUi::load(root.path());
+            s.companies.open = true;
+            s.reload_orgs();
+        });
+        rt.settle_all();
+        rt.frame(0.0);
         assert!(rt.state.companies.read_error);
         assert!(!rt.state.companies.loaded_complete);
         assert!(rt.state.companies.needs_migration);
