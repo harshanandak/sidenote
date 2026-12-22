@@ -101,6 +101,115 @@ impl DarkTheme {
     }
 }
 
+/// Bundled text font choices for UI copy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppFont {
+    #[default]
+    Figtree,
+    Inter,
+}
+
+/// Bundled display font choices for page titles.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TitleFont {
+    #[default]
+    Fraunces,
+    Figtree,
+    Inter,
+}
+
+/// Solar icon stroke thickness choices.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IconLines {
+    Thin,
+    #[default]
+    Regular,
+    Bold,
+}
+
+/// Reduced-motion preference for animations, waves and menus.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MovementMode {
+    #[default]
+    #[serde(other)]
+    System,
+    On,
+    Off,
+}
+
+impl MovementMode {
+    pub fn is_reduced(self, system_reduced: bool) -> bool {
+        match self {
+            Self::System => system_reduced,
+            Self::On => false,
+            Self::Off => true,
+        }
+    }
+}
+
+pub const DEFAULT_TEXT_SIZE_TENTHS: u16 = 135;
+pub const MIN_TEXT_SIZE_TENTHS: u16 = 115;
+pub const MAX_TEXT_SIZE_TENTHS: u16 = 175;
+pub const TEXT_SIZE_STEP_TENTHS: u16 = 5;
+
+pub const DEFAULT_LINE_HEIGHT_TENTHS: u16 = 16;
+pub const MIN_LINE_HEIGHT_TENTHS: u16 = 13;
+pub const MAX_LINE_HEIGHT_TENTHS: u16 = 20;
+pub const LINE_HEIGHT_STEP_TENTHS: u16 = 1;
+
+fn default_text_size_tenths() -> u16 {
+    DEFAULT_TEXT_SIZE_TENTHS
+}
+
+fn default_line_height_tenths() -> u16 {
+    DEFAULT_LINE_HEIGHT_TENTHS
+}
+
+fn deserialize_bounded_u16<'de, D>(
+    deserializer: D,
+    min: u16,
+    max: u16,
+    default: u16,
+) -> Result<u16, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let parsed = value
+        .as_u64()
+        .and_then(|n| u16::try_from(n).ok())
+        .filter(|&n| (min..=max).contains(&n));
+    Ok(parsed.unwrap_or(default))
+}
+
+fn deserialize_text_size_tenths<'de, D>(deserializer: D) -> Result<u16, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_bounded_u16(
+        deserializer,
+        MIN_TEXT_SIZE_TENTHS,
+        MAX_TEXT_SIZE_TENTHS,
+        DEFAULT_TEXT_SIZE_TENTHS,
+    )
+}
+
+fn deserialize_line_height_tenths<'de, D>(deserializer: D) -> Result<u16, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_bounded_u16(
+        deserializer,
+        MIN_LINE_HEIGHT_TENTHS,
+        MAX_LINE_HEIGHT_TENTHS,
+        DEFAULT_LINE_HEIGHT_TENTHS,
+    )
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SidebarMode {
@@ -238,6 +347,26 @@ pub struct UiPrefs {
     pub my_light_colors: BTreeMap<String, [u8; 3]>,
     #[serde(default, deserialize_with = "deserialize_colour_overrides")]
     pub my_dark_colors: BTreeMap<String, [u8; 3]>,
+    #[serde(default, deserialize_with = "deserialize_or_default")]
+    pub app_font: AppFont,
+    #[serde(default, deserialize_with = "deserialize_or_default")]
+    pub title_font: TitleFont,
+    #[serde(
+        default = "default_text_size_tenths",
+        deserialize_with = "deserialize_text_size_tenths"
+    )]
+    pub text_size_tenths: u16,
+    #[serde(
+        default = "default_line_height_tenths",
+        deserialize_with = "deserialize_line_height_tenths"
+    )]
+    pub line_height_tenths: u16,
+    #[serde(default, deserialize_with = "deserialize_or_default")]
+    pub icon_lines: IconLines,
+    #[serde(default = "default_true", deserialize_with = "deserialize_or_true")]
+    pub shadows_enabled: bool,
+    #[serde(default, deserialize_with = "deserialize_or_default")]
+    pub movement_mode: MovementMode,
     #[serde(deserialize_with = "deserialize_or_default")]
     pub memory_layout: MemoryLayout,
     #[serde(deserialize_with = "deserialize_or_default")]
@@ -330,6 +459,13 @@ impl Default for UiPrefs {
             my_dark_accent: None,
             my_light_colors: Default::default(),
             my_dark_colors: Default::default(),
+            app_font: AppFont::default(),
+            title_font: TitleFont::default(),
+            text_size_tenths: DEFAULT_TEXT_SIZE_TENTHS,
+            line_height_tenths: DEFAULT_LINE_HEIGHT_TENTHS,
+            icon_lines: IconLines::default(),
+            shadows_enabled: true,
+            movement_mode: MovementMode::default(),
             memory_layout: MemoryLayout::default(),
             memory_kind: None,
             memory_pending: false,
@@ -488,7 +624,7 @@ impl UiPrefs {
         }
         let mut saved = serde_json::to_value(local)?;
         // Another window or a newer version may have written these values.
-        const PRESERVED: [&str; 17] = [
+        const PRESERVED: [&str; 24] = [
             "theme_preset",
             "light_theme",
             "dark_theme",
@@ -500,6 +636,13 @@ impl UiPrefs {
             "my_dark_accent",
             "my_light_colors",
             "my_dark_colors",
+            "app_font",
+            "title_font",
+            "text_size_tenths",
+            "line_height_tenths",
+            "icon_lines",
+            "shadows_enabled",
+            "movement_mode",
             "memory_layout",
             "sidebar_mode",
             "recorder_microphone",
@@ -610,6 +753,33 @@ impl UiPrefs {
                 "my_dark_colors",
                 serde_json::to_value(&prefs.my_dark_colors)?,
             ),
+        ] {
+            latest.insert(key.into(), value);
+        }
+        store_io::write(&file, &latest)
+    }
+
+    pub fn save_look_shape_prefs(root: &Path, prefs: &Self) -> std::io::Result<()> {
+        let file = path(root);
+        let _lock = store_io::lock(&root.join("local/ui.lock"))?;
+        let mut latest = read_for_edit(&file)?;
+        for (key, value) in [
+            ("app_font", serde_json::to_value(prefs.app_font)?),
+            ("title_font", serde_json::to_value(prefs.title_font)?),
+            (
+                "text_size_tenths",
+                serde_json::to_value(prefs.text_size_tenths)?,
+            ),
+            (
+                "line_height_tenths",
+                serde_json::to_value(prefs.line_height_tenths)?,
+            ),
+            ("icon_lines", serde_json::to_value(prefs.icon_lines)?),
+            (
+                "shadows_enabled",
+                serde_json::to_value(prefs.shadows_enabled)?,
+            ),
+            ("movement_mode", serde_json::to_value(prefs.movement_mode)?),
         ] {
             latest.insert(key.into(), value);
         }
@@ -1588,5 +1758,78 @@ mod tests {
         assert_eq!(reloaded.my_dark_colors, updated.my_dark_colors);
         let saved: serde_json::Value = store_io::read(&file).unwrap();
         assert_eq!(saved["future_setting"], "kept");
+    }
+
+    #[test]
+    fn look_shape_defaults_round_trip_and_invalid_values_fall_back() {
+        let root = tempfile::tempdir().unwrap();
+        let file = path(root.path());
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+
+        let defaults = UiPrefs::default();
+        assert_eq!(defaults.app_font, AppFont::Figtree);
+        assert_eq!(defaults.title_font, TitleFont::Fraunces);
+        assert_eq!(defaults.text_size_tenths, DEFAULT_TEXT_SIZE_TENTHS);
+        assert_eq!(defaults.line_height_tenths, DEFAULT_LINE_HEIGHT_TENTHS);
+        assert_eq!(defaults.icon_lines, IconLines::Regular);
+        assert!(defaults.shadows_enabled);
+        assert_eq!(defaults.movement_mode, MovementMode::System);
+        assert!(!MovementMode::System.is_reduced(false));
+        assert!(MovementMode::System.is_reduced(true));
+        assert!(!MovementMode::On.is_reduced(true));
+        assert!(MovementMode::Off.is_reduced(false));
+
+        std::fs::write(&file, r#"{"show_full_titles":true,"future_key":42}"#).unwrap();
+        let old = UiPrefs::load(root.path());
+        assert!(old.show_full_titles);
+        assert_eq!(old.app_font, AppFont::Figtree);
+        assert_eq!(old.title_font, TitleFont::Fraunces);
+        assert_eq!(old.text_size_tenths, DEFAULT_TEXT_SIZE_TENTHS);
+        assert_eq!(old.line_height_tenths, DEFAULT_LINE_HEIGHT_TENTHS);
+        assert_eq!(old.icon_lines, IconLines::Regular);
+        assert!(old.shadows_enabled);
+        assert_eq!(old.movement_mode, MovementMode::System);
+
+        std::fs::write(
+            &file,
+            r#"{"show_full_titles":true,"app_font":"comic","title_font":99,"text_size_tenths":999,"line_height_tenths":2,"icon_lines":"huge","shadows_enabled":"no","movement_mode":"warp","future_key":42}"#,
+        )
+        .unwrap();
+        let bad = UiPrefs::load(root.path());
+        assert!(bad.show_full_titles);
+        assert_eq!(bad.app_font, AppFont::Figtree);
+        assert_eq!(bad.title_font, TitleFont::Fraunces);
+        assert_eq!(bad.text_size_tenths, DEFAULT_TEXT_SIZE_TENTHS);
+        assert_eq!(bad.line_height_tenths, DEFAULT_LINE_HEIGHT_TENTHS);
+        assert_eq!(bad.icon_lines, IconLines::Regular);
+        assert!(bad.shadows_enabled);
+        assert_eq!(bad.movement_mode, MovementMode::System);
+
+        let mut custom = UiPrefs::load(root.path());
+        custom.app_font = AppFont::Inter;
+        custom.title_font = TitleFont::Figtree;
+        custom.text_size_tenths = 155;
+        custom.line_height_tenths = 18;
+        custom.icon_lines = IconLines::Bold;
+        custom.shadows_enabled = false;
+        custom.movement_mode = MovementMode::Off;
+        UiPrefs::save_look_shape_prefs(root.path(), &custom).unwrap();
+
+        let mut stale = UiPrefs::load(root.path());
+        stale.show_full_titles = false;
+        stale.app_font = AppFont::Figtree;
+        stale.save(root.path()).unwrap();
+
+        let reloaded = UiPrefs::load(root.path());
+        assert!(!reloaded.show_full_titles);
+        assert_eq!(reloaded.app_font, AppFont::Inter);
+        assert_eq!(reloaded.title_font, TitleFont::Figtree);
+        assert_eq!(reloaded.text_size_tenths, 155);
+        assert_eq!(reloaded.line_height_tenths, 18);
+        assert_eq!(reloaded.icon_lines, IconLines::Bold);
+        assert!(!reloaded.shadows_enabled);
+        assert_eq!(reloaded.movement_mode, MovementMode::Off);
+        let raw: serde_json::Value = store_io::read(&file).unwrap();
+        assert_eq!(raw["future_key"], 42);
     }
 }

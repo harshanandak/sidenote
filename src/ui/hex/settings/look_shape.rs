@@ -1,0 +1,600 @@
+use super::{El, Kit, Palette, State, appearance, col, roles, row};
+use crate::ui::cards::panel;
+use crate::ui::icons;
+use crate::ui::kit::{
+    switch::switch,
+    tokens::{Elevation, Space},
+};
+use crate::ui::theme::{PAGE_TITLE, title_font_family};
+use crate::ui::widgets::{ButtonRole, button};
+use rune::{TextStyle, el, text};
+use sidenote::core::ui_prefs::{
+    AppFont, IconLines, LINE_HEIGHT_STEP_TENTHS, MAX_LINE_HEIGHT_TENTHS, MAX_TEXT_SIZE_TENTHS,
+    MIN_LINE_HEIGHT_TENTHS, MIN_TEXT_SIZE_TENTHS, MovementMode, TEXT_SIZE_STEP_TENTHS, TitleFont,
+};
+
+const APP_FONTS: [(AppFont, &str, &str); 2] = [
+    (AppFont::Figtree, "look-app-font-figtree", "Figtree"),
+    (AppFont::Inter, "look-app-font-inter", "Inter"),
+];
+
+const TITLE_FONTS: [(TitleFont, &str, &str); 3] = [
+    (TitleFont::Fraunces, "look-title-font-fraunces", "Fraunces"),
+    (TitleFont::Figtree, "look-title-font-figtree", "Figtree"),
+    (TitleFont::Inter, "look-title-font-inter", "Inter"),
+];
+
+const ICON_LINES: [(IconLines, &str, &str); 3] = [
+    (IconLines::Thin, "look-icon-lines-thin", "Thin"),
+    (IconLines::Regular, "look-icon-lines-regular", "Regular"),
+    (IconLines::Bold, "look-icon-lines-bold", "Bold"),
+];
+
+const MOVEMENTS: [(MovementMode, &str, &str); 3] = [
+    (
+        MovementMode::System,
+        "look-movement-system",
+        appearance::SYSTEM_MODE_LABEL,
+    ),
+    (MovementMode::On, "look-movement-on", "On"),
+    (MovementMode::Off, "look-movement-off", "Off"),
+];
+
+fn format_tenths(value: u16) -> String {
+    let whole = value / 10;
+    let frac = value % 10;
+    if frac == 0 {
+        format!("{whole}")
+    } else {
+        format!("{whole}.{frac}")
+    }
+}
+
+fn preview_card(s: &State, p: Palette) -> El {
+    let look = appearance::look_shape(s);
+    let title_style = TextStyle::new(PAGE_TITLE, 400.0)
+        .family(title_font_family(look.title_font))
+        .lh(32.0);
+    let body_base = roles::READ.style();
+    let body_style = roles::apply_text_prefs_to_style(
+        body_base,
+        look.app_font,
+        look.text_size_tenths,
+        look.line_height_tenths,
+    );
+    let generate_label = row()
+        .items_center()
+        .gap(Space::X6)
+        .child(icons::draw_weight(
+            icons::AGENTS,
+            icons::INLINE,
+            p.button_ink,
+            look.icon_lines,
+        ))
+        .child(
+            text("Generate notes")
+                .font(roles::CONTROL.medium().style())
+                .color(p.button_ink),
+        );
+    let generate_btn = row()
+        .key("look-sample-generate")
+        .role("button")
+        .label("Generate notes preview")
+        .items_center()
+        .px(Space::X12)
+        .py(Space::X6)
+        .radius(Space::X8)
+        .fill(p.button_fill)
+        .child(generate_label);
+    let share_btn = row()
+        .key("look-sample-share")
+        .items_center()
+        .px(Space::X12)
+        .py(Space::X6)
+        .radius(Space::X8)
+        .fill(p.chip)
+        .border(Elevation::RING_SPREAD, p.line)
+        .child(
+            text("Share")
+                .font(roles::CONTROL.medium().style())
+                .color(p.ink),
+        );
+    let sidebar_tag = row()
+        .key("look-sample-sidebar-row")
+        .items_center()
+        .gap(Space::X6)
+        .px(Space::X10)
+        .py(Space::X6)
+        .radius(Space::X8)
+        .fill(p.chip)
+        .child(icons::draw_weight(
+            icons::HOME,
+            icons::INLINE,
+            p.soft,
+            look.icon_lines,
+        ))
+        .child(
+            text("Clinic pilot")
+                .font(roles::SMALL.style())
+                .color(p.soft),
+        );
+    let mut card = panel(p)
+        .key("look-sample-card")
+        .w_full()
+        .min_w(Space::X0)
+        .padding(Space::X16)
+        .gap(Space::X10)
+        .child(
+            text("Vendor pilot sync")
+                .key("look-sample-title")
+                .font(title_style)
+                .color(p.ink)
+                .wrap(),
+        )
+        .child(
+            text("Pilot price stays at the current rate until March, then both sides review it.")
+                .key("look-sample-body")
+                .font(body_style)
+                .color(p.soft)
+                .wrap(),
+        )
+        .child(
+            row()
+                .w_full()
+                .min_w(Space::X0)
+                .flex_wrap()
+                .items_center()
+                .gap(Space::X8)
+                .child(generate_btn)
+                .child(share_btn)
+                .child(sidebar_tag),
+        );
+    if look.shadows_enabled {
+        for shadow in Elevation::card(p.line, p.shadow) {
+            card = card.box_shadow(shadow);
+        }
+    }
+    card
+}
+
+fn setting_row(
+    key: &'static str,
+    title: &'static str,
+    hint: Option<&'static str>,
+    control: El,
+    bordered: bool,
+    p: Palette,
+) -> El {
+    let mut label = col()
+        .grow(1.0)
+        .min_w(Space::X0)
+        .gap(Space::X2)
+        .child(roles::NAME.wrap(title, p.ink));
+    if let Some(sub) = hint {
+        label = label.child(roles::SMALL.wrap(sub, p.soft));
+    }
+    let mut r = row()
+        .key(key)
+        .w_full()
+        .min_w(Space::X0)
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(Space::X12)
+        .px(Space::X16)
+        .py(Space::X10)
+        .child(label)
+        .child(control);
+    if bordered {
+        r = r.border_sides([Elevation::RING_SPREAD, 0.0, 0.0, 0.0], p.line);
+    }
+    r
+}
+
+fn choice_buttons<T: Copy + Eq + 'static>(
+    group_key: &'static str,
+    group_label: &'static str,
+    options: &[(T, &'static str, &'static str)],
+    current: T,
+    p: Palette,
+    on_pick: fn(&mut State, T),
+) -> El {
+    row()
+        .key(group_key)
+        .role("radiogroup")
+        .label(group_label)
+        .flex_wrap()
+        .items_center()
+        .gap(Space::X4)
+        .children(options.iter().map(|&(value, key, label)| {
+            let role = if current == value {
+                ButtonRole::Secondary
+            } else {
+                ButtonRole::Ghost
+            };
+            button(label, key, role, p).on_press(move |s: &mut State| on_pick(s, value))
+        }))
+}
+
+fn stepper(
+    value_key: &'static str,
+    minus_key: &'static str,
+    plus_key: &'static str,
+    display_value: String,
+    p: Palette,
+    on_minus: fn(&mut State),
+    on_plus: fn(&mut State),
+) -> El {
+    row()
+        .items_center()
+        .gap(Space::X8)
+        .child(button("-", minus_key, ButtonRole::Secondary, p).on_press(on_minus))
+        .child(
+            text(display_value)
+                .key(value_key)
+                .font(roles::CONTROL.medium().style())
+                .color(p.ink),
+        )
+        .child(button("+", plus_key, ButtonRole::Secondary, p).on_press(on_plus))
+}
+
+fn group_card(title: &'static str, rows: Vec<El>, p: Palette) -> El {
+    col()
+        .w_full()
+        .min_w(Space::X0)
+        .gap(Space::X6)
+        .child(roles::CONTROL.bold().line(title, p.soft).ml(Space::X4))
+        .child(panel(p).w_full().min_w(Space::X0).children(rows))
+}
+
+fn pick_app_font(s: &mut State, font: AppFont) {
+    let mut look = appearance::look_shape(s);
+    look.app_font = font;
+    appearance::set_look_shape(s, look);
+}
+
+fn pick_title_font(s: &mut State, font: TitleFont) {
+    let mut look = appearance::look_shape(s);
+    look.title_font = font;
+    appearance::set_look_shape(s, look);
+}
+
+fn pick_icon_lines(s: &mut State, lines: IconLines) {
+    let mut look = appearance::look_shape(s);
+    look.icon_lines = lines;
+    appearance::set_look_shape(s, look);
+}
+
+fn pick_movement(s: &mut State, mode: MovementMode) {
+    let mut look = appearance::look_shape(s);
+    look.movement_mode = mode;
+    appearance::set_look_shape(s, look);
+}
+
+fn toggle_shadows(s: &mut State) {
+    let mut look = appearance::look_shape(s);
+    look.shadows_enabled = !look.shadows_enabled;
+    appearance::set_look_shape(s, look);
+}
+
+fn step_text_size(s: &mut State, grow: bool) {
+    let mut look = appearance::look_shape(s);
+    look.text_size_tenths = if grow {
+        (look.text_size_tenths + TEXT_SIZE_STEP_TENTHS).min(MAX_TEXT_SIZE_TENTHS)
+    } else {
+        look.text_size_tenths
+            .saturating_sub(TEXT_SIZE_STEP_TENTHS)
+            .max(MIN_TEXT_SIZE_TENTHS)
+    };
+    appearance::set_look_shape(s, look);
+}
+
+fn step_line_height(s: &mut State, grow: bool) {
+    let mut look = appearance::look_shape(s);
+    look.line_height_tenths = if grow {
+        (look.line_height_tenths + LINE_HEIGHT_STEP_TENTHS).min(MAX_LINE_HEIGHT_TENTHS)
+    } else {
+        look.line_height_tenths
+            .saturating_sub(LINE_HEIGHT_STEP_TENTHS)
+            .max(MIN_LINE_HEIGHT_TENTHS)
+    };
+    appearance::set_look_shape(s, look);
+}
+
+pub(super) fn tab(s: &State, _k: &Kit, p: Palette, _system_dark: bool) -> El {
+    let look = appearance::look_shape(s);
+    let is_default = look == appearance::LookShape::default();
+
+    let text_card = group_card(
+        "Text",
+        vec![
+            setting_row(
+                "look-row-app-font",
+                "App font",
+                None,
+                choice_buttons(
+                    "look-app-font-group",
+                    "App font",
+                    &APP_FONTS,
+                    look.app_font,
+                    p,
+                    pick_app_font,
+                ),
+                false,
+                p,
+            ),
+            setting_row(
+                "look-row-title-font",
+                "Title font",
+                None,
+                choice_buttons(
+                    "look-title-font-group",
+                    "Title font",
+                    &TITLE_FONTS,
+                    look.title_font,
+                    p,
+                    pick_title_font,
+                ),
+                true,
+                p,
+            ),
+            setting_row(
+                "look-row-text-size",
+                "Text size",
+                None,
+                stepper(
+                    "look-text-size-value",
+                    "look-text-size-minus",
+                    "look-text-size-plus",
+                    format_tenths(look.text_size_tenths),
+                    p,
+                    |s| step_text_size(s, false),
+                    |s| step_text_size(s, true),
+                ),
+                true,
+                p,
+            ),
+            setting_row(
+                "look-row-line-height",
+                "Line height",
+                None,
+                stepper(
+                    "look-line-height-value",
+                    "look-line-height-minus",
+                    "look-line-height-plus",
+                    format_tenths(look.line_height_tenths),
+                    p,
+                    |s| step_line_height(s, false),
+                    |s| step_line_height(s, true),
+                ),
+                true,
+                p,
+            ),
+        ],
+        p,
+    );
+
+    let shape_card = group_card(
+        "Shape",
+        vec![
+            setting_row(
+                "look-row-icon-lines",
+                "Icon lines",
+                None,
+                choice_buttons(
+                    "look-icon-lines-group",
+                    "Icon lines",
+                    &ICON_LINES,
+                    look.icon_lines,
+                    p,
+                    pick_icon_lines,
+                ),
+                false,
+                p,
+            ),
+            setting_row(
+                "look-row-shadows",
+                "Shadows",
+                None,
+                switch(look.shadows_enabled, p)
+                    .key("look-shadows-switch")
+                    .label("Shadows")
+                    .on_press(toggle_shadows),
+                true,
+                p,
+            ),
+        ],
+        p,
+    );
+
+    let motion_card = group_card(
+        "Motion",
+        vec![setting_row(
+            "look-row-movement",
+            "Movement",
+            Some("Off keeps the waves and menus still"),
+            choice_buttons(
+                "look-movement-group",
+                "Movement",
+                &MOVEMENTS,
+                look.movement_mode,
+                p,
+                pick_movement,
+            ),
+            false,
+            p,
+        )],
+        p,
+    );
+
+    let reset_row = row().w_full().min_w(Space::X0).px(Space::X4).child(
+        button("Reset text and shape", "look-reset", ButtonRole::Ghost, p).on_press(
+            |s: &mut State| {
+                appearance::reset_look_shape(s);
+            },
+        ),
+    );
+
+    col()
+        .key("sidenote-look-shape-tab")
+        .w_full()
+        .min_w(Space::X0)
+        .mt(Space::X16)
+        .gap(Space::X16)
+        .child(preview_card(s, p))
+        .child(text_card)
+        .child(shape_card)
+        .child(motion_card)
+        .children((!is_default).then_some(reset_row))
+        .child(el().h(Space::X4).a11y_hidden())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::{page_palette, theme};
+    use rune::{Cx, Env, Runtime, text::TextSystem};
+    use sidenote::core::UiPrefs;
+
+    fn test_state() -> (tempfile::TempDir, State) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = sidenote::core::StateStore::new(dir.path().to_path_buf());
+        let mut s = State::new_in(Some(store), false);
+        appearance::load(&mut s);
+        (dir, s)
+    }
+
+    fn text_system() -> TextSystem {
+        TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable"))
+    }
+
+    #[test]
+    fn defaults_match_existing_central_values() {
+        let (_dir, s) = test_state();
+        let base_read = roles::READ.style();
+        let applied = roles::apply_text_prefs_to_style(
+            base_read,
+            s.app_font,
+            s.text_size_tenths,
+            s.line_height_tenths,
+        );
+        assert_eq!(applied.size, base_read.size);
+        assert_eq!(applied.line_height, base_read.line_height);
+        assert_eq!(applied.weight, base_read.weight);
+        assert!(matches!(
+            title_font_family(s.title_font),
+            rune::Family::Named("Fraunces")
+        ));
+        assert!(s.shadows_enabled);
+        assert_ne!(page_palette(&s, false).shadow, rune::Color::TRANSPARENT);
+        assert_eq!(s.movement_mode, MovementMode::System);
+        assert!(!s.movement_mode.is_reduced(false));
+        assert!(s.movement_mode.is_reduced(true));
+    }
+
+    #[test]
+    fn changes_persist_undo_reset_and_update_central_points() {
+        let (dir, mut s) = test_state();
+        pick_app_font(&mut s, AppFont::Inter);
+        pick_title_font(&mut s, TitleFont::Figtree);
+        step_text_size(&mut s, true);
+        step_line_height(&mut s, true);
+        pick_icon_lines(&mut s, IconLines::Bold);
+        toggle_shadows(&mut s);
+        pick_movement(&mut s, MovementMode::Off);
+
+        assert_eq!(s.app_font, AppFont::Inter);
+        assert_eq!(s.title_font, TitleFont::Figtree);
+        assert_eq!(s.text_size_tenths, 140);
+        assert_eq!(s.line_height_tenths, 17);
+        assert_eq!(s.icon_lines, IconLines::Bold);
+        assert!(!s.shadows_enabled);
+        assert_eq!(s.movement_mode, MovementMode::Off);
+        assert_eq!(page_palette(&s, false).shadow, rune::Color::TRANSPARENT);
+        assert!(s.movement_mode.is_reduced(false));
+
+        let reloaded = UiPrefs::load(dir.path());
+        assert_eq!(reloaded.app_font, AppFont::Inter);
+        assert_eq!(reloaded.title_font, TitleFont::Figtree);
+        assert_eq!(reloaded.text_size_tenths, 140);
+        assert_eq!(reloaded.line_height_tenths, 17);
+        assert_eq!(reloaded.icon_lines, IconLines::Bold);
+        assert!(!reloaded.shadows_enabled);
+        assert_eq!(reloaded.movement_mode, MovementMode::Off);
+
+        assert!(appearance::undo(&mut s));
+        assert_eq!(s.movement_mode, MovementMode::System);
+
+        assert!(appearance::reset_look_shape(&mut s));
+        assert_eq!(appearance::look_shape(&s), appearance::LookShape::default());
+        assert!(appearance::undo(&mut s));
+        assert!(!s.shadows_enabled);
+    }
+
+    #[test]
+    fn sample_follows_settings_and_tab_fits_narrow_and_wide_windows() {
+        let changed = roles::apply_text_prefs_to_style(
+            roles::READ.style(),
+            AppFont::Inter,
+            MAX_TEXT_SIZE_TENTHS,
+            MAX_LINE_HEIGHT_TENTHS,
+        );
+        assert!(changed.size > roles::READ.size);
+        assert!(changed.line_height > roles::READ.lh);
+        assert!(matches!(
+            title_font_family(TitleFont::Figtree),
+            rune::Family::Named("Figtree")
+        ));
+        assert!(matches!(
+            title_font_family(TitleFont::Inter),
+            rune::Family::Named("Inter Variable")
+        ));
+
+        for (width, dark) in [
+            (390.0, false),
+            (390.0, true),
+            (1280.0, false),
+            (1280.0, true),
+        ] {
+            let (_dir, mut s) = test_state();
+            s.text_size_tenths = MAX_TEXT_SIZE_TENTHS;
+            s.line_height_tenths = MAX_LINE_HEIGHT_TENTHS;
+            s.app_font = AppFont::Inter;
+            s.title_font = TitleFont::Figtree;
+            s.icon_lines = IconLines::Bold;
+            let mut rt = Runtime::with_text(
+                s,
+                move |st: &State, _cx: &mut Cx<State>| {
+                    let p = page_palette(st, dark);
+                    let k = theme::kit(&p);
+                    tab(st, &k, p, dark)
+                },
+                (width, 1200.0),
+                Env::default(),
+                text_system(),
+            );
+            rt.frame(0.0);
+            let root = rt.presented("sidenote-look-shape-tab").expect("tab").0;
+            assert!(
+                root[0] + root[2] <= width + 0.5,
+                "tab overflows {width} dark={dark}: {root:?}"
+            );
+            for key in [
+                "look-sample-card",
+                "look-row-app-font",
+                "look-row-title-font",
+                "look-row-text-size",
+                "look-row-line-height",
+                "look-row-icon-lines",
+                "look-row-shadows",
+                "look-row-movement",
+            ] {
+                let rect = rt.presented(key).expect(key).0;
+                assert!(
+                    rect[0] + rect[2] <= width + 0.5,
+                    "{key} overflows {width} dark={dark}: {rect:?}"
+                );
+            }
+        }
+    }
+}

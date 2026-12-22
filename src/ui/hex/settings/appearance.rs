@@ -14,6 +14,10 @@ use rune::{Key, KeyEvent, Mods, el};
 use sidenote::core::{
     DarkTheme, LightTheme, ThemeMode,
     theme_file::{self, ThemeColours, ThemeFile},
+    ui_prefs::{
+        AppFont, DEFAULT_LINE_HEIGHT_TENTHS, DEFAULT_TEXT_SIZE_TENTHS, IconLines, MovementMode,
+        TitleFont,
+    },
 };
 use std::collections::BTreeMap;
 
@@ -72,6 +76,31 @@ enum Choice<T> {
     MyTheme,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct LookShape {
+    pub(super) app_font: AppFont,
+    pub(super) title_font: TitleFont,
+    pub(super) text_size_tenths: u16,
+    pub(super) line_height_tenths: u16,
+    pub(super) icon_lines: IconLines,
+    pub(super) shadows_enabled: bool,
+    pub(super) movement_mode: MovementMode,
+}
+
+impl Default for LookShape {
+    fn default() -> Self {
+        Self {
+            app_font: AppFont::default(),
+            title_font: TitleFont::default(),
+            text_size_tenths: DEFAULT_TEXT_SIZE_TENTHS,
+            line_height_tenths: DEFAULT_LINE_HEIGHT_TENTHS,
+            icon_lines: IconLines::default(),
+            shadows_enabled: true,
+            movement_mode: MovementMode::default(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Snapshot {
     theme_mode: ThemeMode,
@@ -85,6 +114,7 @@ struct Snapshot {
     my_dark_accent: Option<[u8; 3]>,
     my_light_colors: BTreeMap<String, [u8; 3]>,
     my_dark_colors: BTreeMap<String, [u8; 3]>,
+    look: LookShape,
 }
 
 #[derive(Default)]
@@ -124,6 +154,15 @@ pub(super) fn load(s: &mut State) {
         my_dark_accent: prefs.my_dark_accent,
         my_light_colors: prefs.my_light_colors,
         my_dark_colors: prefs.my_dark_colors,
+        look: LookShape {
+            app_font: prefs.app_font,
+            title_font: prefs.title_font,
+            text_size_tenths: prefs.text_size_tenths,
+            line_height_tenths: prefs.line_height_tenths,
+            icon_lines: prefs.icon_lines,
+            shadows_enabled: prefs.shadows_enabled,
+            movement_mode: prefs.movement_mode,
+        },
     };
     s.hex.shell.appearance.loaded = true;
     s.hex.shell.appearance.undo_stack.clear();
@@ -144,7 +183,30 @@ fn snapshot(s: &State) -> Snapshot {
         my_dark_accent: ui.my_dark_accent,
         my_light_colors: ui.my_light_colors.clone(),
         my_dark_colors: ui.my_dark_colors.clone(),
+        look: look_shape(s),
     }
+}
+
+pub(super) fn look_shape(s: &State) -> LookShape {
+    LookShape {
+        app_font: s.app_font,
+        title_font: s.title_font,
+        text_size_tenths: s.text_size_tenths,
+        line_height_tenths: s.line_height_tenths,
+        icon_lines: s.icon_lines,
+        shadows_enabled: s.shadows_enabled,
+        movement_mode: s.movement_mode,
+    }
+}
+
+pub(super) fn set_look_shape(s: &mut State, look: LookShape) -> bool {
+    let mut next = snapshot(s);
+    next.look = look;
+    commit_change(s, next)
+}
+
+pub(super) fn reset_look_shape(s: &mut State) -> bool {
+    set_look_shape(s, LookShape::default())
 }
 
 fn apply_snapshot(s: &mut State, snap: Snapshot) {
@@ -167,6 +229,20 @@ fn apply_snapshot(s: &mut State, snap: Snapshot) {
     } else {
         BTreeMap::new()
     };
+    s.app_font = snap.look.app_font;
+    s.title_font = snap.look.title_font;
+    s.text_size_tenths = snap.look.text_size_tenths;
+    s.line_height_tenths = snap.look.line_height_tenths;
+    s.icon_lines = snap.look.icon_lines;
+    s.shadows_enabled = snap.look.shadows_enabled;
+    s.movement_mode = snap.look.movement_mode;
+    crate::ui::theme::set_title_font(snap.look.title_font);
+    roles::set_text_prefs(
+        snap.look.app_font,
+        snap.look.text_size_tenths,
+        snap.look.line_height_tenths,
+    );
+    crate::ui::icons::set_icon_lines(snap.look.icon_lines);
     let ui = &mut s.hex.shell.appearance;
     ui.use_my_light_theme = snap.use_my_light_theme;
     ui.use_my_dark_theme = snap.use_my_dark_theme;
@@ -202,7 +278,15 @@ fn persist_snapshot(s: &State, snap: &Snapshot) -> std::io::Result<()> {
     prefs.my_dark_accent = snap.my_dark_accent;
     prefs.my_light_colors = snap.my_light_colors.clone();
     prefs.my_dark_colors = snap.my_dark_colors.clone();
-    UiPrefs::save_my_theme_prefs(&s.store.root, &prefs)
+    prefs.app_font = snap.look.app_font;
+    prefs.title_font = snap.look.title_font;
+    prefs.text_size_tenths = snap.look.text_size_tenths;
+    prefs.line_height_tenths = snap.look.line_height_tenths;
+    prefs.icon_lines = snap.look.icon_lines;
+    prefs.shadows_enabled = snap.look.shadows_enabled;
+    prefs.movement_mode = snap.look.movement_mode;
+    UiPrefs::save_my_theme_prefs(&s.store.root, &prefs)?;
+    UiPrefs::save_look_shape_prefs(&s.store.root, &prefs)
 }
 
 pub(super) fn current_token_rgb(s: &State, dark: bool, token: ColourToken) -> [u8; 3] {

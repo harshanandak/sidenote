@@ -2,7 +2,61 @@
 //! Page titles are capped in `theme::display`.
 //! Pages use these instead of raw sizes, so every page keeps the same hierarchy.
 use super::theme::{BODY, BODY_LH, Palette};
-use rune::{Color, El, TextStyle, row, text};
+use rune::{Color, El, Family, TextStyle, row, text};
+use sidenote::core::ui_prefs::{AppFont, DEFAULT_LINE_HEIGHT_TENTHS, DEFAULT_TEXT_SIZE_TENTHS};
+use std::sync::atomic::{AtomicU8, AtomicU16, Ordering};
+
+static ACTIVE_APP_FONT: AtomicU8 = AtomicU8::new(0);
+static ACTIVE_TEXT_SIZE_TENTHS: AtomicU16 = AtomicU16::new(DEFAULT_TEXT_SIZE_TENTHS);
+static ACTIVE_LINE_HEIGHT_TENTHS: AtomicU16 = AtomicU16::new(DEFAULT_LINE_HEIGHT_TENTHS);
+
+/// Updates the active text font, size and line-height preferences used by [`Role::style`].
+pub(in crate::ui) fn set_text_prefs(font: AppFont, text_size_tenths: u16, line_height_tenths: u16) {
+    let raw_font = match font {
+        AppFont::Figtree => 0,
+        AppFont::Inter => 1,
+    };
+    ACTIVE_APP_FONT.store(raw_font, Ordering::Relaxed);
+    ACTIVE_TEXT_SIZE_TENTHS.store(text_size_tenths, Ordering::Relaxed);
+    ACTIVE_LINE_HEIGHT_TENTHS.store(line_height_tenths, Ordering::Relaxed);
+}
+
+/// Returns the active text font, size and line-height preferences.
+pub(in crate::ui) fn text_prefs() -> (AppFont, u16, u16) {
+    let font = match ACTIVE_APP_FONT.load(Ordering::Relaxed) {
+        1 => AppFont::Inter,
+        _ => AppFont::Figtree,
+    };
+    (
+        font,
+        ACTIVE_TEXT_SIZE_TENTHS.load(Ordering::Relaxed),
+        ACTIVE_LINE_HEIGHT_TENTHS.load(Ordering::Relaxed),
+    )
+}
+
+/// Applies explicit text preferences to a role style without changing global state.
+pub(in crate::ui) fn apply_text_prefs_to_style(
+    style: TextStyle,
+    font: AppFont,
+    text_size_tenths: u16,
+    line_height_tenths: u16,
+) -> TextStyle {
+    let mut out = style;
+    if text_size_tenths != DEFAULT_TEXT_SIZE_TENTHS
+        || line_height_tenths != DEFAULT_LINE_HEIGHT_TENTHS
+    {
+        let size_scale = text_size_tenths as f32 / DEFAULT_TEXT_SIZE_TENTHS as f32;
+        let lh_scale = size_scale * (line_height_tenths as f32 / DEFAULT_LINE_HEIGHT_TENTHS as f32);
+        out = TextStyle::new(out.size * size_scale, out.weight)
+            .lh((out.line_height * lh_scale).round())
+            .tracking(out.tracking)
+            .features(out.features);
+    }
+    if font == AppFont::Inter {
+        out = out.family(Family::Named("Inter Variable"));
+    }
+    out
+}
 
 /// A size, weight, line height and letter spacing. The colour comes from the caller's palette.
 #[derive(Clone, Copy)]
@@ -58,10 +112,12 @@ impl Role {
     }
 
     pub fn style(self) -> TextStyle {
-        TextStyle::new(self.size, self.weight)
+        let base = TextStyle::new(self.size, self.weight)
             .lh(self.lh)
             .tracking(self.tracking)
-            .features(self.features)
+            .features(self.features);
+        let (font, size_tenths, lh_tenths) = text_prefs();
+        apply_text_prefs_to_style(base, font, size_tenths, lh_tenths)
     }
 
     /// Wrapping text in this role.

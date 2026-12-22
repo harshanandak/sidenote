@@ -22,6 +22,7 @@ mod colours;
 mod engine;
 #[cfg(windows)]
 mod host;
+mod look_shape;
 mod registry;
 
 pub(in crate::ui) const DRAWER_AT: f32 = 600.0;
@@ -158,7 +159,7 @@ impl Page {
             Self::Meetings => &["Summaries", "Daily check"],
             Self::Hex => &["Engine", "Microphone", "Call apps", "Meeting recording"],
             Self::Helpers => &["Agents", "Speech model"],
-            Self::Appearance => &["Theme", "Colours"],
+            Self::Appearance => &["Theme", "Colours", "Text and shape"],
             _ => &[],
         }
     }
@@ -3299,6 +3300,9 @@ fn body(
         (Page::Appearance, 1) => col()
             .w_full()
             .child(colours::tab(s, k, p, system_dark)),
+        (Page::Appearance, 2) => col()
+            .w_full()
+            .child(look_shape::tab(s, k, p, system_dark)),
         (Page::Appearance, _) => col()
             .w_full()
             .child(appearance::mode_picker(s, k, p, system_dark))
