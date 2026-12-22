@@ -907,7 +907,7 @@ impl State {
         if save_kind {
             prefs.memory_kind = self.memory.kind;
         }
-        if matches!(self.memory.tab, Tab::All | Tab::Review) {
+        if matches!(self.memory.tab, Tab::All | Tab::Review | Tab::Accepted) {
             prefs.memory_pending = self.memory.tab == Tab::Review;
         }
         prefs.memory_scope = match self.memory.scope {
@@ -954,7 +954,7 @@ impl State {
     pub(super) fn set_memory_view(&mut self, tab: Tab) {
         let unchanged = self.memory.tab == tab && !self.memory.diary_claim_only;
         if (unchanged || self.change_memory_filters(|m| m.tab = tab))
-            && matches!(tab, Tab::All | Tab::Review)
+            && matches!(tab, Tab::All | Tab::Review | Tab::Accepted)
         {
             self.save_memory_filters();
         }
@@ -1414,7 +1414,11 @@ fn row_shell(
         .px(Space::X8)
         .radius(Radius::ROW)
         .hover(p.chip)
-        .on_press(move |s: &mut State| s.open_memory_detail(&id, s.memory.diary_claim_only));
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            if s.try_open_memory_detail(&id, s.memory.diary_claim_only) {
+                tx.blur();
+            }
+        });
     if selected {
         line = line
             .fill(p.sel)
@@ -1492,7 +1496,11 @@ fn record_row(m: &MemState, r: &MemoryRecord, width: f32, edit_busy: bool, p: Pa
             .key(format!("mrow-{id}"))
             .label(format!("Open the claim: {claim}"))
             .hover(p.sel)
-            .on_press(move |s: &mut State| s.open_memory_detail(&id, s.memory.diary_claim_only));
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                if s.try_open_memory_detail(&id, s.memory.diary_claim_only) {
+                    tx.blur();
+                }
+            });
     }
     let save = if let Some(error) = m.errors.get(&id) {
         if m.editing && at_cursor && edit_busy && m.edit_sent.is_some() {
@@ -3200,6 +3208,9 @@ fn move_cursor(s: &mut State, delta: isize, tx: &mut Tx) {
         "mrow"
     };
     tx.scroll_into_view(format!("{prefix}-{id}"));
+    if !s.memory.typing() {
+        tx.blur();
+    }
     if s.memory.panel {
         s.open_memory_detail(&id, s.memory.diary_claim_only);
     } else {
@@ -4106,7 +4117,7 @@ mod refresh_tests {
             s.memory.keyboard = true;
             assert!(!on_key(s, &Key::Enter.into(), tx) && !s.memory.panel);
         });
-        assert_reopens(Tab::Review);
+        assert_reopens(Tab::Accepted);
         click_memory_key(&mut rt, "memory-view-Pending");
         rt.update(|s, _| s.set_memory_view(Tab::All));
         rt.frame(0.0);
@@ -4295,17 +4306,121 @@ mod refresh_tests {
         wait_memory(&mut rt);
         assert_eq!(rt.state.memory.proposals.len(), 2);
 
-        rt.update(|s, tx| {
-            s.open_memory_detail("p-2", false);
-            tx.blur();
-        });
-        rt.frame(0.0);
-        rt.settle_all();
-        rt.frame(0.0);
+        click_memory_key(&mut rt, "mprop-p-2");
         memory_key(&mut rt, Key::Enter);
         wait_memory(&mut rt);
         assert_eq!(rt.state.memory.proposals.len(), 1);
         assert_eq!(rt.state.memory.records.len(), 1);
+    }
+
+    #[test]
+    fn tab_then_j_or_click_and_enter_accepts_and_reject_button_rejects() {
+        let root_a = tempfile::tempdir().unwrap();
+        let mut p1 = sample_proposal();
+        p1.proposal.id = "flow-1".into();
+        p1.proposal.text = "Flow one.".into();
+        let mut p2 = sample_proposal();
+        p2.proposal.id = "flow-2".into();
+        p2.proposal.text = "Flow two.".into();
+        let mut file = migrated_snapshot().file.file;
+        file.proposals = vec![p1.clone(), p2.clone()];
+        seed_memory(root_a.path(), &file);
+
+        let mut rt = open_memory_fixture(root_a.path());
+        press_memory_button(&mut rt, "memory-view-Pending");
+        click_memory_key(&mut rt, "mprop-flow-1");
+        press_memory_button(&mut rt, "memory-view-Pending");
+        memory_key(&mut rt, Key::Text("j".into()));
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("flow-2"));
+        memory_key(&mut rt, Key::Enter);
+        wait_memory(&mut rt);
+        assert!(
+            !rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "flow-2")
+        );
+        assert!(
+            rt.state
+                .memory
+                .records
+                .iter()
+                .any(|r| r.id == "memory-flow-2")
+        );
+
+        let root_b = tempfile::tempdir().unwrap();
+        let mut file_b = migrated_snapshot().file.file;
+        file_b.proposals = vec![p1.clone(), p2.clone()];
+        seed_memory(root_b.path(), &file_b);
+        let mut rt = open_memory_fixture(root_b.path());
+        press_memory_button(&mut rt, "memory-view-Pending");
+        click_memory_key(&mut rt, "mprop-flow-2");
+        memory_key(&mut rt, Key::Enter);
+        wait_memory(&mut rt);
+        assert!(
+            !rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "flow-2")
+        );
+        assert!(
+            rt.state
+                .memory
+                .records
+                .iter()
+                .any(|r| r.id == "memory-flow-2")
+        );
+
+        let root_c = tempfile::tempdir().unwrap();
+        let mut file_c = migrated_snapshot().file.file;
+        file_c.proposals = vec![p1, p2];
+        seed_memory(root_c.path(), &file_c);
+        let mut rt = open_memory_fixture(root_c.path());
+        press_memory_button(&mut rt, "memory-view-Pending");
+        click_memory_key(&mut rt, "mprop-flow-1");
+        rt.update(|_, tx| tx.focus("prop-reject", true));
+        rt.frame(0.0);
+        memory_key(&mut rt, Key::Enter);
+        wait_memory(&mut rt);
+        assert!(
+            !rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "flow-1")
+        );
+        assert!(rt.state.memory.records.is_empty());
+    }
+
+    #[test]
+    fn kept_clears_saved_to_close_choice() {
+        let root = tempfile::tempdir().unwrap();
+        let mut file = migrated_snapshot().file.file;
+        seed_memory(root.path(), &file);
+        let mut rt = open_memory_fixture(root.path());
+        press_memory_button(&mut rt, "memory-view-Pending");
+        assert!(sidenote::core::UiPrefs::load(root.path()).memory_pending);
+        press_memory_button(&mut rt, "memory-view-Accepted");
+        assert!(!sidenote::core::UiPrefs::load(root.path()).memory_pending);
+
+        let mut empty_launch = memory_page_state(false);
+        empty_launch.store.root = root.path().to_owned();
+        empty_launch.open_memory();
+        let mut empty_snap = migrated_snapshot();
+        empty_snap.file.file.proposals.clear();
+        empty_launch.memory.apply_snapshot(empty_snap);
+        assert_eq!(empty_launch.memory.tab, Tab::Accepted);
+
+        file.proposals = vec![sample_proposal()];
+        let mut pending_launch = memory_page_state(false);
+        pending_launch.store.root = root.path().to_owned();
+        pending_launch.open_memory();
+        let mut pending_snap = migrated_snapshot();
+        pending_snap.file.file = file;
+        pending_launch.memory.apply_snapshot(pending_snap);
+        assert_eq!(pending_launch.memory.tab, Tab::Review);
     }
 
     #[test]
