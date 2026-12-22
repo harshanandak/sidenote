@@ -60,6 +60,15 @@ pub fn match_answer(input: &str, choices: &[&str], today: NaiveDate) -> MatchRes
     if tokens.is_empty() {
         return MatchResult::NoMatch;
     }
+    let exact: Vec<usize> = choices
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| tokenize(c) == owned)
+        .map(|(i, _)| i)
+        .collect();
+    if let [only] = exact.as_slice() {
+        return MatchResult::Matched(Answer::Choice(*only));
+    }
     let mut used: Vec<bool> = tokens.iter().map(|t| in_list(FILLER_WORDS, t)).collect();
     if tokens.iter().any(|t| in_list(STRONG_NEGATORS, t)) {
         let not_now = find_spans(&tokens, &["not", "now"]);
@@ -806,6 +815,36 @@ mod tests {
         assert!(matches!(
             match_answer("no approve budget", &budget, today),
             MatchResult::Unsure { .. }
+        ));
+    }
+
+    #[test]
+    fn matches_exact_full_labels_before_filler_and_negation() {
+        let today = d(2026, 11, 4);
+        assert_eq!(
+            match_answer("one", &["One", "Two"], today),
+            MatchResult::Matched(Answer::Choice(0))
+        );
+        let keep_delete = ["Keep it", "Delete it"];
+        assert_eq!(
+            match_answer("keep it", &keep_delete, today),
+            MatchResult::Matched(Answer::Choice(0))
+        );
+        assert_eq!(
+            match_answer("delete it", &keep_delete, today),
+            MatchResult::Matched(Answer::Choice(1))
+        );
+        assert_eq!(
+            match_answer("don't send", &["Send", "Don't send"], today),
+            MatchResult::Matched(Answer::Choice(1))
+        );
+        assert_eq!(
+            match_answer("don't send", &["Send", "Archive"], today),
+            MatchResult::NoMatch
+        );
+        assert!(!matches!(
+            match_answer("keep it", &["Keep it", "Keep it"], today),
+            MatchResult::Matched(Answer::Choice(_))
         ));
     }
 
