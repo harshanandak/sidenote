@@ -549,23 +549,11 @@ fn ask_field_a11y(rt: &Runtime<State>) -> (Option<String>, Option<String>) {
     use rune::rune_a11y::Role;
 
     let tree = rt.accessibility_tree();
-    let ask_root = [
-        "ask-input",
-        "ask-field",
-        "ask-pill",
-        "ask-wrap",
-        "ask-controls",
-        "ask-stack",
-        "ask-overlay",
-        "company-ask",
-    ]
-    .into_iter()
-    .find_map(|key| {
-        tree.nodes
-            .iter()
-            .find(|(_, node)| node.author_id() == Some(key))
-            .map(|(id, _)| *id)
-    });
+    let ask_root = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.author_id() == Some("ask-input"))
+        .map(|(id, _)| *id);
     let candidates: Vec<_> = if let Some(root_id) = ask_root {
         let mut stack = vec![root_id];
         let mut found = Vec::new();
@@ -580,22 +568,13 @@ fn ask_field_a11y(rt: &Runtime<State>) -> (Option<String>, Option<String>) {
         }
         found
     } else {
-        tree.nodes
-            .iter()
-            .map(|(_, node)| node)
-            .filter(|node| node.role() == Role::TextInput && node.placeholder().is_some())
-            .collect()
+        Vec::new()
     };
     if candidates.len() != 1 {
-        let list: Vec<_> = tree
+        let all: Vec<_> = tree
             .nodes
             .iter()
-            .map(|(_, node)| node)
-            .filter(|node| {
-                matches!(node.role(), Role::TextInput | Role::SearchInput)
-                    || node.placeholder().is_some()
-            })
-            .map(|node| {
+            .map(|(_, node)| {
                 (
                     node.author_id(),
                     node.role(),
@@ -605,8 +584,10 @@ fn ask_field_a11y(rt: &Runtime<State>) -> (Option<String>, Option<String>) {
             })
             .collect();
         panic!(
-            "expected exactly 1 Ask text-input node with placeholder (ask_root={:?}), got {}: {list:?}",
+            "expected exactly 1 Ask text-input node with placeholder under ask-input (found_ask_input={}, tree_nodes={}, focus={:?}), got {}: {all:?}",
             ask_root.is_some(),
+            tree.nodes.len(),
+            tree.focus,
             candidates.len()
         );
     }
