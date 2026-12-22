@@ -110,7 +110,7 @@ pub enum Msg {
     },
     Scanned {
         scan: Scan,
-        roots: Vec<PathBuf>,
+        roots: Option<Vec<PathBuf>>,
         shortcut: Option<String>,
         disabled: bool,
         can_record: bool,
@@ -303,7 +303,9 @@ impl State {
         let wake = self.waker.clone();
         std::thread::spawn(move || {
             let engine = HexEngine::new();
-            let roots = annotations::discovered_roots(engine.annotation_bundles().ok());
+            let listed = engine.annotation_bundles().ok();
+            let discovered = listed.is_some();
+            let roots = annotations::discovered_roots(listed);
             let scan = if roots.is_empty() {
                 Scan {
                     captures: Vec::new(),
@@ -317,7 +319,7 @@ impl State {
             let can_record = hex_program().is_ok();
             let _ = sender.send(Event::Annotations(Msg::Scanned {
                 scan,
-                roots,
+                roots: discovered.then_some(roots),
                 shortcut,
                 disabled,
                 can_record,
@@ -396,8 +398,9 @@ impl State {
                 can_record,
             } => {
                 let timing = std::mem::take(&mut self.annotations.response_time);
-                if let Some(roots) =
-                    super::refresh::capture_roots_change(&self.annotations.capture_roots, roots)
+                if let Some(roots) = roots
+                    && let Some(roots) =
+                        super::refresh::capture_roots_change(&self.annotations.capture_roots, roots)
                 {
                     self.annotations.capture_roots = roots.clone();
                     if let Some(handle) = &self.scan_tx {
@@ -1911,9 +1914,11 @@ mod tests {
         let store = sidenote::core::StateStore::new(temp.path().join("state"));
         let mut s = State::new_in(Some(store), false);
         let reported = temp.path().join("engine-reported");
+        let fallback = temp.path().join("fallback");
         for roots in [
-            vec![reported.clone(), reported.clone()],
-            vec![reported.clone()],
+            Some(vec![reported.clone(), reported.clone()]),
+            Some(vec![reported.clone()]),
+            None,
         ] {
             s.apply_event(Event::Annotations(Msg::Scanned {
                 scan: Scan::default(),
@@ -1924,6 +1929,14 @@ mod tests {
             }));
         }
         assert_eq!(s.annotations.capture_roots, vec![reported]);
+        s.apply_event(Event::Annotations(Msg::Scanned {
+            scan: Scan::default(),
+            roots: Some(vec![fallback.clone()]),
+            shortcut: None,
+            disabled: false,
+            can_record: true,
+        }));
+        assert_eq!(s.annotations.capture_roots, vec![fallback]);
     }
 
     #[test]
@@ -1978,7 +1991,7 @@ mod tests {
         let deliver = |s: &mut State, scan| {
             s.apply_event(Event::Annotations(Msg::Scanned {
                 scan,
-                roots: vec![root.path().to_path_buf()],
+                roots: Some(vec![root.path().to_path_buf()]),
                 shortcut: None,
                 disabled: false,
                 can_record: true,
