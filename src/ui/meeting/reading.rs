@@ -1055,11 +1055,10 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
                 .filter(|t| {
                     let side = t.owner.as_ref().and_then(|owner| {
                         s.people
-                            .prefs
-                            .people_sides
-                            .get(&core::people::key(&s.tasks.teams.owner_name(owner)))
+                            .affiliations
+                            .manual_side(owner, &s.tasks.teams, &s.people.prefs)
                     });
-                    (side == Some(&Side::External)) == external
+                    (side == Some(Side::External)) == external
                 })
                 .collect();
             (external, name, group)
@@ -2232,6 +2231,60 @@ mod tests {
             element(&rt, "meeting-notes-state-text").text.as_deref(),
             Some("Notes are ready")
         );
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn meeting_task_groups_use_knowledge_base_alias_manual_side() {
+        if reading_test_in_parent("meeting_task_groups_use_knowledge_base_alias_manual_side") {
+            return;
+        }
+        let id = header_fixture(152, false, false, None);
+        let summary = serde_json::json!({
+            "title": "Alias side sync",
+            "todo": [{"id": "t1", "owner": "Avery R", "task": "Send draft"}],
+        });
+        std::fs::write(
+            core::meetings_dir().join(&id).join("english-summary.json"),
+            summary.to_string(),
+        )
+        .unwrap();
+        let mut rt = header_list(HEADER_VIEWPORTS[0], false, &[&id], None);
+        rt.update(|s, _| {
+            s.tasks.teams = core::Teams::default();
+            s.people.affiliations = core::people::Affiliations::with_roster(
+                &s.config,
+                "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R |",
+            );
+            s.people.prefs.people_sides.clear();
+        });
+        press_visible(&mut rt, &format!("meeting-{id}"));
+        press_visible(&mut rt, "notes-inspector-open");
+        let inside = |rt: &Runtime<State>, key: &str| -> Vec<String> {
+            let root = element(rt, key).path;
+            rt.elements()
+                .into_iter()
+                .filter(|e| e.path.starts_with(&format!("{root}/")))
+                .filter_map(|e| e.text)
+                .collect()
+        };
+        assert_eq!(inside(&rt, "meeting-task-count")[..2], ["Tasks", "1"]);
+        assert!(rt.find("meeting-external-task-count").is_none());
+        assert!(rt.find("meeting-ours-task-count").is_none());
+
+        rt.update(|s, _| {
+            s.people
+                .prefs
+                .people_sides
+                .insert(core::people::key("Avery Reed"), Side::External);
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(
+            inside(&rt, "meeting-external-task-count"),
+            ["They will", "1"]
+        );
+        assert!(rt.find("meeting-ours-task-count").is_none());
         isolated_process::acknowledge_pass();
     }
 

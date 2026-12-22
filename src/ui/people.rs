@@ -237,7 +237,13 @@ impl State {
             return;
         }
         let mut prefs = self.people.prefs.clone();
-        match prefs.save_person_side(&self.store.root, person, &self.tasks.teams, side) {
+        match prefs.save_person_side(
+            &self.store.root,
+            person,
+            &self.tasks.teams,
+            &self.people.affiliations,
+            side,
+        ) {
             Ok(()) => {
                 self.people.prefs.people_sides = prefs.people_sides;
                 self.people.prefs.relay_people_base = prefs.relay_people_base;
@@ -341,13 +347,7 @@ fn person_menu(
     if !open {
         return trigger;
     }
-    let email = s
-        .companies
-        .data
-        .catalog
-        .people
-        .get(&id)
-        .and_then(|l| l.email.clone());
+    let email = super::companies::person_email(s, &person.name);
     let name = person.name.clone();
     let edit_name = name.clone();
     let item = |name| menu_row(name, p, None, None, None);
@@ -494,13 +494,7 @@ pub fn person_row(
             tx.focus("people-panel-close", tx.by_keys() || tx.focus_visible());
         }
     };
-    let email = s
-        .companies
-        .data
-        .catalog
-        .people
-        .get(&id)
-        .and_then(|l| l.email.as_deref());
+    let email = super::companies::person_email(s, &person.name);
     let mut name_text = if on_people_page {
         roles::TITLE.line(person.name.clone(), p.ink)
     } else {
@@ -667,15 +661,10 @@ pub fn person_row(
 }
 
 fn linked_id(s: &State, person: &Person) -> Option<String> {
-    let id = s
-        .companies
-        .data
-        .catalog
-        .people
-        .get(&core::people::key(&person.name))?
-        .company_id
-        .as_ref()?;
-    Some(s.orgs.resolve_org_id(id).0)
+    match super::companies::company_link(s, &person.name) {
+        core::people::ResolvedName::Value(id) => id,
+        core::people::ResolvedName::Unset | core::people::ResolvedName::Conflict => None,
+    }
 }
 
 fn person_company_parts<'a>(s: &'a State, person: &'a Person) -> Option<(&'a str, String)> {
@@ -694,26 +683,20 @@ fn person_company_parts<'a>(s: &'a State, person: &'a Person) -> Option<(&'a str
     legacy_company(s, person).map(|c| company_parts(s, c))
 }
 
-fn explicitly_unlinked(s: &State, person: &Person) -> bool {
-    s.companies
-        .data
-        .catalog
-        .people
-        .get(&core::people::key(&person.name))
-        .is_some_and(|link| link.explicitly_unlinked)
-}
-
 fn legacy_company<'a>(s: &'a State, person: &'a Person) -> Option<&'a core::companies::Company> {
-    if let Some(company) = s.companies.data.company_for(&person.name) {
-        return Some(company);
+    let fallback = || {
+        person
+            .company
+            .as_deref()
+            .and_then(|name| s.companies.data.find(name))
+    };
+    match super::companies::company_link_raw(s, &person.name) {
+        core::people::ResolvedName::Conflict | core::people::ResolvedName::Value(None) => None,
+        core::people::ResolvedName::Value(Some(id)) => {
+            s.companies.data.catalog.records.get(&id).or_else(fallback)
+        }
+        core::people::ResolvedName::Unset => fallback(),
     }
-    if explicitly_unlinked(s, person) {
-        return None;
-    }
-    person
-        .company
-        .as_deref()
-        .and_then(|name| s.companies.data.find(name))
 }
 
 fn company_parts<'a>(s: &'a State, company: &'a core::companies::Company) -> (&'a str, String) {
@@ -732,13 +715,13 @@ fn company_parts<'a>(s: &'a State, company: &'a core::companies::Company) -> (&'
 }
 
 fn company_name<'a>(s: &'a State, person: &'a Person) -> Option<&'a str> {
+    let unknown = !matches!(
+        super::companies::company_link(s, &person.name),
+        core::people::ResolvedName::Unset
+    );
     let name = person_company_parts(s, person)
         .map(|parts| parts.0)
-        .or_else(|| {
-            (!explicitly_unlinked(s, person))
-                .then_some(person.company.as_deref())
-                .flatten()
-        });
+        .or_else(|| (!unknown).then_some(person.company.as_deref()).flatten());
     name.filter(|_| !(person.manual_side && person.side == Some(Side::External)))
 }
 
@@ -1817,6 +1800,304 @@ mod tests {
         rt.frame(0.2);
         assert_eq!(rt.state.people.grouping, Grouping::Meetings);
         assert_eq!(header_texts(&rt, "people-group-meetings-1"), ["1-2", "1"]);
+    }
+
+    #[test]
+    fn knowledge_base_alias_counts_once_after_people_navigation() {
+        let mut rt = fixture(1320.0, 900.0);
+        rt.update(|s, _| {
+            s.tasks.teams = core::Teams::default();
+            s.people.affiliations = core::people::Affiliations::with_roster(
+                &s.config,
+                "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R |",
+            );
+            s.meetings[0].summary.people = vec!["Avery Reed".into()];
+            s.meetings[1].summary.people = vec!["Avery R".into()];
+            s.people.prefs.people_existing_meetings = Some(Default::default());
+            s.people.prefs.people_since_ms = Some(0);
+            s.people.search = TextEdit::default();
+            s.go_meetings();
+            s.sidebar_open.set(true);
+        });
+        rt.settle_all();
+        rt.frame(0.2);
+        tap(&mut rt, "nav-people");
+        let tree = rt.accessibility_tree();
+        let descriptions = ["settings-tab-3", "settings-tab-0", "settings-tab-1"].map(|id| {
+            tree.nodes
+                .iter()
+                .find(|(_, n)| n.author_id() == Some(id))
+                .and_then(|(_, n)| n.description())
+        });
+        assert_eq!(
+            descriptions,
+            [Some("1 person"), Some("1 person"), Some("0 people")]
+        );
+        assert!(rt.find("person-avery reed").is_some());
+        assert!(rt.find("person-avery r").is_none());
+    }
+
+    #[test]
+    fn knowledge_base_alias_search_finds_person_and_keeps_alias_company_link() {
+        let mut rt = fixture(1320.0, 900.0);
+        rt.update(|s, _| {
+            s.tasks.teams = core::Teams::default();
+            s.people.affiliations = core::people::Affiliations::with_roster(
+                &s.config,
+                "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R / A. Reed |",
+            );
+            s.meetings[0].summary.people = vec!["Avery Reed".into()];
+            s.meetings[1].summary.people = vec!["A. Reed".into()];
+            s.people.prefs.people_existing_meetings = Some(Default::default());
+            s.people.prefs.people_since_ms = Some(0);
+            s.companies.data.catalog.records.insert(
+                "north".into(),
+                core::companies::Company {
+                    id: "north".into(),
+                    name: "Northwind".into(),
+                    ..Default::default()
+                },
+            );
+            s.companies.data.catalog.records.insert(
+                "south".into(),
+                core::companies::Company {
+                    id: "south".into(),
+                    name: "Southwind".into(),
+                    ..Default::default()
+                },
+            );
+            s.companies.data.catalog.people.insert(
+                core::people::key("Avery R"),
+                core::companies::PersonLink {
+                    explicitly_unlinked: false,
+                    company_id: Some("north".into()),
+                    email: None,
+                },
+            );
+        });
+        let s = &rt.state;
+        let roster = core::people::roster(
+            &s.meetings,
+            &s.tasks.teams,
+            &s.tasks.all,
+            &s.people.prefs,
+            &s.people.affiliations,
+        );
+        let found = filtered_people(s, &roster, EVERYONE, "a. reed");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "Avery Reed");
+        assert_eq!(linked_id(s, found[0]).as_deref(), Some("north"));
+
+        rt.update(|s, _| {
+            s.companies.data.catalog.people.insert(
+                core::people::key("A. Reed"),
+                core::companies::PersonLink {
+                    explicitly_unlinked: false,
+                    company_id: Some("south".into()),
+                    email: None,
+                },
+            );
+        });
+        assert_eq!(linked_id(&rt.state, found[0]), None);
+
+        rt.update(|s, _| {
+            s.companies.data.catalog.people.insert(
+                core::people::key("Avery Reed"),
+                core::companies::PersonLink {
+                    explicitly_unlinked: true,
+                    company_id: None,
+                    email: None,
+                },
+            );
+        });
+        assert_eq!(linked_id(&rt.state, found[0]), None);
+    }
+
+    #[test]
+    fn person_row_and_menu_use_resolved_alias_email_and_company() {
+        let mut rt = fixture(1320.0, 900.0);
+        rt.update(|s, _| {
+            s.tasks.teams = core::Teams::default();
+            s.people.affiliations = core::people::Affiliations::with_roster(
+                &s.config,
+                "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R / A. Reed |",
+            );
+            s.meetings[0].summary.people = vec!["Avery Reed".into()];
+            s.people.prefs.people_existing_meetings = Some(Default::default());
+            s.people.prefs.people_since_ms = Some(0);
+            let store = core::TaskStore::new(s.store.root.clone());
+            store
+                .update_org("north", |o| o.name = "Northwind".into())
+                .unwrap();
+            s.orgs = store.orgs_snapshot().unwrap();
+            s.companies.data.catalog.people.insert(
+                core::people::key("Avery R"),
+                core::companies::PersonLink {
+                    explicitly_unlinked: false,
+                    company_id: Some("north".into()),
+                    email: Some("  avery@north.example  ".into()),
+                },
+            );
+            s.open_people_tab(EVERYONE);
+            s.more_menu = Some("person-menu-avery reed".into());
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        let texts: Vec<_> = rt.elements().into_iter().filter_map(|el| el.text).collect();
+        assert!(texts.iter().any(|t| t == "Edit email"));
+        assert!(texts.iter().any(|t| t == "Copy email"));
+        assert!(texts.iter().all(|t| t != "Add email"));
+
+        rt.update(|s, _| {
+            s.more_menu = None;
+            s.go_home();
+            s.companies.open = true;
+            s.companies.selected = Some("north".into());
+            s.companies.tab = 1;
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        let row_email = rt
+            .elements()
+            .into_iter()
+            .find(|el| el.key.as_deref() == Some("person-email-value-avery reed"))
+            .and_then(|el| el.text);
+        assert_eq!(row_email.as_deref(), Some("avery@north.example"));
+
+        rt.update(|s, _| {
+            s.companies.data.catalog.people.insert(
+                core::people::key("A. Reed"),
+                core::companies::PersonLink {
+                    explicitly_unlinked: false,
+                    company_id: None,
+                    email: Some("other@north.example".into()),
+                },
+            );
+            s.companies.open = false;
+            s.open_people_tab(EVERYONE);
+            s.more_menu = Some("person-menu-avery reed".into());
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        let texts: Vec<_> = rt.elements().into_iter().filter_map(|el| el.text).collect();
+        assert!(texts.iter().any(|t| t == "Add email"));
+        assert!(texts.iter().all(|t| t != "Copy email"));
+    }
+
+    #[test]
+    fn conflicting_alias_links_hide_fallback_company_name_and_are_not_unlinked() {
+        let mut rt = fixture(1320.0, 900.0);
+        rt.update(|s, _| {
+            s.tasks.teams = core::Teams::default();
+            let mut affiliations = core::people::Affiliations::with_roster(
+                &s.config,
+                "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R / A. Reed |",
+            );
+            affiliations.company = Some("Northwind".into());
+            s.people.affiliations = affiliations;
+            s.meetings[0].summary.people = vec!["Avery Reed".into()];
+            s.people.prefs.people_existing_meetings = Some(Default::default());
+            s.people.prefs.people_since_ms = Some(0);
+            s.companies.data.catalog.records.insert(
+                "north".into(),
+                core::companies::Company {
+                    id: "north".into(),
+                    name: "Northwind".into(),
+                    ..Default::default()
+                },
+            );
+            s.companies.data.catalog.people.insert(
+                core::people::key("Avery R"),
+                core::companies::PersonLink {
+                    explicitly_unlinked: false,
+                    company_id: Some("a".into()),
+                    email: None,
+                },
+            );
+            s.companies.data.catalog.people.insert(
+                core::people::key("A. Reed"),
+                core::companies::PersonLink {
+                    explicitly_unlinked: false,
+                    company_id: Some("b".into()),
+                    email: None,
+                },
+            );
+            s.companies.data.catalog.people.insert(
+                core::people::key("Avery Reed"),
+                core::companies::PersonLink {
+                    explicitly_unlinked: false,
+                    company_id: None,
+                    email: Some("avery@north.example".into()),
+                },
+            );
+        });
+        let s = &rt.state;
+        let roster = core::people::roster(
+            &s.meetings,
+            &s.tasks.teams,
+            &s.tasks.all,
+            &s.people.prefs,
+            &s.people.affiliations,
+        );
+        let person = roster
+            .iter()
+            .find(|person| person.name == "Avery Reed")
+            .unwrap();
+        assert_ne!(
+            super::super::companies::company_link(s, &person.name),
+            core::people::ResolvedName::Value(None)
+        );
+        assert_eq!(linked_id(s, person), None);
+        assert_eq!(legacy_company(s, person).map(|c| c.name.as_str()), None);
+        assert_eq!(company_name(s, person), None);
+    }
+
+    #[test]
+    fn alias_link_to_legacy_only_company_shows_on_canonical_person() {
+        let mut rt = fixture(1320.0, 900.0);
+        rt.update(|s, _| {
+            s.tasks.teams = core::Teams::default();
+            s.people.affiliations = core::people::Affiliations::with_roster(
+                &s.config,
+                "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R |",
+            );
+            s.meetings[0].summary.people = vec!["Avery Reed".into()];
+            s.people.prefs.people_existing_meetings = Some(Default::default());
+            s.people.prefs.people_since_ms = Some(0);
+            s.companies.data.catalog.records.insert(
+                "legacy-north".into(),
+                core::companies::Company {
+                    id: "legacy-north".into(),
+                    name: "Northwind".into(),
+                    ..Default::default()
+                },
+            );
+            s.companies.data.catalog.people.insert(
+                core::people::key("Avery R"),
+                core::companies::PersonLink {
+                    explicitly_unlinked: false,
+                    company_id: Some("legacy-north".into()),
+                    email: None,
+                },
+            );
+        });
+        let s = &rt.state;
+        let roster = core::people::roster(
+            &s.meetings,
+            &s.tasks.teams,
+            &s.tasks.all,
+            &s.people.prefs,
+            &s.people.affiliations,
+        );
+        let person = roster
+            .iter()
+            .find(|person| person.name == "Avery Reed")
+            .unwrap();
+        assert_eq!(
+            legacy_company(s, person).map(|c| c.name.as_str()),
+            Some("Northwind")
+        );
+        assert_eq!(company_name(s, person), Some("Northwind"));
     }
 
     #[test]
