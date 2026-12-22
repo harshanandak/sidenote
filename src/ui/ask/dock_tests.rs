@@ -1,7 +1,11 @@
 use super::{ASK_HEIGHT, PickerPage, State, effort_key, model_key, picker_group};
 use crate::ui::{ALL_AGENTS, isolated_process, scene_agents, theme, view};
 use rune::{ElementInfo, Env, Key, KeyEvent, Runtime, color::over, render::KIND_RECT};
-use sidenote::core::{ThemeMode, ask_options::Thinking};
+use sidenote::core::{
+    ThemeMode,
+    ask_options::Thinking,
+    orgs::{Organization, OrgsSnapshot},
+};
 use std::cell::Cell;
 
 thread_local! {
@@ -571,24 +575,34 @@ fn ask_field_a11y(rt: &Runtime<State>) -> (Option<String>, Option<String>) {
         Vec::new()
     };
     if candidates.len() != 1 {
-        let all: Vec<_> = tree
+        let main = tree
             .nodes
             .iter()
-            .map(|(_, node)| {
-                (
-                    node.author_id(),
-                    node.role(),
-                    node.label(),
-                    node.placeholder(),
-                )
-            })
-            .collect();
+            .find(|(_, node)| node.author_id() == Some("main"))
+            .map(|(id, _)| *id);
+        let mut nodes = Vec::new();
+        if let Some(root_id) = main {
+            let mut queue = std::collections::VecDeque::from([root_id]);
+            while let Some(id) = queue.pop_front() {
+                let Some((_, node)) = tree.nodes.iter().find(|(node_id, _)| *node_id == id) else {
+                    continue;
+                };
+                if id != root_id && (node.author_id().is_some() || node.label().is_some()) {
+                    nodes.push((node.author_id(), node.role(), node.label()));
+                }
+                queue.extend(node.children().iter().copied());
+            }
+        }
+        let omitted = nodes.len().saturating_sub(32);
+        nodes.truncate(32);
         panic!(
-            "expected exactly 1 Ask text-input node with placeholder under ask-input (found_ask_input={}, tree_nodes={}, focus={:?}), got {}: {all:?}",
+            "expected exactly 1 Ask text-input node with placeholder under ask-input (found_ask_input={}, tree_nodes={}, focus={:?}), got {}: main_present={}, main_nodes(omitted={})={nodes:?}",
             ask_root.is_some(),
             tree.nodes.len(),
             tree.focus,
-            candidates.len()
+            candidates.len(),
+            main.is_some(),
+            omitted
         );
     }
     let node = candidates[0];
@@ -610,6 +624,37 @@ fn assert_ask_label(rt: &Runtime<State>, expected: &str, context: &str) {
         placeholder.as_deref(),
         Some(format!("\u{2009}{expected}").as_str()),
         "{context}: placeholder"
+    );
+}
+
+fn seed_company_page(s: &mut State, rows: &[(&str, &str)], selected: &str) {
+    let mut orgs = OrgsSnapshot::default();
+    for (id, name) in rows {
+        orgs.orgs.insert(
+            (*id).into(),
+            meetings_domain::entity::Register::new(
+                meetings_domain::PERSONAL_WORKSPACE_ID,
+                Organization {
+                    name: (*name).into(),
+                    ..Default::default()
+                },
+            ),
+        );
+    }
+    s.orgs = std::sync::Arc::new(orgs);
+    s.companies.data.catalog.records.clear();
+    s.companies.open = true;
+    s.companies.selected = Some(selected.into());
+}
+
+fn assert_company_page(rt: &Runtime<State>, context: &str) {
+    assert!(
+        rt.find("company-title").is_some(),
+        "{context}: company page missing"
+    );
+    assert!(
+        rt.find("company-not-ready").is_none(),
+        "{context}: company is not ready"
     );
 }
 
@@ -682,33 +727,31 @@ fn ask_placeholder_and_label_follow_every_page_and_real_scope() {
 
     rt.update(|s, _| {
         s.go_home();
-        s.companies.data.catalog.records.insert(
-            "co-northwind".into(),
-            sidenote::core::companies::Company {
-                id: "co-northwind".into(),
-                name: "Northwind".into(),
-                ..Default::default()
-            },
+        seed_company_page(
+            s,
+            &[("co-northwind", "Northwind"), ("co-blank", "   ")],
+            "co-northwind",
         );
-        s.companies.data.catalog.records.insert(
-            "co-blank".into(),
-            sidenote::core::companies::Company {
-                id: "co-blank".into(),
-                name: "   ".into(),
-                ..Default::default()
-            },
-        );
-        s.companies.open = true;
-        s.companies.selected = Some("co-northwind".into());
     });
     settle(&mut rt);
+    assert_company_page(&rt, "company-named");
     assert_ask_label(&rt, "Ask about Northwind", "company-named");
 
-    rt.update(|s, _| s.companies.selected = Some("co-blank".into()));
-    settle(&mut rt);
-    assert_ask_label(&rt, "Ask about this company", "company-blank-name");
+    rt.state.companies.selected = Some("co-blank".into());
+    assert_eq!(
+        super::ask_context_label(&rt.state),
+        "Ask about this company",
+        "company-blank-name"
+    );
 
-    rt.update(|s, _| s.companies.selected = None);
+    rt.state.companies.selected = Some("co-missing".into());
+    assert_eq!(
+        super::ask_context_label(&rt.state),
+        "Ask about this company",
+        "company-missing"
+    );
+
+    rt.state.companies.selected = None;
     assert_eq!(
         super::ask_context_label(&rt.state),
         "Ask about this company",
@@ -727,6 +770,7 @@ fn ask_placeholder_and_label_follow_every_page_and_real_scope() {
         s.live_open = true;
     });
     settle(&mut rt);
+    assert!(rt.state.on_live() && rt.state.ask_current_live());
     assert_ask_label(&rt, "Ask about this meeting", "live-recording");
 
     rt.update(|s, _| s.set_ask_scope(true));
@@ -741,18 +785,11 @@ fn long_company_placeholder_stays_one_line_without_pushing_buttons_in_narrow_win
     let expected = format!("Ask about {long_name}");
     let mut rt = home((360.0, 640.0));
     rt.update(|s, _| {
-        s.companies.data.catalog.records.insert(
-            "co-long".into(),
-            sidenote::core::companies::Company {
-                id: "co-long".into(),
-                name: long_name.clone(),
-                ..Default::default()
-            },
-        );
-        s.companies.open = true;
-        s.companies.selected = Some("co-long".into());
+        s.config.features.people = true;
+        seed_company_page(s, &[("co-long", long_name.as_str())], "co-long");
     });
     settle(&mut rt);
+    assert_company_page(&rt, "narrow-company-rest");
     assert_ask_label(&rt, &expected, "narrow-company-rest");
 
     let pill = element(&rt, "ask-pill").rect;
