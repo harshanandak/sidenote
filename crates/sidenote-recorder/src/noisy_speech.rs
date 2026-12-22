@@ -38,6 +38,8 @@ const FLOOR_PERCENTILE: f32 = 0.1;
 
 /// Voiced audio a pause chunk or release tail needs to be decoded.
 pub const PIECE: Duration = Duration::from_millis(300);
+/// Voiced audio a whole clip, or one chunk of a long clip, needs to be kept.
+pub const CLIP: Duration = Duration::from_secs(1);
 
 /// Whether 16 kHz `samples` hold at least `at_least` of voiced runs over a
 /// raised steady floor.

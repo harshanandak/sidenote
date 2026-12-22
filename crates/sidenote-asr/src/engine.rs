@@ -473,11 +473,17 @@ impl OfflineGgufSession {
         let chunk = max_audio_samples
             .map_or(RUN_CHUNK_SAMPLES, |max| max.min(RUN_CHUNK_SAMPLES))
             .max(1);
+        let ranges = chunk_ranges(samples, chunk);
+        let at_least = if ranges.len() > 1 {
+            noisy_speech::CLIP
+        } else {
+            noisy_speech::PIECE
+        };
         let mut timed = ChunkedTranscript::default();
         let mut texts = Vec::new();
         let mut confidence_sum = 0.0_f32;
         let mut confidence_count = 0.0_f32;
-        for range in chunk_ranges(samples, chunk) {
+        for range in ranges {
             let offset_ms = sample_offset_ms(range.start);
             let part = &samples[range];
             if job_cancel().is_some_and(|cancel| cancel.is_cancelled()) {
@@ -487,7 +493,7 @@ impl OfflineGgufSession {
                 });
             }
             let unheard = detector_heard_nothing(part, vad.as_deref_mut());
-            if !worth_decoding(unheard, part) {
+            if !worth_decoding(unheard, part, at_least) {
                 continue;
             }
             let padded: Cow<[f32]> = if self.parakeet && part.len() < PREWARM_SAMPLES {
@@ -583,11 +589,14 @@ fn detector_heard_nothing(samples: &[f32], vad: Option<&mut SpeechDetector>) -> 
 /// by both measures is skipped. A key click in a quiet room lasts a frame or
 /// two, and decoding it alone lets a model invent text. Speech only a few dB
 /// over steady background noise reaches neither measure, so a piece with a
-/// voiced run over its own raised steady floor is decoded too (#4284).
+/// voiced run over its own raised steady floor is decoded too (#4284):
+/// `at_least` is [`noisy_speech::PIECE`] for a pause piece and
+/// [`noisy_speech::CLIP`] for one chunk of a long clip, as upstream gates
+/// pause chunks and long-clip chunks.
 /// Adapted from Hex `worth_decoding` (MIT, #3502, #4098, #4285); `unheard` is
 /// [`detector_heard_nothing`] for the same samples.
-fn worth_decoding(unheard: bool, samples: &[f32]) -> bool {
-    !unheard || speech_level(samples) || noisy_speech::voiced(samples, noisy_speech::PIECE)
+fn worth_decoding(unheard: bool, samples: &[f32], at_least: Duration) -> bool {
+    !unheard || speech_level(samples) || noisy_speech::voiced(samples, at_least)
 }
 
 /// Consecutive 20 ms speech-level frames (100 ms) a piece the detector heard
@@ -1651,16 +1660,27 @@ mod tests {
         tail.extend(noise(250, -30.0, &mut seed));
         tail.extend(noise(200, -60.0, &mut seed));
         assert!(speech_level(&tail));
-        assert!(worth_decoding(true, &tail));
+        assert!(worth_decoding(true, &tail, noisy_speech::PIECE));
         assert!(!speech_level(&noise(800, -60.0, &mut seed)));
-        assert!(!worth_decoding(true, &noise(800, -60.0, &mut seed)));
+        assert!(!worth_decoding(
+            true,
+            &noise(800, -60.0, &mut seed),
+            noisy_speech::PIECE
+        ));
         let mut clicks = noise(300, -60.0, &mut seed);
         for _ in 0..3 {
             clicks.extend(noise(40, -30.0, &mut seed));
             clicks.extend(noise(100, -60.0, &mut seed));
         }
-        assert!(!worth_decoding(true, &clicks), "key clicks are not speech");
-        assert!(worth_decoding(false, &noise(800, -60.0, &mut seed)));
+        assert!(
+            !worth_decoding(true, &clicks, noisy_speech::PIECE),
+            "key clicks are not speech"
+        );
+        assert!(worth_decoding(
+            false,
+            &noise(800, -60.0, &mut seed),
+            noisy_speech::PIECE
+        ));
     }
 
     #[test]
@@ -1669,17 +1689,44 @@ mod tests {
         let mut tail = noise(800, -27.0, &mut seed);
         tail.extend(noise(600, -22.0, &mut seed));
         tail.extend(noise(1_500, -27.0, &mut seed));
-        assert!(worth_decoding(true, &tail));
+        assert!(worth_decoding(true, &tail, noisy_speech::PIECE));
     }
 
     #[test]
     fn steady_noise_hum_key_clicks_and_silence_stay_skipped() {
         let mut seed = 21;
-        assert!(!worth_decoding(true, &noise(4_000, -27.0, &mut seed)));
-        assert!(!worth_decoding(true, &hum(4_000, -27.0)));
-        assert!(!worth_decoding(true, &clicks(-27.0, 100, 30, &mut seed)));
+        assert!(!worth_decoding(
+            true,
+            &noise(4_000, -27.0, &mut seed),
+            noisy_speech::PIECE
+        ));
+        assert!(!worth_decoding(
+            true,
+            &hum(4_000, -27.0),
+            noisy_speech::PIECE
+        ));
+        assert!(!worth_decoding(
+            true,
+            &clicks(-27.0, 100, 30, &mut seed),
+            noisy_speech::PIECE
+        ));
         let silence = vec![0.0; 4_000 * 16];
-        assert!(!worth_decoding(true, &silence));
+        assert!(!worth_decoding(true, &silence, noisy_speech::PIECE));
+    }
+
+    #[test]
+    fn a_chunk_of_a_long_clip_needs_a_second_of_voiced_audio() {
+        let mut seed = 17;
+        let mut short = noise(800, -27.0, &mut seed);
+        short.extend(noise(500, -22.0, &mut seed));
+        short.extend(noise(1_500, -27.0, &mut seed));
+        assert!(worth_decoding(true, &short, noisy_speech::PIECE));
+        assert!(!worth_decoding(true, &short, noisy_speech::CLIP));
+        let mut long = noise(800, -27.0, &mut seed);
+        long.extend(noise(1_200, -22.0, &mut seed));
+        long.extend(noise(1_500, -27.0, &mut seed));
+        assert!(worth_decoding(true, &long, noisy_speech::PIECE));
+        assert!(worth_decoding(true, &long, noisy_speech::CLIP));
     }
 
     #[test]
