@@ -5653,8 +5653,8 @@ mod tests {
                 crate::ui::annotations::Msg::Recording(Ok(())),
             ));
             if let Some(m) = s.meetings.iter_mut().find(|m| m.id == id) {
-                m.summary.clear();
-                m.lines.clear();
+                m.summary = Default::default();
+                m.lines = Default::default();
                 m.notes = "Personal note body".into();
             }
         });

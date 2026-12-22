@@ -4183,6 +4183,12 @@ mod writer_tests {
     #[test]
     fn mark_screen_button_on_live_and_paused() {
         use super::super::view;
+        fn element(rt: &rune::Runtime<State>, key: &str) -> rune::ElementInfo {
+            rt.elements()
+                .into_iter()
+                .find(|el| !el.exiting && el.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+        }
         for phase in [Phase::Recording, Phase::Paused] {
             for width in [390.0, 1280.0] {
                 for dark in [false, true] {
@@ -4202,10 +4208,10 @@ mod writer_tests {
                     rt.set_system_dark(dark);
                     rt.settle_all();
                     rt.frame(0.0);
-                    let mark = rt.find("live-mark-screen").expect("live-mark-screen");
+                    let mark = element(&rt, "live-mark-screen");
                     assert_eq!(mark.label.as_deref(), Some("Mark the screen"));
                     assert_eq!(mark.help.as_deref(), Some("Mark the screen"));
-                    let back = rt.find("live-back").expect("live-back").rect;
+                    let back = element(&rt, "live-back").rect;
                     assert!(back[0] + back[2] <= mark.rect[0]);
                     assert!(mark.rect[0] + mark.rect[2] <= width);
                 }
@@ -4250,11 +4256,7 @@ mod writer_tests {
             assert!(!rt.state.annotation_record_busy());
             rt.update(|_, tx| tx.focus("live-mark-screen", true));
             rt.frame(0.0);
-            assert!(
-                rt.find("live-mark-screen")
-                    .expect("live-mark-screen")
-                    .focused
-            );
+            assert!(element(&rt, "live-mark-screen").focused);
             rt.key(rune::KeyEvent {
                 key,
                 mods: rune::Mods::default(),
