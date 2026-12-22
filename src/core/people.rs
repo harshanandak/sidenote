@@ -469,18 +469,41 @@ impl Affiliations {
         self.resolve_by_name(name, teams, |k| prefs.people_sides.get(k).copied())
     }
 
-    pub fn suggested(&self, name: &str, teams: &Teams, prefs: &UiPrefs) -> bool {
+    /// Evidence behind a side suggestion: conflicting saved answers, or a roster
+    /// name listed only by first name. Aliases are stored normalized; names in the
+    /// Person column keep their roster spelling.
+    pub fn suggestion_evidence(
+        &self,
+        name: &str,
+        teams: &Teams,
+        prefs: &UiPrefs,
+    ) -> Option<SuggestionEvidence> {
+        if self.resolve_by_name_state(name, teams, |k| prefs.people_sides.get(k).copied())
+            == ResolvedName::Conflict
+        {
+            return Some(SuggestionEvidence::ConflictingSides);
+        }
         if self.side(name, teams, prefs).is_some() {
-            return false;
+            return None;
         }
         let name_key = key(name);
         let owner_key = key(&self.owner_name(name, teams));
         let sources = self.local_names_for(&owner_key, teams);
-        self.members.iter().any(|row| {
-            row.names.contains(&name_key)
-                || row.names.contains(&owner_key)
-                || sources.iter().any(|person| row.people.contains_key(person))
+        self.members.iter().find_map(|row| {
+            for candidate in [&name_key, &owner_key] {
+                if let Some(display) = row.people.get(candidate) {
+                    return Some(SuggestionEvidence::RosterName(display.clone()));
+                }
+            }
+            sources
+                .iter()
+                .find_map(|person| row.people.get(person))
+                .map(|display| SuggestionEvidence::RosterName(display.clone()))
         })
+    }
+
+    pub fn suggested(&self, name: &str, teams: &Teams, prefs: &UiPrefs) -> bool {
+        self.suggestion_evidence(name, teams, prefs).is_some()
     }
 
     pub fn company_for(&self, name: &str, teams: &Teams) -> Option<&str> {
@@ -579,6 +602,13 @@ pub struct RosterTeam {
     pub name: String,
 }
 
+/// Evidence that leaves a person's side uncertain.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SuggestionEvidence {
+    RosterName(String),
+    ConflictingSides,
+}
+
 pub struct Person {
     pub name: String,
     pub aliases: Vec<String>,
@@ -590,6 +620,7 @@ pub struct Person {
     pub company: Option<String>,
     pub is_self: bool,
     pub suggested: bool,
+    pub suggestion: Option<SuggestionEvidence>,
     pub manual_side: bool,
 }
 
@@ -628,13 +659,16 @@ pub fn roster(
                 continue;
             }
             let side = affiliations.side(&name, teams, prefs);
+            let suggestion = affiliations.suggestion_evidence(&name, teams, prefs);
+            let suggested = suggestion.is_some();
             let person = people.entry(id).or_insert_with(|| Person {
                 aliases: affiliations.aliases_for(&name, teams),
                 company: (side == Some(Side::OurTeam))
                     .then_some(affiliations.company.as_deref())
                     .flatten()
                     .map(str::to_owned),
-                suggested: affiliations.suggested(&name, teams, prefs),
+                suggested,
+                suggestion,
                 manual_side: affiliations.manual_side(&name, teams, prefs).is_some(),
                 is_self: affiliations.is_self(&name, teams),
                 team: teams
@@ -860,6 +894,105 @@ mod tests {
         assert!(value.members[0].names.contains(&key("Avery Reed")));
         assert!(value.members[0].names.contains(&key("Avery R")));
         assert!(value.members[1].names.contains(&key("Blake Bell")));
+    }
+
+    #[test]
+    fn suggestion_evidence_returns_the_roster_spelling_and_stops_after_a_manual_answer() {
+        let config = Config::default();
+        let teams = Teams::default();
+        let mut prefs = UiPrefs::default();
+        let evidence = Affiliations::with_roster(
+            &config,
+            "| Person | Role |\n|---|---|\n| jAmIe | Designer |",
+        );
+        let expected = Some(SuggestionEvidence::RosterName("jAmIe".into()));
+        assert_eq!(
+            evidence.suggestion_evidence("Jamie", &teams, &prefs),
+            expected
+        );
+        let aliasing = Teams {
+            teams: vec![Team {
+                id: "team".into(),
+                name: "Team".into(),
+                members: vec!["Jamie Vale".into()],
+                aliases: BTreeMap::from([
+                    ("Jamie".into(), "Jamie Vale".into()),
+                    ("Jamie V".into(), "Jamie Vale".into()),
+                ]),
+            }],
+        };
+        assert_eq!(
+            evidence.suggestion_evidence("Jamie V", &aliasing, &prefs),
+            None
+        );
+        prefs.people_sides.insert(key("Jamie"), Side::OurTeam);
+        assert_eq!(evidence.suggestion_evidence("Jamie", &teams, &prefs), None);
+        assert!(!evidence.suggested("Jamie", &teams, &prefs));
+    }
+
+    #[test]
+    fn suggestion_evidence_reports_conflicting_saved_sides_until_settled() {
+        let config = Config::default();
+        let affiliations = Affiliations::identity(&config);
+        let teams = Teams {
+            teams: vec![Team {
+                id: "team".into(),
+                name: "Team".into(),
+                members: vec!["Avery Reed".into()],
+                aliases: BTreeMap::from([
+                    ("Avery".into(), "Avery Reed".into()),
+                    ("Avery R".into(), "Avery Reed".into()),
+                ]),
+            }],
+        };
+        let mut prefs = UiPrefs::default();
+        prefs.people_sides.insert(key("Avery"), Side::OurTeam);
+        prefs.people_sides.insert(key("Avery R"), Side::External);
+        assert_eq!(affiliations.manual_side("Avery Reed", &teams, &prefs), None);
+        assert_eq!(
+            affiliations.suggestion_evidence("Avery Reed", &teams, &prefs),
+            Some(SuggestionEvidence::ConflictingSides)
+        );
+        assert!(affiliations.suggested("Avery Reed", &teams, &prefs));
+
+        let unrostered_teams = Teams {
+            teams: vec![Team {
+                id: "aliases".into(),
+                name: "Aliases".into(),
+                members: Vec::new(),
+                aliases: BTreeMap::from([
+                    ("Pat".into(), "Pat Lee".into()),
+                    ("Pat L".into(), "Pat Lee".into()),
+                ]),
+            }],
+        };
+        prefs.people_sides.insert(key("Pat"), Side::OurTeam);
+        prefs.people_sides.insert(key("Pat L"), Side::External);
+        assert_eq!(
+            affiliations.suggestion_evidence("Pat Lee", &unrostered_teams, &prefs),
+            Some(SuggestionEvidence::ConflictingSides)
+        );
+
+        let root = tempfile::tempdir().unwrap();
+        prefs
+            .save_person_side(
+                root.path(),
+                "Avery Reed",
+                &teams,
+                &affiliations,
+                Some(Side::External),
+            )
+            .unwrap();
+        let reloaded = UiPrefs::load(root.path());
+        assert_eq!(
+            affiliations.suggestion_evidence("Avery Reed", &teams, &reloaded),
+            None
+        );
+        assert!(!affiliations.suggested("Avery Reed", &teams, &reloaded));
+        assert_eq!(
+            affiliations.manual_side("Avery Reed", &teams, &reloaded),
+            Some(Side::External)
+        );
     }
 
     #[test]
