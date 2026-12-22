@@ -1383,16 +1383,7 @@ fn capture_page(s: &State, c: &Capture, width: f32, p: Palette, layer: &mut Vec<
     }
     let back = crate::ui::kit::icon_button::back_button("Back to Notes", p)
         .key("annotations-back")
-        .on_press(close_capture_to_notes)
-        .on_key(|s: &mut State, event, tx| {
-            if event.key != Key::Enter || event.mods != rune::Mods::default() {
-                return false;
-            }
-            if !tx.key_repeat() {
-                close_capture_to_notes(s, tx);
-            }
-            true
-        });
+        .on_press(close_capture_to_notes);
     let frame = super::meeting::MeetingFrame::new(s);
     let tabs = if s.annotations.transcript {
         super::widgets::quiet_button("Back to steps", "annotation-steps", p).on_press(

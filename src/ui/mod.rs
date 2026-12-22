@@ -1548,7 +1548,7 @@ impl State {
         self.return_to_list(tx, Self::go_meetings);
     }
 
-    fn open_annotation_catalog_row(&mut self, catalog_id: &str) {
+    fn open_annotation_catalog_row(&mut self, catalog_id: &str, tx: &mut Tx) {
         if !self.config.features.annotations {
             return;
         }
@@ -1565,6 +1565,10 @@ impl State {
                 let index = self.annotations.include_capture(capture);
                 self.select_annotation(index);
                 self.nav_done();
+                let id = catalog_id.to_owned();
+                tx.read_scroll_offset("list-scroll", move |s: &mut State, pos, _| {
+                    s.notes_return = Some((id, s.cursor, pos.map_or([0.0; 2], |p| p.offset)));
+                });
             }
             Some(core::note_catalog::NoteRef::Notebook(raw_id)) => {
                 let Some(book) = self.note_catalog_sources.notebook(raw_id).cloned() else {
@@ -1726,13 +1730,7 @@ impl State {
                 }
             }
             ListKind::Annotation { catalog_id, .. } => {
-                self.open_annotation_catalog_row(&catalog_id);
-                if self.annotations.open && self.annotations.selected.is_some() {
-                    tx.read_scroll_offset("list-scroll", move |s: &mut State, pos, _| {
-                        s.notes_return =
-                            Some((catalog_id, s.cursor, pos.map_or([0.0; 2], |p| p.offset)));
-                    });
-                }
+                self.open_annotation_catalog_row(&catalog_id, tx);
             }
         }
     }
