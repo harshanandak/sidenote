@@ -559,6 +559,15 @@ fn facts(c: &Capture, p: Palette) -> El {
         p,
     )
 }
+fn number(n: usize, p: Palette) -> El {
+    col()
+        .w(24.0)
+        .h(24.0)
+        .center()
+        .radius(12.0)
+        .fill(p.ink)
+        .child(roles::CAPTION.line(n.to_string(), p.card))
+}
 fn words_text(words: &[&Word]) -> String {
     words
         .iter()
@@ -1544,12 +1553,20 @@ mod tests {
             s.annotations.open = true;
             s.annotations.filmstrip = true;
             s.app_w.set(pane_width + nav::width(&s));
+            let view: fn(&State, &mut rune::Cx<State>) -> El = if dark {
+                |s, _| {
+                    let p = theme::palette(true);
+                    pane(s, &theme::kit(&p), p, false, &mut Vec::new())
+                }
+            } else {
+                |s, _| {
+                    let p = theme::palette(false);
+                    pane(s, &theme::kit(&p), p, false, &mut Vec::new())
+                }
+            };
             let mut themed = Runtime::with_text(
                 s,
-                move |s, _| {
-                    let p = theme::palette(dark);
-                    pane(s, &theme::kit(&p), p, false, &mut Vec::new())
-                },
+                view,
                 (pane_width, 900.0),
                 Env::default(),
                 TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
