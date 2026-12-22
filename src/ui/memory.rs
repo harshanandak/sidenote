@@ -952,6 +952,7 @@ impl State {
     }
 
     pub(super) fn set_memory_view(&mut self, tab: Tab) {
+        self.memory.tab_auto = false;
         let unchanged = self.memory.tab == tab && !self.memory.diary_claim_only;
         if (unchanged || self.change_memory_filters(|m| m.tab = tab))
             && matches!(tab, Tab::All | Tab::Review | Tab::Accepted)
@@ -5663,6 +5664,48 @@ mod refresh_tests {
 
         s_with_pending.memory.tab = Tab::Accepted;
         assert!(s_with_pending.memory.shown_ids().is_empty());
+    }
+
+    #[test]
+    fn clicking_or_entering_kept_on_cold_open_disables_auto_tab() {
+        let cold_state = |root: &Path| {
+            let mut s = memory_page_state(true);
+            s.store.root = root.to_owned();
+            s.memory.snapshot_loaded = false;
+            s.open_memory();
+            let mut rt = render_memory_page(s, 1320.0);
+            rt.on_key = Some(super::super::on_key);
+            assert_eq!(rt.state.memory.tab, Tab::Accepted);
+            assert!(rt.state.memory.tab_auto);
+            rt
+        };
+        let pending_snap = || {
+            let mut snap = migrated_snapshot();
+            snap.file.file.proposals = vec![sample_proposal()];
+            snap
+        };
+
+        let root_click = tempfile::tempdir().unwrap();
+        let mut rt = cold_state(root_click.path());
+        click_memory_key(&mut rt, "memory-view-Accepted");
+        assert!(!rt.state.memory.tab_auto);
+        rt.update(|s, _| s.memory.apply_snapshot(pending_snap()));
+        assert_eq!(rt.state.memory.tab, Tab::Accepted);
+
+        let root_key = tempfile::tempdir().unwrap();
+        let mut rt = cold_state(root_key.path());
+        rt.update(|_, tx| tx.focus("memory-view-Accepted", true));
+        rt.frame(0.0);
+        memory_key(&mut rt, Key::Enter);
+        assert!(!rt.state.memory.tab_auto);
+        rt.update(|s, _| s.memory.apply_snapshot(pending_snap()));
+        assert_eq!(rt.state.memory.tab, Tab::Accepted);
+
+        let root_auto = tempfile::tempdir().unwrap();
+        let mut rt = cold_state(root_auto.path());
+        rt.update(|s, _| s.memory.apply_snapshot(pending_snap()));
+        assert_eq!(rt.state.memory.tab, Tab::Review);
+        assert!(!rt.state.memory.tab_auto);
     }
 
     #[test]
