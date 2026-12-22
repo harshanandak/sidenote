@@ -10,6 +10,8 @@ pub(in crate::ui) const WIDE_GUTTER: f32 = Size::PAGE_GUTTER;
 pub(in crate::ui) const SIDE_GUTTER: f32 = 16.0;
 const STACK_GAP: f32 = 24.0;
 pub(in crate::ui) const WIDE_WIDTH: f32 = Size::PAGE_MAX;
+pub(in crate::ui) const HOME_COLUMN: f32 = 920.0;
+const HOME_FRAME_MAX: f32 = HOME_COLUMN + 2.0 * WIDE_GUTTER;
 pub(in crate::ui) const RAIL: f32 = WIDE_WIDTH - 2.0 * WIDE_GUTTER - RAIL_GAP - COLUMN;
 
 /// Whether the measured shell has room for both desktop gutters and the rail.
@@ -41,7 +43,7 @@ pub(in crate::ui) fn page_shell(body: El, rail: Option<El>, p: Palette) -> El {
     shell(frame, p)
 }
 
-/// Home uses the dashboard width and stacks the tiles when the pane is under 780 px.
+/// Home uses the 920 px reading width and stacks columns when the pane is under 780 px.
 pub(in crate::ui) fn home_page_shell(
     narrow: bool,
     body: impl FnOnce(bool) -> El,
@@ -50,7 +52,7 @@ pub(in crate::ui) fn home_page_shell(
     let wide = rune::memo::layout_with(SHELL_KEY, |rect| rect[2] >= 780.0).unwrap_or(!narrow);
     let frame = col()
         .w_full()
-        .max_w(1000.0)
+        .max_w(HOME_FRAME_MAX)
         .px(if wide { Size::PAGE_GUTTER } else { SIDE_GUTTER })
         .child(body(wide).w_full());
     shell(frame, p)

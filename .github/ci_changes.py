@@ -14,9 +14,22 @@ CORE_ASSETS = {"assets/icon/meetings.ico", "assets/icon/png/256.png", "assets/fo
 RUST_ROOT_FILES = {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "build.rs", "build.ps1", "default-runners.json"}
 RUST_DIRS = (".cargo/", "src/", "crates/", "examples/", "tests/", "assets/", "packaging/")
 LINUX_UI_SHARDS = ("dev-asr", "baseline")
-WINDOWS_UI_SHARDS = ("ui-asr",)
 LINUX_FULL_SHARDS = ("stable-asr", *LINUX_UI_SHARDS)
-WINDOWS_FULL_SHARDS = ("library-asr", *WINDOWS_UI_SHARDS, "admission-stress", "baseline-pipeline")
+WINDOWS_ALL_PARTS = (
+    "library-asr", "ui-asr", "admission-stress", "baseline-pipeline",
+    "checks", "integration", "ui-kit",
+)
+WINDOWS_FULL_ENTRIES = tuple({"name": part, "parts": [part]} for part in WINDOWS_ALL_PARTS)
+WINDOWS_CORE_PR_ENTRIES = (
+    {"name": "checks-ui", "parts": ["checks", "ui-asr", "ui-kit"]},
+    {"name": "core-integration", "parts": ["library-asr", "admission-stress", "baseline-pipeline", "integration"]},
+)
+WINDOWS_UI_ENTRIES = (
+    {"name": "checks-ui", "parts": ["checks", "ui-asr", "ui-kit"]},
+)
+WINDOWS_TOOLS_ENTRIES = (
+    {"name": "ui-kit", "parts": ["ui-kit"]},
+)
 # Every relay/, tools/ and scripts/ path that Rust builds or Rust tests read
 # (include_str!/include_bytes!/runtime CARGO_MANIFEST_DIR joins), plus the tools/
 # scripts that CI linux/windows Rust steps run as part of the Rust job:
@@ -74,12 +87,23 @@ def classify(paths, event_name, event):
     run_rust = force_full or run_all or bool(rust | kept)
     full_rust = run_rust and (force_full or any(p in CORE_ASSETS or not p.startswith(UI_DIRS) for p in paths - docs))
     asr = force_full or run_all or any(p.startswith(ASR_PREFIXES) for p in paths)
+    run_tools = run_all or bool(tools)
+    if force_full:
+        windows_entries = WINDOWS_FULL_ENTRIES
+    elif full_rust:
+        windows_entries = WINDOWS_CORE_PR_ENTRIES
+    elif run_rust:
+        windows_entries = WINDOWS_UI_ENTRIES
+    elif run_tools:
+        windows_entries = WINDOWS_TOOLS_ENTRIES
+    else:
+        windows_entries = ()
     return {"docs_only": paths == docs, "rust": bool(rust), "workflow": workflow,
-            "linux": run_rust, "windows": run_rust,
+            "linux": run_rust, "windows": bool(windows_entries),
             "full_rust": full_rust, "asr": asr,
             "linux_shards": json.dumps(LINUX_FULL_SHARDS if full_rust else LINUX_UI_SHARDS) if run_rust else "[]",
-            "windows_shards": json.dumps(WINDOWS_FULL_SHARDS if full_rust else WINDOWS_UI_SHARDS) if run_rust else "[]",
-            "relay": run_all or bool(relay), "tools": run_all or bool(tools)}
+            "windows_shards": json.dumps(windows_entries),
+            "relay": run_all or bool(relay), "tools": run_tools}
 
 def changed_jobs():
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
@@ -110,15 +134,22 @@ def self_test():
         assert json.loads(result["linux_shards"]) == linux, result
         assert json.loads(result["windows_shards"]) == windows, result
 
+    full_windows = [dict(entry) for entry in WINDOWS_FULL_ENTRIES]
+    core_windows = [dict(entry) for entry in WINDOWS_CORE_PR_ENTRIES]
+    ui_windows = [dict(entry) for entry in WINDOWS_UI_ENTRIES]
+    tools_windows = [dict(entry) for entry in WINDOWS_TOOLS_ENTRIES]
+
     def check_full(result):
-        check_shards(result, ["stable-asr", "dev-asr", "baseline"],
-                     ["library-asr", "ui-asr", "admission-stress", "baseline-pipeline"], True)
+        check_shards(result, ["stable-asr", "dev-asr", "baseline"], core_windows, True)
+
+    def check_forced_full(result):
+        check_shards(result, ["stable-asr", "dev-asr", "baseline"], full_windows, True)
 
     docs = {"docs/design.md", "CODE_OF_CONDUCT.md", "CONTRIBUTING.md"}
     main_pr = {"pull_request": {"base": {"ref": "main"}}}
     main_push = {"ref": "refs/heads/main"}
     group = classify(docs, "merge_group", {})
-    check_full(group)
+    check_forced_full(group)
     assert group["tools"] and group["relay"] and group["asr"], group
     for paths in [docs, *({path} for path in docs)]:
         result = classify(paths, "pull_request", main_pr)
@@ -127,10 +158,11 @@ def self_test():
         check_shards(result, [], [], False)
     ui_paths = {"src/ui/ask.rs", "assets/icon/free-18.svg", "docs/design.md"}
     ui = classify(ui_paths, "pull_request", main_pr)
-    check_shards(ui, ["dev-asr", "baseline"], ["ui-asr"], False)
+    check_shards(ui, ["dev-asr", "baseline"], ui_windows, False)
     assert not (ui["relay"] or ui["tools"] or ui["asr"]), ui
     def check_skips_rust(result, relay_flag, tools_flag):
-        check_shards(result, [], [], False)
+        expected_windows = tools_windows if tools_flag else []
+        check_shards(result, [], expected_windows, False)
         assert result["relay"] == relay_flag, result
         assert result["tools"] == tools_flag, result
 
@@ -154,12 +186,12 @@ def self_test():
     for paths in (docs, ui_paths, set()):
         # Even a docs-only or empty diff can follow a dropped relay/tools push.
         result = classify(paths, "push", main_push)
-        check_full(result)
+        check_forced_full(result)
         assert result["relay"] and result["tools"] and result["asr"], result
     for event in ({}, {"pull_request": {"base": {}}}, {"pull_request": {"base": None}},
                   {"pull_request": {"base": {"ref": "release"}}}):
         result = classify(ui_paths, "pull_request", event)
-        check_full(result)
+        check_forced_full(result)
         assert result["asr"] and not (result["relay"] or result["tools"]), result
     for path in ("src/core/speech_host.rs", "src/lib.rs", "assets/hex-dependency.json",
                  "assets/icon/meetings.ico", "assets/icon/png/256.png", "assets/fonts/Inter-LICENSE.txt",
@@ -176,7 +208,7 @@ def self_test():
         assert result["relay"] and result["tools"] and result["asr"], result
 
     ui_only = classify({"src/ui/x.rs"}, "pull_request", main_pr)
-    check_shards(ui_only, ["dev-asr", "baseline"], ["ui-asr"], False)
+    check_shards(ui_only, ["dev-asr", "baseline"], ui_windows, False)
     assert not ui_only["asr"], ui_only
     core = classify({"src/core/speech_host.rs"}, "pull_request", main_pr)
     check_full(core)
@@ -196,12 +228,12 @@ def self_test():
     check_shards(gitignore, [], [], False)
     assert not (gitignore["relay"] or gitignore["tools"] or gitignore["asr"]), gitignore
     ui_gitignore = classify({"src/ui/x.rs", ".gitignore"}, "pull_request", main_pr)
-    check_shards(ui_gitignore, ["dev-asr", "baseline"], ["ui-asr"], False)
+    check_shards(ui_gitignore, ["dev-asr", "baseline"], ui_windows, False)
     assert not (ui_gitignore["relay"] or ui_gitignore["tools"] or ui_gitignore["asr"]), ui_gitignore
 
     for path in (".github/workflows/render.yml", ".github/actions/pinned-ffmpeg/action.yml"):
         result = classify({path}, "pull_request", main_pr)
-        check_shards(result, [], [], False)
+        check_shards(result, [], tools_windows, False)
         assert result["tools"] and not (result["relay"] or result["workflow"] or result["asr"]), result
     for render_path in (".github/workflows/render.yml", ".github/actions/pinned-ffmpeg/action.yml"):
         result = classify({render_path, ".github/workflows/ci.yml"}, "pull_request", main_pr)

@@ -16,7 +16,7 @@ use rune::{Color, El, TextEdit, Tx, col, row};
 use rune_kit::Kit;
 use sidenote::core::{
     Meeting, TaskItem, TaskStatus, Teams,
-    people::{Person, key},
+    people::{Affiliations, Person, key},
 };
 use std::collections::HashMap;
 
@@ -55,7 +55,12 @@ pub(in crate::ui) fn close_detail(s: &mut State, tx: &mut Tx) -> bool {
     true
 }
 
-fn person_meetings<'a>(meetings: &'a [Meeting], teams: &Teams, id: &str) -> Vec<&'a Meeting> {
+fn person_meetings<'a>(
+    meetings: &'a [Meeting],
+    affiliations: &Affiliations,
+    teams: &Teams,
+    id: &str,
+) -> Vec<&'a Meeting> {
     let mut history: Vec<_> = meetings
         .iter()
         .filter(|m| {
@@ -65,7 +70,7 @@ fn person_meetings<'a>(meetings: &'a [Meeting], teams: &Teams, id: &str) -> Vec<
                 !matches!(normalized.as_str(), "" | "you" | "me" | "them" | "unknown")
                     && !normalized.starts_with("speaker ")
                     && !normalized.starts_with("them-")
-                    && key(&teams.owner_name(name)) == id
+                    && key(&affiliations.owner_name(name, teams)) == id
             })
         })
         .collect();
@@ -165,11 +170,13 @@ fn history_section(
         };
         let show = move |s: &mut State, tx: &mut Tx| {
             s.people.history_pages.get_mut().shown[slot] = next;
-            tx.focus(control, tx.by_keys() || tx.focus_visible());
             if more == 0 {
+                tx.focus(control, tx.by_keys() || tx.focus_visible());
                 tx.scroll_into_view_in(DETAIL_SCROLL, control);
             } else {
-                tx.scroll_key_to(format!("{DETAIL_SCROLL}/{}", row_key(visible)), 0.0);
+                let first_new = row_key(visible);
+                tx.focus(first_new.clone(), tx.by_keys() || tx.focus_visible());
+                tx.scroll_key_to(format!("{DETAIL_SCROLL}/{first_new}"), 0.0);
             }
         };
         button(label, control, ButtonRole::Ghost, p)
@@ -303,20 +310,10 @@ fn prefill_ask(question: String) -> impl Fn(&mut State, &mut Tx) + Clone + 'stat
 
 fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2]) -> El {
     let id = key(&person.name);
-    let links = &s.companies.data.catalog.people;
     let teams = &s.tasks.teams;
-    let alias_email = || {
-        person
-            .aliases
-            .iter()
-            .filter(|name| key(&teams.owner_name(name)) == id)
-            .filter_map(|name| links.get(&key(name))?.email.as_deref())
-            .find(|email| !email.trim().is_empty())
-    };
-    let canonical = links.get(&id);
-    let email = canonical.map_or_else(alias_email, |link| link.email.as_deref());
-    let email = email.map(str::trim).filter(|email| !email.is_empty());
-    let history = person_meetings(&s.meetings, teams, &id);
+    let affiliations = &s.people.affiliations;
+    let email = companies::person_email(s, &person.name);
+    let history = person_meetings(&s.meetings, affiliations, teams, &id);
     let tasks: Vec<_> = s
         .tasks
         .all
@@ -325,7 +322,7 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
             let owner = task.owner.as_deref();
             s.config.features.tasks
                 && !task.done
-                && owner.is_some_and(|owner| key(&teams.owner_name(owner)) == id)
+                && owner.is_some_and(|owner| key(&affiliations.owner_name(owner, teams)) == id)
         })
         .collect();
     let today = chrono::Local::now().date_naive();

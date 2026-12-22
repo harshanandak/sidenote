@@ -65,6 +65,7 @@ pub mod project_merge;
 pub mod project_meta;
 pub mod prompt_library;
 pub mod settle;
+pub mod short_answers;
 #[cfg(target_os = "linux")]
 pub mod speech_jobs;
 #[cfg(target_os = "linux")]
@@ -110,7 +111,9 @@ pub use runner_process::run_runner;
 pub use runners::{AskProgress, Runner, last_used_runner, list_runners};
 pub use search::*;
 pub use tasks::*;
-pub use ui_prefs::{MemoryLayout, SidebarMode, TasksLayout, ThemeMode, ThemePreset, UiPrefs};
+pub use ui_prefs::{
+    DarkTheme, LightTheme, MemoryLayout, SidebarMode, TasksLayout, ThemeMode, ThemePreset, UiPrefs,
+};
 
 pub mod model_catalog;
 mod model_catalog_data;
