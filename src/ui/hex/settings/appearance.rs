@@ -1438,7 +1438,7 @@ mod tests {
         prefs.theme_mode = ThemeMode::Dark;
         prefs.light_theme = Some(LightTheme::Sage);
         prefs.dark_theme = Some(DarkTheme::Charcoal);
-        UiPrefs::save_my_theme_prefs(dir.path(), &prefs).unwrap();
+        UiPrefs::save_appearance_prefs(dir.path(), &prefs).unwrap();
 
         load(&mut s);
         assert_eq!(
@@ -1459,7 +1459,7 @@ mod tests {
         prefs.theme_mode = ThemeMode::System;
         prefs.light_theme = Some(LightTheme::Sage);
         prefs.dark_theme = Some(DarkTheme::Charcoal);
-        UiPrefs::save_my_theme_prefs(dir.path(), &prefs).unwrap();
+        UiPrefs::save_appearance_prefs(dir.path(), &prefs).unwrap();
 
         load(&mut s);
         select_dark_choice(&mut s, Choice::BuiltIn(DarkTheme::OliveLayers));

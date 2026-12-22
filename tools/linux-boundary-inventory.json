@@ -455,7 +455,7 @@
 
   "src/core/tls12.rs": "e74799a8719a6f4ed8c5384c5af365c07e6dcfebed052a9721c49b6c9c69d6fc",
 
-  "src/core/ui_prefs.rs": "f27e48908d229b44359b3b9f3654de3f97aee6b9e5ecee67e3adc1cafce892e6",
+  "src/core/ui_prefs.rs": "de17222bfba4143a4200cc80a28680772ccf0cfae543ccfe86a0d3a6e9274fd9",
 
   "src/core/workspace_trust.rs": "6381f180da3bd419ddc93d5fe539f8537b205850b39fd426e9ce403cfe2f4def",
 
@@ -603,7 +603,7 @@
 
   "src/ui/hex/settings.rs": "16f41fb7be857fd20718ac0ba04ffdaf08317218bcfa93411767fa1589067082",
 
-  "src/ui/hex/settings/appearance.rs": "6b11c25e7d8f7c01fac99659c48a442be9375ec18fb4977c99cc3d0aa8f177f0",
+  "src/ui/hex/settings/appearance.rs": "d1fe102e1d2bb9a37008e76e7f8b14608954729728a9aba5b995bf0f5aed1171",
 
   "src/ui/home.rs": "98c0547badaf84402aef1b5ecdf360460d4707219501ab2915c43ed5eeb9abf0",
 

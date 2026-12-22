@@ -721,10 +721,10 @@ impl UiPrefs {
             .flatten()
     }
 
-    fn insert_my_theme_prefs(
-        latest: &mut serde_json::Map<String, serde_json::Value>,
-        prefs: &Self,
-    ) -> std::io::Result<()> {
+    pub fn save_appearance_prefs(root: &Path, prefs: &Self) -> std::io::Result<()> {
+        let file = path(root);
+        let _lock = store_io::lock(&root.join("local/ui.lock"))?;
+        let mut latest = read_for_edit(&file)?;
         for (key, value) in [
             ("theme_mode", serde_json::to_value(prefs.theme_mode)?),
             ("light_theme", serde_json::to_value(prefs.light_theme)?),
@@ -752,17 +752,6 @@ impl UiPrefs {
                 "my_dark_colors",
                 serde_json::to_value(&prefs.my_dark_colors)?,
             ),
-        ] {
-            latest.insert(key.into(), value);
-        }
-        Ok(())
-    }
-
-    fn insert_look_shape_prefs(
-        latest: &mut serde_json::Map<String, serde_json::Value>,
-        prefs: &Self,
-    ) -> std::io::Result<()> {
-        for (key, value) in [
             ("app_font", serde_json::to_value(prefs.app_font)?),
             ("title_font", serde_json::to_value(prefs.title_font)?),
             (
@@ -782,31 +771,6 @@ impl UiPrefs {
         ] {
             latest.insert(key.into(), value);
         }
-        Ok(())
-    }
-
-    pub fn save_my_theme_prefs(root: &Path, prefs: &Self) -> std::io::Result<()> {
-        let file = path(root);
-        let _lock = store_io::lock(&root.join("local/ui.lock"))?;
-        let mut latest = read_for_edit(&file)?;
-        Self::insert_my_theme_prefs(&mut latest, prefs)?;
-        store_io::write(&file, &latest)
-    }
-
-    pub fn save_look_shape_prefs(root: &Path, prefs: &Self) -> std::io::Result<()> {
-        let file = path(root);
-        let _lock = store_io::lock(&root.join("local/ui.lock"))?;
-        let mut latest = read_for_edit(&file)?;
-        Self::insert_look_shape_prefs(&mut latest, prefs)?;
-        store_io::write(&file, &latest)
-    }
-
-    pub fn save_appearance_prefs(root: &Path, prefs: &Self) -> std::io::Result<()> {
-        let file = path(root);
-        let _lock = store_io::lock(&root.join("local/ui.lock"))?;
-        let mut latest = read_for_edit(&file)?;
-        Self::insert_my_theme_prefs(&mut latest, prefs)?;
-        Self::insert_look_shape_prefs(&mut latest, prefs)?;
         store_io::write(&file, &latest)
     }
 
@@ -1681,7 +1645,7 @@ mod tests {
         updated.use_my_light_theme = true;
         updated.my_light_base = Some(LightTheme::Sage);
         updated.custom_accent = Some([18, 52, 86]);
-        UiPrefs::save_my_theme_prefs(root.path(), &updated).unwrap();
+        UiPrefs::save_appearance_prefs(root.path(), &updated).unwrap();
 
         let reloaded = UiPrefs::load(root.path());
         assert!(reloaded.is_my_light_active());
@@ -1712,7 +1676,7 @@ mod tests {
         prefs.use_my_dark_theme = false;
         prefs.my_dark_base = Some(DarkTheme::OliveLayers);
         prefs.my_dark_accent = Some([200, 210, 120]);
-        UiPrefs::save_my_theme_prefs(root.path(), &prefs).unwrap();
+        UiPrefs::save_appearance_prefs(root.path(), &prefs).unwrap();
 
         stale.show_full_titles = true;
         stale.save(root.path()).unwrap();
@@ -1771,7 +1735,7 @@ mod tests {
         updated
             .my_dark_colors
             .insert("danger".into(), [244, 161, 154]);
-        UiPrefs::save_my_theme_prefs(root.path(), &updated).unwrap();
+        UiPrefs::save_appearance_prefs(root.path(), &updated).unwrap();
 
         stale.show_full_titles = false;
         stale.save(root.path()).unwrap();
@@ -1837,7 +1801,7 @@ mod tests {
         custom.icon_lines = IconLines::Bold;
         custom.shadows_enabled = false;
         custom.movement_mode = MovementMode::Off;
-        UiPrefs::save_look_shape_prefs(root.path(), &custom).unwrap();
+        UiPrefs::save_appearance_prefs(root.path(), &custom).unwrap();
 
         let mut stale = UiPrefs::load(root.path());
         stale.show_full_titles = false;
