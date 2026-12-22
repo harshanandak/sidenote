@@ -1341,10 +1341,10 @@ fn frame_image(
             row
         }
     };
-    let (image, [w, h]) = if s.annotations.selected.as_ref() != Some(&c.folder) {
+    if s.annotations.selected.as_ref() != Some(&c.folder) {
         return loading();
-    } else {
-        match s.annotations.images.get(index) {
+    }
+    let (image, [w, h]) = match s.annotations.images.get(index) {
         Some(Ok(image)) => {
             if image.error().is_some() {
                 return error_state(unavailable, "Could not decode this frame image.", None, p)
