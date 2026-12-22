@@ -191,7 +191,10 @@ fn legacy_edit_link_preserves_active_claim_draft_when_refused() {
     seed_memory(root.path(), &file);
 
     let mut rt = open_memory_fixture(root.path());
-    press_button(&mut rt, "memory-view-All");
+    rt.update(|s, _| s.set_memory_view(Tab::All));
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
     assert!(rt.find("memory-legacy-edit-claim-b").is_some());
 
     click_key(&mut rt, "mrow-claim-a");
@@ -308,6 +311,7 @@ fn quit_refuses_unsaved_memory_claim_edit_through_real_view() {
     let store = seed_memory(root.path(), &file);
 
     let mut rt = open_memory_fixture(root.path());
+    press_button(&mut rt, "memory-view-Accepted");
     click_key(&mut rt, "mrow-claim-a");
     press_button(&mut rt, "mem-edit");
     click_key(&mut rt, "mem-edit");
@@ -345,6 +349,7 @@ fn quit_discard_drops_unsaved_memory_claim_edit_without_writing() {
     let store = seed_memory(root.path(), &file);
 
     let mut rt = open_memory_fixture(root.path());
+    press_button(&mut rt, "memory-view-Accepted");
     click_key(&mut rt, "mrow-claim-a");
     press_button(&mut rt, "mem-edit");
     click_key(&mut rt, "mem-edit");
@@ -404,6 +409,7 @@ fn quit_save_failure_keeps_dialog_open_and_preserves_text() {
     seed_memory(root.path(), &file);
 
     let mut rt = open_memory_fixture(root.path());
+    press_button(&mut rt, "memory-view-Accepted");
     click_key(&mut rt, "mrow-claim-a");
     press_button(&mut rt, "mem-edit");
     rt.update(|s, _| s.memory.edit = TextEdit::new("   "));
@@ -420,6 +426,7 @@ fn quit_save_failure_keeps_dialog_open_and_preserves_text() {
     press_button(&mut rt, "memory-close-stay");
     press_button(&mut rt, "mem-edit-cancel");
 
+    press_button(&mut rt, "memory-view-Pending");
     click_key(&mut rt, "mprop-sample");
     press_button(&mut rt, "memory-comment-sample");
     rt.update(|s, _| s.memory.comment = TextEdit::new("   "));
@@ -451,6 +458,7 @@ fn quit_allows_closing_when_editor_is_open_without_changes() {
     seed_memory(root.path(), &file);
 
     let mut rt = open_memory_fixture(root.path());
+    press_button(&mut rt, "memory-view-Accepted");
     click_key(&mut rt, "mrow-claim-a");
     press_button(&mut rt, "mem-edit");
     assert!(rt.state.memory.editing);
