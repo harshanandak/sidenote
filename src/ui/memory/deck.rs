@@ -158,32 +158,13 @@ fn selected_pair(s: &State) -> Option<(Vec<&PendingProposal>, usize)> {
     Some((waiting, index))
 }
 
-pub(super) fn current_proposal(s: &State) -> Option<(PendingProposal, String)> {
-    if !layout::pending_only(s.memory.tab) || !layout::shows_deck(&s.memory) {
-        return None;
-    }
-    let (waiting, index) = selected_pair(s)?;
-    let next = waiting[(index + 1) % waiting.len()];
-    Some((waiting[index].clone(), next.proposal.id.clone()))
-}
-
-pub(super) fn act_selected(
-    s: &mut State,
-    pp: &PendingProposal,
-    next: &str,
-    accept: bool,
-    tx: &mut Tx,
-) {
-    act(s, pp, next, if accept { "a" } else { "d" }, tx);
-}
-
-pub(super) fn body(s: &State, lay: Lay, width: f32, p: Palette) -> El {
+pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
     let m = &s.memory;
     if !layout::pending_only(m.tab) {
-        return proposal_list(s, lay, p);
+        return proposal_list(s, p);
     }
     let Some((waiting, index)) = selected_pair(s) else {
-        return proposal_list(s, lay, p);
+        return proposal_list(s, p);
     };
     let pp = waiting[index];
     let next = waiting[(index + 1) % waiting.len()];

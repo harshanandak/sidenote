@@ -391,6 +391,9 @@ pub struct State {
     button_sheet: bool,
     row_sheet: bool,
     theme_mode: core::ThemeMode,
+    pub(in crate::ui) light_theme: core::LightTheme,
+    pub(in crate::ui) dark_theme: core::DarkTheme,
+    theme_choice_save_failed: bool,
     pub annotations: annotations::Annotations,
     pub meeting_ui: meeting::ReadingUi,
     transcribe: meeting::transcribe_again::TranscribeUi,
@@ -920,6 +923,9 @@ impl State {
             button_sheet: false,
             row_sheet: false,
             theme_mode: prefs.theme_mode,
+            light_theme: prefs.resolved_light_theme(),
+            dark_theme: prefs.resolved_dark_theme(),
+            theme_choice_save_failed: false,
             annotations: annotations::Annotations::default().with_view(prefs.annotations_view),
             meeting_ui: meeting::ReadingUi::new(&store.root),
             transcribe: Default::default(),
@@ -3670,7 +3676,7 @@ fn window_focus(s: &mut State, focused: bool, _: &mut Tx) {
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let system_dark = cx.system_dark();
     let dark = s.theme_mode.is_dark(system_dark);
-    let p = theme::palette(dark);
+    let p = theme::palette_for(dark, s.light_theme, s.dark_theme);
     if s.row_sheet {
         return rows::scene(s, cx, p);
     }
@@ -3678,7 +3684,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         return widgets::button_sheet(p).fill(p.bg).w_full().h_full();
     }
     let k = theme::kit(&p);
-    let sidebar = theme::sidebar_palette(dark, p);
+    let sidebar = theme::sidebar_palette_for(dark, s.light_theme, s.dark_theme, p);
     let sidebar_k = theme::kit(&sidebar);
     s.ask_settings.reduced_motion.set(cx.is_reduced_motion());
     cx.caption_color(p.ink);
@@ -3961,7 +3967,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         app = app.child(finder);
     }
     if let Some((text, _)) = &s.toast {
-        let on_toast = theme::palette(!dark);
+        let on_toast = theme::palette_for(!dark, s.light_theme, s.dark_theme);
         let action = if let Some(id) = s.delete_ui.undo.as_deref() {
             Some(meeting_delete::undo_button(s, id, on_toast))
         } else if s.memory.settle_toast_action.is_some() {
