@@ -2329,28 +2329,12 @@ fn ask_follows_the_open_meeting_and_only_shows_a_prompt_in_an_empty_editor() {
         let [pill_x, pill_y, _, pill_h] = rect_of(&rt, "ask-pill");
         let [input_x, _, input_w, _] = rect_of(&rt, "ask-input");
         assert!(input_w >= 90.0, "{size:?}: Ask input is squeezed");
-        if rt.find("ask-bar-row").is_some() {
-            let capsule = rect_of(&rt, "recording-logo-pill");
-            assert!(
-                inside([pause_x, pause_y, pause_w, pause_h], capsule),
-                "{size:?}: pause {pause_x},{pause_y},{pause_w},{pause_h} outside capsule {capsule:?}"
-            );
-            assert!(
-                (capsule[0] + capsule[2] + 12.0 - pill_x).abs() <= 1.0,
-                "{size:?}: capsule {capsule:?} not 12px left of the pill at {pill_x}"
-            );
-            assert!(
-                (pause_y + pause_h - (pill_y + pill_h)).abs() <= 1.0,
-                "{size:?}: pause bottom not aligned with pill bottom"
-            );
-            assert!(
-                (capsule[1] - pill_y).abs() <= 1.0 && (capsule[3] - pill_h).abs() <= 1.0,
-                "{size:?}: capsule {capsule:?} not the pill's height and top"
-            );
-        } else {
-            assert!(pause_x >= pill_x && pause_x + pause_w <= input_x);
-            assert!(pause_y >= pill_y && pause_y + pause_h <= pill_y + pill_h);
-        }
+        assert!(
+            rt.find("ask-bar-row").is_none(),
+            "{size:?}: capsule sits inside the bar"
+        );
+        assert!(pause_x >= pill_x && pause_x + pause_w <= input_x);
+        assert!(pause_y >= pill_y && pause_y + pause_h <= pill_y + pill_h);
         rt.update(|s, _| {
             s.asks
                 .insert(s.ask_key(), AskRun::stand_in("Codex", &[], 0));
@@ -4236,19 +4220,12 @@ fn ask_card_keeps_recording_controls_and_the_live_transcript_rule() {
                         );
                     }
                     let lead = rect_of(&rt, key);
-                    if rt.find("ask-bar-row").is_some() {
-                        assert!(
-                            inside(lead, rect_of(&rt, "recording-logo-pill")),
-                            "{phase}: {key} {lead:?} outside its capsule"
-                        );
-                        assert!(
-                            lead[0] + lead[2] <= rect_of(&rt, "ask-pill")[0],
-                            "{phase}: {key} {lead:?} not left of the pill"
-                        );
-                    } else {
-                        assert!(inside(lead, field));
-                        assert!(lead[0] + lead[2] <= rect_of(&rt, "ask-input")[0]);
-                    }
+                    assert!(
+                        rt.find("ask-bar-row").is_none(),
+                        "{phase}: capsule sits inside the bar"
+                    );
+                    assert!(inside(lead, field));
+                    assert!(lead[0] + lead[2] <= rect_of(&rt, "ask-input")[0]);
                 }
                 assert!(inside(rect_of(&rt, "ask-send"), field));
                 let input = rect_of(&rt, "ask-input");
@@ -8213,18 +8190,17 @@ fn live_resting_ask_bar_orders_controls_and_sizes_the_options_chip() {
     settle_ask_bar(&mut rt);
     assert!(rt.state.on_live() && !rt.state.ask_open);
     let pill = rect_of(&rt, "ask-pill");
-    assert_eq!(pill[3], 48.0);
-    let row = rect_of(&rt, "ask-bar-row");
-    assert_eq!(row[2], 640.0, "capsule plus 12px gap plus pill");
+    assert_eq!((pill[2], pill[3]), (640.0, 48.0));
+    assert!(rt.find("ask-bar-row").is_none());
     let capsule = rect_of(&rt, "recording-logo-pill");
-    assert_eq!(capsule[3], 48.0, "recording capsule height");
+    assert_eq!(capsule[3], 32.0, "recording capsule height");
     assert!(
-        (capsule[0] + capsule[2] + 12.0 - pill[0]).abs() <= 1.0,
-        "capsule {capsule:?} not 12px left of pill {pill:?}"
+        inside(capsule, pill),
+        "capsule {capsule:?} outside pill {pill:?}"
     );
     assert!(
-        (capsule[1] + capsule[3] - (pill[1] + pill[3])).abs() <= 1.0,
-        "capsule {capsule:?} bottom not aligned with pill {pill:?}"
+        ((capsule[1] + capsule[3] / 2.0) - (pill[1] + pill[3] / 2.0)).abs() <= 0.5,
+        "capsule {capsule:?} not vertically centered in pill {pill:?}"
     );
     assert_eq!(element(&rt, "recording-logo-pill").fill, {
         let p = theme::palette(Env::default().system_dark);
@@ -8372,31 +8348,20 @@ fn live_transcript_tab_surface_sits_below_header_at_short_heights() {
                     .iter()
                     .filter(|e| e.role == "button" && e.path.starts_with(&controls));
                 assert!(buttons.filter_map(|e| e.key.as_deref()).eq(keys.clone()));
-                let capsule_outside = rt.find("ask-bar-row").is_some();
+                assert!(rt.find("ask-bar-row").is_none());
                 let mut right = idle_pill[0] - 8.0;
                 for key in keys {
                     let [x, y, w, h] = rect_of(&rt, key);
-                    assert_eq!((w, h), (32.0, 48.0), "{key} at {width}");
-                    if !capsule_outside {
-                        assert!(x - right >= 8.0, "{key} at {width}");
-                    }
+                    assert_eq!((w, h), (32.0, 32.0), "{key} at {width}");
+                    assert!(x - right >= 8.0, "{key} at {width}");
                     assert!(y >= idle_pill[1] && y + h <= idle_pill[1] + idle_pill[3]);
                     right = x + w;
                     if key == action {
                         let pill = rect_of(&rt, "recording-logo-pill");
                         assert!(inside([x, y, w, h], pill));
+                        assert!(inside(pill, idle_pill));
+                        assert_eq!(pill[3], 32.0, "{key} capsule height at {width}");
                         right = pill[0] + pill[2];
-                        if capsule_outside {
-                            assert_eq!(pill[3], 48.0, "{key} capsule height at {width}");
-                            assert!(
-                                (pill[0] + pill[2] + 12.0 - idle_pill[0]).abs() <= 1.0,
-                                "{key} capsule {pill:?} not 12px left of pill {idle_pill:?} at {width}"
-                            );
-                            assert!(
-                                (pill[1] + pill[3] - (idle_pill[1] + idle_pill[3])).abs() <= 1.0,
-                                "{key} capsule {pill:?} bottom not aligned with pill {idle_pill:?} at {width}"
-                            );
-                        }
                     }
                 }
                 if paused {
@@ -8409,18 +8374,10 @@ fn live_transcript_tab_surface_sits_below_header_at_short_heights() {
                         (pane[1] + pane[3] - y - h - 78.0).abs() <= 1.0,
                         "generate pill at {width}: {generate:?} pane {pane:?}"
                     );
-                    if capsule_outside {
-                        let row = rect_of(&rt, "ask-bar-row");
-                        assert!(
-                            (x + w / 2.0 - row[0] - row[2] / 2.0).abs() <= 1.0,
-                            "generate pill centre at {width}: {x}+{w} vs row {row:?}"
-                        );
-                    } else {
-                        assert!(
-                            (x + w / 2.0 - idle_pill[0] - idle_pill[2] / 2.0).abs() <= 1.0,
-                            "generate pill centre at {width}"
-                        );
-                    }
+                    assert!(
+                        (x + w / 2.0 - idle_pill[0] - idle_pill[2] / 2.0).abs() <= 1.0,
+                        "generate pill centre at {width}"
+                    );
                     assert!(
                         y + h <= idle_pill[1],
                         "generate pill overlaps the bar at {width}"
@@ -9616,4 +9573,113 @@ fn live_ctrl_j_from_the_options_chip_tucks_ask_and_closes_its_menus() {
     assert!(!rt.state.ask_settings.scope_open);
     assert!(!rt.state.runner_open);
     assert!(rt.find("ask-options-menu").is_none());
+}
+
+#[test]
+fn recording_capsule_stays_inside_ask_bar_at_every_width_and_theme() {
+    if in_parent("recording_capsule_stays_inside_ask_bar_at_every_width_and_theme") {
+        return;
+    }
+    for width in [390.0, 909.0, 1280.0] {
+        for dark in [false, true] {
+            let detect = hex::SKIP_INSTALL_DETECT.replace(true);
+            let mut rt = page_at((width, 900.0));
+            hex::SKIP_INSTALL_DETECT.set(detect);
+            rt.set_system_dark(dark);
+            let mut first_bar = None;
+            let mut first_capsule_size = None;
+            for phase in ["recording", "paused"] {
+                rt.update(|s, _| {
+                    s.selected = None;
+                    scene_live_dock(s, phase, false);
+                    if phase == "recording" {
+                        let mut status = hex_engine_recording();
+                        status.recording.as_mut().unwrap().id = s
+                            .live
+                            .as_ref()
+                            .and_then(|live| live.session.as_ref())
+                            .and_then(|m| m.parts.last())
+                            .map(|part| part.id.clone());
+                        s.hex.status = Some(Ok(status));
+                    } else {
+                        s.hex.status = None;
+                    }
+                });
+                settle_ask_bar(&mut rt);
+                assert!(
+                    rt.find("ask-bar-row").is_none(),
+                    "{phase} width={width} dark={dark}: ask-bar-row must be absent"
+                );
+                let bar = rect_of(&rt, "ask-pill");
+                if let Some(prev) = first_bar {
+                    assert_eq!(
+                        bar, prev,
+                        "{phase} width={width} dark={dark}: bar moved or resized between states"
+                    );
+                } else {
+                    first_bar = Some(bar);
+                }
+                let capsule = rect_of(&rt, "recording-logo-pill");
+                if let Some(prev_size) = first_capsule_size {
+                    assert_eq!(
+                        [capsule[2], capsule[3]],
+                        prev_size,
+                        "{phase} width={width} dark={dark}: capsule resized between states"
+                    );
+                } else {
+                    first_capsule_size = Some([capsule[2], capsule[3]]);
+                }
+                assert_eq!(capsule[3], 32.0, "{phase} width={width} dark={dark}");
+                assert!(
+                    inside(capsule, bar),
+                    "{phase} width={width} dark={dark}: capsule {capsule:?} outside bar {bar:?}"
+                );
+                let input = rect_of(&rt, "ask-input");
+                assert!(
+                    capsule[0] + capsule[2] <= input[0] + 0.5,
+                    "{phase} width={width} dark={dark}: capsule {capsule:?} overlaps input {input:?}"
+                );
+                let (action_key, expected_label, expected_help) = if phase == "paused" {
+                    ("meeting-resume", "Resume", "Resume")
+                } else {
+                    ("meeting-pause", "Pause recording", "Pause")
+                };
+                let btn = element(&rt, action_key);
+                assert!(
+                    btn.focusable && !btn.inert,
+                    "{phase} width={width} dark={dark}: {action_key} must be interactive"
+                );
+                assert_eq!(btn.label.as_deref(), Some(expected_label));
+                assert_eq!(btn.help.as_deref(), Some(expected_help));
+            }
+            let mut state = State::new();
+            state.app_w.set(width);
+            state.app_h.set(900.0);
+            scene_live_dock(&mut state, "recording", false);
+            let mut pair_rt = Runtime::new(
+                (state, false, dark),
+                |(s, show_lead, dark): &(State, bool, bool), _| {
+                    let p = theme::palette(*dark);
+                    let k = theme::kit(&p);
+                    let lead = (*show_lead)
+                        .then(|| super::live::parts_control(s, p))
+                        .flatten();
+                    super::ask::overlay_with(s, &k, p, &mut Vec::new(), lead, None)
+                },
+                (width, 900.0),
+                Env::default(),
+            );
+            pair_rt.frame(0.0);
+            assert!(pair_rt.find("recording-logo-pill").is_none());
+            let bar_without = pair_rt.presented("ask-pill").unwrap().0;
+            pair_rt.update(|(_, show_lead, _), _| *show_lead = true);
+            pair_rt.frame(0.0);
+            assert!(pair_rt.find("recording-logo-pill").is_some());
+            let bar_with = pair_rt.presented("ask-pill").unwrap().0;
+            assert_eq!(
+                bar_with, bar_without,
+                "width={width} dark={dark}: bar moved or resized when capsule appeared"
+            );
+        }
+    }
 }
