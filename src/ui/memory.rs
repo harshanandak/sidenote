@@ -4290,6 +4290,40 @@ mod refresh_tests {
     }
 
     #[test]
+    fn deck_accept_button_accepts_pending_proposal_by_id() {
+        let root = tempfile::tempdir().unwrap();
+        let mut proposal = sample_proposal();
+        proposal.proposal.id = "deck-sample".into();
+        proposal.proposal.text = "Deck accept claim text.".into();
+        let mut file = migrated_snapshot().file.file;
+        file.proposals = vec![proposal];
+        seed_memory(root.path(), &file);
+        let mut rt = open_memory_fixture(root.path());
+        rt.update(|s, _| {
+            s.set_memory_view(Tab::Review);
+            s.set_memory_layout(layout::LayoutChoice::Deck);
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.find("memory-deck-card").is_some());
+        assert!(rt.find("memory-deck-Accept").is_some());
+        press_memory_button(&mut rt, "memory-deck-Accept");
+        wait_memory(&mut rt);
+        assert!(
+            !rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "deck-sample")
+        );
+        assert!(rt.state.memory.records.iter().any(|r| {
+            r.id == "memory-deck-sample"
+                && r.text.as_deref() == Some("Deck accept claim text.")
+                && r.status == RecordStatus::Active
+        }));
+    }
+
+    #[test]
     fn memory_frame_subtitle_filter_menu_and_radio_pills() {
         let mut state = memory_page_state(true);
         state.memory.records = vec![
