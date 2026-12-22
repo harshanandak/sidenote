@@ -36,16 +36,28 @@ pub fn split_email(raw: &str) -> Option<(String, String)> {
         return None;
     }
     let (local, domain) = clean.split_once('@')?;
-    if local.is_empty() || domain.contains('@') {
+    let bad = local.is_empty()
+        || domain.is_empty()
+        || domain.contains('@')
+        || !domain.contains('.')
+        || domain.starts_with('.')
+        || domain.ends_with('.')
+        || domain.contains("..");
+    if bad {
         return None;
     }
-    let domain = normalize_domain(domain).ok()?;
+    let domain = normalize_domain(domain).unwrap_or_else(|_| domain.to_ascii_lowercase());
     Some((local.to_ascii_lowercase(), domain))
 }
 
 /// Canonical `local@domain` form of an accepted address (brackets, quotes and case removed).
 pub fn canonical_email(raw: &str) -> Option<String> {
     split_email(raw).map(|(local, domain)| format!("{local}@{domain}"))
+}
+
+/// Email comparison key, falling back to ASCII lowercase when canonical parsing fails.
+pub fn email_match_key(email: &str) -> String {
+    canonical_email(email).unwrap_or_else(|| email.to_ascii_lowercase())
 }
 
 /// Returns true for shared or role mailboxes that must never bind to an individual person.
