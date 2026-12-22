@@ -1,7 +1,11 @@
 use super::{ASK_HEIGHT, PickerPage, State, effort_key, model_key, picker_group};
 use crate::ui::{ALL_AGENTS, isolated_process, scene_agents, theme, view};
 use rune::{ElementInfo, Env, Key, KeyEvent, Runtime, color::over, render::KIND_RECT};
-use sidenote::core::{ThemeMode, ask_options::Thinking};
+use sidenote::core::{
+    ThemeMode,
+    ask_options::Thinking,
+    orgs::{Organization, OrgsSnapshot},
+};
 use std::cell::Cell;
 
 thread_local! {
@@ -543,4 +547,288 @@ fn ask_pill_clamps_to_viewport_with_side_gutters_at_390() {
         assert_clamped(&rt, name);
     }
     isolated_process::acknowledge_pass();
+}
+
+fn ask_field_a11y(rt: &Runtime<State>) -> (Option<String>, Option<String>) {
+    use rune::rune_a11y::Role;
+
+    let tree = rt.accessibility_tree();
+    let ask_root = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.author_id() == Some("ask-input"))
+        .map(|(id, _)| *id);
+    let candidates: Vec<_> = if let Some(root_id) = ask_root {
+        let mut stack = vec![root_id];
+        let mut found = Vec::new();
+        while let Some(id) = stack.pop() {
+            let Some((_, node)) = tree.nodes.iter().find(|(node_id, _)| *node_id == id) else {
+                continue;
+            };
+            if node.role() == Role::TextInput && node.placeholder().is_some() {
+                found.push(node);
+            }
+            stack.extend_from_slice(node.children());
+        }
+        found
+    } else {
+        Vec::new()
+    };
+    if candidates.len() != 1 {
+        let main = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.author_id() == Some("main"))
+            .map(|(id, _)| *id);
+        let mut nodes = Vec::new();
+        if let Some(root_id) = main {
+            let mut queue = std::collections::VecDeque::from([root_id]);
+            while let Some(id) = queue.pop_front() {
+                let Some((_, node)) = tree.nodes.iter().find(|(node_id, _)| *node_id == id) else {
+                    continue;
+                };
+                if id != root_id && (node.author_id().is_some() || node.label().is_some()) {
+                    nodes.push((node.author_id(), node.role(), node.label()));
+                }
+                queue.extend(node.children().iter().copied());
+            }
+        }
+        let omitted = nodes.len().saturating_sub(32);
+        nodes.truncate(32);
+        panic!(
+            "expected exactly 1 Ask text-input node with placeholder under ask-input (found_ask_input={}, tree_nodes={}, focus={:?}), got {}: main_present={}, main_nodes(omitted={})={nodes:?}",
+            ask_root.is_some(),
+            tree.nodes.len(),
+            tree.focus,
+            candidates.len(),
+            main.is_some(),
+            omitted
+        );
+    }
+    let node = candidates[0];
+    (
+        node.label().map(str::to_owned),
+        node.placeholder().map(str::to_owned),
+    )
+}
+
+fn assert_ask_label(rt: &Runtime<State>, expected: &str, context: &str) {
+    assert_eq!(
+        super::ask_context_label(&rt.state),
+        expected,
+        "{context}: helper"
+    );
+    let (label, placeholder) = ask_field_a11y(rt);
+    assert_eq!(label.as_deref(), Some(expected), "{context}: label");
+    assert_eq!(
+        placeholder.as_deref(),
+        Some(format!("\u{2009}{expected}").as_str()),
+        "{context}: placeholder"
+    );
+}
+
+fn seed_company_page(s: &mut State, rows: &[(&str, &str)], selected: &str) {
+    let mut orgs = OrgsSnapshot::default();
+    for (id, name) in rows {
+        orgs.orgs.insert(
+            (*id).into(),
+            meetings_domain::entity::Register::new(
+                meetings_domain::PERSONAL_WORKSPACE_ID,
+                Organization {
+                    name: (*name).into(),
+                    ..Default::default()
+                },
+            ),
+        );
+    }
+    s.orgs = std::sync::Arc::new(orgs);
+    s.companies.data.catalog.records.clear();
+    s.companies.open = true;
+    s.companies.selected = Some(selected.into());
+}
+
+fn assert_company_page(rt: &Runtime<State>, context: &str) {
+    assert!(
+        rt.find("company-title").is_some(),
+        "{context}: company page missing"
+    );
+    assert!(
+        rt.find("company-not-ready").is_none(),
+        "{context}: company is not ready"
+    );
+}
+
+#[test]
+fn ask_placeholder_and_label_follow_every_page_and_real_scope() {
+    crate::test_paths::isolate();
+    let id = "1800000000000-4";
+    let meeting = sidenote::core::meetings_dir().join(id);
+    std::fs::create_dir_all(&meeting).unwrap();
+    std::fs::write(
+        meeting.join("english-summary.json"),
+        br#"{"title":"Synthetic scope","context":["Synthetic summary"]}"#,
+    )
+    .unwrap();
+    let mut rt = home((1320.0, 900.0));
+    rt.update(|s, _| {
+        s.config.features.tasks = true;
+        s.config.features.memory = true;
+        s.config.features.daily_check = true;
+        s.config.features.people = true;
+        s.config.features.projects = true;
+    });
+    settle(&mut rt);
+
+    assert_ask_label(&rt, "Ask about your meetings", "home");
+
+    rt.update(|s, _| {
+        s.go_meetings();
+        s.filter = crate::ui::nav::Filter::All;
+    });
+    settle(&mut rt);
+    assert_ask_label(&rt, "Ask about your meetings", "notes-list");
+
+    rt.update(|s, _| {
+        s.filter = crate::ui::nav::Filter::Area("Operations".into());
+    });
+    settle(&mut rt);
+    assert_ask_label(&rt, "Ask about your meetings", "notes-area-unscoped");
+
+    rt.update(|s, tx| {
+        s.filter = crate::ui::nav::Filter::All;
+        s.meeting_ui.tabs = false;
+        s.select(id, tx);
+    });
+    settle(&mut rt);
+    assert_ask_label(&rt, "Ask about this meeting", "saved-meeting");
+
+    rt.update(|s, _| s.set_ask_scope(true));
+    settle(&mut rt);
+    assert_ask_label(&rt, "Ask about your meetings", "saved-meeting-all-scope");
+
+    rt.update(|s, _| s.set_ask_scope(false));
+    settle(&mut rt);
+    assert_ask_label(&rt, "Ask about this meeting", "saved-meeting-restored");
+
+    for (name, open, expected) in [
+        (
+            "tasks",
+            (|s: &mut State| s.set_view(crate::ui::tasks::View::Tasks)) as fn(&mut State),
+            "Ask about your meetings",
+        ),
+        ("people", State::open_people, "Ask about your meetings"),
+        ("check", State::open_check, "Ask about your meetings"),
+        ("memory", State::open_memory, "Ask about Memory"),
+    ] {
+        rt.update(|s, _| open(s));
+        settle(&mut rt);
+        assert_ask_label(&rt, expected, name);
+    }
+
+    rt.update(|s, _| {
+        s.go_home();
+        seed_company_page(
+            s,
+            &[("co-northwind", "Northwind"), ("co-blank", "   ")],
+            "co-northwind",
+        );
+    });
+    settle(&mut rt);
+    assert_company_page(&rt, "company-named");
+    assert_ask_label(&rt, "Ask about Northwind", "company-named");
+
+    rt.state.companies.selected = Some("co-blank".into());
+    assert_eq!(
+        super::ask_context_label(&rt.state),
+        "Ask about this company",
+        "company-blank-name"
+    );
+
+    rt.state.companies.selected = Some("co-missing".into());
+    assert_eq!(
+        super::ask_context_label(&rt.state),
+        "Ask about this company",
+        "company-missing"
+    );
+
+    rt.state.companies.selected = None;
+    assert_eq!(
+        super::ask_context_label(&rt.state),
+        "Ask about this company",
+        "company-none"
+    );
+
+    rt.update(|s, _| {
+        s.companies.open = false;
+        s.selected = None;
+        s.ask_settings.recording = true;
+        s.meeting_agent_transition();
+        s.live = Some(crate::ui::live::Live::scene(
+            crate::ui::live::Phase::Recording,
+            None,
+        ));
+        s.live_open = true;
+    });
+    settle(&mut rt);
+    assert!(rt.state.on_live() && rt.state.ask_current_live());
+    assert_ask_label(&rt, "Ask about this meeting", "live-recording");
+
+    rt.update(|s, _| s.set_ask_scope(true));
+    settle(&mut rt);
+    assert_ask_label(&rt, "Ask about your meetings", "live-recording-all-scope");
+}
+
+#[test]
+fn long_company_placeholder_stays_one_line_without_pushing_buttons_in_narrow_window() {
+    crate::test_paths::isolate();
+    let long_name = format!("Very Long Company Name {}", "X".repeat(180));
+    let expected = format!("Ask about {long_name}");
+    let mut rt = home((360.0, 640.0));
+    rt.update(|s, _| {
+        s.config.features.people = true;
+        seed_company_page(s, &[("co-long", long_name.as_str())], "co-long");
+    });
+    settle(&mut rt);
+    assert_company_page(&rt, "narrow-company-rest");
+    assert_ask_label(&rt, &expected, "narrow-company-rest");
+
+    let pill = element(&rt, "ask-pill").rect;
+    let input = element(&rt, "ask-input").rect;
+    let send = element(&rt, "ask-send").rect;
+    assert!(
+        pill[0] + pill[2] <= 360.0 + 0.5,
+        "pill overflowed: {pill:?}"
+    );
+    assert_eq!(input[3], super::DOCK_BUTTON, "input wrapped: {input:?}");
+    assert!(
+        input[0] + input[2] <= send[0] + 0.5,
+        "input pushed send: input={input:?} send={send:?}"
+    );
+    assert!(
+        send[0] + send[2] <= pill[0] + pill[2] + 0.5,
+        "send overflowed pill: send={send:?} pill={pill:?}"
+    );
+
+    focus_question(&mut rt);
+    let pill = element(&rt, "ask-pill").rect;
+    let input = element(&rt, "ask-input").rect;
+    let options = element(&rt, "ask-options").rect;
+    let send = element(&rt, "ask-send").rect;
+    assert!(
+        pill[0] + pill[2] <= 360.0 + 0.5,
+        "pill overflowed: {pill:?}"
+    );
+    assert_eq!(input[3], super::DOCK_BUTTON, "input wrapped: {input:?}");
+    assert!(
+        input[0] + input[2] <= options[0] + 0.5,
+        "input pushed options: input={input:?} options={options:?}"
+    );
+    assert!(
+        options[0] + options[2] <= send[0] + 0.5,
+        "options pushed send: options={options:?} send={send:?}"
+    );
+    assert!(
+        send[0] + send[2] <= pill[0] + pill[2] + 0.5,
+        "send overflowed pill: send={send:?} pill={pill:?}"
+    );
 }

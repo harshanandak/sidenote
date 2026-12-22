@@ -571,6 +571,278 @@ fn hexannotation_without_manifest_is_skipped() {
 }
 
 #[test]
+fn hex_and_scrawl_read_optional_capture_metadata_fields() {
+    let temp = Temp::new();
+    let payload = r#"{
+      "id": "phone-capture",
+      "note": "Check the spacing on this header",
+      "noScreen": "Screen Recording is off for Hex",
+      "source": "iphone",
+      "device": {
+        "name": "Ada's iPhone",
+        "model": "iPhone 16 Pro",
+        "system": "iOS 18.4",
+        "app": "Northwind",
+        "appShortVersion": "2.4.1"
+      },
+      "transcript": {
+        "source": "whisper",
+        "text": "",
+        "missing": {
+          "reason": "Speech model is not installed",
+          "retry": true
+        }
+      }
+    }"#;
+    let hex = temp.hex_bundle(
+        "phone-hex",
+        &format!(r#"{{"formatVersion":1,"annotation":{payload}}}"#),
+    );
+    let legacy = temp.bundle("phone-legacy", payload);
+    for folder in [hex, legacy] {
+        let capture = read_capture(&folder).unwrap();
+        assert_eq!(
+            capture.data.note.as_deref(),
+            Some("Check the spacing on this header")
+        );
+        assert_eq!(
+            capture.data.no_screen.as_deref(),
+            Some("Screen Recording is off for Hex")
+        );
+        assert_eq!(capture.data.source.as_deref(), Some("iphone"));
+        assert_eq!(capture.data.transcript.source.as_deref(), Some("whisper"));
+        assert_eq!(
+            capture.data.device,
+            Some(DeviceInfo {
+                name: Some("Ada's iPhone".into()),
+                model: Some("iPhone 16 Pro".into()),
+                system: Some("iOS 18.4".into()),
+                app: Some("Northwind".into()),
+                app_short_version: Some("2.4.1".into()),
+            })
+        );
+        assert_eq!(
+            capture.data.transcript.missing,
+            Some(MissingTranscript {
+                reason: Some("Speech model is not installed".into()),
+                retry: Some(true),
+            })
+        );
+        let fp1 = media::source_fingerprint(&capture).unwrap();
+        let fp2 = media::source_fingerprint(&read_capture(&folder).unwrap()).unwrap();
+        assert_eq!(fp1, fp2);
+    }
+
+    let retry_false = temp.hex_bundle(
+        "retry-false",
+        r#"{"formatVersion":1,"annotation":{"id":"rf","transcript":{"missing":{"reason":"No mic","retry":false}}}}"#,
+    );
+    assert_eq!(
+        read_capture(&retry_false).unwrap().data.transcript.missing,
+        Some(MissingTranscript {
+            reason: Some("No mic".into()),
+            retry: Some(false),
+        })
+    );
+
+    let absent = read_capture(&fixture()).unwrap();
+    assert_eq!(absent.data.note, None);
+    assert_eq!(absent.data.no_screen, None);
+    assert_eq!(absent.data.source, None);
+    assert_eq!(absent.data.device, None);
+    assert_eq!(absent.data.transcript.missing, None);
+}
+
+#[test]
+fn wrong_types_nulls_and_blank_text_drop_only_the_affected_capture_field() {
+    let temp = Temp::new();
+    let top_wrong = temp.hex_bundle(
+        "top-wrong",
+        r#"{
+          "formatVersion": 1,
+          "annotation": {
+            "id": "still-loads",
+            "note": 42,
+            "noScreen": true,
+            "source": ["iphone"],
+            "device": "not-an-object",
+            "transcript": {
+              "source": "hex",
+              "text": "kept",
+              "missing": 99
+            }
+          }
+        }"#,
+    );
+    let c = read_capture(&top_wrong).unwrap();
+    assert_eq!(c.data.id, "still-loads");
+    assert_eq!(c.data.note, None);
+    assert_eq!(c.data.no_screen, None);
+    assert_eq!(c.data.source, None);
+    assert_eq!(c.data.device, None);
+    assert_eq!(c.data.transcript.source.as_deref(), Some("hex"));
+    assert_eq!(c.data.transcript.text, "kept");
+    assert_eq!(c.data.transcript.missing, None);
+    assert!(media::source_fingerprint(&c).is_ok());
+
+    let nested_wrong = temp.bundle(
+        "nested-wrong",
+        r#"{
+          "id": "nested",
+          "device": {
+            "name": 1,
+            "model": "iPhone 16",
+            "system": [],
+            "app": false,
+            "appShortVersion": 2.0
+          },
+          "transcript": {
+            "missing": {
+              "reason": 123,
+              "retry": "yes"
+            }
+          }
+        }"#,
+    );
+    let c = read_capture(&nested_wrong).unwrap();
+    assert_eq!(c.data.id, "nested");
+    assert_eq!(
+        c.data.device,
+        Some(DeviceInfo {
+            name: None,
+            model: Some("iPhone 16".into()),
+            system: None,
+            app: None,
+            app_short_version: None,
+        })
+    );
+    assert_eq!(
+        c.data.transcript.missing,
+        Some(MissingTranscript {
+            reason: None,
+            retry: None,
+        })
+    );
+    assert!(media::source_fingerprint(&c).is_ok());
+
+    let partial_missing = temp.hex_bundle(
+        "partial-missing",
+        r#"{"formatVersion":1,"annotation":{"id":"pm","transcript":{"missing":{"reason":"no model","retry":1}}}}"#,
+    );
+    assert_eq!(
+        read_capture(&partial_missing)
+            .unwrap()
+            .data
+            .transcript
+            .missing,
+        Some(MissingTranscript {
+            reason: Some("no model".into()),
+            retry: None,
+        })
+    );
+
+    let blank_and_null = temp.hex_bundle(
+        "blank-null",
+        r#"{
+          "formatVersion": 1,
+          "annotation": {
+            "id": "blank",
+            "note": "   \n\t ",
+            "noScreen": "",
+            "source": "  ",
+            "device": {
+              "name": "",
+              "model": null,
+              "system": "   ",
+              "app": "\t",
+              "appShortVersion": " "
+            },
+            "transcript": {
+              "missing": {
+                "reason": "  \n",
+                "retry": null
+              }
+            }
+          }
+        }"#,
+    );
+    let c = read_capture(&blank_and_null).unwrap();
+    assert_eq!(c.data.note, None);
+    assert_eq!(c.data.no_screen, None);
+    assert_eq!(c.data.source, None);
+    assert_eq!(
+        c.data.device,
+        Some(DeviceInfo {
+            name: None,
+            model: None,
+            system: None,
+            app: None,
+            app_short_version: None,
+        })
+    );
+    assert_eq!(
+        c.data.transcript.missing,
+        Some(MissingTranscript {
+            reason: None,
+            retry: None,
+        })
+    );
+}
+
+#[test]
+fn typed_note_is_excluded_from_capture_and_notebook_prompts() {
+    let temp = Temp::new();
+    let marker = "TYPED_NOTE_SECRET_MARKER_1681";
+    let folder = temp.hex_bundle(
+        "private-note",
+        &format!(
+            r#"{{
+              "formatVersion": 1,
+              "annotation": {{
+                "id": "private-note",
+                "note": "{marker}",
+                "keyframes": [{{"index":1,"t":1000,"file":"frames/frame-01.png","reason":"Header"}}]
+              }}
+            }}"#
+        ),
+    );
+    fs::create_dir(folder.join("frames")).unwrap();
+    fs::copy(
+        fixture().join("frames/frame-01.png"),
+        folder.join("frames/frame-01.png"),
+    )
+    .unwrap();
+    let capture = read_capture(&folder).unwrap();
+    assert_eq!(capture.data.note.as_deref(), Some(marker));
+
+    let approved = media::approve(
+        &capture,
+        &[media::ReviewFrame {
+            index: 1,
+            included: true,
+            masks: Vec::new(),
+        }],
+        &temp.0,
+    )
+    .unwrap();
+    let frame_prompt = note::frame_prompt(&approved.approval.frames[0]);
+    let capture_note_prompt = note::notebook_prompt(&approved, &[]);
+    let mut book = notebook::Notebook::new("Review");
+    book.add(&capture);
+    let notebook_prompt = notebook::prompt(
+        &book,
+        &[notebook::Input {
+            key: media::capture_key(&capture),
+            approved: approved.clone(),
+            note: note::synthetic_note(&approved),
+        }],
+    );
+    assert!(!frame_prompt.contains(marker));
+    assert!(!capture_note_prompt.contains(marker));
+    assert!(!notebook_prompt.contains(marker));
+}
+
+#[test]
 fn hexannotation_future_format_is_skipped_with_a_clear_error() {
     let temp = Temp::new();
     temp.hex_bundle("future", r#"{"formatVersion":2}"#);
@@ -796,6 +1068,364 @@ fn prompts_request_plain_explanations_and_one_place_for_uncertainty() {
     );
     assert!(!super::generation::uses_frame_drafts(3));
     assert!(super::generation::uses_frame_drafts(4));
+}
+
+fn assert_box_approx(actual: Option<[f32; 4]>, expected: [f32; 4]) {
+    let actual = actual.expect("expected a mark box");
+    for (i, (a, e)) in actual.iter().zip(expected.iter()).enumerate() {
+        assert!(
+            (a - e).abs() < 1e-5,
+            "component {i}: actual={actual:?} expected={expected:?}"
+        );
+    }
+}
+
+#[test]
+fn hex_v1_crop_converts_corners_to_cropped_rect_by_hand() {
+    let temp = Temp::new();
+    let folder = temp.hex_bundle(
+        "cropped",
+        r#"{
+          "formatVersion": 1,
+          "annotation": {
+            "id": "cropped",
+            "target": {"mode": "display", "frame": {"x": 0, "y": 0, "width": 1000, "height": 800, "scale": 2}},
+            "autocrop": {
+              "crops": [{"index": 1, "x": 200, "y": 100, "width": 500, "height": 400}]
+            },
+            "keyframes": [{"index": 1, "t": 1000, "file": "frames/frame-01.png"}],
+            "marks": [
+              {"id": "inside", "t0": 100, "t1": 200, "frame": 1, "boxNorm": [0.3, 0.225, 0.55, 0.475]},
+              {"id": "partial", "t0": 300, "t1": 400, "frame": 1, "boxNorm": [0.1, 0.0, 0.45, 0.375]},
+              {"id": "outside", "t0": 500, "t1": 600, "frame": 1, "boxNorm": [0.75, 0.7, 0.9, 0.9]},
+              {"id": "edge", "t0": 700, "t1": 800, "frame": 1, "boxNorm": [0.0, 0.2, 0.2, 0.4]}
+            ]
+          }
+        }"#,
+    );
+    let capture = read_capture(&folder).unwrap();
+    assert_box_approx(capture.data.marks[0].box_norm, [0.2, 0.2, 0.5, 0.5]);
+    assert_box_approx(capture.data.marks[1].box_norm, [0.0, 0.0, 0.5, 0.5]);
+    assert_eq!(capture.data.marks[2].box_norm, None);
+    assert_eq!(capture.data.marks[3].box_norm, None);
+
+    let edges = temp.hex_bundle(
+        "crop-edges",
+        r#"{
+          "formatVersion": 1,
+          "annotation": {
+            "id": "crop-edges",
+            "target": {"mode": "display", "frame": {"x": 0, "y": 0, "width": 1000, "height": 1000, "scale": 1}},
+            "autocrop": {
+              "crops": [{"index": 1, "x": 200, "y": 200, "width": 500, "height": 500}]
+            },
+            "keyframes": [{"index": 1, "t": 1000, "file": "frames/frame-01.png"}],
+            "marks": [
+              {"id": "touch-left", "t0": 1, "t1": 2, "frame": 1, "boxNorm": [0.0, 0.3, 0.2, 0.5]},
+              {"id": "touch-right", "t0": 3, "t1": 4, "frame": 1, "boxNorm": [0.7, 0.3, 0.9, 0.5]},
+              {"id": "touch-top", "t0": 5, "t1": 6, "frame": 1, "boxNorm": [0.3, 0.0, 0.5, 0.2]},
+              {"id": "touch-bottom", "t0": 7, "t1": 8, "frame": 1, "boxNorm": [0.3, 0.7, 0.5, 0.9]},
+              {"id": "overlap-left", "t0": 9, "t1": 10, "frame": 1, "boxNorm": [0.0, 0.3, 0.25, 0.5]},
+              {"id": "overlap-right", "t0": 11, "t1": 12, "frame": 1, "boxNorm": [0.65, 0.3, 0.9, 0.5]},
+              {"id": "overlap-top", "t0": 13, "t1": 14, "frame": 1, "boxNorm": [0.3, 0.0, 0.5, 0.25]},
+              {"id": "overlap-bottom", "t0": 15, "t1": 16, "frame": 1, "boxNorm": [0.3, 0.65, 0.5, 0.9]},
+              {"id": "flat-left-edge", "t0": 17, "t1": 18, "frame": 1, "boxNorm": [0.2, 0.3, 0.2, 0.5]},
+              {"id": "flat-top-edge", "t0": 19, "t1": 20, "frame": 1, "boxNorm": [0.3, 0.2, 0.5, 0.2]}
+            ]
+          }
+        }"#,
+    );
+    let edge_capture = read_capture(&edges).unwrap();
+    for (i, mark) in edge_capture.data.marks.iter().enumerate().take(4) {
+        assert_eq!(mark.box_norm, None, "mark {i}");
+    }
+    assert_box_approx(edge_capture.data.marks[4].box_norm, [0.0, 0.2, 0.1, 0.4]);
+    assert_box_approx(edge_capture.data.marks[5].box_norm, [0.9, 0.2, 0.1, 0.4]);
+    assert_box_approx(edge_capture.data.marks[6].box_norm, [0.2, 0.0, 0.4, 0.1]);
+    assert_box_approx(edge_capture.data.marks[7].box_norm, [0.2, 0.9, 0.4, 0.1]);
+    assert_box_approx(edge_capture.data.marks[8].box_norm, [0.0, 0.2, 0.01, 0.4]);
+    assert_box_approx(edge_capture.data.marks[9].box_norm, [0.2, 0.0, 0.4, 0.01]);
+}
+
+#[test]
+fn mark_boxes_handle_no_crop_empty_crops_missing_index_and_frames_full() {
+    let temp = Temp::new();
+    let cases = [
+        (
+            "no-autocrop",
+            r#"{"id":"a","keyframes":[{"index":1,"file":"frames/frame-01.png"}],"marks":[{"frame":1,"boxNorm":[0.1,0.2,0.6,0.5]}]}"#,
+        ),
+        (
+            "empty-crops",
+            r#"{"id":"b","target":{"frame":{"width":1000,"height":800}},"autocrop":{"crops":[]},"keyframes":[{"index":1,"file":"frames/frame-01.png"}],"marks":[{"frame":1,"boxNorm":[0.1,0.2,0.6,0.5]}]}"#,
+        ),
+        (
+            "missing-index",
+            r#"{"id":"c","target":{"frame":{"width":1000,"height":800}},"autocrop":{"crops":[{"index":99,"x":200,"y":100,"width":500,"height":400}]},"keyframes":[{"index":1,"file":"frames/frame-01.png"}],"marks":[{"frame":1,"boxNorm":[0.1,0.2,0.6,0.5]}]}"#,
+        ),
+        (
+            "frames-full",
+            r#"{"id":"d","target":{"frame":{"width":1000,"height":800}},"autocrop":{"crops":[{"index":1,"x":200,"y":100,"width":500,"height":400}]},"keyframes":[{"index":1,"file":"frames-full/frame-01.png"}],"marks":[{"frame":1,"boxNorm":[0.1,0.2,0.6,0.5]}]}"#,
+        ),
+    ];
+    for (name, body) in cases {
+        let folder = temp.hex_bundle(
+            name,
+            &format!(r#"{{"formatVersion":1,"annotation":{body}}}"#),
+        );
+        let capture = read_capture(&folder).unwrap();
+        assert_box_approx(capture.data.marks[0].box_norm, [0.1, 0.2, 0.5, 0.3]);
+    }
+}
+
+#[test]
+fn mark_boxes_handle_reversed_out_of_range_non_finite_and_zero_sizes() {
+    let temp = Temp::new();
+    let folder = temp.hex_bundle(
+        "edges",
+        r#"{
+          "formatVersion": 1,
+          "annotation": {
+            "id": "edges",
+            "keyframes": [{"index": 1, "file": "frames/frame-01.png"}],
+            "marks": [
+              {"frame": 1, "boxNorm": [0.7, 0.8, 0.2, 0.3]},
+              {"frame": 1, "boxNorm": [-0.2, 0.1, 0.4, 1.3]},
+              {"frame": 1, "boxNorm": [1.2, 0.2, 1.5, 0.4]}
+            ]
+          }
+        }"#,
+    );
+    let capture = read_capture(&folder).unwrap();
+    assert_box_approx(capture.data.marks[0].box_norm, [0.2, 0.3, 0.5, 0.5]);
+    assert_box_approx(capture.data.marks[1].box_norm, [0.0, 0.1, 0.4, 0.9]);
+    assert_eq!(capture.data.marks[2].box_norm, None);
+
+    let zero_target = temp.hex_bundle(
+        "zero-target",
+        r#"{
+          "formatVersion": 1,
+          "annotation": {
+            "id": "zt",
+            "target": {"frame": {"width": 0, "height": 0}},
+            "autocrop": {"crops": [{"index": 1, "x": 10, "y": 10, "width": 50, "height": 50}]},
+            "keyframes": [{"index": 1, "file": "frames/frame-01.png"}],
+            "marks": [{"frame": 1, "boxNorm": [0.2, 0.3, 0.7, 0.7]}]
+          }
+        }"#,
+    );
+    assert_box_approx(
+        read_capture(&zero_target).unwrap().data.marks[0].box_norm,
+        [0.2, 0.3, 0.5, 0.4],
+    );
+
+    let zero_crop = temp.hex_bundle(
+        "zero-crop",
+        r#"{
+          "formatVersion": 1,
+          "annotation": {
+            "id": "zc",
+            "target": {"frame": {"width": 1000, "height": 800}},
+            "autocrop": {"crops": [{"index": 1, "x": 10, "y": 10, "width": 0, "height": 400}]},
+            "keyframes": [{"index": 1, "file": "frames/frame-01.png"}],
+            "marks": [{"frame": 1, "boxNorm": [0.2, 0.3, 0.7, 0.7]}]
+          }
+        }"#,
+    );
+    assert_box_approx(
+        read_capture(&zero_crop).unwrap().data.marks[0].box_norm,
+        [0.2, 0.3, 0.5, 0.4],
+    );
+}
+
+#[test]
+fn non_finite_mark_box_is_dropped() {
+    assert_eq!(convert_mark_box([f32::NAN, 0.0, 0.5, 0.5], None), None);
+    assert_eq!(convert_mark_box([0.0, f32::INFINITY, 0.5, 0.5], None), None);
+    assert_eq!(
+        convert_mark_box([0.0, 0.0, f32::NEG_INFINITY, 0.5], None),
+        None
+    );
+}
+
+#[test]
+fn flat_underline_gets_visible_minimum_size_inside_frame() {
+    let temp = Temp::new();
+    let folder = temp.hex_bundle(
+        "flat",
+        r#"{
+          "formatVersion": 1,
+          "annotation": {
+            "id": "flat",
+            "target": {"frame": {"width": 1000, "height": 800}},
+            "autocrop": {"crops": [{"index": 2, "x": 200, "y": 100, "width": 500, "height": 400}]},
+            "keyframes": [
+              {"index": 1, "file": "frames/frame-01.png"},
+              {"index": 2, "file": "frames/frame-02.png"}
+            ],
+            "marks": [
+              {"frame": 1, "boxNorm": [0.1, 0.2, 0.5, 0.2]},
+              {"frame": 1, "boxNorm": [0.1, 0.0, 0.5, 0.0]},
+              {"frame": 1, "boxNorm": [0.1, 1.0, 0.5, 1.0]},
+              {"frame": 1, "boxNorm": [0.5, 0.2, 0.5, 0.6]},
+              {"frame": 2, "boxNorm": [0.3, 0.375, 0.55, 0.375]}
+            ]
+          }
+        }"#,
+    );
+    let capture = read_capture(&folder).unwrap();
+    let expected = [
+        [0.1, 0.195, 0.4, 0.01],
+        [0.1, 0.0, 0.4, 0.01],
+        [0.1, 0.99, 0.4, 0.01],
+        [0.495, 0.2, 0.01, 0.4],
+        [0.2, 0.495, 0.5, 0.01],
+    ];
+    for (mark, exp) in capture.data.marks.iter().zip(expected) {
+        assert_box_approx(mark.box_norm, exp);
+        assert!(media::normalized_box(mark.box_norm.unwrap()).is_some());
+    }
+}
+
+#[test]
+fn ai_note_cutout_covers_marked_area_for_cropped_hex_capture() {
+    let temp = Temp::new();
+    let folder = temp.hex_bundle(
+        "cutout",
+        r#"{
+          "formatVersion": 1,
+          "annotation": {
+            "id": "cutout",
+            "target": {"mode": "display", "frame": {"x": 0, "y": 0, "width": 1000, "height": 800, "scale": 1}},
+            "autocrop": {"crops": [{"index": 1, "x": 200, "y": 100, "width": 500, "height": 400}]},
+            "keyframes": [{"index": 1, "t": 1000, "file": "frames/frame-01.png"}],
+            "marks": [{"id": "m1", "t0": 100, "t1": 200, "frame": 1, "boxNorm": [0.3, 0.225, 0.55, 0.475]}]
+          }
+        }"#,
+    );
+    fs::create_dir(folder.join("frames")).unwrap();
+    let mut img = image::RgbaImage::from_pixel(500, 400, image::Rgba([255, 255, 255, 255]));
+    for y in 80..280 {
+        for x in 100..350 {
+            img.put_pixel(x, y, image::Rgba([220, 40, 40, 255]));
+        }
+    }
+    img.save(folder.join("frames/frame-01.png")).unwrap();
+    let capture = read_capture(&folder).unwrap();
+    let approved = media::approve(
+        &capture,
+        &[media::ReviewFrame {
+            index: 1,
+            included: true,
+            masks: Vec::new(),
+        }],
+        &temp.0,
+    )
+    .unwrap();
+    let crop_name = approved.approval.frames[0].crops.get(&1).unwrap();
+    let crop = image::open(approved.folder.join(crop_name))
+        .unwrap()
+        .to_rgba8();
+    let (crop_w, crop_h) = crop.dimensions();
+    assert_eq!(crop_w, 326);
+    assert!(
+        matches!(crop_h, 260 | 261),
+        "expected height 260 or 261 (50..310 plus at most one row of f32 rounding), got {crop_h}"
+    );
+    assert_eq!(crop.get_pixel(0, 0).0, [255, 255, 255, 255]);
+    let marked_pixels = crop.pixels().filter(|p| p.0 == [220, 40, 40, 255]).count();
+    assert_eq!(marked_pixels, 250 * 200);
+}
+
+#[test]
+fn cancel_before_publish_leaves_saved_note_unchanged() {
+    use std::sync::{Arc, Barrier};
+    let (_temp, capture, approved, options) = hexannotation_to_generate();
+    let saved = note::synthetic_note(&approved);
+    note::save(&approved.folder, &saved).unwrap();
+    let mut replacement = saved.clone();
+    replacement["title"] = serde_json::json!("Replacement note");
+    let epoch = generation::Epoch::default();
+    let ready = Arc::new(Barrier::new(2));
+    let proceed = Arc::new(Barrier::new(2));
+    let worker_ready = ready.clone();
+    let worker_proceed = proceed.clone();
+    let ticket = epoch.begin().with_fake_helper(move |final_note| {
+        if final_note {
+            worker_ready.wait();
+            worker_proceed.wait();
+            replacement.to_string()
+        } else {
+            r#"{"frame_id":"frame-1","summary":"Materials review","callouts":[]}"#.into()
+        }
+    });
+    let worker_ticket = ticket.clone();
+    let worker_approved = approved.clone();
+    let handle = std::thread::spawn(move || {
+        generation::run(
+            &capture,
+            &worker_approved,
+            &options,
+            &worker_ticket,
+            |progress| {
+                assert!(!matches!(progress, generation::Progress::Final { .. }));
+            },
+        )
+        .err()
+        .unwrap_or_default()
+    });
+    ready.wait();
+    ticket.cancel.stop();
+    epoch.invalidate();
+    proceed.wait();
+    let error = handle.join().unwrap();
+    assert!(error.contains("Stopped"), "unexpected result: {error}");
+    assert!(!ticket.current());
+    assert_eq!(note::load(&approved.folder).unwrap(), Some(saved));
+}
+
+#[test]
+fn publish_before_cancel_keeps_new_note_and_does_not_deadlock() {
+    use std::sync::{Arc, Barrier};
+    let (_temp, capture, approved, options) = hexannotation_to_generate();
+    let saved = note::synthetic_note(&approved);
+    note::save(&approved.folder, &saved).unwrap();
+    let mut replacement = saved.clone();
+    replacement["title"] = serde_json::json!("Replacement note");
+    let expected = replacement.clone();
+    let epoch = generation::Epoch::default();
+    let published = Arc::new(Barrier::new(2));
+    let worker_published = published.clone();
+    let worker_epoch = epoch.clone();
+    let ticket = epoch.begin().with_fake_helper(move |final_note| {
+        if final_note {
+            replacement.to_string()
+        } else {
+            r#"{"frame_id":"frame-1","summary":"Materials review","callouts":[]}"#.into()
+        }
+    });
+    let worker_ticket = ticket.clone();
+    let worker_approved = approved.clone();
+    let handle = std::thread::spawn(move || {
+        generation::run(
+            &capture,
+            &worker_approved,
+            &options,
+            &worker_ticket,
+            |progress| {
+                if matches!(progress, generation::Progress::Final { .. }) {
+                    worker_epoch.invalidate();
+                    worker_published.wait();
+                }
+            },
+        )
+    });
+    published.wait();
+    ticket.cancel.stop();
+    epoch.invalidate();
+    let value = handle.join().unwrap().unwrap();
+    assert_eq!(value, expected);
+    assert_eq!(note::load(&approved.folder).unwrap(), Some(expected));
 }
 
 #[test]

@@ -114,7 +114,7 @@ try {
         'assets/fonts/Fraunces-LICENSE.txt', 'assets/fonts/Figtree-LICENSE.txt',
         'assets/fonts/NotoSansDevanagari-LICENSE.txt', 'assets/fonts/NotoSansTelugu-LICENSE.txt',
         'assets/licenses/webpki-roots-CDLA-Permissive-2.0.txt', 'assets/licenses/lucide-LICENSE.txt',
-        'assets/licenses/solar-LICENSE.txt')
+        'assets/licenses/solar-LICENSE.txt', 'assets/licenses/lobehub-icons-LICENSE.txt')
     foreach ($notice in $notices) {
         $destination = Join-Path $stage $notice
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Out-Null
