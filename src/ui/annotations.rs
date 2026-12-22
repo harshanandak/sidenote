@@ -1,5 +1,6 @@
 //! Capture review, explicit approval and locally saved annotation notes.
 mod filmstrip;
+mod note_links;
 pub(super) mod notebooks;
 mod workflow;
 use super::{
@@ -219,6 +220,7 @@ pub struct Annotations {
     places: PlaceStore,
     jump_nonce: u64,
     pending_jump: Option<(u64, String)>,
+    note_links: note_links::Ui,
 }
 impl Annotations {
     pub(super) fn with_view(mut self, view: usize) -> Self {
@@ -308,6 +310,7 @@ pub enum Msg {
         approved: ApprovedCapture,
         note: serde_json::Value,
     },
+    NoteLinks(note_links::Reply),
 }
 
 fn images(capture: &Capture, wake: rune::Waker, wait: bool) -> Vec<Result<Image, String>> {
@@ -821,6 +824,7 @@ impl State {
                 self.annotations.errors = scan.errors;
                 if self.annotations.errors.is_empty() {
                     prune_capture_places(&self.annotations.places, &self.annotations.captures);
+                    self.check_note_link_arrival(self.annotations.captures.clone());
                 }
                 self.annotations.shortcut = shortcut;
                 self.annotations.disabled = disabled;
@@ -861,8 +865,14 @@ impl State {
                 }
             }
             Msg::Images { .. } => {}
+            Msg::NoteLinks(reply) => self.apply_note_link_reply(reply),
             Msg::Recording(result) => {
                 self.annotations.record_busy = false;
+                let failed = result.is_err();
+                let owned = self.finish_note_link_press();
+                if failed && !owned {
+                    self.cancel_note_link_wait();
+                }
                 self.annotations.status = match result {
                     Ok(()) => "Recording in Hex. Stop it in Hex, then refresh Annotations.".into(),
                     Err(e) => e,
