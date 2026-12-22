@@ -515,6 +515,9 @@ impl State {
 
 pub fn on_key(s: &mut State, e: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     if e.key == Key::Escape {
+        if s.annotations.notebooks.picker.take().is_some() {
+            return true;
+        }
         if s.annotations.review.take().is_some() {
             if let Some(id) = s.annotations.notebooks.pending.take() {
                 s.open_notebook(&id);
@@ -2122,5 +2125,63 @@ mod tests {
         let mut secret = settings[1].clone();
         secret.secret = true;
         assert_eq!(hex_hints(&[secret]), (None, false));
+    }
+
+    #[test]
+    fn escape_closes_only_the_notebook_picker() {
+        use rune::{Env, Runtime, text::TextSystem};
+
+        let root = tempfile::tempdir().unwrap();
+        let store = sidenote::core::StateStore::new(root.path().to_path_buf());
+        let mut s = State::new_in(Some(store), false);
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        s.annotations.captures =
+            annotations::scan(&fixtures.join("tests/fixtures/annotations")).captures;
+        let folder = s.annotations.captures[0].folder.clone();
+        s.annotations.open = true;
+        s.annotations.selected = Some(folder.clone());
+        s.choose_notebook_for_capture();
+        assert!(s.annotations.notebooks.picker.is_some());
+
+        let mut rt = Runtime::with_text(
+            s,
+            super::super::view,
+            (1320.0, 900.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.on_key = Some(super::super::on_key);
+        rt.settle_all();
+        rt.frame(0.0);
+
+        let press_esc = |rt: &mut Runtime<State>| {
+            rt.key(rune::KeyEvent {
+                key: Key::Escape,
+                mods: rune::Mods::default(),
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+
+        press_esc(&mut rt);
+        assert!(rt.state.annotations.notebooks.picker.is_none());
+        assert_eq!(rt.state.annotations.selected.as_ref(), Some(&folder));
+        assert!(rt.state.annotations.open);
+
+        rt.update(|s, _| {
+            s.annotations.review = Some(Vec::new());
+            s.annotations.note_open = true;
+        });
+        press_esc(&mut rt);
+        assert!(rt.state.annotations.review.is_none());
+        assert!(rt.state.annotations.note_open);
+        assert_eq!(rt.state.annotations.selected.as_ref(), Some(&folder));
+
+        press_esc(&mut rt);
+        assert!(!rt.state.annotations.note_open);
+        assert_eq!(rt.state.annotations.selected.as_ref(), Some(&folder));
+
+        press_esc(&mut rt);
+        assert!(rt.state.annotations.selected.is_none());
     }
 }

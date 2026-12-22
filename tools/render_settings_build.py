@@ -246,7 +246,8 @@ def render(job, allow_missing_scene=False, *, flow_at=None, video=None, picture_
   assert name_height == 28, f"{base.name}: Your name height {name_height:g}, expected 28"
  if name.startswith('meeting-lift-after'):
   elements={e['key']:e for e in tree['elements'] if e.get('key')}
-  for key in ('meeting-view','meeting-facts','meeting-people','meeting-status','suggest-0','ask-pill'):
+  assert 'meeting-people' not in elements,base.name
+  for key in ('meeting-view','meeting-facts','meeting-status','suggest-0','ask-pill'):
    x,y,w,h=elements[key]['rect']
    assert w>0 and h>0 and x>=0 and x+w<=width and y>=0 and y+h<=height,(base.name,key)
   suggestion=elements['suggest-0']['rect']
@@ -274,13 +275,13 @@ def render(job, allow_missing_scene=False, *, flow_at=None, video=None, picture_
   # Nothing of the meeting page runs past the window, on either side.
   for key,(x,y,w,h) in rects.items():
    if key.startswith(('meeting-','more-meeting-')):assert x>=0 and x+w<=width,(base.name,key,x,w)
-  facts=('meeting-view','meeting-facts','meeting-people','meeting-title')
+  facts=('meeting-view','meeting-facts','meeting-title')
   assert all(key in rects for key in facts),(base.name,[key for key in facts if key not in rects])
+  assert 'meeting-people' not in rects,base.name
   assert any(key.startswith('more-meeting-') and key.endswith('-button') for key in rects),base.name
   numbers=dict(title=rects['meeting-title'][:4],header=rects['meeting-header'][:4],view=rects['meeting-view'][:4])
   if width==390:
-   # Phone: People is in the facts row above the view switch (was below it before S4).
-   assert rects['meeting-people'][1]<rects['meeting-view'][1],(base.name,numbers)
+   assert rects['meeting-facts'][1]<rects['meeting-view'][1],(base.name,numbers)
    assert 'meeting-sections-slot' in rects,base.name
    print(base.name,numbers,flush=True)
   if width==1024:
