@@ -58,6 +58,7 @@ pub struct Settings {
     engine: engine::Engine,
     #[cfg(windows)]
     speech_host: host::Form,
+    pub(super) appearance: appearance::AppearanceUi,
 }
 
 struct ReturnTo {
@@ -282,6 +283,9 @@ pub(crate) fn navigate(s: &mut State, page: Page, tab: usize) {
     if page == Page::Hex && tab == 0 {
         engine::enter(s);
     }
+    if page == Page::Appearance && !s.hex.shell.appearance.loaded {
+        appearance::load(s);
+    }
     if page == Page::Hex && !super::super::isolated() {
         s.hex_check_settings();
     }
@@ -348,6 +352,10 @@ pub fn tick(s: &mut State, _tx: &mut Tx) -> bool {
     }
     if s.on_hex() && s.hex.section == Section::Features && s.hex.shell.kb_base.is_none() {
         load_kb(s);
+        changed = true;
+    }
+    if s.on_hex() && active(s).0 == Page::Appearance && !s.hex.shell.appearance.loaded {
+        appearance::load(s);
         changed = true;
     }
     let recording_settings = active(s).0 == Page::Hex;
@@ -3287,7 +3295,7 @@ fn body(
             })),
         (Page::Appearance, _) => col()
             .w_full()
-            .child(appearance::mode_picker(s, p, system_dark))
+            .child(appearance::mode_picker(s, k, p, system_dark))
             .child(card(
                 "Hex · Preferences",
                 hex_rows(s, k, p, layer, page, tab, false),
@@ -3608,6 +3616,9 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if active(s).0 == Page::Prompts && super::super::prompt_library::on_key(s, e, tx) {
+        return true;
+    }
+    if active(s).0 == Page::Appearance && appearance::on_key(s, e, tx) {
         return true;
     }
     if e.key == Key::Escape {
