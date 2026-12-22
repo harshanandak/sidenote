@@ -307,7 +307,7 @@
 
   "src/core/notes/status_detail.rs": "26adca34398d89de3ae74de45b8e4341e2107c0253fd3ec16491eb797376b48b",
 
-  "src/core/notes/tests.rs": "02814065b02c0f28926bb5ae852efc98388c1ac1559d15f20fd4f1bc2d8c90d7",
+  "src/core/notes/tests.rs": "9933ec19a99eb41e469bccb6db48a820afeb1ab8677e98226410f24ab29c5b71",
 
   "src/core/notes/tests/admission.rs": "772ffa21d5963393d6f748c0d05301d1849478638b3c99e6e5a831282f9ac355",
 
@@ -371,7 +371,7 @@
 
   "src/core/recognition/sources.rs": "62c6592b6d7b2ad3212f7b624acf9a1520d7e36225c3cb9a119d40d275d2d5c9",
 
-  "src/core/recording_guard.rs": "a74cda6ee60ecfee231116fcb3e15a6422c8e87659b9ee0ea89f73195f67a4b2",
+  "src/core/recording_guard.rs": "607b74858ce8f38c8845c47b7bb03ec0db4edb3d01486596fb80b2c30770e235",
 
   "src/core/recording_source.rs": "ea2ffff73a7a2c0b703940fe09307bde30d9d5adcbcb5ca0419b01d16ae58a2c",
 

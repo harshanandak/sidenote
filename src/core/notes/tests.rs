@@ -1509,21 +1509,18 @@ fn write_two_row_redo_capture(folder: &Path) -> (String, String) {
     (first_text, second_text.into())
 }
 
-#[test]
-fn redo_defers_when_capture_is_cut_after_classification() {
+fn redo_defers_after_capture_change(routing: bool, change: fn(&Path)) {
     let root = Temp::new();
     let folder = meeting(&root.0, PRIVATE);
+    let mut config: crate::core::Config = store_io::read(&root.0.join("config.json")).unwrap();
+    config.labs.after_stop_language_routing = routing;
+    store_io::write(&root.0.join("config.json"), &config).unwrap();
     write_two_row_redo_capture(&folder);
     fs::write(folder.join("english-summary.json"), summary()).unwrap();
     let s = settings_fixture();
     enqueue(&root.0, &s, Some(Request::RedoTasks));
     let transcript = folder.join("transcript.ndjson");
-    queue::AFTER_JOB_INPUT.set(Some(Box::new(move || {
-        let bytes = fs::read(&transcript).unwrap();
-        let second_row = bytes.iter().position(|byte| *byte == b'\n').unwrap() + 1;
-        let cut = second_row + (bytes.len() - second_row) / 2;
-        fs::write(&transcript, &bytes[..cut]).unwrap();
-    })));
+    queue::AFTER_JOB_INPUT.set(Some(Box::new(move || change(&transcript))));
     let mut fake = Fake::new(vec![
         Ok(serde_json::json!({"todo":[{"title":"Synthetic redo task"}]}).to_string()),
         Ok(sorted()),
@@ -1531,11 +1528,37 @@ fn redo_defers_when_capture_is_cut_after_classification() {
     drain(&root.0, &s, &mut fake);
     assert!(
         fake.calls.is_empty(),
-        "cut capture reached the helper prompt: {:?}",
+        "changed capture reached the helper prompt: {:?}",
         fake.calls
     );
     let job = queue::read(&root.0, ID).unwrap().unwrap();
     assert_eq!(job.state, JobState::Queued);
+}
+
+fn cut_second_row(transcript: &Path) {
+    let bytes = fs::read(transcript).unwrap();
+    let second_row = bytes.iter().position(|byte| *byte == b'\n').unwrap() + 1;
+    let cut = second_row + (bytes.len() - second_row) / 2;
+    fs::write(transcript, &bytes[..cut]).unwrap();
+}
+
+#[test]
+fn redo_defers_when_capture_is_cut_after_classification() {
+    redo_defers_after_capture_change(true, cut_second_row);
+}
+
+#[test]
+fn redo_defers_when_capture_is_cut_with_routing_off() {
+    redo_defers_after_capture_change(false, cut_second_row);
+}
+
+#[test]
+fn redo_defers_when_capture_is_unreadable_after_classification() {
+    for routing in [true, false] {
+        redo_defers_after_capture_change(routing, |transcript| {
+            fs::remove_file(transcript).unwrap()
+        });
+    }
 }
 
 #[test]

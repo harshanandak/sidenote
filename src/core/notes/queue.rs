@@ -260,10 +260,6 @@ impl ValidatedOriginal<'_> {
         *self.bytes.borrow_mut() = Some(bytes.clone());
         Ok(bytes)
     }
-    fn render(&self) -> io::Result<String> {
-        let bytes = self.bytes()?;
-        Ok(transcript::render(&String::from_utf8_lossy(&bytes)))
-    }
 }
 #[cfg(all(test, windows))]
 thread_local! {
@@ -1407,17 +1403,20 @@ fn process(
     );
     let passes_revision = routed.as_ref().map(|selection| selection.revision.clone());
     let mut source_revision = None;
+    let read_original = || match original.as_ref() {
+        Some(original) => original.bytes(),
+        None => transcript::captured(&folder).map(Into::into),
+    };
     let mut baseline = || match captured {
         Some(input) => Ok(transcript::render(input.transcript()?)),
         None if folder.parent() == Some(hex) => {
-            let (bytes, revision) = super::source::capture(root, &folder, id)?;
+            let (bytes, revision) = super::source::capture_with(root, &folder, id, read_original)?;
             source_revision = revision;
             Ok(transcript::render(&String::from_utf8_lossy(&bytes)))
         }
-        None => match original.as_ref() {
-            Some(original) => original.render(),
-            None => transcript::read(&folder),
-        },
+        None => Ok(transcript::render(&String::from_utf8_lossy(
+            &read_original()?,
+        ))),
     };
     let raw = if resume_sorting {
         String::new()
