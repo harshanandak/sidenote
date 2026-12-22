@@ -1,4 +1,5 @@
 //! Role/shared mailbox denylist and 80+ freemail domain filter for recognition.
+use crate::core::orgs::normalize_domain;
 
 const ROLE_LOCALS: &str = "\
 abuse accounts admin billing calendar careers contact customerservice design engineering \
@@ -35,14 +36,11 @@ pub fn split_email(raw: &str) -> Option<(String, String)> {
         return None;
     }
     let (local, domain) = clean.split_once('@')?;
-    let bad = local.is_empty()
-        || domain.is_empty()
-        || domain.contains('@')
-        || !domain.contains('.')
-        || domain.starts_with('.')
-        || domain.ends_with('.')
-        || domain.contains("..");
-    (!bad).then(|| (local.to_ascii_lowercase(), domain.to_ascii_lowercase()))
+    if local.is_empty() || domain.contains('@') {
+        return None;
+    }
+    let domain = normalize_domain(domain).ok()?;
+    Some((local.to_ascii_lowercase(), domain))
 }
 
 /// Canonical `local@domain` form of an accepted address (brackets, quotes and case removed).

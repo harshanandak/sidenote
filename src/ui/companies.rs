@@ -13,7 +13,7 @@ use super::{
         state::{empty_state, error_state, loading_state},
     },
 };
-use rune::{El, TextEdit, col, row};
+use rune::{El, TextEdit, TextStyle, col, row, text};
 use rune_kit::{Kit, TextInput};
 use sidenote::core::{
     self,
@@ -262,7 +262,7 @@ fn latest_merge<'a>(orgs: &'a OrgsSnapshot, device: &str) -> Option<(&'a str, &'
         .map(|(id, r)| (id.as_str(), &r.data))
 }
 fn email_domain(email: &str) -> Option<String> {
-    Some(email.trim().rsplit_once('@')?.1.trim().to_ascii_lowercase())
+    normalize_domain(email.trim().rsplit_once('@')?.1).ok()
 }
 
 /// A catalog holding only this org and the person links that belong to it.
@@ -1054,7 +1054,44 @@ fn decision_row(s: &State, group: &core::companies::DecisionGroup<'_>, i: usize,
     }
     out
 }
+fn task_columns(theirs: El, ours: El, narrow: bool) -> El {
+    if narrow {
+        col().w_full().gap(18.0).child(theirs).child(ours)
+    } else {
+        row()
+            .w_full()
+            .gap(20.0)
+            .items_start()
+            .child(theirs.grow(1.0).min_w(0.0))
+            .child(ours.grow(1.0).min_w(0.0))
+    }
+}
+
+fn task_empty_state(title: String, body: String, p: Palette) -> El {
+    col()
+        .w_full()
+        .min_w(0.0)
+        .items_start()
+        .py(Space::X26)
+        .gap(Space::X6)
+        .child(
+            text(title)
+                .font(TextStyle::new(14.0, 600.0).lh(20.0))
+                .color(p.ink)
+                .wrap_anywhere()
+                .w_full(),
+        )
+        .child(
+            text(body)
+                .font(TextStyle::new(12.5, 400.0).lh(19.0))
+                .color(p.soft)
+                .wrap_anywhere()
+                .w_full(),
+        )
+}
+
 fn task_group(
+    key: &str,
     title: String,
     empty: String,
     tasks: &[&core::TaskItem],
@@ -1062,12 +1099,13 @@ fn task_group(
     p: Palette,
 ) -> El {
     if tasks.is_empty() {
-        return empty_state(&title, &empty, None, p);
+        return task_empty_state(title, empty, p).key(key);
     }
     let mut out = col()
+        .key(key)
         .w_full()
         .gap(8.0)
-        .child(roles::GROUP.wrap(title, p.ink));
+        .child(roles::GROUP.wrap(title, p.ink).wrap_anywhere().w_full());
     let mut panel = cards::panel(p);
     for (i, t) in tasks.iter().enumerate() {
         if i > 0 {
@@ -1458,6 +1496,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                 .iter()
                 .all(|person| person.side == Some(core::people::Side::External));
             let theirs = task_group(
+                "company-tasks-theirs",
                 if known_external {
                     format!("Waiting on {}", c.name)
                 } else {
@@ -1473,22 +1512,14 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                 p,
             );
             let ours = task_group(
+                "company-tasks-ours",
                 "Our tasks".into(),
                 format!("No open tasks for {}.", c.name),
                 &data.ours,
                 &icons::CIRCLE,
                 p,
             );
-            doc = doc.child(if narrow {
-                col().w_full().gap(18.0).child(theirs).child(ours)
-            } else {
-                row()
-                    .w_full()
-                    .gap(20.0)
-                    .items_start()
-                    .child(theirs.grow(1.0).min_w(0.0))
-                    .child(ours.grow(1.0).min_w(0.0))
-            });
+            doc = doc.child(task_columns(theirs, ours, narrow));
         }
     }
     col()
@@ -1668,6 +1699,123 @@ mod tests {
         });
         rt.settle_all();
         rt.frame(0.0);
+    }
+
+    const LONG_COMPANY: &str = "averylongcompanynamethatneverbreaksbecausetherearenowhitespacesorhyphensinithereanywhereatall";
+
+    fn layout_task() -> core::TaskItem {
+        core::TaskItem {
+            meeting_id: "meeting".into(),
+            meeting_title: "Meeting".into(),
+            meeting_date: None,
+            meeting_rank: 0,
+            index: 0,
+            task: "Follow up".into(),
+            stable_id: "stable".into(),
+            title: "Follow up".into(),
+            description: String::new(),
+            status: core::TaskStatus::Todo,
+            waiting_on: None,
+            waiting_label: None,
+            subtasks: Vec::new(),
+            team: String::new(),
+            owner: Some("External Person".into()),
+            due: None,
+            due_date: None,
+            due_default: false,
+            stamp: None,
+            project: String::new(),
+            area_id: None,
+            mine: None,
+            done: false,
+            edited: false,
+            manual: false,
+        }
+    }
+
+    fn task_layout_view(state: &(bool, bool), _: &mut rune::Cx<(bool, bool)>) -> El {
+        let (narrow, populated) = *state;
+        let p = theme::palette(true);
+        let item = layout_task();
+        let empty: [&core::TaskItem; 0] = [];
+        let open = if populated { vec![&item] } else { Vec::new() };
+        let theirs = task_group(
+            "company-tasks-theirs",
+            format!("Waiting on {LONG_COMPANY}"),
+            format!("Nothing waiting on {LONG_COMPANY}."),
+            &open,
+            &icons::CIRCLE_PAUSE,
+            p,
+        );
+        let ours = task_group(
+            "company-tasks-ours",
+            "Our tasks".into(),
+            format!("No open tasks for {LONG_COMPANY}."),
+            &empty,
+            &icons::CIRCLE,
+            p,
+        );
+        col().w_full().child(task_columns(theirs, ours, narrow))
+    }
+
+    fn task_layout_runtime(width: f32) -> Runtime<(bool, bool)> {
+        Runtime::with_text(
+            (false, false),
+            task_layout_view,
+            (width, 900.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        )
+    }
+
+    fn assert_text_inside(rt: &Runtime<(bool, bool)>, key: &str, value: &str, width: f32) {
+        let group = rt.presented(key).unwrap().0;
+        assert!(group[0] >= -0.5, "{key} group left {group:?}");
+        assert!(
+            group[0] + group[2] <= width + 0.5,
+            "{key} group right {group:?} viewport {width}"
+        );
+        let rect = rt
+            .elements()
+            .iter()
+            .find(|e| e.text.as_deref() == Some(value))
+            .unwrap_or_else(|| panic!("missing {value}"))
+            .rect;
+        assert!(
+            rect[0] + 0.5 >= group[0],
+            "{value} left {rect:?} group {group:?}"
+        );
+        assert!(
+            rect[0] + rect[2] <= group[0] + group[2] + 0.5,
+            "{value} right {rect:?} group {group:?}"
+        );
+    }
+
+    #[test]
+    fn company_task_group_text_stays_inside_columns() {
+        let waiting = format!("Waiting on {LONG_COMPANY}");
+        let nothing = format!("Nothing waiting on {LONG_COMPANY}.");
+        let no_open = format!("No open tasks for {LONG_COMPANY}.");
+        let mut rt = task_layout_runtime(1100.0);
+        for (width, narrow) in [(1100.0, false), (360.0, true)] {
+            rt.update(|s, _| {
+                s.0 = narrow;
+                s.1 = false;
+            });
+            rt.set_viewport((width, 900.0), 1.0);
+            rt.settle_all();
+            rt.frame(0.0);
+            rt.frame(0.0);
+            assert_text_inside(&rt, "company-tasks-theirs", &nothing, width);
+            assert_text_inside(&rt, "company-tasks-ours", &no_open, width);
+
+            rt.update(|s, _| s.1 = true);
+            rt.settle_all();
+            rt.frame(0.0);
+            rt.frame(0.0);
+            assert_text_inside(&rt, "company-tasks-theirs", &waiting, width);
+            assert_text_inside(&rt, "company-tasks-ours", &no_open, width);
+        }
     }
 
     fn reg<T>(data: T) -> meetings_domain::entity::Register<T> {
@@ -2017,6 +2165,26 @@ mod tests {
     }
 
     #[test]
+    fn internationalized_company_domain_saves_in_canonical_form() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory(root.path());
+        tap(&mut rt, "company-add");
+        rt.update(|s, _| {
+            s.companies.name = TextEdit::new("Société");
+            s.companies.domains = TextEdit::new("société.fr XN--SOCIT-ESAB.FR");
+        });
+        tap(&mut rt, "company-save");
+        drain(&mut rt);
+        let id = rt.state.companies.selected.clone().unwrap();
+        assert_eq!(
+            rt.state.orgs.orgs[&id].data.domains,
+            vec!["xn--socit-esab.fr"]
+        );
+        assert!(rt.state.companies.domain_error.is_none());
+        assert!(shows(&rt, "xn--socit-esab.fr"));
+    }
+
+    #[test]
     fn retry_company_read_reconciles_selected_company_after_on_disk_merge() {
         let root = tempfile::tempdir().unwrap();
         let store = core::TaskStore::new(root.path().to_path_buf());
@@ -2326,6 +2494,29 @@ mod tests {
         let saved = Companies::load(root.path()).unwrap();
         assert!(saved.catalog.records.is_empty());
         assert_eq!(saved.catalog.people["ada"].company_id.as_ref(), Some(id));
+    }
+
+    #[test]
+    fn internationalized_people_email_domains_match_canonical_org_domains() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory(root.path());
+        rt.update(|s, _| {
+            let mut orgs = OrgsSnapshot::default();
+            orgs.orgs
+                .insert("idn".into(), reg(org("Société", &["xn--socit-esab.fr"])));
+            set_orgs(s, orgs);
+            s.companies.data.catalog.people.insert(
+                "ana".into(),
+                core::companies::PersonLink {
+                    explicitly_unlinked: false,
+                    company_id: None,
+                    email: Some("Ana@SOCIÉTÉ.FR".into()),
+                },
+            );
+            let (id, view) = org_view(s, "idn");
+            assert_eq!(id, "idn");
+            assert!(view.catalog.people.contains_key("ana"));
+        });
     }
 
     #[test]

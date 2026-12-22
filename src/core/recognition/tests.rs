@@ -112,6 +112,17 @@ fn denylists_reject_shared_mailboxes_and_80_plus_freemail_domains() {
         denylists::org_domain("<Priya.Nair@Northwind.IO>").as_deref(),
         Some("northwind.io")
     );
+    assert_eq!(
+        denylists::canonical_email("Ana@société.fr").as_deref(),
+        Some("ana@xn--socit-esab.fr")
+    );
+    for raw in ["Ana@société.fr", "ANA@SOCIÉTÉ.FR", "ana@xn--socit-esab.fr"] {
+        assert_eq!(
+            denylists::org_domain(raw).as_deref(),
+            Some("xn--socit-esab.fr"),
+            "{raw}"
+        );
+    }
 }
 
 #[test]

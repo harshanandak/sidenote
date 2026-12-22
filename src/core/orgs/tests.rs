@@ -101,6 +101,43 @@ fn multi_domain_orgs_normalize_deduplicate_and_preserve_unknown_fields() -> io::
 }
 
 #[test]
+fn internationalized_domains_canonicalize_match_and_deduplicate() -> io::Result<()> {
+    assert_eq!(normalize_domain("société.fr")?, "xn--socit-esab.fr");
+    assert_eq!(normalize_domain("@XN--SOCIT-ESAB.FR")?, "xn--socit-esab.fr");
+    for invalid in [
+        "not a domain",
+        "example",
+        "-bad.example",
+        "bad-.example",
+        "xn--.example",
+    ] {
+        assert!(normalize_domain(invalid).is_err(), "{invalid}");
+    }
+
+    let root = tempfile::tempdir()?;
+    write_device(root.path(), &device(1))?;
+    let store = TaskStore::new(root.path().to_path_buf());
+    store.update_org("org-idn", |org| {
+        org.name = "Société".into();
+        org.domains = vec![
+            "société.fr".into(),
+            "XN--SOCIT-ESAB.FR".into(),
+            "Example.COM".into(),
+        ];
+    })?;
+
+    let snapshot = store.orgs_snapshot()?;
+    assert_eq!(
+        snapshot.orgs["org-idn"].data.domains,
+        vec!["xn--socit-esab.fr", "example.com"]
+    );
+    for raw in ["société.fr", "SOCIÉTÉ.FR", "XN--SOCIT-ESAB.FR"] {
+        assert_eq!(snapshot.find_by_domain(raw), vec!["org-idn"], "{raw}");
+    }
+    Ok(())
+}
+
+#[test]
 fn legacy_companies_edits_cannot_touch_or_tombstone_organizations() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     write_device(root.path(), &device(1))?;
