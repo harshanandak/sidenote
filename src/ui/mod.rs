@@ -933,12 +933,12 @@ impl State {
             light_theme_accent: prefs.active_light_accent(),
             dark_theme_accent: prefs.active_dark_accent(),
             light_theme_colors: if prefs.is_my_light_active() {
-                prefs.my_light_colors
+                prefs.my_light_colors.clone()
             } else {
                 Default::default()
             },
             dark_theme_colors: if prefs.is_my_dark_active() {
-                prefs.my_dark_colors
+                prefs.my_dark_colors.clone()
             } else {
                 Default::default()
             },

@@ -227,22 +227,38 @@ pub(super) fn current_token_rgb(s: &State, dark: bool, token: ColourToken) -> [u
 pub(super) fn token_is_changed(s: &State, dark: bool, token: ColourToken) -> bool {
     let ui = &s.hex.shell.appearance;
     if token == ColourToken::Accent {
-        let (use_my, base, active) = if dark {
-            (ui.use_my_dark_theme, ui.my_dark_base, ui.my_dark_accent)
+        let (use_my, has_base, active) = if dark {
+            (
+                ui.use_my_dark_theme,
+                ui.my_dark_base.is_some(),
+                ui.my_dark_accent,
+            )
         } else {
-            (ui.use_my_light_theme, ui.my_light_base, ui.my_light_accent)
+            (
+                ui.use_my_light_theme,
+                ui.my_light_base.is_some(),
+                ui.my_light_accent,
+            )
         };
-        let (Some(rgb), Some(_)) = (active, base) else {
+        let Some(rgb) = active else {
             return false;
         };
-        use_my && rgb != base_accent_rgb(dark, s.light_theme, s.dark_theme)
+        use_my && has_base && rgb != base_accent_rgb(dark, s.light_theme, s.dark_theme)
     } else {
-        let (use_my, base, colors) = if dark {
-            (ui.use_my_dark_theme, ui.my_dark_base, &ui.my_dark_colors)
+        let (use_my, has_base, colors) = if dark {
+            (
+                ui.use_my_dark_theme,
+                ui.my_dark_base.is_some(),
+                &ui.my_dark_colors,
+            )
         } else {
-            (ui.use_my_light_theme, ui.my_light_base, &ui.my_light_colors)
+            (
+                ui.use_my_light_theme,
+                ui.my_light_base.is_some(),
+                &ui.my_light_colors,
+            )
         };
-        use_my && base.is_some() && colors.contains_key(token.id())
+        use_my && has_base && colors.contains_key(token.id())
     }
 }
 
