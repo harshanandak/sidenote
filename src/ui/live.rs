@@ -4090,8 +4090,8 @@ mod writer_tests {
             let mut rt = rune::Runtime::new(state, view, (1280.0, 900.0), rune::Env::default());
             rt.settle_all();
             rt.frame(0.0);
-            let placeholder = rt
-                .accessibility_tree()
+            let tree = rt.accessibility_tree();
+            let placeholder = tree
                 .nodes
                 .iter()
                 .find(|(_, node)| node.author_id() == Some("live-notes-input"))
