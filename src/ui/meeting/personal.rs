@@ -142,17 +142,22 @@ pub(in crate::ui) fn finish(s: &mut State, msg: ResultMsg) {
         ResultMsg::Saved(Ok((folder, text))) => {
             *e = Editor::default();
             let notes = text.strip_prefix('\u{FEFF}').unwrap_or(&text).trim();
+            let current_was_empty = s
+                .current()
+                .filter(|m| m.folder == folder)
+                .map(|m| m.notes.is_empty());
             for meeting in &mut s.meetings {
                 if meeting.folder == folder {
                     meeting.notes.clear();
                     meeting.notes.push_str(notes);
                 }
             }
-            if notes.is_empty()
-                && s.meeting_tab == Tab::Notes
-                && s.current().is_some_and(|m| m.folder == folder)
-            {
-                s.meeting_tab = Tab::Summary;
+            if let Some(was_empty) = current_was_empty {
+                if notes.is_empty() && s.meeting_tab == Tab::Notes {
+                    s.meeting_tab = Tab::Summary;
+                } else if was_empty && !notes.is_empty() && s.meeting_tab == Tab::Summary {
+                    s.set_meeting_tab(Tab::Notes);
+                }
             }
             s.request_refresh();
         }
