@@ -593,6 +593,161 @@ below are an inference from those terms and the package declarations.
 | zmij | 1.0.23 | MIT | Compatible permissive option |
 | zopfli | 0.8.4 | Apache-2.0 | Compatible permissive option |
 
+## Speech engine Cargo inventory
+
+Checked against `crates/sidenote-asr/Cargo.lock` and the cached package
+manifests, including optional, build, development and other-platform packages.
+This lists all 21 dependency package versions that are in
+`crates/sidenote-asr/Cargo.lock` and not in the root `Cargo.lock`, excluding
+workspace packages. Packages shared with the app are in the table above. This
+lockfile screen does not prove that every listed package is compiled into the
+shipped `sidenote-asr` binary.
+
+| Package | Version | Declared licence | Screen |
+| --- | --- | --- | --- |
+| bumpalo | 3.20.4 | MIT OR Apache-2.0 | Compatible permissive option |
+| bytes | 1.12.2 | MIT | Compatible permissive option |
+| cc | 1.13.0 | MIT OR Apache-2.0 | Compatible permissive option |
+| cmake | 0.1.58 | MIT OR Apache-2.0 | Compatible permissive option |
+| combine | 4.6.10 | MIT | Compatible permissive option |
+| find-msvc-tools | 0.1.17 | MIT OR Apache-2.0 | Compatible permissive option |
+| hashbrown | 0.17.2 | MIT OR Apache-2.0 | Compatible permissive option |
+| itoa | 1.0.19 | MIT OR Apache-2.0 | Compatible permissive option |
+| memchr | 2.8.4 | Unlicense OR MIT | Compatible permissive option |
+| pin-project-lite | 0.2.19 | Apache-2.0 OR MIT | Compatible permissive option |
+| serde | 1.0.230 | MIT OR Apache-2.0 | Compatible permissive option |
+| serde_core | 1.0.230 | MIT OR Apache-2.0 | Compatible permissive option |
+| serde_derive | 1.0.230 | MIT OR Apache-2.0 | Compatible permissive option |
+| simd_cesu8 | 1.2.1 | Apache-2.0 OR MIT | Compatible permissive option |
+| toml_datetime | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 | Compatible permissive option |
+| toml_edit | 0.25.21+spec-1.1.0 | MIT OR Apache-2.0 | Compatible permissive option |
+| toml_parser | 1.1.7+spec-1.1.0 | MIT OR Apache-2.0 | Compatible permissive option |
+| transcribe-cpp | 0.6.0 | MIT | Compatible permissive option |
+| transcribe-cpp-sys | 0.6.0 | MIT | Compatible permissive option |
+| transcribe-cpp-types | 0.6.0 | MIT | Compatible permissive option |
+| walkdir | 2.5.1 | Unlicense/MIT | Compatible permissive option |
+
+### Bundled native code in transcribe.cpp
+
+`transcribe-cpp-sys` builds C and C++ sources from `anomalyco/transcribe.cpp`
+(`e5570b1e4584eacfb075d245366dc22a940e0f6e`), which also bundles `ggml`,
+`miniz` and Silero VAD sources. No other added package is a `-sys` crate.
+Because `tools/pack_release.ps1`, `tools/pack_linux.py` and
+`tests/linux_package.py` copy an explicit list of licence files, the required
+MIT notices are included directly here instead of as new files under
+`assets/licenses/`.
+
+`transcribe.cpp` (and Rust crates `transcribe-cpp`, `transcribe-cpp-sys`,
+`transcribe-cpp-types` — `LICENSE`, `bindings/rust/transcribe-cpp/LICENSE`,
+`bindings/rust/sys/LICENSE`, `bindings/rust/transcribe-cpp-types/LICENSE`):
+
+```text
+MIT License
+
+Copyright (c) 2026 The transcribe.cpp authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+`ggml` (`ggml/LICENSE`):
+
+```text
+MIT License
+
+Copyright (c) 2023-2026 The ggml authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+`miniz` (`src/third_party/miniz/LICENSE`):
+
+```text
+Copyright 2013-2014 RAD Game Tools and Valve Software
+Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
+
+All Rights Reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
+`Silero VAD` (`src/third_party/silero_vad/LICENSE`):
+
+```text
+MIT License
+
+Copyright (c) 2020-present Silero Team
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+`transcribe.cpp` also includes conversion-time Python tooling at
+`scripts/lib/phonon.py` under Apache-2.0 (Copyright 2026 Fermion Research),
+which is not linked into native binaries.
+
 ## Model download dependencies
 
 - [ureq](https://docs.rs/ureq/), MIT OR Apache-2.0, supplies blocking HTTP on a worker with rustls. It provides streaming bodies, Range headers, explicit redirect control and bounded network reads without an async runtime. Default features are disabled; only rustls is enabled, with no cookies, compression, archive extraction or remote code. Keep the locked version and its Mozilla root bundle current.
