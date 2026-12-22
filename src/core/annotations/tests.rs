@@ -628,7 +628,6 @@ fn hex_and_scrawl_read_optional_capture_metadata_fields() {
                 retry: Some(true),
             })
         );
-        // Two reads of an unchanged capture must produce identical fingerprints.
         let fp1 = media::source_fingerprint(&capture).unwrap();
         let fp2 = media::source_fingerprint(&read_capture(&folder).unwrap()).unwrap();
         assert_eq!(fp1, fp2);
