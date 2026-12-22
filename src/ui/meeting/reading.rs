@@ -16,6 +16,7 @@ const POINT_GAP: f32 = 9.0;
 #[derive(Default)]
 pub(crate) struct RailVisit {
     done_open: bool,
+    people_open: bool,
     memory_open: bool,
     kept: BTreeSet<usize>,
 }
@@ -960,11 +961,23 @@ fn rail_list(
         .children(tasks.iter().map(|task| rail_task(s, task, width, p)))
 }
 
+fn meeting_people(m: &Meeting) -> Vec<&str> {
+    let mut people = Vec::new();
+    for name in &m.summary.people {
+        let name = name.trim();
+        if !name.is_empty() && !people.contains(&name) {
+            people.push(name);
+        }
+    }
+    people
+}
+
 struct RailContent<'a> {
     folded: Vec<Cow<'a, TaskItem>>,
     items: Vec<Cow<'a, TaskItem>>,
     task_notice: bool,
     questions: bool,
+    people: Vec<&'a str>,
     memory: usize,
     suggestion: bool,
 }
@@ -976,6 +989,7 @@ impl RailContent<'_> {
             || self.task_notice
             || self.questions
             || self.suggestion
+            || !self.people.is_empty()
             || self.memory > 0
     }
 }
@@ -990,6 +1004,7 @@ fn rail_content<'a>(s: &'a State, m: &'a Meeting) -> RailContent<'a> {
         items,
         task_notice: notes_status::tasks_notice_shown(s, m),
         questions: !m.summary.to_settle.is_empty(),
+        people: meeting_people(m),
         suggestion: speaker_names::hint(s, m).is_some(),
         memory: crate::ui::memory::settled::meeting_count(s, m),
     }
@@ -1003,6 +1018,7 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
         items,
         task_notice: notice,
         questions,
+        people,
         memory,
         ..
     } = rail_content(s, m);
@@ -1121,6 +1137,28 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
             .child(label.key("meeting-questions-heading"))
             .child(list)
     });
+    let people_card = (!people.is_empty()).then(|| {
+        let label = rail_label("People", Some(people.len()), Some(visit.people_open), p);
+        rail_section(4.0)
+            .key("meeting-people-card")
+            .child(
+                rail_disclosure(label, "People", visit.people_open, p, |s| {
+                    s.meeting_ui.rail.people_open ^= true
+                })
+                .key("meeting-people-toggle"),
+            )
+            .children(visit.people_open.then(|| {
+                col().w_full().gap(4.0).key("meeting-people-list").children(
+                    people.into_iter().enumerate().map(|(i, name)| {
+                        META.line(name, p.soft)
+                            .key(format!("meeting-person-{i}"))
+                            .help_when_truncated(name)
+                            .w_full()
+                            .shrink()
+                    }),
+                )
+            }))
+    });
     let memory_card = (memory > 0).then(|| {
         let label = rail_label("Memory", Some(memory), Some(visit.memory_open), p);
         rail_section(4.0)
@@ -1143,6 +1181,7 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
         .children(speaker_names::suggestion_chip(s, m, p))
         .children(questions_card)
         .children(show_tasks.then(|| tasks_section.child(task_body)))
+        .children(people_card)
         .children(memory_card);
     let id = m.id.clone();
     rail.on_key(move |s: &mut State, e, tx| {
@@ -5139,6 +5178,84 @@ mod tests {
                 .iter()
                 .any(|t| t == "Too short for notes")
         );
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn rail_people_section_deduplicates_toggles_and_truncates_narrow() {
+        const LONG_PERSON: &str =
+            "Priya Subramanian, Regional Operations and Pilot Rollout Coordinator for South Asia";
+        if reading_test_in_parent("rail_people_section_deduplicates_toggles_and_truncates_narrow") {
+            return;
+        }
+        let with_people = header_fixture(983, false, false, None);
+        let without_people = header_fixture(984, false, true, Some("routed"));
+        let summary = serde_json::json!({
+            "title": "Library open house",
+            "context": ["Plan the open house."],
+            "people": ["  Sam  ", "", "Sam", "   ", "Ravi", LONG_PERSON, "Ravi"],
+            "to_settle": [{"question": "Who opens up?"}],
+            "todo": [{"owner": "Sam", "task": "Send the map"}],
+        });
+        std::fs::write(
+            core::meetings_dir()
+                .join(&with_people)
+                .join("english-summary.json"),
+            summary.to_string(),
+        )
+        .unwrap();
+
+        let mut rt = header_list(
+            HEADER_VIEWPORTS[0],
+            false,
+            &[&with_people, &without_people],
+            None,
+        );
+        press_visible(&mut rt, &format!("meeting-{without_people}"));
+        section_absent(&rt, "meeting-people-card");
+        section_absent(&rt, "meeting-people-toggle");
+
+        press_visible(&mut rt, "meeting-back");
+        press_visible(&mut rt, &format!("meeting-{with_people}"));
+        let toggle = element(&rt, "meeting-people-toggle");
+        assert_eq!(toggle.label.as_deref(), Some("People"));
+        assert_eq!(toggle.expanded, Some(false));
+        assert!(element(&rt, "meeting-task-count").rect[1] < toggle.rect[1]);
+        assert_eq!(text_under(&rt, "meeting-people-toggle"), ["People", "3"]);
+        section_absent(&rt, "meeting-people-list");
+
+        press_visible(&mut rt, "meeting-people-toggle");
+        assert_eq!(element(&rt, "meeting-people-toggle").expanded, Some(true));
+        assert_eq!(
+            text_under(&rt, "meeting-people-list"),
+            ["Sam", "Ravi", LONG_PERSON]
+        );
+
+        press_visible(&mut rt, "meeting-people-toggle");
+        assert_eq!(element(&rt, "meeting-people-toggle").expanded, Some(false));
+        section_absent(&rt, "meeting-people-list");
+
+        section_focus(&mut rt, "meeting-people-toggle");
+        section_key(&mut rt, Key::Enter);
+        assert_eq!(element(&rt, "meeting-people-toggle").expanded, Some(true));
+        assert_eq!(
+            text_under(&rt, "meeting-people-list"),
+            ["Sam", "Ravi", LONG_PERSON]
+        );
+
+        rt.set_viewport((360.0, 600.0), 1.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let pane = element(&rt, "meeting-pane").rect;
+        let person = element(&rt, "meeting-person-2");
+        assert!(person.rect[0] + person.rect[2] <= pane[0] + pane[2]);
+        assert_eq!(person.rect[3], 16.0);
+        assert_eq!(person.help.as_deref(), Some(LONG_PERSON));
+
+        section_focus(&mut rt, "meeting-people-toggle");
+        section_key(&mut rt, Key::Enter);
+        assert_eq!(element(&rt, "meeting-people-toggle").expanded, Some(false));
+        section_absent(&rt, "meeting-people-list");
         isolated_process::acknowledge_pass();
     }
 }
