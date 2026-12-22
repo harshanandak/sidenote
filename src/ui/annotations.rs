@@ -1,7 +1,12 @@
 //! Capture review, explicit approval and locally saved annotation notes.
 mod filmstrip;
+mod move_note;
 mod note_links;
 pub(super) mod notebooks;
+pub(super) use move_note::{
+    meeting_menu_row as move_note_meeting_row, on_key as move_note_key,
+    overlay as move_note_overlay,
+};
 mod workflow;
 use super::{
     Event, State,
@@ -223,6 +228,7 @@ pub struct Annotations {
     note_links: note_links::Ui,
     note_pictures: sidenote::core::note_pictures::NotePictures,
     note_pictures_error: Option<String>,
+    move_note: move_note::Ui,
 }
 impl Annotations {
     pub(super) fn with_view(mut self, view: usize) -> Self {
@@ -233,6 +239,14 @@ impl Annotations {
 
     pub(super) fn working(&self) -> bool {
         self.busy
+    }
+
+    pub(super) fn move_note_has_undo(&self) -> bool {
+        self.move_note.has_undo()
+    }
+
+    pub(super) fn clear_move_note_undo(&mut self) {
+        self.move_note.clear_undo();
     }
 
     pub(super) fn include_capture(&mut self, capture: Capture) -> usize {
@@ -314,6 +328,7 @@ pub enum Msg {
     },
     NoteLinks(note_links::Reply),
     NotePictures(Result<sidenote::core::note_pictures::NotePictures, String>),
+    MoveNote(move_note::Reply),
 }
 
 fn images(capture: &Capture, wake: rune::Waker, wait: bool) -> Vec<Result<Image, String>> {
@@ -934,6 +949,7 @@ impl State {
             }
             Msg::Images { .. } => {}
             Msg::NoteLinks(reply) => self.apply_note_link_reply(reply),
+            Msg::MoveNote(reply) => self.apply_move_note_reply(reply),
             Msg::NotePictures(Ok(links)) => {
                 self.annotations.note_pictures = links;
                 self.annotations.note_pictures_error = None;
@@ -1037,6 +1053,9 @@ impl State {
 }
 
 pub fn on_key(s: &mut State, e: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
+    if move_note::on_key(s, e, tx) {
+        return true;
+    }
     if e.key == Key::Escape {
         if s.annotations.notebooks.picker.take().is_some() {
             return true;
@@ -1329,6 +1348,7 @@ fn capture_menu(s: &State, c: &Capture, p: Palette, layer: &mut Vec<El>) -> El {
     let write_key = media::capture_key(c);
     let note_key = write_key.clone();
     let picker_key = write_key.clone();
+    let move_capture = c.clone();
     let transcript_key = write_key.clone();
     let trigger = super::widgets::icon_button(
         &super::icons::MORE,
@@ -1365,6 +1385,12 @@ fn capture_menu(s: &State, c: &Capture, p: Palette, layer: &mut Vec<El>) -> El {
             remember_capture_opener(s, &picker_key, "annotation-actions-button");
             s.annotations.menu_open = false;
             s.choose_notebook_for_capture();
+        }),
+    )
+    .item(
+        MenuItem::new("Move to another note").on_select(move |s: &mut State| {
+            s.annotations.menu_open = false;
+            s.open_move_note_picker(&move_capture, "annotation-actions-button");
         }),
     )
     .item(MenuItem::new("Files").on_select(move |s: &mut State| {

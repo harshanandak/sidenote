@@ -3554,6 +3554,9 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if e.key == Key::Escape && nav::dismiss_titlebar_start_notice(s, tx) {
         return true;
     }
+    if annotations::move_note_key(s, e, tx) {
+        return true;
+    }
     // In Tasks a focused button (a tick just pressed) must not swallow J, K or X; only a
     // text box counts as typing there.
     let tasks_view = s.view == tasks::View::Tasks;
@@ -4288,6 +4291,12 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .key("memory-bulk-toast-undo")
                     .on_press(|s: &mut State| s.memory_undo_last()),
             )
+        } else if s.annotations.move_note_has_undo() {
+            Some(
+                widgets::action("Undo", on_toast)
+                    .key("move-note-toast-undo")
+                    .on_press(|s: &mut State| s.undo_move_note()),
+            )
         } else if s.ask_switch_toast.as_deref() == Some(s.ask_key().as_str())
             && s.asks.contains_key(&s.ask_key())
         {
@@ -4312,6 +4321,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     meeting_delete::overlay(s, p, &mut layer);
     meeting::speaker_names::overlay(s, &k, p, &mut layer);
     meeting::transcribe_again::overlay(s, &k, p, &mut layer);
+    annotations::move_note_overlay(s, &k, p, &mut layer);
     meeting::personal::overlay(s, p, &mut layer);
     memory::close_guard::overlay(s, p, &mut layer);
     layer.extend(updates::notice(s, p));
