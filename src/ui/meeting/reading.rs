@@ -5231,7 +5231,7 @@ mod tests {
         std::fs::create_dir_all(&guard_dir).unwrap();
         std::fs::write(
             guard_dir.join(format!("{short_id}.json")),
-            r#"{"short":true}"#,
+            r#"{"short":true,"detected_at":null,"kept":false}"#,
         )
         .unwrap();
         rt.update(|s, tx| {
