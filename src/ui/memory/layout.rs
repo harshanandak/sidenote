@@ -250,37 +250,6 @@ fn compute_filter_counts(m: &MemState, query: &str) -> FilterCounts {
     ]
 }
 
-fn selected_proposal_action(s: &State) -> Option<(PendingProposal, Option<String>)> {
-    let m = &s.memory;
-    if !m.migrated || m.editing || m.dirty_proposal().is_some() {
-        return None;
-    }
-    if let Some((pp, next)) = deck::current_proposal(s) {
-        return Some((pp, Some(next)));
-    }
-    let id = m.cursor.as_deref()?;
-    proposals(m, m.kind)
-        .find(|pp| pp.proposal.id == id)
-        .map(|pp| (pp.clone(), None))
-}
-
-pub(super) fn trigger_selected(s: &mut State, accept: bool, tx: &mut Tx) -> bool {
-    let Some((pp, deck_next)) = selected_proposal_action(s) else {
-        return false;
-    };
-    if accept && unapplied_comment(&pp) {
-        return false;
-    }
-    if let Some(next) = deck_next {
-        deck::act_selected(s, &pp, &next, accept, tx);
-    } else if accept {
-        s.proposal_accept(&pp, AcceptChoice::Shown);
-    } else {
-        s.proposal_reject(&pp.proposal.id);
-    }
-    true
-}
-
 pub(super) fn toolbar(
     s: &State,
     k: &Kit,

@@ -140,6 +140,7 @@ pub struct MemState {
     pub preview_running: bool,
     pub legacy: String,
     pub tab: Tab,
+    pub(super) tab_auto: bool,
     pub(super) kind: Option<RecordType>,
     pub scope: Scope,
     pub before: Before,
@@ -226,6 +227,7 @@ impl Default for MemState {
             preview_running: false,
             legacy: String::new(),
             tab: Tab::All,
+            tab_auto: false,
             kind: None,
             scope: Scope::Active,
             before: Before::Text,
@@ -494,6 +496,12 @@ impl MemState {
         self.legacy = snapshot.legacy;
         if !self.migrated {
             self.tab = Tab::All;
+        } else if std::mem::take(&mut self.tab_auto) {
+            self.tab = if self.proposals.is_empty() {
+                Tab::Accepted
+            } else {
+                Tab::Review
+            };
         }
         if !self.editing && self.cursor.as_ref().is_some_and(|c| !self.has_target(c)) {
             self.cursor = None;
@@ -855,13 +863,20 @@ impl State {
         self.memory_open = true;
         if !self.memory.filters_loaded {
             let prefs = sidenote::core::UiPrefs::load(&self.store.root);
-            self.memory.tab = if prefs.memory_pending || !self.memory.proposals.is_empty() {
-                Tab::Review
+            if prefs.memory_pending {
+                self.memory.tab = Tab::Review;
+                self.memory.tab_auto = false;
             } else if self.memory.snapshot_loaded {
-                Tab::Accepted
+                self.memory.tab = if self.memory.proposals.is_empty() {
+                    Tab::Accepted
+                } else {
+                    Tab::Review
+                };
+                self.memory.tab_auto = false;
             } else {
-                Tab::All
-            };
+                self.memory.tab = Tab::Accepted;
+                self.memory.tab_auto = true;
+            }
             self.memory.kind = prefs.memory_kind;
             self.memory.scope = match prefs.memory_scope.as_str() {
                 "review" => Scope::NeedsReview,
@@ -961,6 +976,7 @@ impl State {
             return false;
         }
         self.memory.diary_claim_only = false;
+        self.memory.tab_auto = false;
         change(&mut self.memory);
         self.reconcile_memory_selection();
         true
@@ -1010,6 +1026,7 @@ impl State {
             return false;
         }
         self.memory.editor_generation += 1;
+        self.memory.tab_auto = false;
         self.memory.diary_claim_only = diary_claim;
         if self.memory.cursor.as_deref() != Some(id) {
             self.memory.inbox_choice = None;
@@ -3225,14 +3242,6 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
                 return true;
             }
         }
-        if plain_letter && !tx.key_repeat() && !s.memory.panel && inbox_keys_ok {
-            if t.eq_ignore_ascii_case("a") && layout::trigger_selected(s, true, tx) {
-                return true;
-            }
-            if t.eq_ignore_ascii_case("d") && layout::trigger_selected(s, false, tx) {
-                return true;
-            }
-        }
     }
     match &e.key {
         Key::Down => move_cursor(s, 1, tx),
@@ -3483,7 +3492,7 @@ mod refresh_tests {
             let pills = rect("memory-view-Pending");
             let record = rect("mrow-sample");
             assert_eq!((pills[0], record[0]), (title[0], title[0]));
-            assert_eq!(record[2], content_w.min(640.0));
+            assert_eq!(record[2], content_w.min(Size::MEMORY_COL));
             let search = rect("mem-search");
             assert!(
                 search[0] >= frame[0] + gutter
@@ -4154,15 +4163,12 @@ mod refresh_tests {
         let prefs = sidenote::core::UiPrefs::load(root.path());
         assert!(!prefs.memory_pending);
         assert_eq!(prefs.memory_kind, Some(RecordType::Decision));
-        for (name, tab) in [("Pending", Tab::Review)] {
+        {
             let mut rt = launch();
-            press_memory_button(&mut rt, &format!("memory-view-{name}"));
+            press_memory_button(&mut rt, "memory-view-Pending");
             assert!(!has_text(&rt, "Auto · Deck") && !has_text(&rt, "Auto · List"));
-            assert_eq!(
-                sidenote::core::UiPrefs::load(root.path()).memory_pending,
-                tab == Tab::Review,
-            );
-            assert_eq!(launch().state.memory.tab, tab);
+            assert!(sidenote::core::UiPrefs::load(root.path()).memory_pending);
+            assert_eq!(launch().state.memory.tab, Tab::Review);
         }
         let mut rt = launch();
         rt.update(|s, _| s.set_memory_view(Tab::All));
@@ -4246,14 +4252,24 @@ mod refresh_tests {
         assert_eq!(rt.state.memory.proposals.len(), 2);
 
         rt.update(|s, _| {
-            s.set_memory_view(Tab::All);
+            s.set_memory_view(Tab::Review);
             s.set_memory_layout(layout::LayoutChoice::List);
             s.memory.cursor = Some("p-2".into());
+            s.memory.panel = false;
         });
         rt.frame(0.0);
         rt.settle_all();
         rt.frame(0.0);
         memory_key(&mut rt, Key::Text("a".into()));
+        memory_key(&mut rt, Key::Text("d".into()));
+        wait_memory(&mut rt);
+        assert_eq!(rt.state.memory.proposals.len(), 2);
+
+        rt.update(|s, _| s.open_memory_detail("p-2", false));
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        memory_key(&mut rt, Key::Enter);
         wait_memory(&mut rt);
         assert_eq!(rt.state.memory.proposals.len(), 1);
         assert_eq!(rt.state.memory.records.len(), 1);
@@ -5363,6 +5379,12 @@ mod refresh_tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let mut file = migrated_snapshot().file.file;
+        let second_record = MemoryRecord {
+            id: "rec-b".into(),
+            text: Some("Original claim B.".into()),
+            ..file.records[0].clone()
+        };
+        file.records.push(second_record.clone());
         let mut a = sample_proposal();
         a.proposal.id = "prop-a".into();
         a.proposal.op = ProposalOp::Supersede;
@@ -5370,8 +5392,10 @@ mod refresh_tests {
         a.proposal.target_updated_at = Some(file.records[0].updated_at.clone());
         let mut b = sample_proposal();
         b.proposal.id = "prop-b".into();
-        b.proposal.op = ProposalOp::Add;
-        b.proposal.text = "New claim B.".into();
+        b.proposal.op = ProposalOp::Supersede;
+        b.proposal.text = "Updated claim B.".into();
+        b.proposal.target_id = Some(second_record.id.clone());
+        b.proposal.target_updated_at = Some(second_record.updated_at.clone());
         file.proposals = vec![a, b];
         let _store = seed_memory(root, &file);
 
@@ -5409,8 +5433,42 @@ mod refresh_tests {
                 .memory
                 .records
                 .iter()
-                .any(|r| r.text.as_deref() == Some("New claim B."))
+                .any(|r| r.text.as_deref() == Some("Updated claim B.")
+                    && r.status == RecordStatus::Active)
         );
+    }
+
+    #[test]
+    fn open_memory_chooses_tab_when_snapshot_arrives_without_saving_pref() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s_with_pending = memory_page_state(false);
+        s_with_pending.store.root = root.path().to_owned();
+        s_with_pending.memory.snapshot_loaded = false;
+        s_with_pending.open_memory();
+        assert_eq!(s_with_pending.memory.tab, Tab::Accepted);
+        assert!(s_with_pending.memory.tab_auto);
+        let mut snap = migrated_snapshot();
+        snap.file.file.proposals = vec![sample_proposal()];
+        s_with_pending.memory.apply_snapshot(snap);
+        assert_eq!(s_with_pending.memory.tab, Tab::Review);
+        assert!(!s_with_pending.memory.tab_auto);
+        assert!(!sidenote::core::UiPrefs::load(root.path()).memory_pending);
+
+        let mut s_empty = memory_page_state(false);
+        s_empty.store.root = root.path().to_owned();
+        s_empty.memory.snapshot_loaded = false;
+        s_empty.open_memory();
+        assert_eq!(s_empty.memory.tab, Tab::Accepted);
+        assert!(s_empty.memory.tab_auto);
+        let mut snap_empty = migrated_snapshot();
+        snap_empty.file.file.proposals.clear();
+        s_empty.memory.apply_snapshot(snap_empty);
+        assert_eq!(s_empty.memory.tab, Tab::Accepted);
+        assert!(!s_empty.memory.tab_auto);
+        assert!(!sidenote::core::UiPrefs::load(root.path()).memory_pending);
+
+        s_with_pending.memory.tab = Tab::Accepted;
+        assert!(s_with_pending.memory.shown_ids().is_empty());
     }
 
     #[test]

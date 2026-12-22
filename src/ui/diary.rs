@@ -1679,7 +1679,7 @@ mod tests {
         reopened.store.root = root.path().into();
         reopened.config.features.memory = true;
         reopened.open_memory();
-        assert_eq!(reopened.memory.tab, Tab::All);
+        assert_eq!(reopened.memory.tab, Tab::Accepted);
         assert_eq!(reopened.memory.kind, Some(RecordType::Decision));
         for (route, id) in [
             (Route::Memory("person-record".into()), "person-record"),
