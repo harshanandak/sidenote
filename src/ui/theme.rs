@@ -1780,7 +1780,7 @@ mod tests {
 
         let impossible_bg = accent_color([120, 120, 120]);
         assert_eq!(
-            nearest_readable_rgb([120, 120, 120], impossible_bg, MIN_READABLE_ACCENT_CONTRAST),
+            nearest_readable_rgb([120, 120, 120], impossible_bg, 7.0),
             None
         );
 

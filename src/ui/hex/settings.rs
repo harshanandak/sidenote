@@ -186,7 +186,10 @@ impl Page {
                 _ => Section::Connect,
             },
             Self::ConnectedApps => Section::ConnectedApps,
-            Self::Appearance => Section::General,
+            Self::Appearance => match tab {
+                1 => Section::Colours,
+                _ => Section::General,
+            },
             Self::Sync => Section::Sync,
             Self::Privacy => Section::Privacy,
             Self::Updates => Section::Updates,
@@ -233,6 +236,7 @@ fn current(section: Section) -> (Page, usize) {
         Section::Privacy => (Page::Privacy, 0),
         Section::Diagnostics => (Page::Diagnostics, 0),
         Section::General => (Page::Appearance, 0),
+        Section::Colours => (Page::Appearance, 1),
         Section::Sync => (Page::Sync, 0),
         Section::Updates => (Page::Updates, 0),
         Section::Advanced => (Page::Diagnostics, 0),
@@ -5284,7 +5288,12 @@ pub(in crate::ui) mod tests {
             .position(|e| e.key.as_deref() == Some("sidenote-theme-options"))
             .unwrap();
         let stop = |e: &&rune::ElementInfo| e.focusable;
-        let before = elements[..group].iter().rev().find(stop).unwrap();
+        let before = elements[..group]
+            .iter()
+            .rev()
+            .filter(|e| e.role != "tab" || e.item_selected)
+            .find(stop)
+            .unwrap();
         let after = &elements[group + 1..]
             .iter()
             .filter(|e| !e.path.starts_with(elements[group].path.as_str()))
@@ -6352,6 +6361,12 @@ pub(in crate::ui) mod tests {
         assert_eq!(Page::Hex.name(), "Recording");
         for page in Page::ALL {
             assert!(page.tabs().len() <= 4);
+            if page == Page::People {
+                continue;
+            }
+            for tab in 0..page.tabs().len().max(1) {
+                assert_eq!(current(page.section(tab)), (page, tab), "{}", page.name());
+            }
         }
     }
 
