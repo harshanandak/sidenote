@@ -74,26 +74,40 @@ pub fn match_answer(input: &str, choices: &[&str], today: NaiveDate) -> MatchRes
 
     let dates = collect_dates(&tokens, today);
     let date_spans: Vec<Range<usize>> = dates.iter().map(|(_, s)| s.clone()).collect();
-    let (actions, action_spans) = collect_actions(&tokens, &date_spans);
+    let action_hits = collect_actions(&tokens, &date_spans);
     let positions = match_positions(&tokens, choices.len());
-    for s in action_spans
+    for s in action_hits
         .iter()
+        .map(|(_, s)| s)
         .chain(&date_spans)
         .chain(positions.iter().map(|(_, s)| s))
     {
         used[s.clone()].fill(true);
     }
 
+    let choice_words: Vec<String> = choices.iter().flat_map(|c| tokenize(c)).collect();
+    let in_action = |i: usize| action_hits.iter().any(|(_, s)| s.contains(&i));
     let query_idx: Vec<usize> = (0..tokens.len())
         .filter(|&i| {
-            !in_list(FILLER_WORDS, tokens[i]) && !action_spans.iter().any(|s| s.contains(&i))
+            !in_list(FILLER_WORDS, tokens[i])
+                && (!in_action(i) || choice_words.iter().any(|w| w == tokens[i]))
         })
         .collect();
     let query_words: Vec<&str> = query_idx.iter().map(|&i| tokens[i]).collect();
-    let named = match_choices_by_name(&query_words, choices);
+    let (named, exact_named) = match_choices_by_name(&query_words, choices);
     if !named.is_empty() {
-        for i in query_idx {
+        for &i in &query_idx {
             used[i] = true;
+        }
+    }
+
+    let single_exact = exact_named && named.len() == 1;
+    let has_unowned_kept_action = !single_exact && query_idx.iter().any(|&i| in_action(i));
+    let mut actions = Vec::new();
+    for (action, span) in &action_hits {
+        let owned_by_label = single_exact && span.clone().all(|i| query_idx.contains(&i));
+        if !owned_by_label && !actions.contains(action) {
+            actions.push(*action);
         }
     }
 
@@ -104,7 +118,9 @@ pub fn match_answer(input: &str, choices: &[&str], today: NaiveDate) -> MatchRes
         }
     };
     let has_target = !named.is_empty() || !positions.is_empty() || !dates.is_empty();
-    if !has_target || actions.as_slice() != [Action::Yes] {
+    let suppress_yes =
+        has_target && !has_unowned_kept_action && actions.as_slice() == [Action::Yes];
+    if !suppress_yes {
         for a in actions {
             push(Answer::Action(a));
         }
@@ -167,11 +183,8 @@ fn tokenize(input: &str) -> Vec<String> {
         .collect()
 }
 
-fn collect_actions(
-    tokens: &[&str],
-    date_spans: &[Range<usize>],
-) -> (Vec<Action>, Vec<Range<usize>>) {
-    let (mut actions, mut spans) = (Vec::new(), Vec::new());
+fn collect_actions(tokens: &[&str], date_spans: &[Range<usize>]) -> Vec<(Action, Range<usize>)> {
+    let mut hits = Vec::new();
     for (action, phrases) in [
         (Action::Yes, YES_PHRASES),
         (Action::No, NO_PHRASES),
@@ -185,20 +198,17 @@ fn collect_actions(
                     .iter()
                     .any(|d| d.start <= span.start && span.end <= d.end);
                 if !inside_date {
-                    if !actions.contains(&action) {
-                        actions.push(action);
-                    }
-                    spans.push(span);
+                    hits.push((action, span));
                 }
             }
         }
     }
-    (actions, spans)
+    hits
 }
 
-fn match_choices_by_name(query: &[&str], choices: &[&str]) -> Vec<usize> {
+fn match_choices_by_name(query: &[&str], choices: &[&str]) -> (Vec<usize>, bool) {
     if query.is_empty() || choices.is_empty() {
-        return Vec::new();
+        return (Vec::new(), false);
     }
     let (mut exact, mut partial) = (Vec::new(), Vec::new());
     for (idx, choice) in choices.iter().enumerate() {
@@ -221,7 +231,11 @@ fn match_choices_by_name(query: &[&str], choices: &[&str]) -> Vec<usize> {
             }
         }
     }
-    if !exact.is_empty() { exact } else { partial }
+    if !exact.is_empty() {
+        (exact, true)
+    } else {
+        (partial, false)
+    }
 }
 
 fn match_positions(tokens: &[&str], len: usize) -> Vec<(usize, Range<usize>)> {
@@ -725,6 +739,54 @@ mod tests {
                 candidates: vec![Answer::Date(d(2026, 11, 9)), Answer::Date(d(2026, 11, 6))]
             }
         );
+    }
+
+    #[test]
+    fn matches_choices_containing_action_words() {
+        let today = d(2026, 11, 4);
+        let budget = ["Approve budget", "Budget"];
+        assert_eq!(
+            match_answer("approve budget", &budget, today),
+            MatchResult::Matched(Answer::Choice(0))
+        );
+        assert_eq!(
+            match_answer("approve the budget", &budget, today),
+            MatchResult::Matched(Answer::Choice(0))
+        );
+        assert_eq!(
+            match_answer("yes approve budget", &budget, today),
+            MatchResult::Matched(Answer::Choice(0))
+        );
+        assert_eq!(
+            match_answer("budget", &budget, today),
+            MatchResult::Matched(Answer::Choice(1))
+        );
+        assert_eq!(
+            match_answer("approve", &budget, today),
+            MatchResult::Unsure {
+                candidates: vec![Answer::Action(Action::Yes), Answer::Choice(0)]
+            }
+        );
+        assert_eq!(
+            match_answer("approve budget", &["Budget", "Approve budget"], today),
+            MatchResult::Matched(Answer::Choice(1))
+        );
+        assert_eq!(
+            match_answer("skip review", &["Skip review", "Review"], today),
+            MatchResult::Matched(Answer::Choice(0))
+        );
+        assert!(matches!(
+            match_answer("delete it", &["Delete draft", "Keep draft"], today),
+            MatchResult::Unsure { .. }
+        ));
+        assert!(matches!(
+            match_answer(
+                "approve budget",
+                &["Approve budget", "Approve budget"],
+                today
+            ),
+            MatchResult::Unsure { .. }
+        ));
     }
 
     #[test]
