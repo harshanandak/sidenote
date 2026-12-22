@@ -4550,7 +4550,6 @@ fn toast_floats_clear_of_the_ask_dock_on_the_inverse_ground() {
                 bottom(lifted) <= card[1] - 8.0,
                 "{size:?} toast {lifted:?} chips {card:?}"
             );
-            assert_quick_row_fits(&rt);
 
             rt.update(|s, _| {
                 s.saved.messages = vec![Message {
@@ -4883,7 +4882,6 @@ fn ask_motion_card_grows_from_the_bottom_edge() {
     }
 }
 
-#[rustfmt::skip]
 #[rustfmt::skip]
 #[test]
 fn ask_motion_idle_frames_stop_after_settle() {

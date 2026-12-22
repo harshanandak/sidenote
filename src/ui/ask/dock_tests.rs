@@ -175,7 +175,7 @@ fn reading_ask_focus_layer_has_prompt_and_history_actions() {
         .into_iter()
         .filter(|row| {
             row.path.starts_with(&options.path)
-                && matches!(row.role.as_str(), "menuitem" | "menuitemcheckbox")
+                && matches!(row.role, "menuitem" | "menuitemcheckbox")
                 && !row.exiting
         })
         .filter_map(|row| row.label)
@@ -955,7 +955,7 @@ fn ask_model_mark_has_name_tooltip_and_opens_menu_by_mouse_and_enter() {
         .into_iter()
         .filter(|e| {
             e.path.starts_with(&menu.path)
-                && matches!(e.role.as_str(), "menuitem" | "menuitemcheckbox")
+                && matches!(e.role, "menuitem" | "menuitemcheckbox")
                 && !e.exiting
         })
         .filter_map(|e| e.label)

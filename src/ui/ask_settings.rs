@@ -21,7 +21,6 @@ pub const OPENCODE_THINKING: &str = "OpenCode has no separate effort flag. Choos
 
 #[derive(Clone, Copy)]
 pub(super) enum AskOptionsSection {
-    Scope,
     Mode,
     Prompts,
 }

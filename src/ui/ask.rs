@@ -1226,7 +1226,7 @@ fn unified_model_rows(s: &State, p: Palette, menu: &mut AskMenu) {
 }
 
 fn options_choices(s: &State, p: Palette) -> AskMenu {
-    use AskOptionsSection::{Mode, Prompts, Scope};
+    use AskOptionsSection::{Mode, Prompts};
     let mut menu = AskMenu::default();
     let open = |section, first| {
         move |s: &mut State, tx: &mut Tx| {
@@ -1235,7 +1235,6 @@ fn options_choices(s: &State, p: Palette) -> AskMenu {
         }
     };
     match s.ask_settings.options_section {
-        Some(Scope) => scope_choices(s, p, &mut menu),
         Some(Prompts) => prompt_choices(s, p, &mut menu),
         Some(Mode) => menu.item(
             ask_menu_checked(ask_menu_row("Read only", p, None), p, true)
