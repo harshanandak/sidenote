@@ -1664,6 +1664,94 @@ fn competing_manifest_in_the_window_blocks_adoption_until_it_leaves() {
 }
 
 #[test]
+fn adoption_skips_manifest_owned_by_another_meeting() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path();
+    let hex = state.join("hex");
+    part(&hex, "100-1", 1000, "complete");
+    let mut a = Meeting::begin(state, "100-1", 100).unwrap();
+    a.pause(state).unwrap();
+    a.pending_start_ms = Some(200);
+    a.save(state).unwrap();
+
+    part(&hex, "210-2", 1000, "complete");
+    let b = Meeting::begin(state, "210-2", 210).unwrap();
+    part(&hex, "220-3", 1000, "complete");
+
+    assert!(
+        a.adoption_rejection_reason(state, &hex, None, false)
+            .is_none()
+    );
+    assert!(a.adopt_part(state, &hex, None, false).unwrap());
+    let saved_a = read(state, &a.id).unwrap().unwrap();
+    assert_eq!(saved_a.pending_start_ms, None);
+    assert_eq!(saved_a.parts.last().unwrap().id, "220-3");
+    assert_eq!(owner(state, "220-3").unwrap().unwrap().id, a.id);
+
+    let saved_b = read(state, &b.id).unwrap().unwrap();
+    assert_eq!(saved_b.parts.len(), 1);
+    assert_eq!(saved_b.parts[0].id, "210-2");
+    assert_eq!(owner(state, "210-2").unwrap().unwrap().id, b.id);
+}
+
+#[test]
+fn adoption_blocks_when_two_unowned_parts_share_the_window() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path();
+    let hex = state.join("hex");
+    part(&hex, "100-1", 1000, "complete");
+    let mut a = Meeting::begin(state, "100-1", 100).unwrap();
+    a.pause(state).unwrap();
+    a.pending_start_ms = Some(200);
+    a.save(state).unwrap();
+
+    part(&hex, "210-2", 1000, "complete");
+    part(&hex, "220-3", 1000, "complete");
+
+    assert!(!a.adopt_part(state, &hex, None, false).unwrap());
+    let reason = a
+        .adoption_rejection_reason(state, &hex, None, false)
+        .expect("two unowned manifests must still block adoption");
+    assert!(
+        reason.contains("Could not identify the resumed recording"),
+        "{reason}"
+    );
+    assert_eq!(
+        read(state, &a.id).unwrap().unwrap().pending_start_ms,
+        Some(200)
+    );
+    assert!(owner(state, "210-2").unwrap().is_none());
+    assert!(owner(state, "220-3").unwrap().is_none());
+}
+
+#[test]
+fn recovery_stays_waiting_when_all_window_parts_are_owned_by_others() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path();
+    let hex = state.join("hex");
+    part(&hex, "100-1", 1000, "complete");
+    let mut a = Meeting::begin(state, "100-1", 100).unwrap();
+    a.pause(state).unwrap();
+    a.pending_start_ms = Some(200);
+    a.save(state).unwrap();
+
+    part(&hex, "210-2", 1000, "complete");
+    part(&hex, "220-3", 1000, "complete");
+    let b = Meeting::begin(state, "210-2", 210).unwrap();
+    let c = Meeting::begin(state, "220-3", 220).unwrap();
+
+    assert!(matches!(
+        a.recover_pending_start(state, &hex).unwrap(),
+        PendingStartRecovery::Waiting
+    ));
+    let saved_a = read(state, &a.id).unwrap().unwrap();
+    assert_eq!(saved_a.pending_start_ms, Some(200));
+    assert_eq!(saved_a.parts.len(), 1);
+    assert_eq!(owner(state, "210-2").unwrap().unwrap().id, b.id);
+    assert_eq!(owner(state, "220-3").unwrap().unwrap().id, c.id);
+}
+
+#[test]
 fn listener_claim_wins_against_a_stale_external_adoption() {
     let root = tempfile::tempdir().unwrap();
     let state = root.path();
@@ -1791,6 +1879,78 @@ fn part_lock_does_not_use_a_record_directory_entry() {
         std::fs::read_dir(record.parent().unwrap()).unwrap().count(),
         file_reads::ENTRIES_MAX
     );
+}
+
+#[test]
+fn owner_scan_ignores_a_record_named_without_a_valid_meeting_id() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path();
+    let record = path(state, "200-2").unwrap();
+    fs::create_dir_all(record.parent().unwrap()).unwrap();
+    fs::write(
+        record.with_file_name("backup.json"),
+        br#"{"id":"backup","parts":[{"id":"200-2","started_ms":200,"duration_ms":0}]}"#,
+    )
+    .unwrap();
+    assert!(owner(state, "200-2").unwrap().is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn owner_scan_skips_a_linked_record_next_to_an_unrelated_one() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path();
+    let meeting = Meeting::begin(state, "200-2", 200).unwrap();
+    symlink(path(state, "200-2").unwrap(), path(state, "300-3").unwrap()).unwrap();
+    assert_eq!(owner(state, "200-2").unwrap().unwrap().id, meeting.id);
+}
+
+#[test]
+fn begin_at_the_entry_limit_preserves_existing_owners_without_writing() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path();
+    let mut legacy = Meeting {
+        id: "200-2".into(),
+        ..Default::default()
+    };
+    legacy.resume_part("200-2", 200);
+    legacy.save(state).unwrap();
+    let record = path(state, "200-2").unwrap();
+    for index in 0..file_reads::ENTRIES_MAX - 2 {
+        fs::File::create(record.with_file_name(format!("fixture-{index}.lock"))).unwrap();
+    }
+    let directory = record.parent().unwrap();
+    assert_eq!(
+        fs::read_dir(directory).unwrap().count(),
+        file_reads::ENTRIES_MAX
+    );
+    assert_eq!(Meeting::begin(state, "200-2", 200).unwrap().id, legacy.id);
+    assert_eq!(
+        Meeting::begin(state, "300-3", 300).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert!(!path(state, "300-3").unwrap().exists());
+    assert!(
+        !path(state, "300-3")
+            .unwrap()
+            .with_extension("lock")
+            .exists()
+    );
+    assert_eq!(
+        fs::read_dir(directory).unwrap().count(),
+        file_reads::ENTRIES_MAX
+    );
+}
+
+#[test]
+fn owner_scan_still_errors_for_a_corrupt_record_with_a_valid_id() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path();
+    let record = path(state, "300-3").unwrap();
+    fs::create_dir_all(record.parent().unwrap()).unwrap();
+    fs::write(record, b"invalid").unwrap();
+    assert!(owner(state, "200-2").is_err());
 }
 
 #[test]

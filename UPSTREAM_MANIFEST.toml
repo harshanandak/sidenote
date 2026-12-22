@@ -159,6 +159,10 @@ local = "crates/sidenote-recorder/src/models.rs"
 upstream = ["src/transcription/models.rs", "src/transcription/artifacts.rs"]
 
 [[files]]
+local = "crates/sidenote-recorder/src/noisy_speech.rs"
+upstream = ["src/transcription/noisy_speech.rs@38b50f12f08f5245d22a863f802443af088918dd"]
+
+[[files]]
 local = "crates/sidenote-recorder/src/pause_seams.rs"
 upstream = [
   "src/transcription/engine/pause_seams.rs@3bc50603791ad9423d657a30753b5a5d62a83677",

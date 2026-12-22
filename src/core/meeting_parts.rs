@@ -218,31 +218,58 @@ pub fn owner(root: &Path, part: &str) -> io::Result<Option<Meeting>> {
     scan_owner(root, part, true)
 }
 
+struct OwnerScan {
+    owner: Option<Meeting>,
+    can_create: bool,
+}
+
 fn scan_owner(root: &Path, part: &str, require_unique: bool) -> io::Result<Option<Meeting>> {
+    scan_owner_details(root, part, require_unique).map(|scan| scan.owner)
+}
+
+fn scan_owner_details(root: &Path, part: &str, require_unique: bool) -> io::Result<OwnerScan> {
     let directory = root.join("local/meeting-parts");
     if !file_reads::directory(&directory) {
         return if directory.try_exists()? {
             Err(store_io::invalid("Unsafe meeting parts folder"))
         } else {
-            Ok(None)
+            Ok(OwnerScan {
+                owner: None,
+                can_create: true,
+            })
         };
     }
     // Ownership is read directly from disk, even inside a catalog refresh scope.
     let mut entries = std::fs::read_dir(&directory)?;
     let mut owner = None;
+    let mut count = 0;
     for entry in entries.by_ref().take(file_reads::ENTRIES_MAX) {
+        count += 1;
         let path = entry?.path();
-        if path.extension().is_some_and(|e| e == "json") {
-            let id = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            if let Some(meeting) = read_locked(&path, id)?
-                && meeting.parts.iter().any(|p| p.id == part)
-            {
-                if !require_unique {
-                    return Ok(Some(meeting));
-                }
-                if owner.replace(meeting).is_some() {
-                    return Err(store_io::invalid("Recording part has multiple owners"));
-                }
+        if !path.extension().is_some_and(|e| e == "json") {
+            continue;
+        }
+        let id = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        if !valid(id) {
+            continue;
+        }
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if file_reads::regular(&meta) => {}
+            Ok(_) => continue,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        }
+        if let Some(meeting) = read_locked(&path, id)?
+            && meeting.parts.iter().any(|p| p.id == part)
+        {
+            if !require_unique {
+                return Ok(OwnerScan {
+                    owner: Some(meeting),
+                    can_create: false,
+                });
+            }
+            if owner.replace(meeting).is_some() {
+                return Err(store_io::invalid("Recording part has multiple owners"));
             }
         }
     }
@@ -251,13 +278,14 @@ fn scan_owner(root: &Path, part: &str, require_unique: bool) -> io::Result<Optio
             "Meeting parts folder entry limit exceeded",
         ));
     }
-    Ok(owner)
+    let can_create = count + 2 <= file_reads::ENTRIES_MAX;
+    Ok(OwnerScan { owner, can_create })
 }
 
-fn with_part_owner<T>(
+fn with_part_owner_scan<T>(
     root: &Path,
     part: &str,
-    write: impl FnOnce(Option<Meeting>) -> io::Result<T>,
+    write: impl FnOnce(OwnerScan) -> io::Result<T>,
 ) -> io::Result<T> {
     path(root, part)?;
     let lock = root
@@ -267,7 +295,15 @@ fn with_part_owner<T>(
     // Undo takes the exclusive recycle claim for each part before restoring its record.
     let _recycle =
         super::meeting_delete::claim_write(root, part)?.ok_or(io::ErrorKind::NotFound)?;
-    write(owner(root, part)?)
+    write(scan_owner_details(root, part, true)?)
+}
+
+fn with_part_owner<T>(
+    root: &Path,
+    part: &str,
+    write: impl FnOnce(Option<Meeting>) -> io::Result<T>,
+) -> io::Result<T> {
+    with_part_owner_scan(root, part, |scan| write(scan.owner))
 }
 pub enum Draft {
     Empty,
@@ -682,9 +718,14 @@ impl Meeting {
         started_ms: i64,
         external_start: Option<i64>,
     ) -> io::Result<Option<Self>> {
-        let meeting = with_part_owner(root, id, |owner| {
-            if owner.is_some() {
-                return Ok(owner);
+        let meeting = with_part_owner_scan(root, id, |scan| {
+            if scan.owner.is_some() {
+                return Ok(scan.owner);
+            }
+            if !scan.can_create {
+                return Err(store_io::invalid(
+                    "Meeting parts folder entry limit exceeded",
+                ));
             }
             if let Some(at) = external_start
                 && pending_at(root, at)?.next().is_some()
@@ -880,7 +921,7 @@ impl Meeting {
         let Some(since) = self.pending_start_ms else {
             return Ok(false);
         };
-        let Ok(Some(candidate)) = adoption_candidate(hex, since, &self.parts) else {
+        let Ok(Some(candidate)) = adoption_candidate(root, hex, since, &self.parts) else {
             return Ok(false);
         };
         if active && wire.is_none() {
@@ -909,7 +950,7 @@ impl Meeting {
         let Some(since) = self.pending_start_ms else {
             return Some("no pending start".to_owned());
         };
-        let (id, at, manifest) = match adoption_candidate(hex, since, &self.parts) {
+        let (id, at, manifest) = match adoption_candidate(root, hex, since, &self.parts) {
             Err(error) => {
                 return Some(format!("adoption scan rejected the manifests: {error}"));
             }
@@ -1059,7 +1100,7 @@ impl Meeting {
         let Some(since) = self.pending_start_ms else {
             return Ok(PendingStartRecovery::Waiting);
         };
-        Ok(match adoption_candidate(hex, since, &self.parts) {
+        Ok(match adoption_candidate(root, hex, since, &self.parts) {
             Ok(Some(candidate)) => {
                 if self.adopt_candidate(root, None, false, candidate)? {
                     PendingStartRecovery::Adopted
@@ -1241,6 +1282,7 @@ fn window_manifests(
 }
 
 fn adoption_candidate(
+    root: &Path,
     hex: &Path,
     since: i64,
     owned: &[Part],
@@ -1249,9 +1291,17 @@ fn adoption_candidate(
     match found.len() {
         0 => Ok(None),
         1 => Ok(found.pop()),
-        _ => Err(store_io::invalid(
-            "Could not identify the resumed recording",
-        )),
+        _ => {
+            let held = held_ids(root)?;
+            found.retain(|(id, _, _)| !held.contains(id));
+            if found.len() == 1 {
+                Ok(found.pop())
+            } else {
+                Err(store_io::invalid(
+                    "Could not identify the resumed recording",
+                ))
+            }
+        }
     }
 }
 

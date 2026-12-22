@@ -1412,6 +1412,26 @@ fn scan_in_filtered(
     (meetings, errors)
 }
 
+/// Loads one located folder with the scan's saved/pending rules and source-device labels.
+pub(super) fn load_scanned(
+    state: &Path,
+    folder: &Path,
+    pending: bool,
+    device: Option<&str>,
+) -> Option<Meeting> {
+    let (meeting, _, _) = load_scan_folder(state, folder, pending, false);
+    let mut meeting = meeting?;
+    let own = own_source_device(state);
+    if let Some(device) = device {
+        let markers = super::graph_version::marker_names(state).unwrap_or_default();
+        meeting.device = Some(device.into());
+        meeting.source_device_id = peer_source_device(device, own.as_deref(), &markers);
+    } else {
+        meeting.source_device_id = own;
+    }
+    Some(meeting)
+}
+
 fn scan_pending(
     folder: &Path,
     joined: Option<(&super::meeting_parts::Meeting, &Path, &Path)>,

@@ -613,7 +613,6 @@ fn narrative(
         (None, banner.map(|banner| banner.element))
     };
     body = body.children(top_banner.map(|banner| banner.mb(crate::ui::kit::tokens::Space::X16)));
-    body = body.children(crate::ui::live::recording_note(s, p));
     if let Some(partial) = super::partial::shown(s, m) {
         body = body.child(
             roles::META
@@ -1056,11 +1055,10 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
                 .filter(|t| {
                     let side = t.owner.as_ref().and_then(|owner| {
                         s.people
-                            .prefs
-                            .people_sides
-                            .get(&core::people::key(&s.tasks.teams.owner_name(owner)))
+                            .affiliations
+                            .manual_side(owner, &s.tasks.teams, &s.people.prefs)
                     });
-                    (side == Some(&Side::External)) == external
+                    (side == Some(Side::External)) == external
                 })
                 .collect();
             (external, name, group)
@@ -1436,7 +1434,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let rail_visible = wide && rail_content(s, m).has_content();
     let notes = if strip {
         let extra = frame.strip_extra();
-        let width = frame.strip_body_w();
+        let width = frame.strip_body_w(rail_visible);
         let notes_w = frame.strip_notes_w();
         body = body
             .w(width)
@@ -1616,13 +1614,16 @@ mod tests {
             for sidebar in [true, false] {
                 rt.set_viewport((width, 900.0), 1.0);
                 let context = format!("{width}, sidebar {sidebar}");
-                let mut reference: Option<([f32; 4], [f32; 4], [f32; 4])> = None;
+                let mut with_rail_ref: Option<([f32; 4], [f32; 4], [f32; 4])> = None;
+                let mut centered_ref: Option<([f32; 4], [f32; 4], [f32; 4])> = None;
                 let check =
                     |rt: &Runtime<State>,
+                     pane_key: &str,
                      back: &str,
                      title: &str,
                      body: &str,
                      name: &str,
+                     centered: bool,
                      reference: &mut Option<([f32; 4], [f32; 4], [f32; 4])>| {
                         let body = element(rt, body);
                         let [left, _, right, _] = body.inset;
@@ -1632,6 +1633,23 @@ mod tests {
                             element(rt, title).rect,
                             [x + left, y, w - left - right, h],
                         );
+                        if centered && w - left - right >= 639.5 {
+                            let pane = element(rt, pane_key).rect;
+                            let pane_center = pane[0] + pane[2] / 2.0;
+                            let body_center = rects.2[0] + rects.2[2] / 2.0;
+                            assert!(
+                                close(body_center, pane_center),
+                                "{context}, {name}: body center {body_center} != pane center {pane_center}"
+                            );
+                        }
+                        if rt.find("ask-bar-row").is_some() && w - left - right >= 639.5 {
+                            let ask_row = element(rt, "ask-bar-row").rect;
+                            assert!(
+                                close(ask_row[0], rects.2[0]) && close(ask_row[2], rects.2[2]),
+                                "{context}, {name}: ask_row {ask_row:?} != body {:?}",
+                                rects.2
+                            );
+                        }
                         match reference {
                             None => *reference = Some(rects),
                             Some((want_back, want_title, want_body)) => {
@@ -1656,7 +1674,7 @@ mod tests {
                             }
                         }
                     };
-                for id in [&with_rail, &without_rail] {
+                for (id, has_rail) in [(&with_rail, true), (&without_rail, false)] {
                     rt.update(|s, _| {
                         s.sidebar_open.set(sidebar);
                         s.sidebar_sized.set(true);
@@ -1668,13 +1686,24 @@ mod tests {
                         s.load_saved();
                     });
                     settle_reading(&mut rt);
+                    let target = if has_rail {
+                        &mut with_rail_ref
+                    } else {
+                        &mut centered_ref
+                    };
                     check(
                         &rt,
+                        "meeting-pane",
                         "meeting-back",
                         "meeting-title",
                         "summary-top",
-                        "saved",
-                        &mut reference,
+                        if has_rail {
+                            "saved rail"
+                        } else {
+                            "saved no rail"
+                        },
+                        !has_rail,
+                        target,
                     );
                 }
                 rt.update(|s, _| {
@@ -1687,11 +1716,13 @@ mod tests {
                 settle_reading(&mut rt);
                 check(
                     &rt,
+                    "meeting-pane",
                     "meeting-back",
                     "meeting-title",
                     "summary-top",
                     "saved writing",
-                    &mut reference,
+                    false,
+                    &mut with_rail_ref,
                 );
                 rt.update(|s, _| s.ai_notes.jobs.clear());
                 for (name, phase) in [
@@ -1713,11 +1744,13 @@ mod tests {
                     settle_reading(&mut rt);
                     check(
                         &rt,
+                        "live-pane",
                         "live-back",
                         "live-title",
                         "live-editing",
                         name,
-                        &mut reference,
+                        true,
+                        &mut centered_ref,
                     );
                 }
                 for (name, status) in [
@@ -1736,11 +1769,13 @@ mod tests {
                     settle_reading(&mut rt);
                     check(
                         &rt,
+                        "live-pane",
                         "live-back",
                         "live-title",
                         "live-making",
                         name,
-                        &mut reference,
+                        true,
+                        &mut centered_ref,
                     );
                 }
                 rt.update(|s, _| {
@@ -2196,6 +2231,60 @@ mod tests {
             element(&rt, "meeting-notes-state-text").text.as_deref(),
             Some("Notes are ready")
         );
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn meeting_task_groups_use_knowledge_base_alias_manual_side() {
+        if reading_test_in_parent("meeting_task_groups_use_knowledge_base_alias_manual_side") {
+            return;
+        }
+        let id = header_fixture(152, false, false, None);
+        let summary = serde_json::json!({
+            "title": "Alias side sync",
+            "todo": [{"id": "t1", "owner": "Avery R", "task": "Send draft"}],
+        });
+        std::fs::write(
+            core::meetings_dir().join(&id).join("english-summary.json"),
+            summary.to_string(),
+        )
+        .unwrap();
+        let mut rt = header_list(HEADER_VIEWPORTS[0], false, &[&id], None);
+        rt.update(|s, _| {
+            s.tasks.teams = core::Teams::default();
+            s.people.affiliations = core::people::Affiliations::with_roster(
+                &s.config,
+                "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R |",
+            );
+            s.people.prefs.people_sides.clear();
+        });
+        press_visible(&mut rt, &format!("meeting-{id}"));
+        press_visible(&mut rt, "notes-inspector-open");
+        let inside = |rt: &Runtime<State>, key: &str| -> Vec<String> {
+            let root = element(rt, key).path;
+            rt.elements()
+                .into_iter()
+                .filter(|e| e.path.starts_with(&format!("{root}/")))
+                .filter_map(|e| e.text)
+                .collect()
+        };
+        assert_eq!(inside(&rt, "meeting-task-count")[..2], ["Tasks", "1"]);
+        assert!(rt.find("meeting-external-task-count").is_none());
+        assert!(rt.find("meeting-ours-task-count").is_none());
+
+        rt.update(|s, _| {
+            s.people
+                .prefs
+                .people_sides
+                .insert(core::people::key("Avery Reed"), Side::External);
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(
+            inside(&rt, "meeting-external-task-count"),
+            ["They will", "1"]
+        );
+        assert!(rt.find("meeting-ours-task-count").is_none());
         isolated_process::acknowledge_pass();
     }
 
@@ -2972,12 +3061,7 @@ mod tests {
             assert!(notes.inert && !notes.focusable && notes.opacity == 0.0);
             assert_eq!(notes.rect[2..], viewport[2..]);
             section_absent(&rt, "sec-context");
-            let hint = element(&rt, "transcript-ask-hint");
-            assert!(hint.visible[3] > 0.0);
-            assert_eq!(
-                hint.text.as_deref(),
-                Some("To search this transcript, ask below.")
-            );
+            section_absent(&rt, "transcript-ask-hint");
             press_visible(&mut rt, "meeting-transcript");
             assert_eq!(rt.state.meeting_tab, Tab::Transcript);
         }
@@ -4524,12 +4608,11 @@ mod tests {
         assert_eq!(rt.state.meeting_tab, Tab::Transcript);
         assert!(!rt.state.meeting_ui.time_open);
         assert_eq!(rt.state.highlight, Some(27));
-        let hint = element(&rt, "transcript-ask-hint").rect;
+        section_absent(&rt, "transcript-ask-hint");
         let language = element(&rt, "transcript-language-view");
         let time = element(&rt, "transcript-time-toggle");
         for control in [&language, &time] {
             assert_eq!(control.visible, control.rect);
-            assert!(control.rect[1] >= hint[1] + hint[3]);
         }
         assert!(language.rect[0] + language.rect[2] <= time.rect[0]);
         let scroll = element(&rt, "transcript-scroll").rect;

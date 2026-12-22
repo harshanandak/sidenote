@@ -17,7 +17,8 @@ use super::{
 };
 use regex::{Captures, Regex};
 use rune::{
-    Align, Anim, El, Key, KeyEvent, Shadow, Side, Spring, SpringPair, Transition, Tx, col, el, row,
+    Align, Anim, El, Key, KeyEvent, Shadow, Side, Spring, SpringPair, Transition, Tx, col,
+    col_reverse, el, row,
 };
 use rune_kit::{Kit, Markdown, MarkdownStyle, TextInput};
 use rune_motion::tokens::{CSS_ENTER, SNAP, pair};
@@ -933,6 +934,42 @@ fn ask_menu_row(name: impl Into<String>, p: Palette, detail: Option<&str>) -> El
     ask_menu_focus(menu_row(name, p, detail, None, None), p)
 }
 
+/// Model row in Ask options: keeps the detail on one truncated line so long ids never
+/// wrap past the row's 42 px height, while exposing the full id to assistive tech and tooltips.
+fn ask_model_row(name: impl Into<String>, p: Palette, detail: &str) -> El {
+    use crate::ui::kit::tokens::{Radius, Size, Space};
+    let name = name.into();
+    let text = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(Space::X0)
+        .gap(Space::X1)
+        .a11y_hidden()
+        .child(roles::NAV.line(name.clone(), p.ink).key("label"))
+        .child(
+            roles::META
+                .line(detail, p.faint)
+                .key("description")
+                .help_when_truncated(detail),
+        );
+    let entry = row()
+        .role("menuitem")
+        .label(name)
+        .description(detail)
+        .radius(Radius::MENU_ITEM)
+        .px(Space::X10)
+        .py(Space::X5)
+        .gap(Space::X9)
+        .min_h(Size::ROW)
+        .min_w(Space::X0)
+        .items_center()
+        .focusable(true)
+        .no_focus_ring()
+        .cursor(rune::Cursor::Pointer)
+        .child(text);
+    ask_menu_focus(entry, p).focus_highlight(p.chip)
+}
+
 fn ask_menu_focus(row: El, p: Palette) -> El {
     row.focus_fill(p.sel).focus_ring(2.0, -2.0, p.accent)
 }
@@ -1143,7 +1180,7 @@ fn options_choices(s: &State, p: Palette, shown: usize) -> AskMenu {
                     .autofocus()
                     .on_press(open(Scope, scope_item)),
             );
-            let model = ask_menu_row("Model", p, Some(&picker_label(s)))
+            let model = ask_model_row("Model", p, &picker_label(s))
                 .key("ask-options-model")
                 .h(42.0);
             let connected = s.ask_settings.connection.settings.enabled;
@@ -1425,6 +1462,7 @@ fn options_button(s: &State, k: &Kit, p: Palette, icon_only: bool, layer: &mut V
     .radius(16.0)
     .hover(p.button_hover)
     .preserve_focus_on_press(true)
+    .tab_always(true)
     .expanded(s.ask_settings.scope_open)
     .focus_ring(1.0, 0.0, p.line)
     .hover_group_shared("help-hint-model")
@@ -2493,15 +2531,14 @@ fn overlay_at(
         .motion(motion.card)
         .child(chips);
     let wrap = if capsule_outside {
-        col()
+        col_reverse()
             .key("ask-wrap")
             .px(layer_pad)
             .pb(layer_bottom_pad)
             .radius(wrap_radius)
             .motion(motion.card)
-            .child(top_slot)
     } else {
-        col()
+        col_reverse()
             .key("ask-wrap")
             .w_full()
             .max_w(ask_width + 2.0 * layer_pad)
@@ -2510,7 +2547,6 @@ fn overlay_at(
             .pb(layer_bottom_pad)
             .radius(wrap_radius)
             .motion(motion.card)
-            .child(top_slot)
     };
     let pill = col()
         .key("ask-pill")
@@ -2566,7 +2602,7 @@ fn overlay_at(
         let wrap = wrap.box_shadow(crate::ui::kit::tokens::Elevation::edge_fade(p.bg));
         let bar = with_capsule(
             capsule_lead,
-            wrap.child(pill),
+            wrap.child(pill).child(top_slot),
             capsule_outside,
             ask_width + 2.0 * layer_pad,
             (layer_pad, layer_bottom_pad),
@@ -2602,16 +2638,6 @@ fn overlay_at(
             submit(s, &q, tx);
         })
         .on_key(|s: &mut State, e: &KeyEvent, tx: &mut Tx| {
-            if e.key == Key::Tab && e.mods == rune::Mods::default() {
-                if card_open(s) || s.on_live() {
-                    tx.focus(OPTIONS_KEY, true);
-                } else if !s.question.text.trim().is_empty() && !s.asks.contains_key(&s.ask_key()) {
-                    tx.focus("ask-send", true);
-                } else {
-                    return false;
-                }
-                return true;
-            }
             if e.key != Key::Escape {
                 return false;
             }
@@ -2665,7 +2691,8 @@ fn overlay_at(
         .shadow(y, blur, p.shadow)
         .box_shadow(crate::ui::kit::tokens::Elevation::edge_fade(p.bg))
         .on_press(|_: &mut State, tx: &mut rune::Tx| tx.focus("ask-input", false))
-        .child(pill);
+        .child(pill)
+        .child(top_slot);
     let bar = with_capsule(
         capsule_lead,
         wrap,
@@ -2819,6 +2846,219 @@ mod meeting_agent_tests {
         run.starting_codex = false;
         run.turn_started = true;
         assert!(status(&run).0.starts_with("Thinking,"));
+    }
+
+    #[test]
+    fn ask_tab_order_visits_more_prompts_and_history_and_reverses() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        let runners: Vec<core::Runner> =
+            serde_json::from_str(include_str!("../../default-runners.json")).unwrap();
+        state.runner_found = runners.iter().map(|r| r.name.clone()).collect();
+        state.runners = runners;
+        state.ask_open = true;
+        state.thread_hidden = true;
+        state.question = rune::TextEdit::new("");
+        state.question.focused = true;
+        state.saved.messages.push(core::Message {
+            role: "user".into(),
+            text: "hi".into(),
+            ..Default::default()
+        });
+        let mut runtime = rune::Runtime::new(
+            state,
+            |s: &State, _| {
+                let p = super::super::theme::palette(true);
+                col()
+                    .child(
+                        el().key("before-ask")
+                            .role("button")
+                            .label("Before")
+                            .size(80.0, 24.0)
+                            .focusable(true),
+                    )
+                    .child(overlay(
+                        s,
+                        &super::super::theme::kit(&p),
+                        p,
+                        None,
+                        &mut Vec::new(),
+                    ))
+                    .child(
+                        el().key("after-ask")
+                            .role("button")
+                            .label("After")
+                            .size(80.0, 24.0)
+                            .focusable(true),
+                    )
+            },
+            (1280.0, 900.0),
+            rune::Env::default(),
+        );
+        runtime.frame(0.0);
+        let elements = runtime.elements();
+        let chip_row = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("ask-chip-row"))
+            .unwrap();
+        let pill = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("ask-pill"))
+            .unwrap();
+        assert!(
+            chip_row.rect[1] + chip_row.rect[3] <= pill.rect[1] + 0.5,
+            "prompt row must sit above pill: chip_row={:?} pill={:?}",
+            chip_row.rect,
+            pill.rect
+        );
+
+        let focused_key = |rt: &rune::Runtime<State>| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.focused)
+                .and_then(|e| e.key)
+        };
+        let shift_tab = KeyEvent {
+            key: Key::Tab,
+            mods: rune::Mods {
+                shift: true,
+                ..rune::Mods::default()
+            },
+        };
+        let tab = KeyEvent {
+            key: Key::Tab,
+            mods: rune::Mods::default(),
+        };
+
+        runtime.update(|_, tx| tx.focus("before-ask", true));
+        runtime.frame(0.0);
+        let mut forward = vec!["before-ask".to_owned()];
+        for _ in 0..12 {
+            runtime.key(tab.clone());
+            runtime.frame(0.0);
+            let key =
+                focused_key(&runtime).unwrap_or_else(|| panic!("focus dropped after {forward:?}"));
+            let done = key == "after-ask";
+            forward.push(key);
+            if done {
+                break;
+            }
+        }
+        assert_eq!(
+            forward.last().map(String::as_str),
+            Some("after-ask"),
+            "Tab from History must reach next control: {forward:?}"
+        );
+        let pos = |target: &str| {
+            forward
+                .iter()
+                .position(|k| k == target)
+                .unwrap_or_else(|| panic!("forward Tab skipped {target}: {forward:?}"))
+        };
+        let toggle_pos = pos("ask-toggle");
+        let clear_pos = pos("ask-clear");
+        let input_pos = pos("input");
+        let options_pos = pos("ask-options");
+        let more_pos = pos("ask-more-prompts");
+        let hist_pos = pos("ask-history");
+        assert!(
+            toggle_pos < clear_pos
+                && clear_pos < input_pos
+                && input_pos < options_pos
+                && options_pos < more_pos
+                && more_pos < hist_pos,
+            "Tab order violated: {forward:?}"
+        );
+
+        let mut backward = vec!["after-ask".to_owned()];
+        for _ in 0..12 {
+            runtime.key(shift_tab.clone());
+            runtime.frame(0.0);
+            let key = focused_key(&runtime)
+                .unwrap_or_else(|| panic!("focus dropped while reversing after {backward:?}"));
+            let done = key == "before-ask";
+            backward.push(key);
+            if done {
+                break;
+            }
+        }
+        backward.reverse();
+        assert_eq!(
+            backward, forward,
+            "Shift+Tab must be exact reverse of forward Tab"
+        );
+    }
+
+    #[test]
+    fn ask_options_model_row_truncates_256_byte_id_to_one_line() {
+        let model_id = format!("provider/{}", "m".repeat(247));
+        assert_eq!(model_id.len(), 256);
+        let text_system = rune::text::TextSystem::new(
+            super::super::theme::fonts(),
+            (super::super::theme::SANS, "Inter"),
+        );
+        let mut runtime = rune::Runtime::with_text(
+            model_id.clone(),
+            |id: &String, _| {
+                let p = super::super::theme::palette(false);
+                col().child(
+                    col().key("model-menu").w(200.0).child(
+                        ask_model_row("Model", p, id)
+                            .key("ask-options-model")
+                            .h(42.0),
+                    ),
+                )
+            },
+            (240.0, 200.0),
+            rune::Env::default(),
+            text_system,
+        );
+        runtime.frame(0.0);
+        let elements = runtime.elements();
+        let menu = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("model-menu"))
+            .unwrap();
+        let row = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("ask-options-model"))
+            .unwrap();
+        let desc = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("description"))
+            .unwrap();
+        assert_eq!(row.label.as_deref(), Some("Model"));
+        assert_eq!(row.description.as_deref(), Some(model_id.as_str()));
+        assert_eq!(desc.help.as_deref(), Some(model_id.as_str()));
+        assert_eq!(
+            menu.rect[2], 200.0,
+            "menu container widened beyond 200 px: {:?}",
+            menu.rect
+        );
+        assert!(
+            row.rect[2] <= menu.rect[2] + 0.5,
+            "row overflowed width: row={:?} menu={:?}",
+            row.rect,
+            menu.rect
+        );
+        assert_eq!(row.rect[3], 42.0, "row height changed: {:?}", row.rect);
+        assert!(
+            desc.rect[3] <= 18.0,
+            "long model id wrapped past one line: {:?}",
+            desc.rect
+        );
+        assert!(
+            desc.rect[0] + desc.rect[2] <= row.rect[0] + row.rect[2] + 0.5,
+            "description overflowed row horizontally: desc={:?} row={:?}",
+            desc.rect,
+            row.rect
+        );
+        assert!(
+            desc.rect[1] + desc.rect[3] <= row.rect[1] + row.rect[3] + 0.5,
+            "description overflowed row vertically: desc={:?} row={:?}",
+            desc.rect,
+            row.rect
+        );
     }
 }
 

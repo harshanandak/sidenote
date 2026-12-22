@@ -172,6 +172,98 @@ fn transcript_slice_is_scoped_fail_closed() {
     assert_eq!(agent_tools::transcript_slice_loads() - before, 1);
 }
 
+#[test]
+fn scoped_get_meeting_loads_one_meeting_and_matches_the_catalog_result() {
+    let _tmp = fixture();
+    let access = Access::scoped(ToolScope::Project(sidenote::core::areas::project_id(
+        "Launch",
+    )));
+    let args = json!({"id":"100-1"});
+    let parts = sidenote::core::state_dir().join("local/meeting-parts/100-1.json");
+    write(&parts, "{");
+    let cataloged = call_json("get_meeting", args.clone(), &access).unwrap();
+    fs::remove_file(&parts).unwrap();
+    let meetings_before = agent_tools::get_meeting_loads();
+    let catalogs_before = agent_tools::catalog_loads();
+    let direct = call_json("get_meeting", args, &access).unwrap();
+    assert_eq!(agent_tools::get_meeting_loads() - meetings_before, 1);
+    assert_eq!(agent_tools::catalog_loads() - catalogs_before, 0);
+    assert_eq!(direct, cataloged);
+}
+
+#[test]
+fn scoped_get_meeting_out_of_scope_and_unknown_ids_are_indistinguishable() {
+    let _tmp = fixture();
+    let access = Access::scoped(ToolScope::Project(sidenote::core::areas::project_id(
+        "Launch",
+    )));
+    let missing = "Meeting not found. Use search_meetings or list_meetings to obtain an id.";
+    for id in ["200-1", "missing"] {
+        let error = call_json("get_meeting", json!({"id":id}), &access).unwrap_err();
+        assert_eq!(error, missing);
+    }
+}
+
+#[test]
+fn scoped_get_meeting_deleted_meeting_keeps_not_found_and_scope_errors() {
+    let _tmp = fixture();
+    write(
+        &sidenote::core::state_dir().join("local/deleted-meeting-ids.json"),
+        r#"{"100-1":"test"}"#,
+    );
+    let other = Access::scoped(ToolScope::Meeting("200-1".into()));
+    let missing = "Meeting not found. Use search_meetings or list_meetings to obtain an id.";
+    for id in ["100-1", "missing"] {
+        let error = call_json("get_meeting", json!({"id":id}), &other).unwrap_err();
+        assert_eq!(error, missing);
+    }
+    let own = Access::scoped(ToolScope::Meeting("100-1".into()));
+    let error = call_json("get_meeting", json!({"id":"100-1"}), &own).unwrap_err();
+    assert_eq!(error, "That scope could not be found.");
+}
+
+#[test]
+fn scoped_get_meeting_merged_meeting_keeps_the_catalog_result() {
+    let _tmp = fixture();
+    let state = sidenote::core::state_dir();
+    let folder = state.join("local/meeting-inputs/300-1");
+    meeting(&folder, "Split", "split", None);
+    write(&state.join("local/meeting-parts/300-1.json"),&json!({"id":"300-1","parts":[{"id":"100-1","started_ms":1767225600000_i64,"duration_ms":180000}]}).to_string());
+    let access = Access::scoped(ToolScope::Meeting("300-1".into()));
+    let meetings_before = agent_tools::get_meeting_loads();
+    let catalogs_before = agent_tools::catalog_loads();
+    let result = call_json("get_meeting", json!({"id":"300-1"}), &access).unwrap();
+    assert_eq!(data(&result)["id"], "300-1");
+    assert_eq!(data(&result)["summary"]["title"], "Split");
+    assert_eq!(agent_tools::get_meeting_loads() - meetings_before, 0);
+    assert_eq!(agent_tools::catalog_loads() - catalogs_before, 1);
+}
+
+#[test]
+fn scoped_get_meeting_peer_meeting_loads_it_with_peer_metadata() {
+    let _tmp = fixture();
+    meeting(
+        &sidenote::core::peers_dir().join("peer-device/400-1"),
+        "Peer review",
+        "CANARY_PEER",
+        None,
+    );
+    let access = Access::scoped(ToolScope::Meeting("400-1".into()));
+    let args = json!({"id":"400-1"});
+    let parts = sidenote::core::state_dir().join("local/meeting-parts/400-1.json");
+    write(&parts, "{");
+    let cataloged = call_json("get_meeting", args.clone(), &access).unwrap();
+    fs::remove_file(&parts).unwrap();
+    let meetings_before = agent_tools::get_meeting_loads();
+    let catalogs_before = agent_tools::catalog_loads();
+    let result = call_json("get_meeting", args, &access).unwrap();
+    assert_eq!(data(&result)["metadata"]["peer"], true);
+    assert_eq!(data(&result)["metadata"]["device"], "peer-device");
+    assert_eq!(agent_tools::get_meeting_loads() - meetings_before, 1);
+    assert_eq!(agent_tools::catalog_loads() - catalogs_before, 0);
+    assert_eq!(result, cataloged);
+}
+
 /// Bare meeting ids fetch as meetings.
 #[test]
 fn search_and_fetch_roundtrip_across_kinds() {

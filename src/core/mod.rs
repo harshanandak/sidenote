@@ -65,6 +65,7 @@ pub mod project_merge;
 pub mod project_meta;
 pub mod prompt_library;
 pub mod settle;
+pub mod short_answers;
 #[cfg(target_os = "linux")]
 pub mod speech_jobs;
 #[cfg(target_os = "linux")]
