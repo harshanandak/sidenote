@@ -64,6 +64,8 @@ pub struct Palette {
     pub segment_on: Color,
     /// The text-field edge. Light is the strong border; dark clears the card and chip fills.
     pub field_line: Color,
+    /// Stable per-person inks for transcript avatars and speaker names.
+    pub people: [Color; 6],
 }
 
 impl Palette {
@@ -150,7 +152,10 @@ pub(super) fn palette_epoch(p: &Palette) -> u64 {
         p.button_primary_pressed,
         p.segment_on,
         p.field_line,
-    ] {
+    ]
+    .into_iter()
+    .chain(p.people)
+    {
         for part in [color.r, color.g, color.b, color.a] {
             hash.value(u64::from(part.to_bits()));
         }
@@ -212,6 +217,7 @@ struct MeaningTokens {
     scrim: Color,
     segment_on: Color,
     field_line: Color,
+    people: [Color; 6],
 }
 
 /// The dark selected-segment fill: lighter than every preset's chip track.
@@ -280,8 +286,16 @@ mod classic {
     const GREY_900_1F: &str = "#1e1e1c1f";
     const GREY_900_73: &str = "#1e1e1c73";
 
+    const PERSON_LIGHT: [&str; 6] = [
+        "#4f661f", "#8a5600", "#1e6285", "#823e68", "#166b5e", "#874a34",
+    ];
+    const PERSON_DARK: [&str; 6] = [
+        "#a7c85e", "#e2a94c", "#70b6dc", "#d993be", "#66c2b0", "#e09a7d",
+    ];
+
     pub(super) fn meaning(dark: bool) -> MeaningTokens {
         let pick = |light, night| hex(if dark { night } else { light });
+        let people = if dark { PERSON_DARK } else { PERSON_LIGHT }.map(hex);
         let accent = pick(CORAL_700, CORAL_400);
         let positive = pick(GREEN_700, GREEN_400);
         let page = SurfaceTokens {
@@ -331,6 +345,7 @@ mod classic {
             scrim: pick(GREY_900_73, BLACK_B3),
             segment_on: pick(GREY_0, super::SEGMENT_ON_DARK),
             field_line: pick(GREY_200, super::FIELD_LINE_DARK),
+            people,
         }
     }
 }
@@ -727,6 +742,7 @@ fn component_palette(tokens: &MeaningTokens) -> Palette {
         button_primary_pressed: tokens.accent_pressed_overlay,
         segment_on: tokens.segment_on,
         field_line: tokens.field_line,
+        people: tokens.people,
     }
 }
 
@@ -1758,6 +1774,29 @@ mod type_and_contrast_tests {
         for ink in [p.ink, p.body, p.soft, p.faint] {
             assert!(ink.luminance() >= floor);
             assert_ne!(ink.luminance(), old);
+        }
+    }
+
+    /// Every person ink reads at 4.5:1 or better on the page and avatar chip fills
+    /// in Classic and every built-in preset, in both light and dark modes.
+    #[test]
+    fn person_inks_keep_four_and_a_half_to_one_in_every_theme() {
+        for dark in [false, true] {
+            let mut palettes = vec![("Classic", classic_palette(dark))];
+            for (name, ctor) in PRESETS {
+                palettes.push((name, component_palette(&ctor(dark))));
+            }
+            for (name, p) in palettes {
+                for (i, ink) in p.people.into_iter().enumerate() {
+                    for (fill_name, fill) in [("bg", p.bg), ("chip", p.chip)] {
+                        let contrast = ratio(ink, fill);
+                        assert!(
+                            contrast >= 4.5,
+                            "{name} dark={dark} person[{i}] on {fill_name} is {contrast:.2}:1"
+                        );
+                    }
+                }
+            }
         }
     }
 }
