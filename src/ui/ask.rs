@@ -1330,7 +1330,8 @@ fn slash_matches(s: &State) -> Vec<&'static str> {
 }
 
 fn slash_menu_open(s: &State) -> bool {
-    slash_query(&s.question.text).is_some()
+    s.question.focused
+        && slash_query(&s.question.text).is_some()
         && !s.ask_scroll.slash_dismissed.get()
         && !no_agent(s, s.asks.contains_key(&s.ask_key()))
         && !s.runner_open
@@ -1388,9 +1389,7 @@ fn mount_slash_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) {
                 .preserve_focus_on_press(true)
                 .focusable(false)
                 .on_press(move |s: &mut State, tx: &mut Tx| {
-                    s.question.text.clear();
-                    s.ask_scroll.slash_dismissed.set(false);
-                    s.ask_scroll.slash_index.set(0);
+                    s.question.clear();
                     submit(s, prompt, tx);
                 }),
             );
@@ -1418,9 +1417,7 @@ fn mount_slash_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) {
         .preserve_focus_on_press(true)
         .focusable(false)
         .on_press(|s: &mut State, tx: &mut Tx| {
-            s.question.text.clear();
-            s.ask_scroll.slash_dismissed.set(false);
-            s.ask_scroll.slash_index.set(0);
+            s.question.clear();
             open_prompt_library(s, tx);
         }),
     );
@@ -2681,6 +2678,7 @@ fn overlay_at(
                     matches.len() + 1
                 };
                 match e.key {
+                    _ if e.mods != rune::Mods::default() => {}
                     Key::Down if !matches.is_empty() => {
                         let next = (s.ask_scroll.slash_index.get() + 1).min(total - 1);
                         s.ask_scroll.slash_index.set(next);
@@ -2693,9 +2691,7 @@ fn overlay_at(
                     }
                     Key::Enter if !matches.is_empty() => {
                         let selected = s.ask_scroll.slash_index.get().min(total - 1);
-                        s.question.text.clear();
-                        s.ask_scroll.slash_dismissed.set(false);
-                        s.ask_scroll.slash_index.set(0);
+                        s.question.clear();
                         if selected < matches.len() {
                             submit(s, matches[selected], tx);
                         } else {
