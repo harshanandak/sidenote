@@ -521,6 +521,8 @@ pub struct State {
     pub notes_inspector: Option<String>,
     pub meetings_view: list::MeetingsView,
     pub meetings_facet: list::MeetingsFacet,
+    pub notes_filter: list::NotesFilter,
+    pub notes_filter_people: Vec<(String, String)>,
     pub nav: nav::NavCache,
     pub areas: area::AreaUi,
     pub ai_notes: ai_notes::AiNotes,
@@ -1040,6 +1042,8 @@ impl State {
             notes_inspector: None,
             meetings_view: list::MeetingsView::default(),
             meetings_facet: list::MeetingsFacet::default(),
+            notes_filter: list::NotesFilter::default(),
+            notes_filter_people: Vec::new(),
             nav: nav::NavCache::default(),
             areas: area::AreaUi::default(),
             ai_notes: ai_notes::AiNotes::default(),
@@ -1239,9 +1243,84 @@ impl State {
         self.meetings.len() + annotations
     }
 
+    pub(super) fn rebuild_notes_filter_people(&mut self) {
+        let mut by_key: std::collections::BTreeMap<String, String> =
+            std::collections::BTreeMap::new();
+        for m in &self.meetings {
+            for raw in &m.summary.people {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let canonical = self
+                    .people
+                    .affiliations
+                    .owner_name(trimmed, &self.tasks.teams);
+                let k = core::people::key(&canonical);
+                if !k.is_empty() {
+                    by_key.entry(k).or_insert(canonical);
+                }
+            }
+        }
+        let mut people: Vec<(String, String)> = by_key.into_iter().collect();
+        people.sort_by(|a, b| {
+            a.1.to_lowercase()
+                .cmp(&b.1.to_lowercase())
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        self.notes_filter_people = people;
+    }
+
+    pub(super) fn clear_notes_filters(&mut self) {
+        self.notes_filter.clear();
+        self.meetings_facet = list::MeetingsFacet::Any;
+        self.meetings_view = list::MeetingsView::All;
+        self.filter = nav::Filter::All;
+        self.cursor = 0;
+        self.refresh_list();
+    }
+
+    fn matches_notes_filter_meeting(&self, meeting: &Meeting, today: chrono::NaiveDate) -> bool {
+        if self.notes_filter.with_pictures {
+            return false;
+        }
+        if let Some(target_key) = self.notes_filter.person_key.as_deref() {
+            let has_person = meeting.summary.people.iter().any(|raw| {
+                let trimmed = raw.trim();
+                !trimmed.is_empty()
+                    && core::people::key(
+                        &self
+                            .people
+                            .affiliations
+                            .owner_name(trimmed, &self.tasks.teams),
+                    ) == target_key
+            });
+            if !has_person {
+                return false;
+            }
+        }
+        self.notes_filter.date.matches(meeting.started, today)
+    }
+
+    fn matches_notes_filter_annotation(
+        &self,
+        row: &core::note_catalog::NoteRow,
+        pictures: u32,
+        today: chrono::NaiveDate,
+    ) -> bool {
+        if self.notes_filter.with_pictures && pictures == 0 {
+            return false;
+        }
+        if self.notes_filter.person_key.is_some() {
+            return false;
+        }
+        self.notes_filter.date.matches(row.at, today)
+    }
+
     /// Rebuilds the grouped list from the search box.
     pub fn refresh_list(&mut self) {
         self.list_rev += 1;
+        let today = chrono::Local::now().date_naive();
         let query = self.search.text.trim().to_string();
         let query_lower = query.to_lowercase();
         let hits: HashMap<String, SearchHit> = if query.is_empty() {
@@ -1258,6 +1337,7 @@ impl State {
             .enumerate()
             .filter(|(_, m)| self.matches_filter(m))
             .filter(|(_, m)| self.matches_meetings_view(m))
+            .filter(|(_, m)| self.matches_notes_filter_meeting(m, today))
             .filter(|(_, m)| query.is_empty() || hits.contains_key(&m.id))
             .map(|(index, m)| {
                 let id = core::note_catalog::meeting_id(&m.id);
@@ -1276,6 +1356,7 @@ impl State {
         for (index, row) in self.note_catalog.rows.iter().enumerate() {
             if let Some(pictures) = self.supported_annotation_row(row)
                 && self.matches_annotation_filters(row, &query_lower)
+                && self.matches_notes_filter_annotation(row, pictures, today)
             {
                 entries.push((
                     row.at,

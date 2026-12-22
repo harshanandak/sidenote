@@ -156,19 +156,17 @@ fn list_empty_state(s: &State, p: Palette) -> El {
                 ),
             ),
         )
-    } else if s.meetings_view != MeetingsView::All || s.meetings_facet != MeetingsFacet::Any {
+    } else if s.meetings_view != MeetingsView::All
+        || s.meetings_facet != MeetingsFacet::Any
+        || s.filter != Filter::All
+        || s.notes_filter.is_active()
+    {
         (
             "No notes match this view",
             "Show all notes to see the full list.",
             Some(
-                quiet_button("Show all notes", "meetings-view-reset", p).on_press(
-                    |s: &mut State| {
-                        s.meetings_facet = MeetingsFacet::Any;
-                        s.meetings_view = MeetingsView::All;
-                        s.cursor = 0;
-                        s.refresh_list();
-                    },
-                ),
+                quiet_button("Show all notes", "meetings-view-reset", p)
+                    .on_press(|s: &mut State| s.clear_notes_filters()),
             ),
         )
     } else {
@@ -199,6 +197,54 @@ pub enum MeetingsFacet {
     Any,
     WithTasks,
     WithDecisions,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NotesDateFilter {
+    #[default]
+    AnyTime,
+    Today,
+    Last7Days,
+    Last30Days,
+}
+
+impl NotesDateFilter {
+    pub(super) fn matches(
+        self,
+        at: Option<chrono::DateTime<chrono::Local>>,
+        today: chrono::NaiveDate,
+    ) -> bool {
+        if self == Self::AnyTime {
+            return true;
+        }
+        let Some(date) = at.map(|t| t.with_timezone(&chrono::Local).date_naive()) else {
+            return false;
+        };
+        let days = (today - date).num_days();
+        match self {
+            Self::AnyTime => true,
+            Self::Today => days == 0,
+            Self::Last7Days => (0..=6).contains(&days),
+            Self::Last30Days => (0..=29).contains(&days),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NotesFilter {
+    pub person_key: Option<String>,
+    pub date: NotesDateFilter,
+    pub with_pictures: bool,
+}
+
+impl NotesFilter {
+    pub(super) fn is_active(&self) -> bool {
+        self.person_key.is_some() || self.date != NotesDateFilter::AnyTime || self.with_pictures
+    }
+
+    pub(super) fn clear(&mut self) {
+        *self = Self::default();
+    }
 }
 
 impl State {
@@ -803,6 +849,9 @@ fn meetings_version(s: &State, narrow: bool, p: Palette) -> (u64, u64, u64) {
     hash.text(s.notes_inspector.as_deref().unwrap_or_default());
     hash.value(s.meetings_view as u64);
     hash.value(s.meetings_facet as u64);
+    hash.value(s.notes_filter.date as u64);
+    hash.value(u64::from(s.notes_filter.with_pictures));
+    hash.text(s.notes_filter.person_key.as_deref().unwrap_or_default());
     for group in &s.groups {
         match group.date {
             Some(date) => {
@@ -877,6 +926,7 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     let filtered = s.filter != Filter::All
         || s.meetings_view != MeetingsView::All
         || s.meetings_facet != MeetingsFacet::Any
+        || s.notes_filter.is_active()
         || !s.search.text.trim().is_empty();
     let count = if filtered {
         format!("{shown} of {total}")
@@ -1232,11 +1282,14 @@ fn filter_button(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         super::widgets::ButtonRole::Secondary,
         p,
     );
-    if s.filter != Filter::All {
+    if s.filter != Filter::All || s.notes_filter.is_active() {
         button = button.fill(p.sel);
     }
     let trigger = menu_trigger(button, open, p, |s| {
         let same = s.more_menu.as_deref() == Some(FILTER_MENU);
+        if !same {
+            s.rebuild_notes_filter_people();
+        }
         s.more_menu = (!same).then(|| FILTER_MENU.to_string());
     });
     if open {
@@ -1244,23 +1297,99 @@ fn filter_button(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         let mut names: Vec<&String> = s.nav.project_counts.keys().filter(|_| on).collect();
         names.sort();
         let mut menu = col().child(
-            menu_row("All notes", p, None, None, None)
+            menu_row("Clear filters", p, None, None, None)
                 .key("meetings-filter-all")
                 .on_press(|s: &mut State| {
                     s.more_menu = None;
-                    s.set_filter(Filter::All);
+                    s.clear_notes_filters();
                 }),
         );
-        for name in names {
-            let name = name.as_str().to_owned();
-            menu = menu.child(
-                menu_row(name.clone(), p, None, None, None)
-                    .key(format!("meetings-filter-project-{name}"))
-                    .on_press(move |s: &mut State| {
-                        s.more_menu = None;
-                        s.set_filter(Filter::Project(name.clone()));
-                    }),
-            );
+        menu = menu.child(
+            menu_row(
+                "With pictures",
+                p,
+                None,
+                s.notes_filter.with_pictures.then_some(&super::icons::CHECK),
+                None,
+            )
+            .key("meetings-filter-with-pictures")
+            .on_press(|s: &mut State| {
+                s.more_menu = None;
+                s.notes_filter.with_pictures = !s.notes_filter.with_pictures;
+                s.cursor = 0;
+                s.refresh_list();
+            }),
+        );
+        menu = menu.child(super::widgets::menu_separator(p));
+        for (date, label, key) in [
+            (
+                NotesDateFilter::AnyTime,
+                "Any time",
+                "meetings-filter-date-any",
+            ),
+            (
+                NotesDateFilter::Today,
+                "Today",
+                "meetings-filter-date-today",
+            ),
+            (
+                NotesDateFilter::Last7Days,
+                "Last 7 days",
+                "meetings-filter-date-7d",
+            ),
+            (
+                NotesDateFilter::Last30Days,
+                "Last 30 days",
+                "meetings-filter-date-30d",
+            ),
+        ] {
+            let icon = (s.notes_filter.date == date).then_some(&super::icons::CHECK);
+            menu = menu.child(menu_row(label, p, None, icon, None).key(key).on_press(
+                move |s: &mut State| {
+                    s.more_menu = None;
+                    s.notes_filter.date = date;
+                    s.cursor = 0;
+                    s.refresh_list();
+                },
+            ));
+        }
+        if !names.is_empty() {
+            menu = menu.child(super::widgets::menu_separator(p));
+            for name in names {
+                let name = name.as_str().to_owned();
+                let icon =
+                    (s.filter == Filter::Project(name.clone())).then_some(&super::icons::CHECK);
+                menu = menu.child(
+                    menu_row(name.clone(), p, None, icon, None)
+                        .key(format!("meetings-filter-project-{name}"))
+                        .on_press(move |s: &mut State| {
+                            s.more_menu = None;
+                            s.set_filter(Filter::Project(name.clone()));
+                        }),
+                );
+            }
+        }
+        if !s.notes_filter_people.is_empty() {
+            menu = menu.child(super::widgets::menu_separator(p));
+            for (person_key, display) in &s.notes_filter_people {
+                let target = person_key.clone();
+                let icon = (s.notes_filter.person_key.as_deref() == Some(target.as_str()))
+                    .then_some(&super::icons::CHECK);
+                menu = menu.child(
+                    menu_row(display.clone(), p, None, icon, None)
+                        .key(format!("meetings-filter-person-{target}"))
+                        .on_press(move |s: &mut State| {
+                            s.more_menu = None;
+                            if s.notes_filter.person_key.as_deref() == Some(target.as_str()) {
+                                s.notes_filter.person_key = None;
+                            } else {
+                                s.notes_filter.person_key = Some(target.clone());
+                            }
+                            s.cursor = 0;
+                            s.refresh_list();
+                        }),
+                );
+            }
         }
         menu_surface(
             k,
@@ -2603,7 +2732,7 @@ mod tests {
         tap(&mut rt, "meetings-filter");
         assert_eq!(
             element(&rt, "meetings-filter-all").label.as_deref(),
-            Some("All notes")
+            Some("Clear filters")
         );
         tap(&mut rt, "meetings-filter-all");
         tap(&mut rt, "meetings-title-more");
@@ -3746,6 +3875,146 @@ mod tests {
                 rendered_rows > 0 && rendered_rows < 200,
                 "got {rendered_rows}"
             );
+        }
+    }
+
+    #[test]
+    fn notes_filter_covers_pictures_person_alias_date_and_clear() {
+        crate::test_paths::isolate();
+        let today = chrono::Local::now().date_naive();
+        let at_day = |offset: u64, h: u32| {
+            (today - chrono::Days::new(offset))
+                .and_hms_opt(h, 0, 0)
+                .unwrap()
+                .and_local_timezone(chrono::Local)
+                .single()
+                .unwrap()
+        };
+        let mut m_today = synthetic_meeting("m-today", "Atlas standup");
+        m_today.started = Some(at_day(0, 10));
+        m_today.summary.people = vec!["Ada".into()];
+        let mut m_old = synthetic_meeting("m-old", "Archive review");
+        m_old.started = Some(at_day(40, 10));
+        m_old.summary.people = vec!["Ada Lovelace".into()];
+        let mut m_undated = synthetic_meeting("m-undated", "Undated draft");
+        m_undated.started = None;
+        m_undated.summary.people = vec!["Boris".into()];
+
+        let cap_with_pics = synthetic_capture(
+            "cap-pics",
+            "Atlas sketch",
+            at_day(0, 11).timestamp_millis(),
+            3,
+        );
+        let cap_no_pics = synthetic_capture(
+            "cap-empty",
+            "Blank sketch",
+            at_day(2, 11).timestamp_millis(),
+            0,
+        );
+        let mut state = home_state(vec![m_today, m_old, m_undated]);
+        state.config.features.annotations = true;
+        state.config.features.projects = true;
+        state
+            .nav
+            .meeting_project
+            .insert("m-today".into(), "Atlas".into());
+        state.people.affiliations = core::people::Affiliations::with_roster(
+            &state.config,
+            "| Person | Aliases |\n| --- | --- |\n| Ada Lovelace | Ada |\n",
+        );
+        state.note_catalog = core::note_catalog::catalog(
+            &state.meetings,
+            &[cap_with_pics.clone(), cap_no_pics.clone()],
+            Ok(Vec::new()),
+        );
+        state
+            .note_catalog_sources
+            .seed(vec![cap_with_pics, cap_no_pics], Vec::new());
+        state.rebuild_notes_filter_people();
+        let person_names: Vec<&str> = state
+            .notes_filter_people
+            .iter()
+            .map(|(_, display)| display.as_str())
+            .collect();
+        assert_eq!(person_names, vec!["Ada Lovelace", "Boris"]);
+
+        state.notes_filter.with_pictures = true;
+        state.refresh_list();
+        assert_eq!(state.row_count(), 1);
+        assert_eq!(
+            state.row_at(0).unwrap().row_key(&state.meetings),
+            "note-capture:cap-pics"
+        );
+
+        state.clear_notes_filters();
+        state.notes_filter.person_key = Some(core::people::key("Ada Lovelace"));
+        state.refresh_list();
+        assert_eq!(state.row_count(), 2);
+
+        state.notes_filter.date = NotesDateFilter::Today;
+        state.refresh_list();
+        assert_eq!(state.row_count(), 1);
+        assert_eq!(
+            state.row_at(0).unwrap().row_key(&state.meetings),
+            "meeting-m-today"
+        );
+
+        state.notes_filter.date = NotesDateFilter::Last7Days;
+        state.set_meetings_view(MeetingsView::WithOthers);
+        state.search = TextEdit::new("Atlas");
+        state.on_search_changed();
+        assert_eq!(state.row_count(), 1);
+
+        state.notes_filter.date = NotesDateFilter::Last30Days;
+        state.search = TextEdit::new("NoSuchTitle");
+        state.on_search_changed();
+        assert_eq!(state.row_count(), 0);
+        let mut rt = render_home(state, 1280.0);
+        settle(&mut rt);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("No notes match this view"))
+        );
+        tap(&mut rt, "meetings-view-reset");
+        settle(&mut rt);
+        assert!(!rt.state.notes_filter.is_active());
+        assert_eq!(rt.state.filter, Filter::All);
+    }
+
+    #[test]
+    fn notes_filter_menu_handles_200_people_and_keyboard() {
+        crate::test_paths::isolate();
+        let mut m = synthetic_meeting("m-1", "Big standup");
+        m.summary.people = (0..200).map(|i| format!("Person {i:03}")).collect();
+        for (width, dark) in [
+            (390.0, false),
+            (390.0, true),
+            (1280.0, false),
+            (1280.0, true),
+        ] {
+            let mut state = home_state(vec![m.clone()]);
+            state.theme_mode = if dark {
+                core::ThemeMode::Dark
+            } else {
+                core::ThemeMode::Light
+            };
+            let mut rt = render_home(state, width);
+            settle(&mut rt);
+            rt.update(|_, tx| tx.focus("meetings-filter", true));
+            settle(&mut rt);
+            key(&mut rt, Key::Enter);
+            settle(&mut rt);
+            assert_eq!(rt.state.more_menu.as_deref(), Some(FILTER_MENU));
+            assert_eq!(rt.state.notes_filter_people.len(), 200);
+            assert!(rt.find("meetings-filter-scroll-area").is_some());
+            if let Some(menu) = rt.presented("meetings-filter-menu") {
+                assert!(menu.0[1] + menu.0[3] <= 900.0 + 1.0);
+            }
+            key(&mut rt, Key::Escape);
+            settle(&mut rt);
+            assert!(rt.state.more_menu.is_none());
         }
     }
 }
