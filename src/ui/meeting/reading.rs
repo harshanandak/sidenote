@@ -372,14 +372,21 @@ fn header(
     sections: Option<El>,
 ) -> El {
     let menu = more::menu(s, k, m, "meeting", p, layer);
-    let title_action = if let Some(toggle) = side_panel_toggle(s, m, p) {
+    let mut actions = Vec::new();
+    actions.extend(crate::ui::list::mark_screen_button(
+        s,
+        "meeting-mark-screen",
+        p,
+    ));
+    actions.extend(side_panel_toggle(s, m, p));
+    let title_action = if actions.is_empty() {
+        menu
+    } else {
         row()
             .gap(Space::X4)
             .items_center()
-            .child(toggle)
+            .children(actions)
             .child(menu)
-    } else {
-        menu
     };
     let back = crate::ui::kit::icon_button::back_button("Back to Notes", p)
         .key("meeting-back")
@@ -5562,6 +5569,99 @@ mod tests {
         section_absent(&reloaded, "meeting-side-panel-toggle");
         section_absent(&reloaded, "meeting-rail-scroll");
         element(&reloaded, "meeting-actions");
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn mark_screen_button_on_saved_and_personal_note() {
+        if reading_test_in_parent("mark_screen_button_on_saved_and_personal_note") {
+            return;
+        }
+        let id = header_fixture(995, false, true, None);
+        for width in [390.0, 1280.0] {
+            for dark in [false, true] {
+                let mut rt = header_list((width, 820.0), dark, &[&id], None);
+                press_visible(&mut rt, &format!("meeting-{id}"));
+                section_absent(&rt, "meeting-mark-screen");
+                rt.update(|s, _| {
+                    s.config.features.annotations = true;
+                    s.hex.status = Some(Ok(crate::ui::ask_switch_tests::hex_engine_recording()));
+                    s.annotation_recording_available(true);
+                });
+                rt.settle_all();
+                rt.frame(0.0);
+                let mark = element(&rt, "meeting-mark-screen");
+                assert_eq!(mark.label.as_deref(), Some("Mark the screen"));
+                assert_eq!(mark.help.as_deref(), Some("Mark the screen"));
+                let back = element(&rt, "meeting-back").rect;
+                let more = element(&rt, &format!("more-meeting-{id}-button")).rect;
+                assert!(back[0] + back[2] <= mark.rect[0]);
+                if rt.find("meeting-side-panel-toggle").is_some() {
+                    let toggle = element(&rt, "meeting-side-panel-toggle").rect;
+                    assert!(mark.rect[0] + mark.rect[2] <= toggle[0]);
+                    assert!(toggle[0] + toggle[2] <= more[0]);
+                } else {
+                    assert!(mark.rect[0] + mark.rect[2] <= more[0]);
+                }
+                assert!(more[0] + more[2] <= width);
+            }
+        }
+        let mut rt = header_list((1280.0, 820.0), false, &[&id], None);
+        press_visible(&mut rt, &format!("meeting-{id}"));
+        rt.update(|s, _| {
+            s.config.features.annotations = false;
+            s.hex.status = Some(Ok(crate::ui::ask_switch_tests::hex_engine_recording()));
+            s.annotation_recording_available(true);
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        section_absent(&rt, "meeting-mark-screen");
+        rt.update(|s, _| {
+            s.config.features.annotations = true;
+            s.hex.status = None;
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        section_absent(&rt, "meeting-mark-screen");
+        rt.update(|s, _| {
+            s.hex.status = Some(Ok(crate::ui::ask_switch_tests::hex_engine_recording()));
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(!rt.state.annotation_record_busy());
+        press_visible(&mut rt, "meeting-mark-screen");
+        assert!(rt.state.annotation_record_busy());
+        section_absent(&rt, "meeting-mark-screen");
+        for key in [Key::Enter, Key::Text(" ".into())] {
+            rt.update(|s, _| {
+                s.apply_event(crate::ui::Event::Annotations(
+                    crate::ui::annotations::Msg::Recording(Ok(())),
+                ));
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+            assert!(!rt.state.annotation_record_busy());
+            section_focus(&mut rt, "meeting-mark-screen");
+            section_key(&mut rt, key);
+            assert!(rt.state.annotation_record_busy());
+            section_absent(&rt, "meeting-mark-screen");
+        }
+        rt.update(|s, _| {
+            s.apply_event(crate::ui::Event::Annotations(
+                crate::ui::annotations::Msg::Recording(Ok(())),
+            ));
+            if let Some(m) = s.meetings.iter_mut().find(|m| m.id == id) {
+                m.summary.clear();
+                m.lines.clear();
+                m.notes = "Personal note body".into();
+            }
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(
+            element(&rt, "meeting-mark-screen").label.as_deref(),
+            Some("Mark the screen")
+        );
         isolated_process::acknowledge_pass();
     }
 }

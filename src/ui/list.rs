@@ -912,6 +912,28 @@ fn title_menu_row(label: &str, key: &str, p: Palette, press: impl Fn(&mut State)
         .on_press(press)
 }
 
+fn start_mark_screen(s: &mut State) {
+    s.more_menu = None;
+    s.start_annotation();
+}
+
+/// The title bar icon button that starts screen annotation recording when available.
+pub(in crate::ui) fn mark_screen_button(s: &State, key: &str, p: Palette) -> Option<El> {
+    if !s.can_start_annotation() {
+        return None;
+    }
+    Some(
+        icon_button(
+            &super::icons::ANNOTATIONS,
+            "Mark the screen",
+            key,
+            super::widgets::ButtonRole::Ghost,
+            p,
+        )
+        .on_press(start_mark_screen),
+    )
+}
+
 fn title_more(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let open = s.more_menu.as_deref() == Some(TITLE_MENU);
     let trigger = menu_trigger(
@@ -944,10 +966,7 @@ fn title_more(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
                     None,
                 )
                 .key("meetings-mark-screen")
-                .on_press(|s: &mut State| {
-                    s.more_menu = None;
-                    s.start_annotation();
-                }),
+                .on_press(start_mark_screen),
             );
         }
         // The delete gate stays, as with the old button; hidden without the capability.
