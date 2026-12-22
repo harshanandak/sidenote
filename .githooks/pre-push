@@ -1,0 +1,97 @@
+#!/usr/bin/env sh
+# Pre-push hook: verify Linux boundary inventory on outgoing Rust commits.
+# Activate locally with: git config core.hooksPath .githooks
+set -eu
+
+ZERO_SHA="0000000000000000000000000000000000000000"
+
+find_python() {
+    for candidate in python3 python; do
+        if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c "" >/dev/null 2>&1; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+needs_check() {
+    local_sha="$1"
+    remote_sha="$2"
+    if [ "$remote_sha" != "$ZERO_SHA" ] && git cat-file -e "${remote_sha}^{commit}" 2>/dev/null; then
+        changed="$(git diff --name-only "$remote_sha" "$local_sha" -- '*.rs' 'tools/linux-boundary-inventory.json')" || return 0
+        [ -n "$changed" ]
+        return $?
+    fi
+    for ref in origin/main main; do
+        if git rev-parse --verify "$ref" >/dev/null 2>&1; then
+            base="$(git merge-base "$ref" "$local_sha" 2>/dev/null || true)"
+            if [ -n "$base" ]; then
+                changed="$(git diff --name-only "$base" "$local_sha" -- '*.rs' 'tools/linux-boundary-inventory.json')" || return 0
+                [ -n "$changed" ]
+                return $?
+            fi
+        fi
+    done
+    return 0
+}
+
+tmp=""
+cleanup() {
+    if [ -n "$tmp" ] && [ -d "$tmp" ]; then
+        rm -rf "$tmp"
+    fi
+}
+trap cleanup EXIT INT TERM
+
+checked=" "
+py=""
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+    [ -n "${local_sha:-}" ] || continue
+    if [ "$local_sha" = "$ZERO_SHA" ]; then
+        continue
+    fi
+    case "$checked" in
+        *" $local_sha "*) continue ;;
+    esac
+    if ! needs_check "$local_sha" "$remote_sha"; then
+        continue
+    fi
+    if ! git cat-file -e "${local_sha}:tools/prove_linux_boundaries.py" 2>/dev/null; then
+        continue
+    fi
+    if [ -z "$py" ]; then
+        if ! py="$(find_python)"; then
+            printf '%s\n' "pre-push: could not find Python to run tools/prove_linux_boundaries.py" >&2
+            exit 1
+        fi
+    fi
+
+    checked="${checked}${local_sha} "
+    tmp="$(mktemp -d)"
+    archive_paths="src tools/linux-boundary-inventory.json tools/prove_linux_boundaries.py"
+    if git cat-file -e "${local_sha}:crates" 2>/dev/null; then
+        archive_paths="src crates tools/linux-boundary-inventory.json tools/prove_linux_boundaries.py"
+    fi
+    # shellcheck disable=SC2086
+    git archive --format=tar "$local_sha" -- $archive_paths | tar -xf - -C "$tmp"
+
+    py_tmp="$tmp"
+    if command -v cygpath >/dev/null 2>&1; then
+        py_tmp="$(cygpath -m "$tmp")"
+    fi
+
+    if ! output="$("$py" -I "${py_tmp}/tools/prove_linux_boundaries.py" "$py_tmp" 2>&1)"; then
+        printf 'pre-push: Linux boundary check failed for %s (%s).\n' "$local_sha" "$local_ref" >&2
+        printf '%s\n\n' "$output" >&2
+        printf '%s\n' \
+            "To fix: review every added, changed, or removed process/file-read line first," \
+            "then run:" \
+            "  python -I tools/prove_linux_boundaries.py . --update" \
+            "Commit the updated tools/linux-boundary-inventory.json and push again." >&2
+        exit 1
+    fi
+    rm -rf "$tmp"
+    tmp=""
+done
