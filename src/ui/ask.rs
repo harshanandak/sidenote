@@ -538,9 +538,9 @@ pub(super) fn raised(e: El, p: Palette) -> El {
 /// progress placeholder), the unanswered notice, an error card and the
 /// endpoint details, each when present.
 fn ask_pending(s: &State, id: &str) -> bool {
-    match s.ask_settings.scoped_thread_id() {
+    match s.active_scoped_thread_id() {
         Some(tid) => s.chats.running.as_ref().is_some_and(|r| r.thread_id == tid),
-        None if s.ask_settings.scoped.is_some() => false,
+        None if s.active_scoped_ask().is_some() => false,
         None => s.asks.contains_key(id),
     }
 }
@@ -555,7 +555,7 @@ fn thread_tail(s: &State, k: &Kit, id: &str, p: Palette, citations: u64) -> Vec<
             streaming_message(s, k, p, run, citations)
         });
     } else if pending
-        && let Some(tid) = s.ask_settings.scoped_thread_id()
+        && let Some(tid) = s.active_scoped_thread_id()
         && let Some(run) = s.chats.running.as_ref().filter(|r| r.thread_id == tid)
     {
         if run.text.is_empty() {
@@ -641,7 +641,7 @@ fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
         );
     }
     let asked = s.saved.messages.iter().filter(|m| m.role == "user").count();
-    let about = if let Some(scope) = &s.ask_settings.scoped {
+    let about = if let Some(scope) = s.active_scoped_ask() {
         scoped_display_name(s, scope)
     } else if s.ask_meeting_id().is_some() || s.ask_current_live() {
         "this meeting".into()
@@ -1630,28 +1630,36 @@ fn short_id_hint(id: &str) -> String {
 }
 
 fn scoped_display_name(s: &State, scope: &AskScope) -> String {
+    let ws = meetings_domain::PERSONAL_WORKSPACE_ID;
     match scope {
         AskScope::Project(id) => super::projects_page::project_entries(s)
             .into_iter()
             .find(|p| p.id == *id)
             .map(|p| p.name)
-            .unwrap_or_else(|| id.clone()),
+            .unwrap_or_else(|| "Deleted project".into()),
         AskScope::Person(id) => s
             .graph
-            .person_names
+            .people
             .get(id)
-            .map(|r| r.data.display_name.trim())
-            .filter(|n| !n.is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| id.clone()),
+            .filter(|r| r.workspace_id == ws && !r.data.hidden)
+            .and_then(|_| {
+                s.graph
+                    .person_names
+                    .get(id)
+                    .map(|r| r.data.display_name.trim())
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| "Deleted person".into()),
         AskScope::Team(id) => s
             .graph
             .teams
             .get(id)
+            .filter(|r| r.workspace_id == ws && !r.data.archived)
             .map(|r| r.data.name.trim())
             .filter(|n| !n.is_empty())
             .map(str::to_owned)
-            .unwrap_or_else(|| id.clone()),
+            .unwrap_or_else(|| "Deleted team".into()),
         AskScope::AllMeetings => "All notes".into(),
         AskScope::Meeting(_) => "This meeting".into(),
         AskScope::Organization(id) => id.clone(),
@@ -1952,7 +1960,7 @@ fn page_scope_all(s: &State) -> bool {
 }
 
 fn scope_token_all(s: &State) -> Option<bool> {
-    if s.ask_settings.scoped.is_some() {
+    if s.active_scoped_ask().is_some() {
         return None;
     }
     let page = page_scope_all(s);
@@ -1962,7 +1970,7 @@ fn scope_token_all(s: &State) -> Option<bool> {
 
 fn scope_choices(s: &State, p: Palette, menu: &mut AskMenu) {
     if !s.companies.open {
-        let scoped = s.ask_settings.scoped.as_ref();
+        let scoped = s.active_scoped_ask();
         let this = scoped.is_none() && (s.ask_current_live() || s.ask_meeting_id().is_some());
         if s.selected.is_some() || s.live_scope_available() {
             menu.item(
@@ -2618,7 +2626,7 @@ const TOKEN_CLOSE: f32 = Space::X20;
 const TOKEN_CHROME: f32 = Space::X8 + Space::X4 + Space::X20 + Space::X4;
 
 fn scope_token(s: &State, p: Palette, max_width: f32) -> Option<El> {
-    let scope = if let Some(scoped) = &s.ask_settings.scoped {
+    let scope = if let Some(scoped) = s.active_scoped_ask() {
         scoped_display_name(s, scoped)
     } else {
         scope_label(scope_token_all(s)?).to_owned()
@@ -2672,7 +2680,7 @@ fn scope_token(s: &State, p: Palette, max_width: f32) -> Option<El> {
 fn scope_text(s: &State) -> String {
     if s.companies.open {
         "This company".into()
-    } else if let Some(scope) = &s.ask_settings.scoped {
+    } else if let Some(scope) = s.active_scoped_ask() {
         scoped_display_name(s, scope)
     } else {
         scope_label(current_scope_all(s)).into()
@@ -2691,7 +2699,7 @@ fn ask_context_label(s: &State) -> String {
             .filter(|name| !name.is_empty())
             .map(|name| format!("Ask about {name}"))
             .unwrap_or_else(|| "Ask about this company".into())
-    } else if let Some(scope) = &s.ask_settings.scoped {
+    } else if let Some(scope) = s.active_scoped_ask() {
         format!("Ask about {}", scoped_display_name(s, scope))
     } else if s.ask_current_live() || s.ask_meeting_id().is_some() {
         "Ask about this meeting".into()
@@ -3269,7 +3277,7 @@ fn overlay_at(
         .on_key(|s: &mut State, e: &KeyEvent, tx: &mut Tx| {
             if e.key == Key::Backspace
                 && e.mods == rune::Mods::default()
-                && (s.ask_settings.scoped.is_some() || scope_token_all(s).is_some())
+                && (s.active_scoped_ask().is_some() || scope_token_all(s).is_some())
                 && s.question.range() == (0, 0)
             {
                 s.set_ask_scope(page_scope_all(s));

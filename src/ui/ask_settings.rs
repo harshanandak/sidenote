@@ -125,17 +125,24 @@ impl AskSettings {
             overrides: HashMap::new(),
         }
     }
-    pub(super) fn scoped_key(&self) -> Option<String> {
-        self.scoped
-            .as_ref()
-            .map(|scope| format!("scope-{}", scope.hash()))
-    }
-    pub(super) fn scoped_thread_id(&self) -> Option<&str> {
-        let key = self.scoped_key()?;
-        self.scoped_threads.get(&key).map(String::as_str)
-    }
 }
 impl State {
+    pub(super) fn active_scoped_ask(&self) -> Option<&core::ask_scope::AskScope> {
+        (!self.companies.open)
+            .then_some(self.ask_settings.scoped.as_ref())
+            .flatten()
+    }
+    pub(super) fn active_scoped_key(&self) -> Option<String> {
+        self.active_scoped_ask()
+            .map(|scope| format!("scope-{}", scope.hash()))
+    }
+    pub(super) fn active_scoped_thread_id(&self) -> Option<&str> {
+        let key = self.active_scoped_key()?;
+        self.ask_settings
+            .scoped_threads
+            .get(&key)
+            .map(String::as_str)
+    }
     fn tracked_ask_id(&self) -> Option<&str> {
         self.live
             .as_ref()
@@ -155,14 +162,14 @@ impl State {
         self.on_live() && (self.ask_live_meeting() || self.tracked_ask_id().is_some())
     }
     pub fn ask_current_live(&self) -> bool {
-        self.ask_settings.scoped.is_none()
+        self.active_scoped_ask().is_none()
             && self.on_live()
             && self.ask_live_meeting()
             && self.tracked_ask_id().is_none()
             && !self.ask_settings.live_all
     }
     pub fn ask_meeting_id(&self) -> Option<&str> {
-        if self.ask_settings.scoped.is_some() {
+        if self.active_scoped_ask().is_some() {
             return None;
         }
         if self.selected.is_some() {
@@ -175,7 +182,7 @@ impl State {
         }
     }
     pub fn ask_target(&self) -> core::ask_scope::AskScope {
-        if let Some(scope) = &self.ask_settings.scoped {
+        if let Some(scope) = self.active_scoped_ask() {
             return scope.clone();
         }
         if let Some(id) = self.ask_meeting_id() {

@@ -1696,12 +1696,19 @@ fn scoped_ask_stop_clear_poll_and_late_answer_isolation() {
     );
 
     rt.update(|s, _| {
+        let store = ChatStore::new_deferred_index(s.store.root.clone());
+        store.rename_thread(&tid_one, "Pinned Atlas chat").unwrap();
+        store.set_pinned(&tid_one, true).unwrap();
         s.set_ask_target(scope_one.clone());
         s.clear_thread();
     });
     assert!(rt.state.saved.messages.is_empty());
+    assert!(rt.state.ask_settings.scoped_threads.get(&key_one).is_none());
     let store = ChatStore::new_deferred_index(rt.state.store.root.clone());
-    assert!(store.load_thread(&tid_one).unwrap().is_none());
+    let kept = store.load_thread(&tid_one).unwrap().unwrap();
+    assert_eq!(kept.meta.title, "Pinned Atlas chat");
+    assert!(kept.meta.pinned);
+    assert_eq!(kept.messages.len(), 1);
     assert!(store.load_thread(&tid_two).unwrap().is_some());
     assert_eq!(
         rt.state
@@ -1713,4 +1720,200 @@ fn scoped_ask_stop_clear_poll_and_late_answer_isolation() {
             .map(|m| m.text.as_str()),
         Some("All notes question")
     );
+}
+
+#[test]
+fn scoped_ask_defers_to_open_company_and_restores_on_close() {
+    use sidenote::core::ask_scope::AskScope;
+
+    let mut rt = home((1280.0, 900.0));
+    rt.update(|s, _| {
+        seed_scope_catalog(s);
+        s.set_ask_target(AskScope::Project("proj-atlas-111111".into()));
+    });
+    settle(&mut rt);
+    let project_key = format!(
+        "scope-{}",
+        AskScope::Project("proj-atlas-111111".into()).hash()
+    );
+    assert_eq!(rt.state.ask_key(), project_key);
+    assert!(rt.find("ask-scope-token").is_some());
+
+    rt.update(|s, _| {
+        s.companies.open = true;
+        s.companies.selected = Some("org-lumen".into());
+    });
+    settle(&mut rt);
+    assert_eq!(
+        rt.state.ask_key(),
+        sidenote::core::company_ask_key("org-lumen")
+    );
+    assert!(rt.state.active_scoped_ask().is_none());
+    assert!(rt.find("ask-scope-token").is_none());
+    assert_eq!(super::scope_text(&rt.state), "This company");
+    let (label, _) = ask_field_a11y(&rt);
+    assert_eq!(label.as_deref(), Some("Ask about this company"));
+
+    rt.update(|s, _| {
+        s.companies.open = false;
+    });
+    settle(&mut rt);
+    assert_eq!(rt.state.ask_key(), project_key);
+    assert!(rt.find("ask-scope-token").is_some());
+}
+
+#[test]
+fn scoped_ask_reports_busy_chat_and_keeps_question() {
+    use sidenote::core::ask_scope::AskScope;
+
+    let mut rt = home((1280.0, 900.0));
+    let (_tx, rx) = std::sync::mpsc::channel();
+    let scope = AskScope::Project("proj-atlas-111111".into());
+    let key = format!("scope-{}", scope.hash());
+    rt.update(|s, _| {
+        seed_scope_catalog(s);
+        s.set_ask_target(scope.clone());
+        s.chats.running = Some(crate::ui::chats::ChatRun {
+            thread_id: "other-chat".into(),
+            generation: 1,
+            reply_msg_id: "other-reply".into(),
+            visibility: *sidenote::core::meeting_delete::read_visibility(),
+            cancel: sidenote::core::ask::Cancel::new(),
+            rx,
+            text: String::new(),
+            runner: "Codex".into(),
+            requested_model: None,
+            endpoint_local: None,
+            reported_model: None,
+            effort: None,
+            handoff_from_msg_id: None,
+            context_meeting_ids: Vec::new(),
+            context_capped: false,
+            started: std::time::Instant::now(),
+        });
+        s.question = rune::TextEdit::new("Follow up");
+        s.send("Follow up");
+    });
+    assert_eq!(rt.state.question.text, "Follow up");
+    assert_eq!(
+        rt.state.ask_errors.get(&key).map(String::as_str),
+        Some(
+            "Another answer is still being written. Wait for it to finish or stop it, then try again."
+        )
+    );
+}
+
+#[test]
+fn scoped_ask_reuses_retained_question_and_preserves_other_chat_draft() {
+    use meetings_domain::chat::{ChatRole, MessageStatus};
+    use sidenote::core::{
+        areas::{Project, Status},
+        ask_scope::AskScope,
+        chat_store::{AppendOptions, ChatScope, ChatStore, ChatThreadFull, MessageProvenance},
+    };
+
+    write_at_scope_meeting("1800000000099-1");
+    let mut rt = home((1280.0, 900.0));
+    let scope = AskScope::Project("proj-atlas-111111".into());
+    let key = format!("scope-{}", scope.hash());
+    let store = ChatStore::new_deferred_index(rt.state.store.root.clone());
+    let other = store
+        .create_thread(ChatScope::AllMeetings, None, false)
+        .unwrap();
+    let target = store
+        .create_thread(ChatScope::Project("proj-atlas-111111".into()), None, false)
+        .unwrap();
+    let retained = store
+        .append_message(
+            &target.id,
+            ChatRole::User,
+            "Original question".into(),
+            MessageStatus::Complete,
+            MessageProvenance::default(),
+            Vec::new(),
+            AppendOptions::default(),
+        )
+        .unwrap();
+
+    rt.update(|s, _| {
+        seed_scope_catalog(s);
+        let (meetings, _) = sidenote::core::scan();
+        s.meetings = meetings;
+        s.tasks.projects.other.insert(
+            "area-project:proj-atlas-111111".into(),
+            serde_json::to_value(Project {
+                schema_version: 1,
+                id: "proj-atlas-111111".into(),
+                name: "Atlas".into(),
+                area_id: None,
+                status: Status::Active,
+                converted_to: None,
+                extra: Default::default(),
+            })
+            .unwrap(),
+        );
+        s.tasks
+            .projects
+            .meeting_projects
+            .insert("1800000000099-1".into(), "Atlas".into());
+        s.chats.active = Some(ChatThreadFull {
+            meta: other.clone(),
+            messages: Vec::new(),
+        });
+        s.chats.composer = rune::TextEdit::new("Draft for other chat");
+        s.ask_settings
+            .scoped_threads
+            .insert(key.clone(), target.id.clone());
+        s.set_ask_target(scope.clone());
+        s.send_question("Original question", Some(&retained.msg_id));
+        s.stop_ask();
+    });
+
+    let reloaded = store.load_thread(&target.id).unwrap().unwrap();
+    assert_eq!(reloaded.messages.len(), 1);
+    assert_eq!(reloaded.messages[0].msg_id, retained.msg_id);
+    assert_eq!(
+        rt.state.chats.drafts.get(&other.id).map(String::as_str),
+        Some("Draft for other chat")
+    );
+    assert_ne!(rt.state.chats.composer.text, "Draft for other chat");
+}
+
+#[test]
+fn deleted_scoped_target_shows_placeholder_and_refuses_send() {
+    use sidenote::core::ask_scope::{AskScope, ScopeError};
+
+    let mut rt = home((1280.0, 900.0));
+    rt.update(|s, _| seed_scope_catalog(s));
+    for (scope, want, err) in [
+        (
+            AskScope::Project("proj-gone-123".into()),
+            "Deleted project",
+            ScopeError::Unresolved,
+        ),
+        (
+            AskScope::Person("person-hidden-1".into()),
+            "Deleted person",
+            ScopeError::Deleted,
+        ),
+        (
+            AskScope::Team("team-old-1".into()),
+            "Deleted team",
+            ScopeError::Deleted,
+        ),
+    ] {
+        assert_eq!(super::scoped_display_name(&rt.state, &scope), want);
+        let key = format!("scope-{}", scope.hash());
+        rt.update(|s, _| {
+            s.set_ask_target(scope);
+            s.question = rune::TextEdit::new("Anything new?");
+            s.send("Anything new?");
+        });
+        assert_eq!(
+            rt.state.ask_errors.get(&key).map(String::as_str),
+            Some(err.to_string().as_str())
+        );
+        assert_eq!(rt.state.question.text, "Anything new?");
+        assert!(rt.state.chats.running.is_none());
+    }
 }

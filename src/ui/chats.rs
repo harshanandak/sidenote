@@ -590,33 +590,37 @@ impl State {
 
     pub(super) fn clear_scoped_ask_thread(&mut self, scope: &AskScope) {
         let key = format!("scope-{}", scope.hash());
-        if let Some(tid) = self.ask_settings.scoped_threads.remove(&key) {
-            if self
+        if let Some(tid) = self.ask_settings.scoped_threads.remove(&key)
+            && self
                 .chats
                 .running
                 .as_ref()
                 .is_some_and(|r| r.thread_id == tid)
-            {
-                self.stop_chat_stream();
-            }
-            let _ = chat_store(self).delete_thread(&tid);
-            self.chats.unsaved_replies.retain(|r| r.thread_id != tid);
-            self.chats.thread_errors.remove(&tid);
-            self.remove_chat_summary(&tid);
-            if self.chats.active.as_ref().is_some_and(|t| t.meta.id == tid) {
-                self.chats.active = None;
-                self.hub.chat_id = None;
-            }
+        {
+            self.stop_chat_stream();
         }
         self.ask_errors.remove(&key);
         self.saved = core::Saved::default();
-        self.request_refresh();
+        self.show_latest_question();
     }
 
-    pub(super) fn send_scoped_ask(&mut self, scope: AskScope, text: &str) {
+    pub(super) fn send_scoped_ask(
+        &mut self,
+        scope: AskScope,
+        text: &str,
+        retained_id: Option<&str>,
+    ) {
         let key = format!("scope-{}", scope.hash());
         let question = text.trim().to_string();
-        if question.is_empty() || self.chats.running.is_some() {
+        if question.is_empty() {
+            return;
+        }
+        if self.chats.running.is_some() {
+            self.ask_errors.insert(
+                key,
+                "Another answer is still being written. Wait for it to finish or stop it, then try again."
+                    .into(),
+            );
             return;
         }
         let target_scope = to_chat_scope(&scope);
@@ -662,23 +666,33 @@ impl State {
         self.ask_settings
             .scoped_threads
             .insert(key.clone(), thread.meta.id.clone());
-        let saved_msg = match store.append_message(
-            &thread.meta.id,
-            ChatRole::User,
-            question,
-            MessageStatus::Complete,
-            MessageProvenance::default(),
-            Vec::new(),
-            AppendOptions {
-                msg_id: None,
-                lock_local: plan.local_target,
+        let retained = retained_id.and_then(|rid| {
+            thread
+                .messages
+                .iter()
+                .find(|m| m.msg_id == rid && m.role == ChatRole::User)
+                .cloned()
+        });
+        let saved_msg = match retained {
+            Some(record) => record,
+            None => match store.append_message(
+                &thread.meta.id,
+                ChatRole::User,
+                question,
+                MessageStatus::Complete,
+                MessageProvenance::default(),
+                Vec::new(),
+                AppendOptions {
+                    msg_id: None,
+                    lock_local: plan.local_target,
+                },
+            ) {
+                Ok(record) => record,
+                Err(error) => {
+                    self.ask_errors.insert(key, error.to_string());
+                    return;
+                }
             },
-        ) {
-            Ok(record) => record,
-            Err(error) => {
-                self.ask_errors.insert(key, error.to_string());
-                return;
-            }
         };
         let saved_msg_id = saved_msg.msg_id.clone();
         let mut thread = match store.load_thread(&thread.meta.id) {
@@ -690,6 +704,7 @@ impl State {
             thread.meta.updated_at = saved_msg.created_at.clone();
             thread.messages.push(saved_msg);
         }
+        self.switch_chat_draft(Some(&thread.meta.id));
         self.saved = core::Saved {
             messages: to_ask_messages(&thread.messages),
             ..Default::default()
@@ -1195,8 +1210,8 @@ impl State {
                 } else {
                     self.chats.thread_errors.remove(&run.thread_id);
                 }
-                if self.ask_settings.scoped_thread_id() == Some(run.thread_id.as_str())
-                    && let Some(key) = self.ask_settings.scoped_key()
+                if self.active_scoped_thread_id() == Some(run.thread_id.as_str())
+                    && let Some(key) = self.active_scoped_key()
                 {
                     if let Some(msg) = &err_msg {
                         self.ask_errors.insert(key, msg.clone());
