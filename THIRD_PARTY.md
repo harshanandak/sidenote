@@ -631,20 +631,29 @@ shipped `sidenote-asr` binary.
 
 `transcribe-cpp-sys` builds C and C++ sources from `anomalyco/transcribe.cpp`
 (`e5570b1e4584eacfb075d245366dc22a940e0f6e`), which also bundles `ggml`,
-`miniz` and Silero VAD sources. No other added package is a `-sys` crate.
-Because `tools/pack_release.ps1`, `tools/pack_linux.py` and
-`tests/linux_package.py` copy an explicit list of licence files, the required
-MIT notices are included directly here instead of as new files under
-`assets/licenses/`.
+`miniz`, Silero VAD, YaRN, `llamafile` SGEMM and a scalar port of Sleef. No
+other added package is a `-sys` crate. Because `tools/pack_release.ps1`,
+`tools/pack_linux.py` and `tests/linux_package.py` copy an explicit list of
+licence files, the required notices are included directly here instead of as new
+files under `assets/licenses/`. Notices in backends Sidenote does not build
+(such as SYCL, CANN, OpenVINO, CUDA, HIP, Metal, Arm KleidiAI and RISC-V
+SpacemiT) are omitted.
 
-`transcribe.cpp` (and Rust crates `transcribe-cpp`, `transcribe-cpp-sys`,
-`transcribe-cpp-types` — `LICENSE`, `bindings/rust/transcribe-cpp/LICENSE`,
-`bindings/rust/sys/LICENSE`, `bindings/rust/transcribe-cpp-types/LICENSE`):
+Shared MIT notice — applies to:
+
+- `transcribe.cpp` (and Rust crates `transcribe-cpp`, `transcribe-cpp-sys`,
+  `transcribe-cpp-types` — `LICENSE`, `bindings/rust/transcribe-cpp/LICENSE`,
+  `bindings/rust/sys/LICENSE`, `bindings/rust/transcribe-cpp-types/LICENSE`):
+  `Copyright (c) 2026 The transcribe.cpp authors`
+- `ggml` (`ggml/LICENSE`):
+  `Copyright (c) 2023-2026 The ggml authors`
+- `Silero VAD` (`src/third_party/silero_vad/LICENSE`, `src/transcribe-vad.cpp`):
+  `Copyright (c) 2020-present Silero Team`
+- YaRN rotary scaling (`ggml/src/ggml-cpu/ops.cpp`):
+  `MIT licensed. Copyright (c) 2023 Jeffrey Quesnelle and Bowen Peng.`
 
 ```text
 MIT License
-
-Copyright (c) 2026 The transcribe.cpp authors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -665,33 +674,34 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-`ggml` (`ggml/LICENSE`):
+`llamafile` SGEMM kernels (`ggml/src/ggml-cpu/llamafile/sgemm.cpp`, compiled
+with `GGML_LLAMAFILE=ON`):
 
 ```text
-MIT License
+Copyright 2024 Mozilla Foundation
 
-Copyright (c) 2023-2026 The ggml authors
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-`miniz` (`src/third_party/miniz/LICENSE`):
+`miniz` (`src/third_party/miniz/LICENSE`, `src/third_party/miniz/miniz.c`):
 
 ```text
 Copyright 2013-2014 RAD Game Tools and Valve Software
@@ -714,34 +724,38 @@ IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
 AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ```
 
-`Silero VAD` (`src/third_party/silero_vad/LICENSE`):
+`Sleef` scalar port (`src/arch/nemotron3_diar/torch_logf.h`, included by
+`src/arch/nemotron3_diar/stream.cpp`):
+`Sleef is Copyright Naoki Shibata and contributors, distributed under the Boost Software License 1.0 (https://www.boost.org/LICENSE_1_0.txt).`
 
 ```text
-MIT License
+Boost Software License - Version 1.0 - August 17th, 2003
 
-Copyright (c) 2020-present Silero Team
+Permission is hereby granted, free of charge, to any person or organization
+obtaining a copy of the software and accompanying documentation covered by
+this license (the "Software") to use, reproduce, display, distribute,
+execute, and transmit the Software, and to prepare derivative works of the
+Software, and to permit third-parties to whom the Software is furnished to
+do so, all subject to the following:
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+The copyright notices in the Software and this entire statement, including
+the above license grant, this restriction and the following disclaimer,
+must be included in all copies of the Software, in whole or in part, and
+all derivative works of the Software, unless such copies or derivative
+works are solely in the form of machine-executable object code generated by
+a source language processor.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+FITNESS FOR A PARTICULAR PURPOSE, TITLE AND NON-INFRINGEMENT. IN NO EVENT
+SHALL THE COPYRIGHT HOLDERS OR ANYONE DISTRIBUTING THE SOFTWARE BE LIABLE
+FOR ANY DAMAGES OR OTHER LIABILITY, WHETHER IN CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 ```
 
 `transcribe.cpp` also includes conversion-time Python tooling at

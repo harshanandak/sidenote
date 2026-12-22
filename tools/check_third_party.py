@@ -124,6 +124,8 @@ def check_repo(
     doc_path: Path | None = None,
     lock_path: Path | None = None,
     asr_lock_path: Path | None = None,
+    *,
+    check_asr: bool = True,
 ) -> list[str]:
     doc = doc_path or (root / "THIRD_PARTY.md")
     ws_names = workspace_package_names(root)
@@ -131,36 +133,39 @@ def check_repo(
     doc_counts, declared_count = parse_third_party(doc, SECTION_HEADING)
     errors = find_drift(lock_counts, doc_counts, declared_count)
 
-    resolved_asr_lock = asr_lock_path or (root / ASR_SUBDIR / "Cargo.lock")
-    if asr_lock_path is not None or resolved_asr_lock.exists():
-        asr_ws_names = ws_names | workspace_package_names(root / ASR_SUBDIR)
-        asr_lock_counts = lockfile_packages(resolved_asr_lock, asr_ws_names)
-        shared_keys = set(lock_counts) & set(asr_lock_counts)
-        expected_asr = Counter(
-            {k: v for k, v in asr_lock_counts.items() if k not in lock_counts}
-        )
-        try:
-            asr_doc_counts, asr_declared = parse_third_party(doc, ASR_SECTION_HEADING)
-        except ValueError as exc:
-            errors.append(str(exc))
+    if check_asr:
+        resolved_asr_lock = asr_lock_path or (root / ASR_SUBDIR / "Cargo.lock")
+        if not resolved_asr_lock.exists():
+            errors.append(f"Missing speech engine lockfile: {resolved_asr_lock}")
         else:
-            errors.extend(
-                find_drift(
-                    expected_asr,
-                    asr_doc_counts,
-                    asr_declared,
-                    section_heading=ASR_SECTION_HEADING,
-                    lock_label=f"{ASR_SUBDIR.as_posix()}/Cargo.lock",
-                )
+            asr_ws_names = ws_names | workspace_package_names(root / ASR_SUBDIR)
+            asr_lock_counts = lockfile_packages(resolved_asr_lock, asr_ws_names)
+            shared_keys = set(lock_counts) & set(asr_lock_counts)
+            expected_asr = Counter(
+                {k: v for k, v in asr_lock_counts.items() if k not in lock_counts}
             )
-            duplicated_across_tables = sorted(shared_keys & set(asr_doc_counts))
-            if duplicated_across_tables:
-                errors.append(
-                    f"[{ASR_SECTION_HEADING}] Shared packages in both lockfiles "
-                    f"must appear only in '{SECTION_HEADING}':"
+            try:
+                asr_doc_counts, asr_declared = parse_third_party(doc, ASR_SECTION_HEADING)
+            except ValueError as exc:
+                errors.append(str(exc))
+            else:
+                errors.extend(
+                    find_drift(
+                        expected_asr,
+                        asr_doc_counts,
+                        asr_declared,
+                        section_heading=ASR_SECTION_HEADING,
+                        lock_label=f"{ASR_SUBDIR.as_posix()}/Cargo.lock",
+                    )
                 )
-                for name, version in duplicated_across_tables:
-                    errors.append(f"  ! {name} {version}")
+                duplicated_across_tables = sorted(shared_keys & set(asr_doc_counts))
+                if duplicated_across_tables:
+                    errors.append(
+                        f"[{ASR_SECTION_HEADING}] Shared packages in both lockfiles "
+                        f"must appear only in '{SECTION_HEADING}':"
+                    )
+                    for name, version in duplicated_across_tables:
+                        errors.append(f"  ! {name} {version}")
 
     return errors
 
@@ -218,9 +223,9 @@ def self_test() -> int:
             "| beta | 2.1.0 | Apache-2.0 | Compatible permissive option |",
             "| vendored | 0.2.0 | MIT OR Apache-2.0 | Compatible permissive option |",
         ]
-        assert check_repo(root, write_doc(good_rows)) == []
+        assert check_repo(root, write_doc(good_rows), check_asr=False) == []
 
-        missing_err = check_repo(root, write_doc(good_rows[:2]))
+        missing_err = check_repo(root, write_doc(good_rows[:2]), check_asr=False)
         assert any("vendored 0.2.0" in line for line in missing_err), missing_err
 
         wrong_ver_rows = [
@@ -228,31 +233,35 @@ def self_test() -> int:
             "| beta | 2.0.0 | Apache-2.0 | Compatible permissive option |",
             good_rows[2],
         ]
-        ver_err = check_repo(root, write_doc(wrong_ver_rows))
+        ver_err = check_repo(root, write_doc(wrong_ver_rows), check_asr=False)
         assert any("+ beta 2.1.0" in line for line in ver_err), ver_err
         assert any("- beta 2.0.0" in line for line in ver_err), ver_err
 
         stale_err = check_repo(
             root,
             write_doc([*good_rows, "| extra | 0.1.0 | MIT | Compatible permissive option |"]),
+            check_asr=False,
         )
         assert any("- extra 0.1.0" in line for line in stale_err), stale_err
 
-        dup_err = check_repo(root, write_doc([*good_rows, good_rows[0]]))
+        dup_err = check_repo(root, write_doc([*good_rows, good_rows[0]]), check_asr=False)
         assert any("Duplicate rows" in line for line in dup_err), dup_err
 
-        count_err = check_repo(root, write_doc(good_rows, declared=2))
+        count_err = check_repo(root, write_doc(good_rows, declared=2), check_asr=False)
         assert any("Declared count mismatch" in line for line in count_err), count_err
 
-        assert check_repo(root, write_doc(good_rows, declared=3, wrapped=True)) == []
+        assert check_repo(root, write_doc(good_rows, declared=3, wrapped=True), check_asr=False) == []
 
-        wrapped_err = check_repo(root, write_doc(good_rows, declared=2, wrapped=True))
+        wrapped_err = check_repo(root, write_doc(good_rows, declared=2, wrapped=True), check_asr=False)
         assert any("Declared count mismatch" in line for line in wrapped_err), wrapped_err
 
-        missing_count_err = check_repo(root, write_doc(good_rows, declared=None))
+        missing_count_err = check_repo(root, write_doc(good_rows, declared=None), check_asr=False)
         assert any("Missing declared count sentence" in line for line in missing_count_err), missing_count_err
 
         # Speech engine lockfile checks
+        missing_asr_lock_err = check_repo(root, write_doc(good_rows))
+        assert any("Missing speech engine lockfile" in line for line in missing_asr_lock_err), missing_asr_lock_err
+
         asr_dir = root / ASR_SUBDIR
         asr_dir.mkdir(parents=True)
         (asr_dir / "Cargo.toml").write_text(
