@@ -10,7 +10,7 @@ use crate::ui::{
     },
     widgets::{ButtonDisabled, ButtonRole, button},
 };
-use rune_motion::{Beat, Easing, Sequence};
+use rune_motion::{Beat, Easing, Sequence, StepPosition};
 use sidenote::core::{
     self,
     live::{RECOVERY_START_TOLERANCE_MS, STOP_START_TOLERANCE_MS},
@@ -254,87 +254,366 @@ fn flat_logo(logo: El) -> El {
         .corners([END, 0.0, 0.0, END])
 }
 
+const STEP: Easing = Easing::Steps(1, StepPosition::End);
+
 const WAVE_FRAME_BEATS: [&[Beat]; pill::WAVE_FRAME_COUNT] = [
     &[
         Beat::new(0.0).opacity(1.0),
-        Beat::new(0.2).opacity(0.0).easing(Easing::LINEAR),
-        Beat::new(2.2).opacity(0.0).easing(Easing::LINEAR),
-        Beat::new(2.4).opacity(1.0).easing(Easing::LINEAR),
+        Beat::new(0.04).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
     ],
     &[
         Beat::new(0.0).opacity(0.0),
-        Beat::new(0.2).opacity(1.0).easing(Easing::LINEAR),
-        Beat::new(0.4).opacity(0.0).easing(Easing::LINEAR),
-        Beat::new(2.4).opacity(0.0).easing(Easing::LINEAR),
+        Beat::new(0.04).opacity(1.0).easing(STEP),
+        Beat::new(0.08).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
     ],
     &[
         Beat::new(0.0).opacity(0.0),
-        Beat::new(0.2).opacity(0.0).easing(Easing::LINEAR),
-        Beat::new(0.4).opacity(1.0).easing(Easing::LINEAR),
-        Beat::new(0.6).opacity(0.0).easing(Easing::LINEAR),
-        Beat::new(2.4).opacity(0.0).easing(Easing::LINEAR),
+        Beat::new(0.08).opacity(1.0).easing(STEP),
+        Beat::new(0.12).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
     ],
     &[
         Beat::new(0.0).opacity(0.0),
-        Beat::new(0.4).opacity(0.0).easing(Easing::LINEAR),
-        Beat::new(0.6).opacity(1.0).easing(Easing::LINEAR),
-        Beat::new(0.8).opacity(0.0).easing(Easing::LINEAR),
-        Beat::new(2.4).opacity(0.0).easing(Easing::LINEAR),
+        Beat::new(0.12).opacity(1.0).easing(STEP),
+        Beat::new(0.16).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
     ],
     &[
         Beat::new(0.0).opacity(0.0),
-        Beat::new(0.6).opacity(0.0).easing(Easing::LINEAR),
-        Beat::new(0.8).opacity(1.0).easing(Easing::LINEAR),
-        Beat::new(1.0).opacity(0.0).easing(Easing::LINEAR),
-        Beat::new(2.4).opacity(0.0).easing(Easing::LINEAR),
+        Beat::new(0.16).opacity(1.0).easing(STEP),
+        Beat::new(0.20).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
     ],
     &[
         Beat::new(0.0).opacity(0.0),
-        Beat::new(0.8).opacity(0.0).easing(Easing::LINEAR),
-        Beat::new(1.0).opacity(1.0).easing(Easing::LINEAR),
-        Beat::new(1.2).opacity(0.0).easing(Easing::LINEAR),
-        Beat::new(2.4).opacity(0.0).easing(Easing::LINEAR),
+        Beat::new(0.20).opacity(1.0).easing(STEP),
+        Beat::new(0.24).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
     ],
     &[
         Beat::new(0.0).opacity(0.0),
-        Beat::new(1.0).opacity(0.0).easing(Easing::LINEAR),
-        Beat::new(1.2).opacity(1.0).easing(Easing::LINEAR),
-        Beat::new(1.4).opacity(0.0).easing(Easing::LINEAR),
-        Beat::new(2.4).opacity(0.0).easing(Easing::LINEAR),
+        Beat::new(0.24).opacity(1.0).easing(STEP),
+        Beat::new(0.28).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
     ],
     &[
         Beat::new(0.0).opacity(0.0),
-        Beat::new(1.2).opacity(0.0).easing(Easing::LINEAR),
-        Beat::new(1.4).opacity(1.0).easing(Easing::LINEAR),
-        Beat::new(1.6).opacity(0.0).easing(Easing::LINEAR),
-        Beat::new(2.4).opacity(0.0).easing(Easing::LINEAR),
+        Beat::new(0.28).opacity(1.0).easing(STEP),
+        Beat::new(0.32).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
     ],
     &[
         Beat::new(0.0).opacity(0.0),
-        Beat::new(1.4).opacity(0.0).easing(Easing::LINEAR),
-        Beat::new(1.6).opacity(1.0).easing(Easing::LINEAR),
-        Beat::new(1.8).opacity(0.0).easing(Easing::LINEAR),
-        Beat::new(2.4).opacity(0.0).easing(Easing::LINEAR),
+        Beat::new(0.32).opacity(1.0).easing(STEP),
+        Beat::new(0.36).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
     ],
     &[
         Beat::new(0.0).opacity(0.0),
-        Beat::new(1.6).opacity(0.0).easing(Easing::LINEAR),
-        Beat::new(1.8).opacity(1.0).easing(Easing::LINEAR),
-        Beat::new(2.0).opacity(0.0).easing(Easing::LINEAR),
-        Beat::new(2.4).opacity(0.0).easing(Easing::LINEAR),
+        Beat::new(0.36).opacity(1.0).easing(STEP),
+        Beat::new(0.40).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
     ],
     &[
         Beat::new(0.0).opacity(0.0),
-        Beat::new(1.8).opacity(0.0).easing(Easing::LINEAR),
-        Beat::new(2.0).opacity(1.0).easing(Easing::LINEAR),
-        Beat::new(2.2).opacity(0.0).easing(Easing::LINEAR),
-        Beat::new(2.4).opacity(0.0).easing(Easing::LINEAR),
+        Beat::new(0.40).opacity(1.0).easing(STEP),
+        Beat::new(0.44).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
     ],
     &[
         Beat::new(0.0).opacity(0.0),
-        Beat::new(2.0).opacity(0.0).easing(Easing::LINEAR),
-        Beat::new(2.2).opacity(1.0).easing(Easing::LINEAR),
-        Beat::new(2.4).opacity(0.0).easing(Easing::LINEAR),
+        Beat::new(0.44).opacity(1.0).easing(STEP),
+        Beat::new(0.48).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(0.48).opacity(1.0).easing(STEP),
+        Beat::new(0.52).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(0.52).opacity(1.0).easing(STEP),
+        Beat::new(0.56).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(0.56).opacity(1.0).easing(STEP),
+        Beat::new(0.60).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(0.60).opacity(1.0).easing(STEP),
+        Beat::new(0.64).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(0.64).opacity(1.0).easing(STEP),
+        Beat::new(0.68).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(0.68).opacity(1.0).easing(STEP),
+        Beat::new(0.72).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(0.72).opacity(1.0).easing(STEP),
+        Beat::new(0.76).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(0.76).opacity(1.0).easing(STEP),
+        Beat::new(0.80).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(0.80).opacity(1.0).easing(STEP),
+        Beat::new(0.84).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(0.84).opacity(1.0).easing(STEP),
+        Beat::new(0.88).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(0.88).opacity(1.0).easing(STEP),
+        Beat::new(0.92).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(0.92).opacity(1.0).easing(STEP),
+        Beat::new(0.96).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(0.96).opacity(1.0).easing(STEP),
+        Beat::new(1.00).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(1.00).opacity(1.0).easing(STEP),
+        Beat::new(1.04).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(1.04).opacity(1.0).easing(STEP),
+        Beat::new(1.08).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(1.08).opacity(1.0).easing(STEP),
+        Beat::new(1.12).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(1.12).opacity(1.0).easing(STEP),
+        Beat::new(1.16).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(1.16).opacity(1.0).easing(STEP),
+        Beat::new(1.20).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(1.20).opacity(1.0).easing(STEP),
+        Beat::new(1.24).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(1.24).opacity(1.0).easing(STEP),
+        Beat::new(1.28).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(1.28).opacity(1.0).easing(STEP),
+        Beat::new(1.32).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(1.32).opacity(1.0).easing(STEP),
+        Beat::new(1.36).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(1.36).opacity(1.0).easing(STEP),
+        Beat::new(1.40).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(1.40).opacity(1.0).easing(STEP),
+        Beat::new(1.44).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(1.44).opacity(1.0).easing(STEP),
+        Beat::new(1.48).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(1.48).opacity(1.0).easing(STEP),
+        Beat::new(1.52).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(1.52).opacity(1.0).easing(STEP),
+        Beat::new(1.56).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(1.56).opacity(1.0).easing(STEP),
+        Beat::new(1.60).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(1.60).opacity(1.0).easing(STEP),
+        Beat::new(1.64).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(1.64).opacity(1.0).easing(STEP),
+        Beat::new(1.68).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(1.68).opacity(1.0).easing(STEP),
+        Beat::new(1.72).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(1.72).opacity(1.0).easing(STEP),
+        Beat::new(1.76).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(1.76).opacity(1.0).easing(STEP),
+        Beat::new(1.80).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(1.80).opacity(1.0).easing(STEP),
+        Beat::new(1.84).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(1.84).opacity(1.0).easing(STEP),
+        Beat::new(1.88).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(1.88).opacity(1.0).easing(STEP),
+        Beat::new(1.92).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(1.92).opacity(1.0).easing(STEP),
+        Beat::new(1.96).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(1.96).opacity(1.0).easing(STEP),
+        Beat::new(2.00).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(2.00).opacity(1.0).easing(STEP),
+        Beat::new(2.04).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(2.04).opacity(1.0).easing(STEP),
+        Beat::new(2.08).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(2.08).opacity(1.0).easing(STEP),
+        Beat::new(2.12).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(2.12).opacity(1.0).easing(STEP),
+        Beat::new(2.16).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(2.16).opacity(1.0).easing(STEP),
+        Beat::new(2.20).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(2.20).opacity(1.0).easing(STEP),
+        Beat::new(2.24).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(2.24).opacity(1.0).easing(STEP),
+        Beat::new(2.28).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(2.28).opacity(1.0).easing(STEP),
+        Beat::new(2.32).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(2.32).opacity(1.0).easing(STEP),
+        Beat::new(2.36).opacity(0.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(2.36).opacity(1.0).easing(STEP),
+        Beat::new(2.4).opacity(0.0).easing(STEP),
     ],
 ];
 
@@ -2390,29 +2669,87 @@ mod tests {
             let place = |rt: &Runtime<State>| {
                 ["recording-logo-pill", "ask-pill"].map(|key| rt.presented(key).unwrap())
             };
-            let (still, mut low) = (place(&rt), f32::MAX);
-            for _ in 0..28 {
-                rt.frame(0.05);
-                if status == Paused {
-                    assert!(rt.find("recording-pill-wave-motion").is_none());
-                    assert!(rt.find("recording-pill-wave").is_none());
-                    assert!(rt.find("recording-pill-play").is_some());
-                } else {
-                    low = low.min(transcript_element(&rt, "recording-pill-wave").opacity);
+            let (still, still_mark) = (place(&rt), rt.presented("recording-pill-mark").unwrap());
+            let mut seen_frames = std::collections::BTreeSet::new();
+            let mut first_frame = None;
+            let mut last_frame = None;
+            for step in 0..73 {
+                if step > 0 {
+                    rt.frame(1.0 / 30.0);
                 }
                 assert_eq!(
                     rt.presented_pose("recording-pill-mark").unwrap().scale(),
                     1.0,
                     "mark never scales"
                 );
-                assert_eq!(place(&rt), still, "{status:?}");
+                assert_eq!(
+                    rt.presented("recording-pill-mark").unwrap(),
+                    still_mark,
+                    "{status:?} mark moved"
+                );
+                assert_eq!(place(&rt), still, "{status:?} capsule moved");
+                if status == Paused {
+                    assert!(rt.find("recording-pill-wave-motion").is_none());
+                    assert!(rt.find("recording-pill-wave").is_none());
+                    assert!(rt.find("recording-pill-play").is_some());
+                    continue;
+                }
+                let elements = rt.elements();
+                let mut active = Vec::new();
+                for i in 0..pill::WAVE_FRAME_COUNT {
+                    let key = if i == 0 {
+                        "recording-pill-wave".to_owned()
+                    } else {
+                        format!("recording-pill-wave-{i}")
+                    };
+                    if let Some(el) = elements
+                        .iter()
+                        .find(|e| !e.exiting && e.key.as_deref() == Some(key.as_str()))
+                    {
+                        assert!(
+                            el.opacity == 0.0 || el.opacity == 1.0,
+                            "{status:?} step={step} {key} opacity={} (must be 0 or 1)",
+                            el.opacity
+                        );
+                        if el.opacity == 1.0 {
+                            active.push(i);
+                        }
+                    }
+                }
+                assert_eq!(
+                    active.len(),
+                    1,
+                    "{status:?} step={step} active frames={active:?}"
+                );
+                let frame = active[0];
+                seen_frames.insert(frame);
+                if step == 0 {
+                    first_frame = Some(frame);
+                }
+                if step == 72 {
+                    last_frame = Some(frame);
+                }
             }
             if status == Paused {
                 continue;
             }
-            let moves = status == Recording && !reduced;
-            let seen = (low < 0.86, (low - 1.0).abs() < 1e-4);
-            assert_eq!(seen, (moves, !moves), "{status:?} {reduced} {low}");
+            if status == Recording && !reduced {
+                assert!(
+                    seen_frames.len() >= 48,
+                    "expected >=48 distinct frames across 2.4s at 1/30s, got {}",
+                    seen_frames.len()
+                );
+                assert_eq!(
+                    first_frame, last_frame,
+                    "loop did not return to first frame"
+                );
+            } else {
+                assert_eq!(
+                    seen_frames.into_iter().collect::<Vec<_>>(),
+                    vec![0],
+                    "{status:?} reduced={reduced} should stay on frame 0"
+                );
+            }
         }
     }
 
