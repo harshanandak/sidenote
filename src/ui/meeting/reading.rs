@@ -148,7 +148,7 @@ fn meeting_facts(m: &Meeting, p: Palette) -> Option<El> {
     Some(
         row()
             .key("meeting-facts")
-            .min_h(20.0)
+            .min_h(Space::X20)
             .gap(14.0)
             .items_center()
             .role("text")
@@ -1149,15 +1149,17 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
                 .key("meeting-people-toggle"),
             )
             .children(visit.people_open.then(|| {
-                col().w_full().gap(4.0).key("meeting-people-list").children(
-                    people.into_iter().enumerate().map(|(i, name)| {
+                col()
+                    .w_full()
+                    .gap(Space::X4)
+                    .key("meeting-people-list")
+                    .children(people.into_iter().enumerate().map(|(i, name)| {
                         META.line(name, p.soft)
                             .key(format!("meeting-person-{i}"))
                             .help_when_truncated(name)
                             .w_full()
                             .shrink()
-                    }),
-                )
+                    }))
             }))
     });
     let memory_card = (memory > 0).then(|| {
