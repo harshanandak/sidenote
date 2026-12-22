@@ -41,6 +41,7 @@ pub struct AreaUi {
     pub refresh_generation: u64,
     pub refresh_pending: bool,
     pub(super) refresh_failed: bool,
+    /// The project store could not be read and nothing was recovered from it.
     pub(super) projects_unreadable: bool,
     pub refresh_again: bool,
     pub alias_names: std::collections::BTreeSet<String>,
@@ -108,7 +109,11 @@ enum Job {
 impl State {
     /// Fills cached meeting-to-project entries for newly arrived meetings before the next
     /// Areas snapshot finishes so nav counts agree with `self.meetings` without disk I/O.
+    /// The first snapshot covers every meeting, so nothing is filled before it lands.
     pub(super) fn sync_new_meeting_projects(&mut self) {
+        if !self.areas.has_snapshot {
+            return;
+        }
         let missing: Vec<_> = self
             .meetings
             .iter()
@@ -228,8 +233,9 @@ impl State {
                         )
                         .collect();
                     let own_device = core::DeviceSettings::load()?.id;
-                    let projects_unreadable =
-                        projects_enabled && core::areas::projects_store_unreadable(&store.root);
+                    let projects_unreadable = projects_enabled
+                        && projects == core::Projects::default()
+                        && core::areas::projects_store_unreadable(&store.root);
                     let mut checked = checked;
                     let tick_store = core::StateStore::new(store.root.clone());
                     for m in &meetings {

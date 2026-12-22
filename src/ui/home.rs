@@ -2412,7 +2412,10 @@ mod tests {
         let path = sidenote::core::state_dir().join("projects.json");
         let raw = b"{not valid json";
         std::fs::write(&path, raw).unwrap();
-        rt.update(|s, _| s.refresh_areas());
+        rt.update(|s, _| {
+            s.tasks.projects = s.tasks.store.load_projects().unwrap();
+            s.refresh_areas();
+        });
         settle_areas(&mut rt);
         rt.update(|s, _| {
             assert!(s.areas.projects_unreadable);
@@ -2424,8 +2427,8 @@ mod tests {
     }
 
     #[test]
-    fn unreadable_project_journal_shows_unavailable_on_home() {
-        if in_parent("unreadable_project_journal_shows_unavailable_on_home") {
+    fn one_unreadable_project_journal_keeps_readable_projects_on_home() {
+        if in_parent("one_unreadable_project_journal_keeps_readable_projects_on_home") {
             return;
         }
         let mut rt = projects_home(false, false);
@@ -2442,10 +2445,12 @@ mod tests {
         rt.update(|s, _| s.refresh_areas());
         settle_areas(&mut rt);
         rt.update(|s, _| {
-            assert!(s.areas.projects_unreadable);
-            assert!(!s.areas.has_projects_snapshot());
+            assert!(sidenote::core::areas::projects_store_unreadable(
+                &sidenote::core::state_dir()
+            ));
+            assert!(!s.areas.projects_unreadable);
+            assert!(s.areas.has_projects_snapshot());
         });
-        assert_project_status(&rt, "Projects unavailable. Try reloading.");
         assert_eq!(std::fs::read(&journal).unwrap(), raw);
         isolated_process::acknowledge_pass();
     }
