@@ -106,15 +106,17 @@ pub(super) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     let filmstrip = a.filmstrip;
+    let scroll_key = if a.open {
+        "annotations-pane"
+    } else {
+        "meeting-scroll"
+    };
     let frame_index = capture.data.keyframes[next].index;
     if filmstrip {
         select_step(s, next, tx);
     } else {
         s.annotations.filmstrip_step = next;
-        tx.scroll_into_view_in(
-            "annotations-pane",
-            format!("annotation-frame-{frame_index}"),
-        );
+        tx.scroll_into_view_in(scroll_key, format!("annotation-frame-{frame_index}"));
     }
     true
 }

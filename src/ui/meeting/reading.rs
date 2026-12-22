@@ -165,8 +165,10 @@ fn meeting_facts(m: &Meeting, p: Palette) -> Option<El> {
 
 fn view_switch(s: &State, k: &Kit, m: &Meeting, p: Palette) -> El {
     let current = main_tab(s, m);
+    let has_steps = !s.meeting_pictures(&m.id).is_empty();
     let tabs: Vec<(usize, Tab, &str, &str)> = [
         (0, Tab::Summary, MEETING_TAB_LABELS[0], READING_TAB_KEYS[0]),
+        (3, Tab::Steps, MEETING_TAB_LABELS[3], READING_TAB_KEYS[3]),
         (1, Tab::Notes, MEETING_TAB_LABELS[1], READING_TAB_KEYS[1]),
         (
             2,
@@ -176,7 +178,11 @@ fn view_switch(s: &State, k: &Kit, m: &Meeting, p: Palette) -> El {
         ),
     ]
     .into_iter()
-    .filter(|(_, tab, _, _)| *tab != Tab::Notes || !m.notes.is_empty())
+    .filter(|(_, tab, _, _)| match tab {
+        Tab::Steps => has_steps,
+        Tab::Notes => !m.notes.is_empty(),
+        _ => true,
+    })
     .collect();
     let count = tabs.len();
     note_frame::tab_group(p)
@@ -1359,6 +1365,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let side = frame.side;
     let phone = frame.phone;
     let transcript = s.meeting_tab == Tab::Transcript;
+    let steps_open = main_tab(s, m) == Tab::Steps;
     let yield_thread = transcript
         && transcript_yields_thread(
             s,
@@ -1374,6 +1381,32 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         };
     let (doc, marks, chip) = if transcript {
         (None, None, None)
+    } else if steps_open {
+        let pictures = s.meeting_pictures(&m.id);
+        let width = (page_w(s) - 2.0 * side).clamp(1.0, READING_COLUMN);
+        let switch = pictures.first().map(|c| {
+            crate::ui::annotations::view_switch_for(
+                s,
+                &crate::ui::annotations::capture_key_of(c),
+                p,
+            )
+        });
+        let mut doc = col()
+            .key("meeting-steps-view")
+            .w_full()
+            .gap(14.0)
+            .children(switch.map(|el| row().w_full().justify_end().child(el)))
+            .children(
+                s.note_pictures_status()
+                    .map(|msg| roles::SMALL.wrap(msg, p.soft).role("status")),
+            )
+            .child(crate::ui::annotations::steps_view(
+                s, &pictures, width, p, true,
+            ));
+        if !wide {
+            doc = doc.child(rail(s, m, p).mt(roles::SECTION_TOP));
+        }
+        (Some(doc), None, None)
     } else {
         let mut visit = s.meeting_ui.sections.borrow_mut();
         visit.sync(

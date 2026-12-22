@@ -1322,6 +1322,22 @@ impl State {
     }
 
     /// Rebuilds the grouped list from the search box.
+    fn capture_linked_to_existing_meeting(&self, row: &core::note_catalog::NoteRow) -> bool {
+        if self.note_pictures_status().is_some() {
+            return false;
+        }
+        let Some(core::note_catalog::NoteRef::Capture(raw_id)) =
+            core::note_catalog::parse(&row.id)
+        else {
+            return false;
+        };
+        self.meetings.iter().any(|m| {
+            self.meeting_pictures(&m.id)
+                .iter()
+                .any(|c| c.data.id == raw_id)
+        })
+    }
+
     pub fn refresh_list(&mut self) {
         self.list_rev += 1;
         let today = chrono::Local::now().date_naive();
@@ -1358,6 +1374,9 @@ impl State {
             })
             .collect();
         for (index, row) in self.note_catalog.rows.iter().enumerate() {
+            if self.capture_linked_to_existing_meeting(row) {
+                continue;
+            }
             if let Some(pictures) = self.supported_annotation_row(row)
                 && self.matches_annotation_filters(row, &query_lower)
                 && self.matches_notes_filter_annotation(row, pictures, today)
@@ -3682,6 +3701,17 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if s.annotations.open {
         return annotations::on_key(s, e, tx);
+    }
+    if s.selected.is_some()
+        && s.meeting_tab == meeting::Tab::Steps
+        && s.current()
+            .is_some_and(|m| !s.meeting_pictures(&m.id).is_empty())
+        && !tx.focused().is_some_and(|k| {
+            meeting::READING_TAB_KEYS.contains(&k) || meeting::LEGACY_TAB_KEYS.contains(&k)
+        })
+        && annotations::step_on_key(s, e, tx)
+    {
+        return true;
     }
     if tasks_view {
         return tasks::on_key(s, e, tx);
