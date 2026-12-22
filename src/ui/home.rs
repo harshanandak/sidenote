@@ -3027,12 +3027,15 @@ mod tests {
                     .projects
                     .contains(&sidenote::core::areas::project_id("Vendor pilot"))
             );
+            if let Some(m) = s.meetings.iter_mut().find(|m| m.id == synced_id) {
+                m.started = Some(now() - chrono::TimeDelta::minutes(1));
+            }
         });
         settle(&mut rt);
         assert!(
             rt.elements()
                 .iter()
-                .any(|e| e.text.as_deref() == Some("Workshop"))
+                .any(|e| e.text.as_deref() == Some("Synced standup"))
         );
         isolated_process::acknowledge_pass();
     }
