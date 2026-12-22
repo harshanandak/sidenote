@@ -404,6 +404,12 @@ impl State {
 fn primary(label: &str, key: &str, p: Palette) -> El {
     crate::ui::widgets::button(label, key, crate::ui::widgets::ButtonRole::Primary, p)
 }
+fn load_error_banner(error: &str, p: Palette) -> El {
+    let retry = crate::ui::widgets::action("Retry", p)
+        .key("notebooks-retry")
+        .on_press(|s: &mut State| s.load_notebooks());
+    error_state("Could not load notebooks", error, Some(retry), p)
+}
 pub(super) fn list_section(s: &State, p: Palette) -> El {
     let mut items = col().w_full().gap(4.0);
     for b in &s.annotations.notebooks.books {
@@ -435,15 +441,7 @@ pub(super) fn list_section(s: &State, p: Palette) -> El {
         );
     }
     if let Some(error) = &s.annotations.notebooks.error {
-        let retry = crate::ui::widgets::action("Retry", p)
-            .key("notebooks-retry")
-            .on_press(|s: &mut State| s.load_notebooks());
-        items = items.child(error_state(
-            "Could not load notebooks",
-            error,
-            Some(retry),
-            p,
-        ));
+        items = items.child(load_error_banner(error, p));
     } else if s.annotations.notebooks.loaded && s.annotations.notebooks.books.is_empty() {
         items = items.child(
             roles::SMALL
@@ -481,6 +479,9 @@ pub(super) fn picker(s: &State, p: Palette) -> El {
         p,
     );
     let mut choices = col().w_full().gap(16.0);
+    if let Some(error) = &s.annotations.notebooks.error {
+        choices = choices.child(load_error_banner(error, p));
+    }
     for b in &s.annotations.notebooks.books {
         let id = b.id.clone();
         choices = choices.child(
@@ -1253,5 +1254,65 @@ mod tests {
         click(&mut rt, "notebooks-retry");
         assert_eq!(rt.state.annotations.notebooks.books.len(), 1);
         assert!(!has_text(&rt, ERROR_TITLE));
+    }
+
+    #[test]
+    fn picker_shows_notebook_load_error_and_retries_in_place() {
+        use rune::{Env, Runtime, text::TextSystem};
+
+        const ERROR_TITLE: &str = "Could not load notebooks";
+
+        let root = tempfile::tempdir().unwrap();
+        let book = Notebook::new("Existing notebook");
+        notebook::save(root.path(), &book).unwrap();
+        let bad_file = root.path().join("annotations/notebooks/bad.json");
+        std::fs::write(&bad_file, "{not valid json").unwrap();
+
+        let store = sidenote::core::StateStore::new(root.path().to_path_buf());
+        let mut s = State::new_in(Some(store), false);
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        s.annotations.captures =
+            annotations::scan(&fixtures.join("tests/fixtures/annotations")).captures;
+        let folder = s.annotations.captures[0].folder.clone();
+        s.annotations.open = true;
+        s.annotations.selected = Some(folder);
+        s.choose_notebook_for_capture();
+        assert!(s.annotations.notebooks.picker.is_some());
+
+        let mut rt = Runtime::with_text(
+            s,
+            super::super::super::view,
+            (1320.0, 900.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+
+        let has_text = |rt: &Runtime<State>, needle: &str| {
+            rt.elements()
+                .iter()
+                .any(|el| !el.exiting && el.text.as_deref() == Some(needle))
+        };
+
+        assert!(rt.state.annotations.notebooks.picker.is_some());
+        assert!(has_text(&rt, "Add to notebook"));
+        assert!(has_text(&rt, ERROR_TITLE));
+        assert!(rt.find("notebooks-retry").is_some());
+        assert!(rt.find("picker-new-notebook").is_some());
+
+        std::fs::remove_file(&bad_file).unwrap();
+        let (x, y) = rt
+            .find("notebooks-retry")
+            .expect("retry button should exist");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.settle_all();
+        rt.frame(0.0);
+
+        assert!(rt.state.annotations.notebooks.picker.is_some());
+        assert!(!has_text(&rt, ERROR_TITLE));
+        assert!(rt.find(&format!("choose-notebook-{}", book.id)).is_some());
     }
 }
