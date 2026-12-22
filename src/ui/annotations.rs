@@ -1627,9 +1627,9 @@ mod tests {
                     {"index": 3, "t": 3.0, "file": "frames/3.png"}
                 ],
                 "marks": [
-                    {"t0": 1.0, "t1": 1.0, "frame": 1, "box_norm": box_norm},
-                    {"t0": 2.0, "t1": 2.0, "frame": 2, "box_norm": box_norm},
-                    {"t0": 3.0, "t1": 3.0, "frame": 3, "box_norm": box_norm}
+                    {"t0": 1.0, "t1": 1.0, "frame": 1, "boxNorm": box_norm},
+                    {"t0": 2.0, "t1": 2.0, "frame": 2, "boxNorm": box_norm},
+                    {"t0": 3.0, "t1": 3.0, "frame": 3, "boxNorm": box_norm}
                 ]
             }))
             .unwrap(),
@@ -1673,6 +1673,7 @@ mod tests {
         approx(m2[2], 0.5 * 51.75);
         approx(m2[3], 0.25 * 92.0);
 
+        assert!(rt.presented("annotation-thumbnail-3").is_some());
         assert!(rt.presented("annotation-thumb-3-box-3").is_none());
     }
 
