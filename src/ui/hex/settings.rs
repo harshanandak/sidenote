@@ -58,7 +58,7 @@ pub struct Settings {
     engine: engine::Engine,
     #[cfg(windows)]
     speech_host: host::Form,
-    pub(super) appearance: appearance::AppearanceUi,
+    appearance: appearance::AppearanceUi,
 }
 
 struct ReturnTo {
