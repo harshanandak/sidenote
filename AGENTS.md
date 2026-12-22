@@ -4,6 +4,21 @@ The few things an agent otherwise gets wrong in this repo. Every flag below
 is used in `tools/render_settings_build.py`, `tools/perf/README.md`, or
 `src/desktop.rs`; check there before inventing a new one.
 
+## Mini-workflows
+
+Use these before hand-writing remote build or preflight commands
+([runbook](docs/workflows/README.md)).
+
+| Need | Command |
+| --- | --- |
+| Linux `cargo check` on the box | `node tools/workflows/rust-check.mjs` |
+| Add clippy or library tests | `... --clippy`, `... --test <filter>` |
+| Gate a committed branch before push | `node tools/workflows/pr-preflight.mjs` |
+
+**Discover → Script → Register:** put any recurring friction or more than 2x
+speedup into `tools/workflows/`, its runbook entry and this table together in a
+PR of their own, not an unrelated PR.
+
 ## Render one scene headless
 
 List the scenes the binary knows:

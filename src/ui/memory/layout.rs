@@ -1,10 +1,6 @@
 use super::*;
 use crate::ui::kit::segmented::{SegmentedVariant, segment, segment_label, segmented_track};
-use crate::ui::kit::tabs::{tab as kit_tab, tabs_row};
-use crate::ui::kit::tokens::{Elevation, Radius, Size, Space};
-use crate::ui::widgets::{ButtonDisabled, keycap};
-
-const SELECTED_TEXT_MAX_W: f32 = 180.0;
+use crate::ui::kit::tokens::Space;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum LayoutChoice {
@@ -26,12 +22,11 @@ pub(super) enum EffectiveLayout {
 
 pub(super) fn effective_layout(
     choice: LayoutChoice,
-    tab: Tab,
+    _tab: Tab,
     has_person: bool,
 ) -> EffectiveLayout {
     match choice {
         LayoutChoice::Auto if has_person => EffectiveLayout::Ledger,
-        LayoutChoice::Auto if pending_only(tab) => EffectiveLayout::Deck,
         LayoutChoice::Auto => EffectiveLayout::List,
         LayoutChoice::Deck => EffectiveLayout::Deck,
         LayoutChoice::Matrix => EffectiveLayout::Matrix,
@@ -156,7 +151,8 @@ pub(super) fn matching_proposals_in(
         let pr = &pp.proposal;
         tab.is_none_or(|tab| match tab {
             Tab::All => all_includes_proposals(m) && !m.diary_claim_only,
-            Tab::Review | Tab::Conflicts => tab == proposal_tab(pp),
+            Tab::Review => pending_only(proposal_tab(pp)),
+            Tab::Conflicts => tab == proposal_tab(pp),
             Tab::Accepted => false,
         }) && m
             .project
@@ -254,166 +250,6 @@ fn compute_filter_counts(m: &MemState, query: &str) -> FilterCounts {
     ]
 }
 
-fn selected_proposal_action(s: &State) -> Option<(PendingProposal, Option<String>)> {
-    let m = &s.memory;
-    if !m.migrated || m.editing || m.dirty_proposal().is_some() {
-        return None;
-    }
-    if let Some((pp, next)) = deck::current_proposal(s) {
-        return Some((pp, Some(next)));
-    }
-    let id = m.cursor.as_deref()?;
-    proposals(m, m.kind)
-        .find(|pp| pp.proposal.id == id)
-        .map(|pp| (pp.clone(), None))
-}
-
-pub(super) fn trigger_selected(s: &mut State, accept: bool, tx: &mut Tx) -> bool {
-    let Some((pp, deck_next)) = selected_proposal_action(s) else {
-        return false;
-    };
-    if accept && unapplied_comment(&pp) {
-        return false;
-    }
-    if let Some(next) = deck_next {
-        deck::act_selected(s, &pp, &next, accept, tx);
-    } else if accept {
-        s.proposal_accept(&pp, AcceptChoice::Shown);
-    } else {
-        s.proposal_reject(&pp.proposal.id);
-    }
-    true
-}
-
-fn selected_pill_action(
-    label: &str,
-    cap: &str,
-    key: &str,
-    primary: bool,
-    disabled: bool,
-    accept: bool,
-    p: Palette,
-) -> El {
-    use crate::ui::kit::button::{ButtonVariant, paint, stateful_shell};
-    let paint = paint(
-        if primary {
-            ButtonVariant::Primary
-        } else {
-            ButtonVariant::Neutral
-        },
-        p,
-    );
-    let mut cap_el = keycap(cap, p);
-    if primary {
-        cap_el = cap_el
-            .color(paint.ink)
-            .border(Elevation::RING_SPREAD, paint.ink);
-    }
-    let base = row()
-        .h(Space::X26)
-        .px(Space::X8)
-        .gap(Space::X4)
-        .center()
-        .radius(Radius::BUTTON)
-        .child(roles::META.medium().line(label, paint.ink))
-        .child(cap_el)
-        .role("button")
-        .label(format!("{label} {cap}"))
-        .focusable(true)
-        .cursor(rune::Cursor::Pointer);
-    stateful_shell(
-        base,
-        crate::ui::kit::ControlState::Rest,
-        &paint,
-        Radius::BUTTON,
-        p,
-    )
-    .key(key)
-    .button_disabled(disabled)
-    .on_press(move |s: &mut State, tx: &mut Tx| {
-        trigger_selected(s, accept, tx);
-    })
-    .on_key(move |s: &mut State, event, tx| {
-        if event.key == Key::Enter && event.mods == rune::Mods::default() && !tx.key_repeat() {
-            return trigger_selected(s, accept, tx);
-        }
-        false
-    })
-}
-
-fn selected_pill(s: &State, p: Palette) -> Option<El> {
-    let (pp, _) = selected_proposal_action(s)?;
-    let summary = plain(pp.revision_text().unwrap_or(&pp.proposal.text));
-    let dot_color = if pp.proposal.op == ProposalOp::Supersede {
-        p.warn
-    } else {
-        p.ok
-    };
-    let blocked = unapplied_comment(&pp);
-    Some(
-        row()
-            .key("memory-selected-pill")
-            .h(Size::CONTROL)
-            .px(Space::X8)
-            .gap(Space::X6)
-            .items_center()
-            .radius(Radius::BUTTON)
-            .fill(p.card)
-            .border(Elevation::RING_SPREAD, p.line)
-            .on_key(|s: &mut State, event, tx| {
-                let plain = !(event.mods.cmd
-                    || event.mods.ctrl
-                    || event.mods.alt
-                    || event.mods.logo
-                    || event.mods.shift);
-                if !plain || tx.key_repeat() || s.memory.typing() {
-                    return false;
-                }
-                match &event.key {
-                    Key::Text(k) if k.eq_ignore_ascii_case("a") => trigger_selected(s, true, tx),
-                    Key::Text(k) if k.eq_ignore_ascii_case("d") => trigger_selected(s, false, tx),
-                    _ => false,
-                }
-            })
-            .child(dot(Space::X6, dot_color).a11y_hidden())
-            .child(roles::META.line("Selected", p.soft))
-            .child(
-                roles::META
-                    .bold()
-                    .line(summary, p.ink)
-                    .max_w(SELECTED_TEXT_MAX_W)
-                    .min_w(Space::X0),
-            )
-            .child(selected_pill_action(
-                "Accept",
-                "A",
-                "memory-selected-accept",
-                true,
-                blocked,
-                true,
-                p,
-            ))
-            .child(selected_pill_action(
-                "Dismiss",
-                "D",
-                "memory-selected-dismiss",
-                false,
-                false,
-                false,
-                p,
-            )),
-    )
-}
-
-fn tab_display_label(tab: Tab) -> &'static str {
-    match tab {
-        Tab::All => "All",
-        Tab::Accepted => "Saved",
-        Tab::Review => "To review",
-        Tab::Conflicts => "Conflicts",
-    }
-}
-
 pub(super) fn toolbar(
     s: &State,
     k: &Kit,
@@ -423,56 +259,74 @@ pub(super) fn toolbar(
     narrow: bool,
 ) -> El {
     let m = &s.memory;
-    let ordered_tabs = [counts[2], counts[3], counts[0], counts[1]];
-    let pills = tabs_row(ordered_tabs.iter().enumerate().map(
-        |(index, (choice, key_name, count))| {
-            let choice = *choice;
-            let selected = m.tab == choice;
-            let visible = tab_display_label(choice);
-            let mut tab_el = kit_tab(
-                "memory-views",
-                visible,
-                Some(count.to_string()),
-                selected,
-                p,
-            )
-            .key(format!("memory-view-{key_name}"))
-            .label(format!("{visible} {count}"))
-            .position_in_set(index + 1, ordered_tabs.len())
-            .focus_selected(selected)
-            .focus_ring(Space::X2, Space::X1, p.accent)
-            .on_press(move |s: &mut State| s.set_memory_view(choice))
-            .on_key(move |s: &mut State, event, tx| {
-                if event.mods != rune::Mods::default() {
-                    return false;
-                }
-                match event.key {
-                    Key::Enter if !tx.key_repeat() => s.set_memory_view(choice),
-                    Key::Down | Key::Up => return on_key(s, event, tx),
-                    _ => return false,
-                }
-                true
+    let to_close_count = counts[0].2 + counts[1].2;
+    let kept_count = counts[3].2;
+    let two_tabs = [
+        (
+            Tab::Review,
+            "Pending",
+            "To close",
+            to_close_count,
+            pending_only(m.tab),
+        ),
+        (
+            Tab::Accepted,
+            "Accepted",
+            "Kept",
+            kept_count,
+            matches!(m.tab, Tab::Accepted | Tab::All),
+        ),
+    ];
+    let segments =
+        two_tabs
+            .iter()
+            .enumerate()
+            .map(|(index, (choice, key_name, visible, count, selected))| {
+                let choice = *choice;
+                let selected = *selected;
+                let text_label = format!("{visible} {count}");
+                segment(
+                    "memory-views",
+                    segment_label(&text_label, selected, SegmentedVariant::Compact, p)
+                        .a11y_hidden(),
+                    None,
+                    selected,
+                    SegmentedVariant::Compact,
+                    p,
+                )
+                .key(format!("memory-view-{key_name}"))
+                .role("tab")
+                .label(text_label)
+                .checked(selected)
+                .position_in_set(index + 1, two_tabs.len())
+                .focus_selected(selected)
+                .focus_ring(Space::X2, Space::X1, p.accent)
+                .hover(p.button_hover)
+                .on_press(move |s: &mut State| s.set_memory_view(choice))
+                .on_key(move |s: &mut State, event, tx| {
+                    if event.mods != rune::Mods::default() {
+                        return false;
+                    }
+                    match event.key {
+                        Key::Enter if !tx.key_repeat() => s.set_memory_view(choice),
+                        Key::Down | Key::Up => return on_key(s, event, tx),
+                        _ => return false,
+                    }
+                    true
+                })
             });
-            if choice == Tab::Conflicts && *count > 0 {
-                tab_el = tab_el.child(dot(Space::X6, p.warn).a11y_hidden());
-            }
-            tab_el
-        },
-    ))
-    .key("memory-views")
-    .role("tablist")
-    .label("Memory sections")
-    .focus_group()
-    .flex_wrap()
-    .min_w(Space::X0)
-    .max_w_full();
+    let seg = segmented_track(segments, SegmentedVariant::Compact, p)
+        .key("memory-views")
+        .role("tablist")
+        .label("Memory sections")
+        .focus_group();
     let divider = el().w(Space::X1).h(Space::X16).fill(p.line).a11y_hidden();
     let row2 = row()
         .w_full()
         .flex_wrap()
         .gap(Space::X8)
         .items_center()
-        .child(pills)
+        .child(seg)
         .children((!narrow).then_some(divider))
         .child(ledger::person_pill(s, k, p, layer))
         .child(landing::chips(s, k, p, layer))
@@ -480,9 +334,7 @@ pub(super) fn toolbar(
             button("Saved claims from Diary ×", "memory-clear-diary", false, p)
                 .label("Clear Saved claims from Diary")
                 .on_press(State::clear_diary_claim_scope)
-        }))
-        .child(el().grow(1.0).min_w(Space::X0))
-        .children((!narrow).then(|| selected_pill(s, p)).flatten());
+        }));
     col().w_full().child(row2)
 }
 
@@ -690,9 +542,8 @@ mod tests {
         };
         let assert_count = |rt: &Runtime<State>, filter: &str, count: usize| {
             let visible = match filter {
-                "Pending" => "To review",
-                "Review" => "Conflicts",
-                "Accepted" => "Saved",
+                "Pending" => "To close",
+                "Accepted" => "Kept",
                 _ => filter,
             };
             let label = format!("{visible} {count}");
@@ -705,8 +556,8 @@ mod tests {
                 "Missing {label}"
             );
         };
-        let check_view = |rt: &mut Runtime<State>, filter: &str, ids: &[&str]| {
-            assert_count(rt, filter, ids.len());
+        let check_view = |rt: &mut Runtime<State>, filter: &str, count: usize, ids: &[&str]| {
+            assert_count(rt, filter, count);
             press(rt, &format!("memory-view-{filter}"));
             assert_eq!(rt.state.memory.shown_ids(), ids, "{filter} rows");
         };
@@ -715,16 +566,17 @@ mod tests {
         press(&mut rt, "view-memory");
         wait_for_refresh(&mut rt);
         assert!(rt.state.on_memory());
-        check_view(&mut rt, "Pending", &["sample"]);
-        check_view(&mut rt, "Review", &["conflict"]);
-        check_view(&mut rt, "Accepted", &["saved"]);
-        check_view(&mut rt, "All", &["conflict", "sample", "saved"]);
+        check_view(&mut rt, "Pending", 2, &["conflict", "sample"]);
+        check_view(&mut rt, "Accepted", 1, &["saved"]);
+        rt.update(|s, _| s.set_memory_view(Tab::All));
+        settle(&mut rt);
+        assert_eq!(rt.state.memory.shown_ids(), ["conflict", "sample", "saved"]);
 
         assert!(rt.find("memory-layout-List").is_some());
         press(&mut rt, "memory-layout-List");
         press(&mut rt, "memory-collapse-Decision");
         assert_eq!(rt.state.memory.shown_ids(), ["conflict", "sample"]);
-        assert_count(&rt, "All", 3);
+        assert_count(&rt, "Pending", 2);
         assert_count(&rt, "Accepted", 1);
         press(&mut rt, "memory-collapse-Decision");
         rt.update(|s, _| s.set_memory_layout(LayoutChoice::Auto));
@@ -733,10 +585,14 @@ mod tests {
         click(&mut rt, "mem-search");
         rt.key(Key::Text("SIDE DOOR".into()).into());
         settle(&mut rt);
-        check_view(&mut rt, "Pending", &["sample"]);
-        check_view(&mut rt, "Review", &[]);
-        check_view(&mut rt, "Accepted", &[]);
-        check_view(&mut rt, "All", &["sample"]);
+        check_view(&mut rt, "Pending", 1, &["sample"]);
+        rt.update(|s, _| s.set_memory_view(Tab::Conflicts));
+        settle(&mut rt);
+        assert!(rt.state.memory.shown_ids().is_empty());
+        check_view(&mut rt, "Accepted", 0, &[]);
+        rt.update(|s, _| s.set_memory_view(Tab::All));
+        settle(&mut rt);
+        assert_eq!(rt.state.memory.shown_ids(), ["sample"]);
 
         rt.update(|s, _| s.open_check());
         rt.frame(0.0);
@@ -747,15 +603,18 @@ mod tests {
         press(&mut rt, &format!("diary-memory-{date}-saved"));
         wait_for_refresh(&mut rt);
         assert_eq!(rt.state.memory.shown_ids(), ["saved"]);
-        check_view(&mut rt, "All", &["conflict", "sample", "saved"]);
+        rt.update(|s, _| s.set_memory_view(Tab::All));
+        settle(&mut rt);
+        assert_eq!(rt.state.memory.shown_ids(), ["conflict", "sample", "saved"]);
 
-        check_view(&mut rt, "Pending", &["sample"]);
-        assert!(rt.find("memory-deck-card").is_some());
-        assert!(rt.find("memory-deck-Accept").is_some());
-        press(&mut rt, "memory-deck-Accept");
+        check_view(&mut rt, "Pending", 2, &["conflict", "sample"]);
+        click(&mut rt, "mprop-sample");
+        assert!(rt.find("memory-panel").is_some());
+        assert!(rt.find("prop-accept").is_some());
+        press(&mut rt, "prop-accept");
         wait_for_refresh(&mut rt);
-        check_view(&mut rt, "Pending", &[]);
-        check_view(&mut rt, "Accepted", &["memory-sample", "saved"]);
+        check_view(&mut rt, "Pending", 1, &["conflict"]);
+        check_view(&mut rt, "Accepted", 2, &["memory-sample", "saved"]);
         isolated_process::acknowledge_pass();
     }
 }

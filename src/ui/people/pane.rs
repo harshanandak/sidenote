@@ -170,11 +170,13 @@ fn history_section(
         };
         let show = move |s: &mut State, tx: &mut Tx| {
             s.people.history_pages.get_mut().shown[slot] = next;
-            tx.focus(control, tx.by_keys() || tx.focus_visible());
             if more == 0 {
+                tx.focus(control, tx.by_keys() || tx.focus_visible());
                 tx.scroll_into_view_in(DETAIL_SCROLL, control);
             } else {
-                tx.scroll_key_to(format!("{DETAIL_SCROLL}/{}", row_key(visible)), 0.0);
+                let first_new = row_key(visible);
+                tx.focus(first_new.clone(), tx.by_keys() || tx.focus_visible());
+                tx.scroll_key_to(format!("{DETAIL_SCROLL}/{first_new}"), 0.0);
             }
         };
         button(label, control, ButtonRole::Ghost, p)
