@@ -4130,7 +4130,7 @@ mod writer_tests {
         rt.frame(0.0);
         assert!(rt.state.on_live());
         assert_eq!(rt.state.live_notes.text, draft);
-        assert_eq!(rt.state.hex.error.as_deref(), Some(reason));
+        assert_eq!(rt.state.hex.error, Some(reason));
         assert_eq!(
             RecordingStatus::for_live(&rt.state, rt.state.live.as_ref()),
             RecordingStatus::StartFailed
@@ -4159,7 +4159,7 @@ mod writer_tests {
             let mut rt = rune::Runtime::new(state, view, (1280.0, 900.0), rune::Env::default());
             rt.settle_all();
             rt.frame(0.0);
-            rt.update(|s, tx| nav::start_meeting_key(s, tx));
+            rt.update(nav::start_meeting_key);
             assert_eq!(
                 rt.state.live.as_ref().map(|live| live.recording_id),
                 before_id
