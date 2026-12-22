@@ -1,6 +1,6 @@
 use super::{ASK_HEIGHT, PickerPage, State, effort_key, model_key, picker_group};
 use crate::ui::{ALL_AGENTS, isolated_process, scene_agents, theme, view};
-use rune::{ElementInfo, Env, Key, KeyEvent, Mods, Runtime, color::over, render::KIND_RECT};
+use rune::{ElementInfo, Env, Key, KeyEvent, Runtime, color::over, render::KIND_RECT};
 use sidenote::core::{ThemeMode, ask_options::Thinking};
 use std::cell::Cell;
 
@@ -181,16 +181,17 @@ fn reading_ask_focus_layer_has_prompt_and_history_actions() {
     assert_eq!(rows, ["Scope", "Model", "Mode"]);
     press(&mut rt, Key::Escape);
 
-    rt.update(|_, tx| tx.focus("ask-quick-0", true));
-    settle(&mut rt);
-    for key in ["ask-quick-1", "ask-more-prompts", "ask-history"] {
+    focus_question(&mut rt);
+    for key in [
+        "ask-options",
+        "ask-quick-0",
+        "ask-quick-1",
+        "ask-more-prompts",
+        "ask-history",
+    ] {
         press(&mut rt, Key::Tab);
         assert!(element(&rt, key).focused, "{key}");
     }
-    press(&mut rt, Key::Tab);
-    assert!(rt.state.question.focused);
-    press(&mut rt, Key::Tab);
-    assert!(element(&rt, "ask-options").focused);
     focus_question(&mut rt);
     check_actions(&mut rt);
     rt.set_viewport((390.0, 844.0), 1.0);
@@ -198,7 +199,7 @@ fn reading_ask_focus_layer_has_prompt_and_history_actions() {
     press(&mut rt, Key::Text("Draft".into()));
     check_actions(&mut rt);
     assert_eq!(rt.state.question.text, "Draft");
-    back_to(&mut rt, "ask-history");
+    forward_to(&mut rt, "ask-history");
     press(&mut rt, Key::Escape);
     assert!(!rt.state.ask_open && !rt.state.question.focused);
     assert!(rt.find("ask-more-prompts").is_none() && rt.find("ask-history").is_none());
@@ -210,18 +211,14 @@ fn press(rt: &mut Runtime<State>, key: impl Into<KeyEvent>) {
     settle(rt);
 }
 
-fn back_to(rt: &mut Runtime<State>, key: &str) {
-    press(
-        rt,
-        KeyEvent {
-            key: Key::Tab,
-            mods: Mods {
-                shift: true,
-                ..Mods::default()
-            },
-        },
-    );
-    assert!(element(rt, key).focused, "{key}");
+fn forward_to(rt: &mut Runtime<State>, key: &str) {
+    for _ in 0..8 {
+        press(rt, Key::Tab);
+        if element(rt, key).focused {
+            return;
+        }
+    }
+    panic!("forward Tab did not reach {key}");
 }
 
 fn check_actions(rt: &mut Runtime<State>) {
@@ -229,8 +226,7 @@ fn check_actions(rt: &mut Runtime<State>) {
         rt.update(|s, _| s.thread_hidden = true);
         settle(rt);
         if keyboard {
-            back_to(rt, "ask-history");
-            back_to(rt, "ask-more-prompts");
+            forward_to(rt, "ask-more-prompts");
             press(rt, Key::Enter);
         } else {
             click(rt, "ask-more-prompts");
@@ -241,7 +237,7 @@ fn check_actions(rt: &mut Runtime<State>) {
         press(rt, Key::Escape);
         assert!(rt.state.question.focused);
         if keyboard {
-            back_to(rt, "ask-history");
+            forward_to(rt, "ask-history");
             press(rt, Key::Text(" ".into()));
         } else {
             click(rt, "ask-history");

@@ -17,7 +17,8 @@ use super::{
 };
 use regex::{Captures, Regex};
 use rune::{
-    Align, Anim, El, Key, KeyEvent, Shadow, Side, Spring, SpringPair, Transition, Tx, col, el, row,
+    Align, Anim, El, Key, KeyEvent, Shadow, Side, Spring, SpringPair, Transition, Tx, col,
+    col_reverse, el, row,
 };
 use rune_kit::{Kit, Markdown, MarkdownStyle, TextInput};
 use rune_motion::tokens::{CSS_ENTER, SNAP, pair};
@@ -1462,6 +1463,7 @@ fn options_button(s: &State, k: &Kit, p: Palette, icon_only: bool, layer: &mut V
     .radius(16.0)
     .hover(p.button_hover)
     .preserve_focus_on_press(true)
+    .tab_always(true)
     .expanded(s.ask_settings.scope_open)
     .focus_ring(1.0, 0.0, p.line)
     .hover_group_shared("help-hint-model")
@@ -2530,15 +2532,14 @@ fn overlay_at(
         .motion(motion.card)
         .child(chips);
     let wrap = if capsule_outside {
-        col()
+        col_reverse()
             .key("ask-wrap")
             .px(layer_pad)
             .pb(layer_bottom_pad)
             .radius(wrap_radius)
             .motion(motion.card)
-            .child(top_slot)
     } else {
-        col()
+        col_reverse()
             .key("ask-wrap")
             .w_full()
             .max_w(ask_width + 2.0 * layer_pad)
@@ -2547,7 +2548,6 @@ fn overlay_at(
             .pb(layer_bottom_pad)
             .radius(wrap_radius)
             .motion(motion.card)
-            .child(top_slot)
     };
     let pill = col()
         .key("ask-pill")
@@ -2569,8 +2569,7 @@ fn overlay_at(
     } else {
         14.0
     };
-    let shown_chips = shown_quick_chips(s, pending, chip_fit.0);
-    mount_ask_menus(s, k, p, layer, shown_chips);
+    mount_ask_menus(s, k, p, layer, shown_quick_chips(s, pending, chip_fit.0));
     if no_agent {
         let (field, capsule_lead) = if capsule_outside {
             (field, lead)
@@ -2604,7 +2603,7 @@ fn overlay_at(
         let wrap = wrap.box_shadow(crate::ui::kit::tokens::Elevation::edge_fade(p.bg));
         let bar = with_capsule(
             capsule_lead,
-            wrap.child(pill),
+            wrap.child(pill).child(top_slot),
             capsule_outside,
             ask_width + 2.0 * layer_pad,
             (layer_pad, layer_bottom_pad),
@@ -2693,8 +2692,8 @@ fn overlay_at(
         .shadow(y, blur, p.shadow)
         .box_shadow(crate::ui::kit::tokens::Elevation::edge_fade(p.bg))
         .on_press(|_: &mut State, tx: &mut rune::Tx| tx.focus("ask-input", false))
-        .on_key(move |s: &mut State, e: &KeyEvent, tx: &mut Tx| ask_tab_key(s, e, tx, shown_chips))
-        .child(pill);
+        .child(pill)
+        .child(top_slot);
     let bar = with_capsule(
         capsule_lead,
         wrap,
@@ -2738,72 +2737,6 @@ fn place(s: &State, stack: El, bottom_inset: f32) -> El {
             .child(stack)
     };
     overlay.on_key(hide_toggle_key).pb(bottom_inset)
-}
-
-/// Focus order inside the Ask bar starting from the input: bottom row left-to-right, then
-/// top chip row left-to-right, so forward Tab reaches More prompts and History and Shift+Tab
-/// is the exact reverse without trapping focus.
-fn ask_tab_stops(s: &State, shown_chips: usize) -> Vec<String> {
-    let pending = s.asks.contains_key(&s.ask_key());
-    let empty = s.question.text.trim().is_empty();
-    let open = !no_agent(s, pending) && card_open(s);
-    let mut stops = vec!["ask-input".to_owned()];
-    if open || s.on_live() {
-        stops.push(OPTIONS_KEY.to_owned());
-    }
-    if pending {
-        stops.push("ask-stop".to_owned());
-    } else if !empty {
-        stops.push("ask-send".to_owned());
-    }
-    if open && empty && !pending {
-        for index in 0..shown_chips {
-            stops.push(format!("ask-quick-{index}"));
-        }
-    }
-    if open && s.ask_open {
-        stops.push("ask-more-prompts".to_owned());
-        if !s.saved.messages.is_empty() {
-            stops.push("ask-history".to_owned());
-        }
-    }
-    stops
-}
-
-fn ask_tab_key(s: &mut State, e: &KeyEvent, tx: &mut Tx, shown_chips: usize) -> bool {
-    if e.key != Key::Tab {
-        return false;
-    }
-    let forward = e.mods == rune::Mods::default();
-    let backward = e.mods.shift && !e.mods.ctrl && !e.mods.alt && !e.mods.cmd;
-    if !forward && !backward {
-        return false;
-    }
-    if s.ask_settings.scope_open || s.runner_open {
-        return false;
-    }
-    let stops = ask_tab_stops(s, shown_chips);
-    if stops.len() <= 1 {
-        return false;
-    }
-    let Some(focused) = tx.focused().map(str::to_owned) else {
-        return false;
-    };
-    let Some(index) = stops.iter().position(|key| key == &focused) else {
-        return false;
-    };
-    if forward {
-        if let Some(next) = stops.get(index + 1) {
-            tx.focus(next.as_str(), true);
-        } else {
-            tx.blur();
-        }
-    } else if index > 0 {
-        tx.focus(stops[index - 1].as_str(), true);
-    } else {
-        tx.blur();
-    }
-    true
 }
 
 #[cfg(test)]
@@ -2936,33 +2869,96 @@ mod meeting_agent_tests {
             state,
             |s: &State, _| {
                 let p = super::super::theme::palette(true);
-                overlay(s, &super::super::theme::kit(&p), p, None, &mut Vec::new())
+                col()
+                    .child(
+                        el().key("before-ask")
+                            .role("button")
+                            .label("Before")
+                            .size(80.0, 24.0)
+                            .focusable(true),
+                    )
+                    .child(overlay(
+                        s,
+                        &super::super::theme::kit(&p),
+                        p,
+                        None,
+                        &mut Vec::new(),
+                    ))
+                    .child(
+                        el().key("after-ask")
+                            .role("button")
+                            .label("After")
+                            .size(80.0, 24.0)
+                            .focusable(true),
+                    )
             },
             (1280.0, 900.0),
             rune::Env::default(),
         );
         runtime.frame(0.0);
-        runtime.update(|_, tx| tx.focus("ask-input", true));
-        runtime.frame(0.0);
+        let elements = runtime.elements();
+        let chip_row = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("ask-chip-row"))
+            .unwrap();
+        let pill = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("ask-pill"))
+            .unwrap();
+        assert!(
+            chip_row.rect[1] + chip_row.rect[3] <= pill.rect[1] + 0.5,
+            "prompt row must sit above pill: chip_row={:?} pill={:?}",
+            chip_row.rect,
+            pill.rect
+        );
 
-        let mut forward = vec!["ask-input".to_owned()];
-        for _ in 0..8 {
-            runtime.key(KeyEvent {
-                key: Key::Tab,
-                mods: rune::Mods::default(),
-            });
-            runtime.frame(0.0);
-            let focused = runtime
-                .elements()
+        let focused_key = |rt: &rune::Runtime<State>| {
+            rt.elements()
                 .into_iter()
                 .find(|e| e.focused)
-                .and_then(|e| e.key);
-            match focused {
-                Some(key) => forward.push(key),
-                None => break,
+                .and_then(|e| e.key)
+        };
+        let shift_tab = KeyEvent {
+            key: Key::Tab,
+            mods: rune::Mods {
+                shift: true,
+                ..rune::Mods::default()
+            },
+        };
+        let tab = KeyEvent {
+            key: Key::Tab,
+            mods: rune::Mods::default(),
+        };
+
+        runtime.update(|_, tx| tx.focus("ask-input", true));
+        runtime.frame(0.0);
+        runtime.key(shift_tab.clone());
+        runtime.frame(0.0);
+        assert_eq!(
+            focused_key(&runtime).as_deref(),
+            Some("before-ask"),
+            "Shift+Tab from ask-input must reach previous control"
+        );
+
+        runtime.update(|_, tx| tx.focus("ask-input", true));
+        runtime.frame(0.0);
+        let mut forward = vec!["ask-input".to_owned()];
+        for _ in 0..10 {
+            runtime.key(tab.clone());
+            runtime.frame(0.0);
+            let key =
+                focused_key(&runtime).unwrap_or_else(|| panic!("focus dropped after {forward:?}"));
+            let done = key == "after-ask";
+            forward.push(key);
+            if done {
+                break;
             }
         }
-        assert_eq!(forward.first().map(String::as_str), Some("ask-input"));
+        assert_eq!(
+            forward.last().map(String::as_str),
+            Some("after-ask"),
+            "Tab from History must reach next control: {forward:?}"
+        );
         assert!(
             forward.iter().any(|k| k == "ask-options"),
             "missing ask-options in {forward:?}"
@@ -2977,27 +2973,16 @@ mod meeting_agent_tests {
             .unwrap_or_else(|| panic!("forward Tab skipped ask-history: {forward:?}"));
         assert!(more_pos < hist_pos, "visual order violated: {forward:?}");
 
-        let last = forward.last().unwrap().clone();
-        runtime.update(|_, tx| tx.focus(last.as_str(), true));
-        runtime.frame(0.0);
-        let mut backward = vec![last];
-        for _ in 0..8 {
-            runtime.key(KeyEvent {
-                key: Key::Tab,
-                mods: rune::Mods {
-                    shift: true,
-                    ..rune::Mods::default()
-                },
-            });
+        let mut backward = vec!["after-ask".to_owned()];
+        for _ in 0..10 {
+            runtime.key(shift_tab.clone());
             runtime.frame(0.0);
-            let focused = runtime
-                .elements()
-                .into_iter()
-                .find(|e| e.focused)
-                .and_then(|e| e.key);
-            match focused {
-                Some(key) => backward.push(key),
-                None => break,
+            let key = focused_key(&runtime)
+                .unwrap_or_else(|| panic!("focus dropped while reversing after {backward:?}"));
+            let done = key == "ask-input";
+            backward.push(key);
+            if done {
+                break;
             }
         }
         backward.reverse();
