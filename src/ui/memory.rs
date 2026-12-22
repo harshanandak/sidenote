@@ -2715,8 +2715,12 @@ enum InboxAction {
     RejectCurrent,
 }
 
+fn has_original_choice(pp: &PendingProposal) -> bool {
+    pp.can_rewrite() && pp.comment.is_some()
+}
+
 fn proposal_has_second_choice(pp: &PendingProposal, target: Option<&MemoryRecord>) -> bool {
-    pp.revision_text().is_some() || (pp.proposal.op != ProposalOp::Add && target.is_some())
+    has_original_choice(pp) || (pp.proposal.op != ProposalOp::Add && target.is_some())
 }
 
 fn resolve_inbox_choice(m: &MemState, pp: &PendingProposal) -> (InboxAction, usize) {
@@ -2726,7 +2730,7 @@ fn resolve_inbox_choice(m: &MemState, pp: &PendingProposal) -> (InboxAction, usi
         Some((id, idx)) if has_second && id == &pp.proposal.id => (*idx).min(1),
         _ => 0,
     };
-    let action = if chosen == 1 && pp.revision_text().is_some() {
+    let action = if chosen == 1 && has_original_choice(pp) {
         InboxAction::AcceptOriginal
     } else if chosen == 1 {
         InboxAction::RejectCurrent
@@ -2831,7 +2835,8 @@ fn proposal_panel(s: &State, k: &Kit, pp: &PendingProposal, overlay: bool, p: Pa
         (pr.id.clone(), 0),
         p,
     );
-    let choice_two = if pp.revision_text().is_some() {
+    let show_original_choice = has_original_choice(pp);
+    let choice_two = if show_original_choice {
         Some(choice_card(
             "2",
             "Use original wording",
@@ -2870,6 +2875,16 @@ fn proposal_panel(s: &State, k: &Kit, pp: &PendingProposal, overlay: bool, p: Pa
         .children(choice_two)
         .children(proposal_comment(s, pp, p));
     if let Some(claim) = target {
+        if show_original_choice && !target_text.is_empty() {
+            body = body.child(
+                col()
+                    .w_full()
+                    .gap(Space::X4)
+                    .child(spaced_caps("Saved now", p))
+                    .child(roles::SMALL.wrap(&target_text, p.soft))
+                    .key("proposal-saved-now"),
+            );
+        }
         body = body.child(source_block(s, &claim.sources, "proposal-current", p));
     }
     let stale = target.is_some_and(|t| !pr.matches_target_version(t));
@@ -2908,7 +2923,8 @@ fn proposal_panel(s: &State, k: &Kit, pp: &PendingProposal, overlay: bool, p: Pa
             "Keep the current version and reject this update",
         ),
     };
-    let accept = if m.migrated && !unapplied_comment(pp) {
+    let can_run = m.migrated && (action == InboxAction::AcceptOriginal || !unapplied_comment(pp));
+    let accept = if can_run {
         kit_button(btn_text, ButtonVariant::Primary, p)
             .key("prop-accept")
             .child(super::widgets::keycap("\u{21b5}", p).a11y_hidden())
@@ -3248,10 +3264,10 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Up => move_cursor(s, -1, tx),
         Key::Enter if plain && !tx.key_repeat() && inbox_keys_ok => {
             if let Some(pp) = active_proposal {
-                if unapplied_comment(&pp) {
+                let (action, _) = resolve_inbox_choice(&s.memory, &pp);
+                if action != InboxAction::AcceptOriginal && unapplied_comment(&pp) {
                     return true;
                 }
-                let (action, _) = resolve_inbox_choice(&s.memory, &pp);
                 match action {
                     InboxAction::RejectCurrent => s.proposal_reject(&pp.proposal.id),
                     InboxAction::AcceptOriginal => s.proposal_accept(&pp, AcceptChoice::Original),
@@ -5467,6 +5483,142 @@ mod refresh_tests {
 
         s_with_pending.memory.tab = Tab::Accepted;
         assert!(s_with_pending.memory.shown_ids().is_empty());
+    }
+
+    #[test]
+    fn failed_rewrite_requires_explicit_choice_two_for_original() {
+        let make_fixture = |root: &Path| {
+            let mut file = migrated_snapshot().file.file;
+            let mut pp = sample_proposal();
+            pp.proposal.id = "failed-rw".into();
+            pp.proposal.text = "Original wording from check.".into();
+            pp.comment = Some("Please clarify".into());
+            file.proposals = vec![pp];
+            seed_memory(root, &file);
+            let mut rt = open_memory_fixture(root);
+            rt.update(|s, _| {
+                s.memory.tab = Tab::Review;
+                s.memory.panel = true;
+                s.memory.cursor = Some("failed-rw".into());
+                s.memory.keyboard = true;
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+            rt
+        };
+
+        let temp_key = tempfile::tempdir().unwrap();
+        let mut rt = make_fixture(temp_key.path());
+        assert!(rt.find("prop-choice-2").is_some());
+        memory_key(&mut rt, Key::Enter);
+        wait_for_workers(&mut rt);
+        assert!(
+            rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "failed-rw")
+        );
+        memory_key(&mut rt, Key::Text("2".into()));
+        rt.frame(0.0);
+        memory_key(&mut rt, Key::Enter);
+        wait_for_workers(&mut rt);
+        assert!(
+            !rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "failed-rw")
+        );
+        assert!(
+            rt.state
+                .memory
+                .records
+                .iter()
+                .any(|r| r.text.as_deref() == Some("Original wording from check."))
+        );
+
+        let temp_btn = tempfile::tempdir().unwrap();
+        let mut rt = make_fixture(temp_btn.path());
+        click_memory_key(&mut rt, "prop-choice-2");
+        rt.frame(0.0);
+        press_memory_button(&mut rt, "prop-accept");
+        wait_for_workers(&mut rt);
+        assert!(
+            !rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "failed-rw")
+        );
+        assert!(
+            rt.state
+                .memory
+                .records
+                .iter()
+                .any(|r| r.text.as_deref() == Some("Original wording from check."))
+        );
+    }
+
+    #[test]
+    fn supersede_shows_saved_text_exactly_once() {
+        const SAVED: &str = "Saved workshop baseline text.";
+        let count_saved = |rt: &Runtime<State>| {
+            rt.elements()
+                .iter()
+                .filter(|el| el.text.as_deref() == Some(SAVED))
+                .count()
+        };
+
+        let temp_plain = tempfile::tempdir().unwrap();
+        let mut file = migrated_snapshot().file.file;
+        file.records[0].text = Some(SAVED.into());
+        let mut plain = sample_proposal();
+        plain.proposal.id = "sup-plain".into();
+        plain.proposal.op = ProposalOp::Supersede;
+        plain.proposal.text = "New workshop wording.".into();
+        plain.proposal.target_id = Some(file.records[0].id.clone());
+        plain.proposal.target_updated_at = Some(file.records[0].updated_at.clone());
+        file.proposals = vec![plain];
+        seed_memory(temp_plain.path(), &file);
+        let mut rt = open_memory_fixture(temp_plain.path());
+        rt.update(|s, _| {
+            s.memory.tab = Tab::Review;
+            s.memory.panel = true;
+            s.memory.cursor = Some("sup-plain".into());
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(count_saved(&rt), 1);
+
+        let temp_rw = tempfile::tempdir().unwrap();
+        let mut file = migrated_snapshot().file.file;
+        file.records[0].text = Some(SAVED.into());
+        let mut rw = sample_proposal();
+        rw.proposal.id = "sup-rw".into();
+        rw.proposal.op = ProposalOp::Supersede;
+        rw.proposal.text = "Original update wording.".into();
+        rw.proposal.target_id = Some(file.records[0].id.clone());
+        rw.proposal.target_updated_at = Some(file.records[0].updated_at.clone());
+        rw.comment = Some("Shorten it".into());
+        file.proposals = vec![rw.clone()];
+        let store = seed_memory(temp_rw.path(), &file);
+        let request = rw.revision_request().unwrap();
+        assert!(
+            store
+                .save_revision(&request, "Revised update wording.")
+                .unwrap()
+        );
+        let mut rt = open_memory_fixture(temp_rw.path());
+        rt.update(|s, _| {
+            s.memory.tab = Tab::Review;
+            s.memory.panel = true;
+            s.memory.cursor = Some("sup-rw".into());
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.find("proposal-saved-now").is_some());
+        assert_eq!(count_saved(&rt), 1);
     }
 
     #[test]
