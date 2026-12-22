@@ -87,7 +87,7 @@
 
   "src/core/area_version.rs": "41b15350a06679d38e96977c22fd51370bca5952bb648c5b17b1d6c88ac98304",
 
-  "src/core/areas.rs": "8af9848c993c41fec227865c0e0c9ea2f27560510a3b14e8ab9b1c9fc2db939d",
+  "src/core/areas.rs": "7b78d4b1e408bcdb9d42a71bb1b885da6723a353be1bf728daa29821dc59c7a9",
 
   "src/core/ask.rs": "87027aaf1b177ddf6d38b2f3b39c5ff64c056adf23a20c60c48f1fc351d177dc",
 
@@ -596,6 +596,8 @@
   "src/ui/hex/connection/stop_tests/timing.rs": "6b56183ec3ff4130702baf68a8720373c0f555304adcb4cdfd6f44fb8a98b4cb",
 
   "src/ui/hex/settings.rs": "16f41fb7be857fd20718ac0ba04ffdaf08317218bcfa93411767fa1589067082",
+
+  "src/ui/home.rs": "98c0547badaf84402aef1b5ecdf360460d4707219501ab2915c43ed5eeb9abf0",
 
   "src/ui/icons.rs": "b0a2bb8146e7fff559bc407c7690a3ede0d9c52f4b6d197c023fda5e36a12390",
 

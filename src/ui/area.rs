@@ -107,9 +107,9 @@ enum Job {
     Undo(String),
 }
 impl State {
-    /// Fills cached meeting-to-project entries for newly arrived meetings before the next
-    /// Areas snapshot finishes so nav counts agree with `self.meetings` without disk I/O.
-    /// The first snapshot covers every meeting, so nothing is filled before it lands.
+    /// Fills cached meeting-to-project entries and activity for newly arrived meetings before the
+    /// next Areas snapshot finishes so nav counts and Home agree with `self.meetings` without disk
+    /// I/O. The first snapshot covers every meeting, so nothing is filled before it lands.
     pub(super) fn sync_new_meeting_projects(&mut self) {
         if !self.areas.has_snapshot {
             return;
@@ -123,14 +123,64 @@ impl State {
         if missing.is_empty() {
             return;
         }
-        let cached = super::project::cache(
+        let tasks = core::build_tasks(
+            &missing,
+            &self.tasks.pipeline,
+            &self.tasks.projects,
+            &self.tasks.overrides,
+            &self.tasks.checked,
+        );
+        let mut cached = super::project::cache(
             &self.tasks.projects,
             &self.tasks.pipeline,
             &self.tasks.overrides,
-            &self.tasks.all,
+            &tasks,
             &missing,
         );
+        if self.config.features.projects {
+            let running: std::collections::BTreeSet<_> = self
+                .asks
+                .iter()
+                .filter(|(_, r)| r.live)
+                .map(|(id, _)| id.clone())
+                .collect();
+            let Ok(activity) = core::areas::activity(
+                &self.tasks.projects,
+                &missing,
+                &self.tasks.pipeline,
+                &tasks,
+                &running,
+                chrono::Utc::now(),
+            ) else {
+                return;
+            };
+            for (id, target) in &activity.meetings {
+                if let Some(chip) = cached.get_mut(id) {
+                    chip.name = target.project_id.as_ref().and_then(|pid| {
+                        self.areas
+                            .catalog
+                            .projects
+                            .get(pid)
+                            .map(|p| p.name.clone())
+                            .or_else(|| chip.name.clone())
+                    });
+                }
+            }
+            self.areas.activity.projects.extend(activity.projects);
+            self.areas.activity.areas.extend(activity.areas);
+            self.areas.activity.meetings.extend(activity.meetings);
+        }
         for (id, value) in cached {
+            if value.name.as_deref().is_some_and(|name| {
+                let norm = core::project_merge::normalized_name(name);
+                self.areas
+                    .catalog
+                    .legacy_aliases
+                    .keys()
+                    .any(|alias| core::project_merge::normalized_name(alias) == norm)
+            }) {
+                continue;
+            }
             self.areas.meeting_projects.insert(id, value);
         }
         self.rebuild_nav();

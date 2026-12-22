@@ -2407,17 +2407,33 @@ mod tests {
         if in_parent("malformed_legacy_projects_shows_unavailable_on_home") {
             return;
         }
-        let mut rt = projects_home(false, false);
-        settle_areas(&mut rt);
-        let path = sidenote::core::state_dir().join("projects.json");
+        let root = sidenote::core::state_dir();
+        let mut config = sidenote::core::Config::load_in(&root).unwrap();
+        config.features.projects = true;
+        config.features.tasks = true;
+        config.save(&root).unwrap();
+        let path = root.join("projects.json");
         let raw = b"{not valid json";
         std::fs::write(&path, raw).unwrap();
-        rt.update(|s, _| {
-            s.tasks.projects = s.tasks.store.load_projects().unwrap();
-            s.refresh_areas();
-        });
+        let mut s = State::new();
+        s.go_meetings();
+        s.sidebar_open.set(false);
+        let mut rt = rune::Runtime::with_text(
+            s,
+            super::super::view,
+            (1500.0, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        settle(&mut rt);
+        rt.update(|s, _| s.go_home());
+        settle(&mut rt);
         settle_areas(&mut rt);
         rt.update(|s, _| {
+            assert_eq!(
+                s.tasks.store.load_projects().unwrap(),
+                sidenote::core::Projects::default()
+            );
             assert!(s.areas.projects_unreadable);
             assert!(!s.areas.has_projects_snapshot());
         });
@@ -2488,9 +2504,15 @@ mod tests {
         let mut rt = projects_home(false, false);
         settle_areas(&mut rt);
         let extra_root = tempfile::tempdir().unwrap();
-        let synced = meeting(extra_root.path(), TODAY, r#"{"title":"Synced standup"}"#);
+        let mut synced = meeting(
+            extra_root.path(),
+            TODAY - chrono::Days::new(1),
+            r#"{"title":"Synced standup"}"#,
+        );
+        synced.started = Some(Local::now() - chrono::TimeDelta::hours(1));
         let synced_id = synced.id.clone();
         rt.update(|s, _| {
+            s.areas.activity.projects.clear();
             s.tasks.pipeline.insert(
                 synced_id.clone(),
                 sidenote::core::TasksFile {
@@ -2500,16 +2522,16 @@ mod tests {
             );
             s.meetings.push(synced);
             s.sync_new_meeting_projects();
-            let id = super::super::projects_page::project_entries(s)
-                .into_iter()
-                .find(|e| e.name == "Vendor pilot")
-                .unwrap()
-                .id;
-            s.areas.activity.projects.insert(id);
             assert_eq!(s.nav.project_counts.get("Vendor pilot").copied(), Some(2));
             assert_eq!(
                 s.nav.meeting_project.get(&synced_id).map(String::as_str),
                 Some("Vendor pilot")
+            );
+            assert!(
+                s.areas
+                    .activity
+                    .projects
+                    .contains(&sidenote::core::areas::project_id("Vendor pilot"))
             );
         });
         settle(&mut rt);
@@ -2518,6 +2540,85 @@ mod tests {
                 .iter()
                 .any(|e| e.text.as_deref() == Some("2 meetings · 0 open"))
         );
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn newly_synced_meeting_skips_legacy_area_alias() {
+        if in_parent("newly_synced_meeting_skips_legacy_area_alias") {
+            return;
+        }
+        let mut rt = projects_home(false, false);
+        settle_areas(&mut rt);
+        let extra_root = tempfile::tempdir().unwrap();
+        let synced = meeting(
+            extra_root.path(),
+            TODAY - chrono::Days::new(1),
+            r#"{"title":"Area alias sync"}"#,
+        );
+        let synced_id = synced.id.clone();
+        let area_id = "a".repeat(32);
+        rt.update(|s, _| {
+            s.tasks.projects.other.insert(
+                format!("area:{area_id}"),
+                serde_json::json!({"id": area_id, "name": "Operations", "aliases": [], "status": "active"}),
+            );
+            s.tasks.projects.other.insert(
+                "area-alias:OpsAlias".into(),
+                serde_json::json!({"kind": "area", "area_id": area_id}),
+            );
+            s.tasks.pipeline.insert(
+                synced_id.clone(),
+                sidenote::core::TasksFile {
+                    meeting_project: Some("OpsAlias".into()),
+                    ..Default::default()
+                },
+            );
+            s.meetings.push(synced);
+            s.sync_new_meeting_projects();
+            assert_eq!(s.nav.project_counts.get("OpsAlias").copied(), None);
+            assert_eq!(s.nav.meeting_project.get(&synced_id), None);
+        });
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn newly_synced_meeting_uses_tasks_when_no_meeting_project() {
+        if in_parent("newly_synced_meeting_uses_tasks_when_no_meeting_project") {
+            return;
+        }
+        let mut rt = projects_home(false, false);
+        settle_areas(&mut rt);
+        let extra_root = tempfile::tempdir().unwrap();
+        let mut synced = meeting(
+            extra_root.path(),
+            TODAY - chrono::Days::new(1),
+            r#"{"title":"Task tagged sync","todo":[{"task":"Follow up with vendor"}]}"#,
+        );
+        synced.started = Some(Local::now() - chrono::TimeDelta::hours(1));
+        let synced_id = synced.id.clone();
+        rt.update(|s, _| {
+            s.tasks.pipeline.insert(
+                synced_id.clone(),
+                sidenote::core::TasksFile {
+                    meeting_project: None,
+                    tasks: vec![sidenote::core::TaskTag {
+                        i: 0,
+                        project: "Vendor pilot".into(),
+                        new: false,
+                        mine: None,
+                    }],
+                    ..Default::default()
+                },
+            );
+            s.meetings.push(synced);
+            s.sync_new_meeting_projects();
+            assert_eq!(s.nav.project_counts.get("Vendor pilot").copied(), Some(2));
+            assert_eq!(
+                s.nav.meeting_project.get(&synced_id).map(String::as_str),
+                Some("Vendor pilot")
+            );
+        });
         isolated_process::acknowledge_pass();
     }
 }
