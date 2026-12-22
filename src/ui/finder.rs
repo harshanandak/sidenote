@@ -22,7 +22,7 @@ const MEETING_ROWS: usize = 6;
 /// How many of the newest meetings an empty box lists.
 const RECENT_ROWS: usize = 5;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Target {
     Meeting(String),
     Company(Option<String>),
@@ -262,6 +262,16 @@ impl State {
     pub fn open_finder(&mut self) {
         let timing = super::Operation::new(super::TimedAction::Finder);
         self.updates.listener_open.set(None);
+        if self.config.features.people && !self.companies.read_error && self.orgs.orgs.is_empty() {
+            match core::orgs::OrgsSnapshot::load(&self.store.root) {
+                Ok(orgs) => {
+                    self.orgs = orgs;
+                    self.resolve_selected_org();
+                    self.companies.org_read_error = false;
+                }
+                Err(_) => self.companies.org_read_error = true,
+            }
+        }
         self.finder_query = TextEdit::new("");
         self.finder_query.focused = true;
         self.finder = Some(Finder {
@@ -292,6 +302,23 @@ impl State {
             f.cursor = 0;
         }
         timing.ready();
+    }
+
+    /// Rebuilds an open palette after background data changes without clearing the query
+    /// or losing the highlighted target.
+    pub(super) fn finder_refresh(&mut self) {
+        if self.finder.is_none() {
+            return;
+        }
+        let entries = entries(self, &self.finder_query.text);
+        if let Some(f) = self.finder.as_mut() {
+            let selected = f.entries.get(f.cursor).map(|e| &e.target);
+            let cursor = selected
+                .and_then(|target| entries.iter().position(|e| &e.target == target))
+                .unwrap_or_else(|| f.cursor.min(entries.len().saturating_sub(1)));
+            f.entries = entries;
+            f.cursor = cursor;
+        }
     }
 
     fn finder_move(&mut self, delta: isize, tx: &mut Tx) {
@@ -650,6 +677,162 @@ mod tests {
             rt.elements()
                 .iter()
                 .any(|node| node.text.as_deref() == Some("Nothing matches."))
+        );
+    }
+
+    #[test]
+    fn open_finder_loads_saved_orgs_when_memory_is_empty() {
+        crate::test_paths::isolate();
+        let root = tempfile::tempdir().unwrap();
+        let task_store = core::TaskStore::new(root.path().to_path_buf());
+        task_store
+            .update_org("savedco", |o| {
+                o.name = "SavedCo".into();
+                o.domains = vec!["savedco.example".into()];
+            })
+            .unwrap();
+        let mut state = State::new();
+        state.store = core::StateStore::new(root.path().to_path_buf());
+        state.config.features.people = true;
+        state.orgs = Default::default();
+
+        state.open_finder();
+        assert!(state.orgs.orgs.contains_key("savedco"));
+        assert!(
+            state
+                .finder
+                .as_ref()
+                .expect("finder open")
+                .entries
+                .iter()
+                .any(|e| matches!(&e.target, Target::Company(Some(id)) if id == "savedco"))
+        );
+    }
+
+    #[test]
+    fn hub_orgs_refresh_rebuilds_open_palette_and_opens_company() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.config.features.people = true;
+        state.orgs = Default::default();
+
+        let mut rt = rune::Runtime::new(
+            state,
+            |s: &State, _| {
+                let p = super::super::theme::palette(true);
+                overlay(s, &super::super::theme::kit(&p), p, false).unwrap_or_else(el)
+            },
+            (1280.0, 900.0),
+            rune::Env::default(),
+        );
+        rt.update(|s, _| {
+            s.open_finder();
+            s.finder_query.text = "northstar".into();
+            s.finder_changed();
+        });
+        rt.frame(0.0);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|node| node.text.as_deref() == Some("Nothing matches."))
+        );
+
+        let mut orgs = sidenote::core::orgs::OrgsSnapshot::default();
+        orgs.orgs.insert(
+            "northstar".into(),
+            meetings_domain::entity::Register::new(
+                meetings_domain::PERSONAL_WORKSPACE_ID,
+                sidenote::core::orgs::Organization {
+                    name: "Northstar".into(),
+                    domains: vec!["northstar.example".into()],
+                    ..Default::default()
+                },
+            ),
+        );
+        rt.update(|s, _| {
+            let applied = s.apply_hub_result(super::super::refresh::HubResult {
+                generation: super::super::mutation_generation(),
+                options: s.refresh_options(),
+                graph: None,
+                orgs: Some(std::sync::Arc::new(orgs)),
+                chats: None,
+            });
+            assert!(applied);
+            assert_eq!(s.finder_query.text, "northstar");
+        });
+        rt.frame(0.0);
+        assert!(matches!(
+            rt.state
+                .finder
+                .as_ref()
+                .and_then(|f| f.entries.first())
+                .map(|e| &e.target),
+            Some(Target::Company(Some(id))) if id == "northstar"
+        ));
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: rune::Mods::default(),
+        });
+        assert!(rt.state.finder.is_none());
+        assert!(rt.state.companies.open);
+        assert_eq!(rt.state.companies.selected.as_deref(), Some("northstar"));
+    }
+
+    #[test]
+    fn hub_orgs_refresh_preserves_highlighted_target() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.config.features.people = true;
+        let mut initial = sidenote::core::orgs::OrgsSnapshot::default();
+        initial.orgs.insert(
+            "zeta".into(),
+            meetings_domain::entity::Register::new(
+                meetings_domain::PERSONAL_WORKSPACE_ID,
+                sidenote::core::orgs::Organization {
+                    name: "Zeta".into(),
+                    ..Default::default()
+                },
+            ),
+        );
+        state.orgs = std::sync::Arc::new(initial);
+        state.open_finder();
+        let before_index = state
+            .finder
+            .as_ref()
+            .and_then(|f| {
+                f.entries
+                    .iter()
+                    .position(|e| matches!(&e.target, Target::Company(Some(id)) if id == "zeta"))
+            })
+            .expect("zeta row present");
+        state.finder.as_mut().unwrap().cursor = before_index;
+
+        let mut updated = sidenote::core::orgs::OrgsSnapshot::default();
+        for (id, name) in [("alpha", "Alpha"), ("zeta", "Zeta")] {
+            updated.orgs.insert(
+                id.into(),
+                meetings_domain::entity::Register::new(
+                    meetings_domain::PERSONAL_WORKSPACE_ID,
+                    sidenote::core::orgs::Organization {
+                        name: name.into(),
+                        ..Default::default()
+                    },
+                ),
+            );
+        }
+        let applied = state.apply_hub_result(super::super::refresh::HubResult {
+            generation: super::super::mutation_generation(),
+            options: state.refresh_options(),
+            graph: None,
+            orgs: Some(std::sync::Arc::new(updated)),
+            chats: None,
+        });
+        assert!(applied);
+        let f = state.finder.as_ref().expect("finder still open");
+        assert_eq!(f.cursor, before_index + 1);
+        assert_eq!(
+            f.entries[f.cursor].target,
+            Target::Company(Some("zeta".into()))
         );
     }
 
