@@ -83,6 +83,8 @@ fn read_record(id: &str, raw: io::Result<impl AsRef<[u8]>>) -> io::Result<Option
 thread_local! {
     static BEFORE_END_RECORD_LOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::Cell::new(None) };
+    static BETWEEN_HELD_IN_SCANS: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// Return the saved terminal record, or None if the observation no longer applies.
@@ -1350,6 +1352,10 @@ pub fn held_in(root: &Path, hex: &Path, id: &str) -> io::Result<bool> {
         return Ok(true);
     }
     if !list(root)?.iter().any(|m| m.pending_start_ms.is_some()) {
+        #[cfg(test)]
+        if let Some(hook) = BETWEEN_HELD_IN_SCANS.take() {
+            hook();
+        }
         return held(root, id);
     }
     let raw = file_reads::read(&hex.join(id).join("manifest.json"), 1024 * 1024)?;
