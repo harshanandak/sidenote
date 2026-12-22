@@ -53,6 +53,8 @@ pub struct AskSettings {
     pub details_open: Option<String>,
     pub retry_questions: HashMap<String, core::Message>,
     pub saved_all: bool,
+    pub scoped: Option<core::ask_scope::AskScope>,
+    pub scoped_threads: HashMap<String, String>,
     pub loaded_scope: String,
     pub live_chat: String,
     pub chat: Thinking,
@@ -103,6 +105,8 @@ impl AskSettings {
             details_open: None,
             retry_questions: HashMap::new(),
             saved_all: false,
+            scoped: None,
+            scoped_threads: HashMap::new(),
             loaded_scope: String::new(),
             live_chat: core::live_ask_key(&chrono::Local::now().timestamp_millis().to_string()),
             chat: prefs.ask_chat_thinking,
@@ -120,6 +124,15 @@ impl AskSettings {
             other_model: false,
             overrides: HashMap::new(),
         }
+    }
+    pub(super) fn scoped_key(&self) -> Option<String> {
+        self.scoped
+            .as_ref()
+            .map(|scope| format!("scope-{}", scope.hash()))
+    }
+    pub(super) fn scoped_thread_id(&self) -> Option<&str> {
+        let key = self.scoped_key()?;
+        self.scoped_threads.get(&key).map(String::as_str)
     }
 }
 impl State {
@@ -142,12 +155,16 @@ impl State {
         self.on_live() && (self.ask_live_meeting() || self.tracked_ask_id().is_some())
     }
     pub fn ask_current_live(&self) -> bool {
-        self.on_live()
+        self.ask_settings.scoped.is_none()
+            && self.on_live()
             && self.ask_live_meeting()
             && self.tracked_ask_id().is_none()
             && !self.ask_settings.live_all
     }
     pub fn ask_meeting_id(&self) -> Option<&str> {
+        if self.ask_settings.scoped.is_some() {
+            return None;
+        }
         if self.selected.is_some() {
             self.selected
                 .as_deref()
@@ -157,7 +174,20 @@ impl State {
                 .filter(|_| !self.ask_settings.live_all)
         }
     }
+    pub fn ask_target(&self) -> core::ask_scope::AskScope {
+        if let Some(scope) = &self.ask_settings.scoped {
+            return scope.clone();
+        }
+        if let Some(id) = self.ask_meeting_id() {
+            return core::ask_scope::AskScope::Meeting(id.to_owned());
+        }
+        if self.ask_current_live() {
+            return core::ask_scope::AskScope::Meeting(self.ask_settings.live_chat.clone());
+        }
+        core::ask_scope::AskScope::AllMeetings
+    }
     pub fn set_ask_scope(&mut self, all: bool) {
+        self.ask_settings.scoped = None;
         if self.selected.is_some() {
             self.ask_settings.saved_all = all;
         } else if self.live_scope_available() {
@@ -166,6 +196,21 @@ impl State {
         self.ask_settings.scope_open = false;
         self.ask_settings.warm_signature.clear();
         self.load_saved();
+    }
+    pub fn set_ask_target(&mut self, scope: core::ask_scope::AskScope) {
+        match scope {
+            core::ask_scope::AskScope::AllMeetings => self.set_ask_scope(true),
+            core::ask_scope::AskScope::Meeting(_) => self.set_ask_scope(false),
+            core::ask_scope::AskScope::Project(_)
+            | core::ask_scope::AskScope::Person(_)
+            | core::ask_scope::AskScope::Team(_) => {
+                self.ask_settings.scoped = Some(scope);
+                self.ask_settings.scope_open = false;
+                self.ask_settings.warm_signature.clear();
+                self.load_saved();
+            }
+            core::ask_scope::AskScope::Organization(_) | core::ask_scope::AskScope::None => {}
+        }
     }
     pub fn ask_live_meeting(&self) -> bool {
         self.hex_recording()
@@ -213,6 +258,7 @@ impl State {
         core::ask_session::release();
     }
     pub fn meeting_agent_transition(&mut self) {
+        self.ask_settings.scoped = None;
         self.ask_settings.live_all = false;
         self.ask_settings.scope_open = false;
         let seed = super::hex::recording_start(self)

@@ -165,6 +165,18 @@ fn to_ask_scope(scope: &ChatScope) -> AskScope {
     }
 }
 
+pub(super) fn to_chat_scope(scope: &AskScope) -> ChatScope {
+    match scope {
+        AskScope::AllMeetings => ChatScope::AllMeetings,
+        AskScope::Meeting(id) => ChatScope::Meeting(id.clone()),
+        AskScope::Project(id) => ChatScope::Project(id.clone()),
+        AskScope::Team(id) => ChatScope::Team(id.clone()),
+        AskScope::Organization(id) => ChatScope::Organization(id.clone()),
+        AskScope::Person(id) => ChatScope::Person(id.clone()),
+        AskScope::None => ChatScope::None,
+    }
+}
+
 fn scope_display(s: &State, scope: &ChatScope) -> String {
     match scope {
         ChatScope::AllMeetings => "All notes".into(),
@@ -374,6 +386,15 @@ impl State {
                     );
                 }
                 self.switch_chat_draft(Some(&full.meta.id));
+                if matches!(
+                    full.meta.scope,
+                    ChatScope::Project(_) | ChatScope::Person(_) | ChatScope::Team(_)
+                ) {
+                    let key = format!("scope-{}", to_ask_scope(&full.meta.scope).hash());
+                    self.ask_settings
+                        .scoped_threads
+                        .insert(key, full.meta.id.clone());
+                }
                 self.upsert_chat_summary(&full);
                 self.hub.chat_id = Some(full.meta.id.clone());
                 self.chats.active = Some(full);
@@ -531,6 +552,154 @@ impl State {
         if let Some(run) = &self.chats.running {
             run.cancel.stop();
         }
+    }
+
+    pub(super) fn load_scoped_ask_saved(&mut self, scope: &AskScope) -> (String, core::Saved) {
+        let key = format!("scope-{}", scope.hash());
+        let target_scope = to_chat_scope(scope);
+        let Some(tid) = self.ask_settings.scoped_threads.get(&key).cloned() else {
+            return (key, core::Saved::default());
+        };
+        match chat_store(self).load_thread(&tid) {
+            Ok(Some(full)) if full.meta.scope == target_scope => (
+                key,
+                core::Saved {
+                    messages: to_ask_messages(&full.messages),
+                    ..Default::default()
+                },
+            ),
+            _ => {
+                self.ask_settings.scoped_threads.remove(&key);
+                (key, core::Saved::default())
+            }
+        }
+    }
+
+    pub(super) fn stop_scoped_ask(&mut self, scope: &AskScope) {
+        let key = format!("scope-{}", scope.hash());
+        if let Some(tid) = self.ask_settings.scoped_threads.get(&key)
+            && self
+                .chats
+                .running
+                .as_ref()
+                .is_some_and(|r| r.thread_id == *tid)
+        {
+            self.stop_chat_stream();
+        }
+    }
+
+    pub(super) fn clear_scoped_ask_thread(&mut self, scope: &AskScope) {
+        let key = format!("scope-{}", scope.hash());
+        if let Some(tid) = self.ask_settings.scoped_threads.remove(&key) {
+            if self
+                .chats
+                .running
+                .as_ref()
+                .is_some_and(|r| r.thread_id == tid)
+            {
+                self.stop_chat_stream();
+            }
+            let _ = chat_store(self).delete_thread(&tid);
+            self.chats.unsaved_replies.retain(|r| r.thread_id != tid);
+            self.chats.thread_errors.remove(&tid);
+            self.remove_chat_summary(&tid);
+            if self.chats.active.as_ref().is_some_and(|t| t.meta.id == tid) {
+                self.chats.active = None;
+                self.hub.chat_id = None;
+            }
+        }
+        self.ask_errors.remove(&key);
+        self.saved = core::Saved::default();
+        self.request_refresh();
+    }
+
+    pub(super) fn send_scoped_ask(&mut self, scope: AskScope, text: &str) {
+        let key = format!("scope-{}", scope.hash());
+        let question = text.trim().to_string();
+        if question.is_empty() || self.chats.running.is_some() {
+            return;
+        }
+        let target_scope = to_chat_scope(&scope);
+        let store = chat_store(self);
+        let saved_tid = self.ask_settings.scoped_threads.get(&key).cloned();
+        let existing = match saved_tid {
+            Some(tid) => match store.load_thread(&tid) {
+                Ok(Some(full)) if full.meta.scope == target_scope => Some(full),
+                _ => {
+                    self.ask_settings.scoped_threads.remove(&key);
+                    None
+                }
+            },
+            None => None,
+        };
+        let local_locked = existing.as_ref().is_some_and(|t| t.meta.local_locked);
+        let preview_id = existing
+            .as_ref()
+            .map(|t| t.meta.id.clone())
+            .unwrap_or_else(|| "pending".into());
+        let prev_chat_err = self.chats.error.take();
+        let Some(plan) = self.prepare_chat_run(&preview_id, &target_scope, local_locked) else {
+            if let Some(err) = self.chats.error.take() {
+                self.ask_errors.insert(key, err);
+            }
+            self.chats.error = prev_chat_err;
+            return;
+        };
+        self.chats.error = prev_chat_err;
+        let thread = match existing {
+            Some(full) => full,
+            None => match store.create_thread(target_scope, None, false) {
+                Ok(meta) => ChatThreadFull {
+                    meta,
+                    messages: Vec::new(),
+                },
+                Err(error) => {
+                    self.ask_errors.insert(key, error.to_string());
+                    return;
+                }
+            },
+        };
+        self.ask_settings
+            .scoped_threads
+            .insert(key.clone(), thread.meta.id.clone());
+        let saved_msg = match store.append_message(
+            &thread.meta.id,
+            ChatRole::User,
+            question,
+            MessageStatus::Complete,
+            MessageProvenance::default(),
+            Vec::new(),
+            AppendOptions {
+                msg_id: None,
+                lock_local: plan.local_target,
+            },
+        ) {
+            Ok(record) => record,
+            Err(error) => {
+                self.ask_errors.insert(key, error.to_string());
+                return;
+            }
+        };
+        let saved_msg_id = saved_msg.msg_id.clone();
+        let mut thread = match store.load_thread(&thread.meta.id) {
+            Ok(Some(reloaded)) => reloaded,
+            _ => thread,
+        };
+        thread.meta.local_locked |= plan.local_target;
+        if !thread.messages.iter().any(|m| m.msg_id == saved_msg.msg_id) {
+            thread.meta.updated_at = saved_msg.created_at.clone();
+            thread.messages.push(saved_msg);
+        }
+        self.saved = core::Saved {
+            messages: to_ask_messages(&thread.messages),
+            ..Default::default()
+        };
+        self.question = TextEdit::new("");
+        self.ask_errors.remove(&key);
+        self.ask_settings.loaded_scope = key;
+        self.thread_hidden = false;
+        self.show_latest_question();
+        self.start_prepared_chat_run(thread, &saved_msg_id, plan);
     }
 
     fn prepare_chat_run(
@@ -1025,6 +1194,21 @@ impl State {
                     self.chats.thread_errors.insert(run.thread_id.clone(), msg);
                 } else {
                     self.chats.thread_errors.remove(&run.thread_id);
+                }
+                if self.ask_settings.scoped_thread_id() == Some(run.thread_id.as_str())
+                    && let Some(key) = self.ask_settings.scoped_key()
+                {
+                    if let Some(msg) = &err_msg {
+                        self.ask_errors.insert(key, msg.clone());
+                    } else {
+                        self.ask_errors.remove(&key);
+                    }
+                    if let Some(record) = &saved_reply {
+                        self.saved
+                            .messages
+                            .extend(to_ask_messages(std::slice::from_ref(record)));
+                        self.show_latest_question();
+                    }
                 }
                 if let Some(record) = saved_reply
                     && let Some(active) = &mut self.chats.active

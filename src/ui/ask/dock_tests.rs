@@ -1391,3 +1391,326 @@ fn ask_scope_token_geometry_and_at_menu_bounds() {
         }
     }
 }
+
+fn seed_scope_catalog(state: &mut State) {
+    use meetings_domain::{PERSONAL_WORKSPACE_ID, entity::Register};
+    use sidenote::core::{
+        areas::{Project, Status},
+        graph::{PersonCore, PersonName, TeamCore},
+    };
+    use std::sync::Arc;
+
+    for (id, name) in [
+        ("proj-atlas-111111", "Atlas"),
+        ("proj-atlas-222222", "Atlas"),
+    ] {
+        state.areas.catalog.projects.insert(
+            id.into(),
+            Project {
+                schema_version: 1,
+                id: id.into(),
+                name: name.into(),
+                area_id: None,
+                status: Status::Active,
+                converted_to: None,
+                extra: Default::default(),
+            },
+        );
+    }
+    let graph = Arc::make_mut(&mut state.graph);
+    graph.people.insert(
+        "person-priya-1".into(),
+        Register::new(
+            PERSONAL_WORKSPACE_ID,
+            PersonCore {
+                is_self: false,
+                hidden: false,
+                updated_at: "2026-12-22T00:00:00Z".into(),
+            },
+        ),
+    );
+    graph.person_names.insert(
+        "person-priya-1".into(),
+        Register::new(
+            PERSONAL_WORKSPACE_ID,
+            PersonName {
+                display_name: "Priya Nair".into(),
+                locked: true,
+                updated_at: "2026-12-22T00:00:00Z".into(),
+            },
+        ),
+    );
+    graph.people.insert(
+        "person-hidden-1".into(),
+        Register::new(
+            PERSONAL_WORKSPACE_ID,
+            PersonCore {
+                is_self: false,
+                hidden: true,
+                updated_at: "2026-12-22T00:00:00Z".into(),
+            },
+        ),
+    );
+    graph.teams.insert(
+        "team-ops-1".into(),
+        Register::new(
+            PERSONAL_WORKSPACE_ID,
+            TeamCore {
+                name: "Operations".into(),
+                slug: "operations".into(),
+                color_token: None,
+                archived: false,
+                updated_at: "2026-12-22T00:00:00Z".into(),
+            },
+        ),
+    );
+    graph.teams.insert(
+        "team-old-1".into(),
+        Register::new(
+            PERSONAL_WORKSPACE_ID,
+            TeamCore {
+                name: "Legacy".into(),
+                slug: "legacy".into(),
+                color_token: None,
+                archived: true,
+                updated_at: "2026-12-22T00:00:00Z".into(),
+            },
+        ),
+    );
+}
+
+#[test]
+fn at_menu_lists_projects_people_teams_with_kinds_and_disambiguates_same_names() {
+    use sidenote::core::ask_scope::AskScope;
+
+    let mut rt = home((1280.0, 900.0));
+    rt.update(|s, _| seed_scope_catalog(s));
+    settle(&mut rt);
+    focus_question(&mut rt);
+
+    press(&mut rt, Key::Text("@".into()));
+    let labels = at_option_labels(&rt);
+    assert_eq!(
+        labels,
+        vec![
+            "Atlas \u{b7} 111111, Project",
+            "Atlas \u{b7} 222222, Project",
+            "Priya Nair, Person",
+            "Operations, Team",
+            "All notes",
+        ]
+    );
+
+    press(&mut rt, Key::Down);
+    press(&mut rt, Key::Enter);
+    assert_eq!(
+        rt.state.ask_settings.scoped,
+        Some(AskScope::Project("proj-atlas-222222".into()))
+    );
+    assert_eq!(
+        rt.state.ask_key(),
+        format!(
+            "scope-{}",
+            AskScope::Project("proj-atlas-222222".into()).hash()
+        )
+    );
+    assert_eq!(
+        element(&rt, "ask-scope-token").label.as_deref(),
+        Some("Ask scope: Atlas")
+    );
+
+    click(&mut rt, "ask-options");
+    assert!(element(&rt, "ask-options-scoped").item_selected);
+    press(&mut rt, Key::Escape);
+
+    press(&mut rt, Key::Text("@Priya".into()));
+    click(&mut rt, "ask-at-0");
+    assert_eq!(
+        rt.state.ask_settings.scoped,
+        Some(AskScope::Person("person-priya-1".into()))
+    );
+
+    press(&mut rt, Key::Text("@Ops".into()));
+    assert!(rt.find("ask-at-empty").is_some());
+    for _ in 0.."Ops".len() {
+        press(&mut rt, Key::Backspace);
+    }
+    press(&mut rt, Key::Text("Team".into()));
+    assert_eq!(at_option_labels(&rt), vec!["Operations, Team"]);
+    click(&mut rt, "ask-at-0");
+    assert_eq!(
+        rt.state.ask_settings.scoped,
+        Some(AskScope::Team("team-ops-1".into()))
+    );
+}
+
+#[test]
+fn scoped_ask_errors_fail_closed_and_keep_typed_question() {
+    use sidenote::core::ask_scope::{AskScope, ScopeError};
+
+    let mut rt = home((1280.0, 900.0));
+    rt.update(|s, _| {
+        seed_scope_catalog(s);
+        s.set_ask_target(AskScope::Project("missing-project-id".into()));
+        s.question = rune::TextEdit::new("What did we decide?");
+        s.send("What did we decide?");
+    });
+    let missing_key = format!(
+        "scope-{}",
+        AskScope::Project("missing-project-id".into()).hash()
+    );
+    assert_eq!(
+        rt.state.ask_errors.get(&missing_key).map(String::as_str),
+        Some(ScopeError::Unresolved.to_string().as_str())
+    );
+    assert_eq!(rt.state.question.text, "What did we decide?");
+    assert!(rt.state.saved.messages.is_empty());
+    assert!(rt.state.chats.running.is_none());
+
+    rt.update(|s, _| {
+        s.set_ask_target(AskScope::Project("proj-atlas-111111".into()));
+        s.question = rune::TextEdit::new("Any updates?");
+        s.send("Any updates?");
+    });
+    let empty_key = format!(
+        "scope-{}",
+        AskScope::Project("proj-atlas-111111".into()).hash()
+    );
+    assert_eq!(
+        rt.state.ask_errors.get(&empty_key).map(String::as_str),
+        Some(ScopeError::EmptyMeetings.to_string().as_str())
+    );
+    assert_eq!(rt.state.question.text, "Any updates?");
+    assert!(rt.state.saved.messages.is_empty());
+    assert!(rt.state.chats.running.is_none());
+}
+
+#[test]
+fn scoped_ask_stop_clear_poll_and_late_answer_isolation() {
+    use meetings_domain::chat::{ChatRole, MessageStatus};
+    use sidenote::core::ask_scope::AskScope;
+    use sidenote::core::chat_store::{AppendOptions, ChatScope, ChatStore, MessageProvenance};
+
+    let mut rt = home((1280.0, 900.0));
+    let scope_one = AskScope::Project("proj-atlas-111111".into());
+    let scope_two = AskScope::Project("proj-atlas-222222".into());
+    let key_one = format!("scope-{}", scope_one.hash());
+    let key_two = format!("scope-{}", scope_two.hash());
+    assert_ne!(key_one, key_two);
+    assert_ne!(key_one, sidenote::core::ALL_KEY);
+
+    let (tid_one, tid_two) = {
+        let store = ChatStore::new_deferred_index(rt.state.store.root.clone());
+        let t1 = store
+            .create_thread(ChatScope::Project("proj-atlas-111111".into()), None, false)
+            .unwrap();
+        store
+            .append_message(
+                &t1.id,
+                ChatRole::User,
+                "Question for project one".into(),
+                MessageStatus::Complete,
+                MessageProvenance::default(),
+                Vec::new(),
+                AppendOptions::default(),
+            )
+            .unwrap();
+        let t2 = store
+            .create_thread(ChatScope::Project("proj-atlas-222222".into()), None, false)
+            .unwrap();
+        store
+            .append_message(
+                &t2.id,
+                ChatRole::User,
+                "Question for project two".into(),
+                MessageStatus::Complete,
+                MessageProvenance::default(),
+                Vec::new(),
+                AppendOptions::default(),
+            )
+            .unwrap();
+        rt.state
+            .store
+            .append_message(
+                sidenote::core::ALL_KEY,
+                sidenote::core::Message {
+                    role: "user".into(),
+                    text: "All notes question".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        (t1.id, t2.id)
+    };
+
+    rt.update(|s, _| {
+        s.ask_settings
+            .scoped_threads
+            .insert(key_one.clone(), tid_one.clone());
+        s.ask_settings
+            .scoped_threads
+            .insert(key_two.clone(), tid_two.clone());
+        s.set_ask_target(scope_one.clone());
+    });
+    settle(&mut rt);
+    assert_eq!(
+        rt.state.saved.messages.last().map(|m| m.text.as_str()),
+        Some("Question for project one")
+    );
+
+    let cancel = sidenote::core::ask::Cancel::new();
+    let (tx, rx) = std::sync::mpsc::channel();
+    tx.send(Ok("Late reply for project one".into())).unwrap();
+    rt.update(|s, _| {
+        s.chats.running = Some(crate::ui::chats::ChatRun {
+            thread_id: tid_one.clone(),
+            generation: 7,
+            reply_msg_id: "late-reply-1".into(),
+            visibility: *sidenote::core::meeting_delete::read_visibility(),
+            cancel: cancel.clone(),
+            rx,
+            text: String::new(),
+            runner: "Codex".into(),
+            requested_model: None,
+            endpoint_local: None,
+            reported_model: None,
+            effort: None,
+            handoff_from_msg_id: None,
+            context_meeting_ids: Vec::new(),
+            context_capped: false,
+            started: std::time::Instant::now(),
+        });
+        s.stop_ask();
+    });
+    assert!(cancel.stopped());
+
+    rt.update(|s, _| {
+        s.set_ask_target(scope_two.clone());
+        s.apply_chat_progress(tid_one.clone(), 7, sidenote::core::AskProgress::Finished);
+    });
+    settle(&mut rt);
+    assert_eq!(
+        rt.state.saved.messages.last().map(|m| m.text.as_str()),
+        Some("Question for project two"),
+        "a late reply for project one must not appear in project two"
+    );
+
+    rt.update(|s, _| {
+        s.set_ask_target(scope_one.clone());
+        s.clear_thread();
+    });
+    assert!(rt.state.saved.messages.is_empty());
+    let store = ChatStore::new_deferred_index(rt.state.store.root.clone());
+    assert!(store.load_thread(&tid_one).unwrap().is_none());
+    assert!(store.load_thread(&tid_two).unwrap().is_some());
+    assert_eq!(
+        rt.state
+            .store
+            .load(sidenote::core::ALL_KEY)
+            .unwrap()
+            .messages
+            .last()
+            .map(|m| m.text.as_str()),
+        Some("All notes question")
+    );
+}
