@@ -522,6 +522,7 @@ fn remove_empty_inputs(folder: &Path, expected: &serde_json::Value) -> io::Resul
             return Ok(true);
         }
         if let Some(manifest) = manifest {
+            // Another file or a lock can stop removal. Restore only our view, without replacing anything.
             let _ = store_io::publish(&manifest, &serde_json::to_vec_pretty(expected)?);
         }
         if let Some(notes) = empty_notes {
