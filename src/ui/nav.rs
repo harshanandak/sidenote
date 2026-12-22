@@ -444,65 +444,17 @@ pub fn width(s: &State) -> f32 {
 
 // ---- the sidebar ------------------------------------------------------------------------------
 
+use super::kit::nav_item::{
+    ICON_SLOT, ITEM_GAP, NavItemState, ROW_GAP, ROW_H, ROW_PAD, ROW_RADIUS, icon_slot, nav_item,
+};
+
 const RAIL_ITEM_H: f32 = crate::ui::kit::tokens::Size::CONTROL;
 const SIDEBAR_PAD: f32 = 8.0;
-const ROW_H: f32 = 32.0;
-const ROW_PAD: f32 = 10.0;
-const ROW_GAP: f32 = 0.0;
-const ICON_SLOT: f32 = 16.0;
-const ITEM_GAP: f32 = 10.0;
-const ROW_RADIUS: f32 = crate::ui::kit::tokens::Radius::NAV;
 const PROFILE_BOTTOM: f32 = 8.0;
 const AVATAR_D: f32 = 20.0;
 const RAIL_ITEM_W: f32 = 36.0;
 const SIGNAL_D: f32 = 6.0;
 const SIGNAL_INSET: f32 = 10.0;
-
-fn icon_slot(icon: El) -> El {
-    row().w(ICON_SLOT).h(ICON_SLOT).center().child(icon)
-}
-
-fn sidebar_row(
-    label: impl Into<String>,
-    leading: Option<El>,
-    trailing: Option<El>,
-    selected: bool,
-    muted: bool,
-    p: Palette,
-) -> El {
-    let label = label.into();
-    let role = if selected {
-        roles::NAV.bold()
-    } else {
-        roles::NAV
-    };
-    let ink = if selected {
-        p.ink
-    } else if muted {
-        p.soft
-    } else {
-        p.body
-    };
-    let mut item = row()
-        .w_full()
-        .h(ROW_H)
-        .gap(ITEM_GAP)
-        .items_center()
-        .px(ROW_PAD)
-        .radius(ROW_RADIUS)
-        .fill(if selected { p.sel } else { p.side })
-        .role("button")
-        .label(label.clone())
-        .focusable(true)
-        .cursor(rune::Cursor::Pointer)
-        .children(leading.map(icon_slot))
-        .child(role.line(label, ink).grow(1.0).min_w(0.0))
-        .children(trailing);
-    if !selected {
-        item = item.hover(p.chip);
-    }
-    item
-}
 
 /// Signals for memory proposals to review and high findings in the Diary.
 fn signal(c: Color) -> El {
@@ -524,7 +476,12 @@ fn main_row(place: Place, icon: El, p: Palette) -> El {
         .count
         .map(|n| roles::META.line(n.to_string(), p.faint).a11y_hidden())
         .or_else(|| place.flag.map(signal));
-    sidebar_row(place.name, Some(icon), trailing, place.active, false, p)
+    let state = if place.active {
+        NavItemState::Selected
+    } else {
+        NavItemState::Rest
+    };
+    nav_item(place.name, Some(icon), trailing, state, false, p)
         .key(place.key)
         .label(place.help)
         .help(place.name)
@@ -942,11 +899,15 @@ fn workspace_switcher_section(s: &State, p: Palette) -> El {
                     p,
                 );
                 rows.push(
-                    sidebar_row(
+                    nav_item(
                         entry.name.clone(),
                         Some(dot(Space::X6, dot_color).a11y_hidden()),
                         None,
-                        selected,
+                        if selected {
+                            NavItemState::Selected
+                        } else {
+                            NavItemState::Rest
+                        },
                         true,
                         p,
                     )
@@ -956,11 +917,15 @@ fn workspace_switcher_section(s: &State, p: Palette) -> El {
             }
             let all_label = format!("All projects ({total})");
             rows.push(
-                sidebar_row(
+                nav_item(
                     all_label,
                     Some(icons::draw(&icons::FOLDER, ICON_SLOT, p.faint).a11y_hidden()),
                     None,
-                    page == Page::Projects,
+                    if page == Page::Projects {
+                        NavItemState::Selected
+                    } else {
+                        NavItemState::Rest
+                    },
                     true,
                     p,
                 )
@@ -976,11 +941,15 @@ fn workspace_switcher_section(s: &State, p: Palette) -> El {
                 let id = thread.id.clone();
                 let selected = page == Page::Chats && s.hub.chat_id.as_deref() == Some(id.as_str());
                 rows.push(
-                    sidebar_row(
+                    nav_item(
                         thread.title.clone(),
                         Some(icons::draw(&icons::MESSAGE_SQUARE, ICON_SLOT, p.faint).a11y_hidden()),
                         None,
-                        selected,
+                        if selected {
+                            NavItemState::Selected
+                        } else {
+                            NavItemState::Rest
+                        },
                         true,
                         p,
                     )
@@ -997,11 +966,15 @@ fn workspace_switcher_section(s: &State, p: Palette) -> El {
                 (None, "All chats".to_string())
             };
             rows.push(
-                sidebar_row(
+                nav_item(
                     "All chats",
                     Some(icons::draw(&icons::MESSAGE_SQUARE, ICON_SLOT, p.faint).a11y_hidden()),
                     all_count,
-                    page == Page::Chats && s.hub.chat_id.is_none(),
+                    if page == Page::Chats && s.hub.chat_id.is_none() {
+                        NavItemState::Selected
+                    } else {
+                        NavItemState::Rest
+                    },
                     true,
                     p,
                 )
