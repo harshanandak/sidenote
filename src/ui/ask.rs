@@ -1893,6 +1893,27 @@ fn scope_text(s: &State) -> &'static str {
     }
 }
 
+/// The single source for the Ask input's placeholder and accessibility label, matching
+/// the scope `send_question` and `all_context` actually send.
+fn ask_context_label(s: &State) -> String {
+    if s.companies.open {
+        s.companies
+            .selected
+            .as_ref()
+            .and_then(|id| s.orgs.orgs.get(&s.orgs.resolve_org_id(id).0))
+            .map(|org| org.data.name.trim())
+            .filter(|name| !name.is_empty())
+            .map(|name| format!("Ask about {name}"))
+            .unwrap_or_else(|| "Ask about this company".into())
+    } else if s.ask_current_live() || s.ask_meeting_id().is_some() {
+        "Ask about this meeting".into()
+    } else if s.on_memory() {
+        "Ask about Memory".into()
+    } else {
+        "Ask about your meetings".into()
+    }
+}
+
 pub(super) fn card_open(s: &State) -> bool {
     s.ask_open || !s.question.text.trim().is_empty()
 }
@@ -2610,25 +2631,11 @@ fn overlay_at(
         let dock = dock.child(bar);
         return place(s, stack.child(dock), bottom_inset);
     }
+    let ask_label = ask_context_label(s);
     let input = TextInput::new(&s.question)
         .plain()
-        .placeholder(if s.companies.open {
-            s.companies
-                .selected
-                .as_ref()
-                .and_then(|id| s.companies.data.catalog.records.get(id))
-                .map(|c| format!("Ask about {}", c.name))
-                .unwrap_or_else(|| "Ask about this company".into())
-        } else {
-            "\u{2009}Ask anything".into()
-        })
-        .label(if s.companies.open {
-            "Ask about this company"
-        } else if s.ask_meeting_id().is_some() || s.ask_current_live() {
-            "Ask about this meeting"
-        } else {
-            "Ask about your meetings"
-        })
+        .placeholder(format!("\u{2009}{ask_label}"))
+        .label(ask_label)
         .height(DOCK_BUTTON)
         .animate_edit_layout()
         .text_style(rune::TextStyle::new(13.5, 400.0).lh(20.0))
