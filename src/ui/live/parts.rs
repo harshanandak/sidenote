@@ -1987,4 +1987,94 @@ mod left_out_tests {
         assert!(state.hex.parts_restore_checked);
         assert!(meeting_parts::read(&root, &id).unwrap().is_some());
     }
+
+    #[test]
+    fn engine_stop_leaves_paused_meeting_with_generate_and_resume_and_keeps_notes() {
+        let _scope = crate::test_paths::scoped();
+        let root = core::state_dir();
+        let meeting = Meeting::begin(&root, FIRST, 1_765_262_401_000).unwrap();
+        let id = meeting.id.clone();
+        let mut state = State::new();
+        let mut live = Live::scene(Phase::Recording, None);
+        live.session = Some(meeting);
+        state.live = Some(live);
+        state.selected = Some(id.clone());
+        state.live_notes = TextEdit::new("Synthetic typed note");
+
+        state.live_stopped();
+
+        assert_eq!(state.live.as_ref().unwrap().phase, Phase::Paused);
+        assert_eq!(
+            meeting_parts::read(&root, &id).unwrap().unwrap().phase,
+            SavedPhase::Paused
+        );
+        assert_eq!(state.live_notes.text, "Synthetic typed note");
+        assert_eq!(
+            meeting_state::controls(&meeting_state::derive(&state, Some(&id)), None),
+            vec![
+                meeting_state::Control::Resume(id.clone()),
+                meeting_state::Control::Generate(id),
+            ]
+        );
+    }
+
+    #[test]
+    fn new_meeting_while_paused_queues_notes_for_old_meeting_once() {
+        let _scope = crate::test_paths::scoped();
+        let (mut state, meeting) = state_with_paused_meeting();
+        let id = meeting.id.clone();
+        write_part(FIRST, "complete", None);
+        write_part(SECOND, "complete", None);
+        state.live_notes = TextEdit::new("Synthetic typed note");
+        let work = state.capture_live_work();
+        assert!(hex::start_blocked(&state).is_some());
+
+        state.new_meeting_continue();
+
+        assert!(state.pending_notes_submissions.contains_key(&id));
+        assert_eq!(state.pending_notes_submissions.len(), 1);
+        assert!(work.try_recv().is_ok());
+        assert!(matches!(
+            work.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ));
+        assert_eq!(state.live_notes.text, "Synthetic typed note");
+        assert_eq!(state.live.as_ref().unwrap().phase, Phase::Making);
+        assert_eq!(
+            meeting_state::derive(&state, Some(&id)).state,
+            meeting_state::MeetingState::Generating
+        );
+    }
+
+    #[test]
+    fn leave_live_keeps_typed_text_and_leaves_paused_meeting_resumable() {
+        let _scope = crate::test_paths::scoped();
+        let root = core::state_dir();
+        let (mut state, meeting) = state_with_paused_meeting();
+        let id = meeting.id.clone();
+        state.store.root = root.clone();
+        state.live_open = true;
+        if let Some(live) = state.live.as_mut() {
+            live.folder = Some(meeting_parts::inputs(&root).join(&id));
+            live.notes_loaded = true;
+        }
+        state.live_notes = TextEdit::new("Synthetic typed note");
+
+        state.leave_live();
+
+        assert!(!state.live_open);
+        assert_eq!(state.live_notes.text, "Synthetic typed note");
+        assert_eq!(state.live.as_ref().unwrap().phase, Phase::Paused);
+        assert_eq!(
+            meeting_parts::read(&root, &id).unwrap().unwrap().phase,
+            SavedPhase::Paused
+        );
+        assert_eq!(
+            meeting_state::controls(&meeting_state::derive(&state, Some(&id)), None),
+            vec![
+                meeting_state::Control::Resume(id.clone()),
+                meeting_state::Control::Generate(id),
+            ]
+        );
+    }
 }
