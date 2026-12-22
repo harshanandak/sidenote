@@ -14,7 +14,7 @@ import tomllib
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SECTION_HEADING = "## Locked Cargo inventory"
 ROW_RE = re.compile(r"^\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|$")
-COUNT_RE = re.compile(r"This lists all (\d+) dependency package versions")
+COUNT_RE = re.compile(r"This\s+lists\s+all\s+(\d+)\s+dependency\s+package\s+versions")
 
 
 def workspace_package_names(root: Path) -> set[str]:
@@ -97,7 +97,12 @@ def find_drift(
             errors.append(f"  - {name} {version}")
 
     expected_total = sum(lock_counts.values())
-    if declared_count is not None and declared_count != expected_total:
+    if declared_count is None:
+        errors.append(
+            "Missing declared count sentence in THIRD_PARTY.md "
+            "(expected 'This lists all <N> dependency package versions')"
+        )
+    elif declared_count != expected_total:
         errors.append(
             f"Declared count mismatch: THIRD_PARTY.md prose says {declared_count}, "
             f"Cargo.lock has {expected_total} dependency package versions"
@@ -137,14 +142,20 @@ def self_test() -> int:
             encoding="utf-8",
         )
 
-        def write_doc(body_rows: list[str], declared: int = 3) -> Path:
+        def write_doc(body_rows: list[str], declared: int | None = 3, *, wrapped: bool = False) -> Path:
             doc = root / "THIRD_PARTY.md"
+            if declared is None:
+                prose = "Excluding workspace packages."
+            elif wrapped:
+                prose = f"This lists all {declared} dependency\npackage versions, excluding workspace packages."
+            else:
+                prose = f"This lists all {declared} dependency package versions, excluding workspace packages."
             lines = [
                 "# Third-party notices",
                 "",
                 SECTION_HEADING,
                 "",
-                f"This lists all {declared} dependency package versions, excluding workspace packages.",
+                prose,
                 "",
                 "| Package | Version | Declared licence | Screen |",
                 "| --- | --- | --- | --- |",
@@ -185,6 +196,14 @@ def self_test() -> int:
 
         count_err = check_repo(root, write_doc(good_rows, declared=2))
         assert any("Declared count mismatch" in line for line in count_err), count_err
+
+        assert check_repo(root, write_doc(good_rows, declared=3, wrapped=True)) == []
+
+        wrapped_err = check_repo(root, write_doc(good_rows, declared=2, wrapped=True))
+        assert any("Declared count mismatch" in line for line in wrapped_err), wrapped_err
+
+        missing_count_err = check_repo(root, write_doc(good_rows, declared=None))
+        assert any("Missing declared count sentence" in line for line in missing_count_err), missing_count_err
 
     print("THIRD_PARTY.md drift check self-test passed")
     return 0
