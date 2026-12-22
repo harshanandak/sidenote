@@ -522,3 +522,97 @@ fn company_query_keeps_alias_links_with_canonical_precedence_and_preserves_file(
     assert_eq!(assigned.people.len(), 1);
     assert_eq!(assigned.people[0].name, "Avery Reed");
 }
+
+fn write_peer_company_journal(
+    root: &Path,
+    id: &str,
+    name: &str,
+) -> (Fixture, std::path::PathBuf, std::path::PathBuf) {
+    let peer_root = Fixture::new();
+    Companies::save_company(
+        &peer_root.0,
+        Company {
+            id: id.into(),
+            name: name.into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let store_hash = blake3::hash(b"companies.json").to_hex().to_string();
+    let peer_dir = fs::read_dir(peer_root.0.join("state"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .find(|entry| entry.path().join(&store_hash).is_dir())
+        .unwrap();
+    let src_folder = peer_dir.path().join(&store_hash);
+    let src_file = fs::read_dir(&src_folder)
+        .unwrap()
+        .filter_map(Result::ok)
+        .find(|entry| entry.path().extension().is_some_and(|e| e == "json"))
+        .unwrap()
+        .path();
+    let dst_folder = root
+        .join("state")
+        .join(peer_dir.file_name())
+        .join(&store_hash);
+    fs::create_dir_all(&dst_folder).unwrap();
+    let dst_file = dst_folder.join(src_file.file_name().unwrap());
+    fs::copy(&src_file, &dst_file).unwrap();
+    fs::copy(
+        peer_dir.path().join("graph-format.json"),
+        root.join("state")
+            .join(peer_dir.file_name())
+            .join("graph-format.json"),
+    )
+    .unwrap();
+    (peer_root, dst_file, src_file)
+}
+
+#[test]
+fn damaged_peer_journal_marks_load_and_migrate_degraded_until_restored() {
+    let f = Fixture::new();
+    let (_peer_root, path, backup) = write_peer_company_journal(&f.0, "peer-1", "Quarry Works");
+
+    let clean = Companies::load(&f.0).unwrap();
+    assert!(!clean.degraded);
+    assert!(clean.catalog.records.contains_key("peer-1"));
+
+    fs::write(&path, b"{damaged").unwrap();
+    let degraded = Companies::load(&f.0).unwrap();
+    assert!(degraded.degraded);
+    assert!(!degraded.catalog.records.contains_key("peer-1"));
+    let migrated = Companies::migrate(&f.0).unwrap();
+    assert!(migrated.degraded);
+    assert!(!migrated.catalog.migrated);
+
+    fs::copy(&backup, &path).unwrap();
+    let restored = Companies::load(&f.0).unwrap();
+    assert!(!restored.degraded);
+    assert!(restored.catalog.records.contains_key("peer-1"));
+}
+
+#[test]
+fn damaged_peer_journal_blocks_saves_and_migrations_until_restored() {
+    let f = Fixture::new();
+    let (_peer_root, path, backup) = write_peer_company_journal(&f.0, "peer-1", "Quarry Works");
+    let local = || Company {
+        id: "local-1".into(),
+        name: "Lantern Press".into(),
+        ..Default::default()
+    };
+    let store = crate::core::TaskStore::new(f.0.clone());
+
+    fs::write(&path, b"{damaged").unwrap();
+    let error = Companies::save_company(&f.0, local()).unwrap_err();
+    assert!(error.to_string().contains("Unreadable synced state"));
+    let error = store.migrate_legacy_all().unwrap_err();
+    assert!(error.to_string().contains("could not be read completely"));
+    assert!(store.orgs_snapshot().unwrap().orgs.is_empty());
+
+    fs::copy(&backup, &path).unwrap();
+    let saved = Companies::save_company(&f.0, local()).unwrap();
+    assert!(saved.catalog.records.contains_key("peer-1"));
+    assert!(saved.catalog.records.contains_key("local-1"));
+    store.migrate_legacy_all().unwrap();
+    assert_eq!(store.orgs_snapshot().unwrap().orgs.len(), 2);
+}
