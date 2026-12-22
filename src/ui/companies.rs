@@ -3222,6 +3222,7 @@ mod tests {
         assert!(rt.find("company-notice").is_some());
     }
 
+    /// Copies the format marker too: a peer without one counts as outdated and blocks the company move.
     fn write_peer_company_journal(
         root: &Path,
         id: &str,
@@ -3257,7 +3258,6 @@ mod tests {
         fs::create_dir_all(&dst_folder).unwrap();
         let dst_file = dst_folder.join(src_file.file_name().unwrap());
         fs::copy(&src_file, &dst_file).unwrap();
-        // Without its format marker the peer counts as outdated and blocks the company move.
         fs::copy(
             peer_dir.path().join("graph-format.json"),
             root.join("state")
