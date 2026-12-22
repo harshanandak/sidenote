@@ -1935,7 +1935,7 @@ mod tests {
 
         let mut rt = rune::Runtime::with_text(
             state,
-            |s: &State| {
+            |s: &State, _: &mut rune::Cx<State>| {
                 let p = crate::ui::theme::palette(false);
                 let k = crate::ui::theme::kit(&p);
                 let mut layer = Vec::new();
@@ -1950,7 +1950,7 @@ mod tests {
         );
         settle(&mut rt);
 
-        assert_eq!(rt.state.page(), nav::Page::Hex);
+        assert!(rt.state.page() == nav::Page::Hex);
         assert!(rt.find("person-suggestion-jamie").is_some());
         assert!(rt.find("person-confirm-jamie").is_some());
         assert!(rt.find("person-suggestion-avery reed").is_none());
