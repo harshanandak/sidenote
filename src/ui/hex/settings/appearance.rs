@@ -171,36 +171,60 @@ struct Tile {
 
 fn theme_group<T: Copy + Eq + 'static>(group: ThemeGroup<T>) -> El {
     let total = group.options.len();
+    let width = rune::memo::layout_with(group.group_key, |rect| rect[2]).unwrap_or(560.0);
+    let columns = if width >= 560.0 {
+        total
+    } else if width >= 360.0 {
+        3
+    } else {
+        2
+    };
     let on_select = group.on_select;
-    let control = row()
+    let mut rows = Vec::new();
+    let mut items = group.options.into_iter().enumerate();
+    loop {
+        let mut row_items: Vec<El> = Vec::new();
+        for (index, (theme, key, label, preview, preview_side)) in items.by_ref().take(columns) {
+            row_items.push(radio_tile(
+                Tile {
+                    key,
+                    label,
+                    index,
+                    total,
+                    selected: group.current == theme,
+                    preview,
+                    preview_side,
+                    height: 60.0,
+                    page: group.page,
+                },
+                move |s: &mut State| on_select(s, theme),
+            ));
+        }
+        if row_items.is_empty() {
+            break;
+        }
+        while row_items.len() < columns {
+            row_items.push(el().a11y_hidden());
+        }
+        rows.push(
+            row()
+                .w_full()
+                .equal_columns(columns)
+                .gap(12.0)
+                .children(row_items),
+        );
+    }
+    let control = col()
         .key(group.group_key)
         .role("radiogroup")
         .label(group.group_label)
         .focus_group()
         .w_full()
-        .equal_columns(total)
         .gap(12.0)
         .px(4.0)
         .py(14.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], group.page.line)
-        .children(group.options.into_iter().enumerate().map(
-            |(index, (theme, key, label, preview, preview_side))| {
-                radio_tile(
-                    Tile {
-                        key,
-                        label,
-                        index,
-                        total,
-                        selected: group.current == theme,
-                        preview,
-                        preview_side,
-                        height: 60.0,
-                        page: group.page,
-                    },
-                    move |s: &mut State| on_select(s, theme),
-                )
-            },
-        ));
+        .children(rows);
     col()
         .key(group.section_key)
         .w_full()

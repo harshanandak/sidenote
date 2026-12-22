@@ -4969,6 +4969,57 @@ pub(in crate::ui) mod tests {
                         "{label} clips at {size:?}, dark={dark}"
                     );
                 }
+                let app = elements
+                    .iter()
+                    .find(|item| item.key.as_deref() == Some("app"))
+                    .unwrap()
+                    .rect;
+                for (group_key, labels) in [
+                    (
+                        "sidenote-light-theme-options",
+                        ["Olive", "Olive soft", "Sage", "Lime", "Rose"],
+                    ),
+                    (
+                        "sidenote-dark-theme-options",
+                        ["Olive charcoal", "Olive layers", "Charcoal", "Lime", "Rose"],
+                    ),
+                ] {
+                    let group = elements
+                        .iter()
+                        .find(|item| item.key.as_deref() == Some(group_key))
+                        .unwrap();
+                    let group_radios: Vec<_> = elements
+                        .iter()
+                        .filter(|item| {
+                            item.role == "radio" && item.path.starts_with(group.path.as_str())
+                        })
+                        .collect();
+                    assert_eq!(group_radios.len(), labels.len(), "{group_key} at {size:?}");
+                    for (radio, label) in group_radios.into_iter().zip(labels) {
+                        assert_eq!(radio.label.as_deref(), Some(label));
+                        assert!(
+                            radio.rect[0] >= app[0] - 0.5
+                                && radio.rect[0] + radio.rect[2] <= app[0] + app[2] + 0.5,
+                            "{group_key} {label} outside page at {size:?}: {:?} vs {:?}",
+                            radio.rect,
+                            app
+                        );
+                        let item = elements
+                            .iter()
+                            .find(|item| {
+                                item.key.as_deref() == Some("label")
+                                    && item.path.starts_with(radio.path.as_str())
+                                    && item.text.as_deref() == Some(label)
+                            })
+                            .unwrap();
+                        let expected = text.measure(label, roles::CONTROL.style(), 1.0).0;
+                        assert!(
+                            item.rect[2] + 0.5 >= expected,
+                            "{group_key} {label} clips at {size:?}, dark={dark}: {} < {expected}",
+                            item.rect[2]
+                        );
+                    }
+                }
             }
         }
         isolated_process::acknowledge_pass();
