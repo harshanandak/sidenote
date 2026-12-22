@@ -265,11 +265,21 @@ fn email_domain(email: &str) -> Option<String> {
     normalize_domain(email.trim().rsplit_once('@')?.1).ok()
 }
 
-fn company_link_with(
+struct ResolvedCompany {
+    raw: String,
+    resolved: String,
+}
+
+impl PartialEq for ResolvedCompany {
+    fn eq(&self, other: &Self) -> bool {
+        self.resolved == other.resolved
+    }
+}
+
+fn company_link_entry(
     s: &State,
     name: &str,
-    resolve: impl Fn(&str) -> String,
-) -> core::people::ResolvedName<Option<String>> {
+) -> core::people::ResolvedName<Option<ResolvedCompany>> {
     s.people
         .affiliations
         .resolve_by_name_state(name, &s.tasks.teams, |k| {
@@ -278,14 +288,23 @@ fn company_link_with(
                 link.company_id
                     .as_deref()
                     .filter(|_| !link.explicitly_unlinked)
-                    .map(&resolve)
+                    .map(|id| ResolvedCompany {
+                        raw: id.to_owned(),
+                        resolved: s.orgs.resolve_org_id(id).0,
+                    })
             })
         })
 }
 
 /// Resolves a person's explicit company link across canonical and agreeing alias entries.
 pub(super) fn company_link(s: &State, name: &str) -> core::people::ResolvedName<Option<String>> {
-    company_link_with(s, name, |id| s.orgs.resolve_org_id(id).0)
+    match company_link_entry(s, name) {
+        core::people::ResolvedName::Unset => core::people::ResolvedName::Unset,
+        core::people::ResolvedName::Conflict => core::people::ResolvedName::Conflict,
+        core::people::ResolvedName::Value(id) => {
+            core::people::ResolvedName::Value(id.map(|link| link.resolved))
+        }
+    }
 }
 
 /// Resolves a person's saved email; a canonical record wins even when empty, else agreeing non-empty aliases.
@@ -593,8 +612,8 @@ impl State {
         }
         self.companies.person = Some(person.into());
         self.companies.link_intent = LinkIntent::Keep;
-        self.companies.person_company = match company_link_with(self, person, str::to_owned) {
-            core::people::ResolvedName::Value(id) => id,
+        self.companies.person_company = match company_link_entry(self, person) {
+            core::people::ResolvedName::Value(id) => id.map(|link| link.raw),
             core::people::ResolvedName::Unset | core::people::ResolvedName::Conflict => None,
         };
         self.companies.email = TextEdit::new(person_email(self, person).unwrap_or_default());
@@ -3073,6 +3092,79 @@ mod tests {
                 inferred_person_company(s),
                 Some(("a".into(), "Acme".into()))
             );
+        });
+    }
+
+    #[test]
+    fn merged_alias_links_agree_in_editor_and_keep_preserves_links() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory(root.path());
+        let store = core::TaskStore::new(root.path().to_path_buf());
+        store.update_org("a", |o| o.name = "Acme".into()).unwrap();
+        store.update_org("b", |o| o.name = "Bolt".into()).unwrap();
+        store.update_org("c", |o| o.name = "Core".into()).unwrap();
+        store.merge_orgs("b", "a").unwrap();
+        rt.update(|s, _| {
+            s.orgs = store.orgs_snapshot().unwrap();
+            s.tasks.teams = core::Teams::default();
+            s.people.affiliations = core::people::Affiliations::with_roster(
+                &core::Config::default(),
+                "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R / A. Reed |",
+            );
+            Companies::link(root.path(), "Avery R", LinkIntent::Assign("a".into()), None).unwrap();
+            s.companies.data =
+                Companies::link(root.path(), "A. Reed", LinkIntent::Assign("b".into()), None)
+                    .unwrap();
+            assert_eq!(
+                company_link(s, "Avery Reed"),
+                core::people::ResolvedName::Value(Some("a".into()))
+            );
+            let (_, view) = org_view(s, "a");
+            assert!(view.catalog.people.contains_key("avery r"));
+            assert!(view.catalog.people.contains_key("a. reed"));
+
+            s.edit_person_company("Avery Reed");
+            let raw = s
+                .companies
+                .person_company
+                .as_deref()
+                .expect("merged aliases should select surviving company");
+            assert_eq!(s.orgs.resolve_org_id(raw).0, "a");
+
+            s.companies.data = Companies::link(
+                root.path(),
+                "Avery Reed",
+                s.companies.link_intent.clone(),
+                None,
+            )
+            .unwrap();
+            assert_eq!(
+                s.companies.data.catalog.people["avery r"]
+                    .company_id
+                    .as_deref(),
+                Some("a")
+            );
+            assert_eq!(
+                s.companies.data.catalog.people["a. reed"]
+                    .company_id
+                    .as_deref(),
+                Some("b")
+            );
+            assert_eq!(
+                company_link(s, "Avery Reed"),
+                core::people::ResolvedName::Value(Some("a".into()))
+            );
+
+            s.companies.data =
+                Companies::link(root.path(), "A. Reed", LinkIntent::Assign("c".into()), None)
+                    .unwrap();
+            assert_eq!(
+                company_link(s, "Avery Reed"),
+                core::people::ResolvedName::Conflict
+            );
+            s.edit_person_company("Avery Reed");
+            assert_eq!(s.companies.person_company, None);
+            assert!(inferred_person_company(s).is_none());
         });
     }
 
