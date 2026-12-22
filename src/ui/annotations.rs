@@ -8,25 +8,36 @@ use super::{
     hex, nav, roles,
     theme::{self, Palette},
     widgets::{
-        COLUMN, SIDE_GUTTER, link, page_shell, pressable, screen_header,
+        ButtonRole, COLUMN, SIDE_GUTTER, icon_button, link, page_shell, pressable, screen_header,
         state::{empty_state, error_state, loading_state},
     },
 };
+use crate::ui::kit::tokens::{Radius, Size, Space};
 use rune::{Color, El, Image, ImageCache, Key, Span, TextEdit, col, el, row, text};
 use rune_kit::{Kit, Menu, MenuItem, Placement, TextArea};
 use sidenote::{
     core::{
+        MANUAL, ManualTask,
         annotations::{
             self, Capture, Keyframe, Mark, Scan, Word,
             generation::{self, Epoch, Progress, Ticket},
             media::{self, ApprovedCapture, ReviewFrame},
             note,
         },
-        file_reads,
+        file_reads, manual_picture_source,
+        memory::{
+            AnnotationRef, MemoryProposal, MemorySource, MemoryStore, ProposalOp, RecordType,
+            proposal_id,
+        },
+        set_manual_picture_source,
     },
     hex_engine::HexEngine,
 };
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 pub(super) use workflow::agents_section;
 pub(super) use workflow::new_button;
 use workflow::*;
@@ -42,19 +53,26 @@ const MARK_EDGE: Color = Color::WHITE;
 const MARK_BADGE_LARGE: f32 = 23.0;
 const MARK_BADGE_SMALL: f32 = 18.0;
 
+#[derive(Clone)]
+struct CopyPicture {
+    folder: PathBuf,
+    frame_index: u64,
+    image: Image,
+}
+
 #[derive(Default)]
 pub struct Annotations {
     pub(super) response_time: u64,
     pub open: bool,
     notebooks: notebooks::Ui,
-    captures: Vec<Capture>,
+    pub(super) captures: Vec<Capture>,
     capture_roots: Vec<PathBuf>,
     thumbnails: BTreeMap<PathBuf, Option<Image>>,
     errors: Vec<String>,
-    selected: Option<PathBuf>,
+    pub(super) selected: Option<PathBuf>,
     transcript: bool,
     filmstrip: bool,
-    filmstrip_step: usize,
+    pub(super) filmstrip_step: usize,
     menu_open: bool,
     loading: bool,
     images: Vec<Result<Image, String>>,
@@ -84,6 +102,11 @@ pub struct Annotations {
     model: TextEdit,
     model_open: bool,
     other_model: bool,
+    copy_nonce: u64,
+    copy_busy: Option<u64>,
+    copy_ready: Option<u64>,
+    copy_image: Option<CopyPicture>,
+    pending_step: Option<AnnotationRef>,
 }
 impl Annotations {
     pub(super) fn with_view(mut self, view: usize) -> Self {
@@ -163,6 +186,12 @@ pub enum Msg {
         id: u64,
         result: Result<(), String>,
     },
+    StepPicture {
+        nonce: u64,
+        folder: PathBuf,
+        frame_index: u64,
+        result: Result<Image, String>,
+    },
     Loaded {
         folder: PathBuf,
         approved: ApprovedCapture,
@@ -190,6 +219,34 @@ fn images(capture: &Capture, wake: rune::Waker, wait: bool) -> Vec<Result<Image,
         })
         .collect()
 }
+fn marked_step_image(capture: &Capture, frame: &Keyframe) -> Result<Image, String> {
+    let path = capture.frame_path(frame).map_err(|e| e.to_string())?;
+    let bytes = file_reads::read(&path, annotations::IMAGE_MAX_BYTES)
+        .map_err(|_| "Could not read this frame image.".to_owned())?;
+    let original = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+        .map_err(|_| "Could not decode this frame image.".to_owned())?
+        .to_rgba8();
+    let marks: Vec<_> = capture
+        .data
+        .marks
+        .iter()
+        .enumerate()
+        .filter(|(_, mark)| {
+            capture
+                .frame_for_mark(mark)
+                .is_some_and(|mark_frame| mark_frame.index == frame.index)
+        })
+        .filter_map(|(n, mark)| mark.box_norm.map(|box_norm| (n + 1, box_norm)))
+        .collect();
+    let marked = media::marked(&original, &marks, &[]);
+    let image =
+        ImageCache::new(Arc::new(|| {})).rgba(marked.width(), marked.height(), marked.into_raw());
+    image
+        .wait()
+        .map_err(|_| "Could not prepare the marked picture.".to_owned())?;
+    Ok(image)
+}
+
 fn thumbnails(
     root: &std::path::Path,
     captures: &[Capture],
@@ -298,6 +355,192 @@ fn hex_hints(settings: &[sidenote::hex_engine::Setting]) -> (Option<String>, boo
     (shortcut, disabled)
 }
 impl State {
+    fn step_action_capture(
+        &self,
+        folder: &Path,
+        keyframe_index: u64,
+    ) -> Option<(Capture, usize, Keyframe)> {
+        let capture = self
+            .annotations
+            .captures
+            .iter()
+            .find(|capture| capture.folder.as_path() == folder)?
+            .clone();
+        let position = capture
+            .data
+            .keyframes
+            .iter()
+            .position(|frame| frame.index == keyframe_index)?;
+        let frame = capture.data.keyframes[position].clone();
+        Some((capture, position + 1, frame))
+    }
+
+    fn make_step_task(&mut self, folder: &Path, keyframe_index: u64) {
+        let Some((capture, step, frame)) = self.step_action_capture(folder, keyframe_index) else {
+            return;
+        };
+        let Some(source) = MemorySource::from_annotation_frame(&capture, keyframe_index) else {
+            self.annotations.status = "Could not use this picture as a task source.".into();
+            return;
+        };
+        let reference = source.annotation_ref();
+        let existing = self.tasks.overrides.manual.iter().find_map(|task| {
+            manual_picture_source(task)
+                .is_some_and(|source| source.annotation_ref().as_ref() == reference.as_ref())
+                .then(|| task.id.clone())
+        });
+        if let Some(id) = existing {
+            self.tasks.notice = Some("Task already exists. Opening it.".into());
+            self.set_view(super::tasks::View::Tasks);
+            self.open_task(&format!("{MANUAL}/{id}"), 0);
+            return;
+        }
+        let mut task = ManualTask {
+            task: step_task_title(&capture, step, &frame),
+            mine: Some(true),
+            added: self.tasks.today.format("%Y-%m-%d").to_string(),
+            ..ManualTask::default()
+        };
+        set_manual_picture_source(&mut task, &source);
+        match self.tasks.store.add_manual(task) {
+            Ok((overrides, _)) => {
+                self.tasks.overrides = overrides;
+                self.rebuild_tasks();
+                self.annotations.status = "Task added.".into();
+            }
+            Err(_) => self.annotations.status = "Could not save the task.".into(),
+        }
+    }
+
+    fn remember_step(&mut self, folder: &Path, keyframe_index: u64) {
+        let Some((capture, step, frame)) = self.step_action_capture(folder, keyframe_index) else {
+            return;
+        };
+        let Some(source) = MemorySource::from_annotation_frame(&capture, keyframe_index) else {
+            self.annotations.status = "Could not use this picture as a memory source.".into();
+            return;
+        };
+        let mut proposal = MemoryProposal {
+            id: String::new(),
+            op: ProposalOp::Add,
+            target_id: None,
+            text: step_memory_text(&capture, step, &frame),
+            record_type: RecordType::Story,
+            project: None,
+            people: Vec::new(),
+            sources: vec![source],
+            rationale: format!("Remembered from step {step} of {}.", capture.title()),
+            target_updated_at: None,
+        };
+        proposal.id = proposal_id(&proposal);
+        let store = MemoryStore::new(self.store.root.clone());
+        self.annotations.status = match store.stage_proposals(std::slice::from_ref(&proposal)) {
+            Ok(()) => "Memory proposal queued.".into(),
+            Err(_) => "Could not queue the memory proposal.".into(),
+        };
+    }
+
+    fn copy_step_picture(&mut self, folder: &Path, keyframe_index: u64, tx: &mut rune::Tx) {
+        if self.annotations.copy_busy.is_some() {
+            self.show_toast("Still preparing the picture...", tx);
+            return;
+        }
+        let Some((capture, _, frame)) = self.step_action_capture(folder, keyframe_index) else {
+            return;
+        };
+        self.annotations.copy_nonce += 1;
+        let nonce = self.annotations.copy_nonce;
+        let folder = folder.to_path_buf();
+        self.annotations.copy_busy = Some(nonce);
+        self.annotations.copy_ready = None;
+        let sender = self.events_tx.clone();
+        let wake = self.waker.clone();
+        std::thread::spawn(move || {
+            let result = marked_step_image(&capture, &frame);
+            let _ = sender.send(Event::Annotations(Msg::StepPicture {
+                nonce,
+                folder,
+                frame_index: keyframe_index,
+                result,
+            }));
+            if let Some(wake) = wake {
+                wake();
+            }
+        });
+    }
+
+    fn copy_ready_picture(&mut self, nonce: u64, tx: &mut rune::Tx) {
+        if self.annotations.copy_ready != Some(nonce) {
+            return;
+        }
+        self.annotations.copy_ready = None;
+        if let Some(image) = self
+            .annotations
+            .copy_image
+            .as_ref()
+            .map(|p| p.image.clone())
+        {
+            self.queue_picture_copy(&image, tx);
+        }
+    }
+
+    fn queue_picture_copy(&mut self, image: &Image, tx: &mut rune::Tx) {
+        tx.copy_image_then(image, |s: &mut State, result, tx| {
+            let message = match result {
+                Ok(()) => "Picture copied.".into(),
+                Err(error) => format!("Could not copy the picture: {error}"),
+            };
+            s.show_toast(message, tx);
+        });
+    }
+
+    /// Opens the annotation note a task or memory picture source points at, at its step.
+    pub fn open_annotation_step(&mut self, reference: AnnotationRef) {
+        if !self.config.features.annotations {
+            return;
+        }
+        self.annotations.pending_step = Some(reference);
+        if !self.annotations.open {
+            self.open_annotations();
+        } else {
+            self.resolve_annotation_step();
+        }
+    }
+
+    fn resolve_annotation_step(&mut self) {
+        let Some(reference) = self.annotations.pending_step.clone() else {
+            return;
+        };
+        if self.annotations.loading {
+            return;
+        }
+        self.annotations.pending_step = None;
+        let Some(index) = self
+            .annotations
+            .captures
+            .iter()
+            .position(|c| c.data.id == reference.capture_id)
+        else {
+            self.annotations.status = "This capture is no longer on this computer.".into();
+            return;
+        };
+        self.select_annotation(index);
+        self.annotations.filmstrip_step = self.annotations.captures[index]
+            .data
+            .keyframes
+            .iter()
+            .position(|frame| frame.index == reference.keyframe_index)
+            .unwrap_or(0);
+    }
+
+    pub(super) fn annotation_capture_title(&self, capture_id: &str) -> Option<&str> {
+        self.annotations
+            .captures
+            .iter()
+            .find(|c| c.data.id == capture_id)
+            .map(|c| c.title())
+    }
+
     pub fn open_annotations(&mut self) {
         if !self.config.features.annotations {
             return;
@@ -468,6 +711,7 @@ impl State {
                     self.annotations.notebooks.pending = None;
                     self.annotations.status = SOURCE_UNAVAILABLE.into();
                 }
+                self.resolve_annotation_step();
             }
             Msg::Images {
                 folder,
@@ -542,6 +786,26 @@ impl State {
                     self.annotations.status = error;
                 }
             }
+            Msg::StepPicture {
+                nonce,
+                folder,
+                frame_index,
+                result,
+            } if self.annotations.copy_busy == Some(nonce) => {
+                self.annotations.copy_busy = None;
+                match result {
+                    Ok(image) => {
+                        self.annotations.copy_image = Some(CopyPicture {
+                            folder,
+                            frame_index,
+                            image,
+                        });
+                        self.annotations.copy_ready = Some(nonce);
+                    }
+                    Err(error) => self.annotations.status = error,
+                }
+            }
+            Msg::StepPicture { .. } => {}
             Msg::Loaded {
                 folder,
                 approved,
@@ -1079,6 +1343,87 @@ fn blocks(s: &State, c: &Capture, width: f32, p: Palette, mut page: El) -> El {
     page
 }
 
+fn step_mark_text(c: &Capture, frame: &Keyframe) -> Option<(String, String)> {
+    for mark in &c.data.marks {
+        if !c
+            .frame_for_mark(mark)
+            .is_some_and(|mark_frame| mark_frame.index == frame.index)
+        {
+            continue;
+        }
+        if let Some((heading, excerpt)) = step_excerpt(c, mark) {
+            return Some((heading.into(), excerpt));
+        }
+        let Some(heading) = mark.description.as_deref().map(str::trim) else {
+            continue;
+        };
+        if !heading.is_empty() {
+            return Some((heading.into(), String::new()));
+        }
+    }
+    None
+}
+
+fn step_fallback_title(c: &Capture, step: usize) -> String {
+    format!("Step {step} of {}", c.title())
+}
+
+fn step_task_title(c: &Capture, step: usize, frame: &Keyframe) -> String {
+    step_mark_text(c, frame)
+        .map(|(heading, _)| heading)
+        .unwrap_or_else(|| step_fallback_title(c, step))
+}
+
+fn step_memory_text(c: &Capture, step: usize, frame: &Keyframe) -> String {
+    match step_mark_text(c, frame) {
+        Some((heading, excerpt)) if !excerpt.is_empty() => format!("{heading} — {excerpt}"),
+        Some((heading, _)) => heading,
+        None => step_fallback_title(c, step),
+    }
+}
+
+fn step_actions(c: &Capture, index: usize, frame: &Keyframe, p: Palette) -> El {
+    let step = index + 1;
+    let frame_index = frame.index;
+    let task_folder = c.folder.clone();
+    let memory_folder = c.folder.clone();
+    let copy_folder = c.folder.clone();
+    let action = |icon: &'static rune::Icon, label: &'static str, key: String| {
+        icon_button(icon, label, &key, ButtonRole::Ghost, p)
+            .size(Size::NAV, Size::NAV)
+            .radius(Radius::ROW)
+    };
+    row()
+        .gap(Space::X4)
+        .items_center()
+        .child(
+            action(
+                &super::icons::TASKS,
+                "Make a task",
+                format!("annotation-step-{step}-task"),
+            )
+            .on_press(move |s: &mut State| s.make_step_task(&task_folder, frame_index)),
+        )
+        .child(
+            action(
+                &super::icons::MEMORY,
+                "Remember",
+                format!("annotation-step-{step}-remember"),
+            )
+            .on_press(move |s: &mut State| s.remember_step(&memory_folder, frame_index)),
+        )
+        .child(
+            action(
+                &super::icons::COPY,
+                "Copy picture",
+                format!("annotation-step-{step}-copy"),
+            )
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                s.copy_step_picture(&copy_folder, frame_index, tx)
+            }),
+        )
+}
+
 fn step_details(c: &Capture, index: usize, frame: &Keyframe, p: Palette, filmstrip: bool) -> El {
     let step = index + 1;
     let timestamp = time(frame.t);
@@ -1091,6 +1436,7 @@ fn step_details(c: &Capture, index: usize, frame: &Keyframe, p: Palette, filmstr
         .unwrap_or_else(|| c.data.transcript.words.len().saturating_sub(1))
         / TRANSCRIPT_CHUNK;
     let mut details = col().grow(1.0).min_w(0.0).gap(6.0);
+    let mut actions = Some(step_actions(c, index, frame, p));
     for (i, mark) in c.data.marks.iter().enumerate() {
         if c.frame_for_mark(mark)
             .is_some_and(|f| f.index == frame.index)
@@ -1123,9 +1469,17 @@ fn step_details(c: &Capture, index: usize, frame: &Keyframe, p: Palette, filmstr
                             .wrap(excerpt, p.body)
                             .max_w(500.0)
                             .selectable(true)
-                    })),
+                    }))
+                    .children(
+                        actions
+                            .take()
+                            .map(|actions| row().w_full().justify_end().child(actions)),
+                    ),
             );
         }
+    }
+    if let Some(actions) = actions {
+        details = details.child(row().w_full().justify_end().child(actions));
     }
     details.child(
         pressable(
@@ -1255,6 +1609,13 @@ pub fn pane(s: &State, k: &Kit, p: Palette, _narrow: bool, layer: &mut Vec<El>) 
         }
         list
     };
+    if let Some(nonce) = s.annotations.copy_ready {
+        content = content.child(
+            el().absolute(0.0, 0.0)
+                .key(format!("annotation-copy-ready-{nonce}"))
+                .on_mount(move |s: &mut State, tx: &mut rune::Tx| s.copy_ready_picture(nonce, tx)),
+        );
+    }
     for error in &s.annotations.errors {
         content = content.child(error_state("Annotation problem", error, None, p));
     }
@@ -2261,5 +2622,262 @@ mod tests {
 
         press_esc(&mut rt);
         assert!(rt.state.annotations.selected.is_none());
+    }
+
+    fn step_action_state(root: &std::path::Path, filmstrip: bool) -> State {
+        let store = sidenote::core::StateStore::new(root.to_path_buf());
+        let mut s = State::new_in(Some(store), false);
+        s.config.features.annotations = true;
+        s.config.features.tasks = true;
+        s.config.features.memory = true;
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        s.annotations.captures =
+            annotations::scan(&fixtures.join("tests/fixtures/annotations")).captures;
+        s.annotations.selected = Some(s.annotations.captures[0].folder.clone());
+        s.annotations.filmstrip = filmstrip;
+        s.annotations.open = true;
+        s
+    }
+
+    fn click_press(rt: &mut rune::Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.settle_all();
+        rt.frame(0.0);
+        for _ in 0..200 {
+            if !rt.elements().iter().any(|e| e.exiting) {
+                break;
+            }
+            rt.frame(0.05);
+        }
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    #[test]
+    fn step_make_a_task_adds_one_and_reopens_it_in_both_views() {
+        for filmstrip in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let s = step_action_state(root.path(), filmstrip);
+            let keyframe = s.annotations.captures[0].data.keyframes[0].index;
+            let mut rt = alternate_page_runtime(s);
+            click_press(&mut rt, "annotation-step-1-task");
+            assert_eq!(rt.state.tasks.overrides.manual.len(), 1);
+            let task = &rt.state.tasks.overrides.manual[0];
+            assert_eq!(task.task, "Workshop navigation");
+            let source = manual_picture_source(task).expect("picture source");
+            let reference = source.annotation_ref().expect("annotation reference");
+            assert_eq!(reference.capture_id, "synthetic");
+            assert_eq!(reference.keyframe_index, keyframe);
+            click_press(&mut rt, "annotation-step-1-task");
+            assert_eq!(
+                rt.state.tasks.overrides.manual.len(),
+                1,
+                "a second press opens the task instead of adding another"
+            );
+            assert_eq!(rt.state.view, super::super::tasks::View::Tasks);
+        }
+    }
+
+    #[test]
+    fn step_remember_queues_one_proposal_in_both_views() {
+        for filmstrip in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let s = step_action_state(root.path(), filmstrip);
+            let keyframe = s.annotations.captures[0].data.keyframes[0].index;
+            let mut rt = alternate_page_runtime(s);
+            click_press(&mut rt, "annotation-step-1-remember");
+            click_press(&mut rt, "annotation-step-1-remember");
+            let store = MemoryStore::new(root.path().to_path_buf());
+            let proposals = store.list_pending_proposals().unwrap();
+            assert_eq!(proposals.len(), 1, "the same step queues one proposal");
+            assert!(
+                proposals[0]
+                    .proposal
+                    .text
+                    .starts_with("Workshop navigation"),
+                "proposal text is the step text: {}",
+                proposals[0].proposal.text
+            );
+            let reference = proposals[0].proposal.sources[0]
+                .annotation_ref()
+                .expect("annotation source");
+            assert_eq!(reference.capture_id, "synthetic");
+            assert_eq!(reference.keyframe_index, keyframe);
+        }
+    }
+
+    #[test]
+    fn step_copy_picture_reaches_the_clipboard_in_both_views() {
+        for filmstrip in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let s = step_action_state(root.path(), filmstrip);
+            let clipboard = rune::clipboard::memory();
+            let mut rt = alternate_page_runtime(s);
+            rt.use_clipboard(&clipboard);
+            click_press(&mut rt, "annotation-step-1-copy");
+            assert!(
+                rt.state.annotations.copy_busy.is_some(),
+                "the marked picture is prepared off the UI thread"
+            );
+            let event = loop {
+                let event = rt.state.events_rx.recv().unwrap();
+                if matches!(event, Event::Annotations(Msg::StepPicture { .. })) {
+                    break event;
+                }
+            };
+            rt.update(|s, _| s.apply_event(event));
+            for _ in 0..20 {
+                rt.settle_all();
+                rt.frame(0.05);
+                if clipboard
+                    .content()
+                    .is_some_and(|content| content.image().is_some())
+                {
+                    break;
+                }
+            }
+            assert!(
+                clipboard
+                    .content()
+                    .is_some_and(|content| content.image().is_some()),
+                "the marked picture lands on the clipboard"
+            );
+        }
+    }
+
+    #[test]
+    fn step_copy_picture_failure_is_one_plain_line() {
+        let root = tempfile::tempdir().unwrap();
+        let s = step_action_state(root.path(), true);
+        let mut rt = alternate_page_runtime(s);
+        rt.update(|s, _| {
+            s.annotations.copy_busy = Some(7);
+            s.apply_event(Event::Annotations(Msg::StepPicture {
+                nonce: 7,
+                folder: PathBuf::from("missing.scrawl"),
+                frame_index: 1,
+                result: Err("Could not read this frame image.".into()),
+            }));
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.annotations.copy_busy.is_none());
+        assert!(rt.elements().iter().any(|el| {
+            el.text.as_deref() == Some("Could not read this frame image.") && el.role == "status"
+        }));
+    }
+
+    #[test]
+    fn step_actions_activate_by_keyboard_in_both_views() {
+        for filmstrip in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let s = step_action_state(root.path(), filmstrip);
+            let mut rt = alternate_page_runtime(s);
+            for key in [
+                "annotation-step-1-task",
+                "annotation-step-1-remember",
+                "annotation-step-1-copy",
+            ] {
+                rt.update(|_, tx| tx.focus(key, true));
+                rt.frame(0.0);
+                let focused = rt
+                    .elements()
+                    .iter()
+                    .any(|e| e.focused && e.key.as_deref() == Some(key));
+                assert!(focused, "{key} is focusable");
+                rt.key(rune::KeyEvent {
+                    key: Key::Enter,
+                    mods: rune::Mods::default(),
+                });
+                rt.settle_all();
+                rt.frame(0.0);
+            }
+            assert_eq!(rt.state.tasks.overrides.manual.len(), 1);
+            let store = MemoryStore::new(root.path().to_path_buf());
+            assert_eq!(store.list_pending_proposals().unwrap().len(), 1);
+            assert!(rt.state.annotations.copy_busy.is_some());
+        }
+    }
+
+    #[test]
+    fn picture_source_opens_the_note_at_its_step_or_says_the_capture_is_gone() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = step_action_state(root.path(), true);
+        let folder = s.annotations.captures[0].folder.clone();
+        s.open_annotation_step(AnnotationRef {
+            capture_id: "synthetic".into(),
+            keyframe_index: 2,
+            mark_number: 0,
+        });
+        assert_eq!(s.annotations.selected.as_ref(), Some(&folder));
+        assert_eq!(s.annotations.filmstrip_step, 1);
+        s.open_annotation_step(AnnotationRef {
+            capture_id: "gone".into(),
+            keyframe_index: 2,
+            mark_number: 0,
+        });
+        assert_eq!(
+            s.annotations.status,
+            "This capture is no longer on this computer."
+        );
+        let rt = alternate_page_runtime(s);
+        assert!(rt.elements().iter().any(|el| {
+            el.text.as_deref() == Some("This capture is no longer on this computer.")
+        }));
+    }
+
+    #[test]
+    fn marked_step_image_reads_the_fixture_frame() {
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let captures = annotations::scan(&fixtures.join("tests/fixtures/annotations")).captures;
+        let capture = &captures[0];
+        for frame in &capture.data.keyframes {
+            marked_step_image(capture, frame).expect("marked step image");
+        }
+    }
+
+    #[test]
+    fn step_actions_fit_at_390_and_1280_in_light_and_dark() {
+        for (width, dark) in [
+            (390.0, false),
+            (390.0, true),
+            (1280.0, false),
+            (1280.0, true),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let mut s = step_action_state(root.path(), false);
+            s.theme_mode = if dark {
+                sidenote::core::ThemeMode::Dark
+            } else {
+                sidenote::core::ThemeMode::Light
+            };
+            let mut rt = rune::Runtime::with_text(
+                s,
+                super::super::view,
+                (width, 900.0),
+                rune::Env::default(),
+                rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+            );
+            rt.settle_all();
+            rt.frame(0.0);
+            for key in [
+                "annotation-step-1-task",
+                "annotation-step-1-remember",
+                "annotation-step-1-copy",
+            ] {
+                let rect = rt
+                    .presented(key)
+                    .unwrap_or_else(|| panic!("{key} missing at width {width}"))
+                    .0;
+                assert!(
+                    rect[0] >= 0.0 && rect[0] + rect[2] <= width + 1.0,
+                    "{key} at {rect:?} overflows width {width}"
+                );
+                assert!(rect[2] > 0.0 && rect[3] > 0.0);
+            }
+        }
     }
 }

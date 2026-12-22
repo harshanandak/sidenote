@@ -1,5 +1,7 @@
 //! Tasks v2 resolution and edits. Source summaries remain owned by the notes engine.
-use super::{Overrides, Subtask, TaskItem, TaskOverride, TaskStore, Todo, WaitingOn};
+use super::{
+    Overrides, Subtask, TaskItem, TaskOverride, TaskStore, Todo, WaitingOn, memory::MemorySource,
+};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io};
 
@@ -54,6 +56,26 @@ impl TaskItem {
         )
     }
 }
+pub const MANUAL_PICTURE_SOURCE: &str = "picture_source";
+
+pub fn set_manual_picture_source(task: &mut super::ManualTask, source: &MemorySource) {
+    if source.annotation_ref().is_some() {
+        task.other.insert(
+            MANUAL_PICTURE_SOURCE.into(),
+            serde_json::Value::String(source.reference().into()),
+        );
+    }
+}
+
+pub fn manual_picture_source(task: &super::ManualTask) -> Option<MemorySource> {
+    let path = task.other.get(MANUAL_PICTURE_SOURCE)?.as_str()?;
+    let source = MemorySource::Kb {
+        path: path.into(),
+        revision: None,
+    };
+    source.annotation_ref().is_some().then_some(source)
+}
+
 pub fn task_tick_key(id: &str) -> String {
     format!("task:{id}")
 }
@@ -1278,6 +1300,39 @@ mod tests {
                 .is_err()
         );
     }
+    #[test]
+    fn manual_task_picture_source_is_optional_and_round_trips() {
+        let old: super::ManualTask = serde_json::from_str(
+            r#"{"id":"old","task":"Print the cards","added":"2026-01-01","done":false}"#,
+        )
+        .unwrap();
+        assert!(manual_picture_source(&old).is_none());
+        let saved = serde_json::to_string(&old).unwrap();
+        assert!(!saved.contains("picture_source"));
+        let capture = core::annotations::Capture {
+            folder: std::path::PathBuf::from("cap.scrawl"),
+            data: serde_json::from_value(json!({
+                "id": "cap",
+                "keyframes": [{"index": 3, "t": 1.0}]
+            }))
+            .unwrap(),
+        };
+        let source = MemorySource::from_annotation_frame(&capture, 3).unwrap();
+        let mut task = super::ManualTask {
+            id: "new".into(),
+            task: "Check the review step".into(),
+            ..super::ManualTask::default()
+        };
+        set_manual_picture_source(&mut task, &source);
+        let saved = serde_json::to_string(&task).unwrap();
+        let back: super::ManualTask = serde_json::from_str(&saved).unwrap();
+        let reference = manual_picture_source(&back)
+            .and_then(|source| source.annotation_ref())
+            .expect("picture source survives a save and load");
+        assert_eq!(reference.capture_id, "cap");
+        assert_eq!(reference.keyframe_index, 3);
+    }
+
     #[test]
     fn manual_tasks_have_status_and_independent_subtasks() {
         let f = Fixture::new(json!([]));

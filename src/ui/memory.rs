@@ -2232,21 +2232,50 @@ fn source_block(s: &State, sources: &[MemorySource], key: &str, p: Palette) -> E
         match src {
             MemorySource::Meeting { .. } => {}
             MemorySource::Kb { path, revision } => {
-                c = c.child(
-                    col()
+                if let Some(reference) = src.annotation_ref() {
+                    let title = s
+                        .annotation_capture_title(&reference.capture_id)
+                        .unwrap_or("Annotation note")
+                        .to_string();
+                    c = c.child(
+                        pressable(
+                            row().gap(6.0).items_center().child(
+                                text(title.clone())
+                                    .font(roles::CONTROL.style())
+                                    .color(p.ink)
+                                    .truncate()
+                                    .min_w(0.0)
+                                    .shrink(),
+                            ),
+                        )
+                        .key(format!("{key}-annotation-{n}"))
+                        .label(format!("Open the annotation note: {title}"))
+                        .help("Open the note at this step")
                         .w_full()
-                        .gap(0.0)
-                        .child(copy_row(s, path, format!("{key}-kb-{n}"), p))
-                        .child(roles::META.wrap(
-                            match revision {
-                                Some(r) => {
-                                    format!("KB revision {}", r.chars().take(7).collect::<String>())
-                                }
-                                None => "KB revision not recorded".to_string(),
-                            },
-                            p.faint,
-                        )),
-                );
+                        .on_press(move |s: &mut State, _tx: &mut Tx| {
+                            s.open_annotation_step(reference.clone())
+                        }),
+                    );
+                } else {
+                    c = c.child(
+                        col()
+                            .w_full()
+                            .gap(0.0)
+                            .child(copy_row(s, path, format!("{key}-kb-{n}"), p))
+                            .child(roles::META.wrap(
+                                match revision {
+                                    Some(r) => {
+                                        format!(
+                                            "KB revision {}",
+                                            r.chars().take(7).collect::<String>()
+                                        )
+                                    }
+                                    None => "KB revision not recorded".to_string(),
+                                },
+                                p.faint,
+                            )),
+                    );
+                }
             }
         }
     }
@@ -3442,6 +3471,37 @@ mod refresh_tests {
         rt.presented(key)
             .unwrap_or_else(|| panic!("Missing {key}"))
             .0
+    }
+
+    #[test]
+    fn annotation_source_row_opens_the_note_at_the_step() {
+        let root = tempfile::tempdir().unwrap();
+        let store = sidenote::core::StateStore::new(root.path().to_path_buf());
+        let mut s = State::new_in(Some(store), false);
+        s.config.features.annotations = true;
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        s.annotations.captures =
+            sidenote::core::annotations::scan(&fixtures.join("tests/fixtures/annotations"))
+                .captures;
+        s.annotations.open = true;
+        let mut rt = Runtime::with_text(
+            s,
+            |s, _| {
+                let p = theme::palette(false);
+                let capture = &s.annotations.captures[0];
+                let source = MemorySource::from_annotation_frame(capture, 2).unwrap();
+                col().child(source_block(s, std::slice::from_ref(&source), "test", p))
+            },
+            (640.0, 400.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        click_memory_key(&mut rt, "test-annotation-0");
+        let folder = rt.state.annotations.captures[0].folder.clone();
+        assert_eq!(rt.state.annotations.selected.as_ref(), Some(&folder));
+        assert_eq!(rt.state.annotations.filmstrip_step, 1);
     }
 
     fn memory_key(rt: &mut Runtime<State>, key: Key) {
