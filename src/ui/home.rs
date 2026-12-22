@@ -453,9 +453,9 @@ fn needs_items<'a>(
     let mut shown_memory = 0;
     for item in urgent
         .iter()
-        .map(|task| NeedsItem::Task(*task))
+        .map(|task| NeedsItem::Task(task))
         .chain(proposals.iter().map(NeedsItem::Memory))
-        .chain(later.iter().map(|task| NeedsItem::Task(*task)))
+        .chain(later.iter().map(|task| NeedsItem::Task(task)))
         .take(NEEDS_CAP)
     {
         match item {
