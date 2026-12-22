@@ -411,6 +411,10 @@ impl UiPrefs {
         if let Ok(Some(prior)) = &prior {
             local.theme_mode = prior.theme_mode;
         }
+        let prior_json = match &prior {
+            Ok(Some(prior)) => Some(serde_json::to_value(prior)?),
+            _ => None,
+        };
         if super::relay_preview::Settings::load(root)?.enabled {
             let prior = prior?.unwrap_or_default();
             let before = self
@@ -426,6 +430,16 @@ impl UiPrefs {
             local.people_sides = prior.people_sides;
         }
         let mut saved = serde_json::to_value(local)?;
+        if let (Some(latest_map), Some(saved_map)) = (latest.as_object(), saved.as_object_mut()) {
+            let prior_map = prior_json.as_ref().and_then(serde_json::Value::as_object);
+            for (key, value) in latest_map {
+                let known = saved_map.contains_key(key)
+                    || prior_map.is_some_and(|map| map.contains_key(key));
+                if !known {
+                    saved_map.insert(key.clone(), value.clone());
+                }
+            }
+        }
         // Another window or a newer version may have written these values.
         for key in [
             "theme_preset",
@@ -1229,5 +1243,97 @@ mod tests {
         assert_eq!(saved["light_theme"], "future_light");
         assert_eq!(saved["dark_theme"], "future_dark");
         assert_eq!(saved["show_full_titles"], false);
+    }
+
+    #[test]
+    fn save_preserves_unknown_top_level_keys_across_repeated_saves() {
+        let root = tempfile::tempdir().unwrap();
+        let file = path(root.path());
+        let future_object = serde_json::json!({
+            "enabled": true,
+            "nested": [1, "two"],
+        });
+        let original = serde_json::json!({
+            "show_full_titles": true,
+            "future_scalar": "kept-value",
+            "future_object": future_object,
+        });
+        store_io::write(&file, &original).unwrap();
+
+        let mut prefs = UiPrefs::load(root.path());
+        prefs.show_full_titles = false;
+        prefs.save(root.path()).unwrap();
+
+        let first: serde_json::Value = store_io::read(&file).unwrap();
+        assert_eq!(first["show_full_titles"], false);
+        assert_eq!(first["future_scalar"], "kept-value");
+        assert_eq!(first["future_object"], future_object);
+
+        prefs.tasks_mine = true;
+        prefs.save(root.path()).unwrap();
+
+        let second: serde_json::Value = store_io::read(&file).unwrap();
+        assert_eq!(second["show_full_titles"], false);
+        assert_eq!(second["tasks_mine"], true);
+        assert_eq!(second["future_scalar"], "kept-value");
+        assert_eq!(second["future_object"], future_object);
+    }
+
+    #[test]
+    fn save_keeps_cleared_known_optional_settings_cleared() {
+        let root = tempfile::tempdir().unwrap();
+        let file = path(root.path());
+        store_io::write(
+            &file,
+            &serde_json::json!({
+                "sidebar_collapsed": true,
+                "ask_meeting_model": "chosen-model",
+                "future_flag": 42,
+            }),
+        )
+        .unwrap();
+
+        let mut prefs = UiPrefs::load(root.path());
+        assert_eq!(prefs.sidebar_collapsed, Some(true));
+        assert_eq!(prefs.ask_meeting_model.as_deref(), Some("chosen-model"));
+
+        prefs.sidebar_collapsed = None;
+        prefs.ask_meeting_model = None;
+        prefs.save(root.path()).unwrap();
+
+        let reloaded = UiPrefs::load(root.path());
+        assert_eq!(reloaded.sidebar_collapsed, None);
+        assert_eq!(reloaded.ask_meeting_model, None);
+        let saved: serde_json::Value = store_io::read(&file).unwrap();
+        assert!(saved["sidebar_collapsed"].is_null());
+        assert!(saved["ask_meeting_model"].is_null());
+        assert_eq!(saved["future_flag"], 42);
+    }
+
+    #[test]
+    fn save_sets_aside_malformed_file_and_leaves_unopenable_path() {
+        let root = tempfile::tempdir().unwrap();
+        let file = path(root.path());
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "{").unwrap();
+
+        let prefs = UiPrefs {
+            show_full_titles: true,
+            ..UiPrefs::default()
+        };
+        prefs.save(root.path()).unwrap();
+
+        assert!(UiPrefs::load(root.path()).show_full_titles);
+        assert_eq!(
+            std::fs::read_to_string(file.with_extension("json.unreadable")).unwrap(),
+            "{"
+        );
+
+        let blocked = tempfile::tempdir().unwrap();
+        let blocked_file = path(blocked.path());
+        std::fs::create_dir_all(&blocked_file).unwrap();
+        assert!(prefs.save(blocked.path()).is_err());
+        assert!(blocked_file.is_dir());
+        assert!(!blocked_file.with_extension("json.unreadable").exists());
     }
 }
