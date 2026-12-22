@@ -1739,6 +1739,7 @@ mod tests {
     #[test]
     fn row_shows_title_without_summary_context_or_counts() {
         let meeting = fixture();
+        let row_key = format!("meeting-row-{}", meeting.id);
         let title = meeting.title.clone();
         let first = meeting
             .summary
@@ -1751,13 +1752,22 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         let elements = rt.elements();
+        let row = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some(row_key.as_str()))
+            .expect("the row card");
+        let prefix = format!("{}/", row.path);
+        let row_elements: Vec<_> = elements
+            .iter()
+            .filter(|e| e.path.starts_with(&prefix))
+            .collect();
         assert!(
-            elements
+            row_elements
                 .iter()
                 .all(|e| e.text.as_deref() != Some(first.as_str())),
             "the row omits the summary context line"
         );
-        let title_el = elements
+        let title_el = row_elements
             .iter()
             .find(|e| e.text.as_deref() == Some(title.as_str()))
             .expect("the row title");
@@ -1812,20 +1822,31 @@ mod tests {
     #[test]
     fn row_omits_task_decision_question_counts_and_kind() {
         let mut meeting = fixture();
+        let row_key = format!("meeting-row-{}", meeting.id);
         meeting.summary.kind = "Team meeting".into();
         meeting.device = Some("Pixel 9".into());
         meeting.minutes = Some(42);
         let mut rt = render_home(home_state(vec![meeting]), 390.0);
         rt.settle_all();
         rt.frame(0.0);
-        let texts: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+        let elements = rt.elements();
+        let row = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some(row_key.as_str()))
+            .expect("the row card");
+        let prefix = format!("{}/", row.path);
+        let texts: Vec<_> = elements
+            .iter()
+            .filter(|e| e.path.starts_with(&prefix))
+            .filter_map(|e| e.text.as_deref())
+            .collect();
         for forbidden in ["decision", "task", "question", "Team meeting", "42 min"] {
             assert!(
                 texts.iter().all(|t| !t.contains(forbidden)),
                 "row must not show {forbidden:?}"
             );
         }
-        assert!(texts.iter().any(|t| t == "from Pixel 9"));
+        assert!(texts.contains(&"from Pixel 9"));
     }
 
     #[test]
@@ -2527,19 +2548,28 @@ mod tests {
             },
         );
         let elements = render_home(state, 1334.0).elements();
+        let row = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("meeting-row-1793955600000-1"))
+            .expect("the row card");
+        let prefix = format!("{}/", row.path);
+        let row_elements: Vec<_> = elements
+            .iter()
+            .filter(|e| e.path.starts_with(&prefix))
+            .collect();
         // The row More menu stays (old and new key).
         assert!(
-            elements
+            row_elements
                 .iter()
                 .any(|e| e.key.as_deref() == Some("more-row-1793955600000-1-button"))
         );
         assert!(
-            elements
+            row_elements
                 .iter()
                 .any(|e| { e.text.as_deref() == Some("Invented Atlas") })
         );
         assert!(
-            elements
+            row_elements
                 .iter()
                 .all(|e| e.text.as_deref() != Some("Add to project"))
         );
