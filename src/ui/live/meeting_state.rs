@@ -192,9 +192,9 @@ pub(in crate::ui) fn derive(s: &State, id: Option<&str>) -> MeetingView {
     let notes_ready =
         (paused || ended) && (counted_ready || m.notes_ready(&core::state_dir()).unwrap_or(false));
 
-    let state = if m.pending_start_ms.is_some()
-        || (live_matches
-            && live.is_some_and(|live| live.phase == Phase::Starting && !live.start_failed))
+    let state = if live.is_none_or(|live| !live.start_failed)
+        && (m.pending_start_ms.is_some()
+            || (live_matches && live.is_some_and(|live| live.phase == Phase::Starting)))
     {
         MeetingState::Starting
     } else if recording {
