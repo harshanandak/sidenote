@@ -2247,7 +2247,10 @@ mod note_catalog_tests {
             normalized_capture_roots(vec![first.clone(), first.clone(), second.clone()]);
         assert_eq!(normalized, vec![first.clone(), second.clone()]);
         assert_eq!(
-            capture_roots_change(&[first.clone()], vec![first.clone(), first.clone()]),
+            capture_roots_change(
+                std::slice::from_ref(&first),
+                vec![first.clone(), first.clone()]
+            ),
             None
         );
         assert_eq!(
