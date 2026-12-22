@@ -184,6 +184,16 @@ pub struct UiPrefs {
     /// RGB channels for the Custom preset, kept when a different preset is selected.
     #[serde(deserialize_with = "deserialize_or_default")]
     pub custom_accent: Option<[u8; 3]>,
+    #[serde(default, deserialize_with = "deserialize_or_default")]
+    pub use_my_light_theme: bool,
+    #[serde(default, deserialize_with = "deserialize_or_default")]
+    pub use_my_dark_theme: bool,
+    #[serde(default, deserialize_with = "deserialize_or_default")]
+    pub my_light_base: Option<LightTheme>,
+    #[serde(default, deserialize_with = "deserialize_or_default")]
+    pub my_dark_base: Option<DarkTheme>,
+    #[serde(default, deserialize_with = "deserialize_or_default")]
+    pub my_dark_accent: Option<[u8; 3]>,
     #[serde(deserialize_with = "deserialize_or_default")]
     pub memory_layout: MemoryLayout,
     #[serde(deserialize_with = "deserialize_or_default")]
@@ -269,6 +279,11 @@ impl Default for UiPrefs {
             light_theme: None,
             dark_theme: None,
             custom_accent: None,
+            use_my_light_theme: false,
+            use_my_dark_theme: false,
+            my_light_base: None,
+            my_dark_base: None,
+            my_dark_accent: None,
             memory_layout: MemoryLayout::default(),
             memory_kind: None,
             memory_pending: false,
@@ -427,11 +442,16 @@ impl UiPrefs {
         }
         let mut saved = serde_json::to_value(local)?;
         // Another window or a newer version may have written these values.
-        const PRESERVED: [&str; 10] = [
+        const PRESERVED: [&str; 15] = [
             "theme_preset",
             "light_theme",
             "dark_theme",
             "custom_accent",
+            "use_my_light_theme",
+            "use_my_dark_theme",
+            "my_light_base",
+            "my_dark_base",
+            "my_dark_accent",
             "memory_layout",
             "sidebar_mode",
             "recorder_microphone",
@@ -481,6 +501,63 @@ impl UiPrefs {
 
     pub fn save_custom_accent(root: &Path, accent: Option<[u8; 3]>) -> std::io::Result<()> {
         Self::save_preference(root, "custom_accent", accent)
+    }
+
+    pub fn has_my_light_theme(&self) -> bool {
+        self.my_light_base.is_some()
+    }
+
+    pub fn has_my_dark_theme(&self) -> bool {
+        self.my_dark_base.is_some()
+    }
+
+    pub fn is_my_light_active(&self) -> bool {
+        self.use_my_light_theme && self.my_light_base.is_some()
+    }
+
+    pub fn is_my_dark_active(&self) -> bool {
+        self.use_my_dark_theme && self.my_dark_base.is_some()
+    }
+
+    pub fn active_light_accent(&self) -> Option<[u8; 3]> {
+        self.is_my_light_active()
+            .then_some(self.custom_accent)
+            .flatten()
+    }
+
+    pub fn active_dark_accent(&self) -> Option<[u8; 3]> {
+        self.is_my_dark_active()
+            .then_some(self.my_dark_accent)
+            .flatten()
+    }
+
+    pub fn save_my_theme_prefs(root: &Path, prefs: &Self) -> std::io::Result<()> {
+        let file = path(root);
+        let _lock = store_io::lock(&root.join("local/ui.lock"))?;
+        let mut latest = read_for_edit(&file)?;
+        for (key, value) in [
+            ("theme_mode", serde_json::to_value(prefs.theme_mode)?),
+            ("light_theme", serde_json::to_value(prefs.light_theme)?),
+            ("dark_theme", serde_json::to_value(prefs.dark_theme)?),
+            (
+                "use_my_light_theme",
+                serde_json::to_value(prefs.use_my_light_theme)?,
+            ),
+            (
+                "use_my_dark_theme",
+                serde_json::to_value(prefs.use_my_dark_theme)?,
+            ),
+            ("my_light_base", serde_json::to_value(prefs.my_light_base)?),
+            ("my_dark_base", serde_json::to_value(prefs.my_dark_base)?),
+            ("custom_accent", serde_json::to_value(prefs.custom_accent)?),
+            (
+                "my_dark_accent",
+                serde_json::to_value(prefs.my_dark_accent)?,
+            ),
+        ] {
+            latest.insert(key.into(), value);
+        }
+        store_io::write(&file, &latest)
     }
 
     pub fn save_sidebar_mode(root: &Path, mode: SidebarMode) -> std::io::Result<()> {
@@ -1324,5 +1401,78 @@ mod tests {
         assert!(prefs.save(blocked.path()).is_err());
         assert!(blocked_file.is_dir());
         assert!(!blocked_file.with_extension("json.unreadable").exists());
+    }
+
+    #[test]
+    fn my_theme_defaults_for_old_files_and_keeps_other_settings_on_save() {
+        let root = tempfile::tempdir().unwrap();
+        let file = path(root.path());
+        store_io::write(
+            &file,
+            &serde_json::json!({
+                "light_theme": "sage",
+                "dark_theme": "charcoal",
+                "show_full_titles": true,
+                "future_flag": "kept",
+            }),
+        )
+        .unwrap();
+
+        let old = UiPrefs::load(root.path());
+        assert!(!old.use_my_light_theme);
+        assert!(!old.use_my_dark_theme);
+        assert_eq!(old.my_light_base, None);
+        assert_eq!(old.my_dark_base, None);
+        assert_eq!(old.my_dark_accent, None);
+        assert!(!old.is_my_light_active());
+        assert!(!old.is_my_dark_active());
+
+        let mut updated = old;
+        updated.use_my_light_theme = true;
+        updated.my_light_base = Some(LightTheme::Sage);
+        updated.custom_accent = Some([18, 52, 86]);
+        UiPrefs::save_my_theme_prefs(root.path(), &updated).unwrap();
+
+        let reloaded = UiPrefs::load(root.path());
+        assert!(reloaded.is_my_light_active());
+        assert_eq!(reloaded.my_light_base, Some(LightTheme::Sage));
+        assert_eq!(reloaded.active_light_accent(), Some([18, 52, 86]));
+        assert!(!reloaded.is_my_dark_active());
+        assert_eq!(reloaded.active_dark_accent(), None);
+        assert!(reloaded.show_full_titles);
+
+        let saved: serde_json::Value = store_io::read(&file).unwrap();
+        assert_eq!(saved["light_theme"], "sage");
+        assert_eq!(saved["dark_theme"], "charcoal");
+        assert_eq!(saved["future_flag"], "kept");
+        assert_eq!(saved["show_full_titles"], true);
+    }
+
+    #[test]
+    fn my_theme_fields_stay_separate_for_light_and_dark_and_survive_stale_save() {
+        let root = tempfile::tempdir().unwrap();
+        let mut stale = UiPrefs::load(root.path());
+
+        let mut prefs = UiPrefs::load(root.path());
+        prefs.light_theme = Some(LightTheme::Rose);
+        prefs.dark_theme = Some(DarkTheme::OliveLayers);
+        prefs.use_my_light_theme = true;
+        prefs.my_light_base = Some(LightTheme::Rose);
+        prefs.custom_accent = Some([10, 20, 30]);
+        prefs.use_my_dark_theme = false;
+        prefs.my_dark_base = Some(DarkTheme::OliveLayers);
+        prefs.my_dark_accent = Some([200, 210, 120]);
+        UiPrefs::save_my_theme_prefs(root.path(), &prefs).unwrap();
+
+        stale.show_full_titles = true;
+        stale.save(root.path()).unwrap();
+
+        let reloaded = UiPrefs::load(root.path());
+        assert!(reloaded.show_full_titles);
+        assert!(reloaded.is_my_light_active());
+        assert_eq!(reloaded.active_light_accent(), Some([10, 20, 30]));
+        assert!(reloaded.has_my_dark_theme());
+        assert!(!reloaded.is_my_dark_active());
+        assert_eq!(reloaded.my_dark_accent, Some([200, 210, 120]));
     }
 }
