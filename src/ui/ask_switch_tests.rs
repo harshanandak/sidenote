@@ -125,19 +125,20 @@ fn ask_option_menu_keyboard_selects_and_escape_closes() {
     focus_ask_card(&mut rt);
     rt.update(|_, tx| tx.focus("ask-options", true));
     rt.frame(0.0);
+    let mark_label = format!("Ask model: {}", ask::picker_label(&rt.state));
     for (key, label, open, all) in [
         (Key::Text(" ".into()), "Scope", true, false),
         (Key::Enter, "This meeting", true, false),
         (Key::Down, "All notes", true, false),
         (Key::Up, "This meeting", true, false),
         (Key::Down, "All notes", true, false),
-        (Key::Enter, "Ask options", false, true),
+        (Key::Enter, mark_label.as_str(), false, true),
         (Key::Text(" ".into()), "Scope", true, true),
         (Key::Enter, "All notes", true, true),
-        (Key::Text(" ".into()), "Ask options", false, true),
+        (Key::Text(" ".into()), mark_label.as_str(), false, true),
         (Key::Text(" ".into()), "Scope", true, true),
         (Key::Enter, "All notes", true, true),
-        (Key::Escape, "Ask options", false, true),
+        (Key::Escape, mark_label.as_str(), false, true),
     ] {
         rt.key(key.clone().into());
         rt.frame(0.2);
@@ -181,7 +182,8 @@ fn ask_options_read_only_and_history_use_the_current_conversation() {
     tap(&mut rt, "ask-options-read-only");
     assert!(!rt.state.ask_settings.scope_open);
     assert!(element(&rt, "ask-options").focused);
-    tap(&mut rt, "ask-history");
+    tap(&mut rt, "ask-options");
+    tap(&mut rt, "ask-options-history");
     assert!(!rt.state.thread_hidden && !rt.state.ask_settings.scope_open);
     let thread = element(&rt, "ask-thread");
     assert!(
@@ -3567,23 +3569,15 @@ fn assert_ask_bar_edge(
     let matches = |i: &rune::render::Instance| (i.rect, i.params[0], i.border) == edge;
     assert!(rt.instances.iter().any(matches));
     assert_eq!(paint.radii[0], 24.0);
-    let pose = rt.presented_pose("ask-wrap").unwrap();
-    let [layer, edge] = pose.shadows() else {
-        panic!("missing pill shadow and edge fade");
+    let wrap_pose = rt.presented_pose("ask-wrap").unwrap();
+    assert!(wrap_pose.shadows().is_empty(), "ask-wrap has no edge fade");
+    let pose = rt.presented_pose("ask-pill").unwrap();
+    let [layer] = pose.shadows() else {
+        panic!("expected a single pill shadow");
     };
     assert_eq!(
         (layer.y, layer.blur, layer.color),
         (shadow.0, shadow.1, p.shadow)
-    );
-    let expected_edge = crate::ui::kit::tokens::Elevation::edge_fade(p.bg);
-    assert_eq!(
-        (edge.y, edge.blur, edge.spread, edge.color),
-        (
-            expected_edge.y,
-            expected_edge.blur,
-            expected_edge.spread,
-            expected_edge.color,
-        )
     );
 }
 
@@ -8219,25 +8213,21 @@ fn live_resting_ask_bar_orders_controls_and_sizes_the_options_chip() {
         );
     }
     let chip = element(&rt, "ask-options");
-    assert_eq!((chip.rect[3], chip.radius), (32.0, 16.0));
     assert_eq!(
-        element(&rt, "ask-scope").text.as_deref(),
-        Some("This meeting")
+        (chip.rect[2], chip.rect[3], chip.radius),
+        (32.0, 32.0, 16.0)
     );
-    let (provider, scope, chevron) = (
-        rect_of(&rt, "ask-options-provider"),
-        rect_of(&rt, "ask-scope"),
-        rect_of(&rt, "ask-options-chevron"),
-    );
+    assert!(rt.find("ask-scope").is_none());
+    assert!(rt.find("ask-options-chevron").is_none());
+    let provider = rect_of(&rt, "ask-options-provider");
     assert_eq!(provider[2..], [14.0, 14.0]);
-    assert_eq!(chevron[2..], [11.0, 11.0]);
     let close = |actual: f32, want: f32| (actual - want).abs() <= 0.5;
-    assert!(close(provider[0] - chip.rect[0], 10.0), "left padding");
-    assert!(close(scope[0] - provider[0] - provider[2], 6.0), "mark gap");
-    assert!(close(chevron[0] - scope[0] - scope[2], 6.0), "label gap");
     assert!(
-        close(chip.rect[0] + chip.rect[2] - chevron[0] - chevron[2], 8.0),
-        "right padding"
+        close(
+            provider[0] + provider[2] / 2.0,
+            chip.rect[0] + chip.rect[2] / 2.0
+        ),
+        "provider mark centered horizontally"
     );
 }
 
@@ -9454,25 +9444,25 @@ fn live_ask_bar_floats_20px_above_the_pane_bottom_with_tight_edge_fade() {
             rt.find("live-ask-fade").is_none(),
             "{size:?} no full-width opaque blanket behind Ask"
         );
-        let pose = rt.presented_pose("ask-wrap").unwrap();
-        let expected_edge = crate::ui::kit::tokens::Elevation::edge_fade(p.bg);
+        let wrap_pose = rt.presented_pose("ask-wrap").unwrap();
+        assert!(
+            wrap_pose.shadows().is_empty(),
+            "{size:?} ask-wrap has no backdrop or edge fade"
+        );
+        let pill_pose = rt.presented_pose("ask-pill").unwrap();
         assert_eq!(
-            pose.shadows().len(),
-            2,
-            "{size:?} drop shadow + tight edge fade"
+            pill_pose.shadows().len(),
+            1,
+            "{size:?} single small drop shadow on pill"
         );
         assert_eq!(
             (
-                pose.shadows()[1].blur,
-                pose.shadows()[1].spread,
-                pose.shadows()[1].color,
+                pill_pose.shadows()[0].y,
+                pill_pose.shadows()[0].blur,
+                pill_pose.shadows()[0].color,
             ),
-            (
-                expected_edge.blur,
-                expected_edge.spread,
-                expected_edge.color,
-            ),
-            "{size:?} tight border edge fade"
+            (2.0, 12.0, p.shadow),
+            "{size:?} frame pill shadow"
         );
         focus_ask_card(&mut rt);
         settle_ask_bar(&mut rt);

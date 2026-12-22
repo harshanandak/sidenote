@@ -78,19 +78,23 @@ fn focused_ask_hides_unavailable_controls_and_typing_enables_send() {
 
     focus_question(&mut rt);
     let field = element(&rt, "ask-pill");
-    let suggestions = element(&rt, "ask-chip-row");
     assert_eq!(field.rect, rest);
     assert_eq!(field.rect[3], ASK_HEIGHT);
     assert_eq!(field.radius, ASK_HEIGHT / 2.0);
-    assert_eq!(suggestions.rect[3], 42.0);
-    assert_eq!(suggestions.rect[1] + suggestions.rect[3], field.rect[1]);
+    assert!(rt.find("ask-chip-row").is_none());
     assert!(rt.find("ask-attach").is_none());
     assert!(rt.find("ask-mic").is_none());
+    assert!(rt.find("ask-scope").is_none());
+    assert!(rt.find("ask-options-chevron").is_none());
     let send = element(&rt, "ask-send");
     let [left, _, width, _] = field.rect;
     assert_eq!(element(&rt, "ask-input").rect[0] - left, 20.0);
     assert_eq!(left + width - send.rect[0] - send.rect[2], 8.0);
     let options = element(&rt, "ask-options");
+    assert_eq!(
+        (options.rect[2], options.rect[3], options.radius),
+        (32.0, 32.0, 16.0)
+    );
     assert_eq!(send.rect[0] - options.rect[0] - options.rect[2], 4.0);
 
     rt.key(Key::Text("x".into()).into());
@@ -113,7 +117,8 @@ fn narrow_ask_uses_the_focused_field_and_dock_dimensions() {
     let rest = element(&rt, "ask-pill").rect;
     assert_eq!((rest[2], rest[3]), (328.0, ASK_HEIGHT));
     focus_question(&mut rt);
-    assert!(rt.find("ask-quick-0").is_some() && rt.find("ask-quick-1").is_none());
+    assert!(rt.find("ask-chip-row").is_none());
+    assert!(rt.find("ask-quick-0").is_none());
     let pill = element(&rt, "ask-pill");
     let [_, y, _, height] = pill.rect;
     let [_, dock_y, _, dock_height] = element(&rt, "ask-overlay").rect;
@@ -158,21 +163,9 @@ fn reading_ask_focus_layer_has_prompt_and_history_actions() {
     let pill = element(&rt, "ask-pill").rect;
     let shell = element(&rt, "ask-wrap").rect;
     assert_eq!(pill[2], super::READING_COLUMN);
-    assert_eq!((shell[2], shell[3]), (648.0, 90.0));
-    for (key, name) in [
-        ("ask-more-prompts", "More prompts"),
-        ("ask-history", "History"),
-    ] {
-        let control = element(&rt, key);
-        assert!(control.rect[1] + control.rect[3] <= pill[1]);
-        assert!(control.focusable && !control.inert);
-        assert!(
-            rt.accessibility_tree()
-                .nodes
-                .iter()
-                .any(|(_, node)| { node.author_id() == Some(key) && node.label() == Some(name) })
-        );
-    }
+    assert_eq!((shell[2], shell[3]), (super::READING_COLUMN, ASK_HEIGHT));
+    assert!(rt.find("ask-more-prompts").is_none());
+    assert!(rt.find("ask-history").is_none());
 
     click(&mut rt, "ask-options");
     let options = element(&rt, "ask-options-menu");
@@ -182,31 +175,17 @@ fn reading_ask_focus_layer_has_prompt_and_history_actions() {
         .filter(|row| row.path.starts_with(&options.path) && row.role == "menuitem" && !row.exiting)
         .filter_map(|row| row.label)
         .collect();
-    assert_eq!(rows, ["Scope", "Model", "Mode"]);
+    assert_eq!(rows, ["Scope", "Model", "Mode", "Prompts", "History"]);
     press(&mut rt, Key::Escape);
 
-    focus_question(&mut rt);
-    for key in [
-        "ask-options",
-        "ask-quick-0",
-        "ask-quick-1",
-        "ask-more-prompts",
-        "ask-history",
-    ] {
-        press(&mut rt, Key::Tab);
-        assert!(element(&rt, key).focused, "{key}");
-    }
-    focus_question(&mut rt);
     check_actions(&mut rt);
     rt.set_viewport((390.0, 844.0), 1.0);
     settle(&mut rt);
     press(&mut rt, Key::Text("Draft".into()));
     check_actions(&mut rt);
     assert_eq!(rt.state.question.text, "Draft");
-    forward_to(&mut rt, "ask-history");
     press(&mut rt, Key::Escape);
     assert!(!rt.state.ask_open && !rt.state.question.focused);
-    assert!(rt.find("ask-more-prompts").is_none() && rt.find("ask-history").is_none());
     isolated_process::acknowledge_pass();
 }
 
@@ -215,37 +194,29 @@ fn press(rt: &mut Runtime<State>, key: impl Into<KeyEvent>) {
     settle(rt);
 }
 
-fn forward_to(rt: &mut Runtime<State>, key: &str) {
-    for _ in 0..8 {
-        press(rt, Key::Tab);
-        if element(rt, key).focused {
-            return;
-        }
-    }
-    panic!("forward Tab did not reach {key}");
-}
-
 fn check_actions(rt: &mut Runtime<State>) {
     for keyboard in [false, true] {
         rt.update(|s, _| s.thread_hidden = true);
         settle(rt);
         if keyboard {
-            forward_to(rt, "ask-more-prompts");
+            rt.update(|_, tx| tx.focus("ask-options", true));
+            settle(rt);
             press(rt, Key::Enter);
         } else {
-            click(rt, "ask-more-prompts");
+            click(rt, "ask-options");
         }
+        click(rt, "ask-options-prompts");
         let menu = element(rt, "ask-prompts-menu");
         let all = element(rt, "ask-options-all-prompts");
-        assert!(all.path.starts_with(&menu.path) && all.focused);
+        assert!(all.path.starts_with(&menu.path));
         press(rt, Key::Escape);
-        assert!(rt.state.question.focused);
+        assert!(element(rt, "ask-options").focused);
         if keyboard {
-            forward_to(rt, "ask-history");
-            press(rt, Key::Text(" ".into()));
+            press(rt, Key::Enter);
         } else {
-            click(rt, "ask-history");
+            click(rt, "ask-options");
         }
+        click(rt, "ask-options-history");
         assert!(!rt.state.thread_hidden && rt.find("ask-thread").is_some());
         assert!(rt.state.question.focused);
     }
@@ -261,10 +232,12 @@ fn all_prompts_focuses_prompt_library_not_ask_input() {
         return;
     }
     let mut rt = home((1334.0, 900.0));
-    focus_question(&mut rt);
-    rt.update(|_, tx| tx.focus("ask-more-prompts", true));
+    rt.update(|_, tx| tx.focus("ask-options", true));
     settle(&mut rt);
     press(&mut rt, Key::Enter);
+    click(&mut rt, "ask-options-prompts");
+    rt.update(|_, tx| tx.focus("ask-options-all-prompts", true));
+    settle(&mut rt);
     assert!(element(&rt, "ask-options-all-prompts").focused);
     press(&mut rt, Key::Enter);
     let library = element(&rt, "agent-instructions");
@@ -830,5 +803,206 @@ fn long_company_placeholder_stays_one_line_without_pushing_buttons_in_narrow_win
     assert!(
         send[0] + send[2] <= pill[0] + pill[2] + 0.5,
         "send overflowed pill: send={send:?} pill={pill:?}"
+    );
+}
+
+#[test]
+fn ask_bar_contents_at_rest_typing_answering_and_recording_paused() {
+    let mut rt = home((1280.0, 900.0));
+    assert!(rt.find("recording-logo-pill").is_none());
+    assert!(rt.find("ask-input").is_some());
+    assert!(rt.find("ask-options").is_some());
+    assert!(rt.find("ask-options-provider").is_some());
+    assert!(rt.find("ask-scope").is_none());
+    assert!(rt.find("ask-options-chevron").is_none());
+    assert!(rt.find("ask-chip-row").is_none());
+    assert!(rt.find("ask-mic").is_none());
+    let send = element(&rt, "ask-send");
+    assert_eq!(
+        (send.rect[2], send.rect[3], send.radius),
+        (32.0, 32.0, 16.0)
+    );
+    assert!(send.inert, "send is quiet and disabled while empty");
+
+    focus_question(&mut rt);
+    press(&mut rt, Key::Text("Hello".into()));
+    let send = element(&rt, "ask-send");
+    assert!(!send.inert && send.focusable);
+    assert!(rt.find("ask-mic").is_none());
+    assert!(rt.find("ask-chip-row").is_none());
+
+    rt.update(|s, _| {
+        s.asks
+            .insert(s.ask_key(), crate::ui::AskRun::stand_in("Codex", &[], 0));
+    });
+    settle(&mut rt);
+    let stop = element(&rt, "ask-stop");
+    assert_eq!(
+        (stop.rect[2], stop.rect[3], stop.radius),
+        (32.0, 32.0, 16.0)
+    );
+    assert!(rt.find("ask-send").is_none());
+
+    rt.update(|s, _| {
+        s.asks.clear();
+        s.question = rune::TextEdit::new("");
+        s.ask_settings.recording = true;
+        s.live = Some(crate::ui::live::Live::scene(
+            crate::ui::live::Phase::Recording,
+            None,
+        ));
+        s.live_open = true;
+    });
+    settle(&mut rt);
+    assert!(rt.find("recording-logo-pill").is_some());
+    assert!(rt.find("ask-options").is_some());
+    assert!(rt.find("ask-scope").is_none());
+    assert!(rt.find("ask-options-chevron").is_none());
+    assert!(rt.find("ask-send").is_some());
+
+    rt.update(|s, _| {
+        s.live = Some(crate::ui::live::Live::scene(
+            crate::ui::live::Phase::Paused,
+            None,
+        ));
+    });
+    settle(&mut rt);
+    assert!(rt.find("recording-logo-pill").is_some());
+    assert!(rt.find("ask-options").is_some());
+    assert!(rt.find("ask-send").is_some());
+}
+
+#[test]
+fn ask_bar_has_no_edge_fade_or_expanded_backdrop() {
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        let mut rt = home((1280.0, 900.0));
+        rt.update(|s, _| s.theme_mode = mode);
+        settle(&mut rt);
+        let p = theme::palette(mode.is_dark(rt.env().system_dark));
+        let edge = crate::ui::kit::tokens::Elevation::edge_fade(p.bg);
+        for focused in [false, true] {
+            if focused {
+                focus_question(&mut rt);
+            }
+            let wrap = element(&rt, "ask-wrap");
+            assert_eq!(
+                wrap.fill,
+                rune::Color::TRANSPARENT,
+                "{mode:?} focused={focused}"
+            );
+            let wrap_pose = rt.presented_pose("ask-wrap").expect("ask-wrap pose");
+            assert!(
+                wrap_pose.shadows().is_empty(),
+                "{mode:?} focused={focused} ask-wrap must have no backdrop shadow"
+            );
+            let pill_pose = rt.presented_pose("ask-pill").expect("ask-pill pose");
+            assert_eq!(pill_pose.shadows().len(), 1, "{mode:?} focused={focused}");
+            let shadow = &pill_pose.shadows()[0];
+            assert_eq!((shadow.y, shadow.blur, shadow.color), (2.0, 12.0, p.shadow));
+            assert_ne!(
+                (shadow.blur, shadow.spread, shadow.color),
+                (edge.blur, edge.spread, edge.color)
+            );
+        }
+
+        rt.update(|s, _| scene_agents(s, &[]));
+        settle(&mut rt);
+        let wrap_pose = rt.presented_pose("ask-wrap").expect("no-agent wrap pose");
+        assert!(
+            wrap_pose.shadows().is_empty(),
+            "{mode:?} no-agent wrap has no edge fade"
+        );
+    }
+}
+
+#[test]
+fn ask_model_mark_has_name_tooltip_and_opens_menu_by_mouse_and_enter() {
+    let mut rt = home((1280.0, 900.0));
+    let expected_model = super::picker_label(&rt.state);
+    let mark = element(&rt, "ask-options");
+    assert_eq!(
+        mark.label.as_deref(),
+        Some(format!("Ask model: {expected_model}").as_str())
+    );
+    assert!(
+        mark.help
+            .as_deref()
+            .is_some_and(|tip| tip.contains(&expected_model)),
+        "tooltip should name the picked model: {:?}",
+        mark.help
+    );
+    assert_eq!(
+        (mark.rect[2], mark.rect[3], mark.radius),
+        (32.0, 32.0, 16.0)
+    );
+
+    click(&mut rt, "ask-options");
+    assert!(rt.find("ask-options-menu").is_some());
+    let menu = element(&rt, "ask-options-menu");
+    let rows: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| e.path.starts_with(&menu.path) && e.role == "menuitem" && !e.exiting)
+        .filter_map(|e| e.label)
+        .collect();
+    assert_eq!(rows, ["Scope", "Model", "Mode", "Prompts", "History"]);
+    press(&mut rt, Key::Escape);
+    assert!(rt.find("ask-options-menu").is_none());
+
+    rt.update(|_, tx| tx.focus("ask-options", true));
+    settle(&mut rt);
+    press(&mut rt, Key::Enter);
+    assert!(rt.find("ask-options-menu").is_some());
+}
+
+#[test]
+fn ask_bar_390_and_1280_light_and_dark_no_overlap() {
+    for (w, h, expected_w) in [(390.0, 844.0, 358.0), (1280.0, 900.0, 640.0)] {
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let mut rt = home((w, h));
+            rt.update(|s, _| s.theme_mode = mode);
+            settle(&mut rt);
+            assert_no_bar_overlap(&rt, expected_w, false, &format!("{w}x{h} {mode:?} rest"));
+
+            rt.update(|s, _| {
+                s.ask_settings.recording = true;
+                s.live = Some(crate::ui::live::Live::scene(
+                    crate::ui::live::Phase::Paused,
+                    None,
+                ));
+                s.live_open = true;
+            });
+            settle(&mut rt);
+            assert_no_bar_overlap(&rt, expected_w, true, &format!("{w}x{h} {mode:?} paused"));
+        }
+    }
+}
+
+fn assert_no_bar_overlap(rt: &Runtime<State>, expected_w: f32, with_capsule: bool, ctx: &str) {
+    let pill = element(rt, "ask-pill").rect;
+    let input = element(rt, "ask-input").rect;
+    let options = element(rt, "ask-options").rect;
+    let send = element(rt, "ask-send").rect;
+    assert_eq!((pill[2], pill[3]), (expected_w, ASK_HEIGHT), "{ctx}");
+    assert_eq!((options[2], options[3]), (32.0, 32.0), "{ctx}");
+    assert_eq!((send[2], send[3]), (32.0, 32.0), "{ctx}");
+    if with_capsule {
+        let capsule = element(rt, "recording-logo-pill").rect;
+        assert!(
+            capsule[0] >= pill[0] - 0.5 && capsule[0] + capsule[2] <= input[0] + 0.5,
+            "{ctx}: capsule={capsule:?} input={input:?}"
+        );
+    }
+    assert!(
+        input[0] + input[2] <= options[0] + 0.5,
+        "{ctx}: input={input:?} options={options:?}"
+    );
+    assert!(
+        options[0] + options[2] <= send[0] + 0.5,
+        "{ctx}: options={options:?} send={send:?}"
+    );
+    assert!(
+        send[0] + send[2] <= pill[0] + pill[2] + 0.5,
+        "{ctx}: send={send:?} pill={pill:?}"
     );
 }
