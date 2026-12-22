@@ -80,6 +80,10 @@ impl Size {
     pub const SIDEBAR: f32 = 204.0;
     pub const PAGE_MAX: f32 = 1040.0;
     pub const PAGE_GUTTER: f32 = 32.0;
+    pub const MEMORY_COL: f32 = 560.0;
+    pub const MEMORY_ROW: f32 = 40.0;
+    pub const MEMORY_KEPT_ROW: f32 = 34.0;
+    pub const MEMORY_PANEL: f32 = 372.0;
 }
 
 /// Box-shadow geometry. `ring` is the zero-blur one-point outline; `card` adds the small

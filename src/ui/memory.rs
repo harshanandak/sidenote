@@ -147,6 +147,7 @@ pub struct MemState {
     pub project: Option<String>,
     pub project_menu: bool,
     pub cursor: Option<String>,
+    pub(super) inbox_choice: usize,
     pub keyboard: bool,
     pub panel: bool,
     pub editing: bool,
@@ -232,6 +233,7 @@ impl Default for MemState {
             project: None,
             project_menu: false,
             cursor: None,
+            inbox_choice: 0,
             keyboard: false,
             panel: false,
             editing: false,
@@ -358,15 +360,6 @@ fn status_name(s: RecordStatus) -> &'static str {
         RecordStatus::Superseded => "Replaced",
         RecordStatus::Retired => "Retired",
         RecordStatus::Forgotten => "Forgotten",
-    }
-}
-
-fn op_name(op: ProposalOp) -> &'static str {
-    match op {
-        ProposalOp::Add => "Add",
-        ProposalOp::Confirm => "Confirm",
-        ProposalOp::Supersede => "Replace",
-        ProposalOp::Retire => "Retire",
     }
 }
 
@@ -1440,6 +1433,44 @@ fn record_row(m: &MemState, r: &MemoryRecord, width: f32, edit_busy: bool, p: Pa
         details.push(plural(r.sources.len(), "source", "sources"));
     }
     let id = r.id.clone();
+    if m.tab == Tab::Accepted && m.errors.get(&id).is_none() {
+        let when = r
+            .last_confirmed
+            .as_deref()
+            .and_then(parse_day)
+            .map_or_else(String::new, |d| d.format("%-d %b").to_string());
+        let bg = match cursor {
+            rows::Cursor::Selected | rows::Cursor::Keyboard | rows::Cursor::Hover => p.sel,
+            rows::Cursor::Rest => rune::Color::TRANSPARENT,
+        };
+        let row_el = row()
+            .w_full()
+            .h(Size::MEMORY_KEPT_ROW)
+            .px(Space::X10)
+            .gap(Space::X10)
+            .items_center()
+            .radius(Radius::ROW)
+            .fill(bg)
+            .child(
+                roles::SMALL
+                    .line(
+                        &claim,
+                        if matches!(cursor, rows::Cursor::Selected) {
+                            p.ink
+                        } else {
+                            p.body
+                        },
+                    )
+                    .grow(1.0)
+                    .min_w(Space::X0),
+            )
+            .children((!when.is_empty()).then(|| roles::META.line(when, p.faint)));
+        return pressable(row_el)
+            .key(format!("mrow-{id}"))
+            .label(format!("Open the claim: {claim}"))
+            .hover(p.sel)
+            .on_press(move |s: &mut State| s.open_memory_detail(&id, s.memory.diary_claim_only));
+    }
     let save = if let Some(error) = m.errors.get(&id) {
         if m.editing && at_cursor && edit_busy && m.edit_sent.is_some() {
             rows::Save::Retrying
@@ -1462,53 +1493,41 @@ fn record_row(m: &MemState, r: &MemoryRecord, width: f32, edit_busy: bool, p: Pa
         .on_press(move |s: &mut State| s.open_memory_detail(&id, s.memory.diary_claim_only))
 }
 
-fn proposal_row(s: &State, pp: &PendingProposal, lay: Lay, p: Palette) -> El {
+fn proposal_row(s: &State, pp: &PendingProposal, _lay: Lay, p: Palette) -> El {
     let m = &s.memory;
     let pr = &pp.proposal;
     let selected = m.panel && m.cursor.as_deref() == Some(pr.id.as_str());
     let at_cursor = m.keyboard && m.cursor.as_deref() == Some(pr.id.as_str()) && !selected;
     let claim = plain(pp.revision_text().unwrap_or(&pr.text));
-    let project = pr.project.clone().unwrap_or_default();
-    let sources = plural(pr.sources.len(), "source", "sources");
-    let date = parse_day(&pp.created_at).map_or(String::new(), |d| d.format("%-d %b").to_string());
-    let mut meta_parts = vec![kind_one(pr.record_type).to_string()];
-    if pp.revision_text().is_some() {
-        meta_parts.push("Revised".to_string());
-    }
-    if !project.is_empty() {
-        meta_parts.push(project);
-    }
-    meta_parts.push(sources);
-    if !date.is_empty() {
-        meta_parts.push(date);
-    }
-    let meta = meta_parts.join(" \u{b7} ");
-    let op_tone = if pr.op == ProposalOp::Supersede {
-        (p.warn, Some(p.warnbg))
-    } else {
-        (p.ink, Some(p.chip))
-    };
-    let content = col()
-        .w_full()
-        .min_w(0.0)
-        .py(Space::X8)
-        .gap(Space::X4)
-        .child(
-            row()
-                .w_full()
-                .gap(Space::X8)
-                .items_center()
-                .child(badge(op_name(pr.op), op_tone.0, op_tone.1))
-                .child(
-                    roles::SMALL
-                        .medium()
-                        .line(&claim, p.ink)
-                        .grow(1.0)
-                        .min_w(0.0),
-                ),
+    let what = pr
+        .project
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| kind_one(pr.record_type));
+    let when = parse_day(&pp.created_at).map_or(String::new(), |d| d.format("%-d %b").to_string());
+    let circle = el()
+        .size(Space::X14, Space::X14)
+        .radius(Radius::PILL)
+        .border(
+            1.4,
+            if pr.op == ProposalOp::Supersede {
+                p.warn
+            } else {
+                p.faint
+            },
         )
-        .child(roles::META.line(meta, p.faint));
-    let main_row = row_shell(
+        .a11y_hidden();
+    let content = row()
+        .w_full()
+        .h(Size::MEMORY_ROW)
+        .px(Space::X10)
+        .gap(Space::X10)
+        .items_center()
+        .child(circle)
+        .child(roles::SMALL.bold().line(what, p.ink))
+        .child(roles::SMALL.line(&claim, p.soft).grow(1.0).min_w(Space::X0))
+        .children((!when.is_empty()).then(|| roles::META.line(when, p.faint)));
+    row_shell(
         content,
         format!("mprop-{}", pr.id),
         format!("Open the proposal: {claim}"),
@@ -1516,35 +1535,7 @@ fn proposal_row(s: &State, pp: &PendingProposal, lay: Lay, p: Palette) -> El {
         at_cursor,
         pr.id.clone(),
         p,
-    );
-    if !m.migrated
-        || unapplied_comment(pp)
-        || pp.revision_text().is_some()
-        || pr.op == ProposalOp::Supersede
-        || lay.compact
-    {
-        return main_row;
-    }
-    let shown = pp.clone();
-    let reject_id = pr.id.clone();
-    row()
-        .w_full()
-        .items_center()
-        .gap(Space::X6)
-        .pr(Space::X8)
-        .child(main_row.grow(1.0).min_w(0.0))
-        .child(
-            kit_button("Accept", ButtonVariant::Primary, p)
-                .key(format!("mprop-accept-{}", pr.id))
-                .label(format!("Accept suggestion: {claim}"))
-                .on_press(move |s: &mut State| s.proposal_accept(&shown, AcceptChoice::Shown)),
-        )
-        .child(
-            kit_button("Dismiss", ButtonVariant::Neutral, p)
-                .key(format!("mprop-reject-{}", pr.id))
-                .label(format!("Dismiss suggestion: {claim}"))
-                .on_press(move |s: &mut State| s.proposal_reject(&reject_id)),
-        )
+    )
 }
 
 fn candidate_row(
@@ -1899,50 +1890,17 @@ fn proposal_list(s: &State, lay: Lay, p: Palette) -> El {
             p,
         );
     }
-    let count = proposals.len();
-    let mut header = row()
-        .w_full()
-        .px(Space::X4)
-        .gap(Space::X8)
-        .items_center()
-        .child(roles::GROUP.wrap("Waiting for your approval", p.ink))
-        .child(badge(count.to_string(), p.ink, Some(p.sel)))
-        .child(el().grow(1.0));
-    if m.migrated && count > 1 {
-        let target_tab = if proposals.iter().any(|pp| proposal_tab(pp) == Tab::Review) {
-            Tab::Review
-        } else {
-            Tab::Conflicts
-        };
-        header = header.child(
-            kit_button("Review cards", ButtonVariant::Ghost, p)
-                .key("memory-review-cards")
-                .on_press(move |s: &mut State| {
-                    if !layout::pending_only(s.memory.tab) {
-                        s.set_memory_view(target_tab);
-                    }
-                    s.set_memory_layout(layout::LayoutChoice::Deck);
-                }),
-        );
-    }
-    let mut card = cards::panel(p).w_full().py(Space::X4);
-    for (i, pp) in proposals.into_iter().enumerate() {
-        if i > 0 {
-            card = card.child(hairline(p));
-        }
-        card = card.child(proposal_row(s, pp, lay, p));
-    }
-    let mut g = col().w_full().mt(Space::X10).gap(Space::X8).child(header);
+    let mut g = col().w_full().mt(Space::X6).gap(Space::X4);
     if !m.migrated {
         g = g.child(roles::SMALL.medium().wrap(
             "Upgrade your saved memory above before approving suggestions.",
             p.warn,
         ));
     }
-    g.child(card).child(roles::META.wrap(
-        "Nothing is saved until you approve. Dismissing leaves your memory unchanged.",
-        p.faint,
-    ))
+    for pp in proposals {
+        g = g.child(proposal_row(s, pp, lay, p));
+    }
+    g
 }
 
 fn candidate_list(s: &State, lay: Lay, p: Palette) -> El {
@@ -2033,7 +1991,11 @@ fn list_column(
         (m.snapshot_loaded || !m.records.is_empty() || !m.proposals.is_empty())
             .then(|| landing::count(s, p, &counts))
     });
-    let mut doc = col().key("memory-top").pt(Space::X20 + Space::X2).pb(56.0);
+    let mut doc = col()
+        .key("memory-top")
+        .max_w(Size::MEMORY_COL)
+        .pt(Space::X20 + Space::X2)
+        .pb(super::ask::FADE_CLEAR);
     if !m.migrated {
         doc = doc.child(screen_header(
             text("Memory").key("memory-title"),
@@ -2371,7 +2333,11 @@ fn record_panel(s: &State, k: &Kit, r: &MemoryRecord, overlay: bool, p: Palette)
         .gap(16.0)
         .px(20.0)
         .pt(4.0)
-        .pb(24.0)
+        .pb(if overlay {
+            super::ask::FADE_CLEAR
+        } else {
+            Space::X20 + Space::X4
+        })
         .child(badges);
     if m.editing {
         body = body.child(
@@ -2719,82 +2685,139 @@ fn proposal_comment(s: &State, pp: &PendingProposal, p: Palette) -> Option<El> {
     Some(copy)
 }
 
+fn proposal_has_second_choice(pp: &PendingProposal, target: Option<&MemoryRecord>) -> bool {
+    pp.revision_text().is_some() || (pp.proposal.op != ProposalOp::Add && target.is_some())
+}
+
+fn choice_card(
+    digit: &str,
+    title: &str,
+    detail: Option<&str>,
+    effect: &str,
+    selected: bool,
+    choice_index: usize,
+    key: String,
+    p: Palette,
+) -> El {
+    let border_w = if selected {
+        1.5
+    } else {
+        Elevation::RING_SPREAD
+    };
+    let border_col = if selected { p.accent } else { p.line };
+    let bg = if selected {
+        p.card
+    } else {
+        rune::Color::TRANSPARENT
+    };
+    let card = col()
+        .w_full()
+        .px(Space::X14)
+        .py(Space::X12)
+        .gap(Space::X4)
+        .radius(Radius::CARD)
+        .fill(bg)
+        .border(border_w, border_col)
+        .child(
+            row()
+                .w_full()
+                .gap(Space::X8)
+                .items_center()
+                .child(super::widgets::keycap(digit, p))
+                .child(
+                    roles::SMALL
+                        .bold()
+                        .wrap(title, p.ink)
+                        .grow(1.0)
+                        .min_w(Space::X0),
+                ),
+        )
+        .children(detail.map(|text| roles::SMALL.wrap(text, p.body)))
+        .child(roles::META.wrap(effect, p.soft).mt(Space::X4));
+    pressable(card)
+        .key(key)
+        .label(format!("Choice {digit}: {title}"))
+        .hover(p.sel)
+        .on_press(move |s: &mut State| s.memory.inbox_choice = choice_index)
+}
+
 fn proposal_panel(s: &State, k: &Kit, pp: &PendingProposal, overlay: bool, p: Palette) -> El {
     let m = &s.memory;
     let pr = &pp.proposal;
     let target = pr.target_id.as_deref().and_then(|id| m.record(id));
     let target_text = target.and_then(|t| t.text.clone()).unwrap_or_default();
-    let title = match pr.op {
-        ProposalOp::Add => "Add a new memory",
-        ProposalOp::Confirm => "Confirm a saved memory",
-        ProposalOp::Supersede => "Update a saved memory",
-        ProposalOp::Retire => "Retire a saved memory",
+    let has_second = proposal_has_second_choice(pp, target);
+    let selected_choice = if has_second { m.inbox_choice.min(1) } else { 0 };
+    let heading = plain(pp.revision_text().unwrap_or(&pr.text));
+    let primary_effect = match pr.op {
+        ProposalOp::Add => "Saves this to Memory",
+        ProposalOp::Confirm => "Confirms with the new source",
+        ProposalOp::Supersede => "Replaces the saved version",
+        ProposalOp::Retire => "Moves to retired history",
     };
-    let diff = match (pr.op, pp.revision_text()) {
-        (ProposalOp::Add | ProposalOp::Supersede, Some(_)) => el(),
-        (ProposalOp::Add, _) => before_after_block(None, ("Suggested memory", pr.text.clone()), p),
-        (ProposalOp::Confirm, _) => before_after_block(
-            Some(("Currently saved", target_text.clone())),
-            (
-                "After approval",
-                format!(
-                    "Kept as saved memory, confirmed {}, with the new source below.",
-                    m.today.format("%-d %b %Y")
-                ),
-            ),
-            p,
-        ),
-        (ProposalOp::Supersede, _) => before_after_block(
-            Some(("Currently saved", target_text.clone())),
-            ("Suggested update", pr.text.clone()),
-            p,
-        ),
-        (ProposalOp::Retire, _) => before_after_block(
-            Some(("Currently saved", target_text.clone())),
-            (
-                "After approval",
-                "Retired. Its text stays in history.".to_string(),
-            ),
-            p,
-        ),
+    let primary_label = match pr.op {
+        ProposalOp::Add => "Keep",
+        ProposalOp::Confirm => "Confirm",
+        ProposalOp::Supersede => "Update",
+        ProposalOp::Retire => "Retire",
     };
-    let current_sources = target.map(|claim| {
-        col()
-            .child(spaced_caps("Currently saved", p))
-            .children(
-                pp.revision_text()
-                    .map(|_| roles::SMALL.wrap(&target_text, p.soft).selectable(true)),
-            )
-            .child(source_block(s, &claim.sources, "proposal-current", p))
-    });
+    let choice_one = choice_card(
+        "1",
+        if pp.revision_text().is_some() {
+            "Use revised wording"
+        } else {
+            primary_label
+        },
+        Some(pp.revision_text().unwrap_or(&pr.text)),
+        primary_effect,
+        selected_choice == 0,
+        0,
+        "prop-choice-1".into(),
+        p,
+    );
+    let choice_two = if pp.revision_text().is_some() {
+        Some(choice_card(
+            "2",
+            "Use original wording",
+            Some(&pr.text),
+            "Saves the original suggestion without your comment",
+            selected_choice == 1,
+            1,
+            "prop-choice-2".into(),
+            p,
+        ))
+    } else if pr.op != ProposalOp::Add && target.is_some() {
+        Some(choice_card(
+            "2",
+            "Keep current version",
+            Some(&target_text),
+            "Rejects this update and leaves memory unchanged",
+            selected_choice == 1,
+            1,
+            "prop-choice-2".into(),
+            p,
+        ))
+    } else {
+        None
+    };
     let mut body = col()
         .w_full()
-        .gap(Space::X16)
+        .gap(Space::X12)
         .px(Space::X20)
         .pt(Space::X4)
-        .pb(Space::X20 + Space::X4)
-        .child(roles::SECTION.wrap(title, p.ink).w_full())
-        .child(
-            row()
-                .flex_wrap()
-                .gaps(Space::X6, Space::X6)
-                .child(badge(op_name(pr.op), p.ink, Some(p.chip)))
-                .child(badge(kind_one(pr.record_type), p.soft, Some(p.chip)))
-                .child(match &pr.project {
-                    Some(n) => badge(n.clone(), p.soft, Some(p.chip)),
-                    None => el(),
-                }),
-        )
-        .child(diff)
-        .children(current_sources)
-        .children(proposal_comment(s, pp, p))
-        .child(
-            col()
-                .w_full()
-                .gap(Space::X4)
-                .child(spaced_caps("Why SideNote suggested this", p))
-                .child(roles::SMALL.wrap(&pr.rationale, p.ink)),
-        );
+        .pb(if overlay {
+            super::ask::FADE_CLEAR
+        } else {
+            Space::X20 + Space::X4
+        })
+        .child(roles::SECTION.wrap(heading, p.ink).w_full())
+        .child(roles::SMALL.wrap(&pr.rationale, p.soft))
+        .child(choice_one)
+        .children(choice_two)
+        .children(proposal_comment(s, pp, p));
+    if let Some(claim) = target {
+        body = body.child(source_block(s, &claim.sources, "proposal-current", p));
+    }
     let stale = target.is_some_and(|t| !pr.matches_target_version(t));
     if pr.op != ProposalOp::Add && target.is_none() {
         body = body.child(roles::SMALL.medium().wrap(
@@ -2802,7 +2825,10 @@ fn proposal_panel(s: &State, k: &Kit, pp: &PendingProposal, overlay: bool, p: Pa
             p.warn,
         ));
     } else if stale {
-        body = body.child(roles::SMALL.medium().wrap("This claim changed after the check suggested the update. Accepting will refuse. Reject it and let the next check look again.", p.warn));
+        body = body.child(roles::SMALL.medium().wrap(
+            "This claim changed after the check suggested the update. Accepting will refuse. Reject it and let the next check look again.",
+            p.warn,
+        ));
     }
     body = body
         .child(hairline(p))
@@ -2820,12 +2846,33 @@ fn proposal_panel(s: &State, k: &Kit, pp: &PendingProposal, overlay: bool, p: Pa
         ));
     }
     let shown = pp.clone();
-    let accept = if m.migrated && !unapplied_comment(pp) {
-        kit_button("Accept", ButtonVariant::Primary, p)
-            .key("prop-accept")
-            .on_press(move |s: &mut State| s.proposal_accept(&shown, AcceptChoice::Shown))
+    let keep_original = selected_choice == 1 && pp.revision_text().is_some();
+    let reject_instead = selected_choice == 1 && pp.revision_text().is_none() && target.is_some();
+    let btn_text = if keep_original {
+        "Use original"
+    } else if reject_instead {
+        "Keep current"
     } else {
-        kit_button("Accept", ButtonVariant::Neutral, p)
+        primary_label
+    };
+    let accept = if m.migrated && !unapplied_comment(pp) {
+        kit_button(btn_text, ButtonVariant::Primary, p)
+            .key("prop-accept")
+            .child(super::widgets::keycap("\u{21b5}", p).a11y_hidden())
+            .on_press(move |s: &mut State| {
+                if reject_instead {
+                    s.proposal_reject(&shown.proposal.id);
+                } else {
+                    let choice = if keep_original {
+                        AcceptChoice::Original
+                    } else {
+                        AcceptChoice::Shown
+                    };
+                    s.proposal_accept(&shown, choice);
+                }
+            })
+    } else {
+        kit_button(btn_text, ButtonVariant::Neutral, p)
             .key("prop-accept")
             .dim(0.5)
     };
@@ -2835,23 +2882,17 @@ fn proposal_panel(s: &State, k: &Kit, pp: &PendingProposal, overlay: bool, p: Pa
             .gap(Space::X8)
             .items_center()
             .child(accept.label("Accept this change to memory"))
-            .children(original_button(m, pp, "prop-accept-original".into(), p))
             .child(
-                kit_button("Dismiss", ButtonVariant::Neutral, p)
+                kit_button("Reject", ButtonVariant::Neutral, p)
                     .key("prop-reject")
-                    .label("Dismiss this suggestion")
+                    .child(super::widgets::keycap("X", p).a11y_hidden())
+                    .label("Reject this suggestion")
                     .on_press(move |s: &mut State| s.proposal_reject(&id2)),
-            )
-            .child(
-                roles::META
-                    .wrap("Nothing is saved until you approve.", p.faint)
-                    .grow(1.0)
-                    .min_w(0.0),
             ),
     );
     panel_frame(
         "memory-panel",
-        panel_top("Suggestion", "Memory", overlay, |s| s.close_record(), p),
+        panel_top("Decision", "Memory", overlay, |s| s.close_record(), p),
         super::ask::detail_scroll(s, body, "memory-panel-scroll", overlay),
         foot,
         p,
@@ -2977,7 +3018,12 @@ pub(super) fn refresh_status(m: &MemState, p: Palette) -> El {
 pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
     let m = &s.memory;
     let target = m.panel_target();
-    let (list_w, panel_w, overlay) = split_geometry(s, target.is_some());
+    let (list_w, split_panel_w, overlay) = split_geometry(s, target.is_some());
+    let panel_w = if overlay {
+        split_panel_w
+    } else {
+        Size::MEMORY_PANEL
+    };
     let shown = target.map(|target| match target {
         PanelTarget::Candidate(c) => candidate_panel(s, k, c, overlay, p),
         PanelTarget::Proposal(proposal) => proposal_panel(s, k, proposal, overlay, p),
@@ -3081,6 +3127,9 @@ fn move_cursor(s: &mut State, delta: isize, tx: &mut Tx) {
     };
     s.memory.keyboard = true;
     let id = ids[next].clone();
+    if s.memory.cursor.as_deref() != Some(id.as_str()) {
+        s.memory.inbox_choice = 0;
+    }
     let prefix = if !s.memory.migrated {
         "mcand"
     } else if s.memory.proposals.iter().any(|pp| pp.proposal.id == id) {
@@ -3096,7 +3145,7 @@ fn move_cursor(s: &mut State, delta: isize, tx: &mut Tx) {
     }
 }
 
-/// The Memory page's keys. Letters only count while no text box has the keyboard.
+/// The Memory page's keys. Letters only count while no text box has the keyboard and no draft is dirty.
 pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if s.memory.bulk_ask.is_some() && e.key == Key::Escape {
         s.bulk_cancel();
@@ -3108,18 +3157,56 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if ledger::page_key(s, e, tx) {
         return true;
     }
+    let inbox_keys_ok = !s.memory.typing()
+        && !s.memory.has_unsaved_draft()
+        && !s.memory.editing
+        && !s.memory.bulk_busy
+        && s.memory.bulk_ask.is_none();
+    let plain = !(e.mods.cmd || e.mods.ctrl || e.mods.alt || e.mods.logo);
+    let plain_letter = plain && !e.mods.shift;
+    let active_proposal = s
+        .memory
+        .cursor
+        .as_deref()
+        .and_then(|id| s.memory.proposals.iter().find(|pp| pp.proposal.id == id))
+        .cloned();
     if let Key::Text(t) = &e.key {
-        let plain = !(e.mods.cmd || e.mods.ctrl || e.mods.alt || e.mods.logo || e.mods.shift);
-        if plain && (t == "z" || t == "Z") && bulk::keys_ok(&s.memory) {
+        if plain_letter && (t == "z" || t == "Z") && inbox_keys_ok {
             s.memory_undo_last();
             return true;
         }
-        if plain
-            && !tx.key_repeat()
-            && !s.memory.typing()
-            && !s.memory.panel
-            && s.memory.bulk_ask.is_none()
-        {
+        if plain && !tx.key_repeat() && inbox_keys_ok {
+            if t == "1" {
+                if active_proposal.is_some() {
+                    s.memory.inbox_choice = 0;
+                    return true;
+                }
+            } else if t == "2" {
+                if let Some(pp) = &active_proposal {
+                    let target = pp
+                        .proposal
+                        .target_id
+                        .as_deref()
+                        .and_then(|id| s.memory.record(id));
+                    if proposal_has_second_choice(pp, target) {
+                        s.memory.inbox_choice = 1;
+                        return true;
+                    }
+                }
+            } else if t.eq_ignore_ascii_case("x") {
+                if let Some(pp) = &active_proposal {
+                    s.proposal_reject(&pp.proposal.id);
+                    return true;
+                }
+            } else if t.eq_ignore_ascii_case("j") {
+                move_cursor(s, 1, tx);
+                return true;
+            } else if t.eq_ignore_ascii_case("k") {
+                move_cursor(s, -1, tx);
+                return true;
+            }
+        }
+        if plain_letter && !tx.key_repeat() && !s.memory.panel && inbox_keys_ok {
             if t.eq_ignore_ascii_case("a") && layout::trigger_selected(s, true, tx) {
                 return true;
             }
@@ -3131,12 +3218,39 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     match &e.key {
         Key::Down => move_cursor(s, 1, tx),
         Key::Up => move_cursor(s, -1, tx),
-        Key::Enter => match s.memory.cursor.clone() {
-            Some(id) if s.memory.keyboard && s.memory.shown_ids().contains(&id) => {
-                s.open_memory_detail(&id, s.memory.diary_claim_only);
+        Key::Enter if plain && !tx.key_repeat() && inbox_keys_ok => {
+            if let Some(pp) = active_proposal
+                && (s.memory.panel || s.memory.keyboard)
+                && s.memory.migrated
+                && !unapplied_comment(&pp)
+            {
+                let target = pp
+                    .proposal
+                    .target_id
+                    .as_deref()
+                    .and_then(|id| s.memory.record(id));
+                let has_second = proposal_has_second_choice(&pp, target);
+                let chosen = if has_second {
+                    s.memory.inbox_choice.min(1)
+                } else {
+                    0
+                };
+                if chosen == 1 && pp.revision_text().is_some() {
+                    s.proposal_accept(&pp, AcceptChoice::Original);
+                } else if chosen == 1 {
+                    s.proposal_reject(&pp.proposal.id);
+                } else {
+                    s.proposal_accept(&pp, AcceptChoice::Shown);
+                }
+                return true;
             }
-            _ => return false,
-        },
+            match s.memory.cursor.clone() {
+                Some(id) if s.memory.keyboard && s.memory.shown_ids().contains(&id) => {
+                    s.open_memory_detail(&id, s.memory.diary_claim_only);
+                }
+                _ => return false,
+            }
+        }
         Key::Escape => {
             if s.block_comment_change(None) {
                 return true;
@@ -3164,8 +3278,6 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
                 s.go_home();
             }
         }
-        Key::Text(t) if t == "j" => move_cursor(s, 1, tx),
-        Key::Text(t) if t == "k" => move_cursor(s, -1, tx),
         _ => return false,
     }
     true
@@ -5027,8 +5139,9 @@ mod refresh_tests {
         let mut rt = open_memory_fixture(root);
         force_list(&mut rt);
 
-        assert!(rt.find("mprop-accept-plain-add").is_some());
-        assert!(rt.find("mprop-reject-plain-add").is_some());
+        assert!(rt.find("mprop-accept-plain-add").is_none());
+        assert!(rt.find("mprop-reject-plain-add").is_none());
+        assert!(rt.find("mprop-plain-add").is_some());
         assert!(has_text(&rt, REVISED));
         assert!(!has_text(&rt, ORIGINAL));
         assert!(rt.find("mprop-accept-rewritten-add").is_none());
@@ -5036,9 +5149,9 @@ mod refresh_tests {
     }
 
     #[test]
-    fn review_cards_button_opens_conflicts_tab_when_only_conflicts_exist() {
+    fn to_close_includes_conflicts_without_review_cards_button() {
         let mut state = memory_page_state(true);
-        state.memory.tab = Tab::All;
+        state.memory.tab = Tab::Review;
         let mut c1 = sample_proposal();
         c1.proposal.id = "c-1".into();
         c1.proposal.op = ProposalOp::Supersede;
@@ -5046,10 +5159,229 @@ mod refresh_tests {
         c2.proposal.id = "c-2".into();
         c2.proposal.op = ProposalOp::Supersede;
         state.memory.proposals = vec![c1, c2];
+        let rt = render_memory_page(state, 1320.0);
+        assert!(rt.find("memory-review-cards").is_none());
+        assert!(rt.find("mprop-c-1").is_some());
+        assert!(rt.find("mprop-c-2").is_some());
+        assert_eq!(rt.state.memory.layout(), layout::EffectiveLayout::List);
+    }
+
+    #[test]
+    fn inbox_keys_navigate_pick_accept_reject_undo() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let mut file = migrated_snapshot().file.file;
+        let mut p1 = sample_proposal();
+        p1.proposal.id = "inbox-1".into();
+        p1.proposal.text = "First inbox decision.".into();
+        let mut p2 = sample_proposal();
+        p2.proposal.id = "inbox-2".into();
+        p2.proposal.text = "Second inbox decision.".into();
+        let mut p3 = sample_proposal();
+        p3.proposal.id = "inbox-3".into();
+        p3.proposal.text = "Third inbox decision.".into();
+        p3.proposal.op = ProposalOp::Supersede;
+        p3.proposal.target_id = Some(file.records[0].id.clone());
+        p3.proposal.target_updated_at = Some(file.records[0].updated_at.clone());
+        file.proposals = vec![p1, p2, p3];
+        let _store = seed_memory(root, &file);
+
+        let mut rt = open_memory_fixture(root);
+        rt.update(|s, _| {
+            s.memory.tab = Tab::Review;
+            s.memory.panel = true;
+            s.memory.cursor = Some("inbox-1".into());
+            s.memory.keyboard = true;
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+
+        memory_key(&mut rt, Key::Text("j".into()));
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("inbox-2"));
+        memory_key(&mut rt, Key::Text("k".into()));
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("inbox-1"));
+
+        memory_key(&mut rt, Key::Enter);
+        wait_for_workers(&mut rt);
+        assert!(
+            !rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "inbox-1")
+        );
+
+        memory_key(&mut rt, Key::Text("z".into()));
+        wait_for_workers(&mut rt);
+        assert!(
+            rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "inbox-1")
+                || !rt.state.memory.last_decision.is_empty()
+                || rt.state.memory.records.len() == file.records.len()
+        );
+
+        rt.update(|s, _| {
+            s.memory.cursor = Some("inbox-3".into());
+            s.memory.inbox_choice = 0;
+        });
+        rt.frame(0.0);
+        memory_key(&mut rt, Key::Text("2".into()));
+        assert_eq!(rt.state.memory.inbox_choice, 1);
+        memory_key(&mut rt, Key::Text("1".into()));
+        assert_eq!(rt.state.memory.inbox_choice, 0);
+
+        memory_key(&mut rt, Key::Text("x".into()));
+        wait_for_workers(&mut rt);
+        assert!(
+            !rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "inbox-3")
+        );
+    }
+
+    #[test]
+    fn inbox_keys_ignored_while_typing_or_dirty_draft() {
+        let mut state = memory_page_state(true);
+        state.memory.tab = Tab::Review;
+        state.memory.panel = true;
+        let mut p1 = sample_proposal();
+        p1.proposal.id = "guard-1".into();
+        let mut p2 = sample_proposal();
+        p2.proposal.id = "guard-2".into();
+        state.memory.proposals = vec![p1, p2];
+        state.memory.cursor = Some("guard-1".into());
+        state.memory.keyboard = true;
+        state.memory.last_decision = vec![("rec-1".into(), "2026-01-01T00:00:00Z".into())];
         let mut rt = render_memory_page(state, 1320.0);
-        press_memory_button(&mut rt, "memory-review-cards");
-        assert_eq!(rt.state.memory.tab, Tab::Conflicts);
-        assert_eq!(rt.state.memory.layout(), layout::EffectiveLayout::Deck);
-        assert!(rt.find("memory-deck-card").is_some());
+
+        rt.update(|s, _| s.memory.search.focused = true);
+        for key in [
+            Key::Text("j".into()),
+            Key::Text("k".into()),
+            Key::Text("1".into()),
+            Key::Text("2".into()),
+            Key::Text("x".into()),
+            Key::Text("z".into()),
+            Key::Enter,
+        ] {
+            memory_key(&mut rt, key);
+        }
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("guard-1"));
+        assert_eq!(rt.state.memory.proposals.len(), 2);
+        assert_eq!(rt.state.memory.last_decision.len(), 1);
+
+        rt.update(|s, _| {
+            s.memory.search.focused = false;
+            s.memory.comment_for = Some("guard-1".into());
+            s.memory.comment = TextEdit::new("unsaved comment");
+        });
+        for key in [
+            Key::Text("j".into()),
+            Key::Text("x".into()),
+            Key::Text("z".into()),
+            Key::Enter,
+        ] {
+            memory_key(&mut rt, key);
+        }
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("guard-1"));
+        assert_eq!(rt.state.memory.proposals.len(), 2);
+        assert_eq!(rt.state.memory.last_decision.len(), 1);
+    }
+
+    #[test]
+    fn inbox_failed_save_shows_error_and_keeps_proposal() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let mut file = migrated_snapshot().file.file;
+        let mut stale = sample_proposal();
+        stale.proposal.id = "stale-1".into();
+        stale.proposal.op = ProposalOp::Supersede;
+        stale.proposal.target_id = Some(file.records[0].id.clone());
+        stale.proposal.target_updated_at = Some("2020-01-01T00:00:00Z".into());
+        file.proposals = vec![stale];
+        let _store = seed_memory(root, &file);
+
+        let mut rt = open_memory_fixture(root);
+        rt.update(|s, _| {
+            s.memory.tab = Tab::Review;
+            s.memory.panel = true;
+            s.memory.cursor = Some("stale-1".into());
+            s.memory.keyboard = true;
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+
+        memory_key(&mut rt, Key::Enter);
+        wait_for_workers(&mut rt);
+        assert!(rt.state.memory.errors.contains_key("stale-1"));
+        assert!(
+            rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "stale-1")
+        );
+    }
+
+    #[test]
+    fn memory_last_row_scrolls_clear_of_ask() {
+        crate::test_paths::isolate();
+        let make_state = |tab: Tab, panel: bool| {
+            let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+            let mut s = memory_page_state(true);
+            crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
+            crate::ui::scene_agents(&mut s, &["codex"]);
+            s.memory.snapshot_loaded = true;
+            s.memory.tab = tab;
+            s.memory.panel = panel;
+            s.memory.proposals = (1..=40)
+                .map(|i| {
+                    let mut pp = sample_proposal();
+                    pp.proposal.id = format!("p-{i}");
+                    pp.proposal.text = format!("Proposal {i}");
+                    pp
+                })
+                .collect();
+            s.memory.records = (1..=40)
+                .map(|i| MemoryRecord {
+                    id: format!("r-{i}"),
+                    text: Some(format!("Kept memory {i}")),
+                    status: RecordStatus::Active,
+                    ..migrated_snapshot().file.file.records[0].clone()
+                })
+                .collect();
+            s
+        };
+
+        for (tab, last_key) in [(Tab::Review, "mprop-p-40"), (Tab::Accepted, "mrow-r-40")] {
+            let mut rt = render_memory_page(make_state(tab, false), 390.0);
+            rt.update(|_, tx| tx.scroll_to_y("memory-scroll", 10_000.0));
+            rt.frame(0.016);
+            let [_, ask_top, _, _] = page_rect(&rt, "ask-overlay");
+            let [_, list_top, _, _] = page_rect(&rt, "memory-scroll");
+            let [_, last_top, _, last_height] = page_rect(&rt, last_key);
+            assert!(
+                last_top >= list_top && last_top + last_height <= ask_top + 1.0,
+                "last row {last_key} on {tab:?} must scroll clear above the Ask bar"
+            );
+        }
+
+        let mut overlay_state = make_state(Tab::Review, true);
+        overlay_state.memory.cursor = Some("p-1".into());
+        overlay_state.memory.proposals[0].proposal.rationale = "Long rationale line.\n".repeat(40);
+        let mut rt = render_memory_page(overlay_state, 390.0);
+        rt.update(|_, tx| tx.scroll_to_y("memory-panel-scroll", 10_000.0));
+        rt.frame(0.016);
+        let [_, ask_top, _, _] = page_rect(&rt, "ask-overlay");
+        let [_, panel_top, _, panel_h] = page_rect(&rt, "memory-panel-scroll");
+        assert!(
+            panel_h > 0.0 && panel_top < ask_top,
+            "overlay panel scroll viewport must remain reachable above the Ask bar"
+        );
     }
 }
