@@ -2322,7 +2322,7 @@ fn notes_view(s: &State, k: &Kit, p: Palette, narrow: bool, more: Option<El>) ->
         .w_full()
         .min_h(notes_h)
         .color(p.body)
-        .placeholder("\u{2009}Write notes\u{2026}", p.faint)
+        .placeholder("\u{2009}Write here, or just talk", p.faint)
         .caret(p.ink, k.selection())
         .label("Your notes");
     let field = if s.updates.applying || s.live_delete_running() {
@@ -4039,6 +4039,90 @@ mod writer_tests {
             unread.live.is_some(),
             "an unreadable meeting-parts folder must not cancel the wait"
         );
+    }
+
+    #[test]
+    fn empty_editor_placeholder_matches_benchmark() {
+        use super::super::view;
+        let (_root, mut state) = close_fixture();
+        state.live_notes = TextEdit::new("");
+        state.live_open = true;
+        let mut rt = rune::Runtime::new(state, view, (1280.0, 900.0), rune::Env::default());
+        rt.settle_all();
+        rt.frame(0.0);
+        let placeholder = rt
+            .accessibility_tree()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.author_id() == Some("live-notes-input"))
+            .and_then(|(_, node)| node.placeholder());
+        assert_eq!(placeholder, Some("\u{2009}Write here, or just talk"));
+    }
+
+    #[test]
+    fn start_failure_keeps_unsaved_text_without_recording_state() {
+        use super::super::view;
+        use sidenote::core::meeting_parts::Meeting;
+        let (_root, mut state) = close_fixture();
+        let draft = "Notes written before microphone error";
+        state.live_notes = TextEdit::new(draft);
+        state.live_open = true;
+        let meeting = Meeting {
+            id: "1890000000000-42".into(),
+            pending_start_ms: Some(123),
+            ..Default::default()
+        };
+        if let Some(live) = state.live.as_mut() {
+            live.phase = Phase::Starting;
+            live.scene = false;
+            live.saved.clear();
+            live.session = Some(meeting);
+        }
+        let reason = "No microphone found";
+        state.hex_retire_start(reason);
+        let mut rt = rune::Runtime::new(state, view, (1280.0, 900.0), rune::Env::default());
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.on_live());
+        assert_eq!(rt.state.live_notes.text, draft);
+        assert_eq!(rt.state.hex.error.as_deref(), Some(reason));
+        assert_eq!(
+            RecordingStatus::for_live(&rt.state, rt.state.live.as_ref()),
+            RecordingStatus::StartFailed
+        );
+        assert_eq!(
+            derive(&rt.state, Some("1890000000000-42")).state,
+            MeetingState::Idle
+        );
+        assert!(rt.find("meeting-pause").is_none());
+    }
+
+    #[test]
+    fn ctrl_n_twice_and_while_recording_keeps_active_live() {
+        use super::super::{nav, view};
+        for phase in [Phase::Starting, Phase::Recording] {
+            let (_root, mut state) = close_fixture();
+            crate::ui::updates::settings_fixture(&mut state);
+            let draft = "Keep this active recording";
+            state.live_notes = TextEdit::new(draft);
+            state.live_open = true;
+            if let Some(live) = state.live.as_mut() {
+                live.phase = phase;
+                live.scene = false;
+            }
+            let before_id = state.live.as_ref().map(|live| live.recording_id);
+            let mut rt = rune::Runtime::new(state, view, (1280.0, 900.0), rune::Env::default());
+            rt.settle_all();
+            rt.frame(0.0);
+            rt.update(|s, tx| nav::start_meeting_key(s, tx));
+            assert_eq!(
+                rt.state.live.as_ref().map(|live| live.recording_id),
+                before_id
+            );
+            assert_eq!(rt.state.live.as_ref().map(|live| live.phase), Some(phase));
+            assert_eq!(rt.state.live_notes.text, draft);
+            assert!(rt.state.toast.is_some());
+        }
     }
 }
 
