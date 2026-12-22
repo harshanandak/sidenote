@@ -1347,3 +1347,93 @@ fn person_card_resolves_local_teams_alias_company_email_and_meetings() {
 
     assert_eq!(fs::read(&companies_path).unwrap(), before_bytes);
 }
+
+#[test]
+fn person_card_scoped_and_alias_only_round_trip() {
+    let _tmp = common::scoped();
+    let state = sidenote::core::state_dir();
+    let meetings = sidenote::core::meetings_dir();
+    write(
+        &state.join("config.json"),
+        r#"{"version":1,"features":{"memory":false,"daily_check":true,"people":true,"projects":true,"tasks":true},"notes":{}}"#,
+    );
+    write(
+        &state.join("teams.json"),
+        r#"{"teams":[{"name":"Core","members":["Sam Knight"],"aliases":{"Sam K":"Sam Knight"}}]}"#,
+    );
+    meeting_with_people(&meetings.join("300-1"), "Alpha", &["Sam K"]);
+    sidenote::core::TaskStore::new(state.clone())
+        .update_org("org-1", |org| {
+            org.name = "Acme".into();
+        })
+        .unwrap();
+    write(
+        &state.join("companies.json"),
+        &json!({
+            "catalog": {
+                "records": {
+                    "org-1": {"id":"org-1","name":"Acme","domain":null,"aliases":[],"notes":""}
+                },
+                "people": {
+                    sidenote::core::people::key("Sam K"): {"company_id":"org-1","email":"sam@acme.example"}
+                },
+                "migrated": true
+            },
+            "undo": null
+        })
+        .to_string(),
+    );
+
+    let by_alias = agent_tools::call("card", json!({"kind":"person","id":"sam k"})).unwrap();
+    let returned_id = data(&by_alias)["id"].as_str().unwrap().to_owned();
+    assert_eq!(returned_id, "sam knight", "{by_alias}");
+    let by_returned_id =
+        agent_tools::call("card", json!({"kind":"person","id":returned_id})).unwrap();
+    assert_eq!(data(&by_returned_id), data(&by_alias));
+
+    sidenote::core::TaskStore::new(state.clone())
+        .update_org("org-2", |org| {
+            org.name = "Beta".into();
+        })
+        .unwrap();
+    write(
+        &state.join("companies.json"),
+        &json!({
+            "catalog": {
+                "records": {
+                    "org-1": {"id":"org-1","name":"Acme","domain":null,"aliases":[],"notes":""},
+                    "org-2": {"id":"org-2","name":"Beta","domain":null,"aliases":[],"notes":""}
+                },
+                "people": {
+                    sidenote::core::people::key("Sam K"): {"company_id":"org-1","email":"sam@acme.example"},
+                    sidenote::core::people::key("Sam Knight"): {"company_id":"org-2","email":"secret@beta.example"}
+                },
+                "migrated": true
+            },
+            "undo": null
+        })
+        .to_string(),
+    );
+
+    let scoped = Access::scoped(ToolScope::Meeting("300-1".into()));
+    let card_req = |id: &str| {
+        meetings_tools::ToolRequest::Card(
+            serde_json::from_value(json!({"kind":"person","id":id})).unwrap(),
+        )
+    };
+    let hidden = agent_tools::execute(card_req("sam k"), &scoped).unwrap();
+    let hidden_val = serde_json::to_value(hidden).unwrap();
+    assert_eq!(data(&hidden_val)["id"], "sam k", "{hidden_val}");
+    assert_eq!(data(&hidden_val)["name"], "Sam K", "{hidden_val}");
+    assert_eq!(data(&hidden_val)["organization"], "Acme", "{hidden_val}");
+    assert_eq!(
+        data(&hidden_val)["email"],
+        "sam@acme.example",
+        "{hidden_val}"
+    );
+    let again = agent_tools::execute(card_req("sam k"), &scoped).unwrap();
+    assert_eq!(
+        data(&serde_json::to_value(again).unwrap()),
+        data(&hidden_val)
+    );
+}
