@@ -2881,7 +2881,7 @@ fn proposal_panel(s: &State, k: &Kit, pp: &PendingProposal, overlay: bool, p: Pa
                     .w_full()
                     .gap(Space::X4)
                     .child(spaced_caps("Saved now", p))
-                    .child(roles::SMALL.wrap(&target_text, p.soft))
+                    .child(roles::SMALL.wrap(&target_text, p.soft).selectable(true))
                     .key("proposal-saved-now"),
             );
         }
