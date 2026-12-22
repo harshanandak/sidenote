@@ -4326,7 +4326,8 @@ mod tests {
             r#"{"title":"Second review","status":"complete","created_at_ms":1700000001235,"duration_ms":60000}"#,
         )
         .unwrap();
-        s.meetings.push(sidenote::core::Meeting::load(&second_folder).unwrap());
+        s.meetings
+            .push(sidenote::core::Meeting::load(&second_folder).unwrap());
         let mut second_cap = s.annotations.captures[0].clone();
         second_cap.folder = root.path().join("cap-second.hexannotation");
         second_cap.data.id = "cap-second".into();
@@ -4337,7 +4338,8 @@ mod tests {
         unrelated.data.id = "cap-unrelated".into();
         let unrelated_folder = unrelated.folder.clone();
         s.annotations.captures.push(unrelated);
-        let links_store = sidenote::core::note_pictures::NotePicturesStore::new(s.store.root.clone());
+        let links_store =
+            sidenote::core::note_pictures::NotePicturesStore::new(s.store.root.clone());
         links_store
             .link(
                 "cap-second",
