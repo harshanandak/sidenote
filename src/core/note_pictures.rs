@@ -19,6 +19,7 @@ pub const LOCK_REL: &str = "local/note-pictures.lock";
 pub const MAX_LINKS: usize = file_reads::ENTRIES_MAX;
 pub const MAX_BYTES: u64 = file_reads::JOURNAL_MAX;
 pub const WAIT_WINDOW_MS: i64 = 30 * 60 * 1000;
+const RECORDING_PREFIX: &str = "recording:";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Waiting {
@@ -34,6 +35,8 @@ pub struct NotePictures {
     links: BTreeMap<String, Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     waiting: Option<Waiting>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pending_recordings: BTreeMap<String, Vec<String>>,
     #[serde(flatten)]
     extra: Map<String, Value>,
 }
@@ -43,7 +46,14 @@ pub enum ArriveOutcome {
     Idle,
     Waiting,
     Ambiguous,
-    Linked { capture_id: String, note_id: String },
+    Linked {
+        capture_id: String,
+        note_id: String,
+    },
+    Recorded {
+        capture_id: String,
+        recording_id: String,
+    },
 }
 
 pub struct NotePicturesStore {
@@ -77,6 +87,22 @@ fn validate_note_id(id: &str) -> io::Result<()> {
     }
 }
 
+fn valid_recording_id(id: &str) -> bool {
+    !id.is_empty() && !id.chars().any(char::is_control)
+}
+
+fn recording_key(id: &str) -> String {
+    format!("{RECORDING_PREFIX}{id}")
+}
+
+fn validate_recording_id(id: &str) -> io::Result<()> {
+    if valid_recording_id(id) {
+        Ok(())
+    } else {
+        Err(store_io::invalid("NOTE_PICTURES_INVALID_RECORDING_ID"))
+    }
+}
+
 fn invalid_store() -> io::Error {
     store_io::invalid("NOTE_PICTURES_INVALID")
 }
@@ -88,6 +114,26 @@ impl NotePictures {
 
     pub fn links_len(&self) -> usize {
         self.links.len()
+    }
+
+    pub fn pending_captures_of(&self, recording_id: &str) -> &[String] {
+        self.pending_recordings
+            .get(recording_id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    fn claimed_count(&self) -> usize {
+        let pending: usize = self.pending_recordings.values().map(Vec::len).sum();
+        self.links.len().saturating_add(pending)
+    }
+
+    fn is_claimed(&self, capture_id: &str) -> bool {
+        self.links.contains_key(capture_id)
+            || self
+                .pending_recordings
+                .values()
+                .any(|ids| ids.iter().any(|id| id == capture_id))
     }
 
     pub fn note_of(&self, capture_id: &str) -> Option<&str> {
@@ -179,10 +225,19 @@ impl NotePicturesStore {
 
     pub fn begin(&self, note_id: &str, pressed_at_ms: i64) -> io::Result<()> {
         validate_note_id(note_id)?;
+        self.set_waiting(note_id, pressed_at_ms)
+    }
+
+    pub fn begin_recording(&self, recording_id: &str, pressed_at_ms: i64) -> io::Result<()> {
+        validate_recording_id(recording_id)?;
+        self.set_waiting(&recording_key(recording_id), pressed_at_ms)
+    }
+
+    fn set_waiting(&self, target: &str, pressed_at_ms: i64) -> io::Result<()> {
         let _lock = store_io::lock(&self.lock_path())?;
         let mut data = self.load()?;
         data.waiting = Some(Waiting {
-            note_id: note_id.to_owned(),
+            note_id: target.to_owned(),
             pressed_at_ms,
             extra: Map::new(),
         });
@@ -210,7 +265,7 @@ impl NotePicturesStore {
         let mut candidates = BTreeSet::new();
         for capture in captures {
             let id = capture.data.id.as_str();
-            if !valid_capture_id(id) || data.links.contains_key(id) {
+            if !valid_capture_id(id) || data.is_claimed(id) {
                 continue;
             }
             let created = capture.data.created_at_ms;
@@ -221,18 +276,34 @@ impl NotePicturesStore {
         match candidates.len() {
             0 => Ok(ArriveOutcome::Waiting),
             1 => {
-                if data.links.len() >= MAX_LINKS {
+                if data.claimed_count() >= MAX_LINKS {
                     return Err(io::Error::other("NOTE_PICTURES_FULL"));
                 }
                 let capture_id = (*candidates.iter().next().expect("one candidate")).to_owned();
-                let note_id = data.waiting.take().expect("waiting entry").note_id;
-                data.links
-                    .insert(capture_id.clone(), Value::String(note_id.clone()));
-                self.save(&data)?;
-                Ok(ArriveOutcome::Linked {
-                    capture_id,
-                    note_id,
-                })
+                let target = data.waiting.take().expect("waiting entry").note_id;
+                if let Some(recording_id) = target.strip_prefix(RECORDING_PREFIX) {
+                    let recording_id = recording_id.to_owned();
+                    let list = data
+                        .pending_recordings
+                        .entry(recording_id.clone())
+                        .or_default();
+                    if !list.iter().any(|id| id == &capture_id) {
+                        list.push(capture_id.clone());
+                    }
+                    self.save(&data)?;
+                    Ok(ArriveOutcome::Recorded {
+                        capture_id,
+                        recording_id,
+                    })
+                } else {
+                    data.links
+                        .insert(capture_id.clone(), Value::String(target.clone()));
+                    self.save(&data)?;
+                    Ok(ArriveOutcome::Linked {
+                        capture_id,
+                        note_id: target,
+                    })
+                }
             }
             _ => {
                 data.waiting = None;
@@ -240,6 +311,63 @@ impl NotePicturesStore {
                 Ok(ArriveOutcome::Ambiguous)
             }
         }
+    }
+
+    pub fn commit_recording(&self, recording_id: &str, note_id: &str) -> io::Result<Vec<String>> {
+        validate_recording_id(recording_id)?;
+        validate_note_id(note_id)?;
+        let _lock = store_io::lock(&self.lock_path())?;
+        let mut data = self.load()?;
+        let mut changed = false;
+        let key = recording_key(recording_id);
+        if data.waiting.as_ref().is_some_and(|w| w.note_id == key) {
+            data.waiting = None;
+            changed = true;
+        }
+        let pending = data
+            .pending_recordings
+            .remove(recording_id)
+            .unwrap_or_default();
+        let mut linked = Vec::new();
+        for capture_id in pending {
+            changed = true;
+            if !valid_capture_id(&capture_id) || data.links.contains_key(&capture_id) {
+                continue;
+            }
+            if data.links.len() >= MAX_LINKS {
+                return Err(io::Error::other("NOTE_PICTURES_FULL"));
+            }
+            data.links
+                .insert(capture_id.clone(), Value::String(note_id.to_owned()));
+            linked.push(capture_id);
+        }
+        if changed {
+            self.save(&data)?;
+        }
+        Ok(linked)
+    }
+
+    pub fn discard_recording(&self, recording_id: &str) -> io::Result<usize> {
+        validate_recording_id(recording_id)?;
+        let _lock = store_io::lock(&self.lock_path())?;
+        let mut data = self.load()?;
+        let mut changed = false;
+        let key = recording_key(recording_id);
+        if data.waiting.as_ref().is_some_and(|w| w.note_id == key) {
+            data.waiting = None;
+            changed = true;
+        }
+        let removed = data
+            .pending_recordings
+            .remove(recording_id)
+            .map_or(0, |ids| ids.len());
+        if removed > 0 {
+            changed = true;
+        }
+        if changed {
+            self.save(&data)?;
+        }
+        Ok(removed)
     }
 
     pub fn link(&self, capture_id: &str, note_id: &str) -> io::Result<Option<String>> {

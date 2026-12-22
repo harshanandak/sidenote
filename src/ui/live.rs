@@ -674,6 +674,15 @@ impl Live {
         }) || !self.known.contains(id) && self.meeting_id().as_deref() == Some(id)
     }
 
+    #[cfg(test)]
+    pub(in crate::ui) fn new_for_test_with_session(
+        session: sidenote::core::meeting_parts::Meeting,
+    ) -> Self {
+        let mut live = Self::new(Phase::Recording, HashSet::new());
+        live.session = Some(session);
+        live
+    }
+
     pub fn scene_pending(mut self, id: &str) -> Self {
         self.folder = Some(PathBuf::from(id));
         self
@@ -979,6 +988,14 @@ impl State {
             .as_ref()
             .is_some_and(|live| ids.iter().any(|id| live.matches_delete_id(id)))
         {
+            if let Some(session_id) = self
+                .live
+                .as_ref()
+                .and_then(|live| live.session.as_ref())
+                .map(|session| session.id.clone())
+            {
+                self.discard_recording_pictures(session_id);
+            }
             self.live = None;
             self.live_open = false;
             self.live_notes = TextEdit::default();
@@ -1460,6 +1477,17 @@ impl State {
                 .live
                 .as_mut()
                 .map_or(0, |live| std::mem::take(&mut live.notes_response_time));
+            if let Some(session_id) = self
+                .live
+                .as_ref()
+                .and_then(|live| live.session.as_ref())
+                .map(|session| session.id.clone())
+            {
+                self.commit_recording_pictures(
+                    session_id,
+                    sidenote::core::note_catalog::meeting_id(&id),
+                );
+            }
             self.live = None;
             self.live_open = false;
             // Opening a meeting needs the UI's scroll handle, so `poll` finishes the job.

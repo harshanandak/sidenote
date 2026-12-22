@@ -311,3 +311,81 @@ fn concurrent_handles_preserve_every_link() {
         }
     }
 }
+
+#[test]
+fn recording_presses_survive_restart_and_commit_or_discard_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(&dir);
+
+    s.begin_recording("100-1", 10_000).unwrap();
+    assert_eq!(
+        s.arrive(&[capture("pic-1", 10_100, "part 1")]).unwrap(),
+        ArriveOutcome::Recorded {
+            capture_id: "pic-1".to_owned(),
+            recording_id: "100-1".to_owned(),
+        }
+    );
+    assert_eq!(s.note_of("pic-1").unwrap(), None);
+
+    s.begin_recording("100-1", 20_000).unwrap();
+    assert_eq!(
+        s.arrive(&[
+            capture("pic-1", 20_050, "already"),
+            capture("pic-2", 20_200, "part 2")
+        ])
+        .unwrap(),
+        ArriveOutcome::Recorded {
+            capture_id: "pic-2".to_owned(),
+            recording_id: "100-1".to_owned(),
+        }
+    );
+
+    let reopened = NotePicturesStore::new(dir.path().to_path_buf());
+    assert_eq!(
+        reopened.load().unwrap().pending_captures_of("100-1"),
+        &["pic-1".to_owned(), "pic-2".to_owned()]
+    );
+    let committed = reopened.commit_recording("100-1", "meeting:100-1").unwrap();
+    assert_eq!(committed, vec!["pic-1", "pic-2"]);
+    assert_eq!(
+        reopened.note_of("pic-1").unwrap().as_deref(),
+        Some("meeting:100-1")
+    );
+    assert_eq!(
+        reopened.note_of("pic-2").unwrap().as_deref(),
+        Some("meeting:100-1")
+    );
+
+    reopened.begin_recording("200-1", 30_000).unwrap();
+    reopened
+        .arrive(&[capture("pic-3", 30_100, "discarded")])
+        .unwrap();
+    reopened.begin_recording("200-1", 31_000).unwrap();
+    assert_eq!(reopened.discard_recording("200-1").unwrap(), 1);
+    assert_eq!(reopened.note_of("pic-3").unwrap(), None);
+    assert_eq!(reopened.load().unwrap().waiting(), None);
+}
+
+#[test]
+fn older_store_file_without_pending_recordings_loads_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(&dir);
+    let path = s.path();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let raw = json!({
+        "futureFlag": 7,
+        "links": { "old-cap": "meeting:1" }
+    });
+    fs::write(&path, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
+
+    let loaded = s.load().unwrap();
+    assert_eq!(loaded.note_of("old-cap"), Some("meeting:1"));
+    assert!(loaded.pending_captures_of("any").is_empty());
+
+    s.begin_recording("rec-1", 500).unwrap();
+    s.discard_recording("rec-1").unwrap();
+    let after: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(after["futureFlag"], json!(7));
+    assert_eq!(after["links"]["old-cap"], json!("meeting:1"));
+    assert!(after.get("pending_recordings").is_none());
+}
