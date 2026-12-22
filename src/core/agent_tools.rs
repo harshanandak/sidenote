@@ -989,29 +989,64 @@ fn person_card(
     catalog: &Catalog,
     authorized: Option<&Authorized>,
     name: &str,
+    teams: &Teams,
+    affiliations: &people::Affiliations,
 ) -> ToolResult<Value> {
-    let key = people::key(name);
+    let raw_key = people::key(name);
+    let canonical = affiliations.owner_name(name, teams);
+    let canonical_key = people::key(&canonical);
+    let allows_key = |key: &str| authorized.is_none_or(|auth| auth.people.contains(key));
+    let (card_name, key) = if allows_key(&canonical_key) {
+        (canonical.as_str(), canonical_key.clone())
+    } else {
+        (name, raw_key.clone())
+    };
     let companies = companies::Companies::load(&state_dir()).unwrap_or_default();
-    let link = companies.catalog.people.get(&key);
     let orgs = read(orgs::OrgsSnapshot::load(&state_dir()))?;
-    let organization = link
-        .and_then(|link| link.company_id.as_ref())
-        .map(|id| orgs.resolve_org_id(id))
+    let organization = affiliations
+        .resolve_by_name(&canonical, teams, |k| {
+            if !allows_key(k) {
+                return None;
+            }
+            let link = companies.catalog.people.get(k)?;
+            (link.explicitly_unlinked || link.company_id.is_some()).then(|| {
+                link.company_id
+                    .as_deref()
+                    .filter(|_| !link.explicitly_unlinked)
+                    .map(|id| orgs.resolve_org_id(id))
+            })
+        })
+        .flatten()
         .filter(|(_, conflict)| !conflict)
         .and_then(|(id, _)| orgs.orgs.get(&id))
         .map(|org| org.data.name.clone());
-    let email = link.and_then(|link| link.email.clone());
+    let email = affiliations
+        .resolve_by_name(&canonical, teams, |k| {
+            if !allows_key(k) {
+                return None;
+            }
+            let link = companies.catalog.people.get(k)?;
+            let email = link
+                .email
+                .as_deref()
+                .map(str::trim)
+                .filter(|email| !email.is_empty())
+                .map(str::to_owned);
+            (k == canonical_key || email.is_some()).then_some(email)
+        })
+        .flatten();
     let mut meetings = Vec::new();
     for meeting in &catalog.meetings {
         if authorized.is_some_and(|auth| !auth.meeting(&meeting.id)) {
             continue;
         }
-        if meeting
-            .summary
-            .people
-            .iter()
-            .any(|person| people::key(person) == key)
-        {
+        if meeting.summary.people.iter().any(|person| {
+            let person_key = people::key(person);
+            person_key == key
+                || (allows_key(&raw_key)
+                    && allows_key(&person_key)
+                    && people::key(&affiliations.owner_name(person, teams)) == canonical_key)
+        }) {
             meetings.push(json!({"id": meeting.id, "title": meeting.title,
                 "date": meeting.started.map(|d| d.to_rfc3339()),
                 "citation": format!("[[{}]]", meeting.id)}));
@@ -1025,7 +1060,7 @@ fn person_card(
     let count = meetings.len();
     meetings.truncate(5);
     Ok(
-        json!({"kind": "person", "id": key, "name": name, "organization": organization,
+        json!({"kind": "person", "id": key, "name": card_name, "organization": organization,
         "email": email, "counts": {"meetings": count}, "recentMeetings": meetings}),
     )
 }
@@ -1207,16 +1242,33 @@ fn card_data(
             meeting_card(catalog, m)
         }
         "person" => {
-            feature_on(Feature::People, "Settings > Experimental features")?;
-            let name = people_index(catalog, authorized)
-                .into_iter()
+            let config = Config::load_in(&state_dir())
+                .map_err(|e| ToolError::new(format!("Could not read feature settings: {e}")))?;
+            if !config.features.enabled(Feature::People) {
+                return Err(ToolError::new(format!(
+                    "{} is off. Turn it on in Settings > Experimental features.",
+                    Feature::People.name()
+                )));
+            }
+            let teams = read(TaskStore::default().load_teams())?;
+            let affiliations = people::Affiliations::load(&config);
+            let indexed = people_index(catalog, authorized);
+            let name = indexed
+                .iter()
                 .find(|name| people::key(name) == id || *name == id)
+                .or_else(|| {
+                    authorized.is_none().then(|| {
+                        indexed
+                            .iter()
+                            .find(|name| people::key(&affiliations.owner_name(name, &teams)) == id)
+                    })?
+                })
                 .ok_or_else(|| {
                     ToolError::new(
                         "Person not found. Use search with kinds [\"person\"] to obtain an id.",
                     )
                 })?;
-            person_card(catalog, authorized, &name)?
+            person_card(catalog, authorized, name, &teams, &affiliations)?
         }
         "organization" => {
             feature_on(Feature::People, "Settings > Experimental features")?;
@@ -2787,5 +2839,400 @@ mod tests {
             );
             assert!(require_tool_enabled(root, name).is_ok(), "{name}");
         }
+    }
+    struct ScopedState {
+        root: tempfile::TempDir,
+        previous: Option<crate::core::TestScopedPaths>,
+    }
+
+    impl ScopedState {
+        fn new() -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let state = root.path().join("state");
+            let meetings = root.path().join("meetings");
+            let peers = root.path().join("peers");
+            for folder in [&state, &meetings, &peers] {
+                std::fs::create_dir_all(folder).unwrap();
+            }
+            let previous =
+                crate::core::set_test_scoped_paths((Some(state), Some(meetings), Some(peers)));
+            Self { root, previous }
+        }
+    }
+
+    impl Drop for ScopedState {
+        fn drop(&mut self) {
+            crate::core::restore_test_scoped_paths(self.previous.take());
+        }
+    }
+
+    fn write_fixture(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn kb_roster_repo(root: &Path, markdown: &str) -> PathBuf {
+        let repo = root.join("kb-repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new(if cfg!(windows) { "git.exe" } else { "git" })
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "Synthetic"]);
+        git(&["config", "user.email", "fixture@example.invalid"]);
+        std::fs::write(repo.join("people.md"), markdown).unwrap();
+        git(&["add", "people.md"]);
+        git(&["commit", "-qm", "roster"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        repo
+    }
+
+    fn write_kb_config(state: &Path, repo: &Path) {
+        write_fixture(
+            &state.join("config.json"),
+            &json!({
+                "version": 1,
+                "features": {"memory": true, "daily_check": true, "people": true, "projects": true, "tasks": true},
+                "knowledge_base": {
+                    "repo_path": repo.to_string_lossy(),
+                    "revision": "origin/main",
+                    "people_roster_source": "people.md"
+                },
+                "notes": {}
+            })
+            .to_string(),
+        );
+    }
+
+    fn write_meeting(folder: &Path, title: &str, people: &[&str]) {
+        std::fs::create_dir_all(folder).unwrap();
+        write_fixture(
+            &folder.join("manifest.json"),
+            r#"{"status":"complete","created_at_ms":1767225600000,"ended_at_ms":1767229200000}"#,
+        );
+        write_fixture(
+            &folder.join("english-summary.json"),
+            &json!({"title":title,"people":people,"context":[],"topics":[],"todo":[]}).to_string(),
+        );
+        write_fixture(&folder.join("english-transcript.md"), "");
+        write_fixture(&folder.join("notes.md"), "Synthetic typed notes\n");
+    }
+
+    #[test]
+    fn person_card_resolves_kb_alias_company_email_and_meetings() {
+        let scoped = ScopedState::new();
+        let state = state_dir();
+        let meetings = meetings_dir();
+        let repo = kb_roster_repo(
+            scoped.root.path(),
+            "# Team\n\n| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R, AR |\n| Blake Bell | Designer | AR |\n",
+        );
+        write_kb_config(&state, &repo);
+        write_fixture(&state.join("teams.json"), r#"{"teams":[]}"#);
+        write_meeting(&meetings.join("300-1"), "Planning", &["Avery Reed"]);
+        write_meeting(&meetings.join("400-1"), "Design sync", &["Avery R"]);
+        write_meeting(&meetings.join("500-1"), "Ambiguous sync", &["AR"]);
+        TaskStore::new(state.clone())
+            .update_org("org-1", |org| {
+                org.name = "Acme".into();
+            })
+            .unwrap();
+        TaskStore::new(state.clone())
+            .update_org("org-2", |org| {
+                org.name = "Beta".into();
+            })
+            .unwrap();
+        let companies_path = state.join("companies.json");
+        write_fixture(
+            &companies_path,
+            &json!({
+                "catalog": {
+                    "records": {
+                        "org-1": {"id":"org-1","name":"Acme","domain":null,"aliases":[],"notes":""},
+                        "org-2": {"id":"org-2","name":"Beta","domain":null,"aliases":[],"notes":""}
+                    },
+                    "people": {
+                        people::key("Avery R"): {"company_id":"org-1","email":"avery@acme.example"},
+                        people::key("AR"): {"company_id":"org-2","email":"ar@beta.example"}
+                    },
+                    "migrated": true
+                },
+                "undo": null
+            })
+            .to_string(),
+        );
+        let before_bytes = std::fs::read(&companies_path).unwrap();
+
+        let avery = call(
+            "card",
+            json!({"kind":"person","id":people::key("Avery Reed")}),
+        )
+        .unwrap();
+        let card = &avery["data"];
+        assert_eq!(card["id"], "avery reed", "{avery}");
+        assert_eq!(card["name"], "Avery Reed", "{avery}");
+        assert_eq!(card["organization"], "Acme", "{avery}");
+        assert_eq!(card["email"], "avery@acme.example", "{avery}");
+        assert_eq!(card["counts"]["meetings"], 2, "{avery}");
+
+        let alias = call("card", json!({"kind":"person","id":people::key("Avery R")})).unwrap();
+        let alias_card = &alias["data"];
+        assert_eq!(alias_card["id"], "avery reed", "{alias}");
+        assert_eq!(alias_card["name"], "Avery Reed", "{alias}");
+        assert_eq!(alias_card["organization"], "Acme", "{alias}");
+        assert_eq!(alias_card["email"], "avery@acme.example", "{alias}");
+        assert_eq!(alias_card["counts"]["meetings"], 2, "{alias}");
+
+        let ambiguous = call("card", json!({"kind":"person","id":people::key("AR")})).unwrap();
+        let amb_card = &ambiguous["data"];
+        assert_eq!(amb_card["id"], "ar", "{ambiguous}");
+        assert_eq!(amb_card["name"], "AR", "{ambiguous}");
+        assert_eq!(amb_card["organization"], "Beta", "{ambiguous}");
+        assert_eq!(amb_card["email"], "ar@beta.example", "{ambiguous}");
+        assert_eq!(amb_card["counts"]["meetings"], 1, "{ambiguous}");
+
+        assert_eq!(std::fs::read(&companies_path).unwrap(), before_bytes);
+    }
+
+    #[test]
+    fn person_card_respects_unlink_and_conflicting_alias_values() {
+        let scoped = ScopedState::new();
+        let state = state_dir();
+        let meetings = meetings_dir();
+        let repo = kb_roster_repo(
+            scoped.root.path(),
+            "# Team\n\n| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R, Av R |\n| Casey Morgan | Product | Casey M |\n| Dana Park | Ops | Dana P |\n",
+        );
+        write_kb_config(&state, &repo);
+        write_fixture(&state.join("teams.json"), r#"{"teams":[]}"#);
+        write_meeting(&meetings.join("300-1"), "Planning", &["Avery Reed"]);
+        write_meeting(&meetings.join("400-1"), "Review", &["Casey Morgan"]);
+        write_meeting(&meetings.join("500-1"), "Ops sync", &["Dana Park"]);
+        TaskStore::new(state.clone())
+            .update_org("org-1", |org| {
+                org.name = "Acme".into();
+            })
+            .unwrap();
+        TaskStore::new(state.clone())
+            .update_org("org-2", |org| {
+                org.name = "Beta".into();
+            })
+            .unwrap();
+        write_fixture(
+            &state.join("companies.json"),
+            &json!({
+                "catalog": {
+                    "records": {
+                        "org-1": {"id":"org-1","name":"Acme","domain":null,"aliases":[],"notes":""},
+                        "org-2": {"id":"org-2","name":"Beta","domain":null,"aliases":[],"notes":""}
+                    },
+                    "people": {
+                        people::key("Avery R"): {"company_id":"org-1","email":"avery1@acme.example"},
+                        people::key("Av R"): {"company_id":"org-2","email":"avery2@beta.example"},
+                        people::key("Casey Morgan"): {"company_id":null,"explicitly_unlinked":true,"email":null},
+                        people::key("Casey M"): {"company_id":"org-1","email":"casey@acme.example"},
+                        people::key("Dana P"): {"company_id":"org-1","email":"dana@acme.example"}
+                    },
+                    "migrated": true
+                },
+                "undo": null
+            })
+            .to_string(),
+        );
+
+        let dana = call(
+            "card",
+            json!({"kind":"person","id":people::key("Dana Park")}),
+        )
+        .unwrap();
+        assert_eq!(dana["data"]["organization"], "Acme", "{dana}");
+        assert_eq!(dana["data"]["email"], "dana@acme.example", "{dana}");
+
+        let avery = call(
+            "card",
+            json!({"kind":"person","id":people::key("Avery Reed")}),
+        )
+        .unwrap();
+        let card = &avery["data"];
+        assert!(card["organization"].is_null(), "{avery}");
+        assert!(card["email"].is_null(), "{avery}");
+        assert_eq!(card["counts"]["meetings"], 1, "{avery}");
+
+        let casey = call(
+            "card",
+            json!({"kind":"person","id":people::key("Casey Morgan")}),
+        )
+        .unwrap();
+        let card = &casey["data"];
+        assert!(card["organization"].is_null(), "{casey}");
+        assert!(card["email"].is_null(), "{casey}");
+        assert_eq!(card["counts"]["meetings"], 1, "{casey}");
+    }
+
+    #[test]
+    fn person_card_prefers_local_teams_alias_over_kb_alias() {
+        let scoped = ScopedState::new();
+        let state = state_dir();
+        let meetings = meetings_dir();
+        let repo = kb_roster_repo(
+            scoped.root.path(),
+            "# Team\n\n| Person | Role | Aliases |\n|---|---|---|\n| Sam King | Engineer | Sam K |\n",
+        );
+        write_kb_config(&state, &repo);
+        write_fixture(
+            &state.join("teams.json"),
+            r#"{"teams":[{"name":"Core","members":["Sam Knight"],"aliases":{"Sam K":"Sam Knight"}}]}"#,
+        );
+        write_meeting(&meetings.join("300-1"), "Alpha", &["Sam Knight"]);
+        write_meeting(&meetings.join("400-1"), "Beta", &["Sam K"]);
+        write_meeting(&meetings.join("500-1"), "Gamma", &["Sam King"]);
+
+        let knight = call(
+            "card",
+            json!({"kind":"person","id":people::key("Sam Knight")}),
+        )
+        .unwrap();
+        assert_eq!(knight["data"]["counts"]["meetings"], 2, "{knight}");
+
+        let king = call(
+            "card",
+            json!({"kind":"person","id":people::key("Sam King")}),
+        )
+        .unwrap();
+        assert_eq!(king["data"]["counts"]["meetings"], 1, "{king}");
+    }
+    #[test]
+    fn person_card_round_trips_returned_canonical_id_when_only_alias_is_indexed() {
+        let scoped = ScopedState::new();
+        let state = state_dir();
+        let meetings = meetings_dir();
+        let repo = kb_roster_repo(
+            scoped.root.path(),
+            "# Team\n\n| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R |\n",
+        );
+        write_kb_config(&state, &repo);
+        write_fixture(&state.join("teams.json"), r#"{"teams":[]}"#);
+        write_meeting(&meetings.join("300-1"), "Planning", &["Avery R"]);
+        TaskStore::new(state.clone())
+            .update_org("org-1", |org| {
+                org.name = "Acme".into();
+            })
+            .unwrap();
+        write_fixture(
+            &state.join("companies.json"),
+            &json!({
+                "catalog": {
+                    "records": {
+                        "org-1": {"id":"org-1","name":"Acme","domain":null,"aliases":[],"notes":""}
+                    },
+                    "people": {
+                        people::key("Avery R"): {"company_id":"org-1","email":"avery@acme.example"}
+                    },
+                    "migrated": true
+                },
+                "undo": null
+            })
+            .to_string(),
+        );
+
+        let by_alias = call("card", json!({"kind":"person","id":people::key("Avery R")})).unwrap();
+        let returned_id = by_alias["data"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(returned_id, "avery reed", "{by_alias}");
+        assert_eq!(by_alias["data"]["name"], "Avery Reed", "{by_alias}");
+        assert_eq!(by_alias["data"]["organization"], "Acme", "{by_alias}");
+        assert_eq!(
+            by_alias["data"]["email"], "avery@acme.example",
+            "{by_alias}"
+        );
+
+        let by_returned_id = call("card", json!({"kind":"person","id":returned_id})).unwrap();
+        assert_eq!(by_returned_id["data"], by_alias["data"]);
+    }
+
+    #[test]
+    fn person_card_scoped_hides_out_of_scope_canonical_and_merges_when_both_in_scope() {
+        let scoped = ScopedState::new();
+        let state = state_dir();
+        let meetings = meetings_dir();
+        let repo = kb_roster_repo(
+            scoped.root.path(),
+            "# Team\n\n| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R |\n",
+        );
+        write_kb_config(&state, &repo);
+        write_fixture(&state.join("teams.json"), r#"{"teams":[]}"#);
+        write_meeting(&meetings.join("300-1"), "Alias only", &["Avery R"]);
+        write_meeting(&meetings.join("400-1"), "Canonical only", &["Avery Reed"]);
+        write_meeting(
+            &meetings.join("500-1"),
+            "Both names",
+            &["Avery Reed", "Avery R"],
+        );
+        TaskStore::new(state.clone())
+            .update_org("org-1", |org| {
+                org.name = "Acme".into();
+            })
+            .unwrap();
+        write_fixture(
+            &state.join("companies.json"),
+            &json!({
+                "catalog": {
+                    "records": {
+                        "org-1": {"id":"org-1","name":"Acme","domain":null,"aliases":[],"notes":""}
+                    },
+                    "people": {
+                        people::key("Avery Reed"): {"company_id":"org-1","email":"reed@acme.example"}
+                    },
+                    "migrated": true
+                },
+                "undo": null
+            })
+            .to_string(),
+        );
+
+        let limited = Access::scoped(ToolScope::Meeting("300-1".into()));
+        let hidden =
+            call_with_access("card", json!({"kind":"person","id":"avery r"}), &limited).unwrap();
+        assert_eq!(hidden["data"]["id"], "avery r", "{hidden}");
+        assert_eq!(hidden["data"]["name"], "Avery R", "{hidden}");
+        assert!(hidden["data"]["organization"].is_null(), "{hidden}");
+        assert!(hidden["data"]["email"].is_null(), "{hidden}");
+        assert_eq!(hidden["data"]["counts"]["meetings"], 1, "{hidden}");
+        let again = call_with_access(
+            "card",
+            json!({"kind":"person","id":hidden["data"]["id"]}),
+            &limited,
+        )
+        .unwrap();
+        assert_eq!(again["data"], hidden["data"]);
+        assert!(
+            call_with_access("card", json!({"kind":"person","id":"avery reed"}), &limited,)
+                .is_err()
+        );
+
+        let both = Access::scoped(ToolScope::Meeting("500-1".into()));
+        let merged =
+            call_with_access("card", json!({"kind":"person","id":"avery r"}), &both).unwrap();
+        assert_eq!(merged["data"]["id"], "avery reed", "{merged}");
+        assert_eq!(merged["data"]["name"], "Avery Reed", "{merged}");
+        assert_eq!(merged["data"]["organization"], "Acme", "{merged}");
+        assert_eq!(merged["data"]["email"], "reed@acme.example", "{merged}");
+        assert_eq!(merged["data"]["counts"]["meetings"], 1, "{merged}");
+        let merged_again = call_with_access(
+            "card",
+            json!({"kind":"person","id":merged["data"]["id"]}),
+            &both,
+        )
+        .unwrap();
+        assert_eq!(merged_again["data"], merged["data"]);
     }
 }

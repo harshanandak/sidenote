@@ -13,7 +13,6 @@ const ALL_W: f32 = 48.0;
 const ROW_H: f32 = 40.0;
 const HEADER_H: f32 = 34.0;
 const TOP_NOTES: usize = 8;
-const COMPACT_AT: f32 = 700.0;
 const MIX_BASE: f32 = 0.15;
 const MIX_SPREAD: f32 = 0.30;
 const GROUP_ROWS: usize = 6;
@@ -688,14 +687,7 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
     let data = data(m, &s.meetings);
     if data.is_empty() {
         return if layout::pending_only(m.tab) {
-            deck::body(
-                s,
-                Lay {
-                    compact: width < COMPACT_AT,
-                },
-                width,
-                p,
-            )
+            deck::body(s, width, p)
         } else {
             record_list(s, width, p)
         };
@@ -1229,7 +1221,10 @@ mod tests {
         assert_eq!(rt.state.memory.kind, Some(RecordType::Decision));
         assert_eq!(rt.state.memory.meeting.as_deref(), Some("note-b"));
         press(&mut rt, "memory-layout-Deck");
-        press(&mut rt, "memory-view-All");
+        rt.update(|s, _| s.set_memory_view(Tab::All));
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
         assert_eq!(rt.state.memory.layout(), layout::EffectiveLayout::Deck);
         assert!(rt.find("mprop-p-b1").is_some());
         assert!(rt.find("mrow-r-b").is_none());
@@ -1260,7 +1255,7 @@ mod tests {
     fn arrows_from_filters_and_search_move_focus_to_the_matrix() {
         let root = tempfile::tempdir().unwrap();
         let mut rt = render(page_state(root.path()), 1320.0);
-        for start in ["memory-view-All", "mem-search"] {
+        for start in ["memory-view-Pending", "mem-search"] {
             rt.update(|s, tx| {
                 s.memory.layout_choice = layout::LayoutChoice::Matrix;
                 s.memory.kind = None;
