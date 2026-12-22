@@ -1182,8 +1182,9 @@ mod tests {
                 }),
                 "no placeholder sentence in the note body"
             );
+            assert!(rt.find("ask-scope").is_none());
             assert_eq!(
-                element(&rt, "ask-scope").text.as_deref(),
+                element(&rt, "ask-options").description.as_deref(),
                 Some("This meeting")
             );
             assert!(rt.state.ask_current_live());

@@ -584,13 +584,6 @@ fn idle_cpu_motion_gate_main_scenes() {
                 "the Ask card springs its fill in on focus, by design",
             )
             .max(1),
-            AllowRow::new(
-                "jerk",
-                "ask-more-prompts",
-                "ask-type",
-                "the prompt chip row slides as typing begins, by design",
-            )
-            .max(1),
         ],
     );
 }

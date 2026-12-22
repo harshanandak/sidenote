@@ -180,53 +180,6 @@ pub(super) fn menu_row_base(
     super::kit::menu::menu_item(name, detail, icon, shortcut, false, p)
 }
 
-#[derive(Clone, Copy)]
-pub enum HelpHint {
-    Model,
-}
-
-impl HelpHint {
-    pub fn build(self, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
-        let (key, topic, explanation) = match self {
-            Self::Model => (
-                "help-hint-model",
-                "the Ask model",
-                "Choose the model for your next question.",
-            ),
-        };
-        let surface = roles::META
-            .line(explanation, p.faint)
-            .key(format!("{key}-tip"))
-            .px(8.0)
-            .py(4.0)
-            .radius(8.0)
-            .fill(p.raised)
-            .border(1.0, p.line)
-            .inert()
-            .group_opacity(0.0, 1.0);
-        layer.push(rune_kit::popover::anchored(
-            k,
-            row().hover_group_shared(key).child(surface),
-            key,
-            rune_kit::Placement::Top,
-            4.0,
-        ));
-        pressable(row().items_center().justify_center().child(icons::draw(
-            &icons::INFO,
-            13.0,
-            p.faint,
-        )))
-        .key(key)
-        .label(format!("About {topic}"))
-        .description(explanation)
-        .size(24.0, 24.0)
-        .min_w(24.0)
-        .radius(8.0)
-        .hover_group_shared(key)
-        .on_press(move |_: &mut State, tx: &mut rune::Tx| tx.focus(key, true))
-    }
-}
-
 /// Disabled push controls retain their role but never take pointer or keyboard input.
 pub trait ButtonDisabled {
     fn button_disabled(self, disabled: bool) -> Self;

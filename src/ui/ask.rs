@@ -1394,10 +1394,9 @@ fn options_provider(s: &State) -> &'static str {
         .unwrap_or("auto")
 }
 
-fn options_button(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
+fn options_button(s: &State, p: Palette) -> El {
     let scope = scope_text(s);
     let model = picker_label(s);
-    let hint = super::widgets::HelpHint::Model.build(k, p, layer);
     let toggle = |s: &mut State, tx: &mut Tx| {
         let settings = &mut s.ask_settings;
         settings.scope_open = !settings.scope_open;
@@ -1429,12 +1428,6 @@ fn options_button(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     .tab_always(true)
     .expanded(s.ask_settings.scope_open)
     .focus_ring(1.0, 0.0, p.line)
-    .hover_group_shared("help-hint-model")
-    .child(
-        hint.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .inert()
-            .dim(0.0),
-    )
     .on_press(toggle)
     .on_key(move |s, event, tx| {
         if event.key != Key::Enter || event.mods != rune::Mods::default() {
@@ -2457,7 +2450,7 @@ fn overlay_at(
         .children(lead)
         .child(input)
         .children(show_mic.then(|| microphone(p)))
-        .child(options_button(s, k, p, layer))
+        .child(options_button(s, p))
         .child(action(s, p, pending, empty));
     let pill = pill
         .fill(p.card)

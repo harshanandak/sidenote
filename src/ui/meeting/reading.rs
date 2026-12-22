@@ -4731,8 +4731,8 @@ mod tests {
         rt.update(|s, tx| s.ask_open = ask::focus_open(s, tx));
         rt.settle_all();
         rt.frame(0.0);
-        assert!(rt.state.ask_open && element(&rt, "ask-chip-row").visible[3] > 0.0);
-        assert_ask_below_transcript(&rt, "ask-chip-row");
+        assert!(rt.state.ask_open && rt.find("ask-chip-row").is_none());
+        assert_ask_below_transcript(&rt, "ask-pill");
 
         let [x, y, w, h] = element(&rt, "meeting-transcript-surface").rect;
         for key in ["transcript-toolbar", "back-to-summary"] {
