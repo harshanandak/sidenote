@@ -8603,7 +8603,10 @@ fn meeting_header_matches_design_spacing() {
     if in_parent("meeting_header_matches_design_spacing") {
         return;
     }
-    let rt = page_with_every_meta_item(DEFAULT_SIZE);
+    let mut rt = page_with_every_meta_item(DEFAULT_SIZE);
+    rt.update(|s, _| s.meeting_ui.side_panel_open = true);
+    rt.settle_all();
+    rt.frame(0.0);
     let rect = |key: &str| rect_of(&rt, key);
     let date = rect("meeting-date");
     let project = rect(&format!("meeting-project-{MEETING}"));

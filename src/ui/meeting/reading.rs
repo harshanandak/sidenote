@@ -3420,7 +3420,9 @@ mod tests {
                 press_visible(&mut rt, &format!("meeting-{id}"));
                 if wide {
                     press_visible(&mut rt, "notes-inspector-open");
-                    press_visible(&mut rt, "meeting-side-panel-toggle");
+                    if !dark {
+                        press_visible(&mut rt, "meeting-side-panel-toggle");
+                    }
                 }
                 header_sections(&mut rt, wide);
                 header_wheel(&mut rt, rail, -10_000.0);
