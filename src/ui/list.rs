@@ -305,12 +305,53 @@ fn row_project(s: &State, id: &str, p: Palette) -> Option<El> {
     )
 }
 
+const DAY_COL_W: f32 = 76.0;
+const TIME_COL_W: f32 = 44.0;
+const PEOPLE_COL_W: f32 = 64.0;
+const PROJECT_COL_W: f32 = 104.0;
+const ACTION_COL_W: f32 = 180.0;
+const MIN_TITLE_W: f32 = 180.0;
+const INLINE_META_MIN_LIST_W: f32 = 2.0 * crate::ui::kit::tokens::Size::PAGE_GUTTER
+    + DAY_COL_W
+    + crate::ui::kit::tokens::Space::X8
+    + 2.0 * crate::ui::kit::tokens::Space::X10
+    + MIN_TITLE_W
+    + ACTION_COL_W
+    + TIME_COL_W
+    + PEOPLE_COL_W
+    + PROJECT_COL_W
+    + crate::ui::kit::tokens::Size::ICON_BUTTON
+    + 5.0 * crate::ui::kit::tokens::Space::X12;
+
+/// Whether the list pane is wide enough for inline people and project columns beside
+/// the title, action, time and More button without squeezing the title.
+/// Measures `notes-split` minus the inspector panel when open so the decision cannot
+/// oscillate between frames.
+fn stack_row_meta(narrow: bool, wide: bool, inspector_open: bool) -> bool {
+    if narrow {
+        return true;
+    }
+    let split_width = rune::memo::layout_with("notes-split", |rect| rect[2]).unwrap_or_else(|| {
+        if wide {
+            crate::ui::widgets::WIDE_WIDTH
+        } else {
+            0.0
+        }
+    });
+    let list_width = if inspector_open {
+        (split_width - super::widgets::PANE_WIDTH).max(0.0)
+    } else {
+        split_width
+    };
+    list_width < INLINE_META_MIN_LIST_W
+}
+
 fn home_row(
     s: &State,
     k: &Kit,
     item: &ListItem,
     position: usize,
-    (narrow, wide): (bool, bool),
+    (narrow, wide, stack_meta): (bool, bool, bool),
     p: Palette,
     layer: &mut Vec<El>,
 ) -> El {
@@ -390,7 +431,7 @@ fn home_row(
     if let Some(device) = device {
         text_col = text_col.child(roles::META.line(device, p.soft));
     }
-    if narrow {
+    if stack_meta {
         if people.is_some() || project.is_some() {
             let mut meta_row = row().items_center().gap(Space::X8).flex_wrap().mt(2.0);
             if let Some(ppl) = people {
@@ -496,21 +537,21 @@ fn home_row(
         if let Some(button) = action {
             top = top.child(button);
         }
-        let people_slot = row().w(64.0).justify_start();
-        let people_slot = match people {
-            Some(ppl) => people_slot.child(ppl),
-            None => people_slot,
-        };
-        let project_slot = row().w(104.0).justify_start().min_w(0.0);
-        let project_slot = match project {
-            Some(pj) => project_slot.child(pj),
-            None => project_slot,
-        };
-        top = top
-            .child(row().w(44.0).justify_end().child(time))
-            .child(people_slot)
-            .child(project_slot)
-            .child(more);
+        top = top.child(row().w(TIME_COL_W).justify_end().child(time));
+        if !stack_meta {
+            let people_slot = row().w(PEOPLE_COL_W).justify_start();
+            let people_slot = match people {
+                Some(ppl) => people_slot.child(ppl),
+                None => people_slot,
+            };
+            let project_slot = row().w(PROJECT_COL_W).justify_start().min_w(0.0);
+            let project_slot = match project {
+                Some(pj) => project_slot.child(pj),
+                None => project_slot,
+            };
+            top = top.child(people_slot).child(project_slot);
+        }
+        top = top.child(more);
     }
     let hover_id = m.id.clone();
     let mut r = col()
@@ -711,6 +752,7 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     let today = chrono::Local::now().date_naive();
     let wide = inspector::wide();
     let detail = wide.then(|| inspector::view(s, p)).flatten();
+    let stack_meta = stack_row_meta(narrow, wide, detail.is_some());
     let title = row()
         .key("meetings-title-row")
         .w_full()
@@ -748,7 +790,7 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     if total == 0 {
         list_col = list_col.child(list_empty_state(s, p));
     } else {
-        let version = (meetings_version(s, narrow, p), wide);
+        let version = (meetings_version(s, narrow, p), wide, stack_meta);
         let kit = k.clone();
         list_col = list_col.child(
             col()
@@ -780,18 +822,25 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                             col()
                                 .key(format!("day-{key}"))
                                 // Wide enough for "Wednesday" at the group heading size.
-                                .w(76.0)
+                                .w(DAY_COL_W)
                                 .pt(10.0)
                                 .child(roles::GROUP.wrap(day, p.ink))
                                 .children(
                                     (!date.is_empty()).then(|| roles::META.line(date, p.faint)),
                                 )
                         } else {
-                            el().w(76.0)
+                            el().w(DAY_COL_W)
                         };
                         let mut scratch = Vec::new();
-                        let body =
-                            home_row(s, &kit, item, position, (narrow, wide), p, &mut scratch);
+                        let body = home_row(
+                            s,
+                            &kit,
+                            item,
+                            position,
+                            (narrow, wide, stack_meta),
+                            p,
+                            &mut scratch,
+                        );
                         row()
                             .w_full()
                             .items_start()
@@ -1547,6 +1596,91 @@ mod tests {
                 assert!(
                     focused(&rt),
                     "focus kept from {from} to {to} (action {with_action})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn row_stacks_metadata_when_inspector_narrows_the_list() {
+        for with_meta in [true, false] {
+            crate::test_paths::isolate();
+            let mut meeting = fixture();
+            if with_meta {
+                meeting.summary.people = vec!["Ada".into(), "Boris".into()];
+            } else {
+                meeting.summary.people.clear();
+            }
+            let id = meeting.id.clone();
+            let title = meeting.title.clone();
+            let mut state = home_state(vec![meeting]);
+            state.sidebar_open.set(false);
+            state.sidebar_sized.set(true);
+            state.ai_notes.found = vec![(core::notes::Helper::Claude, true)];
+            state.ai_notes.jobs.insert(
+                id.clone(),
+                serde_json::from_str(r#"{"state":"no_helper"}"#).unwrap(),
+            );
+            if with_meta {
+                state.config.features.projects = true;
+                state.areas.meeting_projects.insert(
+                    id.clone(),
+                    super::super::project::MeetingProject {
+                        name: Some("Invented Atlas".into()),
+                        confirmed: true,
+                    },
+                );
+            }
+            state.notes_inspector = Some(id.clone());
+
+            let mut rt = render_home(state, 1040.0);
+            rt.settle_all();
+            rt.frame(0.0);
+            let elements = rt.elements();
+            let (title_rect, action_rect) =
+                title_and_action(&elements, &title, "notes-list-action-1793955600000-1");
+            let main_rect = elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some("meeting-1793955600000-1"))
+                .expect("title area")
+                .rect;
+            assert!(
+                main_rect[2] >= MIN_TITLE_W,
+                "title area width {} >= {MIN_TITLE_W} (with_meta={with_meta})",
+                main_rect[2]
+            );
+            assert!(
+                action_rect[0] >= main_rect[0] + main_rect[2],
+                "action stays inline beside main (with_meta={with_meta})"
+            );
+            if with_meta {
+                let project_rect = elements
+                    .iter()
+                    .find(|e| e.text.as_deref() == Some("Invented Atlas"))
+                    .expect("project text")
+                    .rect;
+                assert!(
+                    project_rect[1] >= title_rect[1] + title_rect[3],
+                    "metadata sits below the title when inspector narrows the list"
+                );
+            }
+
+            // Closing the inspector restores the inline columns.
+            rt.update(|s, _| s.notes_inspector = None);
+            rt.settle_all();
+            rt.frame(0.0);
+            let elements = rt.elements();
+            if with_meta {
+                let (title_rect, _) =
+                    title_and_action(&elements, &title, "notes-list-action-1793955600000-1");
+                let project_rect = elements
+                    .iter()
+                    .find(|e| e.text.as_deref() == Some("Invented Atlas"))
+                    .expect("project text")
+                    .rect;
+                assert!(
+                    project_rect[0] >= title_rect[0] + title_rect[2],
+                    "project returns to its column after closing the inspector"
                 );
             }
         }
