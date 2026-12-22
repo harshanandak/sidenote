@@ -1322,7 +1322,11 @@ impl State {
     }
 
     /// Rebuilds the grouped list from the search box.
-    fn capture_linked_to_existing_meeting(&self, row: &core::note_catalog::NoteRow) -> bool {
+    fn capture_linked_to_meeting_set(
+        &self,
+        row: &core::note_catalog::NoteRow,
+        local_meetings: &std::collections::HashSet<&str>,
+    ) -> bool {
         if self.note_pictures_status().is_some() {
             return false;
         }
@@ -1330,15 +1334,23 @@ impl State {
         else {
             return false;
         };
-        self.meetings.iter().any(|m| {
-            self.meeting_pictures(&m.id)
-                .iter()
-                .any(|c| c.data.id == raw_id)
-        })
+        self.annotations
+            .note_pictures
+            .note_of(raw_id)
+            .and_then(core::note_catalog::parse)
+            .is_some_and(|target| {
+                matches!(target, core::note_catalog::NoteRef::Meeting(mid) if local_meetings.contains(mid))
+            })
     }
 
     pub fn refresh_list(&mut self) {
         self.list_rev += 1;
+        let local_meetings: std::collections::HashSet<&str> = self
+            .meetings
+            .iter()
+            .filter(|m| m.device.is_none())
+            .map(|m| m.id.as_str())
+            .collect();
         let today = chrono::Local::now().date_naive();
         let query = self.search.text.trim().to_string();
         let query_lower = query.to_lowercase();
@@ -1373,7 +1385,7 @@ impl State {
             })
             .collect();
         for (index, row) in self.note_catalog.rows.iter().enumerate() {
-            if self.capture_linked_to_existing_meeting(row) {
+            if self.capture_linked_to_meeting_set(row, &local_meetings) {
                 continue;
             }
             if let Some(pictures) = self.supported_annotation_row(row)
@@ -1668,6 +1680,7 @@ impl State {
         self.notes_inspector = None;
         self.notes_return = None;
         self.selected = Some(id.to_string());
+        self.sync_meeting_step_selection();
         self.probe_annotation_recording();
         self.ask_settings.saved_all = false;
         self.refresh_speaker_suggestions();
@@ -3424,6 +3437,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed |= s.transcribe_tick(tx);
+    changed |= s.move_note_tick(tx);
     if s.toast_slot_free()
         && let Some((message, id, redo)) = s.memory.settle_pending_toast.take()
     {
@@ -4291,7 +4305,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .key("memory-bulk-toast-undo")
                     .on_press(|s: &mut State| s.memory_undo_last()),
             )
-        } else if s.annotations.move_note_has_undo() {
+        } else if s.annotations.move_note.undo.is_some() {
             Some(
                 widgets::action("Undo", on_toast)
                     .key("move-note-toast-undo")

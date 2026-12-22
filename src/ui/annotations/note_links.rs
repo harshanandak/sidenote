@@ -88,15 +88,32 @@ impl State {
         if captures.is_empty() || self.annotations.note_links.wait_blocked {
             return;
         }
+        let seq = self.next_note_pictures_seq();
         let root = self.store.root.clone();
         let sender = self.events_tx.clone();
         let wake = self.waker.clone();
         std::thread::spawn(move || {
             let store = NotePicturesStore::new(root);
-            if let Some(reply) = arrive(&store, &captures) {
-                let _ = sender.send(Event::Annotations(Msg::NoteLinks(reply)));
-                if let Some(w) = wake {
-                    w();
+            match store.arrive(&captures) {
+                Ok(ArriveOutcome::Linked { .. }) => {
+                    let result = store.load().map_err(|_| STORE_ERROR_STATUS.to_owned());
+                    let _ = sender.send(Event::Annotations(Msg::NotePictures { seq, result }));
+                    if let Some(w) = wake {
+                        w();
+                    }
+                }
+                Ok(ArriveOutcome::Ambiguous) => {
+                    let _ = sender.send(Event::Annotations(Msg::NoteLinks(Reply::Ambiguous)));
+                    if let Some(w) = wake {
+                        w();
+                    }
+                }
+                Ok(ArriveOutcome::Idle | ArriveOutcome::Waiting) => {}
+                Err(_) => {
+                    let _ = sender.send(Event::Annotations(Msg::NoteLinks(Reply::Error)));
+                    if let Some(w) = wake {
+                        w();
+                    }
                 }
             }
         });
