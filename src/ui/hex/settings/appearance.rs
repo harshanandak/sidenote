@@ -84,7 +84,9 @@ pub(super) struct AppearanceUi {
     my_dark_base: Option<DarkTheme>,
     my_light_accent: Option<[u8; 3]>,
     my_dark_accent: Option<[u8; 3]>,
-    accent_input: TextEdit,
+    light_accent_input: TextEdit,
+    dark_accent_input: TextEdit,
+    accent_error: bool,
     undo_stack: Vec<Snapshot>,
 }
 
@@ -104,7 +106,6 @@ pub(super) fn load(s: &mut State) {
     s.hex.shell.appearance.loaded = true;
     s.hex.shell.appearance.undo_stack.clear();
     apply_snapshot(s, snap);
-    sync_accent_input(s, false);
 }
 
 fn snapshot(s: &State) -> Snapshot {
@@ -139,6 +140,8 @@ fn apply_snapshot(s: &mut State, snap: Snapshot) {
     ui.my_dark_base = snap.my_dark_base;
     ui.my_light_accent = snap.my_light_accent;
     ui.my_dark_accent = snap.my_dark_accent;
+    ui.accent_error = false;
+    sync_accent_inputs(s);
 }
 
 fn persist_snapshot(s: &State, snap: Snapshot) -> std::io::Result<()> {
@@ -164,14 +167,18 @@ fn current_accent_rgb(s: &State, dark: bool) -> [u8; 3] {
     active.unwrap_or_else(|| base_accent_rgb(dark, s.light_theme, s.dark_theme))
 }
 
-fn sync_accent_input(s: &mut State, dark: bool) {
-    let text = format_hex_accent(current_accent_rgb(s, dark));
-    s.hex.shell.appearance.accent_input = TextEdit::new(&text);
+fn sync_accent_inputs(s: &mut State) {
+    let light_text = format_hex_accent(current_accent_rgb(s, false));
+    let dark_text = format_hex_accent(current_accent_rgb(s, true));
+    let ui = &mut s.hex.shell.appearance;
+    ui.light_accent_input = TextEdit::new(&light_text);
+    ui.dark_accent_input = TextEdit::new(&dark_text);
 }
 
-fn commit_change(s: &mut State, next: Snapshot, dark: bool) -> bool {
+fn commit_change(s: &mut State, next: Snapshot) -> bool {
     let prev = snapshot(s);
     if prev == next {
+        s.hex.shell.appearance.accent_error = false;
         return false;
     }
     let failed = persist_snapshot(s, next).is_err();
@@ -181,7 +188,6 @@ fn commit_change(s: &mut State, next: Snapshot, dark: bool) -> bool {
     }
     s.hex.shell.appearance.undo_stack.push(prev);
     apply_snapshot(s, next);
-    sync_accent_input(s, dark);
     true
 }
 
@@ -197,10 +203,12 @@ pub(super) fn on_key(s: &mut State, e: &KeyEvent, tx: &Tx) -> bool {
 }
 
 fn text_field_focused(s: &State, focused_key: Option<&str>) -> bool {
+    let ui = &s.hex.shell.appearance;
     s.hex.filter.focused
         || s.question.focused
         || s.search.focused
-        || s.hex.shell.appearance.accent_input.focused
+        || ui.light_accent_input.focused
+        || ui.dark_accent_input.focused
         || matches!(focused_key, Some("my-theme-accent-input" | "ask-input"))
 }
 
@@ -215,7 +223,6 @@ pub(super) fn undo(s: &mut State) -> bool {
         return false;
     }
     apply_snapshot(s, prev);
-    sync_accent_input(s, s.theme_mode == ThemeMode::Dark);
     true
 }
 
@@ -264,7 +271,7 @@ pub(super) fn mode_picker(s: &State, k: &Kit, p: Palette, system_dark: bool) -> 
                             height: 84.0,
                             page: p,
                         },
-                        move |s: &mut State| select_mode(s, mode, system_dark),
+                        move |s: &mut State| select_mode(s, mode),
                     )
                 }),
         );
@@ -437,11 +444,22 @@ fn my_theme_section(s: &State, k: &Kit, p: Palette, showing_dark: bool, system_d
         .fill(accent_color(accent_rgb))
         .border(1.0, p.line)
         .a11y_hidden();
-    let input = TextInput::new(&ui.accent_input)
+    let accent_input = if showing_dark {
+        &ui.dark_accent_input
+    } else {
+        &ui.light_accent_input
+    };
+    let input = TextInput::new(accent_input)
         .height(Size::CONTROL)
         .label("Accent colour")
         .placeholder(&accent_hex)
-        .on_edit(|s: &mut State| &mut s.hex.shell.appearance.accent_input)
+        .on_edit(move |s: &mut State| {
+            if showing_dark {
+                &mut s.hex.shell.appearance.dark_accent_input
+            } else {
+                &mut s.hex.shell.appearance.light_accent_input
+            }
+        })
         .on_submit(move |s: &mut State, _| apply_accent_input(s, system_dark))
         .build(&row_field_kit(k, p))
         .key("my-theme-accent-input")
@@ -485,6 +503,12 @@ fn my_theme_section(s: &State, k: &Kit, p: Palette, showing_dark: bool, system_d
                         })),
                 ),
         )
+        .children(ui.accent_error.then(|| {
+            roles::SMALL
+                .wrap("Use six hex digits, like #5B7F3A.", p.warn)
+                .key("my-theme-accent-error")
+                .role("alert")
+        }))
         .children(low_contrast.then(|| {
             roles::SMALL
                 .wrap(
@@ -637,14 +661,15 @@ fn radio_tile(tile: Tile, on_pick: impl Fn(&mut State) + Clone + 'static) -> El 
         })
 }
 
-fn select_mode(s: &mut State, mode: ThemeMode, system_dark: bool) {
+fn select_mode(s: &mut State, mode: ThemeMode) {
     let mut next = snapshot(s);
     next.theme_mode = mode;
     if snapshot(s) == next {
         s.hex.shell.theme_mode_save_failed = false;
+        s.hex.shell.appearance.accent_error = false;
         return;
     }
-    let ok = commit_change(s, next, mode.is_dark(system_dark));
+    let ok = commit_change(s, next);
     s.hex.shell.theme_mode_save_failed = !ok;
 }
 
@@ -662,7 +687,7 @@ fn select_light_choice(s: &mut State, choice: Choice<LightTheme>) {
             }
         }
     }
-    commit_change(s, next, s.theme_mode == ThemeMode::Dark);
+    commit_change(s, next);
 }
 
 fn select_dark_choice(s: &mut State, choice: Choice<DarkTheme>) {
@@ -679,7 +704,7 @@ fn select_dark_choice(s: &mut State, choice: Choice<DarkTheme>) {
             }
         }
     }
-    commit_change(s, next, s.theme_mode == ThemeMode::Dark);
+    commit_change(s, next);
 }
 
 fn customise_current(s: &mut State, system_dark: bool) {
@@ -696,7 +721,7 @@ fn customise_current(s: &mut State, system_dark: bool) {
         next.my_light_accent = Some(base_accent_rgb(false, base, next.dark_theme));
         next.use_my_light_theme = true;
     }
-    commit_change(s, next, dark);
+    commit_change(s, next);
 }
 
 fn edit_accent(s: &mut State, dark: bool, rgb: [u8; 3]) -> bool {
@@ -714,14 +739,22 @@ fn edit_accent(s: &mut State, dark: bool, rgb: [u8; 3]) -> bool {
         }
         next.my_light_accent = Some(rgb);
     }
-    commit_change(s, next, dark)
+    commit_change(s, next)
 }
 
 fn apply_accent_input(s: &mut State, system_dark: bool) {
-    let Some(rgb) = parse_hex_accent(&s.hex.shell.appearance.accent_input.text) else {
+    let dark = s.theme_mode.is_dark(system_dark);
+    let text = if dark {
+        &s.hex.shell.appearance.dark_accent_input.text
+    } else {
+        &s.hex.shell.appearance.light_accent_input.text
+    };
+    let Some(rgb) = parse_hex_accent(text) else {
+        s.hex.shell.appearance.accent_error = true;
         return;
     };
-    edit_accent(s, s.theme_mode.is_dark(system_dark), rgb);
+    s.hex.shell.appearance.accent_error = false;
+    edit_accent(s, dark, rgb);
 }
 
 fn reset_accent(s: &mut State, system_dark: bool) {
@@ -738,7 +771,7 @@ fn reset_accent(s: &mut State, system_dark: bool) {
         };
         next.my_light_accent = Some(base_accent_rgb(false, base, next.dark_theme));
     }
-    commit_change(s, next, dark);
+    commit_change(s, next);
 }
 
 fn mode_preview(
@@ -935,12 +968,95 @@ mod tests {
         assert_eq!(s.light_theme, LightTheme::Olive);
         assert!(!undo(&mut s));
 
-        s.hex.shell.appearance.accent_input.focused = true;
+        s.hex.shell.appearance.light_accent_input.focused = true;
         assert!(text_field_focused(&s, None));
-        s.hex.shell.appearance.accent_input.focused = false;
+        s.hex.shell.appearance.light_accent_input.focused = false;
+        s.hex.shell.appearance.dark_accent_input.focused = true;
+        assert!(text_field_focused(&s, None));
+        s.hex.shell.appearance.dark_accent_input.focused = false;
         assert!(text_field_focused(&s, Some("my-theme-accent-input")));
         assert!(text_field_focused(&s, Some("ask-input")));
         assert!(!text_field_focused(&s, Some("theme-customise")));
+    }
+
+    #[test]
+    fn apply_without_editing_in_dark_mode_keeps_dark_accent() {
+        let (dir, mut s) = test_state();
+        let light_rgb = base_accent_rgb(false, LightTheme::Sage, DarkTheme::Charcoal);
+        let dark_rgb = base_accent_rgb(true, LightTheme::Sage, DarkTheme::Charcoal);
+        let mut prefs = UiPrefs::load(dir.path());
+        prefs.theme_mode = ThemeMode::Dark;
+        prefs.light_theme = Some(LightTheme::Sage);
+        prefs.dark_theme = Some(DarkTheme::Charcoal);
+        UiPrefs::save_my_theme_prefs(dir.path(), &prefs).unwrap();
+
+        load(&mut s);
+        assert_eq!(
+            s.hex.shell.appearance.dark_accent_input.text,
+            format_hex_accent(dark_rgb)
+        );
+        assert_ne!(light_rgb, dark_rgb);
+
+        apply_accent_input(&mut s, false);
+        assert_eq!(current_accent_rgb(&s, true), dark_rgb);
+        assert_ne!(current_accent_rgb(&s, true), light_rgb);
+    }
+
+    #[test]
+    fn system_mode_on_dark_system_keeps_dark_accent_after_pick_and_undo() {
+        let (dir, mut s) = test_state();
+        let mut prefs = UiPrefs::load(dir.path());
+        prefs.theme_mode = ThemeMode::System;
+        prefs.light_theme = Some(LightTheme::Sage);
+        prefs.dark_theme = Some(DarkTheme::Charcoal);
+        UiPrefs::save_my_theme_prefs(dir.path(), &prefs).unwrap();
+
+        load(&mut s);
+        select_dark_choice(&mut s, Choice::BuiltIn(DarkTheme::OliveLayers));
+        let layers_accent = base_accent_rgb(true, LightTheme::Sage, DarkTheme::OliveLayers);
+        assert_eq!(
+            s.hex.shell.appearance.dark_accent_input.text,
+            format_hex_accent(layers_accent)
+        );
+        apply_accent_input(&mut s, true);
+        assert_eq!(current_accent_rgb(&s, true), layers_accent);
+
+        assert!(undo(&mut s));
+        let charcoal_accent = base_accent_rgb(true, LightTheme::Sage, DarkTheme::Charcoal);
+        assert_eq!(
+            s.hex.shell.appearance.dark_accent_input.text,
+            format_hex_accent(charcoal_accent)
+        );
+        apply_accent_input(&mut s, true);
+        assert_eq!(current_accent_rgb(&s, true), charcoal_accent);
+    }
+
+    #[test]
+    fn invalid_accent_sets_error_without_writing_and_clears_on_apply_pick_or_undo() {
+        let (dir, mut s) = test_state();
+        let before = UiPrefs::load(dir.path());
+
+        s.hex.shell.appearance.light_accent_input = TextEdit::new("not-hex");
+        apply_accent_input(&mut s, false);
+        assert!(s.hex.shell.appearance.accent_error);
+        assert_eq!(UiPrefs::load(dir.path()), before);
+
+        s.hex.shell.appearance.light_accent_input = TextEdit::new("#5B7F3A");
+        apply_accent_input(&mut s, false);
+        assert!(!s.hex.shell.appearance.accent_error);
+        assert_eq!(s.light_theme_accent, Some([0x5b, 0x7f, 0x3a]));
+
+        s.hex.shell.appearance.light_accent_input = TextEdit::new("#12345");
+        apply_accent_input(&mut s, false);
+        assert!(s.hex.shell.appearance.accent_error);
+        select_light_choice(&mut s, Choice::BuiltIn(LightTheme::Olive));
+        assert!(!s.hex.shell.appearance.accent_error);
+
+        s.hex.shell.appearance.light_accent_input = TextEdit::new("zzzzzz");
+        apply_accent_input(&mut s, false);
+        assert!(s.hex.shell.appearance.accent_error);
+        assert!(undo(&mut s));
+        assert!(!s.hex.shell.appearance.accent_error);
     }
 
     #[test]
