@@ -1353,9 +1353,12 @@ fn process(
                     &folder,
                     || original.bytes(),
                     job.transcript_revision.as_deref(),
-                    end.unwrap_or(job.updated_at),
+                    (
+                        end.unwrap_or(job.updated_at),
+                        duration
+                            .or_else(|| end.zip(started).map(|(e, s)| e.saturating_sub(s) as f64)),
+                    ),
                     &now,
-                    duration.or_else(|| end.zip(started).map(|(e, s)| e.saturating_sub(s) as f64)),
                 )?,
                 None,
             )

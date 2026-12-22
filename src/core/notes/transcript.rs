@@ -153,9 +153,8 @@ pub(super) fn chosen_sized(
         folder,
         || captured(folder),
         chosen,
-        ended_ms,
+        (ended_ms, duration_ms),
         now,
-        duration_ms,
     )
 }
 pub(super) fn chosen_sized_with<B: AsRef<[u8]>>(
@@ -164,9 +163,8 @@ pub(super) fn chosen_sized_with<B: AsRef<[u8]>>(
     folder: &Path,
     capture: impl FnOnce() -> io::Result<B>,
     chosen: Option<&str>,
-    ended_ms: i64,
+    (ended_ms, duration_ms): (i64, Option<f64>),
     now: &dyn Fn() -> i64,
-    duration_ms: Option<f64>,
 ) -> io::Result<Option<Selection>> {
     if crate::core::meeting_parts::read(root, id)?.is_some() {
         return super::joined::chosen(
