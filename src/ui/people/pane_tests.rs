@@ -579,6 +579,9 @@ fn person_pane_more_buttons_do_not_collide_with_roster_names() {
         extra.title = extra.summary.title.clone();
         extra.diary_title = extra.title.clone();
         s.meetings.push(extra);
+        s.tasks.teams.teams[0]
+            .members
+            .extend(["Tasks".to_string(), "Meetings".to_string()]);
     });
     settle(&mut rt);
     assert!(rt.find("person-more-tasks").is_some());
