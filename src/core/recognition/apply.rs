@@ -24,13 +24,14 @@ pub(super) fn eligible(kind: SignalKind, score: u8, runner: u8, conflict: bool) 
         && !conflict
 }
 
-fn unique_owner(graph: &GraphSnapshot, email: &str, person: &str) -> bool {
+pub(super) fn unique_owner(graph: &GraphSnapshot, email: &str, person: &str) -> bool {
     if denylists::is_shared_or_role_mailbox(email) {
         return false;
     }
+    let email = denylists::email_match_key(email);
     let mut found = false;
     for (key, reg) in &graph.person_emails {
-        if reg.data.active && reg.data.address_norm.eq_ignore_ascii_case(email) {
+        if reg.data.active && denylists::email_match_key(&reg.data.address_norm) == email {
             let Some((owner, _)) = key.split_once(':') else {
                 return false;
             };

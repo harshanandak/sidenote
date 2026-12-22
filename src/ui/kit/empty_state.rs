@@ -19,14 +19,14 @@ pub fn empty_state(
             text(title)
                 .font(TextStyle::new(14.0, 600.0).lh(20.0))
                 .color(p.ink)
-                .wrap()
+                .wrap_anywhere()
                 .w_full(),
         )
         .child(
             text(body)
                 .font(TextStyle::new(12.5, 400.0).lh(19.0))
                 .color(p.soft)
-                .wrap()
+                .wrap_anywhere()
                 .w_full(),
         )
         .children(action)

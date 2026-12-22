@@ -177,6 +177,25 @@ class QaRoutineNegativeTests(unittest.TestCase):
         self.assertIn("expected active page", qa.validate_settings_page_tree(tree, "Meetings", ()))
         self.assertIn("not the active tab", qa.validate_settings_tab_tree(tree, 1, ()))
 
+    def test_sidebar_all_chats_geometry_accepts_zero_through_three_rows(self):
+        def tree(chat_count, all_shift=0.0):
+            elements = [{"key": "nav-mode-chats", "rect": [8, 100, 188, 22]}]
+            first_row_y = 130
+            for index in range(chat_count):
+                elements.append({"key": f"nav-chat-chat-{index}", "rect": [8, first_row_y + index * 29, 188, 28]})
+            if chat_count:
+                all_y = first_row_y + (chat_count - 1) * 29 + 28 + 1
+            else:
+                all_y = 100 + 22 + 8
+            elements.append({"key": "nav-all-chats", "rect": [8, all_y + all_shift, 188, 28]})
+            return {"elements": elements}
+
+        for count in range(4):
+            with self.subTest(chat_count=count):
+                self.assertIsNone(qa.validate_sidebar_all_chats_geometry(tree(count)))
+        self.assertIn("vertical gap", qa.validate_sidebar_all_chats_geometry(tree(0, all_shift=29)))
+        self.assertIn("vertical gap", qa.validate_sidebar_all_chats_geometry(tree(2, all_shift=29)))
+
     def test_inspect_socketpair_reconnect_recovers_tree(self):
         first_client_sock, first_server_sock = socket.socketpair()
         first_client = qa.InspectClient(first_client_sock)

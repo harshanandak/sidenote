@@ -97,7 +97,10 @@ fn hash_hex(bytes: &[u8]) -> String {
 }
 
 pub fn normalize_domain(raw: &str) -> io::Result<String> {
-    let d = raw.trim().trim_start_matches('@').to_ascii_lowercase();
+    let raw = raw.trim().trim_start_matches('@');
+    let ascii = idna::domain_to_ascii_cow(raw.as_bytes(), idna::AsciiDenyList::EMPTY)
+        .map_err(|_| store_io::invalid("Organization domain is invalid"))?;
+    let d = ascii.as_ref();
     let label = |l: &str| {
         let ch = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
         let ends = !l.starts_with('-') && !l.ends_with('-');
@@ -105,7 +108,7 @@ pub fn normalize_domain(raw: &str) -> io::Result<String> {
     };
     let ok = !d.is_empty() && d.len() <= 253 && d.contains('.') && d.split('.').all(label);
     ensure(ok, "Organization domain is invalid")?;
-    Ok(d)
+    Ok(d.to_owned())
 }
 
 fn normalize_org(org: &mut Organization) -> io::Result<()> {

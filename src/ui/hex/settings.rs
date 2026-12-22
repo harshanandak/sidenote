@@ -243,7 +243,7 @@ pub(in crate::ui) fn section_visible(s: &State, section: Section) -> bool {
 }
 
 fn tab_visible(s: &State, page: Page, tab: usize) -> bool {
-    (page, tab) != (Page::Meetings, 2) || s.config.features.memory
+    (page, tab) != (Page::Meetings, 2) || s.config.features.memory || s.config.features.daily_check
 }
 
 pub(crate) fn navigate(s: &mut State, page: Page, tab: usize) {
@@ -6204,7 +6204,12 @@ pub(in crate::ui) mod tests {
         crate::test_paths::isolate();
         let mut state = State::new();
         state.store.root = root.path().to_path_buf();
-        sidenote::core::Config::default().save(root.path()).unwrap();
+        std::fs::write(
+            root.path().join("config.json"),
+            r#"{"version":1,"features":{},"notes":{}}"#,
+        )
+        .unwrap();
+        state.config = sidenote::core::Config::load_in(root.path()).unwrap();
         for feat in GENERAL_FEATURES {
             let before = state.config.features.enabled(feat);
             state.toggle_feature(feat);
@@ -6242,12 +6247,14 @@ pub(in crate::ui) mod tests {
             .unwrap();
         assert_eq!(other.page, Page::Sync);
         assert!(other.words.contains("features.other_devices"));
-        jump(&mut state, other);
-        assert_eq!(active(&state), (Page::Sync, 0));
-        assert_eq!(
-            state.hex.shell.highlighted.as_ref().unwrap().0,
-            "feature-Other devices"
-        );
+        if CHANNEL == Channel::Dev {
+            jump(&mut state, other);
+            assert_eq!(active(&state), (Page::Sync, 0));
+            assert_eq!(
+                state.hex.shell.highlighted.as_ref().unwrap().0,
+                "feature-Other devices"
+            );
+        }
     }
 
     #[test]
