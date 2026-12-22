@@ -4161,6 +4161,7 @@ mod tests {
         let mut s = State::new();
         s.config.features.tasks = true;
         s.config.features.memory = false;
+        s.config.features.projects = false;
         s.ai_notes.settings = Some(profile("Casey"));
         s.meetings = vec![meeting(root.path(), TODAY, r#"{"title":"Sync"}"#)];
         let mid = s.meetings[0].id.clone();
