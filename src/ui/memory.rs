@@ -5786,9 +5786,9 @@ mod refresh_tests {
 
         let temp_key = tempfile::tempdir().unwrap();
         let mut rt = make_fixture(temp_key.path());
-        assert!(rt.find("prop-choice-2").is_some());
         memory_key(&mut rt, Key::Down);
         assert_eq!(rt.state.memory.cursor.as_deref(), Some("failed-rw"));
+        assert!(rt.find("prop-choice-2").is_some());
         memory_key(&mut rt, Key::Enter);
         wait_for_workers(&mut rt);
         assert!(
@@ -5819,6 +5819,8 @@ mod refresh_tests {
 
         let temp_btn = tempfile::tempdir().unwrap();
         let mut rt = make_fixture(temp_btn.path());
+        memory_key(&mut rt, Key::Down);
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("failed-rw"));
         click_memory_key(&mut rt, "prop-choice-2");
         rt.frame(0.0);
         press_memory_button(&mut rt, "prop-accept");
@@ -5923,7 +5925,9 @@ mod refresh_tests {
 
     #[test]
     fn inbox_keys_ignored_while_typing_or_dirty_draft() {
+        let root = tempfile::tempdir().unwrap();
         let mut state = memory_page_state(true);
+        state.store.root = root.path().to_owned();
         state.memory.tab = Tab::Review;
         state.memory.panel = true;
         let mut p1 = sample_proposal();
