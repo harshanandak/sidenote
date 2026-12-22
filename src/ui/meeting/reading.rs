@@ -34,10 +34,10 @@ pub fn return_key(origin: &str) -> String {
 pub fn menu_items(s: &State, m: &Meeting, menu: El, p: Palette) -> El {
     let id = m.id.clone();
     let has_transcript = !m.lines.is_empty();
-    let template = if s.meeting_ui.custom {
-        "Your instructions"
-    } else {
+    let template = if s.meeting_ui.summary_template_is_standard(&m.id) {
         "Standard"
+    } else {
+        "Your instructions"
     };
     menu.child(
         widgets::menu_row("Copy transcript", p, None, None, None)
@@ -5244,6 +5244,90 @@ mod tests {
             text_under(&rt, "notes-state-banner")
                 .iter()
                 .any(|t| t == "Too short for notes")
+        );
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn summary_template_label_respects_per_meeting_override() {
+        if reading_test_in_parent("summary_template_label_respects_per_meeting_override") {
+            return;
+        }
+        let overridden = header_fixture(985, false, true, Some("routed"));
+        let plain = header_fixture(986, false, true, Some("routed"));
+        let unknown = header_fixture(987, false, true, Some("routed"));
+        let root = core::state_dir();
+        let mut prefs = core::UiPrefs::load(&root);
+        prefs
+            .meeting_summary_templates
+            .insert(overridden.clone(), "standard".into());
+        prefs
+            .meeting_summary_templates
+            .insert(unknown.clone(), "unexpected".into());
+        prefs.save(&root).unwrap();
+
+        let mut rt = header_list(
+            HEADER_VIEWPORTS[0],
+            false,
+            &[&overridden, &plain, &unknown],
+            None,
+        );
+        rt.update(|s, _| s.meeting_ui.custom = true);
+
+        press_visible(&mut rt, &format!("meeting-{overridden}"));
+        press_visible(&mut rt, &format!("more-meeting-{overridden}-button"));
+        assert!(
+            text_under(&rt, "meeting-menu-summary-template")
+                .iter()
+                .any(|t| t == "Standard")
+        );
+        rt.update(|s, _| s.more_menu = None);
+        settle_reading(&mut rt);
+
+        press_visible(&mut rt, "meeting-back");
+        press_visible(&mut rt, &format!("meeting-{plain}"));
+        press_visible(&mut rt, &format!("more-meeting-{plain}-button"));
+        assert!(
+            text_under(&rt, "meeting-menu-summary-template")
+                .iter()
+                .any(|t| t == "Your instructions")
+        );
+        rt.update(|s, _| s.more_menu = None);
+        settle_reading(&mut rt);
+
+        press_visible(&mut rt, "meeting-back");
+        press_visible(&mut rt, &format!("meeting-{unknown}"));
+        press_visible(&mut rt, &format!("more-meeting-{unknown}-button"));
+        assert!(
+            text_under(&rt, "meeting-menu-summary-template")
+                .iter()
+                .any(|t| t == "Your instructions")
+        );
+        rt.update(|s, _| s.more_menu = None);
+        settle_reading(&mut rt);
+
+        let mut prefs = core::UiPrefs::load(&rt.state.store.root);
+        prefs
+            .meeting_summary_templates
+            .insert(unknown.clone(), "standard".into());
+        prefs.save(&rt.state.store.root).unwrap();
+        press_visible(&mut rt, &format!("more-meeting-{unknown}-button"));
+        assert!(
+            text_under(&rt, "meeting-menu-summary-template")
+                .iter()
+                .any(|t| t == "Standard")
+        );
+        rt.update(|s, _| s.more_menu = None);
+        settle_reading(&mut rt);
+
+        let mut prefs = core::UiPrefs::load(&rt.state.store.root);
+        prefs.meeting_summary_templates.remove(&unknown);
+        prefs.save(&rt.state.store.root).unwrap();
+        press_visible(&mut rt, &format!("more-meeting-{unknown}-button"));
+        assert!(
+            text_under(&rt, "meeting-menu-summary-template")
+                .iter()
+                .any(|t| t == "Your instructions")
         );
         isolated_process::acknowledge_pass();
     }
