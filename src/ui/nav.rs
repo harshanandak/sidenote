@@ -3865,7 +3865,9 @@ mod tests {
         let mut rt = new_meeting_runtime(1320.0, false);
         own_prefs(&mut rt);
         rt.set_full_keyboard_access(true);
+        let dark = false;
         rt.update(|s, _| {
+            s.theme_mode = core::ThemeMode::Light;
             s.sidebar_open.set(true);
             s.config.features.daily_check = true;
             s.config.features.memory = true;
@@ -3888,7 +3890,7 @@ mod tests {
 
         tap(&mut rt, "nav-diary");
         assert!(rt.state.page() == Page::Check);
-        let p = super::super::theme::sidebar_palette(false, super::super::theme::palette(false));
+        let p = super::super::theme::sidebar_palette(dark, super::super::theme::palette(dark));
         assert_eq!(el(&rt, "nav-diary").fill, p.sel);
         assert_eq!(el(&rt, "nav-home").fill, p.side);
 
@@ -3905,7 +3907,9 @@ mod tests {
     #[test]
     fn sidebar_memory_count_replaces_warning_dot() {
         let mut rt = new_meeting_runtime(1320.0, false);
+        let dark = false;
         rt.update(|s, _| {
+            s.theme_mode = core::ThemeMode::Light;
             s.sidebar_open.set(true);
             s.config.features.memory = true;
         });
@@ -3930,8 +3934,7 @@ mod tests {
                 expected_texts
             );
             let prefix = format!("{}/", mem.path);
-            let p =
-                super::super::theme::sidebar_palette(false, super::super::theme::palette(false));
+            let p = super::super::theme::sidebar_palette(dark, super::super::theme::palette(dark));
             assert!(
                 rt.elements()
                     .iter()
@@ -3950,7 +3953,7 @@ mod tests {
             }
         }
 
-        let (places, _) = places(&rt.state, super::super::theme::palette(false));
+        let (places, _) = places(&rt.state, super::super::theme::palette(dark));
         let mem = places
             .iter()
             .find(|place| place.key == "view-memory")
