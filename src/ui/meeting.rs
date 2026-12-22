@@ -36,6 +36,7 @@ struct CachedSavedParts {
 
 pub struct ReadingUi {
     pub custom: bool,
+    summary_template_standard: Option<(String, bool)>,
     pub tabs: bool,
     pub time_open: bool,
     pub status_open: bool,
@@ -60,6 +61,7 @@ impl ReadingUi {
             });
         Self {
             custom,
+            summary_template_standard: None,
             tabs: false,
             time_open: false,
             status_open: false,
@@ -74,6 +76,27 @@ impl ReadingUi {
             partial: partial::Preview::default(),
             window_h: std::cell::Cell::new(800.0),
         }
+    }
+
+    pub(in crate::ui) fn refresh_summary_template(
+        &mut self,
+        root: &std::path::Path,
+        meeting_id: &str,
+    ) {
+        let standard = core::UiPrefs::load(root)
+            .meeting_summary_templates
+            .get(meeting_id)
+            .is_some_and(|choice| choice == "standard");
+        self.summary_template_standard = Some((meeting_id.to_owned(), standard));
+    }
+
+    pub(super) fn summary_template_is_standard(&self, meeting_id: &str) -> bool {
+        if let Some((cached_id, standard)) = &self.summary_template_standard
+            && cached_id == meeting_id
+        {
+            return *standard || !self.custom;
+        }
+        !self.custom
     }
 
     fn cached_saved_parts(
