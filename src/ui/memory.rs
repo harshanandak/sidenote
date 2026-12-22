@@ -2027,10 +2027,7 @@ fn list_column(
         .key("memory-top")
         .pt(Space::X20 + Space::X2)
         .pb(super::ask::FADE_CLEAR);
-    if m.migrated
-        && matches!(m.tab, Tab::Review | Tab::Accepted)
-        && m.layout() == layout::EffectiveLayout::List
-    {
+    if m.migrated && m.layout() == layout::EffectiveLayout::List {
         doc = doc.max_w(Size::MEMORY_COL);
     }
     if !m.migrated {
@@ -3288,6 +3285,7 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         if plain && !tx.key_repeat() && inbox_keys_ok {
             if t == "1" {
                 if let Some(pp) = &active_proposal {
+                    tx.blur();
                     s.memory.inbox_choice = Some((pp.proposal.id.clone(), 0));
                     return true;
                 }
@@ -3299,6 +3297,7 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
                         .as_deref()
                         .and_then(|id| s.memory.record(id));
                     if proposal_has_second_choice(pp, target) {
+                        tx.blur();
                         s.memory.inbox_choice = Some((pp.proposal.id.clone(), 1));
                         return true;
                     }
@@ -5607,12 +5606,12 @@ mod refresh_tests {
         rt.update(|s, _| {
             s.memory.tab = Tab::Review;
             s.memory.panel = false;
-            s.memory.cursor = Some("open-only".into());
-            s.memory.keyboard = true;
         });
         rt.settle_all();
         rt.frame(0.0);
 
+        memory_key(&mut rt, Key::Down);
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("open-only"));
         memory_key(&mut rt, Key::Enter);
         wait_for_workers(&mut rt);
         assert!(rt.state.memory.panel);
@@ -5779,8 +5778,6 @@ mod refresh_tests {
             rt.update(|s, _| {
                 s.memory.tab = Tab::Review;
                 s.memory.panel = true;
-                s.memory.cursor = Some("failed-rw".into());
-                s.memory.keyboard = true;
             });
             rt.settle_all();
             rt.frame(0.0);
@@ -5790,6 +5787,8 @@ mod refresh_tests {
         let temp_key = tempfile::tempdir().unwrap();
         let mut rt = make_fixture(temp_key.path());
         assert!(rt.find("prop-choice-2").is_some());
+        memory_key(&mut rt, Key::Down);
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("failed-rw"));
         memory_key(&mut rt, Key::Enter);
         wait_for_workers(&mut rt);
         assert!(
@@ -5992,12 +5991,12 @@ mod refresh_tests {
         rt.update(|s, _| {
             s.memory.tab = Tab::Review;
             s.memory.panel = true;
-            s.memory.cursor = Some("stale-1".into());
-            s.memory.keyboard = true;
         });
         rt.settle_all();
         rt.frame(0.0);
 
+        memory_key(&mut rt, Key::Down);
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("stale-1"));
         memory_key(&mut rt, Key::Enter);
         wait_for_workers(&mut rt);
         assert!(rt.state.memory.errors.contains_key("stale-1"));
@@ -6329,5 +6328,44 @@ mod refresh_tests {
                 .iter()
                 .any(|p| p.proposal.id == "unsel-prop")
         );
+    }
+
+    #[test]
+    fn sidebar_open_then_two_and_enter_applies_choice_two() {
+        let root = tempfile::tempdir().unwrap();
+        let mut file = migrated_snapshot().file.file;
+        let target = synthetic_record("sb-target", RecordType::Decision, "Workshop");
+        file.records.push(target.clone());
+        let mut pp = sample_proposal();
+        pp.proposal.id = "sb-c2-prop".into();
+        pp.proposal.op = ProposalOp::Supersede;
+        pp.proposal.target_id = Some(target.id.clone());
+        pp.proposal.target_updated_at = Some(target.updated_at.clone());
+        file.proposals = vec![pp];
+        seed_memory(root.path(), &file);
+        let mut rt = open_memory_fixture(root.path());
+        rt.update(|s, _| {
+            s.memory.tab = Tab::Review;
+            s.memory.panel = true;
+            s.memory.cursor = Some("sb-c2-prop".into());
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        memory_key(&mut rt, Key::Text("2".into()));
+        assert_eq!(
+            rt.state.memory.inbox_choice.as_ref(),
+            Some(&("sb-c2-prop".into(), 1))
+        );
+        memory_key(&mut rt, Key::Enter);
+        wait_memory(&mut rt);
+        assert!(
+            !rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "sb-c2-prop")
+        );
+        assert_eq!(rt.state.memory.records.len(), 1);
+        assert_eq!(rt.state.memory.records[0].id, target.id);
     }
 }
