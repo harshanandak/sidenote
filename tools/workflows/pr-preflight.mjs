@@ -33,9 +33,9 @@ function fail(message, code = 1) {
   process.exit(code);
 }
 
-function step(program, ...args) {
+function step(program, args, options = {}) {
   console.log(`\n== ${[program === process.execPath ? 'node' : program, ...args].join(' ')}`);
-  const reply = spawnSync(program, args, { cwd: root, stdio: 'inherit', windowsHide: true });
+  const reply = spawnSync(program, args, { cwd: root, stdio: 'inherit', windowsHide: true, ...options });
   if (reply.error) fail(`${program}: ${reply.error.message}`);
   if (reply.status !== 0) fail(`failed at the step above (exit ${reply.status})`, reply.status ?? 1);
 }
@@ -50,11 +50,15 @@ if (values['skip-remote']) {
   if (code.length) fail(`--skip-remote is for documentation-only changes; also changed: ${code.slice(0, 5).join(', ')}`, 2);
 }
 
-step('cargo', 'fmt', '--all', '--', '--check');
-step(python, '-I', 'tools/check.py', '--fast');
-step(python, '-I', '.github/no_comments_diff.py', base, 'HEAD');
-step(python, '-I', 'tools/check_upstream_seam.py');
+const cargoEnv = process.platform === 'linux'
+  ? { ...process.env, RUSTUP_TOOLCHAIN: 'stable', CARGO_BUILD_TARGET: 'x86_64-unknown-linux-gnu' }
+  : undefined;
+
+step('cargo', ['fmt', '--all', '--', '--check'], cargoEnv ? { env: cargoEnv } : undefined);
+step(python, ['-I', 'tools/check.py', '--fast']);
+step(python, ['-I', '.github/no_comments_diff.py', base, 'HEAD']);
+step(python, ['-I', 'tools/check_upstream_seam.py']);
 if (!values['skip-remote']) {
-  step(process.execPath, 'tools/workflows/rust-check.mjs', '--clippy', ...(values.wsl ? ['--wsl'] : []));
+  step(process.execPath, ['tools/workflows/rust-check.mjs', '--clippy', ...(values.wsl ? ['--wsl'] : [])]);
 }
 console.log('\npr-preflight: passed');
