@@ -220,6 +220,87 @@ fn project_tasks<'a>(s: &'a State, entry: &ProjectEntry) -> Vec<&'a TaskItem> {
         .collect()
 }
 
+fn project_pictures_section(
+    s: &State,
+    entry: &ProjectEntry,
+    tasks: &[&TaskItem],
+    p: Palette,
+) -> Option<El> {
+    let mut picture_refs = Vec::new();
+    for task in tasks {
+        if let Some(reference) = s.task_picture_ref(task) {
+            picture_refs.push(reference);
+        }
+    }
+    if s.config.features.annotations {
+        let mut memories: Vec<_> = s
+            .memory
+            .records
+            .iter()
+            .filter(|r| {
+                r.status == core::memory::RecordStatus::Active
+                    && r.project
+                        .as_deref()
+                        .is_some_and(|proj| proj.eq_ignore_ascii_case(&entry.name))
+            })
+            .collect();
+        memories.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        for record in memories {
+            for src in &record.sources {
+                if let Some(reference) = src.annotation_ref() {
+                    picture_refs.push(reference);
+                }
+            }
+        }
+    }
+    let picture_refs = State::unique_picture_refs(picture_refs);
+    if picture_refs.is_empty() {
+        return None;
+    }
+    let total = picture_refs.len();
+    let limit = if s.project_workspace.show_all_pictures {
+        total
+    } else {
+        3
+    };
+    let rows = picture_refs
+        .into_iter()
+        .take(limit)
+        .enumerate()
+        .map(|(i, reference)| s.picture_link_row(reference, format!("project-picture-{i}"), p));
+    let toggle = (total > 3).then(|| {
+        let expanded = s.project_workspace.show_all_pictures;
+        let label = if expanded {
+            "Show fewer pictures".to_owned()
+        } else {
+            let more = total - 3;
+            let noun = if more == 1 { "picture" } else { "pictures" };
+            format!("Show {more} more {noun}")
+        };
+        button(label, ButtonVariant::Ghost, p)
+            .key("project-pictures-toggle")
+            .on_press(move |s: &mut State| {
+                s.project_workspace.show_all_pictures = !expanded;
+            })
+    });
+    Some(
+        col()
+            .key("project-pictures")
+            .w_full()
+            .gap(Space::X4)
+            .child(
+                row()
+                    .gap(Space::X6)
+                    .items_center()
+                    .child(roles::CAPTION.line("PICTURES", p.ink))
+                    .child(roles::META.line(total.to_string(), p.faint))
+                    .role("heading"),
+            )
+            .children(rows)
+            .children(toggle),
+    )
+}
+
 fn stat_card(label: &str, value: usize, warn: bool, p: Palette) -> El {
     cards::panel(p)
         .grow(Space::X1)
@@ -839,78 +920,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
                         .map(|name| chip(name.clone(), ChipVariant::Quiet, p)),
                 )
             });
-            let mut picture_refs = Vec::new();
-            for task in &tasks {
-                if let Some(reference) = s.task_picture_ref(task) {
-                    picture_refs.push(reference);
-                }
-            }
-            if s.config.features.annotations {
-                let mut memories: Vec<_> = s
-                    .memory
-                    .records
-                    .iter()
-                    .filter(|r| {
-                        r.status == core::memory::RecordStatus::Active
-                            && r.project
-                                .as_deref()
-                                .is_some_and(|proj| proj.eq_ignore_ascii_case(&entry.name))
-                    })
-                    .collect();
-                memories.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-                for record in memories {
-                    for src in &record.sources {
-                        if let Some(reference) = src.annotation_ref() {
-                            picture_refs.push(reference);
-                        }
-                    }
-                }
-            }
-            let picture_refs = State::unique_picture_refs(picture_refs);
-            let pictures_section = (!picture_refs.is_empty()).then(|| {
-                let total = picture_refs.len();
-                let limit = if s.project_workspace.show_all_pictures {
-                    total
-                } else {
-                    3
-                };
-                let rows = picture_refs
-                    .into_iter()
-                    .take(limit)
-                    .enumerate()
-                    .map(|(i, reference)| {
-                        s.picture_link_row(reference, format!("project-picture-{i}"), p)
-                    });
-                let toggle = (total > 3).then(|| {
-                    let expanded = s.project_workspace.show_all_pictures;
-                    let label = if expanded {
-                        "Show fewer pictures".to_owned()
-                    } else {
-                        let more = total - 3;
-                        let noun = if more == 1 { "picture" } else { "pictures" };
-                        format!("Show {more} more {noun}")
-                    };
-                    button(label, ButtonVariant::Ghost, p)
-                        .key("project-pictures-toggle")
-                        .on_press(move |s: &mut State| {
-                            s.project_workspace.show_all_pictures = !expanded;
-                        })
-                });
-                col()
-                    .key("project-pictures")
-                    .w_full()
-                    .gap(Space::X4)
-                    .child(
-                        row()
-                            .gap(Space::X6)
-                            .items_center()
-                            .child(roles::CAPTION.line("PICTURES", p.ink))
-                            .child(roles::META.line(total.to_string(), p.faint))
-                            .role("heading"),
-                    )
-                    .children(rows)
-                    .children(toggle)
-            });
+            let pictures_section = project_pictures_section(s, &entry, &tasks, p);
             col()
                 .w_full()
                 .gap(Space::X14)

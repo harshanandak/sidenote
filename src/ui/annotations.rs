@@ -4615,9 +4615,11 @@ mod tests {
             .find(|el| el.key.as_deref() == Some("pic-present"))
             .unwrap();
         assert!(present_el.label.as_deref().unwrap().contains("at step 2"));
-        assert!(elements.iter().any(|el| {
-            el.text.as_deref() == Some("Picture no longer on this computer")
-        }));
+        assert!(
+            elements
+                .iter()
+                .any(|el| { el.text.as_deref() == Some("Picture no longer on this computer") })
+        );
     }
 
     #[test]
