@@ -20,21 +20,27 @@ COMMANDS = {
                   boundary_asr="!asr-runtime", desktop="", stable_ui=""),
     "windows": dict(routing="asr-runtime,dev", stress_lib="asr-runtime,dev",
                     stress_bin="asr-runtime,dev", dev_lib="asr-runtime,dev", no_asr="dev",
-                    dev_bin="asr-runtime,dev", boundary="!", desktop=""),
-    "windows-integration": dict(sync="", integration="asr-runtime,dev"),
+                    dev_bin="asr-runtime,dev", boundary="!", desktop="",
+                    sync="", integration="asr-runtime,dev"),
 }
 WINDOWS_SHARDS = {
     "library-asr": ("dev_lib",),
     "ui-asr": ("dev_bin", "stress_bin"),
     "admission-stress": ("routing", "stress_lib", "no_asr"),
     "baseline-pipeline": ("boundary", "desktop"),
+    "integration": ("sync", "integration"),
 }
 SHARDS = {
     "windows": WINDOWS_SHARDS,
     "linux": {"stable-asr": ("stable",), "dev-asr": ("dev",),
               "baseline": ("boundary", "boundary_asr", "desktop", "stable_ui")},
 }
-# Windows argument vectors from the unsharded #585 artifact, run 46429579882.
+NON_INVENTORY_PARTS = {
+    "windows": frozenset({"checks", "ui-kit"}),
+    "linux": frozenset(),
+}
+# Windows argument vectors from the unsharded #585 artifact, run 46429579882,
+# plus the folded windows-integration commands (sync, integration).
 # dev_bin also selects the annotation source-removal witness.
 # SHA-256 of each ordered array as compact, ASCII-escaped JSON without a newline.
 WINDOWS_ARGUMENT_FINGERPRINTS = {
@@ -42,10 +48,12 @@ WINDOWS_ARGUMENT_FINGERPRINTS = {
     "desktop": "380d4bd63f6739bef0f1a41a0234936b52ae9748d4e85e3c4516f919de1637af",
     "dev_bin": "38c5daf6b7cfb5b2e359b506e0598003afe8153fb3b1eeb35cf7408a6e20eda8",
     "dev_lib": "aba798183c7fc5b8325f53820515c4c1d5208f0c6859668ae001bc6224275544",
+    "integration": "f52cee9606c57af1152f487a1a80199495295aaa23735423c2cc8ea734121eef",
     "no_asr": "4bd5a185e206eb0dea9324420902fc92e154110347bfe40e01b4c29815d6abcd",
     "routing": "2788e3ca9a8258c04dcc8770f7fbb20f3d96b0bcc0a3b55827b9a9b43eaa1774",
     "stress_bin": "07986abd9e5c10900a5393294dba173399bcecbe944f36107e549223c40de8f2",
     "stress_lib": "0638851ef0dd507882ced30a06cc6e26a72617fdabd2e34c8773f4bdc01a1507",
+    "sync": "978ae43270356594d62089828f5c9a9f934a00ad664f7f4d874ef22e09a49096",
 }
 # Linux argument vectors from the unsharded artifact, plus the Stable UI subset.
 LINUX_ARGUMENT_FINGERPRINTS = {
@@ -128,15 +136,45 @@ def verify(reports, commands):
                     f"{context}: missing or inconsistent libtest summary")
 
 
+def normalize_expected_entries(job, selected):
+    shards = SHARDS[job]
+    non_inventory = NON_INVENTORY_PARTS[job]
+    if selected is None:
+        return dict(shards)
+    require(isinstance(selected, list) and selected, f"invalid expected {job.title()} shards")
+    if all(isinstance(item, str) for item in selected):
+        require(all(item in shards for item in selected) and len(set(selected)) == len(selected),
+                f"invalid expected {job.title()} shards")
+        return {item: shards[item] for item in selected}
+    require(job == "windows" and all(isinstance(item, dict) for item in selected),
+            f"invalid expected {job.title()} shards")
+    expected = {}
+    seen_names = set()
+    seen_parts = set()
+    known_parts = set(shards) | non_inventory
+    for entry in selected:
+        require(set(entry.keys()) == {"name", "parts"}, f"invalid expected {job.title()} entry")
+        name, parts = entry["name"], entry["parts"]
+        require(isinstance(name, str) and name and name not in seen_names,
+                f"invalid or duplicate {job.title()} entry name")
+        require(isinstance(parts, list) and parts and all(isinstance(p, str) for p in parts),
+                f"{name}: invalid {job.title()} parts list")
+        seen_names.add(name)
+        commands = []
+        for part in parts:
+            require(part in known_parts, f"{name}: unexpected {job.title()} part {part}")
+            require(part not in seen_parts, f"{name}: duplicate {job.title()} part {part}")
+            seen_parts.add(part)
+            if part in shards:
+                commands.extend(shards[part])
+        if commands:
+            expected[name] = tuple(commands)
+    return expected
+
+
 def verify_shards(shards, job, selected=None):
-    expected = SHARDS[job]
-    commands = COMMANDS[job]
-    if selected is not None:
-        require(isinstance(selected, list) and selected
-                and all(isinstance(shard, str) and shard in expected for shard in selected)
-                and len(set(selected)) == len(selected), f"invalid expected {job.title()} shards")
-        expected = {shard: expected[shard] for shard in selected}
-        commands = {name: commands[name] for names in expected.values() for name in names}
+    expected = normalize_expected_entries(job, selected)
+    commands = {name: COMMANDS[job][name] for names in expected.values() for name in names}
     require(shards.keys() == expected.keys(), f"missing or unexpected {job.title()} shard artifact")
     for shard, reports in shards.items():
         require(Counter(report["command"] for report in reports) == Counter(expected[shard]),
@@ -313,7 +351,17 @@ def main():
     job = os.environ["GITHUB_JOB"]
     commands = COMMANDS[job]
     if job in SHARDS:
-        commands = {name: commands[name] for name in SHARDS[job][os.environ["CI_TEST_SHARD"]]}
+        raw_parts = os.environ.get("CI_TEST_PARTS")
+        if raw_parts is not None:
+            parts = [part.strip() for part in raw_parts.split(",") if part.strip()]
+            known = set(SHARDS[job]) | NON_INVENTORY_PARTS[job]
+            require(parts and len(set(parts)) == len(parts) and all(part in known for part in parts),
+                    f"invalid {job.title()} parts list")
+            selected_commands = [name for part in parts if part in SHARDS[job] for name in SHARDS[job][part]]
+            require(selected_commands, f"no inventory commands for {job.title()} parts: {raw_parts}")
+            commands = {name: commands[name] for name in selected_commands}
+        else:
+            commands = {name: commands[name] for name in SHARDS[job][os.environ["CI_TEST_SHARD"]]}
     reports = read_reports(directory, target, shard_job=job if job in SHARDS else None)
     verify(reports, commands)
     print(f"Verified {len(reports)} Cargo test command reports")

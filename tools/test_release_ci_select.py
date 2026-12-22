@@ -122,6 +122,31 @@ class ReleaseCISelector(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     api.select()
 
+    def test_folded_main_push_topology_passes(self):
+        api = API(linux_jobs=(), windows_jobs=())
+        folded_names = (
+            "changes", "public VAD wav fixture", "windows-asr-msvc", "CI Gate",
+            "linux (stable-asr)", "linux (dev-asr)", "linux (baseline)",
+            "windows (library-asr)", "windows (ui-asr)", "windows (admission-stress)",
+            "windows (baseline-pipeline)", "windows (checks)", "windows (integration)",
+            "windows (ui-kit)", "relay", "tools",
+        )
+        jobs = [
+            dict(name=name, run_id=22, run_attempt=1, head_sha=SELECTED, status="completed",
+                 conclusion="success")
+            for name in folded_names
+        ]
+        api.routes[JOBS, True] = [dict(jobs=jobs[:8]), dict(jobs=jobs[8:])]
+        self.assertEqual(api.select()["sha"], SELECTED)
+
+        for dropped in ("windows (checks)", "windows (integration)", "windows (ui-kit)", "linux (baseline)"):
+            with self.subTest(dropped=dropped):
+                api.routes[JOBS, True] = [
+                    dict(jobs=[job for job in jobs if job["name"] != dropped])
+                ]
+                with self.assertRaisesRegex(ValueError, "missing, duplicate or unexpected job"):
+                    api.select()
+
     def test_sharded_windows_run_passes(self):
         self.assertEqual(API(windows_jobs=WINDOWS_SHARDS).select()["sha"], SELECTED)
 

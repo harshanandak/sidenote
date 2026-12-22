@@ -12,6 +12,7 @@ import sys
 CI_PATH = ".github/workflows/ci.yml"
 # Main pushes force the Linux matrix, so the fixture job must pass with it.
 REQUIRED = {"changes", "docs", "public VAD wav fixture", "windows-checks", "windows-integration", "CI Gate"}
+REQUIRED_FOLDED = {"changes", "public VAD wav fixture", "CI Gate"}
 # Jobs introduced after the runs this selector may pick: a run from before the
 # introducing commit cannot list them, so requiring their presence would make
 # the introducing PR/commit unselectable (no bootstrap). When such a job does
@@ -23,11 +24,20 @@ WINDOWS_SHARDS = {
     "windows (library-asr)", "windows (ui-asr)", "windows (admission-stress)",
     "windows (baseline-pipeline)", "windows-coverage",
 }
+WINDOWS_FOLDED_SHARDS = {
+    "windows (library-asr)", "windows (ui-asr)", "windows (admission-stress)",
+    "windows (baseline-pipeline)", "windows (checks)", "windows (integration)",
+    "windows (ui-kit)",
+}
 LINUX_SHARDS = {"linux (stable-asr)", "linux (dev-asr)", "linux (baseline)", "linux-coverage"}
+LINUX_FOLDED_SHARDS = {"linux (stable-asr)", "linux (dev-asr)", "linux (baseline)"}
 PLATFORM_TOPOLOGIES = (
     {"linux", "windows"},
     {"linux"} | WINDOWS_SHARDS,
     LINUX_SHARDS | WINDOWS_SHARDS,
+)
+FOLDED_TOPOLOGIES = (
+    LINUX_FOLDED_SHARDS | WINDOWS_FOLDED_SHARDS,
 )
 RUN_FIELDS = ("id", "run_attempt", "run_number", "head_sha")
 
@@ -76,7 +86,15 @@ def green_run(run, workflow_id, repository, repo_id):
     )
 
 
-KNOWN_JOB_NAMES = REQUIRED | CONDITIONAL | PULL_REQUEST_ONLY | {"linux", "windows"} | WINDOWS_SHARDS | LINUX_SHARDS
+KNOWN_JOB_NAMES = (
+    REQUIRED | REQUIRED_FOLDED | CONDITIONAL | PULL_REQUEST_ONLY
+    | {"linux", "windows"} | WINDOWS_SHARDS | WINDOWS_FOLDED_SHARDS
+    | LINUX_SHARDS | LINUX_FOLDED_SHARDS
+)
+VALID_JOB_SETS = (
+    tuple(REQUIRED | CONDITIONAL | platform for platform in PLATFORM_TOPOLOGIES)
+    + tuple(REQUIRED_FOLDED | CONDITIONAL | platform for platform in FOLDED_TOPOLOGIES)
+)
 
 
 def verify_jobs(jobs, run_id, attempt, sha):
@@ -91,7 +109,7 @@ def verify_jobs(jobs, run_id, attempt, sha):
     require(max(pr_only.values(), default=0) <= 1
             and all(new_jobs.get(name, 1) == 1 for name in REQUIRED_IF_PRESENT)
             and all(count == 1 for count in new_jobs.values())
-            and any(known - pr_only == Counter(REQUIRED | CONDITIONAL | platform) for platform in PLATFORM_TOPOLOGIES),
+            and any(known - pr_only == Counter(expected) for expected in VALID_JOB_SETS),
             "CI run has a missing, duplicate or unexpected job")
     for job in jobs:
         name = job["name"]
