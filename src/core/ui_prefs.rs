@@ -135,7 +135,6 @@ pub enum IconLines {
 #[serde(rename_all = "snake_case")]
 pub enum MovementMode {
     #[default]
-    #[serde(other)]
     System,
     On,
     Off,
