@@ -38,6 +38,7 @@ pub struct ReadingUi {
     pub custom: bool,
     summary_template_standard: Option<(String, bool)>,
     pub tabs: bool,
+    pub(super) side_panel_open: bool,
     pub time_open: bool,
     pub status_open: bool,
     pub(super) rail: reading::RailVisit,
@@ -59,10 +60,12 @@ impl ReadingUi {
                 s.get(sidenote::core::agent_instructions::Agent::Notes)
                     .is_some()
             });
+        let side_panel_open = core::UiPrefs::load(root).meeting_side_panel_open;
         Self {
             custom,
             summary_template_standard: None,
             tabs: false,
+            side_panel_open,
             time_open: false,
             status_open: false,
             rail: reading::RailVisit::default(),
@@ -422,6 +425,13 @@ impl State {
     /// Opens the Transcript tab when this meeting has a transcript.
     pub fn toggle_transcript(&mut self) {
         self.set_meeting_tab(Tab::Transcript);
+    }
+
+    pub(super) fn toggle_meeting_side_panel(&mut self, tx: &mut Tx) {
+        let next = !self.meeting_ui.side_panel_open;
+        self.meeting_ui.side_panel_open = next;
+        let _ = core::UiPrefs::save_meeting_side_panel_open(&self.store.root, next);
+        tx.focus("meeting-side-panel-toggle", tx.focus_visible());
     }
 
     /// Picks the tab that shows in the main column.

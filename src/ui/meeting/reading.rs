@@ -334,6 +334,34 @@ pub(super) fn status_chip(
     )
 }
 
+fn side_panel_toggle(s: &State, m: &Meeting, p: Palette) -> Option<El> {
+    if !wide(s) || !rail_content(s, m).has_content() {
+        return None;
+    }
+    let open = s.meeting_ui.side_panel_open;
+    let label = if open {
+        "Close the panel"
+    } else {
+        "Show the side panel"
+    };
+    let icon = if open {
+        &icons::PANEL_CLOSE
+    } else {
+        &icons::PANEL_OPEN
+    };
+    Some(
+        widgets::icon_button(
+            icon,
+            label,
+            "meeting-side-panel-toggle",
+            widgets::ButtonRole::Ghost,
+            p,
+        )
+        .expanded(open)
+        .on_press(State::toggle_meeting_side_panel),
+    )
+}
+
 fn header(
     s: &State,
     k: &Kit,
@@ -344,6 +372,15 @@ fn header(
     sections: Option<El>,
 ) -> El {
     let menu = more::menu(s, k, m, "meeting", p, layer);
+    let title_action = if let Some(toggle) = side_panel_toggle(s, m, p) {
+        row()
+            .gap(Space::X4)
+            .items_center()
+            .child(toggle)
+            .child(menu)
+    } else {
+        menu
+    };
     let back = crate::ui::kit::icon_button::back_button("Back to Notes", p)
         .key("meeting-back")
         .on_press(State::back_to_notes)
@@ -364,7 +401,7 @@ fn header(
         key_prefix: "meeting",
         title: &m.title,
         back,
-        title_action: menu,
+        title_action,
         align_action_to_top: frame.phone,
         back_overhang: frame.back_overhang,
         reading_rhythm: true,
@@ -1441,7 +1478,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         .child(if strip { main.w(READING_COLUMN) } else { main });
     let notes = col().min_w(0.0).min_h(0.0).child(head).child(main);
     let mut body = row().key("meeting-grid").w_full().min_w(0.0);
-    let rail_visible = wide && rail_content(s, m).has_content();
+    let rail_visible = wide && s.meeting_ui.side_panel_open && rail_content(s, m).has_content();
     let notes = if strip {
         let extra = frame.strip_extra();
         let width = frame.strip_body_w(rail_visible);
@@ -1578,6 +1615,7 @@ mod tests {
             let mut rt = reading_page(&id, 1320.0, None);
             assert_isolated_catalog(&rt, &[&id]);
             rt.set_system_dark(dark);
+            rt.update(|s, _| s.meeting_ui.side_panel_open = true);
             for (width, open, margin, measure, rail) in [
                 (1320.0, true, 69.5, 640.0, true),
                 (1320.0, false, 172.0, 640.0, true),
@@ -2134,6 +2172,8 @@ mod tests {
                     press_visible(&mut rt, &format!("meeting-{id}"));
                     if wide {
                         press_visible(&mut rt, "notes-inspector-open");
+                        rt.update(|s, _| s.meeting_ui.side_panel_open = true);
+                        settle_reading(&mut rt);
                     }
                     for open in [wide, !wide] {
                         assert_eq!(rt.state.sidebar_is_open(), open);
@@ -2230,6 +2270,7 @@ mod tests {
         press_visible(&mut rt, "meeting-back");
         press_visible(&mut rt, &format!("meeting-{mixed}"));
         press_visible(&mut rt, "notes-inspector-open");
+        press_visible(&mut rt, "meeting-side-panel-toggle");
         section_absent(&rt, "meeting-next-step-0");
         section_absent(&rt, "meeting-task-0");
         assert_eq!(text_under(&rt, "meeting-task-1")[0], "Bring maps");
@@ -2267,6 +2308,7 @@ mod tests {
         });
         press_visible(&mut rt, &format!("meeting-{id}"));
         press_visible(&mut rt, "notes-inspector-open");
+        press_visible(&mut rt, "meeting-side-panel-toggle");
         let inside = |rt: &Runtime<State>, key: &str| -> Vec<String> {
             let root = element(rt, key).path;
             rt.elements()
@@ -2410,6 +2452,7 @@ mod tests {
         press_visible(&mut rt, "meeting-back");
         let id = &ready;
         open(&mut rt, id);
+        press_visible(&mut rt, "meeting-side-panel-toggle");
         let mut y = element(&rt, "sec-open-questions").rect[1];
         assert!(element(&rt, "verify-0").rect[1] < y);
         section_focus(&mut rt, "section-mark-sec-open-questions");
@@ -2824,6 +2867,7 @@ mod tests {
                 {
                     rt.update(|s, _| {
                         s.sidebar_open.set(sidebar_open);
+                        s.meeting_ui.side_panel_open = width == 1320.0;
                         let meeting = s.meetings.iter_mut().find(|m| m.id == id).unwrap();
                         meeting.title = name.into();
                     });
@@ -2842,7 +2886,13 @@ mod tests {
                     assert_eq!(back.help, back.label);
                     assert_eq!(title.rect[0], title_x);
                     let menu = rect(&format!("more-meeting-{id}-button"));
-                    assert_eq!(title_x + title.rect[2] + 8.0, menu[0]);
+                    if width == 1320.0 {
+                        let toggle = rect("meeting-side-panel-toggle");
+                        assert_eq!(title_x + title.rect[2] + 8.0, toggle[0]);
+                        assert_eq!(toggle[0] + toggle[2] + 4.0, menu[0]);
+                    } else {
+                        assert_eq!(title_x + title.rect[2] + 8.0, menu[0]);
+                    }
                     assert!(menu[0] + menu[2] <= width);
 
                     let facts = rect("meeting-facts-row");
@@ -3024,6 +3074,8 @@ mod tests {
                 assert_eq!(rt.state.sidebar_is_open(), open);
                 press_visible(&mut rt, &format!("meeting-{id}"));
                 press_visible(&mut rt, "notes-inspector-open");
+                rt.update(|s, _| s.meeting_ui.side_panel_open = true);
+                settle_reading(&mut rt);
                 for tab in ["segment0", "meeting-transcript"] {
                     press_visible(&mut rt, tab);
                     let rect = |key| element(&rt, key).rect;
@@ -3349,6 +3401,7 @@ mod tests {
                 press_visible(&mut rt, &format!("meeting-{id}"));
                 if wide {
                     press_visible(&mut rt, "notes-inspector-open");
+                    press_visible(&mut rt, "meeting-side-panel-toggle");
                 }
                 header_sections(&mut rt, wide);
                 header_wheel(&mut rt, rail, -10_000.0);
@@ -4094,6 +4147,7 @@ mod tests {
         let mut rt = header_list(HEADER_VIEWPORTS[0], false, &[&id], None);
         press_visible(&mut rt, &format!("meeting-{id}"));
         press_visible(&mut rt, "notes-inspector-open");
+        press_visible(&mut rt, "meeting-side-panel-toggle");
         rt.update(|s, _| await_next_steps(s));
         let replacement = "Book the room";
         write_summary(replacement);
@@ -4217,6 +4271,7 @@ mod tests {
         let mut rt = header_list(HEADER_VIEWPORTS[0], false, &[&id], None);
         press_visible(&mut rt, &format!("meeting-{id}"));
         press_visible(&mut rt, "notes-inspector-open");
+        press_visible(&mut rt, "meeting-side-panel-toggle");
         for (full, title) in [(true, MAP_TASK), (false, "Send the maps")] {
             rt.update(|s, _| s.tasks.show_full_titles = full);
             settle_reading(&mut rt);
@@ -5370,6 +5425,7 @@ mod tests {
         press_visible(&mut rt, "meeting-back");
         press_visible(&mut rt, &format!("meeting-{with_people}"));
         press_visible(&mut rt, "notes-inspector-open");
+        press_visible(&mut rt, "meeting-side-panel-toggle");
         let toggle = element(&rt, "meeting-people-toggle");
         assert_eq!(toggle.label.as_deref(), Some("People"));
         assert_eq!(toggle.expanded, Some(false));
@@ -5409,6 +5465,81 @@ mod tests {
         section_key(&mut rt, Key::Enter);
         assert_eq!(element(&rt, "meeting-people-toggle").expanded, Some(false));
         section_absent(&rt, "meeting-people-list");
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn side_panel_starts_closed_and_remembers_choice() {
+        if reading_test_in_parent("side_panel_starts_closed_and_remembers_choice") {
+            return;
+        }
+        let first = header_fixture(990, false, true, None);
+        let second = header_fixture(991, false, true, None);
+        let root = core::state_dir();
+        assert!(!core::UiPrefs::load(&root).meeting_side_panel_open);
+
+        let mut rt = header_list((1280.0, 820.0), false, &[&first, &second], None);
+        press_visible(&mut rt, &format!("meeting-{first}"));
+        press_visible(&mut rt, "notes-inspector-open");
+
+        let toggle = element(&rt, "meeting-side-panel-toggle");
+        assert_eq!(toggle.label.as_deref(), Some("Show the side panel"));
+        assert_eq!(toggle.expanded, Some(false));
+        section_absent(&rt, "meeting-rail-scroll");
+        section_absent(&rt, "meeting-tasks-column");
+        let closed_main = element(&rt, "meeting-main").rect;
+        let closed_ask = element(&rt, "ask-pill").rect;
+        assert_eq!(closed_main[2], closed_ask[2]);
+        assert_eq!(closed_main[0], closed_ask[0]);
+
+        press_visible(&mut rt, "meeting-side-panel-toggle");
+        let toggle = element(&rt, "meeting-side-panel-toggle");
+        assert_eq!(toggle.label.as_deref(), Some("Close the panel"));
+        assert_eq!(toggle.expanded, Some(true));
+        rt.update(|_, tx| assert_eq!(tx.focused(), Some("meeting-side-panel-toggle")));
+        element(&rt, "meeting-rail-scroll");
+        element(&rt, "meeting-tasks-column");
+        let open_main = element(&rt, "meeting-main").rect;
+        let open_ask = element(&rt, "ask-pill").rect;
+        assert_eq!(open_main[2], closed_main[2]);
+        assert_eq!(open_ask[2], closed_ask[2]);
+        assert_eq!(open_main[0], open_ask[0]);
+        assert!(core::UiPrefs::load(&root).meeting_side_panel_open);
+
+        drop(rt);
+        let mut reloaded = header_list((1280.0, 820.0), false, &[&first, &second], None);
+        press_visible(&mut reloaded, &format!("meeting-{second}"));
+        press_visible(&mut reloaded, "notes-inspector-open");
+        assert_eq!(
+            element(&reloaded, "meeting-side-panel-toggle")
+                .label
+                .as_deref(),
+            Some("Close the panel")
+        );
+        element(&reloaded, "meeting-rail-scroll");
+
+        section_focus(&mut reloaded, "meeting-side-panel-toggle");
+        section_key(&mut reloaded, Key::Enter);
+        assert_eq!(
+            element(&reloaded, "meeting-side-panel-toggle")
+                .label
+                .as_deref(),
+            Some("Show the side panel")
+        );
+        assert_eq!(
+            element(&reloaded, "meeting-side-panel-toggle").expanded,
+            Some(false)
+        );
+        reloaded.update(|_, tx| assert_eq!(tx.focused(), Some("meeting-side-panel-toggle")));
+        section_absent(&reloaded, "meeting-rail-scroll");
+        assert!(!core::UiPrefs::load(&root).meeting_side_panel_open);
+
+        reloaded.set_viewport((390.0, 820.0), 1.0);
+        reloaded.settle_all();
+        reloaded.frame(0.0);
+        section_absent(&reloaded, "meeting-side-panel-toggle");
+        section_absent(&reloaded, "meeting-rail-scroll");
+        element(&reloaded, "meeting-actions");
         isolated_process::acknowledge_pass();
     }
 }

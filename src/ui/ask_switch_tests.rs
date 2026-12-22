@@ -1376,6 +1376,7 @@ fn tasks_page(size: (f32, f32), notes: bool) -> Runtime<State> {
     });
     // The tasks come from the area worker's snapshot.
     rt.update(|s, _| {
+        s.meeting_ui.side_panel_open = true;
         s.refresh_areas();
         while s.areas.refresh_pending {
             let event = s.events_rx.recv().expect("area worker finished");
@@ -8638,6 +8639,7 @@ fn meeting_summary_keeps_scroll_across_the_rail_breakpoint() {
     }
     let mut rt = page_at((1245.0, 500.0));
     rt.update(|s, _| {
+        s.meeting_ui.side_panel_open = true;
         s.meetings[0].summary.verify = vec![POINT.into(); 40];
         s.meetings[0].summary.to_settle = vec![core::Unsettled {
             question: "Invented open question for the rail breakpoint.".into(),
