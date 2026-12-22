@@ -29,7 +29,7 @@ fn pending_start(state: &mut State) -> (u64, String) {
 
 fn failed_start_waiting_for_reply(state: &mut State) -> u64 {
     let (recording, meeting) = pending_start(state);
-    let sequence = 1;
+    let sequence = u64::MAX;
     state.hex.start_command = Some(StartCommand {
         sequence,
         action: None,
