@@ -23,6 +23,7 @@ pub(super) mod personal;
 pub(super) mod reading;
 mod sections;
 pub(super) mod speaker_names;
+pub(super) mod to_close;
 pub(super) mod transcribe_again;
 
 struct CachedSavedParts {

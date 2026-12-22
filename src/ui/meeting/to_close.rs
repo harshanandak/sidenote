@@ -1,0 +1,639 @@
+//! Pending Memory proposals tied to a saved meeting.
+use super::*;
+use crate::ui::kit::card;
+use crate::ui::kit::tokens::{Radius, Size, Space};
+use crate::ui::{icons, memory};
+use rune::KeyEvent;
+use sidenote::core::memory::{
+    AcceptChoice, MemorySource, PendingProposal, ProposalOp, ProposalStatus,
+};
+
+const PANEL_LIMIT: usize = 3;
+const BUTTON_SIZE: f32 = Space::X12 * 2.0;
+const ICON_SIZE: f32 = 13.0;
+const MORE_KEY: &str = "meeting-to-close-more";
+
+pub(super) fn source_matches_meeting(sources: &[MemorySource], meeting_id: &str) -> bool {
+    let exact = format!("[[{meeting_id}]]");
+    let timed = format!("[[{meeting_id}@");
+    sources.iter().any(|src| {
+        matches!(
+            src,
+            MemorySource::Meeting { reference }
+                if reference == &exact || reference.starts_with(&timed)
+        )
+    })
+}
+
+pub(super) fn pending<'a>(s: &'a State, meeting_id: &str) -> Vec<&'a PendingProposal> {
+    if !s.config.features.memory {
+        return Vec::new();
+    }
+    s.memory
+        .proposals
+        .iter()
+        .filter(|pp| {
+            pp.status == ProposalStatus::Pending
+                && source_matches_meeting(&pp.proposal.sources, meeting_id)
+        })
+        .collect()
+}
+
+pub(super) fn needs_memory_review(s: &State, pp: &PendingProposal) -> bool {
+    !s.memory.migrated
+        || pp.proposal.op == ProposalOp::Supersede
+        || (pp.can_rewrite() && pp.comment.is_some())
+}
+
+pub(super) fn in_panel(s: &State, m: &Meeting) -> bool {
+    wide(s) && s.meeting_ui.side_panel_open && main_tab(s, m) != Tab::Transcript
+}
+
+pub(super) fn in_summary(s: &State, m: &Meeting) -> bool {
+    !in_panel(s, m) && main_tab(s, m) == Tab::Summary
+}
+
+fn accept_key(id: &str) -> String {
+    format!("meeting-to-close-accept-{id}")
+}
+
+fn dismiss_key(id: &str) -> String {
+    format!("meeting-to-close-dismiss-{id}")
+}
+
+fn next_focus_key(
+    ids: &[String],
+    index: usize,
+    accept: bool,
+    panel: bool,
+    has_more: bool,
+) -> String {
+    let button_key = if accept { accept_key } else { dismiss_key };
+    if let Some(next_id) = ids.get(index + 1) {
+        return button_key(next_id);
+    }
+    if let Some(prev_id) = index.checked_sub(1).and_then(|i| ids.get(i)) {
+        return button_key(prev_id);
+    }
+    if panel && has_more {
+        return MORE_KEY.to_owned();
+    }
+    if panel {
+        return "meeting-side-panel-toggle".to_owned();
+    }
+    "meeting-view".to_owned()
+}
+
+fn open_proposal_in_memory(s: &mut State, pp: &PendingProposal) {
+    let tab = memory::proposal_tab(pp);
+    let id = pp.proposal.id.clone();
+    s.open_memory();
+    s.memory.tab = tab;
+    s.memory.kind = None;
+    s.memory.project = None;
+    s.memory.meeting = None;
+    s.memory.search = TextEdit::default();
+    s.open_record(&id);
+}
+
+fn open_memory_to_close(s: &mut State, meeting_id: &str) {
+    let tab = if pending(s, meeting_id)
+        .iter()
+        .any(|pp| memory::proposal_tab(pp) == memory::Tab::Review)
+    {
+        memory::Tab::Review
+    } else {
+        memory::Tab::Conflicts
+    };
+    s.open_memory();
+    s.memory.tab = tab;
+    s.memory.kind = None;
+    s.memory.project = None;
+    s.memory.meeting = None;
+    s.memory.search = TextEdit::default();
+}
+
+fn decide(s: &mut State, tx: &mut Tx, pp: &PendingProposal, accept: bool, next_focus: &str) {
+    if accept && needs_memory_review(s, pp) {
+        open_proposal_in_memory(s, pp);
+        return;
+    }
+    let id = pp.proposal.id.clone();
+    if accept {
+        s.proposal_accept(pp, AcceptChoice::Shown);
+    } else {
+        s.proposal_reject(&id);
+    }
+    let blocked = s.memory.bulk_busy || s.memory.comment_for.is_some();
+    if !s.memory.errors.contains_key(&id) && !blocked {
+        tx.focus(next_focus, true);
+    }
+}
+
+fn action_button(
+    icon: &'static rune::Icon,
+    label: String,
+    help: &'static str,
+    key: String,
+    on_action: Rc<dyn Fn(&mut State, &mut Tx)>,
+    p: Palette,
+) -> El {
+    let on_key_action = Rc::clone(&on_action);
+    pressable(
+        el().size(BUTTON_SIZE, BUTTON_SIZE)
+            .radius(Radius::PILL)
+            .border(Space::X1, p.line)
+            .center()
+            .child(icons::draw(icon, ICON_SIZE, p.soft).a11y_hidden()),
+    )
+    .key(key)
+    .label(label)
+    .help(help)
+    .hover(p.button_hover)
+    .focus_ring(Space::X2, Space::X1, p.accent)
+    .on_press(move |s: &mut State, tx: &mut Tx| on_action(s, tx))
+    .on_key(move |s: &mut State, event: &KeyEvent, tx: &mut Tx| {
+        let activate = (event.key == Key::Enter
+            || matches!(&event.key, Key::Text(text) if text == " "))
+            && event.mods == rune::Mods::default();
+        if activate && !tx.key_repeat() {
+            on_key_action(s, tx);
+        }
+        activate
+    })
+}
+
+fn row_view(
+    s: &State,
+    pp: &PendingProposal,
+    next_accept: String,
+    next_dismiss: String,
+    p: Palette,
+) -> El {
+    let id = pp.proposal.id.clone();
+    let label = pp.proposal.text.trim().to_owned();
+    let review = needs_memory_review(s, pp);
+    let accept_label = if review {
+        format!("Review in Memory: {label}")
+    } else {
+        format!("Accept: {label}")
+    };
+    let accept_help = if review {
+        "Open in Memory to choose"
+    } else {
+        "Accept"
+    };
+    let accept_pp = pp.clone();
+    let on_accept = Rc::new(move |s: &mut State, tx: &mut Tx| {
+        decide(s, tx, &accept_pp, true, &next_accept);
+    });
+    let dismiss_pp = pp.clone();
+    let on_dismiss = Rc::new(move |s: &mut State, tx: &mut Tx| {
+        decide(s, tx, &dismiss_pp, false, &next_dismiss);
+    });
+    let line = row()
+        .key(format!("meeting-to-close-row-{id}"))
+        .w_full()
+        .h(Size::TO_CLOSE_ROW)
+        .items_center()
+        .gap(Space::X6)
+        .child(
+            roles::CONTROL
+                .line(&label, p.ink)
+                .key(format!("meeting-to-close-text-{id}"))
+                .grow(1.0)
+                .min_w(Space::X0)
+                .shrink()
+                .help(&label),
+        )
+        .child(action_button(
+            &icons::CHECK,
+            accept_label,
+            accept_help,
+            accept_key(&id),
+            on_accept,
+            p,
+        ))
+        .child(action_button(
+            &icons::X,
+            format!("Dismiss: {label}"),
+            "Dismiss",
+            dismiss_key(&id),
+            on_dismiss,
+            p,
+        ));
+    if let Some(error) = s.memory.errors.get(&id) {
+        col().w_full().gap(Space::X2).child(line).child(
+            roles::SMALL
+                .medium()
+                .wrap(error, p.warn)
+                .key(format!("meeting-to-close-error-{id}"))
+                .role("alert"),
+        )
+    } else {
+        line
+    }
+}
+
+pub(super) fn section(s: &State, m: &Meeting, panel: bool, p: Palette) -> Option<El> {
+    let items = pending(s, &m.id);
+    if items.is_empty() {
+        return None;
+    }
+    let total = items.len();
+    let shown = if panel { total.min(PANEL_LIMIT) } else { total };
+    let more = total.saturating_sub(shown);
+    let has_more = more > 0;
+    let ids: Vec<String> = items[..shown]
+        .iter()
+        .map(|pp| pp.proposal.id.clone())
+        .collect();
+    let heading_row = row()
+        .w_full()
+        .items_center()
+        .gap(Space::X8)
+        .role("heading")
+        .level(3)
+        .label("To close")
+        .child(roles::COMPACT_SECTION.line("To close", p.ink))
+        .child(roles::META.line(total.to_string(), p.faint));
+    let mut container = if panel {
+        col().key("meeting-to-close").w_full().gap(Space::X4)
+    } else {
+        card::surface(p)
+            .key("meeting-to-close")
+            .px(Space::X12)
+            .py(Space::X8)
+            .gap(Space::X2)
+    };
+    container = container.child(heading_row);
+    for (index, pp) in items[..shown].iter().enumerate() {
+        let next_accept = next_focus_key(&ids, index, true, panel, has_more);
+        let next_dismiss = next_focus_key(&ids, index, false, panel, has_more);
+        container = container.child(row_view(s, pp, next_accept, next_dismiss, p));
+    }
+    if panel && has_more {
+        let meeting_id = m.id.clone();
+        container = container.child(
+            pressable(
+                roles::META
+                    .line(format!("{more} more"), p.link)
+                    .key("meeting-to-close-more-label"),
+            )
+            .key(MORE_KEY)
+            .label(format!("{more} more in Memory"))
+            .px(Space::X4)
+            .py(Space::X2)
+            .radius(Radius::ROW)
+            .self_start()
+            .hover(p.button_hover)
+            .focus_ring(Space::X2, Space::X1, p.accent)
+            .on_press(move |s: &mut State| open_memory_to_close(s, &meeting_id)),
+        );
+    }
+    Some(container)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::memory;
+    use crate::ui::{theme, view};
+    use rune::{Env, Runtime, text::TextSystem};
+    use sidenote::core::memory::{
+        MemoryFile, MemoryProposal, MemoryRecord, MemoryStore, MigrationInfo, RecordStatus,
+        RecordType,
+    };
+    use std::path::Path;
+
+    fn sample_proposal(id: &str, meeting_id: &str, text: &str, op: ProposalOp) -> PendingProposal {
+        PendingProposal {
+            proposal: MemoryProposal {
+                id: id.into(),
+                op,
+                target_id: None,
+                text: text.into(),
+                record_type: RecordType::Decision,
+                project: None,
+                people: Vec::new(),
+                sources: vec![MemorySource::Meeting {
+                    reference: format!("[[{meeting_id}@00:01]]"),
+                }],
+                rationale: "Discussed in this meeting.".into(),
+                target_updated_at: None,
+            },
+            status: ProposalStatus::Pending,
+            created_at: "2026-12-01T10:00:00Z".into(),
+            decided_at: None,
+            comment: None,
+            revision: None,
+        }
+    }
+
+    fn write_fixture_meeting(root: &Path, id: &str, with_task: bool) {
+        let folder = root.join("meetings").join(id);
+        std::fs::create_dir_all(&folder).unwrap();
+        let todo = if with_task {
+            serde_json::json!([{"id": "t1", "task": "Send the revised sheet", "mine": true}])
+        } else {
+            serde_json::json!([])
+        };
+        std::fs::write(
+            folder.join("manifest.json"),
+            serde_json::json!({
+                "title": "Pilot planning",
+                "status": "complete",
+                "created_at_ms": 1_760_000_000_000_i64,
+                "duration_ms": 60_000
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            folder.join("english-summary.json"),
+            serde_json::json!({
+                "title": "Pilot planning",
+                "context": ["Discussed the pilot timeline and pricing."],
+                "todo": todo
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            folder.join("transcript.json"),
+            serde_json::json!([
+                {"speaker": "Sam", "text": "Pilot ends in March.", "at": "00:01"}
+            ])
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    fn write_memory_file(
+        root: &Path,
+        proposals: Vec<PendingProposal>,
+    ) -> (MemoryStore, MemoryFile) {
+        let file = MemoryFile {
+            records: Vec::<MemoryRecord>::new(),
+            proposals,
+            events: Vec::new(),
+            migration: Some(MigrationInfo {
+                version: 1,
+                source_path: "local/memory/company.legacy.md".into(),
+                fingerprint: "test".into(),
+                accepted_at: "2026-12-01T00:00:00Z".into(),
+            }),
+            ..MemoryFile::default()
+        };
+        let path = root.join("memory/records.json");
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, serde_json::to_vec(&file).unwrap()).unwrap();
+        (MemoryStore::new(root.to_owned()), file)
+    }
+
+    fn open_meeting_rt(
+        root: &Path,
+        meeting_id: &str,
+        size: (f32, f32),
+        panel_open: bool,
+        proposals: Vec<PendingProposal>,
+    ) -> Runtime<State> {
+        let mut state = State::new_in(Some(core::StateStore::new(root.to_owned())), false);
+        state.go_home();
+        state.config.features.memory = true;
+        state.meetings = core::scan_catalog(root, &root.join("meetings"), &root.join("peers")).0;
+        state.meeting_ui.side_panel_open = panel_open;
+        state.memory.migrated = true;
+        state.memory.proposals = proposals;
+        state.selected = Some(meeting_id.to_owned());
+        state.set_meeting_tab(Tab::Summary);
+        let mut rt = Runtime::with_text(
+            state,
+            view,
+            size,
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.on_key = Some(crate::ui::on_key);
+        rt.poll = Some(crate::ui::poll);
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        rt
+    }
+
+    fn count_key(rt: &Runtime<State>, key: &str) -> usize {
+        rt.elements()
+            .into_iter()
+            .filter(|el| !el.exiting && el.key.as_deref() == Some(key))
+            .count()
+    }
+
+    fn rect_of(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+        rt.presented(key)
+            .unwrap_or_else(|| panic!("Missing {key}"))
+            .0
+    }
+
+    fn press_key(rt: &mut Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("Missing {key}"));
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    fn settle_workers(rt: &mut Runtime<State>) {
+        memory::wait_for_workers(rt);
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    #[test]
+    fn only_this_meetings_pending_items_show_and_hide_when_memory_off() {
+        let root = tempfile::tempdir().unwrap();
+        write_fixture_meeting(root.path(), "meet-1", false);
+        let mut accepted = sample_proposal("done", "meet-1", "Already accepted", ProposalOp::Add);
+        accepted.status = ProposalStatus::Accepted;
+        let proposals = vec![
+            sample_proposal(
+                "mine",
+                "meet-1",
+                "Keep pilot rate until March",
+                ProposalOp::Add,
+            ),
+            sample_proposal("other", "meet-2", "Other meeting item", ProposalOp::Add),
+            accepted,
+        ];
+        let mut rt = open_meeting_rt(root.path(), "meet-1", (1280.0, 820.0), false, proposals);
+        assert_eq!(count_key(&rt, "meeting-to-close"), 1);
+        assert_eq!(count_key(&rt, "meeting-to-close-row-mine"), 1);
+        assert_eq!(count_key(&rt, "meeting-to-close-row-other"), 0);
+        assert_eq!(count_key(&rt, "meeting-to-close-row-done"), 0);
+
+        rt.update(|s, _| s.config.features.memory = false);
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(count_key(&rt, "meeting-to-close"), 0);
+    }
+
+    #[test]
+    fn placement_never_duplicates_and_hides_on_transcript() {
+        let root = tempfile::tempdir().unwrap();
+        write_fixture_meeting(root.path(), "meet-1", true);
+        let proposals = vec![
+            sample_proposal("p1", "meet-1", "First item", ProposalOp::Add),
+            sample_proposal("p2", "meet-1", "Second item", ProposalOp::Add),
+            sample_proposal("p3", "meet-1", "Third item", ProposalOp::Add),
+            sample_proposal("p4", "meet-1", "Fourth item", ProposalOp::Add),
+        ];
+
+        let mut rt = open_meeting_rt(root.path(), "meet-1", (1280.0, 820.0), true, proposals);
+        assert_eq!(count_key(&rt, "meeting-to-close"), 1);
+        let panel_rect = rect_of(&rt, "meeting-tasks-column");
+        let tc_rect = rect_of(&rt, "meeting-to-close");
+        assert!(tc_rect[0] >= panel_rect[0]);
+        assert!(tc_rect[1] <= rect_of(&rt, "meeting-task-count")[1]);
+        assert_eq!(count_key(&rt, "meeting-to-close-row-p4"), 0);
+        assert_eq!(count_key(&rt, MORE_KEY), 1);
+
+        rt.update(|s, _| s.meeting_ui.side_panel_open = false);
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(count_key(&rt, "meeting-to-close"), 1);
+        assert_eq!(count_key(&rt, "meeting-to-close-row-p4"), 1);
+        assert_eq!(count_key(&rt, MORE_KEY), 0);
+        assert!(rect_of(&rt, "meeting-to-close")[1] < rect_of(&rt, "sec-context")[1]);
+
+        rt.set_viewport((390.0, 820.0), 1.0);
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(count_key(&rt, "meeting-to-close"), 1);
+        assert!(rect_of(&rt, "meeting-to-close")[1] < rect_of(&rt, "sec-context")[1]);
+
+        rt.update(|s, _| s.set_meeting_tab(Tab::Transcript));
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(count_key(&rt, "meeting-to-close"), 0);
+    }
+
+    #[test]
+    fn accept_and_dismiss_store_through_memory_and_move_focus() {
+        let root = tempfile::tempdir().unwrap();
+        write_fixture_meeting(root.path(), "meet-1", false);
+        let p1 = sample_proposal("p1", "meet-1", "Confirm pilot end", ProposalOp::Add);
+        let p2 = sample_proposal("p2", "meet-1", "Drop Friday call", ProposalOp::Add);
+        let (store, saved) = write_memory_file(root.path(), vec![p1, p2]);
+
+        let mut rt = open_meeting_rt(
+            root.path(),
+            "meet-1",
+            (1280.0, 820.0),
+            false,
+            saved.proposals,
+        );
+        press_key(&mut rt, "meeting-to-close-accept-p1");
+        rt.update(|_, tx| assert_eq!(tx.focused(), Some("meeting-to-close-accept-p2")));
+        settle_workers(&mut rt);
+        let after_accept = store.load().unwrap();
+        assert!(after_accept.records.iter().any(|r| {
+            r.status == RecordStatus::Active && r.text.as_deref() == Some("Confirm pilot end")
+        }));
+        assert_eq!(
+            after_accept
+                .proposals
+                .iter()
+                .find(|p| p.proposal.id == "p1")
+                .map(|p| p.status),
+            Some(ProposalStatus::Accepted)
+        );
+        assert_eq!(count_key(&rt, "meeting-to-close-row-p1"), 0);
+
+        press_key(&mut rt, "meeting-to-close-dismiss-p2");
+        rt.update(|_, tx| assert_eq!(tx.focused(), Some("meeting-view")));
+        settle_workers(&mut rt);
+        let after_dismiss = store.load().unwrap();
+        assert_eq!(
+            after_dismiss
+                .proposals
+                .iter()
+                .find(|p| p.proposal.id == "p2")
+                .map(|p| p.status),
+            Some(ProposalStatus::Rejected)
+        );
+        assert_eq!(count_key(&rt, "meeting-to-close"), 0);
+    }
+
+    #[test]
+    fn multi_choice_proposal_opens_memory_without_writing() {
+        let root = tempfile::tempdir().unwrap();
+        write_fixture_meeting(root.path(), "meet-1", false);
+        let conflict = sample_proposal("c1", "meet-1", "New pilot end date", ProposalOp::Supersede);
+        let (store, saved) = write_memory_file(root.path(), vec![conflict]);
+
+        let mut rt = open_meeting_rt(
+            root.path(),
+            "meet-1",
+            (1280.0, 820.0),
+            false,
+            saved.proposals,
+        );
+        press_key(&mut rt, "meeting-to-close-accept-c1");
+        assert!(rt.state.on_memory());
+        assert_eq!(rt.state.memory.tab, memory::Tab::Conflicts);
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("c1"));
+        let loaded = store.load().unwrap();
+        assert_eq!(
+            loaded
+                .proposals
+                .iter()
+                .find(|p| p.proposal.id == "c1")
+                .map(|p| p.status),
+            Some(ProposalStatus::Pending)
+        );
+    }
+
+    #[test]
+    fn failed_decision_keeps_row_and_shows_error() {
+        let root = tempfile::tempdir().unwrap();
+        write_fixture_meeting(root.path(), "meet-1", false);
+        let mut stale =
+            sample_proposal("s1", "meet-1", "Confirm deleted fact", ProposalOp::Confirm);
+        stale.proposal.target_id = Some("missing-record".into());
+        let (_, saved) = write_memory_file(root.path(), vec![stale]);
+
+        let mut rt = open_meeting_rt(
+            root.path(),
+            "meet-1",
+            (1280.0, 820.0),
+            false,
+            saved.proposals,
+        );
+        press_key(&mut rt, "meeting-to-close-accept-s1");
+        assert!(rt.state.memory.errors.contains_key("s1"));
+        assert_eq!(count_key(&rt, "meeting-to-close-row-s1"), 1);
+        assert_eq!(count_key(&rt, "meeting-to-close-error-s1"), 1);
+    }
+
+    #[test]
+    fn long_text_stays_on_one_line_at_390_wide() {
+        let root = tempfile::tempdir().unwrap();
+        write_fixture_meeting(root.path(), "meet-1", false);
+        let long = "Confirm the extended pilot schedule, courier pickup window, and revised pricing sheet before Friday noon";
+        let proposals = vec![sample_proposal("l1", "meet-1", long, ProposalOp::Add)];
+
+        let rt = open_meeting_rt(root.path(), "meet-1", (390.0, 820.0), false, proposals);
+        let row_rect = rect_of(&rt, "meeting-to-close-row-l1");
+        let pane_rect = rect_of(&rt, "meeting-pane");
+        assert_eq!(row_rect[3], Size::TO_CLOSE_ROW);
+        assert!(row_rect[0] + row_rect[2] <= pane_rect[0] + pane_rect[2]);
+    }
+}

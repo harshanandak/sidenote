@@ -612,6 +612,12 @@ fn narrative(
                 crate::ui::live::your_notes(&m.notes, p).key("sec-your-notes")
             });
     }
+    body = body.children(
+        to_close::in_summary(s, m)
+            .then(|| to_close::section(s, m, false, p))
+            .flatten()
+            .map(|section| section.mb(Space::X16)),
+    );
     let banner = notes_status::meeting_banner(s, m, p);
     let error_first = banner.as_ref().is_some_and(|banner| banner.error);
     let (top_banner, bottom_banner) = if error_first {
@@ -1012,6 +1018,7 @@ fn meeting_people(m: &Meeting) -> Vec<&str> {
 }
 
 struct RailContent<'a> {
+    to_close: usize,
     folded: Vec<Cow<'a, TaskItem>>,
     items: Vec<Cow<'a, TaskItem>>,
     task_notice: bool,
@@ -1023,7 +1030,8 @@ struct RailContent<'a> {
 
 impl RailContent<'_> {
     fn has_content(&self) -> bool {
-        !self.items.is_empty()
+        self.to_close > 0
+            || !self.items.is_empty()
             || !self.folded.is_empty()
             || self.task_notice
             || self.questions
@@ -1038,7 +1046,13 @@ fn rail_content<'a>(s: &'a State, m: &'a Meeting) -> RailContent<'a> {
     let (folded, items) = next_steps(s, m)
         .map(|(task, _)| task)
         .partition(|t| t.done && !visit.kept.contains(&t.index));
+    let to_close = if main_tab(s, m) == Tab::Transcript {
+        0
+    } else {
+        to_close::pending(s, &m.id).len()
+    };
     RailContent {
+        to_close,
         folded,
         items,
         task_notice: notes_status::tasks_notice_shown(s, m),
@@ -1218,6 +1232,11 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
     let rail = col()
         .key("meeting-actions")
         .gap(24.0)
+        .children(
+            to_close::in_panel(s, m)
+                .then(|| to_close::section(s, m, true, p))
+                .flatten(),
+        )
         .children(speaker_names::suggestion_chip(s, m, p))
         .children(questions_card)
         .children(show_tasks.then(|| tasks_section.child(task_body)))
