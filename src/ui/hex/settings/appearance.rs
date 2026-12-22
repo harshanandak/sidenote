@@ -266,27 +266,28 @@ fn apply_snapshot(s: &mut State, snap: Snapshot) {
 }
 
 fn persist_snapshot(s: &State, snap: &Snapshot) -> std::io::Result<()> {
-    let mut prefs = UiPrefs::load(&s.store.root);
-    prefs.theme_mode = snap.theme_mode;
-    prefs.light_theme = Some(snap.light_theme);
-    prefs.dark_theme = Some(snap.dark_theme);
-    prefs.use_my_light_theme = snap.use_my_light_theme;
-    prefs.use_my_dark_theme = snap.use_my_dark_theme;
-    prefs.my_light_base = snap.my_light_base;
-    prefs.my_dark_base = snap.my_dark_base;
-    prefs.custom_accent = snap.my_light_accent;
-    prefs.my_dark_accent = snap.my_dark_accent;
-    prefs.my_light_colors = snap.my_light_colors.clone();
-    prefs.my_dark_colors = snap.my_dark_colors.clone();
-    prefs.app_font = snap.look.app_font;
-    prefs.title_font = snap.look.title_font;
-    prefs.text_size_tenths = snap.look.text_size_tenths;
-    prefs.line_height_tenths = snap.look.line_height_tenths;
-    prefs.icon_lines = snap.look.icon_lines;
-    prefs.shadows_enabled = snap.look.shadows_enabled;
-    prefs.movement_mode = snap.look.movement_mode;
-    UiPrefs::save_my_theme_prefs(&s.store.root, &prefs)?;
-    UiPrefs::save_look_shape_prefs(&s.store.root, &prefs)
+    let prefs = UiPrefs {
+        theme_mode: snap.theme_mode,
+        light_theme: Some(snap.light_theme),
+        dark_theme: Some(snap.dark_theme),
+        use_my_light_theme: snap.use_my_light_theme,
+        use_my_dark_theme: snap.use_my_dark_theme,
+        my_light_base: snap.my_light_base,
+        my_dark_base: snap.my_dark_base,
+        custom_accent: snap.my_light_accent,
+        my_dark_accent: snap.my_dark_accent,
+        my_light_colors: snap.my_light_colors.clone(),
+        my_dark_colors: snap.my_dark_colors.clone(),
+        app_font: snap.look.app_font,
+        title_font: snap.look.title_font,
+        text_size_tenths: snap.look.text_size_tenths,
+        line_height_tenths: snap.look.line_height_tenths,
+        icon_lines: snap.look.icon_lines,
+        shadows_enabled: snap.look.shadows_enabled,
+        movement_mode: snap.look.movement_mode,
+        ..UiPrefs::default()
+    };
+    UiPrefs::save_appearance_prefs(&s.store.root, &prefs)
 }
 
 pub(super) fn current_token_rgb(s: &State, dark: bool, token: ColourToken) -> [u8; 3] {
@@ -1194,8 +1195,10 @@ pub fn theme_file_event(s: &mut State, msg: ThemeFileMsg) {
                 next.my_dark_colors = dark.colors;
                 next.use_my_dark_theme = true;
             }
-            commit_change(s, next);
-            s.hex.shell.appearance.theme_file_status = Some(("Theme file opened.".into(), false));
+            if commit_change(s, next) {
+                s.hex.shell.appearance.theme_file_status =
+                    Some(("Theme file opened.".into(), false));
+            }
         }
     }
 }
@@ -1634,5 +1637,121 @@ mod tests {
             before.my_light_colors
         );
         assert_eq!(s.hex.shell.appearance.my_dark_base, before.my_dark_base);
+    }
+
+    #[test]
+    fn appearance_save_writes_theme_and_look_keeps_other_keys_and_undo_restores_both() {
+        let (dir, mut s) = test_state();
+        let file = dir.path().join("local").join("ui.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            serde_json::to_vec(&serde_json::json!({
+                "show_full_titles": true,
+                "future_setting": "kept",
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let mut next = snapshot(&s);
+        next.light_theme = LightTheme::Rose;
+        next.look = LookShape {
+            app_font: AppFont::Inter,
+            title_font: TitleFont::Figtree,
+            text_size_tenths: 155,
+            line_height_tenths: 18,
+            icon_lines: IconLines::Bold,
+            shadows_enabled: false,
+            movement_mode: MovementMode::Off,
+        };
+        assert!(commit_change(&mut s, next));
+
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved["light_theme"], "rose");
+        assert_eq!(saved["app_font"], "inter");
+        assert_eq!(saved["title_font"], "figtree");
+        assert_eq!(saved["text_size_tenths"], 155);
+        assert_eq!(saved["line_height_tenths"], 18);
+        assert_eq!(saved["icon_lines"], "bold");
+        assert_eq!(saved["shadows_enabled"], false);
+        assert_eq!(saved["movement_mode"], "off");
+        assert_eq!(saved["show_full_titles"], true);
+        assert_eq!(saved["future_setting"], "kept");
+
+        assert!(undo(&mut s));
+        assert_eq!(s.light_theme, LightTheme::Olive);
+        assert_eq!(s.app_font, AppFont::Figtree);
+        assert_eq!(s.text_size_tenths, DEFAULT_TEXT_SIZE_TENTHS);
+
+        let restored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(restored["light_theme"], "olive");
+        assert_eq!(restored["app_font"], "figtree");
+        assert_eq!(restored["text_size_tenths"], DEFAULT_TEXT_SIZE_TENTHS);
+        assert_eq!(restored["show_full_titles"], true);
+        assert_eq!(restored["future_setting"], "kept");
+    }
+
+    #[test]
+    fn failed_appearance_save_keeps_old_file_and_old_look() {
+        let (dir, mut s) = test_state();
+        let file = dir.path().join("local").join("ui.json");
+        let lock = dir.path().join("local").join("ui.lock");
+
+        let mut initial = snapshot(&s);
+        initial.light_theme = LightTheme::Sage;
+        initial.look = LookShape::default();
+        assert!(commit_change(&mut s, initial));
+        let before = std::fs::read(&file).unwrap();
+
+        let _ = std::fs::remove_file(&lock);
+        std::fs::create_dir_all(&lock).unwrap();
+
+        let mut next = snapshot(&s);
+        next.light_theme = LightTheme::Rose;
+        next.look.app_font = AppFont::Inter;
+        next.look.text_size_tenths = 160;
+        assert!(!commit_change(&mut s, next));
+        assert!(s.theme_choice_save_failed);
+        assert_eq!(s.light_theme, LightTheme::Sage);
+        assert_eq!(s.app_font, AppFont::Figtree);
+        assert_eq!(s.text_size_tenths, DEFAULT_TEXT_SIZE_TENTHS);
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+
+        let opened = ThemeFile {
+            light: Some(ThemeColours {
+                base: LightTheme::Rose,
+                accent: Some([120, 40, 80]),
+                colors: BTreeMap::new(),
+            }),
+            dark: None,
+        };
+        theme_file_event(&mut s, ThemeFileMsg::Opened(Ok(Some(opened))));
+        assert!(s.theme_choice_save_failed);
+        assert_eq!(s.hex.shell.appearance.theme_file_status, None);
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+
+        std::fs::remove_dir(&lock).unwrap();
+        let mut updated = snapshot(&s);
+        updated.light_theme = LightTheme::Olive;
+        updated.look.app_font = AppFont::Inter;
+        assert!(commit_change(&mut s, updated));
+        let after_update = std::fs::read(&file).unwrap();
+
+        let _ = std::fs::remove_file(&lock);
+        std::fs::create_dir_all(&lock).unwrap();
+        assert!(!undo(&mut s));
+        assert!(s.theme_choice_save_failed);
+        assert_eq!(s.light_theme, LightTheme::Olive);
+        assert_eq!(s.app_font, AppFont::Inter);
+        assert_eq!(std::fs::read(&file).unwrap(), after_update);
+
+        std::fs::remove_dir(&lock).unwrap();
+        assert!(undo(&mut s));
+        assert!(!s.theme_choice_save_failed);
+        assert_eq!(s.light_theme, LightTheme::Sage);
+        assert_eq!(s.app_font, AppFont::Figtree);
     }
 }

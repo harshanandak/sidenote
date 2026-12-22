@@ -721,10 +721,10 @@ impl UiPrefs {
             .flatten()
     }
 
-    pub fn save_my_theme_prefs(root: &Path, prefs: &Self) -> std::io::Result<()> {
-        let file = path(root);
-        let _lock = store_io::lock(&root.join("local/ui.lock"))?;
-        let mut latest = read_for_edit(&file)?;
+    fn insert_my_theme_prefs(
+        latest: &mut serde_json::Map<String, serde_json::Value>,
+        prefs: &Self,
+    ) -> std::io::Result<()> {
         for (key, value) in [
             ("theme_mode", serde_json::to_value(prefs.theme_mode)?),
             ("light_theme", serde_json::to_value(prefs.light_theme)?),
@@ -755,13 +755,13 @@ impl UiPrefs {
         ] {
             latest.insert(key.into(), value);
         }
-        store_io::write(&file, &latest)
+        Ok(())
     }
 
-    pub fn save_look_shape_prefs(root: &Path, prefs: &Self) -> std::io::Result<()> {
-        let file = path(root);
-        let _lock = store_io::lock(&root.join("local/ui.lock"))?;
-        let mut latest = read_for_edit(&file)?;
+    fn insert_look_shape_prefs(
+        latest: &mut serde_json::Map<String, serde_json::Value>,
+        prefs: &Self,
+    ) -> std::io::Result<()> {
         for (key, value) in [
             ("app_font", serde_json::to_value(prefs.app_font)?),
             ("title_font", serde_json::to_value(prefs.title_font)?),
@@ -782,6 +782,31 @@ impl UiPrefs {
         ] {
             latest.insert(key.into(), value);
         }
+        Ok(())
+    }
+
+    pub fn save_my_theme_prefs(root: &Path, prefs: &Self) -> std::io::Result<()> {
+        let file = path(root);
+        let _lock = store_io::lock(&root.join("local/ui.lock"))?;
+        let mut latest = read_for_edit(&file)?;
+        Self::insert_my_theme_prefs(&mut latest, prefs)?;
+        store_io::write(&file, &latest)
+    }
+
+    pub fn save_look_shape_prefs(root: &Path, prefs: &Self) -> std::io::Result<()> {
+        let file = path(root);
+        let _lock = store_io::lock(&root.join("local/ui.lock"))?;
+        let mut latest = read_for_edit(&file)?;
+        Self::insert_look_shape_prefs(&mut latest, prefs)?;
+        store_io::write(&file, &latest)
+    }
+
+    pub fn save_appearance_prefs(root: &Path, prefs: &Self) -> std::io::Result<()> {
+        let file = path(root);
+        let _lock = store_io::lock(&root.join("local/ui.lock"))?;
+        let mut latest = read_for_edit(&file)?;
+        Self::insert_my_theme_prefs(&mut latest, prefs)?;
+        Self::insert_look_shape_prefs(&mut latest, prefs)?;
         store_io::write(&file, &latest)
     }
 
@@ -1830,5 +1855,106 @@ mod tests {
         assert_eq!(reloaded.movement_mode, MovementMode::Off);
         let raw: serde_json::Value = store_io::read(&file).unwrap();
         assert_eq!(raw["future_key"], 42);
+    }
+
+    #[test]
+    fn appearance_prefs_save_theme_and_look_together_and_keep_other_keys() {
+        let root = tempfile::tempdir().unwrap();
+        let file = path(root.path());
+        store_io::write(
+            &file,
+            &serde_json::json!({
+                "show_full_titles": true,
+                "memory_layout": "deck",
+                "future_flag": "kept-from-newer-version",
+                "light_theme": "olive",
+                "app_font": "figtree",
+            }),
+        )
+        .unwrap();
+
+        let stale = UiPrefs::load(root.path());
+        let updated = UiPrefs {
+            theme_mode: ThemeMode::Dark,
+            light_theme: Some(LightTheme::Rose),
+            dark_theme: Some(DarkTheme::OliveLayers),
+            use_my_light_theme: true,
+            my_light_base: Some(LightTheme::Rose),
+            custom_accent: Some([12, 34, 56]),
+            app_font: AppFont::Inter,
+            title_font: TitleFont::Figtree,
+            text_size_tenths: 155,
+            line_height_tenths: 18,
+            icon_lines: IconLines::Bold,
+            shadows_enabled: false,
+            movement_mode: MovementMode::Off,
+            ..UiPrefs::default()
+        };
+        UiPrefs::save_appearance_prefs(root.path(), &updated).unwrap();
+
+        let saved: serde_json::Value = store_io::read(&file).unwrap();
+        assert_eq!(saved["theme_mode"], "dark");
+        assert_eq!(saved["light_theme"], "rose");
+        assert_eq!(saved["dark_theme"], "olive_layers");
+        assert_eq!(saved["use_my_light_theme"], true);
+        assert_eq!(saved["my_light_base"], "rose");
+        assert_eq!(saved["custom_accent"], serde_json::json!([12, 34, 56]));
+        assert_eq!(saved["app_font"], "inter");
+        assert_eq!(saved["title_font"], "figtree");
+        assert_eq!(saved["text_size_tenths"], 155);
+        assert_eq!(saved["line_height_tenths"], 18);
+        assert_eq!(saved["icon_lines"], "bold");
+        assert_eq!(saved["shadows_enabled"], false);
+        assert_eq!(saved["movement_mode"], "off");
+        assert_eq!(saved["show_full_titles"], true);
+        assert_eq!(saved["memory_layout"], "deck");
+        assert_eq!(saved["future_flag"], "kept-from-newer-version");
+
+        let mut stale_edit = stale;
+        stale_edit.show_full_titles = false;
+        stale_edit.save(root.path()).unwrap();
+
+        let reloaded = UiPrefs::load(root.path());
+        assert!(!reloaded.show_full_titles);
+        assert_eq!(reloaded.memory_layout, MemoryLayout::Deck);
+        assert_eq!(reloaded.theme_mode, ThemeMode::Dark);
+        assert_eq!(reloaded.light_theme, Some(LightTheme::Rose));
+        assert_eq!(reloaded.dark_theme, Some(DarkTheme::OliveLayers));
+        assert_eq!(reloaded.app_font, AppFont::Inter);
+        assert_eq!(reloaded.title_font, TitleFont::Figtree);
+        assert_eq!(reloaded.text_size_tenths, 155);
+        assert_eq!(reloaded.line_height_tenths, 18);
+        assert_eq!(reloaded.icon_lines, IconLines::Bold);
+        assert!(!reloaded.shadows_enabled);
+        assert_eq!(reloaded.movement_mode, MovementMode::Off);
+        let after_stale: serde_json::Value = store_io::read(&file).unwrap();
+        assert_eq!(after_stale["future_flag"], "kept-from-newer-version");
+    }
+
+    #[test]
+    fn appearance_prefs_failed_save_leaves_old_file_unchanged() {
+        let root = tempfile::tempdir().unwrap();
+        let file = path(root.path());
+        let initial = UiPrefs {
+            light_theme: Some(LightTheme::Sage),
+            app_font: AppFont::Figtree,
+            text_size_tenths: 135,
+            ..UiPrefs::default()
+        };
+        UiPrefs::save_appearance_prefs(root.path(), &initial).unwrap();
+        let before = std::fs::read(&file).unwrap();
+
+        let lock = root.path().join("local/ui.lock");
+        let _ = std::fs::remove_file(&lock);
+        std::fs::create_dir_all(&lock).unwrap();
+
+        let next = UiPrefs {
+            light_theme: Some(LightTheme::Rose),
+            app_font: AppFont::Inter,
+            text_size_tenths: 160,
+            ..UiPrefs::default()
+        };
+        assert!(UiPrefs::save_appearance_prefs(root.path(), &next).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), before);
     }
 }
