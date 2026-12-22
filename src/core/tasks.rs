@@ -1359,12 +1359,8 @@ pub enum Urgency {
 /// A short, relative due date: "2 days late", "Due today", "Due tomorrow", "Due Sunday",
 /// "Due 20 Nov". Finished tasks say "Was due" instead of late.
 pub fn due_phrase(t: &TaskItem, today: NaiveDate) -> Option<(String, Urgency)> {
-    if t.due.is_none() {
-        return None;
-    }
-    let Some(d) = t.due_date else {
-        return None;
-    };
+    t.due.as_ref()?;
+    let d = t.due_date?;
     let days = (d - today).num_days();
     let short = if d.year() == today.year() {
         d.format("%-d %b").to_string()
