@@ -356,7 +356,7 @@ fn list_row_gallery(p: Palette) -> El {
 }
 
 fn nav_item_gallery(s: &State, dark: bool, p: Palette) -> El {
-    let sidebar_p = theme::sidebar_palette(dark, p);
+    let sidebar_p = theme::sidebar_palette_for(dark, s.light_theme, s.dark_theme, p);
     let mut layer = Vec::new();
     let wide = nav::sidebar(s, sidebar_p, p, true, &mut layer);
     let compact = col()

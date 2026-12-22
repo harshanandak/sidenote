@@ -61,6 +61,48 @@ pub enum ThemePreset {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum LightTheme {
+    #[default]
+    Olive,
+    OliveSoft,
+    Sage,
+    Lime,
+    Rose,
+}
+
+impl LightTheme {
+    pub fn from_legacy(preset: ThemePreset) -> Self {
+        match preset {
+            ThemePreset::Olive | ThemePreset::Custom => Self::Olive,
+            ThemePreset::Lime => Self::Lime,
+            ThemePreset::RoseClay => Self::Rose,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DarkTheme {
+    #[default]
+    OliveCharcoal,
+    OliveLayers,
+    Charcoal,
+    Lime,
+    Rose,
+}
+
+impl DarkTheme {
+    pub fn from_legacy(preset: ThemePreset) -> Self {
+        match preset {
+            ThemePreset::Olive | ThemePreset::Custom => Self::OliveCharcoal,
+            ThemePreset::Lime => Self::Lime,
+            ThemePreset::RoseClay => Self::Rose,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SidebarMode {
     #[default]
     Projects,
@@ -135,6 +177,10 @@ pub struct UiPrefs {
     pub theme_mode: ThemeMode,
     #[serde(deserialize_with = "deserialize_or_default")]
     pub theme_preset: ThemePreset,
+    #[serde(default, deserialize_with = "deserialize_or_default")]
+    pub light_theme: Option<LightTheme>,
+    #[serde(default, deserialize_with = "deserialize_or_default")]
+    pub dark_theme: Option<DarkTheme>,
     /// RGB channels for the Custom preset, kept when a different preset is selected.
     #[serde(deserialize_with = "deserialize_or_default")]
     pub custom_accent: Option<[u8; 3]>,
@@ -222,6 +268,8 @@ impl Default for UiPrefs {
         Self {
             theme_mode: ThemeMode::default(),
             theme_preset: ThemePreset::default(),
+            light_theme: None,
+            dark_theme: None,
             custom_accent: None,
             memory_layout: MemoryLayout::default(),
             memory_kind: None,
@@ -384,6 +432,8 @@ impl UiPrefs {
         // Another window or a newer version may have written these values.
         for key in [
             "theme_preset",
+            "light_theme",
+            "dark_theme",
             "custom_accent",
             "memory_layout",
             "sidebar_mode",
@@ -406,6 +456,24 @@ impl UiPrefs {
 
     pub fn save_memory_layout(root: &Path, layout: MemoryLayout) -> std::io::Result<()> {
         Self::save_preference(root, "memory_layout", layout)
+    }
+
+    pub fn resolved_light_theme(&self) -> LightTheme {
+        self.light_theme
+            .unwrap_or_else(|| LightTheme::from_legacy(self.theme_preset))
+    }
+
+    pub fn resolved_dark_theme(&self) -> DarkTheme {
+        self.dark_theme
+            .unwrap_or_else(|| DarkTheme::from_legacy(self.theme_preset))
+    }
+
+    pub fn save_light_theme(root: &Path, theme: LightTheme) -> std::io::Result<()> {
+        Self::save_preference(root, "light_theme", theme)
+    }
+
+    pub fn save_dark_theme(root: &Path, theme: DarkTheme) -> std::io::Result<()> {
+        Self::save_preference(root, "dark_theme", theme)
     }
 
     pub fn save_theme_preset(root: &Path, preset: ThemePreset) -> std::io::Result<()> {
@@ -1134,5 +1202,82 @@ mod tests {
             saved["recorder_system_source"],
             serde_json::json!({"app":{"id":"chrome.exe","name":"Chrome"}})
         );
+    }
+
+    #[test]
+    fn light_and_dark_theme_choices_round_trip_and_migrate_legacy_presets() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+
+        for (legacy, expected_light, expected_dark) in [
+            ("olive", LightTheme::Olive, DarkTheme::OliveCharcoal),
+            ("lime", LightTheme::Lime, DarkTheme::Lime),
+            ("rose_clay", LightTheme::Rose, DarkTheme::Rose),
+            ("custom", LightTheme::Olive, DarkTheme::OliveCharcoal),
+        ] {
+            store_io::write(
+                &path(root),
+                &serde_json::json!({"theme_preset": legacy, "show_full_titles": true}),
+            )
+            .unwrap();
+            let loaded = UiPrefs::load(root);
+            assert_eq!(loaded.resolved_light_theme(), expected_light, "{legacy}");
+            assert_eq!(loaded.resolved_dark_theme(), expected_dark, "{legacy}");
+            assert!(loaded.show_full_titles);
+        }
+
+        for (theme, stored) in [
+            (LightTheme::Olive, "olive"),
+            (LightTheme::OliveSoft, "olive_soft"),
+            (LightTheme::Sage, "sage"),
+            (LightTheme::Lime, "lime"),
+            (LightTheme::Rose, "rose"),
+        ] {
+            UiPrefs::save_light_theme(root, theme).unwrap();
+            assert_eq!(UiPrefs::load(root).resolved_light_theme(), theme);
+            let saved: serde_json::Value = store_io::read(&path(root)).unwrap();
+            assert_eq!(saved["light_theme"], stored);
+        }
+
+        for (theme, stored) in [
+            (DarkTheme::OliveCharcoal, "olive_charcoal"),
+            (DarkTheme::OliveLayers, "olive_layers"),
+            (DarkTheme::Charcoal, "charcoal"),
+            (DarkTheme::Lime, "lime"),
+            (DarkTheme::Rose, "rose"),
+        ] {
+            UiPrefs::save_dark_theme(root, theme).unwrap();
+            assert_eq!(UiPrefs::load(root).resolved_dark_theme(), theme);
+            let saved: serde_json::Value = store_io::read(&path(root)).unwrap();
+            assert_eq!(saved["dark_theme"], stored);
+        }
+    }
+
+    #[test]
+    fn unknown_light_and_dark_theme_values_fall_back_without_losing_other_settings() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let file = path(root);
+        let original = serde_json::json!({
+            "light_theme": "future_light",
+            "dark_theme": "future_dark",
+            "show_full_titles": true,
+            "unknown_setting": 7,
+        });
+        store_io::write(&file, &original).unwrap();
+
+        let mut loaded = UiPrefs::load(root);
+        assert_eq!(loaded.light_theme, None);
+        assert_eq!(loaded.dark_theme, None);
+        assert_eq!(loaded.resolved_light_theme(), LightTheme::Olive);
+        assert_eq!(loaded.resolved_dark_theme(), DarkTheme::OliveCharcoal);
+        assert!(loaded.show_full_titles);
+
+        loaded.show_full_titles = false;
+        loaded.save(root).unwrap();
+        let saved: serde_json::Value = store_io::read(&file).unwrap();
+        assert_eq!(saved["light_theme"], "future_light");
+        assert_eq!(saved["dark_theme"], "future_dark");
+        assert_eq!(saved["show_full_titles"], false);
     }
 }
