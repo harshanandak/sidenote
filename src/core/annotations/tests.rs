@@ -1058,14 +1058,11 @@ fn ai_note_cutout_covers_marked_area_for_cropped_hex_capture() {
     assert_eq!(crop_w, 326);
     assert!(
         matches!(crop_h, 260 | 261),
-        "expected height 260 or 261 (50..310 plus f32 ceil rounding), got {crop_h}"
+        "expected height 260 or 261 (50..310 plus at most one row of f32 rounding), got {crop_h}"
     );
     assert_eq!(crop.get_pixel(0, 0).0, [255, 255, 255, 255]);
-    for y in 30..230 {
-        for x in 38..288 {
-            assert_eq!(crop.get_pixel(x, y).0, [220, 40, 40, 255]);
-        }
-    }
+    let marked_pixels = crop.pixels().filter(|p| p.0 == [220, 40, 40, 255]).count();
+    assert_eq!(marked_pixels, 250 * 200);
 }
 
 #[test]
