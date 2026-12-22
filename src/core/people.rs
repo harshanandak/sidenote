@@ -955,21 +955,14 @@ mod tests {
         );
         assert!(affiliations.suggested("Avery Reed", &teams, &prefs));
 
-        let unrostered_teams = Teams {
-            teams: vec![Team {
-                id: "aliases".into(),
-                name: "Aliases".into(),
-                members: Vec::new(),
-                aliases: BTreeMap::from([
-                    ("Pat".into(), "Pat Lee".into()),
-                    ("Pat L".into(), "Pat Lee".into()),
-                ]),
-            }],
-        };
+        let listed = Affiliations::with_roster(
+            &config,
+            "| Person | Role | Aliases |\n|---|---|---|\n| Pat Lee | Designer | Pat, Pat L |",
+        );
         prefs.people_sides.insert(key("Pat"), Side::OurTeam);
         prefs.people_sides.insert(key("Pat L"), Side::External);
         assert_eq!(
-            affiliations.suggestion_evidence("Pat Lee", &unrostered_teams, &prefs),
+            listed.suggestion_evidence("Pat Lee", &Teams::default(), &prefs),
             Some(SuggestionEvidence::ConflictingSides)
         );
 
