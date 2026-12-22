@@ -2520,7 +2520,7 @@ fn kept_source_block(s: &State, sources: &[MemorySource], key: &str, p: Palette)
                 let Some((id, stamp)) = deck::meeting_parts(reference) else {
                     continue;
                 };
-                if seen_meetings.iter().any(|seen| *seen == id) {
+                if seen_meetings.contains(&id) {
                     continue;
                 }
                 seen_meetings.push(id);
