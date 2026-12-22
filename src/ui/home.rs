@@ -3945,14 +3945,14 @@ mod tests {
             RecordType::Decision,
             "decision-earlier-instant",
             Some("DecisionProj"),
-            "2026-11-25T10:00:00+02:00",
+            "2026-11-25T08:00:00+02:00",
         ));
         s.memory.records.push(memory_record(
             "d-a-later",
             RecordType::Decision,
             "decision-later-instant",
             Some("DecisionProj"),
-            "2026-11-25T09:30:00+00:00",
+            "2026-11-25T07:30:00+00:00",
         ));
 
         s.memory.records.push(memory_record(
