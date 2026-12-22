@@ -121,8 +121,14 @@ impl State {
             self.annotations.notebooks.meta = false;
         }
     }
-    fn add_book_capture(&mut self, index: usize) {
-        let Some(c) = self.annotations.captures.get(index).cloned() else {
+    fn add_book_capture(&mut self, key: &str) {
+        let Some(c) = self
+            .annotations
+            .captures
+            .iter()
+            .find(|c| media::capture_key(c) == key)
+            .cloned()
+        else {
             return;
         };
         let Some(mut b) = self.book().cloned() else {
@@ -140,8 +146,11 @@ impl State {
             self.persist_book(b);
         }
     }
-    fn remove_book_capture(&mut self, index: usize) {
+    fn remove_book_capture(&mut self, key: &str) {
         let Some(mut b) = self.book().cloned() else {
+            return;
+        };
+        let Some(index) = b.captures.iter().position(|r| r.key == key) else {
             return;
         };
         if b.remove(index) {
@@ -414,6 +423,8 @@ pub(super) fn list_section(s: &State, p: Palette) -> El {
     let mut items = col().w_full().gap(4.0);
     for b in &s.annotations.notebooks.books {
         let id = b.id.clone();
+        let row_key = format!("notebook-row-{}", b.id);
+        let opener_key = row_key.clone();
         items = items.child(
             pressable(
                 col()
@@ -435,9 +446,12 @@ pub(super) fn list_section(s: &State, p: Palette) -> El {
                         p.soft,
                     )),
             )
-            .key(format!("notebook-row-{}", b.id))
+            .key(row_key)
             .hover(p.chip)
-            .on_press(move |s: &mut State| s.open_notebook(&id)),
+            .on_press(move |s: &mut State| {
+                remember_opener(s, LIST_PLACE.into(), &opener_key);
+                s.open_notebook(&id);
+            }),
         );
     }
     if let Some(error) = &s.annotations.notebooks.error {
@@ -465,7 +479,10 @@ pub(super) fn list_section(s: &State, p: Palette) -> El {
                 .child(
                     crate::ui::widgets::action("New notebook", p)
                         .key("new-notebook")
-                        .on_press(|s: &mut State| s.new_notebook()),
+                        .on_press(|s: &mut State| {
+                            remember_opener(s, LIST_PLACE.into(), "new-notebook");
+                            s.new_notebook();
+                        }),
                 ),
         )
         .child(hex::settings::card("Your notebooks", items, p))
@@ -648,6 +665,9 @@ pub(super) fn page(s: &State, width: f32, p: Palette) -> El {
     for (i, r) in book.captures.iter().enumerate() {
         let key = r.key.clone();
         let keyboard_key = key.clone();
+        let open_key = format!("notebook-open-{key}");
+        let open_book_id = book.id.clone();
+        let remove_key = key.clone();
         let count = book.captures.len();
         let folder = r.folder.clone();
         let capture = s.annotations.captures.iter().find(|c| c.folder == r.folder);
@@ -672,13 +692,13 @@ pub(super) fn page(s: &State, width: f32, p: Palette) -> El {
                 .child(number(i + 1, p))
                 .child(
                     crate::ui::icons::draw(&crate::ui::icons::GRIP_VERTICAL, 18.0, p.soft)
-                        .key(format!("notebook-grip-{i}"))
+                        .key(format!("notebook-grip-{key}"))
                         .help("Drag to reorder"),
                 )
                 .child(thumbnail(
                     s,
                     &r.folder,
-                    format!("notebook-thumbnail-{i}"),
+                    format!("notebook-thumbnail-{key}"),
                     p,
                 ))
                 .child(
@@ -691,8 +711,13 @@ pub(super) fn page(s: &State, width: f32, p: Palette) -> El {
                 )
                 .child(
                     crate::ui::widgets::action("Open", p)
-                        .key(format!("notebook-open-{i}"))
+                        .key(open_key.clone())
                         .on_press(move |s: &mut State| {
+                            remember_opener(
+                                s,
+                                notebook_place(&open_book_id, "captures"),
+                                &open_key,
+                            );
                             if let Some(index) = s
                                 .annotations
                                 .captures
@@ -706,8 +731,8 @@ pub(super) fn page(s: &State, width: f32, p: Palette) -> El {
                 )
                 .child(
                     crate::ui::widgets::action("Remove", p)
-                        .key(format!("notebook-remove-{i}"))
-                        .on_press(move |s: &mut State| s.remove_book_capture(i)),
+                        .key(format!("notebook-remove-{key}"))
+                        .on_press(move |s: &mut State| s.remove_book_capture(&remove_key)),
                 ),
         )
         .key(format!("notebook-capture-{key}"))
@@ -760,12 +785,14 @@ pub(super) fn page(s: &State, width: f32, p: Palette) -> El {
             .on_press(|s: &mut State| s.annotations.notebooks.add = !s.annotations.notebooks.add),
     );
     if s.annotations.notebooks.add || book.captures.is_empty() {
-        for (i, c) in s.annotations.captures.iter().enumerate() {
+        for c in &s.annotations.captures {
             if !book.captures.iter().any(|r| r.folder == c.folder) {
+                let add_key = media::capture_key(c);
+                let button_key = format!("notebook-add-{add_key}");
                 page = page.child(
                     crate::ui::widgets::action(format!("Add {}", c.title()), p)
-                        .key(format!("notebook-add-{i}"))
-                        .on_press(move |s: &mut State| s.add_book_capture(i)),
+                        .key(button_key)
+                        .on_press(move |s: &mut State| s.add_book_capture(&add_key)),
                 );
             }
         }

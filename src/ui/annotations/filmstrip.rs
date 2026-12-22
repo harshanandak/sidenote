@@ -1,6 +1,6 @@
 use super::{
-    COLUMN, Capture, El, FrameStyle, ImageRect, Palette, State, col, draw_marks, el, frame_image,
-    pressable, roles, row, step_details, theme, time,
+    COLUMN, Capture, El, FrameStyle, ImageRect, Palette, State, capture_view_place, col,
+    draw_marks, el, frame_image, pressable, remember_opener, roles, row, step_details, theme, time,
 };
 use crate::ui::kit::tokens::{Radius, Space};
 use rune::{Key, KeyEvent, Mods, SurfaceFit, Tx};
@@ -18,7 +18,8 @@ pub(super) const RING_WIDTH: f32 = 2.0;
 pub(super) const RING_OFFSET: f32 = 2.0;
 const LEADING_STEPS: usize = 2;
 
-pub(super) fn view_switch(s: &State, p: Palette) -> El {
+pub(super) fn view_switch(s: &State, capture_key: &str, p: Palette) -> El {
+    let capture_key = capture_key.to_owned();
     let mut kit = theme::kit(&p);
     kit.c.bg_base = p.sel;
     kit.c.border_strong = p.ink;
@@ -28,9 +29,21 @@ pub(super) fn view_switch(s: &State, p: Palette) -> El {
     )
     .label("Annotation view")
     .width(Some(148.0))
-    .on_pick::<State>(|s, index, tx| {
+    .on_pick::<State>(move |s, index, tx| {
         let filmstrip = index == 1;
         if filmstrip != s.annotations.filmstrip {
+            remember_opener(
+                s,
+                capture_view_place(
+                    &capture_key,
+                    if s.annotations.filmstrip {
+                        "filmstrip"
+                    } else {
+                        "blocks"
+                    },
+                ),
+                "annotation-view",
+            );
             s.annotations.filmstrip = filmstrip;
             let mut prefs = UiPrefs::load(&s.store.root);
             prefs.annotations_view = index;
@@ -45,7 +58,6 @@ pub(super) fn view_switch(s: &State, p: Palette) -> El {
             let step = s.annotations.filmstrip_step;
             select_step(s, step, tx);
         }
-        tx.scroll_to_y("annotations-pane", 0.0);
     })
     .build(&kit)
     .key("annotation-view")
@@ -221,6 +233,7 @@ pub(super) fn view(s: &State, c: &Capture, width: f32, p: Palette) -> El {
                 width: width.min(COLUMN),
                 radius: LARGE_RADIUS,
                 selected: false,
+                blocks: false,
             },
             p,
         ))
