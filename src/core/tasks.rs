@@ -653,6 +653,25 @@ impl TaskItem {
     }
 }
 
+fn iso_due(d: &str) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(d.trim(), "%Y-%m-%d").ok()
+}
+
+fn weekday_after(day: chrono::Weekday, start: NaiveDate, include_start: bool) -> NaiveDate {
+    let ahead =
+        (7 + day.num_days_from_monday() as i64 - start.weekday().num_days_from_monday() as i64) % 7;
+    start
+        + Duration::days(if ahead == 0 && !include_start {
+            7
+        } else {
+            ahead
+        })
+}
+
+fn summary_due_date(input: &str, meeting_date: NaiveDate) -> Option<NaiveDate> {
+    parse_due_in(input, meeting_date, true)
+}
+
 /// Hand-made tasks first, then every to-do of every meeting, newest meeting first, in the
 /// order the summary lists them.
 pub fn build_tasks(
@@ -700,9 +719,7 @@ pub fn build_tasks(
                 .collect(),
             team: "No team".into(),
             owner: m.owner.clone().filter(|o| !o.trim().is_empty()),
-            due_date: due
-                .as_deref()
-                .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()),
+            due_date: due.as_deref().and_then(iso_due),
             due,
             due_default: false,
             stamp: None,
@@ -717,6 +734,7 @@ pub fn build_tasks(
     for (rank, m) in meetings.iter().enumerate() {
         let rank = rank + 1;
         let file = pipeline.get(&m.id);
+        let meeting_date = m.started.map(|s| s.date_naive());
         for (index, todo) in m.summary.todo.iter().enumerate() {
             let tag = file.and_then(|f| f.tasks.iter().find(|t| t.i == index));
             let edit = overrides.match_task(&m.id, &todo.id, todo.text(), index);
@@ -745,7 +763,8 @@ pub fn build_tasks(
             .map(str::trim)
             .filter(|o| !o.is_empty())
             .map(str::to_string);
-            let (due, due_default) = match edit.and_then(|o| o.due.as_deref()) {
+            let edit_due = edit.and_then(|o| o.due.as_deref());
+            let (due, due_default) = match edit_due {
                 Some(d) => (Some(d.to_string()), false),
                 None => (todo.due.clone(), todo.due_default),
             };
@@ -753,7 +772,7 @@ pub fn build_tasks(
             out.push(TaskItem {
                 meeting_id: m.id.clone(),
                 meeting_title: m.title.clone(),
-                meeting_date: m.started.map(|s| s.date_naive()),
+                meeting_date,
                 meeting_rank: rank,
                 index,
                 task: todo.text().into(),
@@ -775,9 +794,15 @@ pub fn build_tasks(
                 subtasks: effective_subtasks(todo, edit),
                 team: todo.team.clone().unwrap_or_default(),
                 owner,
-                due_date: due
-                    .as_deref()
-                    .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()),
+                due_date: due.as_deref().and_then(|d| {
+                    iso_due(d).or_else(|| {
+                        if edit_due.is_some() {
+                            None
+                        } else {
+                            meeting_date.and_then(|date| summary_due_date(d, date))
+                        }
+                    })
+                }),
                 due,
                 due_default,
                 stamp: todo.at.first().cloned(),
@@ -1207,14 +1232,16 @@ pub fn group_tasks(
     groups
 }
 
-/// Reads a due date typed by a person: `2026-11-12`, `12 Nov`, `12 Nov 2026`, `today`,
-/// `tomorrow`, or a weekday (the next one after today).
-pub fn parse_due(input: &str, today: NaiveDate) -> Option<NaiveDate> {
+fn parse_due_in(
+    input: &str,
+    reference: NaiveDate,
+    include_reference_weekday: bool,
+) -> Option<NaiveDate> {
     let s = input.trim().to_lowercase();
     match s.as_str() {
         "" => return None,
-        "today" => return Some(today),
-        "tomorrow" => return today.succ_opt(),
+        "today" => return Some(reference),
+        "tomorrow" => return reference.succ_opt(),
         _ => {}
     }
     if let Ok(d) = NaiveDate::parse_from_str(&s, "%Y-%m-%d") {
@@ -1228,13 +1255,10 @@ pub fn parse_due(input: &str, today: NaiveDate) -> Option<NaiveDate> {
             .is_ok()
         && !rest.trim().is_empty()
     {
-        return parse_due(rest, today);
+        return parse_due_in(rest, reference, include_reference_weekday);
     }
     if let Ok(day) = s.parse::<chrono::Weekday>() {
-        let ahead = (7 + day.num_days_from_monday() as i64
-            - today.weekday().num_days_from_monday() as i64)
-            % 7;
-        return Some(today + Duration::days(if ahead == 0 { 7 } else { ahead }));
+        return Some(weekday_after(day, reference, include_reference_weekday));
     }
     let with_year = |s: &str| {
         ["%d %b %Y", "%d %B %Y"]
@@ -1243,13 +1267,19 @@ pub fn parse_due(input: &str, today: NaiveDate) -> Option<NaiveDate> {
     };
     with_year(&s).or_else(|| {
         // Without a year, a date well in the past means next year: "5 Jan" typed in December.
-        let d = with_year(&format!("{s} {}", today.year()))?;
-        if d < today - Duration::days(60) {
-            with_year(&format!("{s} {}", today.year() + 1))
+        let d = with_year(&format!("{s} {}", reference.year()))?;
+        if d < reference - Duration::days(60) {
+            with_year(&format!("{s} {}", reference.year() + 1))
         } else {
             Some(d)
         }
     })
+}
+
+/// Reads a due date typed by a person: `2026-11-12`, `12 Nov`, `12 Nov 2026`, `today`,
+/// `tomorrow`, or a weekday (the next one after today).
+pub fn parse_due(input: &str, today: NaiveDate) -> Option<NaiveDate> {
+    parse_due_in(input, today, false)
 }
 
 /// The Monday after the week `today` is in.
@@ -1329,10 +1359,8 @@ pub enum Urgency {
 /// A short, relative due date: "2 days late", "Due today", "Due tomorrow", "Due Sunday",
 /// "Due 20 Nov". Finished tasks say "Was due" instead of late.
 pub fn due_phrase(t: &TaskItem, today: NaiveDate) -> Option<(String, Urgency)> {
-    let raw = t.due.as_deref()?;
-    let Some(d) = t.due_date else {
-        return Some((format!("Due {raw}"), Urgency::Calm));
-    };
+    t.due.as_ref()?;
+    let d = t.due_date?;
     let days = (d - today).num_days();
     let short = if d.year() == today.year() {
         d.format("%-d %b").to_string()
@@ -1401,6 +1429,141 @@ pub fn task_source(m: &Meeting, index: usize) -> TaskSource {
     }
     out.decision = best.map(|(_, p)| p.clone());
     out
+}
+
+#[cfg(test)]
+mod due_tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    fn date(y: i32, m: u32, d: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(y, m, d).unwrap()
+    }
+
+    fn meeting_on(day: NaiveDate, dues: &[&str]) -> Meeting {
+        let noon = day.and_hms_opt(12, 0, 0).unwrap();
+        Meeting {
+            folder: Default::default(),
+            device: None,
+            source_device_id: None,
+            id: format!("meeting-{day}"),
+            title: "Paper workshop".into(),
+            diary_title: "Paper workshop".into(),
+            summary: super::super::Summary {
+                title: "Paper workshop".into(),
+                todo: dues
+                    .iter()
+                    .enumerate()
+                    .map(|(i, due)| super::super::Todo {
+                        id: format!("task-{i}"),
+                        task: format!("Task {i}"),
+                        due: Some((*due).into()),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+            summary_raw: String::new(),
+            draft_raw: String::new(),
+            transcript_raw: String::new(),
+            routed: None,
+            routed_revision: String::new(),
+            summary_language: None,
+            notes_freshness: Default::default(),
+            notes: String::new(),
+            lines: Default::default(),
+            started: chrono::Local.from_local_datetime(&noon).single(),
+            minutes: None,
+            export_path: None,
+            tags: Vec::new(),
+            search: String::new(),
+        }
+    }
+
+    fn built_tasks(m: &Meeting, overrides: &Overrides) -> Vec<TaskItem> {
+        build_tasks(
+            std::slice::from_ref(m),
+            &Default::default(),
+            &Default::default(),
+            overrides,
+            &Default::default(),
+        )
+    }
+
+    #[test]
+    fn summary_weekdays_group_by_the_meeting_date() {
+        let meeting = meeting_on(
+            date(2026, 11, 6),
+            &["Friday", "thursday", "MONDAY", "2026-11-20", "whenever"],
+        );
+        let tasks = built_tasks(&meeting, &Overrides::default());
+        assert_eq!(tasks[0].due_date, Some(date(2026, 11, 6)));
+        assert_eq!(tasks[1].due_date, Some(date(2026, 11, 12)));
+        assert_eq!(tasks[2].due_date, Some(date(2026, 11, 9)));
+        assert_eq!(tasks[3].due_date, Some(date(2026, 11, 20)));
+        assert_eq!(tasks[4].due_date, None);
+        assert_eq!(tasks[4].due.as_deref(), Some("whenever"));
+
+        let today = date(2026, 11, 10);
+        assert!(tasks[0].is_overdue(today));
+        assert_eq!(due_bucket(&tasks[0], today), DueBucket::Overdue);
+        assert_eq!(due_bucket(&tasks[1], today), DueBucket::ThisWeek);
+        assert_eq!(due_bucket(&tasks[3], today), DueBucket::Later);
+        assert_eq!(due_bucket(&tasks[4], today), DueBucket::NoDate);
+        assert_eq!(due_phrase(&tasks[4], today), None);
+
+        let groups = group_tasks(&tasks, &TaskFilter::default(), TaskGrouping::Due, today);
+        let no_date = groups
+            .iter()
+            .find(|g| g.kind == GroupKind::Due(DueBucket::NoDate))
+            .unwrap();
+        assert_eq!(no_date.rows, vec![4]);
+    }
+
+    #[test]
+    fn weekday_resolution_crosses_month_and_year() {
+        let meeting = meeting_on(date(2025, 12, 31), &["Friday"]);
+        let tasks = built_tasks(&meeting, &Overrides::default());
+        assert_eq!(tasks[0].due_date, Some(date(2026, 1, 2)));
+    }
+
+    #[test]
+    fn user_due_edits_win_over_summary_weekdays() {
+        let meeting = meeting_on(date(2026, 11, 6), &["Friday"]);
+        let mut overrides = Overrides::default();
+        overrides
+            .tasks
+            .entry(meeting.id.clone())
+            .or_default()
+            .insert(
+                "0".into(),
+                TaskOverride {
+                    due: Some("2026-11-20".into()),
+                    ..Default::default()
+                },
+            );
+        let tasks = built_tasks(&meeting, &overrides);
+        assert_eq!(tasks[0].due_date, Some(date(2026, 11, 20)));
+
+        overrides
+            .tasks
+            .get_mut(&meeting.id)
+            .unwrap()
+            .get_mut("0")
+            .unwrap()
+            .due = Some(String::new());
+        let tasks = built_tasks(&meeting, &overrides);
+        assert_eq!(tasks[0].due_date, None);
+        assert_eq!(tasks[0].due, None);
+    }
+
+    #[test]
+    fn typed_weekdays_still_mean_the_next_one() {
+        assert_eq!(
+            parse_due("friday", date(2026, 11, 6)),
+            Some(date(2026, 11, 13))
+        );
+    }
 }
 
 #[cfg(test)]

@@ -1031,7 +1031,7 @@ mod tests {
         assert!(rt.state.hex_stop_pending());
         assert_no_facts_row(&rt);
         assert!(rt.find("live-stop-progress").is_some());
-        assert!(rt.find("recording-pill-line").is_some());
+        assert!(rt.find("recording-pill-play").is_some());
         assert!(rt.find("meeting-pause").is_none());
         assert!(rt.find("ask-pill").is_some());
 
@@ -1039,7 +1039,7 @@ mod tests {
         assert!(rt.state.hex_stop_pending());
         assert_no_facts_row(&rt);
         assert!(rt.find("live-stop-progress").is_some());
-        assert!(rt.find("recording-pill-line").is_some());
+        assert!(rt.find("recording-pill-play").is_some());
         assert!(rt.find("meeting-pause").is_none());
         assert!(rt.find("ask-pill").is_some());
 
@@ -1198,7 +1198,7 @@ mod tests {
                 "recording UI names no Hex"
             );
             let pane = element(&rt, "live-pane").rect;
-            let body_x = pane[0] + (pane[2] - 640.0) / 2.0 - 168.0;
+            let body_x = pane[0] + (pane[2] - 640.0) / 2.0;
             assert_eq!(element(&rt, "live-title-row").rect[0], body_x - 38.0);
             assert_eq!(
                 element(&rt, "live-notes").rect[0],

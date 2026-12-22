@@ -822,6 +822,38 @@ def rects_close(a: Any, b: Any, tolerance: float) -> bool:
     return all(abs(x - y) <= tolerance for x, y in zip(av, bv))
 
 
+def validate_sidebar_all_chats_geometry(tree: dict[str, Any]) -> str | None:
+    all_row = find_key(tree, "nav-all-chats")
+    if all_row is None or not is_live_element(all_row):
+        return "missing live nav-all-chats row"
+    all_rect = rect_values(all_row.get("rect"))
+    if all_rect is None:
+        return "nav-all-chats row has no finite rect"
+
+    predecessors = []
+    for row in find_keys_prefix(tree, "nav-chat-"):
+        rect = rect_values(row.get("rect"))
+        if is_live_element(row) and rect is not None:
+            predecessors.append((rect, str(row.get("key"))))
+    if predecessors:
+        predecessor_rect, predecessor = max(predecessors, key=lambda item: item[0][1])
+        expected_gap = 1.0
+    else:
+        header = find_key(tree, "nav-mode-chats")
+        if header is None or not is_live_element(header):
+            return "missing live nav-mode-chats header"
+        predecessor_rect = rect_values(header.get("rect"))
+        if predecessor_rect is None:
+            return "nav-mode-chats header has no finite rect"
+        predecessor = "nav-mode-chats"
+        expected_gap = 8.0
+
+    gap = all_rect[1] - (predecessor_rect[1] + predecessor_rect[3])
+    if abs(gap - expected_gap) > 0.75:
+        return f"nav-all-chats vertical gap after {predecessor} is {gap:.2f}px, expected {expected_gap:.2f}px"
+    return None
+
+
 def assert_layout_sane(tree: dict[str, Any], step: str, artifacts: dict[str, str]) -> None:
     elems = elements_list(tree)
     if not elems:
@@ -2306,6 +2338,9 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
             )
             if find_key(chats_tree, "chats-page") is None and find_key(chats_tree, "chats-pane") is None:
                 raise QaFailure("06a_chats_open", "chats view did not open (missing chats-page/chats-pane)", artifacts=chats_art)
+            geometry_error = validate_sidebar_all_chats_geometry(chats_tree)
+            if geometry_error is not None:
+                raise QaFailure("06a_chats_open", geometry_error, artifacts=chats_art)
             done("06a_chats_open")
 
         capability("chats", check_chats)
