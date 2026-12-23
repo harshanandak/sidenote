@@ -969,6 +969,12 @@ impl State {
         }) else {
             return;
         };
+        if matches!(&outcome, PendingStartRecovery::Adopted)
+            || matches!(&outcome, PendingStartRecovery::Unmatched) && can_retire
+        {
+            let key = (meeting.id.clone(), since);
+            self.hex.restored_pending_starts.retain(|k| k != &key);
+        }
         match outcome {
             PendingStartRecovery::Adopted if meeting.pending_start_ms.is_none() => {
                 live.session = Some(meeting);
