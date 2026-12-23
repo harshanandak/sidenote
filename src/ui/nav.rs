@@ -394,6 +394,9 @@ impl State {
         }
         self.reset_navigation();
         self.project_workspace.action_error = None;
+        if self.hub.project_id != id {
+            self.project_workspace.show_all_pictures = false;
+        }
         self.sidebar_mode = core::SidebarMode::Projects;
         self.hub.project_id = id;
         self.hub.open = Some(HubPage::ProjectDetail);
