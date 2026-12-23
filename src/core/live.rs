@@ -234,7 +234,7 @@ fn audio_sample(path: &Path) -> Option<RecoveryAudioSample> {
     use std::os::windows::fs::OpenOptionsExt;
     super::file_reads::checked_metadata(path).ok()?;
     let file = fs::OpenOptions::new()
-        .read(true)
+        .access_mode(0)
         .share_mode(7)
         .custom_flags(0x0020_0000)
         .open(path)
@@ -1233,5 +1233,41 @@ mod tests {
         assert_eq!(read_notes(&previous), "meeting A notes");
         assert_eq!(read_notes(&current), "meeting B draft");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn recovery_part_reads_identity_and_length_with_exclusive_writer_open() {
+        use std::io::Write;
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let start_ms: i64 = 1_765_262_401_000;
+        let id = format!("{start_ms}-1");
+        let folder = temp.path().join(&id);
+        fs::create_dir_all(&folder).unwrap();
+        let manifest = serde_json::json!({
+            "id": id,
+            "status": "recording",
+            "created_at_ms": start_ms,
+        });
+        fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
+
+        let mic = folder.join("microphone.wav");
+        let mut writer = fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .share_mode(0)
+            .open(&mic)
+            .unwrap();
+        writer.write_all(&[0; 48]).unwrap();
+        writer.flush().unwrap();
+
+        let (found_id, audio) = recovery_part(temp.path(), start_ms).unwrap();
+        assert_eq!(found_id, id);
+        let sample = audio[0].expect("microphone.wav sample should be readable with access 0");
+        assert_eq!(sample.len, 48);
+        assert_eq!(audio[1], None);
     }
 }
