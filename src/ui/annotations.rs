@@ -4731,11 +4731,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn person_and_project_pages_cap_picture_links_and_reset_toggle() {
-        let root = tempfile::tempdir().unwrap();
-        let mut s = step_action_state(root.path(), true);
+    fn picture_links_state(root: &std::path::Path) -> (State, String) {
+        let mut s = meeting_with_captures(root, 1);
         s.config.features.projects = true;
+        s.meetings[0].summary.people = vec!["Jordan Patel".into(), "Alex Rivera".into()];
         let projects = s.tasks.store.add_project("Apollo").unwrap();
         let proj_id = projects.projects[0].id.clone();
         s.tasks.projects = projects;
@@ -4744,7 +4743,7 @@ mod tests {
         s.annotations.captures.clear();
         for i in 0..4 {
             let mut c = base.clone();
-            c.folder = root.path().join(format!("proj-cap-{i}.hexannotation"));
+            c.folder = root.join(format!("proj-cap-{i}.hexannotation"));
             c.data.id = format!("proj-cap-{i}");
             if c.data.keyframes.is_empty() {
                 c.data.keyframes.push(Keyframe {
@@ -4773,6 +4772,13 @@ mod tests {
                 ..sidenote::core::TaskItem::default()
             });
         }
+        (s, proj_id)
+    }
+
+    #[test]
+    fn project_page_caps_picture_links_hides_empty_and_resets_toggle() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut s, proj_id) = picture_links_state(root.path());
         s.open_project_detail(Some(proj_id));
         let mut rt_proj = rune::Runtime::with_text(
             s,
@@ -4817,6 +4823,113 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         assert!(rt.presented("project-pictures").is_none());
+    }
+
+    #[test]
+    fn person_page_caps_pictures_filters_active_memories_and_resets_toggle() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut s, _) = picture_links_state(root.path());
+        s.people.detail = Some(sidenote::core::people::key("Jordan Patel"));
+        let mut rt = rune::Runtime::with_text(
+            s,
+            |s, _| {
+                let p = theme::palette(false);
+                super::super::people::pane::view(s, &theme::kit(&p), p, false, &mut Vec::new())
+            },
+            (1280.0, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.presented("person-history-pictures").is_some());
+        assert!(rt.presented("people-pane-more-pictures-0").is_some());
+        assert!(rt.presented("people-pane-more-pictures-2").is_some());
+        assert!(rt.presented("people-pane-more-pictures-3").is_none());
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|el| el.text.as_deref() == Some("Show 1 more picture"))
+        );
+        click_press(&mut rt, "people-pane-more-pictures");
+        assert!(rt.presented("people-pane-more-pictures-3").is_some());
+
+        rt.update(|s, _| {
+            s.people.detail = Some(sidenote::core::people::key("Alex Rivera"));
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.presented("person-history-pictures").is_none());
+
+        rt.update(|s, _| {
+            s.people.detail = Some(sidenote::core::people::key("Jordan Patel"));
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.presented("people-pane-more-pictures-3").is_none());
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|el| el.text.as_deref() == Some("Show 1 more picture"))
+        );
+
+        rt.update(|s, _| {
+            s.people.detail = Some(sidenote::core::people::key("Alex Rivera"));
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+
+        rt.update(|s, _| {
+            let active_cap = s.annotations.captures[0].clone();
+            let retired_cap = s.annotations.captures[1].clone();
+            let active_src =
+                MemorySource::for_annotation_step(&active_cap, active_cap.data.keyframes[0].index)
+                    .unwrap();
+            let retired_src = MemorySource::for_annotation_step(
+                &retired_cap,
+                retired_cap.data.keyframes[0].index,
+            )
+            .unwrap();
+            s.memory.records.push(sidenote::core::memory::MemoryRecord {
+                assignment: None,
+                id: "mem-active".into(),
+                record_type: RecordType::Decision,
+                text: Some("Active note".into()),
+                project: None,
+                people: vec!["Alex Rivera".into()],
+                sources: vec![active_src],
+                first_seen: None,
+                last_confirmed: None,
+                status: sidenote::core::memory::RecordStatus::Active,
+                basis: sidenote::core::memory::Basis::OwnerConfirmed,
+                supersedes: None,
+                updated_at: "2026-12-01T00:00:00Z".into(),
+                source_fingerprint: String::new(),
+                source_fingerprints: Vec::new(),
+            });
+            s.memory.records.push(sidenote::core::memory::MemoryRecord {
+                assignment: None,
+                id: "mem-retired".into(),
+                record_type: RecordType::Decision,
+                text: Some("Retired note".into()),
+                project: None,
+                people: vec!["Alex Rivera".into()],
+                sources: vec![retired_src],
+                first_seen: None,
+                last_confirmed: None,
+                status: sidenote::core::memory::RecordStatus::Retired,
+                basis: sidenote::core::memory::Basis::OwnerConfirmed,
+                supersedes: None,
+                updated_at: "2026-12-02T00:00:00Z".into(),
+                source_fingerprint: String::new(),
+                source_fingerprints: Vec::new(),
+            });
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.presented("person-history-pictures").is_some());
+        assert!(rt.presented("people-pane-more-pictures-0").is_some());
+        assert!(rt.presented("people-pane-more-pictures-1").is_none());
     }
 
     #[test]
