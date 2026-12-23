@@ -1702,6 +1702,7 @@ mod tests {
             let options = s.refresh_options();
             let mut data = crate::ui::refresh::Data::read(options);
             data.companies = companies;
+            data.meetings = s.meetings.clone();
             s.apply_event(Event::Refreshed(crate::ui::refresh::Result {
                 generation: crate::ui::mutation_generation(),
                 options,
