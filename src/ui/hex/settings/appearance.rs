@@ -12,8 +12,8 @@ use crate::ui::theme::{
 use crate::ui::widgets::{ButtonDisabled, ButtonRole, button};
 use rune::{Key, KeyEvent, Mods, el};
 use sidenote::core::{
-    AppFont, DEFAULT_LINE_HEIGHT_TENTHS, DEFAULT_TEXT_SIZE_TENTHS, DarkTheme, IconLines,
-    LightTheme, MovementMode, ThemeMode, TitleFont,
+    AppFont, DEFAULT_LINE_HEIGHT_TENTHS, DEFAULT_SIDEBAR_WIDTH, DEFAULT_TEXT_SIZE_TENTHS,
+    DarkTheme, IconLines, LightTheme, MovementMode, ThemeMode, TitleFont,
     theme_file::{self, ThemeColours, ThemeFile},
 };
 use std::collections::BTreeMap;
@@ -79,6 +79,7 @@ pub(super) struct LookShape {
     pub(super) title_font: TitleFont,
     pub(super) text_size_tenths: u16,
     pub(super) line_height_tenths: u16,
+    pub(super) sidebar_width: u16,
     pub(super) icon_lines: IconLines,
     pub(super) shadows_enabled: bool,
     pub(super) movement_mode: MovementMode,
@@ -91,6 +92,7 @@ impl Default for LookShape {
             title_font: TitleFont::default(),
             text_size_tenths: DEFAULT_TEXT_SIZE_TENTHS,
             line_height_tenths: DEFAULT_LINE_HEIGHT_TENTHS,
+            sidebar_width: DEFAULT_SIDEBAR_WIDTH,
             icon_lines: IconLines::default(),
             shadows_enabled: true,
             movement_mode: MovementMode::default(),
@@ -156,6 +158,7 @@ pub(super) fn load(s: &mut State) {
             title_font: prefs.title_font,
             text_size_tenths: prefs.text_size_tenths,
             line_height_tenths: prefs.line_height_tenths,
+            sidebar_width: prefs.sidebar_width,
             icon_lines: prefs.icon_lines,
             shadows_enabled: prefs.shadows_enabled,
             movement_mode: prefs.movement_mode,
@@ -190,6 +193,7 @@ pub(super) fn look_shape(s: &State) -> LookShape {
         title_font: s.title_font,
         text_size_tenths: s.text_size_tenths,
         line_height_tenths: s.line_height_tenths,
+        sidebar_width: s.sidebar_width,
         icon_lines: s.icon_lines,
         shadows_enabled: s.shadows_enabled,
         movement_mode: s.movement_mode,
@@ -230,6 +234,7 @@ fn apply_snapshot(s: &mut State, snap: Snapshot) {
     s.title_font = snap.look.title_font;
     s.text_size_tenths = snap.look.text_size_tenths;
     s.line_height_tenths = snap.look.line_height_tenths;
+    s.sidebar_width = snap.look.sidebar_width;
     s.icon_lines = snap.look.icon_lines;
     s.shadows_enabled = snap.look.shadows_enabled;
     s.movement_mode = snap.look.movement_mode;
@@ -277,6 +282,7 @@ fn persist_snapshot(s: &State, snap: &Snapshot) -> std::io::Result<()> {
         title_font: snap.look.title_font,
         text_size_tenths: snap.look.text_size_tenths,
         line_height_tenths: snap.look.line_height_tenths,
+        sidebar_width: snap.look.sidebar_width,
         icon_lines: snap.look.icon_lines,
         shadows_enabled: snap.look.shadows_enabled,
         movement_mode: snap.look.movement_mode,
@@ -1733,6 +1739,7 @@ mod tests {
             title_font: TitleFont::Figtree,
             text_size_tenths: 155,
             line_height_tenths: 18,
+            sidebar_width: 228,
             icon_lines: IconLines::Bold,
             shadows_enabled: false,
             movement_mode: MovementMode::Off,
@@ -1746,6 +1753,7 @@ mod tests {
         assert_eq!(saved["title_font"], "figtree");
         assert_eq!(saved["text_size_tenths"], 155);
         assert_eq!(saved["line_height_tenths"], 18);
+        assert_eq!(saved["sidebar_width"], 228);
         assert_eq!(saved["icon_lines"], "bold");
         assert_eq!(saved["shadows_enabled"], false);
         assert_eq!(saved["movement_mode"], "off");
@@ -1756,12 +1764,14 @@ mod tests {
         assert_eq!(s.light_theme, LightTheme::Olive);
         assert_eq!(s.app_font, AppFont::Figtree);
         assert_eq!(s.text_size_tenths, DEFAULT_TEXT_SIZE_TENTHS);
+        assert_eq!(s.sidebar_width, DEFAULT_SIDEBAR_WIDTH);
 
         let restored: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         assert_eq!(restored["light_theme"], "olive");
         assert_eq!(restored["app_font"], "figtree");
         assert_eq!(restored["text_size_tenths"], DEFAULT_TEXT_SIZE_TENTHS);
+        assert_eq!(restored["sidebar_width"], DEFAULT_SIDEBAR_WIDTH);
         assert_eq!(restored["show_full_titles"], true);
         assert_eq!(restored["future_setting"], "kept");
     }
@@ -1785,11 +1795,13 @@ mod tests {
         next.light_theme = LightTheme::Rose;
         next.look.app_font = AppFont::Inter;
         next.look.text_size_tenths = 160;
+        next.look.sidebar_width = 240;
         assert!(!commit_change(&mut s, next));
         assert!(s.theme_choice_save_failed);
         assert_eq!(s.light_theme, LightTheme::Sage);
         assert_eq!(s.app_font, AppFont::Figtree);
         assert_eq!(s.text_size_tenths, DEFAULT_TEXT_SIZE_TENTHS);
+        assert_eq!(s.sidebar_width, DEFAULT_SIDEBAR_WIDTH);
         assert_eq!(std::fs::read(&file).unwrap(), before);
 
         let opened = ThemeFile {

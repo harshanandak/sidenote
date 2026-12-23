@@ -9,12 +9,13 @@ use crate::ui::theme::{PAGE_TITLE, title_font_family};
 use crate::ui::widgets::{ButtonRole, button};
 use rune::{TextStyle, el, text};
 use sidenote::core::{
-    AppFont, IconLines, MAX_LINE_HEIGHT_TENTHS, MAX_TEXT_SIZE_TENTHS, MIN_LINE_HEIGHT_TENTHS,
-    MIN_TEXT_SIZE_TENTHS, MovementMode, TitleFont,
+    AppFont, IconLines, MAX_LINE_HEIGHT_TENTHS, MAX_SIDEBAR_WIDTH, MAX_TEXT_SIZE_TENTHS,
+    MIN_LINE_HEIGHT_TENTHS, MIN_SIDEBAR_WIDTH, MIN_TEXT_SIZE_TENTHS, MovementMode, TitleFont,
 };
 
 const TEXT_SIZE_STEP_TENTHS: u16 = 5;
 const LINE_HEIGHT_STEP_TENTHS: u16 = 1;
+const SIDEBAR_WIDTH_STEP: u16 = 4;
 const APP_FONTS: [(AppFont, &str, &str); 2] = [
     (AppFont::Figtree, "look-app-font-figtree", "Figtree"),
     (AppFont::Inter, "look-app-font-inter", "Inter"),
@@ -303,6 +304,18 @@ fn step_line_height(s: &mut State, grow: bool) {
     appearance::set_look_shape(s, look);
 }
 
+fn step_sidebar_width(s: &mut State, grow: bool) {
+    let mut look = appearance::look_shape(s);
+    look.sidebar_width = if grow {
+        (look.sidebar_width + SIDEBAR_WIDTH_STEP).min(MAX_SIDEBAR_WIDTH)
+    } else {
+        look.sidebar_width
+            .saturating_sub(SIDEBAR_WIDTH_STEP)
+            .max(MIN_SIDEBAR_WIDTH)
+    };
+    appearance::set_look_shape(s, look);
+}
+
 pub(super) fn tab(s: &State, _k: &Kit, p: Palette, _system_dark: bool) -> El {
     let look = appearance::look_shape(s);
     let is_default = look == appearance::LookShape::default();
@@ -380,6 +393,22 @@ pub(super) fn tab(s: &State, _k: &Kit, p: Palette, _system_dark: bool) -> El {
         "Shape",
         vec![
             setting_row(
+                "look-row-sidebar-width",
+                "Sidebar width",
+                None,
+                stepper(
+                    "look-sidebar-width-value",
+                    "look-sidebar-width-minus",
+                    "look-sidebar-width-plus",
+                    look.sidebar_width.to_string(),
+                    p,
+                    |s| step_sidebar_width(s, false),
+                    |s| step_sidebar_width(s, true),
+                ),
+                false,
+                p,
+            ),
+            setting_row(
                 "look-row-icon-lines",
                 "Icon lines",
                 None,
@@ -391,7 +420,7 @@ pub(super) fn tab(s: &State, _k: &Kit, p: Palette, _system_dark: bool) -> El {
                     p,
                     pick_icon_lines,
                 ),
-                false,
+                true,
                 p,
             ),
             setting_row(
@@ -489,6 +518,7 @@ mod tests {
             rune::Family::Named("Fraunces")
         ));
         assert!(s.shadows_enabled);
+        assert_eq!(s.sidebar_width, sidenote::core::DEFAULT_SIDEBAR_WIDTH);
         assert_ne!(page_palette(&s, false).shadow, rune::Color::TRANSPARENT);
         assert_eq!(s.movement_mode, MovementMode::System);
         assert!(!s.movement_mode.is_reduced(false));
@@ -502,6 +532,7 @@ mod tests {
         pick_title_font(&mut s, TitleFont::Figtree);
         step_text_size(&mut s, true);
         step_line_height(&mut s, true);
+        step_sidebar_width(&mut s, true);
         pick_icon_lines(&mut s, IconLines::Bold);
         toggle_shadows(&mut s);
         pick_movement(&mut s, MovementMode::Off);
@@ -510,6 +541,7 @@ mod tests {
         assert_eq!(s.title_font, TitleFont::Figtree);
         assert_eq!(s.text_size_tenths, 140);
         assert_eq!(s.line_height_tenths, 17);
+        assert_eq!(s.sidebar_width, 208);
         assert_eq!(s.icon_lines, IconLines::Bold);
         assert!(!s.shadows_enabled);
         assert_eq!(s.movement_mode, MovementMode::Off);
@@ -524,6 +556,7 @@ mod tests {
         assert_eq!(reloaded.title_font, TitleFont::Figtree);
         assert_eq!(reloaded.text_size_tenths, 140);
         assert_eq!(reloaded.line_height_tenths, 17);
+        assert_eq!(reloaded.sidebar_width, 208);
         assert_eq!(reloaded.icon_lines, IconLines::Bold);
         assert!(!reloaded.shadows_enabled);
         assert_eq!(reloaded.movement_mode, MovementMode::Off);
@@ -538,6 +571,7 @@ mod tests {
         assert_eq!(s.title_font, TitleFont::Figtree);
         assert_eq!(s.text_size_tenths, 140);
         assert_eq!(s.line_height_tenths, 17);
+        assert_eq!(s.sidebar_width, 208);
         assert_eq!(s.icon_lines, IconLines::Bold);
         assert!(!s.shadows_enabled);
         assert_eq!(s.movement_mode, MovementMode::System);
@@ -570,17 +604,23 @@ mod tests {
         let (_dir, mut s) = test_state();
         s.text_size_tenths = MAX_TEXT_SIZE_TENTHS;
         s.line_height_tenths = MAX_LINE_HEIGHT_TENTHS;
+        s.sidebar_width = MAX_SIDEBAR_WIDTH;
         step_text_size(&mut s, true);
         step_line_height(&mut s, true);
+        step_sidebar_width(&mut s, true);
         assert_eq!(s.text_size_tenths, MAX_TEXT_SIZE_TENTHS);
         assert_eq!(s.line_height_tenths, MAX_LINE_HEIGHT_TENTHS);
+        assert_eq!(s.sidebar_width, MAX_SIDEBAR_WIDTH);
 
         s.text_size_tenths = MIN_TEXT_SIZE_TENTHS;
         s.line_height_tenths = MIN_LINE_HEIGHT_TENTHS;
+        s.sidebar_width = MIN_SIDEBAR_WIDTH;
         step_text_size(&mut s, false);
         step_line_height(&mut s, false);
+        step_sidebar_width(&mut s, false);
         assert_eq!(s.text_size_tenths, MIN_TEXT_SIZE_TENTHS);
         assert_eq!(s.line_height_tenths, MIN_LINE_HEIGHT_TENTHS);
+        assert_eq!(s.sidebar_width, MIN_SIDEBAR_WIDTH);
     }
 
     #[test]
@@ -645,6 +685,7 @@ mod tests {
                 "look-row-title-font",
                 "look-row-text-size",
                 "look-row-line-height",
+                "look-row-sidebar-width",
                 "look-row-icon-lines",
                 "look-row-shadows",
                 "look-row-movement",

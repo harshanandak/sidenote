@@ -158,12 +158,20 @@ pub const DEFAULT_LINE_HEIGHT_TENTHS: u16 = 16;
 pub const MIN_LINE_HEIGHT_TENTHS: u16 = 13;
 pub const MAX_LINE_HEIGHT_TENTHS: u16 = 20;
 
+pub const DEFAULT_SIDEBAR_WIDTH: u16 = 204;
+pub const MIN_SIDEBAR_WIDTH: u16 = 180;
+pub const MAX_SIDEBAR_WIDTH: u16 = 260;
+
 fn default_text_size_tenths() -> u16 {
     DEFAULT_TEXT_SIZE_TENTHS
 }
 
 fn default_line_height_tenths() -> u16 {
     DEFAULT_LINE_HEIGHT_TENTHS
+}
+
+fn default_sidebar_width() -> u16 {
+    DEFAULT_SIDEBAR_WIDTH
 }
 
 fn deserialize_bounded_u16<'de, D>(
@@ -204,6 +212,18 @@ where
         MIN_LINE_HEIGHT_TENTHS,
         MAX_LINE_HEIGHT_TENTHS,
         DEFAULT_LINE_HEIGHT_TENTHS,
+    )
+}
+
+fn deserialize_sidebar_width<'de, D>(deserializer: D) -> Result<u16, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_bounded_u16(
+        deserializer,
+        MIN_SIDEBAR_WIDTH,
+        MAX_SIDEBAR_WIDTH,
+        DEFAULT_SIDEBAR_WIDTH,
     )
 }
 
@@ -358,6 +378,11 @@ pub struct UiPrefs {
         deserialize_with = "deserialize_line_height_tenths"
     )]
     pub line_height_tenths: u16,
+    #[serde(
+        default = "default_sidebar_width",
+        deserialize_with = "deserialize_sidebar_width"
+    )]
+    pub sidebar_width: u16,
     #[serde(default, deserialize_with = "deserialize_or_default")]
     pub icon_lines: IconLines,
     #[serde(default = "default_true", deserialize_with = "deserialize_or_true")]
@@ -462,6 +487,7 @@ impl Default for UiPrefs {
             title_font: TitleFont::default(),
             text_size_tenths: DEFAULT_TEXT_SIZE_TENTHS,
             line_height_tenths: DEFAULT_LINE_HEIGHT_TENTHS,
+            sidebar_width: DEFAULT_SIDEBAR_WIDTH,
             icon_lines: IconLines::default(),
             shadows_enabled: true,
             movement_mode: MovementMode::default(),
@@ -624,7 +650,7 @@ impl UiPrefs {
         }
         let mut saved = serde_json::to_value(local)?;
         // Another window or a newer version may have written these values.
-        const PRESERVED: [&str; 25] = [
+        const PRESERVED: [&str; 26] = [
             "theme_preset",
             "light_theme",
             "dark_theme",
@@ -640,6 +666,7 @@ impl UiPrefs {
             "title_font",
             "text_size_tenths",
             "line_height_tenths",
+            "sidebar_width",
             "icon_lines",
             "shadows_enabled",
             "movement_mode",
@@ -764,6 +791,7 @@ impl UiPrefs {
                 "line_height_tenths",
                 serde_json::to_value(prefs.line_height_tenths)?,
             ),
+            ("sidebar_width", serde_json::to_value(prefs.sidebar_width)?),
             ("icon_lines", serde_json::to_value(prefs.icon_lines)?),
             (
                 "shadows_enabled",
@@ -1806,6 +1834,7 @@ mod tests {
         assert_eq!(defaults.title_font, TitleFont::Fraunces);
         assert_eq!(defaults.text_size_tenths, DEFAULT_TEXT_SIZE_TENTHS);
         assert_eq!(defaults.line_height_tenths, DEFAULT_LINE_HEIGHT_TENTHS);
+        assert_eq!(defaults.sidebar_width, DEFAULT_SIDEBAR_WIDTH);
         assert_eq!(defaults.icon_lines, IconLines::Regular);
         assert!(defaults.shadows_enabled);
         assert_eq!(defaults.movement_mode, MovementMode::System);
@@ -1821,13 +1850,14 @@ mod tests {
         assert_eq!(old.title_font, TitleFont::Fraunces);
         assert_eq!(old.text_size_tenths, DEFAULT_TEXT_SIZE_TENTHS);
         assert_eq!(old.line_height_tenths, DEFAULT_LINE_HEIGHT_TENTHS);
+        assert_eq!(old.sidebar_width, DEFAULT_SIDEBAR_WIDTH);
         assert_eq!(old.icon_lines, IconLines::Regular);
         assert!(old.shadows_enabled);
         assert_eq!(old.movement_mode, MovementMode::System);
 
         std::fs::write(
             &file,
-            r#"{"show_full_titles":true,"app_font":"comic","title_font":99,"text_size_tenths":999,"line_height_tenths":2,"icon_lines":"huge","shadows_enabled":"no","movement_mode":"warp","future_key":42}"#,
+            r#"{"show_full_titles":true,"app_font":"comic","title_font":99,"text_size_tenths":999,"line_height_tenths":2,"sidebar_width":100,"icon_lines":"huge","shadows_enabled":"no","movement_mode":"warp","future_key":42}"#,
         )
         .unwrap();
         let bad = UiPrefs::load(root.path());
@@ -1836,15 +1866,26 @@ mod tests {
         assert_eq!(bad.title_font, TitleFont::Fraunces);
         assert_eq!(bad.text_size_tenths, DEFAULT_TEXT_SIZE_TENTHS);
         assert_eq!(bad.line_height_tenths, DEFAULT_LINE_HEIGHT_TENTHS);
+        assert_eq!(bad.sidebar_width, DEFAULT_SIDEBAR_WIDTH);
         assert_eq!(bad.icon_lines, IconLines::Regular);
         assert!(bad.shadows_enabled);
         assert_eq!(bad.movement_mode, MovementMode::System);
 
+        std::fs::write(&file, r#"{"sidebar_width":300}"#).unwrap();
+        let too_large = UiPrefs::load(root.path());
+        assert_eq!(too_large.sidebar_width, DEFAULT_SIDEBAR_WIDTH);
+
+        std::fs::write(&file, r#"{"sidebar_width":"wide"}"#).unwrap();
+        let bad_type = UiPrefs::load(root.path());
+        assert_eq!(bad_type.sidebar_width, DEFAULT_SIDEBAR_WIDTH);
+
+        std::fs::write(&file, r#"{"show_full_titles":true,"future_key":42}"#).unwrap();
         let mut custom = UiPrefs::load(root.path());
         custom.app_font = AppFont::Inter;
         custom.title_font = TitleFont::Figtree;
         custom.text_size_tenths = 155;
         custom.line_height_tenths = 18;
+        custom.sidebar_width = 228;
         custom.icon_lines = IconLines::Bold;
         custom.shadows_enabled = false;
         custom.movement_mode = MovementMode::Off;
@@ -1853,6 +1894,7 @@ mod tests {
         let mut stale = UiPrefs::load(root.path());
         stale.show_full_titles = false;
         stale.app_font = AppFont::Figtree;
+        stale.sidebar_width = 184;
         stale.save(root.path()).unwrap();
 
         let reloaded = UiPrefs::load(root.path());
@@ -1861,6 +1903,7 @@ mod tests {
         assert_eq!(reloaded.title_font, TitleFont::Figtree);
         assert_eq!(reloaded.text_size_tenths, 155);
         assert_eq!(reloaded.line_height_tenths, 18);
+        assert_eq!(reloaded.sidebar_width, 228);
         assert_eq!(reloaded.icon_lines, IconLines::Bold);
         assert!(!reloaded.shadows_enabled);
         assert_eq!(reloaded.movement_mode, MovementMode::Off);
@@ -1896,6 +1939,7 @@ mod tests {
             title_font: TitleFont::Figtree,
             text_size_tenths: 155,
             line_height_tenths: 18,
+            sidebar_width: 228,
             icon_lines: IconLines::Bold,
             shadows_enabled: false,
             movement_mode: MovementMode::Off,
@@ -1914,6 +1958,7 @@ mod tests {
         assert_eq!(saved["title_font"], "figtree");
         assert_eq!(saved["text_size_tenths"], 155);
         assert_eq!(saved["line_height_tenths"], 18);
+        assert_eq!(saved["sidebar_width"], 228);
         assert_eq!(saved["icon_lines"], "bold");
         assert_eq!(saved["shadows_enabled"], false);
         assert_eq!(saved["movement_mode"], "off");
@@ -1963,6 +2008,7 @@ mod tests {
             light_theme: Some(LightTheme::Rose),
             app_font: AppFont::Inter,
             text_size_tenths: 160,
+            sidebar_width: 240,
             ..UiPrefs::default()
         };
         assert!(UiPrefs::save_appearance_prefs(root.path(), &next).is_err());

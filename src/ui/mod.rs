@@ -429,6 +429,7 @@ pub struct State {
     pub(in crate::ui) title_font: core::TitleFont,
     pub(in crate::ui) text_size_tenths: u16,
     pub(in crate::ui) line_height_tenths: u16,
+    pub(in crate::ui) sidebar_width: u16,
     pub(in crate::ui) icon_lines: core::IconLines,
     pub(in crate::ui) shadows_enabled: bool,
     pub(in crate::ui) movement_mode: core::MovementMode,
@@ -984,6 +985,7 @@ impl State {
             title_font: prefs.title_font,
             text_size_tenths: prefs.text_size_tenths,
             line_height_tenths: prefs.line_height_tenths,
+            sidebar_width: prefs.sidebar_width,
             icon_lines: prefs.icon_lines,
             shadows_enabled: prefs.shadows_enabled,
             movement_mode: prefs.movement_mode,
@@ -3896,7 +3898,7 @@ fn page_header(
             rune::el()
                 .key("phone-drawer-titlebar-patch")
                 .absolute(0.0, 0.0)
-                .size(nav::WIDE, TITLEBAR_H)
+                .size(nav::open_width(s), TITLEBAR_H)
                 .fill(sidebar.side)
                 .window_drag(),
         );
@@ -4242,7 +4244,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         }))
         .children(over.map(|header| {
             let left = if s.sidebar_docked() {
-                nav::WIDE + 1.0
+                nav::open_width(s) + 1.0
             } else {
                 0.0
             };

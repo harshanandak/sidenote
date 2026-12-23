@@ -1530,7 +1530,7 @@ pub fn sidebar(s: &State, k: &Kit, p: Palette) -> El {
     if !nav_docked(s) {
         return col().key("settings-sidebar").w(0.0).h_full();
     }
-    settings_list(s, k, p, nav::WIDE, true).h_full()
+    settings_list(s, k, p, nav::open_width(s), true).h_full()
 }
 
 fn drawer_open(s: &State) -> bool {
@@ -3538,7 +3538,7 @@ pub fn pane(
                         .on_press(close_drawer),
                 )
                 .child(
-                    settings_list(s, sidebar_k, sidebar_p, nav::WIDE, false)
+                    settings_list(s, sidebar_k, sidebar_p, nav::open_width(s), false)
                         .key("settings-drawer")
                         .role("dialog")
                         .label("Settings pages")
@@ -7279,6 +7279,32 @@ pub(in crate::ui) mod tests {
                 } else {
                     assert_eq!(top[2], size.0, "{label} {size:?}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn settings_sidebar_follows_sidebar_width_setting() {
+        for wanted in [180_u16, 204, 260] {
+            for dark in [false, true] {
+                crate::test_paths::isolate();
+                let mut state = State::new();
+                state.sidebar_width = wanted;
+                state.theme_mode = if dark {
+                    sidenote::core::ThemeMode::Dark
+                } else {
+                    sidenote::core::ThemeMode::Light
+                };
+                state.open_hex();
+                navigate(&mut state, Page::Meetings, 0);
+                let rt = settings_runtime(state, (1280.0, 900.0));
+                let elements = rt.elements();
+                let sidebar_rect = element_rect(&elements, "settings-sidebar");
+                assert_eq!(
+                    sidebar_rect[2],
+                    f32::from(wanted),
+                    "wanted={wanted} dark={dark}: {sidebar_rect:?}"
+                );
             }
         }
     }
