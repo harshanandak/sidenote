@@ -132,18 +132,22 @@ fn decide(s: &mut State, tx: &mut Tx, pp: &PendingProposal, accept: bool, next_f
     }
     let id = pp.proposal.id.clone();
     let earlier = s.memory.notice.take();
+    let forwarded = earlier.is_some() && s.notice == earlier;
     if accept {
         s.proposal_accept(pp, AcceptChoice::Shown);
     } else {
         s.proposal_reject(&id);
     }
+    let blocked = s.memory.bulk_busy || s.memory.comment_for.is_some();
+    let saved = !s.memory.errors.contains_key(&id) && !blocked;
     if s.memory.notice.is_some() {
         s.notice.clone_from(&s.memory.notice);
+    } else if saved && forwarded {
+        s.notice = None;
     } else {
         s.memory.notice = earlier;
     }
-    let blocked = s.memory.bulk_busy || s.memory.comment_for.is_some();
-    if !s.memory.errors.contains_key(&id) && !blocked {
+    if saved {
         tx.focus(next_focus, true);
     }
 }
@@ -806,17 +810,25 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_memory_export_is_reported_on_the_meeting_page() {
+    fn a_failed_memory_export_shows_on_the_meeting_page_until_one_works() {
         let root = tempfile::tempdir().unwrap();
         write_fixture_meeting(root.path(), "1760000000000-1", false);
         let (store, saved) = write_memory_file(
             root.path(),
-            vec![sample_proposal(
-                "p1",
-                "1760000000000-1",
-                "Pilot starts in May",
-                ProposalOp::Add,
-            )],
+            vec![
+                sample_proposal(
+                    "p1",
+                    "1760000000000-1",
+                    "Pilot starts in May",
+                    ProposalOp::Add,
+                ),
+                sample_proposal(
+                    "p2",
+                    "1760000000000-1",
+                    "Vendor demo is on Friday",
+                    ProposalOp::Add,
+                ),
+            ],
         );
         let mut rt = open_meeting_rt(
             root.path(),
@@ -842,6 +854,18 @@ mod tests {
             rt.state.notice
         );
         assert_eq!(count_key(&rt, "meeting-reading-notice"), 1);
+
+        settle_workers(&mut rt);
+        std::fs::remove_dir(&export).unwrap();
+        press_key(&mut rt, "meeting-to-close-accept-p2");
+        assert_eq!(
+            store.load().unwrap().proposals[1].status,
+            ProposalStatus::Accepted
+        );
+        assert!(export.is_file());
+        assert_eq!(rt.state.notice, None);
+        assert_eq!(rt.state.memory.notice, None);
+        assert_eq!(count_key(&rt, "meeting-reading-notice"), 0);
     }
 
     #[test]
