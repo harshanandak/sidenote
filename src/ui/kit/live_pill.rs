@@ -13,17 +13,6 @@ pub fn live_pill(children: impl IntoIterator<Item = El>, p: Palette) -> El {
         .children(children)
 }
 
-/// The recording capsule beside the Ask bar: the live pill at the Ask pill's
-/// height and radius, so the two share one baseline and one top edge.
-pub fn live_capsule(children: impl IntoIterator<Item = El>, p: Palette) -> El {
-    row()
-        .h(Size::ASK)
-        .radius(Radius::ASK)
-        .fill(p.chip)
-        .items_center()
-        .children(children)
-}
-
 /// The next-step pill above the Ask bar: Generate or Update notes.
 pub fn next_step_pill(children: impl IntoIterator<Item = El>, p: Palette) -> El {
     row()
@@ -83,25 +72,6 @@ mod tests {
             .find(|e| e.key.as_deref() == Some("next-step"))
             .expect("next step");
         assert_eq!(element.radius, Radius::NEXT_STEP);
-        assert_eq!(element.fill, p.chip);
-    }
-
-    #[test]
-    fn live_capsule_matches_the_ask_pill() {
-        let p = theme::palette(true);
-        let view = |p: &Palette, _: &mut Cx<Palette>| {
-            let p = *p;
-            col().child(live_capsule([el().key("timer").size(44.0, 16.0)], p).key("capsule"))
-        };
-        let mut rt = Runtime::with_text(p, view, (200.0, 80.0), Env::default(), text_system());
-        rt.frame(0.0);
-        assert_eq!(rt.presented("capsule").expect("capsule").0[3], Size::ASK);
-        let element = rt
-            .elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some("capsule"))
-            .expect("capsule");
-        assert_eq!(element.radius, Radius::ASK);
         assert_eq!(element.fill, p.chip);
     }
 }

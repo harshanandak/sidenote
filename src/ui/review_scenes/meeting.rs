@@ -97,6 +97,7 @@ fn saved_meeting(s: &mut State, raw: &'static str) {
     s.selected = Some(ID.into());
     s.meeting_tab = meeting::Tab::Summary;
     s.meeting_ui.tabs = false;
+    s.meeting_ui.side_panel_open = true;
     s.sidebar_open.set(true);
     s.sidebar_sized.set(false);
     s.refresh_areas();

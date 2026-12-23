@@ -230,7 +230,7 @@ impl Run for Cli<'_> {
         }
         let mut cli = Cli::new(self.root.clone());
         let model = model.to_owned();
-        Background(Some(std::thread::spawn(move || {
+        Background(Some(super::attempt::spawn_with_cancel(move || {
             publish(cli.run(helper, &model, prompt, TITLE_TIMEOUT));
         })))
     }

@@ -5,7 +5,10 @@ use super::{
     annotations::{Capture, notebook::Notebook, valid_capture_id},
 };
 use chrono::{DateTime, Local};
-use std::{collections::HashSet, io};
+use std::{
+    collections::{HashMap, HashSet},
+    io,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoteType {
@@ -61,6 +64,10 @@ pub fn catalog(
         steps: Some(u32::try_from(capture.data.keyframes.len()).unwrap_or(u32::MAX)),
         annotations: None,
     });
+    let pictures: HashMap<_, _> = captures
+        .iter()
+        .map(|capture| (&capture.folder, capture.data.keyframes.len()))
+        .collect();
     let notebook_rows = notebooks.into_iter().map(|notebook| NoteRow {
         id: notebook_id(&notebook.id),
         note_type: NoteType::Annotation,
@@ -72,7 +79,15 @@ pub fn catalog(
             .and_then(|nanos| nanos.parse().ok())
             .map(|nanos| DateTime::from_timestamp_nanos(nanos).with_timezone(&Local)),
         minutes: None,
-        steps: None,
+        steps: Some(
+            notebook
+                .captures
+                .iter()
+                .filter_map(|reference| pictures.get(&reference.folder))
+                .sum::<usize>()
+                .try_into()
+                .unwrap_or(u32::MAX),
+        ),
         annotations: Some(u32::try_from(notebook.captures.len()).unwrap_or(u32::MAX)),
     });
 
@@ -375,13 +390,18 @@ mod tests {
     #[test]
     fn notebook_rows_follow_the_chosen_rule() {
         let root = tempfile::tempdir().unwrap();
-        let captures = [
+        let mut captures = [
             capture(root.path(), "First", "one", 1_000),
             capture(root.path(), "Second", "two", 2_000),
         ];
+        captures[0].data.keyframes = (0..3).map(|_| Default::default()).collect();
+        captures[1].data.keyframes.clear();
+        let missing = capture(root.path(), "Missing", "three", 3_000);
         let mut book = Notebook::new("Workshop");
         book.id = "undated".into();
-        assert!(book.add(&captures[0]));
+        for added in captures.iter().chain([&missing]) {
+            assert!(book.add(added));
+        }
 
         let result = catalog(&[], &captures, Ok(vec![book]));
         let ids: Vec<_> = result.rows.iter().map(|row| row.id.as_str()).collect();
@@ -390,8 +410,8 @@ mod tests {
         assert_eq!(row.note_type, NoteType::Annotation);
         assert_eq!(row.title, "Workshop");
         assert_eq!(row.minutes, None);
-        assert_eq!(row.steps, None);
-        assert_eq!(row.annotations, Some(1));
+        assert_eq!(row.steps, Some(3));
+        assert_eq!(row.annotations, Some(3));
         assert!(row.at.is_none());
     }
 }
