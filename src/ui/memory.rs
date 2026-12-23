@@ -2605,7 +2605,14 @@ fn kept_used_in_block(s: &State, r: &MemoryRecord, p: Palette) -> Option<El> {
         .child(icons::draw(&icons::FOLDER, icons::INLINE, p.faint))
         .child(roles::SMALL.line(project, p.ink).grow(1.0).min_w(Space::X0));
     let item = if s.config.features.projects {
-        let project_id = sidenote::core::areas::project_id(project);
+        let project_id = s
+            .areas
+            .catalog
+            .project(&s.tasks.projects, project)
+            .map_or_else(
+                || sidenote::core::areas::project_id(project),
+                |found| found.id.clone(),
+            );
         pressable(line)
             .key("mem-kept-used-project")
             .label(format!("Open project {project}"))
@@ -7234,6 +7241,35 @@ mod refresh_tests {
             Some("Collapse People, 1")
         );
         assert_eq!(rt_filtered.state.memory.shown_ids(), vec!["pr1", "p1"]);
+    }
+
+    #[test]
+    fn used_in_opens_a_renamed_project_by_its_kept_id() {
+        let root = tempfile::tempdir().unwrap();
+        let mut state = memory_page_state(true);
+        state.config.features.projects = true;
+        state.tasks.store = sidenote::core::TaskStore::new(root.path().into());
+        state.tasks.store.add_project("Vendor pilot").unwrap();
+        state.tasks.projects = state
+            .tasks
+            .store
+            .rename_project("Vendor pilot", "Supplier pilot")
+            .unwrap();
+        state.areas.catalog = state.tasks.projects.area_catalog().unwrap();
+        state.memory.tab = Tab::Accepted;
+        state.memory.panel = true;
+        state.memory.cursor = Some("cur".into());
+        state.memory.records = vec![synthetic_record(
+            "cur",
+            RecordType::Decision,
+            "Supplier pilot",
+        )];
+        let mut rt = render_memory_page(state, 1320.0);
+        click_memory_key(&mut rt, "mem-kept-used-project");
+        assert_eq!(
+            rt.state.hub.project_id,
+            Some(sidenote::core::areas::project_id("Vendor pilot"))
+        );
     }
 
     #[test]
