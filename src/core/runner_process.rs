@@ -714,7 +714,10 @@ pub(super) fn run_classified(
             Some("The runner exceeded its output limit.")
         } else if super::ask::stop_requested() {
             Some("Stopped because the window was closed.")
-        } else if crate::service::stopping() || super::ask::cancel_requested() {
+        } else if crate::service::stopping()
+            || super::ask::cancel_requested()
+            || super::notes::attempt::cancel_requested()
+        {
             Some(super::ask::STOPPED)
         } else if expired() || (!claude && started.elapsed() >= timeout) {
             Some("The runner exceeded its time limit.")

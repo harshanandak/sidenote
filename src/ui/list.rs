@@ -761,7 +761,7 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             week_chip(meetings, minutes, open, p)
         }))
         .child(el().grow(1.0))
-        .child(new_note(p, narrow))
+        .child(new_note("notes-new", p, narrow))
         .child(title_more(s, k, p, layer));
     let doc = col()
         .key("home")
@@ -881,18 +881,12 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .key("notes-split")
 }
 
-fn new_note(p: Palette, narrow: bool) -> El {
+pub(super) fn new_note(key: &'static str, p: Palette, narrow: bool) -> El {
     use super::widgets::{ButtonRole, button};
     let control = if narrow {
-        icon_button(
-            &super::icons::PLUS,
-            "New note",
-            "notes-new",
-            ButtonRole::Primary,
-            p,
-        )
+        icon_button(&super::icons::PLUS, "New note", key, ButtonRole::Primary, p)
     } else {
-        button("New note", "notes-new", ButtonRole::Primary, p)
+        button("New note", key, ButtonRole::Primary, p)
     };
     control.on_press(|s: &mut State, tx: &mut rune::Tx| {
         s.more_menu = None;
