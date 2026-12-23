@@ -3163,9 +3163,10 @@ mod tests {
     }
 
     /// Scripted empty-gap transcriber: the first speech chunk returns
-    /// empty, a retry combining that gap with its next neighbour (longer
-    /// than the first chunk) returns recovered text, and any single chunk
-    /// answers `solo <n>`. Records the largest sample slice seen.
+    /// empty, a retry combining that gap with its next neighbour (at least
+    /// `first_len` plus a full 4 s speech segment) returns recovered text,
+    /// and any single chunk answers `solo <n>`. Records the largest sample
+    /// slice seen.
     struct EmptyGapTranscriber {
         calls: Arc<std::sync::atomic::AtomicU32>,
         first_len: usize,
@@ -3192,10 +3193,11 @@ mod tests {
                 return Ok(Transcript::default());
             }
             let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            let joined_floor = self.first_len + 4_000 * (ASR_SAMPLE_RATE as usize / 1_000);
             let text = if call == 1 {
                 self.first_len = chunk.samples.len();
                 String::new()
-            } else if call == 2 && chunk.samples.len() > self.first_len {
+            } else if call == 2 && chunk.samples.len() >= joined_floor {
                 "recovered gap and next.".to_owned()
             } else {
                 format!("solo {call}")
@@ -4765,9 +4767,10 @@ mod tests {
             max_samples.load(Ordering::SeqCst) < full_len,
             "gap retry must stay bounded to neighbours, not the whole clip"
         );
-        assert!(
-            calls.load(Ordering::SeqCst) >= 3,
-            "empty chunk, neighbour retry, then later chunk"
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            3,
+            "empty chunk, neighbour retry, then the third chunk"
         );
     }
 
