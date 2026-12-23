@@ -1350,8 +1350,35 @@ impl State {
     }
 
     /// Rebuilds the grouped list from the search box.
+    fn capture_linked_to_meeting_set(
+        &self,
+        row: &core::note_catalog::NoteRow,
+        local_meetings: &std::collections::HashSet<&str>,
+    ) -> bool {
+        if self.note_pictures_status().is_some() {
+            return false;
+        }
+        let Some(core::note_catalog::NoteRef::Capture(raw_id)) = core::note_catalog::parse(&row.id)
+        else {
+            return false;
+        };
+        self.annotations
+            .note_pictures
+            .note_of(raw_id)
+            .and_then(core::note_catalog::parse)
+            .is_some_and(|target| {
+                matches!(target, core::note_catalog::NoteRef::Meeting(mid) if local_meetings.contains(mid))
+            })
+    }
+
     pub fn refresh_list(&mut self) {
         self.list_rev += 1;
+        let local_meetings: std::collections::HashSet<&str> = self
+            .meetings
+            .iter()
+            .filter(|m| m.device.is_none())
+            .map(|m| m.id.as_str())
+            .collect();
         let today = chrono::Local::now().date_naive();
         self.list_day = Some(today);
         let query = self.search.text.trim().to_string();
@@ -1385,6 +1412,9 @@ impl State {
             })
             .collect();
         for (index, row) in self.note_catalog.rows.iter().enumerate() {
+            if self.capture_linked_to_meeting_set(row, &local_meetings) {
+                continue;
+            }
             if let Some(pictures) = self.supported_annotation_row(row)
                 && self.matches_annotation_filters(row, &query_lower)
                 && self.matches_notes_filter_annotation(row, pictures, today)
@@ -1584,6 +1614,42 @@ impl State {
         self.return_to_list(tx, Self::go_meetings);
     }
 
+    fn open_annotation_catalog_row(&mut self, catalog_id: &str, tx: &mut Tx) {
+        use core::note_catalog::{NoteRef, parse};
+        if !self.config.features.annotations {
+            return;
+        }
+        match parse(catalog_id) {
+            Some(NoteRef::Capture(_) | NoteRef::CapturePath(_)) => {
+                let Some(folder) = self
+                    .note_catalog_sources
+                    .capture(catalog_id)
+                    .map(|c| c.folder.clone())
+                else {
+                    return;
+                };
+                self.enter_annotations_from_notes();
+                if let Some(index) = self
+                    .annotations
+                    .captures
+                    .iter()
+                    .position(|c| c.folder == folder)
+                {
+                    self.select_annotation(index);
+                }
+                let id = catalog_id.to_owned();
+                tx.read_scroll_offset("list-scroll", move |s: &mut State, pos, _| {
+                    s.notes_return = Some((id, s.cursor, pos.map_or([0.0; 2], |p| p.offset)));
+                });
+            }
+            Some(NoteRef::Notebook(id)) => {
+                self.enter_annotations_from_notes();
+                self.open_notebook(id);
+            }
+            _ => return,
+        }
+        self.nav_done();
+    }
     fn notes_row_position(&self, id: &str) -> Option<usize> {
         self.groups
             .iter()
@@ -1600,16 +1666,26 @@ impl State {
     fn return_to_list(&mut self, tx: &mut Tx, navigate: fn(&mut Self)) {
         let target = self.notes_return.take();
         navigate(self);
-        if let Some((id, original_position, [x, y])) = target
-            && let Some(position) = self.notes_row_position(&id)
-        {
-            self.cursor = position;
-            if position == original_position {
-                tx.scroll_to_instant("list-scroll", x, y);
+        if let Some((id, original_position, [x, y])) = target {
+            let restored = if let Some(position) = self.notes_row_position(&id) {
+                Some((
+                    position,
+                    format!("meeting-row-{id}"),
+                    format!("meeting-{id}"),
+                ))
             } else {
-                tx.scroll_into_view(format!("meeting-row-{id}"));
+                self.note_row_position(&id)
+                    .map(|position| (position, format!("note-row-{id}"), format!("note-{id}")))
+            };
+            if let Some((position, outer_key, focus_key)) = restored {
+                self.cursor = position;
+                if position == original_position {
+                    tx.scroll_to_instant("list-scroll", x, y);
+                } else {
+                    tx.scroll_into_view(outer_key);
+                }
+                tx.focus_when_shown(focus_key, true);
             }
-            tx.focus_when_shown(format!("meeting-{id}"), true);
         }
     }
 
@@ -1640,6 +1716,7 @@ impl State {
         self.notes_inspector = None;
         self.notes_return = None;
         self.selected = Some(id.to_string());
+        self.sync_meeting_step_selection();
         self.probe_annotation_recording();
         self.ask_settings.saved_all = false;
         self.refresh_speaker_suggestions();
@@ -1720,7 +1797,7 @@ impl State {
                 }
             }
             ListKind::Annotation { catalog_id, .. } => {
-                self.open_annotation_catalog_row(&catalog_id);
+                self.open_annotation_catalog_row(&catalog_id, tx);
             }
         }
     }
@@ -3691,6 +3768,17 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if s.annotations.open {
         return annotations::on_key(s, e, tx);
+    }
+    if s.selected.is_some()
+        && s.meeting_tab == meeting::Tab::Steps
+        && s.current()
+            .is_some_and(|m| !s.meeting_pictures(&m.id).is_empty())
+        && !tx.focused().is_some_and(|k| {
+            meeting::READING_TAB_KEYS.contains(&k) || meeting::LEGACY_TAB_KEYS.contains(&k)
+        })
+        && annotations::step_on_key(s, e, tx)
+    {
+        return true;
     }
     if tasks_view {
         return tasks::on_key(s, e, tx);

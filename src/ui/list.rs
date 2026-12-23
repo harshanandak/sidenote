@@ -703,8 +703,8 @@ fn annotation_row(
         .label(&note.title)
         .grow(1.0)
         .min_w(0.0)
-        .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
-            s.open_annotation_catalog_row(&id);
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+            s.open_annotation_catalog_row(&id, tx);
         });
     let time = roles::meta(at, p);
     let mut top = row().w_full().gap(Space::X12).child(main);

@@ -559,7 +559,9 @@
 
   "src/ui/ai_notes.rs": "69c21a39839c9f3c6cd82af0a88382be371c558505615b7e3bfa8292a64c63b0",
 
-  "src/ui/annotations.rs": "216be5344c67f64c7ffd996feb81064db2b9ff8e61d44939654f376c28db3622",
+  "src/ui/annotations.rs": "3a2db3db34ba5488652d998f7d415d4acf02400c6c7bf41b7ecc3e8ada38a217",
+
+  "src/ui/annotations/note_links.rs": "fdf25a7717b6c896dea45b8c76da5bae2370b03973f39981a0ac6861b88aa216",
 
   "src/ui/annotations/notebooks.rs": "8046080829c56289bf770a2d4b94d203cb8bc5f96f9a3610a3ccbf5df2a6b8dd",
 

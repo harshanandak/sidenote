@@ -109,15 +109,17 @@ pub(super) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     let filmstrip = a.filmstrip;
+    let scroll_key = if a.open {
+        "annotations-pane"
+    } else {
+        "meeting-scroll"
+    };
     let frame_index = capture.data.keyframes[next].index;
     if filmstrip {
         select_step(s, next, tx);
     } else {
         s.annotations.filmstrip_step = next;
-        tx.scroll_into_view_in(
-            "annotations-pane",
-            format!("annotation-frame-{frame_index}"),
-        );
+        tx.scroll_into_view_in(scroll_key, format!("annotation-frame-{frame_index}"));
     }
     true
 }
@@ -165,7 +167,9 @@ pub(super) fn view(s: &State, c: &Capture, width: f32, p: Palette) -> El {
             .size(thumb_width, thumb_height)
             .clip_rounded(THUMB_RADIUS)
             .fill(p.card);
-        if let Some(Ok(image)) = s.annotations.images.get(i) {
+        if s.annotations.selected.as_ref() == Some(&c.folder)
+            && let Some(Ok(image)) = s.annotations.images.get(i)
+        {
             shot = shot.pixels_fit(image.pixels(), SurfaceFit::Fit);
             if image.error().is_none()
                 && let Some(rect) = image
