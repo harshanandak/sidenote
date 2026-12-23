@@ -905,6 +905,9 @@ impl MemoryStore {
             }
             if let Some(target) = &proposal.target_id {
                 let record = active_record(&mut file, target)?;
+                if !self.sources_visible(&record.sources) {
+                    return Err(invalid("The saved memory this refers to is not visible"));
+                }
                 if !proposal.matches_target_version(record) {
                     return Err(invalid(
                         "Record changed since this proposal; review a new proposal",

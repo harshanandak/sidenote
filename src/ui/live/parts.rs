@@ -292,6 +292,7 @@ impl State {
                         self.live = Some(live);
                         self.go_home();
                         self.live_open = true;
+                        self.probe_annotation_recording();
                     }
                 }
                 Err(_) => {
@@ -661,15 +662,13 @@ impl State {
         true
     }
     pub(super) fn parts_drop_unstarted(&mut self, closing: bool) -> bool {
-        if !closing
-            && self
-                .live
-                .as_ref()
-                .is_none_or(|live| live.retirement_error.is_none())
-        {
+        let Some(live) = &self.live else {
             return false;
+        };
+        if closing || live.phase != Phase::Starting {
+            return self.parts_retire_unstarted(closing);
         }
-        self.parts_retire_unstarted(closing)
+        live.start_failed && live.retirement_error.is_some() && self.parts_retire_start(None, false)
     }
 
     fn parts_retire_unstarted(&mut self, closing: bool) -> bool {
@@ -896,7 +895,7 @@ impl State {
             .restored_pending_starts
             .iter()
             .filter(|(id, since)| {
-                shown.is_none_or(|m| m.id != *id)
+                shown.is_none_or(|m| m.id != *id || m.pending_start_ms != Some(*since))
                     && observed_ms > since.saturating_add(START_WAIT.as_millis() as i64)
             })
             .cloned()
@@ -958,7 +957,7 @@ impl State {
         let Some((since, meeting, outcome)) = shown else {
             return;
         };
-        let can_retire = self.hex_stop_confirmed()
+        let can_retire = self.interrupted_start_recorder_idle()
             && !self.hex_record_busy()
             && self.start_confirmation_left() == Some(Duration::ZERO);
         let Some(live) = self.live.as_mut().filter(|live| {
@@ -970,6 +969,12 @@ impl State {
         }) else {
             return;
         };
+        if matches!(&outcome, PendingStartRecovery::Adopted)
+            || matches!(&outcome, PendingStartRecovery::Unmatched) && can_retire
+        {
+            let key = (meeting.id.clone(), since);
+            self.hex.restored_pending_starts.retain(|k| k != &key);
+        }
         match outcome {
             PendingStartRecovery::Adopted if meeting.pending_start_ms.is_none() => {
                 live.session = Some(meeting);
@@ -1338,6 +1343,7 @@ impl State {
         if show_live {
             self.go_home();
             self.live_open = true;
+            self.probe_annotation_recording();
         }
         // Keep the page and its notes; the next status supplies the new Hex part id.
         self.hex_record_start();

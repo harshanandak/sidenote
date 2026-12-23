@@ -9,7 +9,7 @@ use crate::ui::kit::icon_button::icon_button_with_state;
 use crate::ui::kit::list_row::{ListRowState, ListRowVariant, list_row as kit_list_row};
 use crate::ui::kit::live_pill::live_pill;
 use crate::ui::kit::menu::{menu_item, menu_separator, menu_surface};
-use crate::ui::kit::nav_item::{NavItemState, NavItemVariant, nav_item as kit_nav_item};
+use crate::ui::kit::nav_item::{ICON_SLOT, NavItemState, nav_item as kit_nav_item};
 use crate::ui::kit::notice::{NoticeVariant, notice};
 use crate::ui::kit::search_field::search_field;
 use crate::ui::kit::segmented::{SegmentedVariant, segment, segment_label, segmented_track};
@@ -364,18 +364,18 @@ fn nav_item_gallery(s: &State, dark: bool, p: Palette) -> El {
         .gap(roles::META_GAP)
         .child(kit_nav_item(
             "Notes",
-            Some(icons::draw(&icons::MEETINGS, icons::INLINE, sidebar_p.soft)),
+            Some(icons::draw(&icons::MEETINGS, ICON_SLOT, sidebar_p.soft)),
             None,
-            NavItemVariant::Compact,
             NavItemState::Rest,
+            true,
             sidebar_p,
         ))
         .child(kit_nav_item(
             "Tasks",
-            Some(icons::draw(&icons::TASKS, icons::INLINE, sidebar_p.ink)),
+            Some(icons::draw(&icons::TASKS, ICON_SLOT, sidebar_p.ink)),
             None,
-            NavItemVariant::Compact,
             NavItemState::Selected,
+            true,
             sidebar_p,
         ));
     let panes = row()
@@ -386,14 +386,15 @@ fn nav_item_gallery(s: &State, dark: bool, p: Palette) -> El {
         .items_start()
         .child(
             col()
+                .h_full()
                 .gap(roles::META_GAP)
                 .child(roles::GROUP.wrap("Rest, hover target and selected", p.soft))
-                .child(wide),
+                .child(col().grow(1.0).min_h(Space::X0).child(wide)),
         )
         .child(
             col()
                 .gap(roles::META_GAP)
-                .child(roles::GROUP.wrap("Compact", p.soft))
+                .child(roles::GROUP.wrap("Muted", p.soft))
                 .child(compact),
         );
     col()

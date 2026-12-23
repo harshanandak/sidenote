@@ -948,7 +948,7 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             week_chip(meetings, minutes, open, p)
         }))
         .child(el().grow(1.0))
-        .child(new_note(p, narrow))
+        .child(new_note("notes-new", p, narrow))
         .child(title_more(s, k, p, layer));
     let doc = col()
         .key("home")
@@ -958,7 +958,7 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                 .key("filter-clear")
                 .self_start()
                 .mb(10.0)
-                .on_press(|s: &mut State| s.go_meetings())
+                .on_press(|s: &mut State| s.show_all_notes())
         }))
         .children(
             (s.filter == Filter::All && s.search.text.trim().is_empty())
@@ -1072,18 +1072,12 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .key("notes-split")
 }
 
-fn new_note(p: Palette, narrow: bool) -> El {
+pub(super) fn new_note(key: &'static str, p: Palette, narrow: bool) -> El {
     use super::widgets::{ButtonRole, button};
     let control = if narrow {
-        icon_button(
-            &super::icons::PLUS,
-            "New note",
-            "notes-new",
-            ButtonRole::Primary,
-            p,
-        )
+        icon_button(&super::icons::PLUS, "New note", key, ButtonRole::Primary, p)
     } else {
-        button("New note", "notes-new", ButtonRole::Primary, p)
+        button("New note", key, ButtonRole::Primary, p)
     };
     control.on_press(|s: &mut State, tx: &mut rune::Tx| {
         s.more_menu = None;
@@ -1101,6 +1095,28 @@ fn title_menu_row(label: &str, key: &str, p: Palette, press: impl Fn(&mut State)
     menu_row(label, p, None, None, None)
         .key(key)
         .on_press(press)
+}
+
+fn start_mark_screen(s: &mut State) {
+    s.more_menu = None;
+    s.start_annotation();
+}
+
+/// The title bar icon button that starts screen annotation recording when available.
+pub(in crate::ui) fn mark_screen_button(s: &State, key: &str, p: Palette) -> Option<El> {
+    if !s.can_start_annotation() {
+        return None;
+    }
+    Some(
+        icon_button(
+            &super::icons::ANNOTATIONS,
+            "Mark the screen",
+            key,
+            super::widgets::ButtonRole::Ghost,
+            p,
+        )
+        .on_press(start_mark_screen),
+    )
 }
 
 fn title_more(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
@@ -1135,10 +1151,7 @@ fn title_more(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
                     None,
                 )
                 .key("meetings-mark-screen")
-                .on_press(|s: &mut State| {
-                    s.more_menu = None;
-                    s.start_annotation();
-                }),
+                .on_press(start_mark_screen),
             );
         }
         // The delete gate stays, as with the old button; hidden without the capability.
@@ -1434,7 +1447,7 @@ fn short_recordings(s: &State, p: Palette, narrow: bool) -> El {
             link("Show all notes", p)
                 .key("filter-clear")
                 .self_start()
-                .on_press(|s: &mut State| s.go_meetings()),
+                .on_press(|s: &mut State| s.show_all_notes()),
         );
     if s.short_recordings.is_empty() {
         doc = doc.child(roles::SMALL.wrap("No short recordings.", p.soft));
@@ -3284,6 +3297,76 @@ mod tests {
     }
 
     #[test]
+    fn date_filter_is_applied_again_on_a_new_day() {
+        crate::test_paths::isolate();
+        let mut state = home_state(solo_meeting());
+        let yesterday = chrono::Local::now().date_naive().pred_opt();
+        state.list_day = yesterday;
+        assert!(!state.refresh_list_on_new_day());
+
+        state.notes_filter.date = NotesDateFilter::Last7Days;
+        assert!(state.refresh_list_on_new_day());
+        assert!(!state.refresh_list_on_new_day());
+    }
+
+    #[test]
+    fn person_filter_keeps_the_person_when_their_main_name_changes() {
+        use crate::ui::refresh::{RelayRead, RelayResult};
+
+        crate::test_paths::isolate();
+        let mut meetings = solo_meeting();
+        meetings[0].summary.people = vec!["Ada".into()];
+        let mut state = home_state(meetings);
+        state.rebuild_notes_filter_people();
+        state.notes_filter.person_key = Some(core::people::key("Ada"));
+        state.refresh_list();
+        assert_eq!(state.row_count(), 1);
+
+        let affiliations = core::people::Affiliations::with_roster(
+            &state.config,
+            "| Person | Role | Aliases |\n| --- | --- | --- |\n| Ada Lovelace | Designer | Ada |\n",
+        );
+        assert!(state.apply_relay_result(RelayResult {
+            generation: core::mutation_generation(),
+            options: state.refresh_options(),
+            read: RelayRead::default(),
+            affiliations: Some(affiliations),
+        }));
+        assert_eq!(state.row_count(), 1);
+        let ada = (
+            core::people::key("Ada Lovelace"),
+            "Ada Lovelace".to_string(),
+        );
+        assert_eq!(state.notes_filter.person_key.as_ref(), Some(&ada.0));
+        assert_eq!(state.notes_filter_people, vec![ada]);
+    }
+
+    #[test]
+    fn person_filter_follows_an_affiliations_update() {
+        use crate::ui::refresh::{RelayRead, RelayResult};
+
+        crate::test_paths::isolate();
+        let mut meetings = solo_meeting();
+        meetings[0].summary.people = vec!["Ada".into()];
+        let mut state = home_state(meetings);
+        state.notes_filter.person_key = Some(core::people::key("Ada Lovelace"));
+        state.refresh_list();
+        assert_eq!(state.row_count(), 0);
+
+        let affiliations = core::people::Affiliations::with_roster(
+            &state.config,
+            "| Person | Role | Aliases |\n| --- | --- | --- |\n| Ada Lovelace | Designer | Ada |\n",
+        );
+        assert!(state.apply_relay_result(RelayResult {
+            generation: core::mutation_generation(),
+            options: state.refresh_options(),
+            read: RelayRead::default(),
+            affiliations: Some(affiliations),
+        }));
+        assert_eq!(state.row_count(), 1);
+    }
+
+    #[test]
     fn ownership_combines_with_tasks_and_search() {
         crate::test_paths::isolate();
         let mut meetings = trio_meetings();
@@ -3720,12 +3803,103 @@ mod tests {
             Some(raw_book_id.as_str())
         );
 
+        rt.update(|s, _| {
+            s.go_meetings();
+            let fresh = synthetic_capture("cap-1", "Renamed capture", 0, 5);
+            s.note_catalog_sources.seed(vec![fresh], Vec::new());
+        });
+        settle(&mut rt);
+        tap(&mut rt, "note-capture:cap-1");
+        settle(&mut rt);
+        assert_eq!(rt.state.annotations.selected_notebook(), None);
+        let shows = |title: &str| {
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some(title))
+        };
+        assert!(shows("Renamed capture"));
+        assert!(!shows("Beta capture"));
+
         rt.update(|s, _| s.go_meetings());
         settle(&mut rt);
         tap(&mut rt, "meeting-m-1");
         settle(&mut rt);
         assert_eq!(rt.state.selected.as_deref(), Some("m-1"));
         assert!(!rt.state.annotations.open);
+    }
+
+    #[test]
+    fn a_notebook_opened_from_notes_can_open_and_add_captures() {
+        crate::test_paths::isolate();
+        let temp = tempfile::tempdir().unwrap();
+        let mut state = mixed_state();
+        state.store = core::StateStore::new(temp.path().to_path_buf());
+        let row = state
+            .note_catalog
+            .rows
+            .iter()
+            .find(|r| r.id.starts_with("notebook:"))
+            .unwrap();
+        let row_key = format!("note-{}", row.id);
+        let listed = state
+            .note_catalog_sources
+            .notebook(row.id.strip_prefix("notebook:").unwrap())
+            .unwrap()
+            .clone();
+        let mut edited = listed.clone();
+        edited.title = "Gamma edited".into();
+        core::annotations::notebook::save(temp.path(), &edited).unwrap();
+        let captures = ["cap-0", "cap-1"].map(|id| synthetic_capture(id, id, 0, 1));
+        state
+            .note_catalog_sources
+            .seed(captures.to_vec(), vec![listed]);
+        let mut rt = render_home(state, 390.0);
+        settle(&mut rt);
+        tap(&mut rt, &row_key);
+        settle(&mut rt);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("Gamma edited"))
+        );
+        tap(&mut rt, "notebook-add-captures");
+        settle(&mut rt);
+        assert!(rt.find("notebook-add-0").is_none());
+        assert!(rt.find("notebook-add-1").is_some());
+        tap(&mut rt, "notebook-open-0");
+        settle(&mut rt);
+        assert_eq!(
+            rt.state.annotations.selected_capture(),
+            Some(std::path::Path::new("synthetic/cap-0.scrawl"))
+        );
+    }
+
+    #[test]
+    fn an_unreadable_notebook_store_never_opens_the_listed_copy_for_editing() {
+        crate::test_paths::isolate();
+        let temp = tempfile::tempdir().unwrap();
+        let notebooks = temp.path().join("annotations/notebooks");
+        std::fs::create_dir_all(&notebooks).unwrap();
+        std::fs::write(notebooks.join("damaged.json"), "{").unwrap();
+        let mut state = mixed_state();
+        state.store = core::StateStore::new(temp.path().to_path_buf());
+        let row = state
+            .note_catalog
+            .rows
+            .iter()
+            .find(|r| r.id.starts_with("notebook:"))
+            .unwrap();
+        let row_key = format!("note-{}", row.id);
+        let mut rt = render_home(state, 390.0);
+        settle(&mut rt);
+        tap(&mut rt, &row_key);
+        settle(&mut rt);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("Notebook unavailable"))
+        );
+        assert!(rt.find("edit-notebook").is_none());
     }
 
     #[test]
@@ -3785,7 +3959,14 @@ mod tests {
         assert!(picture_count(0, p).is_none());
         assert!(picture_count(1, p).is_some());
 
-        let mut rt = render_home(mixed_state(), 1280.0);
+        let mut state = mixed_state();
+        for row in &mut state.note_catalog.rows {
+            if row.id.starts_with("notebook:") {
+                row.steps = Some(1);
+            }
+        }
+        state.refresh_list();
+        let mut rt = render_home(state, 1280.0);
         settle(&mut rt);
         let elements = rt.elements();
         assert!(
@@ -3983,6 +4164,16 @@ mod tests {
         settle(&mut rt);
         assert!(!rt.state.notes_filter.is_active());
         assert_eq!(rt.state.filter, Filter::All);
+
+        rt.update(|s, _| {
+            s.notes_filter.with_pictures = true;
+            s.set_filter(Filter::Project("Atlas".into()));
+        });
+        settle(&mut rt);
+        tap(&mut rt, "filter-clear");
+        settle(&mut rt);
+        assert!(!rt.state.notes_filter.is_active());
+        assert_eq!(rt.state.row_count(), rt.state.list_total_count());
     }
 
     #[test]
