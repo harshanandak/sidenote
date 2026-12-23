@@ -222,7 +222,7 @@ pub struct Annotations {
     jump_nonce: u64,
     pending_jump: Option<(u64, String)>,
     note_links: note_links::Ui,
-    note_pictures: sidenote::core::note_pictures::NotePictures,
+    pub(super) note_pictures: sidenote::core::note_pictures::NotePictures,
     note_pictures_error: Option<String>,
     note_pictures_seq: u64,
     note_pictures_applied: u64,
@@ -1611,7 +1611,7 @@ pub(in crate::ui) fn capture_picker(s: &State, captures: &[&Capture], p: Palette
             .map(|t| one_line(&t))
             .unwrap_or_else(|| format!("Capture {}", i + 1));
         let label = format!("Capture {} of {total}, {title}", i + 1);
-        let chip = super::widgets::quiet_button(title, format!("meeting-capture-pick-{i}"), p)
+        let chip = super::widgets::quiet_button(&title, &format!("meeting-capture-pick-{i}"), p)
             .label(label)
             .checked(selected)
             .fill(if selected { p.sel } else { Color::TRANSPARENT })
