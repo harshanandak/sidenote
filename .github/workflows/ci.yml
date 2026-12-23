@@ -305,7 +305,7 @@ jobs:
       - name: Run real speech-service interruption proof
         # Kept outside `inventory run` so pinned stable/dev argument fingerprints stay unchanged.
         if: matrix.shard == 'stable-asr'
-        timeout-minutes: 2
+        timeout-minutes: 5
         shell: bash
         run: |
           set -euo pipefail
@@ -315,11 +315,13 @@ jobs:
           }
           uid=$(id -u)
           sudo loginctl enable-linger "$USER"
+          # Returns only once the user manager is ready; enabling linger does not wait.
+          sudo systemctl start "user@$uid.service"
           export XDG_RUNTIME_DIR="/run/user/$uid"
           export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
           systemd-run --user --wait --pipe --collect --unit=sidenote-speech-probe \
             --property=MemoryMax=1G --property=TasksMax=64 --property=CPUQuota=100% \
-            /bin/sh -c 'group=$(sed -n "s/^0:://p" /proc/self/cgroup); for f in memory.max pids.max cpu.max; do echo "$f=$(cat "/sys/fs/cgroup$group/$f")"; done' || {
+            /bin/sh -ec 'group=$(sed -n "s/^0:://p" /proc/self/cgroup); for f in memory.max pids.max cpu.max; do value=$(cat "/sys/fs/cgroup$group/$f"); echo "$f=$value"; done' || {
             echo "systemd --user or delegated cgroup v2 controllers (memory, pids, cpu) are unavailable on this runner"
             exit 1
           }
@@ -335,24 +337,10 @@ jobs:
           export XDG_STATE_HOME="$root/xdg-state"
           unset DISPLAY WAYLAND_DISPLAY XDG_CONFIG_HOME
           test_name=service::speech::proofs::faults::http_stream_disconnect_releases_slots_and_revocation_ends_replay
-          bin=$(python3 -I - "$test_name" <<'PY'
-          import os, pathlib, re, subprocess, sys
-          name = sys.argv[1]
-          target = pathlib.Path("target") / os.environ["CARGO_BUILD_TARGET"] / "debug/deps"
-          matches = []
-          for p in sorted(target.glob("sidenote-*")):
-              if not re.fullmatch(r"sidenote-[0-9a-f]+", p.name) or not os.access(p, os.X_OK):
-                  continue
-              out = subprocess.check_output([str(p), "--list", "--exact", name], text=True)
-              if f"{name}: test" in out.splitlines():
-                  matches.append(str(p))
-          if len(matches) != 1:
-              raise SystemExit(f"expected exactly 1 matching test binary for {name}, found {matches}")
-          print(matches[0])
-          PY
-          )
           log="$root/proof.log"
-          "$bin" --exact "$test_name" --nocapture --test-threads=1 | tee "$log"
+          # The same package and feature set as the shard run above, so nothing is rebuilt.
+          cargo test --locked --workspace --lib --features asr-runtime -- \
+            --exact "$test_name" --nocapture --test-threads=1 | tee "$log"
           grep -qE '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$log" || {
             echo "Expected exactly 1 passed proof test ($test_name)"
             exit 1
