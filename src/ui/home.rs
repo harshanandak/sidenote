@@ -13,6 +13,7 @@ use sidenote::core::Teams;
 use sidenote::core::{
     Meeting, TaskItem, TaskStatus, UNSORTED,
     home_rows::{self, BRIEF_ROWS, BriefItem},
+    is_cleared,
     memory::{MemoryRecord, PendingProposal, ProposalOp, ProposalStatus, RecordStatus, RecordType},
     people,
 };
@@ -419,7 +420,7 @@ fn open_tasks(s: &mut State) {
 fn open_memory_to_close(s: &mut State) {
     s.open_memory();
     if s.config.features.memory {
-        s.set_memory_view(memory::Tab::Review);
+        s.show_all_to_close();
     }
     s.nav_done();
 }
@@ -427,7 +428,7 @@ fn open_memory_to_close(s: &mut State) {
 fn open_memory_proposal(s: &mut State, id: &str) {
     s.open_memory();
     if s.config.features.memory {
-        s.set_memory_view(memory::Tab::Review);
+        s.show_all_to_close();
         let _ = s.try_open_memory_detail(id, false);
     }
     s.nav_done();
@@ -672,8 +673,9 @@ fn right_row(spec: RightRow, on_press: impl Fn(&mut State) + 'static, p: Palette
     r.on_press(on_press)
 }
 
-fn task_in_home_window(task: &TaskItem, today: NaiveDate) -> bool {
+fn task_in_home_window(task: &TaskItem, today: NaiveDate, cutoff: Option<NaiveDate>) -> bool {
     !task.done
+        && !is_cleared(task, cutoff)
         && task
             .due_date
             .is_some_and(|d| d <= today + chrono::Duration::days(6))
@@ -737,9 +739,9 @@ fn project_update(
         .all
         .iter()
         .filter(|t| {
-            !t.done
+            t.is_overdue(today)
+                && task_in_home_window(t, today, s.tasks.cutoff)
                 && !future.contains(t.meeting_id.as_str())
-                && t.is_overdue(today)
                 && t.project.eq_ignore_ascii_case(project_name)
                 && !t.title.trim().is_empty()
         })
@@ -790,7 +792,7 @@ fn project_update(
         .all
         .iter()
         .filter(|t| {
-            task_in_home_window(t, today)
+            task_in_home_window(t, today, s.tasks.cutoff)
                 && !future.contains(t.meeting_id.as_str())
                 && t.project.eq_ignore_ascii_case(project_name)
                 && !t.title.trim().is_empty()
@@ -906,7 +908,7 @@ fn teams_section(s: &State, today: NaiveDate, future: &HashSet<&str>, p: Palette
                 .all
                 .iter()
                 .filter(|t| {
-                    task_in_home_window(t, today)
+                    task_in_home_window(t, today, s.tasks.cutoff)
                         && !future.contains(t.meeting_id.as_str())
                         && !t.title.trim().is_empty()
                 })
@@ -4077,6 +4079,23 @@ mod tests {
             assert!(s.memory.panel);
         });
 
+        for link in ["home-needs-more-memory", "home-needs-memory-p-2"] {
+            rt.update(|s, _| {
+                s.go_home();
+                s.memory.project = Some("Another project".into());
+                s.memory.meeting = Some("1760000000000-9".into());
+                s.memory.person = Some("Someone else".into());
+            });
+            settle(&mut rt);
+            click(&mut rt, link);
+            rt.update(|s, _| {
+                assert_eq!(s.memory.tab, memory::Tab::Review, "{link}");
+                assert_eq!(s.memory.project, None, "{link}");
+                assert_eq!(s.memory.meeting, None, "{link}");
+                assert_eq!(s.memory.person, None, "{link}");
+            });
+        }
+
         rt.update(|s, _| {
             s.config.features.tasks = false;
             s.go_home();
@@ -4305,6 +4324,45 @@ mod tests {
             assert!(s.page() == Page::People);
             assert!(s.people.teams_open);
         });
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn right_column_leaves_out_cleared_tasks() {
+        if in_parent("right_column_leaves_out_cleared_tasks") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut s = State::new();
+        s.config.features.projects = true;
+        s.config.features.people = true;
+        s.config.features.tasks = true;
+        s.meetings = vec![meeting(root.path(), TODAY, r#"{"title":"Sync"}"#)];
+        let mid = s.meetings[0].id.clone();
+        s.tasks.teams.teams.push(sidenote::core::Team {
+            id: "t-1".into(),
+            name: "Operations".into(),
+            members: vec![],
+            aliases: Default::default(),
+        });
+        for (title, due) in [
+            ("Late checklist", TODAY - chrono::Duration::days(1)),
+            ("Coming checklist", TODAY + chrono::Duration::days(1)),
+        ] {
+            let mut task = open_task(&mid, title, "Pilot", "Operations", Some(due));
+            task.meeting_date = Some(TODAY - chrono::Duration::days(40));
+            s.tasks.all.push(task);
+        }
+        let update = |s: &State| {
+            project_update(s, "Pilot", TODAY, now(), &HashSet::new()).map(|(rank, _)| rank)
+        };
+        assert_eq!(update(&s), Some(0));
+        let p = theme::palette(false);
+        assert!(teams_section(&s, TODAY, &HashSet::new(), p).is_some());
+
+        s.tasks.cutoff = Some(TODAY - chrono::Duration::days(30));
+        assert_eq!(update(&s), None);
+        assert!(teams_section(&s, TODAY, &HashSet::new(), p).is_none());
         isolated_process::acknowledge_pass();
     }
 
