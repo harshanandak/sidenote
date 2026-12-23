@@ -199,6 +199,7 @@ fn logo_pause_and_resume(saved: bool) {
     assert!(element(&rt, "meeting-resume").focusable);
     assert_eq!(session(&rt).id, first_id);
     assert_eq!(session(&rt).parts.len(), 1);
+    assert_eq!(element(&rt, "ask-input").rect, recording_input);
     assert_context(&rt);
 
     rt.update(|_, tx| tx.focus("meeting-resume", true));
@@ -317,7 +318,6 @@ fn close(rt: &mut Runtime<State>) {
 
 fn reopen() -> (Runtime<State>, Arc<FakeNative>) {
     let mut state = State::new();
-    crate::ui::updates::settings_fixture(&mut state);
     state.listener_probed(
         Some(ListenerStatus {
             ready: true,
@@ -396,6 +396,7 @@ paused_test!(interrupted_resume_reopens_the_original_pause, {
 
     let (mut rt, resume_fake) = reopen();
     let (arrived, release) = resume_fake.hold_start();
+    rt.update(|s, _| crate::ui::updates::settings_fixture(s));
     rt.frame(0.2);
     tap(&mut rt, "meeting-resume");
     arrived
