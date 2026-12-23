@@ -26,28 +26,13 @@ struct Observed {
 }
 
 type Outcome = (Result<(), Problem>, Observed);
-fn run<const N: usize>(paths: &[&str], replies: Vec<Reply>, waits: [Duration; N]) -> [Outcome; N] {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let config = Discovery {
-        port: listener.local_addr().unwrap().port(),
-        token: "fixture".into(),
-    };
+fn serve<T>(
+    listener: TcpListener,
+    client: thread::JoinHandle<T>,
+    paths: &[&str],
+    replies: Vec<Reply>,
+) -> T {
     assert_eq!(paths.len(), replies.len());
-    let client = thread::spawn(move || {
-        waits.map(|timeout| {
-            let mut seen = Observed::default();
-            let result = listen_events(
-                &config,
-                timeout,
-                || false,
-                || seen.wakes += 1,
-                |id| seen.finished.push(id.to_owned()),
-                |connected| seen.recoveries.push(connected),
-            );
-            (result, seen)
-        })
-    });
     for (&path, reply) in paths.iter().zip(replies) {
         let (socket, _) = loop {
             match listener.accept() {
@@ -89,9 +74,191 @@ fn run<const N: usize>(paths: &[&str], replies: Vec<Reply>, waits: [Duration; N]
             Stall => assert_eq!(stream.read(&mut [0]).unwrap(), 0),
         }
     }
-    let attempts = client.join().unwrap();
+    let result = client.join().unwrap();
     assert!(matches!(listener.accept(), Err(error) if error.kind() == WouldBlock));
-    attempts
+    result
+}
+fn run<const N: usize>(paths: &[&str], replies: Vec<Reply>, waits: [Duration; N]) -> [Outcome; N] {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let config = Discovery {
+        port: listener.local_addr().unwrap().port(),
+        token: "fixture".into(),
+    };
+    let client = thread::spawn(move || {
+        waits.map(|timeout| {
+            let mut seen = Observed::default();
+            let result = listen_events(
+                &config,
+                timeout,
+                || false,
+                || seen.wakes += 1,
+                |id| seen.finished.push(id.to_owned()),
+                |connected| seen.recoveries.push(connected),
+            );
+            (result, seen)
+        })
+    });
+    serve(listener, client, paths, replies)
+}
+
+struct ReconnectObserved {
+    lines: Vec<String>,
+    waits: Vec<Duration>,
+    finished: Vec<String>,
+}
+fn reconnect(paths: &[&str], replies: Vec<Reply>) -> ReconnectObserved {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let config = Discovery {
+        port: listener.local_addr().unwrap().port(),
+        token: "fixture".into(),
+    };
+    let turns = paths.len();
+    let client = thread::spawn(move || {
+        let mut lines = Vec::new();
+        let mut waits = Vec::new();
+        let mut finished = Vec::new();
+        let mut remaining = turns;
+        reconnect_loop(
+            |recovery| {
+                listen_events(
+                    &config,
+                    WAIT,
+                    || false,
+                    || {},
+                    |id| finished.push(id.to_owned()),
+                    |connected| {
+                        if connected {
+                            recovery.connected();
+                        }
+                    },
+                )
+            },
+            |duration| waits.push(duration),
+            || {
+                if remaining == 0 {
+                    false
+                } else {
+                    remaining -= 1;
+                    true
+                }
+            },
+            |message| lines.push(process_details(message)),
+        );
+        ReconnectObserved {
+            lines,
+            waits,
+            finished,
+        }
+    });
+    serve(listener, client, paths, replies)
+}
+
+fn without_process_details(line: &str) -> &str {
+    let pid = format!(" pid={}", std::process::id());
+    let line = line.strip_suffix(pid.as_str()).unwrap();
+    let (message, role) = line.rsplit_once(" role=").unwrap();
+    assert!(matches!(role, "listener" | "ui"));
+    message
+}
+fn log_messages(lines: &[String]) -> Vec<&str> {
+    lines
+        .iter()
+        .map(|line| without_process_details(line))
+        .collect()
+}
+
+#[test]
+fn recovery_is_logged_when_the_connection_succeeds() {
+    let (send, receive) = std::sync::mpsc::channel();
+    let mut remaining = 2;
+    let mut failed = false;
+    reconnect_loop(
+        |recovery| {
+            if !failed {
+                failed = true;
+                return Err(Problem::Value);
+            }
+            let outage = receive.recv_timeout(Duration::from_secs(1)).unwrap();
+            assert_eq!(
+                without_process_details(&outage),
+                "Hex not reachable (JSONDecodeError); retrying every 30 s"
+            );
+            recovery.connected();
+            let recovered = receive.recv_timeout(Duration::from_secs(1)).unwrap();
+            assert_eq!(
+                without_process_details(&recovered),
+                "hex connection recovered"
+            );
+            Err(Problem::Value)
+        },
+        |_| {},
+        || {
+            if remaining == 0 {
+                false
+            } else {
+                remaining -= 1;
+                true
+            }
+        },
+        |message| send.send(process_details(message)).unwrap(),
+    );
+    let repeated = receive.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert_eq!(
+        without_process_details(&repeated),
+        "Hex not reachable (JSONDecodeError); retrying every 30 s"
+    );
+}
+
+#[test]
+fn first_connection_does_not_claim_recovery() {
+    let observed = reconnect(&[LIFECYCLE], vec![Disconnect("")]);
+    assert_eq!(observed.waits, vec![RECONNECT_AFTER]);
+    assert!(observed.finished.is_empty());
+    assert_eq!(
+        log_messages(&observed.lines),
+        ["connected", "stream ended; retrying every 30 s"]
+    );
+}
+
+#[test]
+fn reconnect_logs_recovery_and_a_repeated_outage_cause_again() {
+    let observed = reconnect(
+        &[LIFECYCLE; 7],
+        vec![
+            Reject(503, ""),
+            Reject(409, ""),
+            Reject(409, ""),
+            Disconnect("data: not-json\n\n"),
+            TruncatedStatus,
+            Disconnect("data: not-json\n\n"),
+            Disconnect(
+                "data: {\"type\":\"meeting.finished\",\"id\":\"123-4\",\"text\":\"secret meeting content\"}\n\n",
+            ),
+        ],
+    );
+    assert_eq!(observed.waits, vec![RECONNECT_AFTER; 7]);
+    assert_eq!(observed.finished, ["123-4"]);
+    assert_eq!(
+        log_messages(&observed.lines),
+        [
+            "HTTP 503; retrying every 30 s",
+            "HTTP 409; retrying every 30 s",
+            "hex connection recovered",
+            "Hex not reachable (JSONDecodeError); retrying every 30 s",
+            "hex connection recovered",
+            "Hex not reachable (JSONDecodeError); retrying every 30 s",
+            "hex connection recovered",
+            "stream ended; retrying every 30 s",
+        ]
+    );
+    assert!(
+        observed
+            .lines
+            .iter()
+            .all(|line| !line.contains("fixture") && !line.contains("secret meeting content"))
+    );
 }
 
 #[test]
