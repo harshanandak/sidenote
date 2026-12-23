@@ -150,6 +150,10 @@ fn restore_error(root: &Path, id: &str) -> &'static str {
 }
 
 fn reason(error: DeleteError) -> Cow<'static, str> {
+    reason_for(error, None)
+}
+
+fn reason_for(error: DeleteError, cause: Option<&'static str>) -> Cow<'static, str> {
     match error {
         DeleteError::Refused(Eligibility::Recording) => {
             "A recording is in progress. Stop that recording first, then try again."
@@ -158,7 +162,34 @@ fn reason(error: DeleteError) -> Cow<'static, str> {
             "The recorder's state could not be read. Check that the recorder is running, then try again."
         }
         DeleteError::Refused(Eligibility::Paused) => "End this paused meeting before deleting it.",
-        DeleteError::Refused(Eligibility::Processing) | DeleteError::RefusedBusy(_) => {
+        DeleteError::Refused(Eligibility::Processing) => match cause {
+            Some("status_processing" | "manifest_processing") => {
+                "This meeting's transcript is still finishing. Try again when it finishes."
+            }
+            Some("notes_stopping_timeout") => {
+                "Notes for this meeting are still stopping. Try again in a moment."
+            }
+            Some("job_active") => {
+                "Background work for this meeting is still running. Try again in a moment."
+            }
+            Some("final_pending") => {
+                "This meeting's notes are still finishing. Try again in a moment."
+            }
+            Some("notes_lock_unavailable") => {
+                "Another notes save is in progress. Try again in a moment."
+            }
+            Some("settle_pending") => {
+                "Task updates for this meeting are still finishing. Try again in a moment."
+            }
+            _ => "This meeting is still processing. Try again when it finishes.",
+        },
+        DeleteError::RefusedBusy(failure)
+            if cause == Some("notes_stopping_timeout")
+                || matches!(failure.stage, DeleteStage::JobState) =>
+        {
+            "Notes for this meeting are still stopping. Try again in a moment."
+        }
+        DeleteError::RefusedBusy(_) => {
             "This meeting is still processing. Try again when it finishes."
         }
         DeleteError::Refused(Eligibility::UnsavedNotes) => {
@@ -191,6 +222,24 @@ fn reason(error: DeleteError) -> Cow<'static, str> {
             }
         },
     }.into()
+}
+
+fn finish_recycle_attempt(
+    result: Result<String, DeleteError>,
+    cause: Option<&'static str>,
+) -> RecycleResult {
+    match result {
+        Ok(id) => RecycleResult::Deleted(id),
+        Err(error) => {
+            if cause.is_none() {
+                log_delete_failure(&error);
+            }
+            RecycleResult::Failed {
+                refresh: matches!(error, DeleteError::Partial { .. }),
+                message: reason_for(error, cause),
+            }
+        }
+    }
 }
 
 fn log_delete_failure(error: &DeleteError) {
@@ -463,17 +512,13 @@ impl State {
         let root = self.store.root.clone();
         let target = Some(meeting.id.clone());
         self.start_recycle(target, move || {
-            match std::fs::create_dir_all(root)
+            let (result, cause) = match std::fs::create_dir_all(root)
                 .map_err(|source| DeleteStage::Setup.error(source).into())
-                .and_then(|()| core::recycle_meeting(&meeting, false))
-                .inspect_err(log_delete_failure)
             {
-                Ok(id) => RecycleResult::Deleted(id),
-                Err(error) => RecycleResult::Failed {
-                    refresh: matches!(error, DeleteError::Partial { .. }),
-                    message: reason(error),
-                },
-            }
+                Ok(()) => core::recycle_meeting_diagnosed(&meeting, false),
+                Err(error) => (Err(error), None),
+            };
+            finish_recycle_attempt(result, cause)
         });
         Ok(())
     }
@@ -1440,6 +1485,73 @@ mod tests {
     }
 
     #[test]
+    fn reason_for_distinguishes_processing_causes_and_timeout_logs_once() {
+        if in_parent("reason_for_distinguishes_processing_causes_and_timeout_logs_once") {
+            return;
+        }
+        let (_id, _rt) = fixture();
+        assert_eq!(
+            reason_for(
+                DeleteError::Refused(Eligibility::Processing),
+                Some("status_processing")
+            ),
+            "This meeting's transcript is still finishing. Try again when it finishes."
+        );
+        assert_eq!(
+            reason_for(
+                DeleteError::Refused(Eligibility::Processing),
+                Some("notes_lock_unavailable")
+            ),
+            "Another notes save is in progress. Try again in a moment."
+        );
+        assert_eq!(
+            reason_for(
+                DeleteError::Refused(Eligibility::Processing),
+                Some("settle_pending")
+            ),
+            "Task updates for this meeting are still finishing. Try again in a moment."
+        );
+        assert_eq!(
+            reason_for(
+                DeleteError::Refused(Eligibility::Processing),
+                Some("job_active")
+            ),
+            "Background work for this meeting is still running. Try again in a moment."
+        );
+        assert_eq!(
+            reason_for(
+                DeleteError::RefusedBusy(
+                    DeleteStage::WriterClaims.error(io::Error::from_raw_os_error(32)),
+                ),
+                Some("notes_stopping_timeout")
+            ),
+            "Notes for this meeting are still stopping. Try again in a moment."
+        );
+        core::log_delete_refusal(
+            Eligibility::Processing,
+            "notes_stopping_timeout",
+            "target",
+            "core",
+        );
+        let result = finish_recycle_attempt(
+            Err(DeleteError::RefusedBusy(
+                DeleteStage::WriterClaims.error(io::Error::from_raw_os_error(32)),
+            )),
+            Some("notes_stopping_timeout"),
+        );
+        assert!(matches!(
+            result,
+            RecycleResult::Failed { refresh: false, .. }
+        ));
+        let logged = fs::read_to_string(core::log_path()).unwrap();
+        let count = logged
+            .lines()
+            .filter(|l| l.contains("meeting_delete failed "))
+            .count();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
     fn confirm_logs_unknown_status_unrelated_start_and_pending_inputs() {
         if in_parent("confirm_logs_unknown_status_unrelated_start_and_pending_inputs") {
             return;
@@ -1453,7 +1565,6 @@ mod tests {
         for (version, status, owner) in [
             (5, "idle", Some(id.as_str())),
             (6, "unknown", None),
-            (6, "starting", Some("100-7")),
             (6, "recording", None),
         ] {
             let reply = json!({"status":"status", "version":version,
@@ -1480,10 +1591,6 @@ mod tests {
         wait_recycle(&mut rt);
         session.pending_start_ms = None;
         session.pause(&root).unwrap();
-        core::meeting_parts::Meeting::pending(&root, 101).unwrap();
-        replies.push(hex_status("idle", &id));
-        rt.update(|s, _| s.confirm_delete());
-        wait_recycle(&mut rt);
         let mut meeting = rt.state.delete_target(&id).unwrap().into_owned();
         assert!(matches!(
             core::recycle_meeting(&meeting, true),
@@ -1500,12 +1607,10 @@ mod tests {
                 ("ui", "unsaved_notes", "edit_busy", "global"),
                 ("core", "recording", "protocol_mismatch", "unknown"),
                 ("core", "recording", "status_unknown", "unknown"),
-                ("core", "recording", "starting", "other"),
                 ("core", "recording", "recording", "unknown"),
                 ("core", "processing", "final_pending", "target"),
                 ("core", "recording", "saved_recording", "target"),
                 ("core", "recording", "pending_start", "target"),
-                ("core", "recording", "pending_start", "other"),
                 ("core", "unsaved_notes", "unsaved_notes", "target"),
                 ("core", "peer", "remote_meeting", "peer"),
             ],

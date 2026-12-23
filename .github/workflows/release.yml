@@ -489,8 +489,17 @@ jobs:
     if: >-
       !cancelled() && needs.package.result == 'success' &&
       (github.event_name == 'pull_request' ||
-       (github.event_name == 'workflow_dispatch' && !inputs.latest))
-    needs: package
+       (github.event_name == 'workflow_dispatch' && !inputs.latest)) &&
+      (needs.update-proof.result == 'success' ||
+       (needs.update-proof.result == 'skipped' &&
+        !(github.event_name == 'pull_request' &&
+          contains(github.event.pull_request.labels.*.name, 'release-proof') &&
+          !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'release-proof')))) &&
+      (needs.exact-package-proof.result == 'success' ||
+       (needs.exact-package-proof.result == 'skipped' &&
+        !(github.event_name == 'pull_request' &&
+          contains(github.event.pull_request.labels.*.name, 'release-proof'))))
+    needs: [package, update-proof, exact-package-proof]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

@@ -262,6 +262,13 @@ impl State {
             && !self.annotations.record_busy
     }
 
+    pub(in crate::ui) fn should_follow_up_annotation_probe(&self) -> bool {
+        matches!(self.hex.status, Some(Ok(_)))
+            && (self.more_menu.as_deref() == Some(crate::ui::list::TITLE_MENU)
+                || self.selected.is_some()
+                || self.live_open)
+    }
+
     pub(in crate::ui) fn probe_annotation_recording(&mut self) {
         if !cfg!(windows)
             || !self.config.features.annotations
@@ -1265,4 +1272,51 @@ fn annotation_model_save_keeps_the_agent_after_reenabling() {
     let saved = generation::load_options(&root).unwrap().unwrap();
     assert_eq!(saved.helper, Helper::Codex);
     assert_eq!(saved.model, "synthetic-replacement-model");
+}
+
+#[test]
+fn annotation_probe_follow_up_matches_open_note_or_title_menu() {
+    let mut state = State::new();
+    assert!(!state.should_follow_up_annotation_probe());
+    state.selected = Some("saved-meeting".into());
+    assert!(!state.should_follow_up_annotation_probe());
+    state.hex.status = Some(Ok(crate::ui::ask_switch_tests::hex_engine_recording()));
+    assert!(state.should_follow_up_annotation_probe());
+    state.selected = None;
+    assert!(!state.should_follow_up_annotation_probe());
+    state.live_open = true;
+    assert!(state.should_follow_up_annotation_probe());
+    state.live_open = false;
+    state.more_menu = Some(crate::ui::list::TITLE_MENU.into());
+    assert!(state.should_follow_up_annotation_probe());
+}
+
+#[cfg(windows)]
+#[test]
+fn opening_saved_or_personal_note_probes_annotation_recording_when_enabled() {
+    crate::test_paths::isolate();
+    let mut tx = rune::Tx::default();
+    let mut state = State::new();
+    state.config.features.annotations = false;
+    state.hex.status = None;
+    state.select("saved-meeting", &mut tx);
+    assert!(!state.hex.settings_status_pending);
+
+    let mut enabled = State::new();
+    enabled.config.features.annotations = true;
+    enabled.hex.status = None;
+    enabled.select("saved-meeting", &mut tx);
+    assert!(enabled.hex.settings_status_pending);
+
+    let mut personal = State::new();
+    personal.config.features.annotations = true;
+    personal.hex.status = None;
+    personal.select("personal-note", &mut tx);
+    assert!(personal.hex.settings_status_pending);
+
+    let mut personal_off = State::new();
+    personal_off.config.features.annotations = false;
+    personal_off.hex.status = None;
+    personal_off.select("personal-note", &mut tx);
+    assert!(!personal_off.hex.settings_status_pending);
 }

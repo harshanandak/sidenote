@@ -55,6 +55,7 @@ mock_upload() {
         name=${asset##*/}
         boundary=
         if [[ $asset == */previous/* ]]; then boundary=restore-; fi
+        if [[ $asset == */restored-shared/* ]]; then boundary=interrupted-restore-; fi
         printf 'upload %s\n' "$name" >> "$WRITE_LOG"
         if [[ $name == "${FAIL_UPLOAD_NAME:-}" ]]; then
             echo "gh: Simulated failed upload of $name" >&2
@@ -476,7 +477,7 @@ run_manual_context_case() {
     echo "Passed: $name"
 }
 
-run_case 'main advanced after the candidate' 0 'Would run:' upload,upload,upload,PATCH,edit ahead exact ahead exists
+run_case 'main advanced after the candidate' 0 'Would run:' upload,upload,upload,upload,upload,PATCH,edit ahead exact ahead exists
 (
     export GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF=refs/heads/main GITHUB_RUN_NUMBER=999
     RELEASE_INTENT= run_case 'manual-dispatch-without-intent' 1 'Unexpected release tag' '' ahead exact ahead exists
@@ -492,7 +493,7 @@ run_case 'main advanced after the candidate' 0 'Would run:' upload,upload,upload
         'Manual Latest package version does not match the frozen CI identity.'
 
     rm -f -- "$RUNNER_TEMP/sidenote-$RELEASE_TAG-notes.md"
-    run_case 'manual-latest-frozen-identity' 0 'Would run:' upload,upload,upload,PATCH,edit ahead exact ahead exists
+    run_case 'manual-latest-frozen-identity' 0 'Would run:' upload,upload,upload,upload,upload,PATCH,edit ahead exact ahead exists
     grep -Fx -- "Latest build $RELEASE_TAG from main commit $RELEASE_CI_SHA." "$RUNNER_TEMP/sidenote-$RELEASE_TAG-notes.md"
     for field in RELEASE_CI_RUN_ID RELEASE_CI_ATTEMPT RELEASE_CI_RUN_NUMBER RELEASE_CI_SHA RELEASE_LATEST_BASE; do
         (
@@ -635,6 +636,16 @@ seed_notes() {
         'Download `SHA256SUMS` from the same release, then run `Get-FileHash <file> -Algorithm SHA256` in PowerShell and compare the result with the matching line in `SHA256SUMS`.'
 }
 
+saved_upload_writes() {
+    local version=${1#v}
+    printf 'upload sidenote-latest-Setup.exe.previous-%s\nupload SHA256SUMS.previous-%s\n' "$version" "$version"
+}
+
+saved_delete_writes() {
+    local version=${1#v}
+    printf 'delete-asset SHA256SUMS.previous-%s\ndelete-asset sidenote-latest-Setup.exe.previous-%s\n' "$version" "$version"
+}
+
 run_recovery_case() {
     local name=$1 candidate=$2 candidate_tag=$3 damage=$4
     local expected_exit=$5 expected_output=$6 expected_writes=$7
@@ -658,7 +669,7 @@ run_recovery_case() {
         ASSET_DIR="$tmp/proved" REMOTE_ASSETS="$remote" REMOTE_STATE="$state" WRITE_LOG="$log" FAIL_FEED_UPLOAD=1 \
         publish 2>&1) || status=$?
     if [[ $status != 1 || $output != *'Simulated failed feed upload after deletion'* ||
-        $(<"$log") != "upload $full"$'\n'"$rolling_uploads" ||
+        $(<"$log") != "$(saved_upload_writes "$older_tag")"$'\n'"upload $full"$'\n'"$rolling_uploads" ||
         -e $remote/releases.latest.json || ! -f $remote/$full ]]; then
         printf '%s did not reproduce the deleted feed (exit %s):\n%s\n' "$name" "$status" "$output" >&2
         exit 1
@@ -726,7 +737,7 @@ status=0
 output=$(MAIN_STATUS=ahead TAG_RESPONSE=exact LATEST_STATUS=ahead RELEASE_STATE=exists DRY_RUN=0 \
     ASSET_DIR="$tmp/proved" REMOTE_ASSETS="$remote" REMOTE_STATE="$state" WRITE_LOG="$log" \
     ANONYMOUS_API_READS_REFUSED=1 publish 2>&1) || status=$?
-expected_writes="upload sidenote-${RELEASE_TAG#v}-latest-full.nupkg"$'\nupload sidenote-latest-Setup.exe\nupload SHA256SUMS\nupload releases.latest.json\nPATCH\nedit'
+expected_writes="$(saved_upload_writes "$older_tag")"$'\n'"upload sidenote-${RELEASE_TAG#v}-latest-full.nupkg"$'\nupload sidenote-latest-Setup.exe\nupload SHA256SUMS\nupload releases.latest.json\nPATCH\nedit\n'"$(saved_delete_writes "$older_tag")"
 if [[ $status != 0 || $output != *'Latest publish completed'* || $(<"$log") != "$expected_writes" ||
     $output == *'Public Latest read failed'* ]]; then
     printf '%s failed (exit %s):\n%s\n' "$name" "$status" "$output" >&2
@@ -737,11 +748,11 @@ cmp -- "$tmp/proved/releases.latest.json" "$remote/releases.latest.json"
 [[ $(<"$state/tag-sha") == "$RELEASE_SHA" && $(wc -l < "$state/release-page-reads") == 1 ]]
 echo "Passed: $name"
 
-newer_writes=$(printf '%s\n' 'upload sidenote-latest-Setup.exe' 'upload SHA256SUMS' \
+newer_writes="$(printf '%s\n' 'upload sidenote-latest-Setup.exe' 'upload SHA256SUMS' \
     "upload sidenote-${newer_tag#v}-latest-delta.nupkg" "upload sidenote-${newer_tag#v}-latest-full.nupkg" \
-    'upload releases.latest.json' PATCH edit)
+    'upload releases.latest.json' PATCH edit)"$'\n'"$(saved_delete_writes "$older_tag")"
 run_recovery_case 'same candidate repairs the deleted feed' "$tmp/proved" "$RELEASE_TAG" equal \
-    0 'Rolling latest-main release branch: exists' $'upload releases.latest.json\nPATCH\nedit'
+    0 'Rolling latest-main release branch: exists' $'upload releases.latest.json\nPATCH\nedit\n'"$(saved_delete_writes "$older_tag")"
 run_recovery_case 'higher candidate recovers the deleted feed' "$tmp/newer" "$newer_tag" higher \
     0 'Rolling latest-main release branch: exists' "$newer_writes"
 run_recovery_case 'higher candidate retries after a shared upload fails' "$tmp/newer" "$newer_tag" checksum \
@@ -781,10 +792,12 @@ run_retention_case() {
     local oldest=sidenote-0.1.1-dev.2.main.132-latest-full.nupkg pending=releases.latest.json.pending
     local full="sidenote-${RELEASE_TAG#v}-latest-full.nupkg"
     local feed_upload='upload releases.latest.json' finish=$'PATCH\nedit'
-    local uploads="upload $full"$'\nupload sidenote-latest-Setup.exe\nupload SHA256SUMS\n'"$feed_upload"
+    local saved_uploads=$(saved_upload_writes v0.1.1-dev.2.main.134)
+    local saved_deletes=$(saved_delete_writes v0.1.1-dev.2.main.134)
+    local uploads="$saved_uploads"$'\n'"upload $full"$'\nupload sidenote-latest-Setup.exe\nupload SHA256SUMS\n'"$feed_upload"
     local delete_oldest="delete-asset $oldest" cleanup
     local -a retained
-    cleanup="$delete_oldest"$'\n'"delete-asset $pending"
+    cleanup="$delete_oldest"$'\n'"delete-asset $pending"$'\n'"$saved_deletes"
 
     mkdir "$remote" "$state"
     cp -- "$tmp/retained-134"/* "$tmp/retained-133"/*.nupkg "$tmp/retained-132"/*.nupkg "$remote/"
@@ -824,7 +837,7 @@ run_retention_case() {
             [[ ${#retained[@]} == 3 && ! -e $remote/$oldest && ! -e $remote/$pending ]]
             ;;
         delete)
-            run_retention_attempt 0 'identical relative to latest-main' ''
+            run_retention_attempt 0 'identical relative to latest-main' "$saved_deletes"
             retained=("$remote"/*.nupkg)
             [[ ${#retained[@]} == 4 && -f $remote/$oldest && -f $remote/$pending ]]
             ;;
@@ -838,7 +851,7 @@ run_retention_case() {
     cmp -- "$tmp/proved/releases.latest.json" "$remote/releases.latest.json"
     if [[ $failure == edit ]]; then
         run_retention_attempt 0 'Latest publish completed' \
-            "upload sidenote-${newer_tag#v}-latest-delta.nupkg"$'\n'"upload sidenote-${newer_tag#v}-latest-full.nupkg"$'\nupload sidenote-latest-Setup.exe\nupload SHA256SUMS\n'"$feed_upload"$'\n'"$finish"$'\ndelete-asset sidenote-0.1.1-dev.2.main.133-latest-full.nupkg' \
+            "$(saved_upload_writes "$RELEASE_TAG")"$'\n'"upload sidenote-${newer_tag#v}-latest-delta.nupkg"$'\n'"upload sidenote-${newer_tag#v}-latest-full.nupkg"$'\nupload sidenote-latest-Setup.exe\nupload SHA256SUMS\n'"$feed_upload"$'\n'"$finish"$'\ndelete-asset sidenote-0.1.1-dev.2.main.133-latest-full.nupkg'$'\n'"$(saved_delete_writes "$RELEASE_TAG")" \
             ASSET_DIR="$tmp/newer" RELEASE_TAG="$newer_tag" RELEASE_SHA=fedcba9876543210fedcba9876543210fedcba98
     fi
     echo "Passed: $name"
@@ -863,7 +876,7 @@ run_completed_retention_case() {
     echo 'Sidenote latest v0.1.1-dev.2.main.134' > "$state/title"
     seed_notes v0.1.1-dev.2.main.134 "$(<"$state/tag-sha")" > "$state/notes"
     run_retention_attempt 0 'Rolling latest-main release branch: exists' \
-        "upload $full"$'\nupload sidenote-latest-Setup.exe\nupload SHA256SUMS\nupload releases.latest.json\nPATCH\nedit'
+        "$(saved_upload_writes v0.1.1-dev.2.main.134)"$'\n'"upload $full"$'\nupload sidenote-latest-Setup.exe\nupload SHA256SUMS\nupload releases.latest.json\nPATCH\nedit\n'"$(saved_delete_writes v0.1.1-dev.2.main.134)"
 
     case $failure in
         later-fulls)
@@ -879,20 +892,20 @@ run_completed_retention_case() {
                     prepare_artifact "$candidate_dir" "$candidate_tag"
                 fi
                 run_retention_attempt 1 'Simulated failed upload of sidenote-latest-Setup.exe' \
-                    "${delta}upload $later_full"$'\nupload sidenote-latest-Setup.exe' \
+                    "$(saved_upload_writes "$RELEASE_TAG")"$'\n'"${delta}upload $later_full"$'\nupload sidenote-latest-Setup.exe' \
                     ASSET_DIR="$candidate_dir" RELEASE_TAG="$candidate_tag" \
                     RELEASE_SHA=fedcba9876543210fedcba9876543210fedcba98 FAIL_UPLOAD_NAME=sidenote-latest-Setup.exe
             done
-            run_retention_attempt 0 'identical relative to latest-main' ''
+            run_retention_attempt 0 'identical relative to latest-main' "$(saved_delete_writes "$RELEASE_TAG")"
             expected_assets+=("$prefix."{133,134,136,137,138}-latest-full.nupkg "$prefix.137-latest-delta.nupkg")
             ;;
         orphan-delta)
             later_full="$prefix.136-latest-full.nupkg"
             delta="$prefix.136-latest-delta.nupkg"
-            run_retention_attempt 1 "Simulated failed upload of $later_full" "upload $delta"$'\n'"upload $later_full" \
+            run_retention_attempt 1 "Simulated failed upload of $later_full" "$(saved_upload_writes "$RELEASE_TAG")"$'\n'"upload $delta"$'\n'"upload $later_full" \
                 ASSET_DIR="$tmp/newer" RELEASE_TAG="$newer_tag" \
                 RELEASE_SHA=fedcba9876543210fedcba9876543210fedcba98 FAIL_UPLOAD_NAME="$later_full"
-            run_retention_attempt 0 'identical relative to latest-main' ''
+            run_retention_attempt 0 'identical relative to latest-main' "$(saved_delete_writes "$RELEASE_TAG")"
             expected_assets+=("$prefix."{133,134}-latest-full.nupkg "$delta")
             ;;
         sort)
@@ -929,10 +942,17 @@ seed_readback_case() {
 }
 
 matches_generation() {
-    local dir=$1 version=$2 target=$3 asset
+    local dir=$1 version=$2 target=$3 asset feed_version=${2#v}
     [[ $(<"$state/tag-sha") == "$target" && $(<"$state/title") == "Sidenote latest $version" ]] || return 1
     cmp -s -- "$state/notes" <(seed_notes "$version" "$target") || return 1
     for asset in "$dir"/*; do cmp -s -- "$asset" "$remote/${asset##*/}" || return 1; done
+    (cd "$remote" && sha256sum --strict --status -c SHA256SUMS) || return 1
+    jq -e --arg version "$feed_version" '
+        type == "object" and (.Assets |
+            type == "array" and length > 0 and all(.[];
+                .PackageId == "sidenote" and .Version == $version and
+                .FileName == ("sidenote-" + .Version + "-latest-" + (.Type | ascii_downcase) + ".nupkg")))
+    ' "$remote/releases.latest.json" >/dev/null || return 1
 }
 
 read_public_asset() {
@@ -1148,6 +1168,7 @@ restore_cases() {
             echo "Passed: $name"
             repair=${retry%$'\n'*}
             if [[ $asset == "$feed" ]]; then repair=$retry; fi
+            if [[ $boundary == "upload:$feed" ]]; then repair=$shared_resume_writes; fi
             run_retention_attempt 0 'Latest publish completed' "$repair"$'\nPATCH\nedit'"$cleanup" ASSET_DIR="$candidate"
             matches_generation "$candidate" "$RELEASE_TAG" "$RELEASE_SHA"
             for file in "$candidate"/*; do read_public_asset "${file##*/}" | cmp -- - "$file"; done
@@ -1160,7 +1181,11 @@ restore_cases() {
     run_retention_attempt 137 'Update Latest tag ref failed.' "$attempted" \
         ASSET_DIR="$candidate" "${refusal[@]}" DEATH_AT="restore-clobber:$feed"
     rm -- "$remote/$oldest" "$remote/sidenote-0.1.1-dev.2.main.133-latest-full.nupkg" "$remote/$pending"
-    run_retention_attempt 0 'Latest publish completed' "$newer_writes" ASSET_DIR="$tmp/newer" \
+    local newer_restore_writes
+    newer_restore_writes="$(printf '%s\n' "upload $setup" "upload $sums" \
+        "upload sidenote-${newer_tag#v}-latest-delta.nupkg" "upload sidenote-${newer_tag#v}-latest-full.nupkg" \
+        "upload $feed" PATCH edit)"$'\n'"$(saved_delete_writes "$old_version")"
+    run_retention_attempt 0 'Latest publish completed' "$newer_restore_writes" ASSET_DIR="$tmp/newer" \
         RELEASE_TAG="$newer_tag" RELEASE_SHA=fedcba9876543210fedcba9876543210fedcba98
     matches_generation "$tmp/newer" "$newer_tag" fedcba9876543210fedcba9876543210fedcba98
     echo "Passed: $name"
@@ -1174,10 +1199,15 @@ readback_cases() {
     local full="sidenote-${RELEASE_TAG#v}-latest-full.nupkg" delta="sidenote-${RELEASE_TAG#v}-latest-delta.nupkg"
     local setup=sidenote-latest-Setup.exe sums=SHA256SUMS feed=releases.latest.json
     local oldest=sidenote-0.1.1-dev.2.main.132-latest-full.nupkg pending=releases.latest.json.pending writes
+    local saved_setup_copy="sidenote-latest-Setup.exe.previous-${old_version#v}"
+    local saved_sums_copy="SHA256SUMS.previous-${old_version#v}"
     prepare_artifact "$candidate" "$RELEASE_TAG" delta
-    writes=$(printf 'upload %s\n' "$delta" "$full" "$setup" "$sums" "$feed")
-    cleanup=$'\n'"delete-asset $oldest"$'\n'"delete-asset $pending"
+    writes="$(saved_upload_writes "$old_version")"$'\n'$(printf 'upload %s\n' "$delta" "$full" "$setup" "$sums" "$feed")
+    cleanup=$'\n'"delete-asset $oldest"$'\n'"delete-asset $pending"$'\n'"$(saved_delete_writes "$old_version")"
     retry=$(printf 'upload %s\n' "$setup" "$sums" "$feed")
+    local shared_resume_writes="$(saved_upload_writes "$old_version")"$'\n'$(printf 'upload %s\n' "$setup" "$sums" "$feed")
+    local restore_resume_writes="upload $setup"$'\n'"upload $sums"$'\n'"$shared_resume_writes"
+    local delta_resume_writes="$(saved_upload_writes "$old_version")"$'\n'$(printf 'upload %s\n' "$full" "$setup" "$sums" "$feed")
     local refused_and_restored="$writes"$'\nPATCH\n'"$retry"
     seed_readback_case
     run_retention_attempt 1 \
@@ -1261,13 +1291,10 @@ $'x-accepted-github-permissions: contents=write; contents=write, workflows=write
     if read_public_asset "$sums" >/dev/null; then
         echo "$name left the checksum available." >&2; return 1
     fi
-    run_retention_attempt 1 "$baseline_error" '' ASSET_DIR="$candidate"
     [[ ! -e $remote/$sums && $(<"$state/tag-sha") == "$old_sha" ]]
     read_public_asset "$setup" | cmp -- - "$candidate/$setup"
     read_public_asset "$feed" | cmp -- - "$previous/$feed"
-    cp -- "$previous/$setup" "$previous/$sums" "$remote/"
-    assert_public_generation "$previous" "$old_version" "$old_sha"
-    run_retention_attempt 0 'Latest publish completed' "$retry"$'\nPATCH\nedit'"$cleanup" ASSET_DIR="$candidate"
+    run_retention_attempt 0 'Latest publish completed' "$restore_resume_writes"$'\nPATCH\nedit'"$cleanup" ASSET_DIR="$candidate"
     matches_generation "$candidate" "$RELEASE_TAG" "$RELEASE_SHA"
     echo "Passed: $name"
 
@@ -1417,7 +1444,13 @@ $'x-accepted-github-permissions: contents=write; contents=write, workflows=write
             clobber:*|delete:*) if read_public_asset "${boundary#*:}" >/dev/null; then
                 echo "$name left the removed asset available." >&2; return 1
             fi ;;
-            upload:*) read_public_asset "${boundary#*:}" | cmp -- - "$candidate/${boundary#*:}" ;;
+            upload:*)
+                local upload_source="$candidate/${boundary#*:}"
+                case $boundary in
+                    "upload:$saved_setup_copy") upload_source="$previous/$setup" ;;
+                    "upload:$saved_sums_copy") upload_source="$previous/$sums" ;;
+                esac
+                read_public_asset "${boundary#*:}" | cmp -- - "$upload_source" ;;
             ref|ref-post)
                 [[ $(<"$state/tag-sha") == "$RELEASE_SHA" ]]
                 assert_public_assets "$candidate"
@@ -1434,20 +1467,34 @@ $'x-accepted-github-permissions: contents=write; contents=write, workflows=write
                 fi ;;
         esac
         echo "Passed: $name ($generation)"
-        if [[ $boundary == "clobber:$setup" ]]; then
-            name=retry-after-setup-deletion
-            read_public_asset "$feed" | cmp -- - "$tmp/retained-134/$feed"
-            run_retention_attempt 1 "$baseline_error" '' ASSET_DIR="$candidate"
-            [[ ! -e $remote/$setup && $(<"$state/tag-sha") == "$old_sha" ]]
-            read_public_asset "$sums" | cmp -- - "$previous/$sums"
-            read_public_asset "$feed" | cmp -- - "$previous/$feed"
-            cp -- "$previous/$setup" "$remote/"
-            assert_public_generation "$previous" "$old_version" "$old_sha"
-            run_retention_attempt 0 'Latest publish completed' "$retry"$'\nPATCH\nedit'"$cleanup" ASSET_DIR="$candidate"
-            matches_generation "$candidate" "$RELEASE_TAG" "$RELEASE_SHA"
-            echo "Passed: $name"
-        elif [[ $boundary == "upload:$feed" ]]; then
+        local resume_writes= resume_output='Latest publish completed' resume_finish=$'PATCH\nedit'
+        case $boundary in
+            "upload:$saved_setup_copy"|"upload:$saved_sums_copy") resume_writes=$writes ;;
+            "upload:$delta") resume_writes=$delta_resume_writes ;;
+            "upload:$full") resume_writes=$shared_resume_writes ;;
+            "clobber:$setup"|"upload:$setup"|"clobber:$sums"|"upload:$sums") resume_writes=$restore_resume_writes ;;
+            "clobber:$feed") resume_writes="upload $feed" ;;
+            "upload:$feed") resume_writes= ;;
+            ref) resume_finish=$'edit' ;;
+            metadata|delete:*) resume_finish= resume_output='identical relative to latest-main' ;;
+            *) continue ;;
+        esac
+        local resume_expected
+        if [[ -z $resume_finish ]]; then
+            resume_expected=$(saved_delete_writes "$old_version")
+        elif [[ -n $resume_writes ]]; then
+            resume_expected="$resume_writes"$'\n'"$resume_finish""$cleanup"
+        else
+            resume_expected="$resume_finish""$cleanup"
+        fi
+        run_retention_attempt 0 "$resume_output" "$resume_expected" ASSET_DIR="$candidate"
+        matches_generation "$candidate" "$RELEASE_TAG" "$RELEASE_SHA"
+        echo "Passed: resume-after-write:$boundary"
+        if [[ $boundary == "upload:$feed" ]]; then
             name=forward-repair/served-split
+            seed_readback_case
+            run_retention_attempt 137 'Rolling latest-main release branch: exists' "$writes" \
+                ASSET_DIR="$candidate" DEATH_AT="upload:$feed"
             run_retention_attempt 1 'Update Latest tag ref failed.' PATCH ASSET_DIR="$candidate" FAIL_REF_UPDATE=1 GH_TOKEN=fixture-redaction-canary
             [[ $(<"$state/tag-sha") == "$old_sha" ]]
             run_retention_attempt 0 'Latest publish completed' $'PATCH\nedit'"$cleanup" ASSET_DIR="$candidate"
@@ -1455,6 +1502,8 @@ $'x-accepted-github-permissions: contents=write; contents=write, workflows=write
             echo "Passed: $name"
         fi
     done <<BOUNDARIES
+upload:$saved_setup_copy|old|upload $saved_setup_copy
+upload:$saved_sums_copy|old|upload $saved_sums_copy
 upload:$delta|old|upload $delta
 upload:$full|old|upload $full
 clobber:$setup|partial|upload $setup
@@ -1472,6 +1521,81 @@ BOUNDARIES
     baseline_refusal_cases
     baseline_advance_cases
     restore_cases
+    recovery_edge_cases
+}
+
+recovery_edge_cases() {
+    local name mode before newer_tag=v0.1.1-dev.2.main.136 newer_sha=fedcba9876543210fedcba9876543210fedcba98
+    local newer_full="sidenote-${newer_tag#v}-latest-full.nupkg" newer_delta="sidenote-${newer_tag#v}-latest-delta.nupkg"
+    local saved_setup_copy="sidenote-latest-Setup.exe.previous-${old_version#v}"
+    local saved_sums_copy="SHA256SUMS.previous-${old_version#v}"
+    local restore_pair="upload $setup"$'\n'"upload $sums"
+
+    # Interrupted restore at each write boundary after both shared assets were overwritten.
+    for mode in "clobber:$setup" "upload:$setup" "clobber:$sums" "upload:$sums"; do
+        name="interrupted-restore-recovers/$mode"
+        seed_readback_case
+        run_retention_attempt 137 'Rolling latest-main release branch: exists' "${writes%$'\n'*}" \
+            ASSET_DIR="$candidate" DEATH_AT="upload:$sums"
+        local interrupted_expected
+        case $mode in
+            "clobber:$setup") interrupted_expected="upload $setup" ;;
+            "upload:$setup") interrupted_expected="upload $setup" ;;
+            "clobber:$sums") interrupted_expected="$restore_pair" ;;
+            "upload:$sums") interrupted_expected="$restore_pair" ;;
+        esac
+        run_retention_attempt 137 'Rolling latest-main release branch: exists' "$interrupted_expected" \
+            ASSET_DIR="$candidate" DEATH_AT="interrupted-restore-$mode"
+        if [[ $mode == "upload:$sums" ]]; then
+            # Both shared files now match the saved copies, so the next run skips restore.
+            run_retention_attempt 0 'Latest publish completed' "$shared_resume_writes"$'\nPATCH\nedit'"$cleanup" \
+                ASSET_DIR="$candidate"
+        else
+            run_retention_attempt 0 'Latest publish completed' "$restore_resume_writes"$'\nPATCH\nedit'"$cleanup" \
+                ASSET_DIR="$candidate"
+        fi
+        matches_generation "$candidate" "$RELEASE_TAG" "$RELEASE_SHA"
+        echo "Passed: $name"
+    done
+
+    # Tampered or mismatched saved copies refuse with zero writes.
+    for mode in tampered-setup tampered-sums wrong-version-name wrong-version-sums; do
+        name="recovery-refuses-invalid-saved-copies/$mode"
+        seed_readback_case
+        run_retention_attempt 137 'Rolling latest-main release branch: exists' "${writes%$'\n'*}" \
+            ASSET_DIR="$candidate" DEATH_AT="upload:$sums"
+        case $mode in
+            tampered-setup) printf 'tampered\n' >> "$remote/$saved_setup_copy" ;;
+            tampered-sums) printf 'tampered\n' >> "$remote/$saved_sums_copy" ;;
+            wrong-version-name)
+                mv -- "$remote/$saved_setup_copy" "$remote/sidenote-latest-Setup.exe.previous-0.1.1-dev.2.main.133"
+                mv -- "$remote/$saved_sums_copy" "$remote/SHA256SUMS.previous-0.1.1-dev.2.main.133"
+                ;;
+            wrong-version-sums)
+                sed -i "s/0\.1\.1-dev\.2\.main\.134/0.1.1-dev.2.main.133/g" "$remote/$saved_sums_copy"
+                ;;
+        esac
+        before=$(RELEASE_STATE=exists asset_inventory "$remote"/*)
+        run_retention_attempt 1 "$baseline_error" '' ASSET_DIR="$candidate"
+        [[ $(RELEASE_STATE=exists asset_inventory "$remote"/*) == "$before" &&
+            $(<"$state/tag-sha") == "$old_sha" &&
+            $(<"$state/title") == "Sidenote latest $old_version" ]]
+        cmp -- "$state/notes" <(seed_notes "$old_version" "$old_sha")
+        echo "Passed: $name"
+    done
+
+    # A newer build arriving after an interrupted overwrite recovers cleanly from the saved copies.
+    name=newer-build-recovers-after-interrupted-overwrite
+    seed_readback_case
+    run_retention_attempt 137 'Rolling latest-main release branch: exists' "${writes%$'\n'*}" \
+        ASSET_DIR="$candidate" DEATH_AT="upload:$sums"
+    local newer_resume_writes
+    newer_resume_writes="$restore_pair"$'\n'"$(saved_upload_writes "$old_version")"$'\n'$(printf 'upload %s\n' "$newer_delta" "$newer_full" "$setup" "$sums" "$feed")
+    local newer_cleanup=$'\n'"delete-asset sidenote-0.1.1-dev.2.main.133-latest-full.nupkg"$'\n'"delete-asset $oldest"$'\n'"delete-asset $pending"$'\n'"$(saved_delete_writes "$old_version")"
+    run_retention_attempt 0 'Latest publish completed' "$newer_resume_writes"$'\nPATCH\nedit'"$newer_cleanup" \
+        ASSET_DIR="$tmp/newer" RELEASE_TAG="$newer_tag" RELEASE_SHA="$newer_sha"
+    matches_generation "$tmp/newer" "$newer_tag" "$newer_sha"
+    echo "Passed: $name"
 }
 
 readback_cases

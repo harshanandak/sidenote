@@ -393,6 +393,8 @@ pub struct State {
     theme_mode: core::ThemeMode,
     pub(in crate::ui) light_theme: core::LightTheme,
     pub(in crate::ui) dark_theme: core::DarkTheme,
+    pub(in crate::ui) light_theme_accent: Option<[u8; 3]>,
+    pub(in crate::ui) dark_theme_accent: Option<[u8; 3]>,
     theme_choice_save_failed: bool,
     pub annotations: annotations::Annotations,
     pub meeting_ui: meeting::ReadingUi,
@@ -925,6 +927,8 @@ impl State {
             theme_mode: prefs.theme_mode,
             light_theme: prefs.resolved_light_theme(),
             dark_theme: prefs.resolved_dark_theme(),
+            light_theme_accent: prefs.active_light_accent(),
+            dark_theme_accent: prefs.active_dark_accent(),
             theme_choice_save_failed: false,
             annotations: annotations::Annotations::default().with_view(prefs.annotations_view),
             meeting_ui: meeting::ReadingUi::new(&store.root),
@@ -1412,6 +1416,7 @@ impl State {
         self.notes_inspector = None;
         self.notes_return = None;
         self.selected = Some(id.to_string());
+        self.probe_annotation_recording();
         self.ask_settings.saved_all = false;
         self.refresh_speaker_suggestions();
         self.meeting_ui.rail = meeting::reading::RailVisit::default();
@@ -2480,6 +2485,7 @@ impl State {
                     shared,
                     projects,
                     companies,
+                    companies_read_seq,
                     overrides,
                     cutoff,
                     saved,
@@ -2558,7 +2564,7 @@ impl State {
                 }
                 self.ai_notes.jobs = notes_jobs;
                 self.scan_errors = errors;
-                if result.options.people {
+                if result.options.people && companies_read_seq >= self.companies.data.read_seq {
                     content_changed |= self.companies.apply_catalog_read(companies);
                 }
                 observe_refreshed(RefreshedStage::Profile);
@@ -2862,16 +2868,16 @@ impl State {
             self.refresh_speaker_suggestions();
             changed = true;
         }
-        if result.options.people {
+        if result.options.people && result.read_seq >= self.orgs.read_seq {
             let failed = result.orgs.is_none();
             changed |= self.companies.org_read_error != failed;
             self.companies.org_read_error = failed;
-        }
-        if let Some(orgs) = result.orgs {
-            self.orgs = orgs;
-            self.resolve_selected_org();
-            self.finder_refresh();
-            changed = true;
+            if let Some(orgs) = result.orgs {
+                self.orgs = orgs;
+                self.resolve_selected_org();
+                self.finder_refresh();
+                changed = true;
+            }
         }
         if let Some(chats) = result.chats {
             if *self.chats_index != *chats {
@@ -3396,10 +3402,7 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if s.view == tasks::View::People {
         if e.key == Key::Tab && e.mods.ctrl {
-            let tabs = hex::settings::Page::People.tabs().len() as isize;
-            let step = if e.mods.shift { -1 } else { 1 };
-            let next = (s.people.tab as isize + step).rem_euclid(tabs) as usize;
-            s.open_people_tab(next);
+            s.open_people_tab(people::neighbour_tab(s.people.tab, e.mods.shift));
             tx.blur();
             return true;
         }
@@ -3673,10 +3676,28 @@ fn window_focus(s: &mut State, focused: bool, _: &mut Tx) {
 /// stub rows must not be pressed, focused, scrolled or dropped on: while it
 /// is present the root is inert, passing every input through without
 /// running a handler inside.
+pub(in crate::ui) fn page_palette(s: &State, dark: bool) -> theme::Palette {
+    let accent = if dark {
+        s.dark_theme_accent
+    } else {
+        s.light_theme_accent
+    };
+    theme::palette_for_custom(dark, s.light_theme, s.dark_theme, accent)
+}
+
+fn sidebar_palette_for_state(s: &State, dark: bool, p: theme::Palette) -> theme::Palette {
+    let accent = if dark {
+        s.dark_theme_accent
+    } else {
+        s.light_theme_accent
+    };
+    theme::sidebar_palette_for_custom(dark, s.light_theme, s.dark_theme, accent, p)
+}
+
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let system_dark = cx.system_dark();
     let dark = s.theme_mode.is_dark(system_dark);
-    let p = theme::palette_for(dark, s.light_theme, s.dark_theme);
+    let p = page_palette(s, dark);
     if s.row_sheet {
         return rows::scene(s, cx, p);
     }
@@ -3684,7 +3705,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         return widgets::button_sheet(p).fill(p.bg).w_full().h_full();
     }
     let k = theme::kit(&p);
-    let sidebar = theme::sidebar_palette_for(dark, s.light_theme, s.dark_theme, p);
+    let sidebar = sidebar_palette_for_state(s, dark, p);
     let sidebar_k = theme::kit(&sidebar);
     s.ask_settings.reduced_motion.set(cx.is_reduced_motion());
     cx.caption_color(p.ink);
@@ -3967,7 +3988,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         app = app.child(finder);
     }
     if let Some((text, _)) = &s.toast {
-        let on_toast = theme::palette_for(!dark, s.light_theme, s.dark_theme);
+        let on_toast = page_palette(s, !dark);
         let action = if let Some(id) = s.delete_ui.undo.as_deref() {
             Some(meeting_delete::undo_button(s, id, on_toast))
         } else if s.memory.settle_toast_action.is_some() {
@@ -7314,6 +7335,176 @@ mod tasks_advanced_scene_tests {
         }
         assert!(state.graph.people.contains_key("p-init"));
         assert_eq!(state.orgs.orgs["o-init"].data.name, "Northwind");
+    }
+
+    #[test]
+    fn stale_background_orgs_read_is_ignored_without_dropping_graph_or_chats() {
+        let root = tempfile::tempdir().unwrap();
+        let dev = serde_json::json!({"id": "9".repeat(32), "name": "dev-9"});
+        std::fs::write(
+            root.path().join("device.json"),
+            serde_json::to_vec(&dev).unwrap(),
+        )
+        .unwrap();
+        let ts = core::TaskStore::new(root.path().to_path_buf());
+        ts.update_graph(
+            core::graph::key::<core::graph::PersonCore>(&["p-stale"]).unwrap(),
+            |_| {},
+        )
+        .unwrap();
+        ts.update_org("o-1", |o| o.name = "OldOrg".into()).unwrap();
+
+        let detect = hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new_in(Some(StateStore::new(root.path().to_path_buf())), false);
+        hex::SKIP_INSTALL_DETECT.set(detect);
+        state.config.features.people = true;
+        let opts = state.refresh_options();
+
+        let _pin = pin_mutation_generation();
+        let generation = mutation_generation();
+
+        let older_ok = refresh::HubResult::read(root.path(), generation, opts);
+        let older_failed = refresh::HubResult {
+            generation,
+            read_seq: core::orgs::next_read_seq(),
+            options: opts,
+            graph: None,
+            orgs: None,
+            chats: None,
+        };
+
+        ts.update_org("o-1", |o| o.name = "NewOrg".into()).unwrap();
+        let fg_orgs = core::orgs::OrgsSnapshot::load(root.path()).unwrap();
+        assert!(fg_orgs.read_seq > older_ok.read_seq);
+        assert!(fg_orgs.read_seq > older_failed.read_seq);
+        state.orgs = fg_orgs;
+        state.companies.org_read_error = false;
+
+        let mut older_with_chat = older_ok;
+        older_with_chat.chats = Some(std::sync::Arc::new(refresh::ChatsIndex {
+            threads: vec![refresh::ChatSummary {
+                id: "chat-1".into(),
+                title: "Chat 1".into(),
+                scope: "All".into(),
+                updated_at: String::new(),
+                message_count: 1,
+                pinned: false,
+                preview: "hi".into(),
+            }],
+        }));
+        assert!(state.apply_hub_result(older_with_chat));
+        assert_eq!(state.orgs.orgs["o-1"].data.name, "NewOrg");
+        assert!(!state.companies.org_read_error);
+        assert!(state.graph.people.contains_key("p-stale"));
+        assert_eq!(state.chats_index.threads.len(), 1);
+
+        assert!(!state.apply_hub_result(older_failed));
+        assert!(!state.companies.org_read_error);
+        assert_eq!(state.orgs.orgs["o-1"].data.name, "NewOrg");
+
+        ts.update_org("o-1", |o| o.name = "NewestOrg".into())
+            .unwrap();
+        let newer = refresh::HubResult::read(root.path(), generation, opts);
+        assert!(newer.read_seq > state.orgs.read_seq);
+        assert!(state.apply_hub_result(newer));
+        assert_eq!(state.orgs.orgs["o-1"].data.name, "NewestOrg");
+        assert!(!state.companies.org_read_error);
+    }
+
+    #[test]
+    fn stale_background_companies_read_is_ignored_and_read_seq_skips_eq_and_wire() {
+        let root = tempfile::tempdir().unwrap();
+        let dev = serde_json::json!({"id": "9".repeat(32), "name": "dev-9"});
+        std::fs::write(
+            root.path().join("device.json"),
+            serde_json::to_vec(&dev).unwrap(),
+        )
+        .unwrap();
+        let mut a = core::companies::Companies::default();
+        let mut b = core::companies::Companies::default();
+        a.read_seq = 1;
+        b.read_seq = 999;
+        assert_eq!(a, b);
+        let wire = serde_json::to_value(&a).unwrap();
+        assert!(wire.get("read_seq").is_none());
+
+        let detect = hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new_in(Some(StateStore::new(root.path().to_path_buf())), false);
+        hex::SKIP_INSTALL_DETECT.set(detect);
+        state.config.features.people = true;
+        let opts = state.refresh_options();
+        let _pin = pin_mutation_generation();
+        let generation = mutation_generation();
+
+        let make_data = |companies, companies_read_seq, projects| {
+            Box::new(refresh::Data {
+                meetings: vec![],
+                note_catalog_read: None,
+                search_index: None,
+                short_recordings: None,
+                recent_meeting: None,
+                notes_jobs: Default::default(),
+                retained: vec![],
+                temporary: false,
+                errors: vec![],
+                pipeline: Default::default(),
+                shared: None,
+                projects,
+                companies,
+                companies_read_seq,
+                overrides: None,
+                cutoff: None,
+                saved: Default::default(),
+                profile: None,
+                check: None,
+            })
+        };
+
+        let mut old_co = core::companies::Companies::default();
+        old_co.catalog.migrated = true;
+        old_co.catalog.records.insert(
+            "c-1".into(),
+            core::companies::Company {
+                id: "c-1".into(),
+                name: "OldCo".into(),
+                ..Default::default()
+            },
+        );
+        let old_seq = core::orgs::next_read_seq();
+        let old_fail_seq = core::orgs::next_read_seq();
+
+        let mut fg_co = old_co.clone();
+        fg_co.catalog.records.get_mut("c-1").unwrap().name = "NewCo".into();
+        fg_co.read_seq = core::orgs::next_read_seq();
+        state.companies.apply_catalog_read(Some(fg_co));
+
+        let mut projects = core::Projects::default();
+        projects.projects.push("Alpha".into());
+        state.apply_event(Event::Refreshed(refresh::Result {
+            generation,
+            options: opts,
+            data: Some(make_data(Some(old_co), old_seq, Some(projects))),
+        }));
+        assert_eq!(state.companies.data.catalog.records["c-1"].name, "NewCo");
+        assert!(state.tasks.projects.projects.iter().any(|p| p == "Alpha"));
+
+        state.apply_event(Event::Refreshed(refresh::Result {
+            generation,
+            options: opts,
+            data: Some(make_data(None, old_fail_seq, None)),
+        }));
+        assert_eq!(state.companies.data.catalog.records["c-1"].name, "NewCo");
+
+        let mut newest = state.companies.data.clone();
+        newest.catalog.records.get_mut("c-1").unwrap().name = "NewestCo".into();
+        let newest_seq = core::orgs::next_read_seq();
+        newest.read_seq = newest_seq;
+        state.apply_event(Event::Refreshed(refresh::Result {
+            generation,
+            options: opts,
+            data: Some(make_data(Some(newest), newest_seq, None)),
+        }));
+        assert_eq!(state.companies.data.catalog.records["c-1"].name, "NewestCo");
     }
 
     #[test]

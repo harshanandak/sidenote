@@ -43,7 +43,7 @@ fn isolated_row(s: &State, _: &mut Cx<State>) -> El {
         &prepared.lines,
         "",
         m.timed(),
-        (None, prepared.has_speaker),
+        prepared.has_speaker,
         theme::palette(false),
     );
     col().children(
