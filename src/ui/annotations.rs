@@ -1020,6 +1020,16 @@ impl State {
         self.select_annotation(index);
     }
 
+    pub(super) fn enter_annotations_from_notes(&mut self) {
+        self.go_home();
+        self.annotations.open = true;
+        self.annotations.leave_notebook();
+        self.annotations.captures = self.note_catalog_sources.captures().to_vec();
+        self.load_notebooks();
+        self.load_annotation_options();
+        self.refresh_annotation_thumbnails();
+    }
+
     pub(super) fn select_annotation(&mut self, index: usize) {
         let Some(capture) = self.annotations.captures.get(index).cloned() else {
             return;

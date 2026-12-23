@@ -1602,39 +1602,40 @@ impl State {
     }
 
     fn open_annotation_catalog_row(&mut self, catalog_id: &str, tx: &mut Tx) {
+        use core::note_catalog::{NoteRef, parse};
         if !self.config.features.annotations {
             return;
         }
-        match core::note_catalog::parse(catalog_id) {
-            Some(
-                core::note_catalog::NoteRef::Capture(_)
-                | core::note_catalog::NoteRef::CapturePath(_),
-            ) => {
-                let Some(capture) = self.note_catalog_sources.capture(catalog_id).cloned() else {
+        match parse(catalog_id) {
+            Some(NoteRef::Capture(_) | NoteRef::CapturePath(_)) => {
+                let Some(folder) = self
+                    .note_catalog_sources
+                    .capture(catalog_id)
+                    .map(|c| c.folder.clone())
+                else {
                     return;
                 };
-                self.go_home();
-                self.annotations.open = true;
-                let index = self.annotations.include_capture(capture);
-                self.select_annotation(index);
-                self.nav_done();
+                self.enter_annotations_from_notes();
+                if let Some(index) = self
+                    .annotations
+                    .captures
+                    .iter()
+                    .position(|c| c.folder == folder)
+                {
+                    self.select_annotation(index);
+                }
                 let id = catalog_id.to_owned();
                 tx.read_scroll_offset("list-scroll", move |s: &mut State, pos, _| {
                     s.notes_return = Some((id, s.cursor, pos.map_or([0.0; 2], |p| p.offset)));
                 });
             }
-            Some(core::note_catalog::NoteRef::Notebook(raw_id)) => {
-                let Some(book) = self.note_catalog_sources.notebook(raw_id).cloned() else {
-                    return;
-                };
-                self.go_home();
-                self.annotations.open = true;
-                self.annotations.include_notebook(book);
-                self.open_notebook(raw_id);
-                self.nav_done();
+            Some(NoteRef::Notebook(id)) => {
+                self.enter_annotations_from_notes();
+                self.open_notebook(id);
             }
-            _ => {}
+            _ => return,
         }
+        self.nav_done();
     }
     fn notes_row_position(&self, id: &str) -> Option<usize> {
         self.groups
