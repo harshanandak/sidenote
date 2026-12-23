@@ -37,14 +37,10 @@ const MODE: &str = "SIDENOTE_TEST_ACTIVITY_STAGE_MODE";
 const ROOT: &str = "SIDENOTE_TEST_ACTIVITY_STAGE_ROOT";
 
 fn child(mode: &str) -> process::Command {
+    let current = std::thread::current();
+    let test = current.name().unwrap();
     let mut child = process::Command::new(std::env::current_exe().unwrap());
-    child
-        .args([
-            "--exact",
-            "updates::implementation::activity::stage_tests::production_stages",
-            "--nocapture",
-        ])
-        .env(MODE, mode);
+    child.args(["--exact", test, "--nocapture"]).env(MODE, mode);
     child
 }
 

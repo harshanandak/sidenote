@@ -15,6 +15,10 @@ fn in_parent(name: &str) -> bool {
 
 fn in_parent_with(name: &str, configure: impl FnOnce(&mut std::process::Command)) -> bool {
     const FLAG: &str = "SIDENOTE_ASK_V3_TEST";
+    let thread = std::thread::current();
+    let test = thread.name().unwrap();
+    let suffix = test.strip_prefix("ui::ask_switch_tests::").unwrap_or(test);
+    assert_eq!(name, suffix, "isolated Ask test name does not match");
     if std::env::var(FLAG).ok().as_deref() == Some(name) {
         return false;
     }
