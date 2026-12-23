@@ -2638,9 +2638,9 @@ impl State {
             }
             Event::Refreshed(result) => {
                 observe_refreshed(RefreshedStage::Begin);
-                let company_read_finished = result.options.people
-                    && result.data.is_some()
-                    && self.companies.finish_catalog_read();
+                if result.options.people && result.data.is_some() {
+                    self.companies.finish_catalog_read();
+                }
                 let generation = mutation_generation();
                 let current_options = self.refresh_options();
                 let resolved_check_date = result
@@ -2786,10 +2786,12 @@ impl State {
                 self.ai_notes.jobs = notes_jobs;
                 self.scan_errors = errors;
                 if result.options.people {
+                    let mut org_move_finished = false;
                     if companies_read_seq >= self.companies.data.read_seq {
                         content_changed |= self.companies.apply_catalog_read(companies);
+                        org_move_finished = self.companies.complete_catalog_read();
                     }
-                    if company_read_finished {
+                    if org_move_finished {
                         self.finish_company_read();
                         content_changed = true;
                     }
