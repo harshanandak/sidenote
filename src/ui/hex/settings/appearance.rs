@@ -1135,7 +1135,6 @@ fn apply_accent_input(s: &mut State, system_dark: bool) {
     if rgb != current_accent_rgb(s, dark) {
         edit_accent(s, dark, rgb);
     }
-    commit_change(s, next);
 }
 
 fn mode_preview(
