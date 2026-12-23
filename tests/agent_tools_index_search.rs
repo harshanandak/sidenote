@@ -5,6 +5,7 @@ use sidenote::mcp::cli::call_json;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
 
 mod common;
 use common::Scoped;
@@ -62,7 +63,11 @@ fn meeting(
     write(&folder.join("notes.md"), "Synthetic typed notes\n");
 }
 
-fn fixture() -> Scoped {
+/// Edits raise one process-wide counter that makes every index reload, so tests take turns.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn fixture() -> (Scoped, MutexGuard<'static, ()>) {
+    let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let scoped = common::scoped();
     let state = sidenote::core::state_dir();
     let meetings = sidenote::core::meetings_dir();
@@ -119,7 +124,7 @@ fn fixture() -> Scoped {
         &state.join("config.json"),
         r#"{"version":1,"features":{"memory":true,"daily_check":true,"people":true,"projects":true,"tasks":true},"notes":{}}"#,
     );
-    scoped
+    (scoped, serial)
 }
 
 fn x9_task_id() -> String {
@@ -176,7 +181,10 @@ fn indexed_search_matches_fixed_catalog_expectations() {
 #[test]
 fn warm_indexed_search_and_fetch_do_not_load_catalog() {
     let _tmp = fixture();
-    agent_tools::call("search", json!({"query":"canary"})).unwrap();
+    // The first read migrates the fixture's old-format stores, which makes the index stale once.
+    for _ in 0..2 {
+        agent_tools::call("search", json!({"query":"canary"})).unwrap();
+    }
     for (tool, args) in [
         ("search", json!({"query":"canary"})),
         ("search", json!({"query":"canary","kinds":["meeting"]})),
