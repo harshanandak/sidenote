@@ -17,6 +17,8 @@ use std::collections::BTreeMap;
 
 mod agents;
 mod appearance;
+pub(in crate::ui) use appearance::{ThemeFileMsg, theme_file_event};
+mod colours;
 mod engine;
 #[cfg(windows)]
 mod host;
@@ -160,6 +162,7 @@ impl Page {
             Self::Meetings => &["Summaries", "Daily check"],
             Self::Hex => &["Engine", "Microphone", "Call apps", "Meeting recording"],
             Self::Helpers => &["Agents", "Speech model"],
+            Self::Appearance => &["Theme", "Colours"],
             _ => &[],
         }
     }
@@ -186,7 +189,10 @@ impl Page {
                 _ => Section::Connect,
             },
             Self::ConnectedApps => Section::ConnectedApps,
-            Self::Appearance => Section::General,
+            Self::Appearance => match tab {
+                1 => Section::Colours,
+                _ => Section::General,
+            },
             Self::Sync => Section::Sync,
             Self::Privacy => Section::Privacy,
             Self::Updates => Section::Updates,
@@ -233,6 +239,7 @@ fn current(section: Section) -> (Page, usize) {
         Section::Privacy => (Page::Privacy, 0),
         Section::Diagnostics => (Page::Diagnostics, 0),
         Section::General => (Page::Appearance, 0),
+        Section::Colours => (Page::Appearance, 1),
         Section::Sync => (Page::Sync, 0),
         Section::Updates => (Page::Updates, 0),
         Section::Advanced => (Page::Diagnostics, 0),
@@ -3327,6 +3334,9 @@ fn body(
                     p,
                 )
             })),
+        (Page::Appearance, 1) => col()
+            .w_full()
+            .child(colours::tab(s, k, p, system_dark)),
         (Page::Appearance, _) => col()
             .w_full()
             .child(appearance::mode_picker(s, k, p, system_dark))
@@ -5374,7 +5384,12 @@ pub(in crate::ui) mod tests {
             .position(|e| e.key.as_deref() == Some("sidenote-theme-options"))
             .unwrap();
         let stop = |e: &&rune::ElementInfo| e.focusable;
-        let before = elements[..group].iter().rev().find(stop).unwrap();
+        let before = elements[..group]
+            .iter()
+            .rev()
+            .filter(|e| e.role != "tab" || e.item_selected)
+            .find(stop)
+            .unwrap();
         let after = &elements[group + 1..]
             .iter()
             .filter(|e| !e.path.starts_with(elements[group].path.as_str()))
@@ -5550,6 +5565,153 @@ pub(in crate::ui) mod tests {
             }
         }
         isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn colours_tab_lays_out_at_390_and_1280_in_light_and_dark_with_dot_label() {
+        for (width, height) in [(390.0, 900.0), (1280.0, 900.0)] {
+            for dark in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let mut rt = appearance_runtime(dir.path(), (width, height));
+                rt.state.theme_mode = if dark {
+                    sidenote::core::ThemeMode::Dark
+                } else {
+                    sidenote::core::ThemeMode::Light
+                };
+                assert!(appearance::set_token_colour(
+                    &mut rt.state,
+                    dark,
+                    crate::ui::theme::ColourToken::Accent,
+                    [47, 100, 128],
+                ));
+                rt.state.hex.shell.appearance.selected_token =
+                    Some(crate::ui::theme::ColourToken::Accent);
+                rt.state.hex.shell.appearance.token_input = TextEdit::new("#2f6480");
+                tap_appearance(&mut rt, "settings-tab-1");
+                assert_eq!(active(&rt.state), (Page::Appearance, 1));
+                let elements = rt.elements();
+                let find = |key: &str| {
+                    elements
+                        .iter()
+                        .find(|item| item.key.as_deref() == Some(key))
+                        .unwrap_or_else(|| panic!("missing {key} at {width} dark={dark}"))
+                };
+                let tab = find("sidenote-colours-tab");
+                assert!(
+                    tab.rect[0] + tab.rect[2] <= width + 1.0,
+                    "overflow at {width} dark={dark}: {:?}",
+                    tab.rect
+                );
+                assert!(find("colour-dot-accent").rect[2] > 0.0);
+                let row = find("colour-row-accent");
+                assert!(
+                    row.label
+                        .as_deref()
+                        .is_some_and(|label| label.contains("changed")),
+                    "missing changed label at {width} dark={dark}: {:?}",
+                    row.label
+                );
+                let picker = find("colour-picker");
+                assert!(
+                    picker.rect[0] + picker.rect[2] <= width + 1.0,
+                    "picker overflow at {width} dark={dark}: {:?}",
+                    picker.rect
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn accent_reset_keeps_the_other_colours() {
+        use crate::ui::theme::ColourToken;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut rt = appearance_runtime(dir.path(), (1280.0, 2000.0));
+        rt.set_system_dark(false);
+        settle_appearance(&mut rt);
+        assert!(rt.presented("my-theme-reset").is_none());
+        for token in [ColourToken::Bg, ColourToken::Accent] {
+            assert!(appearance::set_token_colour(
+                &mut rt.state,
+                false,
+                token,
+                [20, 40, 200],
+            ));
+        }
+        settle_appearance(&mut rt);
+        tap_appearance(&mut rt, "my-theme-reset");
+        let changed = |rt: &rune::Runtime<State>, token| {
+            appearance::token_is_changed(&rt.state, false, token)
+        };
+        assert!(!changed(&rt, ColourToken::Accent));
+        assert!(changed(&rt, ColourToken::Bg));
+        assert!(rt.presented("my-theme-reset").is_none());
+    }
+
+    #[test]
+    fn colours_tab_says_when_a_colour_cannot_be_saved() {
+        use crate::ui::theme::ColourToken;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut rt = appearance_runtime(dir.path(), (1280.0, 900.0));
+        tap_appearance(&mut rt, "settings-tab-1");
+        assert!(rt.presented("theme-save-failed").is_none());
+
+        let saved = dir.path().join("local").join("ui.json");
+        let _ = std::fs::remove_file(&saved);
+        std::fs::create_dir_all(&saved).unwrap();
+        for selected in [None, Some(ColourToken::Bg)] {
+            rt.state.hex.shell.appearance.selected_token = selected;
+            assert!(!appearance::set_token_colour(
+                &mut rt.state,
+                false,
+                ColourToken::Bg,
+                [1, 2, 3],
+            ));
+            settle_appearance(&mut rt);
+            assert!(rt.presented("theme-save-failed").is_some());
+        }
+
+        std::fs::remove_dir(&saved).unwrap();
+        assert!(appearance::set_token_colour(
+            &mut rt.state,
+            false,
+            ColourToken::Bg,
+            [1, 2, 3],
+        ));
+        settle_appearance(&mut rt);
+        assert!(rt.presented("theme-save-failed").is_none());
+    }
+
+    #[test]
+    fn theme_file_row_lays_out_at_390_and_1280_in_light_and_dark() {
+        for (width, height) in [(390.0, 900.0), (1280.0, 900.0)] {
+            for dark in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let mut rt = appearance_runtime(dir.path(), (width, height));
+                rt.state.theme_mode = if dark {
+                    sidenote::core::ThemeMode::Dark
+                } else {
+                    sidenote::core::ThemeMode::Light
+                };
+                settle_appearance(&mut rt);
+                let elements = rt.elements();
+                let find = |key: &str| {
+                    elements
+                        .iter()
+                        .find(|item| item.key.as_deref() == Some(key))
+                        .unwrap_or_else(|| panic!("missing {key} at {width} dark={dark}"))
+                };
+                let row = find("theme-file-row");
+                assert!(
+                    row.rect[0] + row.rect[2] <= width + 1.0,
+                    "theme-file-row overflow at {width} dark={dark}: {:?}",
+                    row.rect
+                );
+                assert!(find("theme-file-open").rect[2] > 0.0);
+                assert!(find("theme-file-save").rect[2] > 0.0);
+            }
+        }
     }
 
     #[test]
@@ -6357,6 +6519,12 @@ pub(in crate::ui) mod tests {
         assert_eq!(Page::Hex.name(), "Recording");
         for page in Page::ALL {
             assert!(page.tabs().len() <= 4);
+            if page == Page::People {
+                continue;
+            }
+            for tab in 0..page.tabs().len().max(1) {
+                assert_eq!(current(page.section(tab)), (page, tab), "{}", page.name());
+            }
         }
     }
 
