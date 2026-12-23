@@ -218,6 +218,19 @@ impl Drop for CancelGuard {
     }
 }
 
+pub(super) fn spawn_with_cancel(
+    work: impl FnOnce() + Send + 'static,
+) -> std::thread::JoinHandle<()> {
+    let context = CURRENT_CANCEL.with(|slot| slot.borrow().clone());
+    std::thread::spawn(move || {
+        let _guard = context.map(|(root, identity)| {
+            let previous = CURRENT_CANCEL.with(|slot| slot.borrow_mut().replace((root, identity)));
+            CancelGuard(previous)
+        });
+        work();
+    })
+}
+
 impl Attempt {
     pub(super) fn start(root: &Path, meeting: &str, job: &queue::Job) -> io::Result<Option<Self>> {
         let started = Instant::now();
