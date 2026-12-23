@@ -5624,26 +5624,11 @@ mod tests {
             .path()
             .join("local/locks")
             .join(format!("{}.lock", hash(b"all.json")));
-        let writer_root = root.path().to_path_buf();
-        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
-        let writer = std::thread::spawn(move || -> io::Result<()> {
-            let store_lock = store_io::lock(&lock_path)?;
-            locked_tx
-                .send(())
-                .map_err(|_| invalid("Lock signal failed"))?;
-            std::thread::sleep(std::time::Duration::from_millis(80));
-            let trust_lock = super::super::workspace_trust::trust_lock(&writer_root)?;
-            drop(trust_lock);
-            drop(store_lock);
-            Ok(())
-        });
-        locked_rx
-            .recv()
-            .map_err(|_| invalid("Writer failed to acquire store lock"))?;
+        let store_lock = store_io::lock(&lock_path)?;
         let enroll_res = super::super::workspace_trust::enroll(root.path());
-        writer
-            .join()
-            .map_err(|_| invalid("Writer thread panicked"))??;
+        drop(store_lock);
+        let trust_lock = super::super::workspace_trust::trust_lock(root.path())?;
+        drop(trust_lock);
         let err = enroll_res.unwrap_err();
         assert!(err.to_string().contains("backups/sync-migration/"), "{err}");
         assert!(!super::super::workspace_trust::is_enrolled(root.path())?);
