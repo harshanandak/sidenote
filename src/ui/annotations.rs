@@ -1840,10 +1840,7 @@ fn capture_page(s: &State, c: &Capture, width: f32, p: Palette, layer: &mut Vec<
             },
         )
     } else {
-        row()
-            .w_full()
-            .child(el().grow(1.0))
-            .child(filmstrip::view_switch(s, &capture_key, p))
+        filmstrip::view_switch(s, &capture_key, p)
     };
     let mut fact_parts = vec![date(c), c.app().to_owned()];
     if let Some(source) = capture_source(c) {
@@ -4297,6 +4294,11 @@ mod tests {
             r#"{"title":"Pilot review","status":"complete","created_at_ms":1700000001234,"duration_ms":60000}"#,
         )
         .unwrap();
+        std::fs::write(
+            folder.join("english-summary.json"),
+            r#"{"title":"Pilot review","topics":[]}"#,
+        )
+        .unwrap();
         let meeting = sidenote::core::Meeting::load(&folder).unwrap();
         s.meetings = vec![meeting];
         s.selected = Some(id.clone());
@@ -4463,6 +4465,11 @@ mod tests {
         std::fs::write(
             second_folder.join("manifest.json"),
             r#"{"title":"Second review","status":"complete","created_at_ms":1700000001235,"duration_ms":60000}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            second_folder.join("english-summary.json"),
+            r#"{"title":"Second review","topics":[]}"#,
         )
         .unwrap();
         s.meetings

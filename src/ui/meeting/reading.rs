@@ -4030,9 +4030,17 @@ mod tests {
         for size in HEADER_VIEWPORTS {
             let mut rt = reading_page_at(Some(&id), size, None);
             assert_isolated_catalog(&rt, &[&id]);
+            let tab_keys = &READING_TAB_KEYS[..3];
+            assert!(
+                rt.elements()
+                    .iter()
+                    .all(|el| el.key.as_deref() != Some(READING_TAB_KEYS[3])),
+                "meeting without pictures must not show meeting-steps at {size:?}"
+            );
             for (key, label) in
-                READING_TAB_KEYS
-                    .into_iter()
+                tab_keys
+                    .iter()
+                    .copied()
                     .zip(["Summary", "Your notes", "Transcript"])
             {
                 assert_eq!(element(&rt, key).label.as_deref(), Some(label));
@@ -4046,7 +4054,7 @@ mod tests {
             let tabs = element(&rt, "meeting-view").rect;
             assert!(tabs[1] >= title[1] + title[3], "tab row at {size:?}");
             let column = element(&rt, "sec-context").rect;
-            for tab in READING_TAB_KEYS {
+            for tab in tab_keys.iter().copied() {
                 press_visible(&mut rt, tab);
                 let view = element(&rt, "meeting-view").rect;
                 let moved = format!("{tab} moves the tab row at {size:?}");
