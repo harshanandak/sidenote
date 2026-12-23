@@ -129,31 +129,33 @@ fn ask_option_menu_keyboard_selects_and_escape_closes() {
     focus_ask_card(&mut rt);
     rt.update(|_, tx| tx.focus("ask-options", true));
     rt.frame(0.0);
-    for (key, label, open, all) in [
-        (Key::Text(" ".into()), "Scope", true, false),
-        (Key::Enter, "This meeting", true, false),
-        (Key::Down, "All notes", true, false),
-        (Key::Up, "This meeting", true, false),
-        (Key::Down, "All notes", true, false),
-        (Key::Enter, "Ask options", false, true),
-        (Key::Text(" ".into()), "Scope", true, true),
-        (Key::Enter, "All notes", true, true),
-        (Key::Text(" ".into()), "Ask options", false, true),
-        (Key::Text(" ".into()), "Scope", true, true),
-        (Key::Enter, "All notes", true, true),
-        (Key::Escape, "Ask options", false, true),
-    ] {
-        rt.key(key.clone().into());
-        rt.frame(0.2);
-        let focused = rt
-            .elements()
-            .into_iter()
-            .find(|e| e.focused)
-            .unwrap_or_else(|| panic!("No focus after {key:?}; expected {label}"));
-        assert_eq!(focused.label.as_deref(), Some(label));
-        assert_eq!(rt.find("ask-options-menu").is_some(), open);
-        assert_eq!(rt.state.ask_settings.saved_all, all);
-    }
+    let mark_label = format!("Ask model: {}", ask::picker_label(&rt.state));
+    rt.key(Key::Text(" ".into()).into());
+    rt.frame(0.2);
+    assert!(rt.find("ask-options-menu").is_some());
+    assert!(rt.find("ask-options-this-meeting").is_some());
+    assert!(rt.find("ask-options-all-meetings").is_some());
+    rt.update(|_, tx| tx.focus("ask-options-this-meeting", true));
+    rt.frame(0.2);
+    rt.key(Key::Down.into());
+    rt.frame(0.2);
+    let focused = rt.elements().into_iter().find(|e| e.focused).unwrap();
+    assert_eq!(focused.label.as_deref(), Some("All notes"));
+    rt.key(Key::Enter.into());
+    rt.frame(0.2);
+    assert!(rt.find("ask-options-menu").is_none());
+    assert!(rt.state.ask_settings.saved_all);
+    let focused = rt.elements().into_iter().find(|e| e.focused).unwrap();
+    assert_eq!(focused.label.as_deref(), Some(mark_label.as_str()));
+
+    rt.key(Key::Text(" ".into()).into());
+    rt.frame(0.2);
+    assert!(rt.find("ask-options-menu").is_some());
+    rt.key(Key::Escape.into());
+    rt.frame(0.2);
+    assert!(rt.find("ask-options-menu").is_none());
+    let focused = rt.elements().into_iter().find(|e| e.focused).unwrap();
+    assert_eq!(focused.label.as_deref(), Some(mark_label.as_str()));
 }
 
 #[test]
@@ -185,7 +187,8 @@ fn ask_options_read_only_and_history_use_the_current_conversation() {
     tap(&mut rt, "ask-options-read-only");
     assert!(!rt.state.ask_settings.scope_open);
     assert!(element(&rt, "ask-options").focused);
-    tap(&mut rt, "ask-history");
+    tap(&mut rt, "ask-options");
+    tap(&mut rt, "ask-options-history");
     assert!(!rt.state.thread_hidden && !rt.state.ask_settings.scope_open);
     let thread = element(&rt, "ask-thread");
     assert!(
@@ -227,7 +230,14 @@ fn ask_option_menu_keyboard_focus_has_contrast_in_both_themes() {
         rt.settle_all();
         rt.frame(0.0);
         let focused = rt.elements().into_iter().find(|e| e.focus_visible).unwrap();
-        assert_eq!(focused.label.as_deref(), Some("Scope"));
+        assert!(
+            focused
+                .key
+                .as_deref()
+                .is_some_and(|k| k.starts_with("ask-options-agent-")),
+            "expected first model row focused, got {:?}",
+            focused.key
+        );
         let p = theme::palette(dark);
         let on_row = |rect: [f32; 4]| {
             rect.into_iter()
@@ -1204,22 +1214,25 @@ fn meeting_model_hint_reveals_on_hover_and_keyboard_focus() {
     let mut rt = page();
     rt.update(|s, _| {
         scene_agents(s, ALL_AGENTS);
-        s.ask_open = true;
     });
     rt.frame(0.0);
     let hint = "ask-options";
-    let tip = "help-hint-model-tip";
-    assert_eq!(rt.presented(tip).unwrap().1, 0.0);
+    let expected_model = ask::picker_label(&rt.state);
+    assert!(rt.find("help-hint-model-tip").is_none());
+    assert!(rt.help_tooltip().is_none());
     let (x, y) = rt.find(hint).unwrap();
     rt.pointer_move(x, y);
-    rt.frame(0.2);
-    assert_eq!(rt.presented(tip).unwrap().1, 1.0);
+    rt.frame(0.0);
+    rt.frame(rt.help_delay + 0.1);
+    assert!(
+        rt.help_tooltip()
+            .is_some_and(|(text, _)| text.contains(&expected_model)),
+        "expected model tooltip on hover, got {:?}",
+        rt.help_tooltip()
+    );
     rt.pointer_leave();
     rt.frame(0.2);
-    assert_eq!(rt.presented(tip).unwrap().1, 0.0);
-    rt.update(|_, tx| tx.focus(hint, true));
-    rt.frame(0.2);
-    assert_eq!(rt.presented(tip).unwrap().1, 1.0);
+    assert!(rt.help_tooltip().is_none());
 }
 
 #[test]
@@ -2237,7 +2250,7 @@ fn the_model_picker_shows_on_a_meeting_the_live_screen_and_a_new_chat() {
         focus_ask_card(&mut rt);
         tap(&mut rt, "ask-options");
         let model = element(&rt, "ask-options-model");
-        assert_eq!(model.label.as_deref(), Some("Model"), "{context}");
+        assert_eq!(model.label.as_deref(), Some("More models"), "{context}");
         tap(&mut rt, "ask-options-model");
         assert!(rt.state.runner_open, "{context}");
         assert!(rt.find("ask-model-picker-menu").is_some(), "{context}");
@@ -2301,19 +2314,35 @@ fn ask_follows_the_open_meeting_and_only_shows_a_prompt_in_an_empty_editor() {
         assert!(rt.find("meeting-resume").is_some());
         assert!(rt.find("meeting-generate").is_some());
         assert!(rect_of(&rt, "ask-input")[2] >= 90.0);
-        let chip = |rt: &Runtime<State>| element(rt, "ask-quick-0").label.unwrap();
+        let first_prompt = |rt: &mut Runtime<State>| {
+            tap(rt, "ask-options");
+            tap(rt, "ask-options-prompts");
+            let label = rt
+                .elements()
+                .into_iter()
+                .find(|e| {
+                    e.key
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with("ask-options-prompt-"))
+                })
+                .and_then(|e| e.label)
+                .expect("first prompt in menu");
+            rt.key(Key::Escape.into());
+            settle_ask_bar(rt);
+            label
+        };
         assert_eq!(rt.state.ask_key(), MEETING);
-        assert_eq!(chip(&rt), "Ask: What did we decide?");
+        assert!(rt.find("ask-quick-0").is_none());
+        assert_eq!(first_prompt(&mut rt), "What did we decide?");
         rt.update(|s, _| s.set_ask_scope(true));
         rt.frame(0.0);
         assert_eq!(rt.state.ask_key(), core::ALL_KEY);
         rt.update(|s, _| s.go_home());
         rt.frame(0.0);
-        // Home prompt changed from "Ask: List my tasks" to "Ask: What's on my plate this week?".
-        assert_eq!(chip(&rt), "Ask: What's on my plate this week?");
+        assert_eq!(first_prompt(&mut rt), "What's on my plate this week?");
         rt.update(|s, _| s.question = TextEdit::new("A draft"));
         rt.frame(0.0);
-        assert!(element(&rt, "ask-quick-0").inert);
+        assert!(rt.find("ask-quick-0").is_none());
         rt.update(|s, _| {
             s.question = TextEdit::default();
             scene_live(s, "", &[]);
@@ -2324,7 +2353,7 @@ fn ask_follows_the_open_meeting_and_only_shows_a_prompt_in_an_empty_editor() {
         });
         rt.frame(0.0);
         assert!(rt.state.ask_current_live());
-        assert_eq!(chip(&rt), "Ask: What did I miss");
+        assert_eq!(first_prompt(&mut rt), "What did I miss");
         assert_eq!(
             element(&rt, "meeting-pause").label.as_deref(),
             Some("Pause recording")
@@ -2344,15 +2373,14 @@ fn ask_follows_the_open_meeting_and_only_shows_a_prompt_in_an_empty_editor() {
                 .insert(s.ask_key(), AskRun::stand_in("Codex", &[], 0));
         });
         rt.frame(0.0);
-        assert!(element(&rt, "ask-quick-0").inert);
+        assert!(rt.find("ask-quick-0").is_none());
         rt.update(|s, _| s.go_home());
         rt.frame(0.0);
         assert_eq!(rt.state.ask_key(), core::ALL_KEY);
-        // Home prompt changed from "Ask: List my tasks" to "Ask: What's on my plate this week?".
-        assert_eq!(chip(&rt), "Ask: What's on my plate this week?");
+        assert_eq!(first_prompt(&mut rt), "What's on my plate this week?");
         rt.update(|s, _| s.go_meetings());
         rt.frame(0.0);
-        assert_eq!(chip(&rt), "Ask: List my tasks");
+        assert_eq!(first_prompt(&mut rt), "List my tasks");
         rt.update(|s, _| super::live::parts_scene(s, "paused"));
         rt.frame(0.0);
         assert_eq!(rt.state.ask_key(), MEETING);
@@ -2747,7 +2775,8 @@ fn ask_pressing_send_and_a_suggestion_keeps_the_editor_focused() {
     rt.update(|s, _| s.thread_hidden = true);
     rt.frame(0.2);
     focus_ask_card(&mut rt);
-    tap(&mut rt, "ask-more-prompts");
+    tap(&mut rt, "ask-options");
+    tap(&mut rt, "ask-options-prompts");
     let first_suggestion = rt
         .elements()
         .into_iter()
@@ -3317,14 +3346,14 @@ fn saved_meeting_ask_bounds_match_the_frame_in_reading_and_tabbed_modes() {
             true,
             [204.0, 48.0, 1116.0, 772.0],
             [442.0, 752.0, 640.0, 48.0],
-            [438.0, 714.0, 648.0, 90.0],
+            [442.0, 752.0, 640.0, 48.0],
         ),
         (
             (390.0, 780.0),
             false,
             [0.0, 48.0, 390.0, 732.0],
             [16.0, 712.0, 358.0, 48.0],
-            [12.0, 674.0, 366.0, 90.0],
+            [16.0, 712.0, 358.0, 48.0],
         ),
     ] {
         let mut rt = page_with_cited_point_at(size);
@@ -3562,33 +3591,45 @@ fn ask_bar_paint<'a>(rt: &'a Runtime<State>, key: &str) -> &'a rune::render::Ins
 fn assert_ask_bar_edge(
     rt: &Runtime<State>,
     ring: rune::Color,
-    shadow: (f32, f32),
+    ring_width: f32,
+    shadow: Option<(f32, f32)>,
     p: theme::Palette,
 ) {
     let paint = ask_bar_paint(rt, "ask-pill");
-    let width = if ring.a == 0.0 { 0.0 } else { 1.0 };
-    let edge = (paint.rect, width, ring.premul_srgb(1.0));
+    let edge = (paint.rect, ring_width, ring.premul_srgb(1.0));
     let matches = |i: &rune::render::Instance| (i.rect, i.params[0], i.border) == edge;
     assert!(rt.instances.iter().any(matches));
     assert_eq!(paint.radii[0], 24.0);
-    let pose = rt.presented_pose("ask-wrap").unwrap();
-    let [layer, edge] = pose.shadows() else {
-        panic!("missing pill shadow and edge fade");
-    };
-    assert_eq!(
-        (layer.y, layer.blur, layer.color),
-        (shadow.0, shadow.1, p.shadow)
-    );
-    let expected_edge = crate::ui::kit::tokens::Elevation::edge_fade(p.bg);
-    assert_eq!(
-        (edge.y, edge.blur, edge.spread, edge.color),
-        (
-            expected_edge.y,
-            expected_edge.blur,
-            expected_edge.spread,
-            expected_edge.color,
-        )
-    );
+    let wrap_pose = rt.presented_pose("ask-wrap").unwrap();
+    assert!(wrap_pose.shadows().is_empty(), "ask-wrap has no edge fade");
+    let [x, y, w, h] = paint.rect;
+    let painted: Vec<_> = rt
+        .instances
+        .iter()
+        .filter(|i| {
+            let [sx, sy, sw, sh] = i.rect;
+            i.params[1] == rune::render::KIND_SHADOW
+                && [sx - x, sw - w, sh - h].into_iter().all(|d| d.abs() < 1.0)
+                && (sy - y).abs() < 8.0
+        })
+        .map(|i| (i.rect[1] - y, i.params[2] * 2.0))
+        .collect();
+    if let Some(expected) = shadow {
+        assert_eq!(painted, [expected], "one painted pill shadow");
+        let pose = rt.presented_pose("ask-pill").unwrap();
+        let [layer] = pose.shadows() else {
+            panic!("expected a single pill shadow");
+        };
+        assert_eq!(
+            (layer.y, layer.blur, layer.color),
+            (expected.0, expected.1, p.shadow)
+        );
+    } else {
+        assert!(
+            painted.is_empty(),
+            "focus replaces the pill shadow: {painted:?}"
+        );
+    }
 }
 
 fn poll_ask_bar(rt: &mut Runtime<State>) {
@@ -3637,7 +3678,7 @@ fn progress_ask_bar(rt: &mut Runtime<State>, event: AskProgress) {
 #[test]
 fn ask_bar_idle_state_on_home_and_tasks() {
     on_ask_bar_pages("ask_bar_idle_state_on_home_and_tasks", |rt, p| {
-        assert_ask_bar_edge(rt, rune::Color::TRANSPARENT, (2.0, 12.0), p);
+        assert_ask_bar_edge(rt, rune::Color::TRANSPARENT, 0.0, Some((2.0, 12.0)), p);
         assert_eq!(ask_bar_paint(rt, "ask-pill").fill, p.card.premul_srgb(1.0));
         assert_eq!(rect_of(rt, "ask-pill")[3], 48.0);
         assert_eq!(rect_of(rt, "ask-send")[3], 32.0);
@@ -3658,10 +3699,7 @@ fn ask_bar_hover_fills_the_pill_with_chip() {
         poll_ask_bar(rt);
         rt.pointer_move(x, y);
         settle_ask_bar(rt);
-        assert_eq!(
-            ask_bar_paint(rt, "ask-pill").fill,
-            p.raised.premul_srgb(1.0)
-        );
+        assert_eq!(ask_bar_paint(rt, "ask-pill").fill, p.card.premul_srgb(1.0));
     });
 }
 
@@ -3669,7 +3707,7 @@ fn ask_bar_hover_fills_the_pill_with_chip() {
 fn ask_bar_blur_does_not_flash_hover() {
     on_ask_bar_pages("ask_bar_blur_does_not_flash_hover", |rt, p| {
         tap(rt, "ask-input");
-        assert_eq!(ask_bar_paint(rt, "ask-pill").fill, p.chip.premul_srgb(1.0));
+        assert_eq!(ask_bar_paint(rt, "ask-pill").fill, p.card.premul_srgb(1.0));
         poll_ask_bar(rt);
         rt.pointer_move(0.0, 0.0);
         rt.frame(0.0);
@@ -3714,10 +3752,7 @@ fn ask_bar_live_pause_focus_suppresses_hover() {
     rt.frame(0.0);
     poll_ask_bar(&mut rt);
     assert!(element(&rt, "meeting-pause").focused);
-    assert_eq!(
-        ask_bar_paint(&rt, "ask-pill").fill,
-        p.raised.premul_srgb(1.0)
-    );
+    assert_eq!(ask_bar_paint(&rt, "ask-pill").fill, p.card.premul_srgb(1.0));
 }
 
 fn ask_card_pages() -> impl Iterator<Item = (Runtime<State>, theme::Palette)> {
@@ -3791,10 +3826,6 @@ fn quick_count(rt: &Runtime<State>) -> usize {
             rt.find(&key).is_some() && !element(rt, &key).inert
         })
         .count()
-}
-/// The most prompts the row may show; it shows fewer when they would not fit whole.
-fn quick_most(rt: &Runtime<State>) -> usize {
-    3 - usize::from(rt.state.app_w.get() - super::nav::width(&rt.state) < 652.0)
 }
 fn ask_editor(rt: &Runtime<State>) -> rune::ElementInfo {
     let path = element(rt, "ask-input").path;
@@ -3939,7 +3970,7 @@ fn last_scroll_text_bottom(rt: &Runtime<State>, scroll_key: &str) -> f32 {
 const MOTION_PILL_H: f32 = 48.0;
 
 fn focused_card_geometry(_: &Runtime<State>) -> (f32, f32) {
-    (90.0, 28.0)
+    (MOTION_PILL_H, 24.0)
 }
 
 fn ask_wrap_rect(rt: &Runtime<State>, pill: [f32; 4]) -> [f32; 4] {
@@ -4006,7 +4037,7 @@ fn ask_card_focus_opens_one_surface_with_a_model_chip() {
         let card = rect_of(&rt, "ask-wrap");
         assert_eq!(presented_rect(&rt, "ask-pill"), rest);
         assert_eq!(card[3], focused_card_geometry(&rt).0);
-        assert_ask_bar_edge(&rt, p.accent, (12.0, 32.0), p);
+        assert_ask_bar_edge(&rt, p.accent, 1.0, None, p);
         for key in ["ask-input", "ask-options", "ask-send"] {
             assert!(inside(rect_of(&rt, key), card), "{key}");
         }
@@ -4096,7 +4127,10 @@ fn check_ask_card_model_picker(base: &str) {
             settle_ask_bar(&mut rt);
             focus_ask_card(&mut rt);
             tap(&mut rt, "ask-options");
-            assert_eq!(element(&rt, "ask-options-model").label.unwrap(), "Model");
+            assert_eq!(
+                element(&rt, "ask-options-model").label.unwrap(),
+                "More models"
+            );
             tap(&mut rt, "ask-options-model");
             settle_ask_bar(&mut rt);
             assert!(rt.state.runner_open);
@@ -4384,66 +4418,32 @@ fn ask_card_typing_keeps_the_scope_label_on_top_with_no_hint() {
         return;
     }
     for (mut rt, _) in ask_card_pages() {
-        let wide = rt.state.app_w.get() - super::nav::width(&rt.state) >= 600.0;
         focus_ask_card(&mut rt);
         rt.key(Key::Text("A draft".into()).into());
         rt.frame(0.0);
         settle_ask_bar(&mut rt);
         let card = element(&rt, "ask-wrap");
-        let scope = element(&rt, "ask-scope");
-        assert_eq!(card.rect[3], 90.0);
-        assert_eq!(rect_of(&rt, "ask-top-slot")[3], 42.0);
-        if wide {
-            let field = rect_of(&rt, "ask-field");
-            assert_eq!(rt.state.question.text, "A draft");
-            // ask_card_pages covers Home and Tasks, both "All notes" scope.
-            assert_eq!(scope.text.as_deref(), Some("All notes"), "scope text");
-            assert!(inside(scope.rect, card.rect), "scope inside card");
-            assert!(inside(scope.rect, field));
-            assert!(
-                scope.rect[0] >= card.rect[0] + card.rect[2] / 2.0,
-                "scope on the right"
-            );
-            assert!(
-                inside(scope.rect, rect_of(&rt, "ask-options")),
-                "scope at the right edge"
-            );
-            assert!(!scope.focusable && !scope.focused);
-        } else {
-            assert_eq!(scope.text.as_deref(), Some("All notes"));
-        }
+        assert_eq!(card.rect[3], MOTION_PILL_H);
+        assert!(rt.find("ask-scope").is_none());
+        assert_eq!(
+            element(&rt, "ask-options").description.as_deref(),
+            Some("All notes")
+        );
         assert!(!element(&rt, "ask-send").inert);
         assert_no_ask_hint(&rt.elements());
     }
 }
 
-fn check_ask_scope_label(rt: &mut Runtime<State>, wide: bool, want: &str) {
+fn check_ask_scope_label(rt: &mut Runtime<State>, _wide: bool, want: &str) {
     focus_ask_card(rt);
     rt.frame(0.0);
     let card = element(rt, "ask-wrap");
-    let field = rect_of(rt, "ask-field");
-    if wide {
-        assert_eq!(card.rect[3], 90.0, "{want}");
-        let scope = element(rt, "ask-scope");
-        assert_eq!(scope.text.as_deref(), Some(want), "scope text");
-        assert!(inside(scope.rect, card.rect), "scope inside card");
-        assert!(inside(scope.rect, field));
-        assert!(
-            scope.rect[0] >= card.rect[0] + card.rect[2] / 2.0,
-            "scope on the right"
-        );
-        assert!(
-            inside(scope.rect, rect_of(rt, "ask-options")),
-            "scope at the right edge"
-        );
-        assert!(!scope.focusable && !scope.focused);
-    } else {
-        assert_eq!(card.rect[3], 90.0, "{want}");
-        let tree = rt.accessibility_tree();
-        assert!(tree.nodes.iter().any(|(_, node)| {
-            node.author_id() == Some("ask-options") && node.description() == Some(want)
-        }));
-    }
+    assert_eq!(card.rect[3], MOTION_PILL_H, "{want}");
+    assert!(rt.find("ask-scope").is_none());
+    let tree = rt.accessibility_tree();
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.author_id() == Some("ask-options") && node.description() == Some(want)
+    }));
     assert_no_ask_hint(&rt.elements());
 }
 
@@ -4502,61 +4502,18 @@ fn ask_card_focus_shows_quick_asks_and_more_on_every_page() {
     }
     quick_cases(|size, dark, open| {
         let rt = quick_fixture(size, dark, open);
-        let wide = rt.state.app_w.get() - super::nav::width(&rt.state) >= 600.0;
-        assert!((1..=quick_most(&rt)).contains(&quick_count(&rt)));
         assert_eq!(key_count(&rt, "ask-prompt"), 0);
+        assert!(rt.find("ask-chip-row").is_none());
+        assert!(rt.find("ask-more-prompts").is_none());
+        assert!(rt.find("ask-history").is_none());
         let card = rect_of(&rt, "ask-wrap");
         let field = rect_of(&rt, "ask-field");
-        let row = rect_of(&rt, "ask-top-slot");
-        let (height, _) = focused_card_geometry(&rt);
-        // Home shares the meeting-pane key, but only an open saved meeting uses reading_overlay.
-        let saved_meeting = rt.state.page() == nav::Page::Meetings && rt.state.current().is_some();
-        let below = if saved_meeting { 4.0 } else { 0.0 };
-        assert_eq!(
-            (card[3], bottom(card)),
-            (height, bottom(field) + below),
-            "size={size:?}, dark={dark}, saved_meeting={saved_meeting}"
-        );
-        assert!(inside(row, card) && bottom(row) <= field[1] + 1.0);
-        assert_quick_row_fits(&rt);
-        assert!(inside(rect_of(&rt, "ask-more-prompts"), row));
-        assert!(inside(rect_of(&rt, "ask-history"), row));
+        assert_eq!((card[3], bottom(card)), (MOTION_PILL_H, bottom(field)));
         let more = rect_of(&rt, "ask-options");
         assert!(inside(more, field));
-        if wide {
-            let scope = rect_of(&rt, "ask-scope");
-            assert!(inside(scope, more) && inside(scope, card));
-            assert!(bottom(scope) <= bottom(field) + 1.0);
-            assert!((scope[1] + scope[3] / 2.0 - more[1] - more[3] / 2.0).abs() <= 1.0);
-        }
+        assert!(rt.find("ask-scope").is_none());
+        let _ = (size, dark);
     });
-}
-fn assert_quick_row_fits(rt: &Runtime<State>) {
-    let slot = rect_of(rt, "ask-top-slot");
-    let right = slot[0] + slot[2] + 0.5;
-    let mut end = slot[0];
-    let chips = ["ask-quick-0", "ask-quick-1", "ask-quick-2"];
-    for key in chips
-        .into_iter()
-        .filter(|key| rt.find(key).is_some())
-        .chain(["ask-more-prompts", "ask-history"])
-    {
-        let rect = rect_of(rt, key);
-        assert!(rect[0] + 0.5 >= end && rect[0] + rect[2] <= right, "{key}");
-        end = rect[0] + rect[2];
-    }
-    let row = element(rt, "ask-chip-row").path;
-    for e in rt.elements().iter().filter(|e| e.path.starts_with(&row)) {
-        if let Some(text) = &e.text {
-            let whole = rune::text::measure(text, &[], roles::CONTROL.style(), None).0;
-            assert!(
-                e.rect[2] + 0.5 >= whole,
-                "{text:?} is cut at {} of {whole}, window {}",
-                e.rect[2],
-                rt.state.app_w.get()
-            );
-        }
-    }
 }
 #[test]
 fn ask_card_chip_row_fits_at_every_width() {
@@ -4567,12 +4524,10 @@ fn ask_card_chip_row_fits_at_every_width() {
         for width in [1334.0, 900.0, 700.0, 390.0] {
             let height = if width == 390.0 { 844.0 } else { 900.0 };
             let rt = quick_fixture((width, height), dark, State::go_home);
-            assert!((1..=quick_most(&rt)).contains(&quick_count(&rt)));
-            assert_quick_row_fits(&rt);
+            assert!(rt.find("ask-chip-row").is_none());
         }
         let rt = quick_fixture((1334.0, 900.0), dark, |s| s.meeting_ui.tabs = false);
-        assert_eq!(quick_count(&rt), 2, "520 reading dock");
-        assert_quick_row_fits(&rt);
+        assert!(rt.find("ask-chip-row").is_none(), "520 reading dock");
     }
 }
 
@@ -4616,7 +4571,6 @@ fn toast_floats_clear_of_the_ask_dock_on_the_inverse_ground() {
                 bottom(lifted) <= card[1] - 8.0,
                 "{size:?} toast {lifted:?} chips {card:?}"
             );
-            assert_quick_row_fits(&rt);
 
             rt.update(|s, _| {
                 s.saved.messages = vec![Message {
@@ -4692,13 +4646,24 @@ fn ask_card_quick_chip_press_sends_and_keeps_focus() {
     GATE.store(true, SeqCst);
     quick_cases(|size, dark, open| {
         let mut rt = quick_fixture(size, dark, open);
-        let prompt = element(&rt, "ask-quick-0").label.unwrap();
-        tap(&mut rt, "ask-quick-0");
-        assert_eq!(rt.state.saved.messages.last().unwrap().text, &prompt[5..]);
+        tap(&mut rt, "ask-options");
+        tap(&mut rt, "ask-options-prompts");
+        let first = rt
+            .elements()
+            .into_iter()
+            .find(|e| {
+                e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("ask-options-prompt-"))
+            })
+            .expect("first prompt in menu");
+        let key = first.key.clone().unwrap();
+        let prompt = first.label.clone().unwrap();
+        tap(&mut rt, &key);
+        assert_eq!(rt.state.saved.messages.last().unwrap().text, prompt);
         assert!(!rt.state.asks.is_empty());
         assert!(rt.state.question.focused && ask_editor(&rt).focused);
         poll_ask_bar(&mut rt);
-        assert!(rt.find("ask-more-prompts").is_some() && rt.find("ask-history").is_some());
         assert!(rt.state.ask_open && rect_of(&rt, "ask-pill")[3] == MOTION_PILL_H);
     });
 }
@@ -4720,14 +4685,14 @@ fn ask_card_more_menu_lists_the_rest_scope_and_all_prompts() {
             }
             let menu = rect_of(&rt, "ask-options-menu");
             assert!(bottom(menu) <= rect_of(&rt, "ask-options")[1] + 0.5);
-            assert!(rt.find("ask-options-scope").is_some());
+            assert!(rt.find("ask-options-all-meetings").is_some());
+            assert!(rt.find("ask-options-this-meeting").is_none());
             assert!(rt.find("ask-options-model").is_some());
             assert!(rt.find("ask-options-mode").is_some());
-            rt.key(Key::Escape.into());
-            settle_ask_bar(&mut rt);
-            assert!(!element(&rt, "ask-history").focusable);
-            let shown = quick_count(&rt);
-            tap(&mut rt, "ask-more-prompts");
+            assert!(rt.find("ask-options-prompts").is_some());
+            assert!(rt.find("ask-options-history").is_some());
+            assert!(!element(&rt, "ask-options-history").focusable);
+            tap(&mut rt, "ask-options-prompts");
             let got = rt
                 .elements()
                 .into_iter()
@@ -4735,14 +4700,14 @@ fn ask_card_more_menu_lists_the_rest_scope_and_all_prompts() {
                 .filter_map(|e| e.label)
                 .collect::<Vec<_>>()
                 .join("|");
-            let want = core::ask_all::SUGGESTIONS[shown..].join("|");
+            let want = core::ask_all::SUGGESTIONS.join("|");
             assert_eq!(got, want + "|All prompts");
             assert!(rt.find("ask-options-connection").is_none());
             if keyboard {
                 rt.key(Key::Escape.into());
                 rt.frame(0.2);
                 assert!(rt.find("ask-prompts-menu").is_none());
-                assert!(ask_editor(&rt).focused);
+                assert!(element(&rt, "ask-options").focused);
             } else {
                 rt.key(Key::Text("x".into()).into());
                 rt.frame(0.0);
@@ -4760,9 +4725,11 @@ fn ask_card_empty_focus_adds_no_second_prompt_chip() {
     }
     quick_cases(|size, dark, open| {
         let mut rt = ask_cell(size, dark, open);
-        assert_eq!((key_count(&rt, "ask-prompt"), quick_count(&rt)), (0, 0));
+        assert_eq!(key_count(&rt, "ask-prompt"), 0);
+        assert!(rt.find("ask-quick-0").is_none());
         focus_ask_card(&mut rt);
-        assert!(key_count(&rt, "ask-prompt") == 0 && key_count(&rt, "ask-quick-0") == 1);
+        assert_eq!(key_count(&rt, "ask-prompt"), 0);
+        assert!(rt.find("ask-quick-0").is_none());
     });
 }
 
@@ -4907,54 +4874,23 @@ fn ask_motion_card_grows_from_the_bottom_edge() {
     for (mut rt, p) in ask_card_pages() {
         let rest = presented_rect(&rt, "ask-pill");
         let (card_height, card_radius) = focused_card_geometry(&rt);
-        let towards_card = (card_radius - 24.0).signum();
         press_ask_input_for_motion(&mut rt);
         let frames = motion_frames(&mut rt, |rt| {
             assert_eq!(presented_rect(rt, "ask-pill"), rest);
             let wrap = element(rt, "ask-wrap");
-            let shadow = rt.presented_pose("ask-wrap").unwrap().shadows()[0].y;
-            (wrap.rect, wrap.radius, shadow)
+            (wrap.rect, wrap.radius, rt.presented_pose("ask-wrap").unwrap().shadows().len())
         });
-        assert_eq!(frames[0].0[3], MOTION_PILL_H, "the first frame is the pill");
+        assert_eq!((card_height, card_radius), (MOTION_PILL_H, 24.0));
         for frame in &frames {
+            assert_eq!(frame.0[3], MOTION_PILL_H, "the bar keeps its height {frame:?}");
+            assert_eq!(frame.1, 24.0, "the bar keeps its radius {frame:?}");
+            assert_eq!(frame.2, 0, "ask-wrap carries no shadow {frame:?}");
             assert!((bottom(frame.0) - bottom(rest)).abs() <= 1.0, "bottom edge {frame:?}");
-        }
-        for (before, after) in frames.iter().zip(&frames[1..]) {
-            assert!(after.0[3] + 0.01 >= before.0[3], "height only grows");
-            assert!(towards_card * (after.1 - before.1) >= -0.01, "radius moves toward the card");
-            assert!(after.2 + 0.01 >= before.2, "shadow only deepens");
-        }
-        for frame in [&frames[2], &frames[3]] {
-            assert!(frame.0[3] > MOTION_PILL_H && frame.0[3] < card_height, "height mid-flight {frame:?}");
-            assert!(frame.1 > card_radius.min(24.0) && frame.1 < card_radius.max(24.0), "radius mid-flight {frame:?}");
-            assert!(frame.2 > 2.0 && frame.2 < 12.0, "shadow mid-flight {frame:?}");
         }
         settle_ask_bar(&mut rt);
         let focus_ring = p.accent;
-        assert_ask_bar_edge(&rt, focus_ring, (12.0, 32.0), p);
+        assert_ask_bar_edge(&rt, focus_ring, 1.0, None, p);
         assert!((bottom(presented_rect(&rt, "ask-pill")) - bottom(rest)).abs() <= 1.0);
-    }
-}
-
-#[rustfmt::skip]
-#[test]
-fn ask_motion_chips_fade_after_60ms() {
-    if in_parent("ask_motion_chips_fade_after_60ms") { return; }
-    for (mut rt, _) in ask_card_pages() {
-        press_ask_input_for_motion(&mut rt);
-        let fades = motion_frames_at(&mut rt, &[0.0, 0.016, 0.06, 0.064, 0.128, 0.22, 0.26], |rt| {
-            rt.presented("ask-quick-0").map(|(_, opacity)| opacity)
-        });
-        for opacity in fades[..3].iter().flatten() {
-            assert!(*opacity <= 0.001, "still in the 60 ms delay: {opacity}");
-        }
-        for opacity in &fades[3..5] {
-            assert!(opacity.is_some_and(|opacity| opacity > 0.0 && opacity < 1.0), "fading after the delay: {fades:?}");
-        }
-        assert!(fades[5].is_some_and(|opacity| opacity >= 0.999), "landed by 220 ms: {fades:?}");
-        assert_eq!(fades[6], Some(1.0), "resting at 260 ms");
-        settle_ask_bar(&mut rt);
-        assert_eq!(rt.presented("ask-quick-0").unwrap().1, 1.0);
     }
 }
 
@@ -4962,20 +4898,24 @@ fn ask_motion_chips_fade_after_60ms() {
 #[test]
 fn ask_motion_idle_frames_stop_after_settle() {
     if in_parent("ask_motion_idle_frames_stop_after_settle") { return; }
-    for (mut rt, _) in ask_card_pages() {
+    for (mut rt, p) in ask_card_pages() {
         press_ask_input_for_motion(&mut rt);
+        rt.key(Key::Text("A".into()).into());
         let mut frames = 0;
+        let mut send_changed = false;
         while rt.frame(1.0 / 60.0) {
             frames += 1;
+            if element(&rt, "ask-send").fill != p.chip {
+                send_changed = true;
+            }
             assert!(frames < 120, "ask card still animating after {frames} frames");
         }
-        assert!(frames > 0, "the card animated before settling");
+        assert!(frames > 0 && send_changed, "typing must animate send paint before settling");
         let rested = presented_rect(&rt, "ask-wrap");
         for _ in 0..30 {
             assert!(!rt.frame(1.0 / 60.0), "idle ask card keeps requesting frames");
         }
         assert_eq!(presented_rect(&rt, "ask-wrap"), rested);
-        assert_eq!(rt.presented("ask-quick-0").unwrap().1, 1.0);
     }
 }
 
@@ -4988,7 +4928,6 @@ fn ask_motion_reduced_idle_frames_stop_at_once() {
         settle_ask_bar(&mut rt);
         press_ask_input_for_motion(&mut rt);
         rt.frame(0.0);
-        assert_eq!(rt.presented("ask-quick-0").unwrap().1, 1.0, "reduced chips land at once");
         let mut frames = 0;
         while rt.frame(1.0 / 60.0) {
             frames += 1;
@@ -4998,7 +4937,6 @@ fn ask_motion_reduced_idle_frames_stop_at_once() {
         for _ in 0..30 {
             assert!(!rt.frame(1.0 / 60.0), "reduced ask card keeps requesting frames");
         }
-        assert_eq!(rt.presented("ask-quick-0").unwrap().1, 1.0);
     }
 }
 
@@ -5010,17 +4948,12 @@ fn ask_motion_blur_reverses_in_140ms() {
         let rest = presented_rect(&rt, "ask-pill");
         focus_ask_card(&mut rt);
         let open = presented_rect(&rt, "ask-wrap");
+        assert_eq!(open[3], MOTION_PILL_H, "the open surface is the one-row bar");
         blur_ask_input_for_motion(&mut rt);
         let frames = motion_frames(&mut rt, |rt| ask_wrap_rect(rt, rest));
-        assert_eq!(frames[0][3], open[3], "the close starts from the open card");
         for frame in &frames {
+            assert_eq!(frame[3], MOTION_PILL_H, "height stays fixed {frame:?}");
             assert!((bottom(*frame) - bottom(rest)).abs() <= 1.0, "bottom edge {frame:?}");
-        }
-        for (before, after) in frames.iter().zip(&frames[1..]) {
-            assert!(after[3] <= before[3] + 0.01, "height only shrinks");
-        }
-        for frame in [&frames[2], &frames[3]] {
-            assert!(frame[3] > MOTION_PILL_H && frame[3] < open[3], "height mid-flight {frame:?}");
         }
         assert!((frames[4][3] - rest[3]).abs() <= 1.0, "back by 200 ms: {frames:?}");
         settle_ask_bar(&mut rt);
@@ -5034,31 +4967,19 @@ fn ask_motion_typing_collapses_chips_and_enables_send_at_once() {
     if in_parent("ask_motion_typing_collapses_chips_and_enables_send_at_once") { return; }
     for (mut rt, p) in ask_card_pages() {
         focus_ask_card(&mut rt);
-        let wide = rt.state.app_w.get() >= 600.0;
-        let chip_width = element(&rt, "ask-quick-0").rect[2];
         rt.key(Key::Text("A".into()).into());
         rt.frame(0.0);
-        let chip = element(&rt, "ask-quick-0");
         let more = element(&rt, "ask-options");
         assert!(!element(&rt, "ask-send").inert, "eligibility is synchronous");
-        assert!(chip.inert && !chip.exiting && chip.opacity == 1.0, "chip hides in place");
+        assert!(rt.find("ask-quick-0").is_none());
         assert!(!more.inert && !more.exiting && more.opacity == 1.0, "Options stays available");
-        if wide {
-            let scope = element(&rt, "ask-scope");
-            assert!(!scope.exiting && scope.opacity == 1.0, "scope stays mounted");
-        }
         rt.frame(0.064);
-        let chip = element(&rt, "ask-quick-0");
-        assert!(chip.opacity < 1.0, "the chip fade is underway");
-        assert!(chip.rect[2] < chip_width, "the chip layout is collapsing");
         let mid = element(&rt, "ask-send").fill;
         assert_ne!(mid, p.chip, "send paint has started: {mid:?}");
         assert_ne!(mid, p.button_fill, "send paint has not landed: {mid:?}");
         rt.frame(0.064);
         assert_ne!(element(&rt, "ask-send").fill, p.chip, "send paint keeps moving toward active");
         settle_ask_bar(&mut rt);
-        assert_eq!(element(&rt, "ask-quick-0").opacity, 0.0, "the chip is hidden");
-        assert_eq!(element(&rt, "ask-quick-0").rect[2], 0.0, "the chip layout is gone");
         assert_ask_button_paint(&rt, "ask-send", p.button_fill, p.button_ink);
     }
 }
@@ -5092,12 +5013,12 @@ fn ask_motion_focus_reversal_is_continuous() {
         press_ask_input_for_motion(&mut rt);
         rt.frame(0.064);
         let last = presented_rect(&rt, "ask-wrap");
-        assert!(last[3] > MOTION_PILL_H && last[3] < card_height, "reversed mid-flight {last:?}");
+        assert_eq!(last[3], card_height, "reversal starts at the fixed bar height {last:?}");
         blur_ask_input_for_motion(&mut rt);
         let frames = motion_frames(&mut rt, |rt| ask_wrap_rect(rt, rest));
-        assert!((frames[0][3] - last[3]).abs() <= 0.01, "the reversal starts where the open was drawn: {last:?} then {frames:?}");
+        assert_eq!(frames[0][3], last[3], "the reversal starts where the open was drawn: {last:?} then {frames:?}");
         for frame in frames {
-            assert!(frame[3] + 1.0 >= rest[3] && frame[3] <= card_height + 1.0, "the reversal stays between the endpoints {frame:?}");
+            assert_eq!(frame[3], MOTION_PILL_H, "the reversal keeps the one-row height {frame:?}");
             assert!((bottom(frame) - bottom(rest)).abs() <= 1.0, "bottom edge {frame:?}");
         }
         settle_ask_bar(&mut rt);
@@ -5113,19 +5034,15 @@ fn ask_motion_reduced_card_lands_at_once() {
         rt.set_system_reduced_motion(true);
         settle_ask_bar(&mut rt);
         let rest = presented_rect(&rt, "ask-pill");
-        let card_height = focused_card_geometry(&rt).0;
         let closed_pill = element(&rt, "ask-pill").fill;
         let closed_field = element(&rt, "ask-field").fill;
         press_ask_input_for_motion(&mut rt);
         rt.frame(0.0);
-        assert_eq!(element(&rt, "ask-pill").fill, p.raised, "reduced pill paint lands at once");
+        assert_eq!(element(&rt, "ask-pill").fill, p.card, "reduced pill stays card fill");
         assert_eq!(element(&rt, "ask-field").fill, closed_field, "field paint stays unchanged");
-        let frames = motion_frames(&mut rt, |rt| {
-            (ask_wrap_rect(rt, rest), rt.presented("ask-quick-0").map(|(_, opacity)| opacity))
-        });
-        for (frame, opacity) in frames {
-            assert_eq!(frame[3], card_height, "the card lands at once");
-            assert_eq!(opacity, Some(1.0), "the chips land at once");
+        let frames = motion_frames(&mut rt, |rt| ask_wrap_rect(rt, rest));
+        for frame in frames {
+            assert_eq!(frame[3], MOTION_PILL_H, "the bar stays 48 high");
             assert!((bottom(frame) - bottom(rest)).abs() <= 1.0, "bottom edge {frame:?}");
         }
         blur_ask_input_for_motion(&mut rt);
@@ -5138,8 +5055,7 @@ fn ask_motion_reduced_card_lands_at_once() {
         rt.frame(0.0);
         assert!(!element(&rt, "ask-send").inert);
         assert_eq!(element(&rt, "ask-send").fill, p.button_fill, "reduced paint lands at once");
-        assert_eq!(element(&rt, "ask-quick-0").opacity, 0.0, "reduced chips hide at once");
-        assert!(element(&rt, "ask-quick-0").inert, "reduced chips are inert");
+        assert!(rt.find("ask-quick-0").is_none());
     }
 }
 
@@ -5196,7 +5112,7 @@ fn ask_bar_sending_swaps_send_for_stop() {
         assert_eq!(element(rt, "ask-stop").label.as_deref(), Some("Stop"));
         assert_ask_button_paint(rt, "ask-stop", p.chip, p.ink);
         assert!(rt.find("ask-progress").is_some());
-        assert_ask_bar_edge(rt, rune::Color::TRANSPARENT, (2.0, 12.0), p);
+        assert_ask_bar_edge(rt, rune::Color::TRANSPARENT, 0.0, Some((2.0, 12.0)), p);
     });
 }
 
@@ -5219,7 +5135,7 @@ fn ask_bar_streaming_shows_answer_above_a_still_pill() {
             assert!(y + h <= pill[1]);
             assert_eq!(rt.presented("ask-pill").unwrap().0, pill);
             assert!(rt.find("ask-stop").is_some());
-            assert_ask_bar_edge(rt, rune::Color::TRANSPARENT, (2.0, 12.0), p);
+            assert_ask_bar_edge(rt, rune::Color::TRANSPARENT, 0.0, Some((2.0, 12.0)), p);
         },
     );
 }
@@ -5237,7 +5153,7 @@ fn ask_bar_done_has_no_disclaimer() {
         assert!(element(rt, "ask-send").inert);
         assert!(rt.find("ask-note").is_none());
         assert_rendered(rt, PARTIAL_ANSWER, true);
-        assert_ask_bar_edge(rt, rune::Color::TRANSPARENT, (2.0, 12.0), p);
+        assert_ask_bar_edge(rt, rune::Color::TRANSPARENT, 0.0, Some((2.0, 12.0)), p);
         rt.update(|s, _| s.clear_thread());
     });
 }
@@ -5262,7 +5178,7 @@ fn ask_bar_error_rings_the_pill_in_warn() {
         assert_eq!(banner.role, "alert");
         assert_eq!(banner.fill, p.warnbg);
         assert_ask_error_name(rt, message);
-        assert_ask_bar_edge(rt, p.warn, (12.0, 32.0), p);
+        assert_ask_bar_edge(rt, p.warn, 1.0, Some((2.0, 12.0)), p);
     });
 }
 
@@ -5558,7 +5474,10 @@ fn ask_focus_and_ask_menus_leave_page_paint_unchanged() {
 }
 
 fn is_ask_prompt_control(key: &str) -> bool {
-    matches!(key, "ask-prompt" | "ask-options") || key.starts_with("ask-quick-")
+    matches!(
+        key,
+        "ask-prompt" | "ask-chip-row" | "ask-more-prompts" | "ask-history"
+    ) || key.starts_with("ask-quick-")
 }
 
 #[test]
@@ -5584,25 +5503,25 @@ fn ask_rest_has_no_visible_or_accessible_prompts_on_every_page() {
                 .chain(ASK_PAGES.map(|(open, _, _)| open))
             {
                 let rt = ask_cell(size, dark, open);
-                let live = rt.state.on_live();
                 assert_eq!(rect_of(&rt, "ask-pill")[3], 48.0);
                 assert!(rt.find("ask-prompt").is_none());
-                for chip in rt.elements().into_iter().filter(|e| {
-                    e.key.as_deref().is_some_and(is_ask_prompt_control)
-                        && !(live && e.key.as_deref() == Some("ask-options"))
-                }) {
+                assert!(rt.find("ask-chip-row").is_none());
+                assert!(rt.find("ask-options").is_some());
+                assert!(rt.find("ask-scope").is_none());
+                for chip in rt
+                    .elements()
+                    .into_iter()
+                    .filter(|e| e.key.as_deref().is_some_and(is_ask_prompt_control))
+                {
                     assert!(
                         chip.inert && chip.opacity == 0.0 && chip.visible[2] == 0.0,
                         "{chip:?}"
                     );
                 }
                 for (_, node) in rt.accessibility_tree().nodes {
-                    assert!(
-                        !node.author_id().is_some_and(is_ask_prompt_control)
-                            || (live && node.author_id() == Some("ask-options"))
-                    );
+                    assert!(!node.author_id().is_some_and(is_ask_prompt_control));
                     assert!(!node.label().is_some_and(|label| {
-                        label.starts_with("Ask: ") || (label == "Ask options" && !live)
+                        label.starts_with("Ask: ") || label == "Ask options"
                     }));
                 }
             }
@@ -5713,13 +5632,8 @@ fn ask_on_every_page_shows_prompts_only_on_focus() {
         tap(&mut rt, "ask-input");
         poll_ask_bar(&mut rt);
         assert!(
-            key_count(&rt, "ask-quick-0") == 1 && rt.find("ask-prompt").is_none(),
+            rt.find("ask-quick-0").is_none() && rt.find("ask-prompt").is_none(),
             "{prompt}"
-        );
-        let label = format!("Ask: {prompt}");
-        assert_eq!(
-            element(&rt, "ask-quick-0").label.as_deref(),
-            Some(label.as_str())
         );
         // Page shortcuts (new, find, list moves and ticks) type into Ask instead.
         for key in ["n", "/", "j", "k", "x"] {
@@ -5735,10 +5649,7 @@ fn ask_on_every_page_shows_prompts_only_on_focus() {
         assert!(rt.state.finder.is_none());
         assert!(rt.state.tasks.panel.is_none());
         assert!(rt.find("ask-prompt").is_none(), "{prompt}");
-        assert!(
-            element(&rt, "ask-quick-0").inert && element(&rt, "ask-quick-0").opacity == 0.0,
-            "{prompt}"
-        );
+        assert!(rt.find("ask-quick-0").is_none(), "{prompt}");
     }
 }
 
@@ -8223,25 +8134,21 @@ fn live_resting_ask_bar_orders_controls_and_sizes_the_options_chip() {
         );
     }
     let chip = element(&rt, "ask-options");
-    assert_eq!((chip.rect[3], chip.radius), (32.0, 16.0));
     assert_eq!(
-        element(&rt, "ask-scope").text.as_deref(),
-        Some("This meeting")
+        (chip.rect[2], chip.rect[3], chip.radius),
+        (32.0, 32.0, 16.0)
     );
-    let (provider, scope, chevron) = (
-        rect_of(&rt, "ask-options-provider"),
-        rect_of(&rt, "ask-scope"),
-        rect_of(&rt, "ask-options-chevron"),
-    );
+    assert!(rt.find("ask-scope").is_none());
+    assert!(rt.find("ask-options-chevron").is_none());
+    let provider = rect_of(&rt, "ask-options-provider");
     assert_eq!(provider[2..], [14.0, 14.0]);
-    assert_eq!(chevron[2..], [11.0, 11.0]);
     let close = |actual: f32, want: f32| (actual - want).abs() <= 0.5;
-    assert!(close(provider[0] - chip.rect[0], 10.0), "left padding");
-    assert!(close(scope[0] - provider[0] - provider[2], 6.0), "mark gap");
-    assert!(close(chevron[0] - scope[0] - scope[2], 6.0), "label gap");
     assert!(
-        close(chip.rect[0] + chip.rect[2] - chevron[0] - chevron[2], 8.0),
-        "right padding"
+        close(
+            provider[0] + provider[2] / 2.0,
+            chip.rect[0] + chip.rect[2] / 2.0
+        ),
+        "provider mark centered horizontally"
     );
 }
 
@@ -9458,25 +9365,25 @@ fn live_ask_bar_floats_20px_above_the_pane_bottom_with_tight_edge_fade() {
             rt.find("live-ask-fade").is_none(),
             "{size:?} no full-width opaque blanket behind Ask"
         );
-        let pose = rt.presented_pose("ask-wrap").unwrap();
-        let expected_edge = crate::ui::kit::tokens::Elevation::edge_fade(p.bg);
+        let wrap_pose = rt.presented_pose("ask-wrap").unwrap();
+        assert!(
+            wrap_pose.shadows().is_empty(),
+            "{size:?} ask-wrap has no backdrop or edge fade"
+        );
+        let pill_pose = rt.presented_pose("ask-pill").unwrap();
         assert_eq!(
-            pose.shadows().len(),
-            2,
-            "{size:?} drop shadow + tight edge fade"
+            pill_pose.shadows().len(),
+            1,
+            "{size:?} single small drop shadow on pill"
         );
         assert_eq!(
             (
-                pose.shadows()[1].blur,
-                pose.shadows()[1].spread,
-                pose.shadows()[1].color,
+                pill_pose.shadows()[0].y,
+                pill_pose.shadows()[0].blur,
+                pill_pose.shadows()[0].color,
             ),
-            (
-                expected_edge.blur,
-                expected_edge.spread,
-                expected_edge.color,
-            ),
-            "{size:?} tight border edge fade"
+            (2.0, 12.0, p.shadow),
+            "{size:?} frame pill shadow"
         );
         focus_ask_card(&mut rt);
         settle_ask_bar(&mut rt);

@@ -3399,7 +3399,7 @@ mod tests {
         rt.key(rune::Key::Text(" ".into()).into());
         settle_transcript(&mut rt);
         assert!(rt.state.ask_settings.scope_open);
-        assert!(rt.find("ask-options-scope").is_some());
+        assert!(rt.find("ask-options-model").is_some());
         rt.update(|s, tx| s.toggle_ask_hidden(tx));
         settle_transcript(&mut rt);
         assert!(rt.find("ask-input").is_none());
