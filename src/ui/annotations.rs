@@ -53,6 +53,27 @@ const MARK_EDGE: Color = Color::WHITE;
 const MARK_BADGE_LARGE: f32 = 23.0;
 const MARK_BADGE_SMALL: f32 = 18.0;
 
+fn queue_place_jump(s: &mut State, target: String) {
+    s.annotations.jump_nonce += 1;
+    s.annotations.pending_jump = Some((s.annotations.jump_nonce, target));
+}
+
+fn jump_marker(nonce: u64, target: String) -> El {
+    el().key(format!("annotation-jump-{nonce}"))
+        .absolute(0.0, 0.0)
+        .on_mount(move |s: &mut State, tx: &mut rune::Tx| {
+            if s.annotations
+                .pending_jump
+                .as_ref()
+                .is_some_and(|(pending, _)| *pending == nonce)
+            {
+                s.annotations.pending_jump = None;
+                tx.scroll_to_instant("annotations-pane", 0.0, 0.0);
+                tx.scroll_key_to(target.clone(), 12.0);
+            }
+        })
+}
+
 #[derive(Default)]
 pub struct Annotations {
     pub(super) response_time: u64,
@@ -99,6 +120,8 @@ pub struct Annotations {
     copy_busy: Option<u64>,
     copy_ready: Option<(u64, Image)>,
     pending_step: Option<AnnotationRef>,
+    jump_nonce: u64,
+    pending_jump: Option<(u64, String)>,
 }
 impl Annotations {
     pub(super) fn with_view(mut self, view: usize) -> Self {
@@ -508,6 +531,14 @@ impl State {
             .iter()
             .position(|frame| frame.index == reference.keyframe_index)
             .unwrap_or(0);
+        if !self.annotations.filmstrip
+            && let Some(frame) = self.annotations.captures[index]
+                .data
+                .keyframes
+                .get(self.annotations.filmstrip_step)
+        {
+            queue_place_jump(self, format!("annotation-frame-{}", frame.index));
+        }
     }
 
     pub(super) fn annotation_capture_title(&self, capture_id: &str) -> Option<&str> {
@@ -1694,6 +1725,9 @@ pub fn pane(s: &State, k: &Kit, p: Palette, _narrow: bool, layer: &mut Vec<El>) 
                 .wrap(&s.annotations.status, p.soft)
                 .role("status"),
         );
+    }
+    if let Some((nonce, target)) = s.annotations.pending_jump.clone() {
+        content = content.child(jump_marker(nonce, target));
     }
     let viewport = super::ask::page_scroll(
         s,
@@ -2964,6 +2998,40 @@ mod tests {
         assert!(rt.elements().iter().any(|el| {
             el.text.as_deref() == Some("This capture is no longer on this computer.")
         }));
+    }
+
+    #[test]
+    fn picture_source_scrolls_to_its_step_in_blocks() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = step_action_state(root.path(), false);
+        s.annotations.selected = None;
+        let pane_width = COLUMN + 2.0 * SIDE_GUTTER;
+        s.app_w.set(pane_width + nav::width(&s));
+        let mut rt = rune::Runtime::with_text(
+            s,
+            |s, _| {
+                let p = theme::palette(false);
+                pane(s, &theme::kit(&p), p, false, &mut Vec::new())
+            },
+            (pane_width, 360.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.frame(0.0);
+        rt.update(|s, _| {
+            s.open_annotation_step(AnnotationRef {
+                capture_id: "synthetic".into(),
+                keyframe_index: 2,
+                mark_number: 0,
+            });
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.annotations.pending_jump.is_none());
+        assert!(rt.scroll_offset_f64("annotations-pane").unwrap().1 > 0.0);
+        let [_, pane_y, _, pane_h] = rt.presented("annotations-pane").unwrap().0;
+        let [_, frame_y, _, _] = rt.presented("annotation-frame-2").unwrap().0;
+        assert!(frame_y >= pane_y && frame_y < pane_y + pane_h);
     }
 
     #[test]
