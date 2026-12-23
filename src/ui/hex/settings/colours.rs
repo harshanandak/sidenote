@@ -4,7 +4,6 @@ use super::{
 };
 use crate::ui::cards::panel;
 use crate::ui::kit::{
-    chip::{ChipVariant, chip},
     switch::switch,
     tokens::{Size, Space},
 };
@@ -353,7 +352,14 @@ fn preview_card(p: Palette) -> El {
                 )))
                 .child(sample(switch(true, p).key("colours-preview-switch")))
                 .child(sample(
-                    chip("Current", ChipVariant::Quiet, p).key("colours-preview-tag"),
+                    row()
+                        .key("colours-preview-tag")
+                        .items_center()
+                        .px(Space::X7)
+                        .py(Space::X2)
+                        .radius(Space::X10)
+                        .fill(p.button_fill)
+                        .child(roles::SMALL.line("Current", p.button_ink)),
                 )),
         );
     col()

@@ -157,6 +157,12 @@ pub(super) fn sync_hsv(prev: Option<[f32; 3]>, rgb: [u8; 3]) -> [f32; 3] {
 }
 
 pub(super) fn current_hsv(s: &State, dark: bool, token: ColourToken) -> [f32; 3] {
+    let ui = &s.hex.shell.appearance;
+    if ui.picker_drag_origin.is_some()
+        && let Some(preview) = ui.picker_hsv
+    {
+        return preview;
+    }
     let rgb = appearance::current_token_rgb(s, dark, token);
     sync_hsv(s.hex.shell.appearance.picker_hsv, rgb)
 }
@@ -183,6 +189,14 @@ fn set_preview_hsv(s: &mut State, hsv: [f32; 3]) {
     ui.picker_hsv = Some(hsv);
     ui.token_input = TextEdit::new(&hex);
     ui.token_error = false;
+}
+
+fn save_hsv(s: &mut State, dark: bool, token: ColourToken, hsv: [f32; 3]) {
+    set_preview_hsv(s, hsv);
+    let rgb = hsv_to_rgb(hsv);
+    if rgb != appearance::current_token_rgb(s, dark, token) {
+        appearance::set_token_colour(s, dark, token, rgb);
+    }
 }
 
 fn handle_sv_drag(s: &mut State, dark: bool, token: ColourToken, d: &Drag) {
@@ -236,8 +250,7 @@ fn finish_or_preview_drag(
                 ui.token_error = false;
                 return;
             }
-            set_preview_hsv(s, next);
-            appearance::set_token_colour(s, dark, token, hsv_to_rgb(next));
+            save_hsv(s, dark, token, next);
         }
     }
 }
@@ -254,12 +267,12 @@ fn step_sv(s: &mut State, dark: bool, token: ColourToken, key: &Key, shift: bool
         Key::Up => v_pct = (v_pct + step).clamp(0, 100),
         _ => return false,
     }
-    let next = [hsv[0], s_pct as f32 / 100.0, v_pct as f32 / 100.0];
-    if next[1] == hsv[1] && next[2] == hsv[2] {
-        return true;
-    }
-    set_preview_hsv(s, next);
-    appearance::set_token_colour(s, dark, token, hsv_to_rgb(next));
+    save_hsv(
+        s,
+        dark,
+        token,
+        [hsv[0], s_pct as f32 / 100.0, v_pct as f32 / 100.0],
+    );
     true
 }
 
@@ -276,9 +289,7 @@ fn step_hue(s: &mut State, dark: bool, token: ColourToken, key: &Key, shift: boo
     if next_deg == cur {
         return true;
     }
-    let next = [next_deg as f32, hsv[1], hsv[2]];
-    set_preview_hsv(s, next);
-    appearance::set_token_colour(s, dark, token, hsv_to_rgb(next));
+    save_hsv(s, dark, token, [next_deg as f32, hsv[1], hsv[2]]);
     true
 }
 
@@ -478,6 +489,16 @@ mod tests {
 
         rt.pointer_move(sv[0] + sv[2] * 0.8, sv[1] + sv[3] * 0.3);
         rt.frame(0.0);
+        let shown = current_hsv(&rt.state, false, token);
+        assert!((shown[1] - 0.8).abs() < 0.02 && (shown[2] - 0.7).abs() < 0.02);
+        let knob = rt
+            .elements()
+            .into_iter()
+            .find(|item| item.key.as_deref() == Some("colour-picker-sv-handle"))
+            .unwrap()
+            .rect;
+        assert!((knob[0] + HANDLE_HALF - (sv[0] + sv[2] * 0.8)).abs() < 2.0);
+        assert!((knob[1] + HANDLE_HALF - (sv[1] + sv[3] * 0.3)).abs() < 2.0);
         assert_eq!(
             appearance::current_token_rgb(&rt.state, false, token),
             initial
@@ -517,12 +538,25 @@ mod tests {
     }
 
     #[test]
+    fn a_change_that_keeps_the_colour_saves_nothing() {
+        let (_dir, mut s) = test_state();
+        let token = ColourToken::ButtonInk;
+        let saved = appearance::current_token_rgb(&s, false, token);
+        assert!(saved[0] == saved[1] && saved[1] == saved[2]);
+        assert!(step_hue(&mut s, false, token, &Key::Right, true));
+        assert_eq!(s.hex.shell.appearance.picker_hsv.unwrap()[0], 10.0);
+        assert_eq!(current_hsv(&s, false, token)[0], 10.0);
+        assert!(!appearance::my_theme_active(&s, false));
+        assert!(!appearance::undo(&mut s));
+    }
+
+    #[test]
     fn arrow_keys_step_by_one_and_ten_and_stop_at_limits() {
         let (_dir, mut s) = test_state();
         let token = ColourToken::Accent;
         s.hex.shell.appearance.selected_token = Some(token);
         s.hex.shell.appearance.editing_dark = Some(false);
-        s.hex.shell.appearance.picker_hsv = Some([120.0, 0.99, 0.01]);
+        save_hsv(&mut s, false, token, [120.0, 0.99, 0.01]);
 
         let right = KeyEvent {
             key: Key::Right,
@@ -542,7 +576,7 @@ mod tests {
         assert!(step_sv(&mut s, false, token, &down.key, false));
         assert_eq!(s.hex.shell.appearance.picker_hsv.unwrap()[2], 0.0);
 
-        s.hex.shell.appearance.picker_hsv = Some([355.0, 0.5, 0.5]);
+        save_hsv(&mut s, false, token, [355.0, 0.5, 0.5]);
         assert!(step_hue(&mut s, false, token, &Key::Right, true));
         assert_eq!(s.hex.shell.appearance.picker_hsv.unwrap()[0], MAX_HUE_DEG);
         assert!(step_hue(&mut s, false, token, &Key::Left, true));
