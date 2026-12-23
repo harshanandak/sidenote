@@ -1464,6 +1464,7 @@ fn start_worker(
         let mut first_iteration = true;
         let mut ready_now = true;
         let mut not_ready_at = start;
+        let mut company_migration = false;
         loop {
             let wake_at = if first_iteration {
                 Some(Instant::now())
@@ -1496,7 +1497,6 @@ fn start_worker(
             };
             first_iteration = false;
             let mut requested = false;
-            let mut company_migration = false;
             let mut watcher_failed = false;
             let mut partial_triggered = false;
             let mut capture_roots_update = None;
@@ -1616,7 +1616,7 @@ fn start_worker(
                 continue;
             }
             let options = *worker_options.lock().unwrap();
-            if company_migration && options.people {
+            if std::mem::take(&mut company_migration) && options.people {
                 migrate_company_read(&roots.state);
             }
             let generation = core::mutation_generation();
@@ -2012,6 +2012,84 @@ mod worker_tests {
             );
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn paused_worker_keeps_company_read_migration_pending() {
+        let temp = tempfile::tempdir().unwrap();
+        let roots = roots(temp.path());
+        std::fs::write(roots.state.join("local/ui.json"), "{}").unwrap();
+        std::fs::write(
+            roots.state.join("people.json"),
+            r#"{"people":[{"name":"Tamsin Vale","company":"Cedar"}]}"#,
+        )
+        .unwrap();
+        let people_options = Options {
+            people: true,
+            ..options()
+        };
+        let paused = Arc::new(AtomicBool::new(true));
+        let ready_calls = Arc::new(AtomicU64::new(0));
+        let worker_paused = paused.clone();
+        let worker_ready_calls = ready_calls.clone();
+        let scoped_roots = roots.clone();
+        let handle = start_worker(
+            Arc::new(|| {}),
+            people_options,
+            move || {
+                worker_ready_calls.fetch_add(1, Ordering::AcqRel);
+                !worker_paused.load(Ordering::Acquire)
+            },
+            roots.clone(),
+            WatcherSource::External,
+            move || {
+                core::set_test_scoped_paths((
+                    Some(scoped_roots.state.clone()),
+                    Some(scoped_roots.meetings.clone()),
+                    Some(scoped_roots.peers.clone()),
+                ));
+            },
+        );
+        assert!(
+            !core::companies::Companies::load(&roots.state)
+                .unwrap()
+                .catalog
+                .migrated
+        );
+
+        handle.request_company_read(people_options, true);
+        for ready_count in 1..=2 {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while ready_calls.load(Ordering::Acquire) < ready_count {
+                assert!(
+                    Instant::now() < deadline,
+                    "paused worker pass {ready_count} did not run"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if ready_count == 1 {
+                handle.request(people_options);
+            }
+        }
+        paused.store(false, Ordering::Release);
+        handle.request(people_options);
+
+        wait_for_completed_scans(&handle, 1, Duration::from_secs(5));
+        let result = handle.take().expect("migration scan was not published");
+        let data = result.data.expect("migration scan had no data");
+        assert!(
+            data.companies
+                .as_ref()
+                .expect("migration scan had no companies")
+                .catalog
+                .migrated
+        );
+        assert!(
+            core::companies::Companies::load(&roots.state)
+                .unwrap()
+                .catalog
+                .migrated
+        );
     }
 
     #[test]
