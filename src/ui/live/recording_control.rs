@@ -2471,6 +2471,7 @@ mod tests {
 
     #[test]
     fn refused_generate_stays_beside_the_meeting_status() {
+        let _scoped = crate::test_paths::scoped();
         let mut rt = render_live_scene("paused");
         let p = theme::palette(Env::default().system_dark);
         assert_eq!(

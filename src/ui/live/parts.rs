@@ -1658,7 +1658,7 @@ fn switching_meetings_keeps_the_pending_summary_install_blocker() {
 
 #[test]
 fn entering_making_restamps_stopped_so_the_summary_is_not_immediately_slow() {
-    crate::test_paths::isolate();
+    let _scoped = crate::test_paths::scoped();
     let root = core::state_dir();
     let hex = core::meetings_dir();
     for id in ["100-1", "101-1"] {
