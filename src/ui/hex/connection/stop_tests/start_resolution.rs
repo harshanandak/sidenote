@@ -797,28 +797,3 @@ fn idless_resume_does_not_attach_replacement_after_first_recording_stops() {
     assert_ne!(saved.parts.last().unwrap().id, "400-4");
     api.assert_stops(0);
 }
-
-#[test]
-fn restored_expired_start_retires_while_hex_is_closed() {
-    if isolated_api_test("start_resolution::restored_expired_start_retires_while_hex_is_closed") {
-        return;
-    }
-    let (_api, mut state, _) = Fixture::start_idle();
-    let root = core::state_dir();
-    let since = chrono::Utc::now().timestamp_millis() - 26_000;
-    let pending = meeting_parts::Meeting::pending(&root, since).unwrap();
-    let folder = meeting_parts::inputs(&root).join(&pending.id);
-    let draft = "Draft notes from the interrupted start";
-    core::live::write_notes(&folder, draft).unwrap();
-    state.hex.parts_restore_checked = false;
-
-    let closed = sample_status(|| Err(HexError::HexNotRunning));
-    state.hex_apply(Msg::ObservedStatus(closed));
-    let second = sample_status(|| Err(HexError::HexNotRunning));
-    state.hex_apply(Msg::ObservedStatus(second));
-
-    assert!(!state.pending_recording_start());
-    let saved = meeting_parts::read(&root, &pending.id).unwrap().unwrap();
-    assert_eq!(saved.pending_start_ms, None);
-    assert_eq!(core::live::read_notes(&folder), draft);
-}

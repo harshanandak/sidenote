@@ -976,7 +976,7 @@ impl State {
 
     pub fn hex_apply(&mut self, msg: Msg) {
         match msg {
-            Msg::RecordDispatchFailed(command) => self.hex_record_dispatch_failed(command),
+            Msg::RecordDispatchFailed(command) => self.hex_record_dispatch_failed(command, true),
             Msg::Meetings(result) => {
                 self.hex.busy_keys.remove("meetings.enabled");
                 match result {
@@ -1172,14 +1172,15 @@ impl State {
                     }
                 }
                 let result = match outcome {
-                    StartOutcome::Accepted
-                    | StartOutcome::AcceptedConfirmed(_)
-                    | StartOutcome::Unchanged => {
+                    StartOutcome::Accepted | StartOutcome::AcceptedConfirmed(_) => {
                         if let Some(start) = &mut self.hex.start_observation {
-                            start.resolved =
-                                Some((Instant::now(), matches!(outcome, StartOutcome::Unchanged)));
+                            start.resolved = Some((Instant::now(), false));
                         }
                         Ok(())
+                    }
+                    StartOutcome::Unchanged => {
+                        self.hex_retire_start(START_NOT_CONFIRMED);
+                        return;
                     }
                     StartOutcome::Failed {
                         kind:
@@ -1877,7 +1878,7 @@ impl State {
         if submit(self) {
             return true;
         }
-        self.hex_record_dispatch_failed(command);
+        self.hex_record_dispatch_failed(command, false);
         false
     }
 
@@ -2005,7 +2006,7 @@ impl State {
         self.hex.error = Some(message);
     }
 
-    fn hex_record_dispatch_failed(&mut self, command: RecordCommand) {
+    fn hex_record_dispatch_failed(&mut self, command: RecordCommand, may_have_started: bool) {
         let native_confirmed = self.native_confirmed_recording();
         if !self.native_recording_active() {
             self.release_native_recorder();
@@ -2019,7 +2020,7 @@ impl State {
             }
             if !command.retired && command.recording == self.live.as_ref().map(|l| l.recording_id) {
                 let message = "Could not start the built-in recording command.";
-                if self.hex_confirmed_recording() || native_confirmed {
+                if may_have_started && (self.hex_confirmed_recording() || native_confirmed) {
                     self.hex.error = Some(message);
                 } else {
                     self.hex_retire_start(message);
