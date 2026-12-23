@@ -465,9 +465,7 @@ fn stop_and_error_envelopes_preserve_recovery_and_protocol_gate() {
     for _ in &ambiguous_stop_replies {
         expected.extend(["meeting-stop", "status"]);
     }
-    for _ in &v6_stop_refusals {
-        expected.push("meeting-stop");
-    }
+    expected.extend(std::iter::repeat_n("meeting-stop", v6_stop_refusals.len()));
     for _ in &legacy_ambiguous_replies {
         expected.extend(["status", "meeting-stop", "status"]);
     }
