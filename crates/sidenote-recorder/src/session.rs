@@ -4766,8 +4766,9 @@ mod tests {
         let texts: Vec<&str> = entries.iter().map(|entry| entry.text.as_str()).collect();
         assert_eq!(
             texts,
-            ["recovered gap and next.", "solo 3", "solo 4"],
-            "an empty speech chunk must be re-decoded once with its neighbour: {transcript}"
+            ["recovered gap and next. solo 3 solo 4"],
+            "finishing joins same-speaker lines, and the empty speech chunk must be \
+             re-decoded once with its neighbour: {transcript}"
         );
         assert!(
             max_samples.load(Ordering::SeqCst) < full_len,
