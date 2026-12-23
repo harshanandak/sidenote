@@ -239,7 +239,9 @@ fn generate_inner(
             base_override: None,
         };
         // Release the meeting write claim during the helper call so Delete is never blocked.
-        let visibility = *core::meeting_delete::read_visibility();
+        let transactions = core::meeting_delete::Storage::new(meetings, root)
+            .and_then(|s| s.transactions())
+            .ok();
         drop(claim.take());
         let answer = call.ladder(run, Agent::Notes, &material, |raw| {
             schema::parse(raw, id, date, &transcript, &teams)
@@ -247,7 +249,11 @@ fn generate_inner(
         let Ok(Some(reclaimed)) = core::meeting_delete::claim_write(root, id) else {
             return Ok(Outcome::Skipped);
         };
-        let unchanged = *core::meeting_delete::read_visibility() == visibility
+        let unchanged = transactions.is_some()
+            && core::meeting_delete::Storage::new(meetings, root)
+                .and_then(|s| s.transactions())
+                .ok()
+                == transactions
             && store_io::reject_reparse(&folder).is_ok()
             && folder.is_dir()
             && !folder.join("english-summary.json").is_file()
@@ -494,7 +500,12 @@ mod draft_claim_tests {
                 .join(format!("local/draft-outcomes/{ID}.json"))
                 .exists()
         );
-        assert!(!meetings.join(ID).exists());
+        assert!(!root.join("local/draft-outcomes").exists());
+        assert!(
+            core::meeting_delete::suppressed_ids(&root)
+                .unwrap()
+                .contains(ID)
+        );
     }
 
     #[test]
