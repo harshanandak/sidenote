@@ -1138,6 +1138,17 @@ fn slash_menu_first_vs_later_filter_escape_backspace_enter_and_no_match() {
     isolated_process::acknowledge_pass();
 }
 
+fn write_at_scope_meeting(id: &str) {
+    crate::test_paths::isolate();
+    let meeting = sidenote::core::meetings_dir().join(id);
+    std::fs::create_dir_all(&meeting).unwrap();
+    std::fs::write(
+        meeting.join("english-summary.json"),
+        br#"{"title":"Synthetic at scope","context":["Synthetic summary"]}"#,
+    )
+    .unwrap();
+}
+
 fn seed_scope_catalog(state: &mut State) {
     use meetings_domain::{PERSONAL_WORKSPACE_ID, entity::Register};
     use sidenote::core::{
