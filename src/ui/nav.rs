@@ -180,7 +180,7 @@ fn sidebar_wheel(s: &mut State, ev: WheelEvent, tx: &mut rune::Tx) -> bool {
 }
 
 /// What the home list shows.
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Filter {
     #[default]
     All,
@@ -307,6 +307,12 @@ impl State {
         self.meetings_view = super::list::MeetingsView::All;
         self.meetings_facet = super::list::MeetingsFacet::Any;
         self.set_filter(Filter::All);
+        self.discover_capture_roots();
+    }
+
+    pub(super) fn show_all_notes(&mut self) {
+        self.notes_filter.clear();
+        self.go_meetings();
     }
 
     /// Open: the full sidebar beside the page, or in a narrow window the drawer over it.

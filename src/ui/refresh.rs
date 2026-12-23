@@ -10,7 +10,7 @@ use sidenote::{
     desktop::startup,
 };
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -417,8 +417,9 @@ impl RetainedNoteSources {
         meetings: &[Meeting],
         incoming: NoteCatalogRead,
     ) -> core::note_catalog::Catalog {
+        let captures_unavailable = incoming.capture_errors || !incoming.unreadable_roots.is_empty();
         let mut next_captures = incoming.captures;
-        if incoming.capture_errors || !incoming.unreadable_roots.is_empty() {
+        if captures_unavailable {
             for prev in &self.captures {
                 let in_unreadable_root = incoming
                     .unreadable_roots
@@ -445,7 +446,43 @@ impl RetainedNoteSources {
         };
         let mut catalog = core::note_catalog::catalog(meetings, &self.captures, Ok(notebooks));
         catalog.notebooks_unavailable = notebooks_unavailable;
+        catalog.captures_unavailable = captures_unavailable;
         catalog
+    }
+
+    pub(super) fn capture(&self, catalog_id: &str) -> Option<&core::annotations::Capture> {
+        matches!(
+            core::note_catalog::parse(catalog_id),
+            Some(
+                core::note_catalog::NoteRef::Capture(_)
+                    | core::note_catalog::NoteRef::CapturePath(_)
+            )
+        )
+        .then(|| {
+            self.captures
+                .iter()
+                .find(|c| core::note_catalog::capture_id(c) == catalog_id)
+        })
+        .flatten()
+    }
+
+    pub(super) fn captures(&self) -> &[core::annotations::Capture] {
+        &self.captures
+    }
+
+    #[cfg(test)]
+    pub(super) fn notebook(&self, raw_id: &str) -> Option<&core::annotations::notebook::Notebook> {
+        self.notebooks.iter().find(|b| b.id == raw_id)
+    }
+
+    #[cfg(test)]
+    pub(super) fn seed(
+        &mut self,
+        captures: Vec<core::annotations::Capture>,
+        notebooks: Vec<core::annotations::notebook::Notebook>,
+    ) {
+        self.captures = captures;
+        self.notebooks = notebooks;
     }
 }
 
@@ -471,6 +508,26 @@ fn read_note_catalog_sources(state: &Path, capture_roots: &[PathBuf]) -> NoteCat
         notebooks,
     }
 }
+fn normalized_capture_roots(roots: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut seen = BTreeSet::new();
+    roots
+        .into_iter()
+        .filter(|root| seen.insert((*root).clone()))
+        .collect()
+}
+
+fn same_capture_roots(a: &[PathBuf], b: &[PathBuf]) -> bool {
+    a.iter().collect::<BTreeSet<_>>() == b.iter().collect()
+}
+
+pub(super) fn capture_roots_change(
+    current: &[PathBuf],
+    reported: Vec<PathBuf>,
+) -> Option<Vec<PathBuf>> {
+    let reported = normalized_capture_roots(reported);
+    (!same_capture_roots(current, &reported)).then_some(reported)
+}
+
 fn loaded<T>(result: std::io::Result<T>) -> Option<T> {
     result
         .inspect_err(|e| {
@@ -480,6 +537,10 @@ fn loaded<T>(result: std::io::Result<T>) -> Option<T> {
 }
 impl Data {
     pub(super) fn read(options: Options) -> Self {
+        Self::read_in(options, &core::annotations::annotation_roots())
+    }
+
+    fn read_in(options: Options, capture_roots: &[PathBuf]) -> Self {
         let scope = core::file_reads::Scope::begin();
         let device = core::DeviceSettings::load();
         let shared = device.as_ref().ok().and_then(|d| {
@@ -498,10 +559,7 @@ impl Data {
         });
         let device_error = device.is_err();
         let (meetings, mut errors) = core::scan();
-        let note_catalog_read = Some(read_note_catalog_sources(
-            &core::state_dir(),
-            &core::annotations::annotation_roots(),
-        ));
+        let note_catalog_read = Some(read_note_catalog_sources(&core::state_dir(), capture_roots));
         let short_recordings = loaded(core::recording_guard::short_recordings(
             &core::state_dir(),
             &core::meetings_dir(),
@@ -925,6 +983,10 @@ impl Handle {
         }
     }
 
+    pub(super) fn update_capture_roots(&self, roots: Vec<PathBuf>) {
+        let _ = self.tx.send(Trigger::CaptureRoots(roots));
+    }
+
     #[cfg(any(test, all(windows, feature = "idle-cpu-proof")))]
     pub(super) fn unchanged_snapshot_ready(&self) -> bool {
         self.slot
@@ -1083,8 +1145,8 @@ impl Retry {
     }
 }
 static PANICS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-fn read_caught(options: Options) -> (Data, bool) {
-    read_caught_with(|| Data::read(options))
+fn read_caught(options: Options, capture_roots: &[PathBuf]) -> (Data, bool) {
+    read_caught_with(|| Data::read_in(options, capture_roots))
 }
 fn read_caught_with(read: impl FnOnce() -> Data + std::panic::UnwindSafe) -> (Data, bool) {
     let companies_read_seq = core::orgs::next_read_seq();
@@ -1124,6 +1186,7 @@ enum Trigger {
     Watch,
     WatchFailed,
     Partial,
+    CaptureRoots(Vec<PathBuf>),
 }
 
 #[derive(Clone, Copy)]
@@ -1355,6 +1418,7 @@ fn start_worker(
     let watched = Arc::new(Mutex::new(Watched::default()));
     let worker_watched = watched.clone();
     std::thread::spawn(move || {
+        let mut roots = roots;
         recover();
         let reclaim = reclaimer(drop).ok();
         let (mut active_watch, mut watcher_active) =
@@ -1407,17 +1471,41 @@ fn start_worker(
             let mut requested = false;
             let mut watcher_failed = false;
             let mut partial_triggered = false;
+            let mut capture_roots_update = None;
             for trigger in first.into_iter().chain(rx.try_iter()) {
                 match trigger {
                     Trigger::Request => requested = true,
                     Trigger::Watch => {}
                     Trigger::WatchFailed => watcher_failed = true,
                     Trigger::Partial => partial_triggered = true,
+                    Trigger::CaptureRoots(updated) => capture_roots_update = Some(updated),
                 }
             }
             let now = Instant::now();
+            let roots_changed = if let Some(reported) = capture_roots_update
+                .and_then(|reported| capture_roots_change(&roots.captures, reported))
+            {
+                roots.captures = reported;
+                drop(active_watch.take());
+                let (watch, active) =
+                    start_watch(watcher_source, &roots, &worker_scheduled, &tx_weak);
+                active_watch = watch;
+                watcher_active = active;
+                #[cfg(all(test, target_os = "linux"))]
+                worker_watcher_active.store(active, Ordering::Release);
+                watcher_failed = !active;
+                worker_dirty.store(true, Ordering::Release);
+                worker_scheduled
+                    .lock()
+                    .unwrap()
+                    .event(now, Hint::Root(roots.state.clone()));
+                true
+            } else {
+                false
+            };
             let mut failed_now = watcher_failed;
-            if !failed_now
+            if !roots_changed
+                && !failed_now
                 && let Some((watcher, registry)) = active_watch.as_mut()
                 && registry.sync(watcher, &roots).is_err()
             {
@@ -1523,7 +1611,7 @@ fn start_worker(
             let mut scan_failure = None;
             let data = if refresh_needed(force, changed, &retry) {
                 startup::observe(startup::REFRESH_READ_BEGIN, Instant::now());
-                let (mut data, panicked) = read_caught(options);
+                let (mut data, panicked) = read_caught(options, &roots.captures);
                 startup::observe_meetings(
                     startup::REFRESH_READ_END,
                     Instant::now(),
@@ -1807,6 +1895,27 @@ mod worker_tests {
             );
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn capture_parent_hint_scans_background_without_meetings() {
+        let roots = watch::Roots {
+            state: PathBuf::from("/state"),
+            meetings: PathBuf::from("/meetings"),
+            peers: PathBuf::from("/peers"),
+            captures: vec![PathBuf::from("/capture-parent/captures")],
+        };
+        let root = match watch::event_hint(Path::new("/capture-parent"), &roots) {
+            Some(Hint::Root(root)) => root,
+            _ => panic!("capture parent did not produce a scoped hint"),
+        };
+        let dirty = DirtyRoots::Roots(BTreeSet::from([root]));
+        assert_eq!(dirty_scope(&dirty, &roots), (false, true));
+        assert!(matches!(
+            watch::event_hint(Path::new("/meetings/1/manifest.json"), &roots),
+            Some(Hint::AllRoots)
+        ));
+        assert_eq!(dirty_scope(&DirtyRoots::All, &roots), (true, true));
     }
 
     #[test]
@@ -2135,6 +2244,174 @@ mod note_catalog_tests {
         book.id = id.into();
         fs::write(&path, serde_json::to_vec(&book).unwrap()).unwrap();
         path
+    }
+
+    fn worker_roots(base: &Path, captures: Vec<PathBuf>) -> watch::Roots {
+        let roots = watch::Roots {
+            state: base.join("state"),
+            meetings: base.join("meetings"),
+            peers: base.join("peers"),
+            captures,
+        };
+        for path in [
+            roots.state.join("local/meeting-inputs"),
+            roots.meetings.clone(),
+            roots.peers.clone(),
+        ] {
+            fs::create_dir_all(path).unwrap();
+        }
+        roots
+    }
+
+    fn worker_options() -> Options {
+        Options {
+            check_date: None,
+            people: false,
+            memory: false,
+            check: false,
+            relay_enabled: false,
+        }
+    }
+
+    fn wait_for_completed_scans(handle: &Handle, count: u64) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while handle.completed_scans() < count {
+            assert!(
+                Instant::now() < deadline,
+                "completed scan count did not reach {count}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn repeated_capture_root_does_not_duplicate_rows_or_schedule_a_reload() {
+        let first = PathBuf::from("first-captures");
+        let second = PathBuf::from("second-captures");
+        let normalized =
+            normalized_capture_roots(vec![first.clone(), first.clone(), second.clone()]);
+        assert_eq!(normalized, vec![first.clone(), second.clone()]);
+        assert_eq!(
+            capture_roots_change(
+                std::slice::from_ref(&first),
+                vec![first.clone(), first.clone()]
+            ),
+            None
+        );
+        assert_eq!(
+            capture_roots_change(
+                &[first.clone(), second.clone()],
+                vec![second.clone(), first.clone()]
+            ),
+            None
+        );
+        assert_eq!(
+            capture_roots_change(&[], vec![first.clone(), first.clone()]),
+            Some(vec![first.clone()])
+        );
+
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let captures = temp.path().join("captures");
+        fs::create_dir_all(&state).unwrap();
+        fs::create_dir_all(&captures).unwrap();
+        write_capture(&captures, "Once", "cap-once", 1_000);
+        let mut sources = RetainedNoteSources::default();
+        let catalog = sources.build(
+            &[],
+            read_note_catalog_sources(&state, &[captures.clone(), captures]),
+        );
+        assert_eq!(catalog.rows.len(), 1);
+        assert_eq!(catalog.annotations, 1);
+    }
+
+    #[test]
+    fn engine_reported_capture_root_loads_in_the_combined_list() {
+        let temp = tempfile::tempdir().unwrap();
+        let missing = temp.path().join("missing-captures");
+        let roots = worker_roots(temp.path(), vec![missing]);
+        let reported = temp.path().join("engine-reported");
+        write_capture(&reported, "Engine", "cap-engine", 1_000);
+        let handle = start_worker(
+            Arc::new(|| {}),
+            worker_options(),
+            || true,
+            roots,
+            WatcherSource::External,
+            || {},
+        );
+        wait_for_completed_scans(&handle, 1);
+        assert!(handle.take().is_some());
+
+        let completed = handle.completed_scans();
+        handle.update_capture_roots(vec![reported.clone()]);
+        wait_for_completed_scans(&handle, completed + 1);
+        let result = handle.take().expect("updated scan was not published");
+        let data = result.data.expect("updated scan did not reload data");
+        let read = data
+            .note_catalog_read
+            .expect("updated scan did not read note sources");
+        let mut sources = RetainedNoteSources::default();
+        let catalog = sources.build(&data.meetings, read);
+        assert!(
+            catalog
+                .rows
+                .iter()
+                .any(|row| row.id == "capture:cap-engine")
+        );
+
+        let completed = handle.completed_scans();
+        handle.update_capture_roots(vec![reported.clone(), reported]);
+        handle.request(worker_options());
+        wait_for_completed_scans(&handle, completed + 1);
+        let unchanged = handle.take().expect("unchanged request was not published");
+        assert!(unchanged.data.is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reported_capture_folder_created_afterwards_is_picked_up() {
+        let temp = tempfile::tempdir().unwrap();
+        let missing = temp.path().join("missing-captures");
+        let roots = worker_roots(temp.path(), vec![missing]);
+        let reported = temp.path().join("reported-captures");
+        let handle = start_worker(
+            Arc::new(|| {}),
+            worker_options(),
+            || true,
+            roots,
+            WatcherSource::Native,
+            || {},
+        );
+        wait_for_completed_scans(&handle, 1);
+        assert!(handle.take().is_some());
+
+        let completed = handle.completed_scans();
+        handle.update_capture_roots(vec![reported.clone()]);
+        wait_for_completed_scans(&handle, completed + 1);
+        assert!(handle.take().is_some());
+
+        let completed = handle.completed_scans();
+        write_capture(&reported, "Created", "cap-created", 1_000);
+        wait_for_completed_scans(&handle, completed + 1);
+        let result = handle
+            .take()
+            .expect("created capture scan was not published");
+        let data = result
+            .data
+            .expect("created capture scan did not reload data");
+        let read = data
+            .note_catalog_read
+            .expect("created capture scan did not read note sources");
+        let mut sources = RetainedNoteSources::default();
+        let catalog = sources.build(&data.meetings, read);
+        assert!(
+            catalog
+                .rows
+                .iter()
+                .any(|row| row.id == "capture:cap-created")
+        );
+        assert!(handle.watcher_active());
     }
 
     #[test]

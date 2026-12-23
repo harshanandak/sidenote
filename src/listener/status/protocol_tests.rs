@@ -17,12 +17,11 @@ fn ui_and_listener_status_require_protocol_6() {
     const CHILD: &str = "SIDENOTE_HEX_PROTOCOL_TEST";
     if std::env::var_os(CHILD).is_none() {
         let root = tempfile::tempdir().unwrap();
+        let thread = std::thread::current();
+        let test = thread.name().unwrap();
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
-            .args([
-                "--exact",
-                "listener::status::protocol_tests::ui_and_listener_status_require_protocol_6",
-            ])
+            .args(["--exact", test])
             .env(CHILD, "1")
             .env("SIDENOTE_DATA_DIR", root.path());
         #[cfg(windows)]
