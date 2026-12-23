@@ -50,6 +50,32 @@ fn strict_entry<T: DeserializeOwned>(
     serde_json::from_value(value).map_err(|error| error.to_string())
 }
 
+const REMOVED_MARKER: &str = "removed";
+
+fn is_removed_marker(value: &serde_json::Value) -> bool {
+    value.as_object().is_some_and(|obj| {
+        obj.len() == 1 && obj.get(REMOVED_MARKER) == Some(&serde_json::json!(true))
+    })
+}
+
+fn serialize_entries<T: Serialize, S>(
+    map: &BTreeMap<String, Option<T>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    use serde::ser::SerializeMap;
+    let mut out = serializer.serialize_map(Some(map.len()))?;
+    for (key, value) in map {
+        match value {
+            Some(entry) => out.serialize_entry(key, entry)?,
+            None => out.serialize_entry(key, &serde_json::json!({ REMOVED_MARKER: true }))?,
+        }
+    }
+    out.end()
+}
+
 fn strict_links<'de, D>(deserializer: D) -> Result<BTreeMap<String, Option<PersonLink>>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -61,7 +87,7 @@ where
             if person.is_empty() {
                 return Err(serde::de::Error::custom("empty person key"));
             }
-            if value.is_null() {
+            if is_removed_marker(&value) {
                 return Ok((person, None));
             }
             let link =
@@ -83,7 +109,7 @@ where
             if id.is_empty() {
                 return Err(serde::de::Error::custom("empty company key"));
             }
-            if value.is_null() {
+            if is_removed_marker(&value) {
                 return Ok((id, None));
             }
             let company =
@@ -124,17 +150,67 @@ pub struct Undo {
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Companies {
-    pub catalog: Catalog,
-    pub undo: Option<Undo>,
-    #[serde(default, deserialize_with = "strict_links")]
+struct Wire {
+    catalog: Catalog,
+    undo: Option<Undo>,
+    #[serde(
+        default,
+        serialize_with = "serialize_entries",
+        deserialize_with = "strict_links"
+    )]
     links: BTreeMap<String, Option<PersonLink>>,
-    #[serde(default, deserialize_with = "strict_companies")]
+    #[serde(
+        default,
+        serialize_with = "serialize_entries",
+        deserialize_with = "strict_companies"
+    )]
     companies: BTreeMap<String, Option<Company>>,
     #[serde(default, deserialize_with = "strict_merges")]
     merges: BTreeMap<String, String>,
-    #[serde(skip)]
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Wire", into = "Wire")]
+pub struct Companies {
+    pub catalog: Catalog,
+    pub undo: Option<Undo>,
+    links: BTreeMap<String, Option<PersonLink>>,
+    companies: BTreeMap<String, Option<Company>>,
+    merges: BTreeMap<String, String>,
+    base: Catalog,
     pub degraded: bool,
+}
+
+impl From<Wire> for Companies {
+    fn from(wire: Wire) -> Self {
+        let mut data = Self {
+            catalog: wire.catalog,
+            undo: wire.undo,
+            links: wire.links,
+            companies: wire.companies,
+            merges: wire.merges,
+            base: Catalog::default(),
+            degraded: false,
+        };
+        data.overlay_entries();
+        data.resolve_merged_links();
+        data.base = data.catalog.clone();
+        data
+    }
+}
+
+impl From<Companies> for Wire {
+    fn from(mut data: Companies) -> Self {
+        let base = std::mem::take(&mut data.base);
+        data.sync_changed_entries(&base);
+        Self {
+            catalog: data.catalog,
+            undo: data.undo,
+            links: data.links,
+            companies: data.companies,
+            merges: data.merges,
+        }
+    }
 }
 #[derive(Clone, Debug, Default)]
 pub enum LinkIntent {
@@ -228,8 +304,6 @@ impl Companies {
     }
     pub fn load(root: &Path) -> io::Result<Self> {
         let (mut data, degraded) = sync_state::load_report::<Self>(root, STORE)?;
-        data.overlay_entries();
-        data.resolve_merged_links();
         data.degraded = degraded;
         Ok(data)
     }
@@ -489,12 +563,7 @@ impl Companies {
                         "Unreadable synced state; repair journals first",
                     ));
                 }
-                file.overlay_entries();
-                file.resolve_merged_links();
-                let before = file.catalog.clone();
-                change(file)?;
-                file.sync_changed_entries(&before);
-                Ok(())
+                change(file)
             },
             |_| Ok(()),
         )

@@ -786,6 +786,27 @@ fn removing_a_catalog_only_company_beats_an_older_per_item_edit() {
 }
 
 #[test]
+fn loading_then_saving_without_change_writes_nothing() {
+    let f = Fixture::new();
+    let company = f.company("Northwind");
+    Companies::link(
+        &f.0,
+        "Aster Vale",
+        LinkIntent::Assign(company.id.clone()),
+        Some("aster@example.test".into()),
+    )
+    .unwrap();
+    let before_count = company_journal_file_count(&f.0);
+    let before_versions = sync_state::settle_versions(&f.0, STORE).unwrap();
+    Companies::save(&f.0, |_| Ok(())).unwrap();
+    assert_eq!(company_journal_file_count(&f.0), before_count);
+    assert_eq!(
+        sync_state::settle_versions(&f.0, STORE).unwrap(),
+        before_versions
+    );
+}
+
+#[test]
 fn compaction_keeps_item_entries_and_the_same_loaded_result() {
     let f = Fixture::new();
     let company = f.company("Northwind");
