@@ -268,8 +268,13 @@ fn desktop_transcript_aligns_time_speaker_and_text_columns() {
                 let avatar = element(&rt, &format!("{key}/transcript-avatar"));
                 let speaker = element(&rt, &format!("{key}/transcript-speaker"));
                 let expected_ink = person_color(&line.who, p);
+                let expected_fill = if is_unnamed_speaker(&core::people::key(&line.who)) {
+                    p.chip
+                } else {
+                    mix_over(p.bg, expected_ink, AVATAR_TINT)
+                };
                 assert_eq!((avatar.rect[2], avatar.rect[3]), (24.0, 24.0));
-                assert_eq!(avatar.fill, p.chip);
+                assert_eq!(avatar.fill, expected_fill);
                 assert_eq!(avatar.radius, Radius::PILL);
                 assert_eq!(speaker.text.as_deref(), Some(line.who.as_str()));
                 assert_eq!(speaker.text_color, Some(expected_ink));
@@ -316,6 +321,13 @@ fn person_keeps_same_colour_across_meetings_with_different_speaking_order() {
     assert_eq!(
         person_color(&first[1].who, p),
         person_color(&second[0].who, p)
+    );
+    let fill_a = mix_over(p.bg, person_color(&first[0].who, p), AVATAR_TINT);
+    let fill_b = mix_over(p.bg, person_color(&first[1].who, p), AVATAR_TINT);
+    assert_ne!(fill_a, fill_b);
+    assert_eq!(
+        fill_a,
+        mix_over(p.bg, person_color(&second[1].who, p), AVATAR_TINT)
     );
     assert_eq!(person_color("You", p), p.ink);
     assert_eq!(person_color("Speaker 1", p), p.soft);
