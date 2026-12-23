@@ -3284,13 +3284,11 @@ mod writer_tests {
                 .join("artifacts")
                 .join(format!("live-timeline-{}", std::process::id()));
             fs::create_dir_all(&root).unwrap();
+            let thread = std::thread::current();
+            let test = thread.name().unwrap();
             let mut command = Command::new(std::env::current_exe().unwrap());
             command
-                .args([
-                    "--exact",
-                    "ui::live::writer_tests::restart_and_late_summary_preserve_live_notes",
-                    "--nocapture",
-                ])
+                .args(["--exact", test, "--nocapture"])
                 .env("SIDENOTE_LIVE_TIMELINE_CHILD", "1")
                 .env("APPDATA", root.join("appdata"))
                 .env("LOCALAPPDATA", root.join("localappdata"))

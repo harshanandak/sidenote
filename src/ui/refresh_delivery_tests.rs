@@ -93,12 +93,11 @@ fn multipart_publication_reaches_open_meeting_list_and_home() {
         let storage = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
         fs::create_dir_all(&storage).unwrap();
         let root = tempfile::tempdir_in(storage).unwrap();
+        let thread = std::thread::current();
+        let test = thread.name().unwrap();
         let mut command = std::process::Command::new(std::env::current_exe().unwrap());
         command
-            .args([
-                "--exact",
-                "ui::refresh::delivery_tests::multipart_publication_reaches_open_meeting_list_and_home",
-            ])
+            .args(["--exact", test])
             .env(CHILD, "1")
             .env("SIDENOTE_DATA_DIR", root.path().join("state"))
             .env("SIDENOTE_HEX_DIR", root.path().join("meetings"))
