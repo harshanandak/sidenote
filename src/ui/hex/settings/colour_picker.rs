@@ -206,7 +206,7 @@ fn show_saved_colour(s: &mut State, dark: bool, token: ColourToken, hsv: [f32; 3
     let saved = appearance::current_token_rgb(s, dark, token);
     let ui = &mut s.hex.shell.appearance;
     ui.picker_hsv = Some(sync_hsv(Some(hsv), saved));
-    ui.token_input = TextEdit::new(&format_hex_accent(saved));
+    ui.token_input = TextEdit::new(format_hex_accent(saved));
     ui.token_error = false;
 }
 
