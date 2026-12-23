@@ -763,6 +763,18 @@ fn recording_idle_with(
         },
     }
 }
+
+fn committed_recording_guard(
+    gate: &crate::recorder::HandoffGate,
+    native_capturing: impl FnOnce() -> bool,
+    hex_idle: impl FnOnce() -> Result<(), String>,
+) -> Result<crate::recorder::HandoffGuard, String> {
+    let guard = gate
+        .handoff_guard(native_capturing)
+        .ok_or_else(|| RECORDING_STARTED.to_owned())?;
+    hex_idle().map_err(|_| RECORDING_STARTED.to_owned())?;
+    Ok(guard)
+}
 fn task() -> Result<String, String> {
     let name = crate::env_var("SIDENOTE_LISTENER_TASK")
         .map(|s| s.to_string_lossy().into_owned())
@@ -2383,6 +2395,7 @@ fn launch_update(
 ) -> Result<ApplyOutcome, String> {
     let version = asset.Version.parse().ok();
     let event = |phase, code| log_writer::event(phase, version.as_ref(), code, false);
+    let handoff_gate = crate::recorder::update_handoff_gate();
     let prepare = || {
         verify(&asset).inspect_err(|_| event("handoff_verification_failed", None))?;
         recording_idle().inspect_err(|_| event("handoff_recording_busy", None))?;
@@ -2398,10 +2411,18 @@ fn launch_update(
         })?;
         let listener =
             wait_for_listener_stop().inspect_err(|_| event("handoff_listener_busy", None))?;
-        recording_idle().map_err(|_| {
-            event("handoff_recording_busy", None);
-            RECORDING_STARTED
-        })?;
+        let handoff = committed_recording_guard(
+            &handoff_gate,
+            crate::recorder::native_recording_capturing,
+            || {
+                recording_idle_with(
+                    false,
+                    HexEngine::new().status(),
+                    crate::platform::hex_running,
+                )
+            },
+        )
+        .inspect_err(|_| event("handoff_recording_busy", None))?;
         write_json(
             &guard.directory.join(crate::updates::CONFIRMATION_TARGET),
             &asset.Version,
@@ -2410,9 +2431,9 @@ fn launch_update(
             event("handoff_confirmation_failed", error.raw_os_error());
             "Could not save the update confirmation target."
         })?;
-        Ok(listener)
+        Ok((listener, handoff))
     };
-    let launch = |_listener| {
+    let launch = |(_listener, handoff)| {
         mgr.wait_exit_then_apply_updates(&asset, true, true, restart_args)
             .map_err(|error| {
                 let code = match error {
@@ -2434,6 +2455,7 @@ fn launch_update(
                 event("handoff_listener_marker_failed", error.raw_os_error());
             });
         }
+        handoff.keep();
         log_writer::event("handoff_started", version.as_ref(), None, true);
         Ok(())
     };

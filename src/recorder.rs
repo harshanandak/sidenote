@@ -24,6 +24,8 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+#[cfg(any(windows, test))]
+use std::sync::{LazyLock, Mutex, MutexGuard, TryLockError};
 use std::time::Duration;
 use std::time::Instant;
 
@@ -34,17 +36,166 @@ pub const ASR_WORKER_NAME: &str = if cfg!(windows) {
     "sidenote-asr"
 };
 
+#[cfg(any(windows, test))]
+const UPDATE_HANDOFF_REFUSAL: &str = "An update is being installed. Try again after restart.";
+
+#[cfg(any(windows, test))]
+#[derive(Clone, Default)]
+pub(crate) struct HandoffGate {
+    committed: Arc<Mutex<bool>>,
+}
+
+#[cfg(any(windows, test))]
+impl HandoffGate {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    fn recording_permit(&self) -> Result<MutexGuard<'_, bool>, RecorderError> {
+        let committed = self
+            .committed
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if *committed {
+            Err(RecorderError::Unavailable(
+                UPDATE_HANDOFF_REFUSAL.to_owned(),
+            ))
+        } else {
+            Ok(committed)
+        }
+    }
+
+    pub(crate) fn handoff_guard(&self, capturing: impl FnOnce() -> bool) -> Option<HandoffGuard> {
+        let mut committed = match self.committed.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(TryLockError::WouldBlock) => return None,
+        };
+        if *committed || capturing() {
+            return None;
+        }
+        *committed = true;
+        Some(HandoffGuard {
+            committed: Arc::clone(&self.committed),
+            clear_on_drop: true,
+        })
+    }
+}
+
+#[cfg(any(windows, test))]
+pub(crate) struct HandoffGuard {
+    committed: Arc<Mutex<bool>>,
+    clear_on_drop: bool,
+}
+
+#[cfg(any(windows, test))]
+impl HandoffGuard {
+    pub(crate) fn keep(mut self) {
+        self.clear_on_drop = false;
+    }
+}
+
+#[cfg(any(windows, test))]
+impl Drop for HandoffGuard {
+    fn drop(&mut self) {
+        if self.clear_on_drop {
+            let mut committed = self
+                .committed
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            *committed = false;
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+static UPDATE_HANDOFF_GATE: LazyLock<HandoffGate> = LazyLock::new(HandoffGate::new);
+
+#[cfg(any(windows, test))]
+pub(crate) fn update_handoff_gate() -> HandoffGate {
+    HandoffGate::clone(&UPDATE_HANDOFF_GATE)
+}
+
+#[cfg(any(windows, test))]
+struct HandoffRecorder {
+    inner: Arc<dyn RecorderBackend>,
+    gate: HandoffGate,
+}
+
+#[cfg(any(windows, test))]
+impl HandoffRecorder {
+    fn new(inner: Arc<dyn RecorderBackend>, gate: HandoffGate) -> Self {
+        Self { inner, gate }
+    }
+}
+
+#[cfg(any(windows, test))]
+impl RecorderBackend for HandoffRecorder {
+    fn kind(&self) -> BackendKind {
+        self.inner.kind()
+    }
+
+    fn availability(&self) -> Availability {
+        self.inner.availability()
+    }
+
+    fn start(
+        &self,
+        request: &StartRequest,
+    ) -> Result<sidenote_recorder::RecordingId, RecorderError> {
+        let _permit = self.gate.recording_permit()?;
+        self.inner.start(request)
+    }
+
+    fn stop(
+        &self,
+        id: &sidenote_recorder::RecordingId,
+    ) -> Result<sidenote_recorder::StopReport, RecorderError> {
+        self.inner.stop(id)
+    }
+
+    fn pause(&self, id: &sidenote_recorder::RecordingId) -> Result<(), RecorderError> {
+        self.inner.pause(id)
+    }
+
+    fn resume(&self, id: &sidenote_recorder::RecordingId) -> Result<(), RecorderError> {
+        let _permit = self.gate.recording_permit()?;
+        self.inner.resume(id)
+    }
+
+    fn is_paused(&self, id: &sidenote_recorder::RecordingId) -> bool {
+        self.inner.is_paused(id)
+    }
+
+    fn status(&self) -> Result<sidenote_recorder::RecorderStatus, RecorderError> {
+        self.inner.status()
+    }
+
+    fn levels(&self) -> Result<Option<sidenote_recorder::Levels>, RecorderError> {
+        self.inner.levels()
+    }
+
+    fn warning(&self) -> Option<sidenote_recorder::warning::TrackWarning> {
+        self.inner.warning()
+    }
+}
+
 /// The built-in recorder over `meetings_dir`, with the worker factory and the
 /// real capture sources. Construction never spawns the worker; that happens
 /// when a recording starts, through the transcriber factory.
 pub fn native_backend_with_dir(meetings_dir: PathBuf) -> Arc<dyn RecorderBackend> {
-    let backend: Arc<dyn RecorderBackend> =
+    let inner: Arc<dyn RecorderBackend> =
         Arc::new(NativeRecorder::with_factories_and_availability_probe(
             meetings_dir,
             Box::new(worker_transcriber),
             Box::new(open_sources),
             native_availability,
         ));
+    #[cfg(any(windows, test))]
+    let backend: Arc<dyn RecorderBackend> =
+        Arc::new(HandoffRecorder::new(inner, update_handoff_gate()));
+    #[cfg(not(any(windows, test)))]
+    let backend: Arc<dyn RecorderBackend> = inner;
     #[cfg(windows)]
     register_native_recorder(&backend);
     backend
@@ -804,6 +955,255 @@ pub fn self_check_recorder(args: &[std::ffi::OsString]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as TestOrdering};
+
+    #[derive(Default)]
+    struct ProbeBackend {
+        starts: AtomicUsize,
+        stops: AtomicUsize,
+        pauses: AtomicUsize,
+        resumes: AtomicUsize,
+        status: std::sync::Mutex<Option<sidenote_recorder::RecorderStatus>>,
+        paused: AtomicBool,
+        gate: std::sync::Mutex<Option<HandoffGate>>,
+        start_control:
+            std::sync::Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+    }
+
+    impl RecorderBackend for ProbeBackend {
+        fn kind(&self) -> BackendKind {
+            BackendKind::Native
+        }
+
+        fn availability(&self) -> Availability {
+            Availability::NeedsSetup("probe setup".to_owned())
+        }
+
+        fn start(
+            &self,
+            _request: &StartRequest,
+        ) -> Result<sidenote_recorder::RecordingId, RecorderError> {
+            self.starts.fetch_add(1, TestOrdering::SeqCst);
+            let gate = self.gate.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(gate) = &*gate {
+                assert!(
+                    gate.handoff_guard(|| false).is_none(),
+                    "inner start ran without the handoff gate held"
+                );
+            }
+            let control = self
+                .start_control
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some((entered, release)) = &*control {
+                entered.send(()).unwrap();
+                release.recv().unwrap();
+            }
+            Ok(sidenote_recorder::RecordingId::new("100-1").unwrap())
+        }
+
+        fn stop(
+            &self,
+            id: &sidenote_recorder::RecordingId,
+        ) -> Result<sidenote_recorder::StopReport, RecorderError> {
+            self.stops.fetch_add(1, TestOrdering::SeqCst);
+            Ok(sidenote_recorder::StopReport {
+                id: id.clone(),
+                duration_ms: Some(5),
+                no_speech: true,
+            })
+        }
+
+        fn pause(&self, _id: &sidenote_recorder::RecordingId) -> Result<(), RecorderError> {
+            self.pauses.fetch_add(1, TestOrdering::SeqCst);
+            Ok(())
+        }
+
+        fn resume(&self, _id: &sidenote_recorder::RecordingId) -> Result<(), RecorderError> {
+            self.resumes.fetch_add(1, TestOrdering::SeqCst);
+            Ok(())
+        }
+
+        fn is_paused(&self, _id: &sidenote_recorder::RecordingId) -> bool {
+            self.paused.load(TestOrdering::SeqCst)
+        }
+
+        fn status(&self) -> Result<sidenote_recorder::RecorderStatus, RecorderError> {
+            let status = self
+                .status
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            Ok(status
+                .clone()
+                .unwrap_or(sidenote_recorder::RecorderStatus::Idle))
+        }
+
+        fn levels(&self) -> Result<Option<sidenote_recorder::Levels>, RecorderError> {
+            Ok(Some(sidenote_recorder::Levels {
+                microphone: 0.25,
+                system: 0.5,
+            }))
+        }
+
+        fn warning(&self) -> Option<sidenote_recorder::warning::TrackWarning> {
+            Some(sidenote_recorder::warning::TrackWarning::DigitalSilence)
+        }
+    }
+
+    fn gated_probe() -> (Arc<ProbeBackend>, HandoffRecorder, HandoffGate) {
+        let probe = Arc::new(ProbeBackend::default());
+        let gate = HandoffGate::new();
+        *probe.gate.lock().unwrap_or_else(|error| error.into_inner()) = Some(gate.clone());
+        let inner: Arc<dyn RecorderBackend> = probe.clone();
+        let backend = HandoffRecorder::new(inner, gate.clone());
+        (probe, backend, gate)
+    }
+
+    #[test]
+    fn committed_handoff_refuses_start_and_resume_without_calling_inner() {
+        let (probe, backend, gate) = gated_probe();
+        let id = sidenote_recorder::RecordingId::new("100-1").unwrap();
+        let _guard = gate.handoff_guard(|| false).unwrap();
+
+        let start = backend.start(&StartRequest::default()).unwrap_err();
+        assert!(
+            matches!(start, RecorderError::Unavailable(message) if message == UPDATE_HANDOFF_REFUSAL)
+        );
+        let resume = backend.resume(&id).unwrap_err();
+        assert!(
+            matches!(resume, RecorderError::Unavailable(message) if message == UPDATE_HANDOFF_REFUSAL)
+        );
+        assert_eq!(probe.starts.load(TestOrdering::SeqCst), 0);
+        assert_eq!(probe.resumes.load(TestOrdering::SeqCst), 0);
+    }
+
+    #[test]
+    fn dropped_handoff_guard_lets_start_through() {
+        let (probe, backend, gate) = gated_probe();
+        drop(gate.handoff_guard(|| false).unwrap());
+
+        assert!(backend.start(&StartRequest::default()).is_ok());
+        assert_eq!(probe.starts.load(TestOrdering::SeqCst), 1);
+    }
+
+    #[test]
+    fn handoff_guard_refuses_capture_and_start_lock_but_admits_idle_or_paused() {
+        let gate = HandoffGate::new();
+        let probe = ProbeBackend::default();
+        let id = sidenote_recorder::RecordingId::new("100-1").unwrap();
+        *probe
+            .status
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) =
+            Some(sidenote_recorder::RecorderStatus::Recording {
+                id,
+                started_at_ms: 100,
+            });
+        assert!(
+            gate.handoff_guard(|| recorder_backend_capturing(&probe))
+                .is_none()
+        );
+
+        probe.paused.store(true, TestOrdering::SeqCst);
+        drop(
+            gate.handoff_guard(|| recorder_backend_capturing(&probe))
+                .unwrap(),
+        );
+        *probe
+            .status
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) =
+            Some(sidenote_recorder::RecorderStatus::Idle);
+        probe.paused.store(false, TestOrdering::SeqCst);
+        drop(
+            gate.handoff_guard(|| recorder_backend_capturing(&probe))
+                .unwrap(),
+        );
+
+        let start_in_progress = gate.recording_permit().unwrap();
+        assert!(
+            gate.handoff_guard(|| panic!("the gate is already held"))
+                .is_none()
+        );
+        drop(start_in_progress);
+
+        assert!(
+            gate.handoff_guard(|| recorder_backend_capturing(&probe))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn handoff_is_refused_while_inner_start_is_running() {
+        let (probe, backend, gate) = gated_probe();
+        let (entered_send, entered_receive) = std::sync::mpsc::channel();
+        let (release_send, release_receive) = std::sync::mpsc::channel();
+        *probe
+            .start_control
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some((entered_send, release_receive));
+        let starting = std::thread::spawn(move || backend.start(&StartRequest::default()));
+        entered_receive
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+
+        let refused = gate.handoff_guard(|| false).is_none();
+        let _ = release_send.send(());
+        assert!(refused);
+        assert!(starting.join().unwrap().is_ok());
+    }
+
+    #[test]
+    fn kept_handoff_guard_keeps_refusing_recording() {
+        let gate = HandoffGate::new();
+        gate.handoff_guard(|| false).unwrap().keep();
+
+        assert!(gate.handoff_guard(|| false).is_none());
+        assert!(matches!(
+            gate.recording_permit(),
+            Err(RecorderError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn handoff_wrapper_forwards_every_backend_method() {
+        let (probe, backend, _gate) = gated_probe();
+        let id = sidenote_recorder::RecordingId::new("100-1").unwrap();
+
+        assert_eq!(backend.kind(), BackendKind::Native);
+        assert_eq!(
+            backend.availability(),
+            Availability::NeedsSetup("probe setup".to_owned())
+        );
+        assert_eq!(backend.start(&StartRequest::default()).unwrap(), id);
+        backend.pause(&id).unwrap();
+        backend.resume(&id).unwrap();
+        probe.paused.store(true, TestOrdering::SeqCst);
+        assert!(backend.is_paused(&id));
+        assert_eq!(
+            backend.status().unwrap(),
+            sidenote_recorder::RecorderStatus::Idle
+        );
+        assert_eq!(
+            backend.levels().unwrap(),
+            Some(sidenote_recorder::Levels {
+                microphone: 0.25,
+                system: 0.5,
+            })
+        );
+        assert_eq!(
+            backend.warning(),
+            Some(sidenote_recorder::warning::TrackWarning::DigitalSilence)
+        );
+        let stop = backend.stop(&id).unwrap();
+        assert_eq!(stop.id, id);
+        assert_eq!(stop.duration_ms, Some(5));
+        assert!(stop.no_speech);
+        assert_eq!(probe.starts.load(TestOrdering::SeqCst), 1);
+        assert_eq!(probe.stops.load(TestOrdering::SeqCst), 1);
+        assert_eq!(probe.pauses.load(TestOrdering::SeqCst), 1);
+        assert_eq!(probe.resumes.load(TestOrdering::SeqCst), 1);
+    }
 
     #[test]
     fn the_built_in_backend_is_built_without_starting_it() {
