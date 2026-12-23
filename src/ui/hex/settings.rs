@@ -20,6 +20,7 @@ mod appearance;
 mod engine;
 #[cfg(windows)]
 mod host;
+mod people;
 mod registry;
 
 pub(in crate::ui) const DRAWER_AT: f32 = 600.0;
@@ -59,6 +60,7 @@ pub struct Settings {
     #[cfg(windows)]
     speech_host: host::Form,
     appearance: appearance::AppearanceUi,
+    people: people::PeopleUi,
 }
 
 struct ReturnTo {
@@ -97,9 +99,10 @@ pub enum Page {
     Diagnostics,
 }
 impl Page {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 14] = [
         Self::General,
         Self::Meetings,
+        Self::People,
         Self::Prompts,
         Self::Experimental,
         Self::Tasks,
@@ -146,6 +149,7 @@ impl Page {
     }
     fn shown(self, s: &State) -> bool {
         match self {
+            Self::People => s.config.features.people,
             Self::Tasks => s.config.features.tasks,
             _ => true,
         }
@@ -259,13 +263,6 @@ pub(crate) fn navigate(s: &mut State, page: Page, tab: usize) {
     if !page.visible(CHANNEL) {
         return;
     }
-    if page == Page::People {
-        if s.config.features.people {
-            s.hex.filter = TextEdit::default();
-            s.open_people_tab(tab);
-        }
-        return;
-    }
     let tab = tab.min(page.tabs().len().saturating_sub(1));
     let tab = if tab_visible(s, page, tab) { tab } else { 0 };
     if page == Page::ConnectedApps && !super::super::isolated() {
@@ -293,14 +290,22 @@ pub(crate) fn navigate(s: &mut State, page: Page, tab: usize) {
     s.hex.section = page.section(tab);
     s.hex.select_open = None;
     s.hex.filter = TextEdit::default();
+    remember_tab(s, page, tab);
+    super::super::scene_scroll(s, "hex-top");
+    timing.ready();
+}
+
+/// Settings > People has no tabs. Its key holds the People page's own tab.
+fn remember_tab(s: &mut State, page: Page, tab: usize) {
+    if page == Page::People {
+        return;
+    }
     s.hex.shell.last_tabs.insert(page.name().into(), tab);
     if rune::tooling::headless_run().is_none() {
         let mut prefs = UiPrefs::load(&s.store.root);
         prefs.settings_tabs = s.hex.shell.last_tabs.clone();
         let _ = prefs.save(&s.store.root);
     }
-    super::super::scene_scroll(s, "hex-top");
-    timing.ready();
 }
 
 fn back(s: &mut State) {
@@ -373,12 +378,7 @@ pub fn tick(s: &mut State, _tx: &mut Tx) -> bool {
     if s.on_hex() {
         let (page, tab) = active(s);
         if s.hex.shell.last_tabs.get(page.name()) != Some(&tab) {
-            s.hex.shell.last_tabs.insert(page.name().into(), tab);
-            if rune::tooling::headless_run().is_none() {
-                let mut prefs = UiPrefs::load(&s.store.root);
-                prefs.settings_tabs = s.hex.shell.last_tabs.clone();
-                let _ = prefs.save(&s.store.root);
-            }
+            remember_tab(s, page, tab);
         }
     }
     if s.hex
@@ -1043,6 +1043,30 @@ fn app_index() -> Vec<Destination> {
             false,
         ),
         entry(
+            "people-team-domains",
+            "Our team domains",
+            "People team domains email internal",
+            Page::People,
+            0,
+            false,
+        ),
+        entry(
+            "people-ask-unsure",
+            "Ask me when unsure",
+            "People unsure confirm guest personal email",
+            Page::People,
+            0,
+            false,
+        ),
+        entry(
+            "people-waiting",
+            "Waiting for you",
+            "People confirm review waiting",
+            Page::People,
+            0,
+            false,
+        ),
+        entry(
             "settings-teams",
             "Teams",
             "Teams people members aliases",
@@ -1442,6 +1466,23 @@ fn results(s: &State) -> Vec<Destination> {
         .collect()
 }
 fn jump(s: &mut State, dest: Destination) {
+    if matches!(
+        dest.key.as_str(),
+        "people-roster" | "settings-teams" | "people-import"
+    ) {
+        s.open_people_tab(dest.tab);
+        if dest.key == "settings-teams" {
+            let team = s.tasks.teams.teams.first().cloned();
+            super::super::teams::open(s, team);
+            if let Some(editor) = &mut s.people.team_editor {
+                editor.advanced = true;
+            }
+        }
+        s.hex.shell.highlighted =
+            Some((dest.key.clone(), highlight_now(s) + Duration::from_secs(2)));
+        super::super::scene_scroll(s, &dest.key);
+        return;
+    }
     navigate(s, dest.page, dest.tab);
     if dest.advanced {
         s.hex.shell.advanced.insert(dest.page.name());
@@ -3181,7 +3222,7 @@ fn body(
                 .children((enabled || open).then(|| knowledge_base(s, k, p)))
         }
         (Page::Prompts, _) => super::super::prompt_library::view(s, p),
-        (Page::People, _) => super::super::people::content(s, k, p, layer),
+        (Page::People, _) => people::view(s, k, p),
         (Page::Helpers, 0) => agents::view(s, k, p, layer),
         (Page::Helpers, _) => col()
             .w_full()
@@ -3564,10 +3605,14 @@ pub fn pane(
                             .key("settings-title")
                             .mt(roles::SECTION_TOP),
                     )
-                    .children(
-                        (page != Page::Prompts)
-                            .then(|| roles::META.wrap("Applies to this device", p.faint).mt(4.0)),
-                    )
+                    .children((page != Page::Prompts).then(|| {
+                        let line = if page == Page::People {
+                            "How Sidenote tells our team from everyone else"
+                        } else {
+                            "Applies to this device"
+                        };
+                        roles::META.wrap(line, p.faint).mt(4.0)
+                    }))
                     .children(
                         matches!(page, Page::Appearance | Page::Privacy | Page::Diagnostics)
                             .then(|| ownership(p)),
@@ -3576,7 +3621,10 @@ pub fn pane(
                         (page == Page::Hex || (page == Page::Meetings && tab == 0))
                             .then(|| ownership(p)),
                     )
-                    .children((!page.tabs().is_empty()).then(|| tab_bar(s, p, page, tab)))
+                    .children(
+                        (page != Page::People && !page.tabs().is_empty())
+                            .then(|| tab_bar(s, p, page, tab)),
+                    )
                     .pb(4.0),
             ),
         )
@@ -3622,7 +3670,7 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if e.key == Key::Tab && e.mods.ctrl {
         let (page, tab) = active(s);
-        if !page.tabs().is_empty() {
+        if page != Page::People && !page.tabs().is_empty() {
             let delta = if e.mods.shift { -1 } else { 1 };
             let step = |tab| (tab as isize + delta).rem_euclid(page.tabs().len() as isize) as usize;
             let mut next = step(tab);
@@ -3743,7 +3791,19 @@ pub fn scene(s: &mut State, name: &str) {
         engine::scene_config(&mut s.config);
         s.config.notes = s.ai_notes.settings.clone();
     }
-    navigate(s, page, tab);
+    let open_directory = matches!(
+        name.trim_end_matches("-expanded"),
+        "people-our-team"
+            | "people-team-editor"
+            | "people-search"
+            | "people-external"
+            | "people-import"
+    );
+    if open_directory {
+        s.open_people_tab(tab);
+    } else {
+        navigate(s, page, tab);
+    }
     if name == "settings-import" {
         import::scene(s);
     }
@@ -4363,7 +4423,7 @@ pub(in crate::ui) mod tests {
 
         rt.update(|s, _| s.open_hex());
         rt.frame(0.2);
-        assert!(rt.find("settings-page-People").is_none());
+        assert!(rt.find("settings-page-People").is_some());
         click(&mut rt, "settings-back");
         assert!(rt.find("people-roster").is_some());
 
@@ -4400,6 +4460,35 @@ pub(in crate::ui) mod tests {
         rt.frame(0.2);
         assert!(rt.find("people-companies").is_some());
         assert!(!rt.state.on_hex());
+    }
+
+    #[test]
+    fn people_search_results_open_people_page_instead_of_settings_rules() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = State::new();
+        s.store.root = root.path().to_path_buf();
+        s.config.features.people = true;
+        for (query, expected_key, expected_tab) in [
+            ("Our team", "people-roster", 0),
+            ("External", "people-roster", 1),
+            ("Teams", "settings-teams", 0),
+            ("How people are added", "people-import", 0),
+        ] {
+            s.open_hex();
+            s.hex.filter = TextEdit::new(query);
+            let dest = results(&s)
+                .into_iter()
+                .find(|item| item.key == expected_key && item.tab == expected_tab)
+                .unwrap_or_else(|| panic!("missing search result {expected_key} for {query}"));
+            jump(&mut s, dest);
+            assert!(!s.on_hex(), "{query} stayed in Settings");
+            assert!(s.page() == crate::ui::nav::Page::People, "{query} page");
+            assert_eq!(s.people.tab, expected_tab, "{query} tab");
+            if expected_key == "settings-teams" {
+                assert!(s.people.team_editor.is_some());
+                s.people.team_editor = None;
+            }
+        }
     }
 
     fn stored_device_name(root: &std::path::Path) -> String {
@@ -4843,6 +4932,7 @@ pub(in crate::ui) mod tests {
                 &[
                     Page::General,
                     Page::Meetings,
+                    Page::People,
                     Page::Prompts,
                     Page::Experimental,
                 ],
@@ -4866,7 +4956,7 @@ pub(in crate::ui) mod tests {
             let visible: Vec<Page> = pages
                 .iter()
                 .copied()
-                .filter(|page| page.visible(CHANNEL))
+                .filter(|page| page.visible(CHANNEL) && page.shown(&rt.state))
                 .collect();
             if visible.is_empty() {
                 continue;

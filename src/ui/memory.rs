@@ -1011,6 +1011,21 @@ impl State {
         }
     }
 
+    /// Switches to `tab` with everything in it listed, whatever filters were left on.
+    pub(super) fn show_memory_unfiltered(&mut self, tab: Tab) {
+        let clear_kind = self.memory.kind.is_some();
+        if self.change_memory_filters(|m| {
+            m.tab = tab;
+            m.kind = None;
+            m.project = None;
+            m.meeting = None;
+            m.person = None;
+            m.search = TextEdit::default();
+        }) {
+            self.write_memory_filters(clear_kind);
+        }
+    }
+
     fn apply_memory_filter(&mut self, change: impl FnOnce(&mut MemState)) {
         if self.change_memory_filters(change) {
             self.save_memory_filters();
