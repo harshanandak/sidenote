@@ -21,7 +21,7 @@ pub(super) struct Ui {
     pub pending: Option<String>,
     pub editing: BTreeMap<String, TextEdit>,
     pub images: BTreeMap<String, Image>,
-    pub dragging: Option<usize>,
+    pub dragging: Option<String>,
     pub shared: Option<PathBuf>,
 }
 impl State {
@@ -138,6 +138,11 @@ impl State {
             self.persist_book(b);
         }
     }
+    fn book_capture_pos(&self, key: &str) -> Option<(usize, usize)> {
+        let b = self.book()?;
+        let index = b.captures.iter().position(|r| r.key == key)?;
+        Some((index, b.captures.len()))
+    }
     fn move_book_capture(&mut self, index: usize, target: usize) {
         let Some(mut b) = self.book().cloned() else {
             return;
@@ -146,11 +151,18 @@ impl State {
             self.persist_book(b);
         }
     }
-    fn remove_book_capture(&mut self, key: &str) {
-        let Some(mut b) = self.book().cloned() else {
+    fn move_book_capture_by_key(&mut self, key: &str, delta: isize) {
+        let Some((index, count)) = self.book_capture_pos(key) else {
             return;
         };
-        let Some(index) = b.captures.iter().position(|r| r.key == key) else {
+        let target = (index as isize + delta).clamp(0, count.saturating_sub(1) as isize) as usize;
+        self.move_book_capture(index, target);
+    }
+    fn remove_book_capture(&mut self, key: &str) {
+        let Some((index, _)) = self.book_capture_pos(key) else {
+            return;
+        };
+        let Some(mut b) = self.book().cloned() else {
             return;
         };
         if b.remove(index) {
@@ -665,10 +677,10 @@ pub(super) fn page(s: &State, width: f32, p: Palette) -> El {
     for (i, r) in book.captures.iter().enumerate() {
         let key = r.key.clone();
         let keyboard_key = key.clone();
+        let drag_key = key.clone();
         let open_key = format!("notebook-open-{key}");
         let open_book_id = book.id.clone();
         let remove_key = key.clone();
-        let count = book.captures.len();
         let folder = r.folder.clone();
         let capture = s.annotations.captures.iter().find(|c| c.folder == r.folder);
         let meta = format!(
@@ -739,7 +751,7 @@ pub(super) fn page(s: &State, width: f32, p: Palette) -> El {
         .h(76.0)
         .border(
             1.0,
-            if s.annotations.notebooks.dragging == Some(i) {
+            if s.annotations.notebooks.dragging.as_deref() == Some(key.as_str()) {
                 p.ink
             } else {
                 p.line
@@ -750,15 +762,7 @@ pub(super) fn page(s: &State, width: f32, p: Palette) -> El {
         .help("Drag to reorder. Alt+Up and Alt+Down also move this capture.")
         .on_key(move |s: &mut State, e: &rune::KeyEvent, _| {
             if e.mods.alt && matches!(e.key, Key::Up | Key::Down) {
-                if let Some(index) = s
-                    .book()
-                    .and_then(|b| b.captures.iter().position(|r| r.key == keyboard_key))
-                {
-                    let target = (index as isize + if e.key == Key::Up { -1 } else { 1 })
-                        .clamp(0, count.saturating_sub(1) as isize)
-                        as usize;
-                    s.move_book_capture(index, target);
-                }
+                s.move_book_capture_by_key(&keyboard_key, if e.key == Key::Up { -1 } else { 1 });
                 true
             } else {
                 false
@@ -768,13 +772,13 @@ pub(super) fn page(s: &State, width: f32, p: Palette) -> El {
             if d.phase == rune::Phase::Up {
                 if !d.cancelled() {
                     let distance = ((d.y - d.start_y) / (d.h + 16.0)).round() as isize;
-                    let target =
-                        (i as isize + distance).clamp(0, count.saturating_sub(1) as isize) as usize;
-                    s.move_book_capture(i, target);
+                    s.move_book_capture_by_key(&drag_key, distance);
                 }
                 s.annotations.notebooks.dragging = None;
+            } else if s.book_capture_pos(&drag_key).is_some() {
+                s.annotations.notebooks.dragging = Some(drag_key.clone());
             } else {
-                s.annotations.notebooks.dragging = Some(i);
+                s.annotations.notebooks.dragging = None;
             }
         });
         page = page.child(card);
@@ -1343,5 +1347,56 @@ mod tests {
         assert!(rt.state.annotations.notebooks.picker.is_some());
         assert!(!has_text(&rt, ERROR_TITLE));
         assert!(rt.find(&format!("choose-notebook-{}", book.id)).is_some());
+    }
+
+    fn book_ref(key: &str) -> notebook::Reference {
+        notebook::Reference {
+            key: key.to_owned(),
+            folder: PathBuf::from(format!("/synthetic/{key}.hexannotation")),
+            title: key.to_owned(),
+        }
+    }
+
+    fn keys(s: &State) -> Vec<String> {
+        s.book()
+            .unwrap()
+            .captures
+            .iter()
+            .map(|r| r.key.clone())
+            .collect()
+    }
+
+    #[test]
+    fn move_and_remove_by_key_follow_shifted_or_removed_entries() {
+        let root = tempfile::tempdir().unwrap();
+        let store = sidenote::core::StateStore::new(root.path().to_path_buf());
+        let mut s = State::new_in(Some(store), false);
+        let mut book = Notebook::new("Sample");
+        book.captures = vec![book_ref("a"), book_ref("b"), book_ref("c")];
+        notebook::save(&s.store.root, &book).unwrap();
+        s.annotations.notebooks.selected = Some(book.id.clone());
+        s.annotations.notebooks.books = vec![book];
+
+        s.annotations.notebooks.dragging = Some("b".to_owned());
+        let mut shifted = s.book().unwrap().clone();
+        shifted.captures.insert(0, book_ref("z"));
+        s.annotations.notebooks.books = vec![shifted];
+        s.move_book_capture_by_key("b", 1);
+        assert_eq!(keys(&s), vec!["z", "a", "c", "b"]);
+
+        let before = keys(&s);
+        s.annotations.notebooks.dragging = Some("gone".to_owned());
+        s.move_book_capture_by_key("gone", 1);
+        if s.book_capture_pos("gone").is_none() {
+            s.annotations.notebooks.dragging = None;
+        }
+        assert_eq!(keys(&s), before);
+        assert_eq!(s.annotations.notebooks.dragging, None);
+
+        let mut shifted_again = s.book().unwrap().clone();
+        shifted_again.captures.insert(0, book_ref("y"));
+        s.annotations.notebooks.books = vec![shifted_again];
+        s.remove_book_capture("c");
+        assert_eq!(keys(&s), vec!["y", "z", "a", "b"]);
     }
 }
