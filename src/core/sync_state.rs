@@ -1706,19 +1706,27 @@ impl Session {
         Ok((self.apply_preview(value)?, skipped))
     }
     fn into_load_report<T: Serialize + DeserializeOwned + Default>(self) -> io::Result<(T, bool)> {
-        let degraded_view = !self.view.warnings.is_empty() || self.view.own_bad;
+        self.into_load_report_detail()
+            .map(|(value, degraded, _)| (value, degraded))
+    }
+    fn into_load_report_detail<T: Serialize + DeserializeOwned + Default>(
+        self,
+    ) -> io::Result<(T, bool, bool)> {
+        let own_bad = self.view.own_bad;
+        let degraded_view = !self.view.warnings.is_empty() || own_bad;
         let default = serde_json::to_value(T::default())?;
         if self.preview.is_none()
             && can_fast_path_items(&self.store, &self.view.items)
             && let Ok(inflated) = inflate(&self.store, self.view.values(), default.clone())
             && let Ok(typed) = T::deserialize(inflated)
         {
-            return Ok((typed, degraded_view));
+            return Ok((typed, degraded_view, own_bad));
         }
         let (value, skipped) = self.value_report::<T>()?;
         Ok((
             serde_json::from_value(value)?,
             skipped != 0 || degraded_view,
+            own_bad,
         ))
     }
 
@@ -1861,6 +1869,12 @@ pub(super) fn load_report<T: Serialize + DeserializeOwned + Default>(
     store: &str,
 ) -> io::Result<(T, bool)> {
     Session::open_mode(root, store, true)?.into_load_report::<T>()
+}
+pub(super) fn load_report_detail<T: Serialize + DeserializeOwned + Default>(
+    root: &Path,
+    store: &str,
+) -> io::Result<(T, bool, bool)> {
+    Session::open_mode(root, store, true)?.into_load_report_detail::<T>()
 }
 pub(super) fn prepare(root: &Path, store: &str) -> io::Result<()> {
     Session::open(root, store).map(|_| ())
