@@ -687,7 +687,7 @@
 
   "src/updates_windows/pipeline_diagnostic.rs": "fff922d17c29e143ab7743e68145cd04707341aaca99940eec1bde6e83e4a3ca",
 
-  "src/updates_windows/pipeline_install_tests.rs": "44c3e1dab1b47bb8b8456fc7152a58cfa96a792732db8fd7db9f76b4b35a5f61",
+  "src/updates_windows/pipeline_install_tests.rs": "9212be14f67cbe526d48f6f7984c359f1ab1fde3c44fcc5f405a1535c5268e96",
 
   "src/updates_windows/reconcile_tests.rs": "5aa509b7841e62e3897997229f001c1173e3988690235f69204b067ac1d397c9",
 
