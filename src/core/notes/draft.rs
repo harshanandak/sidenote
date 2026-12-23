@@ -123,6 +123,24 @@ pub(super) enum Outcome {
     NoHelper,
 }
 
+fn recycle_transactions(root: &Path) -> Option<Vec<String>> {
+    let mut ids = Vec::new();
+    match fs::read_dir(root.join("local/deleted-meetings")) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry.ok()?;
+                if entry.path().join("receipt.json").is_file() {
+                    ids.push(entry.file_name().to_string_lossy().into_owned());
+                }
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => return None,
+    }
+    ids.sort_unstable();
+    Some(ids)
+}
+
 #[cfg(test)]
 pub(super) fn generate(
     root: &Path,
@@ -239,9 +257,7 @@ fn generate_inner(
             base_override: None,
         };
         // Release the meeting write claim during the helper call so Delete is never blocked.
-        let transactions = core::meeting_delete::Storage::new(meetings, root)
-            .and_then(|s| s.transactions())
-            .ok();
+        let transactions = recycle_transactions(root);
         drop(claim.take());
         let answer = call.ladder(run, Agent::Notes, &material, |raw| {
             schema::parse(raw, id, date, &transcript, &teams)
@@ -250,10 +266,7 @@ fn generate_inner(
             return Ok(Outcome::Skipped);
         };
         let unchanged = transactions.is_some()
-            && core::meeting_delete::Storage::new(meetings, root)
-                .and_then(|s| s.transactions())
-                .ok()
-                == transactions
+            && recycle_transactions(root) == transactions
             && store_io::reject_reparse(&folder).is_ok()
             && folder.is_dir()
             && !folder.join("english-summary.json").is_file()
