@@ -518,7 +518,12 @@ pub struct HexState {
     /// Latest result, separate from the bounded last-known-good snapshot.
     pub status: Option<Result<EngineState, HexError>>,
     pub(super) last_status_request: Option<Instant>,
-    pub(super) part_recovery_sample: Option<(Instant, String, [Option<u64>; 2])>,
+    pub(super) part_recovery_sample: Option<(
+        Instant,
+        String,
+        [Option<sidenote::core::live::RecoveryAudioSample>; 2],
+        bool,
+    )>,
     pub(super) restored_pending_starts: Vec<(String, i64)>,
     pub(super) restored_start_retry_at: Option<Instant>,
     pub(super) pending_recovery_in_flight: bool,

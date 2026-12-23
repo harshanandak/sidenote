@@ -1,6 +1,7 @@
 use super::{
-    COLUMN, Capture, El, FrameStyle, ImageRect, Palette, State, capture_view_place, col,
-    draw_marks, el, frame_image, pressable, remember_opener, roles, row, step_details, theme, time,
+    COLUMN, Capture, El, FrameStyle, ImageRect, Palette, State, capture_place, capture_view_place,
+    col, draw_marks, drop_place_restore, el, frame_image, pressable, remember_opener, roles, row,
+    step_details, theme, time,
 };
 use crate::ui::kit::tokens::{Radius, Space};
 use rune::{Key, KeyEvent, Mods, SurfaceFit, Tx};
@@ -115,6 +116,8 @@ pub(super) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         "meeting-scroll"
     };
     let frame_index = capture.data.keyframes[next].index;
+    let place = capture_place(capture, if filmstrip { "filmstrip" } else { "blocks" });
+    drop_place_restore(s, &place);
     if filmstrip {
         select_step(s, next, tx);
     } else {

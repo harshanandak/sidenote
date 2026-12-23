@@ -77,14 +77,17 @@ fn legacy_caps() -> Capabilities {
 }
 
 /// A built-in recorder stand-in for tests that start through New meeting:
-/// start succeeds with id `100-1` and reports Recording until stopped.
-#[cfg(windows)]
+/// start succeeds with id `400-4`, writes the active manifest the real backend
+/// writes, and reports Recording until stopped.
 pub(super) struct FakeNative {
     pub status: Mutex<sidenote_recorder::RecorderStatus>,
     starts: Mutex<usize>,
+    paused: Mutex<bool>,
+    pauses: Mutex<usize>,
+    resumes: Mutex<usize>,
+    start_hold: Mutex<Option<(Sender<()>, Receiver<()>)>>,
 }
 
-#[cfg(windows)]
 impl FakeNative {
     pub(super) fn starts(&self) -> usize {
         *self
@@ -92,9 +95,55 @@ impl FakeNative {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
     }
+
+    pub(super) fn pauses(&self) -> usize {
+        *self
+            .pauses
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    pub(super) fn resumes(&self) -> usize {
+        *self
+            .resumes
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    pub(super) fn hold_start(&self) -> (Receiver<()>, Sender<()>) {
+        let (arrived_tx, arrived_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        *self
+            .start_hold
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some((arrived_tx, release_rx));
+        (arrived_rx, release_tx)
+    }
+
+    fn set_paused(
+        &self,
+        id: &sidenote_recorder::RecordingId,
+        paused: bool,
+    ) -> Result<(), sidenote_recorder::RecorderError> {
+        let status = self
+            .status
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        match &*status {
+            sidenote_recorder::RecorderStatus::Recording { id: current, .. } if current == id => {
+                *self
+                    .paused
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = paused;
+                let count = if paused { &self.pauses } else { &self.resumes };
+                *count.lock().unwrap_or_else(|error| error.into_inner()) += 1;
+                Ok(())
+            }
+            _ => Err(sidenote_recorder::RecorderError::NotRecording),
+        }
+    }
 }
 
-#[cfg(windows)]
 impl sidenote_recorder::RecorderBackend for FakeNative {
     fn kind(&self) -> sidenote_recorder::BackendKind {
         sidenote_recorder::BackendKind::Native
@@ -112,15 +161,54 @@ impl sidenote_recorder::RecorderBackend for FakeNative {
             .starts
             .lock()
             .unwrap_or_else(|error| error.into_inner()) += 1;
-        let id = sidenote_recorder::RecordingId::new("100-1").unwrap();
-        *self
+        let hold = self
+            .start_hold
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        if let Some((arrived, release)) = hold {
+            let _ = arrived.send(());
+            if release.recv_timeout(Duration::from_secs(5)).is_err() {
+                return Err(sidenote_recorder::RecorderError::Other(
+                    "interrupted".into(),
+                ));
+            }
+        }
+        let id = sidenote_recorder::RecordingId::new("400-4").unwrap();
+        let created_at_ms = i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap();
+        let mut status = self
             .status
             .lock()
-            .unwrap_or_else(|error| error.into_inner()) =
-            sidenote_recorder::RecorderStatus::Recording {
-                id: id.clone(),
-                started_at_ms: 1_700_000_000_000,
-            };
+            .unwrap_or_else(|error| error.into_inner());
+        if !matches!(*status, sidenote_recorder::RecorderStatus::Idle) {
+            return Err(sidenote_recorder::RecorderError::Busy);
+        }
+        let folder = sidenote::core::meetings_dir().join(id.as_str());
+        std::fs::create_dir_all(&folder)?;
+        std::fs::write(
+            folder.join("manifest.json"),
+            serde_json::json!({
+                "id": id.as_str(),
+                "created_at_ms": created_at_ms,
+                "status": "recording",
+            })
+            .to_string(),
+        )?;
+        std::fs::write(folder.join("transcript.ndjson"), "")?;
+        *status = sidenote_recorder::RecorderStatus::Recording {
+            id: id.clone(),
+            started_at_ms: u64::try_from(created_at_ms).unwrap(),
+        };
+        *self
+            .paused
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = false;
         Ok(id)
     }
 
@@ -132,11 +220,42 @@ impl sidenote_recorder::RecorderBackend for FakeNative {
             .status
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = sidenote_recorder::RecorderStatus::Idle;
+        *self
+            .paused
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = false;
         Ok(sidenote_recorder::StopReport {
             id: id.clone(),
             duration_ms: Some(1000),
             no_speech: false,
         })
+    }
+
+    fn pause(
+        &self,
+        id: &sidenote_recorder::RecordingId,
+    ) -> Result<(), sidenote_recorder::RecorderError> {
+        self.set_paused(id, true)
+    }
+
+    fn resume(
+        &self,
+        id: &sidenote_recorder::RecordingId,
+    ) -> Result<(), sidenote_recorder::RecorderError> {
+        self.set_paused(id, false)
+    }
+
+    fn is_paused(&self, id: &sidenote_recorder::RecordingId) -> bool {
+        matches!(
+            &*self
+                .status
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()),
+            sidenote_recorder::RecorderStatus::Recording { id: current, .. } if current == id
+        ) && *self
+            .paused
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
     }
 
     fn status(
@@ -156,7 +275,6 @@ impl sidenote_recorder::RecorderBackend for FakeNative {
     }
 }
 
-#[cfg(windows)]
 impl Fixture {
     /// Retains the fake built-in recorder and marks built-in readiness Ready,
     /// so New meeting starts through the fake instead of the Hex API.
@@ -165,6 +283,10 @@ impl Fixture {
         let fake = Arc::new(FakeNative {
             status: Mutex::new(sidenote_recorder::RecorderStatus::Idle),
             starts: Mutex::new(0),
+            paused: Mutex::new(false),
+            pauses: Mutex::new(0),
+            resumes: Mutex::new(0),
+            start_hold: Mutex::new(None),
         });
         state.hex.native_recorder = Some(fake.clone());
         fake
