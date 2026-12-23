@@ -1814,9 +1814,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, _narrow: bool, layer: &mut Vec<El>) 
             .errors
             .iter()
             .any(|error| error != CAPTURES_FOLDER_MISSING);
-        if s.annotations.captures.is_empty() && read_failed && !s.annotations.loading {
-            // The errors below say what failed, and Refresh is in the header.
-        } else if s.annotations.captures.is_empty() {
+        if s.annotations.captures.is_empty() && (s.annotations.loading || !read_failed) {
             let state = if s.annotations.loading {
                 loading_state("Looking for captures...", s, p).role("status")
             } else {
