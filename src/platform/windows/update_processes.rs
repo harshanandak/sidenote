@@ -281,7 +281,6 @@ mod tests {
 
     #[test]
     fn wait_uses_process_identity_and_excludes_only_caller() {
-        const TEST: &str = "wait_uses_process_identity_and_excludes_only_caller";
         const CHILD: &str = "SIDENOTE_TEST_UPDATE_PROCESS_CHILD";
         if std::env::var_os(CHILD).is_some() {
             io::copy(&mut io::stdin(), &mut io::sink()).unwrap();
@@ -289,11 +288,10 @@ mod tests {
         }
         let image = std::env::current_exe().unwrap().canonicalize().unwrap();
         let root = image.parent().unwrap();
+        let current = std::thread::current();
+        let test = current.name().unwrap();
         let mut child = Command::new(&image)
-            .args([
-                "--exact",
-                &format!("platform::windows::update_processes::tests::{TEST}"),
-            ])
+            .args(["--exact", test])
             .env(CHILD, "1")
             .stdin(Stdio::piped())
             .spawn()

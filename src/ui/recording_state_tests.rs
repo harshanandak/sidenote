@@ -12,6 +12,15 @@ const OTHER: &str = "1800000000002-2";
 /// Relaunches the named test in a child process; true in the parent, which has then checked it.
 fn in_parent(name: &str) -> bool {
     const FLAG: &str = "SIDENOTE_RECORDING_STATE_TEST";
+    let thread = std::thread::current();
+    let test = thread.name().unwrap();
+    let suffix = test
+        .strip_prefix("ui::recording_state_tests::")
+        .unwrap_or(test);
+    assert_eq!(
+        name, suffix,
+        "isolated recording-state test name does not match"
+    );
     if std::env::var(FLAG).ok().as_deref() == Some(name) {
         return false;
     }
