@@ -1349,7 +1349,6 @@ impl State {
         self.notes_filter.date.matches(row.at, today)
     }
 
-    /// Rebuilds the grouped list from the search box.
     fn capture_linked_to_meeting_set(
         &self,
         row: &core::note_catalog::NoteRow,
@@ -1371,6 +1370,7 @@ impl State {
             })
     }
 
+    /// Rebuilds the grouped list from the search box.
     pub fn refresh_list(&mut self) {
         self.list_rev += 1;
         let local_meetings: std::collections::HashSet<&str> = self
