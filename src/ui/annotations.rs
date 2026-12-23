@@ -3772,8 +3772,12 @@ mod tests {
         s.config.features.annotations = true;
         s.annotations.open = true;
         let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let base =
+        let mut base =
             annotations::scan(&fixtures.join("tests/fixtures/annotations")).captures[0].clone();
+        let words = base.data.transcript.words.clone();
+        for _ in 0..20 {
+            base.data.transcript.words.extend_from_slice(&words);
+        }
         let captures: Vec<Capture> = (0..12)
             .map(|i| {
                 let mut capture = base.clone();
@@ -4802,6 +4806,8 @@ mod tests {
         let mut s = meeting_with_captures(root, 1);
         s.config.features.projects = true;
         s.meetings[0].summary.people = vec!["Jordan Patel".into(), "Alex Rivera".into()];
+        s.people.prefs.people_existing_meetings = Some(Default::default());
+        s.people.prefs.people_since_ms = Some(0);
         let projects = s.tasks.store.add_project("Apollo").unwrap();
         let proj_id = sidenote::core::areas::project_id("Apollo");
         s.tasks.projects = projects;
