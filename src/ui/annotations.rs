@@ -62,6 +62,8 @@ const LIST_PLACE: &str = "list";
 #[derive(Clone, Default)]
 struct PlaceMemory {
     offset: f32,
+    /// The offset to return to once the frame images have their final height.
+    restore: Option<f32>,
     opener: Option<String>,
 }
 type PlaceStore = Rc<RefCell<BTreeMap<String, PlaceMemory>>>;
@@ -117,7 +119,12 @@ fn track_place_scroll(s: &State, viewport: El, place: String) -> El {
     let places = s.annotations.places.clone();
     viewport.chain_scroll_offset(move |at| {
         if at.source != rune::ScrollSource::None {
-            with_place(&places, &place, |memory| memory.offset = at.offset[1]);
+            with_place(&places, &place, |memory| {
+                memory.offset = at.offset[1];
+                if at.source != rune::ScrollSource::Programmatic {
+                    memory.restore = None;
+                }
+            });
         }
     })
 }
@@ -130,12 +137,42 @@ fn place_marker(place: String) -> El {
                 return;
             }
             let memory = s.annotations.places.borrow().get(&place).cloned();
-            let y = memory.as_ref().map_or(0.0, |memory| memory.offset);
+            let y = memory
+                .as_ref()
+                .map_or(0.0, |memory| memory.restore.unwrap_or(memory.offset));
+            if y > 0.0 && frames_loading(s) {
+                with_place(&s.annotations.places, &place, |memory| {
+                    memory.restore = Some(y);
+                });
+            }
             tx.scroll_to_instant("annotations-pane", 0.0, y);
             if let Some(control) = memory.and_then(|memory| memory.opener) {
                 tx.focus_when_shown(control, tx.focus_visible());
             }
         })
+}
+
+/// Returns to the saved offset again once the frame images have their final height. The page
+/// is shorter while they load, so the first try can stop too early.
+fn place_restore_marker(place: String) -> El {
+    el().key(format!("annotation-place-restore-{place}"))
+        .absolute(0.0, 0.0)
+        .on_mount(move |s: &mut State, tx: &mut rune::Tx| {
+            let restore = drop_place_restore(s, &place);
+            if let Some(y) = restore
+                && s.annotations.pending_jump.is_none()
+            {
+                tx.scroll_to_instant("annotations-pane", 0.0, y);
+            }
+        })
+}
+
+fn drop_place_restore(s: &State, place: &str) -> Option<f32> {
+    s.annotations
+        .places
+        .borrow_mut()
+        .get_mut(place)
+        .and_then(|memory| memory.restore.take())
 }
 
 fn queue_place_jump(s: &mut State, target: String) {
@@ -153,14 +190,20 @@ fn blocks_showing(s: &State) -> bool {
 /// A jump to a frame waits until every frame image has its final height, because an image
 /// that loads later would push the frame out of view.
 fn jump_ready(s: &State, target: &str) -> bool {
-    if !target.starts_with(FRAME_TARGET) || !blocks_showing(s) {
-        return true;
-    }
+    !target.starts_with(FRAME_TARGET) || !blocks_showing(s) || frames_ready(s) == Some(true)
+}
+
+fn frames_loading(s: &State) -> bool {
+    matches!(capture_view(s), "blocks" | "filmstrip") && frames_ready(s) == Some(false)
+}
+
+/// Whether every frame image of the open capture has its final height. None without one.
+fn frames_ready(s: &State) -> Option<bool> {
     let a = &s.annotations;
     a.captures
         .iter()
         .find(|c| Some(&c.folder) == a.selected.as_ref())
-        .is_some_and(|c| {
+        .map(|c| {
             a.images.len() == c.data.keyframes.len()
                 && a.images
                     .iter()
@@ -2293,6 +2336,9 @@ pub fn pane(s: &State, k: &Kit, p: Palette, _narrow: bool, layer: &mut Vec<El>) 
         );
     }
     content = content.child(place_marker(place.clone()));
+    if !frames_loading(s) {
+        content = content.child(place_restore_marker(place.clone()));
+    }
     if let Some((nonce, target)) = s.annotations.pending_jump.clone()
         && jump_ready(s, &target)
     {
@@ -3660,6 +3706,60 @@ mod tests {
         assert!(frame_y >= pane_y && frame_y < pane_y + pane_h);
     }
 
+    #[test]
+    fn a_saved_place_returns_after_the_frame_images_load() {
+        for moved_by_hand in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let mut s = step_action_state(root.path(), false);
+            s.app_w.set(390.0);
+            deliver_images(&mut s);
+            let mut rt = rune::Runtime::with_text(
+                s,
+                |s, _| {
+                    let p = theme::palette(false);
+                    pane(s, &theme::kit(&p), p, false, &mut Vec::new())
+                },
+                (390.0, 360.0),
+                rune::Env::default(),
+                rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+            );
+            rt.settle_all();
+            rt.frame(0.0);
+            let offset =
+                |rt: &rune::Runtime<State>| rt.scroll_offset_f64("annotations-pane").unwrap().1;
+            let [x, y, w, h] = rt.presented("annotations-pane").unwrap().0;
+            let (x, y) = (x + w / 2.0, y + h / 2.0);
+            rt.wheel(x, y, -5000.0);
+            rt.settle_all();
+            rt.frame(0.0);
+            let saved = offset(&rt);
+            assert!(saved > 0.0);
+
+            rt.update(|s, _| {
+                s.annotations.selected = None;
+                s.annotations.images.clear();
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+            rt.update(|s, _| s.select_annotation(0));
+            rt.settle_all();
+            rt.frame(0.0);
+            let loading = offset(&rt);
+            assert!(loading > 0.0 && loading < saved - 1.0, "{loading}, {saved}");
+            if moved_by_hand {
+                rt.wheel(x, y, 100.0);
+                rt.settle_all();
+                rt.frame(0.0);
+            }
+            let before = offset(&rt);
+            rt.update(|s, _| deliver_images(s));
+            rt.settle_all();
+            rt.frame(0.0);
+            let expected = if moved_by_hand { before } else { saved };
+            assert!((offset(&rt) - expected).abs() < 1.0);
+        }
+    }
+
     fn deliver_images(s: &mut State) {
         let capture = s.annotations.captures[0].clone();
         s.apply_annotations(Msg::Images {
@@ -3718,7 +3818,6 @@ mod tests {
         s.apply_annotations(Msg::Scanned {
             scan: Scan {
                 captures: captures.clone(),
-                errors: Vec::new(),
                 ..Scan::default()
             },
             roots: None,
