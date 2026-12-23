@@ -1168,6 +1168,7 @@ restore_cases() {
             echo "Passed: $name"
             repair=${retry%$'\n'*}
             if [[ $asset == "$feed" ]]; then repair=$retry; fi
+            if [[ $boundary == "upload:$feed" ]]; then repair=$shared_resume_writes; fi
             run_retention_attempt 0 'Latest publish completed' "$repair"$'\nPATCH\nedit'"$cleanup" ASSET_DIR="$candidate"
             matches_generation "$candidate" "$RELEASE_TAG" "$RELEASE_SHA"
             for file in "$candidate"/*; do read_public_asset "${file##*/}" | cmp -- - "$file"; done
@@ -1180,7 +1181,11 @@ restore_cases() {
     run_retention_attempt 137 'Update Latest tag ref failed.' "$attempted" \
         ASSET_DIR="$candidate" "${refusal[@]}" DEATH_AT="restore-clobber:$feed"
     rm -- "$remote/$oldest" "$remote/sidenote-0.1.1-dev.2.main.133-latest-full.nupkg" "$remote/$pending"
-    run_retention_attempt 0 'Latest publish completed' "$newer_writes" ASSET_DIR="$tmp/newer" \
+    local newer_restore_writes
+    newer_restore_writes="$(printf '%s\n' "upload $setup" "upload $sums" \
+        "upload sidenote-${newer_tag#v}-latest-delta.nupkg" "upload sidenote-${newer_tag#v}-latest-full.nupkg" \
+        "upload $feed" PATCH edit)"$'\n'"$(saved_delete_writes "$old_version")"
+    run_retention_attempt 0 'Latest publish completed' "$newer_restore_writes" ASSET_DIR="$tmp/newer" \
         RELEASE_TAG="$newer_tag" RELEASE_SHA=fedcba9876543210fedcba9876543210fedcba98
     matches_generation "$tmp/newer" "$newer_tag" fedcba9876543210fedcba9876543210fedcba98
     echo "Passed: $name"
@@ -1202,9 +1207,7 @@ readback_cases() {
     retry=$(printf 'upload %s\n' "$setup" "$sums" "$feed")
     local shared_resume_writes="$(saved_upload_writes "$old_version")"$'\n'$(printf 'upload %s\n' "$setup" "$sums" "$feed")
     local restore_resume_writes="upload $setup"$'\n'"upload $sums"$'\n'"$shared_resume_writes"
-    local delta_resume_writes="$(saved_upload_writes "$old_version")"$'
-'$(printf 'upload %s
-' "$full" "$setup" "$sums" "$feed")
+    local delta_resume_writes="$(saved_upload_writes "$old_version")"$'\n'$(printf 'upload %s\n' "$full" "$setup" "$sums" "$feed")
     local refused_and_restored="$writes"$'\nPATCH\n'"$retry"
     seed_readback_case
     run_retention_attempt 1 \
