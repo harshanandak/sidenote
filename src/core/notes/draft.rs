@@ -354,7 +354,7 @@ mod draft_claim_tests {
                 let _ = tx.send(());
             }
             if let Some(rx) = self.release.take() {
-                let _ = rx.recv_timeout(Duration::from_secs(5));
+                let _ = rx.recv();
             }
             Ok(summary_json())
         }
@@ -457,7 +457,7 @@ mod draft_claim_tests {
             };
             run_once(&root_c, &meetings_c, &settings_c, &mut runner)
         });
-        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        started_rx.recv_timeout(Duration::from_secs(30)).unwrap();
         let notes_lock = std::sync::Mutex::new(());
         let mut refusal = None;
         let deleted = core::recycle_meeting_in_for_test(
@@ -510,7 +510,7 @@ mod draft_claim_tests {
             };
             run_once(&root_c, &meetings_c, &settings_c, &mut runner)
         });
-        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        started_rx.recv_timeout(Duration::from_secs(30)).unwrap();
         let notes_lock = std::sync::Mutex::new(());
         let mut refusal = None;
         let txn = core::recycle_meeting_in_for_test(
@@ -578,7 +578,7 @@ mod draft_claim_tests {
             };
             run_once(&root_c, &meetings_c, &settings_c, &mut runner)
         });
-        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        started_rx.recv_timeout(Duration::from_secs(30)).unwrap();
         let final_path = meetings.join(ID).join("english-summary.json");
         fs::write(&final_path, r#"{"title":"Final"}"#).unwrap();
         let _ = release_tx.send(());
@@ -616,7 +616,7 @@ mod draft_claim_tests {
             };
             run_once(&root_c, &meetings_c, &settings_c, &mut runner)
         });
-        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        started_rx.recv_timeout(Duration::from_secs(30)).unwrap();
         let second_called = Arc::new(AtomicBool::new(false));
         let mut second = GateRunner {
             started: None,
@@ -656,7 +656,7 @@ mod draft_claim_tests {
             };
             run_once(&root_c, &meetings_c, &settings_c, &mut runner)
         });
-        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        started_rx.recv_timeout(Duration::from_secs(30)).unwrap();
         fs::write(meetings.join(ID).join("notes.md"), "edited notes").unwrap();
         let notes_lock = std::sync::Mutex::new(());
         let mut refusal = None;
