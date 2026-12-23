@@ -1122,6 +1122,7 @@ fn slash_menu_first_vs_later_filter_escape_backspace_enter_and_no_match() {
             }
             assert!(rt.find("ask-slash-0").is_some());
             let first_label = element(&rt, "ask-slash-0").label.unwrap();
+            rt.poll = None;
             rt.key(Key::Enter.into());
             rt.frame(0.0);
             assert!(rt.find("ask-slash-menu").is_none());
@@ -1131,6 +1132,7 @@ fn slash_menu_first_vs_later_filter_escape_backspace_enter_and_no_match() {
                 Some(first_label.as_str())
             );
             assert!(rt.state.question.focused);
+            rt.state.stop_ask();
         }
     }
     isolated_process::acknowledge_pass();
@@ -1421,18 +1423,20 @@ fn seed_scope_catalog(state: &mut State) {
         ("proj-atlas-111111", "Atlas"),
         ("proj-atlas-222222", "Atlas"),
     ] {
-        state.areas.catalog.projects.insert(
-            id.into(),
-            Project {
-                schema_version: 1,
-                id: id.into(),
-                name: name.into(),
-                area_id: None,
-                status: Status::Active,
-                converted_to: None,
-                extra: Default::default(),
-            },
+        let project = Project {
+            schema_version: 1,
+            id: id.into(),
+            name: name.into(),
+            area_id: None,
+            status: Status::Active,
+            converted_to: None,
+            extra: Default::default(),
+        };
+        state.tasks.projects.other.insert(
+            format!("area-project:{id}"),
+            serde_json::to_value(&project).unwrap(),
         );
+        state.areas.catalog.projects.insert(id.into(), project);
     }
     let graph = Arc::make_mut(&mut state.graph);
     graph.people.insert(
@@ -1539,6 +1543,7 @@ fn at_menu_lists_projects_people_teams_with_kinds_and_disambiguates_same_names()
     click(&mut rt, "ask-options");
     assert!(element(&rt, "ask-options-scoped").item_selected);
     press(&mut rt, Key::Escape);
+    focus_question(&mut rt);
 
     press(&mut rt, Key::Text("@Priya".into()));
     click(&mut rt, "ask-at-0");
@@ -1604,6 +1609,13 @@ fn scoped_ask_errors_fail_closed_and_keep_typed_question() {
 
 #[test]
 fn scoped_ask_stop_clear_poll_and_late_answer_isolation() {
+    if isolated_process::run(
+        "SIDENOTE_ASK_SCOPED_ISOLATION_TEST",
+        "ui::ask::dock_tests::scoped_ask_stop_clear_poll_and_late_answer_isolation",
+        |_| {},
+    ) {
+        return;
+    }
     use meetings_domain::chat::{ChatRole, MessageStatus};
     use sidenote::core::ask_scope::AskScope;
     use sidenote::core::chat_store::{AppendOptions, ChatScope, ChatStore, MessageProvenance};
@@ -1737,6 +1749,7 @@ fn scoped_ask_stop_clear_poll_and_late_answer_isolation() {
             .map(|m| m.text.as_str()),
         Some("All notes question")
     );
+    isolated_process::acknowledge_pass();
 }
 
 #[test]
@@ -1757,8 +1770,7 @@ fn scoped_ask_defers_to_open_company_and_restores_on_close() {
     assert!(rt.find("ask-scope-token").is_some());
 
     rt.update(|s, _| {
-        s.companies.open = true;
-        s.companies.selected = Some("org-lumen".into());
+        seed_company_page(s, &[("org-lumen", "Lumen")], "org-lumen");
     });
     settle(&mut rt);
     assert_eq!(
@@ -1769,7 +1781,7 @@ fn scoped_ask_defers_to_open_company_and_restores_on_close() {
     assert!(rt.find("ask-scope-token").is_none());
     assert_eq!(super::scope_text(&rt.state), "This company");
     let (label, _) = ask_field_a11y(&rt);
-    assert_eq!(label.as_deref(), Some("Ask about this company"));
+    assert_eq!(label.as_deref(), Some("Ask about Lumen"));
 
     rt.update(|s, _| {
         s.companies.open = false;
@@ -1822,6 +1834,13 @@ fn scoped_ask_reports_busy_chat_and_keeps_question() {
 
 #[test]
 fn scoped_ask_reuses_retained_question_and_preserves_other_chat_draft() {
+    if isolated_process::run(
+        "SIDENOTE_ASK_SCOPED_RETAINED_TEST",
+        "ui::ask::dock_tests::scoped_ask_reuses_retained_question_and_preserves_other_chat_draft",
+        |_| {},
+    ) {
+        return;
+    }
     use meetings_domain::chat::{ChatRole, MessageStatus};
     use sidenote::core::{
         areas::{Project, Status},
@@ -1902,6 +1921,7 @@ fn scoped_ask_reuses_retained_question_and_preserves_other_chat_draft() {
         Some("Draft for other chat")
     );
     assert_ne!(rt.state.chats.composer.text, "Draft for other chat");
+    isolated_process::acknowledge_pass();
 }
 
 #[test]
