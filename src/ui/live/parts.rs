@@ -895,7 +895,7 @@ impl State {
             .restored_pending_starts
             .iter()
             .filter(|(id, since)| {
-                shown.is_none_or(|m| m.id != *id)
+                shown.is_none_or(|m| m.id != *id || m.pending_start_ms != Some(*since))
                     && observed_ms > since.saturating_add(START_WAIT.as_millis() as i64)
             })
             .cloned()
@@ -957,7 +957,7 @@ impl State {
         let Some((since, meeting, outcome)) = shown else {
             return;
         };
-        let can_retire = self.hex_stop_confirmed()
+        let can_retire = self.interrupted_start_recorder_idle()
             && !self.hex_record_busy()
             && self.start_confirmation_left() == Some(Duration::ZERO);
         let Some(live) = self.live.as_mut().filter(|live| {
@@ -969,6 +969,12 @@ impl State {
         }) else {
             return;
         };
+        if matches!(&outcome, PendingStartRecovery::Adopted)
+            || matches!(&outcome, PendingStartRecovery::Unmatched) && can_retire
+        {
+            let key = (meeting.id.clone(), since);
+            self.hex.restored_pending_starts.retain(|k| k != &key);
+        }
         match outcome {
             PendingStartRecovery::Adopted if meeting.pending_start_ms.is_none() => {
                 live.session = Some(meeting);
