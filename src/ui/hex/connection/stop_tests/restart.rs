@@ -567,6 +567,7 @@ restart_test!(tick_n3_ambiguous_scan_retries_once_after_thirty_seconds, {
     finish_interrupted_start_recovery_through_tick(&mut state);
     assert_eq!(saved(&pending.id).pending_start_ms, Some(since));
 
+    clear_hex_status(&mut state);
     let mut tx = Tx::default();
     state.hex_connection_tick(&mut tx);
     assert!(
@@ -624,6 +625,7 @@ restart_test!(stale_shown_start_key_is_dropped_without_retiring, {
         state.live.as_ref().unwrap().session.as_ref().unwrap().id,
         pending.id
     );
+    clear_hex_status(&mut state);
     let mut tx = Tx::default();
     state.hex_connection_tick(&mut tx);
     assert!(
