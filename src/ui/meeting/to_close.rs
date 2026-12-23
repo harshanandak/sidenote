@@ -131,13 +131,16 @@ fn decide(s: &mut State, tx: &mut Tx, pp: &PendingProposal, accept: bool, next_f
         return;
     }
     let id = pp.proposal.id.clone();
+    let blocked = s.memory.bulk_busy
+        || s.memory
+            .dirty_proposal()
+            .is_some_and(|open| open.proposal.id == id);
     let earlier = s.memory.notice.take();
     if accept {
         s.proposal_accept(pp, AcceptChoice::Shown);
     } else {
         s.proposal_reject(&id);
     }
-    let blocked = s.memory.bulk_busy || s.memory.comment_for.is_some();
     let saved = !s.memory.errors.contains_key(&id) && !blocked;
     if s.memory.notice.is_some() {
         s.notice.clone_from(&s.memory.notice);
@@ -865,7 +868,10 @@ mod tests {
         assert_eq!(count_key(&rt, "meeting-reading-notice"), 1);
 
         settle_workers(&mut rt);
-        rt.update(|s, _| s.memory.notice = None);
+        rt.update(|s, _| {
+            s.memory.notice = None;
+            s.memory.comment_for = Some("another-suggestion".into());
+        });
         std::fs::remove_dir(&export).unwrap();
         press_key(&mut rt, "meeting-to-close-accept-p2");
         assert_eq!(

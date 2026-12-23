@@ -4334,7 +4334,16 @@ pub(in crate::ui) mod tests {
         }
 
         rt.update(|s, _| s.open_people_tab(0));
-        for (shift, expected) in [(false, 1), (false, 0), (true, 1), (true, 0)] {
+        for (shift, expected) in [
+            (false, 1),
+            (false, 4),
+            (false, 3),
+            (false, 0),
+            (true, 3),
+            (true, 4),
+            (true, 1),
+            (true, 0),
+        ] {
             rt.update(|s, tx| {
                 let event = KeyEvent {
                     key: Key::Tab,
