@@ -1759,8 +1759,20 @@ fn process(
         schema::sorting(raw, &summary, &projects, &settings.your_name)
     });
     drop(_cancel_guard);
-    if attempt_cancelled(root, id, job, attempt.as_ref())? {
-        return Ok(());
+    if is_cancelled(root, attempt.as_ref()) {
+        partial::discard(root, id);
+        job.active_attempt = None;
+        let _ = log(root, id, "task sorting stopped");
+        return write(
+            root,
+            id,
+            job,
+            JobState::Done {
+                fallback,
+                tasks_failed: true,
+            },
+            "done; task sorting stopped",
+        );
     }
     let tasks_failed = match answer {
         Err(Failure::Busy) => return Err(io::ErrorKind::WouldBlock.into()),
@@ -2620,17 +2632,20 @@ pub fn input_finished(root: &Path, folder: &Path, id: &str) -> io::Result<bool> 
     }
 }
 
+fn is_cancelled(root: &Path, attempt: Option<&attempt::Attempt>) -> bool {
+    match attempt {
+        Some(attempt) => attempt.identity().cancelled(root).unwrap_or(true),
+        None => false,
+    }
+}
+
 fn attempt_cancelled(
     root: &Path,
     id: &str,
     job: &mut Job,
     attempt: Option<&attempt::Attempt>,
 ) -> io::Result<bool> {
-    let cancelled = match attempt {
-        Some(attempt) => attempt.identity().cancelled(root).unwrap_or(true),
-        None => false,
-    };
-    if !cancelled {
+    if !is_cancelled(root, attempt) {
         return Ok(false);
     }
     partial::discard(root, id);
@@ -2890,5 +2905,98 @@ mod delete_cancel_tests {
             let _guard = attempt.enter();
             assert!(!attempt::cancel_requested());
         }
+    }
+
+    #[test]
+    fn cancel_after_publication_keeps_summary_and_marks_tasks_failed() {
+        struct CancelOnTasks {
+            root: PathBuf,
+            id: String,
+        }
+        impl Run for CancelOnTasks {
+            fn installed(&self, _: Helper) -> bool {
+                true
+            }
+            fn run(
+                &mut self,
+                _: Helper,
+                _: &str,
+                prompt: String,
+                _: std::time::Duration,
+            ) -> Result<String, Failure> {
+                if prompt.contains("<transcript>") {
+                    return Ok("Quick title".into());
+                }
+                if prompt.contains("## Known projects") {
+                    let active = attempt::active(&self.root, &self.id).unwrap().unwrap();
+                    assert!(attempt::request_cancel(&self.root, &active).unwrap());
+                    return Ok(r#"{"tasks":[]}"#.into());
+                }
+                Ok(serde_json::json!({
+                    "title": "Published",
+                    "summary": "Kept summary",
+                    "key_points": [],
+                    "decisions": [],
+                    "todo": []
+                })
+                .to_string())
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        let meetings = dir.path().join("meetings");
+        let id = "100-1";
+        let folder = meetings.join(id);
+        fs::create_dir_all(&folder).unwrap();
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            folder.join("manifest.json"),
+            serde_json::json!({
+                "status": "complete",
+                "title": "Published",
+                "created_at_ms": 1_793_946_600_000_i64,
+                "duration_ms": 300_000
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            folder.join("transcript.ndjson"),
+            serde_json::json!({
+                "start_ms": 1000,
+                "end_ms": 2000,
+                "source": "microphone",
+                "text": format!("hello world {}", vec!["synthetic"; 25].join(" "))
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let settings = NotesSettings {
+            helper: Some(Helper::Claude),
+            enabled_at_ms: Some(1),
+            ..Default::default()
+        };
+        store_io::write(
+            &root.join("config.json"),
+            &serde_json::json!({ "notes": settings }),
+        )
+        .unwrap();
+        enqueue_in(&root, &meetings, id, Some(Request::MakeNotes), &settings).unwrap();
+        let mut runner = CancelOnTasks {
+            root: root.clone(),
+            id: id.into(),
+        };
+        drain(&root, &meetings, &mut runner, || Ok(settings.clone())).unwrap();
+        assert!(folder.join("english-summary.json").is_file());
+        assert!(!folder.join("tasks.json").exists());
+        let saved = read(&root, id).unwrap().unwrap();
+        assert!(matches!(
+            saved.state,
+            JobState::Done {
+                tasks_failed: true,
+                ..
+            }
+        ));
+        assert!(saved.active_attempt.is_none());
     }
 }

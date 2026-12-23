@@ -1206,7 +1206,7 @@ fn recycle_meeting_with_wait(
                 *refusal = Some(state_refusal);
                 return Err(DeleteError::Refused(state_refusal.0));
             }
-            if !cancel_wait.is_zero() && try_cancel_active_notes(state, &ids)? {
+            if try_cancel_active_notes(state, &ids)? {
                 cancelled_any = true;
             }
             if cancelled_any {
@@ -2422,8 +2422,8 @@ mod recycle_tests {
             .unwrap();
         let job_lock =
             MeetingClaim::lock(&state.join(format!("local/notes-jobs/{id}.lock"))).unwrap();
-        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let calls_c = calls.clone();
+        let identity_status = identity.clone();
+        let state_status = state.clone();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let (state_c, meetings_c) = (state.clone(), meetings.clone());
         let handle = std::thread::spawn(move || {
@@ -2436,8 +2436,11 @@ mod recycle_tests {
                 false,
                 &notes_write_lock,
                 move || {
-                    let n = calls_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    let state = if n < 1 { "idle" } else { "recording" };
+                    let state = if identity_status.cancelled(&state_status).unwrap_or(false) {
+                        "recording"
+                    } else {
+                        "idle"
+                    };
                     Some(serde_json::json!({"protocol":6,"meeting_state":state,"id":id}))
                 },
                 &mut refusal,
@@ -2460,7 +2463,6 @@ mod recycle_tests {
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
         handle.join().unwrap();
-        assert!(calls.load(std::sync::atomic::Ordering::SeqCst) >= 2);
         assert!(matches!(
             res,
             Err(DeleteError::Refused(Eligibility::Recording))

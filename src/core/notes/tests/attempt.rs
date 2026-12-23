@@ -112,6 +112,7 @@ fn cancel_signal_matches_only_the_running_attempt() {
         previous: Option<Identity>,
         current: Option<Identity>,
         running_row: Option<queue::Job>,
+        cancel_self: bool,
         fake: Fake,
     }
     impl Run for Probe<'_> {
@@ -134,12 +135,14 @@ fn cancel_signal_matches_only_the_running_attempt() {
             }
             if self.current.is_none() {
                 assert!(!current.cancelled(self.root).unwrap());
-                assert!(request_cancel(self.root, &current).unwrap());
-                assert!(request_cancel(self.root, &current).unwrap());
+                if self.cancel_self {
+                    assert!(request_cancel(self.root, &current).unwrap());
+                    assert!(request_cancel(self.root, &current).unwrap());
+                }
                 self.current = Some(current.clone());
                 self.running_row = queue::read(self.root, ID).unwrap();
             }
-            assert!(current.cancelled(self.root).unwrap());
+            assert_eq!(current.cancelled(self.root).unwrap(), self.cancel_self);
             self.fake.run(helper, model, prompt, timeout)
         }
     }
@@ -154,6 +157,7 @@ fn cancel_signal_matches_only_the_running_attempt() {
         previous: None,
         current: None,
         running_row: None,
+        cancel_self: true,
         fake: Fake::new(vec![Err(Failure::Busy)]),
     };
     enqueue(&root.0, &settings, None);
@@ -183,18 +187,13 @@ fn cancel_signal_matches_only_the_running_attempt() {
     )
     .unwrap();
     probe.previous = Some(first);
+    probe.cancel_self = false;
     probe.fake = Fake::new(vec![Ok(summary()), Ok(sorted())]);
     queue::drain(&root.0, meetings, &mut probe, || Ok(settings.clone())).unwrap();
     let second = probe.current.take().unwrap();
     let running = probe.running_row.as_ref().unwrap();
     assert_eq!(running.generation, deferred.generation);
-    assert!(matches!(
-        saved().state,
-        JobState::BackendError {
-            next_try_ms: None,
-            exit: None
-        }
-    ));
+    assert!(matches!(saved().state, JobState::Done { .. }));
 
     queue::regenerate_in(&root.0, meetings, ID, &settings).unwrap();
     probe.previous = Some(second);
