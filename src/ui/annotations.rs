@@ -48,6 +48,7 @@ pub struct Annotations {
     pub open: bool,
     notebooks: notebooks::Ui,
     captures: Vec<Capture>,
+    capture_roots: Vec<PathBuf>,
     thumbnails: BTreeMap<PathBuf, Option<Image>>,
     errors: Vec<String>,
     selected: Option<PathBuf>,
@@ -87,15 +88,34 @@ pub struct Annotations {
 impl Annotations {
     pub(super) fn with_view(mut self, view: usize) -> Self {
         self.filmstrip = view == 1;
+        self.capture_roots = annotations::annotation_roots();
         self
     }
 
     pub(super) fn working(&self) -> bool {
         self.busy
     }
+
+    fn leave_notebook(&mut self) {
+        self.notebooks.selected = None;
+        self.notebooks.shared = None;
+        self.notebooks.picker = None;
+        self.notebooks.pending = None;
+    }
+
+    #[cfg(test)]
+    pub(super) fn selected_capture(&self) -> Option<&std::path::Path> {
+        self.selected.as_deref()
+    }
+
+    #[cfg(test)]
+    pub(super) fn selected_notebook(&self) -> Option<&str> {
+        self.notebooks.selected.as_deref()
+    }
 }
 pub enum Msg {
     Thumbnails(BTreeMap<PathBuf, Option<Image>>),
+    CaptureRoots(Vec<PathBuf>),
     NotebookDelta {
         id: u64,
         text: String,
@@ -108,6 +128,7 @@ pub enum Msg {
     },
     Scanned {
         scan: Scan,
+        roots: Option<Vec<PathBuf>>,
         shortcut: Option<String>,
         disabled: bool,
         can_record: bool,
@@ -273,9 +294,7 @@ impl State {
         self.go_home();
         self.annotations.response_time = timing.defer();
         self.annotations.open = true;
-        self.annotations.notebooks.selected = None;
-        self.annotations.notebooks.shared = None;
-        self.annotations.notebooks.pending = None;
+        self.annotations.leave_notebook();
         self.load_notebooks();
         self.annotations.selected = None;
         self.annotations.images.clear();
@@ -286,6 +305,82 @@ impl State {
             super::response_time::ready(std::mem::take(&mut self.annotations.response_time));
         }
     }
+    pub(super) fn open_annotation_catalog_row(&mut self, catalog_id: &str) {
+        use sidenote::core::note_catalog::{NoteRef, parse};
+        if !self.config.features.annotations {
+            return;
+        }
+        match parse(catalog_id) {
+            Some(NoteRef::Capture(_) | NoteRef::CapturePath(_)) => {
+                let Some(folder) = self
+                    .note_catalog_sources
+                    .capture(catalog_id)
+                    .map(|c| c.folder.clone())
+                else {
+                    return;
+                };
+                self.enter_annotations_from_notes();
+                if let Some(index) = self
+                    .annotations
+                    .captures
+                    .iter()
+                    .position(|c| c.folder == folder)
+                {
+                    self.select_annotation(index);
+                }
+            }
+            Some(NoteRef::Notebook(id)) => {
+                self.enter_annotations_from_notes();
+                self.open_notebook(id);
+            }
+            _ => return,
+        }
+        self.nav_done();
+    }
+
+    fn enter_annotations_from_notes(&mut self) {
+        self.go_home();
+        self.annotations.open = true;
+        self.annotations.leave_notebook();
+        self.annotations.captures = self.note_catalog_sources.captures().to_vec();
+        self.load_notebooks();
+        self.load_annotation_options();
+        self.refresh_annotation_thumbnails();
+    }
+
+    /// Hex lists only recent captures, so a folder missing from its reply stays known.
+    fn learn_capture_roots(&mut self, reported: Vec<PathBuf>) {
+        let known = &self.annotations.capture_roots;
+        let roots = annotations::merge_roots(known.clone(), reported);
+        if let Some(roots) = super::refresh::capture_roots_change(known, roots) {
+            self.annotations.capture_roots = roots.clone();
+            if let Some(handle) = &self.scan_tx {
+                handle.update_capture_roots(roots);
+            }
+        }
+    }
+
+    pub(super) fn discover_capture_roots(&self) {
+        if !self.config.features.annotations
+            || self.scan_tx.is_none()
+            || rune::tooling::headless_run().is_some()
+        {
+            return;
+        }
+        let sender = self.events_tx.clone();
+        let wake = self.waker.clone();
+        std::thread::spawn(move || {
+            let Ok(listed) = HexEngine::new().annotation_bundles() else {
+                return;
+            };
+            let roots = annotations::discovered_roots(Some(listed));
+            let _ = sender.send(Event::Annotations(Msg::CaptureRoots(roots)));
+            if let Some(wake) = wake {
+                wake();
+            }
+        });
+    }
+
     pub fn refresh_annotations(&mut self) {
         if !self.config.features.annotations
             || self.annotations.loading
@@ -298,9 +393,12 @@ impl State {
         self.annotations.loading = true;
         let sender = self.events_tx.clone();
         let wake = self.waker.clone();
+        let known = self.annotations.capture_roots.clone();
         std::thread::spawn(move || {
             let engine = HexEngine::new();
-            let roots = annotations::discovered_roots(engine.annotation_bundles().ok());
+            let listed = engine.annotation_bundles().ok();
+            let discovered = listed.is_some();
+            let roots = annotations::merge_roots(annotations::discovered_roots(listed), known);
             let scan = if roots.is_empty() {
                 Scan {
                     captures: Vec::new(),
@@ -314,6 +412,7 @@ impl State {
             let can_record = hex_program().is_ok();
             let _ = sender.send(Event::Annotations(Msg::Scanned {
                 scan,
+                roots: discovered.then_some(roots),
                 shortcut,
                 disabled,
                 can_record,
@@ -384,13 +483,18 @@ impl State {
             }
             Msg::NotebookDelta { .. } | Msg::NotebookReady { .. } => {}
             Msg::Thumbnails(images) => self.annotations.thumbnails = images,
+            Msg::CaptureRoots(roots) => self.learn_capture_roots(roots),
             Msg::Scanned {
                 scan,
+                roots,
                 shortcut,
                 disabled,
                 can_record,
             } => {
                 let timing = std::mem::take(&mut self.annotations.response_time);
+                if let Some(roots) = roots {
+                    self.learn_capture_roots(roots);
+                }
                 if !self.annotations.open {
                     super::response_time::superseded(timing);
                 } else if !scan.errors.is_empty() {
@@ -398,7 +502,21 @@ impl State {
                 } else {
                     super::response_time::ready(timing);
                 }
+                let open_capture = self.annotations.selected.as_ref().and_then(|folder| {
+                    let kept = std::mem::take(&mut self.annotations.captures);
+                    kept.into_iter().find(|c| &c.folder == folder)
+                });
                 self.annotations.captures = scan.captures;
+                if let Some(open) = open_capture
+                    && !self
+                        .annotations
+                        .captures
+                        .iter()
+                        .any(|c| c.folder == open.folder)
+                    && !annotations::source_manifest_missing(&open.folder)
+                {
+                    self.annotations.captures.push(open);
+                }
                 self.annotations.errors = scan.errors;
                 self.annotations.shortcut = shortcut;
                 self.annotations.disabled = disabled;
@@ -1896,6 +2014,69 @@ mod tests {
     }
 
     #[test]
+    fn scanned_capture_roots_are_normalized_and_kept_on_state() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = sidenote::core::StateStore::new(temp.path().join("state"));
+        let mut s = State::new_in(Some(store), false);
+        let reported = temp.path().join("engine-reported");
+        let fallback = temp.path().join("fallback");
+        let mut expected = s.annotations.capture_roots.clone();
+        expected.push(reported.clone());
+        for roots in [
+            Some(vec![reported.clone(), reported.clone()]),
+            Some(vec![reported.clone()]),
+            None,
+        ] {
+            s.apply_event(Event::Annotations(Msg::Scanned {
+                scan: Scan::default(),
+                roots,
+                shortcut: None,
+                disabled: false,
+                can_record: true,
+            }));
+        }
+        assert_eq!(s.annotations.capture_roots, expected);
+        s.apply_event(Event::Annotations(Msg::Scanned {
+            scan: Scan::default(),
+            roots: Some(vec![fallback.clone()]),
+            shortcut: None,
+            disabled: false,
+            can_record: true,
+        }));
+        expected.push(fallback.clone());
+        assert_eq!(s.annotations.capture_roots, expected);
+        s.apply_event(Event::Annotations(Msg::CaptureRoots(vec![fallback])));
+        assert_eq!(s.annotations.capture_roots, expected);
+    }
+
+    #[test]
+    fn an_older_scan_keeps_the_open_capture_page() {
+        let root = tempfile::tempdir().unwrap();
+        let store = sidenote::core::StateStore::new(root.path().to_path_buf());
+        let mut s = State::new_in(Some(store), false);
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/annotations/synthetic.scrawl");
+        let open = annotations::read_capture(&fixture).unwrap();
+        let mut other = open.clone();
+        other.folder = root.path().join("other.scrawl");
+        s.annotations.open = true;
+        s.annotations.selected = Some(open.folder.clone());
+        s.annotations.captures = vec![other, open.clone()];
+        for _ in 0..2 {
+            s.apply_event(Event::Annotations(Msg::Scanned {
+                scan: Scan::default(),
+                roots: None,
+                shortcut: None,
+                disabled: false,
+                can_record: true,
+            }));
+            let folders: Vec<_> = s.annotations.captures.iter().map(|c| &c.folder).collect();
+            assert_eq!(folders, [&open.folder]);
+            assert_eq!(s.annotations.selected.as_ref(), Some(&open.folder));
+        }
+    }
+
+    #[test]
     fn vanished_source_cancels_job_and_explains_why() {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("sample.hexannotation");
@@ -1947,6 +2128,7 @@ mod tests {
         let deliver = |s: &mut State, scan| {
             s.apply_event(Event::Annotations(Msg::Scanned {
                 scan,
+                roots: Some(vec![root.path().to_path_buf()]),
                 shortcut: None,
                 disabled: false,
                 can_record: true,

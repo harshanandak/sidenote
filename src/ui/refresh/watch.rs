@@ -130,8 +130,14 @@ pub(super) fn is_partial_path(path: &Path, state: &Path) -> bool {
 }
 
 fn hint(path: &Path, roots: &Roots) -> Option<Hint> {
-    if roots.all().iter().any(|root| root.starts_with(path)) {
+    if roots.state.starts_with(path)
+        || roots.meetings.starts_with(path)
+        || roots.peers.starts_with(path)
+    {
         return Some(Hint::AllRoots);
+    }
+    if roots.captures.iter().any(|root| root.starts_with(path)) {
+        return Some(Hint::Root(roots.state.clone()));
     }
     if path.starts_with(&roots.meetings) {
         return Some(Hint::AllRoots);
@@ -226,7 +232,7 @@ mod tests {
         ));
         assert!(matches!(
             event_hint(Path::new("/captures"), &roots),
-            Some(Hint::AllRoots)
+            Some(Hint::Root(ref root)) if root == &roots.state
         ));
         assert!(metadata_path(
             Path::new("/state/local/meeting-inputs/1/sidenote-part-baselines.bin"),
@@ -236,6 +242,40 @@ mod tests {
         assert!(!metadata_path(
             Path::new("/state/local/meeting-inputs/1/microphone.wav"),
             &roots.state
+        ));
+    }
+
+    #[test]
+    fn capture_parent_events_scope_background_while_meeting_events_stay_full() {
+        let roots = Roots {
+            state: PathBuf::from("/state"),
+            meetings: PathBuf::from("/meetings"),
+            peers: PathBuf::from("/peers"),
+            captures: vec![PathBuf::from("/capture-parent/captures")],
+        };
+        for path in [
+            Path::new("/capture-parent"),
+            Path::new("/capture-parent/captures"),
+        ] {
+            assert!(
+                matches!(
+                    event_hint(path, &roots),
+                    Some(Hint::Root(ref root)) if root == &roots.state
+                ),
+                "{path:?} did not produce a background-only hint"
+            );
+        }
+        assert!(matches!(
+            event_hint(Path::new("/meetings"), &roots),
+            Some(Hint::AllRoots)
+        ));
+        assert!(matches!(
+            event_hint(Path::new("/meetings/1/manifest.json"), &roots),
+            Some(Hint::AllRoots)
+        ));
+        assert!(matches!(
+            event_hint(Path::new("/"), &roots),
+            Some(Hint::AllRoots)
         ));
     }
 
