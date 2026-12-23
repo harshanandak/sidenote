@@ -3592,18 +3592,7 @@ fn assert_ask_bar_edge(
     p: theme::Palette,
 ) {
     let paint = ask_bar_paint(rt, "ask-pill");
-    let ring_rect = if shadow.is_none() && ring_width > 0.0 {
-        let [x, y, w, h] = paint.rect;
-        [
-            x + ring_width,
-            y + ring_width,
-            w - 2.0 * ring_width,
-            h - 2.0 * ring_width,
-        ]
-    } else {
-        paint.rect
-    };
-    let edge = (ring_rect, ring_width, ring.premul_srgb(1.0));
+    let edge = (paint.rect, ring_width, ring.premul_srgb(1.0));
     let matches = |i: &rune::render::Instance| (i.rect, i.params[0], i.border) == edge;
     assert!(rt.instances.iter().any(matches));
     assert_eq!(paint.radii[0], 24.0);
@@ -4025,7 +4014,7 @@ fn ask_card_focus_opens_one_surface_with_a_model_chip() {
         let card = rect_of(&rt, "ask-wrap");
         assert_eq!(presented_rect(&rt, "ask-pill"), rest);
         assert_eq!(card[3], focused_card_geometry(&rt).0);
-        assert_ask_bar_edge(&rt, p.accent, 1.5, None, p);
+        assert_ask_bar_edge(&rt, p.accent, 1.0, None, p);
         for key in ["ask-input", "ask-options", "ask-send"] {
             assert!(inside(rect_of(&rt, key), card), "{key}");
         }
@@ -4877,7 +4866,7 @@ fn ask_motion_card_grows_from_the_bottom_edge() {
         }
         settle_ask_bar(&mut rt);
         let focus_ring = p.accent;
-        assert_ask_bar_edge(&rt, focus_ring, 1.5, None, p);
+        assert_ask_bar_edge(&rt, focus_ring, 1.0, None, p);
         assert!((bottom(presented_rect(&rt, "ask-pill")) - bottom(rest)).abs() <= 1.0);
     }
 }

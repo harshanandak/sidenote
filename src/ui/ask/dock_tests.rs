@@ -1057,6 +1057,13 @@ fn unified_ask_menu_keyboard_ticks_and_window_bounds() {
 
 #[test]
 fn slash_menu_first_vs_later_filter_escape_backspace_enter_and_no_match() {
+    if isolated_process::run(
+        "SIDENOTE_ASK_SLASH_SUBMIT_TEST",
+        "ui::ask::dock_tests::slash_menu_first_vs_later_filter_escape_backspace_enter_and_no_match",
+        |_| {},
+    ) {
+        return;
+    }
     for (w, h) in [(390.0, 844.0), (1280.0, 900.0)] {
         for mode in [ThemeMode::Light, ThemeMode::Dark] {
             let mut rt = home((w, h));
@@ -1126,6 +1133,7 @@ fn slash_menu_first_vs_later_filter_escape_backspace_enter_and_no_match() {
             assert!(rt.state.question.focused);
         }
     }
+    isolated_process::acknowledge_pass();
 }
 
 fn write_at_scope_meeting(id: &str) {
@@ -1159,6 +1167,13 @@ fn at_option_labels(rt: &Runtime<State>) -> Vec<String> {
 
 #[test]
 fn at_menu_keyboard_filter_token_and_submit_clean_text() {
+    if isolated_process::run(
+        "SIDENOTE_ASK_AT_SUBMIT_TEST",
+        "ui::ask::dock_tests::at_menu_keyboard_filter_token_and_submit_clean_text",
+        |_| {},
+    ) {
+        return;
+    }
     write_at_scope_meeting("1800000000011");
     let mut rt = home((1280.0, 900.0));
     open_at_scope_meeting(&mut rt, "1800000000011");
@@ -1222,6 +1237,7 @@ fn at_menu_keyboard_filter_token_and_submit_clean_text() {
     );
     assert!(rt.find("ask-scope-token").is_some());
     assert!(rt.state.question.focused);
+    isolated_process::acknowledge_pass();
 }
 
 #[test]
