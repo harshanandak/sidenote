@@ -16,6 +16,22 @@ fn retry_with_native_ready(state: &mut State) {
     sidenote::recorder::set_native_ready_for_tests(None);
 }
 
+fn apply_failed_start_reply(state: &mut State, sequence: u64) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let event = state
+            .events_rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("failed start reply");
+        if let Event::Hex(Msg::StartDone(reply, outcome)) = event {
+            assert_eq!(reply, sequence);
+            assert!(matches!(outcome, StartOutcome::Failed { .. }));
+            state.hex_apply(Msg::StartDone(reply, outcome));
+            return;
+        }
+    }
+}
+
 #[test]
 fn typed_text_and_id_kept_after_retry() {
     if isolated_api_test("retry_same_note::typed_text_and_id_kept_after_retry") {
@@ -77,14 +93,20 @@ fn second_failure_keeps_text_and_allows_third_try() {
     let (first_recording, id) = failed_start(&mut state);
     let root = core::state_dir();
     state.live_notes.text = "Typed across retries".into();
+    let fake = Fixture::use_fake_native(&mut state);
+    let (arrived, release) = fake.hold_start();
 
     retry_with_native_ready(&mut state);
+    arrived
+        .recv_timeout(Duration::from_secs(5))
+        .expect("second start reached the recorder");
     let second_recording = state.live.as_ref().unwrap().recording_id;
     let second_sequence = state.hex.start_command.as_ref().unwrap().sequence;
     assert_ne!(second_recording, first_recording);
 
     state.hex_retire_start(START_CONFIRMATION_MISSING);
-    state.hex_apply(Msg::StartDone(second_sequence, StartOutcome::Unchanged));
+    drop(release);
+    apply_failed_start_reply(&mut state, second_sequence);
 
     let failed_again = state.live.as_ref().unwrap();
     assert!(failed_again.start_failed);
