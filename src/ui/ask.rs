@@ -411,10 +411,6 @@ pub(super) fn focus_open(s: &mut State, tx: &mut Tx) -> bool {
         tx.focus(no_agent_focus_key(s), true);
     }
     let open = focus_in_ask(s, tx);
-    if s.ask_settings.scope_open && !open {
-        s.ask_settings.scope_open = false;
-        keep_question_focus(s, tx);
-    }
     if open != s.ask_open {
         // Focus is reported by a later poll, after the input event that caused it.
         let reduced = s.ask_settings.reduced_motion.get();
@@ -2181,9 +2177,6 @@ fn options_button(s: &State, p: Palette) -> El {
         s.ask_settings.scope_open = !s.ask_settings.scope_open;
         s.ask_settings.options_section = None;
         if s.ask_settings.scope_open {
-            if !focus_in_ask(s, tx) {
-                tx.focus(OPTIONS_KEY, tx.by_keys());
-            }
             tx.focus_when_shown(first_options_focus_key(s), tx.by_keys());
         }
     };

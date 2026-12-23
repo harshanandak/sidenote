@@ -571,6 +571,278 @@ fn hexannotation_without_manifest_is_skipped() {
 }
 
 #[test]
+fn hex_and_scrawl_read_optional_capture_metadata_fields() {
+    let temp = Temp::new();
+    let payload = r#"{
+      "id": "phone-capture",
+      "note": "Check the spacing on this header",
+      "noScreen": "Screen Recording is off for Hex",
+      "source": "iphone",
+      "device": {
+        "name": "Ada's iPhone",
+        "model": "iPhone 16 Pro",
+        "system": "iOS 18.4",
+        "app": "Northwind",
+        "appShortVersion": "2.4.1"
+      },
+      "transcript": {
+        "source": "whisper",
+        "text": "",
+        "missing": {
+          "reason": "Speech model is not installed",
+          "retry": true
+        }
+      }
+    }"#;
+    let hex = temp.hex_bundle(
+        "phone-hex",
+        &format!(r#"{{"formatVersion":1,"annotation":{payload}}}"#),
+    );
+    let legacy = temp.bundle("phone-legacy", payload);
+    for folder in [hex, legacy] {
+        let capture = read_capture(&folder).unwrap();
+        assert_eq!(
+            capture.data.note.as_deref(),
+            Some("Check the spacing on this header")
+        );
+        assert_eq!(
+            capture.data.no_screen.as_deref(),
+            Some("Screen Recording is off for Hex")
+        );
+        assert_eq!(capture.data.source.as_deref(), Some("iphone"));
+        assert_eq!(capture.data.transcript.source.as_deref(), Some("whisper"));
+        assert_eq!(
+            capture.data.device,
+            Some(DeviceInfo {
+                name: Some("Ada's iPhone".into()),
+                model: Some("iPhone 16 Pro".into()),
+                system: Some("iOS 18.4".into()),
+                app: Some("Northwind".into()),
+                app_short_version: Some("2.4.1".into()),
+            })
+        );
+        assert_eq!(
+            capture.data.transcript.missing,
+            Some(MissingTranscript {
+                reason: Some("Speech model is not installed".into()),
+                retry: Some(true),
+            })
+        );
+        let fp1 = media::source_fingerprint(&capture).unwrap();
+        let fp2 = media::source_fingerprint(&read_capture(&folder).unwrap()).unwrap();
+        assert_eq!(fp1, fp2);
+    }
+
+    let retry_false = temp.hex_bundle(
+        "retry-false",
+        r#"{"formatVersion":1,"annotation":{"id":"rf","transcript":{"missing":{"reason":"No mic","retry":false}}}}"#,
+    );
+    assert_eq!(
+        read_capture(&retry_false).unwrap().data.transcript.missing,
+        Some(MissingTranscript {
+            reason: Some("No mic".into()),
+            retry: Some(false),
+        })
+    );
+
+    let absent = read_capture(&fixture()).unwrap();
+    assert_eq!(absent.data.note, None);
+    assert_eq!(absent.data.no_screen, None);
+    assert_eq!(absent.data.source, None);
+    assert_eq!(absent.data.device, None);
+    assert_eq!(absent.data.transcript.missing, None);
+}
+
+#[test]
+fn wrong_types_nulls_and_blank_text_drop_only_the_affected_capture_field() {
+    let temp = Temp::new();
+    let top_wrong = temp.hex_bundle(
+        "top-wrong",
+        r#"{
+          "formatVersion": 1,
+          "annotation": {
+            "id": "still-loads",
+            "note": 42,
+            "noScreen": true,
+            "source": ["iphone"],
+            "device": "not-an-object",
+            "transcript": {
+              "source": "hex",
+              "text": "kept",
+              "missing": 99
+            }
+          }
+        }"#,
+    );
+    let c = read_capture(&top_wrong).unwrap();
+    assert_eq!(c.data.id, "still-loads");
+    assert_eq!(c.data.note, None);
+    assert_eq!(c.data.no_screen, None);
+    assert_eq!(c.data.source, None);
+    assert_eq!(c.data.device, None);
+    assert_eq!(c.data.transcript.source.as_deref(), Some("hex"));
+    assert_eq!(c.data.transcript.text, "kept");
+    assert_eq!(c.data.transcript.missing, None);
+    assert!(media::source_fingerprint(&c).is_ok());
+
+    let nested_wrong = temp.bundle(
+        "nested-wrong",
+        r#"{
+          "id": "nested",
+          "device": {
+            "name": 1,
+            "model": "iPhone 16",
+            "system": [],
+            "app": false,
+            "appShortVersion": 2.0
+          },
+          "transcript": {
+            "missing": {
+              "reason": 123,
+              "retry": "yes"
+            }
+          }
+        }"#,
+    );
+    let c = read_capture(&nested_wrong).unwrap();
+    assert_eq!(c.data.id, "nested");
+    assert_eq!(
+        c.data.device,
+        Some(DeviceInfo {
+            name: None,
+            model: Some("iPhone 16".into()),
+            system: None,
+            app: None,
+            app_short_version: None,
+        })
+    );
+    assert_eq!(
+        c.data.transcript.missing,
+        Some(MissingTranscript {
+            reason: None,
+            retry: None,
+        })
+    );
+    assert!(media::source_fingerprint(&c).is_ok());
+
+    let partial_missing = temp.hex_bundle(
+        "partial-missing",
+        r#"{"formatVersion":1,"annotation":{"id":"pm","transcript":{"missing":{"reason":"no model","retry":1}}}}"#,
+    );
+    assert_eq!(
+        read_capture(&partial_missing)
+            .unwrap()
+            .data
+            .transcript
+            .missing,
+        Some(MissingTranscript {
+            reason: Some("no model".into()),
+            retry: None,
+        })
+    );
+
+    let blank_and_null = temp.hex_bundle(
+        "blank-null",
+        r#"{
+          "formatVersion": 1,
+          "annotation": {
+            "id": "blank",
+            "note": "   \n\t ",
+            "noScreen": "",
+            "source": "  ",
+            "device": {
+              "name": "",
+              "model": null,
+              "system": "   ",
+              "app": "\t",
+              "appShortVersion": " "
+            },
+            "transcript": {
+              "missing": {
+                "reason": "  \n",
+                "retry": null
+              }
+            }
+          }
+        }"#,
+    );
+    let c = read_capture(&blank_and_null).unwrap();
+    assert_eq!(c.data.note, None);
+    assert_eq!(c.data.no_screen, None);
+    assert_eq!(c.data.source, None);
+    assert_eq!(
+        c.data.device,
+        Some(DeviceInfo {
+            name: None,
+            model: None,
+            system: None,
+            app: None,
+            app_short_version: None,
+        })
+    );
+    assert_eq!(
+        c.data.transcript.missing,
+        Some(MissingTranscript {
+            reason: None,
+            retry: None,
+        })
+    );
+}
+
+#[test]
+fn typed_note_is_excluded_from_capture_and_notebook_prompts() {
+    let temp = Temp::new();
+    let marker = "TYPED_NOTE_SECRET_MARKER_1681";
+    let folder = temp.hex_bundle(
+        "private-note",
+        &format!(
+            r#"{{
+              "formatVersion": 1,
+              "annotation": {{
+                "id": "private-note",
+                "note": "{marker}",
+                "keyframes": [{{"index":1,"t":1000,"file":"frames/frame-01.png","reason":"Header"}}]
+              }}
+            }}"#
+        ),
+    );
+    fs::create_dir(folder.join("frames")).unwrap();
+    fs::copy(
+        fixture().join("frames/frame-01.png"),
+        folder.join("frames/frame-01.png"),
+    )
+    .unwrap();
+    let capture = read_capture(&folder).unwrap();
+    assert_eq!(capture.data.note.as_deref(), Some(marker));
+
+    let approved = media::approve(
+        &capture,
+        &[media::ReviewFrame {
+            index: 1,
+            included: true,
+            masks: Vec::new(),
+        }],
+        &temp.0,
+    )
+    .unwrap();
+    let frame_prompt = note::frame_prompt(&approved.approval.frames[0]);
+    let capture_note_prompt = note::notebook_prompt(&approved, &[]);
+    let mut book = notebook::Notebook::new("Review");
+    book.add(&capture);
+    let notebook_prompt = notebook::prompt(
+        &book,
+        &[notebook::Input {
+            key: media::capture_key(&capture),
+            approved: approved.clone(),
+            note: note::synthetic_note(&approved),
+        }],
+    );
+    assert!(!frame_prompt.contains(marker));
+    assert!(!capture_note_prompt.contains(marker));
+    assert!(!notebook_prompt.contains(marker));
+}
+
+#[test]
 fn hexannotation_future_format_is_skipped_with_a_clear_error() {
     let temp = Temp::new();
     temp.hex_bundle("future", r#"{"formatVersion":2}"#);
@@ -661,6 +933,14 @@ fn hexannotation_to_generate() -> (Temp, Capture, media::ApprovedCapture, genera
     (temp, capture, approved, options)
 }
 
+fn alter_readable_frame(folder: &Path) {
+    let path = folder.join("frames/frame-01.png");
+    let mut image = image::open(&path).unwrap().to_rgba8();
+    let pixel = image.get_pixel_mut(0, 0);
+    pixel.0[0] = pixel.0[0].wrapping_add(1);
+    image.save(&path).unwrap();
+}
+
 #[test]
 fn hexannotation_removed_before_send_is_rejected() {
     let (_temp, capture, approved, options) = hexannotation_to_generate();
@@ -703,6 +983,54 @@ fn hexannotation_removed_before_save_is_rejected() {
     let missing = media::source_fingerprint(&capture).unwrap_err();
     assert_eq!(missing.kind(), io::ErrorKind::NotFound);
     assert_eq!(error, missing.to_string());
+    assert_eq!(note::load(&approved.folder).unwrap(), Some(saved));
+}
+
+#[test]
+fn hexannotation_changed_before_send_is_rejected() {
+    let (_temp, capture, approved, options) = hexannotation_to_generate();
+    let ticket = generation::Epoch::default().begin().with_fake_helper(|_| {
+        panic!("a changed source must start zero helpers");
+    });
+    alter_readable_frame(&capture.folder);
+    let current = media::source_fingerprint(&capture).unwrap();
+    assert_ne!(current, approved.approval.source_fingerprint);
+    let error = generation::run(&capture, &approved, &options, &ticket, |_| {
+        panic!("a changed source must produce no progress");
+    })
+    .unwrap_err();
+    assert_eq!(error, "Capture changed after approval. Review it again.");
+    assert_eq!(note::load(&approved.folder).unwrap(), None);
+}
+
+#[test]
+fn hexannotation_changed_before_save_is_rejected() {
+    let (_temp, capture, approved, options) = hexannotation_to_generate();
+    let saved = note::synthetic_note(&approved);
+    note::save(&approved.folder, &saved).unwrap();
+    let mut replacement = saved.clone();
+    replacement["title"] = serde_json::json!("Replacement note");
+    let source = capture.folder.clone();
+    let ticket = generation::Epoch::default()
+        .begin()
+        .with_fake_helper(move |final_note| {
+            if final_note {
+                alter_readable_frame(&source);
+                replacement.to_string()
+            } else {
+                r#"{"frame_id":"frame-1","summary":"Materials review","callouts":[]}"#.into()
+            }
+        });
+    let error = generation::run(&capture, &approved, &options, &ticket, |progress| {
+        assert!(!matches!(progress, generation::Progress::Final { .. }));
+    })
+    .unwrap_err();
+    let current = media::source_fingerprint(&capture).unwrap();
+    assert_ne!(current, approved.approval.source_fingerprint);
+    assert_eq!(
+        error,
+        "Capture changed while the note was being written. Review it again."
+    );
     assert_eq!(note::load(&approved.folder).unwrap(), Some(saved));
 }
 
