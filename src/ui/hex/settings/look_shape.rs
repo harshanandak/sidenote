@@ -9,10 +9,12 @@ use crate::ui::theme::{PAGE_TITLE, title_font_family};
 use crate::ui::widgets::{ButtonRole, button};
 use rune::{TextStyle, el, text};
 use sidenote::core::ui_prefs::{
-    AppFont, IconLines, LINE_HEIGHT_STEP_TENTHS, MAX_LINE_HEIGHT_TENTHS, MAX_TEXT_SIZE_TENTHS,
-    MIN_LINE_HEIGHT_TENTHS, MIN_TEXT_SIZE_TENTHS, MovementMode, TEXT_SIZE_STEP_TENTHS, TitleFont,
+    AppFont, IconLines, MAX_LINE_HEIGHT_TENTHS, MAX_TEXT_SIZE_TENTHS, MIN_LINE_HEIGHT_TENTHS,
+    MIN_TEXT_SIZE_TENTHS, MovementMode, TitleFont,
 };
 
+const TEXT_SIZE_STEP_TENTHS: u16 = 5;
+const LINE_HEIGHT_STEP_TENTHS: u16 = 1;
 const APP_FONTS: [(AppFont, &str, &str); 2] = [
     (AppFont::Figtree, "look-app-font-figtree", "Figtree"),
     (AppFont::Inter, "look-app-font-inter", "Inter"),

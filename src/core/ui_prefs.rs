@@ -153,12 +153,10 @@ impl MovementMode {
 pub const DEFAULT_TEXT_SIZE_TENTHS: u16 = 135;
 pub const MIN_TEXT_SIZE_TENTHS: u16 = 115;
 pub const MAX_TEXT_SIZE_TENTHS: u16 = 175;
-pub const TEXT_SIZE_STEP_TENTHS: u16 = 5;
 
 pub const DEFAULT_LINE_HEIGHT_TENTHS: u16 = 16;
 pub const MIN_LINE_HEIGHT_TENTHS: u16 = 13;
 pub const MAX_LINE_HEIGHT_TENTHS: u16 = 20;
-pub const LINE_HEIGHT_STEP_TENTHS: u16 = 1;
 
 fn default_text_size_tenths() -> u16 {
     DEFAULT_TEXT_SIZE_TENTHS
