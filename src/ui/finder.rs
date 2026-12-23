@@ -748,6 +748,7 @@ mod tests {
         rt.update(|s, _| {
             let applied = s.apply_hub_result(super::super::refresh::HubResult {
                 generation: super::super::mutation_generation(),
+                read_seq: sidenote::core::orgs::next_read_seq(),
                 options: s.refresh_options(),
                 graph: None,
                 orgs: Some(std::sync::Arc::new(orgs)),
@@ -819,6 +820,7 @@ mod tests {
         }
         let applied = state.apply_hub_result(super::super::refresh::HubResult {
             generation: super::super::mutation_generation(),
+            read_seq: sidenote::core::orgs::next_read_seq(),
             options: state.refresh_options(),
             graph: None,
             orgs: Some(std::sync::Arc::new(updated)),
