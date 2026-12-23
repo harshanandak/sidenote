@@ -1776,6 +1776,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, _narrow: bool, layer: &mut Vec<El>) 
                     .label(format!("{}: {}", c.app(), c.title()))
                     .radius(9.0)
                     .hover(p.chip)
+                    .press_on_return()
                     .on_press(move |s: &mut State| {
                         remember_opener(s, LIST_PLACE.into(), &opener_key);
                         s.select_annotation_key(&capture_key);
@@ -2435,6 +2436,7 @@ mod tests {
                 .filter(|(_, node)| {
                     node.role() == Role::Status
                         && node.live() == Some(rune::rune_a11y::Live::Polite)
+                        && node.label().is_some_and(|label| !label.is_empty())
                 })
                 .count()
         };
@@ -3328,7 +3330,7 @@ mod tests {
         assert!(blocks_offset > 0.0);
 
         rt.update(|s, _| {
-            remember_capture_opener(s, &chosen_key, "annotation-view");
+            remember_capture_opener(s, &chosen_key, filmstrip::FILMSTRIP_TAB);
             s.annotations.filmstrip = true;
         });
         rt.settle_all();
@@ -3344,7 +3346,7 @@ mod tests {
         assert!(
             rt.elements()
                 .iter()
-                .any(|e| e.focused && e.key.as_deref() == Some("annotation-view"))
+                .any(|e| e.focused && e.key.as_deref() == Some(filmstrip::FILMSTRIP_TAB))
         );
 
         rt.update(|s, _| {

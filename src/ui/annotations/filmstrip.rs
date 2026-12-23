@@ -17,6 +17,8 @@ const LARGE_RADIUS: f32 = Radius::SWITCH;
 pub(super) const RING_WIDTH: f32 = 2.0;
 pub(super) const RING_OFFSET: f32 = 2.0;
 const LEADING_STEPS: usize = 2;
+pub(super) const BLOCKS_TAB: &str = "annotation-view-blocks";
+pub(super) const FILMSTRIP_TAB: &str = "annotation-view-filmstrip";
 
 pub(super) fn view_switch(s: &State, capture_key: &str, p: Palette) -> El {
     let capture_key = capture_key.to_owned();
@@ -28,6 +30,8 @@ pub(super) fn view_switch(s: &State, capture_key: &str, p: Palette) -> El {
         (!s.annotations.transcript).then_some(usize::from(s.annotations.filmstrip)),
     )
     .label("Annotation view")
+    .segment_key(0, BLOCKS_TAB)
+    .segment_key(1, FILMSTRIP_TAB)
     .width(Some(148.0))
     .on_pick::<State>(move |s, index, tx| {
         let filmstrip = index == 1;
@@ -42,7 +46,7 @@ pub(super) fn view_switch(s: &State, capture_key: &str, p: Palette) -> El {
                         "blocks"
                     },
                 ),
-                "annotation-view",
+                if filmstrip { FILMSTRIP_TAB } else { BLOCKS_TAB },
             );
             s.annotations.filmstrip = filmstrip;
             let mut prefs = UiPrefs::load(&s.store.root);
