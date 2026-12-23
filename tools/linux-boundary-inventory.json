@@ -473,7 +473,7 @@
 
   "src/hex_engine/audio_retention/tests.rs": "effbc0ab5e61fca1cfc6d4c8991ddc191f44c52dd83f089251a0d363eab79aa3",
 
-  "src/hex_engine/compatibility_tests.rs": "a97d38da3efa22916fc4f2fcddcdb9127e8055e814f9436fdbc6b4311dce670d",
+  "src/hex_engine/compatibility_tests.rs": "6b156b0610dee8b4b3b998dcf3c5e29f3f2340d8b6dd7c12846349fb7efbfc5c",
 
   "src/hex_engine/indicator_tests.rs": "f57dfc3da4f0cd188580253f8a56f9858a774f039a775ab1a5e935aa56cc591e",
 
@@ -559,7 +559,7 @@
 
   "src/ui/ai_notes.rs": "69c21a39839c9f3c6cd82af0a88382be371c558505615b7e3bfa8292a64c63b0",
 
-  "src/ui/annotations.rs": "dcf0eb4ebd6f5e2a984bd81da43094d29399d73927362ddf30335b0f31e60969",
+  "src/ui/annotations.rs": "216be5344c67f64c7ffd996feb81064db2b9ff8e61d44939654f376c28db3622",
 
   "src/ui/annotations/notebooks.rs": "8046080829c56289bf770a2d4b94d203cb8bc5f96f9a3610a3ccbf5df2a6b8dd",
 
@@ -631,7 +631,7 @@
 
   "src/ui/meeting/transcript_tools_tests.rs": "ef773b6ef1e226c99b024458982a736e3a3883f99198d08e46a34a173c7a907e",
 
-  "src/ui/meeting_delete.rs": "15d3e43d899cc69bc495c6f263c9356756fae59dcdafe6ed312720290b4ce943",
+  "src/ui/meeting_delete.rs": "109de807c9a12346896b05a26a102f9aa01bdf316e9d6d095d6224e666932dc9",
 
   "src/ui/meeting_delete/paused_tests.rs": "da355e271e656cd7bab6fa9004c0c4bc52e232c8198a55c46ce13bb2fa4974a5",
 
@@ -693,7 +693,7 @@
 
   "src/updates_windows/pipeline_diagnostic.rs": "fff922d17c29e143ab7743e68145cd04707341aaca99940eec1bde6e83e4a3ca",
 
-  "src/updates_windows/pipeline_install_tests.rs": "44c3e1dab1b47bb8b8456fc7152a58cfa96a792732db8fd7db9f76b4b35a5f61",
+  "src/updates_windows/pipeline_install_tests.rs": "9212be14f67cbe526d48f6f7984c359f1ab1fde3c44fcc5f405a1535c5268e96",
 
   "src/updates_windows/reconcile_tests.rs": "5aa509b7841e62e3897997229f001c1173e3988690235f69204b067ac1d397c9",
 
