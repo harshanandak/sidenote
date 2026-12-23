@@ -258,6 +258,13 @@ impl Catalog {
                     people.push((key, name.clone(), vec![m.id.clone()]));
                 }
             }
+            let speakers = m
+                .lines
+                .iter()
+                .map(|line| line.who.as_str())
+                .filter(|who| !who.is_empty())
+                .collect::<BTreeSet<_>>()
+                .into_iter();
             sources.push(
                 IndexRow {
                     kind: Kind::Meeting,
@@ -271,6 +278,7 @@ impl Catalog {
                     fields: std::iter::once(("title", m.title.clone()))
                         .chain(m.summary.texts().map(|text| ("summary", text.to_owned())))
                         .chain([("notes", notes), ("transcript", m.transcript_raw.clone())])
+                        .chain(speakers.map(|who| ("transcript", who.to_owned())))
                         .collect(),
                 }
                 .source(),

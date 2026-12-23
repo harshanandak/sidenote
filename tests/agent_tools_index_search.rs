@@ -80,7 +80,7 @@ fn fixture() -> (Scoped, MutexGuard<'static, ()>) {
             ("first", "x9 release", "CANARY_TASK"),
             ("second", "plain followup", "no bird"),
         ],
-        "[00:01:00.000] Maya (English): transcriptonly belongs here.\n",
+        "[00:01:00.000] Mira_Fennick (English): transcriptonly belongs here.\n",
         1767229200000,
     );
     meeting(
@@ -256,24 +256,28 @@ fn transcript_capability_filters_indexed_search_and_fetch() {
     let _tmp = fixture();
     let access = Access::local_all().with_capabilities(BTreeSet::from([Capability::MeetingsRead]));
     let backend = agent_tools::LocalBackend;
-    let search = || {
+    let search = |query: &str| {
         ToolRequest::Search(meetings_tools::Search {
-            query: "transcriptonly".into(),
+            query: query.into(),
             kinds: Some(vec!["meeting".into()]),
             ..Default::default()
         })
     };
-    let unrestricted = backend.execute(search(), &Access::local_all()).unwrap();
-    let BackendResponse::Rows { rows, .. } = unrestricted else {
-        panic!("search returned data")
-    };
-    assert_eq!(rows.len(), 1, "transcript control search found no hit");
+    for query in ["transcriptonly", "Mira Fennick"] {
+        let unrestricted = backend
+            .execute(search(query), &Access::local_all())
+            .unwrap();
+        let BackendResponse::Rows { rows, .. } = unrestricted else {
+            panic!("search returned data")
+        };
+        assert_eq!(rows.len(), 1, "{query}: transcript search found no hit");
 
-    let restricted = backend.execute(search(), &access).unwrap();
-    let BackendResponse::Rows { rows, .. } = restricted else {
-        panic!("search returned data")
-    };
-    assert!(rows.is_empty(), "transcript-only hit escaped: {rows:?}");
+        let restricted = backend.execute(search(query), &access).unwrap();
+        let BackendResponse::Rows { rows, .. } = restricted else {
+            panic!("search returned data")
+        };
+        assert!(rows.is_empty(), "{query}: transcript hit escaped: {rows:?}");
+    }
 
     let fetched = backend
         .execute(
