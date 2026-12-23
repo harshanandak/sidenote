@@ -389,7 +389,7 @@ fn discard_empty_record(
             "The primary notes file is missing",
         ));
     }
-    if remove_empty_inputs(&folder, &m.empty_view_manifest()).unwrap_or(false) {
+    if remove_empty_inputs(&folder, &m).unwrap_or(false) {
         return std::fs::remove_file(record);
     }
     if m.pending_start_ms.take().is_some() | m.pending_start_id.take().is_some()
@@ -401,13 +401,16 @@ fn discard_empty_record(
     Ok(())
 }
 
-fn generated_empty_manifest(path: &Path, expected: &serde_json::Value) -> io::Result<bool> {
+fn generated_empty_manifest(path: &Path, meeting: &Meeting) -> io::Result<bool> {
     if !file_reads::regular(&std::fs::symlink_metadata(path)?) {
         return Ok(false);
     }
     let raw = file_reads::read(path, file_reads::SUMMARY_MAX)?;
-    Ok(serde_json::from_slice::<serde_json::Value>(raw.as_ref())
-        .is_ok_and(|value| &value == expected))
+    Ok(
+        serde_json::from_slice::<serde_json::Value>(raw.as_ref()).is_ok_and(|value| {
+            value == meeting.empty_view_manifest() || value == meeting.view_manifest()
+        }),
+    )
 }
 
 #[cfg(test)]
@@ -470,7 +473,7 @@ pub fn restore_empty(root: &Path, id: &str) -> io::Result<Option<Meeting>> {
     if !m.is_empty() {
         return Ok(Some(m));
     }
-    if remove_empty_inputs(&inputs(root).join(id), &m.empty_view_manifest())? {
+    if remove_empty_inputs(&inputs(root).join(id), &m)? {
         std::fs::remove_file(&record)?;
     } else {
         m.phase = Phase::Ended;
@@ -480,7 +483,7 @@ pub fn restore_empty(root: &Path, id: &str) -> io::Result<Option<Meeting>> {
 }
 
 /// Only a generated view can be removed from an otherwise empty inputs directory.
-fn remove_empty_inputs(folder: &Path, expected: &serde_json::Value) -> io::Result<bool> {
+fn remove_empty_inputs(folder: &Path, meeting: &Meeting) -> io::Result<bool> {
     match std::fs::symlink_metadata(folder) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
         Err(error) => return Err(error),
@@ -494,7 +497,7 @@ fn remove_empty_inputs(folder: &Path, expected: &serde_json::Value) -> io::Resul
         let name = entry.file_name();
         let path = entry.path();
         if name == "manifest.json" && manifest.is_none() {
-            if !generated_empty_manifest(&path, expected)? {
+            if !generated_empty_manifest(&path, meeting)? {
                 return Ok(false);
             }
             manifest = Some(path);
@@ -515,7 +518,10 @@ fn remove_empty_inputs(folder: &Path, expected: &serde_json::Value) -> io::Resul
         && let Err(error) = std::fs::remove_file(path)
     {
         if let Some(manifest) = manifest {
-            let _ = store_io::publish(&manifest, &serde_json::to_vec_pretty(expected)?);
+            let _ = store_io::publish(
+                &manifest,
+                &serde_json::to_vec_pretty(&meeting.empty_view_manifest())?,
+            );
         }
         return Err(error);
     }
@@ -525,7 +531,10 @@ fn remove_empty_inputs(folder: &Path, expected: &serde_json::Value) -> io::Resul
         }
         if let Some(manifest) = manifest {
             // Another file or a lock can stop removal. Restore only our view, without replacing anything.
-            let _ = store_io::publish(&manifest, &serde_json::to_vec_pretty(expected)?);
+            let _ = store_io::publish(
+                &manifest,
+                &serde_json::to_vec_pretty(&meeting.empty_view_manifest())?,
+            );
         }
         if let Some(notes) = empty_notes {
             let _ = store_io::publish(&notes, &[]);

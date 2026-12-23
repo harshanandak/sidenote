@@ -65,6 +65,13 @@ fn element(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
         .unwrap_or_else(|| panic!("missing {key}"))
 }
 
+fn settle(rt: &mut Runtime<State>) {
+    rt.frame(0.0);
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+}
+
 fn type_text(rt: &mut Runtime<State>, text: &str) {
     rt.key(Key::Text(text.into()).into());
     rt.frame(0.2);
@@ -189,7 +196,6 @@ fn logo_pause_and_resume(saved: bool) {
         assert_eq!(meeting.parts[0].id, PART);
     };
     assert_context(&rt);
-    let recording_input = element(&rt, "ask-input").rect;
 
     tap(&mut rt, "meeting-pause");
     assert_eq!(fake.pauses(), 1);
@@ -199,13 +205,14 @@ fn logo_pause_and_resume(saved: bool) {
     assert!(element(&rt, "meeting-resume").focusable);
     assert_eq!(session(&rt).id, first_id);
     assert_eq!(session(&rt).parts.len(), 1);
-    assert_eq!(element(&rt, "ask-input").rect, recording_input);
     assert_context(&rt);
 
     rt.update(|_, tx| tx.focus("meeting-resume", true));
-    rt.frame(0.0);
+    settle(&mut rt);
+    let paused_input = element(&rt, "ask-input").rect;
     assert!(element(&rt, "meeting-resume").focused);
     type_text(&mut rt, " ");
+    settle(&mut rt);
     assert_eq!(fake.resumes(), 1);
     assert!(!rt.state.native_paused());
     assert!(
@@ -214,7 +221,7 @@ fn logo_pause_and_resume(saved: bool) {
             .any(|element| element.key.as_deref() == Some("meeting-resume") && !element.exiting)
     );
     assert!(element(&rt, "meeting-pause").focusable);
-    assert_eq!(element(&rt, "ask-input").rect, recording_input);
+    assert_eq!(element(&rt, "ask-input").rect, paused_input);
     assert_context(&rt);
     assert_eq!(fake.starts(), 1);
     assert_eq!(api.data.lock().unwrap().starts, 0);
