@@ -491,21 +491,74 @@ fn idle_cpu_hidden_window_live_ask_does_not_repaint() {
 }
 
 /// A runtime on one of the tooling perf scenes (`tools/perf`), for the
-/// motion gate cells below.
+/// motion gate cells below. The startup workers finish before the scene is applied, so a late
+/// refresh from the empty disk cannot replace its tasks.
 #[cfg(test)]
 fn motion_runtime(setup: fn(&mut State)) -> Runtime<State> {
     crate::test_paths::isolate();
-    let mut state = State::new();
-    setup(&mut state);
     let mut rt = Runtime::with_text(
-        state,
+        State::new(),
         view,
         DEFAULT_SIZE,
         Env::default(),
         TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
     );
     rt.poll = Some(poll);
+    drain_background_workers(&mut rt);
+    rt.update(|s, _| setup(s));
     rt
+}
+
+/// Bounds `home-daily-brief`'s height expansion independently of the `jerk`
+/// allow row: it must grow, never shrink, and never add more than 20% of its
+/// total growth in a single recorded frame.
+#[cfg(test)]
+fn assert_brief_expand_bounded(rec: &rune::motion_gate::Recording) {
+    const MAX_FRAME_SHARE: f32 = 0.20;
+    let track = rec
+        .tracks
+        .iter()
+        .find(|t| t.path.rsplit('/').next() == Some("home-daily-brief"))
+        .expect("missing home-daily-brief track");
+    let mut frames: Vec<(usize, f32)> = track
+        .frames
+        .iter()
+        .map(|(frame, snap)| (*frame, snap.rect[3]))
+        .collect();
+    frames.sort_by_key(|(frame, _)| *frame);
+    assert!(
+        frames.len() >= 2,
+        "home-daily-brief needs at least two recorded frames"
+    );
+    let start_h = frames[0].1;
+    let end_h = frames.last().unwrap().1;
+    let total = end_h - start_h;
+    assert!(
+        total > 0.0,
+        "home-daily-brief did not grow ({start_h:.1} -> {end_h:.1})"
+    );
+    let mut max_step = 0.0_f32;
+    for pair in frames.windows(2) {
+        let delta = pair[1].1 - pair[0].1;
+        assert!(
+            delta >= 0.0,
+            "home-daily-brief shrank from frame {} ({:.2}) to frame {} ({:.2})",
+            pair[0].0,
+            pair[0].1,
+            pair[1].0,
+            pair[1].1
+        );
+        if delta > max_step {
+            max_step = delta;
+        }
+    }
+    let share = max_step / total;
+    assert!(
+        share <= MAX_FRAME_SHARE,
+        "home-daily-brief grew by {max_step:.1} pt in one frame ({:.1}% of {total:.1} pt total, limit {:.0}%)",
+        share * 100.0,
+        MAX_FRAME_SHARE * 100.0
+    );
 }
 
 #[cfg(test)]
@@ -513,9 +566,20 @@ fn motion_home_expand() -> rune::motion_gate::Recording {
     use rune::motion_gate::Run;
     let mut run = Run::new(motion_runtime(scene_perf_home), 60.0);
     run.idle(0.5);
+    let before = run.rt.state.tasks.items.len();
+    assert!(
+        before > 0,
+        "perf-home scene tasks were wiped before expanding the brief"
+    );
     run.step();
     run.act("expand the brief", |rt| Run::tap(rt, "home-brief-more"));
     run.play(2.0);
+    let after = run.rt.state.tasks.items.len();
+    assert_eq!(
+        after, before,
+        "perf-home scene tasks changed during recording ({before} -> {after})"
+    );
+    assert_brief_expand_bounded(&run.rec);
     run.rec
 }
 
@@ -572,9 +636,9 @@ fn idle_cpu_motion_gate_main_scenes() {
         &[
             AllowRow::new(
                 "jerk",
-                "home-cards",
+                "home-daily-brief",
                 "home-brief-expand",
-                "the brief expands instantly by design",
+                "expanding a very tall brief grows it over many frames; how it should open is undecided",
             )
             .max(1),
             AllowRow::new(

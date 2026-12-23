@@ -1518,15 +1518,61 @@ struct TrackRun {
     stopped: bool,
 }
 
-/// A decoded chunk withheld from the transcript because it ends in a
-/// question mark: the next same-source chunk may prove the mark invented,
-/// so the seam is decoded again as one clip first (Hex #3724).
+/// Maximum silence between an empty speech chunk and the next chunk
+/// from the same source for them to be retried together as one clip.
+/// Hex's `redecode_windows` has no time-gap limit because its chunks
+/// come from one contiguous dictation buffer with no silence skipped;
+/// meeting tracks can be silent for minutes between chunks.
+const MAX_GAP_RETRY_DISTANCE_MS: u64 = 2_000;
+
+/// A chunk withheld from the transcript until the next chunk arrives, so
+/// the pair can be decoded again as one clip if from the same source:
+/// either it ended in a question mark (Hex #3724) or it held speech that
+/// decoded empty (Hex #4365).
 struct HeldChunk {
     source: Source,
     start_ms: u64,
     end_ms: u64,
     samples: Vec<f32>,
     text: String,
+    salvaged: bool,
+}
+
+/// Whether `next` starts close enough after `held` for a gap retry.
+fn is_adjacent_gap(held: &HeldChunk, next: &ChunkJob) -> bool {
+    next.start_ms <= held.end_ms.saturating_add(MAX_GAP_RETRY_DISTANCE_MS)
+}
+
+/// Publishes a held question-mark chunk, or warns for a held salvaged
+/// speech chunk that still decoded empty after its retry (or without one).
+fn finish_held(
+    held_chunk: HeldChunk,
+    folder: &MeetingFolder,
+    shared_entries: &Mutex<Vec<TranscriptEntry>>,
+    warnings: &mut Vec<String>,
+    first_error: &mut Option<String>,
+) {
+    if held_chunk.text.is_empty() {
+        if held_chunk.salvaged {
+            warnings.push(format!(
+                "could not transcribe a {} chunk at {} ms; its audio is kept",
+                source_label(held_chunk.source),
+                held_chunk.start_ms
+            ));
+        }
+        return;
+    }
+    publish_entry(
+        folder,
+        shared_entries,
+        TranscriptEntry {
+            source: held_chunk.source,
+            start_ms: held_chunk.start_ms,
+            end_ms: held_chunk.end_ms,
+            text: held_chunk.text,
+        },
+        first_error,
+    );
 }
 
 /// Publishes one entry to the shared live transcript and the rolling file.
@@ -1720,15 +1766,11 @@ fn run_transcription(
                 note_error(&mut first_error, lost.error.clone());
                 first_failure[index].get_or_insert(lost.error);
                 if let Some(held_chunk) = held.take() {
-                    publish_entry(
+                    finish_held(
+                        held_chunk,
                         &folder,
                         &shared_entries,
-                        TranscriptEntry {
-                            source: held_chunk.source,
-                            start_ms: held_chunk.start_ms,
-                            end_ms: held_chunk.end_ms,
-                            text: held_chunk.text,
-                        },
+                        &mut warnings,
                         &mut first_error,
                     );
                 }
@@ -1742,8 +1784,14 @@ fn run_transcription(
         }
         if let Some(held_chunk) = held.take() {
             let mut seam_consumed = false;
-            if held_chunk.source == job.source && crate::pause_seams::asks_at_seam(&held_chunk.text)
-            {
+            let is_gap = held_chunk.text.is_empty();
+            let can_retry = held_chunk.source == job.source
+                && if is_gap {
+                    is_adjacent_gap(&held_chunk, &job)
+                } else {
+                    crate::pause_seams::asks_at_seam(&held_chunk.text)
+                };
+            if can_retry {
                 let mut combined = held_chunk.samples.clone();
                 combined.extend(job.samples.iter().copied());
                 let seam_chunk = Chunk {
@@ -1764,34 +1812,46 @@ fn run_transcription(
                     let unheard = !speech_level(&combined);
                     let text = crate::silence_phrase::drop_silence_phrase(unheard, text);
                     if !text.is_empty() {
-                        if transcript.salvaged {
-                            warnings.push(format!(
-                                "salvaged a truncated {} chunk at {} ms during \
-                                 transcription; its text may be incomplete",
-                                source_label(held_chunk.source),
-                                held_chunk.start_ms
-                            ));
-                        }
-                        if crate::pause_seams::asks_at_seam(&text) {
-                            held = Some(HeldChunk {
-                                source: held_chunk.source,
-                                start_ms: held_chunk.start_ms,
-                                end_ms: job.end_ms.max(held_chunk.start_ms),
-                                samples: combined,
-                                text,
-                            });
-                        } else {
-                            publish_entry(
-                                &folder,
-                                &shared_entries,
-                                TranscriptEntry {
+                        if !is_gap
+                            || !crate::announcements::is_call_announcement(
+                                held_chunk.source,
+                                held_chunk.start_ms,
+                                &text,
+                            )
+                        {
+                            if transcript.salvaged {
+                                warnings.push(format!(
+                                    "salvaged a truncated {} chunk at {} ms during \
+                                     transcription; its text may be incomplete",
+                                    source_label(held_chunk.source),
+                                    held_chunk.start_ms
+                                ));
+                            }
+                            if is_gap {
+                                decoded_speech += 1;
+                            }
+                            if crate::pause_seams::asks_at_seam(&text) {
+                                held = Some(HeldChunk {
                                     source: held_chunk.source,
                                     start_ms: held_chunk.start_ms,
                                     end_ms: job.end_ms.max(held_chunk.start_ms),
+                                    samples: combined,
                                     text,
-                                },
-                                &mut first_error,
-                            );
+                                    salvaged: false,
+                                });
+                            } else {
+                                publish_entry(
+                                    &folder,
+                                    &shared_entries,
+                                    TranscriptEntry {
+                                        source: held_chunk.source,
+                                        start_ms: held_chunk.start_ms,
+                                        end_ms: job.end_ms.max(held_chunk.start_ms),
+                                        text,
+                                    },
+                                    &mut first_error,
+                                );
+                            }
                         }
                         seam_consumed = true;
                     }
@@ -1800,15 +1860,11 @@ fn run_transcription(
             if seam_consumed {
                 continue;
             }
-            publish_entry(
+            finish_held(
+                held_chunk,
                 &folder,
                 &shared_entries,
-                TranscriptEntry {
-                    source: held_chunk.source,
-                    start_ms: held_chunk.start_ms,
-                    end_ms: held_chunk.end_ms,
-                    text: held_chunk.text,
-                },
+                &mut warnings,
                 &mut first_error,
             );
         }
@@ -1861,7 +1917,16 @@ fn run_transcription(
                 let unheard = !speech_level(&job.samples);
                 let text = crate::silence_phrase::drop_silence_phrase(unheard, text);
                 if text.is_empty() {
-                    if transcript.salvaged {
+                    if !unheard {
+                        held = Some(HeldChunk {
+                            source: job.source,
+                            start_ms: job.start_ms,
+                            end_ms: job.end_ms.max(job.start_ms),
+                            samples: job.samples.clone(),
+                            text: String::new(),
+                            salvaged: transcript.salvaged,
+                        });
+                    } else if transcript.salvaged {
                         warnings.push(format!(
                             "could not transcribe a {} chunk at {} ms; its audio is kept",
                             source_label(job.source),
@@ -1889,6 +1954,7 @@ fn run_transcription(
                         end_ms: job.end_ms.max(job.start_ms),
                         samples: job.samples.clone(),
                         text,
+                        salvaged: false,
                     });
                     continue;
                 }
@@ -1907,15 +1973,11 @@ fn run_transcription(
         }
     }
     if let Some(held_chunk) = held {
-        publish_entry(
+        finish_held(
+            held_chunk,
             &folder,
             &shared_entries,
-            TranscriptEntry {
-                source: held_chunk.source,
-                start_ms: held_chunk.start_ms,
-                end_ms: held_chunk.end_ms,
-                text: held_chunk.text,
-            },
+            &mut warnings,
             &mut first_error,
         );
     }
@@ -2221,6 +2283,227 @@ mod tests {
         assert_eq!(starts, [0, 1_000, 2_000, 3_000, 4_000, 5_000]);
         assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
         assert_eq!(outcome.dropped_error, None);
+    }
+
+    fn speech_job(source: Source, start_ms: u64, end_ms: u64) -> ChunkJob {
+        let samples = crate::segment::tests::utterance(&[(4_000, 0)], -70.0);
+        ChunkJob {
+            source,
+            start_ms,
+            end_ms,
+            samples,
+        }
+    }
+
+    struct ScriptedGapTranscriber<F> {
+        calls: Arc<std::sync::atomic::AtomicU32>,
+        max_samples: Arc<std::sync::atomic::AtomicUsize>,
+        respond: F,
+    }
+
+    impl<F> Transcriber for ScriptedGapTranscriber<F>
+    where
+        F: FnMut(u32, &Chunk<'_>) -> Transcript + Send,
+    {
+        fn id(&self) -> &str {
+            "scripted-gap-test"
+        }
+
+        fn supports(&self, _language: &str) -> bool {
+            true
+        }
+
+        fn transcribe(
+            &mut self,
+            chunk: &Chunk<'_>,
+            _hint: &LanguageHint,
+        ) -> Result<Transcript, TranscribeError> {
+            self.max_samples
+                .fetch_max(chunk.samples.len(), Ordering::SeqCst);
+            let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            Ok((self.respond)(call, chunk))
+        }
+    }
+
+    fn run_scripted<F>(jobs: Vec<ChunkJob>, respond: F) -> (TranscriptionOutcome, u32, usize)
+    where
+        F: FnMut(u32, &Chunk<'_>) -> Transcript + Send + 'static,
+    {
+        let root = tempfile::tempdir().unwrap();
+        let folder = backlog_folder(root.path());
+        let (sender, receiver) = mpsc::sync_channel(CHUNK_QUEUE_CAPACITY.max(jobs.len()));
+        for job in jobs {
+            sender.send(job).unwrap();
+        }
+        drop(sender);
+        let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let max_samples = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut transcriber = Some(ScriptedGapTranscriber {
+            calls: Arc::clone(&calls),
+            max_samples: Arc::clone(&max_samples),
+            respond,
+        });
+        let outcome = run_transcription(
+            Arc::new(Mutex::new(Box::new(move || {
+                Ok(Box::new(transcriber.take().unwrap()) as Box<dyn Transcriber>)
+            }))),
+            receiver,
+            folder,
+            LanguageHint::default(),
+            Arc::new(Mutex::new(Vec::new())),
+            Arc::new(TranscriptionProgress::new()),
+        );
+        (
+            outcome,
+            calls.load(Ordering::SeqCst),
+            max_samples.load(Ordering::SeqCst),
+        )
+    }
+
+    #[test]
+    fn a_microphone_question_is_published_before_a_following_system_chunk() {
+        let jobs = vec![
+            speech_job(Source::Microphone, 0, 4_000),
+            speech_job(Source::System, 4_500, 8_500),
+        ];
+        let (outcome, calls, _) = run_scripted(jobs, |_, chunk| Transcript {
+            text: match chunk.source {
+                Source::Microphone => "Ready to start?".to_owned(),
+                Source::System => "Yes, go ahead.".to_owned(),
+            },
+            ..Transcript::default()
+        });
+        assert_eq!(calls, 2);
+        let entries: Vec<_> = outcome
+            .entries
+            .iter()
+            .map(|entry| (entry.source, entry.text.as_str()))
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                (Source::Microphone, "Ready to start?"),
+                (Source::System, "Yes, go ahead."),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_empty_speech_chunk_only_retries_with_an_adjacent_neighbour() {
+        let first_len = crate::segment::tests::utterance(&[(4_000, 0)], -70.0).len();
+        let at_limit = vec![
+            speech_job(Source::Microphone, 0, 4_000),
+            speech_job(
+                Source::Microphone,
+                4_000 + MAX_GAP_RETRY_DISTANCE_MS,
+                10_000,
+            ),
+        ];
+        let (outcome, calls, max_samples) = run_scripted(at_limit, move |call, chunk| {
+            let text = if call == 1 {
+                String::new()
+            } else if chunk.samples.len() > first_len {
+                "recovered at limit.".to_owned()
+            } else {
+                "second solo.".to_owned()
+            };
+            Transcript {
+                text,
+                ..Transcript::default()
+            }
+        });
+        assert_eq!(calls, 2);
+        assert_eq!(max_samples, first_len * 2);
+        assert_eq!(outcome.entries.len(), 1);
+        assert_eq!(outcome.entries[0].text, "recovered at limit.");
+
+        let past_limit = vec![
+            speech_job(Source::Microphone, 0, 4_000),
+            speech_job(
+                Source::Microphone,
+                4_000 + MAX_GAP_RETRY_DISTANCE_MS + 1,
+                10_001,
+            ),
+        ];
+        let (outcome, calls, max_samples) = run_scripted(past_limit, move |call, chunk| {
+            let text = if call == 1 {
+                String::new()
+            } else if chunk.samples.len() > first_len {
+                "must not join.".to_owned()
+            } else {
+                "later chunk.".to_owned()
+            };
+            Transcript {
+                text,
+                ..Transcript::default()
+            }
+        });
+        assert_eq!(calls, 2);
+        assert_eq!(max_samples, first_len);
+        assert_eq!(outcome.entries.len(), 1);
+        assert_eq!(outcome.entries[0].text, "later chunk.");
+        assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+    }
+
+    #[test]
+    fn a_salvaged_empty_speech_chunk_warns_only_when_retry_stays_empty() {
+        let first_len = crate::segment::tests::utterance(&[(4_000, 0)], -70.0).len();
+        let recovered_jobs = vec![
+            speech_job(Source::Microphone, 0, 4_000),
+            speech_job(Source::Microphone, 4_000, 8_000),
+        ];
+        let (outcome, _, _) = run_scripted(recovered_jobs, move |call, chunk| {
+            if call == 1 {
+                Transcript {
+                    text: String::new(),
+                    salvaged: true,
+                    ..Transcript::default()
+                }
+            } else if chunk.samples.len() > first_len {
+                Transcript {
+                    text: "recovered.".to_owned(),
+                    ..Transcript::default()
+                }
+            } else {
+                Transcript::default()
+            }
+        });
+        assert_eq!(outcome.entries.len(), 1);
+        assert_eq!(outcome.entries[0].text, "recovered.");
+        assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+
+        let lost_jobs = vec![
+            speech_job(Source::Microphone, 0, 4_000),
+            speech_job(Source::Microphone, 4_000, 8_000),
+        ];
+        let (outcome, _, _) = run_scripted(lost_jobs, |call, _| Transcript {
+            text: if call == 3 {
+                "second only.".to_owned()
+            } else {
+                String::new()
+            },
+            salvaged: call == 1,
+            ..Transcript::default()
+        });
+        assert_eq!(outcome.entries.len(), 1);
+        assert_eq!(outcome.entries[0].text, "second only.");
+        assert_eq!(
+            outcome.warnings,
+            ["could not transcribe a microphone chunk at 0 ms; its audio is kept"]
+        );
+    }
+
+    #[test]
+    fn a_run_of_empty_speech_chunks_stays_within_the_retry_bound() {
+        let chunk_len = crate::segment::tests::utterance(&[(4_000, 0)], -70.0).len();
+        let jobs = (0..4_u64)
+            .map(|i| speech_job(Source::Microphone, i * 4_000, (i + 1) * 4_000))
+            .collect();
+        let (outcome, calls, max_samples) = run_scripted(jobs, |_, _| Transcript::default());
+        assert_eq!(calls, 7, "4 solo + 3 adjacent pair retries");
+        assert_eq!(max_samples, chunk_len * 2);
+        assert!(outcome.entries.is_empty());
+        assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
     }
 
     fn fake_speech_transcript(chunk: &Chunk<'_>) -> Transcript {
@@ -2871,6 +3154,53 @@ mod tests {
                       send me the log."
                     .to_owned(),
                 _ => format!("later {call}"),
+            };
+            Ok(Transcript {
+                text,
+                ..Transcript::default()
+            })
+        }
+    }
+
+    /// Scripted empty-gap transcriber: the first speech chunk returns
+    /// empty, a retry combining that gap with its next neighbour (at least
+    /// `first_len` plus a full 4 s speech segment) returns recovered text,
+    /// and any single chunk answers `solo <n>`. Records the largest sample
+    /// slice seen.
+    struct EmptyGapTranscriber {
+        calls: Arc<std::sync::atomic::AtomicU32>,
+        first_len: usize,
+        max_samples: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl Transcriber for EmptyGapTranscriber {
+        fn id(&self) -> &str {
+            "empty-gap-test"
+        }
+
+        fn supports(&self, _language: &str) -> bool {
+            true
+        }
+
+        fn transcribe(
+            &mut self,
+            chunk: &Chunk<'_>,
+            _hint: &LanguageHint,
+        ) -> Result<Transcript, TranscribeError> {
+            self.max_samples
+                .fetch_max(chunk.samples.len(), Ordering::SeqCst);
+            if chunk.samples.iter().all(|sample| sample.abs() < 0.01) {
+                return Ok(Transcript::default());
+            }
+            let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            let joined_floor = self.first_len + 4_000 * (ASR_SAMPLE_RATE as usize / 1_000);
+            let text = if call == 1 {
+                self.first_len = chunk.samples.len();
+                String::new()
+            } else if call == 2 && chunk.samples.len() >= joined_floor {
+                "recovered gap and next.".to_owned()
+            } else {
+                format!("solo {call}")
             };
             Ok(Transcript {
                 text,
@@ -4384,6 +4714,70 @@ mod tests {
         assert!(
             calls.load(Ordering::SeqCst) >= 3,
             "first chunk, seam re-decode, then later chunks"
+        );
+    }
+
+    #[test]
+    fn an_empty_speech_chunk_is_redecoded_once_with_its_neighbour() {
+        let root = tempfile::tempdir().unwrap();
+        let audio = speech_audio();
+        let full_len = audio.len();
+        let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let max_samples = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let factory_calls = Arc::clone(&calls);
+        let factory_max = Arc::clone(&max_samples);
+        let recorder = custom_recorder(
+            root.path(),
+            Some(Box::new(FixtureSource::new(
+                Source::Microphone,
+                ASR_SAMPLE_RATE,
+                &audio,
+                1_600,
+            ))),
+            None,
+            Box::new(move || {
+                Ok(Box::new(EmptyGapTranscriber {
+                    calls: Arc::clone(&factory_calls),
+                    first_len: 0,
+                    max_samples: Arc::clone(&factory_max),
+                }) as Box<dyn Transcriber>)
+            }),
+        );
+        let id = recorder
+            .start(&StartRequest {
+                title: Some("Empty gap".to_owned()),
+                microphone: None,
+                system_audio: false,
+                ..StartRequest::default()
+            })
+            .unwrap();
+        let folder = root.path().join(id.as_str());
+        wait_until("the microphone track to be written", || {
+            wav_samples(&folder.join("microphone.wav")) > 0
+        });
+        recorder.stop(&id).unwrap();
+        let manifest = read_manifest(&folder);
+        assert_eq!(manifest.status, MeetingStatus::Complete);
+        let transcript = fs::read_to_string(folder.join("transcript.ndjson")).unwrap();
+        let entries: Vec<TranscriptEntry> = transcript
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let texts: Vec<&str> = entries.iter().map(|entry| entry.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            ["recovered gap and next. solo 3 solo 4"],
+            "finishing joins same-speaker lines, and the empty speech chunk must be \
+             re-decoded once with its neighbour: {transcript}"
+        );
+        assert!(
+            max_samples.load(Ordering::SeqCst) < full_len,
+            "gap retry must stay bounded to neighbours, not the whole clip"
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            4,
+            "empty chunk, joined retry, third chunk, fourth chunk"
         );
     }
 

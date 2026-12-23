@@ -59,11 +59,8 @@ impl Fixture {
         Storage::new(&self.hex, &self.state).unwrap()
     }
 
-    fn recycle(
-        &self,
-        unsaved: bool,
-        status: impl FnOnce() -> Value,
-    ) -> Result<String, DeleteError> {
+    fn recycle(&self, unsaved: bool, status: impl FnMut() -> Value) -> Result<String, DeleteError> {
+        let mut status = status;
         self.recycle_with(unsaved, || Some(status()))
     }
 
@@ -79,7 +76,7 @@ impl Fixture {
     fn recycle_with(
         &self,
         unsaved: bool,
-        status: impl FnOnce() -> Option<Value>,
+        status: impl FnMut() -> Option<Value>,
     ) -> Result<String, DeleteError> {
         recycle_meeting_in(
             &self.state,
@@ -109,7 +106,7 @@ fn idle() -> Value {
     json!({"protocol":6,"meeting_state":"idle"})
 }
 
-fn recycle_and_restore_paused(job_state: &str, status: impl FnOnce() -> Value) {
+fn recycle_and_restore_paused(job_state: &str, status: impl FnMut() -> Value) {
     let f = Fixture::new();
     for id in [FIRST, SECOND] {
         jobs::enqueue_in(&f.state, &f.hex, id).unwrap();
@@ -208,7 +205,9 @@ fn paused_recycle_still_checks_recorder_unsaved_notes_and_pending_start() {
         ),
         Err(DeleteError::Refused(Eligibility::Recording))
     ));
-    Meeting::pending(&f.state, 5000).unwrap();
+    let mut session = meeting_parts::read(&f.state, FIRST).unwrap().unwrap();
+    session.pending_start_ms = Some(5000);
+    session.save(&f.state).unwrap();
     assert!(matches!(
         f.recycle(false, idle),
         Err(DeleteError::Refused(Eligibility::Recording))
@@ -280,12 +279,19 @@ fn a_recording_meeting_is_refused_without_hex() {
     ));
 
     let pending = Fixture::new();
-    pending.paused();
+    let mut session = pending.paused();
     Meeting::pending(&pending.state, 5000).unwrap();
+    session.pending_start_ms = Some(5000);
+    session.save(&pending.state).unwrap();
     assert!(matches!(
         pending.recycle_without_hex(),
         Err(DeleteError::Refused(Eligibility::Recording))
     ));
+
+    let other_pending = Fixture::new();
+    other_pending.paused();
+    Meeting::pending(&other_pending.state, 5000).unwrap();
+    assert!(other_pending.recycle_without_hex().is_ok());
 
     let unrecorded = Fixture::new();
     for (status, expected) in [
@@ -311,7 +317,7 @@ fn a_reply_hex_rejects_is_not_treated_as_hex_being_absent() {
     let status = reachable_status(Err(rejected)).unwrap();
     let f = Fixture::new();
     assert!(matches!(
-        f.recycle(false, || status),
+        f.recycle(false, || status.clone()),
         Err(DeleteError::Refused(Eligibility::StatusUnknown))
     ));
 }

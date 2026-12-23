@@ -379,6 +379,8 @@ pub struct UiPrefs {
     #[serde(deserialize_with = "deserialize_or_default")]
     pub meeting_tabs: bool,
     #[serde(deserialize_with = "deserialize_or_default")]
+    pub meeting_side_panel_open: bool,
+    #[serde(deserialize_with = "deserialize_or_default")]
     pub meeting_summary_templates: std::collections::BTreeMap<String, String>,
     #[serde(deserialize_with = "deserialize_or_default")]
     pub people_since_ms: Option<i64>,
@@ -470,6 +472,7 @@ impl Default for UiPrefs {
             memory_project: None,
             memory_meeting: None,
             meeting_tabs: false,
+            meeting_side_panel_open: false,
             meeting_summary_templates: Default::default(),
             people_since_ms: None,
             people_existing_meetings: None,
@@ -621,7 +624,7 @@ impl UiPrefs {
         }
         let mut saved = serde_json::to_value(local)?;
         // Another window or a newer version may have written these values.
-        const PRESERVED: [&str; 24] = [
+        const PRESERVED: [&str; 25] = [
             "theme_preset",
             "light_theme",
             "dark_theme",
@@ -642,6 +645,7 @@ impl UiPrefs {
             "movement_mode",
             "memory_layout",
             "sidebar_mode",
+            "meeting_side_panel_open",
             "recorder_microphone",
             "recorder_system_audio",
             "recorder_discard_no_speech",
@@ -776,6 +780,10 @@ impl UiPrefs {
         Self::save_preference(root, "sidebar_mode", mode)
     }
 
+    pub fn save_meeting_side_panel_open(root: &Path, open: bool) -> std::io::Result<()> {
+        Self::save_preference(root, "meeting_side_panel_open", open)
+    }
+
     pub fn save_recorder_microphone(
         root: &Path,
         microphone: Option<String>,
@@ -810,6 +818,48 @@ impl UiPrefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn meeting_side_panel_defaults_closed_and_round_trips_without_losing_other_prefs() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        assert!(!UiPrefs::load(root).meeting_side_panel_open);
+
+        store_io::write(
+            &path(root),
+            &serde_json::json!({"show_full_titles": true, "unknown_setting": 7}),
+        )
+        .unwrap();
+        let old = UiPrefs::load(root);
+        assert!(!old.meeting_side_panel_open);
+        assert!(old.show_full_titles);
+
+        let mut stale = UiPrefs::load(root);
+        UiPrefs::save_meeting_side_panel_open(root, true).unwrap();
+        let saved: serde_json::Value = store_io::read(&path(root)).unwrap();
+        assert_eq!(saved["meeting_side_panel_open"], true);
+        assert_eq!(saved["show_full_titles"], true);
+        assert_eq!(saved["unknown_setting"], 7);
+        assert!(UiPrefs::load(root).meeting_side_panel_open);
+
+        stale.show_full_titles = false;
+        stale.save(root).unwrap();
+        let reloaded = UiPrefs::load(root);
+        assert!(reloaded.meeting_side_panel_open);
+        assert!(!reloaded.show_full_titles);
+
+        UiPrefs::save_meeting_side_panel_open(root, false).unwrap();
+        assert!(!UiPrefs::load(root).meeting_side_panel_open);
+
+        store_io::write(
+            &path(root),
+            &serde_json::json!({"meeting_side_panel_open": "yes", "show_full_titles": true}),
+        )
+        .unwrap();
+        let malformed = UiPrefs::load(root);
+        assert!(!malformed.meeting_side_panel_open);
+        assert!(malformed.show_full_titles);
+    }
 
     #[test]
     fn view_preferences_default_with_no_file_or_old_fields() {
@@ -1687,7 +1737,6 @@ mod tests {
         assert!(!reloaded.is_my_dark_active());
         assert_eq!(reloaded.my_dark_accent, Some([200, 210, 120]));
     }
-
     #[test]
     fn my_theme_colours_ignore_unknown_ids_and_bad_values_and_keep_light_dark_apart() {
         let root = tempfile::tempdir().unwrap();

@@ -252,11 +252,9 @@ fn apply_snapshot(s: &mut State, snap: Snapshot) {
     ui.accent_error = false;
     ui.token_error = false;
     ui.theme_file_status = None;
-    let selected = ui.selected_token;
-    let editing_dark = ui.editing_dark;
+    let picking = ui.selected_token.zip(ui.editing_dark);
     sync_accent_inputs(s);
-    if let Some(token) = selected {
-        let dark = editing_dark.unwrap_or(matches!(s.theme_mode, ThemeMode::Dark));
+    if let Some((token, dark)) = picking {
         let text = format_hex_accent(current_token_rgb(s, dark, token));
         s.hex.shell.appearance.token_input = TextEdit::new(&text);
     }
@@ -359,6 +357,7 @@ fn sync_accent_inputs(s: &mut State) {
 fn commit_change(s: &mut State, next: Snapshot) -> bool {
     let prev = snapshot(s);
     if prev == next {
+        s.theme_choice_save_failed = false;
         s.hex.shell.appearance.accent_error = false;
         return false;
     }
@@ -533,11 +532,16 @@ pub(super) fn mode_picker(s: &State, k: &Kit, p: Palette, system_dark: bool) -> 
         .child(light_section)
         .child(dark_section)
         .child(my_theme_section(s, k, p, showing_dark, system_dark))
-        .children(s.theme_choice_save_failed.then(|| {
-            roles::SMALL
-                .wrap("Could not save the theme. Try again.", p.warn)
-                .role("alert")
-        }))
+        .children(save_failed_alert(s, p))
+}
+
+pub(super) fn save_failed_alert(s: &State, p: Palette) -> Option<El> {
+    s.theme_choice_save_failed.then(|| {
+        roles::SMALL
+            .wrap("Could not save the theme. Try again.", p.warn)
+            .key("theme-save-failed")
+            .role("alert")
+    })
 }
 
 struct PickerSpec<'a, T> {
@@ -978,22 +982,24 @@ fn select_dark_choice(s: &mut State, choice: Choice<DarkTheme>) {
     commit_change(s, next);
 }
 
-fn customise_current(s: &mut State, system_dark: bool) {
-    let dark = s.theme_mode.is_dark(system_dark);
-    let mut next = snapshot(s);
+fn begin_my_theme(next: &mut Snapshot, dark: bool) {
+    let accent = Some(base_accent_rgb(dark, next.light_theme, next.dark_theme));
     if dark {
-        let base = next.dark_theme;
-        next.my_dark_base = Some(base);
-        next.my_dark_accent = Some(base_accent_rgb(true, next.light_theme, base));
+        next.my_dark_base = Some(next.dark_theme);
+        next.my_dark_accent = accent;
         next.my_dark_colors.clear();
         next.use_my_dark_theme = true;
     } else {
-        let base = next.light_theme;
-        next.my_light_base = Some(base);
-        next.my_light_accent = Some(base_accent_rgb(false, base, next.dark_theme));
+        next.my_light_base = Some(next.light_theme);
+        next.my_light_accent = accent;
         next.my_light_colors.clear();
         next.use_my_light_theme = true;
     }
+}
+
+fn customise_current(s: &mut State, system_dark: bool) {
+    let mut next = snapshot(s);
+    begin_my_theme(&mut next, s.theme_mode.is_dark(system_dark));
     commit_change(s, next);
 }
 
@@ -1035,8 +1041,7 @@ pub(super) fn set_token_colour(
     let mut next = snapshot(s);
     if dark {
         if !next.use_my_dark_theme || next.my_dark_base.is_none() {
-            next.my_dark_base = Some(next.dark_theme);
-            next.use_my_dark_theme = true;
+            begin_my_theme(&mut next, true);
         }
         if token == ColourToken::Accent {
             next.my_dark_accent = Some(rgb);
@@ -1045,8 +1050,7 @@ pub(super) fn set_token_colour(
         }
     } else {
         if !next.use_my_light_theme || next.my_light_base.is_none() {
-            next.my_light_base = Some(next.light_theme);
-            next.use_my_light_theme = true;
+            begin_my_theme(&mut next, false);
         }
         if token == ColourToken::Accent {
             next.my_light_accent = Some(rgb);
@@ -1181,21 +1185,25 @@ pub fn theme_file_event(s: &mut State, msg: ThemeFileMsg) {
         ThemeFileMsg::Opened(Ok(Some(file))) => {
             let mut next = snapshot(s);
             if let Some(light) = file.light {
+                next.light_theme = light.base;
                 next.my_light_base = Some(light.base);
                 next.my_light_accent = light.accent;
                 next.my_light_colors = light.colors;
                 next.use_my_light_theme = true;
             }
             if let Some(dark) = file.dark {
+                next.dark_theme = dark.base;
                 next.my_dark_base = Some(dark.base);
                 next.my_dark_accent = dark.accent;
                 next.my_dark_colors = dark.colors;
                 next.use_my_dark_theme = true;
             }
-            if commit_change(s, next) {
-                s.hex.shell.appearance.theme_file_status =
-                    Some(("Theme file opened.".into(), false));
-            }
+            commit_change(s, next);
+            s.hex.shell.appearance.theme_file_status = Some(if s.theme_choice_save_failed {
+                ("Could not save the opened theme. Try again.".into(), true)
+            } else {
+                ("Theme file opened.".into(), false)
+            });
         }
     }
 }
@@ -1270,7 +1278,7 @@ fn mode_preview(
 mod tests {
     use super::*;
     use crate::ui::page_palette;
-    use crate::ui::theme::{palette_for, palette_for_custom};
+    use crate::ui::theme::palette_for;
 
     fn test_state() -> (tempfile::TempDir, State) {
         let dir = tempfile::tempdir().unwrap();
@@ -1336,9 +1344,8 @@ mod tests {
 
         reset_token_colour(&mut s, false, ColourToken::Accent);
         assert_eq!(s.hex.shell.appearance.my_light_accent, Some(base_accent));
-        let custom = palette_for_custom(false, LightTheme::Rose, s.dark_theme, Some(base_accent));
         let base = palette_for(false, LightTheme::Rose, s.dark_theme);
-        assert_eq!(custom.accent, base.accent);
+        assert_eq!(page_palette(&s, false).accent, base.accent);
     }
 
     #[test]
@@ -1583,8 +1590,35 @@ mod tests {
     }
 
     #[test]
-    fn opening_theme_file_replaces_my_theme_as_one_undo_step_and_cancel_changes_nothing() {
+    fn first_change_on_a_builtin_does_not_bring_back_an_older_my_theme() {
         let (_dir, mut s) = test_state();
+        for dark in [false, true] {
+            assert!(set_token_colour(&mut s, dark, ColourToken::Bg, [9, 9, 9]));
+            assert!(set_token_colour(
+                &mut s,
+                dark,
+                ColourToken::Accent,
+                [8, 8, 8]
+            ));
+        }
+        select_light_choice(&mut s, Choice::BuiltIn(LightTheme::Rose));
+        select_dark_choice(&mut s, Choice::BuiltIn(DarkTheme::Lime));
+
+        for dark in [false, true] {
+            let bg = current_token_rgb(&s, dark, ColourToken::Bg);
+            let accent = current_token_rgb(&s, dark, ColourToken::Accent);
+            assert!(set_token_colour(&mut s, dark, ColourToken::Ink, [7, 7, 7]));
+            assert_eq!(current_token_rgb(&s, dark, ColourToken::Bg), bg);
+            assert_eq!(current_token_rgb(&s, dark, ColourToken::Accent), accent);
+            assert!(undo(&mut s));
+        }
+        select_light_choice(&mut s, Choice::MyTheme);
+        assert_eq!(current_token_rgb(&s, false, ColourToken::Bg), [9, 9, 9]);
+    }
+
+    #[test]
+    fn opening_theme_file_replaces_my_theme_as_one_undo_step_and_cancel_changes_nothing() {
+        let (dir, mut s) = test_state();
         assert!(set_token_colour(
             &mut s,
             false,
@@ -1622,8 +1656,18 @@ mod tests {
             Some(DarkTheme::OliveLayers)
         );
         assert!(token_is_changed(&s, true, ColourToken::SideBg));
+        let mut reloaded = State::new_in(
+            Some(sidenote::core::StateStore::new(dir.path().to_path_buf())),
+            false,
+        );
+        load(&mut reloaded);
+        for state in [&s, &reloaded] {
+            assert_eq!(state.light_theme, LightTheme::Rose);
+            assert_eq!(state.dark_theme, DarkTheme::OliveLayers);
+        }
 
         assert!(undo(&mut s));
+        assert_eq!(snapshot(&s), before);
         assert_eq!(s.hex.shell.appearance.my_light_base, before.my_light_base);
         assert_eq!(
             s.hex.shell.appearance.my_light_accent,
@@ -1727,7 +1771,10 @@ mod tests {
         };
         theme_file_event(&mut s, ThemeFileMsg::Opened(Ok(Some(opened))));
         assert!(s.theme_choice_save_failed);
-        assert_eq!(s.hex.shell.appearance.theme_file_status, None);
+        assert_eq!(
+            s.hex.shell.appearance.theme_file_status,
+            Some(("Could not save the opened theme. Try again.".into(), true))
+        );
         assert_eq!(std::fs::read(&file).unwrap(), before);
 
         std::fs::remove_dir(&lock).unwrap();

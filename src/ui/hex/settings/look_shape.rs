@@ -443,6 +443,7 @@ pub(super) fn tab(s: &State, _k: &Kit, p: Palette, _system_dark: bool) -> El {
         .min_w(Space::X0)
         .mt(Space::X16)
         .gap(Space::X16)
+        .children(appearance::save_failed_alert(s, p))
         .child(preview_card(s, p))
         .child(text_card)
         .child(shape_card)
