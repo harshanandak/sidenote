@@ -162,7 +162,7 @@ fn a_continued_paragraph_can_be_named_on_its_own() {
     rt.update(|_, tx| tx.focus_in("line-2", "transcript-name-line", true));
     settle(&mut rt);
     assert_eq!(rt.presented("line-2/transcript-name-line").unwrap().1, 1.0);
-    rt.key(Key::Enter.into());
+    rt.key(Key::Text(" ".into()).into());
     settle(&mut rt);
     assert!(rt.find("speaker-name").is_some());
     rt.key(Key::Escape.into());
