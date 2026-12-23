@@ -495,16 +495,18 @@ fn idle_cpu_hidden_window_live_ask_does_not_repaint() {
 #[cfg(test)]
 fn motion_runtime(setup: fn(&mut State)) -> Runtime<State> {
     crate::test_paths::isolate();
-    let mut state = State::new();
-    setup(&mut state);
     let mut rt = Runtime::with_text(
-        state,
+        State::new(),
         view,
         DEFAULT_SIZE,
         Env::default(),
         TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
     );
     rt.poll = Some(poll);
+    // Let State::new()'s background workers finish before applying the scene
+    // so a late empty-disk refresh cannot overwrite the in-memory fixture.
+    drain_background_workers(&mut rt);
+    rt.update(|s, _| setup(s));
     rt
 }
 
@@ -513,9 +515,19 @@ fn motion_home_expand() -> rune::motion_gate::Recording {
     use rune::motion_gate::Run;
     let mut run = Run::new(motion_runtime(scene_perf_home), 60.0);
     run.idle(0.5);
+    let before = run.rt.state.tasks.items.len();
+    assert!(
+        before > 0,
+        "perf-home scene tasks were wiped before expanding the brief"
+    );
     run.step();
     run.act("expand the brief", |rt| Run::tap(rt, "home-brief-more"));
     run.play(2.0);
+    let after = run.rt.state.tasks.items.len();
+    assert_eq!(
+        after, before,
+        "perf-home scene tasks changed during recording ({before} -> {after})"
+    );
     run.rec
 }
 
@@ -572,9 +584,9 @@ fn idle_cpu_motion_gate_main_scenes() {
         &[
             AllowRow::new(
                 "jerk",
-                "home-cards",
+                "home-daily-brief",
                 "home-brief-expand",
-                "the brief expands instantly by design",
+                "expanding a very tall brief grows it over many frames; how it should open is undecided",
             )
             .max(1),
             AllowRow::new(
