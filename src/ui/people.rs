@@ -571,7 +571,11 @@ pub fn person_row(
         }
     }
     if !on_people_page {
-        match person.suggestion.as_ref() {
+        let evidence = person
+            .suggestion
+            .as_ref()
+            .filter(|_| s.config.ask_when_unsure);
+        match evidence {
             Some(core::people::SuggestionEvidence::RosterName(_)) => {
                 let person_name = person.name.clone();
                 name = name.child(
@@ -2198,6 +2202,45 @@ mod tests {
         assert!(rt.find("confirm-person-jamie").is_some());
         tap(&mut rt, "confirm-our-jamie");
         assert_eq!(rt.state.people.prefs.people_sides["jamie"], Side::OurTeam);
+    }
+
+    #[test]
+    fn a_company_row_stops_asking_when_asking_is_off() {
+        let (_root, mut rt) = confirm_fixture(1320.0, 900.0);
+        rt.update(|s, _| {
+            let mut orgs = core::orgs::OrgsSnapshot::default();
+            orgs.orgs.insert(
+                "northwind".into(),
+                meetings_domain::entity::Register::new(
+                    meetings_domain::PERSONAL_WORKSPACE_ID,
+                    core::orgs::Organization {
+                        name: "Northwind".into(),
+                        ..Default::default()
+                    },
+                ),
+            );
+            s.orgs = std::sync::Arc::new(orgs);
+            s.companies.data.catalog.people.insert(
+                "jamie".into(),
+                core::companies::PersonLink {
+                    explicitly_unlinked: false,
+                    company_id: Some("northwind".into()),
+                    email: None,
+                },
+            );
+            s.companies.open = true;
+            s.companies.selected = Some("northwind".into());
+            s.companies.tab = 1;
+        });
+        settle(&mut rt);
+        assert!(rt.find("person-confirm-jamie").is_some());
+
+        rt.update(|s, _| s.config.ask_when_unsure = false);
+        settle(&mut rt);
+        assert!(rt.find("person-jamie").is_some());
+        assert!(rt.find("person-suggestion-jamie").is_none());
+        assert!(rt.find("person-confirm-jamie").is_none());
+        assert!(rt.find("person-side-jamie").is_some());
     }
 
     #[test]
