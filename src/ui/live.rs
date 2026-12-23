@@ -713,6 +713,11 @@ impl Live {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
+
+    #[cfg(test)]
+    pub(in crate::ui) fn test_set_quick_title(&self, title: &str) {
+        *self.quick_title.lock().unwrap_or_else(|e| e.into_inner()) = Some(title.into());
+    }
 }
 
 impl State {
@@ -1058,6 +1063,111 @@ impl State {
         if !self.updates.applying && self.hex.connection.begin_action() {
             self.new_meeting_continue();
         }
+    }
+
+    /// The error-bar Retry: record into the open failed note, or start a new meeting if none is open.
+    pub(super) fn retry_failed_start(&mut self) {
+        if !self.updates.applying && self.hex.connection.begin_action() {
+            self.retry_failed_start_continue();
+        }
+    }
+
+    fn retry_flush_notes(&mut self) -> bool {
+        let needs_flush = self.live.as_ref().is_some_and(|live| {
+            live.needs_save(&self.live_notes.text) || matches!(live.saving, Saving::Failed(_))
+        });
+        if !needs_flush {
+            return true;
+        }
+        if self
+            .live_writer
+            .as_ref()
+            .is_none_or(|writer| !writer.stopped())
+        {
+            self.live_flush();
+        }
+        let drained = self
+            .live_writer
+            .as_ref()
+            .is_none_or(|writer| writer.drain(CLOSE_WAIT));
+        self.live_saved();
+        if drained {
+            self.live_writer = None;
+        }
+        let Some(live) = self.live.as_mut() else {
+            return true;
+        };
+        let text = &self.live_notes.text;
+        let saved = !live.needs_save(text)
+            && live.queued.is_empty()
+            && !matches!(live.saving, Saving::Failed(_));
+        if !saved && !matches!(live.saving, Saving::Failed(_)) {
+            live.saving = Saving::Failed("Could not save the latest notes.".into());
+        }
+        saved
+    }
+
+    fn retry_failed_start_continue(&mut self) {
+        let has_failed_note = self
+            .live
+            .as_ref()
+            .is_some_and(|live| live.start_failed && live.session.is_some());
+        if !has_failed_note {
+            self.new_meeting_continue();
+            return;
+        }
+        if self.pending_recording_start() {
+            self.hex.connection.finish_action();
+            self.open_live();
+            return;
+        }
+        if self.hex_start_refused() {
+            self.hex.connection.finish_action();
+            return;
+        }
+        if !self.generate_paused_before_new() {
+            self.hex.connection.finish_action();
+            return;
+        }
+        if hex::start_blocked(self).is_some() {
+            self.hex.connection.finish_action();
+            return;
+        }
+        if !self.retry_flush_notes() {
+            self.hex.connection.finish_action();
+            return;
+        }
+        let root = sidenote::core::state_dir();
+        let Some(live) = self.live.as_mut() else {
+            self.hex.connection.finish_action();
+            return;
+        };
+        let Some(m) = live.session.as_mut() else {
+            self.hex.connection.finish_action();
+            return;
+        };
+        if m.pending_start_ms.is_some() {
+            self.hex.connection.finish_action();
+            return;
+        }
+        m.pending_start_ms = Some(chrono::Utc::now().timestamp_millis());
+        m.pending_start_id = None;
+        if m.save(&root).is_err() {
+            m.pending_start_ms = None;
+            self.hex.error = Some("Could not save meeting before recording.");
+            self.hex.connection.finish_action();
+            return;
+        }
+        live.recording_id = NEXT_RECORDING_ID.fetch_add(1, Ordering::Relaxed);
+        live.start_failed = false;
+        live.phase = Phase::Starting;
+        live.began = Instant::now();
+        live.adopted_duration = None;
+        self.go_home();
+        self.live_open = true;
+        self.probe_annotation_recording();
+        self.hex_record_start();
+        self.nav_done();
     }
     pub(in crate::ui) fn paused_live_id(s: &State) -> Option<String> {
         s.live
