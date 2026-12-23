@@ -816,11 +816,8 @@ impl State {
         })
     }
 
-    fn live_close_after_with(
-        &mut self,
-        wait: Duration,
-        write_recovery: impl FnOnce(&str, &Path) -> bool + Send + 'static,
-    ) -> bool {
+    /// Saves the typed notes and waits up to `wait` for the write to finish.
+    fn live_flush_and_wait(&mut self, wait: Duration) {
         if self
             .live_writer
             .as_ref()
@@ -836,6 +833,14 @@ impl State {
         if drained {
             self.live_writer = None;
         }
+    }
+
+    fn live_close_after_with(
+        &mut self,
+        wait: Duration,
+        write_recovery: impl FnOnce(&str, &Path) -> bool + Send + 'static,
+    ) -> bool {
+        self.live_flush_and_wait(wait);
         let wake = self.waker.clone();
         let safe = self.live.as_mut().is_none_or(|live| {
             let text = &self.live_notes.text;
@@ -1079,21 +1084,7 @@ impl State {
         if !needs_flush {
             return true;
         }
-        if self
-            .live_writer
-            .as_ref()
-            .is_none_or(|writer| !writer.stopped())
-        {
-            self.live_flush();
-        }
-        let drained = self
-            .live_writer
-            .as_ref()
-            .is_none_or(|writer| writer.drain(CLOSE_WAIT));
-        self.live_saved();
-        if drained {
-            self.live_writer = None;
-        }
+        self.live_flush_and_wait(CLOSE_WAIT);
         let Some(live) = self.live.as_mut() else {
             return true;
         };
