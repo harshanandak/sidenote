@@ -986,7 +986,7 @@ fn compact_store(
     force: bool,
     mut stopped: impl FnMut(CompactStage) -> io::Result<()>,
 ) -> io::Result<Vec<OwnJournalFile>> {
-    let _trust_lock = super::workspace_trust::trust_lock(root)?;
+    let _trust_lock = super::workspace_trust::trust_read_lock(root)?;
     let trust = super::workspace_trust::load_if_enrolled(root)?;
     let folder = root.join("state").join(own).join(hash(store.as_bytes()));
     let mut inputs = Vec::new();
@@ -1395,7 +1395,7 @@ impl Session {
         if changes.is_empty() && sources.is_empty() {
             return Ok(());
         }
-        let _trust_lock = super::workspace_trust::trust_lock(&self.root)?;
+        let _trust_lock = super::workspace_trust::trust_read_lock(&self.root)?;
         let trust = super::workspace_trust::load_if_enrolled(&self.root)?;
         let chunks = plan_journal_chunks(
             &self.own,
@@ -5636,6 +5636,136 @@ mod tests {
             !own_journal_paths(root.path(), &own, "all.json").is_empty(),
             "pending chunk preserved"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn save_to_other_store_succeeds_while_compaction_holds_trust_lock() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let own = DeviceSettings::load_in(root.path())?.id;
+        let mut store_b = Session::open(root.path(), "all.json")?;
+        let at = store_b.view.next_time()?;
+        store_b.publish(
+            vec![Change {
+                key: vec!["checked".into(), "seed".into()],
+                at,
+                value: Some(json!("done")),
+            }],
+            BTreeSet::new(),
+        )?;
+        drop(store_b);
+
+        let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let (release_tx, release_rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let compact_root = root.path().to_path_buf();
+        let compact_own = own.clone();
+        let compactor = std::thread::spawn(move || -> io::Result<()> {
+            let _store_lock = store_io::lock(
+                &compact_root
+                    .join("local/locks")
+                    .join(format!("{}.lock", hash(b"all.json"))),
+            )?;
+            let mut paused = false;
+            compact_store(&compact_root, "all.json", &compact_own, 0, true, |stage| {
+                if !paused && matches!(stage, CompactStage::Chunk) {
+                    paused = true;
+                    let _ = entered_tx.send(());
+                    let _ = release_rx.recv();
+                }
+                Ok(())
+            })?;
+            Ok(())
+        });
+
+        entered_rx
+            .recv()
+            .map_err(|_| io::Error::other("compaction did not reach chunk stage"))?;
+
+        let mut store_a = Session::open(root.path(), "projects.json")?;
+        let at_a = store_a.view.next_time()?;
+        let save_res = store_a.publish(
+            vec![Change {
+                key: vec!["items".into(), "p1".into()],
+                at: at_a,
+                value: Some(json!({ "name": "Alpha" })),
+            }],
+            BTreeSet::new(),
+        );
+        let trust_err = super::super::workspace_trust::trust_lock(root.path())
+            .expect_err("exclusive trust lock must fail while compaction holds shared trust lock");
+
+        let _ = release_tx.send(());
+        compactor
+            .join()
+            .map_err(|_| io::Error::other("compactor panicked"))??;
+
+        let is_busy = |e: &io::Error| {
+            e.kind() == io::ErrorKind::WouldBlock
+                || (cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33)))
+        };
+        assert!(
+            is_busy(&trust_err),
+            "expected WouldBlock for exclusive trust lock, got {trust_err:?}"
+        );
+        save_res.expect("save to another store must succeed while compaction holds trust lock");
+        Ok(())
+    }
+
+    #[test]
+    fn publish_and_compaction_fail_busy_while_exclusive_trust_lock_is_held() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let own = DeviceSettings::load_in(root.path())?.id;
+        let mut store_b = Session::open(root.path(), "all.json")?;
+        let at = store_b.view.next_time()?;
+        store_b.publish(
+            vec![Change {
+                key: vec!["checked".into(), "seed".into()],
+                at,
+                value: Some(json!("done")),
+            }],
+            BTreeSet::new(),
+        )?;
+        drop(store_b);
+
+        let trust_guard = super::super::workspace_trust::trust_lock(root.path())?;
+        let mut store_a = Session::open(root.path(), "projects.json")?;
+        let at_a = store_a.view.next_time()?;
+        let publish_err = store_a
+            .publish(
+                vec![Change {
+                    key: vec!["items".into(), "p1".into()],
+                    at: at_a,
+                    value: Some(json!({ "name": "Alpha" })),
+                }],
+                BTreeSet::new(),
+            )
+            .expect_err("publish must fail while exclusive trust lock is held");
+        let compact_err = compact_store(root.path(), "all.json", &own, 0, true, |_| Ok(()))
+            .map(|_| ())
+            .expect_err("compaction must fail while exclusive trust lock is held");
+        drop(trust_guard);
+
+        let is_busy = |e: &io::Error| {
+            e.kind() == io::ErrorKind::WouldBlock
+                || (cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33)))
+        };
+        assert!(
+            is_busy(&publish_err),
+            "expected busy publish, got {publish_err:?}"
+        );
+        assert!(
+            is_busy(&compact_err),
+            "expected busy compaction, got {compact_err:?}"
+        );
+
+        store_a.publish(
+            vec![Change {
+                key: vec!["items".into(), "p1".into()],
+                at: at_a,
+                value: Some(json!({ "name": "Alpha" })),
+            }],
+            BTreeSet::new(),
+        )?;
         Ok(())
     }
 
