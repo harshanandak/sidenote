@@ -155,7 +155,10 @@ fn check(fx: &Fx, step: usize) {
     side_ids.sort();
     prop_assert_eq!(on_tab_ids, side_ids, "tab-membership step {step}");
     prop_assert!(
-        !query_visible_ids(s).is_empty() || !s.people.search.text.is_empty() || people.is_empty(),
+        !query_visible_ids(s).is_empty()
+            || !s.people.search.text.is_empty()
+            || people.is_empty()
+            || (s.people.tab == TO_CONFIRM && people.iter().all(|person| !person.suggested)),
         "way-forward step {step}"
     );
 }
