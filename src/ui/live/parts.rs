@@ -895,7 +895,7 @@ impl State {
             .restored_pending_starts
             .iter()
             .filter(|(id, since)| {
-                shown.is_none_or(|m| m.id != *id)
+                shown.is_none_or(|m| m.id != *id || m.pending_start_ms != Some(*since))
                     && observed_ms > since.saturating_add(START_WAIT.as_millis() as i64)
             })
             .cloned()

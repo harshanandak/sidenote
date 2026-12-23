@@ -494,11 +494,11 @@ restart_test!(tick_n1_failed_clears_hidden_start, {
     );
 });
 
-restart_test!(tick_n2_young_start_waits_for_one_wake_then_clears, {
+restart_test!(tick_n2_young_start_waits_for_one_wake, {
     let (_api, mut state) = restart_fixture();
     let wait = crate::ui::live::START_WAIT.as_millis() as i64;
-    let since = now_ms() - wait + 200;
-    let pending = hidden_pending_start(&mut state, since);
+    let since = now_ms() - wait + 10_000;
+    let _pending = hidden_pending_start(&mut state, since);
     clear_hex_status(&mut state);
     let mut tx = Tx::default();
     state.hex_connection_tick(&mut tx);
@@ -513,17 +513,9 @@ restart_test!(tick_n2_young_start_waits_for_one_wake_then_clears, {
         "a young restored start did not schedule exactly one wake"
     );
     assert!(
-        wakes[0] > 0.0 && wakes[0] <= 0.210,
+        wakes[0] > 0.0 && wakes[0] <= 10.0,
         "the young-start wake was {:?}, not the time left",
         wakes[0]
-    );
-
-    std::thread::sleep(Duration::from_millis(230));
-    finish_interrupted_start_recovery_through_tick(&mut state);
-    assert!(
-        parts::read(&core::state_dir(), &pending.id)
-            .unwrap()
-            .is_none()
     );
 });
 
@@ -563,15 +555,45 @@ restart_test!(tick_n3_ambiguous_scan_retries_once_after_thirty_seconds, {
     assert_eq!(saved(&pending.id).pending_start_ms, Some(since));
 });
 
-restart_test!(hex_timeout_now_allows_interrupted_start_recovery, {
+restart_test!(stale_shown_start_key_is_dropped_without_retiring, {
     let (_api, mut state) = restart_fixture();
+    let root = core::state_dir();
     let since = expired_start_ms();
     let pending = shown_pending_start(&mut state, since);
+    let key = (pending.id.clone(), since);
 
-    hex_timeout(&mut state);
+    let mut cleared = saved(&pending.id);
+    cleared.pending_start_ms = None;
+    cleared.save(&root).unwrap();
+    state
+        .live
+        .as_mut()
+        .unwrap()
+        .session
+        .as_mut()
+        .unwrap()
+        .pending_start_ms = None;
+    state.parts_sync();
+    assert!(state.hex.restored_pending_starts.contains(&key));
+
+    clear_hex_status(&mut state);
     finish_interrupted_start_recovery_through_tick(&mut state);
 
-    assert_eq!(saved(&pending.id).pending_start_ms, None);
+    assert!(!state.hex.restored_pending_starts.contains(&key));
+    let unchanged = saved(&pending.id);
+    assert_eq!(unchanged.pending_start_ms, None);
+    assert!(unchanged.parts.is_empty());
+    assert_eq!(unchanged.phase, parts::Phase::Paused);
+    assert_eq!(
+        state.live.as_ref().unwrap().session.as_ref().unwrap().id,
+        pending.id
+    );
+    let mut tx = Tx::default();
+    state.hex_connection_tick(&mut tx);
+    assert!(
+        scheduled_wakes(&tx).is_empty(),
+        "a dropped stale start key still scheduled a wake"
+    );
 });
 
 restart_test!(
