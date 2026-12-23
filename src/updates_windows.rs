@@ -1435,6 +1435,7 @@ pub fn window_start(
         started,
         |guard, started| prepared(reconcile_startup(guard, started)),
         |guard| prepared(prepare_startup_listener(guard)),
+        listener_stopping,
         install_pipeline_scripts,
         || {
             let channel = channel();
@@ -1468,6 +1469,7 @@ fn start_installed(
     started: Instant,
     reconcile: impl FnOnce(&InstallGuard<'_>, Instant) -> Result<(), String>,
     prepare: impl FnOnce(&InstallGuard<'_>) -> Result<(), String>,
+    listener_stopping: impl FnOnce() -> bool,
     install: impl FnOnce(&Run) -> Result<PipelineCompletion, String>,
     pending_update: impl FnOnce() -> bool,
     make_report: impl Fn(&Status) -> serde_json::Value,
@@ -1490,7 +1492,12 @@ fn start_installed(
     let prepared = prepare(&guard);
     finish_window_start(
         activation.and_then(|()| {
-            complete_pipeline_install(&guard, || install(&guard.pipeline), &make_report)
+            // Do not install this version's scripts while an update or service stop is active.
+            if listener_stopping() {
+                Ok(())
+            } else {
+                complete_pipeline_install(&guard, || install(&guard.pipeline), &make_report)
+            }
         }),
         |error| {
             let _ = guard.save(
@@ -3456,6 +3463,7 @@ $script:migrated = $false
                     .listener
                 },
                 |_| panic!("startup skipped pending listener recovery"),
+                || panic!("startup skipped pending listener recovery"),
                 |_| panic!("startup skipped pending listener recovery"),
                 || false,
                 report,

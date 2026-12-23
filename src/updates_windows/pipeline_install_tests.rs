@@ -164,6 +164,7 @@ fn window_start_completes_deferred_pipeline_after_listener_recovery() {
             Instant::now(),
             |_, _| panic!("the listener has recovered"),
             |_| prepare(),
+            || false,
             |_| {
                 installed.set(true);
                 Ok(PipelineCompletion::Complete)
@@ -363,6 +364,7 @@ fn window_start_retries_pipeline_when_listener_prepare_fails() {
             Instant::now(),
             |_, _| panic!("no listener resume marker"),
             |_| Err(listener_error.into()),
+            || false,
             |_| {
                 installed.set(true);
                 if succeeds {
@@ -414,6 +416,7 @@ fn window_start_repairs_truncated_semver_prefix_marker() {
         Instant::now(),
         |_, _| panic!("no listener resume marker"),
         |_| Ok(()),
+        || false,
         |_| {
             assert_eq!(fs::read(&marker).unwrap(), VERSION.as_bytes());
             installed.set(true);
@@ -433,6 +436,7 @@ fn window_start_repairs_truncated_semver_prefix_marker() {
         Instant::now(),
         |_, _| panic!("no listener resume marker"),
         |_| Ok(()),
+        || false,
         |_| {
             installed.set(true);
             Ok(PipelineCompletion::Complete)
@@ -467,6 +471,7 @@ fn window_start_rejects_foreign_semver_pipeline_marker() {
             Instant::now(),
             |_, _| panic!("no listener resume marker"),
             |_| Ok(()),
+            || false,
             |_| panic!("foreign version marker reached installer"),
             || false,
             report,
@@ -478,4 +483,34 @@ fn window_start_rejects_foreign_semver_pipeline_marker() {
         assert_eq!(status.phase, Phase::Error);
         assert_eq!(status.error.as_deref(), Some(PIPELINE_INSTALL_ERROR));
     }
+}
+
+#[test]
+fn window_start_skips_pipeline_when_listener_stopping() {
+    let root = tempfile::tempdir().unwrap();
+    let updates = root.path();
+    let marker = updates.join("pipeline-install.pending");
+    fs::write(&marker, VERSION).unwrap();
+    let saved = serde_json::json!({
+        "phase": "Error",
+        "version": VERSION,
+        "error": PIPELINE_INSTALL_ERROR,
+    });
+    write_json(&updates.join("updates.json"), &saved).unwrap();
+    let before = fs::read(updates.join("updates.json")).unwrap();
+    let listener_error = "Sidenote is updating its meeting listener. Wait for the update to finish, then reopen Sidenote.";
+    let result = start_installed(
+        updates,
+        Instant::now(),
+        |_, _| panic!("no listener resume marker"),
+        |_| Err(listener_error.into()),
+        || true,
+        |_| panic!("stopping listener must not run pipeline install"),
+        || panic!("stopping listener must not resume auto-apply"),
+        |_| panic!("stopping listener must not save status"),
+    );
+    assert_eq!(result.unwrap_err(), listener_error);
+    assert_eq!(fs::read(&marker).unwrap(), VERSION.as_bytes());
+    assert_eq!(fs::read(updates.join("updates.json")).unwrap(), before);
+    assert!(install_state::completion_receipt_version(updates).is_none());
 }

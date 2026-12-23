@@ -63,6 +63,7 @@ fn paused_session_admits_manual_and_automatic_install_only_after_writers_release
                 Instant::now(),
                 |_, _| panic!("unexpected listener recovery"),
                 |_| Ok(()),
+                || false,
                 |_| Ok(PipelineCompletion::NotConfigured),
                 || pending(root, Stable).is_some(),
                 |_| serde_json::Value::Null,
