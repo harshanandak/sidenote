@@ -43,7 +43,9 @@ const TABLE_ROW_PADDING: f32 = 12.0;
 const TABLE_ROW_GAP: f32 = 8.0;
 const PERSON_MIN: f32 = 138.0;
 const COMPANY_CELL: f32 = 88.0;
-const MEETINGS_CELL: f32 = 68.0;
+const LAST_CELL: f32 = 80.0;
+const MEETINGS_CELL: f32 = 46.0;
+const TASKS_CELL: f32 = 46.0;
 const LAST_SEEN_CELL: f32 = 56.0;
 const OPEN_CELL: f32 = 30.0;
 const HEADER_ROW_AT: f32 = 480.0;
@@ -94,6 +96,7 @@ pub struct PeopleUi {
     pub prefs: core::UiPrefs,
     pub team_editor: Option<TeamEditor>,
     pub notice: Option<String>,
+    unsaved_side: Option<String>,
     pub(super) detail: Option<String>,
     pub(super) team_editor_hidden: bool,
     pub(super) team_editor_origin: Option<teams::EditorOrigin>,
@@ -161,6 +164,7 @@ impl PeopleUi {
             prefs: prefs.clone(),
             team_editor: None,
             notice,
+            unsaved_side: None,
             detail: None,
             team_editor_hidden: false,
             team_editor_origin: None,
@@ -171,6 +175,12 @@ impl PeopleUi {
             visible_per_team: BTreeMap::new(),
             folded_teams: BTreeSet::new(),
         }
+    }
+
+    fn notice_in_card(&self) -> bool {
+        self.unsaved_side.is_some()
+            && self.unsaved_side == self.detail
+            && !self.team_editor_visible()
     }
 
     pub(super) fn team_editor_visible(&self) -> bool {
@@ -264,11 +274,13 @@ impl State {
                 self.people.prefs.people_sides = prefs.people_sides;
                 self.people.prefs.relay_people_base = prefs.relay_people_base;
                 self.people.notice = None;
+                self.people.unsaved_side = None;
                 true
             }
             Err(_) => {
                 self.people.notice =
                     Some("Could not save this person's side. Your previous choice is kept.".into());
+                self.people.unsaved_side = Some(core::people::key(person));
                 false
             }
         }
@@ -459,10 +471,10 @@ fn roster_line(line: El, person: El, last: El, meetings: El, tasks: El, menu: El
         .items_center()
         .hover_group()
         .child(person.grow(1.0).min_w(0.0))
-        .child(last.w(76.0))
+        .child(last.w(LAST_CELL))
         .child(row().w(MEETINGS_CELL).justify_end().child(meetings))
-        .child(row().w(46.0).justify_end().child(tasks))
-        .child(menu.w(32.0))
+        .child(row().w(TASKS_CELL).justify_end().child(tasks))
+        .child(menu.w(Size::ICON_BUTTON))
 }
 
 pub fn heading(compact: bool, affiliation: Option<bool>, p: Palette) -> El {
@@ -943,13 +955,22 @@ fn manage_actions(s: &State, p: Palette) -> El {
 }
 
 const CONFIRM_ROW_H: f32 = 42.0;
-static CONFIRM_ICON: rune::Icon = rune::Icon {
+pub(super) static CONFIRM_ICON: rune::Icon = rune::Icon {
     name: "people-confirm",
     view: 24.0,
     body: r#"<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.8"><circle cx="9" cy="7" r="4"/><path d="M2 20c.6-3.5 3.3-6 7-6 1.6 0 3 .5 4.1 1.3M15 19l2 2 5-5"/></g>"#,
 };
 
-fn answer_person(s: &mut State, tx: &mut rune::Tx, name: &str, side: Side, next: &str) {
+pub(super) fn confirm_reason(evidence: &core::people::SuggestionEvidence) -> String {
+    match evidence {
+        core::people::SuggestionEvidence::RosterName(roster_name) => {
+            format!("Team roster lists {roster_name} by first name only")
+        }
+        core::people::SuggestionEvidence::ConflictingSides => CONFLICTING_SIDES_REASON.to_owned(),
+    }
+}
+
+pub(super) fn answer_person(s: &mut State, tx: &mut rune::Tx, name: &str, side: Side, next: &str) {
     if s.set_person_side(name, Some(side)) {
         tx.focus(next.to_owned(), tx.by_keys() || tx.focus_visible());
         if next.starts_with("confirm-our-") {
@@ -958,7 +979,7 @@ fn answer_person(s: &mut State, tx: &mut rune::Tx, name: &str, side: Side, next:
     }
 }
 
-fn confirm_side_key(event: &rune::KeyEvent) -> Option<Side> {
+pub(super) fn confirm_side_key(event: &rune::KeyEvent) -> Option<Side> {
     if event.mods.cmd || event.mods.alt || event.mods.ctrl || event.mods.logo {
         return None;
     }
@@ -974,7 +995,14 @@ fn confirm_side_key(event: &rune::KeyEvent) -> Option<Side> {
     }
 }
 
-fn confirm_button(s: &State, person: &Person, side: Side, next_focus: &str, p: Palette) -> El {
+pub(super) fn confirm_button(
+    s: &State,
+    person: &Person,
+    prefix: &str,
+    side: Side,
+    next_focus: &str,
+    p: Palette,
+) -> El {
     let id = core::people::key(&person.name);
     let (label, cap) = match side {
         Side::OurTeam => ("Our team", "O"),
@@ -1010,7 +1038,7 @@ fn confirm_button(s: &State, person: &Person, side: Side, next_focus: &str, p: P
         out = out.border(Elevation::RING_SPREAD, p.line);
     }
     out.key(format!(
-        "confirm-{}-{id}",
+        "{prefix}-{}-{id}",
         match side {
             Side::OurTeam => "our",
             Side::External => "external",
@@ -1051,8 +1079,22 @@ fn confirm_row(s: &State, person: &Person, reason: &str, next_focus: &str, p: Pa
             row()
                 .gap(Space::X6)
                 .items_center()
-                .child(confirm_button(s, person, Side::OurTeam, next_focus, p))
-                .child(confirm_button(s, person, Side::External, next_focus, p)),
+                .child(confirm_button(
+                    s,
+                    person,
+                    "confirm",
+                    Side::OurTeam,
+                    next_focus,
+                    p,
+                ))
+                .child(confirm_button(
+                    s,
+                    person,
+                    "confirm",
+                    Side::External,
+                    next_focus,
+                    p,
+                )),
         )
         .on_key(move |s: &mut State, event, tx| {
             if s.edit_busy || tx.key_repeat() {
@@ -1093,14 +1135,7 @@ fn confirm_box(s: &State, people: &[&Person], p: Palette) -> El {
             || format!("settings-tab-{TO_CONFIRM}"),
             |(next, _)| format!("confirm-our-{}", core::people::key(&next.name)),
         );
-        let reason = match evidence {
-            core::people::SuggestionEvidence::RosterName(roster_name) => {
-                format!("Team roster lists {roster_name} by first name only")
-            }
-            core::people::SuggestionEvidence::ConflictingSides => {
-                CONFLICTING_SIDES_REASON.to_owned()
-            }
-        };
+        let reason = confirm_reason(evidence);
         rows = rows.child(confirm_row(s, person, &reason, &next_focus, p));
     }
     col()
@@ -1183,16 +1218,29 @@ fn list(
         .font(display(PAGE_TITLE).lh(32.0))
         .color(p.ink)
         .wrap();
-    let title_stack = col()
-        .key("screen-header")
-        .child(title)
-        .child(meta.mt(Space::X4));
+    let narrow = s.narrow.get() || width < HEADER_ROW_AT;
+    let new_note = super::list::new_note("people-new", p, narrow);
     let head = if width < HEADER_ROW_AT {
+        let title_row = row()
+            .key("people-title-row")
+            .w_full()
+            .items_center()
+            .gap(Space::X8)
+            .child(title.grow(1.0).min_w(Space::X0))
+            .child(new_note);
+        let title_stack = col()
+            .key("screen-header")
+            .child(title_row)
+            .child(meta.mt(Space::X4));
         col()
             .w_full()
             .child(title_stack)
             .child(manage_actions(s, p).mt(Space::X8))
     } else {
+        let title_stack = col()
+            .key("screen-header")
+            .child(title)
+            .child(meta.mt(Space::X4));
         row()
             .w_full()
             .flex_wrap()
@@ -1204,7 +1252,14 @@ fn list(
                 title_stack.w(COLUMN)
             })
             .children((width >= 780.0).then(|| rune::el().key("people-head-space").grow(1.0)))
-            .child(manage_actions(s, p))
+            .child(
+                row()
+                    .items_center()
+                    .gap(Space::X12)
+                    .flex_wrap()
+                    .child(manage_actions(s, p))
+                    .child(new_note),
+            )
     };
     let doc = col()
         .px(Space::X10)
@@ -1370,7 +1425,8 @@ fn section<'a>(
     if let Some(actions) = actions {
         out = out.child(actions);
     }
-    if let Some(message) = &s.people.notice {
+    let in_card = s.page() == nav::Page::People && s.people.notice_in_card();
+    if let Some(message) = s.people.notice.as_ref().filter(|_| !in_card) {
         out = out.child(error_state("Could not update People", message, None, p).mt(Space::X12));
     }
     let teams_open = s.people.teams_open || s.people.team_editor.is_some();
@@ -1451,11 +1507,13 @@ fn section<'a>(
             outset(
                 "people-columns".into(),
                 roster_line(
-                    cards::row_shell().min_h(26.0),
+                    cards::row_shell().min_h(Size::CHIP),
                     spaced_caps("Person", p).pl(36.0),
                     spaced_caps("Last", p),
-                    spaced_caps("Meetings", p),
-                    spaced_caps("Tasks", p).description("Open tasks"),
+                    spaced_caps("Mtgs", p).label("Meetings").help("Meetings"),
+                    spaced_caps("Tasks", p)
+                        .description("Open tasks")
+                        .help("Open tasks"),
                     col(),
                 ),
             )
@@ -2773,7 +2831,7 @@ mod tests {
             "42 people · 6 teams · grouped by team",
             "PERSON",
             "LAST",
-            "MEETINGS",
+            "MTGS",
             "TASKS",
             "DELIVERY",
             "DESIGN",
@@ -2784,6 +2842,17 @@ mod tests {
                 "missing {text}"
             );
         }
+        let mtgs_header = elements
+            .iter()
+            .find(|e| e.text.as_deref() == Some("MTGS"))
+            .expect("MTGS column header");
+        assert_eq!(mtgs_header.label.as_deref(), Some("Meetings"));
+        assert_eq!(mtgs_header.help.as_deref(), Some("Meetings"));
+        let tasks_header = elements
+            .iter()
+            .find(|e| e.text.as_deref() == Some("TASKS"))
+            .expect("TASKS column header");
+        assert_eq!(tasks_header.help.as_deref(), Some("Open tasks"));
         step(&mut rt, Key::Right);
         focus(&rt, "Our team");
         assert!(rt.find("person-tamsin vale").is_none());
@@ -3461,5 +3530,75 @@ mod tests {
         rt.update(|s, _| s.people.search = TextEdit::new("No Such Person"));
         rt.frame(0.0);
         assert!(shows(&rt, "0 people · grouped by team"));
+    }
+
+    #[test]
+    fn people_new_note_shows_once_and_invokes_ctrl_n() {
+        use rune::{Key, KeyEvent, Mods};
+        use sidenote::core::ThemeMode;
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            for width in [1280.0, 390.0] {
+                let mut rt = fixture(width, 900.0);
+                rt.update(|s, _| {
+                    s.theme_mode = mode;
+                    s.narrow.set(width < 600.0);
+                    s.app_w.set(width);
+                });
+                rt.settle_all();
+                rt.frame(0.0);
+                let matches = rt
+                    .elements()
+                    .into_iter()
+                    .filter(|e| e.key.as_deref() == Some("people-new"))
+                    .count();
+                assert_eq!(matches, 1, "mode={mode:?} width={width}");
+                let btn = rt.presented("people-new").unwrap().0;
+                assert!(btn[2] > 0.0 && btn[3] > 0.0);
+                assert!(btn[0] + btn[2] <= width + 0.5);
+                if width < HEADER_ROW_AT {
+                    let title = rt.presented("people-title").unwrap().0;
+                    assert!(title[0] + title[2] <= btn[0] + 0.5);
+                } else {
+                    let actions = rt.presented("people-actions").unwrap().0;
+                    assert!(actions[0] + actions[2] <= btn[0] + 0.5);
+                }
+            }
+        }
+        for trigger in [None, Some(Key::Enter), Some(Key::Text(" ".into()))] {
+            let mut rt = fixture(1280.0, 900.0);
+            rt.update(|s, _| {
+                crate::ui::updates::settings_fixture(s);
+                s.listener_probed(
+                    Some(sidenote::updates::ListenerStatus {
+                        ready: false,
+                        preparing: true,
+                        error: None,
+                    }),
+                    None,
+                );
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+            match trigger {
+                None => tap(&mut rt, "people-new"),
+                Some(ref k) => {
+                    rt.update(|_, tx| tx.focus("people-new", true));
+                    rt.key(KeyEvent {
+                        key: k.clone(),
+                        mods: Mods::default(),
+                    });
+                    rt.settle_all();
+                    rt.frame(0.0);
+                }
+            }
+            assert!(rt.state.more_menu.is_none());
+            assert!(rt.find("notes-new-actions-menu").is_none());
+            assert_eq!(
+                rt.state.toast.as_ref().map(|(text, _)| text.as_str()),
+                Some("Checking the meeting listener"),
+                "trigger={trigger:?}"
+            );
+            assert!(!rt.state.hex_record_busy() && !rt.state.on_live());
+        }
     }
 }
