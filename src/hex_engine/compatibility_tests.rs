@@ -358,7 +358,6 @@ fn stop_and_error_envelopes_preserve_recovery_and_protocol_gate() {
     });
 
     let engine = HexEngine::new();
-    // Unreviewed protocol error carrying "not-running" must not complete a pending Stop.
     let Err(HexError::Unsupported(detail)) = engine.status() else {
         panic!("protocol 7 error envelope must not become HexNotRunning");
     };
@@ -420,6 +419,5 @@ fn stop_and_error_envelopes_preserve_recovery_and_protocol_gate() {
     expected.push("status");
     assert_eq!(commands, expected);
 
-    // After the listener closes, genuine local connection refusal still maps to HexNotRunning.
     assert_eq!(engine.status(), Err(HexError::HexNotRunning));
 }
