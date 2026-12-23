@@ -479,11 +479,12 @@ pub(super) fn mode_picker(s: &State, k: &Kit, p: Palette, system_dark: bool) -> 
             current: s.light_theme,
             my_base: ui.my_light_base,
             my_accent: ui.my_light_accent,
+            my_colors: &ui.my_light_colors,
             use_my: ui.use_my_light_theme,
             page: p,
             on_select: select_light_choice,
         },
-        |theme, accent| preview_pair(false, theme, s.dark_theme, accent),
+        |theme, accent, colors| preview_pair(false, theme, s.dark_theme, accent, colors),
     );
     let dark_section = build_theme_group(
         PickerSpec {
@@ -496,11 +497,12 @@ pub(super) fn mode_picker(s: &State, k: &Kit, p: Palette, system_dark: bool) -> 
             current: s.dark_theme,
             my_base: ui.my_dark_base,
             my_accent: ui.my_dark_accent,
+            my_colors: &ui.my_dark_colors,
             use_my: ui.use_my_dark_theme,
             page: p,
             on_select: select_dark_choice,
         },
-        |theme, accent| preview_pair(true, s.light_theme, theme, accent),
+        |theme, accent, colors| preview_pair(true, s.light_theme, theme, accent, colors),
     );
     col()
         .w_full()
@@ -531,6 +533,7 @@ struct PickerSpec<'a, T> {
     current: T,
     my_base: Option<T>,
     my_accent: Option<[u8; 3]>,
+    my_colors: &'a BTreeMap<String, [u8; 3]>,
     use_my: bool,
     page: Palette,
     on_select: fn(&mut State, Choice<T>),
@@ -541,34 +544,33 @@ fn preview_pair(
     light: LightTheme,
     night: DarkTheme,
     accent: Option<[u8; 3]>,
+    colors: &BTreeMap<String, [u8; 3]>,
 ) -> (Palette, Palette) {
-    let empty = BTreeMap::new();
-    let preview = match accent {
-        Some(rgb) => palette_for_overrides(dark, light, night, Some(rgb), &empty),
-        None => palette_for(dark, light, night),
-    };
-    let side = match accent {
-        Some(rgb) => sidebar_palette_for_overrides(dark, light, night, Some(rgb), &empty, preview),
-        None => sidebar_palette_for(dark, light, night, preview),
-    };
+    if accent.is_none() && colors.is_empty() {
+        let preview = palette_for(dark, light, night);
+        return (preview, sidebar_palette_for(dark, light, night, preview));
+    }
+    let preview = palette_for_overrides(dark, light, night, accent, colors);
+    let side = sidebar_palette_for_overrides(dark, light, night, accent, colors, preview);
     (preview, side)
 }
 
 fn build_theme_group<T: Copy + Eq + 'static>(
     spec: PickerSpec<'_, T>,
-    pair: impl Fn(T, Option<[u8; 3]>) -> (Palette, Palette),
+    pair: impl Fn(T, Option<[u8; 3]>, &BTreeMap<String, [u8; 3]>) -> (Palette, Palette),
 ) -> El {
+    let builtin_colors = BTreeMap::new();
     let mut options: Vec<(Choice<T>, &'static str, &'static str, Palette, Palette)> = spec
         .builtins
         .iter()
         .copied()
         .map(|(theme, key, label)| {
-            let (preview, side) = pair(theme, None);
+            let (preview, side) = pair(theme, None, &builtin_colors);
             (Choice::BuiltIn(theme), key, label, preview, side)
         })
         .collect();
     if let Some(base) = spec.my_base {
-        let (preview, side) = pair(base, spec.my_accent);
+        let (preview, side) = pair(base, spec.my_accent, spec.my_colors);
         options.push((Choice::MyTheme, spec.my_key, "My theme", preview, side));
     }
     let current = if spec.use_my && spec.my_base.is_some() {
@@ -595,6 +597,7 @@ fn my_theme_section(s: &State, k: &Kit, p: Palette, showing_dark: bool, system_d
     let page_preview = palette_for(showing_dark, s.light_theme, s.dark_theme);
     let low_contrast =
         text_contrast_ratio(accent_rgb, page_preview.bg) < MIN_READABLE_ACCENT_CONTRAST;
+    let accent_changed = token_is_changed(s, showing_dark, ColourToken::Accent);
     let customise_row = row()
         .w_full()
         .items_center()
@@ -681,10 +684,11 @@ fn my_theme_section(s: &State, k: &Kit, p: Palette, showing_dark: bool, system_d
                             button("Apply", "my-theme-accent-apply", ButtonRole::Secondary, p)
                                 .on_press(move |s: &mut State| apply_accent_input(s, system_dark)),
                         )
-                        .children(my_theme_active(s, showing_dark).then(|| {
+                        .children(accent_changed.then(|| {
                             button("Reset", "my-theme-reset", ButtonRole::Ghost, p).on_press(
                                 move |s: &mut State| {
-                                    reset_all_colours(s, s.theme_mode.is_dark(system_dark));
+                                    let dark = s.theme_mode.is_dark(system_dark);
+                                    reset_token_colour(s, dark, ColourToken::Accent);
                                 },
                             )
                         })),
@@ -1563,6 +1567,24 @@ mod tests {
         assert!(undo(&mut s));
         assert!(token_is_changed(&s, false, ColourToken::Bg));
         assert!(token_is_changed(&s, false, ColourToken::Accent));
+    }
+
+    #[test]
+    fn my_theme_preview_shows_the_saved_colours() {
+        let (_dir, s) = test_state();
+        let empty = BTreeMap::new();
+        let colors = BTreeMap::from([
+            (ColourToken::Bg.id().to_owned(), [9, 9, 9]),
+            (ColourToken::SideBg.id().to_owned(), [8, 8, 8]),
+        ]);
+        for dark in [false, true] {
+            let pair =
+                |colors| preview_pair(dark, s.light_theme, s.dark_theme, Some([1, 2, 3]), colors);
+            let (page, side) = pair(&colors);
+            assert_eq!(page.bg, accent_color([9, 9, 9]));
+            assert_eq!(side.side, accent_color([8, 8, 8]));
+            assert_ne!(pair(&empty).0.bg, page.bg);
+        }
     }
 
     #[test]

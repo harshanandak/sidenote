@@ -5628,6 +5628,33 @@ pub(in crate::ui) mod tests {
     }
 
     #[test]
+    fn accent_reset_keeps_the_other_colours() {
+        use crate::ui::theme::ColourToken;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut rt = appearance_runtime(dir.path(), (1280.0, 2000.0));
+        rt.set_system_dark(false);
+        settle_appearance(&mut rt);
+        assert!(rt.presented("my-theme-reset").is_none());
+        for token in [ColourToken::Bg, ColourToken::Accent] {
+            assert!(appearance::set_token_colour(
+                &mut rt.state,
+                false,
+                token,
+                [20, 40, 200],
+            ));
+        }
+        settle_appearance(&mut rt);
+        tap_appearance(&mut rt, "my-theme-reset");
+        let changed = |rt: &rune::Runtime<State>, token| {
+            appearance::token_is_changed(&rt.state, false, token)
+        };
+        assert!(!changed(&rt, ColourToken::Accent));
+        assert!(changed(&rt, ColourToken::Bg));
+        assert!(rt.presented("my-theme-reset").is_none());
+    }
+
+    #[test]
     fn colours_tab_says_when_a_colour_cannot_be_saved() {
         use crate::ui::theme::ColourToken;
 
