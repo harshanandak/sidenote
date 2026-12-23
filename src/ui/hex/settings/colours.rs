@@ -58,6 +58,7 @@ fn toggle_token(s: &mut State, dark: bool, token: ColourToken) {
         return;
     }
     ui.selected_token = Some(token);
+    ui.editing_dark = Some(dark);
     let hex = format_hex_accent(appearance::current_token_rgb(s, dark, token));
     s.hex.shell.appearance.token_input = TextEdit::new(&hex);
 }
@@ -535,6 +536,32 @@ mod tests {
         let rebuilt_dark_side =
             crate::ui::sidebar_palette_for_state(&rebuilt, true, rebuilt_dark_page);
         assert_eq!(rebuilt_dark_side.side, accent_color([0x18, 0x20, 0x30]));
+    }
+
+    #[test]
+    fn code_field_stays_on_the_dark_colour_when_the_system_is_dark() {
+        let (_dir, mut s) = test_state();
+        s.theme_mode = ThemeMode::System;
+        assert!(editing_dark(&s, true));
+
+        toggle_token(&mut s, true, ColourToken::Bg);
+        s.hex.shell.appearance.token_input = TextEdit::new("#182030");
+        for _ in 0..2 {
+            apply_token_input(&mut s, true);
+            assert_eq!(
+                appearance::current_token_rgb(&s, true, ColourToken::Bg),
+                [0x18, 0x20, 0x30]
+            );
+            assert!(
+                s.hex
+                    .shell
+                    .appearance
+                    .token_input
+                    .text
+                    .eq_ignore_ascii_case("#182030")
+            );
+        }
+        assert!(!appearance::token_is_changed(&s, false, ColourToken::Bg));
     }
 
     #[test]
