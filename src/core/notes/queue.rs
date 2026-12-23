@@ -2912,6 +2912,8 @@ mod delete_cancel_tests {
         struct CancelOnTasks {
             root: PathBuf,
             id: String,
+            saw_tasks_prompt: std::sync::Arc<std::sync::atomic::AtomicBool>,
+            cancelled_ok: std::sync::Arc<std::sync::atomic::AtomicBool>,
         }
         impl Run for CancelOnTasks {
             fn installed(&self, _: Helper) -> bool {
@@ -2928,8 +2930,12 @@ mod delete_cancel_tests {
                     return Ok("Quick title".into());
                 }
                 if prompt.contains("## Known projects") {
+                    self.saw_tasks_prompt
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
                     let active = attempt::active(&self.root, &self.id).unwrap().unwrap();
-                    assert!(attempt::request_cancel(&self.root, &active).unwrap());
+                    let ok = attempt::request_cancel(&self.root, &active).unwrap();
+                    self.cancelled_ok
+                        .store(ok, std::sync::atomic::Ordering::SeqCst);
                     return Ok(
                         r#"{"meeting_project":null,"tasks":[{"i":0,"project":"Delivery","new":true}]}"#
                             .into(),
@@ -2979,20 +2985,32 @@ mod delete_cancel_tests {
             enabled_at_ms: Some(1),
             ..Default::default()
         };
-        store_io::write(
-            &root.join("config.json"),
-            &serde_json::json!({ "notes": settings }),
-        )
-        .unwrap();
+        let mut config_json = serde_json::to_value(core::Config::default()).unwrap();
+        config_json["notes"] = serde_json::to_value(&settings).unwrap();
+        store_io::write(&root.join("config.json"), &config_json).unwrap();
         enqueue_in(&root, &meetings, id, Some(Request::MakeNotes), &settings).unwrap();
+        let saw_tasks_prompt = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancelled_ok = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut runner = CancelOnTasks {
             root: root.clone(),
             id: id.into(),
+            saw_tasks_prompt: saw_tasks_prompt.clone(),
+            cancelled_ok: cancelled_ok.clone(),
         };
         drain(&root, &meetings, &mut runner, || Ok(settings.clone())).unwrap();
+        let saved = read(&root, id).unwrap().unwrap();
+        assert!(
+            saw_tasks_prompt.load(std::sync::atomic::Ordering::SeqCst),
+            "tasks prompt never arrived; saved.message={:?}",
+            saved.message
+        );
+        assert!(
+            cancelled_ok.load(std::sync::atomic::Ordering::SeqCst),
+            "request_cancel returned false; saved.message={:?}",
+            saved.message
+        );
         assert!(folder.join("english-summary.json").is_file());
         assert!(!folder.join("tasks.json").exists());
-        let saved = read(&root, id).unwrap().unwrap();
         assert!(matches!(
             saved.state,
             JobState::Done {
@@ -3000,6 +3018,7 @@ mod delete_cancel_tests {
                 ..
             }
         ));
+        assert_eq!(saved.message, "done; task sorting stopped");
         assert!(saved.active_attempt.is_none());
     }
 }
