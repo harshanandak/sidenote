@@ -1112,7 +1112,7 @@ fn owned_ask_pill_pause_dispatches_the_stop_for_the_active_part() {
     assert!(!disabled.focusable);
 
     let [x, y, width, height] = disabled.rect;
-    assert_eq!((width, height), (32.0, 48.0));
+    assert_eq!((width, height), (32.0, 32.0));
     let (x, y) = (x + width / 2.0, y + height / 2.0);
     ui.pointer_move(x, y);
     ui.pointer_down(x, y);
@@ -1355,6 +1355,7 @@ fn summary_fixture() -> (Fixture, State) {
     use std::fs;
 
     let (api, mut state, _) = Fixture::start_idle();
+    state.config.features.annotations = false;
     let root = core::state_dir();
     let hex = core::meetings_dir();
     for id in ["100-1", "101-1", "200-2", "201-2"] {

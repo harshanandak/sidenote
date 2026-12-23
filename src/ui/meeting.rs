@@ -1,10 +1,10 @@
 //! Finished meetings default to Reading, with a tabbed main column and an independent action rail.
 use super::{
     State, ask,
-    kit::tokens::{Size, Space},
+    kit::tokens::{Radius, Size, Space},
     list::text_title,
     more, project, roles,
-    theme::Palette,
+    theme::{self, Palette},
     todo,
     widgets::{
         COLUMN as READING_COLUMN, RAIL, RAIL_GAP, SIDE_GUTTER, WIDE_GUTTER, WIDE_WIDTH, chip,
@@ -23,6 +23,7 @@ pub(super) mod personal;
 pub(super) mod reading;
 mod sections;
 pub(super) mod speaker_names;
+pub(super) mod to_close;
 pub(super) mod transcribe_again;
 
 struct CachedSavedParts {
@@ -38,6 +39,7 @@ pub struct ReadingUi {
     pub custom: bool,
     summary_template_standard: Option<(String, bool)>,
     pub tabs: bool,
+    pub(super) side_panel_open: bool,
     pub time_open: bool,
     pub status_open: bool,
     pub(super) rail: reading::RailVisit,
@@ -48,6 +50,7 @@ pub struct ReadingUi {
     transcript_anchor: Option<(String, bool, String)>,
     pub(super) suggestions: speaker_names::Suggestions,
     naming: Option<speaker_names::Naming>,
+    memory_warning: Option<String>,
     pub(in crate::ui) partial: partial::Preview,
     pub window_h: std::cell::Cell<f32>,
 }
@@ -59,10 +62,12 @@ impl ReadingUi {
                 s.get(sidenote::core::agent_instructions::Agent::Notes)
                     .is_some()
             });
+        let side_panel_open = core::UiPrefs::load(root).meeting_side_panel_open;
         Self {
             custom,
             summary_template_standard: None,
             tabs: false,
+            side_panel_open,
             time_open: false,
             status_open: false,
             rail: reading::RailVisit::default(),
@@ -73,6 +78,7 @@ impl ReadingUi {
             transcript_anchor: None,
             suggestions: Default::default(),
             naming: None,
+            memory_warning: None,
             partial: partial::Preview::default(),
             window_h: std::cell::Cell::new(800.0),
         }
@@ -424,6 +430,13 @@ impl State {
         self.set_meeting_tab(Tab::Transcript);
     }
 
+    pub(super) fn toggle_meeting_side_panel(&mut self, tx: &mut Tx) {
+        let next = !self.meeting_ui.side_panel_open;
+        self.meeting_ui.side_panel_open = next;
+        let _ = core::UiPrefs::save_meeting_side_panel_open(&self.store.root, next);
+        tx.focus("meeting-side-panel-toggle", tx.focus_visible());
+    }
+
     /// Picks the tab that shows in the main column.
     pub fn set_meeting_tab(&mut self, tab: Tab) {
         self.meeting_ui.status_open = false;
@@ -631,18 +644,35 @@ fn transcript_counts((words, speakers, minutes): (usize, usize, Option<u64>), p:
     roles::meta(counts.join(" \u{b7} "), p)
 }
 
+fn reading_counts(speakers: usize, minutes: Option<u64>) -> String {
+    let mut parts = Vec::with_capacity(2);
+    if speakers > 0 {
+        parts.push(format!(
+            "{speakers} {}",
+            if speakers == 1 { "person" } else { "people" }
+        ));
+    }
+    if let Some(minutes) = minutes {
+        parts.push(format!("{minutes} min"));
+    }
+    parts.join(" \u{b7} ")
+}
+
 fn reading_intro(window: &TranscriptWindow, minutes: Option<u64>, tools: El, p: Palette) -> El {
-    let counts = transcript_counts((window.words, window.speakers, minutes), p);
-    col().key("transcript-intro").w_full().child(
-        row()
-            .key("transcript-footer")
-            .w_full()
-            .items_center()
-            .flex_wrap()
-            .gap(Space::X8)
-            .child(counts)
-            .child(tools),
-    )
+    let summary = reading_counts(window.speakers, minutes);
+    let mut bar = row()
+        .key("transcript-footer")
+        .w_full()
+        .items_center()
+        .flex_wrap()
+        .gap(Space::X8);
+    if !summary.is_empty() {
+        bar = bar.child(roles::meta(summary, p).key("transcript-counts"));
+    }
+    col()
+        .key("transcript-intro")
+        .w_full()
+        .child(bar.child(tools))
 }
 
 /// Where `needle` (already lower case) occurs in `text`, as byte ranges that are safe to
@@ -675,32 +705,101 @@ fn speaker_order(lines: &[core::Line]) -> HashMap<String, usize> {
     order
 }
 
-fn reading_time_style() -> rune::TextStyle {
-    roles::TIME.medium().style().lh(21.0).tracking(0.0)
+const TURN_AVATAR_SIZE: f32 = 24.0;
+const TURN_TIME_SIZE: f32 = 11.0;
+
+fn is_unnamed_speaker(normalized: &str) -> bool {
+    normalized.is_empty()
+        || matches!(normalized, "them" | "unknown" | "speaker")
+        || normalized.starts_with("speaker ")
+        || normalized.starts_with("them-")
 }
 
+/// Stable colour per person across meetings, derived from `people::key`.
+/// "You" keeps the strongest ink; unnamed speakers share a neutral colour.
+fn person_color(who: &str, p: Palette) -> rune::Color {
+    let normalized = core::people::key(who);
+    if normalized == "you" || normalized == "me" {
+        return p.ink;
+    }
+    if is_unnamed_speaker(&normalized) {
+        return p.soft;
+    }
+    let mut hash = theme::Fnv::new();
+    hash.text(&normalized);
+    p.people[(hash.finish() as usize) % p.people.len()]
+}
+
+fn turn_avatar(who: &str, ink: rune::Color, p: Palette) -> El {
+    let initial = who
+        .trim()
+        .chars()
+        .next()
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_default();
+    row()
+        .size(TURN_AVATAR_SIZE, TURN_AVATAR_SIZE)
+        .radius(Radius::PILL)
+        .fill(p.chip)
+        .items_center()
+        .justify_center()
+        .mt(Space::X1)
+        .key("transcript-avatar")
+        .child(
+            text(initial)
+                .font(rune::TextStyle::new(TURN_TIME_SIZE, 600.0).lh(TURN_TIME_SIZE))
+                .color(ink),
+        )
+}
+
+fn reading_time_style() -> rune::TextStyle {
+    rune::TextStyle::new(TURN_TIME_SIZE, 400.0)
+        .lh(roles::NAME.lh)
+        .features("'tnum' 1")
+}
+
+struct TurnDisplay {
+    phone: bool,
+    original: bool,
+    show_time: bool,
+    has_speaker: bool,
+    continued: bool,
+    nameable: bool,
+}
+
+const SPEAKER_KEY: &str = "transcript-speaker";
+const NAME_LINE_KEY: &str = "transcript-name-line";
+
 fn reading_transcript_row(
-    (phone, original): (bool, bool),
+    turn: TurnDisplay,
     line: &core::Line,
     words: &str,
-    show_time: bool,
-    (time_width, speaker_column): (Option<f32>, bool),
-    named: impl FnOnce(El) -> El,
+    named: impl Fn(El) -> El,
     p: Palette,
 ) -> El {
-    let time = (show_time && !line.at.is_empty()).then(|| {
+    let has_name = !turn.continued && !line.who.is_empty();
+    let person_ink = has_name.then(|| person_color(&line.who, p));
+    let time = (turn.show_time && !line.at.is_empty()).then(|| {
         text(super::widgets::recording_time(&line.at))
             .font(reading_time_style())
-            .color(p.link.unwrap_or(p.ink))
+            .color(p.faint)
+            .key("transcript-time")
     });
-    let speaker = (!line.who.is_empty()).then(|| {
-        let role = roles::Role {
-            lh: 21.0,
-            ..roles::NAME
-        };
-        named(role.line(&line.who, p.ink).help_when_truncated(&line.who))
+    let speaker = person_ink.map(|ink| {
+        named(
+            roles::NAME
+                .line(&line.who, ink)
+                .help_when_truncated(&line.who),
+        )
+        .shrink()
+        .min_w(0.0)
+        .key(SPEAKER_KEY)
     });
-    let lh = if phone { 20.0 } else { roles::COMPACT_READ.lh };
+    let lh = if turn.phone {
+        Space::X20
+    } else {
+        roles::COMPACT_READ.lh
+    };
     let body = text(words)
         .font(roles::COMPACT_READ.style().lh(lh))
         .color(p.body)
@@ -709,38 +808,49 @@ fn reading_transcript_row(
         .w_full()
         .min_w(0.0)
         .key("transcript-words");
-    let language = (original && !line.language.is_empty()).then(|| {
+    let language = (turn.original && !line.language.is_empty()).then(|| {
         roles::META
             .wrap(&line.language, p.faint)
             .w_full()
             .min_w(0.0)
     });
-    let entry = if phone {
-        col()
-            .py(6.0)
-            .children((speaker.is_some() || time.is_some()).then(|| {
-                row()
-                    .w_full()
-                    .gap(6.0)
-                    .items_start()
-                    .children(speaker.map(|name| name.shrink().key("transcript-speaker")))
-                    .children(time.map(|stamp| stamp.key("transcript-time")))
-            }))
-            .child(body)
-            .children(language)
-    } else {
+    let header = (speaker.is_some() || time.is_some()).then(|| {
         row()
-            .py(7.0)
-            .gap(14.0)
-            .items_start()
-            .children(time_width.map(|w| time.unwrap_or_else(el).w(w).key("transcript-time")))
-            .children(
-                speaker_column
-                    .then(|| speaker.unwrap_or_else(el).w(78.0).key("transcript-speaker")),
-            )
-            .child(col().grow(1.0).min_w(0.0).child(body).children(language))
+            .w_full()
+            .min_w(0.0)
+            .gap(Space::X8)
+            .items_center()
+            .children(speaker)
+            .children(time)
+    });
+    let content = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .children(header)
+        .child(body)
+        .children(language);
+    if !turn.has_speaker {
+        return content
+            .w_full()
+            .py(if turn.continued { Space::X2 } else { Space::X7 });
+    }
+    let lead = match person_ink {
+        Some(ink) => turn_avatar(&line.who, ink, p),
+        None if turn.continued && turn.nameable => {
+            named(turn_avatar(&line.who, person_color(&line.who, p), p))
+                .key(NAME_LINE_KEY)
+                .group_opacity(0.0, 1.0)
+        }
+        None => el().w(TURN_AVATAR_SIZE),
     };
-    entry.w_full()
+    row()
+        .hover_group()
+        .w_full()
+        .gap(Space::X12)
+        .items_start()
+        .py(if turn.continued { Space::X2 } else { Space::X7 })
+        .child(lead)
+        .child(content)
 }
 
 #[cfg(test)]
@@ -758,11 +868,10 @@ struct TranscriptWindow {
     prepared: Arc<paragraphs::PreparedTranscript>,
     rows: Vec<(usize, bool)>,
     row_keys: Vec<String>,
+    continuation: Vec<bool>,
     shown: usize,
-    words: usize,
     speakers: usize,
     speaker_order: HashMap<String, usize>,
-    time_width: std::cell::Cell<Option<(u64, Option<f32>)>>,
     filter: String,
     has_time: bool,
     /// Speakers can be named only where the meeting's files are.
@@ -773,24 +882,30 @@ impl TranscriptWindow {
     fn new(prepared: Arc<paragraphs::PreparedTranscript>, m: &Meeting, filter: String) -> Self {
         let mut rows = Vec::with_capacity(prepared.paragraphs.len());
         let mut row_keys = Vec::with_capacity(prepared.paragraphs.len());
+        let mut continuation = Vec::with_capacity(prepared.paragraphs.len());
+        let mut prev_speaker: Option<String> = None;
         let mut shown = 0;
         for (index, para) in prepared.paragraphs.iter().enumerate() {
             if para.resumed {
                 rows.push((index, true));
                 row_keys.push(format!("gap-{}", para.first));
+                continuation.push(false);
+                prev_speaker = None;
             }
             if para.matches_filter {
+                let who = core::people::key(&para.line(&prepared.lines).who);
+                let continued = !who.is_empty() && prev_speaker.as_deref() == Some(who.as_str());
+                prev_speaker = (!who.is_empty()).then_some(who);
                 rows.push((index, false));
                 row_keys.push(format!("line-{}", para.first));
+                continuation.push(continued);
                 shown += para.last - para.first + 1;
             }
         }
         let same_lines = Arc::ptr_eq(&prepared.lines, &m.lines);
-        let mut words = 0;
         let mut names = std::collections::HashSet::new();
         let mut order = HashMap::new();
         for line in prepared.lines.iter() {
-            words += line.text.split_whitespace().count();
             names.insert(line.who.trim());
             if same_lines
                 && line.who != "You"
@@ -811,40 +926,16 @@ impl TranscriptWindow {
             prepared,
             rows,
             row_keys,
+            continuation,
             shown,
-            words,
             speakers,
             speaker_order,
-            time_width: Default::default(),
             filter,
             has_time: m.timed(),
             local: m.device.is_none(),
         }
     }
 
-    fn time_width(&self, epoch: u64, original: bool) -> Option<f32> {
-        if let Some((cached, width)) = self.time_width.get()
-            && cached == epoch
-        {
-            return width;
-        }
-        // Tabular digits let us size the column by measuring just the longest stamp.
-        let width = self
-            .prepared
-            .paragraphs
-            .iter()
-            .map(|para| para.line(&self.prepared.lines))
-            .filter(|line| !line.at.is_empty() && (!original || line.seconds.is_some()))
-            .map(|line| super::widgets::recording_time(&line.at))
-            .max_by_key(String::len)
-            .map(|stamp| {
-                rune::text::advance(&stamp, reading_time_style())
-                    .ceil()
-                    .max(42.0)
-            });
-        self.time_width.set(Some((epoch, width)));
-        width
-    }
     fn row_key(&self, i: usize) -> &str {
         &self.row_keys[i]
     }
@@ -902,11 +993,6 @@ fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWind
         (s.meeting_ui.tabs, phone(s), m.routed.is_some(), s.highlight);
     let has_time = window.has_time;
     let epoch = rune::text::font_epoch();
-    let time_width = if has_time && !tabs && !phone {
-        window.time_width(epoch, original)
-    } else {
-        None
-    };
     if !window.rows.is_empty() {
         let keys = Rc::clone(&window);
         let data = Rc::clone(&window);
@@ -929,6 +1015,7 @@ fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWind
                         #[cfg(test)]
                         virtual_transcript_tests::BUILDS.with(|n| n.set(n.get() + 1));
                         let (index, gap) = data.rows[i];
+                        let continued = data.continuation[i];
                         let para = &data.prepared.paragraphs[index];
                         let hit = highlight.is_some_and(|h| (para.first..=para.last).contains(&h));
                         let near = tabs
@@ -940,6 +1027,7 @@ fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWind
                                     Rc::as_ptr(&data) as usize,
                                     index,
                                     gap,
+                                    continued,
                                     hit,
                                     near,
                                     original,
@@ -949,7 +1037,6 @@ fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWind
                                     phone,
                                     has_time,
                                     has_routed,
-                                    time_width.map_or(0, f32::to_bits),
                                     epoch,
                                     super::theme::palette_epoch(&p),
                                 ),
@@ -966,10 +1053,10 @@ fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWind
                                     has_routed,
                                     local: data.local,
                                     highlight,
-                                    columns: (time_width, data.prepared.has_speaker),
+                                    has_speaker: data.prepared.has_speaker,
                                     palette: p,
                                 };
-                                let [marker, line] = builder.build(para, gap, !gap);
+                                let [marker, line] = builder.build(para, gap, !gap, continued);
                                 marker.or(line).unwrap()
                             },
                         )
@@ -1040,7 +1127,7 @@ struct TranscriptRowBuilder<'a> {
     has_time: bool,
     has_routed: bool,
     local: bool,
-    columns: (Option<f32>, bool),
+    has_speaker: bool,
     highlight: Option<usize>,
     palette: Palette,
 }
@@ -1053,7 +1140,7 @@ impl<'a> TranscriptRowBuilder<'a> {
         lines: &'a [core::Line],
         filter: &'a str,
         has_time: bool,
-        columns: (Option<f32>, bool),
+        has_speaker: bool,
         palette: Palette,
     ) -> Self {
         Self {
@@ -1066,7 +1153,7 @@ impl<'a> TranscriptRowBuilder<'a> {
             has_time,
             has_routed: m.routed.is_some(),
             local: m.device.is_none(),
-            columns,
+            has_speaker,
             highlight: s.highlight,
             palette,
         }
@@ -1074,10 +1161,16 @@ impl<'a> TranscriptRowBuilder<'a> {
 
     #[cfg(test)]
     fn paragraph(&self, para: &paragraphs::Paragraph) -> [Option<El>; 2] {
-        self.build(para, para.resumed, para.matches_filter)
+        self.build(para, para.resumed, para.matches_filter, false)
     }
 
-    fn build(&self, para: &paragraphs::Paragraph, gap: bool, line: bool) -> [Option<El>; 2] {
+    fn build(
+        &self,
+        para: &paragraphs::Paragraph,
+        gap: bool,
+        line: bool,
+        continued: bool,
+    ) -> [Option<El>; 2] {
         let p = self.palette;
         let gap = gap.then(|| {
             row().w_full().justify_center().py(8.0).child(
@@ -1099,17 +1192,24 @@ impl<'a> TranscriptRowBuilder<'a> {
             .local
             .then(|| speaker_names::target(self.lines, para, self.original && self.has_routed))
             .flatten();
-        let named = |name: El| match target {
-            Some(seconds) => speaker_names::pressable_name(name, &line.who, &key, seconds, p),
+        let named = |name: El| match &target {
+            Some(target) => {
+                speaker_names::pressable_name(name, &line.who, key.clone(), target.clone(), p)
+            }
             None => name,
         };
         if !self.tabs {
             let row = reading_transcript_row(
-                (self.phone, self.original),
+                TurnDisplay {
+                    phone: self.phone,
+                    original: self.original,
+                    show_time,
+                    has_speaker: self.has_speaker,
+                    continued,
+                    nameable: target.is_some(),
+                },
                 line,
                 &para.text,
-                show_time,
-                self.columns,
                 named,
                 p,
             );
@@ -1139,7 +1239,7 @@ impl<'a> TranscriptRowBuilder<'a> {
                     })
                     .truncate()
                     .min_w(0.0)
-                    .key("transcript-speaker"),
+                    .key(SPEAKER_KEY),
             ));
         }
         let spans: Vec<Span> = find_all(&para.text, self.filter)
