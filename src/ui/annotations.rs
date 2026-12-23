@@ -2535,12 +2535,12 @@ mod tests {
             tree.nodes
                 .iter()
                 .filter(|(_, node)| {
-                    node.role() == Role::Status && node.live() == Some(rune::rune_a11y::Live::Off)
+                    node.role() == Role::Button && node.live() == Some(rune::rune_a11y::Live::Off)
                 })
                 .count()
         };
         assert_eq!(polite_loading(&rt), 1);
-        assert!(muted_loading(&rt) >= 2);
+        assert_eq!(muted_loading(&rt), 2);
         assert!(rt.presented("annotation-frames-loading").is_some());
 
         let loaded_frame = || {
@@ -3465,6 +3465,15 @@ mod tests {
         assert!(rt.state.annotations.selected.is_none());
     }
 
+    fn assert_jump_shows(rt: &rune::Runtime<State>, target: &str) {
+        let [_, pane_y, _, pane_h] = rt.presented("annotations-pane").unwrap().0;
+        let [_, y, _, _] = rt.presented(target).unwrap().0;
+        assert!(
+            y >= pane_y + 11.0 && y < pane_y + pane_h,
+            "{target} is at {y}, pane starts at {pane_y} and is {pane_h} high"
+        );
+    }
+
     #[test]
     fn annotations_keep_scroll_and_focus_across_views_and_home() {
         let root = tempfile::tempdir().unwrap();
@@ -3586,7 +3595,7 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         assert!(rt.state.annotations.pending_jump.is_none());
-        assert!(rt.scroll_offset_f64("annotations-pane").unwrap().1 < 120.0);
+        assert_jump_shows(&rt, "annotation-transcript-part-0");
 
         rt.update(|s, _| {
             s.annotations.transcript = false;
@@ -3605,6 +3614,7 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         assert!(rt.state.annotations.pending_jump.is_none());
-        assert!(rt.scroll_offset_f64("annotations-pane").unwrap().1 < 120.0);
+        let first_step = format!("annotation-frame-{}", chosen.data.keyframes[0].index);
+        assert_jump_shows(&rt, &first_step);
     }
 }
