@@ -275,6 +275,7 @@ pub enum Event {
     Models(models::Msg),
     McpConnected(mcp_connect::Update),
     Import(import::Msg),
+    ThemeFile(hex::settings::ThemeFileMsg),
     /// The scan, its errors, and the pipeline's `tasks.json` of each meeting.
     Refreshed(refresh::Result),
     Progress {
@@ -422,6 +423,8 @@ pub struct State {
     pub(in crate::ui) dark_theme: core::DarkTheme,
     pub(in crate::ui) light_theme_accent: Option<[u8; 3]>,
     pub(in crate::ui) dark_theme_accent: Option<[u8; 3]>,
+    pub(in crate::ui) light_theme_colors: std::collections::BTreeMap<String, [u8; 3]>,
+    pub(in crate::ui) dark_theme_colors: std::collections::BTreeMap<String, [u8; 3]>,
     theme_choice_save_failed: bool,
     pub annotations: annotations::Annotations,
     pub meeting_ui: meeting::ReadingUi,
@@ -960,6 +963,16 @@ impl State {
             dark_theme: prefs.resolved_dark_theme(),
             light_theme_accent: prefs.active_light_accent(),
             dark_theme_accent: prefs.active_dark_accent(),
+            light_theme_colors: if prefs.is_my_light_active() {
+                prefs.my_light_colors.clone()
+            } else {
+                Default::default()
+            },
+            dark_theme_colors: if prefs.is_my_dark_active() {
+                prefs.my_dark_colors.clone()
+            } else {
+                Default::default()
+            },
             theme_choice_save_failed: false,
             annotations: annotations::Annotations::default().with_view(prefs.annotations_view),
             meeting_ui: meeting::ReadingUi::new(&store.root),
@@ -2620,6 +2633,7 @@ impl State {
                 self.annotation_recording_available(available)
             }
             Event::Import(msg) => self.import_event(msg),
+            Event::ThemeFile(msg) => hex::settings::theme_file_event(self, msg),
             Event::McpConnected(result) => {
                 self.connection.busy = false;
                 self.connection.agents = result.agents;
@@ -3906,21 +3920,27 @@ fn window_focus(s: &mut State, focused: bool, _: &mut Tx) {
 /// is present the root is inert, passing every input through without
 /// running a handler inside.
 pub(in crate::ui) fn page_palette(s: &State, dark: bool) -> theme::Palette {
-    let accent = if dark {
-        s.dark_theme_accent
+    let (accent, colors) = if dark {
+        (s.dark_theme_accent, &s.dark_theme_colors)
     } else {
-        s.light_theme_accent
+        (s.light_theme_accent, &s.light_theme_colors)
     };
-    theme::palette_for_custom(dark, s.light_theme, s.dark_theme, accent)
+    if accent.is_none() && colors.is_empty() {
+        return theme::palette_for(dark, s.light_theme, s.dark_theme);
+    }
+    theme::palette_for_overrides(dark, s.light_theme, s.dark_theme, accent, colors)
 }
 
 fn sidebar_palette_for_state(s: &State, dark: bool, p: theme::Palette) -> theme::Palette {
-    let accent = if dark {
-        s.dark_theme_accent
+    let (accent, colors) = if dark {
+        (s.dark_theme_accent, &s.dark_theme_colors)
     } else {
-        s.light_theme_accent
+        (s.light_theme_accent, &s.light_theme_colors)
     };
-    theme::sidebar_palette_for_custom(dark, s.light_theme, s.dark_theme, accent, p)
+    if accent.is_none() && colors.is_empty() {
+        return theme::sidebar_palette_for(dark, s.light_theme, s.dark_theme, p);
+    }
+    theme::sidebar_palette_for_overrides(dark, s.light_theme, s.dark_theme, accent, colors, p)
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
