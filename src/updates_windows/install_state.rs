@@ -20,6 +20,7 @@ pub(super) const ROLLBACK: &str =
 pub(super) enum PipelineCompletion {
     Complete,
     NotConfigured,
+    Deferred,
 }
 
 impl Record {
@@ -215,7 +216,9 @@ pub(super) fn install_pending_pipeline(
             None,
         ));
     }
-    install()?;
+    if matches!(install()?, PipelineCompletion::Deferred) {
+        return Ok(false);
+    }
     clear_status()?;
     fs::remove_file(marker).map_err(|error| guard.pipeline.io_error("pending_remove", &error))?;
     let _ = fs::remove_file(guard.directory.join(ACTIVATION_FAILED));

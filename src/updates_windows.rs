@@ -1435,8 +1435,14 @@ pub fn window_start(
         started,
         |guard, started| prepared(reconcile_startup(guard, started)),
         |guard| prepared(prepare_startup_listener(guard)),
-        listener_stopping,
-        install_pipeline_scripts,
+        |run| {
+            // Do not install this version's scripts while an update or service stop is active.
+            if listener_stopping() {
+                Ok(PipelineCompletion::Deferred)
+            } else {
+                install_pipeline_scripts(run)
+            }
+        },
         || {
             let channel = channel();
             !listener_stopping()
@@ -1469,7 +1475,6 @@ fn start_installed(
     started: Instant,
     reconcile: impl FnOnce(&InstallGuard<'_>, Instant) -> Result<(), String>,
     prepare: impl FnOnce(&InstallGuard<'_>) -> Result<(), String>,
-    listener_stopping: impl FnOnce() -> bool,
     install: impl FnOnce(&Run) -> Result<PipelineCompletion, String>,
     pending_update: impl FnOnce() -> bool,
     make_report: impl Fn(&Status) -> serde_json::Value,
@@ -1492,12 +1497,7 @@ fn start_installed(
     let prepared = prepare(&guard);
     finish_window_start(
         activation.and_then(|()| {
-            // Do not install this version's scripts while an update or service stop is active.
-            if listener_stopping() {
-                Ok(())
-            } else {
-                complete_pipeline_install(&guard, || install(&guard.pipeline), &make_report)
-            }
+            complete_pipeline_install(&guard, || install(&guard.pipeline), &make_report).map(|_| ())
         }),
         |error| {
             let _ = guard.save(
@@ -1538,7 +1538,7 @@ fn complete_pipeline_install(
     guard: &InstallGuard<'_>,
     install: impl FnOnce() -> Result<PipelineCompletion, String>,
     make_report: impl FnOnce(&Status) -> serde_json::Value,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let directory = guard.directory;
     let completed = install_pending_pipeline(guard, install, || {
         let mut status = read_saved_status(directory);
@@ -1557,7 +1557,7 @@ fn complete_pipeline_install(
     if completed && !guard.listener_pending() {
         guard.publish_completion_receipt()?;
     }
-    Ok(())
+    Ok(completed)
 }
 
 fn pipeline_members() -> [(&'static str, &'static str); 15] {
@@ -1703,6 +1703,7 @@ fn wait_for_pipeline_installer(
                 Ok(PipelineCompletion::NotConfigured) => {
                     Detail("child_exit", "not_configured", "-", None)
                 }
+                Ok(PipelineCompletion::Deferred) => Detail("child_exit", "deferred", "-", None),
                 Err(_) => diagnostic
                     .as_ref()
                     .and_then(|dir| {
@@ -2073,7 +2074,7 @@ fn reconcile_install(
     if guard.listener_pending() {
         guard.finish_reconciliation(
             matches!(listener, Ok(ListenerCompletion::Ready)),
-            matches!(pipeline, Ok(Some(()))),
+            matches!(pipeline, Ok(Some(true))),
         )?;
     }
     Ok(Reconciliation {
@@ -3463,7 +3464,6 @@ $script:migrated = $false
                     .listener
                 },
                 |_| panic!("startup skipped pending listener recovery"),
-                || panic!("startup skipped pending listener recovery"),
                 |_| panic!("startup skipped pending listener recovery"),
                 || false,
                 report,

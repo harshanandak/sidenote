@@ -164,7 +164,6 @@ fn window_start_completes_deferred_pipeline_after_listener_recovery() {
             Instant::now(),
             |_, _| panic!("the listener has recovered"),
             |_| prepare(),
-            || false,
             |_| {
                 installed.set(true);
                 Ok(PipelineCompletion::Complete)
@@ -364,7 +363,6 @@ fn window_start_retries_pipeline_when_listener_prepare_fails() {
             Instant::now(),
             |_, _| panic!("no listener resume marker"),
             |_| Err(listener_error.into()),
-            || false,
             |_| {
                 installed.set(true);
                 if succeeds {
@@ -416,7 +414,6 @@ fn window_start_repairs_truncated_semver_prefix_marker() {
         Instant::now(),
         |_, _| panic!("no listener resume marker"),
         |_| Ok(()),
-        || false,
         |_| {
             assert_eq!(fs::read(&marker).unwrap(), VERSION.as_bytes());
             installed.set(true);
@@ -436,7 +433,6 @@ fn window_start_repairs_truncated_semver_prefix_marker() {
         Instant::now(),
         |_, _| panic!("no listener resume marker"),
         |_| Ok(()),
-        || false,
         |_| {
             installed.set(true);
             Ok(PipelineCompletion::Complete)
@@ -471,7 +467,6 @@ fn window_start_rejects_foreign_semver_pipeline_marker() {
             Instant::now(),
             |_, _| panic!("no listener resume marker"),
             |_| Ok(()),
-            || false,
             |_| panic!("foreign version marker reached installer"),
             || false,
             report,
@@ -504,8 +499,7 @@ fn window_start_skips_pipeline_when_listener_stopping() {
         Instant::now(),
         |_, _| panic!("no listener resume marker"),
         |_| Err(listener_error.into()),
-        || true,
-        |_| panic!("stopping listener must not run pipeline install"),
+        |_| Ok(PipelineCompletion::Deferred),
         || panic!("stopping listener must not resume auto-apply"),
         |_| panic!("stopping listener must not save status"),
     );
