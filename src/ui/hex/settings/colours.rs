@@ -87,10 +87,7 @@ fn base_rgb_for(s: &State, dark: bool, token: ColourToken) -> [u8; 3] {
 pub(super) fn tab(s: &State, k: &Kit, p: Palette, system_dark: bool) -> El {
     let ui = &s.hex.shell.appearance;
     let dark = editing_dark(s, system_dark);
-    let has_my = appearance::has_my_theme(s, dark);
-    let any_changed = ColourToken::ALL
-        .iter()
-        .any(|&token| appearance::token_is_changed(s, dark, token));
+    let has_my = appearance::my_theme_active(s, dark);
     let heading_title = if has_my {
         "My theme"
     } else {
@@ -143,7 +140,7 @@ pub(super) fn tab(s: &State, k: &Kit, p: Palette, system_dark: bool) -> El {
                 .items_center()
                 .gap(Space::X8)
                 .child(mode_switch)
-                .children((has_my || any_changed).then(|| {
+                .children(has_my.then(|| {
                     button("Reset all", "colours-reset-all", ButtonRole::Ghost, p).on_press(
                         move |s: &mut State| {
                             appearance::reset_all_colours(s, editing_dark(s, system_dark));
