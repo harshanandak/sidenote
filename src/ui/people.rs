@@ -97,6 +97,7 @@ pub struct PeopleUi {
     pub prefs: core::UiPrefs,
     pub team_editor: Option<TeamEditor>,
     pub notice: Option<String>,
+    unsaved_side: Option<String>,
     pub(super) detail: Option<String>,
     pub(super) team_editor_hidden: bool,
     pub(super) team_editor_origin: Option<teams::EditorOrigin>,
@@ -164,6 +165,7 @@ impl PeopleUi {
             prefs: prefs.clone(),
             team_editor: None,
             notice,
+            unsaved_side: None,
             detail: None,
             team_editor_hidden: false,
             team_editor_origin: None,
@@ -174,6 +176,12 @@ impl PeopleUi {
             visible_per_team: BTreeMap::new(),
             folded_teams: BTreeSet::new(),
         }
+    }
+
+    fn notice_in_card(&self) -> bool {
+        self.unsaved_side.is_some()
+            && self.unsaved_side == self.detail
+            && !self.team_editor_visible()
     }
 
     pub(super) fn team_editor_visible(&self) -> bool {
@@ -267,11 +275,13 @@ impl State {
                 self.people.prefs.people_sides = prefs.people_sides;
                 self.people.prefs.relay_people_base = prefs.relay_people_base;
                 self.people.notice = None;
+                self.people.unsaved_side = None;
                 true
             }
             Err(_) => {
                 self.people.notice =
                     Some("Could not save this person's side. Your previous choice is kept.".into());
+                self.people.unsaved_side = Some(core::people::key(person));
                 false
             }
         }
@@ -1417,7 +1427,8 @@ fn section<'a>(
     if s.page() == nav::Page::People && !unsure.is_empty() {
         out = out.child(confirm_box(s, &unsure, p).mt(Space::X10).mb(Space::X8));
     }
-    if let Some(message) = &s.people.notice {
+    let in_card = s.page() == nav::Page::People && s.people.notice_in_card();
+    if let Some(message) = s.people.notice.as_ref().filter(|_| !in_card) {
         out = out.child(error_state("Could not update People", message, None, p).mt(Space::X12));
     }
     let teams_open = s.people.teams_open || s.people.team_editor.is_some();

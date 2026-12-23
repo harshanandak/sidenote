@@ -1036,20 +1036,37 @@ fn person_pane_confirm_shortcuts_ignore_pane_text_field() {
 
 #[test]
 fn person_pane_confirm_failed_save_keeps_box_and_shows_message() {
-    let (root, mut rt) = unsure_fixture(1280.0, WHOLE_LIST_HEIGHT);
-    open_person(&mut rt, "jamie");
-    let blocked = root.path().join("blocked-store");
-    std::fs::write(&blocked, "not a directory").unwrap();
-    rt.update(|s, _| s.store.root = blocked);
-    settle(&mut rt);
-    tap(&mut rt, "pane-confirm-external-jamie");
-    assert!(!rt.state.people.prefs.people_sides.contains_key("jamie"));
-    assert!(rt.find("people-pane-confirm-box").is_some());
-    assert!(
-        pane(&rt).iter().any(|e| e.text.as_deref()
-            == Some("Could not save this person's side. Your previous choice is kept.")),
-        "missing save error message inside pane"
-    );
+    const MESSAGE: &str = "Could not save this person's side. Your previous choice is kept.";
+    fn shown(elements: &[ElementInfo]) -> usize {
+        elements
+            .iter()
+            .filter(|e| e.text.as_deref() == Some(MESSAGE))
+            .count()
+    }
+
+    for width in [390.0, 1280.0] {
+        let (root, mut rt) = unsure_fixture(width, WHOLE_LIST_HEIGHT);
+        open_person(&mut rt, "jamie");
+        let blocked = root.path().join("blocked-store");
+        std::fs::write(&blocked, "not a directory").unwrap();
+        rt.update(|s, _| s.store.root = blocked);
+        settle(&mut rt);
+        tap(&mut rt, "pane-confirm-external-jamie");
+        settle(&mut rt);
+        assert!(!rt.state.people.prefs.people_sides.contains_key("jamie"));
+        assert!(rt.find("people-pane-confirm-box").is_some());
+        assert_eq!(shown(&pane(&rt)), 1, "in the card at {width}");
+        assert_eq!(shown(&rt.elements()), 1, "on the page at {width}");
+
+        rt.update(|s, _| s.people.detail = Some("tamsin vale".into()));
+        settle(&mut rt);
+        assert!(rt.find("person-side-tamsin vale").is_some());
+        assert_eq!(shown(&pane(&rt)), 0, "another person's card at {width}");
+
+        rt.update(|s, _| s.people.detail = None);
+        settle(&mut rt);
+        assert_eq!(shown(&rt.elements()), 1, "in the list at {width}");
+    }
 }
 
 #[test]
