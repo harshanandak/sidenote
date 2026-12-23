@@ -158,7 +158,6 @@ fn list_empty_state(s: &State, p: Palette) -> El {
         )
     } else if s.meetings_view != MeetingsView::All
         || s.meetings_facet != MeetingsFacet::Any
-        || s.filter != Filter::All
         || s.notes_filter.is_active()
     {
         (
@@ -3942,7 +3941,7 @@ mod tests {
             .insert("m-today".into(), "Atlas".into());
         state.people.affiliations = core::people::Affiliations::with_roster(
             &state.config,
-            "| Person | Aliases |\n| --- | --- |\n| Ada Lovelace | Ada |\n",
+            "| Person | Role | Aliases |\n| --- | --- | --- |\n| Ada Lovelace | Designer | Ada |\n",
         );
         state.note_catalog = core::note_catalog::catalog(
             &state.meetings,
@@ -3988,7 +3987,8 @@ mod tests {
         assert_eq!(state.row_count(), 1);
 
         state.notes_filter.date = NotesDateFilter::Last30Days;
-        state.search = TextEdit::new("NoSuchTitle");
+        state.notes_filter.person_key = Some(core::people::key("Boris"));
+        state.search = TextEdit::new("");
         state.on_search_changed();
         assert_eq!(state.row_count(), 0);
         let mut rt = render_home(state, 1280.0);
