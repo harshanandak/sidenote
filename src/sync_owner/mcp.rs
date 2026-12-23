@@ -109,10 +109,13 @@ mod tests {
         use std::{fs, process::Command};
         const CHILD: &str = "SIDENOTE_TEST_OWNER_MEMORY";
         if std::env::var_os(CHILD).is_none() {
+            let thread = std::thread::current();
+            let test = thread.name().unwrap();
             let output = Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "sync_owner::mcp::tests::owner_memory_reads_do_not_publish_or_repair_exports_but_local_proposals_persist", "--nocapture"])
+                .args(["--exact", test, "--nocapture"])
                 .env(CHILD, "1")
-                .output().unwrap();
+                .output()
+                .unwrap();
             assert!(
                 output.status.success(),
                 "{}\n{}",
