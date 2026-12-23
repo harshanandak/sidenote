@@ -1,6 +1,6 @@
 //! Explicit company identities and person links, published together in one journal transaction.
 use super::{Meeting, TaskItem, Teams, UiPrefs, people, store_io, sync_state};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
@@ -33,6 +33,60 @@ pub struct Catalog {
     pub people: BTreeMap<String, PersonLink>,
     pub migrated: bool,
 }
+
+fn strict_entry<T: DeserializeOwned>(
+    value: serde_json::Value,
+    allowed: &[&str],
+) -> Result<T, String> {
+    let unknown = value
+        .as_object()
+        .ok_or_else(|| "entry must be an object".to_string())?
+        .keys()
+        .find(|key| !allowed.contains(&key.as_str()))
+        .cloned();
+    if let Some(key) = unknown {
+        return Err(format!("unknown entry field {key}"));
+    }
+    serde_json::from_value(value).map_err(|error| error.to_string())
+}
+
+fn strict_links<'de, D>(deserializer: D) -> Result<BTreeMap<String, PersonLink>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let entries = BTreeMap::<String, serde_json::Value>::deserialize(deserializer)?;
+    entries
+        .into_iter()
+        .map(|(person, value)| {
+            if person.is_empty() {
+                return Err(serde::de::Error::custom("empty person key"));
+            }
+            let link =
+                strict_entry::<PersonLink>(value, &["explicitly_unlinked", "company_id", "email"])
+                    .map_err(serde::de::Error::custom)?;
+            Ok((person, link))
+        })
+        .collect()
+}
+
+fn strict_companies<'de, D>(deserializer: D) -> Result<BTreeMap<String, Company>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let entries = BTreeMap::<String, serde_json::Value>::deserialize(deserializer)?;
+    entries
+        .into_iter()
+        .map(|(id, value)| {
+            let company =
+                strict_entry::<Company>(value, &["id", "name", "domain", "notes", "aliases"])
+                    .map_err(serde::de::Error::custom)?;
+            if id.is_empty() || company.id != id {
+                return Err(serde::de::Error::custom("company entry id mismatch"));
+            }
+            Ok((id, company))
+        })
+        .collect()
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Undo {
     pub label: String,
@@ -44,6 +98,10 @@ pub struct Undo {
 pub struct Companies {
     pub catalog: Catalog,
     pub undo: Option<Undo>,
+    #[serde(default, deserialize_with = "strict_links")]
+    links: BTreeMap<String, PersonLink>,
+    #[serde(default, deserialize_with = "strict_companies")]
+    companies: BTreeMap<String, Company>,
     #[serde(skip)]
     pub degraded: bool,
 }
@@ -56,8 +114,49 @@ pub enum LinkIntent {
 }
 
 impl Companies {
+    fn overlay_entries(&mut self) {
+        for (id, company) in &self.companies {
+            self.catalog.records.insert(id.clone(), company.clone());
+        }
+        for (person, link) in &self.links {
+            self.catalog.people.insert(person.clone(), link.clone());
+        }
+    }
+    fn sync_changed_entries(&mut self, before: &Catalog) {
+        let people: BTreeSet<_> = before
+            .people
+            .keys()
+            .chain(self.catalog.people.keys())
+            .collect();
+        for person in people {
+            let after = self.catalog.people.get(person);
+            if after != before.people.get(person) {
+                if let Some(link) = after {
+                    self.links.insert((*person).clone(), link.clone());
+                } else {
+                    self.links.remove(person);
+                }
+            }
+        }
+        let companies: BTreeSet<_> = before
+            .records
+            .keys()
+            .chain(self.catalog.records.keys())
+            .collect();
+        for id in companies {
+            let after = self.catalog.records.get(id);
+            if after != before.records.get(id) {
+                if let Some(company) = after {
+                    self.companies.insert((*id).clone(), company.clone());
+                } else {
+                    self.companies.remove(id);
+                }
+            }
+        }
+    }
     pub fn load(root: &Path) -> io::Result<Self> {
         let (mut data, degraded) = sync_state::load_report::<Self>(root, STORE)?;
+        data.overlay_entries();
         data.degraded = degraded;
         Ok(data)
     }
@@ -307,7 +406,23 @@ impl Companies {
     }
     /// Refuses to save over a partial read, so a result is always the complete catalog.
     fn save(root: &Path, change: impl FnOnce(&mut Self) -> io::Result<()>) -> io::Result<Self> {
-        sync_state::update_checked_complete(root, STORE, change, |_| Ok(()))
+        sync_state::update_checked_complete(
+            root,
+            STORE,
+            |file: &mut Self| {
+                if Self::load(root)?.degraded {
+                    return Err(store_io::invalid(
+                        "Unreadable synced state; repair journals first",
+                    ));
+                }
+                file.overlay_entries();
+                let before = file.catalog.clone();
+                change(file)?;
+                file.sync_changed_entries(&before);
+                Ok(())
+            },
+            |_| Ok(()),
+        )
     }
     fn change(
         root: &Path,
