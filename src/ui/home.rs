@@ -1,6 +1,6 @@
 use super::kit::tokens::{Radius, Space};
 use super::{
-    State, ask, cards, icons, memory, roles,
+    State, ask, cards, icons, roles,
     tasks::View,
     theme::Palette,
     widgets::{home_page_shell, home_screen_header, link, notice_bar, state::empty_state},
@@ -1465,7 +1465,7 @@ pub(super) fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec
 
 #[cfg(test)]
 mod tests {
-    use super::super::{isolated_process, nav::Page, project, theme};
+    use super::super::{isolated_process, memory, nav::Page, project, theme};
     use super::*;
     use sidenote::core::build_tasks;
 
