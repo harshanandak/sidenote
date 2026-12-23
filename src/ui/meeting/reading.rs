@@ -7,18 +7,56 @@ use crate::ui::roles::{CONTROL, META, READ};
 use crate::ui::{icons, kit::motion, notes_status, rows, tasks, widgets};
 use rune::KeyEvent;
 use rune_kit::{Placement, Popover};
-use sidenote::core::{self, TaskItem, TaskStatus, Urgency, people::Side};
+use sidenote::core::{self, TaskItem, TaskStatus, Urgency};
 use std::{borrow::Cow, collections::BTreeSet, rc::Rc};
 
 const MARKER: f32 = 16.0;
 const POINT_GAP: f32 = 9.0;
+const RAIL_GROUP_CAP: usize = 3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RailSection {
+    EveryoneElse,
+    People,
+    Remembered,
+}
 
 #[derive(Default)]
 pub(crate) struct RailVisit {
-    done_open: bool,
-    people_open: bool,
-    memory_open: bool,
+    your_done_open: bool,
+    other_done_open: bool,
+    open: Option<RailSection>,
     kept: BTreeSet<usize>,
+}
+
+enum RailKey {
+    Task(usize, tasks::TaskIdentity),
+    More,
+    YourDone,
+    OtherDone,
+    Toggle(RailSection),
+    OpenMemory,
+}
+
+fn toggle_section(s: &mut State, target: RailSection) {
+    let slot = &mut s.meeting_ui.rail.open;
+    *slot = if *slot == Some(target) {
+        None
+    } else {
+        Some(target)
+    };
+}
+
+fn toggle_everyone(s: &mut State) {
+    toggle_section(s, RailSection::EveryoneElse);
+}
+
+fn toggle_people(s: &mut State) {
+    toggle_section(s, RailSection::People);
+}
+
+fn toggle_remembered(s: &mut State) {
+    toggle_section(s, RailSection::Remembered);
 }
 
 pub fn return_key(origin: &str) -> String {
@@ -899,45 +937,159 @@ fn rail_label(name: &str, count: Option<usize>, open: Option<bool>, p: Palette) 
     } else {
         &*icons::CHEVRON_RIGHT
     };
+    if open.is_some() {
+        let name_role = if open == Some(true) {
+            roles::COMPACT_SECTION
+        } else {
+            roles::COMPACT_SECTION.regular()
+        };
+        let name_ink = if open == Some(true) { p.ink } else { p.soft };
+        let count_role = roles::Role {
+            lh: roles::COMPACT_SECTION.lh,
+            ..META
+        };
+        return row()
+            .w_full()
+            .h(Space::X32)
+            .px(Space::X8)
+            .radius(Radius::ROW)
+            .items_center()
+            .gap(Space::X8)
+            .child(name_role.line(name, name_ink))
+            .child(el().grow(Space::X1))
+            .children(count.map(|n| count_role.line(n.to_string(), p.faint)))
+            .child(icons::draw(icon, Space::X12, p.faint).a11y_hidden());
+    }
     let count_role = roles::Role {
-        size: 13.0,
-        lh: 20.0,
+        size: roles::COMPACT_SECTION.size,
+        lh: roles::COMPACT_SECTION.lh,
         ..META
     };
-    let label = row()
+    row()
         .w_full()
         .items_center()
-        .gap(8.0)
-        .children(open.map(|_| icons::draw(icon, 12.0, p.faint).a11y_hidden()))
+        .gap(Space::X8)
+        .px(Space::X8)
         .child(roles::COMPACT_SECTION.line(name, p.ink))
-        .children(count.map(|n| count_role.line(n.to_string(), p.faint)));
-    if open.is_some() {
-        label
-    } else {
-        label.role("heading").level(3).label(name)
-    }
+        .children(count.map(|n| count_role.line(n.to_string(), p.faint)))
+        .role("heading")
+        .level(3)
+        .label(name)
 }
 
 fn rail_disclosure(label: El, name: &str, open: bool, p: Palette, toggle: fn(&mut State)) -> El {
     widgets::menu_trigger(pressable(label).label(name), open, p, toggle)
-        .focus_ring(2.0, 1.0, p.accent)
+        .w_full()
+        .radius(Radius::ROW)
+        .hover(p.chip)
+        .focus_ring(Space::X2, Space::X1, p.accent)
 }
 
-/// The small label over one side of the tasks ("Ours 4", "They will 2").
-fn rail_side(name: &str, count: usize, p: Palette) -> El {
-    row()
-        .items_center()
-        .gap(6.0)
-        .h(22.0)
-        .px(8.0)
-        .mb(4.0)
-        .child(roles::META.bold().wrap(name, p.soft))
-        .child(roles::META.wrap(count.to_string(), p.faint))
+fn open_tasks_page(s: &mut State) {
+    s.go_home();
+    s.view = tasks::View::Tasks;
+}
+
+fn rail_more_row(count: usize, key: &'static str, p: Palette) -> El {
+    let label = format!("{count} more in Tasks");
+    pressable(
+        row()
+            .w_full()
+            .h(Space::X32)
+            .px(Space::X8)
+            .radius(Radius::ROW)
+            .items_center()
+            .child(META.line(label.clone(), p.faint)),
+    )
+    .label(label)
+    .key(key)
+    .hover(p.chip)
+    .focus_ring(Space::X1, Space::X0, p.line)
+    .on_press(open_tasks_page)
+}
+
+fn other_rail_task(s: &State, t: &TaskItem, p: Palette) -> El {
+    let index = t.index;
+    let (mark, ink) = if t.done {
+        (&*icons::DONE, p.faint)
+    } else {
+        (&*icons::CIRCLE, p.soft)
+    };
+    let verb = if t.done { "open" } else { "done" };
+    let title_str = tasks::shown_title(s, t);
+    let late = t.is_overdue(s.tasks.today);
+    let meta_text = match (t.owner.as_deref(), late) {
+        (Some(owner), true) => Some((format!("{owner}, late"), p.warn)),
+        (Some(owner), false) => Some((owner.to_owned(), p.faint)),
+        (None, true) => Some(("Late".to_owned(), p.warn)),
+        (None, false) => None,
+    };
+    let mut title_el = roles::COMPACT_SECTION
+        .regular()
+        .line(title_str, if t.done { p.faint } else { p.body })
+        .grow(Space::X1)
+        .min_w(Space::X0)
+        .shrink()
+        .help_when_truncated(title_str)
+        .key("title");
+    if t.done {
+        title_el = title_el.strike(0, title_str.len(), None);
+    }
+    let toggle_click = toggle_task_closure(t);
+    let toggle_space = toggle_task_closure(t);
+    let tick_btn = pressable(
+        row()
+            .size(Space::X16, Space::X16)
+            .items_center()
+            .justify_center()
+            .child(icons::draw(mark, Space::X14, ink).a11y_hidden()),
+    )
+    .label(format!("Mark \"{title_str}\" {verb}"))
+    .focus_ring(Space::X1, Space::X0, p.line)
+    .on_press(toggle_click);
+    let open_id = t.meeting_id.clone();
+    let identity = tasks::TaskIdentity::from(t);
+    pressable(
+        row()
+            .w_full()
+            .h(Space::X32)
+            .px(Space::X8)
+            .radius(Radius::ROW)
+            .items_center()
+            .gap(Space::X8)
+            .child(tick_btn)
+            .child(title_el)
+            .children(meta_text.map(|(label, color)| text(label).font(META.style()).color(color))),
+    )
+    .key(format!("meeting-task-{index}"))
+    .hover(p.chip)
+    .focus_fill(p.chip)
+    .focus_ring(Space::X1, Space::X0, p.line)
+    .on_press(move |s: &mut State| open_rail_task(s, &open_id, index, &identity))
+    .on_key(move |s: &mut State, event, _| {
+        if matches!(&event.key, Key::Text(key) if key == " ") {
+            toggle_space(s);
+            return true;
+        }
+        false
+    })
+}
+
+fn toggle_task_closure(t: &TaskItem) -> impl Fn(&mut State) + 'static {
+    let index = t.index;
+    let id = t.meeting_id.clone();
+    let text_copy = t.task.clone();
+    let keep = !t.done;
+    move |s: &mut State| {
+        if keep {
+            s.meeting_ui.rail.kept.insert(index);
+        }
+        s.toggle_task_at(&id, &text_copy);
+    }
 }
 
 fn open_rail_task(s: &mut State, id: &str, index: usize, identity: &tasks::TaskIdentity) {
-    s.go_home();
-    s.view = tasks::View::Tasks;
+    open_tasks_page(s);
     s.open_task_matching(id, index, Some(identity.clone()));
 }
 
@@ -1029,7 +1181,6 @@ struct RailContent<'a> {
     folded: Vec<Cow<'a, TaskItem>>,
     items: Vec<Cow<'a, TaskItem>>,
     task_notice: bool,
-    questions: bool,
     people: Vec<&'a str>,
     memory: usize,
     suggestion: bool,
@@ -1041,7 +1192,6 @@ impl RailContent<'_> {
             || !self.items.is_empty()
             || !self.folded.is_empty()
             || self.task_notice
-            || self.questions
             || self.suggestion
             || !self.people.is_empty()
             || self.memory > 0
@@ -1063,7 +1213,6 @@ fn rail_content<'a>(s: &'a State, m: &'a Meeting) -> RailContent<'a> {
         folded,
         items,
         task_notice: notes_status::tasks_notice_shown(s, m),
-        questions: !m.summary.to_settle.is_empty(),
         people: meeting_people(m),
         suggestion: speaker_names::hint(s, m).is_some(),
         memory: crate::ui::memory::settled::meeting_count(s, m),
@@ -1077,139 +1226,134 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
         folded,
         items,
         task_notice: notice,
-        questions,
         people,
         memory,
         ..
     } = rail_content(s, m);
-    let mut tasks_section = rail_section(4.0).key("meeting-tasks-card");
-    let mut task_body = col().w_full().gap(8.0);
     let task_notice = if notice {
         notes_status::tasks_notice(s, m, p)
     } else {
         None
     };
-    let groups: Vec<_> = [(false, "Ours"), (true, "They will")]
-        .into_iter()
-        .map(|(external, name)| {
-            let group: Vec<_> = items
-                .iter()
-                .map(Cow::as_ref)
-                .filter(|t| {
-                    let side = t.owner.as_ref().and_then(|owner| {
-                        s.people
-                            .affiliations
-                            .manual_side(owner, &s.tasks.teams, &s.people.prefs)
-                    });
-                    (side == Some(Side::External)) == external
-                })
-                .collect();
-            (external, name, group)
-        })
-        .filter(|(.., group)| !group.is_empty())
-        .collect();
-    // "Tasks 4". "Ours" only means something next to "They will", so the two sides get their
-    // own small labels only when a They-will group exists.
-    let sides = groups.iter().any(|(external, ..)| *external);
-    let has_tasks = !items.is_empty() || !folded.is_empty();
-    let show_tasks = has_tasks || task_notice.is_some();
-    if show_tasks {
-        let total = items.iter().filter(|t| !t.done).count();
-        let late = items.iter().filter(|t| t.is_overdue(s.tasks.today)).count();
-        let note = (late > 0).then(|| {
-            META.bold()
-                .line(format!("{late} late"), p.warn)
-                .key("meeting-late-count")
-        });
-        let label =
-            rail_label("Tasks", has_tasks.then_some(total), None, p).key("meeting-task-count");
-        tasks_section = tasks_section.child(label.child(el().grow(1.0)).children(note));
-        task_body = task_body.children(task_notice);
-    }
-    let rail_key = |t: &TaskItem| {
+    let (mut your_items, mut other_items): (Vec<_>, Vec<_>) = items
+        .iter()
+        .map(Cow::as_ref)
+        .partition(|t| t.mine == Some(true));
+    your_items.sort_by_key(|t| t.done);
+    other_items.sort_by_key(|t| t.done);
+    let (your_folded, other_folded): (Vec<_>, Vec<_>) = folded
+        .iter()
+        .map(Cow::as_ref)
+        .partition(|t| t.mine == Some(true));
+
+    let mut keys: Vec<(String, RailKey)> = Vec::new();
+    let task_key = |t: &TaskItem| {
         (
             format!("meeting-task-{}", t.index),
-            Some((t.index, tasks::TaskIdentity::from(t))),
+            RailKey::Task(t.index, tasks::TaskIdentity::from(t)),
         )
     };
-    let mut keys = Vec::new();
-    for (external, name, group) in groups {
-        if sides {
-            let count = group.iter().filter(|t| !t.done).count();
-            task_body = task_body.child(rail_side(name, count, p).key(if external {
-                "meeting-external-task-count"
-            } else {
-                "meeting-ours-task-count"
-            }));
+
+    let has_your = !your_items.is_empty() || !your_folded.is_empty() || task_notice.is_some();
+    let your_section = has_your.then(|| {
+        let mut body = col().w_full().gap(Space::X4);
+        body = body.children(task_notice);
+        let shown: Vec<_> = your_items.iter().copied().take(RAIL_GROUP_CAP).collect();
+        let more = your_items.len().saturating_sub(RAIL_GROUP_CAP);
+        if !shown.is_empty() {
+            let list = col().w_full().key("meeting-tasks");
+            keys.extend(shown.iter().map(|t| task_key(t)));
+            body = body.child(rail_list(s, list, &shown, width, p));
         }
-        let list = col().w_full().key(if external {
-            "meeting-external-tasks"
-        } else {
-            "meeting-tasks"
-        });
-        keys.extend(group.iter().map(|t| rail_key(t)));
-        task_body = task_body.child(rail_list(s, list, &group, width, p));
-    }
-    if !folded.is_empty() {
-        let toggle = Rc::new(|s: &mut State| s.meeting_ui.rail.done_open ^= true);
-        let key = "meeting-done";
-        keys.push((key.into(), None));
-        task_body =
-            task_body.child(rows::done_line(folded.len(), visit.done_open, toggle, p).key(key));
-        if visit.done_open {
-            keys.extend(folded.iter().map(|t| rail_key(t)));
-            let list = col().w_full().key("meeting-done-tasks");
-            task_body = task_body.child(rail_list(s, list, &folded, width, p));
+        if more > 0 {
+            let key = "meeting-your-more";
+            keys.push((key.into(), RailKey::More));
+            body = body.child(rail_more_row(more, key, p));
         }
-    }
-    let questions_card = questions.then(|| {
-        let count = m.summary.to_settle.len();
-        let label = rail_label("Open questions", Some(count), None, p);
-        let list = col().w_full().gap(5.0).key("meeting-questions").children(
-            m.summary.to_settle.iter().enumerate().map(|(i, q)| {
-                let details = q.waits_on.as_ref().map_or_else(
-                    || "Not answered yet".into(),
-                    |name| format!("Waiting on {name}"),
-                );
-                let copy = roles::Role {
-                    lh: 18.0,
-                    ..roles::SMALL
-                };
-                col()
-                    .w_full()
-                    .gap(2.0)
-                    .pl(10.0)
-                    .py(3.0)
-                    .border_sides([0.0, 0.0, 0.0, 2.0], p.line)
-                    .border_layout()
-                    .key(format!("meeting-question-{i}"))
-                    .child(
-                        copy.wrap(&q.question, p.ink)
-                            .wrap_anywhere()
-                            .key("question-text"),
-                    )
-                    .child(META.wrap(details, p.faint).wrap_anywhere())
-            }),
-        );
-        rail_section(5.0)
-            .key("meeting-questions-card")
-            .child(label.key("meeting-questions-heading"))
-            .child(list)
+        if !your_folded.is_empty() {
+            let toggle = Rc::new(|s: &mut State| s.meeting_ui.rail.your_done_open ^= true);
+            let key = "meeting-done";
+            keys.push((key.into(), RailKey::YourDone));
+            body = body.child(
+                rows::done_line(your_folded.len(), visit.your_done_open, toggle, p).key(key),
+            );
+            if visit.your_done_open {
+                keys.extend(your_folded.iter().map(|t| task_key(t)));
+                let list = col().w_full().key("meeting-done-tasks");
+                body = body.child(rail_list(s, list, &your_folded, width, p));
+            }
+        }
+        rail_section(Space::X4)
+            .key("meeting-tasks-card")
+            .child(rail_label("Your tasks", None, None, p).key("meeting-task-count"))
+            .child(body)
     });
+
+    let has_other = !other_items.is_empty() || !other_folded.is_empty();
+    let everyone_open = visit.open == Some(RailSection::EveryoneElse);
+    let everyone_row = has_other.then(|| {
+        let count = other_items.iter().filter(|t| !t.done).count();
+        let label = rail_label("Everyone else", Some(count), Some(everyone_open), p);
+        let toggle_key = "meeting-everyone-toggle";
+        keys.push((
+            toggle_key.into(),
+            RailKey::Toggle(RailSection::EveryoneElse),
+        ));
+        let mut section = rail_section(Space::X2).key("meeting-everyone-card").child(
+            rail_disclosure(label, "Everyone else", everyone_open, p, toggle_everyone)
+                .key(toggle_key),
+        );
+        if everyone_open {
+            let shown: Vec<_> = other_items.iter().copied().take(RAIL_GROUP_CAP).collect();
+            let more = other_items.len().saturating_sub(RAIL_GROUP_CAP);
+            let mut body = col().w_full().gap(Space::X2).key("meeting-everyone-list");
+            for t in shown {
+                keys.push(task_key(t));
+                body = body.child(other_rail_task(s, t, p));
+            }
+            if more > 0 {
+                let key = "meeting-other-more";
+                keys.push((key.into(), RailKey::More));
+                body = body.child(rail_more_row(more, key, p));
+            }
+            if !other_folded.is_empty() {
+                let toggle = Rc::new(|s: &mut State| s.meeting_ui.rail.other_done_open ^= true);
+                let key = "meeting-other-done";
+                keys.push((key.into(), RailKey::OtherDone));
+                body = body.child(
+                    rows::done_line(other_folded.len(), visit.other_done_open, toggle, p).key(key),
+                );
+                if visit.other_done_open {
+                    for t in &other_folded {
+                        keys.push(task_key(t));
+                    }
+                    body = body.child(
+                        col()
+                            .w_full()
+                            .gap(Space::X2)
+                            .key("meeting-other-done-tasks")
+                            .children(other_folded.iter().map(|t| other_rail_task(s, t, p))),
+                    );
+                }
+            }
+            section = section.child(body);
+        }
+        section
+    });
+
+    let people_open = visit.open == Some(RailSection::People);
     let people_card = (!people.is_empty()).then(|| {
-        let label = rail_label("People", Some(people.len()), Some(visit.people_open), p);
-        rail_section(4.0)
+        let label = rail_label("People", Some(people.len()), Some(people_open), p);
+        let toggle_key = "meeting-people-toggle";
+        keys.push((toggle_key.into(), RailKey::Toggle(RailSection::People)));
+        rail_section(Space::X4)
             .key("meeting-people-card")
-            .child(
-                rail_disclosure(label, "People", visit.people_open, p, |s| {
-                    s.meeting_ui.rail.people_open ^= true
-                })
-                .key("meeting-people-toggle"),
-            )
-            .children(visit.people_open.then(|| {
+            .child(rail_disclosure(label, "People", people_open, p, toggle_people).key(toggle_key))
+            .children(people_open.then(|| {
                 col()
                     .w_full()
                     .gap(Space::X4)
+                    .px(Space::X8)
                     .key("meeting-people-list")
                     .children(people.into_iter().enumerate().map(|(i, name)| {
                         META.line(name, p.soft)
@@ -1220,35 +1364,49 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
                     }))
             }))
     });
+
+    let memory_open = visit.open == Some(RailSection::Remembered);
     let memory_card = (memory > 0).then(|| {
-        let label = rail_label("Memory", Some(memory), Some(visit.memory_open), p);
-        rail_section(4.0)
+        let label = rail_label("Remembered", Some(memory), Some(memory_open), p);
+        let toggle_key = "meeting-memory-toggle";
+        keys.push((toggle_key.into(), RailKey::Toggle(RailSection::Remembered)));
+        if memory_open {
+            keys.push(("meeting-settle-memory".into(), RailKey::OpenMemory));
+        }
+        rail_section(Space::X4)
             .key("meeting-memory-card")
             .child(
-                rail_disclosure(label, "Memory", visit.memory_open, p, |s| {
-                    s.meeting_ui.rail.memory_open ^= true
-                })
-                .key("meeting-memory-toggle"),
+                rail_disclosure(label, "Remembered", memory_open, p, toggle_remembered)
+                    .key(toggle_key),
             )
-            .children(
-                visit
-                    .memory_open
-                    .then(|| crate::ui::memory::settled::meeting_link(m, memory, p)),
-            )
+            .children(memory_open.then(|| crate::ui::memory::settled::meeting_link(m, memory, p)))
     });
+
+    let has_closed_rows = everyone_row.is_some() || people_card.is_some() || memory_card.is_some();
+    let closed_rows = has_closed_rows.then(|| {
+        col()
+            .w_full()
+            .gap(Space::X2)
+            .pt(Space::X8)
+            .border_sides([Space::X1, Space::X0, Space::X0, Space::X0], p.line)
+            .border_layout()
+            .key("meeting-rail-closed")
+            .children(everyone_row)
+            .children(people_card)
+            .children(memory_card)
+    });
+
     let rail = col()
         .key("meeting-actions")
-        .gap(24.0)
+        .gap(Space::X20)
         .children(
             to_close::in_panel(s, m)
                 .then(|| to_close::section(s, m, true, p))
                 .flatten(),
         )
         .children(speaker_names::suggestion_chip(s, m, p))
-        .children(questions_card)
-        .children(show_tasks.then(|| tasks_section.child(task_body)))
-        .children(people_card)
-        .children(memory_card);
+        .children(your_section)
+        .children(closed_rows);
     let id = m.id.clone();
     rail.on_key(move |s: &mut State, e, tx| {
         if e.mods != rune::Mods::default() {
@@ -1265,10 +1423,17 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
             Key::Down => 1,
             Key::Enter => {
                 if !tx.key_repeat() {
-                    if let Some((index, identity)) = &keys[at].1 {
-                        open_rail_task(s, &id, *index, identity);
-                    } else {
-                        s.meeting_ui.rail.done_open ^= true;
+                    match &keys[at].1 {
+                        RailKey::Task(index, identity) => open_rail_task(s, &id, *index, identity),
+                        RailKey::More => open_tasks_page(s),
+                        RailKey::YourDone => s.meeting_ui.rail.your_done_open ^= true,
+                        RailKey::OtherDone => s.meeting_ui.rail.other_done_open ^= true,
+                        RailKey::Toggle(section) => toggle_section(s, *section),
+                        RailKey::OpenMemory => {
+                            s.open_memory();
+                            s.memory.settle_all = true;
+                            s.memory.settle_meeting = Some(id.clone());
+                        }
                     }
                 }
                 return true;
@@ -2343,22 +2508,12 @@ mod tests {
                 .filter_map(|e| e.text)
                 .collect()
         };
-        assert_eq!(inside(&rt, "meeting-task-count")[..2], ["Tasks", "1"]);
-        assert!(rt.find("meeting-external-task-count").is_none());
-        assert!(rt.find("meeting-ours-task-count").is_none());
-
-        rt.update(|s, _| {
-            s.people
-                .prefs
-                .people_sides
-                .insert(core::people::key("Avery Reed"), Side::External);
-        });
-        rt.settle_all();
-        rt.frame(0.0);
         assert_eq!(
-            inside(&rt, "meeting-external-task-count"),
-            ["They will", "1"]
+            inside(&rt, "meeting-everyone-toggle"),
+            ["Everyone else", "1"]
         );
+        assert!(rt.find("meeting-tasks-card").is_none());
+        assert!(rt.find("meeting-external-task-count").is_none());
         assert!(rt.find("meeting-ours-task-count").is_none());
         isolated_process::acknowledge_pass();
     }
@@ -2505,20 +2660,20 @@ mod tests {
             task_copy(&rt, i, owner, title);
         }
         let rail = [
-            ("meeting-questions-heading", "Open questions"),
-            ("meeting-task-count", "Tasks"),
-            ("meeting-memory-toggle", "Memory"),
+            ("meeting-task-count", "Your tasks"),
+            ("meeting-memory-toggle", "Remembered"),
         ]
         .map(|(key, label)| {
             let item = element(&rt, key);
             assert_eq!(item.label.as_deref(), Some(label));
-            if label != "Memory" {
+            if label != "Remembered" {
                 assert_eq!(item.role, "heading");
                 assert!(!item.focusable && item.expanded.is_none());
             }
             item.rect[1]
         });
-        assert!(rail[0] < rail[1] && rail[1] < rail[2]);
+        assert!(rail[0] < rail[1]);
+        section_absent(&rt, "meeting-questions-card");
         assert_eq!(element(&rt, "sec-next-steps").role, "heading");
         let marker = "meeting-next-step-state-0";
         assert_eq!(element(&rt, marker).label.as_deref(), Some("Open"));
@@ -2928,7 +3083,7 @@ mod tests {
                     assert_eq!(rect("sec-context")[1] - (views[1] + views[3]), 16.0);
 
                     let rail = rect("meeting-actions");
-                    assert_eq!(rect("meeting-questions-card")[1], rail[1]);
+                    section_absent(&rt, "meeting-questions-card");
                     section_absent(&rt, "meeting-rail-caption");
                     if width == 1320.0 {
                         let pane = rect("meeting-pane");
@@ -3108,8 +3263,7 @@ mod tests {
                     let pane = rect("meeting-pane");
                     let [x, y, w, _] = rect("meeting-title-row");
                     let rail = rect("meeting-actions");
-                    let section = element(&rt, "meeting-questions-card");
-                    assert_eq!(section.fill, rune::Color::TRANSPARENT);
+                    section_absent(&rt, "meeting-questions-card");
                     assert_eq!(rail[1] - pane[1], 6.0, "{tab}, sidebar open {open}");
                     assert_eq!((rail[0] - x - w, rail[2]), (48.0, 288.0));
                     assert_eq!(y - pane[1], 0.0);
@@ -5496,6 +5650,111 @@ mod tests {
         section_key(&mut rt, Key::Enter);
         assert_eq!(element(&rt, "meeting-people-toggle").expanded, Some(false));
         section_absent(&rt, "meeting-people-list");
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn rail_caps_your_tasks_groups_everyone_else_and_excludes_questions_only() {
+        if reading_test_in_parent(
+            "rail_caps_your_tasks_groups_everyone_else_and_excludes_questions_only",
+        ) {
+            return;
+        }
+        let questions_only = header_fixture(985, false, true, Some("routed"));
+        std::fs::write(
+            core::meetings_dir()
+                .join(&questions_only)
+                .join("english-summary.json"),
+            serde_json::json!({
+                "title": "Questions only sync",
+                "context": ["Open question left unresolved."],
+                "to_settle": [{"question": "Which date works?"}],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let grouped = header_fixture(986, false, true, Some("routed"));
+        std::fs::write(
+            core::meetings_dir()
+                .join(&grouped)
+                .join("english-summary.json"),
+            serde_json::json!({
+                "title": "Grouped panel sync",
+                "context": ["Reviewed milestones."],
+                "people": ["Ravi", "Priya"],
+                "to_settle": [{"question": "Which date works?"}],
+                "todo": [
+                    {"id": "t0", "owner": "You", "task": "Send draft A"},
+                    {"id": "t1", "owner": "You", "task": "Send draft B"},
+                    {"id": "t2", "owner": "You", "task": "Send draft C"},
+                    {"id": "t3", "owner": "You", "task": "Send draft D"},
+                    {"id": "t4", "owner": "Ravi", "task": "Confirm slot"},
+                    {"id": "t5", "task": "Check archive"},
+                ],
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let mut rt = header_list(
+            HEADER_VIEWPORTS[0],
+            false,
+            &[&questions_only, &grouped],
+            None,
+        );
+        press_visible(&mut rt, &format!("meeting-{questions_only}"));
+        press_visible(&mut rt, "notes-inspector-open");
+        press_visible(&mut rt, "meeting-side-panel-toggle");
+        section_absent(&rt, "meeting-tasks-column");
+        section_absent(&rt, "meeting-questions-card");
+        element(&rt, "sec-open-questions");
+
+        press_visible(&mut rt, "meeting-back");
+        press_visible(&mut rt, &format!("meeting-{grouped}"));
+        press_visible(&mut rt, "notes-inspector-open");
+        section_absent(&rt, "meeting-questions-card");
+        element(&rt, "sec-open-questions");
+        assert_eq!(text_under(&rt, "meeting-task-count"), ["Your tasks"]);
+        element(&rt, "meeting-task-0");
+        element(&rt, "meeting-task-1");
+        element(&rt, "meeting-task-2");
+        section_absent(&rt, "meeting-task-3");
+        assert_eq!(text_under(&rt, "meeting-your-more"), ["1 more in Tasks"]);
+        section_absent(&rt, "meeting-task-4");
+        section_absent(&rt, "meeting-task-5");
+        let everyone = element(&rt, "meeting-everyone-toggle");
+        assert_eq!(everyone.expanded, Some(false));
+        assert_eq!(
+            text_under(&rt, "meeting-everyone-toggle"),
+            ["Everyone else", "2"]
+        );
+        assert_eq!(element(&rt, "meeting-people-toggle").expanded, Some(false));
+        section_absent(&rt, "meeting-memory-card");
+
+        section_focus(&mut rt, "meeting-your-more");
+        section_key(&mut rt, Key::Down);
+        assert!(element(&rt, "meeting-everyone-toggle").focused);
+        section_key(&mut rt, Key::Enter);
+        assert_eq!(element(&rt, "meeting-everyone-toggle").expanded, Some(true));
+        element(&rt, "meeting-task-4");
+        element(&rt, "meeting-task-5");
+        section_key(&mut rt, Key::Down);
+        assert!(element(&rt, "meeting-task-4").focused);
+        section_key(&mut rt, Key::Down);
+        assert!(element(&rt, "meeting-task-5").focused);
+        section_key(&mut rt, Key::Down);
+        assert!(element(&rt, "meeting-people-toggle").focused);
+        section_key(&mut rt, Key::Enter);
+        assert_eq!(element(&rt, "meeting-people-toggle").expanded, Some(true));
+        assert_eq!(
+            element(&rt, "meeting-everyone-toggle").expanded,
+            Some(false)
+        );
+        section_absent(&rt, "meeting-everyone-list");
+
+        press_visible(&mut rt, "meeting-everyone-toggle");
+        assert_eq!(element(&rt, "meeting-everyone-toggle").expanded, Some(true));
+        assert_eq!(element(&rt, "meeting-people-toggle").expanded, Some(false));
         isolated_process::acknowledge_pass();
     }
 

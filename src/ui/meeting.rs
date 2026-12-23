@@ -730,6 +730,17 @@ fn person_color(who: &str, p: Palette) -> rune::Color {
     p.people[(hash.finish() as usize) % p.people.len()]
 }
 
+const AVATAR_TINT: f32 = 0.30;
+
+fn mix_over(base: rune::Color, top: rune::Color, alpha: f32) -> rune::Color {
+    rune::Color {
+        r: base.r * (1.0 - alpha) + top.r * alpha,
+        g: base.g * (1.0 - alpha) + top.g * alpha,
+        b: base.b * (1.0 - alpha) + top.b * alpha,
+        a: 1.0,
+    }
+}
+
 fn turn_avatar(who: &str, ink: rune::Color, p: Palette) -> El {
     let initial = who
         .trim()
@@ -737,10 +748,16 @@ fn turn_avatar(who: &str, ink: rune::Color, p: Palette) -> El {
         .next()
         .map(|c| c.to_uppercase().to_string())
         .unwrap_or_default();
+    let unnamed = is_unnamed_speaker(&core::people::key(who));
+    let (fill, text_color) = if unnamed {
+        (p.chip, ink)
+    } else {
+        (mix_over(p.bg, ink, AVATAR_TINT), p.ink)
+    };
     row()
         .size(TURN_AVATAR_SIZE, TURN_AVATAR_SIZE)
         .radius(Radius::PILL)
-        .fill(p.chip)
+        .fill(fill)
         .items_center()
         .justify_center()
         .mt(Space::X1)
@@ -748,7 +765,7 @@ fn turn_avatar(who: &str, ink: rune::Color, p: Palette) -> El {
         .child(
             text(initial)
                 .font(rune::TextStyle::new(TURN_TIME_SIZE, 600.0).lh(TURN_TIME_SIZE))
-                .color(ink),
+                .color(text_color),
         )
 }
 

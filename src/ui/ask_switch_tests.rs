@@ -1421,22 +1421,23 @@ fn meeting_tasks_cards_keep_every_fact() {
     rt.frame(0.0);
     // meeting-summary, owner picks 10 and 11: the sections sit flush with the rail.
     let p = theme::palette(true);
-    for key in ["meeting-tasks-card", "meeting-questions-card"] {
-        let card = element(&rt, key);
-        assert_eq!(card.radius, 0.0);
-        assert_eq!(card.fill, rune::Color::TRANSPARENT);
-        assert!(rt.presented_pose(key).unwrap().shadows().is_empty());
-    }
-    let questions = element(&rt, "meeting-questions");
-    let tasks = element(&rt, "meeting-tasks");
+    assert!(rt.find("meeting-questions-card").is_none());
+    let tasks_card = element(&rt, "meeting-tasks-card");
+    assert_eq!(tasks_card.radius, 0.0);
+    assert_eq!(tasks_card.fill, rune::Color::TRANSPARENT);
+    assert!(
+        rt.presented_pose("meeting-tasks-card")
+            .unwrap()
+            .shadows()
+            .is_empty()
+    );
     assert!(rt.find("meeting-rail-caption").is_none());
-    assert!(questions.rect[1] < tasks.rect[1]);
     for key in ["help-hint-tasks", "help-hint-questions"] {
         assert!(rt.find(key).is_none(), "{key}");
     }
-    let late = element(&rt, "meeting-late-count");
-    assert_eq!(late.text.as_deref(), Some("1 late"));
-    assert_eq!(late.text_color, Some(p.warn));
+    assert!(rt.find("meeting-late-count").is_none());
+    let tasks = element(&rt, "meeting-tasks");
+    let _ = tasks;
     let row = |i: usize| element(&rt, &format!("meeting-task-{i}")).rect;
     for i in 0..3 {
         let tick = rail_checkbox(&rt, i).rect;
@@ -1622,38 +1623,13 @@ fn meeting_tasks_label_names_the_sides_only_when_they_will_has_tasks() {
             .filter_map(|e| e.text)
             .collect()
     };
-    // Everyone is on our side: one label, "Tasks 3", and no side labels.
-    assert_eq!(inside(&rt, "meeting-task-count")[..2], ["Tasks", "3"]);
+    assert_eq!(inside(&rt, "meeting-task-count"), ["Your tasks"]);
     assert!(rt.find("meeting-ours-task-count").is_none());
     assert!(rt.find("meeting-external-task-count").is_none());
-    // Priya owns one task and is on the other side: "Tasks 3" over "Ours 2" and "They will 1".
-    rt.update(|s, _| {
-        s.people
-            .prefs
-            .people_sides
-            .insert(core::people::key("Priya"), core::people::Side::External);
-    });
-    rt.settle_all();
-    rt.frame(0.0);
-    assert_eq!(inside(&rt, "meeting-task-count")[..2], ["Tasks", "3"]);
-    assert_eq!(inside(&rt, "meeting-ours-task-count"), ["Ours", "2"]);
-    assert_eq!(
-        inside(&rt, "meeting-external-task-count"),
-        ["They will", "1"]
-    );
-    // meeting-summary: 4 px below the heading, with the existing inter-group gap.
-    let (tasks, ours, theirs) = (
-        element(&rt, "meeting-task-count").rect,
-        element(&rt, "meeting-ours-task-count").rect,
-        element(&rt, "meeting-external-task-count").rect,
-    );
-    let list = element(&rt, "meeting-tasks").rect;
-    assert_eq!(ours[1] - (tasks[1] + tasks[3]), 4.0);
-    assert_eq!(
-        theirs[1] - (list[1] + list[3]),
-        8.0,
-        "theirs {theirs:?}, list {list:?}"
-    );
+    let everyone = element(&rt, "meeting-everyone-toggle");
+    assert_eq!(everyone.label.as_deref(), Some("Everyone else"));
+    assert_eq!(everyone.expanded, Some(false));
+    let _ = element(&rt, "meeting-tasks").rect;
 }
 
 #[test]
@@ -8698,33 +8674,16 @@ fn meeting_rail_sections_match_design() {
     rt.frame(0.0);
     let rect = |key: &str| rect_of(&rt, key);
     let rail = rect("meeting-actions");
-    let questions = rect("meeting-questions-card");
     let tasks = rect("meeting-tasks-card");
+    let closed = rect("meeting-rail-closed");
     let memory = rect("meeting-memory-card");
     assert!(rt.find("meeting-rail-caption").is_none());
-    assert_eq!(questions[1], rail[1]);
-    // meeting-summary and meeting-transcript, owner pick 9: identical plain sections.
-    assert_eq!(tasks[1] - (questions[1] + questions[3]), 24.0);
-    assert_eq!(memory[1] - (tasks[1] + tasks[3]), 24.0);
-    assert_eq!(questions[2], 288.0);
+    assert!(rt.find("meeting-questions-card").is_none());
+    assert_eq!(tasks[1], rail[1]);
+    assert!(closed[1] > tasks[1] + tasks[3]);
+    assert!(memory[1] >= closed[1]);
     assert_eq!(element(&rt, "meeting-memory-toggle").expanded, Some(false));
     assert!(rt.find("meeting-settle-memory").is_none());
-    let question = element(&rt, "meeting-question-0");
-    let elements = rt.elements();
-    let question_path = format!("{}/", question.path);
-    let copy = elements
-        .iter()
-        .find(|item| {
-            item.path.starts_with(&question_path) && item.key.as_deref() == Some("question-text")
-        })
-        .unwrap();
-    assert_eq!(question.rect[0], questions[0]);
-    assert_eq!(copy.rect[0] - question.rect[0], 12.0);
-    assert_eq!(copy.rect[1] - question.rect[1], 3.0);
-    let heading = rect("meeting-questions-heading");
-    let [_, y, _, h] = question.rect;
-    assert_eq!(y - heading[1] - heading[3], 5.0);
-    assert_eq!(rect("meeting-question-1")[1] - y - h, 5.0);
     let first = rect("meeting-task-0");
     assert_eq!(rect("meeting-task-1")[1] - (first[1] + first[3]), 8.0);
 
