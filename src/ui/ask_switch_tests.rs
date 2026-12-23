@@ -8661,10 +8661,7 @@ fn meeting_summary_keeps_scroll_across_the_rail_breakpoint() {
     rt.update(|s, _| {
         s.meeting_ui.side_panel_open = true;
         s.meetings[0].summary.verify = vec![POINT.into(); 40];
-        s.meetings[0].summary.to_settle = vec![core::Unsettled {
-            question: "Invented open question for the rail breakpoint.".into(),
-            waits_on: None,
-        }];
+        s.meetings[0].summary.people = vec!["Priya".into()];
     });
     rt.settle_all();
     rt.frame(0.0);

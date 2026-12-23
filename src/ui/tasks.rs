@@ -6698,6 +6698,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (mut rt, _) = stored_tasks_page(root.path());
         rt.update(|s, _| {
+            s.tasks.all.retain(|t| !t.manual);
             let id = s.tasks.all[0].meeting_id.clone();
             s.tasks.all.truncate(1);
             s.tasks.all[0].status = core::TaskStatus::Waiting;

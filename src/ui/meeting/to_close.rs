@@ -458,6 +458,7 @@ mod tests {
         state.go_home();
         state.config.features.memory = true;
         state.meetings = core::scan_catalog(root, &root.join("meetings"), &root.join("peers")).0;
+        state.tasks.pipeline = core::load_pipeline(&state.meetings);
         state.meeting_ui.side_panel_open = panel_open;
         state.memory.migrated = true;
         state.memory.proposals = proposals;
