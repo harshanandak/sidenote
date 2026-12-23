@@ -20,6 +20,7 @@ STABLE_UI_CASES = [
     "ui::hex::settings::tests::privacy_connected_apps_disclosure_fits_and_opens_the_page_on_dev",
     "ui::hex::settings::tests::stable_hides_sync_and_external_app_setup",
 ]
+ANNOTATION_SOURCE_WITNESSES = MODULE["ANNOTATION_SOURCE_WITNESSES"]
 
 
 def suite(key, selected, ignored=()):
@@ -41,6 +42,8 @@ def shard_reports(job):
                 args.extend(["--features", features.lstrip("!")])
             key = ["app", "lib", name]
             selected = ["unit::shared"]
+            if name in {"stable", "dev", "dev_lib"}:
+                selected.extend(ANNOTATION_SOURCE_WITNESSES)
             if name == "dev_lib":
                 selected.extend(RECOVERY_CASES)
             if name == "stable_ui":
@@ -60,7 +63,7 @@ class InventoryContract(unittest.TestCase):
         bin_key = ["app", "bin", "app"]
         self.reports = [
             dict(command="stable", args=["--features", "asr-runtime"], status=0, expected=[lib, doc],
-                 suites=[suite(lib, ["unit::shared", "unit::ignored"], ["unit::ignored"]),
+                 suites=[suite(lib, ["unit::shared", "unit::ignored", *ANNOTATION_SOURCE_WITNESSES], ["unit::ignored"]),
                          suite(doc, ["src/lib.rs - example (line 3)"])]),
             dict(command="desktop", args=[], status=0, expected=[bin_key],
                  suites=[suite(bin_key, ["unit::shared"])]),
@@ -340,9 +343,29 @@ class InventoryContract(unittest.TestCase):
         report = shards["library-asr"][0]
         for case in RECOVERY_CASES:
             for selected, ignored in (([case], []), (RECOVERY_CASES, [case])):
-                report["suites"] = [suite(report["expected"][0], selected, ignored)]
+                report["suites"] = [suite(report["expected"][0], [*ANNOTATION_SOURCE_WITNESSES, *selected], ignored)]
                 with self.assertRaisesRegex(ValueError, "recovery tests missing or ignored"):
                     verify_shards(shards, "windows")
+
+    def test_annotation_source_witnesses_must_run(self):
+        for job, shard, command in (
+            ("linux", "stable-asr", "stable"),
+            ("linux", "dev-asr", "dev"),
+            ("windows", "library-asr", "dev_lib"),
+        ):
+            shards = shard_reports(job)
+            verify_shards(shards, job)
+            report = next(r for r in shards[shard] if r["command"] == command)
+            base = list(report["suites"][0]["selected"])
+            for witness in ANNOTATION_SOURCE_WITNESSES:
+                with self.subTest(command=command, witness=witness, mode="missing"):
+                    report["suites"] = [suite(report["expected"][0], [n for n in base if n != witness])]
+                    with self.assertRaisesRegex(ValueError, "annotation source witnesses missing or ignored"):
+                        verify_shards(shards, job)
+                with self.subTest(command=command, witness=witness, mode="ignored"):
+                    report["suites"] = [suite(report["expected"][0], base, [witness])]
+                    with self.assertRaisesRegex(ValueError, "annotation source witnesses missing or ignored"):
+                        verify_shards(shards, job)
 
     def test_windows_filter_change_with_consistent_outcomes(self):
         name = "core::meeting_evidence::speech_host_tests::speech_host_without_runtime_does_not_consume_a_local_attempt"

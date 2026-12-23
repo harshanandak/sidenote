@@ -880,7 +880,12 @@ fn notes(
     layer: &mut Vec<El>,
     st: &BTreeMap<String, FieldStatus>,
 ) -> El {
-    let extras = notes_extras(s, p, st);
+    let model = ai_notes::summary_model_row(s, k, p, layer).map(|picker| {
+        panel(p)
+            .key("notes-model-card")
+            .child(picker)
+            .children(notes_extras(s, p, st))
+    });
     col()
         .w_full()
         .gap(8.0)
@@ -888,7 +893,7 @@ fn notes(
         .key("engine-notes")
         .child(roles::GROUP.wrap("Notes", p.soft))
         .child(notes_writer(s, p, st))
-        .child(ai_notes::summary_model(s, k, p, layer, extras))
+        .children(model)
 }
 /// What the Summary model card says besides its picker: a save in progress and a failed save.
 /// The picker is the existing one, so its save reports through the existing notes state.
@@ -1239,7 +1244,7 @@ mod tests {
         s.config.engine_settings.stages.title_model = "stored-elsewhere".into();
         for _ in 0..2 {
             // The second pass is the active tab pressed again.
-            super::super::navigate(&mut s, Page::Meetings, 3);
+            super::super::navigate(&mut s, Page::Hex, 0);
             assert_eq!(text(&s, Field::Threads), "8");
             assert_eq!(text(&s, Field::NotesPrompt), "Synthetic instructions");
             assert_eq!(text(&s, Field::Title), "stored-elsewhere");
@@ -1258,12 +1263,12 @@ mod tests {
         type_into(&mut s, Field::Threads, "0");
         save(&mut s, &Field::TRANSCRIPTION);
         assert_eq!(s.hex.shell.engine.bad, [Field::Threads]);
-        super::super::navigate(&mut s, Page::Meetings, 3);
+        super::super::navigate(&mut s, Page::Hex, 0);
         assert_eq!(text(&s, Field::Threads), "0");
         assert_eq!(s.hex.shell.engine.bad, [Field::Threads]);
         assert_eq!(s.hex.shell.engine.error, Some(NOT_SAVED));
         type_into(&mut s, Field::Threads, "4");
-        super::super::navigate(&mut s, Page::Meetings, 3);
+        super::super::navigate(&mut s, Page::Hex, 0);
         assert!(s.hex.shell.engine.bad.is_empty() && s.hex.shell.engine.error.is_none());
     }
     #[test]
@@ -1272,7 +1277,7 @@ mod tests {
         type_into(&mut s, Field::Threads, "8");
         s.hex.shell.engine.error = Some(SAVE_FAILED);
         assert!(s.hex.shell.engine.bad.is_empty());
-        super::super::navigate(&mut s, Page::Meetings, 3);
+        super::super::navigate(&mut s, Page::Hex, 0);
         assert_eq!(s.hex.shell.engine.error, Some(SAVE_FAILED));
         assert_eq!(text(&s, Field::Threads), "8");
     }
@@ -1431,7 +1436,7 @@ mod tests {
             let mut s = State::new();
             scene_config(&mut s.config);
             s.open_hex();
-            navigate(&mut s, Page::Meetings, 3);
+            navigate(&mut s, Page::Hex, 0);
             s.ai_notes.settings = Some(sidenote::core::notes::NotesSettings {
                 helper: Some(sidenote::core::notes::Helper::Claude),
                 model: "claude-sonnet-5-5".into(),

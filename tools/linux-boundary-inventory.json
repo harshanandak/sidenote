@@ -83,7 +83,7 @@
 
   "src/core/annotations/share.rs": "6d2ad30897067f4c569456ffd6cb46badb5e9ab0508f4d49dab7ba7b79496307",
 
-  "src/core/annotations/tests.rs": "1eed0dd282df62f2320b88e455ee0cbcebc6f60423527cd448cad16cb55ce3f0",
+  "src/core/annotations/tests.rs": "61154553e7ee014351c634ca79027d0c740c153e263a050d6ad73a48811bf948",
 
   "src/core/area_ops.rs": "519b04b394027c95e92291eb9dc2f61c2192efa0ce75f8cacacebb3a889af283",
 
@@ -307,7 +307,7 @@
 
   "src/core/notes/status_detail.rs": "26adca34398d89de3ae74de45b8e4341e2107c0253fd3ec16491eb797376b48b",
 
-  "src/core/notes/tests.rs": "55f898b2141e6630913b56baf2aa674fffd2a3ccdb200797acd525422b3b4f5b",
+  "src/core/notes/tests.rs": "9933ec19a99eb41e469bccb6db48a820afeb1ab8677e98226410f24ab29c5b71",
 
   "src/core/notes/tests/admission.rs": "772ffa21d5963393d6f748c0d05301d1849478638b3c99e6e5a831282f9ac355",
 
@@ -371,7 +371,7 @@
 
   "src/core/recognition/sources.rs": "62c6592b6d7b2ad3212f7b624acf9a1520d7e36225c3cb9a119d40d275d2d5c9",
 
-  "src/core/recording_guard.rs": "955b497891e44f665bbe30963d789d1e92bfc6bab8a709f8a514f831be85708a",
+  "src/core/recording_guard.rs": "607b74858ce8f38c8845c47b7bb03ec0db4edb3d01486596fb80b2c30770e235",
 
   "src/core/recording_source.rs": "ea2ffff73a7a2c0b703940fe09307bde30d9d5adcbcb5ca0419b01d16ae58a2c",
 
@@ -453,7 +453,7 @@
 
   "src/core/tls12.rs": "e74799a8719a6f4ed8c5384c5af365c07e6dcfebed052a9721c49b6c9c69d6fc",
 
-  "src/core/ui_prefs.rs": "0582b6d2b58ee52adb70b6c6d4c4cf94658509f2b5108b6f4e2c747ce3e60de1",
+  "src/core/ui_prefs.rs": "137723107793581459946225fed89ec813fa231da2fde859c12368b648fc2d4d",
 
   "src/core/workspace_trust.rs": "6381f180da3bd419ddc93d5fe539f8537b205850b39fd426e9ce403cfe2f4def",
 

@@ -90,8 +90,8 @@
       "boxNorm": [
         0.03,
         0.19,
-        0.24,
-        0.73
+        0.27,
+        0.92
       ],
       "shape": "box",
       "description": "Workshop navigation",
@@ -104,8 +104,8 @@
       "boxNorm": [
         0.31,
         0.52,
-        0.3,
-        0.36
+        0.61,
+        0.88
       ],
       "shape": "circle",
       "description": "Paper prototype materials",
@@ -118,8 +118,8 @@
       "boxNorm": [
         0.64,
         0.52,
-        0.32,
-        0.36
+        0.96,
+        0.88
       ],
       "shape": "box",
       "description": "The next review",
