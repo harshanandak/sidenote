@@ -4631,25 +4631,35 @@ mod tests {
     fn picture_link_row_distinguishes_unknown_missing_and_present_and_opens_step() {
         let root = tempfile::tempdir().unwrap();
         let s = meeting_with_captures(root.path(), 1);
-        let present = AnnotationRef {
-            capture_id: s.annotations.captures[0].data.id.clone(),
-            keyframe_index: 2,
-            mark_number: 0,
-        };
         let missing = AnnotationRef {
             capture_id: "gone-cap".into(),
             keyframe_index: 1,
             mark_number: 0,
         };
-        let render = |s: State, present: AnnotationRef, missing: AnnotationRef| {
+        let render = |s: State| {
             let mut rt = rune::Runtime::with_text(
                 s,
-                move |s, _| {
+                |s, _| {
+                    let present = AnnotationRef {
+                        capture_id: s
+                            .annotations
+                            .captures
+                            .first()
+                            .map(|c| c.data.id.clone())
+                            .unwrap_or_else(|| "gone-cap".into()),
+                        keyframe_index: 2,
+                        mark_number: 0,
+                    };
+                    let missing = AnnotationRef {
+                        capture_id: "gone-cap".into(),
+                        keyframe_index: 1,
+                        mark_number: 0,
+                    };
                     let p = theme::palette(false);
                     col()
                         .w_full()
-                        .child(s.picture_link_row(present.clone(), "pic-present".into(), p))
-                        .child(s.picture_link_row(missing.clone(), "pic-missing".into(), p))
+                        .child(s.picture_link_row(present, "pic-present".into(), p))
+                        .child(s.picture_link_row(missing, "pic-missing".into(), p))
                 },
                 (390.0, 400.0),
                 rune::Env::default(),
@@ -4660,7 +4670,7 @@ mod tests {
             rt
         };
 
-        let mut rt = render(s, present.clone(), missing.clone());
+        let mut rt = render(s);
         assert!(matches!(
             rt.state.picture_link_state(&missing),
             PictureLinkState::Unknown
@@ -4700,7 +4710,7 @@ mod tests {
             scanned_clean.picture_link_state(&missing),
             PictureLinkState::Missing
         ));
-        let rt_clean = render(scanned_clean, present.clone(), missing.clone());
+        let rt_clean = render(scanned_clean);
         assert!(
             rt_clean
                 .elements()
@@ -4723,7 +4733,7 @@ mod tests {
             scanned_err.picture_link_state(&missing),
             PictureLinkState::Unknown
         ));
-        let rt_err = render(scanned_err, present, missing);
+        let rt_err = render(scanned_err);
         assert!(
             !rt_err
                 .elements()
@@ -4737,7 +4747,7 @@ mod tests {
         s.config.features.projects = true;
         s.meetings[0].summary.people = vec!["Jordan Patel".into(), "Alex Rivera".into()];
         let projects = s.tasks.store.add_project("Apollo").unwrap();
-        let proj_id = projects.projects[0].id.clone();
+        let proj_id = sidenote::core::areas::project_id("Apollo");
         s.tasks.projects = projects;
         s.areas.catalog = s.tasks.projects.area_catalog().unwrap();
         let base = s.annotations.captures[0].clone();
@@ -4753,27 +4763,61 @@ mod tests {
                 });
             }
             let frame_index = c.data.keyframes[0].index;
-            let src = MemorySource::for_annotation_step(&c, frame_index).unwrap();
+            let src = MemorySource::from_annotation_frame(&c, frame_index).unwrap();
             s.annotations.captures.push(c);
             let mut m = ManualTask {
                 id: format!("p-{i}"),
-                title: format!("Task {i}"),
-                project: "Apollo".into(),
+                title: Some(format!("Task {i}")),
+                project: Some("Apollo".into()),
                 ..ManualTask::default()
             };
             set_manual_picture_source(&mut m, &src);
             s.tasks.overrides.manual.push(m);
-            s.tasks.all.push(sidenote::core::TaskItem {
-                meeting_id: format!("manual/p-{i}"),
-                index: i,
-                title: format!("Task {i}"),
-                project: "Apollo".into(),
-                owner: Some("Jordan Patel".into()),
-                manual: true,
-                ..sidenote::core::TaskItem::default()
-            });
+            s.tasks.all.push(manual_task_item(
+                &format!("p-{i}"),
+                i,
+                &format!("Task {i}"),
+                "Apollo",
+                Some("Jordan Patel"),
+            ));
         }
         (s, proj_id)
+    }
+
+    fn manual_task_item(
+        id: &str,
+        index: usize,
+        title: &str,
+        project: &str,
+        owner: Option<&str>,
+    ) -> sidenote::core::TaskItem {
+        sidenote::core::TaskItem {
+            meeting_id: format!("manual/{id}"),
+            meeting_title: String::new(),
+            meeting_date: None,
+            meeting_rank: 0,
+            index,
+            task: title.into(),
+            stable_id: id.into(),
+            title: title.into(),
+            description: String::new(),
+            status: Default::default(),
+            waiting_on: None,
+            waiting_label: None,
+            subtasks: Vec::new(),
+            team: String::new(),
+            owner: owner.map(Into::into),
+            due: None,
+            due_date: None,
+            due_default: false,
+            stamp: None,
+            project: project.into(),
+            area_id: None,
+            mine: None,
+            done: false,
+            edited: false,
+            manual: true,
+        }
     }
 
     #[test]
@@ -4807,7 +4851,7 @@ mod tests {
         let mut empty = step_action_state(empty_root.path(), true);
         empty.config.features.projects = true;
         let projects = empty.tasks.store.add_project("Quiet").unwrap();
-        let quiet_id = projects.projects[0].id.clone();
+        let quiet_id = sidenote::core::areas::project_id("Quiet");
         empty.tasks.projects = projects;
         empty.areas.catalog = empty.tasks.projects.area_catalog().unwrap();
         empty.open_project_detail(Some(quiet_id));
@@ -4835,7 +4879,7 @@ mod tests {
             s,
             |s, _| {
                 let p = theme::palette(false);
-                super::super::people::pane::view(s, &theme::kit(&p), p, false, &mut Vec::new())
+                super::super::people::pane(s, &theme::kit(&p), p, false, &mut Vec::new())
             },
             (1280.0, 900.0),
             rune::Env::default(),
@@ -4883,10 +4927,12 @@ mod tests {
         rt.update(|s, _| {
             let active_cap = s.annotations.captures[0].clone();
             let retired_cap = s.annotations.captures[1].clone();
-            let active_src =
-                MemorySource::for_annotation_step(&active_cap, active_cap.data.keyframes[0].index)
-                    .unwrap();
-            let retired_src = MemorySource::for_annotation_step(
+            let active_src = MemorySource::from_annotation_frame(
+                &active_cap,
+                active_cap.data.keyframes[0].index,
+            )
+            .unwrap();
+            let retired_src = MemorySource::from_annotation_frame(
                 &retired_cap,
                 retired_cap.data.keyframes[0].index,
             )
@@ -4942,14 +4988,10 @@ mod tests {
             id: "t-1".into(),
             ..ManualTask::default()
         };
-        let source = MemorySource::for_annotation_step(&capture, 1).unwrap();
+        let source = MemorySource::from_annotation_frame(&capture, 1).unwrap();
         set_manual_picture_source(&mut manual, &source);
         s.tasks.overrides.manual.push(manual);
-        let task = sidenote::core::TaskItem {
-            meeting_id: "manual/t-1".into(),
-            manual: true,
-            ..sidenote::core::TaskItem::default()
-        };
+        let task = manual_task_item("t-1", 0, "", "", None);
         assert!(s.task_picture_ref(&task).is_some());
         s.config.features.annotations = false;
         assert!(s.task_picture_ref(&task).is_none());
