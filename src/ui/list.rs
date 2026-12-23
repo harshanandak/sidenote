@@ -3145,7 +3145,9 @@ mod tests {
         );
         assert!(elements.iter().any(|e| {
             e.text.as_deref()
-                == Some("Choose New note to start a recording. It will appear here when it is ready.")
+                == Some(
+                    "Choose New note to start a recording. It will appear here when it is ready.",
+                )
         }));
         assert!(rt.find("meetings-clear-search").is_none());
     }
