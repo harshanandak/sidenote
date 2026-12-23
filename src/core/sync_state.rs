@@ -2615,7 +2615,7 @@ fn flatten(store: &str, value: Value) -> io::Result<Items> {
                     }
                 }
             }
-            ("companies.json", "links" | "companies")
+            ("companies.json", "links" | "companies" | "merges")
             | ("projects.json", "aliases" | "merges" | "meeting_projects")
             | (super::summary_edits::FILE, "edits")
             | ("checks/triage.json", "findings")

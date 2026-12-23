@@ -96,6 +96,26 @@ where
         })
         .collect()
 }
+fn strict_merges<'de, D>(deserializer: D) -> Result<BTreeMap<String, String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let entries = BTreeMap::<String, serde_json::Value>::deserialize(deserializer)?;
+    entries
+        .into_iter()
+        .map(|(from, value)| {
+            if from.is_empty() {
+                return Err(serde::de::Error::custom("empty merge source id"));
+            }
+            let into = value
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| serde::de::Error::custom("merge target must be a non-empty id"))?;
+            Ok((from, into.to_string()))
+        })
+        .collect()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Undo {
     pub label: String,
@@ -111,6 +131,8 @@ pub struct Companies {
     links: BTreeMap<String, Option<PersonLink>>,
     #[serde(default, deserialize_with = "strict_companies")]
     companies: BTreeMap<String, Option<Company>>,
+    #[serde(default, deserialize_with = "strict_merges")]
+    merges: BTreeMap<String, String>,
     #[serde(skip)]
     pub degraded: bool,
 }
@@ -169,9 +191,45 @@ impl Companies {
             }
         }
     }
+    fn follow_merges<'a>(&'a self, start: &'a str) -> Option<&'a str> {
+        let mut cur = start;
+        let mut seen = BTreeSet::new();
+        while seen.insert(cur) {
+            let next = self.merges.get(cur)?.as_str();
+            if self.catalog.records.contains_key(next) {
+                return Some(next);
+            }
+            cur = next;
+        }
+        None
+    }
+    fn resolve_merged_links(&mut self) {
+        if self.merges.is_empty() {
+            return;
+        }
+        let updates: Vec<(String, String)> = self
+            .catalog
+            .people
+            .iter()
+            .filter_map(|(person, link)| {
+                let id = link.company_id.as_deref()?;
+                if self.catalog.records.contains_key(id) {
+                    return None;
+                }
+                let resolved = self.follow_merges(id)?;
+                Some((person.clone(), resolved.to_string()))
+            })
+            .collect();
+        for (person, resolved) in updates {
+            if let Some(link) = self.catalog.people.get_mut(&person) {
+                link.company_id = Some(resolved);
+            }
+        }
+    }
     pub fn load(root: &Path) -> io::Result<Self> {
         let (mut data, degraded) = sync_state::load_report::<Self>(root, STORE)?;
         data.overlay_entries();
+        data.resolve_merged_links();
         data.degraded = degraded;
         Ok(data)
     }
@@ -416,6 +474,7 @@ impl Companies {
                     person.company_id = Some(into.into());
                 }
             }
+            file.merges.insert(from.to_string(), into.to_string());
             Ok(())
         })
     }
@@ -431,6 +490,7 @@ impl Companies {
                     ));
                 }
                 file.overlay_entries();
+                file.resolve_merged_links();
                 let before = file.catalog.clone();
                 change(file)?;
                 file.sync_changed_entries(&before);

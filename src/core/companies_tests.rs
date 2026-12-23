@@ -473,7 +473,8 @@ fn unlink_and_email_clear_survive_an_unrelated_offline_save() {
 #[test]
 fn damaged_or_unknown_entries_degrade_load_and_block_save_without_rewriting() {
     let f = Fixture::new();
-    write_company_journal(
+    sync_state::prepare(&f.0, STORE).unwrap();
+    let path = write_company_journal(
         &f.0,
         vec![
             TestChange {
@@ -521,6 +522,7 @@ fn damaged_or_unknown_entries_degrade_load_and_block_save_without_rewriting() {
     assert!(!loaded.catalog.people.contains_key("future person"));
 
     let before_tree = file_tree(&f.0);
+    let before_bytes = fs::read(&path).unwrap();
     let error = Companies::save_company(
         &f.0,
         Company {
@@ -531,6 +533,7 @@ fn damaged_or_unknown_entries_degrade_load_and_block_save_without_rewriting() {
     .unwrap_err();
     assert!(error.to_string().contains("Unreadable synced state"));
     assert_eq!(file_tree(&f.0), before_tree);
+    assert_eq!(fs::read(&path).unwrap(), before_bytes);
 }
 
 #[test]
@@ -581,6 +584,204 @@ fn concurrent_merge_survives_a_later_unrelated_save_in_either_order() {
                 .any(|alias| alias == "Northwind")
         );
         assert!(loaded.catalog.records.contains_key(&other_id));
+    }
+}
+
+#[test]
+fn concurrent_merge_and_new_link_resolve_to_target_and_survive_another_save() {
+    let base = Fixture::new();
+    let north = base.company("Northwind");
+    let lumen = base.company("Lumen");
+    let a = Fixture::new();
+    let b = Fixture::new();
+    copy_company_state(&base.0, &a.0);
+    copy_company_state(&base.0, &b.0);
+
+    Companies::merge(&a.0, &north.id, &lumen.id).unwrap();
+    Companies::link(
+        &b.0,
+        "Aster Vale",
+        LinkIntent::Assign(north.id.clone()),
+        Some("aster@example.test".into()),
+    )
+    .unwrap();
+
+    for (first, second) in [(&a, &b), (&b, &a)] {
+        let merged = merged_company_root(first, second);
+        let loaded = Companies::load(&merged.0).unwrap();
+        assert!(!loaded.degraded);
+        assert_eq!(
+            loaded.catalog.people["aster vale"].company_id.as_deref(),
+            Some(lumen.id.as_str())
+        );
+        assert_eq!(
+            loaded.catalog.people["aster vale"].email.as_deref(),
+            Some("aster@example.test")
+        );
+        Companies::save_company(
+            &merged.0,
+            Company {
+                name: "Solstice".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let reloaded = Companies::load(&merged.0).unwrap();
+        assert_eq!(
+            reloaded.catalog.people["aster vale"].company_id.as_deref(),
+            Some(lumen.id.as_str())
+        );
+        assert_eq!(
+            reloaded.catalog.people["aster vale"].email.as_deref(),
+            Some("aster@example.test")
+        );
+    }
+}
+
+#[test]
+fn merge_chain_follows_to_live_company() {
+    let f = Fixture::new();
+    let a = f.company("Alpha");
+    let b = f.company("Beta");
+    let c = f.company("Gamma");
+    Companies::merge(&f.0, &a.id, &b.id).unwrap();
+    Companies::merge(&f.0, &b.id, &c.id).unwrap();
+    let next_at = sync_state::settle_versions(&f.0, STORE)
+        .unwrap()
+        .values()
+        .filter_map(|v| serde_json::from_str::<serde_json::Value>(v).ok())
+        .filter_map(|v| v.get(0).and_then(serde_json::Value::as_u64))
+        .max()
+        .unwrap_or(0)
+        + 1;
+    write_company_journal(
+        &f.0,
+        vec![TestChange {
+            key: vec!["links".into(), "aster vale".into()],
+            at: next_at,
+            value: Some(serde_json::json!({
+                "company_id": a.id,
+                "email": "aster@example.test"
+            })),
+        }],
+    );
+    let loaded = Companies::load(&f.0).unwrap();
+    assert!(!loaded.degraded);
+    assert_eq!(
+        loaded.catalog.people["aster vale"].company_id.as_deref(),
+        Some(c.id.as_str())
+    );
+}
+
+#[test]
+fn merge_cycle_stops_without_hanging() {
+    let f = Fixture::new();
+    write_company_journal(
+        &f.0,
+        vec![
+            TestChange {
+                key: vec!["merges".into(), "alpha".into()],
+                at: 1,
+                value: Some(serde_json::json!("beta")),
+            },
+            TestChange {
+                key: vec!["merges".into(), "beta".into()],
+                at: 1,
+                value: Some(serde_json::json!("alpha")),
+            },
+            TestChange {
+                key: vec!["links".into(), "aster vale".into()],
+                at: 1,
+                value: Some(serde_json::json!({
+                    "company_id": "alpha",
+                    "email": "aster@example.test"
+                })),
+            },
+        ],
+    );
+    let loaded = Companies::load(&f.0).unwrap();
+    assert!(!loaded.degraded);
+    assert_eq!(
+        loaded.catalog.people["aster vale"].company_id.as_deref(),
+        Some("alpha")
+    );
+}
+
+#[test]
+fn merge_then_undo_keeps_people_on_restored_company() {
+    let f = Fixture::new();
+    let north = f.company("Northwind");
+    let lumen = f.company("Lumen");
+    Companies::link(
+        &f.0,
+        "Aster Vale",
+        LinkIntent::Assign(north.id.clone()),
+        Some("aster@example.test".into()),
+    )
+    .unwrap();
+    Companies::merge(&f.0, &north.id, &lumen.id).unwrap();
+    let merged = Companies::load(&f.0).unwrap();
+    assert_eq!(
+        merged.catalog.people["aster vale"].company_id.as_deref(),
+        Some(lumen.id.as_str())
+    );
+    Companies::undo(&f.0).unwrap();
+    let undone = Companies::load(&f.0).unwrap();
+    assert!(undone.catalog.records.contains_key(&north.id));
+    assert_eq!(
+        undone.catalog.people["aster vale"].company_id.as_deref(),
+        Some(north.id.as_str())
+    );
+}
+
+#[test]
+fn removing_a_catalog_only_company_beats_an_older_per_item_edit() {
+    let base = Fixture::new();
+    let north = Company {
+        id: "northwind".into(),
+        name: "Northwind".into(),
+        ..Default::default()
+    };
+    let lumen = Company {
+        id: "lumen".into(),
+        name: "Lumen".into(),
+        ..Default::default()
+    };
+    let mut catalog = Catalog::default();
+    catalog.records.insert(north.id.clone(), north.clone());
+    catalog.records.insert(lumen.id.clone(), lumen.clone());
+    write_company_journal(
+        &base.0,
+        vec![TestChange {
+            key: vec!["catalog".into()],
+            at: 1,
+            value: Some(serde_json::to_value(&catalog).unwrap()),
+        }],
+    );
+
+    let a = Fixture::new();
+    let b = Fixture::new();
+    copy_company_state(&base.0, &a.0);
+    copy_company_state(&base.0, &b.0);
+    assert!(
+        !sync_state::settle_versions(&a.0, STORE)
+            .unwrap()
+            .contains_key(&vec!["companies".to_string(), north.id.clone()])
+    );
+
+    let mut edited = north.clone();
+    edited.notes = Some("Edited offline".into());
+    Companies::save_company(&b.0, edited).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    Companies::merge(&a.0, &north.id, &lumen.id).unwrap();
+
+    for (first, second) in [(&a, &b), (&b, &a)] {
+        let merged = merged_company_root(first, second);
+        let loaded = Companies::load(&merged.0).unwrap();
+        assert!(!loaded.degraded);
+        assert_eq!(loaded.companies.get(&north.id), Some(&None));
+        assert!(!loaded.catalog.records.contains_key(&north.id));
+        assert!(loaded.catalog.records.contains_key(&lumen.id));
     }
 }
 
