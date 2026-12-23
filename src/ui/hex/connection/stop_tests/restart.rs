@@ -80,6 +80,182 @@ fn assert_recording(state: &State, id: &str) {
     assert_eq!(saved(id).phase, parts::Phase::Recording);
 }
 
+fn now_ms() -> i64 {
+    i64::try_from(
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap()
+}
+
+fn expired_start_ms() -> i64 {
+    now_ms() - crate::ui::live::START_WAIT.as_millis() as i64 - 5_000
+}
+
+fn paused_meeting(id: &str, at: i64) -> parts::Meeting {
+    manifest(id, at, "complete");
+    let mut meeting = parts::Meeting::begin(&core::state_dir(), id, at).unwrap();
+    meeting.pause(&core::state_dir()).unwrap();
+    meeting
+}
+
+struct NativeStatusStub {
+    status: Option<sidenote_recorder::RecorderStatus>,
+    paused: bool,
+}
+
+impl sidenote_recorder::RecorderBackend for NativeStatusStub {
+    fn kind(&self) -> sidenote_recorder::BackendKind {
+        sidenote_recorder::BackendKind::Native
+    }
+
+    fn availability(&self) -> sidenote_recorder::Availability {
+        sidenote_recorder::Availability::Ready
+    }
+
+    fn start(
+        &self,
+        _request: &sidenote_recorder::StartRequest,
+    ) -> Result<sidenote_recorder::RecordingId, sidenote_recorder::RecorderError> {
+        Err(sidenote_recorder::RecorderError::Busy)
+    }
+
+    fn stop(
+        &self,
+        _id: &sidenote_recorder::RecordingId,
+    ) -> Result<sidenote_recorder::StopReport, sidenote_recorder::RecorderError> {
+        Err(sidenote_recorder::RecorderError::NotRecording)
+    }
+
+    fn is_paused(&self, _id: &sidenote_recorder::RecordingId) -> bool {
+        self.paused
+    }
+
+    fn status(
+        &self,
+    ) -> Result<sidenote_recorder::RecorderStatus, sidenote_recorder::RecorderError> {
+        self.status.clone().ok_or_else(|| {
+            sidenote_recorder::RecorderError::Other("native status unavailable".into())
+        })
+    }
+
+    fn levels(
+        &self,
+    ) -> Result<Option<sidenote_recorder::Levels>, sidenote_recorder::RecorderError> {
+        Ok(None)
+    }
+}
+
+fn native_test_id() -> sidenote_recorder::RecordingId {
+    sidenote_recorder::RecordingId::new("1765262400000-7").unwrap()
+}
+
+fn native_status(
+    state: &mut State,
+    status: Option<sidenote_recorder::RecorderStatus>,
+    paused: bool,
+) {
+    state.hex.native_recorder = Some(std::sync::Arc::new(NativeStatusStub { status, paused }));
+    state.hex.native_live = None;
+}
+
+fn native_idle(state: &mut State) {
+    native_status(state, Some(sidenote_recorder::RecorderStatus::Idle), false);
+}
+
+fn apply_status_without_recovery_trigger(state: &mut State, sample: StatusSample) {
+    state.hex.pending_recovery_in_flight = true;
+    state.hex_apply(Msg::ObservedStatus(sample));
+    state.hex.pending_recovery_in_flight = false;
+}
+
+fn hex_not_running(state: &mut State) {
+    apply_status_without_recovery_trigger(state, sample_status(|| Err(HexError::HexNotRunning)));
+}
+
+fn finish_interrupted_start_recovery(state: &mut State) {
+    assert!(
+        state.hex.pending_recovery_in_flight,
+        "an expired restored start did not begin recovery"
+    );
+    finish_part_recovery(state);
+}
+
+fn finish_interrupted_start_recovery_through_tick(state: &mut State) {
+    state.hex_connection_tick(&mut Tx::default());
+    finish_interrupted_start_recovery(state);
+}
+
+fn clear_hex_status(state: &mut State) {
+    state.hex.status = None;
+    state.hex.last_status_request = None;
+    state.hex.connection = Default::default();
+}
+
+fn shown_pending_start(state: &mut State, since: i64) -> parts::Meeting {
+    let pending = parts::Meeting::pending(&core::state_dir(), since).unwrap();
+    state.parts_sync();
+    assert_eq!(
+        state.live.as_ref().unwrap().session.as_ref().unwrap().id,
+        pending.id
+    );
+    pending
+}
+
+fn hidden_pending_start(state: &mut State, since: i64) -> parts::Meeting {
+    let paused = paused_meeting(ACTIVE, START);
+    let pending = parts::Meeting::pending(&core::state_dir(), since).unwrap();
+    state.parts_sync();
+    assert_eq!(
+        state.live.as_ref().unwrap().session.as_ref().unwrap().id,
+        paused.id
+    );
+    assert!(
+        state
+            .hex
+            .restored_pending_starts
+            .iter()
+            .any(|(id, _)| id == &pending.id)
+    );
+    pending
+}
+
+fn hex_failed(state: &mut State) {
+    apply_status_without_recovery_trigger(
+        state,
+        sample_status(|| {
+            Err(HexError::Failed {
+                code: None,
+                stderr_summary: "synthetic status failure",
+            })
+        }),
+    );
+}
+
+fn hex_timeout(state: &mut State) {
+    apply_status_without_recovery_trigger(state, sample_status(|| Err(HexError::Timeout)));
+}
+
+fn scheduled_wakes(tx: &Tx) -> Vec<f64> {
+    let debug = format!("{tx:?}");
+    let (_, after) = debug.split_once("wakes: [").expect("Tx debug wake list");
+    let list = after.split_once(']').unwrap().0;
+    if list.is_empty() {
+        return Vec::new();
+    }
+    list.split(", ")
+        .map(|wake| {
+            if let Some(ms) = wake.strip_suffix("ms") {
+                ms.parse::<f64>().unwrap() / 1_000.0
+            } else {
+                wake.strip_suffix("s").unwrap().parse().unwrap()
+            }
+        })
+        .collect()
+}
+
 macro_rules! restart_test {
     ($name:ident, $body:block) => {
         #[test]
@@ -90,6 +266,507 @@ macro_rules! restart_test {
         }
     };
 }
+
+restart_test!(tick_n1_hex_not_running_clears_shown_start, {
+    let (_api, mut state) = restart_fixture();
+    let root = core::state_dir();
+    let since = expired_start_ms();
+    let pending = parts::Meeting::pending(&root, since).unwrap();
+    let folder = parts::inputs(&root).join(&pending.id);
+    fs::write(folder.join("notes.md"), "typed draft").unwrap();
+    state.parts_sync();
+    assert_eq!(
+        state.live.as_ref().unwrap().session.as_ref().unwrap().id,
+        pending.id
+    );
+
+    assert!(state.hex.native_recorder.is_none());
+    assert!(state.hex.native_live.is_none());
+    hex_not_running(&mut state);
+    finish_interrupted_start_recovery_through_tick(&mut state);
+
+    let retired = saved(&pending.id);
+    assert_eq!(retired.pending_start_ms, None);
+    assert_eq!(retired.phase, parts::Phase::Ended);
+    assert_eq!(
+        fs::read_to_string(folder.join("notes.md")).unwrap(),
+        "typed draft"
+    );
+    assert!(!state.pending_recording_start());
+});
+
+restart_test!(tick_n1_hex_not_running_clears_hidden_start, {
+    let (_api, mut state) = restart_fixture();
+    let root = core::state_dir();
+    let paused = paused_meeting(ACTIVE, START);
+    let abandoned = parts::Meeting::pending(&root, expired_start_ms()).unwrap();
+    state.parts_sync();
+    assert_eq!(
+        state.live.as_ref().unwrap().session.as_ref().unwrap().id,
+        paused.id
+    );
+    assert!(
+        state
+            .hex
+            .restored_pending_starts
+            .iter()
+            .any(|(id, _)| id == &abandoned.id)
+    );
+
+    native_idle(&mut state);
+    hex_not_running(&mut state);
+    finish_interrupted_start_recovery_through_tick(&mut state);
+
+    assert!(parts::read(&root, &abandoned.id).unwrap().is_none());
+    assert_eq!(saved(&paused.id).phase, parts::Phase::Paused);
+    assert!(!state.pending_recording_start());
+});
+
+restart_test!(hex_not_running_retires_a_shown_interrupted_resume, {
+    let (_api, mut state) = restart_fixture();
+    let root = core::state_dir();
+    let since = expired_start_ms();
+    let mut resume = paused_meeting(ACTIVE, START);
+    resume.pending_start_ms = Some(since);
+    resume.save(&root).unwrap();
+    state.parts_sync();
+    assert_eq!(
+        state
+            .live
+            .as_ref()
+            .unwrap()
+            .session
+            .as_ref()
+            .unwrap()
+            .pending_start_ms,
+        Some(since)
+    );
+
+    native_idle(&mut state);
+    hex_not_running(&mut state);
+    finish_interrupted_start_recovery_through_tick(&mut state);
+
+    let retired = saved(&resume.id);
+    assert_eq!(retired.pending_start_ms, None);
+    assert_eq!(retired.phase, parts::Phase::Paused);
+    let live = state.live.as_ref().unwrap();
+    assert_eq!(live.phase, Phase::Paused);
+    assert!(!state.pending_recording_start());
+});
+
+restart_test!(hex_not_running_retires_an_unshown_interrupted_resume, {
+    let (_api, mut state) = restart_fixture();
+    let root = core::state_dir();
+    let since = expired_start_ms();
+    let mut older = paused_meeting("10000-2", 10_000);
+    older.pending_start_ms = Some(since);
+    older.save(&root).unwrap();
+    let mut newer = paused_meeting("60000-3", 60_000);
+    newer.pending_start_ms = Some(since + 1_000);
+    newer.save(&root).unwrap();
+    state.parts_sync();
+    assert_eq!(
+        state.live.as_ref().unwrap().session.as_ref().unwrap().id,
+        newer.id
+    );
+    assert!(
+        state
+            .hex
+            .restored_pending_starts
+            .iter()
+            .any(|(id, _)| id == &older.id)
+    );
+
+    native_idle(&mut state);
+    hex_not_running(&mut state);
+    finish_interrupted_start_recovery_through_tick(&mut state);
+
+    assert_eq!(saved(&older.id).pending_start_ms, None);
+    assert_eq!(saved(&older.id).phase, parts::Phase::Paused);
+    assert_eq!(saved(&newer.id).pending_start_ms, None);
+    assert!(!state.pending_recording_start());
+});
+
+restart_test!(tick_n5_saved_recording_is_adopted_without_hex_status, {
+    let (_api, mut state) = restart_fixture();
+    let root = core::state_dir();
+    let since = expired_start_ms();
+    let pending = parts::Meeting::pending(&root, since).unwrap();
+    let folder = parts::inputs(&root).join(&pending.id);
+    fs::write(folder.join("notes.md"), "typed draft").unwrap();
+    let part_at = since + 500;
+    let part = format!("{part_at}-2");
+    manifest(&part, part_at, "complete");
+    state.parts_sync();
+    assert_eq!(
+        state.live.as_ref().unwrap().session.as_ref().unwrap().id,
+        pending.id
+    );
+
+    clear_hex_status(&mut state);
+    finish_interrupted_start_recovery_through_tick(&mut state);
+
+    let adopted = saved(&pending.id);
+    assert_eq!(adopted.pending_start_ms, None);
+    assert_eq!(adopted.parts.len(), 1);
+    assert_eq!(adopted.parts[0].id, part);
+    assert_eq!(
+        fs::read_to_string(folder.join("notes.md")).unwrap(),
+        "typed draft"
+    );
+});
+
+restart_test!(ambiguous_scan_does_not_retire_an_interrupted_start, {
+    let (_api, mut state) = restart_fixture();
+    let root = core::state_dir();
+    let since = expired_start_ms();
+    let pending = parts::Meeting::pending(&root, since).unwrap();
+    for offset in [500, 1_000] {
+        let at = since + offset;
+        manifest(&format!("{at}-2"), at, "complete");
+    }
+    state.parts_sync();
+
+    native_idle(&mut state);
+    hex_not_running(&mut state);
+    finish_interrupted_start_recovery_through_tick(&mut state);
+
+    assert_eq!(saved(&pending.id).pending_start_ms, Some(since));
+});
+
+restart_test!(tick_n1_no_status_clears_shown_start, {
+    let (_api, mut state) = restart_fixture();
+    let since = expired_start_ms();
+    let pending = shown_pending_start(&mut state, since);
+    clear_hex_status(&mut state);
+    finish_interrupted_start_recovery_through_tick(&mut state);
+    assert!(
+        parts::read(&core::state_dir(), &pending.id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(!state.pending_recording_start());
+    assert!(
+        !state
+            .hex
+            .restored_pending_starts
+            .contains(&(pending.id.clone(), since))
+    );
+});
+
+restart_test!(tick_n1_no_status_clears_hidden_start, {
+    let (_api, mut state) = restart_fixture();
+    let pending = hidden_pending_start(&mut state, expired_start_ms());
+    clear_hex_status(&mut state);
+    finish_interrupted_start_recovery_through_tick(&mut state);
+    assert!(
+        parts::read(&core::state_dir(), &pending.id)
+            .unwrap()
+            .is_none()
+    );
+});
+
+restart_test!(tick_n1_timeout_clears_shown_start, {
+    let (_api, mut state) = restart_fixture();
+    let since = expired_start_ms();
+    let pending = shown_pending_start(&mut state, since);
+    hex_timeout(&mut state);
+    finish_interrupted_start_recovery_through_tick(&mut state);
+    assert!(
+        parts::read(&core::state_dir(), &pending.id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(!state.pending_recording_start());
+    assert!(
+        !state
+            .hex
+            .restored_pending_starts
+            .contains(&(pending.id.clone(), since))
+    );
+});
+
+restart_test!(tick_n1_timeout_clears_hidden_start, {
+    let (_api, mut state) = restart_fixture();
+    let pending = hidden_pending_start(&mut state, expired_start_ms());
+    hex_timeout(&mut state);
+    finish_interrupted_start_recovery_through_tick(&mut state);
+    assert!(
+        parts::read(&core::state_dir(), &pending.id)
+            .unwrap()
+            .is_none()
+    );
+});
+
+restart_test!(tick_n1_failed_clears_shown_start, {
+    let (_api, mut state) = restart_fixture();
+    let since = expired_start_ms();
+    let pending = shown_pending_start(&mut state, since);
+    hex_failed(&mut state);
+    finish_interrupted_start_recovery_through_tick(&mut state);
+    assert!(
+        parts::read(&core::state_dir(), &pending.id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(!state.pending_recording_start());
+    assert!(
+        !state
+            .hex
+            .restored_pending_starts
+            .contains(&(pending.id.clone(), since))
+    );
+});
+
+restart_test!(tick_n1_failed_clears_hidden_start, {
+    let (_api, mut state) = restart_fixture();
+    let pending = hidden_pending_start(&mut state, expired_start_ms());
+    hex_failed(&mut state);
+    finish_interrupted_start_recovery_through_tick(&mut state);
+    assert!(
+        parts::read(&core::state_dir(), &pending.id)
+            .unwrap()
+            .is_none()
+    );
+});
+
+restart_test!(tick_n2_young_start_waits_for_one_wake, {
+    let (_api, mut state) = restart_fixture();
+    let wait = crate::ui::live::START_WAIT.as_millis() as i64;
+    let since = now_ms() - wait + 10_000;
+    let _pending = hidden_pending_start(&mut state, since);
+    clear_hex_status(&mut state);
+    let mut tx = Tx::default();
+    state.hex_connection_tick(&mut tx);
+    assert!(
+        !state.hex.pending_recovery_in_flight,
+        "a young restored start began recovery before START_WAIT"
+    );
+    let wakes = scheduled_wakes(&tx);
+    assert_eq!(
+        wakes.len(),
+        1,
+        "a young restored start did not schedule exactly one wake"
+    );
+    assert!(
+        wakes[0] > 0.0 && wakes[0] <= 10.0,
+        "the young-start wake was {:?}, not the time left",
+        wakes[0]
+    );
+});
+
+restart_test!(tick_n3_ambiguous_scan_retries_once_after_thirty_seconds, {
+    let (_api, mut state) = restart_fixture();
+    let since = expired_start_ms();
+    let pending = shown_pending_start(&mut state, since);
+    for offset in [500, 1_000] {
+        let at = since + offset;
+        manifest(&format!("{at}-2"), at, "complete");
+    }
+    clear_hex_status(&mut state);
+    finish_interrupted_start_recovery_through_tick(&mut state);
+    assert_eq!(saved(&pending.id).pending_start_ms, Some(since));
+
+    clear_hex_status(&mut state);
+    let mut tx = Tx::default();
+    state.hex_connection_tick(&mut tx);
+    assert!(
+        !state.hex.pending_recovery_in_flight,
+        "an ambiguous restored start retried before thirty seconds"
+    );
+    let wakes = scheduled_wakes(&tx);
+    assert_eq!(
+        wakes.len(),
+        1,
+        "the ambiguous-scan retry did not schedule exactly one wake"
+    );
+    assert!(
+        wakes[0] > 29.0,
+        "the ambiguous-scan retry wake was {:?}, not about thirty seconds",
+        wakes[0]
+    );
+
+    state.hex.restored_start_retry_at = Some(Instant::now());
+    state.hex_connection_tick(&mut Tx::default());
+    finish_interrupted_start_recovery(&mut state);
+    assert_eq!(saved(&pending.id).pending_start_ms, Some(since));
+});
+
+restart_test!(stale_shown_start_key_is_dropped_without_retiring, {
+    let (_api, mut state) = restart_fixture();
+    let root = core::state_dir();
+    let since = expired_start_ms();
+    let pending = shown_pending_start(&mut state, since);
+    let key = (pending.id.clone(), since);
+
+    let mut cleared = saved(&pending.id);
+    cleared.pending_start_ms = None;
+    cleared.save(&root).unwrap();
+    state
+        .live
+        .as_mut()
+        .unwrap()
+        .session
+        .as_mut()
+        .unwrap()
+        .pending_start_ms = None;
+    state.parts_sync();
+    assert!(state.hex.restored_pending_starts.contains(&key));
+
+    clear_hex_status(&mut state);
+    finish_interrupted_start_recovery_through_tick(&mut state);
+
+    assert!(!state.hex.restored_pending_starts.contains(&key));
+    let unchanged = saved(&pending.id);
+    assert_eq!(unchanged.pending_start_ms, None);
+    assert!(unchanged.parts.is_empty());
+    assert_eq!(unchanged.phase, parts::Phase::Paused);
+    assert_eq!(
+        state.live.as_ref().unwrap().session.as_ref().unwrap().id,
+        pending.id
+    );
+    clear_hex_status(&mut state);
+    let mut tx = Tx::default();
+    state.hex_connection_tick(&mut tx);
+    assert!(
+        scheduled_wakes(&tx).is_empty(),
+        "a dropped stale start key still scheduled a wake"
+    );
+});
+
+restart_test!(
+    tick_n4_hex_live_recording_blocks_interrupted_start_recovery,
+    {
+        let (api, mut state) = restart_fixture();
+        let since = expired_start_ms();
+        let pending = shown_pending_start(&mut state, since);
+        state.hex.pending_recovery_in_flight = true;
+        status(&api, &mut state, "recording", Some("999-9"), START);
+        state.hex.pending_recovery_in_flight = false;
+
+        state.hex_connection_tick(&mut Tx::default());
+
+        assert!(
+            !state.hex.pending_recovery_in_flight,
+            "recovery started while Hex positively reported a live recording"
+        );
+        assert_eq!(saved(&pending.id).pending_start_ms, Some(since));
+    }
+);
+
+restart_test!(
+    tick_n4_hex_live_recording_blocks_hidden_interrupted_start,
+    {
+        let (api, mut state) = restart_fixture();
+        let since = expired_start_ms();
+        let pending = hidden_pending_start(&mut state, since);
+        let key = (pending.id.clone(), since);
+        state.hex.pending_recovery_in_flight = true;
+        status(&api, &mut state, "recording", Some("999-9"), START);
+        state.hex.pending_recovery_in_flight = false;
+
+        state.hex_connection_tick(&mut Tx::default());
+
+        assert!(
+            !state.hex.pending_recovery_in_flight,
+            "hidden-start recovery started while Hex positively reported a live recording"
+        );
+        assert_eq!(saved(&pending.id).pending_start_ms, Some(since));
+        assert!(state.hex.restored_pending_starts.contains(&key));
+    }
+);
+
+restart_test!(busy_native_recorder_does_not_retire_an_interrupted_start, {
+    let (_api, mut state) = restart_fixture();
+    let root = core::state_dir();
+    let since = expired_start_ms();
+    let pending = parts::Meeting::pending(&root, since).unwrap();
+    state.parts_sync();
+    let cases = [
+        (
+            sidenote_recorder::RecorderStatus::Starting(native_test_id()),
+            false,
+            "starting",
+        ),
+        (
+            sidenote_recorder::RecorderStatus::Recording {
+                id: native_test_id(),
+                started_at_ms: 1_765_262_400_000,
+            },
+            false,
+            "recording",
+        ),
+        (
+            sidenote_recorder::RecorderStatus::Recording {
+                id: native_test_id(),
+                started_at_ms: 1_765_262_400_000,
+            },
+            true,
+            "paused",
+        ),
+        (
+            sidenote_recorder::RecorderStatus::Finishing(native_test_id()),
+            false,
+            "finishing",
+        ),
+    ];
+    for (live, paused, name) in cases {
+        native_status(&mut state, Some(live), paused);
+        state.hex_connection_tick(&mut Tx::default());
+        assert!(
+            !state.hex.pending_recovery_in_flight,
+            "recovery started while the built-in recorder was {name}"
+        );
+        assert_eq!(saved(&pending.id).pending_start_ms, Some(since));
+    }
+});
+
+restart_test!(
+    unreadable_native_status_does_not_retire_an_interrupted_start,
+    {
+        let (_api, mut state) = restart_fixture();
+        let root = core::state_dir();
+        let since = expired_start_ms();
+        let pending = parts::Meeting::pending(&root, since).unwrap();
+        state.parts_sync();
+
+        native_status(&mut state, None, false);
+        state.hex_connection_tick(&mut Tx::default());
+
+        assert!(!state.hex.pending_recovery_in_flight);
+        assert_eq!(saved(&pending.id).pending_start_ms, Some(since));
+    }
+);
+
+restart_test!(
+    start_waiting_for_its_reply_does_not_retire_an_interrupted_start,
+    {
+        let (_api, mut state) = restart_fixture();
+        let root = core::state_dir();
+        let since = expired_start_ms();
+        let pending = parts::Meeting::pending(&root, since).unwrap();
+        state.parts_sync();
+
+        native_idle(&mut state);
+        state.hex.start_observation = Some(StartObservation {
+            requested_at: Instant::now(),
+            recording_seen: false,
+            resolved: None,
+        });
+        state.hex.start_command = Some(StartCommand {
+            sequence: 1,
+            action: None,
+            recording: None,
+            meeting: None,
+            retired: false,
+        });
+        state.hex.record_busy = true;
+        state.hex_connection_tick(&mut Tx::default());
+
+        assert!(!state.hex.pending_recovery_in_flight);
+        assert_eq!(saved(&pending.id).pending_start_ms, Some(since));
+    }
+);
 
 restart_test!(different_start_cannot_revive_a_stale_part, {
     let (api, mut state) = restart_fixture();

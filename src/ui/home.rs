@@ -1,10 +1,11 @@
+use super::kit::tokens::{Radius, Space};
 use super::{
     State, ask, cards, icons, roles,
     tasks::View,
     theme::Palette,
     widgets::{home_page_shell, home_screen_header, link, notice_bar, state::empty_state},
 };
-use chrono::{DateTime, Datelike, Local, NaiveDate, Timelike};
+use chrono::{DateTime, Datelike, Local, NaiveDate, Timelike, Utc};
 use rune::{Color, El, col, el, row, text};
 use rune_kit::Kit;
 #[cfg(test)]
@@ -12,6 +13,8 @@ use sidenote::core::Teams;
 use sidenote::core::{
     Meeting, TaskItem, TaskStatus, UNSORTED,
     home_rows::{self, BRIEF_ROWS, BriefItem},
+    is_cleared,
+    memory::{MemoryRecord, PendingProposal, ProposalOp, ProposalStatus, RecordStatus, RecordType},
     people,
 };
 use std::collections::HashSet;
@@ -215,8 +218,13 @@ const TASK_TITLE: roles::Role = roles::Role {
 const OVERVIEW_GAP: f32 = 16.0;
 const HOME_RIGHT_COL: f32 = 320.0;
 const HOME_COL_GAP: f32 = 56.0;
+const RIGHT_SECTION_GAP: f32 = 26.0;
+const RIGHT_ROW_H: f32 = 36.0;
+const RIGHT_ROW_GAP: f32 = 10.0;
+const RIGHT_ROW_PAD_X: f32 = 10.0;
+const RIGHT_SECTION_CAP: usize = 3;
 // Home is an overview: the rest of each list sits behind a row that opens Tasks.
-const NEEDS_CAP: usize = 5;
+const NEEDS_CAP: usize = 4;
 const WAITING_CAP: usize = 3;
 
 fn today_meeting_counts(meetings: &[Meeting], now: DateTime<Local>) -> (usize, usize) {
@@ -409,6 +417,131 @@ fn open_tasks(s: &mut State) {
     s.nav_done();
 }
 
+fn open_memory_at(s: &mut State, tab: super::memory::Tab, id: Option<&str>) {
+    s.open_memory();
+    if s.config.features.memory {
+        s.show_memory_unfiltered(tab);
+        if let Some(id) = id {
+            let _ = s.try_open_memory_detail(id, false);
+        }
+    }
+    s.nav_done();
+}
+
+fn open_memory_to_close(s: &mut State) {
+    open_memory_at(s, super::memory::Tab::Review, None);
+}
+
+enum NeedsItem<'a> {
+    Task(&'a TaskItem),
+    Memory(&'a PendingProposal),
+}
+
+fn needs_items<'a>(
+    needs: &[&'a TaskItem],
+    proposals: &'a [PendingProposal],
+    today: NaiveDate,
+) -> (Vec<NeedsItem<'a>>, usize, usize) {
+    let split = needs
+        .iter()
+        .position(|task| !task.is_overdue(today) && task.due_date != Some(today))
+        .unwrap_or(needs.len());
+    let (urgent, later) = needs.split_at(split);
+    let mut visible = Vec::with_capacity(NEEDS_CAP);
+    let mut shown_tasks = 0;
+    let mut shown_memory = 0;
+    for item in urgent
+        .iter()
+        .map(|task| NeedsItem::Task(task))
+        .chain(proposals.iter().map(NeedsItem::Memory))
+        .chain(later.iter().map(|task| NeedsItem::Task(task)))
+        .take(NEEDS_CAP)
+    {
+        match item {
+            NeedsItem::Task(_) => shown_tasks += 1,
+            NeedsItem::Memory(_) => shown_memory += 1,
+        }
+        visible.push(item);
+    }
+    (
+        visible,
+        needs.len() - shown_tasks,
+        proposals.len() - shown_memory,
+    )
+}
+
+fn memory_needs_row(pp: &PendingProposal, p: Palette) -> El {
+    let pr = &pp.proposal;
+    let question = home_rows::tidy(pp.revision_text().unwrap_or(&pr.text));
+    let what = pr
+        .project
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let accessible = match what {
+        Some(label) => format!("Open in Memory: {label}, {question}"),
+        None => format!("Open in Memory: {question}"),
+    };
+    let id = pr.id.clone();
+    let mut r = super::widgets::pressable(row())
+        .key(format!("home-needs-memory-{}", pr.id))
+        .label(accessible)
+        .focus_ring(1.0, 0.0, p.accent)
+        .w_full()
+        .min_h(RIGHT_ROW_H)
+        .radius(Radius::ROW)
+        .items_center()
+        .gap(9.0)
+        .child(icons::draw(&icons::MEMORY, 16.0, p.soft).a11y_hidden());
+    if let Some(label) = what {
+        r = r
+            .child(roles::SMALL.bold().line(label, p.ink).shrink())
+            .child(
+                roles::SMALL
+                    .line(question, p.soft)
+                    .grow(1.0)
+                    .min_w(Space::X0),
+            );
+    } else {
+        r = r.child(
+            roles::SMALL
+                .line(question, p.ink)
+                .grow(1.0)
+                .min_w(Space::X0),
+        );
+    }
+    r.on_press(move |s: &mut State| open_memory_at(s, super::memory::Tab::Review, Some(&id)))
+}
+
+fn needs_more_row(hidden_tasks: usize, hidden_memory: usize, p: Palette) -> Option<El> {
+    if hidden_tasks == 0 && hidden_memory == 0 {
+        return None;
+    }
+    let mut line = row().ml(21.0).items_center().flex_wrap();
+    if hidden_tasks > 0 {
+        let label = counted_phrase(hidden_tasks, "more task", "more tasks");
+        line = line.child(
+            link(label, p)
+                .key("home-needs-more")
+                .focus_ring(1.0, 0.0, p.accent)
+                .on_press(open_tasks),
+        );
+    }
+    if hidden_tasks > 0 && hidden_memory > 0 {
+        line = line.child(roles::META.wrap(",", p.faint));
+    }
+    if hidden_memory > 0 {
+        let label = format!("{hidden_memory} more to close");
+        line = line.child(
+            link(label, p)
+                .key("home-needs-more-memory")
+                .focus_ring(1.0, 0.0, p.accent)
+                .on_press(open_memory_to_close),
+        );
+    }
+    Some(line)
+}
+
 fn more_row(key: &str, hidden: usize, p: Palette) -> Option<El> {
     (hidden > 0).then(|| {
         // Lines up with the task titles: the 16px mark and 9px gap, less the link's own padding.
@@ -423,37 +556,48 @@ fn more_row(key: &str, hidden: usize, p: Palette) -> Option<El> {
 fn tasks_card(
     s: &State,
     needs: &[&TaskItem],
+    proposals: &[PendingProposal],
     waiting: &[&TaskItem],
     today: NaiveDate,
     p: Palette,
 ) -> El {
-    let open = link("Open Tasks", p)
-        .key("home-open-tasks")
-        .focus_ring(1.0, 0.0, p.accent)
-        .on_press(open_tasks);
+    let open = if s.config.features.tasks {
+        link("Open Tasks", p)
+            .key("home-open-tasks")
+            .focus_ring(1.0, 0.0, p.accent)
+            .on_press(open_tasks)
+    } else {
+        link("Open Memory", p)
+            .key("home-open-memory")
+            .focus_ring(1.0, 0.0, p.accent)
+            .on_press(open_memory_to_close)
+    };
     let projects = s.config.features.projects && s.areas.has_projects_snapshot();
     let owner = people::key(&s.tasks.teams.owner_name(your_name(s)));
-    let render = |task: &&TaskItem, waiting| {
+    let render_task = |task: &TaskItem, waiting| {
         let show_owner = waiting && !home_rows::owned_by_you(task, &owner, &s.tasks.teams);
         task_row(task, waiting, show_owner, projects, today, p)
     };
-    let empty = needs
+    let (visible, hidden_tasks, hidden_memory) = needs_items(needs, proposals, today);
+    let empty = visible
         .is_empty()
         .then(|| roles::SMALL.wrap("No tasks", p.soft));
-    let (needs, needs_hidden) = needs.split_at(needs.len().min(NEEDS_CAP));
     let (waiting, waiting_hidden) = waiting.split_at(waiting.len().min(WAITING_CAP));
     let waiting = (!waiting.is_empty()).then(|| {
         col()
             .key("home-waiting")
             .mt(4.0)
             .child(roles::META.bold().wrap("Waiting on others", p.faint))
-            .children(waiting.iter().map(|task| render(task, true)))
+            .children(waiting.iter().map(|task| render_task(task, true)))
             .children(more_row("home-waiting-more", waiting_hidden.len(), p))
     });
     let body = col()
         .children(empty)
-        .children(needs.iter().map(|task| render(task, false)))
-        .children(more_row("home-needs-more", needs_hidden.len(), p))
+        .children(visible.into_iter().map(|item| match item {
+            NeedsItem::Task(task) => render_task(task, false),
+            NeedsItem::Memory(pp) => memory_needs_row(pp, p),
+        }))
+        .children(needs_more_row(hidden_tasks, hidden_memory, p))
         .children(waiting);
     overview_card("home-needs-you", "Needs you", Some(open), p).child(body)
 }
@@ -468,64 +612,424 @@ fn project_status(s: &State) -> Option<&'static str> {
     }
 }
 
-fn active_projects(s: &State, p: Palette) -> Option<El> {
+fn right_section(
+    key: &str,
+    title: &str,
+    action_label: String,
+    action_key: &str,
+    on_action: impl Fn(&mut State) + 'static,
+    p: Palette,
+) -> El {
+    let action = link(action_label, p)
+        .key(action_key)
+        .focus_ring(1.0, 0.0, p.accent)
+        .on_press(on_action);
+    col().key(key).gap(Space::X2).child(
+        row()
+            .items_center()
+            .px(RIGHT_ROW_PAD_X)
+            .mb(4.0)
+            .gap(Space::X8)
+            .child(roles::NAV.bold().line(title, p.ink).grow(1.0))
+            .child(action),
+    )
+}
+
+struct RightRow {
+    key: String,
+    lead: Option<El>,
+    name: Option<String>,
+    detail: String,
+    detail_color: Color,
+    meta: Option<(String, Color)>,
+}
+
+fn right_row(spec: RightRow, on_press: impl Fn(&mut State) + 'static, p: Palette) -> El {
+    let mut r = super::widgets::pressable(row())
+        .key(spec.key)
+        .w_full()
+        .min_h(RIGHT_ROW_H)
+        .px(RIGHT_ROW_PAD_X)
+        .radius(Radius::ROW)
+        .gap(RIGHT_ROW_GAP)
+        .items_center();
+    if let Some(lead) = spec.lead {
+        r = r.child(lead);
+    }
+    if let Some(name) = spec.name {
+        r = r.child(roles::SMALL.bold().line(name, p.ink).shrink());
+    }
+    r = r.child(
+        roles::SMALL
+            .line(spec.detail, spec.detail_color)
+            .grow(1.0)
+            .min_w(Space::X0),
+    );
+    if let Some((label, color)) = spec.meta {
+        r = r.child(roles::META.line(label, color).shrink());
+    }
+    r.on_press(on_press)
+}
+
+fn task_in_right_column(
+    s: &State,
+    task: &TaskItem,
+    today: NaiveDate,
+    future: &HashSet<&str>,
+) -> bool {
+    s.config.features.tasks
+        && !task.done
+        && !is_cleared(task, s.tasks.cutoff)
+        && !future.contains(task.meeting_id.as_str())
+        && !task.title.trim().is_empty()
+        && task
+            .due_date
+            .is_some_and(|d| d <= today + chrono::Duration::days(6))
+}
+
+fn short_due_label(task: &TaskItem, today: NaiveDate) -> Option<(String, bool)> {
+    match task.due_date {
+        Some(date) if date < today => Some(("Late".into(), true)),
+        Some(date) if date == today => Some(("Today".into(), false)),
+        Some(date) if (date - today).num_days() <= 6 => {
+            Some((date.format("%a").to_string(), false))
+        }
+        Some(date) => Some((date.format("%-d %b").to_string(), false)),
+        None => task
+            .due
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(|v| (v.to_string(), false)),
+    }
+}
+
+fn parse_memory_instant(updated_at: &str) -> Option<DateTime<Utc>> {
+    let trimmed = updated_at.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    DateTime::parse_from_rfc3339(trimmed)
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc))
+}
+
+fn memory_record_date(updated_at: &str) -> Option<NaiveDate> {
+    if let Some(dt) = parse_memory_instant(updated_at) {
+        return Some(dt.with_timezone(&Local).date_naive());
+    }
+    updated_at
+        .trim()
+        .get(..10)
+        .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+}
+
+fn compare_memory_recency(a: &MemoryRecord, b: &MemoryRecord) -> std::cmp::Ordering {
+    parse_memory_instant(&a.updated_at)
+        .cmp(&parse_memory_instant(&b.updated_at))
+        .then_with(|| a.id.cmp(&b.id))
+}
+
+/// Picks a project's Home line in priority order: overdue task, active question,
+/// recent decision (yesterday/today), task due within 6 days, recent meeting (yesterday/today).
+fn project_update(
+    s: &State,
+    project_name: &str,
+    today: NaiveDate,
+    now: DateTime<Local>,
+    future: &HashSet<&str>,
+) -> Option<(u8, String)> {
+    let yesterday = today.pred_opt().unwrap_or(today);
+    if let Some(task) = s
+        .tasks
+        .all
+        .iter()
+        .filter(|t| {
+            t.is_overdue(today)
+                && task_in_right_column(s, t, today, future)
+                && t.project.eq_ignore_ascii_case(project_name)
+        })
+        .min_by_key(|t| t.due_date)
+    {
+        return Some((0, task.title.trim().to_string()));
+    }
+    if s.config.features.memory
+        && let Some(rec) = s
+            .memory
+            .records
+            .iter()
+            .filter(|r| {
+                r.status == RecordStatus::Active
+                    && r.record_type == RecordType::Question
+                    && r.project
+                        .as_deref()
+                        .is_some_and(|proj| proj.eq_ignore_ascii_case(project_name))
+                    && r.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+            })
+            .max_by(|a, b| compare_memory_recency(a, b))
+        && let Some(text) = rec.text.as_deref().map(str::trim).filter(|t| !t.is_empty())
+    {
+        return Some((1, text.to_string()));
+    }
+    if s.config.features.memory
+        && let Some(rec) = s
+            .memory
+            .records
+            .iter()
+            .filter(|r| {
+                r.status == RecordStatus::Active
+                    && r.record_type == RecordType::Decision
+                    && r.project
+                        .as_deref()
+                        .is_some_and(|proj| proj.eq_ignore_ascii_case(project_name))
+                    && r.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+                    && memory_record_date(&r.updated_at)
+                        .is_some_and(|d| d >= yesterday && d <= today)
+            })
+            .max_by(|a, b| compare_memory_recency(a, b))
+        && let Some(text) = rec.text.as_deref().map(str::trim).filter(|t| !t.is_empty())
+    {
+        return Some((2, text.to_string()));
+    }
+    if let Some(task) = s
+        .tasks
+        .all
+        .iter()
+        .filter(|t| {
+            task_in_right_column(s, t, today, future)
+                && t.project.eq_ignore_ascii_case(project_name)
+        })
+        .min_by_key(|t| t.due_date)
+    {
+        return Some((3, task.title.trim().to_string()));
+    }
+    if let Some(meeting) = s
+        .meetings
+        .iter()
+        .filter(|m| {
+            m.started
+                .is_some_and(|at| at <= now && at.date_naive() >= yesterday)
+                && !m.title.trim().is_empty()
+                && s.nav
+                    .meeting_project
+                    .get(&m.id)
+                    .is_some_and(|proj| proj.eq_ignore_ascii_case(project_name))
+        })
+        .max_by_key(|m| m.started)
+    {
+        return Some((4, meeting.title.trim().to_string()));
+    }
+    None
+}
+
+fn active_projects(
+    s: &State,
+    today: NaiveDate,
+    now: DateTime<Local>,
+    future: &HashSet<&str>,
+    p: Palette,
+) -> Option<El> {
     use super::projects_page::{project_dot_color, project_entries};
     if !s.config.features.projects {
         return None;
     }
-    let mut body = col().gap(roles::SECTION_GAP);
     if let Some(status) = project_status(s) {
-        body = body.child(roles::SMALL.wrap(status, p.faint));
-    } else {
-        let mut entries = project_entries(s)
-            .into_iter()
-            .filter(|e| e.active)
-            .take(3)
-            .peekable();
-        entries.peek()?;
-        for e in entries {
-            let id = e.id;
-            let dot = project_dot_color(e.color_token.as_deref(), true, p);
-            let meta = row()
-                .child(roles::META.line(
-                    format!("{} meetings · {} open", e.meetings, e.open_tasks),
-                    p.soft,
-                ))
-                .children(
-                    (e.overdue_tasks > 0)
-                        .then(|| roles::META.line(format!(" · {} late", e.overdue_tasks), p.warn)),
-                );
-            body = body.child(
-                super::widgets::pressable(row())
-                    .key(format!("home-project-{id}"))
-                    .gap(8.0)
-                    .child(super::widgets::dot(6.0, dot).mt(7.0))
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .child(roles::SMALL.medium().line(e.name, p.ink))
-                            .child(meta),
-                    )
-                    .on_press(move |s: &mut State| s.open_project_detail(Some(id.clone()))),
-            );
-        }
+        return Some(
+            right_section(
+                "home-active-projects",
+                "Projects",
+                "All".into(),
+                "home-all-projects",
+                State::open_projects,
+                p,
+            )
+            .child(roles::SMALL.wrap(status, p.faint).px(RIGHT_ROW_PAD_X)),
+        );
     }
-    let action = link("All projects", p)
-        .key("home-all-projects")
-        .on_press(State::open_projects);
-    Some(overview_card("home-active-projects", "Active projects", Some(action), p).child(body))
+    let all_entries = project_entries(s);
+    let total = all_entries.len();
+    let mut rows: Vec<_> = all_entries
+        .into_iter()
+        .filter(|e| e.active)
+        .filter_map(|e| {
+            let (priority, detail) = project_update(s, &e.name, today, now, future)?;
+            Some((e, priority, detail))
+        })
+        .collect();
+    if rows.is_empty() {
+        return None;
+    }
+    rows.sort_by_key(|(_, priority, _)| *priority);
+    rows.truncate(RIGHT_SECTION_CAP);
+    let mut section = right_section(
+        "home-active-projects",
+        "Projects",
+        format!("All {total}"),
+        "home-all-projects",
+        State::open_projects,
+        p,
+    );
+    for (e, _, detail) in rows {
+        let id = e.id;
+        let dot = project_dot_color(e.color_token.as_deref(), true, p);
+        let row_el = right_row(
+            RightRow {
+                key: format!("home-project-{id}"),
+                lead: Some(super::widgets::dot(8.0, dot).mx(4.0).a11y_hidden()),
+                name: Some(e.name),
+                detail,
+                detail_color: p.soft,
+                meta: None,
+            },
+            move |s: &mut State| s.open_project_detail(Some(id.clone())),
+            p,
+        );
+        section = section.child(row_el);
+    }
+    Some(section)
 }
 
-fn overview(brief: El, needs: Option<El>, projects: Option<El>, wide: bool) -> El {
+fn open_teams(s: &mut State) {
+    s.open_people();
+    s.people.teams_open = true;
+}
+
+fn teams_section(s: &State, today: NaiveDate, future: &HashSet<&str>, p: Palette) -> Option<El> {
+    if !s.config.features.people || s.tasks.teams.teams.is_empty() {
+        return None;
+    }
+    let total = s.tasks.teams.teams.len();
+    let mut rows: Vec<_> = s
+        .tasks
+        .teams
+        .teams
+        .iter()
+        .filter_map(|team| {
+            let task = s
+                .tasks
+                .all
+                .iter()
+                .filter(|t| task_in_right_column(s, t, today, future))
+                .filter(|t| {
+                    let resolved = s
+                        .tasks
+                        .teams
+                        .resolve(t.owner.as_deref(), Some(t.team.as_str()));
+                    resolved.eq_ignore_ascii_case(&team.name)
+                        || t.team.eq_ignore_ascii_case(&team.name)
+                })
+                .min_by_key(|t| (!t.is_overdue(today), t.due_date))?;
+            Some((team, task))
+        })
+        .collect();
+    if rows.is_empty() {
+        return None;
+    }
+    rows.sort_by_key(|(_, task)| (!task.is_overdue(today), task.due_date));
+    rows.truncate(RIGHT_SECTION_CAP);
+    let mut section = right_section(
+        "home-teams",
+        "Teams",
+        format!("All {total}"),
+        "home-all-teams",
+        open_teams,
+        p,
+    );
+    for (team, task) in rows {
+        let key_id = if team.id.is_empty() {
+            team.name.clone()
+        } else {
+            team.id.clone()
+        };
+        let meta = short_due_label(task, today)
+            .map(|(label, is_late)| (label, if is_late { p.warn } else { p.faint }));
+        let row_el = right_row(
+            RightRow {
+                key: format!("home-team-{key_id}"),
+                lead: Some(icons::draw(&icons::PEOPLE, 16.0, p.soft).a11y_hidden()),
+                name: Some(team.name.clone()),
+                detail: task.title.trim().to_string(),
+                detail_color: p.soft,
+                meta,
+            },
+            open_teams,
+            p,
+        );
+        section = section.child(row_el);
+    }
+    Some(section)
+}
+
+fn recent_memory(s: &State, today: NaiveDate) -> Vec<&MemoryRecord> {
+    if !s.config.features.memory {
+        return Vec::new();
+    }
+    let yesterday = today.pred_opt().unwrap_or(today);
+    s.memory
+        .records
+        .iter()
+        .filter(|r| {
+            r.status == RecordStatus::Active
+                && r.record_type != RecordType::Question
+                && r.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+                && memory_record_date(&r.updated_at).is_some_and(|d| d >= yesterday && d <= today)
+        })
+        .collect()
+}
+
+fn memory_section(s: &State, today: NaiveDate, p: Palette) -> Option<El> {
+    let mut rows = recent_memory(s, today);
+    if rows.is_empty() {
+        return None;
+    }
+    let total = s
+        .memory
+        .records
+        .iter()
+        .filter(|r| r.status == RecordStatus::Active)
+        .count();
+    rows.sort_by(|a, b| compare_memory_recency(b, a));
+    rows.truncate(RIGHT_SECTION_CAP);
+    let mut section = right_section(
+        "home-new-memory",
+        "New in Memory",
+        format!("All {total}"),
+        "home-all-memory",
+        |s: &mut State| open_memory_at(s, super::memory::Tab::Accepted, None),
+        p,
+    );
+    for rec in rows {
+        let text = rec.text.as_deref().unwrap_or_default().trim();
+        let id = rec.id.clone();
+        let row_el = right_row(
+            RightRow {
+                key: format!("home-memory-{}", rec.id),
+                lead: None,
+                name: None,
+                detail: text.to_string(),
+                detail_color: p.body,
+                meta: None,
+            },
+            move |s: &mut State| open_memory_at(s, super::memory::Tab::Accepted, Some(&id)),
+            p,
+        );
+        section = section.child(row_el);
+    }
+    Some(section)
+}
+
+fn overview(brief: El, needs: Option<El>, right_sections: Vec<El>, wide: bool) -> El {
     let left = col()
         .key("home-left-col")
         .gap(OVERVIEW_GAP)
         .children([Some(brief), needs].into_iter().flatten());
-    let Some(right) = projects else {
+    if right_sections.is_empty() {
         return col().key("home-overview").w_full().child(left.w_full());
-    };
-    let right = col().key("home-right-col").child(right.w_full());
+    }
+    let right = col()
+        .key("home-right-col")
+        .gap(RIGHT_SECTION_GAP)
+        .children(right_sections.into_iter().map(El::w_full));
     if wide {
         row()
             .key("home-overview")
@@ -553,7 +1057,7 @@ fn overview(brief: El, needs: Option<El>, projects: Option<El>, wide: bool) -> E
 /// (order-free, as a hash map). Hashing these strings is far cheaper than the
 /// collects and row builds the memo skips, and any edit, insertion or removal
 /// changes a fingerprint however it reached the state.
-fn home_fingerprints(s: &State) -> (u64, u64, u64, u64) {
+fn home_fingerprints(s: &State) -> (u64, u64, u64, u64, u64) {
     use super::theme::Fnv;
     let mut meetings = Fnv::new();
     for meeting in &s.meetings {
@@ -673,7 +1177,53 @@ fn home_fingerprints(s: &State) -> (u64, u64, u64, u64) {
     for name in &s.tasks.projects.projects {
         teams.text(name);
     }
-    (meetings.finish(), tasks.finish(), teams.finish(), nav)
+    let mut memory = Fnv::new();
+    for rec in &s.memory.records {
+        memory.text(&rec.id);
+        memory.value(match rec.record_type {
+            RecordType::Person => 0,
+            RecordType::Project => 1,
+            RecordType::Decision => 2,
+            RecordType::Commitment => 3,
+            RecordType::Question => 4,
+            RecordType::Story => 5,
+        });
+        memory.value(match rec.status {
+            RecordStatus::Proposed => 0,
+            RecordStatus::Active => 1,
+            RecordStatus::Superseded => 2,
+            RecordStatus::Retired => 3,
+            RecordStatus::Forgotten => 4,
+        });
+        memory.text(rec.text.as_deref().unwrap_or_default());
+        memory.text(rec.project.as_deref().unwrap_or_default());
+        memory.text(&rec.updated_at);
+    }
+    for pp in &s.memory.proposals {
+        let pr = &pp.proposal;
+        memory.text(&pr.id);
+        memory.value(match pr.op {
+            ProposalOp::Add => 0,
+            ProposalOp::Confirm => 1,
+            ProposalOp::Supersede => 2,
+            ProposalOp::Retire => 3,
+        });
+        memory.value(match pp.status {
+            ProposalStatus::Pending => 0,
+            ProposalStatus::Accepted => 1,
+            ProposalStatus::Rejected => 2,
+        });
+        memory.text(pp.revision_text().unwrap_or(&pr.text));
+        memory.text(pr.project.as_deref().unwrap_or_default());
+        memory.text(&pp.created_at);
+    }
+    (
+        meetings.finish(),
+        tasks.finish(),
+        teams.finish(),
+        nav,
+        memory.finish(),
+    )
 }
 
 fn content(
@@ -711,6 +1261,8 @@ fn content(
     } else if s.scan_errors.is_empty()
         && s.meetings.is_empty()
         && (!on || t.all.is_empty())
+        && (!s.config.features.memory || s.memory.proposals.is_empty())
+        && recent_memory(s, today).is_empty()
         && summary.is_none()
         && !(s.config.features.projects
             && (s.areas.projects_unreadable
@@ -728,7 +1280,7 @@ fn content(
                 p,
             ))
     } else {
-        let (meetings_fp, tasks_fp, teams_fp, nav_fp) = home_fingerprints(s);
+        let (meetings_fp, tasks_fp, teams_fp, nav_fp, memory_fp) = home_fingerprints(s);
         let meetings_today = today_meeting_counts(&s.meetings, now);
         let future_count = s.meetings.iter().filter(|m| m.started > Some(now)).count();
         let data_ready = s.launch_preview.is_none() && s.scan_errors.is_empty();
@@ -744,6 +1296,7 @@ fn content(
                     (
                         s.config.features.tasks,
                         s.config.features.projects,
+                        s.config.features.people,
                         s.config.features.daily_check,
                         s.config.features.memory,
                     ),
@@ -758,6 +1311,7 @@ fn content(
                     tasks_fp,
                     teams_fp,
                     nav_fp,
+                    memory_fp,
                     project_status(s),
                     t.today,
                     s.areas.catalog_revision.as_str(),
@@ -789,6 +1343,7 @@ fn content(
                 let future: HashSet<_> = future.map(|m| m.id.as_str()).collect();
                 let visible_tasks = |rows: &[home_rows::TaskRow]| {
                     rows.iter()
+                        .filter(|_| on)
                         .map(|row| &t.all[row.index])
                         .filter(|task| !future.contains(task.meeting_id.as_str()))
                         .collect::<Vec<_>>()
@@ -821,11 +1376,25 @@ fn content(
                 });
                 let ds = if decisions == 1 { "" } else { "s" };
                 let qs = if questions == 1 { "" } else { "s" };
-                let projects = active_projects(s, p);
+                let right_sections: Vec<El> = [
+                    active_projects(s, today, now, &future, p),
+                    teams_section(s, today, &future, p),
+                    memory_section(s, today, p),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
+                let proposals: &[PendingProposal] = if s.config.features.memory {
+                    &s.memory.proposals
+                } else {
+                    &[]
+                };
                 if recent.is_empty()
                     && summary.is_none()
-                    && (!on || (needs.is_empty() && waiting.is_empty()))
-                    && projects.is_none()
+                    && needs.is_empty()
+                    && waiting.is_empty()
+                    && proposals.is_empty()
+                    && right_sections.is_empty()
                 {
                     return col().child(top).child(
                         cards::panel(p)
@@ -849,14 +1418,15 @@ fn content(
                     col()
                 };
                 let tiles = tiles.children(tasks).child(meetings);
-                col()
-                    .child(top)
-                    .child(col().gap(16.0).child(tiles.gap(16.0)).child(overview(
+                col().child(top).child(
+                    col().gap(16.0).child(tiles.gap(16.0)).child(overview(
                         brief,
-                        on.then(|| tasks_card(s, &needs, &waiting, today, p)),
-                        projects,
+                        (on || !proposals.is_empty())
+                            .then(|| tasks_card(s, &needs, proposals, &waiting, today, p)),
+                        right_sections,
                         wide,
-                    )))
+                    )),
+                )
             },
         )
     };
@@ -898,7 +1468,7 @@ pub(super) fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec
 
 #[cfg(test)]
 mod tests {
-    use super::super::{isolated_process, nav::Page, project, theme};
+    use super::super::{isolated_process, memory, nav::Page, project, theme};
     use super::*;
     use sidenote::core::build_tasks;
 
@@ -980,6 +1550,19 @@ mod tests {
         ] {
             assert!(rt.find(key).is_none(), "{key} shown on first run");
         }
+        rt.update(|s, _| {
+            s.config.features.memory = true;
+            s.memory.records.push(memory_record(
+                "m-1",
+                RecordType::Decision,
+                "Saved without a meeting",
+                None,
+                "2026-11-25T12:00:00+00:00",
+            ));
+        });
+        settle(&mut rt);
+        assert_eq!(first_run_titles(&rt), 0);
+        assert!(rt.find("home-memory-m-1").is_some());
         isolated_process::acknowledge_pass();
     }
 
@@ -1372,23 +1955,42 @@ mod tests {
                     .collect()
             };
             let load = format!("{needs} needs, {waiting} waiting");
-            assert_eq!(rows("Own "), first("Own", needs.min(5)), "{load}: {text:?}");
+            assert_eq!(rows("Own "), first("Own", needs.min(4)), "{load}: {text:?}");
             assert_eq!(rows("Other "), first("Other", waiting.min(3)), "{load}");
             let empty = text.iter().any(|row| row == "No tasks");
             assert_eq!(empty, needs == 0, "{load}");
-            let more = [
-                ("home-needs-more", needs.saturating_sub(5)),
-                ("home-waiting-more", waiting.saturating_sub(3)),
-            ];
-            for (key, hidden) in more {
-                assert_eq!(rt.find(key).is_some(), hidden > 0, "{key}, {load}");
-                let label = format!("{hidden} more");
-                assert_eq!(text.contains(&label), hidden > 0, "{label}, {load}");
-            }
+            let needs_hidden = needs.saturating_sub(4);
+            let waiting_hidden = waiting.saturating_sub(3);
+            assert_eq!(
+                rt.find("home-needs-more").is_some(),
+                needs_hidden > 0,
+                "home-needs-more, {load}"
+            );
+            let needs_label = if needs_hidden == 1 {
+                "1 more task".to_string()
+            } else {
+                format!("{needs_hidden} more tasks")
+            };
+            assert_eq!(
+                text.contains(&needs_label),
+                needs_hidden > 0,
+                "{needs_label}, {load}"
+            );
+            assert_eq!(
+                rt.find("home-waiting-more").is_some(),
+                waiting_hidden > 0,
+                "home-waiting-more, {load}"
+            );
+            let waiting_label = format!("{waiting_hidden} more");
+            assert_eq!(
+                text.contains(&waiting_label),
+                waiting_hidden > 0,
+                "{waiting_label}, {load}"
+            );
             all.push(heights(&mut rt));
             if needs == 40 {
                 let has = |label: &str| text.iter().any(|row| row == label);
-                assert!(has("35 more") && has("37 more"));
+                assert!(has("36 more tasks") && has("37 more"));
                 click(&mut rt, "home-needs-more");
                 rt.update(|s, _| assert!(s.page() == Page::Tasks));
                 settle_areas(&mut rt);
@@ -1656,7 +2258,7 @@ mod tests {
             assert!(
                 rt.elements()
                     .iter()
-                    .any(|e| e.text.as_deref() == Some("1 meetings · 0 open"))
+                    .any(|e| e.text.as_deref() == Some("Workshop"))
             );
         }
         isolated_process::acknowledge_pass();
@@ -1742,6 +2344,14 @@ mod tests {
                 .activity
                 .projects
                 .insert(sidenote::core::areas::project_id("Pilot"));
+            let mid = s.meetings[0].id.clone();
+            s.tasks.all.push(open_task(
+                &mid,
+                "Confirm pilot scope",
+                "Pilot",
+                "",
+                Some(TODAY),
+            ));
         });
         settle(&mut rt);
         assert!(rt.find("home-quiet").is_none());
@@ -2207,6 +2817,7 @@ mod tests {
             "Future item",
             "Future delegation",
             "Future blocker",
+            "Archive follow-up",
         ] {
             assert!(!text.contains(&excluded), "{excluded}");
         }
@@ -2218,7 +2829,7 @@ mod tests {
             "Today sample task",
             "Future sample task",
             "Released sample task",
-            "Archive follow-up",
+            "1 more task",
             "Waiting on others",
             "External sample task",
             "Waiting sample task",
@@ -2616,12 +3227,15 @@ mod tests {
                     .projects
                     .contains(&sidenote::core::areas::project_id("Vendor pilot"))
             );
+            if let Some(m) = s.meetings.iter_mut().find(|m| m.id == synced_id) {
+                m.started = Some(now() - chrono::TimeDelta::minutes(1));
+            }
         });
         settle(&mut rt);
         assert!(
             rt.elements()
                 .iter()
-                .any(|e| e.text.as_deref() == Some("2 meetings · 0 open"))
+                .any(|e| e.text.as_deref() == Some("Synced standup"))
         );
         isolated_process::acknowledge_pass();
     }
@@ -2877,6 +3491,14 @@ mod tests {
             .activity
             .projects
             .insert(sidenote::core::areas::project_id("Pilot"));
+        let mid = s.meetings[0].id.clone();
+        s.tasks.all.push(open_task(
+            &mid,
+            "Review pilot checklist",
+            "Pilot",
+            "",
+            Some(TODAY),
+        ));
         let mut rt = enter_overview(s);
         let rect = |rt: &rune::Runtime<State>, key| rt.presented(key).expect(key).0;
         let close = |a: f32, b: f32| assert!((a - b).abs() <= 1.0, "{a} != {b}");
@@ -2916,6 +3538,1012 @@ mod tests {
                 );
             }
         }
+        isolated_process::acknowledge_pass();
+    }
+
+    fn memory_record(
+        id: &str,
+        record_type: RecordType,
+        text: &str,
+        project: Option<&str>,
+        updated_at: &str,
+    ) -> sidenote::core::memory::MemoryRecord {
+        sidenote::core::memory::MemoryRecord {
+            assignment: None,
+            id: id.into(),
+            record_type,
+            text: Some(text.into()),
+            project: project.map(Into::into),
+            people: vec![],
+            sources: vec![],
+            first_seen: None,
+            last_confirmed: None,
+            status: RecordStatus::Active,
+            basis: sidenote::core::memory::Basis::OwnerConfirmed,
+            supersedes: None,
+            updated_at: updated_at.into(),
+            source_fingerprint: String::new(),
+            source_fingerprints: vec![],
+        }
+    }
+
+    fn open_task(
+        meeting_id: &str,
+        title: &str,
+        project: &str,
+        team: &str,
+        due: Option<NaiveDate>,
+    ) -> TaskItem {
+        TaskItem {
+            meeting_id: meeting_id.into(),
+            meeting_title: String::new(),
+            meeting_date: None,
+            meeting_rank: 0,
+            index: 0,
+            task: title.into(),
+            stable_id: String::new(),
+            title: title.into(),
+            description: String::new(),
+            status: TaskStatus::Todo,
+            waiting_on: None,
+            waiting_label: None,
+            subtasks: Vec::new(),
+            team: team.into(),
+            owner: None,
+            due: None,
+            due_date: due,
+            due_default: false,
+            stamp: None,
+            project: project.into(),
+            area_id: None,
+            mine: None,
+            done: false,
+            edited: false,
+            manual: false,
+        }
+    }
+
+    #[test]
+    fn right_column_caps_each_section_at_three_and_opens_all_links() {
+        if in_parent("right_column_caps_each_section_at_three_and_opens_all_links") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut s = State::new();
+        s.config.features.projects = true;
+        s.config.features.people = true;
+        s.config.features.tasks = true;
+        s.config.features.memory = true;
+        s.meetings = vec![meeting(root.path(), TODAY, r#"{"title":"Weekly sync"}"#)];
+        let mid = s.meetings[0].id.clone();
+        s.refresh_areas();
+        wait_for_areas(&mut s);
+
+        for idx in 1..=4 {
+            let pname = format!("Project {idx}");
+            s.tasks.names.push(pname.clone());
+            s.areas
+                .activity
+                .projects
+                .insert(sidenote::core::areas::project_id(&pname));
+            s.tasks.all.push(open_task(
+                &mid,
+                &format!("Task for {pname}"),
+                &pname,
+                &format!("Team {idx}"),
+                Some(TODAY + chrono::Duration::days(idx)),
+            ));
+            s.tasks.teams.teams.push(sidenote::core::Team {
+                id: format!("t-{idx}"),
+                name: format!("Team {idx}"),
+                members: vec![],
+                aliases: Default::default(),
+            });
+            s.memory.records.push(memory_record(
+                &format!("m-{idx}"),
+                RecordType::Decision,
+                &format!("Fresh decision {idx}"),
+                None,
+                &format!("{}T10:0{idx}:00+00:00", TODAY.format("%Y-%m-%d")),
+            ));
+        }
+        s.memory.records.push(memory_record(
+            "m-old",
+            RecordType::Story,
+            "Old background fact",
+            None,
+            &format!(
+                "{}T10:00:00+00:00",
+                (TODAY - chrono::Duration::days(10)).format("%Y-%m-%d")
+            ),
+        ));
+
+        let mut rt = enter_overview(s);
+        let project_rows = rt
+            .elements()
+            .into_iter()
+            .filter(|e| {
+                e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("home-project-"))
+            })
+            .count();
+        let team_rows = rt
+            .elements()
+            .into_iter()
+            .filter(|e| {
+                e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("home-team-"))
+            })
+            .count();
+        let memory_rows = rt
+            .elements()
+            .into_iter()
+            .filter(|e| {
+                e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("home-memory-"))
+            })
+            .count();
+        assert_eq!(project_rows, 3, "Projects capped at 3");
+        assert_eq!(team_rows, 3, "Teams capped at 3");
+        assert_eq!(memory_rows, 3, "New in Memory capped at 3");
+
+        let has_text = |rt: &rune::Runtime<State>, txt: &str| {
+            rt.elements().iter().any(|e| e.text.as_deref() == Some(txt))
+        };
+        assert!(
+            has_text(&rt, "All 4"),
+            "Projects and Teams All 4 link shown"
+        );
+        assert!(has_text(&rt, "All 5"), "Memory All 5 link shown");
+
+        let py = rt.presented("home-active-projects").unwrap().0[1];
+        let ty = rt.presented("home-teams").unwrap().0[1];
+        let my = rt.presented("home-new-memory").unwrap().0[1];
+        assert!(
+            py < ty && ty < my,
+            "Expected Projects < Teams < New in Memory ({py}, {ty}, {my})"
+        );
+
+        click(&mut rt, "home-all-projects");
+        rt.update(|s, _| assert!(s.page() == Page::Projects));
+
+        rt.update(|s, _| s.go_home());
+        settle(&mut rt);
+        click(&mut rt, "home-all-teams");
+        rt.update(|s, _| {
+            assert!(s.page() == Page::People);
+            assert!(s.people.teams_open);
+        });
+
+        rt.update(|s, _| s.go_home());
+        settle(&mut rt);
+        let memory_row = rt
+            .elements()
+            .into_iter()
+            .filter_map(|e| e.key)
+            .find_map(|k| k.strip_prefix("home-memory-").map(str::to_owned))
+            .unwrap();
+        for (key, opened) in [
+            ("home-all-memory".to_owned(), None),
+            (format!("home-memory-{memory_row}"), Some(memory_row)),
+        ] {
+            rt.update(|s, _| {
+                s.memory.tab = memory::Tab::Review;
+                s.memory.project = Some("Another project".into());
+                s.go_home();
+            });
+            settle(&mut rt);
+            click(&mut rt, &key);
+            rt.update(|s, _| {
+                assert!(s.on_memory());
+                assert_eq!(s.memory.tab, memory::Tab::Accepted);
+                assert_eq!(s.memory.project, None);
+                assert_eq!(s.memory.panel, opened.is_some());
+                if opened.is_some() {
+                    assert_eq!(s.memory.cursor, opened);
+                }
+            });
+        }
+
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn right_column_hides_quiet_items_and_empty_sections() {
+        if in_parent("right_column_hides_quiet_items_and_empty_sections") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut s = State::new();
+        s.config.features.projects = true;
+        s.config.features.people = true;
+        s.config.features.tasks = true;
+        s.config.features.memory = true;
+        s.meetings = vec![meeting(root.path(), TODAY, r#"{"title":"Planning"}"#)];
+        s.refresh_areas();
+        wait_for_areas(&mut s);
+
+        s.tasks.names.push("QuietProject".into());
+        s.areas
+            .activity
+            .projects
+            .insert(sidenote::core::areas::project_id("QuietProject"));
+        s.tasks.teams.teams.push(sidenote::core::Team {
+            id: "t-quiet".into(),
+            name: "QuietTeam".into(),
+            members: vec![],
+            aliases: Default::default(),
+        });
+        s.memory.records.push(memory_record(
+            "m-old",
+            RecordType::Decision,
+            "Old decision",
+            None,
+            &format!(
+                "{}T10:00:00+00:00",
+                (TODAY - chrono::Duration::days(5)).format("%Y-%m-%d")
+            ),
+        ));
+        s.memory.records.push(memory_record(
+            "m-q",
+            RecordType::Question,
+            "Open question text",
+            None,
+            &format!("{}T10:00:00+00:00", TODAY.format("%Y-%m-%d")),
+        ));
+
+        let rt = enter_overview(s);
+        assert!(rt.find("home-active-projects").is_none());
+        assert!(rt.find("home-teams").is_none());
+        assert!(rt.find("home-new-memory").is_none());
+        assert!(rt.find("home-right-col").is_none());
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn right_column_updates_when_project_team_or_memory_changes() {
+        if in_parent("right_column_updates_when_project_team_or_memory_changes") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut s = State::new();
+        s.config.features.projects = true;
+        s.config.features.people = true;
+        s.config.features.tasks = true;
+        s.config.features.memory = true;
+        s.meetings = vec![meeting(root.path(), TODAY, r#"{"title":"Sync"}"#)];
+        let mid = s.meetings[0].id.clone();
+        s.refresh_areas();
+        wait_for_areas(&mut s);
+
+        s.tasks.names.push("Vendor pilot".into());
+        s.areas
+            .activity
+            .projects
+            .insert(sidenote::core::areas::project_id("Vendor pilot"));
+        s.tasks.teams.teams.push(sidenote::core::Team {
+            id: "t-ops".into(),
+            name: "Operations".into(),
+            members: vec![],
+            aliases: Default::default(),
+        });
+        s.tasks.all.push(open_task(
+            &mid,
+            "delivery-window-v1",
+            "Vendor pilot",
+            "Operations",
+            Some(TODAY - chrono::Duration::days(1)),
+        ));
+        s.memory.records.push(memory_record(
+            "m-1",
+            RecordType::Decision,
+            "pilot-price-v1",
+            None,
+            &format!("{}T10:00:00+00:00", TODAY.format("%Y-%m-%d")),
+        ));
+
+        let mut rt = enter_overview(s);
+        let has_text = |rt: &rune::Runtime<State>, txt: &str| {
+            rt.elements().iter().any(|e| e.text.as_deref() == Some(txt))
+        };
+        assert!(has_text(&rt, "delivery-window-v1"));
+        assert!(has_text(&rt, "Late"));
+        assert!(has_text(&rt, "pilot-price-v1"));
+
+        rt.update(|s, _| {
+            s.tasks.all[0].title = "delivery-window-v2".into();
+            s.tasks.all[0].due_date = Some(TODAY);
+            s.memory.records[0].text = Some("pilot-price-v2".into());
+        });
+        settle(&mut rt);
+
+        assert!(!has_text(&rt, "delivery-window-v1"), "stale task text gone");
+        assert!(!has_text(&rt, "pilot-price-v1"), "stale memory text gone");
+        assert!(
+            has_text(&rt, "delivery-window-v2"),
+            "updated task text shown"
+        );
+        assert!(has_text(&rt, "Today"), "updated due label shown");
+        assert!(has_text(&rt, "pilot-price-v2"), "updated memory text shown");
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn right_column_filters_tasks_decisions_and_meetings_by_window() {
+        if in_parent("right_column_filters_tasks_decisions_and_meetings_by_window") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut s = State::new();
+        s.config.features.projects = true;
+        s.config.features.people = true;
+        s.config.features.tasks = true;
+        s.config.features.memory = true;
+        let old_meeting = meeting(
+            root.path(),
+            TODAY - chrono::Duration::days(5),
+            r#"{"title":"Old project meeting"}"#,
+        );
+        let old_mid = old_meeting.id.clone();
+        s.meetings = vec![old_meeting];
+        s.refresh_areas();
+        wait_for_areas(&mut s);
+
+        let add_project = |s: &mut State, name: &str| {
+            s.tasks.names.push(name.into());
+            s.areas
+                .activity
+                .projects
+                .insert(sidenote::core::areas::project_id(name));
+        };
+        let add_team = |s: &mut State, id: &str, name: &str| {
+            s.tasks.teams.teams.push(sidenote::core::Team {
+                id: id.into(),
+                name: name.into(),
+                members: vec![],
+                aliases: Default::default(),
+            });
+        };
+
+        add_project(&mut s, "UndatedProj");
+        add_team(&mut s, "t-undated", "UndatedTeam");
+        s.tasks.all.push(open_task(
+            &old_mid,
+            "undated-task",
+            "UndatedProj",
+            "UndatedTeam",
+            None,
+        ));
+
+        add_project(&mut s, "FarProj");
+        add_team(&mut s, "t-far", "FarTeam");
+        s.tasks.all.push(open_task(
+            &old_mid,
+            "far-task",
+            "FarProj",
+            "FarTeam",
+            Some(TODAY + chrono::Duration::days(10)),
+        ));
+
+        add_project(&mut s, "OldDecisionProj");
+        s.memory.records.push(memory_record(
+            "m-old-dec",
+            RecordType::Decision,
+            "old-project-decision",
+            Some("OldDecisionProj"),
+            &format!(
+                "{}T10:00:00+00:00",
+                (TODAY - chrono::Duration::days(5)).format("%Y-%m-%d")
+            ),
+        ));
+
+        add_project(&mut s, "OldMeetingProj");
+        s.nav
+            .meeting_project
+            .insert(old_mid.clone(), "OldMeetingProj".into());
+
+        add_project(&mut s, "QuestionProj");
+        s.memory.records.push(memory_record(
+            "m-old-q",
+            RecordType::Question,
+            "old-active-question",
+            Some("QuestionProj"),
+            &format!(
+                "{}T10:00:00+00:00",
+                (TODAY - chrono::Duration::days(30)).format("%Y-%m-%d")
+            ),
+        ));
+
+        add_project(&mut s, "SoonProj");
+        add_team(&mut s, "t-soon", "SoonTeam");
+        s.tasks.all.push(open_task(
+            &old_mid,
+            "soon-task",
+            "SoonProj",
+            "SoonTeam",
+            Some(TODAY + chrono::Duration::days(6)),
+        ));
+
+        let rt = enter_overview(s);
+        let has_in = |section: &str, txt: &str| {
+            let prefix = format!("/{section}/");
+            rt.elements()
+                .iter()
+                .any(|e| e.path.contains(&prefix) && e.text.as_deref() == Some(txt))
+        };
+        assert!(rt.find("home-active-projects").is_some());
+        assert!(rt.find("home-teams").is_some());
+        assert!(rt.find("home-new-memory").is_none());
+        for shown in [
+            "QuestionProj",
+            "old-active-question",
+            "SoonProj",
+            "soon-task",
+        ] {
+            assert!(
+                has_in("home-active-projects", shown),
+                "{shown} must show in home-active-projects"
+            );
+        }
+        for shown in ["SoonTeam", "soon-task"] {
+            assert!(
+                has_in("home-teams", shown),
+                "{shown} must show in home-teams"
+            );
+        }
+        for quiet in [
+            "UndatedProj",
+            "FarProj",
+            "OldDecisionProj",
+            "OldMeetingProj",
+            "UndatedTeam",
+            "FarTeam",
+            "undated-task",
+            "far-task",
+            "old-project-decision",
+            "Old project meeting",
+        ] {
+            assert!(
+                !has_in("home-right-col", quiet),
+                "{quiet} must stay off home-right-col"
+            );
+        }
+        isolated_process::acknowledge_pass();
+    }
+
+    fn pending_proposal(id: &str, text: &str, project: Option<&str>) -> PendingProposal {
+        PendingProposal {
+            proposal: sidenote::core::memory::MemoryProposal {
+                id: id.into(),
+                op: ProposalOp::Add,
+                target_id: None,
+                text: text.into(),
+                record_type: RecordType::Question,
+                project: project.map(Into::into),
+                people: vec![],
+                sources: vec![],
+                rationale: String::new(),
+                target_updated_at: None,
+            },
+            status: ProposalStatus::Pending,
+            created_at: format!("{}T09:00:00+00:00", TODAY.format("%Y-%m-%d")),
+            decided_at: None,
+            comment: None,
+            revision: None,
+        }
+    }
+
+    #[test]
+    fn needs_you_mixes_tasks_and_memory_in_order_capped_at_four() {
+        if in_parent("needs_you_mixes_tasks_and_memory_in_order_capped_at_four") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut s = State::new();
+        s.config.features.tasks = true;
+        s.config.features.memory = true;
+        s.ai_notes.settings = Some(profile("Casey"));
+        s.meetings = vec![meeting(root.path(), TODAY, r#"{"title":"Sync"}"#)];
+        let mid = s.meetings[0].id.clone();
+        let mut overdue = open_task(
+            &mid,
+            "Overdue task",
+            "",
+            "",
+            Some(TODAY - chrono::Duration::days(1)),
+        );
+        overdue.mine = Some(true);
+        let mut due_today = open_task(&mid, "Due today task", "", "", Some(TODAY));
+        due_today.mine = Some(true);
+        let mut later_one = open_task(
+            &mid,
+            "Later task one",
+            "",
+            "",
+            Some(TODAY + chrono::Duration::days(2)),
+        );
+        later_one.mine = Some(true);
+        let mut later_two = open_task(
+            &mid,
+            "Later task two",
+            "",
+            "",
+            Some(TODAY + chrono::Duration::days(3)),
+        );
+        later_two.mine = Some(true);
+        s.tasks.all = vec![later_two, due_today, later_one, overdue];
+        s.memory.proposals = vec![
+            pending_proposal("p-1", "Pilot end date?", Some("Vendor pilot")),
+            pending_proposal("p-2", "Consent owner?", None),
+            pending_proposal("p-3", "Extra question?", None),
+        ];
+
+        let mut rt = enter_overview(s);
+        let text: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+        let pos = |label: &str| {
+            text.iter()
+                .position(|t| t == label)
+                .unwrap_or_else(|| panic!("Missing {label} in {text:?}"))
+        };
+        assert!(pos("Overdue task") < pos("Due today task"));
+        assert!(pos("Due today task") < pos("Pilot end date?"));
+        assert!(pos("Pilot end date?") < pos("Consent owner?"));
+        assert!(!text.iter().any(|t| t == "Extra question?"));
+        assert!(!text.iter().any(|t| t == "Later task one"));
+        assert!(!text.iter().any(|t| t == "Later task two"));
+        assert!(text.iter().any(|t| t == "2 more tasks"));
+        assert!(text.iter().any(|t| t == "1 more to close"));
+        assert!(rt.find("home-needs-more").is_some());
+        assert!(rt.find("home-needs-more-memory").is_some());
+
+        click(&mut rt, "home-needs-more");
+        rt.update(|s, _| assert!(s.page() == Page::Tasks));
+
+        rt.update(|s, _| s.go_home());
+        settle(&mut rt);
+        click(&mut rt, "home-needs-more-memory");
+        rt.update(|s, _| {
+            assert!(s.on_memory());
+            assert_eq!(s.memory.tab, memory::Tab::Review);
+        });
+
+        rt.update(|s, _| s.go_home());
+        settle(&mut rt);
+        click(&mut rt, "home-needs-memory-p-1");
+        rt.update(|s, _| {
+            assert!(s.on_memory());
+            assert_eq!(s.memory.tab, memory::Tab::Review);
+            assert_eq!(s.memory.cursor.as_deref(), Some("p-1"));
+            assert!(s.memory.panel);
+        });
+
+        for link in ["home-needs-more-memory", "home-needs-memory-p-2"] {
+            rt.update(|s, _| {
+                s.go_home();
+                s.memory.project = Some("Another project".into());
+                s.memory.meeting = Some("1760000000000-9".into());
+                s.memory.person = Some("Someone else".into());
+            });
+            settle(&mut rt);
+            click(&mut rt, link);
+            rt.update(|s, _| {
+                assert_eq!(s.memory.tab, memory::Tab::Review, "{link}");
+                assert_eq!(s.memory.project, None, "{link}");
+                assert_eq!(s.memory.meeting, None, "{link}");
+                assert_eq!(s.memory.person, None, "{link}");
+            });
+        }
+
+        rt.update(|s, _| {
+            s.config.features.tasks = false;
+            s.go_home();
+        });
+        settle(&mut rt);
+        let text: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+        for question in ["Pilot end date?", "Consent owner?", "Extra question?"] {
+            assert!(text.iter().any(|t| t == question), "{question}: {text:?}");
+        }
+        for task in [
+            "Overdue task",
+            "Due today task",
+            "Later task one",
+            "Later task two",
+        ] {
+            assert!(!text.iter().any(|t| t == task), "{task}: {text:?}");
+        }
+        assert!(rt.find("home-needs-more").is_none());
+        assert!(rt.find("home-open-memory").is_some());
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn needs_you_overflow_covers_tasks_only_memory_only_and_singular() {
+        if in_parent("needs_you_overflow_covers_tasks_only_memory_only_and_singular") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut s = State::new();
+        s.config.features.tasks = true;
+        s.config.features.memory = true;
+        s.ai_notes.settings = Some(profile("Casey"));
+        s.meetings = vec![meeting(root.path(), TODAY, r#"{"title":"Sync"}"#)];
+        let mid = s.meetings[0].id.clone();
+        let mut rt = enter_overview(s);
+        let texts = |rt: &rune::Runtime<State>| -> Vec<String> {
+            rt.elements().into_iter().filter_map(|e| e.text).collect()
+        };
+        let task = |i: usize| {
+            let mut t = open_task(
+                &mid,
+                &format!("Task {i}"),
+                "",
+                "",
+                Some(TODAY + chrono::Duration::days(1)),
+            );
+            t.mine = Some(true);
+            t
+        };
+
+        rt.update(|s, _| {
+            s.tasks.all = (0..5).map(task).collect();
+            s.memory.proposals.clear();
+        });
+        settle(&mut rt);
+        assert!(texts(&rt).iter().any(|t| t == "1 more task"));
+        assert!(rt.find("home-needs-more").is_some());
+        assert!(rt.find("home-needs-more-memory").is_none());
+
+        rt.update(|s, _| {
+            s.tasks.all.clear();
+            s.memory.proposals = (0..5)
+                .map(|i| pending_proposal(&format!("m-{i}"), &format!("Question {i}?"), None))
+                .collect();
+        });
+        settle(&mut rt);
+        assert!(texts(&rt).iter().any(|t| t == "1 more to close"));
+        assert!(rt.find("home-needs-more").is_none());
+        assert!(rt.find("home-needs-more-memory").is_some());
+
+        rt.update(|s, _| {
+            let mut urgent = open_task(&mid, "Urgent task", "", "", Some(TODAY));
+            urgent.mine = Some(true);
+            s.tasks.all = vec![urgent, task(0)];
+            s.memory.proposals = (0..4)
+                .map(|i| pending_proposal(&format!("m-{i}"), &format!("Question {i}?"), None))
+                .collect();
+        });
+        settle(&mut rt);
+        let both = texts(&rt);
+        assert!(both.iter().any(|t| t == "1 more task"));
+        assert!(both.iter().any(|t| t == "1 more to close"));
+        assert!(rt.find("home-needs-more").is_some());
+        assert!(rt.find("home-needs-more-memory").is_some());
+
+        rt.update(|s, _| {
+            s.tasks.all = (0..2).map(task).collect();
+            s.memory.proposals = (0..2)
+                .map(|i| pending_proposal(&format!("m-{i}"), &format!("Question {i}?"), None))
+                .collect();
+        });
+        settle(&mut rt);
+        assert!(rt.find("home-needs-more").is_none());
+        assert!(rt.find("home-needs-more-memory").is_none());
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn needs_you_hides_memory_when_switched_off_and_quiet_day_stays_quiet() {
+        if in_parent("needs_you_hides_memory_when_switched_off_and_quiet_day_stays_quiet") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut s = State::new();
+        s.config.features.tasks = true;
+        s.config.features.memory = false;
+        s.config.features.projects = false;
+        s.ai_notes.settings = Some(profile("Casey"));
+        s.meetings = vec![meeting(root.path(), TODAY, r#"{"title":"Sync"}"#)];
+        let mid = s.meetings[0].id.clone();
+        s.tasks.all = (0..5)
+            .map(|i| {
+                let mut t = open_task(
+                    &mid,
+                    &format!("Only task {i}"),
+                    "",
+                    "",
+                    Some(TODAY + chrono::Duration::days(1)),
+                );
+                t.mine = Some(true);
+                t
+            })
+            .collect();
+        s.memory.proposals = vec![pending_proposal("p-off", "Hidden question?", None)];
+        let mut rt = enter_overview(s);
+        let text: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+        assert!(!text.iter().any(|t| t == "Hidden question?"));
+        assert!(rt.find("home-needs-memory-p-off").is_none());
+        assert!(rt.find("home-needs-more-memory").is_none());
+        assert!(text.iter().any(|t| t == "1 more task"));
+        assert!(text.iter().any(|t| t == "Only task 3"));
+        assert!(!text.iter().any(|t| t == "Only task 4"));
+
+        let old_meeting = meeting(
+            root.path(),
+            TODAY - chrono::Duration::days(7),
+            r#"{"title":"Past sync"}"#,
+        );
+        rt.update(|s, _| {
+            s.meetings = vec![old_meeting];
+            s.tasks.all.clear();
+            s.memory.proposals.clear();
+            s.config.features.memory = true;
+        });
+        settle(&mut rt);
+        assert!(rt.find("home-quiet").is_some());
+        assert!(rt.find("home-needs-you").is_none());
+        assert!(rt.find("home-needs-more").is_none());
+        assert!(rt.find("home-needs-more-memory").is_none());
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn memory_recency_orders_instants_and_unparseable_values() {
+        let earlier_instant_later_text = memory_record(
+            "z-earlier",
+            RecordType::Decision,
+            "earlier",
+            None,
+            "2026-11-25T10:00:00+02:00",
+        );
+        let later_instant_earlier_text = memory_record(
+            "a-later",
+            RecordType::Decision,
+            "later",
+            None,
+            "2026-11-25T09:30:00+00:00",
+        );
+        let unparseable_a = memory_record("a-bad", RecordType::Question, "bad a", None, "nope");
+        let unparseable_b = memory_record("b-bad", RecordType::Question, "bad b", None, "");
+        let utf8_bad = memory_record("c-utf8", RecordType::Question, "bad utf8", None, "éééééé");
+
+        assert_eq!(
+            compare_memory_recency(&earlier_instant_later_text, &later_instant_earlier_text),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            compare_memory_recency(&unparseable_a, &earlier_instant_later_text),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            compare_memory_recency(&earlier_instant_later_text, &unparseable_a),
+            std::cmp::Ordering::Greater
+        );
+        assert_eq!(
+            compare_memory_recency(&unparseable_a, &unparseable_b),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            compare_memory_recency(&utf8_bad, &earlier_instant_later_text),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(memory_record_date("2026-11-25"), Some(TODAY));
+        assert_eq!(memory_record_date("nope"), None);
+        assert_eq!(memory_record_date("éééééé"), None);
+    }
+
+    #[test]
+    fn right_column_team_row_with_id_opens_people_teams_view() {
+        if in_parent("right_column_team_row_with_id_opens_people_teams_view") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut s = State::new();
+        s.config.features.people = true;
+        s.config.features.tasks = true;
+        s.meetings = vec![meeting(root.path(), TODAY, r#"{"title":"Sync"}"#)];
+        let mid = s.meetings[0].id.clone();
+        s.tasks.teams.teams.push(sidenote::core::Team {
+            id: "t-1".into(),
+            name: "Operations".into(),
+            members: vec![],
+            aliases: Default::default(),
+        });
+        s.tasks.all.push(open_task(
+            &mid,
+            "Confirm launch checklist",
+            "",
+            "Operations",
+            Some(TODAY),
+        ));
+
+        let mut rt = enter_overview(s);
+        click(&mut rt, "home-team-t-1");
+        rt.update(|s, _| {
+            assert!(s.page() == Page::People);
+            assert!(s.people.teams_open);
+        });
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn right_column_leaves_out_cleared_and_switched_off_tasks() {
+        if in_parent("right_column_leaves_out_cleared_and_switched_off_tasks") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut s = State::new();
+        s.config.features.projects = true;
+        s.config.features.people = true;
+        s.config.features.tasks = true;
+        s.meetings = vec![meeting(root.path(), TODAY, r#"{"title":"Sync"}"#)];
+        let mid = s.meetings[0].id.clone();
+        s.tasks.teams.teams.push(sidenote::core::Team {
+            id: "t-1".into(),
+            name: "Operations".into(),
+            members: vec![],
+            aliases: Default::default(),
+        });
+        for (title, due) in [
+            ("Late checklist", TODAY - chrono::Duration::days(1)),
+            ("Coming checklist", TODAY + chrono::Duration::days(1)),
+        ] {
+            let mut task = open_task(&mid, title, "Pilot", "Operations", Some(due));
+            task.meeting_date = Some(TODAY - chrono::Duration::days(40));
+            s.tasks.all.push(task);
+        }
+        let update = |s: &State| {
+            project_update(s, "Pilot", TODAY, now(), &HashSet::new()).map(|(rank, _)| rank)
+        };
+        assert_eq!(update(&s), Some(0));
+        let p = theme::palette(false);
+        assert!(teams_section(&s, TODAY, &HashSet::new(), p).is_some());
+
+        s.config.features.tasks = false;
+        assert_eq!(update(&s), None);
+        assert!(teams_section(&s, TODAY, &HashSet::new(), p).is_none());
+        s.config.features.memory = true;
+        s.memory.records.push(memory_record(
+            "m-1",
+            RecordType::Question,
+            "Pilot end date?",
+            Some("Pilot"),
+            "2026-11-25T09:00:00+00:00",
+        ));
+        assert_eq!(update(&s), Some(1));
+
+        s.config.features.memory = false;
+        s.config.features.tasks = true;
+        assert_eq!(update(&s), Some(0));
+        s.tasks.cutoff = Some(TODAY - chrono::Duration::days(30));
+        assert_eq!(update(&s), None);
+        assert!(teams_section(&s, TODAY, &HashSet::new(), p).is_none());
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn right_column_ranks_memory_and_project_updates_by_instant() {
+        if in_parent("right_column_ranks_memory_and_project_updates_by_instant") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut s = State::new();
+        s.config.features.projects = true;
+        s.config.features.tasks = true;
+        s.config.features.memory = true;
+        s.meetings = vec![meeting(root.path(), TODAY, r#"{"title":"Sync"}"#)];
+        s.refresh_areas();
+        wait_for_areas(&mut s);
+
+        let add_project = |s: &mut State, name: &str| {
+            s.tasks.names.push(name.into());
+            s.areas
+                .activity
+                .projects
+                .insert(sidenote::core::areas::project_id(name));
+        };
+        add_project(&mut s, "QuestionProj");
+        add_project(&mut s, "DecisionProj");
+        add_project(&mut s, "BadDateProj");
+
+        s.memory.records.push(memory_record(
+            "m-z-oldest",
+            RecordType::Decision,
+            "oldest-by-instant",
+            None,
+            "2026-11-25T10:00:00+02:00",
+        ));
+        s.memory.records.push(memory_record(
+            "m-third",
+            RecordType::Decision,
+            "third-by-instant",
+            None,
+            "2026-11-25T08:45:00+00:00",
+        ));
+        s.memory.records.push(memory_record(
+            "m-second",
+            RecordType::Decision,
+            "second-by-instant",
+            None,
+            "2026-11-25T09:30:00+00:00",
+        ));
+        s.memory.records.push(memory_record(
+            "m-first",
+            RecordType::Decision,
+            "first-by-instant",
+            None,
+            "2026-11-25T09:50:00+00:00",
+        ));
+
+        s.memory.records.push(memory_record(
+            "q-z-earlier",
+            RecordType::Question,
+            "question-earlier-instant",
+            Some("QuestionProj"),
+            "2026-11-25T10:00:00+02:00",
+        ));
+        s.memory.records.push(memory_record(
+            "q-a-later",
+            RecordType::Question,
+            "question-later-instant",
+            Some("QuestionProj"),
+            "2026-11-25T09:30:00+00:00",
+        ));
+        s.memory.records.push(memory_record(
+            "q-z-bad",
+            RecordType::Question,
+            "question-bad-date",
+            Some("QuestionProj"),
+            "not-a-date",
+        ));
+
+        s.memory.records.push(memory_record(
+            "d-z-earlier",
+            RecordType::Decision,
+            "decision-earlier-instant",
+            Some("DecisionProj"),
+            "2026-11-25T08:00:00+02:00",
+        ));
+        s.memory.records.push(memory_record(
+            "d-a-later",
+            RecordType::Decision,
+            "decision-later-instant",
+            Some("DecisionProj"),
+            "2026-11-25T07:30:00+00:00",
+        ));
+
+        s.memory.records.push(memory_record(
+            "q-only-bad",
+            RecordType::Question,
+            "only-bad-date-question",
+            Some("BadDateProj"),
+            "not-a-date",
+        ));
+
+        let rt = enter_overview(s);
+        let y_first = rt.presented("home-memory-m-first").unwrap().0[1];
+        let y_second = rt.presented("home-memory-m-second").unwrap().0[1];
+        let y_third = rt.presented("home-memory-m-third").unwrap().0[1];
+        assert!(
+            y_first < y_second && y_second < y_third,
+            "Expected newest memory rows first ({y_first}, {y_second}, {y_third})"
+        );
+        assert!(rt.find("home-memory-m-z-oldest").is_none());
+
+        let has_in = |section: &str, txt: &str| {
+            let prefix = format!("/{section}/");
+            rt.elements()
+                .iter()
+                .any(|e| e.path.contains(&prefix) && e.text.as_deref() == Some(txt))
+        };
+        assert!(has_in("home-active-projects", "question-later-instant"));
+        assert!(!has_in("home-active-projects", "question-earlier-instant"));
+        assert!(!has_in("home-active-projects", "question-bad-date"));
+        assert!(has_in("home-active-projects", "decision-later-instant"));
+        assert!(!has_in("home-active-projects", "decision-earlier-instant"));
+        assert!(has_in("home-active-projects", "only-bad-date-question"));
         isolated_process::acknowledge_pass();
     }
 }

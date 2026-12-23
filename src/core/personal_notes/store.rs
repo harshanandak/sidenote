@@ -3,6 +3,7 @@ use super::{
 };
 use crate::core::{device, file_reads, store_io};
 use std::{
+    collections::HashSet,
     fmt, fs, io,
     path::{Path, PathBuf},
 };
@@ -28,6 +29,7 @@ impl StoredNote {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Listing {
     pub notes: Vec<Summary>,
+    pub deleted: Vec<Summary>,
     pub problems: Vec<Problem>,
 }
 
@@ -218,6 +220,58 @@ impl PersonalNotesStore {
         Ok(StoredNote { note, bytes })
     }
 
+    pub fn delete(&self, loaded: &StoredNote) -> Result<()> {
+        self.delete_with_rename(loaded, rename_noreplace)
+    }
+
+    fn delete_with_rename(
+        &self,
+        loaded: &StoredNote,
+        rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    ) -> Result<()> {
+        let base = decode(loaded.bytes())?;
+        let from = self.note_path(&base.id);
+        let to = self.deleted_path(&base.id);
+        let _lock = store_io::lock(&self.lock_path())?;
+        let fresh = match file_reads::read_fresh(&from, PERSONAL_NOTE_MAX_BYTES as u64) {
+            Ok(bytes) => bytes,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+                ) =>
+            {
+                return Err(StoreError::Conflict);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if fresh.as_ref() != loaded.bytes() {
+            return Err(StoreError::Conflict);
+        }
+        let current = decode(fresh.as_ref())?;
+        if current.id != base.id || current.revision != base.revision {
+            return Err(StoreError::Conflict);
+        }
+        move_note_unchecked(&from, &to, loaded.bytes(), rename)
+    }
+
+    pub fn restore(&self, id: &PersonalNoteId) -> Result<StoredNote> {
+        self.restore_with_rename(id, rename_noreplace)
+    }
+
+    fn restore_with_rename(
+        &self,
+        id: &PersonalNoteId,
+        rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    ) -> Result<StoredNote> {
+        let from = self.deleted_path(id);
+        let to = self.note_path(id);
+        let _lock = store_io::lock(&self.lock_path())?;
+        let stored = read_note_file(&from, id)?;
+        move_note_unchecked(&from, &to, stored.bytes(), rename)?;
+        Ok(stored)
+    }
+
     fn notes_dir(&self) -> PathBuf {
         self.root.join("local").join("personal-notes")
     }
@@ -228,6 +282,69 @@ impl PersonalNotesStore {
 
     fn note_path(&self, id: &PersonalNoteId) -> PathBuf {
         self.notes_dir().join(id.file_name())
+    }
+
+    fn deleted_path(&self, id: &PersonalNoteId) -> PathBuf {
+        self.notes_dir().join(format!("{}.deleted.json", id.uuid()))
+    }
+}
+
+fn read_note_file(path: &Path, id: &PersonalNoteId) -> Result<StoredNote> {
+    let metadata = fs::symlink_metadata(path)?;
+    if crate::platform::linked(&metadata) {
+        return Err(store_invalid("linked files are not personal notes"));
+    }
+    if !metadata.is_file() {
+        return Err(store_invalid("not a regular file"));
+    }
+    if metadata.len() > PERSONAL_NOTE_MAX_BYTES as u64 {
+        return Err(CodecError::TooLarge.into());
+    }
+    let bytes = file_reads::read_fresh(path, PERSONAL_NOTE_MAX_BYTES as u64)?;
+    let note = decode(bytes.as_ref())?;
+    if &note.id != id {
+        return Err(CodecError::InvalidId.into());
+    }
+    Ok(StoredNote {
+        note,
+        bytes: bytes.as_ref().to_vec(),
+    })
+}
+
+fn move_note_unchecked(
+    from: &Path,
+    to: &Path,
+    expected: &[u8],
+    rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> Result<()> {
+    if let Err(error) = rename(from, to) {
+        let unchanged = file_reads::read_fresh(from, PERSONAL_NOTE_MAX_BYTES as u64)
+            .is_ok_and(|current| current.as_ref() == expected);
+        if unchanged && error.kind() == io::ErrorKind::AlreadyExists {
+            return Err(StoreError::Conflict);
+        }
+        if unchanged {
+            return Err(error.into());
+        }
+        return Err(StoreError::Uncertain(error));
+    }
+    Ok(())
+}
+
+fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        store_io::rename_noreplace(from, to)?;
+        store_io::sync_parent(to)
+    }
+    #[cfg(windows)]
+    {
+        crate::platform::publish_file(from, to)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = (from, to);
+        Err(crate::platform::unavailable())
     }
 }
 
@@ -256,13 +373,51 @@ fn scan_entries(folder: &Path) -> io::Result<Vec<fs::DirEntry>> {
 
 fn list_entries(folder: &Path, entries: Vec<fs::DirEntry>) -> Listing {
     let mut listing = Listing::default();
+    let mut live_ids = HashSet::new();
+    let mut deleted_ids = HashSet::new();
+    let mut pending = Vec::new();
     for entry in entries {
-        let file_name = entry.file_name().to_string_lossy().into_owned();
-        if file_name.ends_with(".deleted.json") || file_name.ends_with(".tmp") {
+        let raw_name = entry.file_name();
+        let file_name = raw_name.to_string_lossy().into_owned();
+        if file_name.ends_with(".tmp") {
             continue;
         }
-        match summary(folder, &entry) {
-            Ok(Some(note)) => listing.notes.push(note),
+        let deleted = file_name.ends_with(".deleted.json");
+        let suffix = if deleted { ".deleted.json" } else { ".json" };
+        let parsed = raw_name
+            .to_str()
+            .and_then(|name| name.strip_suffix(suffix))
+            .map(|uuid| format!("personal:{uuid}").parse::<PersonalNoteId>());
+        if let Some(Ok(ref id)) = parsed {
+            if deleted {
+                deleted_ids.insert(id.clone());
+            } else {
+                live_ids.insert(id.clone());
+            }
+        }
+        pending.push((entry, file_name, deleted, parsed));
+    }
+    for (entry, file_name, deleted, parsed) in pending {
+        if let Some(Ok(ref id)) = parsed
+            && live_ids.contains(id)
+            && deleted_ids.contains(id)
+        {
+            if !deleted {
+                listing.problems.push(Problem {
+                    file_name,
+                    reason: "both live and deleted copies exist".into(),
+                });
+            }
+            continue;
+        }
+        match summary(folder, &entry, deleted) {
+            Ok(Some(note)) => {
+                if deleted {
+                    listing.deleted.push(note);
+                } else {
+                    listing.notes.push(note);
+                }
+            }
             Ok(None) => continue,
             Err(reason) => listing.problems.push(Problem { file_name, reason }),
         }
@@ -270,7 +425,11 @@ fn list_entries(folder: &Path, entries: Vec<fs::DirEntry>) -> Listing {
     listing
 }
 
-fn summary(folder: &Path, entry: &fs::DirEntry) -> std::result::Result<Option<Summary>, String> {
+fn summary(
+    folder: &Path,
+    entry: &fs::DirEntry,
+    deleted: bool,
+) -> std::result::Result<Option<Summary>, String> {
     let raw_name = entry.file_name();
     let Some(name) = raw_name.to_str() else {
         return Err("file name is not valid Unicode".into());
@@ -286,7 +445,8 @@ fn summary(folder: &Path, entry: &fs::DirEntry) -> std::result::Result<Option<Su
     if !metadata.is_file() {
         return Err("not a regular file".into());
     }
-    let Some(uuid) = name.strip_suffix(".json") else {
+    let suffix = if deleted { ".deleted.json" } else { ".json" };
+    let Some(uuid) = name.strip_suffix(suffix) else {
         return Err("not a personal note JSON file".into());
     };
     let id: PersonalNoteId = format!("personal:{uuid}")
@@ -295,10 +455,12 @@ fn summary(folder: &Path, entry: &fs::DirEntry) -> std::result::Result<Option<Su
     if metadata.len() > PERSONAL_NOTE_MAX_BYTES as u64 {
         return Err(CodecError::TooLarge.to_string());
     }
-    let bytes = match file_reads::read_fresh(
-        &folder.join(id.file_name()),
-        PERSONAL_NOTE_MAX_BYTES as u64,
-    ) {
+    let path = if deleted {
+        folder.join(format!("{}.deleted.json", id.uuid()))
+    } else {
+        folder.join(id.file_name())
+    };
+    let bytes = match file_reads::read_fresh(&path, PERSONAL_NOTE_MAX_BYTES as u64) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.to_string()),
@@ -374,12 +536,29 @@ mod tests {
             .join(id.file_name())
     }
 
+    fn deleted_path(root: &tempfile::TempDir, id: &PersonalNoteId) -> PathBuf {
+        root.path()
+            .join("local")
+            .join("personal-notes")
+            .join(format!("{}.deleted.json", id.uuid()))
+    }
+
     fn write_raw(root: &tempfile::TempDir, uuid: &str, bytes: &[u8]) -> PathBuf {
         let path = root
             .path()
             .join("local")
             .join("personal-notes")
             .join(format!("{uuid}.json"));
+        fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    fn write_deleted(root: &tempfile::TempDir, uuid: &str, bytes: &[u8]) -> PathBuf {
+        let path = root
+            .path()
+            .join("local")
+            .join("personal-notes")
+            .join(format!("{uuid}.deleted.json"));
         fs::write(&path, bytes).unwrap();
         path
     }
@@ -841,5 +1020,320 @@ mod tests {
             Err(StoreError::Codec(CodecError::Json(_)))
         ));
         assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn delete_then_list_moves_the_note_to_deleted_without_problems() {
+        let root = tempfile::tempdir().unwrap();
+        let store = PersonalNotesStore::new(root.path());
+        let created = store.create("trash", &[text_block("keep")]).unwrap();
+        let live = note_path(&root, &created.note.id);
+        let deleted = deleted_path(&root, &created.note.id);
+
+        store.delete(&created).unwrap();
+        assert!(!live.exists());
+        assert!(deleted.is_file());
+        assert_eq!(fs::read(&deleted).unwrap(), created.bytes());
+
+        let listing = store.list().unwrap();
+        assert!(listing.notes.is_empty());
+        assert_eq!(listing.deleted.len(), 1);
+        assert_eq!(listing.deleted[0].id, created.note.id);
+        assert_eq!(listing.deleted[0].title, "trash");
+        assert!(listing.problems.is_empty());
+    }
+
+    #[test]
+    fn delete_then_restore_preserves_exact_bytes_across_reopen() {
+        let root = tempfile::tempdir().unwrap();
+        let store = PersonalNotesStore::new(root.path());
+        let created = store.create("kept", &[text_block("hello")]).unwrap();
+        store.delete(&created).unwrap();
+
+        let reopened = PersonalNotesStore::new(root.path());
+        let restored = reopened.restore(&created.note.id).unwrap();
+        assert_eq!(restored.note, created.note);
+        assert_eq!(restored.bytes(), created.bytes());
+        assert!(note_path(&root, &created.note.id).is_file());
+        assert!(!deleted_path(&root, &created.note.id).exists());
+        assert_eq!(
+            reopened.load(&created.note.id).unwrap().bytes(),
+            created.bytes()
+        );
+        let listing = reopened.list().unwrap();
+        assert_eq!(listing.notes.len(), 1);
+        assert!(listing.deleted.is_empty());
+        assert!(listing.problems.is_empty());
+    }
+
+    #[test]
+    fn delete_with_stale_bytes_conflicts_and_changes_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let store = PersonalNotesStore::new(root.path());
+        let created = store.create("note", &[text_block("v1")]).unwrap();
+        let mut edit = created.note.clone();
+        set_text(&mut edit, "v2");
+        let saved = store.save(&created, &edit).unwrap();
+
+        assert!(matches!(store.delete(&created), Err(StoreError::Conflict)));
+        assert_eq!(
+            fs::read(note_path(&root, &created.note.id)).unwrap(),
+            saved.bytes()
+        );
+        assert!(!deleted_path(&root, &created.note.id).exists());
+    }
+
+    #[test]
+    fn save_after_delete_conflicts_and_does_not_recreate_the_note() {
+        let root = tempfile::tempdir().unwrap();
+        let store = PersonalNotesStore::new(root.path());
+        let created = store.create("note", &[text_block("start")]).unwrap();
+        store.delete(&created).unwrap();
+        let mut edit = created.note.clone();
+        set_text(&mut edit, "zombie");
+
+        assert!(matches!(
+            store.save(&created, &edit),
+            Err(StoreError::Conflict)
+        ));
+        assert!(!note_path(&root, &created.note.id).exists());
+        assert_eq!(
+            fs::read(deleted_path(&root, &created.note.id)).unwrap(),
+            created.bytes()
+        );
+    }
+
+    #[test]
+    fn threaded_delete_against_save_has_exactly_one_winner() {
+        let root = tempfile::tempdir().unwrap();
+        let store = PersonalNotesStore::new(root.path());
+        let created = store.create("note", &[text_block("start")]).unwrap();
+        let loaded = store.load(&created.note.id).unwrap();
+        let (save_res, delete_res) = thread::scope(|scope| {
+            let saver = scope.spawn(|| {
+                let mut note = loaded.note.clone();
+                set_text(&mut note, "saved");
+                store.save(&loaded, &note)
+            });
+            let deleter = scope.spawn(|| store.delete(&loaded));
+            (saver.join().unwrap(), deleter.join().unwrap())
+        });
+
+        let live = note_path(&root, &created.note.id);
+        let deleted = deleted_path(&root, &created.note.id);
+        match (save_res, delete_res) {
+            (Ok(saved), Err(StoreError::Conflict)) => {
+                assert_eq!(fs::read(live).unwrap(), saved.bytes());
+                assert!(!deleted.exists());
+            }
+            (Err(StoreError::Conflict), Ok(())) => {
+                assert!(!live.exists());
+                assert_eq!(fs::read(deleted).unwrap(), loaded.bytes());
+            }
+            (save_res, delete_res) => {
+                panic!("unexpected outcomes: save={save_res:?}, delete={delete_res:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn delete_refuses_to_overwrite_an_existing_deleted_file() {
+        let root = tempfile::tempdir().unwrap();
+        let store = PersonalNotesStore::new(root.path());
+        let created = store.create("note", &[text_block("live")]).unwrap();
+        let mut old = created.note.clone();
+        set_text(&mut old, "existing deleted");
+        let old_bytes = encode(&old).unwrap();
+        let deleted = write_deleted(&root, created.note.id.uuid(), &old_bytes);
+
+        assert!(matches!(store.delete(&created), Err(StoreError::Conflict)));
+        assert_eq!(
+            fs::read(note_path(&root, &created.note.id)).unwrap(),
+            created.bytes()
+        );
+        assert_eq!(fs::read(deleted).unwrap(), old_bytes);
+    }
+
+    #[test]
+    fn restore_refuses_to_overwrite_an_existing_live_file() {
+        let root = tempfile::tempdir().unwrap();
+        let store = PersonalNotesStore::new(root.path());
+        let created = store.create("note", &[text_block("live")]).unwrap();
+        let mut archived = created.note.clone();
+        set_text(&mut archived, "deleted");
+        let archived_bytes = encode(&archived).unwrap();
+        let deleted = write_deleted(&root, created.note.id.uuid(), &archived_bytes);
+
+        assert!(matches!(
+            store.restore(&created.note.id),
+            Err(StoreError::Conflict)
+        ));
+        assert_eq!(
+            fs::read(note_path(&root, &created.note.id)).unwrap(),
+            created.bytes()
+        );
+        assert_eq!(fs::read(deleted).unwrap(), archived_bytes);
+    }
+
+    #[test]
+    fn damaged_and_newer_deleted_files_are_reported_and_left_untouched() {
+        let root = tempfile::tempdir().unwrap();
+        let store = PersonalNotesStore::new(root.path());
+        fs::create_dir_all(store.notes_dir()).unwrap();
+        let damaged_uuid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        let newer_uuid = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        let damaged_id: PersonalNoteId = format!("personal:{damaged_uuid}").parse().unwrap();
+        let newer_id: PersonalNoteId = format!("personal:{newer_uuid}").parse().unwrap();
+        let damaged = write_deleted(&root, damaged_uuid, b"{");
+        let newer_bytes = serde_json::json!({
+            "version": 2,
+            "id": newer_id.to_string(),
+            "title": "future",
+            "created_at_ms": 1,
+            "updated_at_ms": 1,
+            "revision": 1,
+            "blocks": [{"id": "b", "kind": "future"}]
+        })
+        .to_string()
+        .into_bytes();
+        let newer = write_deleted(&root, newer_uuid, &newer_bytes);
+
+        assert!(matches!(
+            store.restore(&damaged_id),
+            Err(StoreError::Codec(CodecError::Json(_)))
+        ));
+        assert!(matches!(
+            store.restore(&newer_id),
+            Err(StoreError::Codec(CodecError::UnsupportedVersion(2)))
+        ));
+        assert_eq!(fs::read(&damaged).unwrap(), b"{");
+        assert_eq!(fs::read(&newer).unwrap(), newer_bytes);
+
+        let listing = store.list().unwrap();
+        assert!(listing.notes.is_empty());
+        assert!(listing.deleted.is_empty());
+        assert_eq!(listing.problems.len(), 2);
+        assert!(
+            listing
+                .problems
+                .iter()
+                .any(|p| p.file_name == format!("{damaged_uuid}.deleted.json"))
+        );
+        assert!(
+            listing
+                .problems
+                .iter()
+                .any(|p| p.file_name == format!("{newer_uuid}.deleted.json")
+                    && p.reason.contains("unsupported personal note version 2"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_deleted_file_is_reported_and_refused_by_restore() {
+        let root = tempfile::tempdir().unwrap();
+        let store = PersonalNotesStore::new(root.path());
+        let created = store.create("good", &[text_block("start")]).unwrap();
+        let link_uuid = "99999999-9999-4999-8999-999999999999";
+        let link_id: PersonalNoteId = format!("personal:{link_uuid}").parse().unwrap();
+        let link = deleted_path(&root, &link_id);
+        std::os::unix::fs::symlink(note_path(&root, &created.note.id), &link).unwrap();
+
+        assert!(store.restore(&link_id).is_err());
+        assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+        assert!(!note_path(&root, &link_id).exists());
+
+        let listing = store.list().unwrap();
+        assert_eq!(listing.notes.len(), 1);
+        assert!(listing.deleted.is_empty());
+        assert!(
+            listing
+                .problems
+                .iter()
+                .any(|p| p.file_name == format!("{link_uuid}.deleted.json")
+                    && p.reason.contains("linked"))
+        );
+    }
+
+    #[test]
+    fn both_live_and_deleted_files_present_reports_a_problem_and_keeps_both() {
+        let root = tempfile::tempdir().unwrap();
+        let store = PersonalNotesStore::new(root.path());
+        let created = store.create("live", &[text_block("live")]).unwrap();
+        let mut archived = created.note.clone();
+        set_text(&mut archived, "deleted");
+        let archived_bytes = encode(&archived).unwrap();
+        let deleted = write_deleted(&root, created.note.id.uuid(), &archived_bytes);
+
+        let listing = store.list().unwrap();
+        assert!(listing.notes.is_empty());
+        assert!(listing.deleted.is_empty());
+        assert_eq!(listing.problems.len(), 1);
+        assert_eq!(listing.problems[0].file_name, created.note.id.file_name());
+        assert!(listing.problems[0].reason.contains("both live and deleted"));
+        assert_eq!(
+            fs::read(note_path(&root, &created.note.id)).unwrap(),
+            created.bytes()
+        );
+        assert_eq!(fs::read(deleted).unwrap(), archived_bytes);
+    }
+
+    #[test]
+    fn rename_failure_before_move_returns_io_error_and_after_move_is_uncertain() {
+        let root = tempfile::tempdir().unwrap();
+        let store = PersonalNotesStore::new(root.path());
+        let created = store.create("note", &[text_block("start")]).unwrap();
+
+        let err = store
+            .delete_with_rename(&created, |_, _| Err(io::Error::other("before delete")))
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            StoreError::Io(ref error) if error.to_string() == "before delete"
+        ));
+        assert_eq!(
+            fs::read(note_path(&root, &created.note.id)).unwrap(),
+            created.bytes()
+        );
+
+        let err = store
+            .delete_with_rename(&created, |from, to| {
+                fs::rename(from, to)?;
+                Err(io::Error::other("after delete"))
+            })
+            .unwrap_err();
+        assert!(matches!(err, StoreError::Uncertain(_)));
+        assert!(!note_path(&root, &created.note.id).exists());
+        assert_eq!(
+            fs::read(deleted_path(&root, &created.note.id)).unwrap(),
+            created.bytes()
+        );
+
+        let err = store
+            .restore_with_rename(&created.note.id, |_, _| {
+                Err(io::Error::other("before restore"))
+            })
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            StoreError::Io(ref error) if error.to_string() == "before restore"
+        ));
+        assert_eq!(
+            fs::read(deleted_path(&root, &created.note.id)).unwrap(),
+            created.bytes()
+        );
+
+        let err = store
+            .restore_with_rename(&created.note.id, |from, to| {
+                fs::rename(from, to)?;
+                Err(io::Error::other("after restore"))
+            })
+            .unwrap_err();
+        assert!(matches!(err, StoreError::Uncertain(_)));
+        assert_eq!(
+            fs::read(note_path(&root, &created.note.id)).unwrap(),
+            created.bytes()
+        );
+        assert!(!deleted_path(&root, &created.note.id).exists());
     }
 }

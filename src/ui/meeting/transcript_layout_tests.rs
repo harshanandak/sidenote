@@ -344,6 +344,8 @@ fn consecutive_lines_by_one_person_show_one_name_and_avatar() {
         element(&rt, "line-0/transcript-words").rect[0],
         element(&rt, "line-1/transcript-words").rect[0]
     );
+    let window = rt.state.meeting_ui.transcript_window.borrow();
+    assert_eq!(window.as_ref().unwrap().speakers, 2);
     isolated_process::acknowledge_pass();
 }
 

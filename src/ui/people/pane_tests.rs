@@ -196,12 +196,14 @@ fn person_pane_knowledge_base_alias_lists_all_meetings_and_tasks() {
     tap(&mut rt, "person-open-avery reed");
     settle(&mut rt);
     let state = &rt.state;
-    let person = core::people::roster(
+    let person = core::people::roster_with_domains(
         &state.meetings,
         &state.tasks.teams,
         &state.tasks.all,
         &state.people.prefs,
         &state.people.affiliations,
+        &[],
+        |_| Vec::new(),
     )
     .into_iter()
     .find(|person| person.name == "Avery Reed")
@@ -889,5 +891,221 @@ fn person_pane_expand_history_keeps_focus_visible() {
             .find(|el| el.focused)
             .expect("collapsing history should keep toggle focused");
         assert_eq!(collapse_focus.key.as_deref(), Some(control.as_str()));
+    }
+}
+
+/// Tall enough to show every row, so a tap by position reaches any person.
+const WHOLE_LIST_HEIGHT: f32 = 3200.0;
+
+fn open_person(rt: &mut Runtime<State>, id: &str) {
+    tap(rt, &format!("person-open-{id}"));
+    settle(rt);
+    assert_eq!(rt.state.people.detail.as_deref(), Some(id));
+}
+
+fn unsure_fixture(width: f32, height: f32) -> (tempfile::TempDir, Runtime<State>) {
+    let root = tempfile::tempdir().unwrap();
+    let mut rt = fixture(width, height);
+    rt.update(|s, _| {
+        s.store.root = root.path().into();
+        let store_root = s.store.root.clone();
+        s.people.prefs.save(&store_root).unwrap();
+        s.people.affiliations = core::people::Affiliations::with_roster(
+            &s.config,
+            "| Person | Role |\n|---|---|\n| Jamie | Designer |",
+        );
+        for meeting in &mut s.meetings {
+            meeting.summary.people.push("Jamie".into());
+        }
+        s.open_people_tab(3);
+    });
+    rt.on_key = Some(ui::on_key);
+    settle(&mut rt);
+    (root, rt)
+}
+
+#[test]
+fn person_pane_confirm_box_shows_reason_and_is_absent_for_certain_people() {
+    let (_root, mut rt) = unsure_fixture(1280.0, WHOLE_LIST_HEIGHT);
+    open_person(&mut rt, "jamie");
+    let card = pane(&rt);
+    assert!(rt.find("people-pane-confirm-box").is_some());
+    assert!(rt.find("pane-confirm-our-jamie").is_some());
+    assert!(rt.find("pane-confirm-external-jamie").is_some());
+    assert!(rt.find("person-side-jamie").is_some());
+    for text in ["Our team?", "Team roster lists Jamie by first name only"] {
+        assert!(
+            card.iter().any(|el| el.text.as_deref() == Some(text)),
+            "missing {text}"
+        );
+    }
+
+    rt.update(|s, _| s.config.ask_when_unsure = false);
+    settle(&mut rt);
+    assert!(rt.find("people-pane-confirm-box").is_none());
+    assert!(rt.find("person-side-jamie").is_some());
+    assert!(rt.state.people.prefs.people_sides.is_empty());
+
+    rt.update(|s, _| s.config.ask_when_unsure = true);
+    settle(&mut rt);
+    open_person(&mut rt, "tamsin vale");
+    assert!(rt.find("people-pane-confirm-box").is_none());
+    assert!(rt.find("person-side-tamsin vale").is_some());
+}
+
+#[test]
+fn person_pane_confirm_answers_by_mouse_enter_o_and_x_save_once() {
+    use core::people::Side;
+
+    enum Trigger {
+        Mouse(&'static str),
+        Enter(&'static str),
+        Shortcut(&'static str),
+    }
+
+    let cases = [
+        (Trigger::Mouse("pane-confirm-our-jamie"), Side::OurTeam, "x"),
+        (
+            Trigger::Mouse("pane-confirm-external-jamie"),
+            Side::External,
+            "o",
+        ),
+        (Trigger::Enter("pane-confirm-our-jamie"), Side::OurTeam, "x"),
+        (
+            Trigger::Enter("pane-confirm-external-jamie"),
+            Side::External,
+            "o",
+        ),
+        (Trigger::Shortcut("o"), Side::OurTeam, "x"),
+        (Trigger::Shortcut("x"), Side::External, "o"),
+    ];
+
+    for (trigger, expected, opposite_key) in cases {
+        let (_root, mut rt) = unsure_fixture(1280.0, WHOLE_LIST_HEIGHT);
+        open_person(&mut rt, "jamie");
+        match trigger {
+            Trigger::Mouse(key) => tap(&mut rt, key),
+            Trigger::Enter(key) => {
+                rt.update(|_, tx| tx.focus(key, true));
+                settle(&mut rt);
+                rt.key(Key::Enter.into());
+                settle(&mut rt);
+            }
+            Trigger::Shortcut(key) => {
+                rt.update(|_, tx| tx.focus("people-pane-confirm-box", true));
+                settle(&mut rt);
+                rt.key(rune::KeyEvent {
+                    key: Key::Text(key.into()),
+                    mods: rune::Mods::default(),
+                });
+                settle(&mut rt);
+            }
+        }
+        assert_eq!(
+            rt.state.people.prefs.people_sides.get("jamie"),
+            Some(&expected)
+        );
+        let saved = core::UiPrefs::load(&rt.state.store.root);
+        assert_eq!(saved.people_sides.get("jamie"), Some(&expected));
+        assert!(rt.find("people-pane-confirm-box").is_none());
+        assert!(focused(&rt, "people-panel-close"));
+        assert!(rt.find("person-side-jamie").is_some());
+
+        rt.key(rune::KeyEvent {
+            key: Key::Text(opposite_key.into()),
+            mods: rune::Mods::default(),
+        });
+        settle(&mut rt);
+        assert_eq!(
+            rt.state.people.prefs.people_sides.get("jamie"),
+            Some(&expected)
+        );
+    }
+}
+
+#[test]
+fn person_pane_confirm_shortcuts_ignore_pane_text_field() {
+    let (_root, mut rt) = unsure_fixture(1280.0, WHOLE_LIST_HEIGHT);
+    open_person(&mut rt, "jamie");
+    tap(&mut rt, "person-card-company");
+    settle(&mut rt);
+    rt.update(|_, tx| tx.focus("person-email", true));
+    settle(&mut rt);
+    for key in ["o", "x"] {
+        rt.key(rune::KeyEvent {
+            key: Key::Text(key.into()),
+            mods: rune::Mods::default(),
+        });
+        settle(&mut rt);
+    }
+    assert!(rt.state.people.prefs.people_sides.is_empty());
+    assert!(rt.find("people-pane-confirm-box").is_some());
+}
+
+#[test]
+fn person_pane_confirm_failed_save_keeps_box_and_shows_message() {
+    const MESSAGE: &str = "Could not save this person's side. Your previous choice is kept.";
+    fn shown(elements: &[ElementInfo]) -> usize {
+        elements
+            .iter()
+            .filter(|e| e.text.as_deref() == Some(MESSAGE))
+            .count()
+    }
+
+    for width in [390.0, 1280.0] {
+        let (root, mut rt) = unsure_fixture(width, WHOLE_LIST_HEIGHT);
+        open_person(&mut rt, "jamie");
+        let blocked = root.path().join("blocked-store");
+        std::fs::write(&blocked, "not a directory").unwrap();
+        rt.update(|s, _| s.store.root = blocked);
+        settle(&mut rt);
+        tap(&mut rt, "pane-confirm-external-jamie");
+        settle(&mut rt);
+        assert!(!rt.state.people.prefs.people_sides.contains_key("jamie"));
+        assert!(rt.find("people-pane-confirm-box").is_some());
+        assert_eq!(shown(&pane(&rt)), 1, "in the card at {width}");
+        assert_eq!(shown(&rt.elements()), 1, "on the page at {width}");
+
+        rt.update(|s, _| s.people.detail = Some("tamsin vale".into()));
+        settle(&mut rt);
+        assert!(rt.find("person-side-tamsin vale").is_some());
+        assert_eq!(shown(&pane(&rt)), 0, "another person's card at {width}");
+
+        rt.update(|s, _| s.people.detail = None);
+        settle(&mut rt);
+        assert_eq!(shown(&rt.elements()), 1, "in the list at {width}");
+    }
+}
+
+#[test]
+fn person_pane_confirm_box_fits_at_390_and_1280_in_light_and_dark() {
+    let (_root, mut rt) = unsure_fixture(1280.0, WHOLE_LIST_HEIGHT);
+    open_person(&mut rt, "jamie");
+    for mode in [core::ThemeMode::Light, core::ThemeMode::Dark] {
+        for width in [390.0_f32, 1280.0_f32] {
+            rt.set_viewport((width, 900.0), 1.0);
+            rt.update(|s, _| {
+                s.theme_mode = mode;
+                s.narrow.set(width < 600.0);
+                s.app_w.set(width);
+            });
+            settle(&mut rt);
+            let warnings = rt.overflow_warnings();
+            assert!(warnings.is_empty(), "{mode:?} {width}: {warnings:?}");
+            let panel = rt.presented("people-panel").unwrap().0;
+            let expected_w = if width == 390.0 { width } else { 372.0 };
+            assert_eq!(panel[2], expected_w, "{mode:?} {width}");
+            for key in [
+                "people-pane-confirm-box",
+                "pane-confirm-our-jamie",
+                "pane-confirm-external-jamie",
+            ] {
+                let rect = rt.presented(key).unwrap().0;
+                assert!(
+                    rect[0] >= panel[0] - 0.5 && rect[0] + rect[2] <= panel[0] + panel[2] + 0.5,
+                    "{key} overflows panel at {mode:?} {width}: {rect:?} vs {panel:?}"
+                );
+            }
+        }
     }
 }
