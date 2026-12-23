@@ -64,6 +64,8 @@ pub struct Palette {
     pub segment_on: Color,
     /// The text-field edge. Light is the strong border; dark clears the card and chip fills.
     pub field_line: Color,
+    /// Stable per-person inks for transcript avatars and speaker names.
+    pub people: [Color; 6],
 }
 
 impl Palette {
@@ -150,7 +152,10 @@ pub(super) fn palette_epoch(p: &Palette) -> u64 {
         p.button_primary_pressed,
         p.segment_on,
         p.field_line,
-    ] {
+    ]
+    .into_iter()
+    .chain(p.people)
+    {
         for part in [color.r, color.g, color.b, color.a] {
             hash.value(u64::from(part.to_bits()));
         }
@@ -212,6 +217,7 @@ struct MeaningTokens {
     scrim: Color,
     segment_on: Color,
     field_line: Color,
+    people: [Color; 6],
 }
 
 /// The dark selected-segment fill: lighter than every preset's chip track.
@@ -280,8 +286,16 @@ mod classic {
     const GREY_900_1F: &str = "#1e1e1c1f";
     const GREY_900_73: &str = "#1e1e1c73";
 
+    const PERSON_LIGHT: [&str; 6] = [
+        "#4f661f", "#8a5600", "#1e6285", "#823e68", "#166b5e", "#874a34",
+    ];
+    const PERSON_DARK: [&str; 6] = [
+        "#a7c85e", "#e2a94c", "#70b6dc", "#d993be", "#66c2b0", "#e09a7d",
+    ];
+
     pub(super) fn meaning(dark: bool) -> MeaningTokens {
         let pick = |light, night| hex(if dark { night } else { light });
+        let people = if dark { PERSON_DARK } else { PERSON_LIGHT }.map(hex);
         let accent = pick(CORAL_700, CORAL_400);
         let positive = pick(GREEN_700, GREEN_400);
         let page = SurfaceTokens {
@@ -331,6 +345,7 @@ mod classic {
             scrim: pick(GREY_900_73, BLACK_B3),
             segment_on: pick(GREY_0, super::SEGMENT_ON_DARK),
             field_line: pick(GREY_200, super::FIELD_LINE_DARK),
+            people,
         }
     }
 }
@@ -770,6 +785,101 @@ fn component_sidebar_palette(sidebar: SurfaceTokens, page: Palette) -> Palette {
     }
 }
 
+pub const MIN_READABLE_ACCENT_CONTRAST: f32 = 4.5;
+
+pub fn accent_color(rgb: [u8; 3]) -> Color {
+    let linear = |channel| rune::color::srgb_decode(f32::from(channel) / 255.0);
+    Color {
+        r: linear(rgb[0]),
+        g: linear(rgb[1]),
+        b: linear(rgb[2]),
+        a: 1.0,
+    }
+}
+
+pub fn contrast_ratio(a: Color, b: Color) -> f32 {
+    let (hi, lo) = (
+        a.luminance().max(b.luminance()),
+        a.luminance().min(b.luminance()),
+    );
+    (hi + 0.05) / (lo + 0.05)
+}
+
+pub fn accent_is_readable(rgb: [u8; 3], page_bg: Color) -> bool {
+    contrast_ratio(accent_color(rgb), page_bg) >= MIN_READABLE_ACCENT_CONTRAST
+}
+
+pub fn base_accent_rgb(dark: bool, light_theme: LightTheme, dark_theme: DarkTheme) -> [u8; 3] {
+    let color = palette_for(dark, light_theme, dark_theme).accent;
+    let byte =
+        |channel: f32| (rune::color::srgb_encode(channel).clamp(0.0, 1.0) * 255.0).round() as u8;
+    [byte(color.r), byte(color.g), byte(color.b)]
+}
+
+pub fn apply_accent(palette: Palette, rgb: [u8; 3]) -> Palette {
+    let accent = accent_color(rgb);
+    let ink = if contrast_ratio(Color::BLACK, accent) >= contrast_ratio(Color::WHITE, accent) {
+        Color::BLACK
+    } else {
+        Color::WHITE
+    };
+    Palette {
+        accent,
+        logo_accent: accent,
+        link: palette.link.map(|_| accent),
+        button_fill: accent,
+        button_ink: ink,
+        switch_on: accent,
+        switch_knob: ink,
+        ..palette
+    }
+}
+
+pub fn palette_for_custom(
+    dark: bool,
+    light_theme: LightTheme,
+    dark_theme: DarkTheme,
+    custom_accent: Option<[u8; 3]>,
+) -> Palette {
+    let base = palette_for(dark, light_theme, dark_theme);
+    match custom_accent {
+        Some(rgb) => apply_accent(base, rgb),
+        None => base,
+    }
+}
+
+pub fn sidebar_palette_for_custom(
+    dark: bool,
+    light_theme: LightTheme,
+    dark_theme: DarkTheme,
+    custom_accent: Option<[u8; 3]>,
+    page: Palette,
+) -> Palette {
+    let base = sidebar_palette_for(dark, light_theme, dark_theme, page);
+    match custom_accent {
+        Some(rgb) => Palette {
+            logo_accent: accent_color(rgb),
+            ..base
+        },
+        None => base,
+    }
+}
+
+pub fn parse_hex_accent(input: &str) -> Option<[u8; 3]> {
+    let hex = input.trim().strip_prefix('#').unwrap_or(input.trim());
+    if hex.len() != 6 || !hex.is_ascii() {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some([r, g, b])
+}
+
+pub fn format_hex_accent(rgb: [u8; 3]) -> String {
+    format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2])
+}
+
 // Appearance and palette selection consume these palettes in plan row 43.
 #[cfg(test)]
 pub(super) struct PresetPalettes {
@@ -943,6 +1053,7 @@ fn component_palette(tokens: &MeaningTokens) -> Palette {
         button_primary_pressed: tokens.accent_pressed_overlay,
         segment_on: tokens.segment_on,
         field_line: tokens.field_line,
+        people: tokens.people,
     }
 }
 
@@ -1067,6 +1178,40 @@ mod tests {
         assert_eq!(sidebar.line, hex("#3d4a35"));
         assert_eq!(page.button_border, hex("#d8ceb9"));
         assert_eq!([sidebar.chip, sidebar.sel], ["#3b4732", "#45533b"].map(hex));
+    }
+
+    #[test]
+    fn custom_accent_helpers_round_trip_hex_and_preserve_builtin_palettes() {
+        use super::{
+            accent_color, accent_is_readable, base_accent_rgb, format_hex_accent, palette_for,
+            palette_for_custom, parse_hex_accent,
+        };
+        use sidenote::core::{DarkTheme, LightTheme};
+
+        assert_eq!(parse_hex_accent("#3a63c9"), Some([58, 99, 201]));
+        assert_eq!(parse_hex_accent(" 3A63C9 "), Some([58, 99, 201]));
+        assert_eq!(parse_hex_accent("#12345"), None);
+        assert_eq!(parse_hex_accent("zzzzzz"), None);
+        assert_eq!(format_hex_accent([58, 99, 201]), "#3a63c9");
+
+        let builtin = palette_for(false, LightTheme::Sage, DarkTheme::Charcoal);
+        let custom = palette_for_custom(
+            false,
+            LightTheme::Sage,
+            DarkTheme::Charcoal,
+            Some([58, 99, 201]),
+        );
+        assert_eq!(custom.accent, accent_color([58, 99, 201]));
+        assert_eq!(custom.button_fill, accent_color([58, 99, 201]));
+        assert_eq!(
+            palette_for(false, LightTheme::Sage, DarkTheme::Charcoal).accent,
+            builtin.accent
+        );
+
+        let sage_accent = base_accent_rgb(false, LightTheme::Sage, DarkTheme::Charcoal);
+        assert_eq!(format_hex_accent(sage_accent), "#4a6320");
+        assert!(!accent_is_readable([245, 245, 235], builtin.bg));
+        assert!(accent_is_readable([40, 60, 20], builtin.bg));
     }
 }
 
@@ -2071,6 +2216,29 @@ mod type_and_contrast_tests {
         for ink in [p.ink, p.body, p.soft, p.faint] {
             assert!(ink.luminance() >= floor);
             assert_ne!(ink.luminance(), old);
+        }
+    }
+
+    /// Every person ink reads at 4.5:1 or better on the page and avatar chip fills
+    /// in Classic and every built-in preset, in both light and dark modes.
+    #[test]
+    fn person_inks_keep_four_and_a_half_to_one_in_every_theme() {
+        for dark in [false, true] {
+            let mut palettes = vec![("Classic", classic_palette(dark))];
+            for (name, ctor) in PRESETS {
+                palettes.push((name, component_palette(&ctor(dark))));
+            }
+            for (name, p) in palettes {
+                for (i, ink) in p.people.into_iter().enumerate() {
+                    for (fill_name, fill) in [("bg", p.bg), ("chip", p.chip)] {
+                        let contrast = ratio(ink, fill);
+                        assert!(
+                            contrast >= 4.5,
+                            "{name} dark={dark} person[{i}] on {fill_name} is {contrast:.2}:1"
+                        );
+                    }
+                }
+            }
         }
     }
 }

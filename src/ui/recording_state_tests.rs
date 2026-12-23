@@ -291,7 +291,7 @@ fn recording_clock_stays_visible_on_the_live_page() {
     );
     let elsewhere = element(&rt, "recording-elsewhere-pill");
     assert_eq!(elsewhere.label.as_deref(), Some("Open the active meeting"));
-    assert_eq!(elsewhere.rect[3], 48.0);
+    assert_eq!(elsewhere.rect[3], 32.0);
     assert!(rt.find("meeting-pause").is_none());
     assert!(rt.find("meeting-resume").is_none());
     assert!(rt.find("hex-pause").is_none());
@@ -422,7 +422,7 @@ fn pause_icon_is_distinct_from_stop_and_works_by_mouse_and_keyboard() {
     let mut rt = page(SavedPhase::Recording, DEFAULT_SIZE);
     hex_records(&mut rt);
     let pause = element(&rt, "meeting-pause");
-    assert_eq!((pause.rect[2], pause.rect[3]), (32.0, 48.0));
+    assert_eq!((pause.rect[2], pause.rect[3]), (32.0, 32.0));
     assert_eq!(
         (pause.role, pause.label.as_deref(), pause.help.as_deref()),
         ("button", Some("Pause recording"), Some("Pause"))

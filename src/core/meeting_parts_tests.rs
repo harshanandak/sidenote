@@ -2671,6 +2671,89 @@ fn held_ids_and_pending_share_one_scan() {
 }
 
 #[test]
+fn empty_cleared_start_with_original_date_is_removed() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+
+    for (offset, write_empty_notes, via_restore) in
+        [(100, false, false), (200, true, false), (300, false, true)]
+    {
+        let pending = Meeting::pending(root, offset).unwrap();
+        let folder = inputs(root).join(&pending.id);
+        let original = std::fs::read(folder.join("manifest.json")).unwrap();
+        let manifest: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        assert_eq!(manifest["created_at_ms"], offset);
+
+        let cleared = retire_start(root, &pending.id, offset, None)
+            .unwrap()
+            .expect("record kept with pending start cleared");
+        assert_eq!(cleared.pending_start_ms, None);
+        assert_eq!(cleared.phase, Phase::Paused);
+        if write_empty_notes {
+            crate::core::live::write_notes(&folder, "").unwrap();
+        }
+
+        let outcome = if via_restore {
+            restore_empty(root, &pending.id).unwrap()
+        } else {
+            discard_empty(root, &pending.id, Draft::Empty).unwrap()
+        };
+        assert!(outcome.is_none());
+        assert!(read(root, &pending.id).unwrap().is_none());
+        assert!(!folder.exists());
+    }
+}
+
+#[test]
+fn empty_cleared_start_keeps_typed_note_and_unknown_file_with_date() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+
+    let typed = Meeting::pending(root, 400).unwrap();
+    let typed_folder = inputs(root).join(&typed.id);
+    let typed_manifest = std::fs::read(typed_folder.join("manifest.json")).unwrap();
+    retire_start(root, &typed.id, 400, None).unwrap().unwrap();
+    crate::core::live::write_notes(&typed_folder, "a").unwrap();
+    assert!(
+        discard_empty(root, &typed.id, Draft::Primary)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(read(root, &typed.id).unwrap().unwrap().phase, Phase::Ended);
+    assert_eq!(
+        std::fs::read_to_string(typed_folder.join(crate::core::live::NOTES_FILE)).unwrap(),
+        "a"
+    );
+    assert_eq!(
+        std::fs::read(typed_folder.join("manifest.json")).unwrap(),
+        typed_manifest
+    );
+
+    let unknown = Meeting::pending(root, 500).unwrap();
+    let unknown_folder = inputs(root).join(&unknown.id);
+    let unknown_manifest = std::fs::read(unknown_folder.join("manifest.json")).unwrap();
+    retire_start(root, &unknown.id, 500, None).unwrap().unwrap();
+    std::fs::write(unknown_folder.join("attachment.txt"), b"x").unwrap();
+    assert!(
+        discard_empty(root, &unknown.id, Draft::Empty)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        read(root, &unknown.id).unwrap().unwrap().phase,
+        Phase::Ended
+    );
+    assert_eq!(
+        std::fs::read(unknown_folder.join("attachment.txt")).unwrap(),
+        b"x"
+    );
+    assert_eq!(
+        std::fs::read(unknown_folder.join("manifest.json")).unwrap(),
+        unknown_manifest
+    );
+}
+
+#[test]
 fn recovery_reports_unmatched_when_window_part_is_owned_by_another_meeting() {
     let temp = tempfile::tempdir().unwrap();
     let state = temp.path();

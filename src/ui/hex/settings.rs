@@ -2,7 +2,11 @@
 use super::*;
 use crate::ui::{
     ai_notes, cards, icons, import,
-    kit::{motion, tokens::Space},
+    kit::{
+        motion,
+        nav_item::{ICON_SLOT, NavItemState, ROW_GAP, ROW_PAD, nav_item},
+        tokens::Space,
+    },
     nav, tasks,
     widgets::ButtonDisabled,
 };
@@ -11,6 +15,7 @@ use sidenote::core::{
 };
 use std::collections::BTreeMap;
 
+mod agents;
 mod appearance;
 mod engine;
 #[cfg(windows)]
@@ -18,9 +23,8 @@ mod host;
 mod registry;
 
 pub(in crate::ui) const DRAWER_AT: f32 = 600.0;
-const LIST_ROW_H: f32 = 32.0;
 const TAB_H: f32 = 28.0;
-const PAGE_COLUMN: f32 = 640.0;
+const PAGE_COLUMN: f32 = 700.0;
 
 #[derive(Default)]
 pub struct Settings {
@@ -34,10 +38,8 @@ pub struct Settings {
     pub highlight_clock: Option<(Instant, f64)>,
     pub saved: Option<Instant>,
     theme_mode_save_failed: bool,
-    pub helper_query: TextEdit,
     pub model_query: TextEdit,
     pub language_query: TextEdit,
-    pub recommended: bool,
     pub model_recommended: bool,
     pub relay: sidenote::core::relay_preview::Settings,
     pub relay_address: TextEdit,
@@ -56,6 +58,7 @@ pub struct Settings {
     engine: engine::Engine,
     #[cfg(windows)]
     speech_host: host::Form,
+    appearance: appearance::AppearanceUi,
 }
 
 struct ReturnTo {
@@ -150,7 +153,8 @@ impl Page {
     pub(in crate::ui) fn tabs(self) -> &'static [&'static str] {
         match self {
             Self::People => &["Our team", "External"],
-            Self::Meetings => &["Recording", "Summaries", "Daily check", "Engine"],
+            Self::Meetings => &["Summaries", "Daily check"],
+            Self::Hex => &["Engine", "Microphone", "Call apps", "Meeting recording"],
             Self::Helpers => &["Agents", "Speech model"],
             _ => &[],
         }
@@ -159,16 +163,19 @@ impl Page {
         match self {
             Self::General => Section::Identity,
             Self::Meetings => match tab {
-                1 => Section::AiNotes,
-                2 => Section::Features,
-                3 => Section::MeetingEngine,
-                _ => Section::Meetings,
+                1 => Section::Features,
+                _ => Section::AiNotes,
             },
             Self::Prompts => Section::PromptLibrary,
             Self::Experimental => Section::Experimental,
             Self::Tasks => Section::Tasks,
             Self::People => Section::Teams,
-            Self::Hex => Section::Dictation,
+            Self::Hex => match tab {
+                1 => Section::Dictation,
+                2 => Section::Shortcuts,
+                3 => Section::Meetings,
+                _ => Section::MeetingEngine,
+            },
             Self::Helpers => match tab {
                 1 => Section::MeetingModels,
                 2 => Section::HelpersAdvanced,
@@ -205,12 +212,13 @@ impl Page {
 fn current(section: Section) -> (Page, usize) {
     match section {
         Section::Identity => (Page::General, 0),
-        Section::Meetings | Section::Vocabulary => (Page::Meetings, 0),
-        Section::AiNotes => (Page::Meetings, 1),
-        Section::Features => (Page::Meetings, 2),
+        Section::Meetings => (Page::Hex, 3),
+        Section::Vocabulary => (Page::Hex, 0),
+        Section::AiNotes => (Page::Meetings, 0),
+        Section::Features => (Page::Meetings, 1),
         Section::Experimental => (Page::Experimental, 0),
         Section::Tasks => (Page::Tasks, 0),
-        Section::MeetingEngine => (Page::Meetings, 3),
+        Section::MeetingEngine => (Page::Hex, 0),
         Section::PromptLibrary => (Page::Prompts, 0),
         Section::Teams => (Page::People, 0),
         Section::Model => (Page::Hex, 0),
@@ -224,7 +232,8 @@ fn current(section: Section) -> (Page, usize) {
         Section::Sync => (Page::Sync, 0),
         Section::Updates => (Page::Updates, 0),
         Section::Advanced => (Page::Diagnostics, 0),
-        Section::Dictation | Section::Shortcuts => (Page::Hex, 0),
+        Section::Dictation => (Page::Hex, 1),
+        Section::Shortcuts => (Page::Hex, 2),
     }
 }
 
@@ -243,7 +252,7 @@ pub(in crate::ui) fn section_visible(s: &State, section: Section) -> bool {
 }
 
 fn tab_visible(s: &State, page: Page, tab: usize) -> bool {
-    (page, tab) != (Page::Meetings, 2) || s.config.features.memory || s.config.features.daily_check
+    (page, tab) != (Page::Meetings, 1) || s.config.features.memory || s.config.features.daily_check
 }
 
 pub(crate) fn navigate(s: &mut State, page: Page, tab: usize) {
@@ -257,28 +266,30 @@ pub(crate) fn navigate(s: &mut State, page: Page, tab: usize) {
         }
         return;
     }
+    let tab = tab.min(page.tabs().len().saturating_sub(1));
     let tab = if tab_visible(s, page, tab) { tab } else { 0 };
     if page == Page::ConnectedApps && !super::super::isolated() {
         s.connect_agents(false, None);
     }
-    let changed =
-        !s.on_hex() || s.hex.section != page.section(tab.min(page.tabs().len().saturating_sub(1)));
+    let changed = !s.on_hex() || s.hex.section != page.section(tab);
     let timing = if changed {
         crate::ui::Operation::new(crate::ui::TimedAction::Settings)
     } else {
         crate::ui::Operation::default()
     };
-    if page == Page::Meetings && tab == 2 && s.hex.shell.kb_base.is_none() {
+    if page == Page::Meetings && tab == 1 && s.hex.shell.kb_base.is_none() {
         load_kb(s);
     }
-    if page == Page::Meetings && tab == 3 {
+    if page == Page::Hex && tab == 0 {
         engine::enter(s);
     }
-    if page == Page::Meetings && !super::super::isolated() {
+    if page == Page::Appearance && !s.hex.shell.appearance.loaded {
+        appearance::load(s);
+    }
+    if page == Page::Hex && !super::super::isolated() {
         s.hex_check_settings();
     }
     s.hex.shell.navigation_open = false;
-    let tab = tab.min(page.tabs().len().saturating_sub(1));
     s.hex.section = page.section(tab);
     s.hex.select_open = None;
     s.hex.filter = TextEdit::default();
@@ -321,7 +332,7 @@ pub fn tick(s: &mut State, _tx: &mut Tx) -> bool {
     let mut changed = false;
     #[cfg(windows)]
     {
-        let speech = s.on_hex() && active(s) == (Page::Meetings, 3) && !super::super::isolated();
+        let speech = s.on_hex() && active(s) == (Page::Hex, 0) && !super::super::isolated();
         if speech {
             _tx.wake_after(Duration::from_secs(1));
         }
@@ -342,7 +353,11 @@ pub fn tick(s: &mut State, _tx: &mut Tx) -> bool {
         load_kb(s);
         changed = true;
     }
-    let recording_settings = active(s) == (Page::Meetings, 0) || active(s).0 == Page::Hex;
+    if s.on_hex() && active(s).0 == Page::Appearance && !s.hex.shell.appearance.loaded {
+        appearance::load(s);
+        changed = true;
+    }
+    let recording_settings = active(s).0 == Page::Hex;
     if s.on_hex() && recording_settings && !s.hex.shell.recorder_microphones_loaded {
         refresh_recorder_microphones(s);
         changed = true;
@@ -647,14 +662,15 @@ fn location(st: &Setting) -> (Page, usize, bool) {
         | "labs.expire_meeting_audio"
         | "meetings.retention"
         | "meetings.output_folder" => (Page::Privacy, 0, false),
-        "meetings.silence_threshold" | "labs.meeting_finished_event" => (Page::Meetings, 0, true),
+        "meetings.silence_threshold" | "labs.meeting_finished_event" => (Page::Hex, 3, true),
+        "meetings.record_my_microphone" => (Page::Hex, 1, false),
+        "meetings.providers" | "meetings.auto_start" => (Page::Hex, 2, false),
         "labs.live_captions"
         | "labs.meetings"
         | "meetings.enabled"
         | "meetings.show_recording_indicator"
-        | "meetings.recording_indicator_corner"
-        | "meetings.providers" => (Page::Meetings, 0, false),
-        "meetings.summaries" | "meetings.opencode_model" => (Page::Meetings, 1, false),
+        | "meetings.recording_indicator_corner" => (Page::Hex, 3, false),
+        "meetings.summaries" | "meetings.opencode_model" => (Page::Meetings, 0, false),
         "about.build" | "diagnostics.log_level" | "labs.gpu_overlay" => {
             (Page::Diagnostics, 0, false)
         }
@@ -673,7 +689,7 @@ fn location(st: &Setting) -> (Page, usize, bool) {
         _ if st.key.contains("hotkey") || st.key.contains("shortcut") => (Page::Hex, 0, false),
         _ if !st.key.contains('.') => (Page::Hex, 0, true),
         _ => match place(st) {
-            Place::In(Section::Meetings) => (Page::Meetings, 0, false),
+            Place::In(Section::Meetings) => (Page::Hex, 3, false),
             Place::In(Section::General) => (Page::Appearance, 0, false),
             Place::In(Section::Dictation) => (
                 Page::Hex,
@@ -791,7 +807,7 @@ fn app_index() -> Vec<Destination> {
             "Write a meeting summary when a meeting ends",
             "AI notes Notes automatic summary",
             Page::Meetings,
-            1,
+            0,
             false,
         ),
         entry(
@@ -799,7 +815,7 @@ fn app_index() -> Vec<Destination> {
             "Summary template",
             "AI notes Notes instructions prompt",
             Page::Meetings,
-            1,
+            0,
             false,
         ),
         entry(
@@ -807,7 +823,7 @@ fn app_index() -> Vec<Destination> {
             "Summaries from your own script",
             "AI notes scripts engine",
             Page::Meetings,
-            1,
+            0,
             true,
         ),
         entry(
@@ -815,7 +831,7 @@ fn app_index() -> Vec<Destination> {
             "Knowledge base",
             "daily check repository revision source folders company roster",
             Page::Meetings,
-            2,
+            1,
             false,
         ),
         entry(
@@ -823,143 +839,143 @@ fn app_index() -> Vec<Destination> {
             "Daily check",
             "tasks",
             Page::Meetings,
-            2,
+            1,
             false,
         ),
         entry(
             "engine-notes-writer",
             "Notes writer",
             "meeting engine notes summary agent helper writer",
-            Page::Meetings,
-            3,
+            Page::Hex,
+            0,
             false,
         ),
         entry(
             "engine-translation-model",
             "Translation model",
             "meeting engine translate english model",
-            Page::Meetings,
-            3,
+            Page::Hex,
+            0,
             false,
         ),
         entry(
             "engine-title-model",
             "Title model",
             "meeting engine meeting title model",
-            Page::Meetings,
-            3,
+            Page::Hex,
+            0,
             false,
         ),
         entry(
             "engine-tasks-model",
             "Task model",
             "meeting engine tasks follow-ups model",
-            Page::Meetings,
-            3,
+            Page::Hex,
+            0,
             false,
         ),
         entry(
             "engine-comparison-model",
             "Comparison model",
             "meeting engine compare outside notes model",
-            Page::Meetings,
-            3,
+            Page::Hex,
+            0,
             false,
         ),
         entry(
             "engine-prompt-notes",
             "Notes prompt",
             "meeting engine prompt instructions notes summary reset default",
-            Page::Meetings,
-            3,
+            Page::Hex,
+            0,
             false,
         ),
         entry(
             "engine-prompt-translation",
             "Translation prompt",
             "meeting engine prompt instructions translation reset default",
-            Page::Meetings,
-            3,
+            Page::Hex,
+            0,
             false,
         ),
         entry(
             "engine-step-tasks",
             "Tasks step",
             "meeting engine optional step tasks follow-ups on off",
-            Page::Meetings,
-            3,
+            Page::Hex,
+            0,
             false,
         ),
         entry(
             "engine-step-title",
             "Meeting title step",
             "meeting engine optional step title on off",
-            Page::Meetings,
-            3,
+            Page::Hex,
+            0,
             false,
         ),
         entry(
             "engine-step-comparison",
             "Comparison step",
             "meeting engine optional step compare outside notes on off",
-            Page::Meetings,
-            3,
+            Page::Hex,
+            0,
             false,
         ),
         entry(
             "engine-import",
             "Import from scripts",
             "meeting engine import migrate script settings",
-            Page::Meetings,
-            3,
+            Page::Hex,
+            0,
             false,
         ),
         entry(
             "engine-model-en",
             "English model",
             "meeting engine transcription speech model english",
-            Page::Meetings,
-            3,
+            Page::Hex,
+            0,
             false,
         ),
         entry(
             "engine-model-hi",
             "Hindi model",
             "meeting engine transcription speech model hindi",
-            Page::Meetings,
-            3,
+            Page::Hex,
+            0,
             false,
         ),
         entry(
             "engine-model-te",
             "Telugu model",
             "meeting engine transcription speech model telugu",
-            Page::Meetings,
-            3,
+            Page::Hex,
+            0,
             false,
         ),
         entry(
             "engine-worker-threads",
             "Parallel transcription jobs",
             "meeting engine transcription worker threads parallel",
-            Page::Meetings,
-            3,
+            Page::Hex,
+            0,
             false,
         ),
         entry(
             "engine-transcription-deadline",
             "Time limit for a full transcript",
             "meeting engine transcription deadline timeout seconds",
-            Page::Meetings,
-            3,
+            Page::Hex,
+            0,
             false,
         ),
         entry(
             "engine-request-deadline",
             "Time limit for one transcription request",
             "meeting engine transcription request deadline timeout seconds",
-            Page::Meetings,
-            3,
+            Page::Hex,
+            0,
             false,
         ),
         entry(
@@ -1062,7 +1078,7 @@ fn app_index() -> Vec<Destination> {
             "hex-vocabulary",
             "Names and terms",
             "Vocabulary spelling",
-            Page::Meetings,
+            Page::Hex,
             0,
             false,
         ),
@@ -1070,7 +1086,7 @@ fn app_index() -> Vec<Destination> {
             "spoken-languages",
             "Languages you speak",
             "languages meeting languages",
-            Page::Meetings,
+            Page::Hex,
             0,
             false,
         ),
@@ -1215,7 +1231,7 @@ fn app_index() -> Vec<Destination> {
             "Microphone",
             "microphone input recording audio built-in",
             Page::Hex,
-            0,
+            1,
             false,
         ),
         entry(
@@ -1223,7 +1239,7 @@ fn app_index() -> Vec<Destination> {
             "Record system audio",
             "system audio output other side call recording built-in",
             Page::Hex,
-            0,
+            1,
             false,
         ),
         entry(
@@ -1231,7 +1247,7 @@ fn app_index() -> Vec<Destination> {
             "Discard recordings with no speech",
             "no speech empty silent recording discard delete built-in",
             Page::Hex,
-            0,
+            3,
             false,
         ),
         entry(
@@ -1275,6 +1291,10 @@ fn app_index() -> Vec<Destination> {
             false,
         ),
     ]
+}
+fn searchable_hex_key(st: &Setting) -> bool {
+    let (page, tab, _) = location(st);
+    page != Page::Hex || tab > 0
 }
 fn index(s: &State) -> Vec<Destination> {
     index_for_channel(s, CHANNEL)
@@ -1344,7 +1364,7 @@ fn index_for_channel(s: &State, channel: Channel) -> Vec<Destination> {
         s.hex
             .settings
             .iter()
-            .filter(|st| !readable::windows_only_hidden(st) && location(st).0 != Page::Hex)
+            .filter(|st| !readable::windows_only_hidden(st) && searchable_hex_key(st))
             .map(|st| {
                 let (page, tab, advanced) = location(st);
                 let key = if matches!(
@@ -1493,19 +1513,20 @@ fn close_drawer(s: &mut State) {
 
 fn list_row(glyph: &'static rune::Icon, name: &str, active: bool, p: Palette) -> El {
     let ink = if active { p.ink } else { p.soft };
-    pressable(
-        row()
-            .w_full()
-            .h(LIST_ROW_H)
-            .items_center()
-            .gap(10.0)
-            .px(8.0)
-            .child(icons::draw(glyph, icons::ROW, ink))
-            .child(roles::NAV.line(name, ink).grow(1.0).help(name)),
+    let state = if active {
+        NavItemState::Selected
+    } else {
+        NavItemState::Rest
+    };
+    nav_item(
+        name,
+        Some(icons::draw(glyph, ICON_SLOT, ink).a11y_hidden()),
+        None,
+        state,
+        true,
+        p,
     )
-    .radius(7.0)
-    .fill(if active { p.sel } else { p.side })
-    .hover(p.chip)
+    .help(name)
     .focus_fill(p.chip)
     .focus_ring(1.0, 0.0, p.line)
 }
@@ -1519,7 +1540,7 @@ fn settings_back(p: Palette) -> El {
 fn settings_list(s: &State, k: &Kit, p: Palette, width: f32, docked: bool) -> El {
     let mut list = col()
         .w_full()
-        .gap(1.0)
+        .gap(ROW_GAP)
         .px(8.0)
         .pt(12.0)
         .pb(8.0)
@@ -1596,7 +1617,7 @@ fn settings_list(s: &State, k: &Kit, p: Palette, width: f32, docked: bool) -> El
                 list = list.child(
                     row()
                         .h(28.0)
-                        .px(8.0)
+                        .px(ROW_PAD)
                         .items_center()
                         .mt(12.0)
                         .child(roles::META.line(group, p.faint))
@@ -1679,6 +1700,16 @@ pub(in crate::ui) fn tab_bar(s: &State, p: Palette, page: Page, selected: usize)
         );
     }
     tabs
+}
+fn has_hex_rows(s: &State, page: Page, tab: usize, folded: bool) -> bool {
+    s.hex.settings.iter().any(|st| {
+        !readable::windows_only_hidden(st)
+            && location(st) == (page, tab, folded)
+            && !matches!(
+                st.key.as_str(),
+                "meetings.summaries" | "meetings.opencode_model" | "meetings.providers"
+            )
+    })
 }
 fn hex_rows(
     s: &State,
@@ -2061,7 +2092,7 @@ fn system_source_current_label(
     }
 }
 
-fn recording_audio(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
+fn recording_microphone(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let devices = &s.hex.shell.recorder_microphones;
     let microphone_help = if devices.is_empty() {
         "No microphone list is available here. The built-in recorder uses the system default."
@@ -2124,12 +2155,6 @@ fn recording_audio(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         })
         .build(&row_field_kit(k, p), layer);
     let system_audio = s.hex.recorder_system_audio;
-    let discard = s.hex.recorder_discard_no_speech;
-    let note = match sidenote::recorder::native_availability() {
-        sidenote_recorder::Availability::Ready => "Built-in recorder is ready.".to_owned(),
-        sidenote_recorder::Availability::Unavailable(message)
-        | sidenote_recorder::Availability::NeedsSetup(message) => message,
-    };
     col()
         .w_full()
         .child(setting_row(
@@ -2166,20 +2191,34 @@ fn recording_audio(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
                 p,
             )
         }))
-        .child(setting_row(
-            s,
-            "recorder-no-speech-row",
-            "Discard recordings with no speech",
-            "Move a recording to Deleted notes when you stop it and nobody spoke.",
-            Switch::new(discard)
-                .label("Discard recordings with no speech")
-                .hide_label()
-                .on_toggle(move |s: &mut State| set_recorder_discard_no_speech(s, !discard))
-                .build(k)
-                .key("recorder-no-speech-toggle"),
-            true,
-            p,
-        ))
+}
+
+fn recording_no_speech(s: &State, k: &Kit, p: Palette) -> El {
+    let discard = s.hex.recorder_discard_no_speech;
+    setting_row(
+        s,
+        "recorder-no-speech-row",
+        "Discard recordings with no speech",
+        "Move a recording to Deleted notes when you stop it and nobody spoke.",
+        Switch::new(discard)
+            .label("Discard recordings with no speech")
+            .hide_label()
+            .on_toggle(move |s: &mut State| set_recorder_discard_no_speech(s, !discard))
+            .build(k)
+            .key("recorder-no-speech-toggle"),
+        true,
+        p,
+    )
+}
+
+fn recording_engine_status(s: &State, p: Palette) -> El {
+    let note = match sidenote::recorder::native_availability() {
+        sidenote_recorder::Availability::Ready => "Built-in recorder is ready.".to_owned(),
+        sidenote_recorder::Availability::Unavailable(message)
+        | sidenote_recorder::Availability::NeedsSetup(message) => message,
+    };
+    col()
+        .w_full()
         .child(
             roles::SMALL
                 .wrap(note, p.soft)
@@ -3108,44 +3147,6 @@ fn body(
             )),
         (Page::Meetings, 0) => col()
             .w_full()
-            .child(settings_card(
-                "Recording & Audio",
-                recording_audio(s, k, p, layer),
-                p,
-            ))
-            .child(settings_card(
-                "Hex · Meeting recording",
-                hex_rows(s, k, p, layer, page, tab, false),
-                p,
-            ))
-            .children(s.hex.setting("meetings.providers").map(|st| {
-                settings_card(
-                    "Hex · Call apps",
-                    readable::providers(s, k, st, p, layer),
-                    p,
-                )
-            }))
-            .children(s.config.features.indic_engine.then(|| {
-                panel(p)
-                    .mt(roles::SECTION_TOP)
-                    .child(super::super::models::language_picker(s, k, p))
-            }))
-            .child(settings_card(
-                "Hex · Names and terms",
-                vocabulary(s, k, p),
-                p,
-            ))
-            .child(advanced(
-                s,
-                settings_card(
-                    "Hex · Recording compatibility",
-                    hex_rows(s, k, p, layer, page, tab, true),
-                    p,
-                ),
-                p,
-            )),
-        (Page::Meetings, 1) => col()
-            .w_full()
             .child(ai_notes::section(s, k, p, ai_notes::Part::Summaries))
             .child(advanced(
                 s,
@@ -3153,12 +3154,6 @@ fn body(
                 p,
             ))
             .child(hex_summaries(s, k, p, layer)),
-        (Page::Meetings, 3) => {
-            let body = engine::body(s, k, p, layer);
-            #[cfg(windows)]
-            let body = body.child(host::card(s, k, p));
-            body
-        }
         (Page::Meetings, _) => {
             let enabled = s.config.features.enabled(AppFeature::DailyCheck);
             let open = s.hex.shell.kb_open;
@@ -3187,17 +3182,7 @@ fn body(
         }
         (Page::Prompts, _) => super::super::prompt_library::view(s, p),
         (Page::People, _) => super::super::people::content(s, k, p, layer),
-        (Page::Helpers, 0) => col()
-            .w_full()
-            .children(ai_notes::setup_card(s, p))
-            .child(super::super::ask_settings::section(s, k, p, layer))
-            .child(super::super::cloud_ask::section(s, k, p, layer))
-            .child(roles::SMALL.bold().wrap("Meeting summary agent", p.soft).mt(roles::SECTION_TOP))
-            .child(ai_notes::section(s, k, p, ai_notes::Part::Helpers))
-            .child(ai_notes::summary_model(s, k, p, layer, Vec::new()))
-            .children(s.config.features.annotations.then(|| {
-                super::super::annotations::agents_section(s, k, p, layer)
-            })),
+        (Page::Helpers, 0) => agents::view(s, k, p, layer),
         (Page::Helpers, _) => col()
             .w_full()
             .child(
@@ -3208,7 +3193,7 @@ fn body(
             .children(s.config.features.indic_engine.then(|| {
                 crate::ui::widgets::action("Choose meeting languages", p)
                     .key("speech-language-link")
-                    .on_press(|s: &mut State| navigate(s, Page::Meetings, 0))
+                    .on_press(|s: &mut State| navigate(s, Page::Hex, 0))
             }))
             .children(s.config.features.indic_engine.then(|| advanced(
                 s,
@@ -3222,17 +3207,88 @@ fn body(
                     .child(super::super::models::advanced(s, p)),
                 p,
             ))),
+        (Page::Hex, 0) => {
+            let engine_body = engine::body(s, k, p, layer);
+            #[cfg(windows)]
+            let engine_body = engine_body.child(host::card(s, k, p));
+            col()
+                .w_full()
+                .child(settings_card(
+                    "Built-in recorder",
+                    recording_engine_status(s, p),
+                    p,
+                ))
+                .child(engine_body)
+                .children(s.config.features.indic_engine.then(|| {
+                    panel(p)
+                        .mt(roles::SECTION_TOP)
+                        .child(super::super::models::language_picker(s, k, p))
+                }))
+                .child(settings_card(
+                    "Hex · Names and terms",
+                    vocabulary(s, k, p),
+                    p,
+                ))
+                .children(hex_import_card(p))
+        }
+        (Page::Hex, 1) => col()
+            .w_full()
+            .child(settings_card(
+                "Microphone and audio",
+                recording_microphone(s, k, p, layer),
+                p,
+            ))
+            .children(has_hex_rows(s, page, tab, false).then(|| {
+                settings_card(
+                    "Hex · Microphone",
+                    hex_rows(s, k, p, layer, page, tab, false),
+                    p,
+                )
+            })),
+        (Page::Hex, 2) => col()
+            .w_full()
+            .children(s.hex.setting("meetings.providers").map(|st| {
+                settings_card(
+                    "Hex · Call apps",
+                    readable::providers(s, k, st, p, layer),
+                    p,
+                )
+            }))
+            .children(has_hex_rows(s, page, tab, false).then(|| {
+                settings_card(
+                    "Hex · Call detection",
+                    hex_rows(s, k, p, layer, page, tab, false),
+                    p,
+                )
+            })),
         (Page::Hex, _) => col()
             .w_full()
             .child(settings_card(
-                "Built-in recorder",
-                recording_audio(s, k, p, layer),
+                "Meeting recording",
+                recording_no_speech(s, k, p),
                 p,
             ))
-            .children(hex_import_card(p)),
+            .children(has_hex_rows(s, page, tab, false).then(|| {
+                settings_card(
+                    "Hex · Meeting recording",
+                    hex_rows(s, k, p, layer, page, tab, false),
+                    p,
+                )
+            }))
+            .children(has_hex_rows(s, page, tab, true).then(|| {
+                advanced(
+                    s,
+                    settings_card(
+                        "Hex · Recording compatibility",
+                        hex_rows(s, k, p, layer, page, tab, true),
+                        p,
+                    ),
+                    p,
+                )
+            })),
         (Page::Appearance, _) => col()
             .w_full()
-            .child(appearance::mode_picker(s, p, system_dark))
+            .child(appearance::mode_picker(s, k, p, system_dark))
             .child(card(
                 "Hex · Preferences",
                 hex_rows(s, k, p, layer, page, tab, false),
@@ -3333,7 +3389,7 @@ fn named_folder(s: &State, k: &Kit, p: Palette) -> El {
     }
     out
 }
-/// The recorder's page note as a notice. Its action opens the Recording tab, so that tab shows none.
+/// The recorder's page note as a notice. Fix opens the Engine tab, which holds the speech model download, so that tab shows no action.
 fn recorder_notice(s: &State, tab: usize, text: &str, p: Palette) -> El {
     use super::{RecorderAction, RecorderState};
     use crate::ui::kit::notice::{NoticeVariant, notice};
@@ -3344,7 +3400,7 @@ fn recorder_notice(s: &State, tab: usize, text: &str, p: Palette) -> El {
     let turn_on = recorder == RecorderState::NeedsAttention(RecorderAction::TurnOn);
     let action = recorder
         .action_label()
-        .filter(|_| tab != 0 || turn_on)
+        .filter(|_| turn_on || tab != 0)
         .map(|label| {
             crate::ui::widgets::action(label, p)
                 .key("meetings-recorder-notice-action")
@@ -3352,7 +3408,7 @@ fn recorder_notice(s: &State, tab: usize, text: &str, p: Palette) -> El {
                     if turn_on {
                         s.enable_hex_meetings();
                     }
-                    navigate(s, Page::Meetings, 0);
+                    navigate(s, Page::Hex, if turn_on { 3 } else { 0 });
                 })
         });
     let variant = match recorder {
@@ -3397,7 +3453,7 @@ pub fn pane(
         );
     } else if let Some(text) = page_note.as_deref() {
         match page {
-            Page::Meetings => doc = doc.child(recorder_notice(s, tab, text, p)),
+            Page::Hex => doc = doc.child(recorder_notice(s, tab, text, p)),
             Page::Appearance => doc = doc.child(note(text, p).wrap_anywhere()),
             _ => {}
         }
@@ -3516,7 +3572,10 @@ pub fn pane(
                         matches!(page, Page::Appearance | Page::Privacy | Page::Diagnostics)
                             .then(|| ownership(p)),
                     )
-                    .children((page == Page::Meetings && tab <= 1).then(|| ownership(p)))
+                    .children(
+                        (page == Page::Hex || (page == Page::Meetings && tab == 0))
+                            .then(|| ownership(p)),
+                    )
                     .children((!page.tabs().is_empty()).then(|| tab_bar(s, p, page, tab)))
                     .pb(4.0),
             ),
@@ -3545,6 +3604,9 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if active(s).0 == Page::Prompts && super::super::prompt_library::on_key(s, e, tx) {
+        return true;
+    }
+    if active(s).0 == Page::Appearance && appearance::on_key(s, e, tx) {
         return true;
     }
     if e.key == Key::Escape {
@@ -3607,7 +3669,7 @@ pub fn scene(s: &mut State, name: &str) {
             s.config.knowledge_base.people_roster_source = "people/roster.md".into();
         }
         load_kb(s);
-        navigate(s, Page::Meetings, 2);
+        navigate(s, Page::Meetings, 1);
         s.hex.shell.kb_open = true;
         if name == "settings-kb-merge-error" {
             s.hex.shell.kb_error = Some(
@@ -3633,11 +3695,11 @@ pub fn scene(s: &mut State, name: &str) {
         "settings-general" | "settings-import" => (Page::General, 0),
         "settings-experimental" => (Page::Experimental, 0),
         "settings-work-tasks" => (Page::Tasks, 0),
-        "settings-recording" => (Page::Meetings, 0),
-        "settings-summaries" => (Page::Meetings, 1),
-        "settings-tasks" => (Page::Meetings, 2),
+        "settings-recording" => (Page::Hex, 3),
+        "settings-summaries" => (Page::Meetings, 0),
+        "settings-tasks" => (Page::Meetings, 1),
         "settings-engine" | "settings-engine-invalid" | "settings-engine-notes-error" => {
-            (Page::Meetings, 3)
+            (Page::Hex, 0)
         }
         "settings-prompts"
         | "settings-prompts-edited"
@@ -3671,7 +3733,7 @@ pub fn scene(s: &mut State, name: &str) {
         "settings-appearance" => (Page::Appearance, 0),
         "settings-sync" => (Page::Sync, 0),
         "settings-updates" => (Page::Updates, 0),
-        "settings-search" => (Page::Meetings, 0),
+        "settings-search" => (Page::Hex, 0),
         _ => panic!("Unknown Settings scene"),
     };
     if page == Page::Updates {
@@ -3789,7 +3851,7 @@ pub fn scene(s: &mut State, name: &str) {
         s.connection.show_details = true;
         s.connection.show_all = true;
         s.hex.open_groups.insert("hex-summaries");
-        if page == Page::Meetings && tab == 0 {
+        if page == Page::Hex && tab == 0 {
             s.hex.open_groups.insert("languages");
             s.hex.open_groups.insert("vocabulary-edit");
         }
@@ -3809,7 +3871,7 @@ pub(in crate::ui) mod tests {
         state.config.features.daily_check = false;
         state.hex_open = true;
         state.hex.settings_status_pending = true;
-        navigate(&mut state, Page::Meetings, 2);
+        navigate(&mut state, Page::Meetings, 1);
         let destination = index(&state)
             .into_iter()
             .find(|item| item.key == "knowledge-base")
@@ -3868,13 +3930,7 @@ pub(in crate::ui) mod tests {
         super::super::super::models::scene(&mut state, "empty");
         navigate(&mut state, Page::Hex, 0);
         let rt = settings_runtime(state, (1334.0, 900.0));
-        for key in [
-            "recorder-microphone-row",
-            "recorder-system-audio-row",
-            "recorder-system-audio-toggle",
-            "recorder-native-note",
-            "recorder-gguf-row",
-        ] {
+        for key in ["recorder-native-note", "recorder-gguf-row"] {
             assert!(rt.find(key).is_some(), "{key}");
         }
         for key in [
@@ -3892,29 +3948,23 @@ pub(in crate::ui) mod tests {
             }),
             "the sidebar slot is the Recording page"
         );
-        assert!(
-            elements
-                .iter()
-                .all(|e| { e.text.as_deref() != Some("Settings labeled Hex also change Hex.") }),
-            "the Recording page does not use Hex settings ownership copy"
-        );
     }
 
     #[test]
     fn recording_rows_are_indexed_on_the_recording_page() {
         let entries = app_index();
-        for (key, query) in [
-            ("recorder-microphone-row", "microphone"),
-            ("recorder-system-audio-row", "system audio"),
-            ("recorder-no-speech-row", "no speech"),
-            ("recorder-gguf-row", "speech model"),
-            ("recorder-native-note", "readiness"),
+        for (key, query, tab) in [
+            ("recorder-microphone-row", "microphone", 1),
+            ("recorder-system-audio-row", "system audio", 1),
+            ("recorder-no-speech-row", "no speech", 3),
+            ("recorder-gguf-row", "speech model", 0),
+            ("recorder-native-note", "readiness", 0),
         ] {
             let destination = entries
                 .iter()
                 .find(|destination| destination.key == key)
                 .unwrap_or_else(|| panic!("missing {key}"));
-            assert_eq!((destination.page, destination.tab), (Page::Hex, 0));
+            assert_eq!((destination.page, destination.tab), (Page::Hex, tab));
             assert!(matches(destination, query), "{query}");
         }
         for key in ["legacy-hex-models", "recorder-choice-row"] {
@@ -3973,6 +4023,275 @@ pub(in crate::ui) mod tests {
     }
 
     #[test]
+    fn settings_rows_share_the_sidebar_grid_wide_and_narrow() {
+        use crate::ui::kit::nav_item::{ITEM_GAP, ROW_H, ROW_RADIUS};
+
+        for size in [(1280.0, 900.0), (390.0, 844.0)] {
+            crate::test_paths::isolate();
+            let mut state = State::new();
+            state.open_hex();
+            navigate(&mut state, Page::Meetings, 0);
+            let mut rt = settings_runtime(state, size);
+            let narrow = size.0 < DRAWER_AT;
+            if narrow {
+                tap_key(&mut rt, "sidebar-toggle");
+                rt.settle_all();
+                rt.frame(0.0);
+            }
+            let elements = rt.elements();
+            let sidebar_key = if narrow {
+                "settings-drawer"
+            } else {
+                "settings-sidebar"
+            };
+            let sidebar_rect = element_rect(&elements, sidebar_key);
+            assert_eq!(sidebar_rect[2], nav::WIDE, "{size:?}: sidebar width");
+            let direct_children = |parent: &rune::ElementInfo| {
+                let path = parent.path.clone();
+                elements
+                    .iter()
+                    .filter(|element| {
+                        element
+                            .path
+                            .rsplit_once('/')
+                            .is_some_and(|(parent_path, _)| parent_path == path)
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let rows = elements
+                .iter()
+                .filter(|element| {
+                    element.key.as_deref().is_some_and(|key| {
+                        key == "settings-back" || key.starts_with("settings-page-")
+                    })
+                })
+                .collect::<Vec<_>>();
+            assert!(rows.len() > 2, "{size:?}: expected settings rows");
+            for row in rows {
+                let key = row.key.as_deref().unwrap_or("");
+                assert_eq!(row.rect[3], ROW_H, "{size:?} {key}: row height");
+                assert_eq!(row.radius, ROW_RADIUS, "{size:?} {key}: row radius");
+                let kids = direct_children(row);
+                assert!(kids.len() >= 2, "{size:?} {key}: icon and label");
+                let icon = kids[0];
+                let label = kids[1];
+                assert_eq!(
+                    icon.rect[0],
+                    row.rect[0] + ROW_PAD,
+                    "{size:?} {key}: icon x"
+                );
+                assert_eq!(icon.rect[2], ICON_SLOT, "{size:?} {key}: icon width");
+                assert_eq!(
+                    label.rect[0],
+                    row.rect[0] + ROW_PAD + ICON_SLOT + ITEM_GAP,
+                    "{size:?} {key}: label x"
+                );
+                assert_eq!(
+                    label.rect[0] - row.rect[0],
+                    36.0,
+                    "{size:?} {key}: text starts at 36"
+                );
+                assert!(
+                    label.rect[3] <= roles::NAV.lh + 0.5,
+                    "{size:?} {key}: single line label"
+                );
+                assert!(
+                    label.rect[0] + label.rect[2] <= row.rect[0] + row.rect[2] - ROW_PAD + 0.5,
+                    "{size:?} {key}: label inside row"
+                );
+            }
+            let base = crate::ui::theme::palette(true);
+            let sidebar_p = crate::ui::theme::sidebar_palette(true, base);
+            let active_row = elements
+                .iter()
+                .find(|element| element.key.as_deref() == Some("settings-page-Meetings"))
+                .expect("active settings row");
+            assert_eq!(active_row.fill, sidebar_p.sel, "{size:?}: active fill");
+
+            rt.update(|_, tx| tx.focus("settings-back", true));
+            rt.frame(0.05);
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Tab,
+                mods: rune::Mods::default(),
+            });
+            rt.frame(0.05);
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Tab,
+                mods: rune::Mods::default(),
+            });
+            rt.frame(0.05);
+            let focused = rt
+                .elements()
+                .into_iter()
+                .find(|element| element.focused)
+                .expect("focus stays in settings list");
+            assert!(
+                focused
+                    .key
+                    .as_deref()
+                    .is_some_and(|key| key.starts_with("settings-page-")),
+                "{size:?}: Tab moved focus to {:?}",
+                focused.key
+            );
+            tap_key(&mut rt, "settings-page-General");
+            assert_eq!(active(&rt.state).0, Page::General, "{size:?}: click active");
+        }
+    }
+
+    #[test]
+    fn settings_long_row_name_stays_on_one_line_and_trailing_aligns() {
+        use crate::ui::kit::nav_item::ROW_H;
+
+        let p = crate::ui::theme::palette(false);
+        let view = |p: &Palette, _: &mut rune::Cx<Palette>| {
+            let long_name = "A very long settings section name that must stay on one single line";
+            col()
+                .w(nav::WIDE - 16.0)
+                .gap(ROW_GAP)
+                .child(list_row(&icons::SETTINGS, long_name, false, *p).key("settings-long"))
+                .child(
+                    nav_item(
+                        "Short",
+                        Some(icons::draw(&icons::SETTINGS, ICON_SLOT, p.soft).a11y_hidden()),
+                        Some(roles::META.line("4", p.faint).a11y_hidden()),
+                        NavItemState::Rest,
+                        true,
+                        *p,
+                    )
+                    .key("nav-trailing-short"),
+                )
+                .child(
+                    nav_item(
+                        "Meetings",
+                        Some(icons::draw(&icons::MEETINGS, ICON_SLOT, p.soft).a11y_hidden()),
+                        Some(roles::META.line("12", p.faint).a11y_hidden()),
+                        NavItemState::Rest,
+                        true,
+                        *p,
+                    )
+                    .key("nav-trailing-wide"),
+                )
+        };
+        let mut rt = rune::Runtime::with_text(
+            p,
+            view,
+            (nav::WIDE, 160.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(
+                crate::ui::theme::fonts(),
+                (crate::ui::theme::SANS, "Inter Variable"),
+            ),
+        );
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let direct_children = |parent: &rune::ElementInfo| {
+            let path = parent.path.clone();
+            elements
+                .iter()
+                .filter(|element| {
+                    element
+                        .path
+                        .rsplit_once('/')
+                        .is_some_and(|(parent_path, _)| parent_path == path)
+                })
+                .collect::<Vec<_>>()
+        };
+        let find = |key: &str| {
+            elements
+                .iter()
+                .find(|element| element.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+        };
+        let long = find("settings-long");
+        assert_eq!(long.rect[3], ROW_H);
+        let long_kids = direct_children(long);
+        assert!(long_kids.len() >= 2);
+        let long_label = long_kids[1];
+        assert_eq!(long_label.rect[0] - long.rect[0], 36.0);
+        assert!(long_label.rect[3] <= roles::NAV.lh + 0.5);
+        assert!(
+            long_label.rect[0] + long_label.rect[2] <= long.rect[0] + long.rect[2] - ROW_PAD + 0.5
+        );
+
+        let short = find("nav-trailing-short");
+        let wide = find("nav-trailing-wide");
+        let short_trailing = direct_children(short).pop().expect("short trailing");
+        let wide_trailing = direct_children(wide).pop().expect("wide trailing");
+        let expected_right = short.rect[0] + short.rect[2] - ROW_PAD;
+        assert!((short_trailing.rect[0] + short_trailing.rect[2] - expected_right).abs() <= 0.5);
+        assert!((wide_trailing.rect[0] + wide_trailing.rect[2] - expected_right).abs() <= 0.5);
+    }
+
+    #[test]
+    fn settings_row_matches_main_sidebar_row_geometry() {
+        let p = crate::ui::theme::palette(false);
+        let view = |p: &Palette, _: &mut rune::Cx<Palette>| {
+            col()
+                .w(nav::WIDE - 16.0)
+                .gap(ROW_GAP)
+                .child(list_row(&icons::MEETINGS, "Meetings", true, *p).key("settings-sample"))
+                .child(
+                    nav_item(
+                        "Meetings",
+                        Some(icons::draw(&icons::MEETINGS, ICON_SLOT, p.ink).a11y_hidden()),
+                        None,
+                        NavItemState::Selected,
+                        false,
+                        *p,
+                    )
+                    .key("main-sample"),
+                )
+        };
+        let mut rt = rune::Runtime::with_text(
+            p,
+            view,
+            (nav::WIDE, 120.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(
+                crate::ui::theme::fonts(),
+                (crate::ui::theme::SANS, "Inter Variable"),
+            ),
+        );
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let direct_children = |parent: &rune::ElementInfo| {
+            let path = parent.path.clone();
+            elements
+                .iter()
+                .filter(|element| {
+                    element
+                        .path
+                        .rsplit_once('/')
+                        .is_some_and(|(parent_path, _)| parent_path == path)
+                })
+                .collect::<Vec<_>>()
+        };
+        let find = |key: &str| {
+            elements
+                .iter()
+                .find(|element| element.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+        };
+        let settings_row = find("settings-sample");
+        let main_row = find("main-sample");
+        let settings_kids = direct_children(settings_row);
+        let main_kids = direct_children(main_row);
+        assert_eq!(settings_row.rect[2], main_row.rect[2]);
+        assert_eq!(settings_row.rect[3], main_row.rect[3]);
+        assert_eq!(settings_row.radius, main_row.radius);
+        assert_eq!(settings_row.fill, main_row.fill);
+        assert_eq!(
+            settings_kids[0].rect[0] - settings_row.rect[0],
+            main_kids[0].rect[0] - main_row.rect[0]
+        );
+        assert_eq!(settings_kids[0].rect[2], main_kids[0].rect[2]);
+        assert_eq!(
+            settings_kids[1].rect[0] - settings_row.rect[0],
+            main_kids[1].rect[0] - main_row.rect[0]
+        );
+    }
+
+    #[test]
     fn people_is_a_sidebar_page_and_search_and_back_return_to_it() {
         crate::test_paths::isolate();
         let mut state = State::new();
@@ -4015,7 +4334,16 @@ pub(in crate::ui) mod tests {
         }
 
         rt.update(|s, _| s.open_people_tab(0));
-        for (shift, expected) in [(false, 1), (false, 0), (true, 1), (true, 0)] {
+        for (shift, expected) in [
+            (false, 1),
+            (false, 4),
+            (false, 3),
+            (false, 0),
+            (true, 3),
+            (true, 4),
+            (true, 1),
+            (true, 0),
+        ] {
             rt.update(|s, tx| {
                 let event = KeyEvent {
                     key: Key::Tab,
@@ -4280,7 +4608,7 @@ pub(in crate::ui) mod tests {
         state.people.affiliations.notice =
             Some("Could not read the configured Markdown team roster.".into());
         state.hex_open = true;
-        navigate(&mut state, Page::Meetings, 2);
+        navigate(&mut state, Page::Meetings, 1);
         state.hex.shell.kb_open = true;
         load_kb(&mut state);
         let mut rt = rune::Runtime::new(
@@ -4327,7 +4655,7 @@ pub(in crate::ui) mod tests {
         state.people.affiliations = sidenote::core::people::Affiliations::load(&state.config);
         assert!(state.people.affiliations.notice.is_some());
         state.hex_open = true;
-        navigate(&mut state, Page::Meetings, 2);
+        navigate(&mut state, Page::Meetings, 1);
         state.hex.shell.kb_open = true;
         load_kb(&mut state);
         let mut rt = rune::Runtime::new(
@@ -4348,11 +4676,15 @@ pub(in crate::ui) mod tests {
 
     #[test]
     fn meetings_tab_row_stays_compact_and_hex_ownership_is_scoped_to_hex_rows() {
+        assert_eq!(Page::Meetings.tabs(), ["Summaries", "Daily check"]);
         assert_eq!(
-            Page::Meetings.tabs(),
-            ["Recording", "Summaries", "Daily check", "Engine"]
+            Page::Hex.tabs(),
+            ["Engine", "Microphone", "Call apps", "Meeting recording"]
         );
-        assert_eq!(current(Page::Meetings.section(3)), (Page::Meetings, 3));
+        assert_eq!(current(Page::Hex.section(0)), (Page::Hex, 0));
+        assert_eq!(current(Page::Hex.section(1)), (Page::Hex, 1));
+        assert_eq!(current(Page::Hex.section(2)), (Page::Hex, 2));
+        assert_eq!(current(Page::Hex.section(3)), (Page::Hex, 3));
         assert_eq!(ownership_text(), "Settings labeled Hex also change Hex.");
         let fixture: Vec<Setting> = serde_json::from_str(include_str!(
             "../../../tools/ui-fixtures/settings-recording.json"
@@ -4364,7 +4696,7 @@ pub(in crate::ui) mod tests {
                 "meetings.summaries" | "meetings.opencode_model"
             )
         }) {
-            assert_eq!(location(st), (Page::Meetings, 1, false));
+            assert_eq!(location(st), (Page::Meetings, 0, false));
         }
     }
     #[test]
@@ -4745,12 +5077,12 @@ pub(in crate::ui) mod tests {
     }
 
     #[test]
-    fn the_recorder_notice_opens_the_recording_tab_and_offers_no_action_there() {
+    fn the_recorder_notice_opens_the_engine_tab_and_offers_no_action_there() {
         crate::test_paths::isolate();
         let mut s = State::new();
         super::super::notes_stop_tests::set_listener_ready(&mut s, true);
         s.open_hex();
-        navigate(&mut s, Page::Meetings, 3);
+        navigate(&mut s, Page::Hex, 3);
         s.hex.settings_status_pending = false;
         let recorder = super::super::recorder_state(&s);
         let mut rt = settings_runtime(s, (1320.0, 900.0));
@@ -4763,9 +5095,10 @@ pub(in crate::ui) mod tests {
             rt.update(|s, _| s.hex.settings_status_pending = false);
             rt.settle_all();
             rt.frame(0.0);
-            assert_eq!(active(&rt.state), (Page::Meetings, 0));
+            assert_eq!(active(&rt.state), (Page::Hex, 0));
             assert!(rt.find("meetings-recorder-notice").is_some());
             assert!(rt.find("meetings-recorder-notice-action").is_none());
+            assert!(rt.find("recorder-native-note").is_some());
         }
     }
 
@@ -5777,7 +6110,7 @@ pub(in crate::ui) mod tests {
             } else {
                 format!("hs-{}", setting.key)
             };
-            if page == Page::Hex {
+            if page == Page::Hex && tab == 0 {
                 retired += 1;
                 assert!(
                     entries.iter().all(|destination| destination.key != key),
@@ -5889,9 +6222,9 @@ pub(in crate::ui) mod tests {
     fn legacy_search_words_find_the_new_destinations() {
         let entries = app_index();
         for (query, key, page, tab) in [
-            ("AI notes", "notes-options", Page::Meetings, 1),
+            ("AI notes", "notes-options", Page::Meetings, 0),
             ("AI helpers", "ai-notes-settings", Page::Helpers, 0),
-            ("Vocabulary", "hex-vocabulary", Page::Meetings, 0),
+            ("Vocabulary", "hex-vocabulary", Page::Hex, 0),
             ("Teams", "settings-teams", Page::People, 0),
         ] {
             let result = entries.iter().find(|dest| dest.key == key).unwrap();
@@ -5923,11 +6256,14 @@ pub(in crate::ui) mod tests {
     }
     #[test]
     fn old_deep_links_and_tab_limits_are_preserved() {
-        assert_eq!(current(Section::AiNotes), (Page::Meetings, 1));
+        assert_eq!(current(Section::AiNotes), (Page::Meetings, 0));
         assert_eq!(current(Section::Teams), (Page::People, 0));
         assert_eq!(current(Section::Model), (Page::Hex, 0));
-        assert_eq!(current(Section::Dictation), (Page::Hex, 0));
-        assert_eq!(current(Section::Shortcuts), (Page::Hex, 0));
+        assert_eq!(current(Section::MeetingEngine), (Page::Hex, 0));
+        assert_eq!(current(Section::Dictation), (Page::Hex, 1));
+        assert_eq!(current(Section::Shortcuts), (Page::Hex, 2));
+        assert_eq!(current(Section::Meetings), (Page::Hex, 3));
+        assert_eq!(current(Section::Vocabulary), (Page::Hex, 0));
         assert_eq!(Page::Hex.name(), "Recording");
         for page in Page::ALL {
             assert!(page.tabs().len() <= 4);
@@ -5991,7 +6327,7 @@ pub(in crate::ui) mod tests {
         let mut state = State::new();
         state.store.root = root.path().to_path_buf();
         state.open_hex();
-        navigate(&mut state, Page::Meetings, 0);
+        navigate(&mut state, Page::Hex, 1);
         assert!(state.hex.recorder_system_audio);
         let mut rt = settings_runtime(state, (1334.0, 900.0));
         for key in [
@@ -6006,6 +6342,9 @@ pub(in crate::ui) mod tests {
         tap_key(&mut rt, "recorder-system-audio-toggle");
         assert!(!rt.state.hex.recorder_system_audio);
         assert!(!UiPrefs::load(root.path()).recorder_system_audio);
+        rt.update(|s, _| navigate(s, Page::Hex, 3));
+        rt.settle_all();
+        rt.frame(0.0);
         assert!(rt.state.hex.recorder_discard_no_speech);
         tap_key(&mut rt, "recorder-no-speech-toggle");
         assert!(!rt.state.hex.recorder_discard_no_speech);
@@ -6162,7 +6501,7 @@ pub(in crate::ui) mod tests {
         let mut state = State::new();
         state.store.root = root.path().to_path_buf();
         state.open_hex();
-        navigate(&mut state, Page::Meetings, 0);
+        navigate(&mut state, Page::Hex, 1);
         state.hex.shell.recorder_apps = vec![SourceEntry {
             id: "app-1".to_owned(),
             name: "Calls".to_owned(),
@@ -6315,7 +6654,7 @@ pub(in crate::ui) mod tests {
         on_state.hex_open = true;
         on_state.config.features.memory = true;
         on_state.config.features.daily_check = true;
-        navigate(&mut on_state, Page::Meetings, 2);
+        navigate(&mut on_state, Page::Meetings, 1);
         let rt_on = settings_runtime(on_state, (1280.0, 900.0));
         assert!(rt_on.find("feature-Daily check").is_some());
         assert!(rt_on.find("daily-check-memory-notice").is_none());
@@ -6325,7 +6664,7 @@ pub(in crate::ui) mod tests {
         off_state.hex_open = true;
         off_state.config.features.memory = false;
         off_state.config.features.daily_check = true;
-        navigate(&mut off_state, Page::Meetings, 2);
+        navigate(&mut off_state, Page::Meetings, 1);
         let mut rt_off = settings_runtime(off_state, (1280.0, 900.0));
         assert!(rt_off.find("feature-Daily check").is_some());
         assert!(rt_off.find("daily-check-memory-notice").is_some());
@@ -6353,7 +6692,7 @@ pub(in crate::ui) mod tests {
         state.store.root = root.path().to_path_buf();
         state.config = sidenote::core::Config::load_in(root.path()).unwrap();
         state.hex_open = true;
-        navigate(&mut state, Page::Meetings, 2);
+        navigate(&mut state, Page::Meetings, 1);
         let mut rt = settings_runtime(state, (1280.0, 900.0));
         let switch_toggled = |rt: &rune::Runtime<State>| {
             rt.accessibility_tree()
@@ -6457,5 +6796,202 @@ pub(in crate::ui) mod tests {
             dev.iter()
                 .any(|e| e.key == "feature-Other devices" && e.page == Page::Sync)
         );
+    }
+
+    #[test]
+    fn recording_four_tabs_show_their_settings_wide_and_narrow() {
+        let fixture: Vec<Setting> = serde_json::from_str(include_str!(
+            "../../../tools/ui-fixtures/settings-recording.json"
+        ))
+        .unwrap();
+        for size in [(1320.0, 900.0), (390.0, 844.0)] {
+            crate::test_paths::isolate();
+            let mut state = State::new();
+            state.open_hex();
+            state.config.features.indic_engine = true;
+            state.config.features.translation = true;
+            state.hex.settings = fixture.clone();
+            navigate(&mut state, Page::Hex, 0);
+            let mut rt = settings_runtime(state, size);
+            for (tab, keys) in [
+                (
+                    0,
+                    [
+                        "recorder-native-note",
+                        "recorder-gguf-row",
+                        "engine-notes-writer",
+                        "hex-vocabulary",
+                    ]
+                    .as_slice(),
+                ),
+                (
+                    1,
+                    ["recorder-microphone-row", "recorder-system-audio-row"].as_slice(),
+                ),
+                (2, ["hs-meetings.auto_start"].as_slice()),
+                (3, ["recorder-no-speech-row"].as_slice()),
+            ] {
+                rt.update(|s, _| navigate(s, Page::Hex, tab));
+                rt.settle_all();
+                rt.frame(0.0);
+                assert_eq!(active(&rt.state), (Page::Hex, tab));
+                for key in keys {
+                    if *key == "hs-meetings.auto_start"
+                        && !rt
+                            .state
+                            .hex
+                            .settings
+                            .iter()
+                            .any(|st| st.key == "meetings.auto_start")
+                    {
+                        continue;
+                    }
+                    assert!(
+                        rt.find(key).is_some(),
+                        "missing {key} on tab {tab} at width {}",
+                        size.0
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn recording_mapping_is_reachable_and_searchable() {
+        crate::test_paths::isolate();
+        let fixture: Vec<Setting> = serde_json::from_str(include_str!(
+            "../../../tools/ui-fixtures/settings-recording.json"
+        ))
+        .unwrap();
+        let mut state = State::new();
+        state.config.features.memory = true;
+        state.config.features.daily_check = true;
+        state.config.features.indic_engine = true;
+        state.config.features.translation = true;
+        state.hex.settings = fixture;
+        let entries = index(&state);
+        for (key, page, tab, query) in [
+            ("engine-notes-writer", Page::Hex, 0, "notes writer"),
+            ("recorder-gguf-row", Page::Hex, 0, "speech model"),
+            ("recorder-native-note", Page::Hex, 0, "readiness"),
+            ("spoken-languages", Page::Hex, 0, "languages"),
+            ("hex-vocabulary", Page::Hex, 0, "vocabulary"),
+            ("recorder-microphone-row", Page::Hex, 1, "microphone"),
+            ("recorder-system-audio-row", Page::Hex, 1, "system audio"),
+            ("recorder-no-speech-row", Page::Hex, 3, "no speech"),
+            ("notes-options", Page::Meetings, 0, "summary"),
+            ("summary-template", Page::Meetings, 0, "template"),
+            ("feature-Daily check", Page::Meetings, 1, "daily check"),
+            ("knowledge-base", Page::Meetings, 1, "knowledge base"),
+        ] {
+            let dest = entries
+                .iter()
+                .find(|d| d.key == key)
+                .unwrap_or_else(|| panic!("missing destination {key}"));
+            assert_eq!((dest.page, dest.tab), (page, tab), "{key}");
+            assert!(matches(dest, query), "{key} did not match {query}");
+        }
+    }
+
+    #[test]
+    fn old_saved_settings_tab_indices_open_safely() {
+        crate::test_paths::isolate();
+        for memory in [false, true] {
+            let mut state = State::new();
+            state.open_hex();
+            state.config.features.memory = memory;
+            state.config.features.daily_check = false;
+            for (page, saved_tabs) in [
+                (Page::Meetings, [0, 1, 2, 3, 99]),
+                (Page::Hex, [0, 1, 2, 3, 99]),
+            ] {
+                for saved in saved_tabs {
+                    state.hex.shell.last_tabs.insert(page.name().into(), saved);
+                    navigate(&mut state, page, saved);
+                    let (now_page, now_tab) = active(&state);
+                    assert_eq!(now_page, page);
+                    assert!(now_tab < page.tabs().len());
+                    if page == Page::Meetings && !memory {
+                        assert_eq!(now_tab, 0);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn vocabulary_and_languages_destinations_render_on_engine_tab() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.config.features.indic_engine = true;
+        state.open_hex();
+        state.hex.section = Section::Vocabulary;
+        assert_eq!(active(&state), (Page::Hex, 0));
+        let mut rt = settings_runtime(state, (1320.0, 900.0));
+        assert!(rt.find("hex-vocabulary").is_some());
+        for key in ["hex-vocabulary", "spoken-languages"] {
+            let dest = index(&rt.state)
+                .into_iter()
+                .find(|d| d.key == key)
+                .unwrap_or_else(|| panic!("missing destination {key}"));
+            assert_eq!((dest.page, dest.tab), (Page::Hex, 0), "{key}");
+            rt.update(|s, _| jump(s, dest));
+            rt.settle_all();
+            rt.frame(0.0);
+            assert_eq!(active(&rt.state), (Page::Hex, 0), "{key}");
+            assert!(rt.find(key).is_some(), "missing rendered card {key}");
+        }
+    }
+
+    #[test]
+    fn settings_column_is_700_centred_and_fits_narrow_windows() {
+        crate::test_paths::isolate();
+        for (page, label) in [(Page::General, "short"), (Page::Hex, "long")] {
+            for (dark, mode) in [(false, ThemeMode::Light), (true, ThemeMode::Dark)] {
+                let mut state = State::new();
+                super::super::super::models::scene(&mut state, "empty");
+                state.theme_mode = mode;
+                navigate(&mut state, page, 0);
+                let mut rt = settings_runtime(state, (1280.0, 900.0));
+                rt.set_system_dark(dark);
+                settle_appearance(&mut rt);
+                let elements = rt.elements();
+                let pane = element_rect(&elements, "hex-pane");
+                let top = element_rect(&elements, "hex-top");
+                assert_eq!(top[2], 700.0 + 2.0 * 40.0, "{label} dark={dark}");
+                let left_gap = top[0] - pane[0];
+                let right_gap = (pane[0] + pane[2]) - (top[0] + top[2]);
+                assert!(
+                    (left_gap - right_gap).abs() <= 1.0,
+                    "{label} dark={dark}: pane={pane:?} top={top:?}"
+                );
+                assert!(
+                    top[0] >= pane[0] - 0.5 && top[0] + top[2] <= pane[0] + pane[2] + 0.5,
+                    "{label} dark={dark}: pane={pane:?} top={top:?}"
+                );
+            }
+            for size in [(1000.0, 900.0), (390.0, 844.0)] {
+                let mut state = State::new();
+                super::super::super::models::scene(&mut state, "empty");
+                navigate(&mut state, page, 0);
+                let rt = settings_runtime(state, size);
+                let elements = rt.elements();
+                let pane = element_rect(&elements, "hex-pane");
+                let top = element_rect(&elements, "hex-top");
+                assert!(
+                    top[0] >= pane[0] - 0.5 && top[0] + top[2] <= pane[0] + pane[2] + 0.5,
+                    "{label} {size:?}: pane={pane:?} top={top:?}"
+                );
+                assert!(
+                    top[0] >= -0.5 && top[0] + top[2] <= size.0 + 0.5,
+                    "{label} {size:?}: top={top:?}"
+                );
+                if size.0 >= DRAWER_AT {
+                    assert_eq!(top[2], 700.0 + 2.0 * 40.0, "{label} {size:?}");
+                } else {
+                    assert_eq!(top[2], size.0, "{label} {size:?}");
+                }
+            }
+        }
     }
 }

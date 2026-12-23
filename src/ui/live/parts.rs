@@ -292,6 +292,7 @@ impl State {
                         self.live = Some(live);
                         self.go_home();
                         self.live_open = true;
+                        self.probe_annotation_recording();
                     }
                 }
                 Err(_) => {
@@ -661,15 +662,13 @@ impl State {
         true
     }
     pub(super) fn parts_drop_unstarted(&mut self, closing: bool) -> bool {
-        if !closing
-            && self
-                .live
-                .as_ref()
-                .is_none_or(|live| live.retirement_error.is_none())
-        {
+        let Some(live) = &self.live else {
             return false;
+        };
+        if closing || live.phase != Phase::Starting {
+            return self.parts_retire_unstarted(closing);
         }
-        self.parts_retire_unstarted(closing)
+        live.start_failed && live.retirement_error.is_some() && self.parts_retire_start(None, false)
     }
 
     fn parts_retire_unstarted(&mut self, closing: bool) -> bool {
@@ -1338,6 +1337,7 @@ impl State {
         if show_live {
             self.go_home();
             self.live_open = true;
+            self.probe_annotation_recording();
         }
         // Keep the page and its notes; the next status supplies the new Hex part id.
         self.hex_record_start();

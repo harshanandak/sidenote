@@ -986,7 +986,7 @@ fn compact_store(
     force: bool,
     mut stopped: impl FnMut(CompactStage) -> io::Result<()>,
 ) -> io::Result<Vec<OwnJournalFile>> {
-    let _trust_lock = super::workspace_trust::trust_lock(root)?;
+    let _trust_lock = super::workspace_trust::trust_read_lock(root)?;
     let trust = super::workspace_trust::load_if_enrolled(root)?;
     let folder = root.join("state").join(own).join(hash(store.as_bytes()));
     let mut inputs = Vec::new();
@@ -1208,6 +1208,22 @@ fn compact_store(
     Ok(result)
 }
 
+#[cfg(test)]
+pub(super) fn compact_store_for_test(
+    root: &Path,
+    store: &str,
+    own: &str,
+    force: bool,
+) -> io::Result<()> {
+    let _lock = store_io::lock(
+        &root
+            .join("local/locks")
+            .join(format!("{}.lock", hash(store.as_bytes()))),
+    )?;
+    compact_store(root, store, own, 0, force, |_| Ok(()))?;
+    Ok(())
+}
+
 type JournalChunk = (String, Vec<Change>, BTreeSet<String>);
 /// Splits changes into journal-sized chunks under `V3_MAX_CHANGES` and 4 MiB, attaching
 /// `sources` only to the final chunk and assigning deterministic ids per `(base_id, index)`.
@@ -1379,7 +1395,7 @@ impl Session {
         if changes.is_empty() && sources.is_empty() {
             return Ok(());
         }
-        let _trust_lock = super::workspace_trust::trust_lock(&self.root)?;
+        let _trust_lock = super::workspace_trust::trust_read_lock(&self.root)?;
         let trust = super::workspace_trust::load_if_enrolled(&self.root)?;
         let chunks = plan_journal_chunks(
             &self.own,
@@ -1690,19 +1706,27 @@ impl Session {
         Ok((self.apply_preview(value)?, skipped))
     }
     fn into_load_report<T: Serialize + DeserializeOwned + Default>(self) -> io::Result<(T, bool)> {
-        let degraded_view = !self.view.warnings.is_empty() || self.view.own_bad;
+        self.into_load_report_detail()
+            .map(|(value, degraded, _)| (value, degraded))
+    }
+    fn into_load_report_detail<T: Serialize + DeserializeOwned + Default>(
+        self,
+    ) -> io::Result<(T, bool, bool)> {
+        let own_bad = self.view.own_bad;
+        let degraded_view = !self.view.warnings.is_empty() || own_bad;
         let default = serde_json::to_value(T::default())?;
         if self.preview.is_none()
             && can_fast_path_items(&self.store, &self.view.items)
             && let Ok(inflated) = inflate(&self.store, self.view.values(), default.clone())
             && let Ok(typed) = T::deserialize(inflated)
         {
-            return Ok((typed, degraded_view));
+            return Ok((typed, degraded_view, own_bad));
         }
         let (value, skipped) = self.value_report::<T>()?;
         Ok((
             serde_json::from_value(value)?,
             skipped != 0 || degraded_view,
+            own_bad,
         ))
     }
 
@@ -1845,6 +1869,12 @@ pub(super) fn load_report<T: Serialize + DeserializeOwned + Default>(
     store: &str,
 ) -> io::Result<(T, bool)> {
     Session::open_mode(root, store, true)?.into_load_report::<T>()
+}
+pub(super) fn load_report_detail<T: Serialize + DeserializeOwned + Default>(
+    root: &Path,
+    store: &str,
+) -> io::Result<(T, bool, bool)> {
+    Session::open_mode(root, store, true)?.into_load_report_detail::<T>()
 }
 pub(super) fn prepare(root: &Path, store: &str) -> io::Result<()> {
     Session::open(root, store).map(|_| ())
@@ -2599,7 +2629,8 @@ fn flatten(store: &str, value: Value) -> io::Result<Items> {
                     }
                 }
             }
-            ("projects.json", "aliases" | "merges" | "meeting_projects")
+            ("companies.json", "links" | "companies" | "merges")
+            | ("projects.json", "aliases" | "merges" | "meeting_projects")
             | (super::summary_edits::FILE, "edits")
             | ("checks/triage.json", "findings")
             | ("memory/legacy.json", "documents") => {
@@ -2965,6 +2996,53 @@ mod tests {
     }
 
     #[test]
+    fn companies_item_maps_are_independent_registers_and_fast_path_safe() {
+        let value = json!({
+            "catalog": {"records": {}, "people": {}, "migrated": true},
+            "undo": Value::Null,
+            "links": {
+                "aster vale": {"company_id": "c1", "email": "aster@example.test"}
+            },
+            "companies": {
+                "c1": {"id": "c1", "name": "Northwind", "aliases": []}
+            }
+        });
+        let flat = flatten("companies.json", value.clone()).unwrap();
+        assert!(flat.contains_key(&vec!["links".into(), "aster vale".into()]));
+        assert!(flat.contains_key(&vec!["companies".into(), "c1".into()]));
+        assert!(!flat.contains_key(&vec!["links".into()]));
+        assert!(!flat.contains_key(&vec!["companies".into()]));
+        assert!(can_fast_path_inflate("companies.json", &flat));
+        assert_eq!(
+            inflate("companies.json", flat.clone(), Value::Null).unwrap(),
+            value
+        );
+
+        let mut registers = BTreeMap::new();
+        for (key, value) in flat {
+            registers.insert(
+                key,
+                Register {
+                    at: 1,
+                    device: "a".repeat(32),
+                    id: "1".repeat(32),
+                    value: Some(value),
+                },
+            );
+        }
+        registers.insert(
+            vec!["links".into(), "removed person".into()],
+            Register {
+                at: 2,
+                device: "a".repeat(32),
+                id: "1".repeat(32),
+                value: None,
+            },
+        );
+        assert!(can_fast_path_items("companies.json", &registers));
+    }
+
+    #[test]
     fn flat_codec_round_trips_and_refuses_hostile_shapes() {
         let value = json!({
             "projects:project-1": {
@@ -3313,13 +3391,7 @@ mod tests {
     }
 
     fn compact_for_test(root: &Path, store: &str, own: &str, force: bool) -> io::Result<()> {
-        let _lock = store_io::lock(
-            &root
-                .join("local/locks")
-                .join(format!("{}.lock", hash(store.as_bytes()))),
-        )?;
-        compact_store(root, store, own, 0, force, |_| Ok(()))?;
-        Ok(())
+        compact_store_for_test(root, store, own, force)
     }
 
     #[test]
@@ -5566,26 +5638,11 @@ mod tests {
             .path()
             .join("local/locks")
             .join(format!("{}.lock", hash(b"all.json")));
-        let writer_root = root.path().to_path_buf();
-        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
-        let writer = std::thread::spawn(move || -> io::Result<()> {
-            let store_lock = store_io::lock(&lock_path)?;
-            locked_tx
-                .send(())
-                .map_err(|_| invalid("Lock signal failed"))?;
-            std::thread::sleep(std::time::Duration::from_millis(80));
-            let trust_lock = super::super::workspace_trust::trust_lock(&writer_root)?;
-            drop(trust_lock);
-            drop(store_lock);
-            Ok(())
-        });
-        locked_rx
-            .recv()
-            .map_err(|_| invalid("Writer failed to acquire store lock"))?;
+        let store_lock = store_io::lock(&lock_path)?;
         let enroll_res = super::super::workspace_trust::enroll(root.path());
-        writer
-            .join()
-            .map_err(|_| invalid("Writer thread panicked"))??;
+        drop(store_lock);
+        let trust_lock = super::super::workspace_trust::trust_lock(root.path())?;
+        drop(trust_lock);
         let err = enroll_res.unwrap_err();
         assert!(err.to_string().contains("backups/sync-migration/"), "{err}");
         assert!(!super::super::workspace_trust::is_enrolled(root.path())?);
@@ -5593,6 +5650,136 @@ mod tests {
             !own_journal_paths(root.path(), &own, "all.json").is_empty(),
             "pending chunk preserved"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn save_to_other_store_succeeds_while_compaction_holds_trust_lock() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let own = DeviceSettings::load_in(root.path())?.id;
+        let mut store_b = Session::open(root.path(), "all.json")?;
+        let at = store_b.view.next_time()?;
+        store_b.publish(
+            vec![Change {
+                key: vec!["checked".into(), "seed".into()],
+                at,
+                value: Some(json!("done")),
+            }],
+            BTreeSet::new(),
+        )?;
+        drop(store_b);
+
+        let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let (release_tx, release_rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let compact_root = root.path().to_path_buf();
+        let compact_own = own.clone();
+        let compactor = std::thread::spawn(move || -> io::Result<()> {
+            let _store_lock = store_io::lock(
+                &compact_root
+                    .join("local/locks")
+                    .join(format!("{}.lock", hash(b"all.json"))),
+            )?;
+            let mut paused = false;
+            compact_store(&compact_root, "all.json", &compact_own, 0, true, |stage| {
+                if !paused && matches!(stage, CompactStage::Chunk) {
+                    paused = true;
+                    let _ = entered_tx.send(());
+                    let _ = release_rx.recv();
+                }
+                Ok(())
+            })?;
+            Ok(())
+        });
+
+        entered_rx
+            .recv()
+            .map_err(|_| io::Error::other("compaction did not reach chunk stage"))?;
+
+        let mut store_a = Session::open(root.path(), "projects.json")?;
+        let at_a = store_a.view.next_time()?;
+        let save_res = store_a.publish(
+            vec![Change {
+                key: vec!["items".into(), "p1".into()],
+                at: at_a,
+                value: Some(json!({ "name": "Alpha" })),
+            }],
+            BTreeSet::new(),
+        );
+        let trust_err = super::super::workspace_trust::trust_lock(root.path())
+            .expect_err("exclusive trust lock must fail while compaction holds shared trust lock");
+
+        let _ = release_tx.send(());
+        compactor
+            .join()
+            .map_err(|_| io::Error::other("compactor panicked"))??;
+
+        let is_busy = |e: &io::Error| {
+            e.kind() == io::ErrorKind::WouldBlock
+                || (cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33)))
+        };
+        assert!(
+            is_busy(&trust_err),
+            "expected WouldBlock for exclusive trust lock, got {trust_err:?}"
+        );
+        save_res.expect("save to another store must succeed while compaction holds trust lock");
+        Ok(())
+    }
+
+    #[test]
+    fn publish_and_compaction_fail_busy_while_exclusive_trust_lock_is_held() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let own = DeviceSettings::load_in(root.path())?.id;
+        let mut store_b = Session::open(root.path(), "all.json")?;
+        let at = store_b.view.next_time()?;
+        store_b.publish(
+            vec![Change {
+                key: vec!["checked".into(), "seed".into()],
+                at,
+                value: Some(json!("done")),
+            }],
+            BTreeSet::new(),
+        )?;
+        drop(store_b);
+
+        let trust_guard = super::super::workspace_trust::trust_lock(root.path())?;
+        let mut store_a = Session::open(root.path(), "projects.json")?;
+        let at_a = store_a.view.next_time()?;
+        let publish_err = store_a
+            .publish(
+                vec![Change {
+                    key: vec!["items".into(), "p1".into()],
+                    at: at_a,
+                    value: Some(json!({ "name": "Alpha" })),
+                }],
+                BTreeSet::new(),
+            )
+            .expect_err("publish must fail while exclusive trust lock is held");
+        let compact_err = compact_store(root.path(), "all.json", &own, 0, true, |_| Ok(()))
+            .map(|_| ())
+            .expect_err("compaction must fail while exclusive trust lock is held");
+        drop(trust_guard);
+
+        let is_busy = |e: &io::Error| {
+            e.kind() == io::ErrorKind::WouldBlock
+                || (cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33)))
+        };
+        assert!(
+            is_busy(&publish_err),
+            "expected busy publish, got {publish_err:?}"
+        );
+        assert!(
+            is_busy(&compact_err),
+            "expected busy compaction, got {compact_err:?}"
+        );
+
+        store_a.publish(
+            vec![Change {
+                key: vec!["items".into(), "p1".into()],
+                at: at_a,
+                value: Some(json!({ "name": "Alpha" })),
+            }],
+            BTreeSet::new(),
+        )?;
         Ok(())
     }
 

@@ -532,6 +532,7 @@ pub fn synthetic(
             )
             .map_err(|e| e.to_string())?;
         }
+        super::to_corner_boxes(&mut data);
         store_io::atomic_write(
             &folder.join("scrawl.json"),
             &serde_json::to_vec_pretty(&data).map_err(|e| e.to_string())?,

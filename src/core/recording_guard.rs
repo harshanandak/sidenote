@@ -116,6 +116,27 @@ fn classify_input_stamped(
         stamp,
     ))
 }
+/// A capture that changed since admission is `WouldBlock`, so the job waits for the gate again.
+pub(crate) fn eligible_capture(folder: &Path) -> io::Result<Vec<u8>> {
+    let captured =
+        super::meeting_router::inputs::Snapshot::capture_eligibility(folder).map_err(|error| {
+            match error.kind() {
+                io::ErrorKind::InvalidData => io::ErrorKind::WouldBlock.into(),
+                _ => error,
+            }
+        })?;
+    let Some((manifest, transcript)) = captured else {
+        return Err(io::ErrorKind::WouldBlock.into());
+    };
+    if matches!(
+        classify_reader(&manifest, &mut io::Cursor::new(&transcript)),
+        Some(Eligibility::Eligible | Eligibility::Short)
+    ) {
+        Ok(transcript)
+    } else {
+        Err(io::ErrorKind::WouldBlock.into())
+    }
+}
 pub(crate) fn manifest_needs_transcript(raw: &[u8]) -> bool {
     let Ok(manifest) = serde_json::from_slice::<serde_json::Value>(
         raw.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(raw),
