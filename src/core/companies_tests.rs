@@ -1361,3 +1361,67 @@ fn damaged_peer_journal_blocks_saves_and_migrations_until_restored() {
     store.migrate_legacy_all().unwrap();
     assert_eq!(store.orgs_snapshot().unwrap().orgs.len(), 2);
 }
+
+#[test]
+fn save_company_refuses_edit_after_removal_and_keeps_it_gone() {
+    let f = Fixture::new();
+    let created = f.company("Northwind");
+    assert!(!created.id.is_empty());
+
+    // Normal edit still works.
+    let mut edited = created.clone();
+    edited.notes = Some("Updated note".into());
+    let after_edit = Companies::save_company(&f.0, edited).unwrap();
+    assert_eq!(
+        after_edit.catalog.records[&created.id].notes.as_deref(),
+        Some("Updated note")
+    );
+
+    // Simulate removal by writing a tombstone entry for this company id.
+    let after_remove = Companies::save(&f.0, |file| {
+        file.catalog.records.remove(&created.id);
+        Ok(())
+    })
+    .unwrap();
+    assert!(!after_remove.catalog.records.contains_key(&created.id));
+    assert_eq!(after_remove.companies.get(&created.id), Some(&None));
+
+    // Stale edit after removal is refused and the company stays gone on fresh load.
+    let mut stale = created.clone();
+    stale.notes = Some("Stale edit".into());
+    let err = Companies::save_company(&f.0, stale).unwrap_err();
+    assert!(
+        err.to_string().contains("removed"),
+        "unexpected error: {err}"
+    );
+    let fresh = Companies::load(&f.0).unwrap();
+    assert!(!fresh.catalog.records.contains_key(&created.id));
+    assert_eq!(fresh.companies.get(&created.id), Some(&None));
+}
+
+#[test]
+fn save_company_refuses_edit_after_merge_without_redirecting() {
+    let f = Fixture::new();
+    let source = f.company("Northwind");
+    let target = f.company("Lumen");
+
+    Companies::merge(&f.0, &source.id, &target.id).unwrap();
+
+    let mut stale = source.clone();
+    stale.notes = Some("Should not save".into());
+    let err = Companies::save_company(&f.0, stale).unwrap_err();
+    assert!(
+        err.to_string().contains("removed"),
+        "unexpected error: {err}"
+    );
+
+    let fresh = Companies::load(&f.0).unwrap();
+    assert!(!fresh.catalog.records.contains_key(&source.id));
+    assert_eq!(fresh.companies.get(&source.id), Some(&None));
+    assert!(
+        fresh.catalog.records[&target.id]
+            .notes
+            .as_deref()
+            .is_none_or(|n| !n.contains("Should not save"))
+    );
+}

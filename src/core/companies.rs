@@ -438,10 +438,20 @@ impl Companies {
         if company.name.is_empty() {
             return Err(store_io::invalid("Enter a company name."));
         }
-        if company.id.is_empty() {
+        let is_edit = !company.id.is_empty();
+        if !is_edit {
             company.id = sync_state::new_id(root)?;
         }
         Self::change(root, "Edit company", move |file| {
+            if is_edit
+                && !file.catalog.records.contains_key(&company.id)
+                && (file.companies.get(&company.id) == Some(&None)
+                    || file.merges.contains_key(&company.id))
+            {
+                return Err(store_io::invalid(
+                    "This company was removed, so nothing was saved.",
+                ));
+            }
             if file.catalog.records.values().any(|c| {
                 c.id != company.id
                     && std::iter::once(&company.name)
