@@ -646,7 +646,7 @@ fn preferred(candidate: &Capture, existing: &Capture) -> bool {
     (!candidate_hex && existing_hex)
         || (candidate_hex == existing_hex && candidate.folder < existing.folder)
 }
-pub(super) fn valid_capture_id(id: &str) -> bool {
+pub fn valid_capture_id(id: &str) -> bool {
     !id.is_empty() && id.chars().nth(128).is_none() && !id.chars().any(char::is_control)
 }
 fn dedupe(captures: Vec<Capture>) -> Vec<Capture> {

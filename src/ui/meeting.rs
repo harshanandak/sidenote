@@ -527,7 +527,7 @@ impl State {
 }
 
 /// The tab that shows in the main column: Steps and Your notes only while present.
-fn main_tab(s: &State, m: &Meeting) -> Tab {
+pub(super) fn main_tab(s: &State, m: &Meeting) -> Tab {
     match s.meeting_tab {
         Tab::Steps if !s.meeting_pictures(&m.id).is_empty() => Tab::Steps,
         Tab::Notes if !m.notes.is_empty() => Tab::Notes,
