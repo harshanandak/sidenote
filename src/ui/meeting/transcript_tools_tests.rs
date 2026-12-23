@@ -159,7 +159,7 @@ fn a_continued_paragraph_can_be_named_on_its_own() {
     assert_eq!(speakers(&mut rt), ["Them", "Them", "Them"]);
     assert!(rt.find("line-2/transcript-speaker").is_none());
 
-    rt.update(|_, tx| tx.focus("line-2/transcript-name-line", true));
+    rt.update(|_, tx| tx.focus_in("line-2", "transcript-name-line", true));
     settle(&mut rt);
     assert_eq!(rt.presented("line-2/transcript-name-line").unwrap().1, 1.0);
     tap(&mut rt, "line-2/transcript-name-line");
