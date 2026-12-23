@@ -1154,15 +1154,11 @@ impl State {
                 let final_result = run.rx.try_recv().ok();
                 let duration_ms = run.started.elapsed().as_millis() as u64;
                 let (reply_text, status, err_msg) = match final_result {
-                    Some(Ok(_)) if stopped => {
+                    Some(_) if stopped => {
                         let partial = (!run.text.trim().is_empty()).then_some(run.text);
                         (partial, MessageStatus::Stopped, None)
                     }
                     Some(Ok(answer)) => (Some(answer), MessageStatus::Complete, None),
-                    Some(Err(_)) if stopped => {
-                        let partial = (!run.text.trim().is_empty()).then_some(run.text);
-                        (partial, MessageStatus::Stopped, None)
-                    }
                     Some(Err(msg)) => (None, MessageStatus::Failed, Some(msg)),
                     None if !run.text.trim().is_empty() => (
                         Some(run.text),
