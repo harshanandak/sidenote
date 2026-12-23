@@ -573,15 +573,15 @@ impl Affiliations {
         prefs: &UiPrefs,
         domain_matches_team: bool,
     ) -> Option<Side> {
-        match self.resolve_by_name_state(name, teams, |k| prefs.people_sides.get(k).copied()) {
-            ResolvedName::Value(side) => Some(side),
-            ResolvedName::Conflict => None,
-            ResolvedName::Unset => (self.is_self(name, teams)
-                || self.automatic(name, teams)
-                || teams.resolve(Some(name), None) != "No team"
-                || domain_matches_team)
-                .then_some(Side::OurTeam),
+        let state = self.resolve_by_name_state(name, teams, |k| prefs.people_sides.get(k).copied());
+        if let ResolvedName::Value(side) = state {
+            return Some(side);
         }
+        (self.is_self(name, teams)
+            || self.automatic(name, teams)
+            || teams.resolve(Some(name), None) != "No team"
+            || (domain_matches_team && state == ResolvedName::Unset))
+            .then_some(Side::OurTeam)
     }
 }
 
