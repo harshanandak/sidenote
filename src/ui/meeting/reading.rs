@@ -2371,6 +2371,25 @@ mod tests {
             return;
         }
         let short = header_fixture(1, false, true, Some("routed"));
+        let short_dir = core::meetings_dir().join(&short);
+        std::fs::write(
+            short_dir.join("english-summary.json"),
+            serde_json::json!({
+                "title": "Library open house",
+                "made_by": {"language_passes": "routed"},
+                "context": ["Set up the library open house."],
+                "topics": [{"title": "Welcome", "points": [{"text": "Bring the maps."}]}],
+                "to_settle": [{"question": "Who will bring extra maps?"}],
+                "todo": [{"task": "Bring the maps"}],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            short_dir.join("tasks.json"),
+            serde_json::json!({"tasks": [{"i": 0, "mine": true}]}).to_string(),
+        )
+        .unwrap();
         let long = header_fixture(2, true, true, Some("routed"));
         for size in HEADER_VIEWPORTS {
             let wide = size.0 == 1334.0;
@@ -2574,18 +2593,6 @@ mod tests {
             .unwrap()
             .push(serde_json::json!({"task": my_task}));
         std::fs::write(&summary_path, summary.to_string()).unwrap();
-        std::fs::write(
-            meetings.join(&ready).join("tasks.json"),
-            serde_json::json!({
-                "tasks": [
-                    {"i": 0, "mine": true},
-                    {"i": 1, "mine": true},
-                    {"i": 2, "mine": true},
-                ]
-            })
-            .to_string(),
-        )
-        .unwrap();
         let path = meetings.join(&questions_only).join("english-summary.json");
         std::fs::write(path, r#"{"to_settle":[{"question":"Who has it?"}]}"#).unwrap();
         let jobs = root.join("local/notes-jobs");
@@ -2667,6 +2674,7 @@ mod tests {
         let id = &ready;
         open(&mut rt, id);
         press_visible(&mut rt, "meeting-side-panel-toggle");
+        press_visible(&mut rt, "meeting-everyone-toggle");
         let mut y = element(&rt, "sec-open-questions").rect[1];
         assert!(element(&rt, "verify-0").rect[1] < y);
         section_focus(&mut rt, "section-mark-sec-open-questions");
@@ -2693,16 +2701,12 @@ mod tests {
             task_copy(&rt, i, owner, title);
         }
         let rail = [
-            ("meeting-task-count", "Your tasks"),
+            ("meeting-everyone-toggle", "Everyone else"),
             ("meeting-memory-toggle", "Remembered"),
         ]
         .map(|(key, label)| {
             let item = element(&rt, key);
             assert_eq!(item.label.as_deref(), Some(label));
-            if label != "Remembered" {
-                assert_eq!(item.role, "heading");
-                assert!(!item.focusable && item.expanded.is_none());
-            }
             item.rect[1]
         });
         assert!(rail[0] < rail[1]);
@@ -2722,6 +2726,10 @@ mod tests {
             rt.frame(0.0);
         };
         save(&mut rt, &|s| s.set_task_mine(id, steps.len(), true));
+        let heading = element(&rt, "meeting-task-count");
+        assert_eq!(heading.label.as_deref(), Some("Your tasks"));
+        assert_eq!(heading.role, "heading");
+        assert!(!heading.focusable && heading.expanded.is_none());
         task_copy(&rt, steps.len(), "You", my_task);
         for expected in ["Done", "Open"] {
             save(&mut rt, &|s| s.toggle_task_at(id, steps[0].1));
@@ -2740,6 +2748,7 @@ mod tests {
         task_copy(&rt, 0, owner, title);
         press_visible(&mut rt, "meeting-back");
         open(&mut rt, id);
+        press_visible(&mut rt, "meeting-everyone-toggle");
         task_copy(&rt, 0, owner, title);
 
         let refresh = |rt: &mut Runtime<State>| {
@@ -3063,6 +3072,25 @@ mod tests {
             return;
         }
         let id = header_fixture(95, false, true, Some("routed"));
+        let dir = core::meetings_dir().join(&id);
+        std::fs::write(
+            dir.join("english-summary.json"),
+            serde_json::json!({
+                "title": "Library open house",
+                "made_by": {"language_passes": "routed"},
+                "context": ["Set up the library open house."],
+                "topics": [{"title": "Welcome", "points": [{"text": "Bring the maps."}]}],
+                "to_settle": [{"question": "Who will bring extra maps?"}],
+                "todo": [{"task": "Bring the maps"}],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("tasks.json"),
+            serde_json::json!({"tasks": [{"i": 0, "mine": true}]}).to_string(),
+        )
+        .unwrap();
         let long = "Library open house planning for the volunteer teams and their neighborhood partners and organizers.";
         assert_eq!(long.chars().count(), 99);
         let unicode = "Préparer la réouverture de la bibliothèque et l’accueil des bénévoles, des élèves et de leurs familles";
@@ -3397,6 +3425,11 @@ mod tests {
             r#"{"title":"Workshop","made_by":{"language_passes":"routed"},"topics":[{"title":"Venue","points":[{"type":"decided","text":"Book the hall.","at":["00:06"]}]}],"todo":[{"task":"Set up table"}]}"#,
         )
         .unwrap();
+        std::fs::write(
+            core::meetings_dir().join(&id).join("tasks.json"),
+            serde_json::json!({"tasks": [{"i": 0, "mine": true}]}).to_string(),
+        )
+        .unwrap();
         let mut rt = header_list((360.0, 600.0), false, &[&id], Some(&id));
         press_visible(&mut rt, &format!("meeting-{id}"));
         press_visible(&mut rt, "meeting-transcript");
@@ -3607,6 +3640,11 @@ mod tests {
             return;
         }
         let id = header_fixture(8, true, true, Some("routed"));
+        std::fs::write(
+            core::meetings_dir().join(&id).join("tasks.json"),
+            serde_json::json!({"tasks": [{"i": 0, "mine": true}]}).to_string(),
+        )
+        .unwrap();
         for size in HEADER_VIEWPORTS {
             let wide = size.0 == 1334.0;
             let rail = if wide {
@@ -4420,7 +4458,7 @@ mod tests {
             assert_eq!(cached.task, expected_cache);
             section_absent(&rt, "meeting-next-step-0");
             section_absent(&rt, "meeting-task-0");
-            assert_eq!(text_under(&rt, "meeting-next-step-1"), ["Sam", replacement]);
+            assert_eq!(text_under(&rt, "meeting-next-step-1"), ["You", replacement]);
             assert_eq!(text_under(&rt, "meeting-task-1")[0], replacement);
             section_absent(&rt, "meeting-notes-state-text");
             section_absent(&rt, "meeting-empty-summary");
@@ -4502,7 +4540,7 @@ mod tests {
         for (full, title) in [(true, MAP_TASK), (false, "Send the maps")] {
             rt.update(|s, _| s.tasks.show_full_titles = full);
             settle_reading(&mut rt);
-            assert_eq!(text_under(&rt, "meeting-next-step-0"), ["Sam", title]);
+            assert_eq!(text_under(&rt, "meeting-next-step-0"), ["You", title]);
             assert_eq!(text_under(&rt, "meeting-task-0")[0], title);
         }
         isolated_process::acknowledge_pass();
@@ -5640,6 +5678,11 @@ mod tests {
             summary.to_string(),
         )
         .unwrap();
+        std::fs::write(
+            core::meetings_dir().join(&with_people).join("tasks.json"),
+            serde_json::json!({"tasks": [{"i": 0, "mine": true}]}).to_string(),
+        )
+        .unwrap();
 
         let mut rt = header_list(
             HEADER_VIEWPORTS[0],
@@ -5762,7 +5805,8 @@ mod tests {
         rt.update(|s, _| s.tasks.today = chrono::NaiveDate::from_ymd_opt(2026, 11, 27).unwrap());
         press_visible(&mut rt, &format!("meeting-{questions_only}"));
         press_visible(&mut rt, "notes-inspector-open");
-        press_visible(&mut rt, "meeting-side-panel-toggle");
+        section_absent(&rt, "meeting-side-panel-toggle");
+        section_absent(&rt, "meeting-rail-scroll");
         section_absent(&rt, "meeting-tasks-column");
         section_absent(&rt, "meeting-questions-card");
         element(&rt, "sec-open-questions");
@@ -5886,6 +5930,26 @@ mod tests {
         }
         let first = header_fixture(990, false, true, None);
         let second = header_fixture(991, false, true, None);
+        for id in [&first, &second] {
+            let dir = core::meetings_dir().join(id);
+            std::fs::write(
+                dir.join("english-summary.json"),
+                serde_json::json!({
+                    "title": "Library open house",
+                    "context": ["Set up the library open house."],
+                    "topics": [{"title": "Welcome", "points": [{"text": "Bring the maps."}]}],
+                    "to_settle": [{"question": "Who will bring extra maps?"}],
+                    "todo": [{"task": "Bring the maps"}],
+                })
+                .to_string(),
+            )
+            .unwrap();
+            std::fs::write(
+                dir.join("tasks.json"),
+                serde_json::json!({"tasks": [{"i": 0, "mine": true}]}).to_string(),
+            )
+            .unwrap();
+        }
         let root = core::state_dir();
         assert!(!core::UiPrefs::load(&root).meeting_side_panel_open);
 
