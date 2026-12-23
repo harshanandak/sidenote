@@ -44,6 +44,7 @@ fn saved_more_orders_its_actions_and_keeps_gated_delete_visible() {
         "Copy summary",
         "Copy transcript",
         "Write an email",
+        "Summary template",
         "Export as Markdown",
         "Open meeting folder",
         "Delete meeting",

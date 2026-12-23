@@ -30,10 +30,32 @@ pub struct Scrawl {
     pub target: Target,
     #[serde(deserialize_with = "null_default")]
     pub transcript: Transcript,
+    #[serde(deserialize_with = "lenient_text")]
+    pub note: Option<String>,
+    #[serde(deserialize_with = "lenient_text")]
+    pub no_screen: Option<String>,
+    #[serde(deserialize_with = "lenient_text")]
+    pub source: Option<String>,
+    #[serde(deserialize_with = "lenient_option")]
+    pub device: Option<DeviceInfo>,
     #[serde(deserialize_with = "null_default")]
     pub marks: Vec<Mark>,
     #[serde(deserialize_with = "null_default")]
     pub keyframes: Vec<Keyframe>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DeviceInfo {
+    #[serde(deserialize_with = "lenient_text")]
+    pub name: Option<String>,
+    #[serde(deserialize_with = "lenient_text")]
+    pub model: Option<String>,
+    #[serde(deserialize_with = "lenient_text")]
+    pub system: Option<String>,
+    #[serde(deserialize_with = "lenient_text")]
+    pub app: Option<String>,
+    #[serde(deserialize_with = "lenient_text")]
+    pub app_short_version: Option<String>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -52,6 +74,16 @@ pub struct Transcript {
     pub segments: Vec<Word>,
     #[serde(deserialize_with = "null_default")]
     pub words: Vec<Word>,
+    #[serde(deserialize_with = "lenient_option")]
+    pub missing: Option<MissingTranscript>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MissingTranscript {
+    #[serde(deserialize_with = "lenient_text")]
+    pub reason: Option<String>,
+    #[serde(deserialize_with = "lenient_option")]
+    pub retry: Option<bool>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -98,10 +130,169 @@ struct HexPackage {
     #[serde(default)]
     annotation: serde_json::Value,
 }
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct CropMeta {
+    #[serde(deserialize_with = "null_default")]
+    target: TargetMeta,
+    #[serde(deserialize_with = "null_default")]
+    autocrop: Option<AutocropMeta>,
+}
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct TargetMeta {
+    frame: Option<TargetFrameMeta>,
+}
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct TargetFrameMeta {
+    width: f64,
+    height: f64,
+}
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct AutocropMeta {
+    #[serde(deserialize_with = "null_default")]
+    crops: Vec<KeyframeCropMeta>,
+}
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct KeyframeCropMeta {
+    index: u64,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+const MIN_MARK_SIZE: f64 = 0.01;
+const EDGE_EPS: f64 = 1e-6;
+fn find_frame<'a>(keyframes: &'a [Keyframe], reference: Option<&FrameRef>) -> Option<&'a Keyframe> {
+    match reference? {
+        FrameRef::Index(index) => keyframes.iter().find(|f| f.index == *index),
+        FrameRef::File(file) => keyframes.iter().find(|f| {
+            f.file.as_ref().is_some_and(|name| {
+                name.replace('\\', "/") == file.replace('\\', "/")
+                    || Path::new(&name.replace('\\', "/")).file_name()
+                        == Path::new(&file.replace('\\', "/")).file_name()
+            })
+        }),
+    }
+}
+fn is_full_frame(frame: &Keyframe) -> bool {
+    frame.file.as_deref().is_some_and(|file| {
+        let normalized = file.replace('\\', "/");
+        matches!(
+            Path::new(&normalized).components().next(),
+            Some(Component::Normal(part)) if part == "frames-full"
+        )
+    })
+}
+fn convert_mark_box(
+    raw: [f32; 4],
+    crop: Option<(&KeyframeCropMeta, &TargetFrameMeta)>,
+) -> Option<[f32; 4]> {
+    if !raw.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let (mut x0, mut y0) = (f64::from(raw[0].min(raw[2])), f64::from(raw[1].min(raw[3])));
+    let (mut x1, mut y1) = (f64::from(raw[0].max(raw[2])), f64::from(raw[1].max(raw[3])));
+    if x1 < 0.0 || x0 > 1.0 || y1 < 0.0 || y0 > 1.0 {
+        return None;
+    }
+    x0 = x0.clamp(0.0, 1.0);
+    y0 = y0.clamp(0.0, 1.0);
+    x1 = x1.clamp(0.0, 1.0);
+    y1 = y1.clamp(0.0, 1.0);
+    if let Some((crop, target)) = crop {
+        let valid_target = target.width.is_finite()
+            && target.height.is_finite()
+            && target.width > 0.0
+            && target.height > 0.0;
+        let valid_crop = crop.x.is_finite()
+            && crop.y.is_finite()
+            && crop.width.is_finite()
+            && crop.height.is_finite()
+            && crop.width > 0.0
+            && crop.height > 0.0;
+        if valid_target && valid_crop {
+            let cx0 = crop.x / target.width;
+            let cy0 = crop.y / target.height;
+            let cw = crop.width / target.width;
+            let ch = crop.height / target.height;
+            let cx1 = cx0 + cw;
+            let cy1 = cy0 + ch;
+            if cx0.is_finite()
+                && cy0.is_finite()
+                && cx1.is_finite()
+                && cy1.is_finite()
+                && cw > 0.0
+                && ch > 0.0
+            {
+                let outside = (x1 < cx0 - EDGE_EPS
+                    || (x1 <= cx0 + EDGE_EPS && x0 < cx0 - EDGE_EPS))
+                    || (x0 > cx1 + EDGE_EPS || (x0 >= cx1 - EDGE_EPS && x1 > cx1 + EDGE_EPS))
+                    || (y1 < cy0 - EDGE_EPS || (y1 <= cy0 + EDGE_EPS && y0 < cy0 - EDGE_EPS))
+                    || (y0 > cy1 + EDGE_EPS || (y0 >= cy1 - EDGE_EPS && y1 > cy1 + EDGE_EPS));
+                if outside {
+                    return None;
+                }
+                x0 = ((x0 - cx0) / cw).clamp(0.0, 1.0);
+                y0 = ((y0 - cy0) / ch).clamp(0.0, 1.0);
+                x1 = ((x1 - cx0) / cw).clamp(0.0, 1.0);
+                y1 = ((y1 - cy0) / ch).clamp(0.0, 1.0);
+            }
+        }
+    }
+    let mut x = x0;
+    let mut y = y0;
+    let mut w = (x1 - x0).max(0.0);
+    let mut h = (y1 - y0).max(0.0);
+    if w < MIN_MARK_SIZE {
+        let center = (x0 + x1) * 0.5;
+        w = MIN_MARK_SIZE;
+        x = (center - w * 0.5).clamp(0.0, 1.0 - w);
+    }
+    if h < MIN_MARK_SIZE {
+        let center = (y0 + y1) * 0.5;
+        h = MIN_MARK_SIZE;
+        y = (center - h * 0.5).clamp(0.0, 1.0 - h);
+    }
+    Some([x as f32, y as f32, w as f32, h as f32])
+}
+fn normalize_mark_boxes(mut data: Scrawl, meta: &CropMeta) -> Scrawl {
+    let target = meta.target.frame.as_ref();
+    let crops = meta.autocrop.as_ref().map(|a| a.crops.as_slice());
+    for mark in &mut data.marks {
+        let Some(raw) = mark.box_norm else {
+            continue;
+        };
+        let crop = target.zip(crops).and_then(|(target, crops)| {
+            let frame = find_frame(&data.keyframes, mark.frame.as_ref())?;
+            if is_full_frame(frame) {
+                return None;
+            }
+            crops
+                .iter()
+                .find(|c| c.index == frame.index)
+                .map(|c| (c, target))
+        });
+        mark.box_norm = convert_mark_box(raw, crop);
+    }
+    data
+}
 fn null_default<'de, D: serde::Deserializer<'de>, T: Deserialize<'de> + Default>(
     d: D,
 ) -> Result<T, D::Error> {
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+fn lenient_option<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(T::deserialize(value).ok())
+}
+fn lenient_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(lenient_option::<_, String>(d)?.filter(|s| !s.trim().is_empty()))
 }
 impl Capture {
     pub fn app(&self) -> &str {
@@ -128,16 +319,7 @@ impl Capture {
         }
     }
     pub fn frame_for_mark(&self, mark: &Mark) -> Option<&Keyframe> {
-        match mark.frame.as_ref()? {
-            FrameRef::Index(index) => self.data.keyframes.iter().find(|f| f.index == *index),
-            FrameRef::File(file) => self.data.keyframes.iter().find(|f| {
-                f.file.as_ref().is_some_and(|name| {
-                    name.replace('\\', "/") == file.replace('\\', "/")
-                        || Path::new(&name.replace('\\', "/")).file_name()
-                            == Path::new(&file.replace('\\', "/")).file_name()
-                })
-            }),
-        }
+        find_frame(&self.data.keyframes, mark.frame.as_ref())
     }
     pub fn words_for_mark(&self, mark: &Mark) -> Vec<&Word> {
         let start = (mark.t0 - WORD_WINDOW_SECONDS).max(0.0);
@@ -376,6 +558,13 @@ fn hex_times(mut data: Scrawl) -> Scrawl {
     }
     data
 }
+pub(super) fn to_corner_boxes(data: &mut Scrawl) {
+    for mark in &mut data.marks {
+        if let Some([x, y, w, h]) = mark.box_norm {
+            mark.box_norm = Some([x, y, x + w, y + h]);
+        }
+    }
+}
 fn read_manifest(folder: &Path) -> io::Result<(std::sync::Arc<[u8]>, Scrawl)> {
     if is_hex_package(folder) {
         let bytes = file_reads::read(&folder.join("annotation.json"), HEX_MANIFEST_MAX_BYTES)?;
@@ -390,14 +579,18 @@ fn read_manifest(folder: &Path) -> io::Result<(std::sync::Arc<[u8]>, Scrawl)> {
         if package.format_version != 1 {
             return Err(invalid("annotation.json formatVersion must be 1"));
         }
+        let crop_meta = CropMeta::deserialize(&package.annotation)
+            .ok()
+            .unwrap_or_default();
         let data: Scrawl = serde_json::from_value(package.annotation)
             .map_err(|_| invalid("Could not parse annotation.json"))?;
-        return Ok((bytes, hex_times(data)));
+        return Ok((bytes, normalize_mark_boxes(hex_times(data), &crop_meta)));
     }
     let bytes = file_reads::read(&folder.join("scrawl.json"), MANIFEST_MAX_BYTES)?;
+    let crop_meta: CropMeta = serde_json::from_slice(&bytes).ok().unwrap_or_default();
     let data: Scrawl =
         serde_json::from_slice(&bytes).map_err(|_| invalid("Could not parse scrawl.json"))?;
-    Ok((bytes, data))
+    Ok((bytes, normalize_mark_boxes(data, &crop_meta)))
 }
 pub fn read_capture(folder: &Path) -> io::Result<Capture> {
     bundle_size(folder)?;

@@ -377,6 +377,7 @@ jobs:
       - run: python3 -I tools/test_ci_test_inventory.py
       - run: python3 -I tools/test_frame_contracts.py
       - run: python3 -I tools/test_pack_release_asr.py
+      - run: python3 -I tools/test_pre_push_hook.py
 
   windows:
     name: windows (${{ matrix.entry.name }})

@@ -1531,7 +1531,6 @@ mod tests {
         assert!(!reloaded.is_my_dark_active());
         assert_eq!(reloaded.my_dark_accent, Some([200, 210, 120]));
     }
-
     #[test]
     fn my_theme_colours_ignore_unknown_ids_and_bad_values_and_keep_light_dark_apart() {
         let root = tempfile::tempdir().unwrap();
