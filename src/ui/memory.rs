@@ -2475,6 +2475,7 @@ fn kept_decided_line(m: &MemState, r: &MemoryRecord) -> Option<String> {
     };
     let latest_owner_event = m.history.iter().rev().find(|e| {
         e.record_id == r.id
+            && !e.undone
             && matches!(
                 e.operation.as_str(),
                 "accept_proposal" | "confirm" | "edit" | "accept_migration"
@@ -7270,6 +7271,33 @@ mod refresh_tests {
             rt.state.hub.project_id,
             Some(sidenote::core::areas::project_id("Vendor pilot"))
         );
+    }
+
+    #[test]
+    fn kept_summary_skips_an_undone_change() {
+        let row = |operation: &str, at: &str, undone| HistoryRow {
+            record_id: "cur".into(),
+            operation: operation.into(),
+            at: at.into(),
+            decision: None,
+            comment_label: None,
+            can_undo: false,
+            undone,
+        };
+        let mut state = memory_page_state(true);
+        let record = synthetic_record("cur", RecordType::Decision, "Vendor pilot");
+        let accepted = || row("accept_proposal", "2026-11-03T09:00:00Z", false);
+        let changed_at = "2026-11-25T11:00:00Z";
+        let decided = Some(format!(
+            "You decided this on {}.",
+            day_text("2026-11-03T09:00:00Z")
+        ));
+        for operation in ["confirm", "edit"] {
+            state.memory.history = vec![accepted(), row(operation, changed_at, false)];
+            assert_ne!(kept_decided_line(&state.memory, &record), decided);
+            state.memory.history = vec![accepted(), row(operation, changed_at, true)];
+            assert_eq!(kept_decided_line(&state.memory, &record), decided);
+        }
     }
 
     #[test]
