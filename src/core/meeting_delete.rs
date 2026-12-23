@@ -101,7 +101,10 @@ fn identity(path: &Path, m: &fs::Metadata) -> io::Result<[u64; 2]> {
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
     let info = windows_file_info(&file)?;
-    if info.dwFileAttributes & 0x400 != 0 || (m.is_file() && info.nNumberOfLinks != 1) {
+    if info.dwFileAttributes & 0x400 != 0 {
+        return Err(store_io::linked_path());
+    }
+    if m.is_file() && info.nNumberOfLinks != 1 {
         return Err(invalid());
     }
     Ok([
@@ -609,6 +612,10 @@ fn claim_write_with(
 
 pub fn busy(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::WouldBlock || matches!(error.raw_os_error(), Some(32 | 33))
+}
+
+pub fn is_linked_path(error: &io::Error) -> bool {
+    store_io::is_linked_path(error)
 }
 
 impl DeleteStage {
