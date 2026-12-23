@@ -473,7 +473,7 @@ pub fn discovered_roots(listed: Option<Vec<PathBuf>>) -> Vec<PathBuf> {
         .unwrap_or_default();
     merge_roots(annotation_roots(), live)
 }
-fn merge_roots(mut roots: Vec<PathBuf>, live: Vec<PathBuf>) -> Vec<PathBuf> {
+pub fn merge_roots(mut roots: Vec<PathBuf>, live: Vec<PathBuf>) -> Vec<PathBuf> {
     for root in live {
         if !roots.iter().any(|known| same_root(known, &root)) {
             roots.push(root);

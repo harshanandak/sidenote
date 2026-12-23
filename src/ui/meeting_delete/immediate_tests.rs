@@ -209,15 +209,17 @@ fn immediate_delete_refuses_busy_unknown_and_unsaved_targets() {
         hex.join().unwrap();
         assert_refused(&rt, &reason(DeleteError::Refused(refusal)));
     }
-    for (path, expected) in [
-        ("notes-jobs", &stopping_notes),
-        ("router-queue", &processing),
+    for (path, expected, replies) in [
+        ("notes-jobs", &stopping_notes, 2),
+        ("router-queue", &processing, 1),
     ] {
         let lock = root.join(format!("local/{path}/{id}.lock"));
         fs::create_dir_all(lock.parent().unwrap()).unwrap();
         let file = fs::File::create(lock).unwrap();
         file.lock().unwrap();
-        let hex = hex_status("idle", &id);
+        let reply = json!({"status": "status", "version": sidenote::hex_engine::PROTOCOL,
+            "meeting": {"state": "idle", "id": id}});
+        let hex = hex_replies(vec![("status", reply); replies]);
         delete(&mut rt, &id);
         wait_recycle(&mut rt);
         hex.join().unwrap();

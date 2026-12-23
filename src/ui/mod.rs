@@ -69,9 +69,7 @@ mod widgets;
 mod window;
 
 use rune::{AppSpec, Cx, El, Key, KeyEvent, TextEdit, Tx, Waker, col, row};
-use sidenote::core::{
-    self, AskProgress, DayGroup, Meeting, Message, Runner, Saved, SearchHit, StateStore,
-};
+use sidenote::core::{self, AskProgress, Meeting, Message, Runner, Saved, SearchHit, StateStore};
 use sidenote::desktop::startup;
 use sidenote::response_time::{self, Action as TimedAction, Operation};
 use std::{
@@ -373,10 +371,39 @@ enum CitationOrigin {
     Live { recording_id: u64, all: bool },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ListKind {
+    Meeting,
+    Annotation { catalog_id: String, pictures: u32 },
+}
+
+#[derive(Clone)]
 pub struct ListItem {
     pub index: usize,
     pub hit: Option<SearchHit>,
+    pub kind: ListKind,
 }
+
+impl ListItem {
+    pub(super) fn row_key(&self, meetings: &[Meeting]) -> String {
+        match &self.kind {
+            ListKind::Meeting => format!("meeting-{}", meetings[self.index].id),
+            ListKind::Annotation { catalog_id, .. } => format!("note-{catalog_id}"),
+        }
+    }
+
+    pub(super) fn outer_row_key(&self, meetings: &[Meeting]) -> String {
+        match &self.kind {
+            ListKind::Meeting => format!("meeting-row-{}", meetings[self.index].id),
+            ListKind::Annotation { catalog_id, .. } => format!("note-row-{catalog_id}"),
+        }
+    }
+
+    pub(super) fn is_meeting(&self) -> bool {
+        matches!(self.kind, ListKind::Meeting)
+    }
+}
+
 pub struct ListGroup {
     pub date: Option<chrono::NaiveDate>,
     pub items: Vec<ListItem>,
@@ -430,6 +457,8 @@ pub struct State {
     pub groups: Vec<ListGroup>,
     /// Counts list rebuilds, so values worked out from the meetings know when to run again.
     list_rev: u64,
+    /// The local day the date filter was last applied for.
+    list_day: Option<chrono::NaiveDate>,
     week_stats: Cell<Option<list::KeptWeekStats>>,
     pub cursor: usize,
     /// The meetings-list row under the pointer, keyed by meeting id.
@@ -499,6 +528,8 @@ pub struct State {
     pub notes_inspector: Option<String>,
     pub meetings_view: list::MeetingsView,
     pub meetings_facet: list::MeetingsFacet,
+    pub notes_filter: list::NotesFilter,
+    pub notes_filter_people: Vec<(String, String)>,
     pub nav: nav::NavCache,
     pub areas: area::AreaUi,
     pub ai_notes: ai_notes::AiNotes,
@@ -981,6 +1012,7 @@ impl State {
             search: TextEdit::new(""),
             groups: Vec::new(),
             list_rev: 0,
+            list_day: None,
             week_stats: Cell::new(None),
             cursor: 0,
             hovered_meeting: None,
@@ -1030,6 +1062,8 @@ impl State {
             notes_inspector: None,
             meetings_view: list::MeetingsView::default(),
             meetings_facet: list::MeetingsFacet::default(),
+            notes_filter: list::NotesFilter::default(),
+            notes_filter_people: Vec::new(),
             nav: nav::NavCache::default(),
             areas: area::AreaUi::default(),
             ai_notes: ai_notes::AiNotes::default(),
@@ -1190,10 +1224,138 @@ impl State {
             });
     }
 
+    fn supported_annotation_row(&self, row: &core::note_catalog::NoteRow) -> Option<u32> {
+        if !self.config.features.annotations
+            || row.note_type != core::note_catalog::NoteType::Annotation
+        {
+            return None;
+        }
+        match core::note_catalog::parse(&row.id)? {
+            core::note_catalog::NoteRef::Capture(_)
+            | core::note_catalog::NoteRef::CapturePath(_)
+            | core::note_catalog::NoteRef::Notebook(_) => Some(row.steps.unwrap_or(0)),
+            core::note_catalog::NoteRef::Meeting(_) => None,
+        }
+    }
+
+    fn matches_annotation_filters(
+        &self,
+        row: &core::note_catalog::NoteRow,
+        query_lower: &str,
+    ) -> bool {
+        let filter_ok = matches!(self.filter, nav::Filter::All | nav::Filter::Areas);
+        let view_ok = matches!(
+            self.meetings_view,
+            list::MeetingsView::All | list::MeetingsView::Mine
+        );
+        let facet_ok = self.meetings_facet == list::MeetingsFacet::Any;
+        let query_ok = query_lower.is_empty() || row.title.to_lowercase().contains(query_lower);
+        filter_ok && view_ok && facet_ok && query_ok
+    }
+
+    pub(super) fn list_total_count(&self) -> usize {
+        let annotations = self
+            .note_catalog
+            .rows
+            .iter()
+            .filter(|row| self.supported_annotation_row(row).is_some())
+            .count();
+        self.meetings.len() + annotations
+    }
+
+    pub(super) fn rebuild_notes_filter_people(&mut self) {
+        let mut by_key: std::collections::BTreeMap<String, String> =
+            std::collections::BTreeMap::new();
+        for m in &self.meetings {
+            for raw in &m.summary.people {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let canonical = self
+                    .people
+                    .affiliations
+                    .owner_name(trimmed, &self.tasks.teams);
+                let k = core::people::key(&canonical);
+                if !k.is_empty() {
+                    by_key.entry(k).or_insert(canonical);
+                }
+            }
+        }
+        let mut people: Vec<(String, String)> = by_key.into_iter().collect();
+        people.sort_by(|a, b| {
+            a.1.to_lowercase()
+                .cmp(&b.1.to_lowercase())
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        self.notes_filter_people = people;
+    }
+
+    /// Keeps the person filter on the same person when their main name changes.
+    fn rename_notes_filter_person(&mut self) {
+        let Some(old) = self.notes_filter.person_key.as_ref() else {
+            return;
+        };
+        if let Some((_, name)) = self.notes_filter_people.iter().find(|(k, _)| k == old) {
+            let owner = self.people.affiliations.owner_name(name, &self.tasks.teams);
+            self.notes_filter.person_key = Some(core::people::key(&owner));
+        }
+        self.rebuild_notes_filter_people();
+    }
+
+    pub(super) fn clear_notes_filters(&mut self) {
+        self.notes_filter.clear();
+        self.meetings_facet = list::MeetingsFacet::Any;
+        self.meetings_view = list::MeetingsView::All;
+        self.filter = nav::Filter::All;
+        self.cursor = 0;
+        self.refresh_list();
+    }
+
+    fn matches_notes_filter_meeting(&self, meeting: &Meeting, today: chrono::NaiveDate) -> bool {
+        if self.notes_filter.with_pictures {
+            return false;
+        }
+        if let Some(target_key) = self.notes_filter.person_key.as_deref() {
+            let has_person = meeting.summary.people.iter().any(|raw| {
+                let trimmed = raw.trim();
+                !trimmed.is_empty()
+                    && core::people::key(
+                        &self
+                            .people
+                            .affiliations
+                            .owner_name(trimmed, &self.tasks.teams),
+                    ) == target_key
+            });
+            if !has_person {
+                return false;
+            }
+        }
+        self.notes_filter.date.matches(meeting.started, today)
+    }
+
+    fn matches_notes_filter_annotation(
+        &self,
+        row: &core::note_catalog::NoteRow,
+        pictures: u32,
+        today: chrono::NaiveDate,
+    ) -> bool {
+        if self.notes_filter.with_pictures && pictures == 0 {
+            return false;
+        }
+        if self.notes_filter.person_key.is_some() {
+            return false;
+        }
+        self.notes_filter.date.matches(row.at, today)
+    }
+
     /// Rebuilds the grouped list from the search box.
     pub fn refresh_list(&mut self) {
         self.list_rev += 1;
+        let today = chrono::Local::now().date_naive();
+        self.list_day = Some(today);
         let query = self.search.text.trim().to_string();
+        let query_lower = query.to_lowercase();
         let hits: HashMap<String, SearchHit> = if query.is_empty() {
             HashMap::new()
         } else {
@@ -1202,37 +1364,80 @@ impl State {
                 .map(|h| (h.meeting_id.clone(), h))
                 .collect()
         };
-        let groups: Vec<DayGroup> = core::group_by_day(&self.meetings);
-        self.groups = groups
-            .into_iter()
-            .filter_map(|g| {
-                let items: Vec<ListItem> = g
-                    .meeting_indices
-                    .into_iter()
-                    .filter(|i| self.matches_filter(&self.meetings[*i]))
-                    .filter(|i| self.matches_meetings_view(&self.meetings[*i]))
-                    .filter(|i| query.is_empty() || hits.contains_key(&self.meetings[*i].id))
-                    .map(|index| ListItem {
-                        hit: hits.get(&self.meetings[index].id).cloned(),
+        let mut entries: Vec<(Option<chrono::DateTime<chrono::Local>>, ListItem)> = self
+            .meetings
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| self.matches_filter(m))
+            .filter(|(_, m)| self.matches_meetings_view(m))
+            .filter(|(_, m)| self.matches_notes_filter_meeting(m, today))
+            .filter(|(_, m)| query.is_empty() || hits.contains_key(&m.id))
+            .map(|(index, m)| {
+                let hit = hits.get(&m.id).cloned();
+                (
+                    m.started,
+                    ListItem {
                         index,
-                    })
-                    .collect();
-                (!items.is_empty()).then_some(ListGroup {
-                    date: g.date,
-                    items,
-                })
+                        hit,
+                        kind: ListKind::Meeting,
+                    },
+                )
             })
             .collect();
+        for (index, row) in self.note_catalog.rows.iter().enumerate() {
+            if let Some(pictures) = self.supported_annotation_row(row)
+                && self.matches_annotation_filters(row, &query_lower)
+                && self.matches_notes_filter_annotation(row, pictures, today)
+            {
+                entries.push((
+                    row.at,
+                    ListItem {
+                        index,
+                        hit: None,
+                        kind: ListKind::Annotation {
+                            catalog_id: row.id.clone(),
+                            pictures,
+                        },
+                    },
+                ));
+            }
+        }
+        entries.sort_by_key(|a| std::cmp::Reverse(a.0));
+        let mut grouped: Vec<ListGroup> = Vec::new();
+        for (at, item) in entries {
+            let date = at.map(|t| t.with_timezone(&chrono::Local).date_naive());
+            if let Some(last) = grouped.last_mut()
+                && last.date == date
+            {
+                last.items.push(item);
+            } else {
+                grouped.push(ListGroup {
+                    date,
+                    items: vec![item],
+                });
+            }
+        }
+        self.groups = grouped;
         if self.notes_inspector.as_ref().is_some_and(|id| {
             !self
                 .groups
                 .iter()
                 .flat_map(|g| &g.items)
-                .any(|item| &self.meetings[item.index].id == id)
+                .any(|item| item.is_meeting() && &self.meetings[item.index].id == id)
         }) {
             self.notes_inspector = None;
         }
         self.cursor = self.cursor.min(self.row_count().saturating_sub(1));
+    }
+
+    /// Applies the date filter again once the local day has changed.
+    fn refresh_list_on_new_day(&mut self) -> bool {
+        let stale = self.notes_filter.date != list::NotesDateFilter::AnyTime
+            && self.list_day != Some(chrono::Local::now().date_naive());
+        if stale {
+            self.refresh_list();
+        }
+        stale
     }
 
     /// The note Ctrl+Shift+C copies: the open one, or the list row under the keyboard cursor.
@@ -1242,7 +1447,7 @@ impl State {
         }
         self.selected.clone().or_else(|| {
             self.row_at(self.cursor)
-                .filter(|_| self.keyboard)
+                .filter(|row| self.keyboard && row.is_meeting())
                 .map(|row| self.meetings[row.index].id.clone())
         })
     }
@@ -1383,7 +1588,13 @@ impl State {
         self.groups
             .iter()
             .flat_map(|g| &g.items)
-            .position(|item| self.meetings[item.index].id == id)
+            .position(|item| item.is_meeting() && self.meetings[item.index].id == id)
+    }
+
+    fn note_row_position(&self, catalog_id: &str) -> Option<usize> {
+        self.groups.iter().flat_map(|g| &g.items).position(|item| {
+            matches!(&item.kind, ListKind::Annotation { catalog_id: id, .. } if id == catalog_id)
+        })
     }
 
     fn return_to_list(&mut self, tx: &mut Tx, navigate: fn(&mut Self)) {
@@ -1496,14 +1707,20 @@ impl State {
     }
 
     pub fn open_cursor(&mut self, tx: &mut Tx) {
-        if let Some(id) = self
-            .row_at(self.cursor)
-            .map(|i| self.meetings[i.index].id.clone())
-        {
-            if self.selected.is_none() {
-                self.open_notes_row(&id, tx);
-            } else {
-                self.select(&id, tx);
+        let Some(item) = self.row_at(self.cursor).cloned() else {
+            return;
+        };
+        match item.kind {
+            ListKind::Meeting => {
+                let id = self.meetings[item.index].id.clone();
+                if self.selected.is_none() {
+                    self.open_notes_row(&id, tx);
+                } else {
+                    self.select(&id, tx);
+                }
+            }
+            ListKind::Annotation { catalog_id, .. } => {
+                self.open_annotation_catalog_row(&catalog_id);
             }
         }
     }
@@ -1511,11 +1728,11 @@ impl State {
     pub fn move_cursor(&mut self, delta: isize, tx: &mut Tx) {
         let last = self.row_count().saturating_sub(1) as isize;
         self.cursor = (self.cursor as isize + delta).clamp(0, last) as usize;
-        if let Some(id) = self
+        if let Some(key) = self
             .row_at(self.cursor)
-            .map(|i| self.meetings[i.index].id.clone())
+            .map(|item| item.row_key(&self.meetings))
         {
-            tx.scroll_into_view(format!("meeting-{id}"));
+            tx.scroll_into_view(key);
         }
     }
 
@@ -2547,6 +2764,7 @@ impl State {
                     if self.note_catalog != catalog {
                         self.note_catalog = catalog;
                         content_changed = true;
+                        self.refresh_list();
                     }
                 }
                 self.acknowledge_floating_draft();
@@ -2817,7 +3035,10 @@ impl State {
             && self.people.affiliations != affiliations
         {
             self.people.affiliations = affiliations;
-            if self.meetings_view != list::MeetingsView::All {
+            self.rename_notes_filter_person();
+            if self.meetings_view != list::MeetingsView::All
+                || self.notes_filter.person_key.is_some()
+            {
                 self.refresh_list();
             }
             changed = true;
@@ -3159,6 +3380,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     }
     let (mut changed, _) = apply_pending(s, headless, tx);
     changed |= s.sync_partial_summary();
+    changed |= s.refresh_list_on_new_day();
     if let Some(handle) = &s.scan_tx {
         handle.watch([s.selected.as_deref(), hex::recording_id(s).as_deref()]);
     }
@@ -3319,9 +3541,14 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         && s.selected.is_none()
         && s.page() == nav::Page::Meetings
     {
-        tx.focused()
-            .and_then(|key| key.strip_prefix("meeting-"))
-            .and_then(|id| s.notes_row_position(id))
+        tx.focused().and_then(|key| {
+            key.strip_prefix("meeting-")
+                .and_then(|id| s.notes_row_position(id))
+                .or_else(|| {
+                    key.strip_prefix("note-")
+                        .and_then(|id| s.note_row_position(id))
+                })
+        })
     } else {
         None
     };
@@ -3470,7 +3697,7 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
                 if focused_row.is_some()
                     && let Some(item) = s.row_at(s.cursor)
                 {
-                    tx.focus_when_shown(format!("meeting-{}", s.meetings[item.index].id), true);
+                    tx.focus_when_shown(item.row_key(&s.meetings), true);
                 }
             } else if !searching {
                 s.open_cursor(tx);
@@ -3680,6 +3907,8 @@ fn window_focus(s: &mut State, focused: bool, _: &mut Tx) {
         s.acknowledge_floating_draft();
         if s.annotations.open {
             s.refresh_annotations();
+        } else {
+            s.discover_capture_roots();
         }
         s.updates_focus();
     }
@@ -3879,10 +4108,17 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(bar) = hex::error_bar(s, p) {
         main = main.child(bar);
     }
-    if !s.scan_errors.is_empty() {
+    let mut notice_parts: Vec<&str> = s.scan_errors.iter().map(String::as_str).collect();
+    if s.note_catalog.captures_unavailable {
+        notice_parts.push("Some screen captures could not be read; showing the last good list.");
+    }
+    if s.note_catalog.notebooks_unavailable {
+        notice_parts.push("Some notebooks could not be read; showing the last good list.");
+    }
+    if !notice_parts.is_empty() {
         main = main.child(
             roles::CONTROL
-                .wrap(s.scan_errors.join(" "), p.warn)
+                .wrap(notice_parts.join(" "), p.warn)
                 .role("status")
                 .key("refresh-notice")
                 .px(24.0)

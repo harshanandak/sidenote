@@ -56,6 +56,7 @@ pub mod diary;
 pub mod memory;
 pub mod note_catalog;
 pub mod note_edit_tool;
+pub mod note_pictures;
 pub mod notes;
 pub mod orgs;
 mod paths;
