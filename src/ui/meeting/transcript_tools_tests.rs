@@ -168,7 +168,11 @@ fn a_continued_paragraph_can_be_named_on_its_own() {
     rt.key(Key::Escape.into());
     settle(&mut rt);
     assert!(rt.find("speaker-name").is_none());
-    rt.update(|_, tx| assert_eq!(tx.focused(), Some("transcript-name-line")));
+    rt.update(|_, tx| {
+        assert_eq!(tx.focused(), Some("transcript-name-line"));
+        let path = tx.focused_path().unwrap();
+        assert!(path.contains("line-2/"), "{path}");
+    });
     tap(&mut rt, "line-2/transcript-name-line");
     assert!(rt.find("speaker-name").is_some());
     rt.update(|s, _| {
