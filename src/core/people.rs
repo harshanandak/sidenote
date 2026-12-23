@@ -732,6 +732,7 @@ pub fn initialize(prefs: &mut UiPrefs, meetings: &[Meeting]) -> bool {
     true
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub struct RosterTeam {
     pub id: String,
     pub name: String,
