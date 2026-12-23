@@ -43,7 +43,7 @@ struct Entry {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Undo {
+pub(in crate::ui) struct Undo {
     capture_id: String,
     previous: Option<String>,
 }
@@ -65,7 +65,7 @@ pub(super) struct Picker {
 #[derive(Default)]
 pub(super) struct Ui {
     pub(super) picker: Option<Picker>,
-    pub(super) undo: Option<Undo>,
+    pub(in crate::ui) undo: Option<Undo>,
     pending_toast: Option<(String, Undo)>,
 }
 
@@ -571,13 +571,28 @@ mod tests {
         let folder = root.join("meetings").join(id);
         fs::create_dir_all(&folder).unwrap();
         Meeting {
-            id: id.to_owned(),
             folder,
-            title: title.to_owned(),
             device: peer.then(|| "peer-device".to_owned()),
+            source_device_id: None,
+            id: id.to_owned(),
+            title: title.to_owned(),
+            diary_title: String::new(),
+            summary: Default::default(),
+            summary_raw: String::new(),
+            draft_raw: String::new(),
+            transcript_raw: String::new(),
+            routed: None,
+            routed_revision: String::new(),
+            summary_language: None,
+            notes_freshness: Default::default(),
+            notes: String::new(),
+            lines: Default::default(),
             started: chrono::DateTime::from_timestamp_millis(1_700_000_000_000)
                 .map(|d| d.with_timezone(&chrono::Local)),
-            ..Meeting::default()
+            minutes: None,
+            export_path: None,
+            tags: Vec::new(),
+            search: String::new(),
         }
     }
 
@@ -598,14 +613,20 @@ mod tests {
         }
     }
 
-    fn runtime(s: State, width: f32, dark: bool) -> rune::Runtime<State> {
+    fn runtime(mut s: State, width: f32, dark: bool) -> rune::Runtime<State> {
+        s.app_w.set(width);
+        s.theme_mode = if dark {
+            sidenote::core::ThemeMode::Dark
+        } else {
+            sidenote::core::ThemeMode::Light
+        };
         rune::Runtime::new(
             s,
-            move |s, _| {
-                let p = crate::ui::theme::palette(dark);
+            |s, _| {
+                let p = crate::ui::theme::palette(s.theme_mode == sidenote::core::ThemeMode::Dark);
                 let mut layer = Vec::new();
                 overlay(s, &crate::ui::theme::kit(&p), p, &mut layer);
-                col().w(width).h(700.0).children(layer)
+                col().w(s.app_w.get()).h(700.0).children(layer)
             },
             (width, 700.0),
             rune::Env::default(),
