@@ -75,14 +75,6 @@ pub(super) fn start_with(
     (result, reply)
 }
 
-pub(super) fn arrive(store: &NotePicturesStore, captures: &[Capture]) -> Option<Reply> {
-    match store.arrive(captures) {
-        Ok(ArriveOutcome::Ambiguous) => Some(Reply::Ambiguous),
-        Ok(ArriveOutcome::Linked { .. } | ArriveOutcome::Idle | ArriveOutcome::Waiting) => None,
-        Err(_) => Some(Reply::Error),
-    }
-}
-
 impl State {
     pub(super) fn check_note_link_arrival(&mut self, captures: Vec<Capture>) {
         if captures.is_empty() || self.annotations.note_links.wait_blocked {
