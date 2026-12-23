@@ -3261,6 +3261,40 @@ mod tests {
     }
 
     #[test]
+    fn picture_source_scrolls_to_its_step_in_blocks() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = step_action_state(root.path(), false);
+        s.annotations.selected = None;
+        let pane_width = COLUMN + 2.0 * SIDE_GUTTER;
+        s.app_w.set(pane_width + nav::width(&s));
+        let mut rt = rune::Runtime::with_text(
+            s,
+            |s, _| {
+                let p = theme::palette(false);
+                pane(s, &theme::kit(&p), p, false, &mut Vec::new())
+            },
+            (pane_width, 360.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.frame(0.0);
+        rt.update(|s, _| {
+            s.open_annotation_step(AnnotationRef {
+                capture_id: "synthetic".into(),
+                keyframe_index: 2,
+                mark_number: 0,
+            });
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.annotations.pending_jump.is_none());
+        assert!(rt.scroll_offset_f64("annotations-pane").unwrap().1 > 0.0);
+        let [_, pane_y, _, pane_h] = rt.presented("annotations-pane").unwrap().0;
+        let [_, frame_y, _, _] = rt.presented("annotation-frame-2").unwrap().0;
+        assert!(frame_y >= pane_y && frame_y < pane_y + pane_h);
+    }
+
+    #[test]
     fn picture_source_does_not_open_after_leaving_the_page() {
         let root = tempfile::tempdir().unwrap();
         let mut s = step_action_state(root.path(), true);
