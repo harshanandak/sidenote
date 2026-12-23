@@ -797,6 +797,16 @@ fn narrative(
             .child(section)
             .children(summary.to_settle.iter().enumerate().map(|(i, question)| {
                 let key = format!("summary-open-question-{i}");
+                let waits_on = question
+                    .waits_on
+                    .as_deref()
+                    .filter(|name| !name.trim().is_empty())
+                    .map(|name| {
+                        META.wrap(format!("Waiting on {name}"), p.soft)
+                            .wrap_anywhere()
+                            .key(format!("{key}-waits-on"))
+                            .selectable(true)
+                    });
                 let text = READ.wrap(&question.question, p.body).wrap_anywhere();
                 row()
                     .w_full()
@@ -804,7 +814,13 @@ fn narrative(
                     .gap(POINT_GAP)
                     .py(2.0)
                     .child(bullet("fact", &key, p))
-                    .child(text.key(key).selectable(true).grow(1.0).min_w(0.0))
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .child(text.key(key).selectable(true).w_full())
+                            .children(waits_on),
+                    )
             }));
         first = false;
     }
@@ -2594,7 +2610,11 @@ mod tests {
             .push(serde_json::json!({"task": my_task}));
         std::fs::write(&summary_path, summary.to_string()).unwrap();
         let path = meetings.join(&questions_only).join("english-summary.json");
-        std::fs::write(path, r#"{"to_settle":[{"question":"Who has it?"}]}"#).unwrap();
+        std::fs::write(
+            path,
+            r#"{"to_settle":[{"question":"Who has it?","waits_on":"Maya"}]}"#,
+        )
+        .unwrap();
         let jobs = root.join("local/notes-jobs");
         std::fs::create_dir_all(&jobs).unwrap();
         std::fs::write(
@@ -2669,6 +2689,7 @@ mod tests {
         };
         open(&mut rt, &questions_only);
         shown(&rt, "summary-open-question-0", "Who has it?");
+        shown(&rt, "summary-open-question-0-waits-on", "Waiting on Maya");
         section_absent(&rt, "meeting-next-steps");
         press_visible(&mut rt, "meeting-back");
         let id = &ready;
@@ -2686,6 +2707,7 @@ mod tests {
             rt.update(|_, tx| tx.select_all_text(&key));
             rt.frame(0.0);
             assert_eq!(element(&rt, &key).selected.as_deref(), Some(question));
+            section_absent(&rt, &format!("{key}-waits-on"));
         }
         assert!(element(&rt, "sec-next-steps").rect[1] > y);
         let task_copy = |rt: &Runtime<State>, i: usize, owner: &str, title: &str| {
