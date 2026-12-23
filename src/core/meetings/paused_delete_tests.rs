@@ -279,12 +279,19 @@ fn a_recording_meeting_is_refused_without_hex() {
     ));
 
     let pending = Fixture::new();
-    pending.paused();
+    let mut session = pending.paused();
     Meeting::pending(&pending.state, 5000).unwrap();
+    session.pending_start_ms = Some(5000);
+    session.save(&pending.state).unwrap();
     assert!(matches!(
         pending.recycle_without_hex(),
         Err(DeleteError::Refused(Eligibility::Recording))
     ));
+
+    let other_pending = Fixture::new();
+    other_pending.paused();
+    Meeting::pending(&other_pending.state, 5000).unwrap();
+    assert!(other_pending.recycle_without_hex().is_ok());
 
     let unrecorded = Fixture::new();
     for (status, expected) in [

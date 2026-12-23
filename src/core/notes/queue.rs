@@ -2757,10 +2757,26 @@ mod delete_cancel_tests {
         let folder = meetings.join(id);
         fs::create_dir_all(&folder).unwrap();
         fs::create_dir_all(&root).unwrap();
-        fs::write(folder.join("manifest.json"), br#"{"status":"complete"}"#).unwrap();
+        fs::write(
+            folder.join("manifest.json"),
+            serde_json::json!({
+                "status": "complete",
+                "title": "Delivery planning",
+                "created_at_ms": 1_793_946_600_000_i64,
+                "duration_ms": 300_000
+            })
+            .to_string(),
+        )
+        .unwrap();
         fs::write(
             folder.join("transcript.ndjson"),
-            b"{\"text\":\"hello world\",\"start\":0.0}\n",
+            serde_json::json!({
+                "start_ms": 1000,
+                "end_ms": 2000,
+                "source": "microphone",
+                "text": format!("hello world {}", vec!["synthetic"; 25].join(" "))
+            })
+            .to_string(),
         )
         .unwrap();
         let settings = NotesSettings {
@@ -2852,5 +2868,27 @@ mod delete_cancel_tests {
             }
         ));
         assert!(job.active_attempt.is_none());
+    }
+
+    #[test]
+    fn normal_running_job_is_not_cancelled_in_fresh_or_existing_controls_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        let id = "100-1";
+        fs::create_dir_all(jobs(&root)).unwrap();
+        let settings = NotesSettings::default();
+        let job = Job::new(Some(Request::MakeNotes), &settings);
+        let attempt = attempt::Attempt::start(&root, id, &job).unwrap().unwrap();
+        assert!(!attempt.identity().cancelled(&root).unwrap());
+        {
+            let _guard = attempt.enter();
+            assert!(!attempt::cancel_requested());
+        }
+        fs::create_dir_all(root.join("local/notes-controls")).unwrap();
+        assert!(!attempt.identity().cancelled(&root).unwrap());
+        {
+            let _guard = attempt.enter();
+            assert!(!attempt::cancel_requested());
+        }
     }
 }

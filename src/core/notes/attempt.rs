@@ -132,12 +132,7 @@ pub fn request_cancel(root: &Path, identity: &Identity) -> io::Result<bool> {
         return Ok(false);
     }
     let signal = identity.signal(root)?;
-    match store_io::publish(&signal, b"1") {
-        Ok(()) => {}
-        Err(error)
-            if error.kind() == io::ErrorKind::AlreadyExists && identity.cancelled(root)? => {}
-        Err(error) => return Err(error),
-    }
+    store_io::atomic_write(&signal, b"1")?;
     let current = active(root, &identity.meeting)?.as_ref() == Some(identity);
     if !current {
         let _ = identity.retire_signal(root);

@@ -164,11 +164,24 @@ fn cancel_signal_matches_only_the_running_attempt() {
     assert!(active(&root.0, ID).unwrap().is_none());
 
     let deferred = saved();
-    assert!(matches!(deferred.state, JobState::Queued));
+    assert!(matches!(
+        deferred.state,
+        JobState::BackendError {
+            next_try_ms: None,
+            exit: None
+        }
+    ));
     assert_eq!(
         deferred.generation,
         probe.running_row.as_ref().unwrap().generation
     );
+    let mut requeued = deferred.clone();
+    requeued.state = JobState::Queued;
+    store_io::write(
+        &root.0.join("local/notes-jobs").join(format!("{ID}.json")),
+        &requeued,
+    )
+    .unwrap();
     probe.previous = Some(first);
     probe.fake = Fake::new(vec![Ok(summary()), Ok(sorted())]);
     queue::drain(&root.0, meetings, &mut probe, || Ok(settings.clone())).unwrap();
