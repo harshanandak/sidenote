@@ -217,7 +217,7 @@ mod tests {
     use super::*;
     use crate::ui::hex::settings::{Page, navigate};
     use rune::Runtime;
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
 
     fn test_state(root: &std::path::Path) -> State {
         let mut config = Config::default();
@@ -404,10 +404,17 @@ mod tests {
         s.config.ask_when_unsure = false;
         s.people.prefs.people_existing_meetings = Some(BTreeSet::new());
         s.people.prefs.people_since_ms = Some(0);
-        s.people.affiliations = core::people::Affiliations::with_roster(
-            &s.config,
-            "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R / A. Reed |",
-        );
+        let team = |id: &str| core::Team {
+            id: id.into(),
+            name: id.into(),
+            members: vec!["Avery Reed".into()],
+            aliases: BTreeMap::from([
+                ("Avery R".into(), "Avery Reed".into()),
+                ("A. Reed".into(), "Avery Reed".into()),
+            ]),
+        };
+        s.people.affiliations = core::people::Affiliations::identity(&s.config);
+        s.tasks.teams.teams = vec![team("design"), team("research")];
         s.people
             .prefs
             .people_sides
