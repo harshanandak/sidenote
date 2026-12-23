@@ -52,8 +52,15 @@ const HEADER_ROW_AT: f32 = 480.0;
 // The saved Our team and External tabs are 0 and 1. The retired import tab was 2.
 const EVERYONE: usize = 3;
 pub(super) const TO_CONFIRM: usize = 4;
+const TAB_ORDER: [usize; 4] = [EVERYONE, 0, 1, TO_CONFIRM];
 const CONFLICTING_SIDES_REASON: &str = "Saved answers disagree on our team or external";
 const MIXED_DOMAINS_REASON: &str = "Email addresses include both team and other company domains";
+
+pub(super) fn neighbour_tab(tab: usize, back: bool) -> usize {
+    let at = TAB_ORDER.iter().position(|&t| t == tab).unwrap_or(0);
+    let step = if back { TAB_ORDER.len() - 1 } else { 1 };
+    TAB_ORDER[(at + step) % TAB_ORDER.len()]
+}
 
 fn on_tab(person: &Person, tab: usize, ask_when_unsure: bool) -> bool {
     match tab {
@@ -885,13 +892,13 @@ fn tabs(s: &State, p: Palette, people: &[Person]) -> El {
     } else {
         0
     };
-    let entries = [
-        (EVERYONE, "Everyone", people.len()),
-        (0, "Our team", our_team),
-        (1, "External", people.len() - our_team),
-        (TO_CONFIRM, "To confirm", confirm),
-    ];
-    tabs_row(entries.map(|(tab_value, label, count)| {
+    tabs_row(TAB_ORDER.map(|tab_value| {
+        let (label, count) = match tab_value {
+            EVERYONE => ("Everyone", people.len()),
+            TO_CONFIRM => ("To confirm", confirm),
+            0 => ("Our team", our_team),
+            _ => ("External", people.len() - our_team),
+        };
         let selected = s.people.tab == tab_value;
         let noun = if count == 1 { "person" } else { "people" };
         let base = if tab_value == TO_CONFIRM {
@@ -1728,6 +1735,28 @@ mod tests {
             assert!(rt.find(key).is_some(), "missing {key}");
         }
         assert!(rt.find("person-tamsin vale").is_none());
+    }
+
+    #[test]
+    fn ctrl_tab_visits_every_people_tab_in_the_order_shown() {
+        let (_root, mut rt) = confirm_fixture(1320.0, 900.0);
+        rt.on_key = Some(crate::ui::on_key);
+        assert_eq!(rt.state.people.tab, EVERYONE);
+        let mut ctrl_tab = |shift| {
+            let mut event = rune::KeyEvent::from(Key::Tab);
+            event.mods.ctrl = true;
+            event.mods.shift = shift;
+            rt.key(event);
+            rt.state.people.tab
+        };
+        assert_eq!(
+            [(); 4].map(|_| ctrl_tab(false)),
+            [0, 1, TO_CONFIRM, EVERYONE]
+        );
+        assert_eq!(
+            [(); 4].map(|_| ctrl_tab(true)),
+            [TO_CONFIRM, 1, 0, EVERYONE]
+        );
     }
 
     #[test]

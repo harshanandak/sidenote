@@ -55,7 +55,7 @@ fn fx() -> Fx {
 fn visible_ids(s: &State) -> Vec<String> {
     roster(s)
         .iter()
-        .filter(|person| on_tab(person, s.people.tab))
+        .filter(|person| on_tab(person, s.people.tab, s.config.ask_when_unsure))
         .map(|person| core::people::key(&person.name))
         .collect()
 }
@@ -64,7 +64,7 @@ fn query_visible_ids(s: &State) -> Vec<String> {
     let query = s.people.search.text.to_lowercase();
     roster(s)
         .iter()
-        .filter(|person| on_tab(person, s.people.tab))
+        .filter(|person| on_tab(person, s.people.tab, s.config.ask_when_unsure))
         .filter(|person| query.is_empty() || person.name.to_lowercase().contains(&query))
         .map(|person| core::people::key(&person.name))
         .collect()
@@ -155,7 +155,10 @@ fn check(fx: &Fx, step: usize) {
     side_ids.sort();
     prop_assert_eq!(on_tab_ids, side_ids, "tab-membership step {step}");
     prop_assert!(
-        !query_visible_ids(s).is_empty() || !s.people.search.text.is_empty() || people.is_empty(),
+        !query_visible_ids(s).is_empty()
+            || !s.people.search.text.is_empty()
+            || people.is_empty()
+            || (s.people.tab == TO_CONFIRM && people.iter().all(|person| !person.suggested)),
         "way-forward step {step}"
     );
 }
