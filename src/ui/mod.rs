@@ -1335,7 +1335,7 @@ impl State {
                 .map(|h| (h.meeting_id.clone(), h))
                 .collect()
         };
-        let mut entries: Vec<(Option<chrono::DateTime<chrono::Local>>, String, ListItem)> = self
+        let mut entries: Vec<(Option<chrono::DateTime<chrono::Local>>, ListItem)> = self
             .meetings
             .iter()
             .enumerate()
@@ -1344,11 +1344,9 @@ impl State {
             .filter(|(_, m)| self.matches_notes_filter_meeting(m, today))
             .filter(|(_, m)| query.is_empty() || hits.contains_key(&m.id))
             .map(|(index, m)| {
-                let id = core::note_catalog::meeting_id(&m.id);
                 let hit = hits.get(&m.id).cloned();
                 (
                     m.started,
-                    id,
                     ListItem {
                         index,
                         hit,
@@ -1364,7 +1362,6 @@ impl State {
             {
                 entries.push((
                     row.at,
-                    row.id.clone(),
                     ListItem {
                         index,
                         hit: None,
@@ -1376,9 +1373,9 @@ impl State {
                 ));
             }
         }
-        entries.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        entries.sort_by_key(|a| std::cmp::Reverse(a.0));
         let mut grouped: Vec<ListGroup> = Vec::new();
-        for (at, _, item) in entries {
+        for (at, item) in entries {
             let date = at.map(|t| t.with_timezone(&chrono::Local).date_naive());
             if let Some(last) = grouped.last_mut()
                 && last.date == date
