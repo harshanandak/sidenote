@@ -1011,11 +1011,11 @@ impl State {
         }
     }
 
-    /// Opens To close with every waiting question listed, whatever filters were left on.
-    pub(super) fn show_all_to_close(&mut self) {
+    /// Switches to `tab` with everything in it listed, whatever filters were left on.
+    pub(super) fn show_memory_unfiltered(&mut self, tab: Tab) {
         let clear_kind = self.memory.kind.is_some();
         if self.change_memory_filters(|m| {
-            m.tab = Tab::Review;
+            m.tab = tab;
             m.kind = None;
             m.project = None;
             m.meeting = None;

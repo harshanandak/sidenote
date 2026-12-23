@@ -417,21 +417,19 @@ fn open_tasks(s: &mut State) {
     s.nav_done();
 }
 
-fn open_memory_to_close(s: &mut State) {
+fn open_memory_at(s: &mut State, tab: super::memory::Tab, id: Option<&str>) {
     s.open_memory();
     if s.config.features.memory {
-        s.show_all_to_close();
+        s.show_memory_unfiltered(tab);
+        if let Some(id) = id {
+            let _ = s.try_open_memory_detail(id, false);
+        }
     }
     s.nav_done();
 }
 
-fn open_memory_proposal(s: &mut State, id: &str) {
-    s.open_memory();
-    if s.config.features.memory {
-        s.show_all_to_close();
-        let _ = s.try_open_memory_detail(id, false);
-    }
-    s.nav_done();
+fn open_memory_to_close(s: &mut State) {
+    open_memory_at(s, super::memory::Tab::Review, None);
 }
 
 enum NeedsItem<'a> {
@@ -512,7 +510,7 @@ fn memory_needs_row(pp: &PendingProposal, p: Palette) -> El {
                 .min_w(Space::X0),
         );
     }
-    r.on_press(move |s: &mut State| open_memory_proposal(s, &id))
+    r.on_press(move |s: &mut State| open_memory_at(s, super::memory::Tab::Review, Some(&id)))
 }
 
 fn needs_more_row(hidden_tasks: usize, hidden_memory: usize, p: Palette) -> Option<El> {
@@ -962,19 +960,12 @@ fn teams_section(s: &State, today: NaiveDate, future: &HashSet<&str>, p: Palette
     Some(section)
 }
 
-fn memory_section(s: &State, today: NaiveDate, p: Palette) -> Option<El> {
+fn recent_memory(s: &State, today: NaiveDate) -> Vec<&MemoryRecord> {
     if !s.config.features.memory {
-        return None;
+        return Vec::new();
     }
     let yesterday = today.pred_opt().unwrap_or(today);
-    let total = s
-        .memory
-        .records
-        .iter()
-        .filter(|r| r.status == RecordStatus::Active)
-        .count();
-    let mut rows: Vec<_> = s
-        .memory
+    s.memory
         .records
         .iter()
         .filter(|r| {
@@ -983,10 +974,20 @@ fn memory_section(s: &State, today: NaiveDate, p: Palette) -> Option<El> {
                 && r.text.as_deref().is_some_and(|t| !t.trim().is_empty())
                 && memory_record_date(&r.updated_at).is_some_and(|d| d >= yesterday && d <= today)
         })
-        .collect();
+        .collect()
+}
+
+fn memory_section(s: &State, today: NaiveDate, p: Palette) -> Option<El> {
+    let mut rows = recent_memory(s, today);
     if rows.is_empty() {
         return None;
     }
+    let total = s
+        .memory
+        .records
+        .iter()
+        .filter(|r| r.status == RecordStatus::Active)
+        .count();
     rows.sort_by(|a, b| compare_memory_recency(b, a));
     rows.truncate(RIGHT_SECTION_CAP);
     let mut section = right_section(
@@ -994,11 +995,12 @@ fn memory_section(s: &State, today: NaiveDate, p: Palette) -> Option<El> {
         "New in Memory",
         format!("All {total}"),
         "home-all-memory",
-        State::open_memory,
+        |s: &mut State| open_memory_at(s, super::memory::Tab::Accepted, None),
         p,
     );
     for rec in rows {
         let text = rec.text.as_deref().unwrap_or_default().trim();
+        let id = rec.id.clone();
         let row_el = right_row(
             RightRow {
                 key: format!("home-memory-{}", rec.id),
@@ -1008,7 +1010,7 @@ fn memory_section(s: &State, today: NaiveDate, p: Palette) -> Option<El> {
                 detail_color: p.body,
                 meta: None,
             },
-            State::open_memory,
+            move |s: &mut State| open_memory_at(s, super::memory::Tab::Accepted, Some(&id)),
             p,
         );
         section = section.child(row_el);
@@ -1260,6 +1262,7 @@ fn content(
         && s.meetings.is_empty()
         && (!on || t.all.is_empty())
         && (!s.config.features.memory || s.memory.proposals.is_empty())
+        && recent_memory(s, today).is_empty()
         && summary.is_none()
         && !(s.config.features.projects
             && (s.areas.projects_unreadable
@@ -1547,6 +1550,19 @@ mod tests {
         ] {
             assert!(rt.find(key).is_none(), "{key} shown on first run");
         }
+        rt.update(|s, _| {
+            s.config.features.memory = true;
+            s.memory.records.push(memory_record(
+                "m-1",
+                RecordType::Decision,
+                "Saved without a meeting",
+                None,
+                "2026-11-25T12:00:00+00:00",
+            ));
+        });
+        settle(&mut rt);
+        assert_eq!(first_run_titles(&rt), 0);
+        assert!(rt.find("home-memory-m-1").is_some());
         isolated_process::acknowledge_pass();
     }
 
@@ -3704,8 +3720,33 @@ mod tests {
 
         rt.update(|s, _| s.go_home());
         settle(&mut rt);
-        click(&mut rt, "home-all-memory");
-        rt.update(|s, _| assert!(s.on_memory()));
+        let memory_row = rt
+            .elements()
+            .into_iter()
+            .filter_map(|e| e.key)
+            .find_map(|k| k.strip_prefix("home-memory-").map(str::to_owned))
+            .unwrap();
+        for (key, opened) in [
+            ("home-all-memory".to_owned(), None),
+            (format!("home-memory-{memory_row}"), Some(memory_row)),
+        ] {
+            rt.update(|s, _| {
+                s.memory.tab = memory::Tab::Review;
+                s.memory.project = Some("Another project".into());
+                s.go_home();
+            });
+            settle(&mut rt);
+            click(&mut rt, &key);
+            rt.update(|s, _| {
+                assert!(s.on_memory());
+                assert_eq!(s.memory.tab, memory::Tab::Accepted);
+                assert_eq!(s.memory.project, None);
+                assert_eq!(s.memory.panel, opened.is_some());
+                if opened.is_some() {
+                    assert_eq!(s.memory.cursor, opened);
+                }
+            });
+        }
 
         isolated_process::acknowledge_pass();
     }
