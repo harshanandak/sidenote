@@ -246,9 +246,9 @@ fn open_live_timer(s: &State, view: &meeting_state::MeetingView) -> pill::TimeTa
 }
 
 /// The capsule's logo without the button's own fill and edge, so the capsule
-/// reads as one shape beside the Ask bar. Its hover follows the capsule's end.
+/// reads as one shape inside the Ask bar. Its hover follows the capsule's end.
 fn flat_logo(logo: El) -> El {
-    const END: f32 = crate::ui::kit::tokens::Radius::ASK;
+    const END: f32 = crate::ui::kit::tokens::Radius::LIVE_PILL;
     logo.fill(rune::Color::TRANSPARENT)
         .border(0.0, rune::Color::TRANSPARENT)
         .corners([END, 0.0, 0.0, END])
@@ -1255,9 +1255,8 @@ mod tests {
                         "{context}: ask {ask:?} pane {pane:?}"
                     );
                     if strip {
-                        let bar_row = rect("ask-bar-row");
-                        assert_eq!(bar_row[0], notes[0], "{context}: Ask bar shares left edge");
-                        assert_eq!(bar_row[2], notes[2], "{context}: Ask bar shares right edge");
+                        assert_eq!(ask[0], notes[0], "{context}: Ask bar shares left edge");
+                        assert_eq!(ask[2], notes[2], "{context}: Ask bar shares right edge");
                     }
                     assert!(
                         (pane[1] + pane[3] - ask[1] - ask[3] - 20.0).abs() <= 1.0,
@@ -2087,8 +2086,8 @@ mod tests {
             let el = |key| transcript_element(&rt, key);
             let pill = el("recording-logo-pill");
             let [x, _, w, h] = pill.rect;
-            assert_eq!((w, h, pill.radius), (77.0, 48.0, 24.0));
-            assert_eq!(el("meeting-pause").rect[2..], [32.0, 48.0]);
+            assert_eq!((w, h, pill.radius), (77.0, 32.0, 16.0));
+            assert_eq!(el("meeting-pause").rect[2..], [32.0, 32.0]);
             assert_eq!(el("recording-pill-mark").rect[2..], [22.0, 22.0]);
             let timer = el("recording-pill-time");
             assert_eq!(timer.text.as_deref(), Some("12:40"));
@@ -2238,17 +2237,10 @@ mod tests {
                 (pane[1] + pane[3] - y - h - 78.0).abs() <= 1.0,
                 "generate pill bottom at {size:?}: {pill:?} pane {pane:?}"
             );
-            if let Some((row, _)) = rt.presented("ask-bar-row") {
-                assert!(
-                    (x + w / 2.0 - row[0] - row[2] / 2.0).abs() <= 1.0,
-                    "generate pill centre at {size:?}: {pill:?} row {row:?} ask {ask:?}"
-                );
-            } else {
-                assert!(
-                    (x + w / 2.0 - ask[0] - ask[2] / 2.0).abs() <= 1.0,
-                    "generate pill centre at {size:?}: {pill:?} ask {ask:?}"
-                );
-            }
+            assert!(
+                (x + w / 2.0 - ask[0] - ask[2] / 2.0).abs() <= 1.0,
+                "generate pill centre at {size:?}: {pill:?} ask {ask:?}"
+            );
             assert!(
                 y + h <= ask[1],
                 "generate pill inside the bar at {size:?}: {pill:?} ask {ask:?}"
@@ -2319,9 +2311,19 @@ mod tests {
                     let capsule = transcript_element(&rt, "recording-logo-pill");
                     let ask = transcript_element(&rt, "ask-pill");
                     let (c, a) = (capsule.rect, ask.rect);
-                    assert_eq!((c[1], c[3]), (a[1], a[3]), "{context}");
-                    assert_eq!(capsule.radius, ask.radius, "{context}");
-                    assert!((a[0] - c[0] - c[2] - 12.0).abs() <= 0.5, "{context}");
+                    assert_eq!((c[3], capsule.radius), (32.0, 16.0), "{context}");
+                    assert!(
+                        c[0] >= a[0] && c[0] + c[2] <= a[0] + a[2],
+                        "{context}: capsule {c:?} outside bar {a:?} horizontally"
+                    );
+                    assert!(
+                        c[1] >= a[1] && c[1] + c[3] <= a[1] + a[3],
+                        "{context}: capsule {c:?} outside bar {a:?} vertically"
+                    );
+                    assert!(
+                        ((c[1] + c[3] / 2.0) - (a[1] + a[3] / 2.0)).abs() <= 0.5,
+                        "{context}: capsule {c:?} not centered in bar {a:?}"
+                    );
                     let logo = if scene == "paused" {
                         "meeting-resume"
                     } else {
