@@ -3246,6 +3246,89 @@ mod tests {
     }
 
     #[test]
+    fn ambiguous_single_word_kb_alias_refreshes_cached_home_cards() {
+        use rune::{Env, Runtime, text::TextSystem};
+
+        if in_parent("ambiguous_single_word_kb_alias_refreshes_cached_home_cards") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut state = State::new();
+        state.config.features.tasks = true;
+        state.config.features.people = true;
+        state.ai_notes.settings = Some(profile("Alex Kim"));
+        state.tasks.teams = serde_json::from_value(serde_json::json!({
+            "teams": [{
+                "name": "Eng",
+                "members": ["Alex Kim"]
+            }]
+        }))
+        .unwrap();
+        let summary = r#"{"title":"Weekly sync","todo":[
+            {"task":"First-name late task","owner":"Alex"}
+        ]}"#;
+        state.meetings = vec![meeting(root.path(), TODAY, summary)];
+        state.tasks.all = build_tasks(
+            &state.meetings,
+            &state.tasks.pipeline,
+            &state.tasks.projects,
+            &state.tasks.overrides,
+            &state.tasks.checked,
+        );
+        state.tasks.all[0].due_date = TODAY.checked_sub_signed(chrono::Duration::days(2));
+        state.people.affiliations = people::Affiliations::identity(&state.config);
+        state.go_home();
+
+        let mut rt = Runtime::with_text(
+            state,
+            super::super::view,
+            (1300.0, 900.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        settle(&mut rt);
+
+        let section_texts = |rt: &Runtime<State>| {
+            let elements = rt.elements();
+            let needs: Vec<_> = elements
+                .iter()
+                .filter(|e| {
+                    e.path.contains("/home-needs-you/") && !e.path.contains("/home-waiting/")
+                })
+                .filter_map(|e| e.text.clone())
+                .collect();
+            let waiting: Vec<_> = elements
+                .iter()
+                .filter(|e| e.path.contains("/home-waiting/"))
+                .filter_map(|e| e.text.clone())
+                .collect();
+            (needs, waiting)
+        };
+
+        let (needs_before, waiting_before) = section_texts(&rt);
+        assert_eq!(task_counts(&rt.state, TODAY), (1, 1));
+        assert!(needs_before.iter().any(|t| t == "First-name late task"));
+        assert!(!waiting_before.iter().any(|t| t == "First-name late task"));
+
+        let roster = "\
+| Person | Role | Aliases |
+| --- | --- | --- |
+| Alex Kim | Eng | Alex |
+| Alex Lee | Ops | Alex |
+";
+        rt.update(|s, _| {
+            s.people.affiliations = people::Affiliations::with_roster(&s.config, roster);
+        });
+        settle(&mut rt);
+
+        let (needs_after, waiting_after) = section_texts(&rt);
+        assert_eq!(task_counts(&rt.state, TODAY), (0, 0));
+        assert!(!needs_after.iter().any(|t| t == "First-name late task"));
+        assert!(waiting_after.iter().any(|t| t == "First-name late task"));
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
     fn malformed_legacy_projects_shows_unavailable_on_home() {
         if in_parent("malformed_legacy_projects_shows_unavailable_on_home") {
             return;
