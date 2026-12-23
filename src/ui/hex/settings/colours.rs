@@ -183,13 +183,16 @@ pub(super) fn tab(s: &State, k: &Kit, p: Palette, system_dark: bool) -> El {
             .child(left)
             .child(right)
     };
+    let mut save_failed = appearance::save_failed_alert(s, p);
     col()
         .key("sidenote-colours-tab")
         .w_full()
         .min_w(Space::X0)
         .gap(Space::X16)
         .child(header)
+        .children(save_failed.take_if(|_| ui.selected_token.is_none()))
         .child(grid)
+        .children(save_failed)
         .children(
             ui.selected_token
                 .map(|token| picker_panel(s, k, p, dark, token, system_dark)),

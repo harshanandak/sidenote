@@ -275,6 +275,7 @@ fn sync_accent_inputs(s: &mut State) {
 fn commit_change(s: &mut State, next: Snapshot) -> bool {
     let prev = snapshot(s);
     if prev == next {
+        s.theme_choice_save_failed = false;
         s.hex.shell.appearance.accent_error = false;
         return false;
     }
@@ -449,11 +450,16 @@ pub(super) fn mode_picker(s: &State, k: &Kit, p: Palette, system_dark: bool) -> 
         .child(light_section)
         .child(dark_section)
         .child(my_theme_section(s, k, p, showing_dark, system_dark))
-        .children(s.theme_choice_save_failed.then(|| {
-            roles::SMALL
-                .wrap("Could not save the theme. Try again.", p.warn)
-                .role("alert")
-        }))
+        .children(save_failed_alert(s, p))
+}
+
+pub(super) fn save_failed_alert(s: &State, p: Palette) -> Option<El> {
+    s.theme_choice_save_failed.then(|| {
+        roles::SMALL
+            .wrap("Could not save the theme. Try again.", p.warn)
+            .key("theme-save-failed")
+            .role("alert")
+    })
 }
 
 struct PickerSpec<'a, T> {

@@ -5622,6 +5622,41 @@ pub(in crate::ui) mod tests {
     }
 
     #[test]
+    fn colours_tab_says_when_a_colour_cannot_be_saved() {
+        use crate::ui::theme::ColourToken;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut rt = appearance_runtime(dir.path(), (1280.0, 900.0));
+        tap_appearance(&mut rt, "settings-tab-1");
+        assert!(rt.presented("theme-save-failed").is_none());
+
+        let saved = dir.path().join("local").join("ui.json");
+        let _ = std::fs::remove_file(&saved);
+        std::fs::create_dir_all(&saved).unwrap();
+        for selected in [None, Some(ColourToken::Bg)] {
+            rt.state.hex.shell.appearance.selected_token = selected;
+            assert!(!appearance::set_token_colour(
+                &mut rt.state,
+                false,
+                ColourToken::Bg,
+                [1, 2, 3],
+            ));
+            settle_appearance(&mut rt);
+            assert!(rt.presented("theme-save-failed").is_some());
+        }
+
+        std::fs::remove_dir(&saved).unwrap();
+        assert!(appearance::set_token_colour(
+            &mut rt.state,
+            false,
+            ColourToken::Bg,
+            [1, 2, 3],
+        ));
+        settle_appearance(&mut rt);
+        assert!(rt.presented("theme-save-failed").is_none());
+    }
+
+    #[test]
     fn theme_file_row_lays_out_at_390_and_1280_in_light_and_dark() {
         for (width, height) in [(390.0, 900.0), (1280.0, 900.0)] {
             for dark in [false, true] {
