@@ -3781,13 +3781,14 @@ fn source_link(s: &State, t: &TaskItem, p: Palette) -> El {
         let Some(reference) = s.task_picture_ref(t) else {
             return roles::META.wrap("Added by you", p.soft);
         };
-        let Some(title) = s
-            .annotation_capture_title(&reference.capture_id)
-            .map(str::to_owned)
-        else {
-            return roles::META
-                .wrap("This picture is no longer on this computer.", p.soft)
-                .key("task-source-missing");
+        let title = match s.picture_link_state(&reference) {
+            super::annotations::PictureLinkState::Present { title, .. } => title.to_owned(),
+            super::annotations::PictureLinkState::Unknown => "Annotation note".to_owned(),
+            super::annotations::PictureLinkState::Missing => {
+                return roles::META
+                    .wrap(super::annotations::PICTURE_MISSING_TEXT, p.soft)
+                    .key("task-source-missing");
+            }
         };
         return cards::panel(p).child(
             pressable(

@@ -45,6 +45,15 @@ pub(super) use workflow::agents_section;
 pub(super) use workflow::new_button;
 use workflow::*;
 
+pub(in crate::ui) const PICTURE_MISSING_TEXT: &str =
+    "This picture is no longer on this computer.";
+
+pub(in crate::ui) enum PictureLinkState<'a> {
+    Present { title: &'a str, step: Option<usize> },
+    Unknown,
+    Missing,
+}
+
 const SOURCE_UNAVAILABLE: &str = "Source unavailable. Sidenote could not find this capture in Hex.";
 const BLOCK_IMAGE_WIDTH: f32 = 260.0;
 const BLOCK_IMAGE_RADIUS: f32 = crate::ui::kit::tokens::Radius::ROW;
@@ -225,6 +234,7 @@ pub struct Annotations {
     note_pictures_error: Option<String>,
     note_pictures_seq: u64,
     note_pictures_applied: u64,
+    captures_scanned_clean: bool,
 }
 impl Annotations {
     pub(super) fn with_view(mut self, view: usize) -> Self {
@@ -785,6 +795,33 @@ impl State {
             .and_then(|source| source.annotation_ref())
     }
 
+    pub(in crate::ui) fn picture_link_state(
+        &self,
+        reference: &AnnotationRef,
+    ) -> PictureLinkState<'_> {
+        if let Some(capture) = self
+            .annotations
+            .captures
+            .iter()
+            .find(|c| c.data.id == reference.capture_id)
+        {
+            let step = capture
+                .data
+                .keyframes
+                .iter()
+                .position(|frame| frame.index == reference.keyframe_index)
+                .map(|i| i + 1);
+            PictureLinkState::Present {
+                title: capture.title(),
+                step,
+            }
+        } else if self.annotations.captures_scanned_clean {
+            PictureLinkState::Missing
+        } else {
+            PictureLinkState::Unknown
+        }
+    }
+
     pub(in crate::ui) fn unique_picture_refs(refs: Vec<AnnotationRef>) -> Vec<AnnotationRef> {
         let mut seen = std::collections::HashSet::new();
         refs.into_iter()
@@ -798,30 +835,35 @@ impl State {
         key: String,
         p: Palette,
     ) -> El {
-        let step = reference.keyframe_index;
-        let Some(title) = self
-            .annotation_capture_title(&reference.capture_id)
-            .map(str::to_owned)
-        else {
-            return row()
-                .key(key)
-                .w_full()
-                .min_h(Size::NAV)
-                .gap(Space::X8)
-                .items_center()
-                .px(Space::X10)
-                .mx(-Space::X10)
-                .child(
-                    super::icons::draw(&super::icons::ANNOTATIONS, super::icons::INLINE, p.faint)
-                        .a11y_hidden(),
-                )
-                .child(
-                    roles::SMALL
-                        .line("Picture no longer on this computer", p.soft)
-                        .min_w(Space::X0)
-                        .grow(1.0),
-                );
+        let (title, step) = match self.picture_link_state(&reference) {
+            PictureLinkState::Present { title, step } => (title.to_owned(), step),
+            PictureLinkState::Unknown => ("Annotation note".to_owned(), None),
+            PictureLinkState::Missing => {
+                return row()
+                    .key(key)
+                    .w_full()
+                    .min_h(Size::NAV)
+                    .gap(Space::X8)
+                    .items_center()
+                    .px(Space::X10)
+                    .mx(-Space::X10)
+                    .child(
+                        super::icons::draw(&super::icons::ANNOTATIONS, super::icons::INLINE, p.faint)
+                            .a11y_hidden(),
+                    )
+                    .child(
+                        roles::SMALL
+                            .line(PICTURE_MISSING_TEXT, p.soft)
+                            .min_w(Space::X0)
+                            .grow(1.0),
+                    );
+            }
         };
+        let label = match step {
+            Some(step) => format!("Open {title} at step {step}"),
+            None => format!("Open {title}"),
+        };
+        let step_tag = step.map(|n| roles::META.line(format!("Step {n}"), p.faint));
         pressable(
             row()
                 .w_full()
@@ -838,14 +880,14 @@ impl State {
                 .child(
                     roles::SMALL
                         .line(title.clone(), p.ink)
-                        .help(title.clone())
+                        .help(title)
                         .min_w(Space::X0)
                         .grow(1.0),
                 )
-                .child(roles::META.line(format!("Step {step}"), p.faint)),
+                .children(step_tag),
         )
         .key(key)
-        .label(format!("Open {title} at step {step}"))
+        .label(label)
         .focus_ring(1.0, 0.0, p.line)
         .hover(p.chip)
         .focus_fill(p.chip)
@@ -1029,6 +1071,7 @@ impl State {
                 }
                 self.annotations.captures = scan.captures;
                 self.annotations.errors = scan.errors;
+                self.annotations.captures_scanned_clean = self.annotations.errors.is_empty();
                 if self.annotations.errors.is_empty() {
                     prune_capture_places(&self.annotations.places, &self.annotations.captures);
                     self.check_note_link_arrival(self.annotations.captures.clone());
@@ -4581,7 +4624,7 @@ mod tests {
     }
 
     #[test]
-    fn picture_link_row_shows_missing_as_plain_text_and_present_with_label() {
+    fn picture_link_row_distinguishes_unknown_missing_and_present_and_opens_step() {
         let root = tempfile::tempdir().unwrap();
         let s = meeting_with_captures(root.path(), 1);
         let present = AnnotationRef {
@@ -4594,32 +4637,183 @@ mod tests {
             keyframe_index: 1,
             mark_number: 0,
         };
-        let mut rt = rune::Runtime::with_text(
-            s,
-            move |s, _| {
-                let p = theme::palette(false);
-                col()
-                    .w_full()
-                    .child(s.picture_link_row(present.clone(), "pic-present".into(), p))
-                    .child(s.picture_link_row(missing.clone(), "pic-missing".into(), p))
-            },
-            (390.0, 400.0),
-            rune::Env::default(),
-            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
-        );
-        rt.settle_all();
-        rt.frame(0.0);
+        let render = |s: State, present: AnnotationRef, missing: AnnotationRef| {
+            let mut rt = rune::Runtime::with_text(
+                s,
+                move |s, _| {
+                    let p = theme::palette(false);
+                    col()
+                        .w_full()
+                        .child(s.picture_link_row(present.clone(), "pic-present".into(), p))
+                        .child(s.picture_link_row(missing.clone(), "pic-missing".into(), p))
+                },
+                (390.0, 400.0),
+                rune::Env::default(),
+                rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+            );
+            rt.settle_all();
+            rt.frame(0.0);
+            rt
+        };
+
+        let mut rt = render(s, present.clone(), missing.clone());
+        assert!(matches!(
+            rt.state.picture_link_state(&missing),
+            PictureLinkState::Unknown
+        ));
         let elements = rt.elements();
         let present_el = elements
             .iter()
             .find(|el| el.key.as_deref() == Some("pic-present"))
             .unwrap();
         assert!(present_el.label.as_deref().unwrap().contains("at step 2"));
+        let unknown_el = elements
+            .iter()
+            .find(|el| el.key.as_deref() == Some("pic-missing"))
+            .unwrap();
+        assert_eq!(unknown_el.label.as_deref(), Some("Open Annotation note"));
         assert!(
-            elements
+            !elements
                 .iter()
-                .any(|el| { el.text.as_deref() == Some("Picture no longer on this computer") })
+                .any(|el| el.text.as_deref() == Some(PICTURE_MISSING_TEXT))
         );
+        click_press(&mut rt, "pic-present");
+        assert_eq!(rt.state.meeting_tab, super::super::meeting::Tab::Steps);
+        assert_eq!(rt.state.annotations.filmstrip_step, 1);
+
+        let mut scanned_clean = rt.state;
+        scanned_clean.apply_annotations(Msg::Scanned {
+            scan: Scan {
+                captures: Vec::new(),
+                errors: Vec::new(),
+            },
+            roots: None,
+            shortcut: None,
+            disabled: false,
+            can_record: true,
+        });
+        assert!(matches!(
+            scanned_clean.picture_link_state(&missing),
+            PictureLinkState::Missing
+        ));
+        let rt_clean = render(scanned_clean, present.clone(), missing.clone());
+        assert!(
+            rt_clean
+                .elements()
+                .iter()
+                .any(|el| el.text.as_deref() == Some(PICTURE_MISSING_TEXT))
+        );
+
+        let mut scanned_err = rt_clean.state;
+        scanned_err.apply_annotations(Msg::Scanned {
+            scan: Scan {
+                captures: Vec::new(),
+                errors: vec!["scan failed".into()],
+            },
+            roots: None,
+            shortcut: None,
+            disabled: false,
+            can_record: true,
+        });
+        assert!(matches!(
+            scanned_err.picture_link_state(&missing),
+            PictureLinkState::Unknown
+        ));
+        let rt_err = render(scanned_err, present, missing);
+        assert!(
+            !rt_err
+                .elements()
+                .iter()
+                .any(|el| el.text.as_deref() == Some(PICTURE_MISSING_TEXT))
+        );
+    }
+
+    #[test]
+    fn person_and_project_pages_cap_picture_links_and_reset_toggle() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = step_action_state(root.path(), true);
+        s.config.features.projects = true;
+        let projects = s.tasks.store.add_project("Apollo").unwrap();
+        let proj_id = projects.projects[0].id.clone();
+        s.tasks.projects = projects;
+        s.areas.catalog = s.tasks.projects.area_catalog().unwrap();
+        let base = s.annotations.captures[0].clone();
+        s.annotations.captures.clear();
+        for i in 0..4 {
+            let mut c = base.clone();
+            c.folder = root.path().join(format!("proj-cap-{i}.hexannotation"));
+            c.data.id = format!("proj-cap-{i}");
+            if c.data.keyframes.is_empty() {
+                c.data.keyframes.push(Keyframe {
+                    index: 1,
+                    ..Keyframe::default()
+                });
+            }
+            let frame_index = c.data.keyframes[0].index;
+            let src = MemorySource::for_annotation_step(&c, frame_index).unwrap();
+            s.annotations.captures.push(c);
+            let mut m = ManualTask {
+                id: format!("p-{i}"),
+                title: format!("Task {i}"),
+                project: "Apollo".into(),
+                ..ManualTask::default()
+            };
+            set_manual_picture_source(&mut m, &src);
+            s.tasks.overrides.manual.push(m);
+            s.tasks.all.push(sidenote::core::TaskItem {
+                meeting_id: format!("manual/p-{i}"),
+                index: i,
+                title: format!("Task {i}"),
+                project: "Apollo".into(),
+                owner: Some("Jordan Patel".into()),
+                manual: true,
+                ..sidenote::core::TaskItem::default()
+            });
+        }
+        s.open_project_detail(Some(proj_id));
+        let mut rt_proj = rune::Runtime::with_text(
+            s,
+            |s, _| {
+                let p = theme::palette(false);
+                super::super::project_workspace::pane(s, &theme::kit(&p), p, false)
+            },
+            (1280.0, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt_proj.settle_all();
+        rt_proj.frame(0.0);
+        assert!(rt_proj.presented("project-picture-0").is_some());
+        assert!(rt_proj.presented("project-picture-2").is_some());
+        assert!(rt_proj.presented("project-picture-3").is_none());
+        assert!(rt_proj.presented("project-pictures-toggle").is_some());
+        click_press(&mut rt_proj, "project-pictures-toggle");
+        assert!(rt_proj.state.project_workspace.show_all_pictures);
+        assert!(rt_proj.presented("project-picture-3").is_some());
+        rt_proj.update(|s, _| s.open_project_detail(Some("other-proj".into())));
+        assert!(!rt_proj.state.project_workspace.show_all_pictures);
+
+        let empty_root = tempfile::tempdir().unwrap();
+        let mut empty = step_action_state(empty_root.path(), true);
+        empty.config.features.projects = true;
+        let projects = empty.tasks.store.add_project("Quiet").unwrap();
+        let quiet_id = projects.projects[0].id.clone();
+        empty.tasks.projects = projects;
+        empty.areas.catalog = empty.tasks.projects.area_catalog().unwrap();
+        empty.open_project_detail(Some(quiet_id));
+        let mut rt = rune::Runtime::with_text(
+            empty,
+            |s, _| {
+                let p = theme::palette(false);
+                super::super::project_workspace::pane(s, &theme::kit(&p), p, false)
+            },
+            (1280.0, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.presented("project-pictures").is_none());
     }
 
     #[test]
