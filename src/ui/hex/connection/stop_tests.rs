@@ -4,6 +4,7 @@ use sidenote::hex_engine::CompatibilityReason;
 mod api;
 mod external_end;
 mod finishing;
+mod native_pause;
 mod pause_navigation;
 #[cfg(windows)]
 mod recovery;

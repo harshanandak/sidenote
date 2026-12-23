@@ -537,6 +537,12 @@ fn read_http_reply(
 
 fn check_control_error(response: &Value) -> Result<()> {
     if response["status"] == "error" {
+        if !supports_protocol(&response["version"]) {
+            return Err(CompatibilityDetail::from_reply(
+                CompatibilityReason::ResponseVersion,
+                response,
+            ));
+        }
         let code = response["code"].as_str().unwrap_or("");
         return Err(match code {
             "not-running" => HexError::HexNotRunning,
@@ -1443,19 +1449,45 @@ impl HexEngine {
             }
             Ok(reply)
         };
-        let scoped = !expected_id.is_empty()
-            && cached.get(&Feature::RecorderScopedStop) == Some(&Support::Supported);
-        let scoped_stop = || {
-            let reply = request(json!({"command":"meeting-stop","id":expected_id}))?;
+        let send_stop = |command: Value| {
+            let reply = request(command).map_err(|error| match error {
+                HexError::Unsupported(detail) => {
+                    use CompatibilityReason::*;
+                    match detail.reason {
+                        ResponseVersion | StopResponseVersion | Http404 => {
+                            refused("stop-unconfirmed")
+                        }
+                        ServerUnsupported
+                        | ServerUnknownCommand
+                        | ServerVersionMismatch
+                        | MeetingsSetupUnavailable
+                        | CommandUnavailable
+                        | CliMissing
+                        | FeatureInventory
+                        | RecordStartCapability
+                        | RecordStopCapability
+                        | MeetingsCapabilityFalse
+                        | AudioRetentionUnavailable
+                        | NotesRequestUnavailable => HexError::Unsupported(detail),
+                    }
+                }
+                other => other,
+            })?;
             if reply["status"] != "done" {
                 return Err(refused("stop-unconfirmed"));
             }
+            if reply["changed"] == false {
+                return Err(refused("not-recording"));
+            }
             // Only an explicit `changed: true` proves this recording stopped.
             if reply["changed"] != true {
-                return Err(refused("not-recording"));
+                return Err(refused("stop-unconfirmed"));
             }
             Ok(())
         };
+        let scoped = !expected_id.is_empty()
+            && cached.get(&Feature::RecorderScopedStop) == Some(&Support::Supported);
+        let scoped_stop = || send_stop(json!({"command":"meeting-stop","id":expected_id}));
         if scoped && !matches!(scope, StopScope::RestoredPart(_)) {
             return scoped_stop();
         }
@@ -1517,14 +1549,7 @@ impl HexEngine {
             return scoped_stop();
         }
         // This is the legacy status-check fallback, not a recorder-enforced scoped Stop.
-        let reply = request(json!({"command":"meeting-stop"}))?;
-        if reply["status"] != "done" {
-            return Err(refused("stop-unconfirmed"));
-        }
-        if reply["changed"] == false {
-            return Err(refused("not-recording"));
-        }
-        Ok(())
+        send_stop(json!({"command":"meeting-stop"}))
     }
     pub fn dictation_stop(&self) -> Result<()> {
         self.change(

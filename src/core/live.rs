@@ -213,14 +213,50 @@ pub(crate) fn recording_matches(root: &Path, id: &str, start_ms: i64) -> bool {
         .is_some_and(|folder| folder.file_name().and_then(|name| name.to_str()) == Some(id))
 }
 
-pub fn recovery_part(root: &Path, start_ms: i64) -> Option<(String, [Option<u64>; 2])> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecoveryAudioSample {
+    pub id: (u64, [u8; 16]),
+    pub len: u64,
+}
+
+#[cfg(unix)]
+fn audio_sample(path: &Path) -> Option<RecoveryAudioSample> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = super::file_reads::checked_metadata(path).ok()?;
+    Some(RecoveryAudioSample {
+        id: (meta.dev(), u128::from(meta.ino()).to_le_bytes()),
+        len: meta.len(),
+    })
+}
+
+#[cfg(windows)]
+fn audio_sample(path: &Path) -> Option<RecoveryAudioSample> {
+    use std::os::windows::fs::OpenOptionsExt;
+    super::file_reads::checked_metadata(path).ok()?;
+    let file = fs::OpenOptions::new()
+        .access_mode(0)
+        .share_mode(7)
+        .custom_flags(0x0020_0000)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !super::file_reads::regular(&meta) {
+        return None;
+    }
+    let id = super::meeting_router::inputs::file_id(&file).ok()?;
+    Some(RecoveryAudioSample {
+        id,
+        len: meta.len(),
+    })
+}
+
+pub fn recovery_part(
+    root: &Path,
+    start_ms: i64,
+) -> Option<(String, [Option<RecoveryAudioSample>; 2])> {
     let folder = find_recording(root, start_ms, FolderMatch::Recovery)?;
     let id = folder.file_name()?.to_str()?.to_owned();
-    let audio = ["microphone.wav", "system.wav"].map(|name| {
-        super::file_reads::checked_metadata(&folder.join(name))
-            .ok()
-            .map(|meta| meta.len())
-    });
+    let audio = ["microphone.wav", "system.wav"].map(|name| audio_sample(&folder.join(name)));
     Some((id, audio))
 }
 
@@ -1197,5 +1233,41 @@ mod tests {
         assert_eq!(read_notes(&previous), "meeting A notes");
         assert_eq!(read_notes(&current), "meeting B draft");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn recovery_part_reads_identity_and_length_with_exclusive_writer_open() {
+        use std::io::Write;
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let start_ms: i64 = 1_765_262_401_000;
+        let id = format!("{start_ms}-1");
+        let folder = temp.path().join(&id);
+        fs::create_dir_all(&folder).unwrap();
+        let manifest = serde_json::json!({
+            "id": id,
+            "status": "recording",
+            "created_at_ms": start_ms,
+        });
+        fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
+
+        let mic = folder.join("microphone.wav");
+        let mut writer = fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .share_mode(0)
+            .open(&mic)
+            .unwrap();
+        writer.write_all(&[0; 48]).unwrap();
+        writer.flush().unwrap();
+
+        let (found_id, audio) = recovery_part(temp.path(), start_ms).unwrap();
+        assert_eq!(found_id, id);
+        let sample = audio[0].expect("microphone.wav sample should be readable with access 0");
+        assert_eq!(sample.len, 48);
+        assert_eq!(audio[1], None);
     }
 }
