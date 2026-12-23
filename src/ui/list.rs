@@ -3850,6 +3850,8 @@ mod tests {
         edited.title = "Gamma edited".into();
         core::annotations::notebook::save(temp.path(), &edited).unwrap();
         let captures = ["cap-0", "cap-1"].map(|id| synthetic_capture(id, id, 0, 1));
+        let [in_book, addable] =
+            [0, 1].map(|i| core::annotations::media::capture_key(&captures[i]));
         state
             .note_catalog_sources
             .seed(captures.to_vec(), vec![listed]);
@@ -3864,9 +3866,9 @@ mod tests {
         );
         tap(&mut rt, "notebook-add-captures");
         settle(&mut rt);
-        assert!(rt.find("notebook-add-0").is_none());
-        assert!(rt.find("notebook-add-1").is_some());
-        tap(&mut rt, "notebook-open-0");
+        assert!(rt.find(&format!("notebook-add-{in_book}")).is_none());
+        assert!(rt.find(&format!("notebook-add-{addable}")).is_some());
+        tap(&mut rt, "notebook-open-cap-0");
         settle(&mut rt);
         assert_eq!(
             rt.state.annotations.selected_capture(),
