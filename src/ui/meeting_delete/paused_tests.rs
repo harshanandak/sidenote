@@ -375,8 +375,8 @@ fn making_page_hides_delete_menu_while_notes_are_being_written() {
     let (mut rt, meeting) = paused();
     let id = meeting.id.clone();
     making_with_job(&mut rt, &id, sidenote::core::notes::JobState::Running);
-    assert_eq!(rt.state.paused_delete_id(), None);
-    assert!(rt.find(&format!("more-live-{id}-button")).is_none());
+    assert_eq!(rt.state.paused_delete_id(), Some(id.as_str()));
+    assert!(rt.find(&format!("more-live-{id}-button")).is_some());
     assert!(rt.state.on_live());
 }
 

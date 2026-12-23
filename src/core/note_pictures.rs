@@ -169,6 +169,11 @@ impl NotePicturesStore {
         serde_json::from_value(value).map_err(|_| invalid_store())
     }
 
+    fn load_fresh(&self) -> io::Result<NotePictures> {
+        let _uncached = file_reads::Uncached::begin();
+        self.load()
+    }
+
     fn save(&self, data: &NotePictures) -> io::Result<()> {
         let bytes = serde_json::to_vec_pretty(data)?;
         if bytes.len() as u64 > MAX_BYTES {
@@ -180,7 +185,7 @@ impl NotePicturesStore {
     pub fn begin(&self, note_id: &str, pressed_at_ms: i64) -> io::Result<()> {
         validate_note_id(note_id)?;
         let _lock = store_io::lock(&self.lock_path())?;
-        let mut data = self.load()?;
+        let mut data = self.load_fresh()?;
         data.waiting = Some(Waiting {
             note_id: note_id.to_owned(),
             pressed_at_ms,
@@ -191,7 +196,7 @@ impl NotePicturesStore {
 
     pub fn cancel(&self) -> io::Result<bool> {
         let _lock = store_io::lock(&self.lock_path())?;
-        let mut data = self.load()?;
+        let mut data = self.load_fresh()?;
         if data.waiting.take().is_none() {
             return Ok(false);
         }
@@ -200,12 +205,18 @@ impl NotePicturesStore {
     }
 
     /// Matches a pending Mark-the-screen press using `created_at_ms` as capture start time.
+    /// A pending press for a note ID that cannot be linked is dropped, so it never blocks later ones.
     pub fn arrive(&self, captures: &[Capture]) -> io::Result<ArriveOutcome> {
         let _lock = store_io::lock(&self.lock_path())?;
-        let mut data = self.load()?;
+        let mut data = self.load_fresh()?;
         let Some(waiting) = data.waiting.as_ref() else {
             return Ok(ArriveOutcome::Idle);
         };
+        if !valid_note_id(&waiting.note_id) {
+            data.waiting = None;
+            self.save(&data)?;
+            return Ok(ArriveOutcome::Idle);
+        }
         let end_ms = waiting.pressed_at_ms.saturating_add(WAIT_WINDOW_MS);
         let mut candidates = BTreeSet::new();
         for capture in captures {
@@ -246,7 +257,7 @@ impl NotePicturesStore {
         validate_capture_id(capture_id)?;
         validate_note_id(note_id)?;
         let _lock = store_io::lock(&self.lock_path())?;
-        let mut data = self.load()?;
+        let mut data = self.load_fresh()?;
         if let Some(existing) = data.links.get(capture_id) {
             let Some(previous) = existing.as_str() else {
                 return Err(store_io::invalid("NOTE_PICTURES_UNKNOWN_ENTRY"));
@@ -272,7 +283,7 @@ impl NotePicturesStore {
     pub fn unlink(&self, capture_id: &str) -> io::Result<Option<String>> {
         validate_capture_id(capture_id)?;
         let _lock = store_io::lock(&self.lock_path())?;
-        let mut data = self.load()?;
+        let mut data = self.load_fresh()?;
         let Some(existing) = data.links.get(capture_id) else {
             return Ok(None);
         };

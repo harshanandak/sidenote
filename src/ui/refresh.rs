@@ -420,21 +420,12 @@ impl RetainedNoteSources {
         let captures_unavailable = incoming.capture_errors || !incoming.unreadable_roots.is_empty();
         let mut next_captures = incoming.captures;
         if captures_unavailable {
-            for prev in &self.captures {
-                let in_unreadable_root = incoming
-                    .unreadable_roots
-                    .iter()
-                    .any(|root| prev.folder.starts_with(root));
-                let already_present = next_captures.iter().any(|c| {
-                    c.folder == prev.folder
-                        || core::note_catalog::capture_id(c) == core::note_catalog::capture_id(prev)
-                });
-                if !already_present
-                    && (in_unreadable_root || (incoming.capture_errors && prev.folder.exists()))
-                {
-                    next_captures.push(prev.clone());
-                }
-            }
+            core::annotations::keep_unread(
+                &mut next_captures,
+                &self.captures,
+                &incoming.unreadable_roots,
+                incoming.capture_errors,
+            );
         }
         self.captures = next_captures;
         let (notebooks_unavailable, notebooks) = match incoming.notebooks {
@@ -466,6 +457,11 @@ impl RetainedNoteSources {
         .flatten()
     }
 
+    pub(super) fn captures(&self) -> &[core::annotations::Capture] {
+        &self.captures
+    }
+
+    #[cfg(test)]
     pub(super) fn notebook(&self, raw_id: &str) -> Option<&core::annotations::notebook::Notebook> {
         self.notebooks.iter().find(|b| b.id == raw_id)
     }

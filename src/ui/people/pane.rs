@@ -1,15 +1,20 @@
-use super::{Side, avatar_sized, company_name, list, plain_enter, roster, side_control};
+use super::{
+    CONFIRM_ICON, Side, answer_person, avatar_sized, company_name, confirm_button, confirm_reason,
+    confirm_side_key, list, plain_enter, roster, side_control,
+};
 use crate::ui::{
     State, ask, companies, icons,
     kit::{
         ask_pill::ask_pill,
         chip::{ChipVariant, chip as kit_chip},
         list_row::{ListRowState, ListRowVariant, list_row},
-        tokens::{Radius, Size, Space},
+        tokens::{Elevation, Radius, Size, Space},
     },
     nav, roles, tasks, teams,
     theme::Palette,
-    widgets::{ButtonDisabled, ButtonRole, button, pane_edge, pane_layout, pressable},
+    widgets::{
+        ButtonDisabled, ButtonRole, button, pane_edge, pane_layout, pressable, state::error_state,
+    },
 };
 use chrono::{Datelike, NaiveDate};
 use rune::{Color, El, TextEdit, Tx, col, row};
@@ -310,6 +315,72 @@ fn prefill_ask(question: String) -> impl Fn(&mut State, &mut Tx) + Clone + 'stat
     }
 }
 
+fn confirm_box(
+    s: &State,
+    person: &Person,
+    evidence: &sidenote::core::people::SuggestionEvidence,
+    p: Palette,
+) -> El {
+    let name = person.name.clone();
+    let reason = confirm_reason(evidence);
+    let next = "people-panel-close";
+    row()
+        .key("people-pane-confirm-box")
+        .w_full()
+        .gap(Space::X10)
+        .items_start()
+        .px(Space::X12)
+        .py(Space::X10)
+        .radius(Radius::CARD)
+        .fill(p.card)
+        .border(Elevation::RING_SPREAD, p.line)
+        .role("group")
+        .label(format!("Our team? for {}", person.name))
+        .focusable(true)
+        .focus_ring(2.0, 1.0, p.accent)
+        .child(icons::draw(&CONFIRM_ICON, 15.0, p.warn).a11y_hidden())
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(Space::X0)
+                .gap(Space::X2)
+                .child(roles::CONTROL.medium().line("Our team?", p.ink))
+                .child(roles::META.wrap(reason, p.faint))
+                .child(
+                    row()
+                        .flex_wrap()
+                        .gap(Space::X6)
+                        .mt(Space::X6)
+                        .child(confirm_button(
+                            s,
+                            person,
+                            "pane-confirm",
+                            Side::OurTeam,
+                            next,
+                            p,
+                        ))
+                        .child(confirm_button(
+                            s,
+                            person,
+                            "pane-confirm",
+                            Side::External,
+                            next,
+                            p,
+                        )),
+                ),
+        )
+        .on_key(move |s: &mut State, event, tx| {
+            if s.edit_busy || tx.key_repeat() {
+                return false;
+            }
+            let Some(side) = confirm_side_key(event) else {
+                return false;
+            };
+            answer_person(s, tx, &name, side, next);
+            true
+        })
+}
+
 fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 3]) -> El {
     let id = key(&person.name);
     let teams = &s.tasks.teams;
@@ -486,6 +557,20 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 3
                 ),
         )
         .child(row().w_full().gap(Space::X6).flex_wrap().children(chips))
+        .children(
+            person
+                .suggestion
+                .as_ref()
+                .filter(|_| s.config.ask_when_unsure)
+                .map(|evidence| confirm_box(s, person, evidence, p)),
+        )
+        .children(
+            s.people
+                .notice
+                .as_deref()
+                .filter(|_| s.people.notice_in_card())
+                .map(|message| error_state("Could not update People", message, None, p)),
+        )
         .child(
             col()
                 .key("person-properties")

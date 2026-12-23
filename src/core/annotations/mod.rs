@@ -388,6 +388,7 @@ impl Capture {
 pub struct Scan {
     pub captures: Vec<Capture>,
     pub errors: Vec<String>,
+    pub unreadable_roots: Vec<PathBuf>,
 }
 pub fn captures_dir() -> Option<PathBuf> {
     // Overrides also keep headless renders away from the owner's captures.
@@ -473,7 +474,7 @@ pub fn discovered_roots(listed: Option<Vec<PathBuf>>) -> Vec<PathBuf> {
         .unwrap_or_default();
     merge_roots(annotation_roots(), live)
 }
-fn merge_roots(mut roots: Vec<PathBuf>, live: Vec<PathBuf>) -> Vec<PathBuf> {
+pub fn merge_roots(mut roots: Vec<PathBuf>, live: Vec<PathBuf>) -> Vec<PathBuf> {
     for root in live {
         if !roots.iter().any(|known| same_root(known, &root)) {
             roots.push(root);
@@ -611,6 +612,7 @@ pub fn scan(folder: &Path) -> Scan {
         Err(_) => {
             scan.errors
                 .push("Could not read the Hex captures folder.".into());
+            scan.unreadable_roots.push(folder.to_owned());
             return scan;
         }
     };
@@ -677,12 +679,35 @@ fn newest_first(captures: &mut [Capture]) {
             .then(a.folder.cmp(&b.folder))
     });
 }
+/// Keeps earlier captures that a scan could not read, so a failed read never looks like a deletion.
+pub fn keep_unread(
+    captures: &mut Vec<Capture>,
+    previous: &[Capture],
+    unreadable_roots: &[PathBuf],
+    had_errors: bool,
+) {
+    for prev in previous {
+        let id = super::note_catalog::capture_id(prev);
+        let present = captures
+            .iter()
+            .any(|c| c.folder == prev.folder || super::note_catalog::capture_id(c) == id);
+        let unread = unreadable_roots
+            .iter()
+            .any(|root| prev.folder.starts_with(root))
+            || (had_errors && prev.folder.exists());
+        if !present && unread {
+            captures.push(prev.clone());
+        }
+    }
+    newest_first(captures);
+}
 pub fn scan_roots(roots: &[PathBuf]) -> Scan {
     let mut merged = Scan::default();
     for root in roots {
         let mut scan = scan(root);
         merged.captures.append(&mut scan.captures);
         merged.errors.append(&mut scan.errors);
+        merged.unreadable_roots.append(&mut scan.unreadable_roots);
     }
     merged.captures = dedupe(std::mem::take(&mut merged.captures));
     newest_first(&mut merged.captures);
