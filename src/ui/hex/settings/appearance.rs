@@ -105,6 +105,8 @@ pub(super) struct AppearanceUi {
     pub(super) selected_token: Option<ColourToken>,
     pub(super) token_input: TextEdit,
     pub(super) token_error: bool,
+    pub(super) picker_hsv: Option<[f32; 3]>,
+    pub(super) picker_drag_origin: Option<[f32; 3]>,
     theme_file_busy: bool,
     theme_file_status: Option<(String, bool)>,
     undo_stack: Vec<Snapshot>,
@@ -182,8 +184,16 @@ fn apply_snapshot(s: &mut State, snap: Snapshot) {
     let picking = ui.selected_token.zip(ui.editing_dark);
     sync_accent_inputs(s);
     if let Some((token, dark)) = picking {
-        let text = format_hex_accent(current_token_rgb(s, dark, token));
-        s.hex.shell.appearance.token_input = TextEdit::new(&text);
+        let rgb = current_token_rgb(s, dark, token);
+        let text = format_hex_accent(rgb);
+        let ui = &mut s.hex.shell.appearance;
+        ui.token_input = TextEdit::new(&text);
+        ui.picker_hsv = Some(super::colour_picker::sync_hsv(ui.picker_hsv, rgb));
+        ui.picker_drag_origin = None;
+    } else {
+        let ui = &mut s.hex.shell.appearance;
+        ui.picker_hsv = None;
+        ui.picker_drag_origin = None;
     }
 }
 

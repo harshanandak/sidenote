@@ -1,8 +1,13 @@
 use super::{
-    El, Kit, Palette, State, TextEdit, TextInput, appearance, col, roles, row, row_field_kit,
+    El, Kit, Palette, State, TextEdit, TextInput, appearance, col, colour_picker, roles, row,
+    row_field_kit,
 };
 use crate::ui::cards::panel;
-use crate::ui::kit::tokens::{Size, Space};
+use crate::ui::kit::{
+    chip::{ChipVariant, chip},
+    switch::switch,
+    tokens::{Size, Space},
+};
 use crate::ui::theme::{
     ColourGroup, ColourToken, MIN_READABLE_ACCENT_CONTRAST, accent_color, format_hex_accent,
     nearest_readable_rgb, palette_for, parse_hex_accent, text_contrast_ratio,
@@ -43,24 +48,33 @@ fn select_mode(s: &mut State, dark: bool) {
     let ui = &mut s.hex.shell.appearance;
     ui.editing_dark = Some(dark);
     ui.token_error = false;
+    ui.picker_drag_origin = None;
     let selected = ui.selected_token;
     if let Some(token) = selected {
-        let hex = format_hex_accent(appearance::current_token_rgb(s, dark, token));
-        s.hex.shell.appearance.token_input = TextEdit::new(&hex);
+        let rgb = appearance::current_token_rgb(s, dark, token);
+        let hex = format_hex_accent(rgb);
+        let ui = &mut s.hex.shell.appearance;
+        ui.token_input = TextEdit::new(&hex);
+        ui.picker_hsv = Some(colour_picker::rgb_to_hsv(rgb, 0.0));
     }
 }
 
 fn toggle_token(s: &mut State, dark: bool, token: ColourToken) {
     let ui = &mut s.hex.shell.appearance;
     ui.token_error = false;
+    ui.picker_drag_origin = None;
     if ui.selected_token == Some(token) {
         ui.selected_token = None;
+        ui.picker_hsv = None;
         return;
     }
     ui.selected_token = Some(token);
     ui.editing_dark = Some(dark);
-    let hex = format_hex_accent(appearance::current_token_rgb(s, dark, token));
-    s.hex.shell.appearance.token_input = TextEdit::new(&hex);
+    let rgb = appearance::current_token_rgb(s, dark, token);
+    let hex = format_hex_accent(rgb);
+    let ui = &mut s.hex.shell.appearance;
+    ui.token_input = TextEdit::new(&hex);
+    ui.picker_hsv = Some(colour_picker::rgb_to_hsv(rgb, 0.0));
 }
 
 fn apply_token_input(s: &mut State, system_dark: bool) {
@@ -154,7 +168,8 @@ pub(super) fn tab(s: &State, k: &Kit, p: Palette, system_dark: bool) -> El {
         .min_w(Space::X0)
         .gap(Space::X16)
         .child(group_card(s, p, dark, ColourGroup::Page))
-        .child(group_card(s, p, dark, ColourGroup::Text));
+        .child(group_card(s, p, dark, ColourGroup::Text))
+        .child(preview_card(p));
     let right = col()
         .w_full()
         .min_w(Space::X0)
@@ -302,6 +317,58 @@ fn token_row(s: &State, p: Palette, dark: bool, token: ColourToken, bordered: bo
     item
 }
 
+fn preview_card(p: Palette) -> El {
+    let sample = |e: El| {
+        e.focusable(false)
+            .inert()
+            .cursor(rune::Cursor::Default)
+            .a11y_hidden()
+    };
+    let card = panel(p)
+        .key("colours-preview")
+        .w_full()
+        .px(Space::X10)
+        .py(Space::X14)
+        .child(
+            row()
+                .key("colours-preview-content")
+                .role("img")
+                .label("Preview of buttons and tags")
+                .w_full()
+                .flex_wrap()
+                .items_center()
+                .gap(Space::X12)
+                .inert()
+                .child(sample(button(
+                    "Generate notes",
+                    "colours-preview-primary",
+                    ButtonRole::Primary,
+                    p,
+                )))
+                .child(sample(button(
+                    "Share",
+                    "colours-preview-secondary",
+                    ButtonRole::Secondary,
+                    p,
+                )))
+                .child(sample(switch(true, p).key("colours-preview-switch")))
+                .child(sample(
+                    chip("Current", ChipVariant::Quiet, p).key("colours-preview-tag"),
+                )),
+        );
+    col()
+        .w_full()
+        .min_w(Space::X0)
+        .gap(Space::X6)
+        .child(
+            roles::CONTROL
+                .bold()
+                .line("How it looks", p.soft)
+                .ml(Space::X4),
+        )
+        .child(card)
+}
+
 fn picker_panel(
     s: &State,
     k: &Kit,
@@ -312,7 +379,13 @@ fn picker_panel(
 ) -> El {
     let ui = &s.hex.shell.appearance;
     let rgb = appearance::current_token_rgb(s, dark, token);
-    let hex = format_hex_accent(rgb);
+    let hsv = colour_picker::current_hsv(s, dark, token);
+    let display_rgb = if ui.picker_drag_origin.is_some() {
+        colour_picker::hsv_to_rgb(hsv)
+    } else {
+        rgb
+    };
+    let hex = format_hex_accent(display_rgb);
     let changed = appearance::token_is_changed(s, dark, token);
     let base_hex = format_hex_accent(base_rgb_for(s, dark, token));
     let contrast_bg = contrast_bg_token(token)
@@ -330,7 +403,7 @@ fn picker_panel(
         .w(Space::X20)
         .h(Space::X20)
         .radius(Space::X6)
-        .fill(accent_color(rgb))
+        .fill(accent_color(display_rgb))
         .border(Space::X1, p.line)
         .a11y_hidden();
     let input = TextInput::new(&ui.token_input)
@@ -352,7 +425,9 @@ fn picker_panel(
             col()
                 .w_full()
                 .min_w(Space::X0)
-                .gap(Space::X8)
+                .gap(Space::X10)
+                .child(colour_picker::sv_square(hsv, p, dark, token))
+                .child(colour_picker::hue_bar(hsv, p, dark, token))
                 .child(
                     row()
                         .w_full()
@@ -670,5 +745,183 @@ mod tests {
             false,
             ColourToken::ButtonInk
         ));
+    }
+
+    #[test]
+    fn handles_follow_reset_undo_row_change_and_mode_switch() {
+        let (_dir, mut s) = test_state();
+        toggle_token(&mut s, false, ColourToken::Accent);
+        let original = s.hex.shell.appearance.picker_hsv.unwrap();
+
+        assert!(appearance::set_token_colour(
+            &mut s,
+            false,
+            ColourToken::Accent,
+            [20, 40, 200]
+        ));
+        let updated = s.hex.shell.appearance.picker_hsv.unwrap();
+        assert_ne!(updated, original);
+
+        assert!(appearance::undo(&mut s));
+        assert_eq!(
+            colour_picker::hsv_to_rgb(s.hex.shell.appearance.picker_hsv.unwrap()),
+            appearance::current_token_rgb(&s, false, ColourToken::Accent)
+        );
+
+        assert!(appearance::set_token_colour(
+            &mut s,
+            false,
+            ColourToken::Accent,
+            [20, 40, 200]
+        ));
+        assert!(appearance::reset_token_colour(
+            &mut s,
+            false,
+            ColourToken::Accent
+        ));
+        assert_eq!(
+            colour_picker::hsv_to_rgb(s.hex.shell.appearance.picker_hsv.unwrap()),
+            appearance::current_token_rgb(&s, false, ColourToken::Accent)
+        );
+
+        toggle_token(&mut s, false, ColourToken::Bg);
+        assert_eq!(
+            colour_picker::hsv_to_rgb(s.hex.shell.appearance.picker_hsv.unwrap()),
+            appearance::current_token_rgb(&s, false, ColourToken::Bg)
+        );
+
+        select_mode(&mut s, true);
+        assert_eq!(
+            colour_picker::hsv_to_rgb(s.hex.shell.appearance.picker_hsv.unwrap()),
+            appearance::current_token_rgb(&s, true, ColourToken::Bg)
+        );
+    }
+
+    #[test]
+    fn preview_controls_take_no_focus_and_warning_never_joins_ok_line() {
+        use rune::{Cx, Env, Runtime};
+
+        fn preview_view(_: &(), _: &mut Cx<()>) -> El {
+            preview_card(palette_for(
+                false,
+                LightTheme::Olive,
+                DarkTheme::OliveCharcoal,
+            ))
+        }
+
+        fn picker_only_view(s: &State, _: &mut Cx<State>) -> El {
+            let p = palette_for(false, LightTheme::Olive, DarkTheme::OliveCharcoal);
+            let k = crate::ui::theme::kit(&p);
+            picker_panel(s, &k, p, false, ColourToken::Accent, false)
+        }
+
+        let mut rt = Runtime::new((), preview_view, (480.0, 200.0), Env::default());
+        rt.frame(0.0);
+        let elems = rt.elements();
+        for key in [
+            "colours-preview-primary",
+            "colours-preview-secondary",
+            "colours-preview-switch",
+            "colours-preview-tag",
+        ] {
+            let el = elems
+                .iter()
+                .find(|item| item.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"));
+            assert!(!el.focusable, "{key} must not be focusable");
+        }
+        let content = elems
+            .iter()
+            .find(|item| item.key.as_deref() == Some("colours-preview-content"))
+            .expect("colours-preview-content");
+        assert_eq!(
+            content.label.as_deref(),
+            Some("Preview of buttons and tags")
+        );
+
+        let (_dir, mut s) = test_state();
+        toggle_token(&mut s, false, ColourToken::Accent);
+        let mut picker_rt = Runtime::new(s, picker_only_view, (640.0, 400.0), Env::default());
+        for rgb in [[245, 245, 235], [31, 33, 24]] {
+            picker_rt.update(|state, _| {
+                assert!(appearance::set_token_colour(
+                    state,
+                    false,
+                    ColourToken::Accent,
+                    rgb
+                ));
+            });
+            picker_rt.frame(0.0);
+            let items = picker_rt.elements();
+            let has_warn = items
+                .iter()
+                .any(|item| item.key.as_deref() == Some("colour-picker-contrast-warning"));
+            let has_ok = items
+                .iter()
+                .any(|item| item.key.as_deref() == Some("colour-picker-contrast-ok"));
+            assert_ne!(has_warn, has_ok);
+        }
+    }
+
+    #[test]
+    fn picker_and_preview_fit_at_390_and_1280_in_light_and_dark() {
+        use rune::{Cx, Env, Runtime};
+
+        fn light_tab_view(s: &State, _: &mut Cx<State>) -> El {
+            let p = palette_for(false, LightTheme::Olive, DarkTheme::OliveCharcoal);
+            let k = crate::ui::theme::kit(&p);
+            tab(s, &k, p, false)
+        }
+
+        fn dark_tab_view(s: &State, _: &mut Cx<State>) -> El {
+            let p = palette_for(true, LightTheme::Olive, DarkTheme::OliveCharcoal);
+            let k = crate::ui::theme::kit(&p);
+            tab(s, &k, p, true)
+        }
+
+        for width in [390.0, 1280.0] {
+            for dark in [false, true] {
+                let (_dir, mut s) = test_state();
+                s.theme_mode = if dark {
+                    ThemeMode::Dark
+                } else {
+                    ThemeMode::Light
+                };
+                toggle_token(&mut s, dark, ColourToken::Accent);
+                let view: fn(&State, &mut Cx<State>) -> El =
+                    if dark { dark_tab_view } else { light_tab_view };
+                let mut rt = Runtime::new(s, view, (width, 1200.0), Env::default());
+                rt.frame(0.0);
+                let items = rt.elements();
+                let find = |key: &str| {
+                    items
+                        .iter()
+                        .find(|item| item.key.as_deref() == Some(key))
+                        .unwrap_or_else(|| panic!("missing {key} at {width} dark={dark}"))
+                };
+                for key in [
+                    "colour-picker-sv",
+                    "colour-picker-hue",
+                    "colour-picker",
+                    "colours-preview",
+                ] {
+                    let rect = find(key).rect;
+                    assert!(
+                        rect[2] > 0.0 && rect[3] > 0.0,
+                        "zero size for {key} at {width} dark={dark}: {rect:?}"
+                    );
+                    assert!(
+                        rect[0] + rect[2] <= width + 1.0,
+                        "{key} overflow at {width} dark={dark}: {rect:?}"
+                    );
+                }
+                let sv = find("colour-picker-sv").rect;
+                let hue = find("colour-picker-hue").rect;
+                assert!(
+                    sv[1] + sv[3] <= hue[1] + 0.5,
+                    "sv and hue overlap at {width} dark={dark}: sv={sv:?} hue={hue:?}"
+                );
+            }
+        }
     }
 }

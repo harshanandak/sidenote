@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 mod agents;
 mod appearance;
 pub(in crate::ui) use appearance::{ThemeFileMsg, theme_file_event};
+mod colour_picker;
 mod colours;
 mod engine;
 #[cfg(windows)]
