@@ -1517,6 +1517,71 @@ fn meeting_tasks_cards_keep_every_fact() {
 }
 
 #[test]
+fn your_task_rows_keep_every_fact() {
+    if in_parent("your_task_rows_keep_every_fact") {
+        return;
+    }
+    let mut rt = tasks_page_for_user(DEFAULT_SIZE, false);
+    rt.update(|s, _| s.tasks.today = chrono::NaiveDate::from_ymd_opt(2026, 11, 27).unwrap());
+    rt.settle_all();
+    rt.frame(0.0);
+    let p = theme::palette(true);
+    let card = element(&rt, "meeting-tasks-card");
+    assert_eq!(card.radius, 0.0);
+    assert_eq!(card.fill, rune::Color::TRANSPARENT);
+    assert!(
+        rt.presented_pose("meeting-tasks-card")
+            .unwrap()
+            .shadows()
+            .is_empty()
+    );
+    let row = |i: usize| element(&rt, &format!("meeting-task-{i}")).rect;
+    for i in 0..3 {
+        let tick = rail_checkbox(&rt, i).rect;
+        let path = element(&rt, &format!("meeting-task-{i}")).path + "/";
+        let title = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.path.starts_with(&path) && e.key.as_deref() == Some("title"))
+            .unwrap()
+            .rect;
+        assert_eq!((tick[2], tick[3]), (24.0, 32.0), "check target {i}");
+        assert_eq!(tick[0] - row(i)[0], 0.0, "tick {i}");
+        assert_eq!(
+            (title[0] - row(i)[0], title[1] - row(i)[1]),
+            (24.0, 0.0),
+            "title {i}"
+        );
+        assert_eq!(row(i)[2], 288.0, "row width {i}");
+    }
+    let warn = p.warn.premul_srgb(1.0);
+    let has_warn = |i: usize| {
+        let r = row(i);
+        rt.instances.iter().any(|inst| {
+            let [x, y, _, _] = inst.rect;
+            x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3] && inst.fill == warn
+        })
+    };
+    assert!(has_warn(0), "late row has no warning text");
+    assert!(!has_warn(1), "on-time row uses warning text");
+    let label = element(&rt, "meeting-task-count").rect;
+    assert_eq!(label[3], 20.0);
+    assert_eq!(row(0)[1] - (label[1] + label[3]), 4.0);
+    let shows = |rt: &Runtime<State>, want: &str| {
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some(want))
+    };
+    for want in ["You \u{b7} 1 day late", "You \u{b7} 1 Dec \u{b7} guessed"] {
+        assert!(shows(&rt, want), "missing {want}");
+    }
+    rt.update(|s, _| s.tasks.today = chrono::NaiveDate::from_ymd_opt(2026, 11, 26).unwrap());
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(shows(&rt, "You \u{b7} Today"));
+}
+
+#[test]
 fn meeting_tasks_column_fits_a_narrow_window() {
     if in_parent("meeting_tasks_column_fits_a_narrow_window") {
         return;

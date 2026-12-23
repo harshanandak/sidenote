@@ -381,7 +381,7 @@ mod tests {
         let folder = root.join("meetings").join(id);
         std::fs::create_dir_all(&folder).unwrap();
         let todo = if with_task {
-            serde_json::json!([{"id": "t1", "task": "Send the revised sheet", "mine": true}])
+            serde_json::json!([{"id": "t1", "task": "Send the revised sheet"}])
         } else {
             serde_json::json!([])
         };
@@ -406,6 +406,13 @@ mod tests {
             .to_string(),
         )
         .unwrap();
+        if with_task {
+            std::fs::write(
+                folder.join("tasks.json"),
+                serde_json::json!({"tasks": [{"i": 0, "mine": true}]}).to_string(),
+            )
+            .unwrap();
+        }
         std::fs::write(
             folder.join("english-transcript.md"),
             "[00:00:01.000] Sam (English): Pilot ends in March.\n",
