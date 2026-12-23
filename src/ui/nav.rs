@@ -180,7 +180,7 @@ fn sidebar_wheel(s: &mut State, ev: WheelEvent, tx: &mut rune::Tx) -> bool {
 }
 
 /// What the home list shows.
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Filter {
     #[default]
     All,

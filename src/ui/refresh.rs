@@ -417,8 +417,9 @@ impl RetainedNoteSources {
         meetings: &[Meeting],
         incoming: NoteCatalogRead,
     ) -> core::note_catalog::Catalog {
+        let captures_unavailable = incoming.capture_errors || !incoming.unreadable_roots.is_empty();
         let mut next_captures = incoming.captures;
-        if incoming.capture_errors || !incoming.unreadable_roots.is_empty() {
+        if captures_unavailable {
             for prev in &self.captures {
                 let in_unreadable_root = incoming
                     .unreadable_roots
@@ -445,7 +446,38 @@ impl RetainedNoteSources {
         };
         let mut catalog = core::note_catalog::catalog(meetings, &self.captures, Ok(notebooks));
         catalog.notebooks_unavailable = notebooks_unavailable;
+        catalog.captures_unavailable = captures_unavailable;
         catalog
+    }
+
+    pub(super) fn capture(&self, catalog_id: &str) -> Option<&core::annotations::Capture> {
+        matches!(
+            core::note_catalog::parse(catalog_id),
+            Some(
+                core::note_catalog::NoteRef::Capture(_)
+                    | core::note_catalog::NoteRef::CapturePath(_)
+            )
+        )
+        .then(|| {
+            self.captures
+                .iter()
+                .find(|c| core::note_catalog::capture_id(c) == catalog_id)
+        })
+        .flatten()
+    }
+
+    pub(super) fn notebook(&self, raw_id: &str) -> Option<&core::annotations::notebook::Notebook> {
+        self.notebooks.iter().find(|b| b.id == raw_id)
+    }
+
+    #[cfg(test)]
+    pub(super) fn seed(
+        &mut self,
+        captures: Vec<core::annotations::Capture>,
+        notebooks: Vec<core::annotations::notebook::Notebook>,
+    ) {
+        self.captures = captures;
+        self.notebooks = notebooks;
     }
 }
 

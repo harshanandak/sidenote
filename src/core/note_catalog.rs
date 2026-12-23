@@ -30,6 +30,7 @@ pub struct Catalog {
     pub meetings: usize,
     pub annotations: usize,
     pub notebooks_unavailable: bool,
+    pub captures_unavailable: bool,
 }
 
 pub fn catalog(
@@ -92,6 +93,7 @@ pub fn catalog(
         rows,
         meetings,
         notebooks_unavailable,
+        captures_unavailable: false,
     }
 }
 
