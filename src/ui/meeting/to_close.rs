@@ -91,9 +91,6 @@ fn next_focus_key(
     if panel && has_more {
         return MORE_KEY.to_owned();
     }
-    if panel {
-        return "meeting-side-panel-toggle".to_owned();
-    }
     "meeting-view".to_owned()
 }
 
@@ -567,6 +564,18 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         assert_eq!(count_key(&rt, "meeting-to-close"), 0);
+    }
+
+    #[test]
+    fn focus_leaves_the_panel_when_its_last_proposal_goes() {
+        let only = ["p1".to_owned()];
+        for accept in [true, false] {
+            assert_eq!(
+                next_focus_key(&only, 0, accept, true, false),
+                "meeting-view"
+            );
+            assert_eq!(next_focus_key(&only, 0, accept, true, true), MORE_KEY);
+        }
     }
 
     #[test]
