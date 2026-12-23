@@ -35,7 +35,7 @@ enum RailKey {
     YourDone,
     OtherDone,
     Toggle(RailSection),
-    OpenMemory,
+    Link,
 }
 
 fn toggle_section(s: &mut State, target: RailSection) {
@@ -1044,6 +1044,8 @@ fn other_rail_task(s: &State, t: &TaskItem, p: Palette) -> El {
             .justify_center()
             .child(icons::draw(mark, Space::X14, ink).a11y_hidden()),
     )
+    .role("checkbox")
+    .checked(t.done)
     .label(format!("Mark \"{title_str}\" {verb}"))
     .focus_ring(Space::X1, Space::X0, p.line)
     .on_press(toggle_click);
@@ -1235,12 +1237,10 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
     } else {
         None
     };
-    let (mut your_items, mut other_items): (Vec<_>, Vec<_>) = items
+    let (your_items, other_items): (Vec<_>, Vec<_>) = items
         .iter()
         .map(Cow::as_ref)
         .partition(|t| t.mine == Some(true));
-    your_items.sort_by_key(|t| t.done);
-    other_items.sort_by_key(|t| t.done);
     let (your_folded, other_folded): (Vec<_>, Vec<_>) = folded
         .iter()
         .map(Cow::as_ref)
@@ -1371,7 +1371,7 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
         let toggle_key = "meeting-memory-toggle";
         keys.push((toggle_key.into(), RailKey::Toggle(RailSection::Remembered)));
         if memory_open {
-            keys.push(("meeting-settle-memory".into(), RailKey::OpenMemory));
+            keys.push(("meeting-settle-memory".into(), RailKey::Link));
         }
         rail_section(Space::X4)
             .key("meeting-memory-card")
@@ -1429,11 +1429,7 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
                         RailKey::YourDone => s.meeting_ui.rail.your_done_open ^= true,
                         RailKey::OtherDone => s.meeting_ui.rail.other_done_open ^= true,
                         RailKey::Toggle(section) => toggle_section(s, *section),
-                        RailKey::OpenMemory => {
-                            s.open_memory();
-                            s.memory.settle_all = true;
-                            s.memory.settle_meeting = Some(id.clone());
-                        }
+                        RailKey::Link => return false,
                     }
                 }
                 return true;
@@ -2445,12 +2441,16 @@ mod tests {
                 serde_json::json!([{"id":"blank","task":"  "},{"title":"Bring maps"}]),
             ),
         ] {
+            let folder = core::meetings_dir().join(id);
             let summary = serde_json::json!({"title":"Library open house", "todo":todo});
-            std::fs::write(
-                core::meetings_dir().join(id).join("english-summary.json"),
-                summary.to_string(),
-            )
-            .unwrap();
+            std::fs::write(folder.join("english-summary.json"), summary.to_string()).unwrap();
+            if id == &mixed {
+                std::fs::write(
+                    folder.join("tasks.json"),
+                    serde_json::json!({"tasks":[{"i":1,"mine":true}]}).to_string(),
+                )
+                .unwrap();
+            }
         }
         let mut rt = header_list(HEADER_VIEWPORTS[0], false, &[&empty, &mixed], None);
         press_visible(&mut rt, &format!("meeting-{empty}"));
@@ -2474,8 +2474,8 @@ mod tests {
     }
 
     #[test]
-    fn meeting_task_groups_use_knowledge_base_alias_manual_side() {
-        if reading_test_in_parent("meeting_task_groups_use_knowledge_base_alias_manual_side") {
+    fn unowned_and_other_people_tasks_group_under_everyone_else() {
+        if reading_test_in_parent("unowned_and_other_people_tasks_group_under_everyone_else") {
             return;
         }
         let id = header_fixture(152, false, false, None);
@@ -2553,6 +2553,18 @@ mod tests {
             .unwrap()
             .push(serde_json::json!({"task": my_task}));
         std::fs::write(&summary_path, summary.to_string()).unwrap();
+        std::fs::write(
+            meetings.join(&ready).join("tasks.json"),
+            serde_json::json!({
+                "tasks": [
+                    {"i": 0, "mine": true},
+                    {"i": 1, "mine": true},
+                    {"i": 2, "mine": true},
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
         let path = meetings.join(&questions_only).join("english-summary.json");
         std::fs::write(path, r#"{"to_settle":[{"question":"Who has it?"}]}"#).unwrap();
         let jobs = root.join("local/notes-jobs");
@@ -3447,7 +3459,12 @@ mod tests {
         let folder = core::meetings_dir().join(&id);
         std::fs::write(
             folder.join("english-summary.json"),
-            r#"{"title":"Workshop","topics":[{"title":"Venue","points":[{"type":"decided","text":"Book the hall.","at":["00:06"]}]}],"to_settle":[{"question":"Who can open the hall?"}]}"#,
+            r#"{"title":"Workshop","topics":[{"title":"Venue","points":[{"type":"decided","text":"Book the hall.","at":["00:06"]}]}],"to_settle":[{"question":"Who can open the hall?"}],"todo":[{"id":"t0","task":"Check the keys"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            folder.join("tasks.json"),
+            serde_json::json!({"tasks":[{"i":0,"mine":true}]}).to_string(),
         )
         .unwrap();
         for (width, height) in [(900, 844), (640, 844), (390, 780), (360, 480)] {
@@ -3459,11 +3476,11 @@ mod tests {
                 rt.update(|_, tx| tx.scroll_to_bottom_instant(viewport));
                 rt.settle_all();
                 rt.frame(0.0);
-                let question = element(rt, "meeting-question-0");
+                let task = element(rt, "meeting-task-0");
                 // Rune snaps the scroll clip to device pixels (paint/build.rs:1207).
                 const CLIP_SNAP: f32 = 0.5;
-                let [x, y, w, h] = question.rect;
-                let [vx, vy, vw, vh] = question.visible;
+                let [x, y, w, h] = task.rect;
+                let [vx, vy, vw, vh] = task.visible;
                 assert_eq!((vy, vh), (y, h));
                 assert!((vx - x).abs() <= CLIP_SNAP);
                 assert!((vx + vw - (x + w)).abs() <= CLIP_SNAP);
@@ -4294,6 +4311,11 @@ mod tests {
             summary.to_string(),
         )
         .unwrap();
+        std::fs::write(
+            core::meetings_dir().join(&id).join("tasks.json"),
+            serde_json::json!({"tasks":[{"i":0,"mine":true}]}).to_string(),
+        )
+        .unwrap();
         id
     }
 
@@ -4315,13 +4337,15 @@ mod tests {
 
         let id = header_fixture(905, false, false, None);
         let write_summary = |task: &str| {
+            let folder = core::meetings_dir().join(&id);
             let summary = serde_json::json!({
                 "title": "Library open house",
                 "todo": [{"task": "   "}, {"owner": "Sam", "task": task}],
             });
+            std::fs::write(folder.join("english-summary.json"), summary.to_string()).unwrap();
             std::fs::write(
-                core::meetings_dir().join(&id).join("english-summary.json"),
-                summary.to_string(),
+                folder.join("tasks.json"),
+                serde_json::json!({"tasks":[{"i":1,"mine":true}]}).to_string(),
             )
             .unwrap();
         };
@@ -5674,10 +5698,9 @@ mod tests {
         )
         .unwrap();
         let grouped = header_fixture(986, false, true, Some("routed"));
+        let grouped_dir = core::meetings_dir().join(&grouped);
         std::fs::write(
-            core::meetings_dir()
-                .join(&grouped)
-                .join("english-summary.json"),
+            grouped_dir.join("english-summary.json"),
             serde_json::json!({
                 "title": "Grouped panel sync",
                 "context": ["Reviewed milestones."],
@@ -5688,9 +5711,22 @@ mod tests {
                     {"id": "t1", "owner": "You", "task": "Send draft B"},
                     {"id": "t2", "owner": "You", "task": "Send draft C"},
                     {"id": "t3", "owner": "You", "task": "Send draft D"},
-                    {"id": "t4", "owner": "Ravi", "task": "Confirm slot"},
+                    {"id": "t4", "owner": "Ravi", "task": "Confirm slot", "due": "2026-11-20"},
                     {"id": "t5", "task": "Check archive"},
                 ],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            grouped_dir.join("tasks.json"),
+            serde_json::json!({
+                "tasks": [
+                    {"i": 0, "mine": true},
+                    {"i": 1, "mine": true},
+                    {"i": 2, "mine": true},
+                    {"i": 3, "mine": true},
+                ]
             })
             .to_string(),
         )
@@ -5702,6 +5738,7 @@ mod tests {
             &[&questions_only, &grouped],
             None,
         );
+        rt.update(|s, _| s.tasks.today = chrono::NaiveDate::from_ymd_opt(2026, 11, 27).unwrap());
         press_visible(&mut rt, &format!("meeting-{questions_only}"));
         press_visible(&mut rt, "notes-inspector-open");
         press_visible(&mut rt, "meeting-side-panel-toggle");
@@ -5715,13 +5752,21 @@ mod tests {
         section_absent(&rt, "meeting-questions-card");
         element(&rt, "sec-open-questions");
         assert_eq!(text_under(&rt, "meeting-task-count"), ["Your tasks"]);
-        element(&rt, "meeting-task-0");
+        let first_rect = element(&rt, "meeting-task-0").rect;
         element(&rt, "meeting-task-1");
         element(&rt, "meeting-task-2");
         section_absent(&rt, "meeting-task-3");
         assert_eq!(text_under(&rt, "meeting-your-more"), ["1 more in Tasks"]);
         section_absent(&rt, "meeting-task-4");
         section_absent(&rt, "meeting-task-5");
+
+        section_focus(&mut rt, "meeting-task-0");
+        section_key(&mut rt, Key::Text(" ".into()));
+        rt.update(|s, _| await_next_steps(s));
+        settle_reading(&mut rt);
+        assert_eq!(element(&rt, "meeting-task-0").rect, first_rect);
+        section_absent(&rt, "meeting-task-3");
+
         let everyone = element(&rt, "meeting-everyone-toggle");
         assert_eq!(everyone.expanded, Some(false));
         assert_eq!(
@@ -5736,8 +5781,50 @@ mod tests {
         assert!(element(&rt, "meeting-everyone-toggle").focused);
         section_key(&mut rt, Key::Enter);
         assert_eq!(element(&rt, "meeting-everyone-toggle").expanded, Some(true));
-        element(&rt, "meeting-task-4");
-        element(&rt, "meeting-task-5");
+        let p = theme::palette(false);
+        let ravi_row = element(&rt, "meeting-task-4");
+        let ravi_late = rt
+            .elements()
+            .into_iter()
+            .find(|e| {
+                e.path.starts_with(&format!("{}/", ravi_row.path))
+                    && e.text.as_deref() == Some("Ravi, late")
+            })
+            .expect("Ravi, late label");
+        assert_eq!(ravi_late.text_color, Some(p.warn));
+        rt.update(|s, _| s.tasks.today = chrono::NaiveDate::from_ymd_opt(2026, 11, 19).unwrap());
+        settle_reading(&mut rt);
+        let ravi_row = element(&rt, "meeting-task-4");
+        let ravi_on_time = rt
+            .elements()
+            .into_iter()
+            .find(|e| {
+                e.path.starts_with(&format!("{}/", ravi_row.path))
+                    && e.text.as_deref() == Some("Ravi")
+            })
+            .expect("Ravi label");
+        assert_eq!(ravi_on_time.text_color, Some(p.faint));
+        let ravi_tick = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.path.starts_with(&format!("{}/", ravi_row.path)) && e.role == "checkbox")
+            .expect("Everyone else checkbox");
+        let [tx, ty, tw, th] = ravi_tick.rect;
+        rt.pointer_move(tx + tw / 2.0, ty + th / 2.0);
+        rt.pointer_down(tx + tw / 2.0, ty + th / 2.0);
+        rt.pointer_up(tx + tw / 2.0, ty + th / 2.0);
+        rt.update(|s, _| await_next_steps(s));
+        settle_reading(&mut rt);
+        assert_eq!(element(&rt, "meeting-task-4").rect, ravi_row.rect);
+
+        section_focus(&mut rt, "meeting-task-5");
+        let archive_rect = element(&rt, "meeting-task-5").rect;
+        section_key(&mut rt, Key::Text(" ".into()));
+        rt.update(|s, _| await_next_steps(s));
+        settle_reading(&mut rt);
+        assert_eq!(element(&rt, "meeting-task-5").rect, archive_rect);
+
+        section_focus(&mut rt, "meeting-everyone-toggle");
         section_key(&mut rt, Key::Down);
         assert!(element(&rt, "meeting-task-4").focused);
         section_key(&mut rt, Key::Down);
