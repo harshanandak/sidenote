@@ -4759,9 +4759,15 @@ mod tests {
         let manifest = read_manifest(&folder);
         assert_eq!(manifest.status, MeetingStatus::Complete);
         let transcript = fs::read_to_string(folder.join("transcript.ndjson")).unwrap();
-        assert!(
-            transcript.contains("recovered gap and next."),
-            "an empty speech chunk must be re-decoded with its neighbour: {transcript}"
+        let entries: Vec<TranscriptEntry> = transcript
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let texts: Vec<&str> = entries.iter().map(|entry| entry.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            ["recovered gap and next.", "solo 3", "solo 4"],
+            "an empty speech chunk must be re-decoded once with its neighbour: {transcript}"
         );
         assert!(
             max_samples.load(Ordering::SeqCst) < full_len,
@@ -4769,8 +4775,8 @@ mod tests {
         );
         assert_eq!(
             calls.load(Ordering::SeqCst),
-            3,
-            "empty chunk, neighbour retry, then the third chunk"
+            4,
+            "empty chunk, joined retry, third chunk, fourth chunk"
         );
     }
 
