@@ -455,9 +455,11 @@
 
   "src/core/tasks_v2.rs": "9face6906b8a469b159003a7e1e8056207de83433c9e6312fc7a95ee95268b35",
 
+  "src/core/theme_file.rs": "f260d57c3ad4c298262776170c245a136ea2702d7334646786346f30bf990883",
+
   "src/core/tls12.rs": "e74799a8719a6f4ed8c5384c5af365c07e6dcfebed052a9721c49b6c9c69d6fc",
 
-  "src/core/ui_prefs.rs": "7cbee278a43746a8c3a7e3e4d8274f00b0ef1b4427fa08eb2f19988f7fd1f789",
+  "src/core/ui_prefs.rs": "d8ba11115a17303e6d5f6db647fe14566b540f3171556143f5f5dc5a72580522",
 
   "src/core/workspace_trust.rs": "6381f180da3bd419ddc93d5fe539f8537b205850b39fd426e9ce403cfe2f4def",
 
@@ -603,6 +605,8 @@
 
   "src/ui/hex/settings.rs": "16f41fb7be857fd20718ac0ba04ffdaf08317218bcfa93411767fa1589067082",
 
+  "src/ui/hex/settings/appearance.rs": "6b11c25e7d8f7c01fac99659c48a442be9375ec18fb4977c99cc3d0aa8f177f0",
+
   "src/ui/home.rs": "98c0547badaf84402aef1b5ecdf360460d4707219501ab2915c43ed5eeb9abf0",
 
   "src/ui/icons.rs": "b0a2bb8146e7fff559bc407c7690a3ede0d9c52f4b6d197c023fda5e36a12390",
@@ -627,7 +631,7 @@
 
   "src/ui/meeting/transcript_tools_tests.rs": "ef773b6ef1e226c99b024458982a736e3a3883f99198d08e46a34a173c7a907e",
 
-  "src/ui/meeting_delete.rs": "15d3e43d899cc69bc495c6f263c9356756fae59dcdafe6ed312720290b4ce943",
+  "src/ui/meeting_delete.rs": "109de807c9a12346896b05a26a102f9aa01bdf316e9d6d095d6224e666932dc9",
 
   "src/ui/meeting_delete/paused_tests.rs": "da355e271e656cd7bab6fa9004c0c4bc52e232c8198a55c46ce13bb2fa4974a5",
 
@@ -687,7 +691,7 @@
 
   "src/updates_windows/pipeline_diagnostic.rs": "fff922d17c29e143ab7743e68145cd04707341aaca99940eec1bde6e83e4a3ca",
 
-  "src/updates_windows/pipeline_install_tests.rs": "44c3e1dab1b47bb8b8456fc7152a58cfa96a792732db8fd7db9f76b4b35a5f61",
+  "src/updates_windows/pipeline_install_tests.rs": "9212be14f67cbe526d48f6f7984c359f1ab1fde3c44fcc5f405a1535c5268e96",
 
   "src/updates_windows/reconcile_tests.rs": "5aa509b7841e62e3897997229f001c1173e3988690235f69204b067ac1d397c9",
 
