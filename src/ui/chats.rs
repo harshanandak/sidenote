@@ -1224,8 +1224,10 @@ impl State {
                         }
                     }
                 }
-                if let Some(msg) = err_msg {
-                    self.chats.thread_errors.insert(run.thread_id.clone(), msg);
+                if let Some(msg) = &err_msg {
+                    self.chats
+                        .thread_errors
+                        .insert(run.thread_id.clone(), msg.clone());
                 } else {
                     self.chats.thread_errors.remove(&run.thread_id);
                 }
