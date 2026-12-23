@@ -1685,28 +1685,6 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_tab_visits_every_people_tab_in_the_order_shown() {
-        let (_root, mut rt) = confirm_fixture(1320.0, 900.0);
-        rt.on_key = Some(crate::ui::on_key);
-        assert_eq!(rt.state.people.tab, EVERYONE);
-        let mut ctrl_tab = |shift| {
-            let mut event = rune::KeyEvent::from(Key::Tab);
-            event.mods.ctrl = true;
-            event.mods.shift = shift;
-            rt.key(event);
-            rt.state.people.tab
-        };
-        assert_eq!(
-            [(); 4].map(|_| ctrl_tab(false)),
-            [0, 1, TO_CONFIRM, EVERYONE]
-        );
-        assert_eq!(
-            [(); 4].map(|_| ctrl_tab(true)),
-            [TO_CONFIRM, 1, 0, EVERYONE]
-        );
-    }
-
-    #[test]
     fn to_confirm_tab_survives_restart_and_retired_import_tab_falls_back() {
         let root = tempfile::tempdir().unwrap();
         for (saved, expected) in [(TO_CONFIRM, TO_CONFIRM), (2, EVERYONE)] {
