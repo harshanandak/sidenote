@@ -938,14 +938,19 @@ fn reachable_status(
 const DELETE_CANCEL_WAIT: std::time::Duration = std::time::Duration::from_secs(12);
 const DELETE_NOTES_LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
-fn target_delete_ids(state: &Path, id: &str) -> std::collections::BTreeSet<String> {
+fn target_delete_ids(
+    state: &Path,
+    id: &str,
+) -> Result<std::collections::BTreeSet<String>, super::meeting_delete::DeleteError> {
+    use super::failure::AtStage;
+    use super::meeting_delete::DeleteStage::EligibilityCheck;
     let mut ids = std::collections::BTreeSet::from([id.to_owned()]);
-    if let Ok(Some(session)) = super::meeting_parts::read(state, id) {
+    if let Some(session) = super::meeting_parts::read(state, id).staged(EligibilityCheck)? {
         for part in session.parts {
             ids.insert(part.id);
         }
     }
-    ids
+    Ok(ids)
 }
 
 fn hex_delete_refusal(
@@ -1173,7 +1178,7 @@ fn recycle_meeting_with_wait(
             Err(DeleteError::RefusedBusy(failure))
                 if matches!(failure.stage, WriterClaims | JobState)
         ) {
-            let ids = target_delete_ids(state, id);
+            let ids = target_delete_ids(state, id)?;
             let hex = status();
             if let Some(hex_refusal) = hex.as_ref().and_then(|s| hex_delete_refusal(s, &ids)) {
                 *refusal = Some(hex_refusal);
@@ -2149,7 +2154,7 @@ mod recycle_tests {
                 (id, "Synthetic".into()),
                 false,
                 &notes_write_lock,
-                || status,
+                || status.clone(),
                 &mut refusal,
             );
             diagnostic.set(refusal);

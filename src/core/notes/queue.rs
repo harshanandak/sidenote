@@ -1759,13 +1759,13 @@ fn process(
         schema::sorting(raw, &summary, &projects, &settings.your_name)
     });
     drop(_cancel_guard);
+    if attempt_cancelled(root, id, job, attempt.as_ref())? {
+        return Ok(());
+    }
     let tasks_failed = match answer {
         Err(Failure::Busy) => return Err(io::ErrorKind::WouldBlock.into()),
         Err(Failure::InputBlocked) => return failure(root, id, job, Failure::InputBlocked),
         Ok(answer) => {
-            if attempt_cancelled(root, id, job, attempt.as_ref())? {
-                return Ok(());
-            }
             if answer.fallback {
                 let _ = log(root, id, "tasks used default fallback");
             }
@@ -2768,7 +2768,7 @@ mod delete_cancel_tests {
         settings.enabled_at_ms = Some(1);
         let mut config = core::Config::default();
         config.notes = Some(settings.clone());
-        config.save_in(&root).unwrap();
+        config.save(&root).unwrap();
         enqueue_in(&root, &meetings, id, Some(Request::MakeNotes), &settings).unwrap();
         let (started_tx, started_rx) = mpsc::channel();
         let saw_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));

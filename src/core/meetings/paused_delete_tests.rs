@@ -59,11 +59,8 @@ impl Fixture {
         Storage::new(&self.hex, &self.state).unwrap()
     }
 
-    fn recycle(
-        &self,
-        unsaved: bool,
-        status: impl FnOnce() -> Value,
-    ) -> Result<String, DeleteError> {
+    fn recycle(&self, unsaved: bool, status: impl FnMut() -> Value) -> Result<String, DeleteError> {
+        let mut status = status;
         self.recycle_with(unsaved, || Some(status()))
     }
 
@@ -79,7 +76,7 @@ impl Fixture {
     fn recycle_with(
         &self,
         unsaved: bool,
-        status: impl FnOnce() -> Option<Value>,
+        status: impl FnMut() -> Option<Value>,
     ) -> Result<String, DeleteError> {
         recycle_meeting_in(
             &self.state,
@@ -109,7 +106,7 @@ fn idle() -> Value {
     json!({"protocol":6,"meeting_state":"idle"})
 }
 
-fn recycle_and_restore_paused(job_state: &str, status: impl FnOnce() -> Value) {
+fn recycle_and_restore_paused(job_state: &str, status: impl FnMut() -> Value) {
     let f = Fixture::new();
     for id in [FIRST, SECOND] {
         jobs::enqueue_in(&f.state, &f.hex, id).unwrap();
