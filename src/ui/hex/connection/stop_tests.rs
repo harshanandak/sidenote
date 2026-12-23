@@ -36,6 +36,15 @@ fn attach_owned_recording(state: &mut State, id: &str) {
 }
 
 fn isolated_api_test(name: &str) -> bool {
+    let thread = std::thread::current();
+    let test = thread.name().unwrap();
+    let suffix = test
+        .strip_prefix("ui::hex::connection::stop_tests::")
+        .unwrap_or(test);
+    assert_eq!(
+        name, suffix,
+        "isolated Hex API test name does not match the running test"
+    );
     if std::env::var("SIDENOTE_HEX_API_TEST").as_deref() == Ok(name) {
         return false;
     }
