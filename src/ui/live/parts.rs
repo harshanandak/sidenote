@@ -292,6 +292,7 @@ impl State {
                         self.live = Some(live);
                         self.go_home();
                         self.live_open = true;
+                        self.probe_annotation_recording();
                     }
                 }
                 Err(_) => {
@@ -1336,6 +1337,7 @@ impl State {
         if show_live {
             self.go_home();
             self.live_open = true;
+            self.probe_annotation_recording();
         }
         // Keep the page and its notes; the next status supplies the new Hex part id.
         self.hex_record_start();

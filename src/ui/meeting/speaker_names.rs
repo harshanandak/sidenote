@@ -52,20 +52,21 @@ pub(super) fn target(
     (seconds.is_some() || who != "You").then_some((para.first, seconds))
 }
 
-/// Makes a speaker's name in the transcript open the dialog.
+/// Makes a speaker's name in the transcript open the dialog. `row` is the key of its transcript
+/// row: focus goes back to the first control in it, because names in every row share one key.
 pub(super) fn pressable_name(
     name: El,
     who: &str,
-    row: &str,
+    row: String,
     (index, seconds): (usize, Option<RangeInclusive<u64>>),
     p: Palette,
 ) -> El {
-    let (shown, trigger) = (who.to_owned(), format!("{row}/transcript-speaker"));
+    let shown = who.to_owned();
     pressable(name)
         .label(format!("Name speaker {who}"))
         .hover(p.chip)
         .focus_ring(Space::X2, Space::X1, p.accent)
-        .on_press(move |s: &mut State| s.name_speaker(index, &shown, seconds.clone(), &trigger))
+        .on_press(move |s: &mut State| s.name_speaker(index, &shown, seconds.clone(), &row))
 }
 
 #[derive(Default)]

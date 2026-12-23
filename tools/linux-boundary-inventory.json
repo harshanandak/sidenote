@@ -453,7 +453,7 @@
 
   "src/core/tls12.rs": "e74799a8719a6f4ed8c5384c5af365c07e6dcfebed052a9721c49b6c9c69d6fc",
 
-  "src/core/ui_prefs.rs": "137723107793581459946225fed89ec813fa231da2fde859c12368b648fc2d4d",
+  "src/core/ui_prefs.rs": "7cbee278a43746a8c3a7e3e4d8274f00b0ef1b4427fa08eb2f19988f7fd1f789",
 
   "src/core/workspace_trust.rs": "6381f180da3bd419ddc93d5fe539f8537b205850b39fd426e9ce403cfe2f4def",
 
