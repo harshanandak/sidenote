@@ -473,7 +473,7 @@
 
   "src/hex_engine/audio_retention/tests.rs": "effbc0ab5e61fca1cfc6d4c8991ddc191f44c52dd83f089251a0d363eab79aa3",
 
-  "src/hex_engine/compatibility_tests.rs": "a97d38da3efa22916fc4f2fcddcdb9127e8055e814f9436fdbc6b4311dce670d",
+  "src/hex_engine/compatibility_tests.rs": "6b156b0610dee8b4b3b998dcf3c5e29f3f2340d8b6dd7c12846349fb7efbfc5c",
 
   "src/hex_engine/indicator_tests.rs": "f57dfc3da4f0cd188580253f8a56f9858a774f039a775ab1a5e935aa56cc591e",
 
