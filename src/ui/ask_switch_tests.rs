@@ -3592,7 +3592,18 @@ fn assert_ask_bar_edge(
     p: theme::Palette,
 ) {
     let paint = ask_bar_paint(rt, "ask-pill");
-    let edge = (paint.rect, ring_width, ring.premul_srgb(1.0));
+    let ring_rect = if shadow.is_none() && ring_width > 0.0 {
+        let [x, y, w, h] = paint.rect;
+        [
+            x + ring_width,
+            y + ring_width,
+            w - 2.0 * ring_width,
+            h - 2.0 * ring_width,
+        ]
+    } else {
+        paint.rect
+    };
+    let edge = (ring_rect, ring_width, ring.premul_srgb(1.0));
     let matches = |i: &rune::render::Instance| (i.rect, i.params[0], i.border) == edge;
     assert!(rt.instances.iter().any(matches));
     assert_eq!(paint.radii[0], 24.0);
@@ -3684,7 +3695,7 @@ fn ask_bar_hover_fills_the_pill_with_chip() {
 fn ask_bar_blur_does_not_flash_hover() {
     on_ask_bar_pages("ask_bar_blur_does_not_flash_hover", |rt, p| {
         tap(rt, "ask-input");
-        assert_eq!(ask_bar_paint(rt, "ask-pill").fill, p.chip.premul_srgb(1.0));
+        assert_eq!(ask_bar_paint(rt, "ask-pill").fill, p.card.premul_srgb(1.0));
         poll_ask_bar(rt);
         rt.pointer_move(0.0, 0.0);
         rt.frame(0.0);

@@ -1206,7 +1206,8 @@ fn at_menu_keyboard_filter_token_and_submit_clean_text() {
     assert!(rt.state.question.focused);
 
     press(&mut rt, Key::Text(" what changed".into()));
-    press(&mut rt, Key::Enter);
+    rt.key(Key::Enter.into());
+    rt.frame(0.0);
     assert_eq!(
         rt.state.saved.messages.last().map(|m| m.text.as_str()),
         Some("h what changed")
