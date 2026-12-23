@@ -933,6 +933,14 @@ fn hexannotation_to_generate() -> (Temp, Capture, media::ApprovedCapture, genera
     (temp, capture, approved, options)
 }
 
+fn alter_readable_frame(folder: &Path) {
+    let path = folder.join("frames/frame-01.png");
+    let mut image = image::open(&path).unwrap().to_rgba8();
+    let pixel = image.get_pixel_mut(0, 0);
+    pixel.0[0] = pixel.0[0].wrapping_add(1);
+    image.save(&path).unwrap();
+}
+
 #[test]
 fn hexannotation_removed_before_send_is_rejected() {
     let (_temp, capture, approved, options) = hexannotation_to_generate();
@@ -975,6 +983,54 @@ fn hexannotation_removed_before_save_is_rejected() {
     let missing = media::source_fingerprint(&capture).unwrap_err();
     assert_eq!(missing.kind(), io::ErrorKind::NotFound);
     assert_eq!(error, missing.to_string());
+    assert_eq!(note::load(&approved.folder).unwrap(), Some(saved));
+}
+
+#[test]
+fn hexannotation_changed_before_send_is_rejected() {
+    let (_temp, capture, approved, options) = hexannotation_to_generate();
+    let ticket = generation::Epoch::default().begin().with_fake_helper(|_| {
+        panic!("a changed source must start zero helpers");
+    });
+    alter_readable_frame(&capture.folder);
+    let current = media::source_fingerprint(&capture).unwrap();
+    assert_ne!(current, approved.approval.source_fingerprint);
+    let error = generation::run(&capture, &approved, &options, &ticket, |_| {
+        panic!("a changed source must produce no progress");
+    })
+    .unwrap_err();
+    assert_eq!(error, "Capture changed after approval. Review it again.");
+    assert_eq!(note::load(&approved.folder).unwrap(), None);
+}
+
+#[test]
+fn hexannotation_changed_before_save_is_rejected() {
+    let (_temp, capture, approved, options) = hexannotation_to_generate();
+    let saved = note::synthetic_note(&approved);
+    note::save(&approved.folder, &saved).unwrap();
+    let mut replacement = saved.clone();
+    replacement["title"] = serde_json::json!("Replacement note");
+    let source = capture.folder.clone();
+    let ticket = generation::Epoch::default()
+        .begin()
+        .with_fake_helper(move |final_note| {
+            if final_note {
+                alter_readable_frame(&source);
+                replacement.to_string()
+            } else {
+                r#"{"frame_id":"frame-1","summary":"Materials review","callouts":[]}"#.into()
+            }
+        });
+    let error = generation::run(&capture, &approved, &options, &ticket, |progress| {
+        assert!(!matches!(progress, generation::Progress::Final { .. }));
+    })
+    .unwrap_err();
+    let current = media::source_fingerprint(&capture).unwrap();
+    assert_ne!(current, approved.approval.source_fingerprint);
+    assert_eq!(
+        error,
+        "Capture changed while the note was being written. Review it again."
+    );
     assert_eq!(note::load(&approved.folder).unwrap(), Some(saved));
 }
 

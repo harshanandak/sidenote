@@ -497,3 +497,65 @@ fn empty_failed_start_retry_starts_new_recording() {
                 .is_some_and(|meeting| meeting.id != id && meeting.pending_start_ms.is_some())
     }));
 }
+
+#[test]
+fn failed_start_stays_open_after_a_retried_retirement_error() {
+    if isolated_api_test(
+        "start_resolution::failed_start_stays_open_after_a_retried_retirement_error",
+    ) {
+        return;
+    }
+    let (_api, mut state, _) = Fixture::start_idle();
+    let (_recording, id) = pending_start(&mut state);
+    let root = core::state_dir();
+    let folder = meeting_parts::inputs(&root).join(&id);
+    let record = root.join("local/meeting-parts").join(format!("{id}.json"));
+    let backup = record.with_extension("backup");
+    std::fs::rename(&record, &backup).unwrap();
+    std::fs::write(&record, "unreadable").unwrap();
+    state.hex_retire_start(START_CONFIRMATION_MISSING);
+    assert!(state.parts_has_failed_retirement());
+    std::fs::rename(&backup, &record).unwrap();
+
+    let work = state.capture_live_work();
+    state.live_notes.text = "Still writing".into();
+    state.live_flush();
+    work.try_recv().expect("note save after the error")();
+    state.live_tick();
+
+    assert!(state.live_open);
+    let live = state.live.as_ref().expect("page kept open after the retry");
+    assert!(live.start_failed);
+    assert!(!state.parts_has_failed_retirement());
+    assert_eq!(state.live_notes.text, "Still writing");
+    assert_eq!(core::live::read_notes(&folder), "Still writing");
+    let saved = meeting_parts::read(&root, &id).unwrap().unwrap();
+    assert_eq!(saved.pending_start_ms, None);
+    assert_eq!(saved.phase, meeting_parts::Phase::Paused);
+}
+
+#[test]
+fn restored_failed_start_closes_after_its_edit_is_saved() {
+    if isolated_api_test("start_resolution::restored_failed_start_closes_after_its_edit_is_saved") {
+        return;
+    }
+    let (_api, mut state, _) = Fixture::start_idle();
+    let (_recording, id) = pending_start(&mut state);
+    let root = core::state_dir();
+    let folder = meeting_parts::inputs(&root).join(&id);
+    let work = state.capture_live_work();
+    state.live.as_mut().unwrap().phase = Phase::Paused;
+    state.live_notes.text = "Edited after restart".into();
+
+    state.parts_start_failed();
+    assert!(state.live_open);
+    work.try_recv().expect("restored note save")();
+    state.live_tick();
+
+    assert!(state.live.is_none());
+    assert!(!state.live_open);
+    let saved = meeting_parts::read(&root, &id).unwrap().unwrap();
+    assert_eq!(saved.pending_start_ms, None);
+    assert_eq!(saved.phase, meeting_parts::Phase::Ended);
+    assert_eq!(core::live::read_notes(&folder), "Edited after restart");
+}

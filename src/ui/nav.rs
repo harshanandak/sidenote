@@ -1399,16 +1399,17 @@ fn profile(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>
         .gap(ITEM_GAP)
         .items_center()
         .child(if wide {
-            let offset = (ICON_SLOT - AVATAR_D) / 2.0;
-            el().w(ICON_SLOT)
-                .h(ICON_SLOT)
-                .child(avatar(p, AVATAR_D, SIGNAL_D).absolute(offset, offset))
+            el().size(ICON_SLOT, ICON_SLOT)
         } else {
             avatar(p, 24.0, SIGNAL_D)
         });
     if wide {
         trigger = trigger
             .child(roles::NAV.line(name, p.ink).grow(1.0).min_w(0.0))
+            .child(avatar(p, AVATAR_D, SIGNAL_D).absolute(
+                ROW_PAD + (ICON_SLOT - AVATAR_D) / 2.0,
+                (ROW_H - AVATAR_D) / 2.0,
+            ))
             .child(icons::draw(
                 &icons::CHEVRONS_UP_DOWN,
                 icons::INLINE,
@@ -2481,10 +2482,22 @@ mod tests {
         let profile = el(&rt, "profile-button");
         let [px, py, _, ph] = profile.rect;
         let mut entries = children(&profile);
-        let [ax, _, aw, _] = entries.next().expect("profile avatar").rect;
+        let [ix, _, iw, _] = entries.next().expect("profile icon slot").rect;
         let [tx, _, _, _] = entries.next().expect("profile name").rect;
+        let [ax, ay, aw, ah] = entries.next().expect("profile avatar").rect;
         assert_eq!((ph, sy + sh - py - ph), (ROW_H, PROFILE_BOTTOM));
-        assert_eq!((ax - px, aw, tx - ax - aw), (ROW_PAD, ICON_SLOT, ITEM_GAP));
+        assert_eq!((ix - px, iw, tx - ix - iw), (ROW_PAD, ICON_SLOT, ITEM_GAP));
+        assert_eq!((aw, ah), (AVATAR_D, AVATAR_D));
+        assert_eq!(
+            (ax + aw / 2.0, ay + ah / 2.0),
+            (ix + iw / 2.0, py + ph / 2.0)
+        );
+        let spills: Vec<_> = rt
+            .overflow_warnings()
+            .into_iter()
+            .filter(|warning| warning.path.contains("profile-button"))
+            .collect();
+        assert!(spills.is_empty(), "{spills:?}");
     }
 
     /// A page, with the key of an element that sits in or under its header.

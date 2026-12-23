@@ -311,9 +311,14 @@ fn valid_pin_entry(target: Option<&str>, path: &str, digest: &str) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
-/// Acquires the local trust lock so publication observes concurrent enrollment or revocation.
+/// Acquires the exclusive local trust lock so trust mutations exclude publication and compaction.
 pub(super) fn trust_lock(root: &Path) -> io::Result<store_io::LockGuard> {
     store_io::lock(&root.join("local/locks/sync-trust.lock"))
+}
+
+/// Acquires the shared local trust lock so trust reads do not block other stores.
+pub(super) fn trust_read_lock(root: &Path) -> io::Result<store_io::LockGuard> {
+    store_io::shared_lock(&root.join("local/locks/sync-trust.lock"))
 }
 
 /// Validates a complete workspace roster chain from genesis.
