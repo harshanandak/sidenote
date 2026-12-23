@@ -473,7 +473,7 @@
 
   "src/hex_engine/audio_retention/tests.rs": "effbc0ab5e61fca1cfc6d4c8991ddc191f44c52dd83f089251a0d363eab79aa3",
 
-  "src/hex_engine/compatibility_tests.rs": "a97d38da3efa22916fc4f2fcddcdb9127e8055e814f9436fdbc6b4311dce670d",
+  "src/hex_engine/compatibility_tests.rs": "6b156b0610dee8b4b3b998dcf3c5e29f3f2340d8b6dd7c12846349fb7efbfc5c",
 
   "src/hex_engine/indicator_tests.rs": "f57dfc3da4f0cd188580253f8a56f9858a774f039a775ab1a5e935aa56cc591e",
 
@@ -559,7 +559,7 @@
 
   "src/ui/ai_notes.rs": "69c21a39839c9f3c6cd82af0a88382be371c558505615b7e3bfa8292a64c63b0",
 
-  "src/ui/annotations.rs": "dcf0eb4ebd6f5e2a984bd81da43094d29399d73927362ddf30335b0f31e60969",
+  "src/ui/annotations.rs": "216be5344c67f64c7ffd996feb81064db2b9ff8e61d44939654f376c28db3622",
 
   "src/ui/annotations/notebooks.rs": "8046080829c56289bf770a2d4b94d203cb8bc5f96f9a3610a3ccbf5df2a6b8dd",
 
