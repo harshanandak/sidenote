@@ -915,8 +915,10 @@ impl TranscriptWindow {
                 order.insert(line.who.clone(), order.len());
             }
         }
-        names.remove("");
-        let speakers = names.len();
+        let mut people: std::collections::HashSet<_> =
+            names.into_iter().map(core::people::key).collect();
+        people.remove("");
+        let speakers = people.len();
         let speaker_order = if same_lines {
             order
         } else {
