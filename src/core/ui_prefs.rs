@@ -117,6 +117,46 @@ where
     Ok(serde_json::from_value(serde_json::Value::deserialize(deserializer)?).unwrap_or_default())
 }
 
+pub(crate) const MY_THEME_COLOUR_IDS: [&str; 19] = [
+    "page_bg",
+    "page_card",
+    "page_raised",
+    "page_chip",
+    "page_sel",
+    "page_line",
+    "text_ink",
+    "text_body",
+    "text_soft",
+    "text_faint",
+    "accent_ink",
+    "link",
+    "side_bg",
+    "side_ink",
+    "side_soft",
+    "side_sel",
+    "ok",
+    "warn",
+    "danger",
+];
+
+fn deserialize_colour_overrides<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<String, [u8; 3]>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let map: serde_json::Map<String, serde_json::Value> = deserialize_or_default(deserializer)?;
+    Ok(map
+        .into_iter()
+        .filter_map(|(id, value)| {
+            if !MY_THEME_COLOUR_IDS.contains(&id.as_str()) {
+                return None;
+            }
+            <[u8; 3]>::deserialize(value).ok().map(|rgb| (id, rgb))
+        })
+        .collect())
+}
+
 fn deserialize_people_sides<'de, D>(
     deserializer: D,
 ) -> Result<BTreeMap<String, super::people::Side>, D::Error>
@@ -194,6 +234,10 @@ pub struct UiPrefs {
     pub my_dark_base: Option<DarkTheme>,
     #[serde(default, deserialize_with = "deserialize_or_default")]
     pub my_dark_accent: Option<[u8; 3]>,
+    #[serde(default, deserialize_with = "deserialize_colour_overrides")]
+    pub my_light_colors: BTreeMap<String, [u8; 3]>,
+    #[serde(default, deserialize_with = "deserialize_colour_overrides")]
+    pub my_dark_colors: BTreeMap<String, [u8; 3]>,
     #[serde(deserialize_with = "deserialize_or_default")]
     pub memory_layout: MemoryLayout,
     #[serde(deserialize_with = "deserialize_or_default")]
@@ -286,6 +330,8 @@ impl Default for UiPrefs {
             my_light_base: None,
             my_dark_base: None,
             my_dark_accent: None,
+            my_light_colors: Default::default(),
+            my_dark_colors: Default::default(),
             memory_layout: MemoryLayout::default(),
             memory_kind: None,
             memory_pending: false,
@@ -445,7 +491,7 @@ impl UiPrefs {
         }
         let mut saved = serde_json::to_value(local)?;
         // Another window or a newer version may have written these values.
-        const PRESERVED: [&str; 16] = [
+        const PRESERVED: [&str; 18] = [
             "theme_preset",
             "light_theme",
             "dark_theme",
@@ -455,6 +501,8 @@ impl UiPrefs {
             "my_light_base",
             "my_dark_base",
             "my_dark_accent",
+            "my_light_colors",
+            "my_dark_colors",
             "memory_layout",
             "sidebar_mode",
             "meeting_side_panel_open",
@@ -557,6 +605,14 @@ impl UiPrefs {
             (
                 "my_dark_accent",
                 serde_json::to_value(prefs.my_dark_accent)?,
+            ),
+            (
+                "my_light_colors",
+                serde_json::to_value(&prefs.my_light_colors)?,
+            ),
+            (
+                "my_dark_colors",
+                serde_json::to_value(&prefs.my_dark_colors)?,
             ),
         ] {
             latest.insert(key.into(), value);
@@ -1524,5 +1580,62 @@ mod tests {
         assert!(reloaded.has_my_dark_theme());
         assert!(!reloaded.is_my_dark_active());
         assert_eq!(reloaded.my_dark_accent, Some([200, 210, 120]));
+    }
+    #[test]
+    fn my_theme_colours_ignore_unknown_ids_and_bad_values_and_keep_light_dark_apart() {
+        let root = tempfile::tempdir().unwrap();
+        let file = path(root.path());
+        store_io::write(
+            &file,
+            &serde_json::json!({
+                "show_full_titles": true,
+                "future_setting": "kept",
+                "my_light_colors": {
+                    "page_bg": [240, 235, 225],
+                    "accent": [1, 2, 3],
+                    "unknown_token": [10, 20, 30],
+                    "text_ink": [0, 128, 256],
+                    "ok": "#2e7a1f",
+                    "warn": [1, 2],
+                    "danger": null
+                },
+                "my_dark_colors": {
+                    "side_bg": [20, 24, 18],
+                    "not_a_token": [40, 50, 60]
+                }
+            }),
+        )
+        .unwrap();
+
+        let loaded = UiPrefs::load(root.path());
+        assert!(loaded.show_full_titles);
+        assert_eq!(
+            loaded.my_light_colors,
+            BTreeMap::from([("page_bg".into(), [240, 235, 225])])
+        );
+        assert_eq!(
+            loaded.my_dark_colors,
+            BTreeMap::from([("side_bg".into(), [20, 24, 18])])
+        );
+
+        let mut stale = loaded.clone();
+        let mut updated = loaded;
+        updated
+            .my_light_colors
+            .insert("page_card".into(), [255, 250, 240]);
+        updated
+            .my_dark_colors
+            .insert("danger".into(), [244, 161, 154]);
+        UiPrefs::save_my_theme_prefs(root.path(), &updated).unwrap();
+
+        stale.show_full_titles = false;
+        stale.save(root.path()).unwrap();
+
+        let reloaded = UiPrefs::load(root.path());
+        assert!(!reloaded.show_full_titles);
+        assert_eq!(reloaded.my_light_colors, updated.my_light_colors);
+        assert_eq!(reloaded.my_dark_colors, updated.my_dark_colors);
+        let saved: serde_json::Value = store_io::read(&file).unwrap();
+        assert_eq!(saved["future_setting"], "kept");
     }
 }

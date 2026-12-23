@@ -47,7 +47,14 @@ fn your_name(s: &State) -> &str {
 #[cfg(test)]
 fn task_counts(s: &State, today: NaiveDate) -> (usize, usize) {
     let t = &s.tasks;
-    let (needs, _) = task_sections(&t.all, your_name(s), &t.teams, t.cutoff, today);
+    let (needs, _) = task_sections(
+        &t.all,
+        your_name(s),
+        &t.teams,
+        &s.people.affiliations,
+        t.cutoff,
+        today,
+    );
     let late = late_tasks(&needs, today).0;
     (needs.len(), late)
 }
@@ -348,10 +355,12 @@ fn task_sections<'a>(
     tasks: &'a [TaskItem],
     owner: &str,
     teams: &Teams,
+    affiliations: &people::Affiliations,
     cutoff: Option<NaiveDate>,
     today: NaiveDate,
 ) -> (Vec<&'a TaskItem>, Vec<&'a TaskItem>) {
-    let (needs, waiting) = home_rows::task_sections(tasks, owner, teams, cutoff, today);
+    let (needs, waiting) =
+        home_rows::task_sections(tasks, owner, teams, affiliations, cutoff, today);
     (
         needs.iter().map(|row| &tasks[row.index]).collect(),
         waiting.iter().map(|row| &tasks[row.index]).collect(),
@@ -573,9 +582,14 @@ fn tasks_card(
             .on_press(open_memory_to_close)
     };
     let projects = s.config.features.projects && s.areas.has_projects_snapshot();
-    let owner = people::key(&s.tasks.teams.owner_name(your_name(s)));
+    let owner = people::key(
+        &s.people
+            .affiliations
+            .owner_name(your_name(s), &s.tasks.teams),
+    );
     let render_task = |task: &TaskItem, waiting| {
-        let show_owner = waiting && !home_rows::owned_by_you(task, &owner, &s.tasks.teams);
+        let show_owner = waiting
+            && !home_rows::owned_by_you(task, &owner, &s.tasks.teams, &s.people.affiliations);
         task_row(task, waiting, show_owner, projects, today, p)
     };
     let (visible, hidden_tasks, hidden_memory) = needs_items(needs, proposals, today);
@@ -911,10 +925,14 @@ fn teams_section(s: &State, today: NaiveDate, future: &HashSet<&str>, p: Palette
                 .iter()
                 .filter(|t| task_in_right_column(s, t, today, future))
                 .filter(|t| {
+                    let owner_resolved = t
+                        .owner
+                        .as_deref()
+                        .map(|name| s.people.affiliations.owner_name(name, &s.tasks.teams));
                     let resolved = s
                         .tasks
                         .teams
-                        .resolve(t.owner.as_deref(), Some(t.team.as_str()));
+                        .resolve(owner_resolved.as_deref(), Some(t.team.as_str()));
                     resolved.eq_ignore_ascii_case(&team.name)
                         || t.team.eq_ignore_ascii_case(&team.name)
                 })
@@ -1084,7 +1102,9 @@ fn home_fingerprints(s: &State) -> (u64, u64, u64, u64, u64) {
             meetings.text(settle.waits_on.as_deref().unwrap_or_default());
         }
     }
+    let affiliations_hash = s.people.affiliations.owner_map_hash();
     let mut tasks = Fnv::new();
+    tasks.value(affiliations_hash);
     for task in &s.tasks.all {
         tasks.text(&task.meeting_id);
         tasks.text(&task.meeting_title);
@@ -1144,6 +1164,7 @@ fn home_fingerprints(s: &State) -> (u64, u64, u64, u64, u64) {
         tasks.value(u64::from(task.manual));
     }
     let mut teams = Fnv::new();
+    teams.value(affiliations_hash);
     for team in &s.tasks.teams.teams {
         teams.text(&team.id);
         teams.text(&team.name);
@@ -1292,7 +1313,7 @@ fn content(
                     s.brief_expanded,
                     today,
                     owner,
-                    s.tasks.teams.owner_name(owner),
+                    s.people.affiliations.owner_name(owner, &s.tasks.teams),
                     (
                         s.config.features.tasks,
                         s.config.features.projects,
@@ -1337,8 +1358,14 @@ fn content(
                     s.brief_expanded,
                     p,
                 );
-                let (needs_rows, waiting_rows) =
-                    home_rows::task_sections(&t.all, owner, &t.teams, t.cutoff, today);
+                let (needs_rows, waiting_rows) = home_rows::task_sections(
+                    &t.all,
+                    owner,
+                    &t.teams,
+                    &s.people.affiliations,
+                    t.cutoff,
+                    today,
+                );
                 let future = s.meetings.iter().filter(|m| m.started > Some(now));
                 let future: HashSet<_> = future.map(|m| m.id.as_str()).collect();
                 let visible_tasks = |rows: &[home_rows::TaskRow]| {
@@ -3093,6 +3120,213 @@ mod tests {
                 .any(|t| t == "First-name todo task")
         );
         assert!(waiting_ambiguous.iter().any(|t| t == "Casey"));
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn kb_alias_updates_needs_you_late_count_teams_and_refreshes_cache() {
+        use rune::{Env, Runtime, text::TextSystem};
+
+        if in_parent("kb_alias_updates_needs_you_late_count_teams_and_refreshes_cache") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut state = State::new();
+        state.config.features.tasks = true;
+        state.config.features.people = true;
+        state.ai_notes.settings = Some(profile("Avery Reed"));
+        state.tasks.teams = serde_json::from_value(serde_json::json!({
+            "teams": [
+                {
+                    "name": "Product",
+                    "members": ["Avery Reed"]
+                },
+                {
+                    "name": "Design",
+                    "members": ["Dana Ortiz"]
+                }
+            ]
+        }))
+        .unwrap();
+        let summary = r#"{"title":"Weekly sync","todo":[
+            {"task":"Alias late task","owner":"Avery R"},
+            {"task":"Dana alias task","owner":"Dana O"},
+            {"task":"Ambiguous alias task","owner":"Avery"}
+        ]}"#;
+        state.meetings = vec![meeting(root.path(), TODAY, summary)];
+        state.tasks.all = build_tasks(
+            &state.meetings,
+            &state.tasks.pipeline,
+            &state.tasks.projects,
+            &state.tasks.overrides,
+            &state.tasks.checked,
+        );
+        state.tasks.all[0].due_date = TODAY.checked_sub_signed(chrono::Duration::days(2));
+        state.tasks.all[1].due_date = Some(TODAY);
+        state.people.affiliations = people::Affiliations::identity(&state.config);
+        state.go_home();
+
+        let mut rt = Runtime::with_text(
+            state,
+            super::super::view,
+            (1300.0, 900.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        settle(&mut rt);
+
+        let section_texts = |rt: &Runtime<State>| {
+            let elements = rt.elements();
+            let needs: Vec<_> = elements
+                .iter()
+                .filter(|e| {
+                    e.path.contains("/home-needs-you/") && !e.path.contains("/home-waiting/")
+                })
+                .filter_map(|e| e.text.clone())
+                .collect();
+            let waiting: Vec<_> = elements
+                .iter()
+                .filter(|e| e.path.contains("/home-waiting/"))
+                .filter_map(|e| e.text.clone())
+                .collect();
+            let teams: Vec<_> = elements
+                .iter()
+                .filter(|e| e.path.contains("/home-teams/"))
+                .filter_map(|e| e.text.clone())
+                .collect();
+            (needs, waiting, teams)
+        };
+
+        let (needs_before, waiting_before, teams_before) = section_texts(&rt);
+        assert_eq!(task_counts(&rt.state, TODAY), (1, 0));
+        assert!(!needs_before.iter().any(|t| t == "Alias late task"));
+        assert!(waiting_before.iter().any(|t| t == "Alias late task"));
+        assert!(needs_before.iter().any(|t| t == "Ambiguous alias task"));
+        assert!(!waiting_before.iter().any(|t| t == "Ambiguous alias task"));
+        assert!(teams_before.is_empty());
+
+        let roster = "\
+| Person | Role | Aliases |
+| --- | --- | --- |
+| Avery Reed | Lead | Avery R / Avery |
+| Avery Patel | Eng | Avery |
+| Dana Ortiz | Design | Dana O |
+";
+        rt.update(|s, _| {
+            s.people.affiliations = people::Affiliations::with_roster(&s.config, roster);
+        });
+        settle(&mut rt);
+
+        let (needs_after, waiting_after, teams_after) = section_texts(&rt);
+        assert_eq!(task_counts(&rt.state, TODAY), (1, 1));
+        assert!(needs_after.iter().any(|t| t == "Alias late task"));
+        assert!(!waiting_after.iter().any(|t| t == "Alias late task"));
+        assert!(!needs_after.iter().any(|t| t == "Ambiguous alias task"));
+        assert!(waiting_after.iter().any(|t| t == "Ambiguous alias task"));
+        assert!(teams_after.iter().any(|t| t == "Design"));
+        assert!(teams_after.iter().any(|t| t == "Dana alias task"));
+        assert_eq!(rt.state.tasks.all[0].owner.as_deref(), Some("Avery R"));
+        assert!(rt.state.tasks.teams.teams[0].aliases.is_empty());
+
+        let ambiguous_roster = "\
+| Person | Role | Aliases |
+| --- | --- | --- |
+| Avery Reed | Lead | Avery R / Avery |
+| Avery Patel | Eng | Avery R / Avery |
+| Dana Ortiz | Design | Dana O |
+";
+        rt.update(|s, _| {
+            s.people.affiliations = people::Affiliations::with_roster(&s.config, ambiguous_roster);
+        });
+        settle(&mut rt);
+
+        let (needs_ambig, waiting_ambig, _) = section_texts(&rt);
+        assert_eq!(task_counts(&rt.state, TODAY), (0, 0));
+        assert!(!needs_ambig.iter().any(|t| t == "Alias late task"));
+        assert!(waiting_ambig.iter().any(|t| t == "Alias late task"));
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn ambiguous_single_word_kb_alias_refreshes_cached_home_cards() {
+        use rune::{Env, Runtime, text::TextSystem};
+
+        if in_parent("ambiguous_single_word_kb_alias_refreshes_cached_home_cards") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut state = State::new();
+        state.config.features.tasks = true;
+        state.config.features.people = true;
+        state.ai_notes.settings = Some(profile("Alex Kim"));
+        state.tasks.teams = serde_json::from_value(serde_json::json!({
+            "teams": [{
+                "name": "Eng",
+                "members": ["Alex Kim"]
+            }]
+        }))
+        .unwrap();
+        let summary = r#"{"title":"Weekly sync","todo":[
+            {"task":"First-name late task","owner":"Alex"}
+        ]}"#;
+        state.meetings = vec![meeting(root.path(), TODAY, summary)];
+        state.tasks.all = build_tasks(
+            &state.meetings,
+            &state.tasks.pipeline,
+            &state.tasks.projects,
+            &state.tasks.overrides,
+            &state.tasks.checked,
+        );
+        state.tasks.all[0].due_date = TODAY.checked_sub_signed(chrono::Duration::days(2));
+        state.people.affiliations = people::Affiliations::identity(&state.config);
+        state.go_home();
+
+        let mut rt = Runtime::with_text(
+            state,
+            super::super::view,
+            (1300.0, 900.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        settle(&mut rt);
+
+        let section_texts = |rt: &Runtime<State>| {
+            let elements = rt.elements();
+            let needs: Vec<_> = elements
+                .iter()
+                .filter(|e| {
+                    e.path.contains("/home-needs-you/") && !e.path.contains("/home-waiting/")
+                })
+                .filter_map(|e| e.text.clone())
+                .collect();
+            let waiting: Vec<_> = elements
+                .iter()
+                .filter(|e| e.path.contains("/home-waiting/"))
+                .filter_map(|e| e.text.clone())
+                .collect();
+            (needs, waiting)
+        };
+
+        let (needs_before, waiting_before) = section_texts(&rt);
+        assert_eq!(task_counts(&rt.state, TODAY), (1, 1));
+        assert!(needs_before.iter().any(|t| t == "First-name late task"));
+        assert!(!waiting_before.iter().any(|t| t == "First-name late task"));
+
+        let roster = "\
+| Person | Role | Aliases |
+| --- | --- | --- |
+| Alex Kim | Eng | Alex |
+| Alex Lee | Ops | Alex |
+";
+        rt.update(|s, _| {
+            s.people.affiliations = people::Affiliations::with_roster(&s.config, roster);
+        });
+        settle(&mut rt);
+
+        let (needs_after, waiting_after) = section_texts(&rt);
+        assert_eq!(task_counts(&rt.state, TODAY), (0, 0));
+        assert!(!needs_after.iter().any(|t| t == "First-name late task"));
+        assert!(waiting_after.iter().any(|t| t == "First-name late task"));
         isolated_process::acknowledge_pass();
     }
 
