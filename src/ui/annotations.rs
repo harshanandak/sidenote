@@ -589,6 +589,7 @@ impl State {
         self.annotations.leave_notebook();
         self.load_notebooks();
         self.annotations.selected = None;
+        self.annotations.review = None;
         self.annotations.images.clear();
         self.load_annotation_options();
         self.refresh_annotations();
@@ -3112,6 +3113,34 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         assert_eq!(rt.scroll_offset_f64("annotations-pane").unwrap().1, 0.0);
+    }
+
+    #[test]
+    fn picture_source_opens_its_step_after_leaving_a_review() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = step_action_state(root.path(), true);
+        let captures = s.annotations.captures.clone();
+        s.annotations.review = Some(Vec::new());
+        s.go_home();
+        s.open_annotation_step(AnnotationRef {
+            capture_id: "synthetic".into(),
+            keyframe_index: 2,
+            mark_number: 0,
+        });
+        assert!(s.annotations.loading);
+        s.apply_annotations(Msg::Scanned {
+            scan: Scan {
+                captures: captures.clone(),
+                errors: Vec::new(),
+            },
+            roots: None,
+            shortcut: None,
+            disabled: false,
+            can_record: true,
+        });
+        assert_eq!(s.annotations.selected.as_ref(), Some(&captures[0].folder));
+        assert_eq!(s.annotations.filmstrip_step, 1);
+        assert!(s.annotations.pending_step.is_none());
     }
 
     #[test]
