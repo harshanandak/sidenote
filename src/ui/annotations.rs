@@ -3876,7 +3876,8 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         assert!(rt.state.annotations.pending_jump.is_none());
-        assert!(rt.scroll_offset_f64("annotations-pane").unwrap().1 < 120.0);
+        let offset = rt.scroll_offset_f64("annotations-pane").unwrap().1;
+        assert!(offset < 120.0, "jumped to {offset}");
 
         rt.update(|s, _| {
             s.annotations.transcript = false;
@@ -3895,7 +3896,8 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         assert!(rt.state.annotations.pending_jump.is_none());
-        assert!(rt.scroll_offset_f64("annotations-pane").unwrap().1 < 120.0);
+        let offset = rt.scroll_offset_f64("annotations-pane").unwrap().1;
+        assert!(offset < 120.0, "jumped to {offset}");
     }
 
     #[test]
