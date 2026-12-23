@@ -155,7 +155,6 @@ fn a_continued_paragraph_can_be_named_on_its_own() {
     }
     let mut rt = page(false);
     name(&mut rt, "line-1", "Them");
-    tap(&mut rt, "speaker-here");
     tap(&mut rt, "speaker-save");
     assert_eq!(speakers(&mut rt), ["Them", "Them", "Them"]);
     assert!(rt.find("line-2/transcript-speaker").is_none());
