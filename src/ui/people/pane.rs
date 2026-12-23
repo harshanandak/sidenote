@@ -528,12 +528,13 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
                 .as_ref()
                 .map(|evidence| confirm_box(s, person, evidence, p)),
         )
-        .children(person.suggestion.as_ref().and_then(|_| {
+        .children(
             s.people
                 .notice
                 .as_deref()
-                .map(|message| error_state("Could not update People", message, None, p))
-        }))
+                .filter(|_| s.people.notice_in_card())
+                .map(|message| error_state("Could not update People", message, None, p)),
+        )
         .child(
             col()
                 .key("person-properties")
