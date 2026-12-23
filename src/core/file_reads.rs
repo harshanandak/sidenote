@@ -167,9 +167,8 @@ pub fn checked_metadata(path: &Path) -> io::Result<fs::Metadata> {
         }
         match fs::symlink_metadata(parent) {
             Ok(m) if crate::platform::linked(&m) => {
-                return Err(io::Error::new(
+                return Err(super::store_io::linked_path_with_kind(
                     io::ErrorKind::PermissionDenied,
-                    "Reparse directory",
                 ));
             }
             Ok(_) => mark_reparse_ok(parent),
