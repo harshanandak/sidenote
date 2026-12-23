@@ -50,6 +50,8 @@ pub struct CompanyUi {
     pub data: Companies,
     pub notice: Option<String>,
     read_error: bool,
+    reading: bool,
+    org_move_due: bool,
     loaded_complete: bool,
     pub(super) org_read_error: bool,
     pending_open: Option<String>,
@@ -93,11 +95,32 @@ impl CompanyUi {
         self.apply_catalog_read(result.ok());
     }
 
+    pub(super) fn begin_catalog_read(&mut self) -> bool {
+        if self.reading {
+            return false;
+        }
+        self.reading = true;
+        self.org_move_due = true;
+        true
+    }
+
+    pub(super) fn finish_catalog_read(&mut self) -> bool {
+        std::mem::take(&mut self.reading)
+    }
+
+    pub(super) fn complete_catalog_read(&mut self) -> bool {
+        if self.read_error {
+            return false;
+        }
+        std::mem::take(&mut self.org_move_due)
+    }
+
     pub(super) fn apply_catalog_read(&mut self, data: Option<Companies>) -> bool {
         let degraded = data.as_ref().is_some_and(|data| data.degraded);
         let migrated = data.as_ref().is_some_and(|data| data.catalog.migrated);
         let failed = data.is_none() || degraded || (self.needs_migration && !migrated);
-        let mut changed = self.read_error != failed;
+        let mut changed = self.reading || self.read_error != failed;
+        self.reading = false;
         self.read_error = failed;
         if let Some(data) = data {
             if !degraded {
@@ -463,15 +486,21 @@ impl State {
         self.show_company(id);
     }
     fn retry_company_read(&mut self) {
-        if self.companies.org_read_error {
-            self.request_refresh();
+        let Some(handle) = &self.scan_tx else {
+            return;
+        };
+        if !self.companies.begin_catalog_read() {
+            return;
         }
-        self.companies.reload(&self.store.root);
-        if !self.companies.read_error {
-            self.reload_orgs();
-        }
+        handle.request_company_read(self.refresh_options(), self.companies.needs_migration);
+    }
+
+    pub(super) fn finish_company_read(&mut self) {
         self.companies.migrating = false;
         self.migrate_orgs();
+    }
+
+    pub(super) fn reconcile_open_company(&mut self) {
         if self.companies.open
             && let Some(id) = &self.companies.selected
             && !self.orgs.orgs.contains_key(&self.orgs.resolve_org_id(id).0)
@@ -1217,13 +1246,18 @@ fn task_group(
 }
 pub(super) fn company_notice(s: &State, p: Palette) -> Option<El> {
     if s.companies.read_error || s.companies.org_read_error {
+        let reading = s.companies.reading;
         Some(
             error_state(
                 "Could not read companies",
-                "Your saved files are kept.",
+                if reading {
+                    "Reading companies..."
+                } else {
+                    "Your saved files are kept."
+                },
                 Some(
                     button("Retry", "company-read-retry", p)
-                        .button_disabled(s.edit_busy)
+                        .button_disabled(s.edit_busy || reading)
                         .on_press(State::retry_company_read),
                 ),
                 p,
@@ -1321,10 +1355,14 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             } else {
                 error_state(
                     "Companies are not ready",
-                    "Your saved files are kept.",
+                    if s.companies.reading {
+                        "Reading companies..."
+                    } else {
+                        "Your saved files are kept."
+                    },
                     Some(
                         button("Retry", "company-read-retry", p)
-                            .button_disabled(s.edit_busy || read_failed)
+                            .button_disabled(s.edit_busy || read_failed || s.companies.reading)
                             .on_press(State::retry_company_read),
                     ),
                     p,
@@ -1743,6 +1781,7 @@ mod tests {
         state.sidebar_open.set(false);
         state.store.root = root.into();
         state.companies = CompanyUi::default();
+        state.scan_tx = Some(refresh::observing_handle().0);
         state.open_company(None);
         let mut rt = Runtime::with_text(
             state,
@@ -1780,6 +1819,21 @@ mod tests {
                 let event = s.events_rx.recv_timeout(Duration::from_secs(5)).unwrap();
                 s.apply_event(event);
             }
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    fn company_read_requests(rt: &Runtime<State>) -> u64 {
+        rt.state.scan_tx.as_ref().unwrap().company_read_requests()
+    }
+
+    fn press_retry_key(rt: &mut Runtime<State>) {
+        rt.update(|_, tx| tx.focus("company-read-retry", true));
+        rt.frame(0.0);
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::default(),
         });
         rt.settle_all();
         rt.frame(0.0);
@@ -1918,20 +1972,29 @@ mod tests {
         s.orgs = std::sync::Arc::new(orgs);
     }
 
-    fn refresh_catalog(rt: &mut Runtime<State>, companies: Option<Companies>) {
+    fn refresh_catalog_at(rt: &mut Runtime<State>, companies: Option<Companies>, stale: bool) {
         rt.update(|s, _| {
             let _pin = pin_mutation_generation();
+            let generation = mutation_generation();
             let options = s.refresh_options();
             let mut data = refresh::Data::read(options);
             data.companies = companies;
             s.apply_event(Event::Refreshed(refresh::Result {
-                generation: mutation_generation(),
+                generation: if stale {
+                    generation.wrapping_sub(1)
+                } else {
+                    generation
+                },
                 options,
                 data: Some(Box::new(data)),
             }));
         });
         rt.settle_all();
         rt.frame(0.0);
+    }
+
+    fn refresh_catalog(rt: &mut Runtime<State>, companies: Option<Companies>) {
+        refresh_catalog_at(rt, companies, false);
     }
 
     #[test]
@@ -1957,8 +2020,109 @@ mod tests {
 
         refresh_catalog(&mut rt, None);
         tap(&mut rt, "company-read-retry");
+        assert!(shows(&rt, "Reading companies..."));
+        assert!(shows(&rt, "Could not read companies"));
+
+        refresh_catalog(&mut rt, Some(Companies::default()));
+        assert!(!shows(&rt, "Reading companies..."));
         assert!(!shows(&rt, "Could not read companies"));
         assert!(!save_disabled(&rt));
+    }
+
+    #[test]
+    fn retry_press_requests_the_worker_without_reading_the_disk() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = root.path().join("state");
+        fs::write(&catalog, "Blocked catalog path").unwrap();
+        let mut rt = directory(&catalog);
+        assert!(shows(&rt, "Could not read companies"));
+
+        let scope = core::file_reads::Scope::begin();
+        tap(&mut rt, "company-read-retry");
+        let stats = scope.stats();
+        assert_eq!((stats.reads, stats.entries, stats.skipped), (0, 0, 0));
+        drop(scope);
+        assert_eq!(company_read_requests(&rt), 1);
+        assert!(shows(&rt, "Reading companies..."));
+    }
+
+    #[test]
+    fn a_second_retry_press_merges_into_the_running_read() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = root.path().join("state");
+        fs::write(&catalog, "Blocked catalog path").unwrap();
+        let mut rt = directory(&catalog);
+
+        tap(&mut rt, "company-read-retry");
+        rt.update(|s, _| s.retry_company_read());
+        assert_eq!(company_read_requests(&rt), 1);
+        assert!(shows(&rt, "Reading companies..."));
+    }
+
+    #[test]
+    fn a_background_refresh_finishing_during_retry_applies_and_ends_reading() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = root.path().join("state");
+        fs::write(&catalog, "Blocked catalog path").unwrap();
+        let mut rt = directory(&catalog);
+        tap(&mut rt, "company-read-retry");
+        assert!(shows(&rt, "Reading companies..."));
+
+        fs::remove_file(&catalog).unwrap();
+        fs::create_dir(&catalog).unwrap();
+        Companies::save_company(
+            &catalog,
+            Company {
+                name: "Cedar".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let companies = Companies::load(&catalog).unwrap();
+        refresh_catalog(&mut rt, Some(companies));
+        drain(&mut rt);
+        assert!(!shows(&rt, "Reading companies..."));
+        assert!(!shows(&rt, "Could not read companies"));
+        assert!(shows(&rt, "Cedar"));
+    }
+
+    #[test]
+    fn a_failed_read_ends_reading_and_brings_back_retry() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = root.path().join("state");
+        fs::write(&catalog, "Blocked catalog path").unwrap();
+        let mut rt = directory(&catalog);
+        tap(&mut rt, "company-read-retry");
+        assert!(shows(&rt, "Reading companies..."));
+
+        refresh_catalog(&mut rt, None);
+        assert!(!shows(&rt, "Reading companies..."));
+        assert!(shows(&rt, "Could not read companies"));
+        assert!(rt.find("company-read-retry").is_some());
+    }
+
+    #[test]
+    fn a_stale_read_dropped_as_outdated_still_ends_reading() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = root.path().join("state");
+        fs::write(&catalog, "Blocked catalog path").unwrap();
+        let mut rt = directory(&catalog);
+        tap(&mut rt, "company-read-retry");
+        assert!(shows(&rt, "Reading companies..."));
+
+        rt.update(|s, _| {
+            let options = s.refresh_options();
+            let data = refresh::Data::read(options);
+            s.apply_event(Event::Refreshed(refresh::Result {
+                generation: mutation_generation().wrapping_sub(1),
+                options,
+                data: Some(Box::new(data)),
+            }));
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(!shows(&rt, "Reading companies..."));
+        assert!(shows(&rt, "Could not read companies"));
     }
 
     #[test]
@@ -1968,6 +2132,8 @@ mod tests {
         fs::write(&state_root, "Blocked catalog path").unwrap();
         let mut rt = directory(&state_root);
         assert!(shows(&rt, "Could not read companies"));
+        tap(&mut rt, "company-read-retry");
+        assert!(shows(&rt, "Reading companies..."));
         rt.update(|s, _| {
             s.apply_event(Event::Edited(edit_worker::Completion::Company(Ok(
                 Box::default(),
@@ -1975,6 +2141,7 @@ mod tests {
         });
         rt.settle_all();
         rt.frame(0.0);
+        assert!(!shows(&rt, "Reading companies..."));
         assert!(rt.find("company-read-retry").is_none());
         assert!(shows(&rt, "No companies yet"));
     }
@@ -1999,11 +2166,63 @@ mod tests {
         let people = r#"{"people":[{"name":"Tamsin Vale","company":"Cedar"}]}"#;
         fs::write(&legacy, people).unwrap();
         tap(&mut rt, "company-read-retry");
+        assert!(shows(&rt, "Reading companies..."));
+        let data = Companies::migrate(root.path()).unwrap();
+        assert!(data.catalog.migrated);
+        refresh_catalog(&mut rt, Some(data));
         drain(&mut rt);
         assert!(rt.find("company-read-retry").is_none());
         assert!(!shows(&rt, "Could not read companies"));
         assert!(!rt.state.company_edit_blocked());
         assert!(shows(&rt, "Cedar"));
+    }
+
+    fn retry_org_move_after_an_interrupted_read(stale: bool) {
+        let root = tempfile::tempdir().unwrap();
+        let legacy = root.path().join("people.json");
+        fs::write(&legacy, "{").unwrap();
+        let mut rt = directory(root.path());
+        rt.update(|s, _| {
+            s.companies = CompanyUi::load(root.path());
+            s.companies.open = true;
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(shows(&rt, "Could not read companies"));
+
+        let people = r#"{"people":[{"name":"Tamsin Vale","company":"Cedar"}]}"#;
+        fs::write(&legacy, people).unwrap();
+        tap(&mut rt, "company-read-retry");
+        assert!(shows(&rt, "Reading companies..."));
+        assert_eq!(company_read_requests(&rt), 1);
+
+        if stale {
+            refresh_catalog_at(&mut rt, Some(Companies::default()), true);
+        } else {
+            refresh_catalog(&mut rt, None);
+        }
+        assert!(!shows(&rt, "Reading companies..."));
+        assert!(shows(&rt, "Could not read companies"));
+
+        let data = Companies::migrate(root.path()).unwrap();
+        assert!(data.catalog.migrated);
+        refresh_catalog(&mut rt, Some(data));
+        drain(&mut rt);
+        assert_eq!(company_read_requests(&rt), 1);
+        assert!(shows(&rt, "Cedar"));
+        assert!(!shows(&rt, "Companies are not ready"));
+        assert!(!shows(&rt, "Could not read companies"));
+        assert!(rt.find("company-read-retry").is_none());
+    }
+
+    #[test]
+    fn retry_org_move_survives_a_dropped_older_read() {
+        retry_org_move_after_an_interrupted_read(true);
+    }
+
+    #[test]
+    fn retry_org_move_survives_a_failed_first_read() {
+        retry_org_move_after_an_interrupted_read(false);
     }
 
     #[test]
@@ -2180,12 +2399,17 @@ mod tests {
         assert!(!shows(&rt, "No companies yet"));
         assert!(shows(&rt, "Could not read companies"));
         tap(&mut rt, "company-read-retry");
+        assert!(shows(&rt, "Reading companies..."));
+        refresh_catalog(&mut rt, None);
         assert!(shows(&rt, "Could not read companies"));
         assert!(!shows(&rt, "No companies yet"));
 
         fs::remove_file(&catalog).unwrap();
         fs::rename(&saved, &catalog).unwrap();
         tap(&mut rt, "company-read-retry");
+        assert!(shows(&rt, "Reading companies..."));
+        let companies = Companies::load(&catalog).unwrap();
+        refresh_catalog(&mut rt, Some(companies));
         drain(&mut rt);
         assert!(rt.find("company-read-retry").is_none());
         assert!(!shows(&rt, "Could not read companies"));
@@ -2288,8 +2512,14 @@ mod tests {
             s.companies.selected = Some("gone".into());
         });
         store.merge_orgs("gone", "keep").unwrap();
+        rt.update(|s, _| s.retry_company_read());
+        let companies = Companies::load(root.path()).unwrap();
+        refresh_catalog(&mut rt, Some(companies));
         rt.update(|s, _| {
-            s.retry_company_read();
+            let options = s.refresh_options();
+            with_current_hub_result(s, root.path(), options, |s, result| {
+                assert!(s.apply_hub_result(result));
+            });
             assert_eq!(s.companies.selected.as_deref(), Some("keep"));
             assert_eq!(s.ask_key(), core::company_ask_key("keep"));
             s.companies.merging = true;
@@ -3445,14 +3675,10 @@ mod tests {
         );
 
         fs::copy(&backup, &journal).unwrap();
-        rt.update(|_, tx| tx.focus("company-read-retry", true));
-        rt.frame(0.0);
-        rt.key(rune::KeyEvent {
-            key: rune::Key::Enter,
-            mods: rune::Mods::default(),
-        });
-        rt.settle_all();
-        rt.frame(0.0);
+        press_retry_key(&mut rt);
+        assert!(shows(&rt, "Reading companies..."));
+        let recovered = Companies::load(root.path()).unwrap();
+        refresh_catalog(&mut rt, Some(recovered));
         drain(&mut rt);
         assert!(!rt.state.companies.read_error);
         assert!(rt.find("company-read-retry").is_none());
@@ -3481,15 +3707,17 @@ mod tests {
         assert!(!shows(&rt, "No companies yet"));
         assert!(rt.find("company-read-retry").is_some());
 
+        press_retry_key(&mut rt);
+        assert!(shows(&rt, "Reading companies..."));
+        refresh_catalog(&mut rt, None);
+        assert!(shows(&rt, "Could not read companies"));
+        assert!(!shows(&rt, "No companies yet"));
+
         fs::copy(&backup, &journal).unwrap();
-        rt.update(|_, tx| tx.focus("company-read-retry", true));
-        rt.frame(0.0);
-        rt.key(rune::KeyEvent {
-            key: rune::Key::Enter,
-            mods: rune::Mods::default(),
-        });
-        rt.settle_all();
-        rt.frame(0.0);
+        press_retry_key(&mut rt);
+        assert!(shows(&rt, "Reading companies..."));
+        let recovered = Companies::load(root.path()).unwrap();
+        refresh_catalog(&mut rt, Some(recovered));
         drain(&mut rt);
         assert!(!rt.state.companies.read_error);
         assert!(rt.find("company-read-retry").is_none());
@@ -3558,14 +3786,10 @@ mod tests {
         );
 
         fs::copy(&backup, &journal).unwrap();
-        rt.update(|_, tx| tx.focus("company-read-retry", true));
-        rt.frame(0.0);
-        rt.key(rune::KeyEvent {
-            key: rune::Key::Enter,
-            mods: rune::Mods::default(),
-        });
-        rt.settle_all();
-        rt.frame(0.0);
+        press_retry_key(&mut rt);
+        assert!(shows(&rt, "Reading companies..."));
+        let recovered = Companies::migrate(root.path()).unwrap();
+        refresh_catalog(&mut rt, Some(recovered));
         drain(&mut rt);
         assert!(!rt.state.companies.read_error);
         assert!(rt.state.companies.loaded_complete);

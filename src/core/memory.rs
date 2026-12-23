@@ -67,12 +67,15 @@ const ANNOTATION: &str = "sidenote:annotation:";
 
 impl AnnotationRef {
     fn encode(&self) -> String {
-        format!(
-            "{ANNOTATION}v1:{}:{}:{}",
-            hex::encode(&self.capture_id),
-            self.keyframe_index,
-            self.mark_number,
-        )
+        let id = hex::encode(&self.capture_id);
+        if self.mark_number == 0 {
+            format!("{ANNOTATION}v2:{id}:{}", self.keyframe_index)
+        } else {
+            format!(
+                "{ANNOTATION}v1:{id}:{}:{}",
+                self.keyframe_index, self.mark_number,
+            )
+        }
     }
 }
 
@@ -99,6 +102,30 @@ impl MemorySource {
         })
     }
 
+    pub fn from_annotation_frame(
+        capture: &super::annotations::Capture,
+        keyframe_index: u64,
+    ) -> Option<Self> {
+        if !super::annotations::valid_capture_id(&capture.data.id)
+            || !capture
+                .data
+                .keyframes
+                .iter()
+                .any(|frame| frame.index == keyframe_index)
+        {
+            return None;
+        }
+        let reference = AnnotationRef {
+            capture_id: capture.data.id.clone(),
+            keyframe_index,
+            mark_number: 0,
+        };
+        Some(Self::Kb {
+            path: reference.encode(),
+            revision: None,
+        })
+    }
+
     pub(super) fn is_annotation(&self) -> bool {
         matches!(self, Self::Kb { path, .. } if path.starts_with(ANNOTATION))
     }
@@ -112,9 +139,20 @@ impl MemorySource {
         else {
             return None;
         };
-        let body = path.strip_prefix(ANNOTATION)?.strip_prefix("v1:")?;
-        let (id, rest) = body.split_once(':')?;
-        let (frame, mark) = rest.split_once(':')?;
+        let body = path.strip_prefix(ANNOTATION)?;
+        let (version, body) = body.split_once(':')?;
+        let (id, frame, mark) = match version {
+            "v1" => {
+                let (id, rest) = body.split_once(':')?;
+                let (frame, mark) = rest.split_once(':')?;
+                (id, frame, mark)
+            }
+            "v2" => {
+                let (id, frame) = body.split_once(':')?;
+                (id, frame, "0")
+            }
+            _ => return None,
+        };
         if id.len() > 128 * 4 * 2 || frame.len() > 20 || mark.len() > 20 {
             return None;
         }
@@ -123,7 +161,7 @@ impl MemorySource {
             keyframe_index: frame.parse().ok()?,
             mark_number: mark.parse().ok()?,
         };
-        (reference.mark_number != 0
+        ((version == "v2") == (reference.mark_number == 0)
             && super::annotations::valid_capture_id(&reference.capture_id)
             && reference.encode() == *path)
             .then_some(reference)
