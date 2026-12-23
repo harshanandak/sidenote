@@ -88,7 +88,9 @@ fn assert_paused_and_resumable(state: &State) {
 
 #[test]
 fn pausing_from_another_page_leaves_the_meeting_paused_not_ended() {
-    if isolated_api_test("pausing_from_another_page_leaves_the_meeting_paused_not_ended") {
+    if isolated_api_test(
+        "pause_navigation::pausing_from_another_page_leaves_the_meeting_paused_not_ended",
+    ) {
         return;
     }
     let (api, mut state) = recording_elsewhere();
@@ -99,7 +101,9 @@ fn pausing_from_another_page_leaves_the_meeting_paused_not_ended() {
 
 #[test]
 fn a_paused_meeting_stays_paused_across_navigation_and_resumes() {
-    if isolated_api_test("a_paused_meeting_stays_paused_across_navigation_and_resumes") {
+    if isolated_api_test(
+        "pause_navigation::a_paused_meeting_stays_paused_across_navigation_and_resumes",
+    ) {
         return;
     }
     let (_api, mut state) = recording_elsewhere();
@@ -108,7 +112,9 @@ fn a_paused_meeting_stays_paused_across_navigation_and_resumes() {
     go_elsewhere(&mut state);
     come_back(&mut state);
     assert_paused_and_resumable(&state);
+    sidenote::recorder::set_native_ready_for_tests(Some(true));
     state.meeting_resume_for(Some(PART));
+    sidenote::recorder::set_native_ready_for_tests(None);
     assert_eq!(state.hex.error, None);
     let resumed = saved();
     assert_ne!(resumed.phase, meeting_parts::Phase::Ended);
@@ -117,31 +123,41 @@ fn a_paused_meeting_stays_paused_across_navigation_and_resumes() {
 
 #[test]
 fn generate_notes_is_what_ends_a_paused_meeting() {
-    if isolated_api_test("generate_notes_is_what_ends_a_paused_meeting") {
+    if isolated_api_test("pause_navigation::generate_notes_is_what_ends_a_paused_meeting") {
         return;
     }
     let (_api, mut state) = recording_elsewhere();
     pause_from_here(&mut state);
     go_elsewhere(&mut state);
     assert_paused_and_resumable(&state);
+    let notes_work = state.capture_live_work();
     state.meeting_generate_for(PART);
     assert!(state.pending_notes_submissions.contains_key(PART));
     assert_eq!(saved().phase, meeting_parts::Phase::Ended);
+    let _submission = notes_work.try_recv().expect("notes submission");
 }
 
 #[cfg(windows)]
 #[test]
 fn new_meeting_generates_the_paused_meetings_notes_then_starts() {
-    if isolated_api_test("new_meeting_generates_the_paused_meetings_notes_then_starts") {
+    if isolated_api_test(
+        "pause_navigation::new_meeting_generates_the_paused_meetings_notes_then_starts",
+    ) {
         return;
     }
     let (_api, mut state) = recording_elsewhere();
     pause_from_here(&mut state);
     let fake = Fixture::use_fake_native(&mut state);
     assert_eq!(crate::ui::nav::start_meeting_block(&state), None);
+    let notes_work = state.capture_live_work();
     state.new_meeting();
     assert!(state.pending_notes_submissions.contains_key(PART));
     assert_eq!(saved().phase, meeting_parts::Phase::Ended);
+    let _submission = notes_work.try_recv().expect("notes submission");
+    let started_by = Instant::now() + Duration::from_secs(5);
+    while fake.starts() == 0 && Instant::now() < started_by {
+        let _ = state.events_rx.recv_timeout(Duration::from_millis(100));
+    }
     assert_eq!(fake.starts(), 1, "{:?}", state.hex.error);
     let live = state.live.as_ref().unwrap();
     assert_ne!(live.session.as_ref().unwrap().id, PART);
@@ -153,7 +169,9 @@ fn new_meeting_generates_the_paused_meetings_notes_then_starts() {
 #[cfg(windows)]
 #[test]
 fn native_recorder_keeps_its_meeting_when_another_meeting_is_selected() {
-    if isolated_api_test("native_recorder_keeps_its_meeting_when_another_meeting_is_selected") {
+    if isolated_api_test(
+        "pause_navigation::native_recorder_keeps_its_meeting_when_another_meeting_is_selected",
+    ) {
         return;
     }
     let (_api, mut state, _) = Fixture::start_idle();
