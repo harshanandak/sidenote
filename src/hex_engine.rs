@@ -1451,7 +1451,26 @@ impl HexEngine {
         };
         let send_stop = |command: Value| {
             request(command).map_err(|error| match error {
-                HexError::Unsupported(_) => refused("stop-unconfirmed"),
+                HexError::Unsupported(detail) => {
+                    use CompatibilityReason::*;
+                    match detail.reason {
+                        ResponseVersion | StopResponseVersion | Http404 => {
+                            refused("stop-unconfirmed")
+                        }
+                        ServerUnsupported
+                        | ServerUnknownCommand
+                        | ServerVersionMismatch
+                        | MeetingsSetupUnavailable
+                        | CommandUnavailable
+                        | CliMissing
+                        | FeatureInventory
+                        | RecordStartCapability
+                        | RecordStopCapability
+                        | MeetingsCapabilityFalse
+                        | AudioRetentionUnavailable
+                        | NotesRequestUnavailable => HexError::Unsupported(detail),
+                    }
+                }
                 other => other,
             })
         };

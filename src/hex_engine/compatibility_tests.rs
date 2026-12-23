@@ -289,6 +289,14 @@ fn stop_and_error_envelopes_preserve_recovery_and_protocol_gate() {
         json!({"version": 6, "status": "done"}),
         json!({"version": 6, "status": "done", "changed": "true"}),
     ];
+    let v6_stop_refusals = [
+        ("unsupported", CompatibilityReason::ServerUnsupported),
+        ("unknown-command", CompatibilityReason::ServerUnknownCommand),
+        (
+            "version-mismatch",
+            CompatibilityReason::ServerVersionMismatch,
+        ),
+    ];
     let mut planned = vec![
         unreviewed_not_running.clone(),
         unreviewed_not_running.clone(),
@@ -296,6 +304,9 @@ fn stop_and_error_envelopes_preserve_recovery_and_protocol_gate() {
     for reply in &ambiguous_stop_replies {
         planned.push(reply.clone());
         planned.push(idle_status.clone());
+    }
+    for (code, _) in &v6_stop_refusals {
+        planned.push(json!({"version": 6, "status": "error", "code": code}));
     }
     planned.push(unreviewed_not_running);
 
@@ -380,6 +391,14 @@ fn stop_and_error_envelopes_preserve_recovery_and_protocol_gate() {
         assert_eq!(recovered.meeting_state, "idle");
     }
 
+    for (code, expected_reason) in &v6_stop_refusals {
+        let (_, result) = engine.record_stop("100-1", &scoped_caps);
+        let Err(HexError::Unsupported(detail)) = result else {
+            panic!("version 6 refusal {code} must stay Unsupported: {result:?}");
+        };
+        assert_eq!(detail.reason, *expected_reason);
+    }
+
     let legacy_caps = Capabilities::from([(Feature::RecordStop, Support::Supported)]);
     let (_, preflight_err) = engine.record_stop("100-1", &legacy_caps);
     assert!(matches!(
@@ -394,6 +413,9 @@ fn stop_and_error_envelopes_preserve_recovery_and_protocol_gate() {
     let mut expected = vec!["status", "status"];
     for _ in &ambiguous_stop_replies {
         expected.extend(["meeting-stop", "status"]);
+    }
+    for _ in &v6_stop_refusals {
+        expected.push("meeting-stop");
     }
     expected.push("status");
     assert_eq!(commands, expected);
