@@ -776,3 +776,9 @@ Solar Linear icons by 480 Design and Damir Tuarshe use CC BY 4.0. The shape data
 comes from [Iconify’s pinned Solar snapshot](https://github.com/iconify/icon-sets/blob/d1fdcf54272b299075b4fbf21851147e8c3846f9/json/solar.json).
 Sidenote normalizes the shape attributes and adds two stroke widths.
 See [the Solar notice](assets/licenses/solar-LICENSE.txt) for attribution and licence terms.
+
+Claude and OpenAI provider logo paths come from `@lobehub/icons-static-svg` 1.73.0
+(`icons/claude.svg` and `icons/openai.svg`, MIT License for the icon collection).
+Sidenote embeds the path data verbatim with a uniform 20/24 inset transform and
+`currentColor` fill. See [the LobeHub icons notice](assets/licenses/lobehub-icons-LICENSE.txt).
+The Claude and OpenAI marks remain trademarks of Anthropic PBC and OpenAI.

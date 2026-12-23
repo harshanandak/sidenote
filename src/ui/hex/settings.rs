@@ -3405,7 +3405,7 @@ fn named_folder(s: &State, k: &Kit, p: Palette) -> El {
     }
     out
 }
-/// The recorder's page note as a notice. Its action opens the Recording tab, so that tab shows none.
+/// The recorder's page note as a notice. Fix opens the Engine tab, which holds the speech model download, so that tab shows no action.
 fn recorder_notice(s: &State, tab: usize, text: &str, p: Palette) -> El {
     use super::{RecorderAction, RecorderState};
     use crate::ui::kit::notice::{NoticeVariant, notice};
@@ -3416,7 +3416,7 @@ fn recorder_notice(s: &State, tab: usize, text: &str, p: Palette) -> El {
     let turn_on = recorder == RecorderState::NeedsAttention(RecorderAction::TurnOn);
     let action = recorder
         .action_label()
-        .filter(|_| tab != 3 || turn_on)
+        .filter(|_| turn_on || tab != 0)
         .map(|label| {
             crate::ui::widgets::action(label, p)
                 .key("meetings-recorder-notice-action")
@@ -3424,7 +3424,7 @@ fn recorder_notice(s: &State, tab: usize, text: &str, p: Palette) -> El {
                     if turn_on {
                         s.enable_hex_meetings();
                     }
-                    navigate(s, Page::Hex, 3);
+                    navigate(s, Page::Hex, if turn_on { 3 } else { 0 });
                 })
         });
     let variant = match recorder {
@@ -5084,12 +5084,12 @@ pub(in crate::ui) mod tests {
     }
 
     #[test]
-    fn the_recorder_notice_opens_the_recording_tab_and_offers_no_action_there() {
+    fn the_recorder_notice_opens_the_engine_tab_and_offers_no_action_there() {
         crate::test_paths::isolate();
         let mut s = State::new();
         super::super::notes_stop_tests::set_listener_ready(&mut s, true);
         s.open_hex();
-        navigate(&mut s, Page::Hex, 0);
+        navigate(&mut s, Page::Hex, 3);
         s.hex.settings_status_pending = false;
         let recorder = super::super::recorder_state(&s);
         let mut rt = settings_runtime(s, (1320.0, 900.0));
@@ -5102,9 +5102,10 @@ pub(in crate::ui) mod tests {
             rt.update(|s, _| s.hex.settings_status_pending = false);
             rt.settle_all();
             rt.frame(0.0);
-            assert_eq!(active(&rt.state), (Page::Hex, 3));
+            assert_eq!(active(&rt.state), (Page::Hex, 0));
             assert!(rt.find("meetings-recorder-notice").is_some());
             assert!(rt.find("meetings-recorder-notice-action").is_none());
+            assert!(rt.find("recorder-native-note").is_some());
         }
     }
 
