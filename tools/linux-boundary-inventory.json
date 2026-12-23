@@ -201,7 +201,7 @@
 
   "src/core/meeting_parts_left_out_tests.rs": "b2956c9c6c36de44cf1c67c30e6b10c2d13c2d4a1b295f8991581bec600318bd",
 
-  "src/core/meeting_parts_tests.rs": "fd3cb2367a911bbb970b8d0f43db6b287b6b8fd3f6d9606091b5d72e646cf5dc",
+  "src/core/meeting_parts_tests.rs": "0a911747e53a3936c8b207fc6c6387e0d26fbaa7d76db4e89edc0ed0f716a956",
 
   "src/core/meeting_router/batches.rs": "a2a6fcc5e17ae3c4feeceb525ae8a38f1bf6291058d9ba7a6cfa990fb3bcf576",
 
@@ -453,7 +453,7 @@
 
   "src/core/tls12.rs": "e74799a8719a6f4ed8c5384c5af365c07e6dcfebed052a9721c49b6c9c69d6fc",
 
-  "src/core/ui_prefs.rs": "137723107793581459946225fed89ec813fa231da2fde859c12368b648fc2d4d",
+  "src/core/ui_prefs.rs": "7cbee278a43746a8c3a7e3e4d8274f00b0ef1b4427fa08eb2f19988f7fd1f789",
 
   "src/core/workspace_trust.rs": "6381f180da3bd419ddc93d5fe539f8537b205850b39fd426e9ce403cfe2f4def",
 

@@ -1062,9 +1062,7 @@ impl State {
                 self.hex.settings_status_pending = false;
                 self.hex.settings_status_at = Some(Instant::now());
                 self.hex_observed_event(result);
-                if matches!(self.hex.status, Some(Ok(_)))
-                    && self.more_menu.as_deref() == Some(super::list::TITLE_MENU)
-                {
+                if self.should_follow_up_annotation_probe() {
                     self.probe_annotation_recording();
                 }
             }
@@ -1760,6 +1758,10 @@ impl State {
         if command.retired {
             // An idle response sampled before the old command ended cannot admit a retry.
             self.hex.start_recheck_after = Some(Instant::now());
+            if self.hex.error == Some(START_CONFIRMATION_MISSING) && self.hex.retry_start.is_none()
+            {
+                self.hex.error = None;
+            }
         } else {
             self.hex.record_busy = false;
         }
@@ -1850,6 +1852,17 @@ impl State {
             .start_command
             .as_ref()
             .is_some_and(|command| meeting.is_none_or(|id| command.meeting.as_deref() == Some(id)))
+    }
+
+    pub(in crate::ui) fn hex_start_refused(&mut self) -> bool {
+        if !self.hex_start_unresolved(None) {
+            return false;
+        }
+        self.hex
+            .connection
+            .log_blocked(Some(START_CONFIRMATION_MISSING));
+        self.hex.error = Some(START_CONFIRMATION_MISSING);
+        true
     }
 
     fn hex_queue_record_command(

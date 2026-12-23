@@ -1,11 +1,10 @@
 use super::{El, Palette, RecordingStatus, State, roles};
-use crate::ui::widgets::{ASK_HEIGHT, ButtonRole, button};
+use crate::ui::widgets::{ButtonRole, button};
 use rune::{Icon, el, icon, text};
 
 const HEIGHT: f32 = crate::ui::kit::tokens::Size::LIVE_PILL;
-/// Height of the recording capsule: the Ask bar's height, so the capsule
-/// and the bar share one baseline and one top edge.
-pub(super) const CAPSULE_HEIGHT: f32 = ASK_HEIGHT;
+/// Height of the recording capsule inside the Ask bar.
+pub(super) const CAPSULE_HEIGHT: f32 = HEIGHT;
 pub(super) const MARK_SIZE: f32 = 22.0;
 const GLYPH_SIZE: f32 = 14.0;
 const GLYPH_OFFSET: f32 = (MARK_SIZE - GLYPH_SIZE) / 2.0;
@@ -427,9 +426,8 @@ pub(super) fn start_logo(p: Palette) -> El {
 
 /// A capsule containing only its logo control.
 pub(super) fn logo_only(logo: El, p: Palette) -> El {
-    crate::ui::kit::live_pill::live_capsule([logo], p)
+    crate::ui::kit::live_pill::live_pill([logo], p)
         .key("recording-logo-pill")
-        .box_shadow(crate::ui::kit::tokens::Elevation::edge_fade(p.bg))
         .transition(rune::Transition::none())
 }
 
@@ -493,11 +491,10 @@ pub(super) fn view(
         TimeTap::KeepFocus => time.on_press(|_: &mut State| {}),
         TimeTap::PassThrough => time,
     };
-    crate::ui::kit::live_pill::live_capsule([logo, time], p)
+    crate::ui::kit::live_pill::live_pill([logo, time], p)
         .key("recording-logo-pill")
         .w(width)
         .gap(TIMER_START - HEIGHT)
-        .box_shadow(crate::ui::kit::tokens::Elevation::edge_fade(p.bg))
         .transition(rune::Transition::none())
 }
 

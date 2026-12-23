@@ -63,6 +63,7 @@ impl Size {
     pub const CONTROL: f32 = 28.0;
     pub const NAV: f32 = 30.0;
     pub const ROW: f32 = 36.0;
+    pub const TO_CLOSE_ROW: f32 = 34.0;
     pub const ROW_TALL: f32 = 48.0;
     pub const SETTINGS_ROW: f32 = 44.0;
     pub const ASK: f32 = 48.0;
@@ -272,6 +273,7 @@ mod tests {
                 Size::CONTROL,
                 Size::NAV,
                 Size::ROW,
+                Size::TO_CLOSE_ROW,
                 Size::ROW_TALL,
                 Size::SETTINGS_ROW,
                 Size::ASK,
@@ -281,7 +283,7 @@ mod tests {
                 Size::PAGE_GUTTER,
             ),
             (
-                28.0, 30.0, 36.0, 48.0, 44.0, 48.0, 32.0, 204.0, 1040.0, 32.0
+                28.0, 30.0, 36.0, 34.0, 48.0, 44.0, 48.0, 32.0, 204.0, 1040.0, 32.0
             )
         );
         assert_eq!(
