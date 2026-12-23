@@ -18,10 +18,13 @@ pub(super) struct PeopleUi {
     pub(super) error: Option<String>,
 }
 
-fn save_config(s: &mut State, mutate: impl FnOnce(&mut Config)) -> Result<(), String> {
+fn save_config(
+    s: &mut State,
+    mutate: impl FnOnce(&mut Config) -> Result<(), String>,
+) -> Result<(), String> {
     let mut config = Config::load_in(&s.store.root)
         .map_err(|_| "Could not load settings. Try again.".to_owned())?;
-    mutate(&mut config);
+    mutate(&mut config)?;
     config
         .save(&s.store.root)
         .map_err(|_| "Could not save People settings. Try again.".to_owned())?;
@@ -32,44 +35,31 @@ fn save_config(s: &mut State, mutate: impl FnOnce(&mut Config)) -> Result<(), St
 
 pub(super) fn add_domain(s: &mut State) {
     let raw = s.hex.shell.people.domain_input.text.clone();
-    let mut next = s.config.team_domains.clone();
-    match core::people::add_team_domain(&mut next, &raw) {
-        Ok(false) => {
-            s.hex.shell.people.domain_input = TextEdit::default();
-            s.hex.shell.people.error = None;
-        }
-        Ok(true) => match save_config(s, |config| config.team_domains = next.clone()) {
-            Ok(()) => {
-                s.hex.shell.people.domain_input = TextEdit::default();
-                s.hex.shell.people.error = None;
-            }
-            Err(message) => {
-                s.hex.shell.people.error = Some(message);
-            }
-        },
-        Err(reason) => {
-            s.hex.shell.people.error = Some(reason.to_owned());
-        }
+    let result = save_config(s, |config| {
+        core::people::add_team_domain(&mut config.team_domains, &raw)?;
+        Ok(())
+    });
+    if result.is_ok() {
+        s.hex.shell.people.domain_input = TextEdit::default();
     }
+    s.hex.shell.people.error = result.err();
 }
 
 pub(super) fn remove_domain(s: &mut State, domain: &str) {
-    let mut next = s.config.team_domains.clone();
-    if !core::people::remove_team_domain(&mut next, domain) {
-        return;
-    }
-    match save_config(s, |config| config.team_domains = next.clone()) {
-        Ok(()) => s.hex.shell.people.error = None,
-        Err(message) => s.hex.shell.people.error = Some(message),
-    }
+    let result = save_config(s, |config| {
+        core::people::remove_team_domain(&mut config.team_domains, domain);
+        Ok(())
+    });
+    s.hex.shell.people.error = result.err();
 }
 
 pub(super) fn toggle_ask_when_unsure(s: &mut State) {
     let next = !s.config.ask_when_unsure;
-    match save_config(s, |config| config.ask_when_unsure = next) {
-        Ok(()) => s.hex.shell.people.error = None,
-        Err(message) => s.hex.shell.people.error = Some(message),
-    }
+    let result = save_config(s, |config| {
+        config.ask_when_unsure = next;
+        Ok(())
+    });
+    s.hex.shell.people.error = result.err();
 }
 
 fn domains_summary(domains: &[String]) -> String {
@@ -175,7 +165,7 @@ pub(super) fn view(s: &State, k: &Kit, p: Palette) -> El {
             s,
             "people-ask-unsure",
             "Ask me when unsure",
-            "New domains, personal email addresses and guests. You confirm once.",
+            "When a first name, mixed email addresses or your earlier answers leave it unclear. You confirm once.",
             ask_switch,
             waiting > 0,
             p,
@@ -313,6 +303,47 @@ mod tests {
                 .team_domains
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn domain_edits_keep_a_domain_another_window_saved() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = test_state(root.path());
+        let mut other = Config::load_in(root.path()).unwrap();
+        other.team_domains = vec!["northwind.example".into()];
+        other.save(root.path()).unwrap();
+
+        s.hex.shell.people.domain_input = TextEdit::new("northwind.co");
+        add_domain(&mut s);
+        assert_eq!(
+            s.config.team_domains,
+            vec!["northwind.example", "northwind.co"]
+        );
+
+        other.team_domains = vec!["northwind.co".into(), "northwind.net".into()];
+        other.save(root.path()).unwrap();
+        remove_domain(&mut s, "northwind.co");
+        assert_eq!(
+            Config::load_in(root.path()).unwrap().team_domains,
+            vec!["northwind.net"]
+        );
+    }
+
+    #[test]
+    fn opening_the_rules_keeps_the_people_page_tab() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = test_state(root.path());
+        let mut prefs = core::UiPrefs::load(root.path());
+        prefs.settings_tabs.insert("People".into(), 1);
+        prefs.save(root.path()).unwrap();
+
+        s.go_home();
+        s.open_hex();
+        navigate(&mut s, Page::People, 0);
+        navigate(&mut s, Page::Meetings, 0);
+        let saved = core::UiPrefs::load(root.path()).settings_tabs;
+        assert_eq!(saved.get("People"), Some(&1));
+        assert_eq!(saved.get("Meetings"), Some(&0));
     }
 
     #[test]

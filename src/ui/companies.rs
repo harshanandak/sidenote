@@ -3262,8 +3262,8 @@ mod tests {
             dir.join("english-summary.json"),
             serde_json::json!({
                 "title": "Client sync",
-                "people": ["Avery Reed", "Alex Guest"],
-                "todo": [{"id": "followup", "task": "Send follow-up", "owner": "Avery Reed"}]
+                "people": ["Avery Reed", "Jordan Park", "Alex Guest"],
+                "todo": [{"id": "followup", "task": "Send follow-up", "owner": "Jordan Park"}]
             })
             .to_string(),
         )
@@ -3310,6 +3310,14 @@ mod tests {
             },
         );
         s.companies.data.catalog.people.insert(
+            core::people::key("Jordan Park"),
+            core::companies::PersonLink {
+                explicitly_unlinked: false,
+                company_id: None,
+                email: Some("jordan@northwind.example".into()),
+            },
+        );
+        s.companies.data.catalog.people.insert(
             core::people::key("Alex Guest"),
             core::companies::PersonLink {
                 explicitly_unlinked: false,
@@ -3324,7 +3332,10 @@ mod tests {
 
         let data = org_query(&s, "client", &meetings, &tasks);
         assert_eq!(data.ours.len(), 1);
-        assert_eq!(data.ours[0].owner.as_deref(), Some("Avery Reed"));
+        assert_eq!(data.ours[0].owner.as_deref(), Some("Jordan Park"));
+
+        s.config.team_domains.clear();
+        assert!(org_query(&s, "client", &meetings, &tasks).ours.is_empty());
     }
 
     fn copy_tree(from: &Path, to: &Path) {

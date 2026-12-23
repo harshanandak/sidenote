@@ -290,14 +290,22 @@ pub(crate) fn navigate(s: &mut State, page: Page, tab: usize) {
     s.hex.section = page.section(tab);
     s.hex.select_open = None;
     s.hex.filter = TextEdit::default();
+    remember_tab(s, page, tab);
+    super::super::scene_scroll(s, "hex-top");
+    timing.ready();
+}
+
+/// Settings > People has no tabs. Its key holds the People page's own tab.
+fn remember_tab(s: &mut State, page: Page, tab: usize) {
+    if page == Page::People {
+        return;
+    }
     s.hex.shell.last_tabs.insert(page.name().into(), tab);
     if rune::tooling::headless_run().is_none() {
         let mut prefs = UiPrefs::load(&s.store.root);
         prefs.settings_tabs = s.hex.shell.last_tabs.clone();
         let _ = prefs.save(&s.store.root);
     }
-    super::super::scene_scroll(s, "hex-top");
-    timing.ready();
 }
 
 fn back(s: &mut State) {
@@ -370,12 +378,7 @@ pub fn tick(s: &mut State, _tx: &mut Tx) -> bool {
     if s.on_hex() {
         let (page, tab) = active(s);
         if s.hex.shell.last_tabs.get(page.name()) != Some(&tab) {
-            s.hex.shell.last_tabs.insert(page.name().into(), tab);
-            if rune::tooling::headless_run().is_none() {
-                let mut prefs = UiPrefs::load(&s.store.root);
-                prefs.settings_tabs = s.hex.shell.last_tabs.clone();
-                let _ = prefs.save(&s.store.root);
-            }
+            remember_tab(s, page, tab);
         }
     }
     if s.hex
@@ -4953,7 +4956,7 @@ pub(in crate::ui) mod tests {
             let visible: Vec<Page> = pages
                 .iter()
                 .copied()
-                .filter(|page| page.visible(CHANNEL))
+                .filter(|page| page.visible(CHANNEL) && page.shown(&rt.state))
                 .collect();
             if visible.is_empty() {
                 continue;
