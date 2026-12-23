@@ -116,7 +116,7 @@ fn apply(fx: &mut Fx, act: Act, step: usize) {
 fn check(fx: &Fx, step: usize) {
     let s = &fx.s;
     prop_assert!(
-        s.people.tab == 0 || s.people.tab == 1 || s.people.tab == EVERYONE,
+        matches!(s.people.tab, 0 | 1 | EVERYONE | TO_CONFIRM),
         "tab-valid step {step}: {}",
         s.people.tab
     );
@@ -145,15 +145,20 @@ fn check(fx: &Fx, step: usize) {
     on_tab_ids.sort();
     let mut side_ids: Vec<String> = people
         .iter()
-        .filter(|person| {
-            s.people.tab == EVERYONE || (person.side == Some(Side::OurTeam)) == (s.people.tab == 0)
+        .filter(|person| match s.people.tab {
+            EVERYONE => true,
+            TO_CONFIRM => person.suggested,
+            _ => (person.side == Some(Side::OurTeam)) == (s.people.tab == 0),
         })
         .map(|person| core::people::key(&person.name))
         .collect();
     side_ids.sort();
     prop_assert_eq!(on_tab_ids, side_ids, "tab-membership step {step}");
     prop_assert!(
-        !query_visible_ids(s).is_empty() || !s.people.search.text.is_empty() || people.is_empty(),
+        !query_visible_ids(s).is_empty()
+            || !s.people.search.text.is_empty()
+            || people.is_empty()
+            || (s.people.tab == TO_CONFIRM && people.iter().all(|person| !person.suggested)),
         "way-forward step {step}"
     );
 }
