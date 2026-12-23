@@ -567,6 +567,7 @@ impl Companies {
             },
             |_| Ok(()),
         )
+        .map(|saved| Self::from(Wire::from(saved)))
     }
     fn change(
         root: &Path,
