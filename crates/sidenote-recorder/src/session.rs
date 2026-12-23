@@ -1539,7 +1539,7 @@ struct HeldChunk {
 }
 
 /// Whether `next` starts close enough after `held` for a gap retry.
-fn is_adjacent_gap(held: &HeldChunk, next: &QueuedChunk) -> bool {
+fn is_adjacent_gap(held: &HeldChunk, next: &ChunkJob) -> bool {
     next.start_ms <= held.end_ms.saturating_add(MAX_GAP_RETRY_DISTANCE_MS)
 }
 
@@ -2287,12 +2287,12 @@ mod tests {
 
     fn speech_job(source: Source, start_ms: u64, end_ms: u64) -> ChunkJob {
         let samples = crate::segment::tests::utterance(&[(4_000, 0)], -70.0);
-        Ok(QueuedChunk {
+        ChunkJob {
             source,
             start_ms,
             end_ms,
             samples,
-        })
+        }
     }
 
     struct ScriptedGapTranscriber<F> {
