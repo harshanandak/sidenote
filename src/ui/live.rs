@@ -1036,6 +1036,24 @@ impl State {
         true
     }
 
+    #[cfg(test)]
+    pub(in crate::ui) fn test_pending_start(&mut self) -> (u64, String) {
+        assert!(self.live_begin(Phase::Starting, self.known_ids()));
+        let root = sidenote::core::state_dir();
+        let meeting = sidenote::core::meeting_parts::Meeting::pending(
+            &root,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .expect("pending start meeting");
+        let id = meeting.id.clone();
+        let live = self.live.as_mut().expect("pending start live page");
+        live.folder = Some(sidenote::core::meeting_parts::inputs(&root).join(&id));
+        let recording = live.recording_id;
+        live.session = Some(meeting);
+        self.live_open = true;
+        (recording, id)
+    }
+
     /// The New meeting button: start a recording and show the live page.
     pub fn new_meeting(&mut self) {
         if !self.updates.applying && self.hex.connection.begin_action() {
@@ -1073,6 +1091,10 @@ impl State {
         if self.pending_recording_start() {
             self.hex.connection.finish_action();
             self.open_live();
+            return;
+        }
+        if self.hex_start_refused() {
+            self.hex.connection.finish_action();
             return;
         }
         if !self.generate_paused_before_new() {
