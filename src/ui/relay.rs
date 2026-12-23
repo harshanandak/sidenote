@@ -28,6 +28,7 @@ pub struct RelayUi {
     generation: u64,
     pub code: Option<SecretCode>,
     pub expires: Option<Instant>,
+    shown_secs: u64,
     pub confirmation: Option<(u64, String, String, String)>,
     pub join: TextEdit,
     pub join_open: bool,
@@ -125,8 +126,8 @@ fn peer_help(peer: &PairedDevice, now: chrono::DateTime<chrono::Local>) -> Strin
         "Other devices show this name.".into()
     } else {
         match peer.presence {
-            Presence::Online => "Paired for relay sync.".into(),
-            Presence::Unknown | Presence::Offline(None) => "Not seen yet".into(),
+            Presence::Online | Presence::Unknown => "Paired for relay sync.".into(),
+            Presence::Offline(None) => "Not seen yet".into(),
             Presence::Offline(Some(at)) => {
                 let at = chrono::DateTime::<chrono::Local>::from(at).to_rfc3339();
                 format!("Seen {}", human_time_at(&at, now))
@@ -135,9 +136,13 @@ fn peer_help(peer: &PairedDevice, now: chrono::DateTime<chrono::Local>) -> Strin
     }
 }
 
-fn expires_label(expires: Instant, now: Instant) -> String {
+fn seconds_left(expires: Instant, now: Instant) -> u64 {
     let left = expires.saturating_duration_since(now);
-    let secs = left.as_secs() + u64::from(left.subsec_nanos() > 0);
+    left.as_secs() + u64::from(left.subsec_nanos() > 0)
+}
+
+fn expires_label(expires: Instant, now: Instant) -> String {
+    let secs = seconds_left(expires, now);
     let mins = secs / 60;
     let rem = secs % 60;
     format!("Expires in {mins}:{rem:02}")
@@ -400,9 +405,12 @@ pub fn tick(s: &mut State, tx: &mut Tx) -> bool {
         let left = expires.saturating_duration_since(now);
         if s.relay_ui.code.is_some() {
             tx.wake_after(left.min(Duration::from_secs(1)));
-            return true;
+            let secs = seconds_left(expires, now);
+            changed |= secs != s.relay_ui.shown_secs;
+            s.relay_ui.shown_secs = secs;
+        } else {
+            tx.wake_after(left);
         }
-        tx.wake_after(left);
     }
     changed
 }
@@ -1029,7 +1037,7 @@ mod tests {
         );
         assert_eq!(
             peer_help(&make_peer(false, false, Presence::Unknown), now),
-            "Not seen yet"
+            "Paired for relay sync."
         );
         assert_eq!(
             peer_help(&make_peer(false, false, Presence::Offline(None)), now),
@@ -1099,6 +1107,9 @@ mod tests {
         let mut tx = Tx::default();
         assert!(tick(&mut s, &mut tx));
         assert_eq!(format!("{tx:?}"), format!("{one_sec:?}"));
+        s.relay_ui.expires = Some(Instant::now() + Duration::from_millis(400_500));
+        assert!(tick(&mut s, &mut Tx::default()));
+        assert!(!tick(&mut s, &mut Tx::default()));
 
         s.relay_ui.expires = Some(Instant::now() - Duration::from_secs(1));
         let mut tx = Tx::default();
