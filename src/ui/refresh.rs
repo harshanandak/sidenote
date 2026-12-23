@@ -326,6 +326,7 @@ pub struct ChatsIndex {
 
 pub(super) struct HubResult {
     pub(super) generation: u64,
+    pub(super) read_seq: u64,
     pub(super) options: Options,
     pub(super) graph: Option<Arc<core::graph::GraphSnapshot>>,
     pub(super) orgs: Option<Arc<core::orgs::OrgsSnapshot>>,
@@ -334,6 +335,7 @@ pub(super) struct HubResult {
 
 impl HubResult {
     pub(super) fn read(root: &Path, generation: u64, options: Options) -> Self {
+        let read_seq = core::orgs::next_read_seq();
         let graph = options
             .people
             .then(|| loaded(core::graph::GraphSnapshot::load(root)))
@@ -360,6 +362,7 @@ impl HubResult {
         });
         Self {
             generation,
+            read_seq,
             options,
             graph,
             orgs,
@@ -383,6 +386,7 @@ pub(super) struct Data {
     pub shared: Option<bool>,
     pub projects: Option<core::Projects>,
     pub companies: Option<core::companies::Companies>,
+    pub companies_read_seq: u64,
     pub overrides: Option<core::Overrides>,
     pub cutoff: Option<Option<chrono::NaiveDate>>,
     pub saved: HashMap<String, Saved>,
@@ -507,6 +511,7 @@ impl Data {
         let pipeline = core::load_pipeline(&meetings);
         let store = core::TaskStore::default();
         let saved_store = core::StateStore::default();
+        let companies_read_seq = core::orgs::next_read_seq();
         let companies = options
             .people
             .then(|| loaded(core::companies::Companies::load(&core::state_dir())))
@@ -571,6 +576,7 @@ impl Data {
             shared,
             projects,
             companies,
+            companies_read_seq,
             overrides,
             cutoff,
             saved,
@@ -1081,6 +1087,7 @@ fn read_caught(options: Options) -> (Data, bool) {
     read_caught_with(|| Data::read(options))
 }
 fn read_caught_with(read: impl FnOnce() -> Data + std::panic::UnwindSafe) -> (Data, bool) {
+    let companies_read_seq = core::orgs::next_read_seq();
     match std::panic::catch_unwind(read) {
         Ok(data) => (data, false),
         Err(_) => {
@@ -1100,6 +1107,7 @@ fn read_caught_with(read: impl FnOnce() -> Data + std::panic::UnwindSafe) -> (Da
                     shared: None,
                     projects: None,
                     companies: None,
+                    companies_read_seq,
                     overrides: None,
                     cutoff: None,
                     saved: HashMap::new(),

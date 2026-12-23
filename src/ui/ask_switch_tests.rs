@@ -1259,11 +1259,7 @@ fn meeting_meta_facts_and_popover_work_by_keyboard() {
     let date = chrono::DateTime::from_timestamp_millis(start)
         .unwrap()
         .with_timezone(&chrono::Local);
-    // S4 fact format change: was "%-d %b" (for example "6 Nov"), now includes weekday and time.
-    let facts = format!(
-        "Date: {}. Duration: 22 min",
-        date.format("%a %-d %b, %H:%M")
-    );
+    let facts = format!("Date: {}", date.format("%a %-d %b, %H:%M"));
     rt.update(|s, tx| {
         while s.areas.refresh_pending {
             let event = s.events_rx.recv().expect("area worker finished");
@@ -1290,22 +1286,25 @@ fn meeting_meta_facts_and_popover_work_by_keyboard() {
             .all(|e| !e.key.as_deref().unwrap_or("").starts_with("help-hint")),
         "the facts row has no help hints"
     );
-    assert_eq!(
-        rt.elements()
-            .iter()
-            .filter(|e| e.text.as_deref() == Some("Sam, Ravi"))
-            .count(),
-        1
-    );
+    assert!(rt.find("meeting-people").is_none());
+    let people_toggle = element(&rt, "meeting-people-toggle");
+    assert!(people_toggle.focusable);
+    assert_eq!(people_toggle.label.as_deref(), Some("People"));
+    assert_eq!(people_toggle.expanded, Some(false));
+    let people_text: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| e.path.starts_with(&format!("{}/", people_toggle.path)))
+        .filter_map(|e| e.text)
+        .collect();
+    assert_eq!(people_text, ["People", "2"]);
     assert!(rt.find("meeting-english-only").is_some());
-    // Tab reaches the facts from More; Shift+Tab comes back, then the forward order is exact.
     press(&mut rt, Key::Tab, false);
     assert!(element(&rt, "meeting-facts").focused);
     press(&mut rt, Key::Tab, true);
     for (index, (key, name, height)) in [
         (more.as_str(), "More actions", 28.0),
-        ("meeting-facts", facts.as_str(), 16.0),
-        ("meeting-people", "People: Sam, Ravi", 16.0),
+        ("meeting-facts", facts.as_str(), 20.0),
         (&project, "Suggested project: Atlas 2. Change it", 20.0),
         ("segment0", "Summary", 24.0),
         ("meeting-status", "Transcript status: English only", 0.0),
@@ -1377,6 +1376,7 @@ fn tasks_page(size: (f32, f32), notes: bool) -> Runtime<State> {
     });
     // The tasks come from the area worker's snapshot.
     rt.update(|s, _| {
+        s.meeting_ui.side_panel_open = true;
         s.refresh_areas();
         while s.areas.refresh_pending {
             let event = s.events_rx.recv().expect("area worker finished");
@@ -2329,28 +2329,12 @@ fn ask_follows_the_open_meeting_and_only_shows_a_prompt_in_an_empty_editor() {
         let [pill_x, pill_y, _, pill_h] = rect_of(&rt, "ask-pill");
         let [input_x, _, input_w, _] = rect_of(&rt, "ask-input");
         assert!(input_w >= 90.0, "{size:?}: Ask input is squeezed");
-        if rt.find("ask-bar-row").is_some() {
-            let capsule = rect_of(&rt, "recording-logo-pill");
-            assert!(
-                inside([pause_x, pause_y, pause_w, pause_h], capsule),
-                "{size:?}: pause {pause_x},{pause_y},{pause_w},{pause_h} outside capsule {capsule:?}"
-            );
-            assert!(
-                (capsule[0] + capsule[2] + 12.0 - pill_x).abs() <= 1.0,
-                "{size:?}: capsule {capsule:?} not 12px left of the pill at {pill_x}"
-            );
-            assert!(
-                (pause_y + pause_h - (pill_y + pill_h)).abs() <= 1.0,
-                "{size:?}: pause bottom not aligned with pill bottom"
-            );
-            assert!(
-                (capsule[1] - pill_y).abs() <= 1.0 && (capsule[3] - pill_h).abs() <= 1.0,
-                "{size:?}: capsule {capsule:?} not the pill's height and top"
-            );
-        } else {
-            assert!(pause_x >= pill_x && pause_x + pause_w <= input_x);
-            assert!(pause_y >= pill_y && pause_y + pause_h <= pill_y + pill_h);
-        }
+        assert!(
+            rt.find("ask-bar-row").is_none(),
+            "{size:?}: capsule sits inside the bar"
+        );
+        assert!(pause_x >= pill_x && pause_x + pause_w <= input_x);
+        assert!(pause_y >= pill_y && pause_y + pause_h <= pill_y + pill_h);
         rt.update(|s, _| {
             s.asks
                 .insert(s.ask_key(), AskRun::stand_in("Codex", &[], 0));
@@ -4236,19 +4220,12 @@ fn ask_card_keeps_recording_controls_and_the_live_transcript_rule() {
                         );
                     }
                     let lead = rect_of(&rt, key);
-                    if rt.find("ask-bar-row").is_some() {
-                        assert!(
-                            inside(lead, rect_of(&rt, "recording-logo-pill")),
-                            "{phase}: {key} {lead:?} outside its capsule"
-                        );
-                        assert!(
-                            lead[0] + lead[2] <= rect_of(&rt, "ask-pill")[0],
-                            "{phase}: {key} {lead:?} not left of the pill"
-                        );
-                    } else {
-                        assert!(inside(lead, field));
-                        assert!(lead[0] + lead[2] <= rect_of(&rt, "ask-input")[0]);
-                    }
+                    assert!(
+                        rt.find("ask-bar-row").is_none(),
+                        "{phase}: capsule sits inside the bar"
+                    );
+                    assert!(inside(lead, field));
+                    assert!(lead[0] + lead[2] <= rect_of(&rt, "ask-input")[0]);
                 }
                 assert!(inside(rect_of(&rt, "ask-send"), field));
                 let input = rect_of(&rt, "ask-input");
@@ -6868,36 +6845,31 @@ fn the_meta_facts_show_date_and_duration_as_separate_items() {
     let date_only = serde_json::json!({"status":"complete","created_at_ms":start});
     let duration_only = serde_json::json!({"status":"complete","duration_ms":1320000});
     let cases = [
-        (both, format!("Date: {date}. Duration: 22 min"), true, true),
-        (date_only, format!("Date: {date}"), true, false),
-        (duration_only, "Duration: 22 min".to_string(), false, true),
+        (both, Some(format!("Date: {date}")), true),
+        (date_only, Some(format!("Date: {date}")), true),
+        (duration_only, None, false),
     ];
-    for (manifest, label, has_date, has_duration) in cases {
+    for (manifest, label, has_date) in cases {
         let rt = page_with(DEFAULT_SIZE, || {
             let path = core::meetings_dir().join(MEETING).join("manifest.json");
             std::fs::write(path, manifest.to_string()).unwrap();
         });
-        let facts = element(&rt, "meeting-facts");
-        assert_eq!(facts.label.as_deref(), Some(label.as_str()));
-        assert_eq!(rt.find("meeting-date").is_some(), has_date, "{label}");
-        assert_eq!(
-            rt.find("meeting-duration").is_some(),
-            has_duration,
-            "{label}"
-        );
+        assert!(rt.find("meeting-duration").is_none());
         assert!(rt.find("meeting-fact-separator").is_none());
-        let shown: Vec<_> = rt
-            .elements()
-            .into_iter()
-            .filter(|e| e.path.starts_with(&format!("{}/", facts.path)))
-            .filter_map(|e| e.text)
-            .collect();
-        let want: Vec<&str> = label
-            .trim_start_matches("Date: ")
-            .trim_start_matches("Duration: ")
-            .split(". Duration: ")
-            .collect();
-        assert_eq!(shown, want, "{label}");
+        assert_eq!(rt.find("meeting-date").is_some(), has_date, "{label:?}");
+        if let Some(label) = label {
+            let facts = element(&rt, "meeting-facts");
+            assert_eq!(facts.label.as_deref(), Some(label.as_str()));
+            let shown: Vec<_> = rt
+                .elements()
+                .into_iter()
+                .filter(|e| e.path.starts_with(&format!("{}/", facts.path)))
+                .filter_map(|e| e.text)
+                .collect();
+            assert_eq!(shown, [label.trim_start_matches("Date: ")], "{label}");
+        } else {
+            assert!(rt.find("meeting-facts").is_none());
+        }
     }
     let rt = page_with(DEFAULT_SIZE, || {
         let path = core::meetings_dir()
@@ -6906,6 +6878,7 @@ fn the_meta_facts_show_date_and_duration_as_separate_items() {
         std::fs::write(path, serde_json::json!({"people":[" "]}).to_string()).unwrap();
     });
     assert!(rt.find("meeting-people").is_none());
+    assert!(rt.find("meeting-people-card").is_none());
 }
 
 #[test]
@@ -6950,27 +6923,24 @@ fn a_phone_page_has_a_32_line_title_then_facts_then_the_view_switch() {
         (view[0], view[1]),
         (left, facts_row[1] + facts_row[3] + 14.0)
     );
-    // The facts wrap in reading order; the visible status text stays below the view switch.
-    let (people, chip, status) = (r("meeting-people"), r(&project), r("meeting-status"));
-    for (before, after) in [(facts, people), (people, chip)] {
-        assert!(
-            after[1] >= before[1] + before[3]
-                || (after[0] >= before[0] + before[2]
-                    && after[1] + after[3] / 2.0 == before[1] + before[3] / 2.0),
-            "{after:?} follows {before:?}"
-        );
-    }
-    // S4 status change: was an icon beside the view switch; now the visible text is below it.
+    assert!(rt.find("meeting-people").is_none());
+    assert!(rt.find("meeting-duration").is_none());
+    let (chip, status) = (r(&project), r("meeting-status"));
+    assert!(
+        chip[1] >= facts[1] + facts[3]
+            || (chip[0] >= facts[0] + facts[2]
+                && chip[1] + chip[3] / 2.0 == facts[1] + facts[3] / 2.0),
+        "{chip:?} follows {facts:?}"
+    );
     assert!(
         status[1] >= view[1] + view[3],
         "status {status:?} is below the switch {view:?}"
     );
     assert_eq!(r("sec-context")[0], left, "notes gutter");
     assert_inside(&rt, 390.0);
-    // Every fact stays reachable: each is on the page with its name.
     for key in [
         "meeting-facts",
-        "meeting-people",
+        "meeting-people-toggle",
         "meeting-status",
         &project,
         &more,
@@ -7139,18 +7109,18 @@ fn the_phone_header_keeps_short_and_long_facts_inside_the_page() {
                     .unwrap()
                     .with_timezone(&chrono::Local)
                     .format("%a %-d %b, %H:%M");
-                let facts_label = format!("Date: {date}. Duration: 105 min");
+                let facts_label = format!("Date: {date}");
                 assert_eq!(facts.label.as_deref(), Some(facts_label.as_str()));
-                // S4 people presentation change: was a count ("12 people"), now the joined names.
-                let people_label = format!("People: {}", people.join(", "));
-                let people = element(&rt, "meeting-people");
-                assert_eq!(people.label.as_deref(), Some(people_label.as_str()));
+                assert!(rt.find("meeting-duration").is_none());
+                assert!(rt.find("meeting-people").is_none());
+                let people_toggle = element(&rt, "meeting-people-toggle");
+                assert_eq!(people_toggle.label.as_deref(), Some("People"));
+                assert_eq!(people_toggle.expanded, Some(false));
                 assert!(project_chip.label.as_deref().unwrap().contains(project));
                 let title_right = title[0] + title[2];
                 let glyphs: Vec<_> = rt
                     .instances
                     .iter()
-                    // Glyphs that start in the title box; others on the same band are not the title's.
                     .filter(|i| {
                         i.params[1] == rune::render::KIND_GLYPH
                             && i.rect[1] < title[1] + title[3]
@@ -7158,7 +7128,6 @@ fn the_phone_header_keeps_short_and_long_facts_inside_the_page() {
                             && i.rect[0] >= title[0] - 0.5
                             && i.rect[0] < title_right
                     })
-                    // Ink right edge: Rune pads each glyph mask by one clear pixel a side (text/area.rs).
                     .map(|i| i.rect[0] + i.rect[2] - 1.0)
                     .collect();
                 assert!(
@@ -7166,7 +7135,7 @@ fn the_phone_header_keeps_short_and_long_facts_inside_the_page() {
                     "page {page}: title glyph ink is missing or crosses the title box {title:?}: {glyphs:?}"
                 );
                 let pane = rect_of(&rt, "meeting-pane");
-                for fact in [&facts, &people, &project_chip] {
+                for fact in [&facts, &project_chip] {
                     let [x, y, w, h] = fact.rect;
                     assert!(y + h <= view[1], "page {page}: {:?}", fact.label);
                     assert!(
@@ -8221,18 +8190,17 @@ fn live_resting_ask_bar_orders_controls_and_sizes_the_options_chip() {
     settle_ask_bar(&mut rt);
     assert!(rt.state.on_live() && !rt.state.ask_open);
     let pill = rect_of(&rt, "ask-pill");
-    assert_eq!(pill[3], 48.0);
-    let row = rect_of(&rt, "ask-bar-row");
-    assert_eq!(row[2], 640.0, "capsule plus 12px gap plus pill");
+    assert_eq!((pill[2], pill[3]), (640.0, 48.0));
+    assert!(rt.find("ask-bar-row").is_none());
     let capsule = rect_of(&rt, "recording-logo-pill");
-    assert_eq!(capsule[3], 48.0, "recording capsule height");
+    assert_eq!(capsule[3], 32.0, "recording capsule height");
     assert!(
-        (capsule[0] + capsule[2] + 12.0 - pill[0]).abs() <= 1.0,
-        "capsule {capsule:?} not 12px left of pill {pill:?}"
+        inside(capsule, pill),
+        "capsule {capsule:?} outside pill {pill:?}"
     );
     assert!(
-        (capsule[1] + capsule[3] - (pill[1] + pill[3])).abs() <= 1.0,
-        "capsule {capsule:?} bottom not aligned with pill {pill:?}"
+        ((capsule[1] + capsule[3] / 2.0) - (pill[1] + pill[3] / 2.0)).abs() <= 0.5,
+        "capsule {capsule:?} not vertically centered in pill {pill:?}"
     );
     assert_eq!(element(&rt, "recording-logo-pill").fill, {
         let p = theme::palette(Env::default().system_dark);
@@ -8380,31 +8348,20 @@ fn live_transcript_tab_surface_sits_below_header_at_short_heights() {
                     .iter()
                     .filter(|e| e.role == "button" && e.path.starts_with(&controls));
                 assert!(buttons.filter_map(|e| e.key.as_deref()).eq(keys.clone()));
-                let capsule_outside = rt.find("ask-bar-row").is_some();
+                assert!(rt.find("ask-bar-row").is_none());
                 let mut right = idle_pill[0] - 8.0;
                 for key in keys {
                     let [x, y, w, h] = rect_of(&rt, key);
-                    assert_eq!((w, h), (32.0, 48.0), "{key} at {width}");
-                    if !capsule_outside {
-                        assert!(x - right >= 8.0, "{key} at {width}");
-                    }
+                    assert_eq!((w, h), (32.0, 32.0), "{key} at {width}");
+                    assert!(x - right >= 8.0, "{key} at {width}");
                     assert!(y >= idle_pill[1] && y + h <= idle_pill[1] + idle_pill[3]);
                     right = x + w;
                     if key == action {
                         let pill = rect_of(&rt, "recording-logo-pill");
                         assert!(inside([x, y, w, h], pill));
+                        assert!(inside(pill, idle_pill));
+                        assert_eq!(pill[3], 32.0, "{key} capsule height at {width}");
                         right = pill[0] + pill[2];
-                        if capsule_outside {
-                            assert_eq!(pill[3], 48.0, "{key} capsule height at {width}");
-                            assert!(
-                                (pill[0] + pill[2] + 12.0 - idle_pill[0]).abs() <= 1.0,
-                                "{key} capsule {pill:?} not 12px left of pill {idle_pill:?} at {width}"
-                            );
-                            assert!(
-                                (pill[1] + pill[3] - (idle_pill[1] + idle_pill[3])).abs() <= 1.0,
-                                "{key} capsule {pill:?} bottom not aligned with pill {idle_pill:?} at {width}"
-                            );
-                        }
                     }
                 }
                 if paused {
@@ -8417,18 +8374,10 @@ fn live_transcript_tab_surface_sits_below_header_at_short_heights() {
                         (pane[1] + pane[3] - y - h - 78.0).abs() <= 1.0,
                         "generate pill at {width}: {generate:?} pane {pane:?}"
                     );
-                    if capsule_outside {
-                        let row = rect_of(&rt, "ask-bar-row");
-                        assert!(
-                            (x + w / 2.0 - row[0] - row[2] / 2.0).abs() <= 1.0,
-                            "generate pill centre at {width}: {x}+{w} vs row {row:?}"
-                        );
-                    } else {
-                        assert!(
-                            (x + w / 2.0 - idle_pill[0] - idle_pill[2] / 2.0).abs() <= 1.0,
-                            "generate pill centre at {width}"
-                        );
-                    }
+                    assert!(
+                        (x + w / 2.0 - idle_pill[0] - idle_pill[2] / 2.0).abs() <= 1.0,
+                        "generate pill centre at {width}"
+                    );
                     assert!(
                         y + h <= idle_pill[1],
                         "generate pill overlaps the bar at {width}"
@@ -8611,14 +8560,21 @@ fn meeting_header_matches_design_spacing() {
     if in_parent("meeting_header_matches_design_spacing") {
         return;
     }
-    let rt = page_with_every_meta_item(DEFAULT_SIZE);
+    let mut rt = page_with_every_meta_item(DEFAULT_SIZE);
+    rt.update(|s, _| s.meeting_ui.side_panel_open = true);
+    rt.settle_all();
+    rt.frame(0.0);
     let rect = |key: &str| rect_of(&rt, key);
     let date = rect("meeting-date");
-    let duration = rect("meeting-duration");
-    let people = rect("meeting-people");
+    let project = rect(&format!("meeting-project-{MEETING}"));
+    assert!(rt.find("meeting-duration").is_none());
+    assert!(rt.find("meeting-people").is_none());
+    assert_eq!(
+        element(&rt, "meeting-people-toggle").label.as_deref(),
+        Some("People")
+    );
     assert_eq!(date[3], 16.0);
-    assert_eq!(duration[0] - (date[0] + date[2]), 14.0);
-    assert_eq!(people[0] - (duration[0] + duration[2]), 14.0);
+    assert_eq!(project[0] - (date[0] + date[2]), 14.0);
     let view = element(&rt, "meeting-view");
     let facts = rect("meeting-facts-row");
     assert_eq!(view.rect[1] - (facts[1] + facts[3]), 14.0);
@@ -8643,6 +8599,7 @@ fn meeting_summary_keeps_scroll_across_the_rail_breakpoint() {
     }
     let mut rt = page_at((1245.0, 500.0));
     rt.update(|s, _| {
+        s.meeting_ui.side_panel_open = true;
         s.meetings[0].summary.verify = vec![POINT.into(); 40];
         s.meetings[0].summary.to_settle = vec![core::Unsettled {
             question: "Invented open question for the rail breakpoint.".into(),
@@ -9616,4 +9573,113 @@ fn live_ctrl_j_from_the_options_chip_tucks_ask_and_closes_its_menus() {
     assert!(!rt.state.ask_settings.scope_open);
     assert!(!rt.state.runner_open);
     assert!(rt.find("ask-options-menu").is_none());
+}
+
+#[test]
+fn recording_capsule_stays_inside_ask_bar_at_every_width_and_theme() {
+    if in_parent("recording_capsule_stays_inside_ask_bar_at_every_width_and_theme") {
+        return;
+    }
+    for width in [390.0, 909.0, 1280.0] {
+        for dark in [false, true] {
+            let detect = hex::SKIP_INSTALL_DETECT.replace(true);
+            let mut rt = page_at((width, 900.0));
+            hex::SKIP_INSTALL_DETECT.set(detect);
+            rt.set_system_dark(dark);
+            let mut first_bar = None;
+            let mut first_capsule_size = None;
+            for phase in ["recording", "paused"] {
+                rt.update(|s, _| {
+                    s.selected = None;
+                    scene_live_dock(s, phase, false);
+                    if phase == "recording" {
+                        let mut status = hex_engine_recording();
+                        status.recording.as_mut().unwrap().id = s
+                            .live
+                            .as_ref()
+                            .and_then(|live| live.session.as_ref())
+                            .and_then(|m| m.parts.last())
+                            .map(|part| part.id.clone());
+                        s.hex.status = Some(Ok(status));
+                    } else {
+                        s.hex.status = None;
+                    }
+                });
+                settle_ask_bar(&mut rt);
+                assert!(
+                    rt.find("ask-bar-row").is_none(),
+                    "{phase} width={width} dark={dark}: ask-bar-row must be absent"
+                );
+                let bar = rect_of(&rt, "ask-pill");
+                if let Some(prev) = first_bar.filter(|_| width > 390.0) {
+                    assert_eq!(
+                        bar, prev,
+                        "{phase} width={width} dark={dark}: bar moved or resized between states"
+                    );
+                } else {
+                    first_bar = Some(bar);
+                }
+                let capsule = rect_of(&rt, "recording-logo-pill");
+                if let Some(prev_size) = first_capsule_size {
+                    assert_eq!(
+                        [capsule[2], capsule[3]],
+                        prev_size,
+                        "{phase} width={width} dark={dark}: capsule resized between states"
+                    );
+                } else {
+                    first_capsule_size = Some([capsule[2], capsule[3]]);
+                }
+                assert_eq!(capsule[3], 32.0, "{phase} width={width} dark={dark}");
+                assert!(
+                    inside(capsule, bar),
+                    "{phase} width={width} dark={dark}: capsule {capsule:?} outside bar {bar:?}"
+                );
+                let input = rect_of(&rt, "ask-input");
+                assert!(
+                    capsule[0] + capsule[2] <= input[0] + 0.5,
+                    "{phase} width={width} dark={dark}: capsule {capsule:?} overlaps input {input:?}"
+                );
+                let (action_key, expected_label, expected_help) = if phase == "paused" {
+                    ("meeting-resume", "Resume", "Resume")
+                } else {
+                    ("meeting-pause", "Pause recording", "Pause")
+                };
+                let btn = element(&rt, action_key);
+                assert!(
+                    btn.focusable && !btn.inert,
+                    "{phase} width={width} dark={dark}: {action_key} must be interactive"
+                );
+                assert_eq!(btn.label.as_deref(), Some(expected_label));
+                assert_eq!(btn.help.as_deref(), Some(expected_help));
+            }
+            let mut state = State::new();
+            state.app_w.set(width);
+            state.app_h.set(900.0);
+            scene_live_dock(&mut state, "recording", false);
+            let mut pair_rt = Runtime::new(
+                (state, false, dark),
+                |(s, show_lead, dark): &(State, bool, bool), _| {
+                    let p = theme::palette(*dark);
+                    let k = theme::kit(&p);
+                    let lead = (*show_lead)
+                        .then(|| super::live::parts_control(s, p))
+                        .flatten();
+                    super::ask::overlay_with(s, &k, p, &mut Vec::new(), lead, None)
+                },
+                (width, 900.0),
+                Env::default(),
+            );
+            pair_rt.frame(0.0);
+            assert!(pair_rt.find("recording-logo-pill").is_none());
+            let bar_without = pair_rt.presented("ask-pill").unwrap().0;
+            pair_rt.update(|(_, show_lead, _), _| *show_lead = true);
+            pair_rt.frame(0.0);
+            assert!(pair_rt.find("recording-logo-pill").is_some());
+            let bar_with = pair_rt.presented("ask-pill").unwrap().0;
+            assert_eq!(
+                bar_with, bar_without,
+                "width={width} dark={dark}: bar moved or resized when capsule appeared"
+            );
+        }
+    }
 }

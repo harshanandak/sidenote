@@ -114,7 +114,7 @@
   {
     "key": "meetings.silence_threshold",
     "owner": "Hex",
-    "home": "Meetings / Recording / Hex / Advanced",
+    "home": "Recording / Meeting recording / Hex / Advanced",
     "preserve_controls": [
       "hs-meetings.silence_threshold"
     ],
@@ -212,7 +212,7 @@
   {
     "key": "meetings.auto_start",
     "owner": "Hex",
-    "home": "Meetings / Recording / Hex",
+    "home": "Recording / Call apps / Hex",
     "preserve_controls": [
       "hs-meetings.auto_start"
     ],
@@ -226,7 +226,7 @@
   {
     "key": "meetings.record_my_microphone",
     "owner": "Hex",
-    "home": "Meetings / Recording / Hex",
+    "home": "Recording / Microphone / Hex",
     "preserve_controls": [
       "hs-meetings.record_my_microphone"
     ],
@@ -268,7 +268,7 @@
   {
     "key": "labs.meeting_finished_event",
     "owner": "Hex",
-    "home": "Meetings / Recording / Hex / Advanced",
+    "home": "Recording / Meeting recording / Hex / Advanced",
     "preserve_controls": [
       "hs-labs.meeting_finished_event"
     ],
@@ -282,7 +282,7 @@
   {
     "key": "labs.live_captions",
     "owner": "Hex",
-    "home": "Meetings / Recording / Hex",
+    "home": "Recording / Meeting recording / Hex",
     "preserve_controls": [
       "hs-labs.live_captions"
     ],
@@ -484,7 +484,7 @@
   {
     "key": "meeting_languages",
     "owner": "Sidenote",
-    "home": "Meetings / Recording / Sidenote / Languages you speak",
+    "home": "Recording / Engine / Sidenote / Languages you speak",
     "preserve_controls": [
       "meeting-language-en",
       "meeting-language-hi",
@@ -533,7 +533,7 @@
   {
     "key": "hex.vocabulary",
     "owner": "Hex",
-    "home": "Meetings / Recording / Hex vocabulary",
+    "home": "Recording / Engine / Hex vocabulary",
     "preserve_controls": [
       "hex-term",
       "hex-sounds",

@@ -761,7 +761,7 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             week_chip(meetings, minutes, open, p)
         }))
         .child(el().grow(1.0))
-        .child(new_note(p, narrow))
+        .child(new_note("notes-new", p, narrow))
         .child(title_more(s, k, p, layer));
     let doc = col()
         .key("home")
@@ -881,18 +881,12 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .key("notes-split")
 }
 
-fn new_note(p: Palette, narrow: bool) -> El {
+pub(super) fn new_note(key: &'static str, p: Palette, narrow: bool) -> El {
     use super::widgets::{ButtonRole, button};
     let control = if narrow {
-        icon_button(
-            &super::icons::PLUS,
-            "New note",
-            "notes-new",
-            ButtonRole::Primary,
-            p,
-        )
+        icon_button(&super::icons::PLUS, "New note", key, ButtonRole::Primary, p)
     } else {
-        button("New note", "notes-new", ButtonRole::Primary, p)
+        button("New note", key, ButtonRole::Primary, p)
     };
     control.on_press(|s: &mut State, tx: &mut rune::Tx| {
         s.more_menu = None;
@@ -910,6 +904,28 @@ fn title_menu_row(label: &str, key: &str, p: Palette, press: impl Fn(&mut State)
     menu_row(label, p, None, None, None)
         .key(key)
         .on_press(press)
+}
+
+fn start_mark_screen(s: &mut State) {
+    s.more_menu = None;
+    s.start_annotation();
+}
+
+/// The title bar icon button that starts screen annotation recording when available.
+pub(in crate::ui) fn mark_screen_button(s: &State, key: &str, p: Palette) -> Option<El> {
+    if !s.can_start_annotation() {
+        return None;
+    }
+    Some(
+        icon_button(
+            &super::icons::ANNOTATIONS,
+            "Mark the screen",
+            key,
+            super::widgets::ButtonRole::Ghost,
+            p,
+        )
+        .on_press(start_mark_screen),
+    )
 }
 
 fn title_more(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
@@ -944,10 +960,7 @@ fn title_more(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
                     None,
                 )
                 .key("meetings-mark-screen")
-                .on_press(|s: &mut State| {
-                    s.more_menu = None;
-                    s.start_annotation();
-                }),
+                .on_press(start_mark_screen),
             );
         }
         // The delete gate stays, as with the old button; hidden without the capability.

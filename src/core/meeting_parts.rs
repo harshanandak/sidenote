@@ -83,6 +83,8 @@ fn read_record(id: &str, raw: io::Result<impl AsRef<[u8]>>) -> io::Result<Option
 thread_local! {
     static BEFORE_END_RECORD_LOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::Cell::new(None) };
+    static BETWEEN_HELD_IN_SCANS: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// Return the saved terminal record, or None if the observation no longer applies.
@@ -387,7 +389,7 @@ fn discard_empty_record(
             "The primary notes file is missing",
         ));
     }
-    if remove_empty_inputs(&folder, &m.view_manifest()).unwrap_or(false) {
+    if remove_empty_inputs(&folder, &m.empty_view_manifest()).unwrap_or(false) {
         return std::fs::remove_file(record);
     }
     if m.pending_start_ms.take().is_some() | m.pending_start_id.take().is_some()
@@ -418,6 +420,30 @@ struct RestoreEmptyLockHook {
 static RESTORE_EMPTY_LOCK_HOOK: std::sync::Mutex<Option<RestoreEmptyLockHook>> =
     std::sync::Mutex::new(None);
 
+/// Discard an unstarted meeting with no pending start when closing its page.
+/// Return the current meeting when it has parts or a pending start.
+pub fn discard_empty(root: &Path, id: &str, draft: Draft) -> io::Result<Option<Meeting>> {
+    let _write = super::live::NOTES_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let record = path(root, id)?;
+    let Some(_claim) = super::meeting_delete::claim_write(root, id)? else {
+        return Ok(None);
+    };
+    let _lock = super::meeting_delete::MeetingClaim::lock(&record.with_extension("lock"))?;
+    let Some(m) = read(root, id)? else {
+        return Ok(None);
+    };
+    if m.phase == Phase::Ended {
+        return Ok(None);
+    }
+    if !m.parts.is_empty() || m.pending_start_ms.is_some() {
+        return Ok(Some(m));
+    }
+    discard_empty_record(root, &record, m, draft)?;
+    Ok(None)
+}
+
 /// Restore-time cleanup for one empty record. The returned meeting is a fresh non-empty record.
 pub fn restore_empty(root: &Path, id: &str) -> io::Result<Option<Meeting>> {
     let _write = super::live::NOTES_WRITE_LOCK
@@ -444,7 +470,7 @@ pub fn restore_empty(root: &Path, id: &str) -> io::Result<Option<Meeting>> {
     if !m.is_empty() {
         return Ok(Some(m));
     }
-    if remove_empty_inputs(&inputs(root).join(id), &m.view_manifest())? {
+    if remove_empty_inputs(&inputs(root).join(id), &m.empty_view_manifest())? {
         std::fs::remove_file(&record)?;
     } else {
         m.phase = Phase::Ended;
@@ -461,21 +487,38 @@ fn remove_empty_inputs(folder: &Path, expected: &serde_json::Value) -> io::Resul
         Ok(meta) if !meta.is_dir() || crate::platform::linked(&meta) => return Ok(false),
         Ok(_) => {}
     }
-    let entries = std::fs::read_dir(folder)?
-        .take(2)
-        .collect::<io::Result<Vec<_>>>()?;
-    let manifest = match entries.as_slice() {
-        [] => None,
-        [entry] if entry.file_name() == "manifest.json" => {
-            let manifest = entry.path();
-            if !generated_empty_manifest(&manifest, expected)? {
+    let mut manifest = None;
+    let mut empty_notes = None;
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let path = entry.path();
+        if name == "manifest.json" && manifest.is_none() {
+            if !generated_empty_manifest(&path, expected)? {
                 return Ok(false);
             }
-            std::fs::remove_file(&manifest)?;
-            Some(manifest)
+            manifest = Some(path);
+        } else if name == super::live::NOTES_FILE && empty_notes.is_none() {
+            let meta = std::fs::symlink_metadata(&path)?;
+            if !file_reads::regular(&meta) || meta.len() != 0 {
+                return Ok(false);
+            }
+            empty_notes = Some(path);
+        } else {
+            return Ok(false);
         }
-        _ => return Ok(false),
-    };
+    }
+    if let Some(path) = &manifest {
+        std::fs::remove_file(path)?;
+    }
+    if let Some(path) = &empty_notes
+        && let Err(error) = std::fs::remove_file(path)
+    {
+        if let Some(manifest) = manifest {
+            let _ = store_io::publish(&manifest, &serde_json::to_vec_pretty(expected)?);
+        }
+        return Err(error);
+    }
     if let Err(error) = std::fs::remove_dir(folder) {
         if error.kind() == io::ErrorKind::NotFound {
             return Ok(true);
@@ -483,6 +526,9 @@ fn remove_empty_inputs(folder: &Path, expected: &serde_json::Value) -> io::Resul
         if let Some(manifest) = manifest {
             // Another file or a lock can stop removal. Restore only our view, without replacing anything.
             let _ = store_io::publish(&manifest, &serde_json::to_vec_pretty(expected)?);
+        }
+        if let Some(notes) = empty_notes {
+            let _ = store_io::publish(&notes, &[]);
         }
         return Err(error);
     }
@@ -573,6 +619,11 @@ impl Meeting {
     fn view_manifest(&self) -> serde_json::Value {
         serde_json::json!({"schema_version":1,
         "status":"complete","created_at_ms":self.parts.first().map(|p|p.started_ms).or(self.pending_start_ms),"duration_ms":self.elapsed_ms()})
+    }
+
+    fn empty_view_manifest(&self) -> serde_json::Value {
+        serde_json::json!({"schema_version":1,
+        "status":"complete","created_at_ms":self.start_ms(),"duration_ms":self.elapsed_ms()})
     }
 
     fn write_view_claimed(&self, root: &Path) -> io::Result<()> {
@@ -1091,6 +1142,22 @@ impl Meeting {
         self.restore_view(root, hex)
     }
 
+    fn pending_start_owned_by_other(&self, root: &Path, hex: &Path, since: i64) -> bool {
+        let Ok(found) = window_manifests(root, hex, since, &self.parts) else {
+            return false;
+        };
+        if found.is_empty() {
+            return false;
+        }
+        let Ok(held) = held_ids(root) else {
+            return false;
+        };
+        found.iter().all(|(id, _, _)| held.contains(id))
+            && found
+                .iter()
+                .all(|(id, _, _)| owner(root, id).is_ok_and(|m| m.is_some_and(|m| m.id != self.id)))
+    }
+
     /// Only a complete scan with no candidate can report an unmatched attempt.
     pub fn recover_pending_start(
         &mut self,
@@ -1104,12 +1171,20 @@ impl Meeting {
             Ok(Some(candidate)) => {
                 if self.adopt_candidate(root, None, false, candidate)? {
                     PendingStartRecovery::Adopted
+                } else if self.pending_start_owned_by_other(root, hex, since) {
+                    PendingStartRecovery::Unmatched
                 } else {
                     PendingStartRecovery::Waiting
                 }
             }
             Ok(None) => PendingStartRecovery::Unmatched,
-            _ => PendingStartRecovery::Waiting,
+            Err(_) => {
+                if self.pending_start_owned_by_other(root, hex, since) {
+                    PendingStartRecovery::Unmatched
+                } else {
+                    PendingStartRecovery::Waiting
+                }
+            }
         })
     }
 
@@ -1246,10 +1321,12 @@ pub fn unclaimed_for_recovery(root: &Path, hex: &Path, id: &str) -> io::Result<b
 
 /// Every unowned recording manifest inside the Resume window.
 fn window_manifests(
+    root: &Path,
     hex: &Path,
     since: i64,
     owned: &[Part],
 ) -> io::Result<Vec<(String, i64, serde_json::Value)>> {
+    let suppressed = super::meeting_delete::suppressed_ids(root)?;
     let mut entries = file_reads::dir_iter(hex)?;
     let mut found = Vec::new();
     for entry in entries.by_ref().take(file_reads::ENTRIES_MAX) {
@@ -1258,7 +1335,7 @@ fn window_manifests(
             continue;
         }
         let id = entry.file_name().to_string_lossy().into_owned();
-        if !valid(&id) || owned.iter().any(|p| p.id == id) {
+        if !valid(&id) || suppressed.contains(&id) || owned.iter().any(|p| p.id == id) {
             continue;
         }
         let raw = file_reads::read(&entry.path().join("manifest.json"), 1024 * 1024)?;
@@ -1287,7 +1364,7 @@ fn adoption_candidate(
     since: i64,
     owned: &[Part],
 ) -> io::Result<Option<(String, i64, serde_json::Value)>> {
-    let mut found = window_manifests(hex, since, owned)?;
+    let mut found = window_manifests(root, hex, since, owned)?;
     match found.len() {
         0 => Ok(None),
         1 => Ok(found.pop()),
@@ -1311,7 +1388,7 @@ fn retire_completed_pair(meeting: &Meeting, root: &Path, hex: &Path) -> io::Resu
     let Some(since) = meeting.pending_start_ms else {
         return Ok(false);
     };
-    let Ok(found) = window_manifests(hex, since, &meeting.parts) else {
+    let Ok(found) = window_manifests(root, hex, since, &meeting.parts) else {
         return Ok(false);
     };
     if found.len() < 2 || found.iter().any(|(_, _, m)| m["status"] != "complete") {
@@ -1328,6 +1405,10 @@ pub fn held_in(root: &Path, hex: &Path, id: &str) -> io::Result<bool> {
         return Ok(true);
     }
     if !list(root)?.iter().any(|m| m.pending_start_ms.is_some()) {
+        #[cfg(test)]
+        if let Some(hook) = BETWEEN_HELD_IN_SCANS.take() {
+            hook();
+        }
         return held(root, id);
     }
     let raw = file_reads::read(&hex.join(id).join("manifest.json"), 1024 * 1024)?;
