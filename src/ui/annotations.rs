@@ -3330,15 +3330,19 @@ mod tests {
         assert!(blocks_offset > 0.0);
 
         rt.update(|s, _| {
-            remember_capture_opener(s, &chosen_key, filmstrip::FILMSTRIP_TAB);
-            s.annotations.filmstrip = true;
+            filmstrip::show_view(s, &chosen_key, true);
         });
         rt.settle_all();
         rt.frame(0.0);
         assert_eq!(rt.scroll_offset_f64("annotations-pane").unwrap().1, 0.0);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.focused && e.key.as_deref() == Some(filmstrip::FILMSTRIP_TAB))
+        );
 
         rt.update(|s, _| {
-            s.annotations.filmstrip = false;
+            filmstrip::show_view(s, &chosen_key, false);
         });
         rt.settle_all();
         rt.frame(0.0);
@@ -3346,7 +3350,7 @@ mod tests {
         assert!(
             rt.elements()
                 .iter()
-                .any(|e| e.focused && e.key.as_deref() == Some(filmstrip::FILMSTRIP_TAB))
+                .any(|e| e.focused && e.key.as_deref() == Some(filmstrip::BLOCKS_TAB))
         );
 
         rt.update(|s, _| {

@@ -20,6 +20,17 @@ const LEADING_STEPS: usize = 2;
 pub(super) const BLOCKS_TAB: &str = "annotation-view-blocks";
 pub(super) const FILMSTRIP_TAB: &str = "annotation-view-filmstrip";
 
+/// Switches the view and keeps the keyboard on the tab that was pressed.
+pub(super) fn show_view(s: &mut State, capture_key: &str, filmstrip: bool) {
+    let (view, tab) = if filmstrip {
+        ("filmstrip", FILMSTRIP_TAB)
+    } else {
+        ("blocks", BLOCKS_TAB)
+    };
+    remember_opener(s, capture_view_place(capture_key, view), tab);
+    s.annotations.filmstrip = filmstrip;
+}
+
 pub(super) fn view_switch(s: &State, capture_key: &str, p: Palette) -> El {
     let capture_key = capture_key.to_owned();
     let mut kit = theme::kit(&p);
@@ -36,19 +47,7 @@ pub(super) fn view_switch(s: &State, capture_key: &str, p: Palette) -> El {
     .on_pick::<State>(move |s, index, tx| {
         let filmstrip = index == 1;
         if filmstrip != s.annotations.filmstrip {
-            remember_opener(
-                s,
-                capture_view_place(
-                    &capture_key,
-                    if s.annotations.filmstrip {
-                        "filmstrip"
-                    } else {
-                        "blocks"
-                    },
-                ),
-                if filmstrip { FILMSTRIP_TAB } else { BLOCKS_TAB },
-            );
-            s.annotations.filmstrip = filmstrip;
+            show_view(s, &capture_key, filmstrip);
             let mut prefs = UiPrefs::load(&s.store.root);
             prefs.annotations_view = index;
             if prefs.save(&s.store.root).is_err() {
