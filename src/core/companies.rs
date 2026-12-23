@@ -50,7 +50,7 @@ fn strict_entry<T: DeserializeOwned>(
     serde_json::from_value(value).map_err(|error| error.to_string())
 }
 
-fn strict_links<'de, D>(deserializer: D) -> Result<BTreeMap<String, PersonLink>, D::Error>
+fn strict_links<'de, D>(deserializer: D) -> Result<BTreeMap<String, Option<PersonLink>>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -61,15 +61,18 @@ where
             if person.is_empty() {
                 return Err(serde::de::Error::custom("empty person key"));
             }
+            if value.is_null() {
+                return Ok((person, None));
+            }
             let link =
                 strict_entry::<PersonLink>(value, &["explicitly_unlinked", "company_id", "email"])
                     .map_err(serde::de::Error::custom)?;
-            Ok((person, link))
+            Ok((person, Some(link)))
         })
         .collect()
 }
 
-fn strict_companies<'de, D>(deserializer: D) -> Result<BTreeMap<String, Company>, D::Error>
+fn strict_companies<'de, D>(deserializer: D) -> Result<BTreeMap<String, Option<Company>>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -77,13 +80,19 @@ where
     entries
         .into_iter()
         .map(|(id, value)| {
+            if id.is_empty() {
+                return Err(serde::de::Error::custom("empty company key"));
+            }
+            if value.is_null() {
+                return Ok((id, None));
+            }
             let company =
                 strict_entry::<Company>(value, &["id", "name", "domain", "notes", "aliases"])
                     .map_err(serde::de::Error::custom)?;
-            if id.is_empty() || company.id != id {
+            if company.id != id {
                 return Err(serde::de::Error::custom("company entry id mismatch"));
             }
-            Ok((id, company))
+            Ok((id, Some(company)))
         })
         .collect()
 }
@@ -99,9 +108,9 @@ pub struct Companies {
     pub catalog: Catalog,
     pub undo: Option<Undo>,
     #[serde(default, deserialize_with = "strict_links")]
-    links: BTreeMap<String, PersonLink>,
+    links: BTreeMap<String, Option<PersonLink>>,
     #[serde(default, deserialize_with = "strict_companies")]
-    companies: BTreeMap<String, Company>,
+    companies: BTreeMap<String, Option<Company>>,
     #[serde(skip)]
     pub degraded: bool,
 }
@@ -116,10 +125,24 @@ pub enum LinkIntent {
 impl Companies {
     fn overlay_entries(&mut self) {
         for (id, company) in &self.companies {
-            self.catalog.records.insert(id.clone(), company.clone());
+            match company {
+                Some(company) => {
+                    self.catalog.records.insert(id.clone(), company.clone());
+                }
+                None => {
+                    self.catalog.records.remove(id);
+                }
+            }
         }
         for (person, link) in &self.links {
-            self.catalog.people.insert(person.clone(), link.clone());
+            match link {
+                Some(link) => {
+                    self.catalog.people.insert(person.clone(), link.clone());
+                }
+                None => {
+                    self.catalog.people.remove(person);
+                }
+            }
         }
     }
     fn sync_changed_entries(&mut self, before: &Catalog) {
@@ -131,11 +154,7 @@ impl Companies {
         for person in people {
             let after = self.catalog.people.get(person);
             if after != before.people.get(person) {
-                if let Some(link) = after {
-                    self.links.insert((*person).clone(), link.clone());
-                } else {
-                    self.links.remove(person);
-                }
+                self.links.insert((*person).clone(), after.cloned());
             }
         }
         let companies: BTreeSet<_> = before
@@ -146,11 +165,7 @@ impl Companies {
         for id in companies {
             let after = self.catalog.records.get(id);
             if after != before.records.get(id) {
-                if let Some(company) = after {
-                    self.companies.insert((*id).clone(), company.clone());
-                } else {
-                    self.companies.remove(id);
-                }
+                self.companies.insert((*id).clone(), after.cloned());
             }
         }
     }

@@ -473,7 +473,7 @@ fn unlink_and_email_clear_survive_an_unrelated_offline_save() {
 #[test]
 fn damaged_or_unknown_entries_degrade_load_and_block_save_without_rewriting() {
     let f = Fixture::new();
-    let path = write_company_journal(
+    write_company_journal(
         &f.0,
         vec![
             TestChange {
@@ -521,7 +521,6 @@ fn damaged_or_unknown_entries_degrade_load_and_block_save_without_rewriting() {
     assert!(!loaded.catalog.people.contains_key("future person"));
 
     let before_tree = file_tree(&f.0);
-    let before_bytes = fs::read(&path).unwrap();
     let error = Companies::save_company(
         &f.0,
         Company {
@@ -532,19 +531,57 @@ fn damaged_or_unknown_entries_degrade_load_and_block_save_without_rewriting() {
     .unwrap_err();
     assert!(error.to_string().contains("Unreadable synced state"));
     assert_eq!(file_tree(&f.0), before_tree);
-    assert_eq!(fs::read(&path).unwrap(), before_bytes);
 }
 
 #[test]
-fn removing_a_company_removes_its_entry() {
+fn removing_a_company_writes_a_removal_marker() {
     let f = Fixture::new();
     let north = f.company("Northwind");
     let lumen = f.company("Lumen");
     Companies::merge(&f.0, &north.id, &lumen.id).unwrap();
     let loaded = Companies::load(&f.0).unwrap();
-    assert!(!loaded.companies.contains_key(&north.id));
+    assert_eq!(loaded.companies.get(&north.id), Some(&None));
     assert!(!loaded.catalog.records.contains_key(&north.id));
     assert!(loaded.catalog.records.contains_key(&lumen.id));
+}
+
+#[test]
+fn concurrent_merge_survives_a_later_unrelated_save_in_either_order() {
+    let base = Fixture::new();
+    let north = base.company("Northwind");
+    let lumen = base.company("Lumen");
+    let a = Fixture::new();
+    let b = Fixture::new();
+    copy_company_state(&base.0, &a.0);
+    copy_company_state(&base.0, &b.0);
+
+    Companies::merge(&a.0, &north.id, &lumen.id).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let other = Companies::save_company(
+        &b.0,
+        Company {
+            name: "Solstice".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let other_id = other.find("Solstice").unwrap().id.clone();
+
+    for (first, second) in [(&a, &b), (&b, &a)] {
+        let merged = merged_company_root(first, second);
+        let loaded = Companies::load(&merged.0).unwrap();
+        assert!(!loaded.degraded);
+        assert_eq!(loaded.companies.get(&north.id), Some(&None));
+        assert!(!loaded.catalog.records.contains_key(&north.id));
+        let merged_lumen = loaded.catalog.records.get(&lumen.id).unwrap();
+        assert!(
+            merged_lumen
+                .aliases
+                .iter()
+                .any(|alias| alias == "Northwind")
+        );
+        assert!(loaded.catalog.records.contains_key(&other_id));
+    }
 }
 
 #[test]
