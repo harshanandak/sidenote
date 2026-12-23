@@ -2006,6 +2006,8 @@ mod tests {
         let mut s = State::new_in(Some(store), false);
         let reported = temp.path().join("engine-reported");
         let fallback = temp.path().join("fallback");
+        let mut expected = s.annotations.capture_roots.clone();
+        expected.push(reported.clone());
         for roots in [
             Some(vec![reported.clone(), reported.clone()]),
             Some(vec![reported.clone()]),
@@ -2019,7 +2021,7 @@ mod tests {
                 can_record: true,
             }));
         }
-        assert_eq!(s.annotations.capture_roots, vec![reported.clone()]);
+        assert_eq!(s.annotations.capture_roots, expected);
         s.apply_event(Event::Annotations(Msg::Scanned {
             scan: Scan::default(),
             roots: Some(vec![fallback.clone()]),
@@ -2027,10 +2029,10 @@ mod tests {
             disabled: false,
             can_record: true,
         }));
-        let both = vec![reported, fallback.clone()];
-        assert_eq!(s.annotations.capture_roots, both);
+        expected.push(fallback.clone());
+        assert_eq!(s.annotations.capture_roots, expected);
         s.apply_event(Event::Annotations(Msg::CaptureRoots(vec![fallback])));
-        assert_eq!(s.annotations.capture_roots, both);
+        assert_eq!(s.annotations.capture_roots, expected);
     }
 
     #[test]
