@@ -22,6 +22,7 @@ fn save_config(
     s: &mut State,
     mutate: impl FnOnce(&mut Config) -> Result<(), String>,
 ) -> Result<(), String> {
+    s.hex.shell.saved = None;
     let mut config = Config::load_in(&s.store.root)
         .map_err(|_| "Could not load settings. Try again.".to_owned())?;
     mutate(&mut config)?;
@@ -277,9 +278,11 @@ mod tests {
         add_domain(&mut s);
         assert_eq!(s.config.team_domains, vec!["northwind.example"]);
         assert_eq!(s.hex.shell.people.error, None);
+        assert!(s.hex.shell.saved.is_some());
 
         s.hex.shell.people.domain_input = TextEdit::new("gmail.com");
         add_domain(&mut s);
+        assert_eq!(s.hex.shell.saved, None);
         assert_eq!(s.config.team_domains, vec!["northwind.example"]);
         assert!(
             s.hex
