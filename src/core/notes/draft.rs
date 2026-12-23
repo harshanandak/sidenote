@@ -244,7 +244,6 @@ fn generate_with_claim(
         partial: None,
         base_override: None,
     };
-    // Release the meeting write claim during the helper call so Delete is never blocked.
     let had_claim = claim.take().is_some();
     let answer = call.ladder(run, Agent::Notes, &material, |raw| {
         schema::parse(raw, id, date, &transcript, &teams)
@@ -264,7 +263,7 @@ fn generate_with_claim(
         answer.custom,
         answer.fallback,
     ));
-    // The final script, another draft, or folder removal can happen during the helper call.
+    // The final script can finish during the helper call; never resurrect its draft.
     if store_io::reject_reparse(&folder).is_err()
         || !folder.is_dir()
         || folder.join("english-summary.json").is_file()
