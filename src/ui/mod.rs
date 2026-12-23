@@ -1429,6 +1429,7 @@ impl State {
         self.notes_inspector = None;
         self.notes_return = None;
         self.selected = Some(id.to_string());
+        self.probe_annotation_recording();
         self.ask_settings.saved_all = false;
         self.refresh_speaker_suggestions();
         self.meeting_ui.rail = meeting::reading::RailVisit::default();
@@ -3415,10 +3416,7 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if s.view == tasks::View::People {
         if e.key == Key::Tab && e.mods.ctrl {
-            let tabs = hex::settings::Page::People.tabs().len() as isize;
-            let step = if e.mods.shift { -1 } else { 1 };
-            let next = (s.people.tab as isize + step).rem_euclid(tabs) as usize;
-            s.open_people_tab(next);
+            s.open_people_tab(people::neighbour_tab(s.people.tab, e.mods.shift));
             tx.blur();
             return true;
         }

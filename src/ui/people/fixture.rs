@@ -93,12 +93,14 @@ pub(super) fn settle(rt: &mut rune::Runtime<State>) {
 fn people_fixture_projects_team_and_unassigned() {
     let mut rt = fixture(1320.0, 900.0);
     let s = &rt.state;
-    let people = core::people::roster(
+    let people = core::people::roster_with_domains(
         &s.meetings,
         &s.tasks.teams,
         &s.tasks.all,
         &s.people.prefs,
         &s.people.affiliations,
+        &[],
+        |_| Vec::new(),
     );
     assert_eq!(people.len(), 42);
     let team = people[0].team.as_ref().unwrap();

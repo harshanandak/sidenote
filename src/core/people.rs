@@ -469,18 +469,72 @@ impl Affiliations {
         self.resolve_by_name(name, teams, |k| prefs.people_sides.get(k).copied())
     }
 
-    pub fn suggested(&self, name: &str, teams: &Teams, prefs: &UiPrefs) -> bool {
-        if self.side(name, teams, prefs).is_some() {
-            return false;
+    /// Evidence behind a side suggestion: conflicting saved answers, or a roster
+    /// name listed only by first name. Aliases are stored normalized; names in the
+    /// Person column keep their roster spelling.
+    pub fn suggestion_evidence(
+        &self,
+        name: &str,
+        teams: &Teams,
+        prefs: &UiPrefs,
+    ) -> Option<SuggestionEvidence> {
+        self.suggestion_evidence_with_domain(name, teams, prefs, false)
+    }
+
+    pub fn suggestion_evidence_with_domain(
+        &self,
+        name: &str,
+        teams: &Teams,
+        prefs: &UiPrefs,
+        domain_matches_team: bool,
+    ) -> Option<SuggestionEvidence> {
+        let domain_match = if domain_matches_team {
+            DomainMatch::Team
+        } else {
+            DomainMatch::None
+        };
+        self.suggestion_evidence_with_domain_match(name, teams, prefs, domain_match)
+    }
+
+    pub fn suggestion_evidence_with_domain_match(
+        &self,
+        name: &str,
+        teams: &Teams,
+        prefs: &UiPrefs,
+        domain_match: DomainMatch,
+    ) -> Option<SuggestionEvidence> {
+        let state = self.resolve_by_name_state(name, teams, |k| prefs.people_sides.get(k).copied());
+        if state == ResolvedName::Conflict {
+            return Some(SuggestionEvidence::ConflictingSides);
+        }
+        let domain_matches_team = domain_match == DomainMatch::Team;
+        if self
+            .side_with_domain(name, teams, prefs, domain_matches_team)
+            .is_some()
+        {
+            return None;
+        }
+        if state == ResolvedName::Unset && domain_match == DomainMatch::Mixed {
+            return Some(SuggestionEvidence::MixedDomains);
         }
         let name_key = key(name);
         let owner_key = key(&self.owner_name(name, teams));
         let sources = self.local_names_for(&owner_key, teams);
-        self.members.iter().any(|row| {
-            row.names.contains(&name_key)
-                || row.names.contains(&owner_key)
-                || sources.iter().any(|person| row.people.contains_key(person))
+        self.members.iter().find_map(|row| {
+            for candidate in [&name_key, &owner_key] {
+                if let Some(display) = row.people.get(candidate) {
+                    return Some(SuggestionEvidence::RosterName(display.clone()));
+                }
+            }
+            sources
+                .iter()
+                .find_map(|person| row.people.get(person))
+                .map(|display| SuggestionEvidence::RosterName(display.clone()))
         })
+    }
+
+    pub fn suggested(&self, name: &str, teams: &Teams, prefs: &UiPrefs) -> bool {
+        self.suggestion_evidence(name, teams, prefs).is_some()
     }
 
     pub fn company_for(&self, name: &str, teams: &Teams) -> Option<&str> {
@@ -509,12 +563,98 @@ impl Affiliations {
     }
 
     pub fn side(&self, name: &str, teams: &Teams, prefs: &UiPrefs) -> Option<Side> {
-        self.manual_side(name, teams, prefs).or_else(|| {
-            (self.is_self(name, teams)
-                || self.automatic(name, teams)
-                || teams.resolve(Some(name), None) != "No team")
-                .then_some(Side::OurTeam)
-        })
+        self.side_with_domain(name, teams, prefs, false)
+    }
+
+    pub fn side_with_domain(
+        &self,
+        name: &str,
+        teams: &Teams,
+        prefs: &UiPrefs,
+        domain_matches_team: bool,
+    ) -> Option<Side> {
+        let state = self.resolve_by_name_state(name, teams, |k| prefs.people_sides.get(k).copied());
+        if let ResolvedName::Value(side) = state {
+            return Some(side);
+        }
+        (self.is_self(name, teams)
+            || self.automatic(name, teams)
+            || teams.resolve(Some(name), None) != "No team"
+            || (domain_matches_team && state == ResolvedName::Unset))
+            .then_some(Side::OurTeam)
+    }
+}
+
+/// Validates and normalizes a team email domain, refusing invalid strings and freemail domains.
+pub fn normalize_team_domain(raw: &str) -> Result<String, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Enter a domain like example.com.");
+    }
+    let domain = super::orgs::normalize_domain(trimmed)
+        .map_err(|_| "Enter a valid domain like example.com.")?;
+    if super::recognition::denylists::is_freemail_domain(&domain) {
+        return Err("Personal email domains can't be added as a team domain.");
+    }
+    Ok(domain)
+}
+
+/// Adds a normalized team domain if it is valid, non-personal, and not already listed.
+pub fn add_team_domain(domains: &mut Vec<String>, raw: &str) -> Result<bool, &'static str> {
+    let domain = normalize_team_domain(raw)?;
+    if domains.iter().any(|existing| existing == &domain) {
+        return Ok(false);
+    }
+    domains.push(domain);
+    Ok(true)
+}
+
+/// Removes a domain from `domains` case-insensitively. Returns whether anything was removed.
+pub fn remove_team_domain(domains: &mut Vec<String>, target: &str) -> bool {
+    let before = domains.len();
+    let needle = target.trim().to_ascii_lowercase();
+    domains.retain(|existing| existing.to_ascii_lowercase() != needle);
+    domains.len() != before
+}
+
+/// Result of comparing a person's known email addresses against normalized team domains.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DomainMatch {
+    None,
+    Team,
+    Mixed,
+}
+
+/// Classifies all non-personal email addresses for a person against normalized team domains.
+pub fn classify_emails_for_team_domains(
+    emails: &[String],
+    normalized_team_domains: &[String],
+) -> DomainMatch {
+    if normalized_team_domains.is_empty() {
+        return DomainMatch::None;
+    }
+    let mut saw_team = false;
+    let mut saw_other_company = false;
+    for email in emails {
+        let Some((_, domain)) = super::recognition::denylists::split_email(email) else {
+            continue;
+        };
+        if super::recognition::denylists::is_freemail_domain(&domain) {
+            continue;
+        }
+        if normalized_team_domains.iter().any(|entry| entry == &domain) {
+            saw_team = true;
+        } else {
+            saw_other_company = true;
+        }
+        if saw_team && saw_other_company {
+            return DomainMatch::Mixed;
+        }
+    }
+    match (saw_team, saw_other_company) {
+        (true, false) => DomainMatch::Team,
+        (true, true) => DomainMatch::Mixed,
+        _ => DomainMatch::None,
     }
 }
 
@@ -579,6 +719,14 @@ pub struct RosterTeam {
     pub name: String,
 }
 
+/// Evidence that leaves a person's side uncertain.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SuggestionEvidence {
+    RosterName(String),
+    ConflictingSides,
+    MixedDomains,
+}
+
 pub struct Person {
     pub name: String,
     pub aliases: Vec<String>,
@@ -590,15 +738,18 @@ pub struct Person {
     pub company: Option<String>,
     pub is_self: bool,
     pub suggested: bool,
+    pub suggestion: Option<SuggestionEvidence>,
     pub manual_side: bool,
 }
 
-pub fn roster(
+pub fn roster_with_domains(
     meetings: &[Meeting],
     teams: &Teams,
     tasks: &[TaskItem],
     prefs: &UiPrefs,
     affiliations: &Affiliations,
+    team_domains: &[String],
+    mut emails_for: impl FnMut(&str) -> Vec<String>,
 ) -> Vec<Person> {
     let Some(existing) = &prefs.people_existing_meetings else {
         return Vec::new();
@@ -618,6 +769,10 @@ pub fn roster(
     if eligible.is_empty() {
         return Vec::new();
     }
+    let normalized_domains: Vec<String> = team_domains
+        .iter()
+        .filter_map(|entry| super::orgs::normalize_domain(entry).ok())
+        .collect();
     let mut people = BTreeMap::<String, Person>::new();
     for m in meetings {
         // Multiple aliases of one person still count once per meeting.
@@ -627,28 +782,48 @@ pub fn roster(
             if !eligible.contains(&id) || !seen.insert(id.clone()) {
                 continue;
             }
-            let side = affiliations.side(&name, teams, prefs);
-            let person = people.entry(id).or_insert_with(|| Person {
-                aliases: affiliations.aliases_for(&name, teams),
-                company: (side == Some(Side::OurTeam))
-                    .then_some(affiliations.company.as_deref())
-                    .flatten()
-                    .map(str::to_owned),
-                suggested: affiliations.suggested(&name, teams, prefs),
-                manual_side: affiliations.manual_side(&name, teams, prefs).is_some(),
-                is_self: affiliations.is_self(&name, teams),
-                team: teams
-                    .resolve_team(Some(&name), None)
-                    .map(|team| RosterTeam {
-                        id: team.id.clone(),
-                        name: team.name.clone(),
-                    }),
-                name,
-                side,
-                meetings: 0,
-                last_seen: None,
-                open: 0,
-            });
+            let person = match people.entry(id) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    let domain_match = if normalized_domains.is_empty() {
+                        DomainMatch::None
+                    } else {
+                        classify_emails_for_team_domains(&emails_for(&name), &normalized_domains)
+                    };
+                    let domain_matches_team = domain_match == DomainMatch::Team;
+                    let side =
+                        affiliations.side_with_domain(&name, teams, prefs, domain_matches_team);
+                    let suggestion = affiliations.suggestion_evidence_with_domain_match(
+                        &name,
+                        teams,
+                        prefs,
+                        domain_match,
+                    );
+                    let suggested = suggestion.is_some();
+                    entry.insert(Person {
+                        aliases: affiliations.aliases_for(&name, teams),
+                        company: (side == Some(Side::OurTeam))
+                            .then_some(affiliations.company.as_deref())
+                            .flatten()
+                            .map(str::to_owned),
+                        suggested,
+                        suggestion,
+                        manual_side: affiliations.manual_side(&name, teams, prefs).is_some(),
+                        is_self: affiliations.is_self(&name, teams),
+                        team: teams
+                            .resolve_team(Some(&name), None)
+                            .map(|team| RosterTeam {
+                                id: team.id.clone(),
+                                name: team.name.clone(),
+                            }),
+                        name,
+                        side,
+                        meetings: 0,
+                        last_seen: None,
+                        open: 0,
+                    })
+                }
+            };
             person.meetings += 1;
             person.last_seen = person.last_seen.max(m.started.map(|d| d.date_naive()));
         }
@@ -863,6 +1038,98 @@ mod tests {
     }
 
     #[test]
+    fn suggestion_evidence_returns_the_roster_spelling_and_stops_after_a_manual_answer() {
+        let config = Config::default();
+        let teams = Teams::default();
+        let mut prefs = UiPrefs::default();
+        let evidence = Affiliations::with_roster(
+            &config,
+            "| Person | Role |\n|---|---|\n| jAmIe | Designer |",
+        );
+        let expected = Some(SuggestionEvidence::RosterName("jAmIe".into()));
+        assert_eq!(
+            evidence.suggestion_evidence("Jamie", &teams, &prefs),
+            expected
+        );
+        let aliasing = Teams {
+            teams: vec![Team {
+                id: "team".into(),
+                name: "Team".into(),
+                members: vec!["Jamie Vale".into()],
+                aliases: BTreeMap::from([
+                    ("Jamie".into(), "Jamie Vale".into()),
+                    ("Jamie V".into(), "Jamie Vale".into()),
+                ]),
+            }],
+        };
+        assert_eq!(
+            evidence.suggestion_evidence("Jamie V", &aliasing, &prefs),
+            None
+        );
+        prefs.people_sides.insert(key("Jamie"), Side::OurTeam);
+        assert_eq!(evidence.suggestion_evidence("Jamie", &teams, &prefs), None);
+        assert!(!evidence.suggested("Jamie", &teams, &prefs));
+    }
+
+    #[test]
+    fn suggestion_evidence_reports_conflicting_saved_sides_until_settled() {
+        let config = Config::default();
+        let affiliations = Affiliations::identity(&config);
+        let teams = Teams {
+            teams: vec![Team {
+                id: "team".into(),
+                name: "Team".into(),
+                members: vec!["Avery Reed".into()],
+                aliases: BTreeMap::from([
+                    ("Avery".into(), "Avery Reed".into()),
+                    ("Avery R".into(), "Avery Reed".into()),
+                ]),
+            }],
+        };
+        let mut prefs = UiPrefs::default();
+        prefs.people_sides.insert(key("Avery"), Side::OurTeam);
+        prefs.people_sides.insert(key("Avery R"), Side::External);
+        assert_eq!(affiliations.manual_side("Avery Reed", &teams, &prefs), None);
+        assert_eq!(
+            affiliations.suggestion_evidence("Avery Reed", &teams, &prefs),
+            Some(SuggestionEvidence::ConflictingSides)
+        );
+        assert!(affiliations.suggested("Avery Reed", &teams, &prefs));
+
+        let listed = Affiliations::with_roster(
+            &config,
+            "| Person | Role | Aliases |\n|---|---|---|\n| Pat Lee | Designer | Pat, Pat L |",
+        );
+        prefs.people_sides.insert(key("Pat"), Side::OurTeam);
+        prefs.people_sides.insert(key("Pat L"), Side::External);
+        assert_eq!(
+            listed.suggestion_evidence("Pat Lee", &Teams::default(), &prefs),
+            Some(SuggestionEvidence::ConflictingSides)
+        );
+
+        let root = tempfile::tempdir().unwrap();
+        prefs
+            .save_person_side(
+                root.path(),
+                "Avery Reed",
+                &teams,
+                &affiliations,
+                Some(Side::External),
+            )
+            .unwrap();
+        let reloaded = UiPrefs::load(root.path());
+        assert_eq!(
+            affiliations.suggestion_evidence("Avery Reed", &teams, &reloaded),
+            None
+        );
+        assert!(!affiliations.suggested("Avery Reed", &teams, &reloaded));
+        assert_eq!(
+            affiliations.manual_side("Avery Reed", &teams, &reloaded),
+            Some(Side::External)
+        );
+    }
+
+    #[test]
     fn malformed_roster_keeps_a_quiet_diagnostic_for_settings() {
         let mut config = Config::default();
         config.features.memory = true;
@@ -929,7 +1196,15 @@ mod tests {
             ..Default::default()
         };
         prefs.people_sides.insert(key("Avery Reed"), Side::External);
-        let people = roster(&input, &Teams::default(), &[], &prefs, &affiliations());
+        let people = roster_with_domains(
+            &input,
+            &Teams::default(),
+            &[],
+            &prefs,
+            &affiliations(),
+            &[],
+            |_| Vec::new(),
+        );
         assert_eq!(people[0].company, None);
         assert!(people[0].manual_side);
     }
@@ -1045,7 +1320,15 @@ mod tests {
             &Config::default(),
             "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R |",
         );
-        let people = roster(&input, &Teams::default(), &[], &prefs, &evidence);
+        let people = roster_with_domains(
+            &input,
+            &Teams::default(),
+            &[],
+            &prefs,
+            &evidence,
+            &[],
+            |_| Vec::new(),
+        );
         assert_eq!(people.len(), 1);
         assert_eq!(people[0].name, "Avery Reed");
         assert_eq!(people[0].meetings, 2);
@@ -1081,7 +1364,15 @@ mod tests {
             &Config::default(),
             "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R |\n| Blake Bell | Designer | Avery R |",
         );
-        let people = roster(&input, &Teams::default(), &[], &prefs, &evidence);
+        let people = roster_with_domains(
+            &input,
+            &Teams::default(),
+            &[],
+            &prefs,
+            &evidence,
+            &[],
+            |_| Vec::new(),
+        );
         let keys: Vec<_> = people.iter().map(|person| key(&person.name)).collect();
         assert_eq!(
             keys,
@@ -1111,7 +1402,8 @@ mod tests {
                 aliases: BTreeMap::from([("Avery R".into(), "Avery Stone".into())]),
             }],
         };
-        let people = roster(&input, &teams, &[], &prefs, &evidence);
+        let people =
+            roster_with_domains(&input, &teams, &[], &prefs, &evidence, &[], |_| Vec::new());
         assert_eq!(people.len(), 1);
         assert_eq!(people[0].name, "Avery Stone");
         assert_eq!(
@@ -1138,7 +1430,15 @@ mod tests {
             &Config::default(),
             "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R |\n| Avery R | Designer | |",
         );
-        let people = roster(&input, &Teams::default(), &[], &prefs, &evidence);
+        let people = roster_with_domains(
+            &input,
+            &Teams::default(),
+            &[],
+            &prefs,
+            &evidence,
+            &[],
+            |_| Vec::new(),
+        );
         let keys: Vec<_> = people.iter().map(|person| key(&person.name)).collect();
         assert_eq!(keys, vec![key("Avery R"), key("Avery Reed")]);
         assert!(people.iter().all(|person| person.meetings == 1));
@@ -1159,7 +1459,15 @@ mod tests {
         };
         let evidence = affiliations();
         for _ in 0..2 {
-            let people = roster(&meetings, &Teams::default(), &[], &prefs, &evidence);
+            let people = roster_with_domains(
+                &meetings,
+                &Teams::default(),
+                &[],
+                &prefs,
+                &evidence,
+                &[],
+                |_| Vec::new(),
+            );
             assert_eq!(people.len(), 3);
             let owner = people.iter().find(|p| p.name == "Casey Morgan").unwrap();
             assert!(owner.is_self);
@@ -1194,7 +1502,18 @@ mod tests {
         let mut prefs = UiPrefs::default();
         assert!(initialize(&mut prefs, &meetings));
         assert!(!initialize(&mut prefs, &[]));
-        assert!(roster(&meetings, &teams, &[], &prefs, &Affiliations::default()).is_empty());
+        assert!(
+            roster_with_domains(
+                &meetings,
+                &teams,
+                &[],
+                &prefs,
+                &Affiliations::default(),
+                &[],
+                |_| Vec::new(),
+            )
+            .is_empty()
+        );
         let mut new = meetings[0].clone();
         new.id = "101-1".into();
         new.started = Some(chrono::Local::now());
@@ -1208,7 +1527,15 @@ mod tests {
         late_old.id = "late-old".into();
         late_old.summary.people = vec!["Late Old".into()];
         meetings.push(late_old);
-        let people = roster(&meetings, &teams, &[], &prefs, &Affiliations::default());
+        let people = roster_with_domains(
+            &meetings,
+            &teams,
+            &[],
+            &prefs,
+            &Affiliations::default(),
+            &[],
+            |_| Vec::new(),
+        );
         assert_eq!(people.len(), 2);
         assert_eq!(people[0].name, "Alex Chen");
         assert_eq!(people[0].meetings, 2);
@@ -1216,7 +1543,16 @@ mod tests {
         assert_eq!(people[0].side, Some(Side::OurTeam));
         prefs.people_sides.insert(key("Alex Chen"), Side::External);
         assert_eq!(
-            roster(&meetings, &teams, &[], &prefs, &Affiliations::default())[0].side,
+            roster_with_domains(
+                &meetings,
+                &teams,
+                &[],
+                &prefs,
+                &Affiliations::default(),
+                &[],
+                |_| Vec::new(),
+            )[0]
+            .side,
             Some(Side::External)
         );
         let restored: UiPrefs =
@@ -1248,7 +1584,8 @@ mod tests {
                 aliases: BTreeMap::from([("Local A".into(), "Avery Stone".into())]),
             }],
         };
-        let people = roster(&input, &teams, &[], &prefs, &evidence);
+        let people =
+            roster_with_domains(&input, &teams, &[], &prefs, &evidence, &[], |_| Vec::new());
         let avery = people.iter().find(|p| p.name == "Avery Reed").unwrap();
         assert_eq!(avery.aliases, vec!["a. reed".to_owned()]);
         let blake = people.iter().find(|p| p.name == "Blake Bell").unwrap();
@@ -1275,20 +1612,23 @@ mod tests {
         };
         prefs.people_sides.insert(key("Avery R"), Side::External);
         let before = prefs.clone();
-        let people = roster(&input, &teams, &[], &prefs, &evidence);
+        let people =
+            roster_with_domains(&input, &teams, &[], &prefs, &evidence, &[], |_| Vec::new());
         assert_eq!(people[0].side, Some(Side::External));
         assert!(people[0].manual_side);
         assert_eq!(prefs, before);
 
         prefs.people_sides.insert(key("A. Reed"), Side::OurTeam);
-        let people = roster(&input, &teams, &[], &prefs, &evidence);
+        let people =
+            roster_with_domains(&input, &teams, &[], &prefs, &evidence, &[], |_| Vec::new());
         assert_eq!(evidence.manual_side("Avery Reed", &teams, &prefs), None);
         assert_eq!(people[0].side, Some(Side::OurTeam));
         assert!(!people[0].manual_side);
 
         prefs.people_sides.insert(key("Avery Reed"), Side::External);
         let before = prefs.clone();
-        let people = roster(&input, &teams, &[], &prefs, &evidence);
+        let people =
+            roster_with_domains(&input, &teams, &[], &prefs, &evidence, &[], |_| Vec::new());
         assert_eq!(
             evidence.manual_side("Avery Reed", &teams, &prefs),
             Some(Side::External)
@@ -1574,5 +1914,250 @@ mod tests {
                 "suggested mismatch for {candidate:?}"
             );
         }
+    }
+
+    #[test]
+    fn team_domain_validation_rules_and_dedupe() {
+        let mut domains = Vec::new();
+        assert_eq!(
+            add_team_domain(&mut domains, "  NORTHWIND.EXAMPLE  "),
+            Ok(true)
+        );
+        assert_eq!(
+            add_team_domain(&mut domains, "northwind.example"),
+            Ok(false)
+        );
+        assert_eq!(domains, vec!["northwind.example"]);
+
+        assert!(add_team_domain(&mut domains, "").is_err());
+        assert!(add_team_domain(&mut domains, "not a domain").is_err());
+        assert!(add_team_domain(&mut domains, "https://northwind.example").is_err());
+        assert!(add_team_domain(&mut domains, "alice@northwind.example").is_err());
+        assert!(add_team_domain(&mut domains, "gmail.com").is_err());
+        assert!(add_team_domain(&mut domains, "OUTLOOK.COM").is_err());
+        assert_eq!(domains, vec!["northwind.example"]);
+
+        assert!(remove_team_domain(&mut domains, "NORTHWIND.EXAMPLE"));
+        assert!(!remove_team_domain(&mut domains, "missing.example"));
+        assert!(domains.is_empty());
+    }
+
+    #[test]
+    fn manual_side_wins_over_team_domain_and_domain_sets_our_team() {
+        let base = meetings().remove(0);
+        let meeting = meeting_with_people(&base, "domain-1", &["Jamie Lee", "Pat Kim"]);
+        let mut prefs = UiPrefs {
+            people_existing_meetings: Some(BTreeSet::new()),
+            people_since_ms: Some(0),
+            ..UiPrefs::default()
+        };
+        prefs.people_sides.insert(key("Pat Kim"), Side::External);
+        let team_domains = vec!["northwind.example".to_owned()];
+        let email_for = |name: &str| match name {
+            "Jamie Lee" => vec!["jamie@NORTHWIND.EXAMPLE".to_owned()],
+            "Pat Kim" => vec!["pat@northwind.example".to_owned()],
+            _ => Vec::new(),
+        };
+        let people = roster_with_domains(
+            &[meeting],
+            &Teams::default(),
+            &[],
+            &prefs,
+            &Affiliations::default(),
+            &team_domains,
+            email_for,
+        );
+        let jamie = people.iter().find(|p| p.name == "Jamie Lee").unwrap();
+        let pat = people.iter().find(|p| p.name == "Pat Kim").unwrap();
+        assert_eq!(jamie.side, Some(Side::OurTeam));
+        assert!(!jamie.manual_side);
+        assert_eq!(pat.side, Some(Side::External));
+        assert!(pat.manual_side);
+    }
+
+    #[test]
+    fn removing_team_domain_keeps_person_record_and_manual_choice() {
+        let base = meetings().remove(0);
+        let meeting = meeting_with_people(&base, "domain-2", &["Jamie Lee", "Pat Kim"]);
+        let mut prefs = UiPrefs {
+            people_existing_meetings: Some(BTreeSet::new()),
+            people_since_ms: Some(0),
+            ..UiPrefs::default()
+        };
+        prefs.people_sides.insert(key("Pat Kim"), Side::OurTeam);
+        let email_for = |name: &str| match name {
+            "Jamie Lee" => vec!["jamie@northwind.example".to_owned()],
+            "Pat Kim" => vec!["pat@northwind.example".to_owned()],
+            _ => Vec::new(),
+        };
+        let people = roster_with_domains(
+            &[meeting],
+            &Teams::default(),
+            &[],
+            &prefs,
+            &Affiliations::default(),
+            &[],
+            email_for,
+        );
+        assert_eq!(people.len(), 2);
+        let jamie = people.iter().find(|p| p.name == "Jamie Lee").unwrap();
+        let pat = people.iter().find(|p| p.name == "Pat Kim").unwrap();
+        assert_eq!(jamie.side, None);
+        assert_eq!(pat.side, Some(Side::OurTeam));
+        assert!(pat.manual_side);
+    }
+
+    #[test]
+    fn conflicting_saved_sides_stay_undecided_even_with_matching_team_domain() {
+        let mut input = meetings();
+        input[0] = meeting_with_people(&input[0], "conflict-domain", &["Avery Reed"]);
+        let evidence = Affiliations::identity(&Config::default());
+        let team = |id: &str| Team {
+            id: id.into(),
+            name: id.into(),
+            members: vec!["Avery Reed".into()],
+            aliases: BTreeMap::from([
+                ("Avery R".into(), "Avery Reed".into()),
+                ("A. Reed".into(), "Avery Reed".into()),
+            ]),
+        };
+        let teams = Teams {
+            teams: vec![team("design"), team("research")],
+        };
+        let mut prefs = UiPrefs {
+            people_existing_meetings: Some(BTreeSet::new()),
+            people_since_ms: Some(0),
+            ..UiPrefs::default()
+        };
+        prefs.people_sides.insert(key("Avery R"), Side::OurTeam);
+        prefs.people_sides.insert(key("A. Reed"), Side::External);
+        let team_domains = vec!["northwind.example".to_owned()];
+
+        let people = roster_with_domains(
+            &input,
+            &teams,
+            &[],
+            &prefs,
+            &evidence,
+            &team_domains,
+            |_| vec!["avery@northwind.example".to_owned()],
+        );
+        assert_eq!(people[0].side, None);
+        assert_eq!(
+            people[0].suggestion,
+            Some(SuggestionEvidence::ConflictingSides)
+        );
+        assert!(people[0].suggested);
+        assert!(!people[0].manual_side);
+    }
+
+    #[test]
+    fn classify_emails_handles_team_personal_mixed_and_saved_override() {
+        let domains = vec!["northwind.example".to_owned()];
+        assert_eq!(
+            classify_emails_for_team_domains(&["a@NORTHWIND.EXAMPLE".into()], &domains),
+            DomainMatch::Team
+        );
+        assert_eq!(
+            classify_emails_for_team_domains(
+                &["a@northwind.example".into(), "a@gmail.com".into()],
+                &domains
+            ),
+            DomainMatch::Team
+        );
+        assert_eq!(
+            classify_emails_for_team_domains(&["a@gmail.com".into()], &domains),
+            DomainMatch::None
+        );
+        assert_eq!(
+            classify_emails_for_team_domains(
+                &["a@northwind.example".into(), "a@vendor.example".into()],
+                &domains
+            ),
+            DomainMatch::Mixed
+        );
+
+        let base = meetings().remove(0);
+        let meeting = meeting_with_people(&base, "mixed-1", &["Mixed Person", "Saved Person"]);
+        let mut prefs = UiPrefs {
+            people_existing_meetings: Some(BTreeSet::new()),
+            people_since_ms: Some(0),
+            ..UiPrefs::default()
+        };
+        prefs
+            .people_sides
+            .insert(key("Saved Person"), Side::External);
+        let emails_for = |name: &str| match name {
+            "Mixed Person" | "Saved Person" => vec![
+                "p@northwind.example".to_owned(),
+                "p@vendor.example".to_owned(),
+            ],
+            _ => Vec::new(),
+        };
+        let people = roster_with_domains(
+            &[meeting],
+            &Teams::default(),
+            &[],
+            &prefs,
+            &Affiliations::default(),
+            &domains,
+            emails_for,
+        );
+        let mixed = people.iter().find(|p| p.name == "Mixed Person").unwrap();
+        assert_eq!(mixed.side, None);
+        assert_eq!(mixed.suggestion, Some(SuggestionEvidence::MixedDomains));
+        assert!(mixed.suggested);
+
+        let saved = people.iter().find(|p| p.name == "Saved Person").unwrap();
+        assert_eq!(saved.side, Some(Side::External));
+        assert_eq!(saved.suggestion, None);
+        assert!(!saved.suggested);
+    }
+
+    #[test]
+    fn roster_with_domains_looks_up_emails_once_per_person_and_skips_when_empty() {
+        let base = meetings().remove(0);
+        let m1 = meeting_with_people(&base, "perf-1", &["Jamie Lee"]);
+        let m2 = meeting_with_people(&base, "perf-2", &["Jamie Lee"]);
+        let m3 = meeting_with_people(&base, "perf-3", &["Jamie Lee"]);
+        let prefs = UiPrefs {
+            people_existing_meetings: Some(BTreeSet::new()),
+            people_since_ms: Some(0),
+            ..UiPrefs::default()
+        };
+        let all = [m1, m2, m3];
+
+        let mut empty_calls = 0usize;
+        let _ = roster_with_domains(
+            &all,
+            &Teams::default(),
+            &[],
+            &prefs,
+            &Affiliations::default(),
+            &[],
+            |_| {
+                empty_calls += 1;
+                Vec::new()
+            },
+        );
+        assert_eq!(empty_calls, 0);
+
+        let domains = vec!["NORTHWIND.EXAMPLE".to_owned()];
+        let mut domain_calls = 0usize;
+        let people = roster_with_domains(
+            &all,
+            &Teams::default(),
+            &[],
+            &prefs,
+            &Affiliations::default(),
+            &domains,
+            |_| {
+                domain_calls += 1;
+                vec!["jamie@northwind.example".to_owned()]
+            },
+        );
+        assert_eq!(domain_calls, 1);
+        assert_eq!(people[0].meetings, 3);
+        assert_eq!(people[0].side, Some(Side::OurTeam));
     }
 }

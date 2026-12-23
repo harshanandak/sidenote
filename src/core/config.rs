@@ -378,6 +378,10 @@ pub struct Config {
     #[serde(default)]
     pub knowledge_base: KnowledgeBase,
     #[serde(default)]
+    pub team_domains: Vec<String>,
+    #[serde(default = "default_ask_when_unsure")]
+    pub ask_when_unsure: bool,
+    #[serde(default)]
     pub pipeline: super::meeting_router::RoutingConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<super::notes::NotesSettings>,
@@ -388,6 +392,10 @@ pub struct Config {
 }
 
 fn meeting_icon_default() -> bool {
+    true
+}
+
+fn default_ask_when_unsure() -> bool {
     true
 }
 
@@ -402,6 +410,8 @@ impl Default for Config {
             meeting_icon_enabled: meeting_icon_default(),
             hex_recording_indicator_hidden: false,
             knowledge_base: KnowledgeBase::default(),
+            team_domains: Vec::new(),
+            ask_when_unsure: default_ask_when_unsure(),
             pipeline: super::meeting_router::RoutingConfig::default(),
             notes: None,
             baseline: None,
@@ -1597,5 +1607,18 @@ mod tests {
             kb.revision = revision.into();
             assert!(kb.validate().is_err());
         }
+    }
+
+    #[test]
+    fn old_config_without_people_settings_loads_with_defaults() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("config.json"),
+            r#"{"version":1,"features":{"tasks":true,"people":true}}"#,
+        )
+        .unwrap();
+        let config = Config::load_in(root.path()).unwrap();
+        assert!(config.team_domains.is_empty());
+        assert!(config.ask_when_unsure);
     }
 }
