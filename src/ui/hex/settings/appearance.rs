@@ -1186,7 +1186,7 @@ fn mode_preview(
 mod tests {
     use super::*;
     use crate::ui::page_palette;
-    use crate::ui::theme::{palette_for, palette_for_custom};
+    use crate::ui::theme::palette_for;
 
     fn test_state() -> (tempfile::TempDir, State) {
         let dir = tempfile::tempdir().unwrap();
@@ -1252,9 +1252,8 @@ mod tests {
 
         reset_token_colour(&mut s, false, ColourToken::Accent);
         assert_eq!(s.hex.shell.appearance.my_light_accent, Some(base_accent));
-        let custom = palette_for_custom(false, LightTheme::Rose, s.dark_theme, Some(base_accent));
         let base = palette_for(false, LightTheme::Rose, s.dark_theme);
-        assert_eq!(custom.accent, base.accent);
+        assert_eq!(page_palette(&s, false).accent, base.accent);
     }
 
     #[test]

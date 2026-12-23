@@ -1217,40 +1217,6 @@ pub fn sidebar_palette_for_overrides(
     component_sidebar_palette(tokens.sidebar, page)
 }
 
-#[cfg(test)]
-pub fn apply_accent(palette: Palette, rgb: [u8; 3]) -> Palette {
-    let accent = accent_color(rgb);
-    let ink = if contrast_ratio(Color::BLACK, accent) >= contrast_ratio(Color::WHITE, accent) {
-        Color::BLACK
-    } else {
-        Color::WHITE
-    };
-    Palette {
-        accent,
-        logo_accent: accent,
-        link: palette.link.map(|_| accent),
-        button_fill: accent,
-        button_ink: ink,
-        switch_on: accent,
-        switch_knob: ink,
-        ..palette
-    }
-}
-
-#[cfg(test)]
-pub fn palette_for_custom(
-    dark: bool,
-    light_theme: LightTheme,
-    dark_theme: DarkTheme,
-    custom_accent: Option<[u8; 3]>,
-) -> Palette {
-    let base = palette_for(dark, light_theme, dark_theme);
-    match custom_accent {
-        Some(rgb) => apply_accent(base, rgb),
-        None => base,
-    }
-}
-
 pub fn parse_hex_accent(input: &str) -> Option<[u8; 3]> {
     let hex = input.trim().strip_prefix('#').unwrap_or(input.trim());
     if hex.len() != 6 || !hex.is_ascii() {
@@ -1569,7 +1535,7 @@ mod tests {
     fn custom_accent_helpers_round_trip_hex_and_preserve_builtin_palettes() {
         use super::{
             MIN_READABLE_ACCENT_CONTRAST, accent_color, base_accent_rgb, format_hex_accent,
-            palette_for, palette_for_custom, parse_hex_accent, text_contrast_ratio,
+            palette_for, palette_for_overrides, parse_hex_accent, text_contrast_ratio,
         };
         use sidenote::core::{DarkTheme, LightTheme};
 
@@ -1580,11 +1546,12 @@ mod tests {
         assert_eq!(format_hex_accent([58, 99, 201]), "#3a63c9");
 
         let builtin = palette_for(false, LightTheme::Sage, DarkTheme::Charcoal);
-        let custom = palette_for_custom(
+        let custom = palette_for_overrides(
             false,
             LightTheme::Sage,
             DarkTheme::Charcoal,
             Some([58, 99, 201]),
+            &Default::default(),
         );
         assert_eq!(custom.accent, accent_color([58, 99, 201]));
         assert_eq!(custom.button_fill, accent_color([58, 99, 201]));
