@@ -50,10 +50,10 @@ const MEETINGS_AUTO_RETRY: Duration = Duration::from_secs(60);
 /// How often the forwarder looks for a visibility change while the window is visible.
 const FORWARD_TICK: Duration = Duration::from_millis(500);
 
-/// The error-bar Retry after a failed start: begin a fresh meeting with the
-/// built-in recorder. Hex is never launched for recording.
+/// The error-bar Retry after a failed start: record into the open failed note
+/// with the built-in recorder, or begin a new meeting if none is open.
 pub(super) fn retry_failed_start(s: &mut State) {
-    s.new_meeting()
+    s.retry_failed_start()
 }
 
 // ---- window visibility ----------------------------------------------------------------------

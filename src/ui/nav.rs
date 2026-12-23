@@ -1132,7 +1132,6 @@ pub(super) fn shows_titlebar_new(s: &State) -> bool {
 
 pub(super) const TITLEBAR_NEW_MEETING: &str = "titlebar-new-meeting";
 pub(super) const TITLEBAR_LISTENER_POPOVER: &str = "titlebar-listener-error-popover";
-const NEW_MEETING_WIDE: f32 = 128.0;
 
 pub(super) fn dismiss_titlebar_start_notice(s: &mut State, tx: &mut rune::Tx) -> bool {
     if s.updates.listener_open.get() != Some(TITLEBAR_LISTENER_POPOVER) {
@@ -1144,30 +1143,37 @@ pub(super) fn dismiss_titlebar_start_notice(s: &mut State, tx: &mut rune::Tx) ->
 }
 
 pub(super) fn titlebar_new_meeting(s: &State, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
-    use super::widgets::{ButtonRole, icon_button};
-    const NAME: &str = "New meeting";
-    let button = {
-        let button = icon_button(
-            &icons::PLUS,
-            NAME,
-            TITLEBAR_NEW_MEETING,
-            ButtonRole::Ghost,
-            p,
-        )
-        .h(28.0)
+    use super::kit::{
+        ControlState,
+        button::{ButtonVariant, paint, stateful_shell},
+        tokens::{Radius, Size, Space},
+    };
+    const NAME: &str = "New note";
+    let paint = paint(ButtonVariant::Ghost, p);
+    let base = row()
+        .h(Size::CONTROL)
+        .gap(Space::X6)
+        .center()
+        .radius(Radius::BUTTON)
+        .child(icons::draw(&icons::PLUS, icons::INLINE, paint.ink))
+        .role("button")
+        .label(NAME)
+        .help(NAME)
+        .focusable(true)
+        .cursor(rune::Cursor::Pointer);
+    let base = if narrow {
+        base.w(Size::CONTROL)
+    } else {
+        base.w_fit()
+            .pl(Space::X9)
+            .pr(Space::X14 - Space::X1)
+            .child(roles::CONTROL.medium().line(NAME, paint.ink))
+    };
+    let button = stateful_shell(base, ControlState::Rest, &paint, Radius::BUTTON, p)
+        .key(TITLEBAR_NEW_MEETING)
         .fill(p.chip)
-        .radius(7.0)
         .no_window_drag()
         .focus_return("nav-search");
-        if narrow {
-            button.w(28.0).px(6.0)
-        } else {
-            button
-                .w(NEW_MEETING_WIDE)
-                .gap(6.0)
-                .child(roles::CONTROL.bold().line(NAME, p.ink))
-        }
-    };
     let (button, block) = start_meeting_control(s, NAME, button);
     let button = button.children(
         block
@@ -1243,12 +1249,10 @@ fn start_meeting_control<'a>(
         return (trigger, block);
     }
     let control = match block.map(|(reason, _)| reason) {
-        None => control
-            .help("New meeting (Ctrl+N)")
-            .on_press(|s: &mut State| {
-                s.updates.listener_open.set(None);
-                s.new_meeting()
-            }),
+        None => control.help("New note (Ctrl+N)").on_press(|s: &mut State| {
+            s.updates.listener_open.set(None);
+            s.new_meeting()
+        }),
         Some(reason) => control
             .label(format!("{name} ({reason})"))
             .help(reason)
@@ -1594,7 +1598,7 @@ fn profile_item(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::kit::tokens::{Size, Space};
+    use crate::ui::kit::tokens::{Radius, Size, Space};
     use rune::{Env, Runtime, text::TextSystem};
 
     fn new_meeting_runtime(width: f32, listener_preparing: bool) -> rune::Runtime<State> {
@@ -1979,7 +1983,7 @@ mod tests {
         use crate::ui::theme;
 
         let reason = "Checking the meeting listener";
-        let label = format!("New meeting ({reason})");
+        let label = format!("New note ({reason})");
         for width in [360.0, 1334.0] {
             let mut rt = new_meeting_runtime(width, true);
             let button = el(&rt, TITLEBAR_NEW_MEETING);
@@ -2089,7 +2093,7 @@ mod tests {
         let button = el(&rt, TITLEBAR_NEW_MEETING);
         assert_eq!(
             button.label.as_deref(),
-            Some(format!("New meeting ({reason})").as_str())
+            Some(format!("New note ({reason})").as_str())
         );
         assert_eq!(button.help.as_deref(), Some(reason));
         assert!(button.focusable);
@@ -2568,9 +2572,11 @@ mod tests {
             (crate::ui::theme::SANS, "Inter Variable"),
         );
         let want = ts
-            .measure("New meeting", roles::CONTROL.bold().style(), 1.0)
+            .measure("New note", roles::CONTROL.medium().style(), 1.0)
             .0;
-        for (width, dark) in [1320.0, 1100.0, 900.0]
+        let right_pad = Space::X14 - Space::X1;
+        let fitted = Space::X9 + icons::INLINE + Space::X6 + want + right_pad;
+        for (width, dark) in [1320.0, 1280.0, 1100.0, 900.0]
             .into_iter()
             .flat_map(|w| [(w, false), (w, true)])
         {
@@ -2586,13 +2592,30 @@ mod tests {
                         .path
                         .starts_with(&format!("{}/", el(&rt, "page-header").path))
                 );
-                assert_eq!(button.rect, [width - 266.0, 10.0, 128.0, 28.0]);
+                assert_eq!(button.rect[1], 10.0);
+                assert_eq!(button.rect[3], Size::CONTROL);
+                assert!((button.rect[2] - fitted).abs() <= 0.5, "{width}");
+                let button_right = button.rect[0] + button.rect[2];
+                assert!((button_right - (width - 138.0)).abs() <= 0.5, "{width}");
                 assert_eq!(button.fill, crate::ui::theme::palette(dark).chip);
-                assert!(rt.elements().iter().any(|e| {
-                    e.text.as_deref() == Some("New meeting")
-                        && e.path.starts_with(&button.path)
-                        && e.rect[2] + 0.5 >= want
-                }));
+                assert_eq!(button.radius, Radius::BUTTON);
+                let elements = rt.elements();
+                let icon = elements
+                    .iter()
+                    .find(|e| e.role == "icon" && e.path.starts_with(&button.path))
+                    .expect("New note icon");
+                let text = elements
+                    .iter()
+                    .find(|e| {
+                        e.text.as_deref() == Some("New note") && e.path.starts_with(&button.path)
+                    })
+                    .expect("New note label");
+                assert_eq!(icon.rect[2], icons::INLINE);
+                assert!((icon.rect[0] - button.rect[0] - Space::X9).abs() <= 0.5);
+                assert!((text.rect[0] - icon.rect[0] - icon.rect[2] - Space::X6).abs() <= 0.5);
+                assert!(text.rect[2] + 0.5 >= want);
+                let text_right = text.rect[0] + text.rect[2];
+                assert!((button_right - text_right - right_pad).abs() <= 0.5);
                 assert_eq!(count(&rt, TITLEBAR_NEW_MEETING), 1);
                 assert_eq!(count(&rt, "nav-new-menu"), 0);
                 tap(&mut rt, toggle);
@@ -2628,8 +2651,20 @@ mod tests {
                         let header = el(&rt, "page-header");
                         assert_eq!(&button.rect[1..], &[10.0, 28.0, 28.0], "{page}");
                         assert!(button.path.starts_with(&format!("{}/", header.path)));
-                        assert!(button.label.as_deref().unwrap().starts_with("New meeting"));
+                        assert!(button.label.as_deref().unwrap().starts_with("New note"));
                         assert!(button.help.is_some());
+                        let elements = rt.elements();
+                        let icon = elements
+                            .iter()
+                            .find(|e| e.role == "icon" && e.path.starts_with(&button.path))
+                            .expect("New note icon");
+                        assert_eq!(icon.rect[2], icons::INLINE);
+                        assert!((icon.rect[0] - button.rect[0] - Space::X7).abs() <= 0.5);
+                        assert!((icon.rect[1] - button.rect[1] - Space::X7).abs() <= 0.5);
+                        assert!(!elements.iter().any(|e| {
+                            e.text.as_deref() == Some("New note")
+                                && e.path.starts_with(&button.path)
+                        }));
                         assert!(button.rect[0] >= 32.0);
                         assert!(el(&rt, "sidebar-toggle").rect[0] >= 32.0);
                         let right = if page == "annotations" {
