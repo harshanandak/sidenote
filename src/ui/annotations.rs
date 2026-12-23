@@ -3719,6 +3719,11 @@ mod tests {
                 keyframe_index: chosen.data.keyframes[0].index,
                 mark_number: 0,
             });
+            s.apply_annotations(Msg::Images {
+                folder: chosen.folder.clone(),
+                images: images(&chosen, Arc::new(|| {}), true),
+                fingerprint: None,
+            });
         });
         rt.settle_all();
         rt.frame(0.0);
