@@ -31,10 +31,18 @@ impl State {
                 self.annotations.notebooks.books = books;
                 self.annotations.notebooks.error = None;
                 self.annotations.notebooks.loaded = true;
+                self.prune_dragging();
             }
             Err(e) => {
                 self.annotations.notebooks.error = Some(e.to_string());
             }
+        }
+    }
+    fn prune_dragging(&mut self) {
+        if let Some(drag) = self.annotations.notebooks.dragging.clone()
+            && self.book_capture_pos(&drag).is_none()
+        {
+            self.annotations.notebooks.dragging = None;
         }
     }
     fn book(&self) -> Option<&Notebook> {
@@ -64,6 +72,7 @@ impl State {
         } else {
             self.annotations.notebooks.books.insert(0, b);
         }
+        self.prune_dragging();
         true
     }
     pub(in crate::ui) fn open_notebook(&mut self, id: &str) {
@@ -1366,37 +1375,123 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn move_and_remove_by_key_follow_shifted_or_removed_entries() {
+    fn page_runtime(keys_init: &[&str]) -> (tempfile::TempDir, rune::Runtime<State>) {
+        use rune::{Env, Runtime, text::TextSystem};
         let root = tempfile::tempdir().unwrap();
         let store = sidenote::core::StateStore::new(root.path().to_path_buf());
         let mut s = State::new_in(Some(store), false);
+        s.config.features.annotations = true;
         let mut book = Notebook::new("Sample");
-        book.captures = vec![book_ref("a"), book_ref("b"), book_ref("c")];
+        book.captures = keys_init.iter().map(|k| book_ref(k)).collect();
         notebook::save(&s.store.root, &book).unwrap();
         s.annotations.notebooks.selected = Some(book.id.clone());
         s.annotations.notebooks.books = vec![book];
+        let rt = Runtime::with_text(
+            s,
+            |s, _| {
+                let p = theme::palette(false);
+                page(s, 720.0, p)
+            },
+            (800.0, 900.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        (root, rt)
+    }
 
-        s.annotations.notebooks.dragging = Some("b".to_owned());
-        let mut shifted = s.book().unwrap().clone();
-        shifted.captures.insert(0, book_ref("z"));
-        s.annotations.notebooks.books = vec![shifted];
-        s.move_book_capture_by_key("b", 1);
-        assert_eq!(keys(&s), vec!["z", "a", "c", "b"]);
+    #[test]
+    fn dragging_a_card_follows_its_key_after_insert_remove_or_cancel() {
+        let (_root, mut rt) = page_runtime(&["a", "b", "c"]);
+        rt.settle_all();
+        rt.frame(0.0);
 
-        let before = keys(&s);
-        s.annotations.notebooks.dragging = Some("gone".to_owned());
-        s.move_book_capture_by_key("gone", 1);
-        if s.book_capture_pos("gone").is_none() {
-            s.annotations.notebooks.dragging = None;
-        }
-        assert_eq!(keys(&s), before);
-        assert_eq!(s.annotations.notebooks.dragging, None);
+        let [bx, by, bw, bh] = rt.presented("notebook-capture-b").unwrap().0;
+        let cx = bx + bw / 2.0;
+        let cy = by + bh / 2.0;
+        rt.pointer_move(cx, cy);
+        rt.pointer_down(cx, cy);
+        rt.pointer_move(cx, cy + bh + 16.0);
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.annotations.notebooks.dragging.as_deref(),
+            Some("b")
+        );
 
-        let mut shifted_again = s.book().unwrap().clone();
-        shifted_again.captures.insert(0, book_ref("y"));
-        s.annotations.notebooks.books = vec![shifted_again];
-        s.remove_book_capture("c");
-        assert_eq!(keys(&s), vec!["y", "z", "a", "b"]);
+        rt.update(|s, _| {
+            let mut shifted = s.book().unwrap().clone();
+            shifted.captures.insert(0, book_ref("z"));
+            assert!(s.persist_book(shifted));
+        });
+        rt.pointer_up(cx, cy + bh + 16.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(keys(&rt.state), vec!["z", "a", "c", "b"]);
+        assert_eq!(rt.state.annotations.notebooks.dragging, None);
+
+        let [bx, by, bw, bh] = rt.presented("notebook-capture-b").unwrap().0;
+        let cx = bx + bw / 2.0;
+        let cy = by + bh / 2.0;
+        rt.pointer_move(cx, cy);
+        rt.pointer_down(cx, cy);
+        rt.pointer_move(cx, cy - (bh + 16.0));
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.annotations.notebooks.dragging.as_deref(),
+            Some("b")
+        );
+        rt.update(|s, _| {
+            let mut without_b = s.book().unwrap().clone();
+            without_b.captures.retain(|r| r.key != "b");
+            assert!(s.persist_book(without_b));
+        });
+        rt.pointer_up(cx, cy - (bh + 16.0));
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(keys(&rt.state), vec!["z", "a", "c"]);
+        assert_eq!(rt.state.annotations.notebooks.dragging, None);
+        rt.update(|s, _| {
+            let mut restored = s.book().unwrap().clone();
+            restored.captures.push(book_ref("b"));
+            assert!(s.persist_book(restored));
+        });
+        rt.frame(0.0);
+        assert_eq!(rt.state.annotations.notebooks.dragging, None);
+
+        let [bx, by, bw, bh] = rt.presented("notebook-capture-b").unwrap().0;
+        let cx = bx + bw / 2.0;
+        let cy = by + bh / 2.0;
+        rt.pointer_move(cx, cy);
+        rt.pointer_down(cx, cy);
+        rt.pointer_move(cx, cy - (bh + 16.0));
+        rt.frame(0.0);
+        rt.key(rune::KeyEvent {
+            key: Key::Escape,
+            mods: rune::Mods::default(),
+        });
+        rt.pointer_up(cx, cy - (bh + 16.0));
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(keys(&rt.state), vec!["z", "a", "c", "b"]);
+        assert_eq!(rt.state.annotations.notebooks.dragging, None);
+    }
+
+    #[test]
+    fn remove_button_removes_matching_key_after_list_shifts() {
+        let (_root, mut rt) = page_runtime(&["a", "b", "c"]);
+        rt.settle_all();
+        rt.frame(0.0);
+
+        let (rx, ry) = rt.find("notebook-remove-c").unwrap();
+        rt.update(|s, _| {
+            let mut shifted = s.book().unwrap().clone();
+            shifted.captures.insert(0, book_ref("y"));
+            assert!(s.persist_book(shifted));
+        });
+        rt.pointer_move(rx, ry);
+        rt.pointer_down(rx, ry);
+        rt.pointer_up(rx, ry);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(keys(&rt.state), vec!["y", "a", "b"]);
     }
 }
