@@ -430,6 +430,7 @@ mod tests {
 
     #[test]
     fn derive_covers_every_state_in_precedence_order() {
+        let _scoped = crate::test_paths::scoped();
         let mut s = state();
         let root = core::state_dir();
 
@@ -690,7 +691,8 @@ mod tests {
     }
 
     #[cfg(feature = "tear-model")]
-    fn tear_fixture() -> TearFixture {
+    fn tear_fixture() -> (crate::test_paths::Scoped, TearFixture) {
+        let scoped = crate::test_paths::scoped();
         let mut s = state();
         let ids = tear_ids();
         let now_ms = chrono::Local::now().timestamp_millis();
@@ -706,11 +708,14 @@ mod tests {
         s.live = Some(live);
         s.selected = Some(ids[0].clone());
         tear_hex_recording(&mut s, None);
-        TearFixture {
-            s,
-            ids,
-            last_elapsed: [None, None],
-        }
+        (
+            scoped,
+            TearFixture {
+                s,
+                ids,
+                last_elapsed: [None, None],
+            },
+        )
     }
 
     #[cfg(feature = "tear-model")]
@@ -1077,7 +1082,7 @@ mod tests {
                 5..=9 => "medium",
                 _ => "long",
             });
-            let mut fx = tear_fixture();
+            let (_scoped, mut fx) = tear_fixture();
             tear_check(&mut fx, 0);
             for (step, act) in acts.iter().enumerate() {
                 let stale_press = matches!(act, TearAct::PressPause(_) | TearAct::PressResume(_));
@@ -1105,7 +1110,7 @@ mod tests {
     #[cfg(feature = "tear-model")]
     #[test]
     fn tear_resume_does_not_count_paused_time() {
-        let mut fx = tear_fixture();
+        let (_scoped, mut fx) = tear_fixture();
         let id = fx.ids[0].clone();
         tear_apply(&mut fx, &TearAct::Start(0));
         tear_apply(&mut fx, &TearAct::Adopt(0, 0));

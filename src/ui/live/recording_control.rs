@@ -1152,7 +1152,7 @@ mod tests {
 
     #[test]
     fn live_document_uses_the_shared_shell_and_keeps_ask_at_the_bottom() {
-        crate::test_paths::isolate();
+        let _scoped = crate::test_paths::scoped();
         let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
         crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
@@ -1874,7 +1874,7 @@ mod tests {
     fn live_transcript_error_scrolls_recovery_copy_in_the_region() {
         const SCROLL: &str = TRANSCRIPT_SCROLL;
 
-        crate::test_paths::isolate();
+        let _scoped = crate::test_paths::scoped();
         let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
         crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
@@ -2151,7 +2151,7 @@ mod tests {
             return;
         }
         for (scene, hidden) in [("writing", true), ("paused", false)] {
-            let mut state = isolated_state();
+            let (_scoped, mut state) = isolated_state();
             // The writing scene is the meeting-parts-writing render: the live
             // phase is Making while the session still holds the parts.
             super::super::parts_scene(&mut state, scene);
@@ -2204,7 +2204,7 @@ mod tests {
     #[test]
     fn generate_pill_floats_above_the_bar_on_the_live_page() {
         for size in [(1320.0, 900.0), (360.0, 800.0)] {
-            let mut state = isolated_state();
+            let (_scoped, mut state) = isolated_state();
             super::super::parts_scene(&mut state, "paused");
             assert!(
                 state.on_live(),
@@ -2301,7 +2301,7 @@ mod tests {
         let mut places = Vec::new();
         for (reduced, dark) in [(false, false), (false, true), (true, false), (true, true)] {
             for scene in ["recording", "paused", "resumed"] {
-                let mut rt = render_live_scene(scene);
+                let (_scoped, mut rt) = render_live_scene(scene);
                 rt.set_system_dark(dark);
                 rt.set_system_reduced_motion(reduced);
                 for open in [false, true] {
@@ -2397,7 +2397,7 @@ mod tests {
             ("recording", false, Unknown),
             ("paused", false, Paused),
         ] {
-            let mut state = isolated_state();
+            let (_scoped, mut state) = isolated_state();
             super::super::parts_scene(&mut state, scene);
             if status == Recording {
                 let mut seen = crate::ui::ask_switch_tests::hex_engine_recording();
@@ -2471,8 +2471,7 @@ mod tests {
 
     #[test]
     fn refused_generate_stays_beside_the_meeting_status() {
-        let _scoped = crate::test_paths::scoped();
-        let mut rt = render_live_scene("paused");
+        let (_scoped, mut rt) = render_live_scene("paused");
         let p = theme::palette(Env::default().system_dark);
         assert_eq!(
             transcript_element(&rt, "meeting-generate").fill,
@@ -2490,7 +2489,7 @@ mod tests {
 
     #[test]
     fn generate_pill_follows_what_ask_draws_above_the_dock() {
-        let mut state = isolated_state();
+        let (_scoped, mut state) = isolated_state();
         super::super::parts_scene(&mut state, "paused");
         let mut rt = Runtime::with_text(
             state,
@@ -2569,7 +2568,7 @@ mod tests {
 
     #[test]
     fn paused_live_page_shows_the_paused_status_text() {
-        let rt = render_live_scene("paused");
+        let (_scoped, rt) = render_live_scene("paused");
         assert!(rt.state.on_live(), "the live page is not mounted");
         let status = transcript_element(&rt, "meeting-recorded-time");
         let text = status.text.as_deref().unwrap_or_default();
@@ -2593,7 +2592,7 @@ mod tests {
             s.ask_settings.fallback_notice = None;
         }
         for size in [(1320.0, 900.0), (360.0, 800.0)] {
-            let mut state = isolated_state();
+            let (_scoped, mut state) = isolated_state();
             super::super::parts_scene(&mut state, "paused");
             let mut rt = Runtime::with_text(
                 state,
@@ -2695,7 +2694,7 @@ mod tests {
         }
         const LIVE_ID: &str = "1800000000000-1";
         const SAVED_ID: &str = "1800000000002-7";
-        let mut state = isolated_state();
+        let (_scoped, mut state) = isolated_state();
         // Meeting A stops and writes notes: the live phase is Making while its
         // session still holds the recorded parts.
         super::super::parts_scene(&mut state, "writing");
@@ -2795,7 +2794,7 @@ mod tests {
         }
         const SAVED_ID: &str = "1800000000002-7";
         const GEN_ID: &str = "1800000000003-9";
-        let mut state = isolated_state();
+        let (_scoped, mut state) = isolated_state();
         super::super::parts_scene(&mut state, "recording");
         let active_id = state
             .live
@@ -2932,7 +2931,7 @@ mod tests {
             return;
         }
         for size in [(1320.0, 900.0), (360.0, 900.0)] {
-            let mut state = isolated_state();
+            let (_scoped, mut state) = isolated_state();
             super::super::parts_scene(&mut state, "paused");
             assert!(
                 state.on_live(),
@@ -3070,7 +3069,7 @@ mod tests {
         if run_isolated("writing_notes_without_recorded_time_draws_no_capsule") {
             return;
         }
-        let mut state = isolated_state();
+        let (_scoped, mut state) = isolated_state();
         super::super::parts_scene(&mut state, "writing");
         state.live.as_mut().unwrap().session.as_mut().unwrap().parts[0].duration_ms = 0;
         let mut rt = Runtime::with_text(
@@ -3107,7 +3106,7 @@ mod tests {
         if run_isolated("writing_notes_capsule_shows_on_its_own_saved_page") {
             return;
         }
-        let mut state = isolated_state();
+        let (_scoped, mut state) = isolated_state();
         super::super::parts_scene(&mut state, "writing");
         let session = state.live.as_ref().unwrap().session.clone().unwrap();
         let id = session.id.clone();
@@ -3849,7 +3848,7 @@ mod tests {
 
     #[test]
     fn stopped_transcribing_renders_calm_in_page_status_without_banner() {
-        crate::test_paths::isolate();
+        let _scoped = crate::test_paths::scoped();
         let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
         crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
@@ -3925,17 +3924,17 @@ mod tests {
             .any(|el| el.key.as_deref() == Some(key))
     }
 
-    fn isolated_state() -> State {
-        crate::test_paths::isolate();
+    fn isolated_state() -> (crate::test_paths::Scoped, State) {
+        let scoped = crate::test_paths::scoped();
         let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
         crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
         crate::ui::scene_agents(&mut state, &["codex"]);
-        state
+        (scoped, state)
     }
 
-    fn finishing_scene() -> (State, String) {
-        let mut state = isolated_state();
+    fn finishing_scene() -> (crate::test_paths::Scoped, State, String) {
+        let (scoped, mut state) = isolated_state();
         super::super::parts_scene(&mut state, "finishing");
         let id = state
             .live
@@ -3946,13 +3945,13 @@ mod tests {
             .unwrap()
             .id
             .clone();
-        (state, id)
+        (scoped, state, id)
     }
 
-    fn render_live_scene(scene: &str) -> Runtime<State> {
-        let mut state = isolated_state();
+    fn render_live_scene(scene: &str) -> (crate::test_paths::Scoped, Runtime<State>) {
+        let (scoped, mut state) = isolated_state();
         super::super::parts_scene(&mut state, scene);
-        render_finishing(state)
+        (scoped, render_finishing(state))
     }
 
     fn render_finishing(state: State) -> Runtime<State> {
@@ -3979,7 +3978,7 @@ mod tests {
 
     #[test]
     fn missing_recorder_shows_the_alert_without_an_inert_relaunch() {
-        let (mut state, id) = finishing_scene();
+        let (_scoped, mut state, id) = finishing_scene();
         dead_recorder(&mut state);
         state.hex.installation = sidenote::hex_install::Installation::Missing;
         assert!(state.hex_finishing_failed(&id));
@@ -3996,7 +3995,7 @@ mod tests {
 
     #[test]
     fn finishing_calm_does_not_persist_after_recorder_death() {
-        let (mut state, id) = finishing_scene();
+        let (_scoped, mut state, id) = finishing_scene();
         assert!(state.hex_finishing_transcript(&id));
         // The recorder dies after Stop.
         dead_recorder(&mut state);
@@ -4025,7 +4024,7 @@ mod tests {
 
     #[test]
     fn slow_status_keeps_the_finishing_calm() {
-        let (mut state, id) = finishing_scene();
+        let (_scoped, mut state, id) = finishing_scene();
         // A slow answer is not a dead recorder: Hex never said it stopped.
         state.hex.status = Some(Err(sidenote::hex_engine::HexError::Timeout));
         assert!(!state.hex.connection.stopped());
@@ -4044,7 +4043,7 @@ mod tests {
 
     #[test]
     fn stale_connection_keeps_the_finishing_calm() {
-        let (mut state, id) = finishing_scene();
+        let (_scoped, mut state, id) = finishing_scene();
         // The window hid and polling paused past the freshness bound, but the
         // last answer was Ok: nothing said the recorder stopped.
         state.hex_expire_connection_for_tests();
@@ -4064,7 +4063,7 @@ mod tests {
 
     #[test]
     fn dead_recorder_flags_only_the_finishing_meeting() {
-        let (mut state, id) = finishing_scene();
+        let (_scoped, mut state, id) = finishing_scene();
         dead_recorder(&mut state);
         assert!(state.hex_finishing_failed(&id));
         assert!(!state.hex_finishing_transcript(&id));
@@ -4089,7 +4088,7 @@ mod tests {
 
     #[test]
     fn finishing_calm_returns_when_the_recorder_recovers() {
-        let (mut state, id) = finishing_scene();
+        let (_scoped, mut state, id) = finishing_scene();
         let healthy = state
             .hex
             .status
@@ -4116,7 +4115,7 @@ mod tests {
 
     #[test]
     fn failed_finishing_offers_no_recorder_restart() {
-        let (mut state, id) = finishing_scene();
+        let (_scoped, mut state, id) = finishing_scene();
         dead_recorder(&mut state);
         assert!(state.hex_finishing_failed(&id));
         let rt = render_finishing(state);
@@ -4138,8 +4137,8 @@ mod tests {
         );
     }
 
-    fn stuck_making_scene(own: bool) -> (Runtime<State>, String) {
-        let mut state = isolated_state();
+    fn stuck_making_scene(own: bool) -> (crate::test_paths::Scoped, Runtime<State>, String) {
+        let (scoped, mut state) = isolated_state();
         super::super::scene_making(&mut state, "transcribing");
         // The making page has no session; the live meeting is named by the feed.
         let live = state
@@ -4156,12 +4155,12 @@ mod tests {
         crate::ui::hex::stop::scene_finishing(&mut state, &write);
         state.live.as_mut().unwrap().phase = Phase::Making;
         dead_recorder(&mut state);
-        (render_finishing(state), live)
+        (scoped, render_finishing(state), live)
     }
 
     #[test]
     fn making_page_escalates_only_for_the_live_meeting() {
-        let (rt, id) = stuck_making_scene(true);
+        let (_scoped, rt, id) = stuck_making_scene(true);
         assert!(rt.state.hex_finishing_failed(&id));
         assert!(
             shown(&rt, "meeting-finishing-failed"),
@@ -4181,7 +4180,7 @@ mod tests {
 
     #[test]
     fn making_page_stays_calm_when_another_meeting_is_stuck() {
-        let (rt, live_id) = stuck_making_scene(false);
+        let (_scoped, rt, live_id) = stuck_making_scene(false);
         assert!(!rt.state.hex_finishing_failed(&live_id));
         assert!(
             rt.elements()
