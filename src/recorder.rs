@@ -38,12 +38,63 @@ pub const ASR_WORKER_NAME: &str = if cfg!(windows) {
 /// real capture sources. Construction never spawns the worker; that happens
 /// when a recording starts, through the transcriber factory.
 pub fn native_backend_with_dir(meetings_dir: PathBuf) -> Arc<dyn RecorderBackend> {
-    Arc::new(NativeRecorder::with_factories_and_availability_probe(
-        meetings_dir,
-        Box::new(worker_transcriber),
-        Box::new(open_sources),
-        native_availability,
-    ))
+    let backend: Arc<dyn RecorderBackend> =
+        Arc::new(NativeRecorder::with_factories_and_availability_probe(
+            meetings_dir,
+            Box::new(worker_transcriber),
+            Box::new(open_sources),
+            native_availability,
+        ));
+    #[cfg(windows)]
+    register_native_recorder(&backend);
+    backend
+}
+
+#[cfg(windows)]
+static ACTIVE_NATIVE_RECORDERS: std::sync::Mutex<Vec<std::sync::Weak<dyn RecorderBackend>>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(windows)]
+fn register_native_recorder(backend: &Arc<dyn RecorderBackend>) {
+    let mut registry = ACTIVE_NATIVE_RECORDERS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    registry.retain(|weak| weak.strong_count() > 0);
+    registry.push(Arc::downgrade(backend));
+}
+
+#[cfg(any(windows, test))]
+fn recorder_backend_capturing(backend: &dyn RecorderBackend) -> bool {
+    match backend.status() {
+        Ok(sidenote_recorder::RecorderStatus::Idle) => false,
+        Ok(sidenote_recorder::RecorderStatus::Recording { id, .. }) => !backend.is_paused(&id),
+        Ok(
+            sidenote_recorder::RecorderStatus::Starting(_)
+            | sidenote_recorder::RecorderStatus::Finishing(_),
+        ) => true,
+        Err(_) => true,
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn native_recording_capturing() -> bool {
+    let backends: Vec<Arc<dyn RecorderBackend>> = {
+        let mut registry = ACTIVE_NATIVE_RECORDERS
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut live = Vec::new();
+        registry.retain(|weak| match weak.upgrade() {
+            Some(backend) => {
+                live.push(backend);
+                true
+            }
+            None => false,
+        });
+        live
+    };
+    backends
+        .iter()
+        .any(|backend| recorder_backend_capturing(backend.as_ref()))
 }
 
 /// The built-in recorder writing into the app's meetings directory.
@@ -957,6 +1008,77 @@ mod tests {
         let mut input = vec![b'a'; 10];
         input.extend_from_slice(b"tail");
         assert_eq!(read_bounded_tail(input.as_slice(), 4), b"tail");
+    }
+
+    #[test]
+    fn recorder_backend_capturing_treats_paused_and_idle_as_not_capturing() {
+        struct Probe {
+            status: Option<sidenote_recorder::RecorderStatus>,
+            paused: bool,
+        }
+
+        impl RecorderBackend for Probe {
+            fn kind(&self) -> BackendKind {
+                BackendKind::Native
+            }
+
+            fn availability(&self) -> Availability {
+                Availability::Ready
+            }
+
+            fn start(
+                &self,
+                _request: &StartRequest,
+            ) -> Result<sidenote_recorder::RecordingId, RecorderError> {
+                Err(RecorderError::NotRecording)
+            }
+
+            fn stop(
+                &self,
+                _id: &sidenote_recorder::RecordingId,
+            ) -> Result<sidenote_recorder::StopReport, RecorderError> {
+                Err(RecorderError::NotRecording)
+            }
+
+            fn is_paused(&self, _id: &sidenote_recorder::RecordingId) -> bool {
+                self.paused
+            }
+
+            fn status(&self) -> Result<sidenote_recorder::RecorderStatus, RecorderError> {
+                self.status.clone().ok_or(RecorderError::NotRecording)
+            }
+
+            fn levels(&self) -> Result<Option<sidenote_recorder::Levels>, RecorderError> {
+                Ok(None)
+            }
+        }
+
+        let id = sidenote_recorder::RecordingId::new("100-1").unwrap();
+        let recording = |paused| Probe {
+            status: Some(sidenote_recorder::RecorderStatus::Recording {
+                id: id.clone(),
+                started_at_ms: 100,
+            }),
+            paused,
+        };
+        assert!(!recorder_backend_capturing(&Probe {
+            status: Some(sidenote_recorder::RecorderStatus::Idle),
+            paused: false,
+        }));
+        assert!(recorder_backend_capturing(&recording(false)));
+        assert!(!recorder_backend_capturing(&recording(true)));
+        assert!(recorder_backend_capturing(&Probe {
+            status: Some(sidenote_recorder::RecorderStatus::Starting(id.clone())),
+            paused: false,
+        }));
+        assert!(recorder_backend_capturing(&Probe {
+            status: Some(sidenote_recorder::RecorderStatus::Finishing(id)),
+            paused: false,
+        }));
+        assert!(recorder_backend_capturing(&Probe {
+            status: None,
+            paused: false,
+        }));
     }
 
     #[cfg(unix)]

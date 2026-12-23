@@ -191,3 +191,28 @@ fn skipped_window_apply_returns_without_paint_or_exit() {
     assert_eq!(outcome, Skipped);
     exit_after_handoff(outcome, || panic!("skipped apply exited"));
 }
+
+#[test]
+fn automatic_native_recording_refusal_stays_quiet_and_keeps_attempt() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let key = Target::new(PACKAGE, "stable", TARGET);
+    ready(root, Stable, TARGET);
+    let result = attempt(
+        root,
+        Automatic,
+        key,
+        || recording_idle_with(true, Err(HexError::HexNotRunning), || Ok(false)),
+        |()| panic!("capturing native recorder reached launch"),
+    )
+    .map(|_| ());
+    assert_eq!(result, Err(RECORDING_BUSY.into()));
+    assert_eq!(deferred_when_busy(Automatic, result), Ok(()));
+    assert_eq!(
+        deferred_when_busy(Automatic, Err(RECORDING_STARTED.into())),
+        Ok(())
+    );
+    assert!(!root.join(JOURNAL).exists());
+    assert!(!root.join("auto-apply-fallback.json").exists());
+    startup(root, false, Stable, TARGET, HandedOff);
+}

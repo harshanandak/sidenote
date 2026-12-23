@@ -736,16 +736,24 @@ fn activity_at(
         .map(|file| ActivityGuard::new(file, writer, kind))
 }
 fn recording_idle() -> Result<(), String> {
-    recording_idle_with(HexEngine::new().status(), crate::platform::hex_running)
+    recording_idle_with(
+        crate::recorder::native_recording_capturing(),
+        HexEngine::new().status(),
+        crate::platform::hex_running,
+    )
 }
 
 fn recording_idle_with(
+    native_capturing: bool,
     status: hex_engine::Result<EngineState>,
     hex_running: impl FnOnce() -> io::Result<bool>,
 ) -> Result<(), String> {
+    if native_capturing {
+        return Err(RECORDING_BUSY.into());
+    }
     match status {
         Ok(s) if s.recording.is_none() && s.dictating == Some(false) && s.meeting_state == "idle" => Ok(()),
-        Ok(_) => Err("Finish recording before installing the update.".into()),
+        Ok(_) => Err(RECORDING_BUSY.into()),
         Err(error) => match hex_running() {
             Ok(false) => Ok(()),
             Ok(true) if matches!(error, HexError::Unsupported(_)) => {
@@ -2180,6 +2188,12 @@ fn deferred_when_busy(intent: ApplyIntent, result: Result<(), String>) -> Result
             ApplyIntent::Automatic => BACKGROUND_LATER.into(),
             ApplyIntent::Manual => BACKGROUND_TRY_AGAIN.into(),
         }),
+        Err(error)
+            if intent == ApplyIntent::Automatic
+                && (error == RECORDING_BUSY || error == RECORDING_STARTED) =>
+        {
+            Ok(())
+        }
         other => other,
     }
 }
@@ -2192,6 +2206,8 @@ fn exit_after_handoff(outcome: ApplyOutcome, exit: impl FnOnce()) {
 
 const ACTIVITY_DRAIN_WAIT: Duration = Duration::from_secs(8);
 const ACTIVITY_DRAIN_POLL: Duration = Duration::from_millis(100);
+const RECORDING_BUSY: &str = "Finish recording before installing the update.";
+const RECORDING_STARTED: &str = "Recording started. Try again when it is finished.";
 const BACKGROUND_FINISHING: &str = "Sidenote is finishing background work.";
 const BACKGROUND_TRY_AGAIN: &str =
     "Sidenote is finishing background work. Choose Install again in a minute.";
@@ -2384,7 +2400,7 @@ fn launch_update(
             wait_for_listener_stop().inspect_err(|_| event("handoff_listener_busy", None))?;
         recording_idle().map_err(|_| {
             event("handoff_recording_busy", None);
-            "Recording started. Try again when it is finished."
+            RECORDING_STARTED
         })?;
         write_json(
             &guard.directory.join(crate::updates::CONFIRMATION_TARGET),
@@ -2594,7 +2610,27 @@ mod tests {
     #[test]
     fn recording_gate_allows_idle_hex() {
         assert_eq!(
-            recording_idle_with(Ok(idle_hex_status()), || panic!("status is readable")),
+            recording_idle_with(false, Ok(idle_hex_status()), || panic!(
+                "status is readable"
+            )),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn recording_gate_refuses_while_native_recorder_captures() {
+        assert_eq!(
+            recording_idle_with(true, Err(HexError::HexNotRunning), || Ok(false)),
+            Err(RECORDING_BUSY.into())
+        );
+        assert_eq!(
+            recording_idle_with(true, Ok(idle_hex_status()), || panic!(
+                "native recorder already refused"
+            )),
+            Err(RECORDING_BUSY.into())
+        );
+        assert_eq!(
+            recording_idle_with(false, Err(HexError::HexNotRunning), || Ok(false)),
             Ok(())
         );
     }
@@ -2606,15 +2642,15 @@ mod tests {
             ..idle_hex_status()
         };
         assert_eq!(
-            recording_idle_with(Ok(status), || panic!("status is readable")),
-            Err("Finish recording before installing the update.".into())
+            recording_idle_with(false, Ok(status), || panic!("status is readable")),
+            Err(RECORDING_BUSY.into())
         );
     }
 
     #[test]
     fn recording_gate_tells_user_to_quit_running_hex_on_unsupported_protocol() {
         assert_eq!(
-            recording_idle_with(Err(unsupported_hex_protocol()), || Ok(true)),
+            recording_idle_with(false, Err(unsupported_hex_protocol()), || Ok(true)),
             Err(
                 "Quit Hex, then choose Install and restart. Reopen Hex after Sidenote restarts."
                     .into()
@@ -2626,13 +2662,13 @@ mod tests {
     fn recording_gate_keeps_generic_message_for_unreadable_hex_state() {
         let expected = Err("Hex is running but its recording status cannot be read. Treat it as recording and try again later.".into());
         assert_eq!(
-            recording_idle_with(Err(HexError::Timeout), || Ok(true)),
+            recording_idle_with(false, Err(HexError::Timeout), || Ok(true)),
             expected
         );
         assert_eq!(
-            recording_idle_with(Err(unsupported_hex_protocol()), || Err(io::Error::other(
-                "process check failed"
-            ))),
+            recording_idle_with(false, Err(unsupported_hex_protocol()), || Err(
+                io::Error::other("process check failed")
+            )),
             expected
         );
     }
@@ -2640,7 +2676,7 @@ mod tests {
     #[test]
     fn recording_gate_allows_install_if_hex_is_confirmed_closed() {
         for error in [unsupported_hex_protocol(), HexError::Timeout] {
-            assert_eq!(recording_idle_with(Err(error), || Ok(false)), Ok(()));
+            assert_eq!(recording_idle_with(false, Err(error), || Ok(false)), Ok(()));
         }
     }
 
