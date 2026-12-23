@@ -1854,7 +1854,9 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
 mod tests {
     use super::super::{hex, theme};
     use super::core::{Summary, Topic};
-    use super::{Meeting, Point, State, find_all, pane, summary_sections};
+    use super::{
+        Meeting, Point, State, find_all, pane, person_color, summary_sections, turn_avatar_colors,
+    };
     use rune::{Env, Runtime, text::TextSystem};
 
     fn tabbed_fixture(topics: usize) -> Meeting {

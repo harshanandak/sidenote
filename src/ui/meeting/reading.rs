@@ -6163,6 +6163,8 @@ mod tests {
         if reading_test_in_parent("rail_kept_tracks_task_identity_across_summary_rewrites") {
             return;
         }
+        use crate::ui::{Event, refresh};
+
         let id = header_fixture(997, false, false, None);
         let folder = core::meetings_dir().join(&id);
         let summary_path = folder.join("english-summary.json");
