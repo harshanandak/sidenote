@@ -148,8 +148,6 @@ impl InstallGuard<'_> {
         let version = std::str::from_utf8(version)
             .ok()
             .and_then(|version| semver::Version::parse(version).ok());
-        // A malformed or prefix-truncated legacy marker still records debt.
-        // Preserve recognizable foreign versions that are not prefixes of VERSION.
         if marker == DEFERRED_PIPELINE.as_bytes()
             || (repair_malformed && (version.is_none() || is_truncated_version_prefix(&marker)))
         {

@@ -1436,7 +1436,6 @@ pub fn window_start(
         |guard, started| prepared(reconcile_startup(guard, started)),
         |guard| prepared(prepare_startup_listener(guard)),
         |run| {
-            // Do not install this version's scripts while an update or service stop is active.
             if listener_stopping() {
                 Ok(PipelineCompletion::Deferred)
             } else {
