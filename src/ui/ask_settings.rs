@@ -181,18 +181,6 @@ impl State {
                 .filter(|_| !self.ask_settings.live_all)
         }
     }
-    pub fn ask_target(&self) -> core::ask_scope::AskScope {
-        if let Some(scope) = self.active_scoped_ask() {
-            return scope.clone();
-        }
-        if let Some(id) = self.ask_meeting_id() {
-            return core::ask_scope::AskScope::Meeting(id.to_owned());
-        }
-        if self.ask_current_live() {
-            return core::ask_scope::AskScope::Meeting(self.ask_settings.live_chat.clone());
-        }
-        core::ask_scope::AskScope::AllMeetings
-    }
     pub fn set_ask_scope(&mut self, all: bool) {
         self.ask_settings.scoped = None;
         if self.selected.is_some() {

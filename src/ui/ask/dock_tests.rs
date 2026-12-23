@@ -1703,7 +1703,7 @@ fn scoped_ask_stop_clear_poll_and_late_answer_isolation() {
         s.clear_thread();
     });
     assert!(rt.state.saved.messages.is_empty());
-    assert!(rt.state.ask_settings.scoped_threads.get(&key_one).is_none());
+    assert!(!rt.state.ask_settings.scoped_threads.contains_key(&key_one));
     let store = ChatStore::new_deferred_index(rt.state.store.root.clone());
     let kept = store.load_thread(&tid_one).unwrap().unwrap();
     assert_eq!(kept.meta.title, "Pinned Atlas chat");
