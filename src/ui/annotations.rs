@@ -98,10 +98,11 @@ fn capture_view(s: &State) -> &'static str {
 
 fn with_place(places: &PlaceStore, key: &str, update: impl FnOnce(&mut PlaceMemory)) {
     let mut all = places.borrow_mut();
-    if !all.contains_key(key) && all.len() >= PLACE_LIMIT {
-        if let Some(first) = all.keys().next().cloned() {
-            all.remove(&first);
-        }
+    if !all.contains_key(key)
+        && all.len() >= PLACE_LIMIT
+        && let Some(first) = all.keys().next().cloned()
+    {
+        all.remove(&first);
     }
     update(all.entry(key.into()).or_default());
 }
@@ -226,7 +227,7 @@ pub struct Annotations {
     jump_nonce: u64,
     pending_jump: Option<(u64, String)>,
     note_links: note_links::Ui,
-    note_pictures: sidenote::core::note_pictures::NotePictures,
+    pub(super) note_pictures: sidenote::core::note_pictures::NotePictures,
     note_pictures_error: Option<String>,
     note_pictures_seq: u64,
     note_pictures_applied: u64,
@@ -1628,7 +1629,7 @@ pub(in crate::ui) fn capture_picker(s: &State, captures: &[&Capture], p: Palette
             .map(|t| one_line(&t))
             .unwrap_or_else(|| format!("Capture {}", i + 1));
         let label = format!("Capture {} of {total}, {title}", i + 1);
-        let chip = super::widgets::quiet_button(title, format!("meeting-capture-pick-{i}"), p)
+        let chip = super::widgets::quiet_button(&title, &format!("meeting-capture-pick-{i}"), p)
             .label(label)
             .checked(selected)
             .fill(if selected { p.sel } else { Color::TRANSPARENT })
@@ -3651,7 +3652,7 @@ mod tests {
             s,
             |s, _| {
                 if !s.annotations.open {
-                    return el().w(pane_width).h(360.0);
+                    return el().w(COLUMN + 2.0 * SIDE_GUTTER).h(360.0);
                 }
                 let p = theme::palette(false);
                 pane(s, &theme::kit(&p), p, false, &mut Vec::new())
@@ -3894,7 +3895,7 @@ mod tests {
         rt.update(close_capture_to_notes);
         rt.settle_all();
         rt.frame(0.0);
-        assert_eq!(rt.state.page(), nav::Page::Meetings);
+        assert!(rt.state.page() == nav::Page::Meetings);
         assert!(rt.state.annotations.selected.is_none());
         assert_eq!(rt.state.cursor, 1);
     }
