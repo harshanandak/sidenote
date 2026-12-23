@@ -96,6 +96,32 @@ fn arrive_matches_single_unlinked_capture_within_window_boundaries() {
 }
 
 #[test]
+fn arrive_drops_a_pending_press_for_an_unknown_note_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(&dir);
+    s.begin("meeting:100-1", 1_000).unwrap();
+    let saved = std::fs::read_to_string(s.path()).unwrap();
+    std::fs::write(s.path(), saved.replace("meeting:100-1", "unknown:x")).unwrap();
+
+    let arrived = capture("one", 1_000, "sketch");
+    assert_eq!(s.arrive(&[arrived]).unwrap(), ArriveOutcome::Idle);
+    assert_eq!(s.load().unwrap(), NotePictures::default());
+}
+
+#[test]
+fn changes_inside_a_read_scope_keep_earlier_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(&dir);
+    s.link("one", "meeting:100-1").unwrap();
+    let scope = file_reads::Scope::begin();
+    s.load().unwrap();
+    s.link("two", "meeting:100-1").unwrap();
+    s.link("three", "meeting:100-1").unwrap();
+    drop(scope);
+    assert_eq!(s.load().unwrap().links_len(), 3);
+}
+
+#[test]
 fn arrive_clears_waiting_and_links_nothing_when_ambiguous() {
     let dir = tempfile::tempdir().unwrap();
     let s = store(&dir);

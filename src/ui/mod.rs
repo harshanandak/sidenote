@@ -1216,8 +1216,8 @@ impl State {
         }
         match core::note_catalog::parse(&row.id)? {
             core::note_catalog::NoteRef::Capture(_)
-            | core::note_catalog::NoteRef::CapturePath(_) => Some(row.steps.unwrap_or(0)),
-            core::note_catalog::NoteRef::Notebook(_) => Some(row.annotations.unwrap_or(0)),
+            | core::note_catalog::NoteRef::CapturePath(_)
+            | core::note_catalog::NoteRef::Notebook(_) => Some(row.steps.unwrap_or(0)),
             core::note_catalog::NoteRef::Meeting(_) => None,
         }
     }
@@ -2995,7 +2995,9 @@ impl State {
             && self.people.affiliations != affiliations
         {
             self.people.affiliations = affiliations;
-            if self.meetings_view != list::MeetingsView::All {
+            if self.meetings_view != list::MeetingsView::All
+                || self.notes_filter.person_key.is_some()
+            {
                 self.refresh_list();
             }
             changed = true;
@@ -3863,6 +3865,8 @@ fn window_focus(s: &mut State, focused: bool, _: &mut Tx) {
         s.acknowledge_floating_draft();
         if s.annotations.open {
             s.refresh_annotations();
+        } else {
+            s.discover_capture_roots();
         }
         s.updates_focus();
     }

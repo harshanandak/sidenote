@@ -287,7 +287,7 @@
 
   "src/core/note_pictures.rs": "35ef97ab4932de16a6990dafd2da469f243e0d092cf9e809cdc2f1e58ca4d28c",
 
-  "src/core/note_pictures/tests.rs": "93f9aa8a54385aa05b903c35fdf0a46df8d3720a8c7304ffea8fec7490bcf619",
+  "src/core/note_pictures/tests.rs": "ee42e7d741dffd8145c0ebed036f1ee1c0aae33a106c95b914150b664ba0670f",
 
   "src/core/notes/attempt.rs": "55c9e1e82f77cf1ea0320c3133e636f130d029040ba5b0eb165f285ff159e207",
 
@@ -557,7 +557,7 @@
 
   "src/ui/ai_notes.rs": "69c21a39839c9f3c6cd82af0a88382be371c558505615b7e3bfa8292a64c63b0",
 
-  "src/ui/annotations.rs": "af6bd6454a330f9fccea8cefc4092f138689a0833cdc72645cb21b984f77e005",
+  "src/ui/annotations.rs": "dcf0eb4ebd6f5e2a984bd81da43094d29399d73927362ddf30335b0f31e60969",
 
   "src/ui/annotations/notebooks.rs": "8046080829c56289bf770a2d4b94d203cb8bc5f96f9a3610a3ccbf5df2a6b8dd",
 

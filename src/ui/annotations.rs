@@ -115,6 +115,7 @@ impl Annotations {
 }
 pub enum Msg {
     Thumbnails(BTreeMap<PathBuf, Option<Image>>),
+    CaptureRoots(Vec<PathBuf>),
     NotebookDelta {
         id: u64,
         text: String,
@@ -329,14 +330,7 @@ impl State {
                 }
             }
             Some(NoteRef::Notebook(id)) => {
-                let Some(book) = self.note_catalog_sources.notebook(id).cloned() else {
-                    return;
-                };
                 self.enter_annotations_from_notes();
-                let notebooks = &mut self.annotations.notebooks;
-                if notebooks.error.is_some() && !notebooks.books.iter().any(|b| b.id == id) {
-                    notebooks.books.insert(0, book);
-                }
                 self.open_notebook(id);
             }
             _ => return,
@@ -354,6 +348,39 @@ impl State {
         self.refresh_annotation_thumbnails();
     }
 
+    /// Hex lists only recent captures, so a folder missing from its reply stays known.
+    fn learn_capture_roots(&mut self, reported: Vec<PathBuf>) {
+        let known = &self.annotations.capture_roots;
+        let roots = annotations::merge_roots(known.clone(), reported);
+        if let Some(roots) = super::refresh::capture_roots_change(known, roots) {
+            self.annotations.capture_roots = roots.clone();
+            if let Some(handle) = &self.scan_tx {
+                handle.update_capture_roots(roots);
+            }
+        }
+    }
+
+    pub(super) fn discover_capture_roots(&self) {
+        if !self.config.features.annotations
+            || self.scan_tx.is_none()
+            || rune::tooling::headless_run().is_some()
+        {
+            return;
+        }
+        let sender = self.events_tx.clone();
+        let wake = self.waker.clone();
+        std::thread::spawn(move || {
+            let Ok(listed) = HexEngine::new().annotation_bundles() else {
+                return;
+            };
+            let roots = annotations::discovered_roots(Some(listed));
+            let _ = sender.send(Event::Annotations(Msg::CaptureRoots(roots)));
+            if let Some(wake) = wake {
+                wake();
+            }
+        });
+    }
+
     pub fn refresh_annotations(&mut self) {
         if !self.config.features.annotations
             || self.annotations.loading
@@ -366,11 +393,12 @@ impl State {
         self.annotations.loading = true;
         let sender = self.events_tx.clone();
         let wake = self.waker.clone();
+        let known = self.annotations.capture_roots.clone();
         std::thread::spawn(move || {
             let engine = HexEngine::new();
             let listed = engine.annotation_bundles().ok();
             let discovered = listed.is_some();
-            let roots = annotations::discovered_roots(listed);
+            let roots = annotations::merge_roots(annotations::discovered_roots(listed), known);
             let scan = if roots.is_empty() {
                 Scan {
                     captures: Vec::new(),
@@ -455,6 +483,7 @@ impl State {
             }
             Msg::NotebookDelta { .. } | Msg::NotebookReady { .. } => {}
             Msg::Thumbnails(images) => self.annotations.thumbnails = images,
+            Msg::CaptureRoots(roots) => self.learn_capture_roots(roots),
             Msg::Scanned {
                 scan,
                 roots,
@@ -463,14 +492,8 @@ impl State {
                 can_record,
             } => {
                 let timing = std::mem::take(&mut self.annotations.response_time);
-                if let Some(roots) = roots
-                    && let Some(roots) =
-                        super::refresh::capture_roots_change(&self.annotations.capture_roots, roots)
-                {
-                    self.annotations.capture_roots = roots.clone();
-                    if let Some(handle) = &self.scan_tx {
-                        handle.update_capture_roots(roots);
-                    }
+                if let Some(roots) = roots {
+                    self.learn_capture_roots(roots);
                 }
                 if !self.annotations.open {
                     super::response_time::superseded(timing);
@@ -1996,7 +2019,7 @@ mod tests {
                 can_record: true,
             }));
         }
-        assert_eq!(s.annotations.capture_roots, vec![reported]);
+        assert_eq!(s.annotations.capture_roots, vec![reported.clone()]);
         s.apply_event(Event::Annotations(Msg::Scanned {
             scan: Scan::default(),
             roots: Some(vec![fallback.clone()]),
@@ -2004,7 +2027,10 @@ mod tests {
             disabled: false,
             can_record: true,
         }));
-        assert_eq!(s.annotations.capture_roots, vec![fallback]);
+        let both = vec![reported, fallback.clone()];
+        assert_eq!(s.annotations.capture_roots, both);
+        s.apply_event(Event::Annotations(Msg::CaptureRoots(vec![fallback])));
+        assert_eq!(s.annotations.capture_roots, both);
     }
 
     #[test]

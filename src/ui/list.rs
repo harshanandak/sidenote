@@ -958,7 +958,7 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                 .key("filter-clear")
                 .self_start()
                 .mb(10.0)
-                .on_press(|s: &mut State| s.go_meetings())
+                .on_press(|s: &mut State| s.show_all_notes())
         }))
         .children(
             (s.filter == Filter::All && s.search.text.trim().is_empty())
@@ -1447,7 +1447,7 @@ fn short_recordings(s: &State, p: Palette, narrow: bool) -> El {
             link("Show all notes", p)
                 .key("filter-clear")
                 .self_start()
-                .on_press(|s: &mut State| s.go_meetings()),
+                .on_press(|s: &mut State| s.show_all_notes()),
         );
     if s.short_recordings.is_empty() {
         doc = doc.child(roles::SMALL.wrap("No short recordings.", p.soft));
@@ -3297,6 +3297,31 @@ mod tests {
     }
 
     #[test]
+    fn person_filter_follows_an_affiliations_update() {
+        use crate::ui::refresh::{RelayRead, RelayResult};
+
+        crate::test_paths::isolate();
+        let mut meetings = solo_meeting();
+        meetings[0].summary.people = vec!["Ada".into()];
+        let mut state = home_state(meetings);
+        state.notes_filter.person_key = Some(core::people::key("Ada Lovelace"));
+        state.refresh_list();
+        assert_eq!(state.row_count(), 0);
+
+        let affiliations = core::people::Affiliations::with_roster(
+            &state.config,
+            "| Person | Role | Aliases |\n| --- | --- | --- |\n| Ada Lovelace | Designer | Ada |\n",
+        );
+        assert!(state.apply_relay_result(RelayResult {
+            generation: core::mutation_generation(),
+            options: state.refresh_options(),
+            read: RelayRead::default(),
+            affiliations: Some(affiliations),
+        }));
+        assert_eq!(state.row_count(), 1);
+    }
+
+    #[test]
     fn ownership_combines_with_tasks_and_search() {
         crate::test_paths::isolate();
         let mut meetings = trio_meetings();
@@ -3805,6 +3830,34 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_notebook_store_never_opens_the_listed_copy_for_editing() {
+        crate::test_paths::isolate();
+        let temp = tempfile::tempdir().unwrap();
+        let notebooks = temp.path().join("annotations/notebooks");
+        std::fs::create_dir_all(&notebooks).unwrap();
+        std::fs::write(notebooks.join("damaged.json"), "{").unwrap();
+        let mut state = mixed_state();
+        state.store = core::StateStore::new(temp.path().to_path_buf());
+        let row = state
+            .note_catalog
+            .rows
+            .iter()
+            .find(|r| r.id.starts_with("notebook:"))
+            .unwrap();
+        let row_key = format!("note-{}", row.id);
+        let mut rt = render_home(state, 390.0);
+        settle(&mut rt);
+        tap(&mut rt, &row_key);
+        settle(&mut rt);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("Notebook unavailable"))
+        );
+        assert!(rt.find("edit-notebook").is_none());
+    }
+
+    #[test]
     fn mixed_list_filters_tabs_search_and_project() {
         crate::test_paths::isolate();
         let mut state = mixed_state();
@@ -3861,7 +3914,14 @@ mod tests {
         assert!(picture_count(0, p).is_none());
         assert!(picture_count(1, p).is_some());
 
-        let mut rt = render_home(mixed_state(), 1280.0);
+        let mut state = mixed_state();
+        for row in &mut state.note_catalog.rows {
+            if row.id.starts_with("notebook:") {
+                row.steps = Some(1);
+            }
+        }
+        state.refresh_list();
+        let mut rt = render_home(state, 1280.0);
         settle(&mut rt);
         let elements = rt.elements();
         assert!(
@@ -4059,6 +4119,16 @@ mod tests {
         settle(&mut rt);
         assert!(!rt.state.notes_filter.is_active());
         assert_eq!(rt.state.filter, Filter::All);
+
+        rt.update(|s, _| {
+            s.notes_filter.with_pictures = true;
+            s.set_filter(Filter::Project("Atlas".into()));
+        });
+        settle(&mut rt);
+        tap(&mut rt, "filter-clear");
+        settle(&mut rt);
+        assert!(!rt.state.notes_filter.is_active());
+        assert_eq!(rt.state.row_count(), rt.state.list_total_count());
     }
 
     #[test]
