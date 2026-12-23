@@ -7365,7 +7365,6 @@ mod tasks_advanced_scene_tests {
         let _pin = pin_mutation_generation();
         let generation = mutation_generation();
 
-        // Capture an older background HubResult first.
         let older_ok = refresh::HubResult::read(root.path(), generation, opts);
         let older_failed = refresh::HubResult {
             generation,
@@ -7376,7 +7375,6 @@ mod tasks_advanced_scene_tests {
             chats: None,
         };
 
-        // Foreground update & reload produces a newer OrgsSnapshot at the same generation.
         ts.update_org("o-1", |o| o.name = "NewOrg".into()).unwrap();
         let fg_orgs = core::orgs::OrgsSnapshot::load(root.path()).unwrap();
         assert!(fg_orgs.read_seq > older_ok.read_seq);
@@ -7384,7 +7382,6 @@ mod tasks_advanced_scene_tests {
         state.orgs = fg_orgs;
         state.companies.org_read_error = false;
 
-        // Older successful background read must not overwrite orgs, yet must apply graph & chats.
         let mut older_with_chat = older_ok;
         older_with_chat.chats = Some(std::sync::Arc::new(refresh::ChatsIndex {
             threads: vec![refresh::ChatSummary {
@@ -7403,12 +7400,10 @@ mod tasks_advanced_scene_tests {
         assert!(state.graph.people.contains_key("p-stale"));
         assert_eq!(state.chats_index.threads.len(), 1);
 
-        // Older failed background read must not set org_read_error.
         assert!(!state.apply_hub_result(older_failed));
         assert!(!state.companies.org_read_error);
         assert_eq!(state.orgs.orgs["o-1"].data.name, "NewOrg");
 
-        // Newer background read at the same generation IS applied.
         ts.update_org("o-1", |o| o.name = "NewestOrg".into())
             .unwrap();
         let newer = refresh::HubResult::read(root.path(), generation, opts);
@@ -7485,7 +7480,6 @@ mod tasks_advanced_scene_tests {
         fg_co.read_seq = core::orgs::next_read_seq();
         state.companies.apply_catalog_read(Some(fg_co));
 
-        // Older successful companies result is ignored, while projects in the same Data apply.
         let mut projects = core::Projects::default();
         projects.projects.push(core::Project {
             id: "proj-1".into(),
@@ -7507,7 +7501,6 @@ mod tasks_advanced_scene_tests {
                 .any(|p| p.id == "proj-1")
         );
 
-        // Older failed companies result is also ignored.
         state.apply_event(Event::Refreshed(refresh::Result {
             generation,
             options: opts,
@@ -7515,7 +7508,6 @@ mod tasks_advanced_scene_tests {
         }));
         assert_eq!(state.companies.data.catalog.records["c-1"].name, "NewCo");
 
-        // Newer companies result IS applied.
         let mut newest = state.companies.data.clone();
         newest.catalog.records.get_mut("c-1").unwrap().name = "NewestCo".into();
         let newest_seq = core::orgs::next_read_seq();
