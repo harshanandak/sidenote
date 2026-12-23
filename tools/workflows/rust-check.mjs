@@ -135,10 +135,10 @@ function main() {
 
   const steps = [['cargo', 'check', '--workspace', '--locked', '--tests']];
   if (values.clippy) steps.push(['cargo', 'clippy', '--workspace', '--locked', '--all-targets', '--', '-D', 'warnings']);
-  if (values.test !== undefined) steps.push(['cargo', 'test', '--locked', '-p', 'sidenote', '--lib', values.test]);
+  const testStep = values.test !== undefined ? ['cargo', 'test', '--locked', '-p', 'sidenote', '--lib', '--', values.test] : null;
 
-  const script = `set -eu
-trap 'rm -f -- ${quote(`${job}.bundle`)} ${quote(`${job}.sh`)}' EXIT
+  const script = `set -euo pipefail
+trap 'rm -f -- ${quote(`${job}.bundle`)} ${quote(`${job}.sh`)} ${quote(`${job}.test.log`)}' EXIT
 export PATH=${quote(`${home}/.cargo/bin`)}:$PATH RUSTUP_TOOLCHAIN=stable CARGO_BUILD_TARGET=x86_64-unknown-linux-gnu CARGO_BUILD_JOBS=2
 exec 9>${quote(lock)}
 flock -n 9 || { echo 'waiting for another build to release the box lock'; flock 9; }
@@ -157,7 +157,44 @@ step() {
   echo "== exit $rc after $((SECONDS - from))s"
   [ $rc -eq 0 ] || exit $rc
 }
+test_step() {
+  local filter=$1 log=${quote(`${job}.test.log`)} from=$SECONDS rc=0
+  shift
+  # Refresh local workspace crate source mtimes so Cargo cannot reuse a stale
+  # .rlib written from another worktree into the shared target-dir.
+  find ${worktree}/crates/meetings-domain/src ${worktree}/crates/meetings-tools/src ${worktree}/crates/sidenote-recorder/src ${worktree}/crates/sidenote-sync/src -type f -name '*.rs' -exec touch {} +
+  echo "== $*"
+  "$@" 9>&- 2>&1 | tee "$log" || rc=$?
+  echo "== exit $rc after $((SECONDS - from))s"
+  [ $rc -eq 0 ] || exit $rc
+  local summary passed failed ignored
+  summary=$(awk '
+    /^test result: / {
+      found = 1
+      for (i = 1; i <= NF; i++) {
+        if ($i == "passed;") passed += $(i-1)
+        if ($i == "failed;") failed += $(i-1)
+        if ($i == "ignored;") ignored += $(i-1)
+      }
+    }
+    END {
+      if (!found) exit 2
+      printf "%d %d %d\\n", passed + 0, failed + 0, ignored + 0
+    }
+  ' "$log") || { echo "rust-check: no test result summary found for filter '$filter'"; exit 1; }
+  read -r passed failed ignored <<< "$summary"
+  if [ "$passed" -eq 0 ]; then
+    if [ "$ignored" -gt 0 ]; then
+      echo "rust-check: test filter '$filter' ran 0 tests ($ignored ignored)"
+    else
+      echo "rust-check: test filter '$filter' matched 0 tests"
+    fi
+    exit 1
+  fi
+  echo "rust-check: $passed test(s) passed for filter '$filter'"
+}
 ${steps.map(step => `step ${step.map(quote).join(' ')}`).join('\n')}
+${testStep ? `test_step ${quote(values.test)} ${testStep.map(quote).join(' ')}` : ''}
 `;
   output(`cat > ${quote(`${job}.sh`)}`, { input: script });
   const result = remote(`bash ${quote(`${job}.sh`)} 2>&1`, { stdio: 'inherit' }).status ?? 1;
