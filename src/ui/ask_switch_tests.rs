@@ -3598,14 +3598,33 @@ fn assert_ask_bar_edge(
     assert_eq!(paint.radii[0], 24.0);
     let wrap_pose = rt.presented_pose("ask-wrap").unwrap();
     assert!(wrap_pose.shadows().is_empty(), "ask-wrap has no edge fade");
-    let pose = rt.presented_pose("ask-pill").unwrap();
-    if let Some((y, blur)) = shadow {
+    let [x, y, w, h] = paint.rect;
+    let painted: Vec<_> = rt
+        .instances
+        .iter()
+        .filter(|i| {
+            let [sx, sy, sw, sh] = i.rect;
+            i.params[1] == rune::render::KIND_SHADOW
+                && [sx - x, sw - w, sh - h].into_iter().all(|d| d.abs() < 1.0)
+                && (sy - y).abs() < 8.0
+        })
+        .map(|i| (i.rect[1] - y, i.params[2] * 2.0))
+        .collect();
+    if let Some(expected) = shadow {
+        assert_eq!(painted, [expected], "one painted pill shadow");
+        let pose = rt.presented_pose("ask-pill").unwrap();
         let [layer] = pose.shadows() else {
             panic!("expected a single pill shadow");
         };
-        assert_eq!((layer.y, layer.blur, layer.color), (y, blur, p.shadow));
+        assert_eq!(
+            (layer.y, layer.blur, layer.color),
+            (expected.0, expected.1, p.shadow)
+        );
     } else {
-        assert!(pose.shadows().is_empty(), "focus replaces the pill shadow");
+        assert!(
+            painted.is_empty(),
+            "focus replaces the pill shadow: {painted:?}"
+        );
     }
 }
 
