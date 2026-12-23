@@ -3123,7 +3123,7 @@ mod writer_tests {
         state.ai_notes.jobs.insert(ID.into(), job(JobState::Queued));
         assert_eq!(
             state.live_delete_refusal(&meeting),
-            Some(Eligibility::Processing),
+            None,
             "notes job queued"
         );
 
@@ -3134,7 +3134,7 @@ mod writer_tests {
             .insert(ID.into(), job(JobState::Running));
         assert_eq!(
             state.live_delete_refusal(&meeting),
-            Some(Eligibility::Processing),
+            None,
             "notes job running"
         );
 
@@ -3144,7 +3144,7 @@ mod writer_tests {
             .insert(ID.into(), (Arc::new(()), 1));
         assert_eq!(
             state.live_delete_refusal(&meeting),
-            Some(Eligibility::Processing),
+            None,
             "pending notes submission"
         );
 
@@ -3153,7 +3153,7 @@ mod writer_tests {
         state.live.as_mut().unwrap().notes_request = Arc::downgrade(&request);
         assert_eq!(
             state.live_delete_refusal(&meeting),
-            Some(Eligibility::Processing),
+            None,
             "live notes request"
         );
 
