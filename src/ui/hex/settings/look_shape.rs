@@ -539,7 +539,7 @@ mod tests {
         assert_eq!(s.line_height_tenths, 17);
         assert_eq!(s.icon_lines, IconLines::Bold);
         assert!(!s.shadows_enabled);
-        assert_eq!(s.movement_mode, MovementMode::Off);
+        assert_eq!(s.movement_mode, MovementMode::System);
     }
 
     #[test]

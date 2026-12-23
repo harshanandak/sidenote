@@ -274,7 +274,7 @@ mod tests {
     #[test]
     fn applying_text_prefs_preserves_the_whole_style() {
         let style = TextStyle::new(10.0, 500.0)
-            .mono()
+            .family(Family::Named("Fraunces"))
             .lh(20.0)
             .tracking(0.2)
             .features("'tnum' 1")
@@ -286,7 +286,7 @@ mod tests {
             apply_text_prefs_to_style(style, AppFont::Figtree, DEFAULT_TEXT_SIZE_TENTHS, 20);
 
         assert_eq!((changed.size, changed.line_height), (10.0, 25.0));
-        assert_eq!(changed.family, Family::Mono);
+        assert_eq!(changed.family, Family::Named("Fraunces"));
         assert_eq!(changed.weight, 500.0);
         assert_eq!(changed.tracking, 0.2);
         assert_eq!(changed.features, "'tnum' 1");
