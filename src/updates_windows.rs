@@ -2433,7 +2433,7 @@ fn launch_update(
         })?;
         Ok((listener, handoff))
     };
-    let launch = |(_listener, handoff)| {
+    let launch = |(_listener, handoff): (Option<ListenerLock>, crate::recorder::HandoffGuard)| {
         mgr.wait_exit_then_apply_updates(&asset, true, true, restart_args)
             .map_err(|error| {
                 let code = match error {
