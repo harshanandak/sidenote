@@ -877,10 +877,23 @@ pub fn recycle_meeting(
     meeting: &Meeting,
     unsaved_notes: bool,
 ) -> Result<String, super::meeting_delete::DeleteError> {
+    recycle_meeting_diagnosed(meeting, unsaved_notes).0
+}
+
+pub fn recycle_meeting_diagnosed(
+    meeting: &Meeting,
+    unsaved_notes: bool,
+) -> (
+    Result<String, super::meeting_delete::DeleteError>,
+    Option<&'static str>,
+) {
     use super::meeting_delete::{DeleteError, DeleteStage, Eligibility};
     if meeting.device.is_some() {
         log_delete_refusal(Eligibility::Peer, "remote_meeting", "peer", "core");
-        return Err(DeleteError::Refused(Eligibility::Peer));
+        return (
+            Err(DeleteError::Refused(Eligibility::Peer)),
+            Some("remote_meeting"),
+        );
     }
     let state = state_dir();
     let meetings = meetings_dir();
@@ -888,7 +901,7 @@ pub fn recycle_meeting(
         && meeting.folder != super::meeting_parts::inputs(&state).join(&meeting.id)
     {
         let source = super::store_io::invalid("Unknown meeting source");
-        return Err(DeleteStage::Selection.error(source).into());
+        return (Err(DeleteStage::Selection.error(source).into()), None);
     }
     let mut refusal = None;
     let result = recycle_meeting_in(
@@ -900,10 +913,13 @@ pub fn recycle_meeting(
         || reachable_status(crate::hex_engine::listener_status()),
         &mut refusal,
     );
-    if let Some((eligibility, cause, scope)) = refusal {
+    let cause = if let Some((eligibility, cause, scope)) = refusal {
         log_delete_refusal(eligibility, cause, scope, "core");
-    }
-    result
+        Some(cause)
+    } else {
+        None
+    };
+    (result, cause)
 }
 
 /// Hex's status, or `None` when Hex is not running or never answers. After any other
@@ -919,73 +935,154 @@ fn reachable_status(
     }
 }
 
-/// Without a Hex `status`, the meeting's saved state decides. Only Hex knows about a
-/// recording Sidenote has no record for, so then the manifest Hex writes decides.
 const DELETE_CANCEL_WAIT: std::time::Duration = std::time::Duration::from_secs(12);
 const DELETE_NOTES_LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
-fn target_delete_ids(state: &Path, id: &str) -> Vec<String> {
-    let mut ids = vec![id.to_owned()];
+fn target_delete_ids(state: &Path, id: &str) -> std::collections::BTreeSet<String> {
+    let mut ids = std::collections::BTreeSet::from([id.to_owned()]);
     if let Ok(Some(session)) = super::meeting_parts::read(state, id) {
         for part in session.parts {
-            if !ids.contains(&part.id) {
-                ids.push(part.id);
-            }
+            ids.insert(part.id);
         }
     }
     ids
 }
 
-fn cancel_active_notes_for_delete(
-    state: &Path,
-    id: &str,
-    wait: std::time::Duration,
-    refusal: &mut Option<DeleteRefusal>,
-) -> Result<(), super::meeting_delete::DeleteError> {
-    use super::failure::AtStage;
-    use super::meeting_delete::{DeleteError, DeleteStage::JobState, Eligibility, busy};
-    let ids = target_delete_ids(state, id);
-    let mut cancelled_any = false;
-    let deadline = std::time::Instant::now() + wait;
-    loop {
-        for part_id in &ids {
-            if let Some(active) = super::notes::attempt::active(state, part_id).staged(JobState)? {
-                let _ = super::notes::attempt::request_cancel(state, &active).staged(JobState)?;
-                cancelled_any = true;
-            }
-        }
-        if !cancelled_any {
-            return Ok(());
-        }
-        let mut contended = None;
-        for part_id in &ids {
-            match super::meeting_delete::writer_claim(state, part_id) {
-                Ok(_claim) => {}
-                Err(error) if busy(&error) => {
-                    contended = Some(error);
-                    break;
-                }
-                Err(error) => return Err(JobState.error(error).into()),
-            }
-        }
-        let Some(error) = contended else {
-            return Ok(());
+fn hex_delete_refusal(
+    status: &serde_json::Value,
+    ids: &std::collections::BTreeSet<String>,
+) -> Option<DeleteRefusal> {
+    use super::meeting_delete::Eligibility;
+    let owner = status["id"].as_str();
+    let selected = owner.is_none_or(|o| ids.contains(o));
+    let scope = owner.map_or("unknown", |_| if selected { "target" } else { "other" });
+    if !crate::hex_engine::supports_protocol(&status["protocol"]) {
+        let cause = if status["protocol"].is_null() {
+            "status_unknown"
+        } else {
+            "protocol_mismatch"
         };
-        if std::time::Instant::now() >= deadline {
-            *refusal = Some((Eligibility::Processing, "notes_stopping_timeout", "target"));
-            return Err(DeleteError::RefusedBusy(JobState.error(error)));
+        return Some((Eligibility::StatusUnknown, cause, "unknown"));
+    }
+    match status["meeting_state"].as_str() {
+        Some("starting") if selected => Some((Eligibility::Recording, "starting", scope)),
+        Some("recording") if selected => Some((Eligibility::Recording, "recording", scope)),
+        Some("finishing" | "stopping" | "transcribing") if selected => {
+            Some((Eligibility::Processing, "status_processing", scope))
         }
-        std::thread::park_timeout(std::time::Duration::from_millis(20));
+        Some(
+            "starting" | "recording" | "paused" | "finishing" | "stopping" | "transcribing"
+            | "idle" | "stopped" | "finished" | "complete",
+        ) => None,
+        _ => Some((Eligibility::StatusUnknown, "status_unknown", "unknown")),
     }
 }
 
+fn state_delete_refusal(
+    state: &Path,
+    meetings: &Path,
+    id: &str,
+    ids: &std::collections::BTreeSet<String>,
+    has_hex: bool,
+) -> Result<Option<DeleteRefusal>, super::meeting_delete::DeleteError> {
+    use super::failure::AtStage;
+    use super::meeting_delete::{DeleteStage::*, Eligibility, check_recycle_busy};
+    let mut grouped = false;
+    for session in super::meeting_parts::list(state).staged(EligibilityCheck)? {
+        grouped |= ids.contains(&session.id);
+        if ids.contains(&session.id) && session.pending_start_ms.is_some() {
+            return Ok(Some((Eligibility::Recording, "pending_start", "target")));
+        }
+        if ids.contains(&session.id) && session.phase == super::meeting_parts::Phase::Recording {
+            return Ok(Some((Eligibility::Recording, "saved_recording", "target")));
+        }
+    }
+    if !has_hex && !grouped {
+        let manifest = meetings.join(id).join("manifest.json");
+        let raw = super::store_io::read_bounded(&manifest, super::file_reads::SUMMARY_MAX)
+            .staged(EligibilityCheck)?;
+        let manifest: serde_json::Value = serde_json::from_slice(&raw)
+            .map_err(io::Error::from)
+            .staged(EligibilityCheck)?;
+        match manifest["status"].as_str() {
+            Some("starting" | "recording") => {
+                return Ok(Some((
+                    Eligibility::Recording,
+                    "manifest_recording",
+                    "target",
+                )));
+            }
+            Some("transcribing") => {
+                return Ok(Some((
+                    Eligibility::Processing,
+                    "manifest_processing",
+                    "target",
+                )));
+            }
+            _ => {}
+        }
+    }
+    for part_id in ids {
+        for root in [meetings.to_owned(), super::meeting_parts::inputs(state)] {
+            let folder = root.join(part_id);
+            if check_recycle_busy(
+                folder.join("final.pending").try_exists(),
+                &folder.join(".notes-engine.lock"),
+                JobState,
+            )? {
+                return Ok(Some((Eligibility::Processing, "final_pending", "target")));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn try_cancel_active_notes(
+    state: &Path,
+    ids: &std::collections::BTreeSet<String>,
+) -> Result<bool, super::meeting_delete::DeleteError> {
+    use super::failure::AtStage;
+    use super::meeting_delete::DeleteStage::JobState;
+    let mut cancelled = false;
+    for part_id in ids {
+        if let Some(active) = super::notes::attempt::active(state, part_id).staged(JobState)? {
+            let _ = super::notes::attempt::request_cancel(state, &active).staged(JobState)?;
+            cancelled = true;
+        }
+    }
+    Ok(cancelled)
+}
+
+#[cfg(test)]
+pub(crate) fn recycle_meeting_in_for_test(
+    state: &Path,
+    meetings: &Path,
+    target: (&str, String),
+    unsaved_notes: bool,
+    notes_write_lock: &std::sync::Mutex<()>,
+    status: impl FnMut() -> Option<serde_json::Value>,
+    refusal: &mut Option<DeleteRefusal>,
+) -> Result<String, super::meeting_delete::DeleteError> {
+    recycle_meeting_in(
+        state,
+        meetings,
+        target,
+        unsaved_notes,
+        notes_write_lock,
+        status,
+        refusal,
+    )
+}
+
+/// Without a Hex `status`, the meeting's saved state decides. Only Hex knows about a
+/// recording Sidenote has no record for, so then the manifest Hex writes decides.
 fn recycle_meeting_in(
     state: &Path,
     meetings: &Path,
     (id, title): (&str, String),
     unsaved_notes: bool,
     notes_write_lock: &std::sync::Mutex<()>,
-    status: impl FnOnce() -> Option<serde_json::Value>,
+    status: impl FnMut() -> Option<serde_json::Value>,
     refusal: &mut Option<DeleteRefusal>,
 ) -> Result<String, super::meeting_delete::DeleteError> {
     recycle_meeting_with_wait(
@@ -1008,61 +1105,22 @@ fn recycle_meeting_with_wait(
     (id, title): (&str, String),
     unsaved_notes: bool,
     notes_write_lock: &std::sync::Mutex<()>,
-    status: impl FnOnce() -> Option<serde_json::Value>,
+    mut status: impl FnMut() -> Option<serde_json::Value>,
     refusal: &mut Option<DeleteRefusal>,
     cancel_wait: std::time::Duration,
     notes_lock_wait: std::time::Duration,
 ) -> Result<String, super::meeting_delete::DeleteError> {
     use super::failure::AtStage;
-    use super::meeting_delete::{
-        DeleteError, DeleteStage::*, Eligibility, MeetingClaim, Storage, check_recycle_busy,
-    };
+    use super::meeting_delete::{DeleteError, DeleteStage::*, Eligibility, MeetingClaim, Storage};
     if unsaved_notes {
         *refusal = Some((Eligibility::UnsavedNotes, "unsaved_notes", "target"));
         return Err(DeleteError::Refused(Eligibility::UnsavedNotes));
     }
-    let hex = status();
-    if let Some(status) = &hex {
-        let target_ids = target_delete_ids(state, id);
-        let owner = status["id"].as_str();
-        let selected = owner.is_none_or(|o| target_ids.iter().any(|t| t == o));
-        let scope = owner.map_or("unknown", |_| if selected { "target" } else { "other" });
-        if !crate::hex_engine::supports_protocol(&status["protocol"]) {
-            let cause = if status["protocol"].is_null() {
-                "status_unknown"
-            } else {
-                "protocol_mismatch"
-            };
-            *refusal = Some((Eligibility::StatusUnknown, cause, "unknown"));
-            return Err(DeleteError::Refused(Eligibility::StatusUnknown));
-        }
-        match status["meeting_state"].as_str() {
-            Some("starting") if selected => {
-                *refusal = Some((Eligibility::Recording, "starting", scope));
-                return Err(DeleteError::Refused(Eligibility::Recording));
-            }
-            Some("recording") if selected => {
-                *refusal = Some((Eligibility::Recording, "recording", scope));
-                return Err(DeleteError::Refused(Eligibility::Recording));
-            }
-            Some("finishing" | "stopping" | "transcribing") if selected => {
-                *refusal = Some((Eligibility::Processing, "status_processing", scope));
-                return Err(DeleteError::Refused(Eligibility::Processing));
-            }
-            Some(
-                "starting" | "recording" | "paused" | "finishing" | "stopping" | "transcribing"
-                | "idle" | "stopped" | "finished" | "complete",
-            ) => {}
-            _ => {
-                *refusal = Some((Eligibility::StatusUnknown, "status_unknown", "unknown"));
-                return Err(DeleteError::Refused(Eligibility::StatusUnknown));
-            }
-        }
-    }
-    cancel_active_notes_for_delete(state, id, cancel_wait, refusal)?;
     let storage = Storage::new(meetings, state).staged(Setup)?;
     let settle = super::settle::Store::new(state.to_owned(), meetings.to_owned());
+    let cancel_deadline = std::time::Instant::now() + cancel_wait;
     let lock_deadline = std::time::Instant::now() + notes_lock_wait;
+    let mut cancelled_any = false;
     loop {
         let mut claims = (None, None, None);
         *refusal = None;
@@ -1075,87 +1133,20 @@ fn recycle_meeting_with_wait(
             title.clone(),
             chrono::Utc::now().timestamp_millis(),
             |ids| {
-                if let Some(status) = &hex {
-                    let owner = status["id"].as_str();
-                    let selected = owner.is_none_or(|o| ids.contains(o));
-                    let scope =
-                        owner.map_or("unknown", |_| if selected { "target" } else { "other" });
-                    if !crate::hex_engine::supports_protocol(&status["protocol"]) {
-                        let cause = if status["protocol"].is_null() {
-                            "status_unknown"
-                        } else {
-                            "protocol_mismatch"
-                        };
-                        return refuse(Eligibility::StatusUnknown, cause, "unknown");
-                    }
-                    match status["meeting_state"].as_str() {
-                        Some("starting") if selected => {
-                            return refuse(Eligibility::Recording, "starting", scope);
-                        }
-                        Some("recording") if selected => {
-                            return refuse(Eligibility::Recording, "recording", scope);
-                        }
-                        Some("finishing" | "stopping" | "transcribing") if selected => {
-                            return refuse(Eligibility::Processing, "status_processing", scope);
-                        }
-                        Some(
-                            "starting" | "recording" | "paused" | "finishing" | "stopping"
-                            | "transcribing" | "idle" | "stopped" | "finished" | "complete",
-                        ) => {}
-                        _ => {
-                            return refuse(Eligibility::StatusUnknown, "status_unknown", "unknown");
-                        }
-                    }
+                let hex = status();
+                if let Some(hex_refusal) = hex.as_ref().and_then(|s| hex_delete_refusal(s, ids)) {
+                    return refuse(hex_refusal.0, hex_refusal.1, hex_refusal.2);
                 }
-                let mut grouped = false;
-                for session in super::meeting_parts::list(state).staged(EligibilityCheck)? {
-                    grouped |= ids.contains(&session.id);
-                    if ids.contains(&session.id) && session.pending_start_ms.is_some() {
-                        return refuse(Eligibility::Recording, "pending_start", "target");
-                    }
-                    if ids.contains(&session.id)
-                        && session.phase == super::meeting_parts::Phase::Recording
-                    {
-                        return refuse(Eligibility::Recording, "saved_recording", "target");
-                    }
-                }
-                if hex.is_none() && !grouped {
-                    let manifest = meetings.join(id).join("manifest.json");
-                    let raw =
-                        super::store_io::read_bounded(&manifest, super::file_reads::SUMMARY_MAX)
-                            .staged(EligibilityCheck)?;
-                    let manifest: serde_json::Value = serde_json::from_slice(&raw)
-                        .map_err(io::Error::from)
-                        .staged(EligibilityCheck)?;
-                    match manifest["status"].as_str() {
-                        Some("starting" | "recording") => {
-                            return refuse(Eligibility::Recording, "manifest_recording", "target");
-                        }
-                        Some("transcribing") => {
-                            return refuse(
-                                Eligibility::Processing,
-                                "manifest_processing",
-                                "target",
-                            );
-                        }
-                        _ => {}
-                    }
+                if let Some(state_refusal) =
+                    state_delete_refusal(state, meetings, id, ids, hex.is_some())?
+                {
+                    return refuse(state_refusal.0, state_refusal.1, state_refusal.2);
                 }
                 for id in ids {
                     if super::notes::queue::recycle_busy(state, id)?
                         || super::meeting_router::jobs::recycle_busy(state, id)?
                     {
                         return refuse(Eligibility::Processing, "job_active", "target");
-                    }
-                    for root in [meetings.to_owned(), super::meeting_parts::inputs(state)] {
-                        let folder = root.join(id);
-                        if check_recycle_busy(
-                            folder.join("final.pending").try_exists(),
-                            &folder.join(".notes-engine.lock"),
-                            JobState,
-                        )? {
-                            return refuse(Eligibility::Processing, "final_pending", "target");
-                        }
                     }
                 }
                 let live = notes_write_lock.try_lock().ok();
@@ -1177,6 +1168,35 @@ fn recycle_meeting_with_wait(
             },
             |_| Ok(()),
         );
+        if matches!(
+            &result,
+            Err(DeleteError::RefusedBusy(failure))
+                if matches!(failure.stage, WriterClaims | JobState)
+        ) {
+            let ids = target_delete_ids(state, id);
+            let hex = status();
+            if let Some(hex_refusal) = hex.as_ref().and_then(|s| hex_delete_refusal(s, &ids)) {
+                *refusal = Some(hex_refusal);
+                return Err(DeleteError::Refused(hex_refusal.0));
+            }
+            if let Some(state_refusal) =
+                state_delete_refusal(state, meetings, id, &ids, hex.is_some())?
+            {
+                *refusal = Some(state_refusal);
+                return Err(DeleteError::Refused(state_refusal.0));
+            }
+            if try_cancel_active_notes(state, &ids)? {
+                cancelled_any = true;
+            }
+            if cancelled_any {
+                if std::time::Instant::now() >= cancel_deadline {
+                    *refusal = Some((Eligibility::Processing, "notes_stopping_timeout", "target"));
+                    return result;
+                }
+                std::thread::park_timeout(std::time::Duration::from_millis(20));
+                continue;
+            }
+        }
         if matches!(
             (&result, *refusal),
             (
@@ -2252,6 +2272,159 @@ mod recycle_tests {
     }
 
     #[test]
+    fn delete_rereads_hex_status_after_cancel_wait_and_refuses_new_recording() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let meetings = temp.path().join("meetings");
+        let id = "100-1";
+        let source = meetings.join(id);
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(state.join("local/notes-jobs")).unwrap();
+        fs::write(source.join("manifest.json"), br#"{"status":"complete"}"#).unwrap();
+        fs::write(source.join("transcript.ndjson"), b"keep").unwrap();
+        let identity = super::super::notes::queue::test_active_attempt(&state, id).unwrap();
+        let claim = crate::core::meeting_delete::claim_write(&state, id)
+            .unwrap()
+            .unwrap();
+        let job_lock =
+            MeetingClaim::lock(&state.join(format!("local/notes-jobs/{id}.lock"))).unwrap();
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_c = calls.clone();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let (state_c, meetings_c) = (state.clone(), meetings.clone());
+        let handle = std::thread::spawn(move || {
+            let notes_write_lock = std::sync::Mutex::new(());
+            let mut refusal = None;
+            let res = recycle_meeting_with_wait(
+                &state_c,
+                &meetings_c,
+                (id, "Turns recording".into()),
+                false,
+                &notes_write_lock,
+                move || {
+                    let n = calls_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let state = if n < 2 { "idle" } else { "recording" };
+                    Some(serde_json::json!({"protocol":6,"meeting_state":state,"id":id}))
+                },
+                &mut refusal,
+                std::time::Duration::from_secs(5),
+                std::time::Duration::from_millis(200),
+            );
+            let _ = done_tx.send((res, refusal));
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !identity.cancelled(&state).unwrap() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "cancel signal was not sent"
+            );
+            std::thread::yield_now();
+        }
+        drop(job_lock);
+        drop(claim);
+        let (res, refusal) = done_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        handle.join().unwrap();
+        assert!(calls.load(std::sync::atomic::Ordering::SeqCst) >= 3);
+        assert!(matches!(
+            res,
+            Err(DeleteError::Refused(Eligibility::Recording))
+        ));
+        assert_eq!(
+            refusal,
+            Some((Eligibility::Recording, "recording", "target"))
+        );
+        assert_eq!(fs::read(source.join("transcript.ndjson")).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn delete_refused_by_pending_start_does_not_cancel_running_job() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let meetings = temp.path().join("meetings");
+        let id = "100-1";
+        let source = meetings.join(id);
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(state.join("local/notes-jobs")).unwrap();
+        fs::write(source.join("manifest.json"), br#"{"status":"complete"}"#).unwrap();
+        let mut session = super::super::meeting_parts::Meeting::begin(&state, id, 100).unwrap();
+        session.pending_start_ms = Some(101);
+        session.save(&state).unwrap();
+        let identity = super::super::notes::queue::test_active_attempt(&state, id).unwrap();
+        let _claim = crate::core::meeting_delete::claim_write(&state, id)
+            .unwrap()
+            .unwrap();
+        let _job_lock =
+            MeetingClaim::lock(&state.join(format!("local/notes-jobs/{id}.lock"))).unwrap();
+        let notes_write_lock = std::sync::Mutex::new(());
+        let mut refusal = None;
+        let res = recycle_meeting_with_wait(
+            &state,
+            &meetings,
+            (id, "Pending start".into()),
+            false,
+            &notes_write_lock,
+            || Some(serde_json::json!({"protocol":6,"meeting_state":"idle"})),
+            &mut refusal,
+            std::time::Duration::from_secs(1),
+            std::time::Duration::from_millis(100),
+        );
+        assert!(matches!(
+            res,
+            Err(DeleteError::Refused(Eligibility::Recording))
+        ));
+        assert_eq!(
+            refusal,
+            Some((Eligibility::Recording, "pending_start", "target"))
+        );
+        assert!(!identity.cancelled(&state).unwrap());
+    }
+
+    #[test]
+    fn notes_request_after_delete_cannot_create_job_or_revive_meeting() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let meetings = temp.path().join("meetings");
+        let id = "100-1";
+        let source = meetings.join(id);
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        fs::write(source.join("manifest.json"), br#"{"status":"complete"}"#).unwrap();
+        let notes_write_lock = std::sync::Mutex::new(());
+        recycle_meeting_in(
+            &state,
+            &meetings,
+            (id, "Deleted".into()),
+            false,
+            &notes_write_lock,
+            || Some(serde_json::json!({"protocol":6,"meeting_state":"idle"})),
+            &mut None,
+        )
+        .unwrap();
+        let settings = crate::core::notes::NotesSettings::default();
+        let _ = super::super::notes::queue::enqueue_in(
+            &state,
+            &meetings,
+            id,
+            Some(super::super::notes::Request::MakeNotes),
+            &settings,
+        );
+        assert!(
+            super::super::meeting_delete::claim_write(&state, id)
+                .unwrap()
+                .is_none()
+        );
+        assert!(!state.join(format!("local/notes-jobs/{id}.json")).exists());
+        assert!(!source.exists());
+        assert!(
+            super::super::meeting_delete::suppressed_ids(&state)
+                .unwrap()
+                .contains(id)
+        );
+    }
+
+    #[test]
     fn delete_with_queued_job_abandons_and_restart_does_not_revive() {
         let temp = tempfile::tempdir().unwrap();
         let state = temp.path().join("state");
@@ -2407,7 +2580,8 @@ mod recycle_tests {
         assert!(identity.cancelled(&state).unwrap());
         assert!(matches!(
             res,
-            Err(DeleteError::RefusedBusy(failure)) if matches!(failure.stage, DeleteStage::JobState)
+            Err(DeleteError::RefusedBusy(failure))
+                if matches!(failure.stage, DeleteStage::WriterClaims | DeleteStage::JobState)
         ));
         assert_eq!(
             refusal,

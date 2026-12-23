@@ -1640,12 +1640,20 @@ fn process(
             partial: partial.as_ref(),
         };
         stage(root, id, job, JobStage::Notes)?;
+        let _cancel_guard = attempt.as_ref().map(attempt::Attempt::enter);
         let answer = match call.ladder(run, Agent::Notes, &material, |raw| {
             schema::parse(raw, id, date, &transcript, &teams)
         }) {
             Ok(answer) => answer,
-            Err(error) => return failure(root, id, job, error),
+            Err(error) => {
+                drop(_cancel_guard);
+                if attempt_cancelled(root, id, job, attempt.as_ref())? {
+                    return Ok(());
+                }
+                return failure(root, id, job, error);
+            }
         };
+        drop(_cancel_guard);
         job.instructions = if answer.fallback {
             "default-fallback"
         } else if answer.custom {
@@ -1746,9 +1754,11 @@ fn process(
         partial: None,
     };
     stage(root, id, job, JobStage::Tasks)?;
+    let _cancel_guard = attempt.as_ref().map(attempt::Attempt::enter);
     let answer = call.ladder(run, Agent::Tasks, &material, |raw| {
         schema::sorting(raw, &summary, &projects, &settings.your_name)
     });
+    drop(_cancel_guard);
     let tasks_failed = match answer {
         Err(Failure::Busy) => return Err(io::ErrorKind::WouldBlock.into()),
         Err(Failure::InputBlocked) => return failure(root, id, job, Failure::InputBlocked),
@@ -2616,7 +2626,11 @@ fn attempt_cancelled(
     job: &mut Job,
     attempt: Option<&attempt::Attempt>,
 ) -> io::Result<bool> {
-    if !attempt.is_some_and(|a| a.identity().cancelled(root).unwrap_or(false)) {
+    let cancelled = match attempt {
+        Some(attempt) => attempt.identity().cancelled(root).unwrap_or(true),
+        None => false,
+    };
+    if !cancelled {
         return Ok(false);
     }
     partial::discard(root, id);
@@ -2694,4 +2708,145 @@ pub(super) fn bind_fixture(
     job.input_revision = Some(revision);
     store_io::write(&job_path(root, &saved.id), &job)?;
     Ok(generation)
+}
+
+#[cfg(test)]
+mod delete_cancel_tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    struct BlockingRunner {
+        started: mpsc::Sender<()>,
+        saw_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl Run for BlockingRunner {
+        fn installed(&self, _: Helper) -> bool {
+            true
+        }
+        fn run(
+            &mut self,
+            _: Helper,
+            _: &str,
+            prompt: String,
+            _: std::time::Duration,
+        ) -> Result<String, Failure> {
+            if prompt.contains("<transcript>") {
+                return Ok("Quick title".into());
+            }
+            let _ = self.started.send(());
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !attempt::cancel_requested() {
+                if std::time::Instant::now() >= deadline {
+                    return Ok(r#"{"title":"Late"}"#.into());
+                }
+                std::thread::yield_now();
+            }
+            self.saw_cancel
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            Err(Failure::Backend { exit: None })
+        }
+    }
+
+    #[test]
+    fn delete_cancels_running_notes_job_through_queue_drain_and_undo_is_retryable() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        let meetings = dir.path().join("meetings");
+        let id = "100-1";
+        let folder = meetings.join(id);
+        fs::create_dir_all(&folder).unwrap();
+        fs::create_dir_all(&root).unwrap();
+        fs::write(folder.join("manifest.json"), br#"{"status":"complete"}"#).unwrap();
+        fs::write(
+            folder.join("transcript.ndjson"),
+            b"{\"text\":\"hello world\",\"start\":0.0}\n",
+        )
+        .unwrap();
+        let mut settings = NotesSettings::default();
+        settings.helper = Some(Helper::Claude);
+        settings.enabled_at_ms = Some(1);
+        let mut config = core::Config::default();
+        config.notes = Some(settings.clone());
+        config.save_in(&root).unwrap();
+        enqueue_in(&root, &meetings, id, Some(Request::MakeNotes), &settings).unwrap();
+        let (started_tx, started_rx) = mpsc::channel();
+        let saw_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let saw_cancel_c = saw_cancel.clone();
+        let (drain_tx, drain_rx) = mpsc::channel();
+        let (root_c, meetings_c, settings_c) = (root.clone(), meetings.clone(), settings.clone());
+        let worker = std::thread::spawn(move || {
+            let mut runner = BlockingRunner {
+                started: started_tx,
+                saw_cancel: saw_cancel_c,
+            };
+            let res = drain(&root_c, &meetings_c, &mut runner, || Ok(settings_c.clone()));
+            let _ = drain_tx.send(res);
+        });
+        started_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        let notes_lock = std::sync::Mutex::new(());
+        let mut refusal = None;
+        let txn = core::recycle_meeting_in_for_test(
+            &root,
+            &meetings,
+            (id, "Active".into()),
+            false,
+            &notes_lock,
+            || Some(serde_json::json!({"protocol":6,"meeting_state":"idle"})),
+            &mut refusal,
+        )
+        .expect("delete should cancel active drain and succeed");
+        let drain_res = drain_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        worker.join().unwrap();
+        assert!(drain_res.is_ok());
+        assert!(saw_cancel.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(refusal, None);
+        assert!(!folder.join("english-summary.json").exists());
+        core::meeting_delete::Storage::new(&meetings, &root)
+            .unwrap()
+            .restore(&txn)
+            .unwrap();
+        assert!(!folder.join("english-summary.json").exists());
+        let restored = read(&root, id).unwrap().unwrap();
+        assert!(matches!(
+            restored.state,
+            JobState::BackendError {
+                next_try_ms: None,
+                exit: None
+            }
+        ));
+        assert!(restored.active_attempt.is_none());
+        enqueue_in(&root, &meetings, id, Some(Request::MakeNotes), &settings).unwrap();
+        let retried = read(&root, id).unwrap().unwrap();
+        assert_eq!(retried.state, JobState::Queued);
+    }
+
+    #[test]
+    fn unreadable_cancel_signal_fails_closed_and_does_not_publish() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        let id = "100-1";
+        fs::create_dir_all(jobs(&root)).unwrap();
+        let settings = NotesSettings::default();
+        let mut job = Job::new(Some(Request::MakeNotes), &settings);
+        let attempt = attempt::Attempt::start(&root, id, &job).unwrap().unwrap();
+        attempt.identity().corrupt_signal_for_test(&root).unwrap();
+        {
+            let _guard = attempt.enter();
+            assert!(attempt::cancel_requested());
+        }
+        assert!(attempt_cancelled(&root, id, &mut job, Some(&attempt)).unwrap());
+        assert!(matches!(
+            job.state,
+            JobState::BackendError {
+                next_try_ms: None,
+                exit: None
+            }
+        ));
+        assert!(job.active_attempt.is_none());
+    }
 }

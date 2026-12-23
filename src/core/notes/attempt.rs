@@ -89,6 +89,15 @@ impl Identity {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn corrupt_signal_for_test(&self, root: &Path) -> io::Result<()> {
+        let path = self.signal(root)?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(path, b"xx")
+    }
+
     pub fn cancelled(&self, root: &Path) -> io::Result<bool> {
         match store_io::read_bounded(&self.signal(root)?, 1) {
             Ok(bytes) if bytes == b"1" => Ok(true),
@@ -181,6 +190,29 @@ pub struct Attempt {
     budget: Budget,
 }
 
+thread_local! {
+    static CURRENT_CANCEL: std::cell::RefCell<Option<(PathBuf, Identity)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(in crate::core) fn cancel_requested() -> bool {
+    CURRENT_CANCEL.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|(root, identity)| identity.cancelled(root).unwrap_or(true))
+    })
+}
+
+pub(super) struct CancelGuard(Option<(PathBuf, Identity)>);
+
+impl Drop for CancelGuard {
+    fn drop(&mut self) {
+        CURRENT_CANCEL.with(|slot| {
+            *slot.borrow_mut() = self.0.take();
+        });
+    }
+}
+
 impl Attempt {
     pub(super) fn start(root: &Path, meeting: &str, job: &queue::Job) -> io::Result<Option<Self>> {
         let started = Instant::now();
@@ -219,6 +251,14 @@ impl Attempt {
 
     pub(super) fn identity(&self) -> &Identity {
         &self.identity
+    }
+
+    pub(super) fn enter(&self) -> CancelGuard {
+        let previous = CURRENT_CANCEL.with(|slot| {
+            slot.borrow_mut()
+                .replace((self.root.clone(), self.identity.clone()))
+        });
+        CancelGuard(previous)
     }
 
     pub fn stop(&mut self, now: Instant) -> io::Result<Option<Stop>> {
