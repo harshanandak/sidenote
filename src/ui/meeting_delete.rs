@@ -1144,9 +1144,9 @@ mod tests {
         })
     }
 
+    /// A junction needs no privilege, unlike a Windows symlink, and is the case std misses.
     #[cfg(windows)]
     fn link_folder(link: &Path, target: &Path) {
-        // A junction needs no privilege, unlike a Windows symlink, and is the case std misses.
         let status = Command::new("cmd")
             .args(["/C", "mklink", "/J"])
             .arg(link)
