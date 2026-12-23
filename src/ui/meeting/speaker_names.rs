@@ -52,15 +52,16 @@ pub(super) fn target(
     (seconds.is_some() || who != "You").then_some((para.first, seconds))
 }
 
-/// Makes a speaker's name in the transcript open the dialog.
+/// Makes a speaker's name in the transcript open the dialog. `trigger` is the pressed element's
+/// key path, which gets the focus back.
 pub(super) fn pressable_name(
     name: El,
     who: &str,
-    row: &str,
+    trigger: String,
     (index, seconds): (usize, Option<RangeInclusive<u64>>),
     p: Palette,
 ) -> El {
-    let (shown, trigger) = (who.to_owned(), format!("{row}/transcript-speaker"));
+    let shown = who.to_owned();
     pressable(name)
         .label(format!("Name speaker {who}"))
         .hover(p.chip)

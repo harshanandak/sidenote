@@ -762,13 +762,17 @@ struct TurnDisplay {
     show_time: bool,
     has_speaker: bool,
     continued: bool,
+    nameable: bool,
 }
+
+const SPEAKER_KEY: &str = "transcript-speaker";
+const NAME_LINE_KEY: &str = "transcript-name-line";
 
 fn reading_transcript_row(
     turn: TurnDisplay,
     line: &core::Line,
     words: &str,
-    named: impl FnOnce(El) -> El,
+    named: impl Fn(El, &str) -> El,
     p: Palette,
 ) -> El {
     let has_name = !turn.continued && !line.who.is_empty();
@@ -784,10 +788,11 @@ fn reading_transcript_row(
             roles::NAME
                 .line(&line.who, ink)
                 .help_when_truncated(&line.who),
+            SPEAKER_KEY,
         )
         .shrink()
         .min_w(0.0)
-        .key("transcript-speaker")
+        .key(SPEAKER_KEY)
     });
     let lh = if turn.phone {
         Space::X20
@@ -830,9 +835,16 @@ fn reading_transcript_row(
     }
     let lead = match person_ink {
         Some(ink) => turn_avatar(&line.who, ink, p),
+        None if turn.continued && turn.nameable => named(
+            turn_avatar(&line.who, person_color(&line.who, p), p),
+            NAME_LINE_KEY,
+        )
+        .key(NAME_LINE_KEY)
+        .group_opacity(0.0, 1.0),
         None => el().w(TURN_AVATAR_SIZE),
     };
     row()
+        .hover_group()
         .w_full()
         .gap(Space::X12)
         .items_start()
@@ -1180,8 +1192,14 @@ impl<'a> TranscriptRowBuilder<'a> {
             .local
             .then(|| speaker_names::target(self.lines, para, self.original && self.has_routed))
             .flatten();
-        let named = |name: El| match target {
-            Some(seconds) => speaker_names::pressable_name(name, &line.who, &key, seconds, p),
+        let named = |name: El, part: &str| match &target {
+            Some(target) => speaker_names::pressable_name(
+                name,
+                &line.who,
+                format!("{key}/{part}"),
+                target.clone(),
+                p,
+            ),
             None => name,
         };
         if !self.tabs {
@@ -1192,6 +1210,7 @@ impl<'a> TranscriptRowBuilder<'a> {
                     show_time,
                     has_speaker: self.has_speaker,
                     continued,
+                    nameable: target.is_some(),
                 },
                 line,
                 &para.text,
@@ -1224,7 +1243,8 @@ impl<'a> TranscriptRowBuilder<'a> {
                     })
                     .truncate()
                     .min_w(0.0)
-                    .key("transcript-speaker"),
+                    .key(SPEAKER_KEY),
+                SPEAKER_KEY,
             ));
         }
         let spans: Vec<Span> = find_all(&para.text, self.filter)
