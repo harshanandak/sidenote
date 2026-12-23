@@ -1,5 +1,5 @@
 use super::*;
-use crate::ui::live::{self, Phase};
+use crate::ui::live::{self, Phase, RecordingStatus};
 use sidenote::core::{self, meeting_parts};
 
 fn report(
@@ -70,6 +70,59 @@ fn save_paused_meeting(id: &str) {
         ..Default::default()
     };
     meeting.save(&root).unwrap();
+}
+
+fn recording_manifest(id: &str, status: &str, created_at_ms: i64) {
+    let folder = core::meetings_dir().join(id);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("manifest.json"),
+        json!({
+            "id": id,
+            "status": status,
+            "created_at_ms": created_at_ms,
+            "duration_ms": 1000,
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
+fn pending_command(state: &mut State, sequence: u64) -> (u64, String) {
+    let (recording, id) = pending_start(state);
+    state.hex.start_observation = Some(StartObservation {
+        requested_at: Instant::now() - Duration::from_millis(1),
+        recording_seen: false,
+        resolved: None,
+    });
+    state.hex.start_command = Some(StartCommand {
+        sequence,
+        action: None,
+        recording: Some(recording),
+        meeting: Some(id.clone()),
+        retired: false,
+    });
+    state.hex.record_busy = true;
+    (sequence, id)
+}
+
+fn assert_empty_start_failed(state: &State, id: &str, message: &'static str) {
+    assert!(!state.pending_recording_start());
+    assert_eq!(state.hex.error, Some(message));
+    let live = state.live.as_ref().expect("failed start page kept open");
+    assert!(live.start_failed);
+    let session = live.session.as_ref().expect("failed start session");
+    assert_eq!(session.id, id);
+    assert_eq!(session.pending_start_ms, None);
+    assert!(session.parts.is_empty());
+    assert_eq!(
+        RecordingStatus::for_live(state, state.live.as_ref()),
+        RecordingStatus::StartFailed
+    );
+    assert_eq!(
+        live::derive(state, Some(id)).state,
+        live::MeetingState::Idle
+    );
 }
 
 #[test]
@@ -558,4 +611,214 @@ fn restored_failed_start_closes_after_its_edit_is_saved() {
     assert_eq!(saved.pending_start_ms, None);
     assert_eq!(saved.phase, meeting_parts::Phase::Ended);
     assert_eq!(core::live::read_notes(&folder), "Edited after restart");
+}
+
+#[test]
+fn unchanged_start_with_running_recording_retires_without_claiming_it() {
+    if isolated_api_test(
+        "start_resolution::unchanged_start_with_running_recording_retires_without_claiming_it",
+    ) {
+        return;
+    }
+    let (api, mut state, _) = Fixture::start_idle();
+    let (sequence, meeting) = pending_command(&mut state, 910);
+    let pending = state
+        .live
+        .as_ref()
+        .and_then(|live| live.session.as_ref())
+        .and_then(|m| m.pending_start_ms)
+        .unwrap();
+    recording_manifest("900-9", "recording", pending + 1);
+    state.live_notes.text = "Notes typed while Start waited".into();
+    let running = report(&api, &mut state, "recording", Some("900-9"));
+    state.hex_apply(Msg::ObservedStatus(running));
+    assert!(state.hex_fresh_recording());
+    assert!(
+        state
+            .live
+            .as_ref()
+            .and_then(|live| live.session.as_ref())
+            .is_some_and(|m| m.parts.is_empty())
+    );
+
+    state.hex_apply(Msg::StartDone(sequence, StartOutcome::Unchanged));
+
+    assert_empty_start_failed(&state, &meeting, START_NOT_CONFIRMED);
+    assert_eq!(state.live_notes.text, "Notes typed while Start waited");
+    assert_eq!(recording_id(&state).as_deref(), Some("900-9"));
+    api.assert_stops(0);
+}
+
+fn dispatch_failed_while_recording(id: Option<&'static str>) {
+    let (api, mut state, _) = Fixture::start_idle();
+    let (sequence, meeting) = pending_command(&mut state, 911);
+    let pending = state
+        .live
+        .as_ref()
+        .and_then(|live| live.session.as_ref())
+        .and_then(|m| m.pending_start_ms)
+        .unwrap();
+    if let Some(part) = id {
+        recording_manifest(part, "recording", pending + 1);
+    }
+    state.live_notes.text = "Notes typed before dispatch failed".into();
+    let running = report(&api, &mut state, "recording", id);
+    state.hex_apply(Msg::ObservedStatus(running));
+    assert!(state.hex_fresh_recording());
+
+    assert!(!state.hex_queue_record_command(RecordCommand::Start(sequence), |_| false));
+
+    assert_empty_start_failed(
+        &state,
+        &meeting,
+        "Could not start the built-in recording command.",
+    );
+    assert_eq!(state.live_notes.text, "Notes typed before dispatch failed");
+    assert!(
+        state
+            .live
+            .as_ref()
+            .and_then(|live| live.session.as_ref())
+            .is_some_and(|m| m.parts.is_empty())
+    );
+    api.assert_stops(0);
+}
+
+#[test]
+fn failed_start_dispatch_with_recording_id_retires_without_claiming_it() {
+    if isolated_api_test(
+        "start_resolution::failed_start_dispatch_with_recording_id_retires_without_claiming_it",
+    ) {
+        return;
+    }
+    dispatch_failed_while_recording(Some("901-9"));
+}
+
+#[test]
+fn failed_start_dispatch_without_recording_id_retires_without_claiming_it() {
+    if isolated_api_test(
+        "start_resolution::failed_start_dispatch_without_recording_id_retires_without_claiming_it",
+    ) {
+        return;
+    }
+    dispatch_failed_while_recording(None);
+}
+
+#[test]
+fn unchanged_start_with_cached_idle_never_adopts_direct_hex_recording() {
+    if isolated_api_test(
+        "start_resolution::unchanged_start_with_cached_idle_never_adopts_direct_hex_recording",
+    ) {
+        return;
+    }
+    let (api, mut state, _) = Fixture::start_idle();
+    let (sequence, meeting) = pending_command(&mut state, 885);
+    let pending = state
+        .live
+        .as_ref()
+        .and_then(|live| live.session.as_ref())
+        .and_then(|m| m.pending_start_ms)
+        .unwrap();
+    let idle = report(&api, &mut state, "idle", None);
+    state.hex_apply(Msg::ObservedStatus(idle));
+
+    state.hex_apply(Msg::StartDone(sequence, StartOutcome::Unchanged));
+    recording_manifest("500-5", "recording", pending + 1);
+    thread::sleep(Duration::from_millis(2));
+    let direct = report(&api, &mut state, "recording", None);
+    state.hex_apply(Msg::ObservedStatus(direct));
+
+    let session = state
+        .live
+        .as_ref()
+        .and_then(|live| live.session.as_ref())
+        .expect("meeting session");
+    assert_eq!(session.id, meeting);
+    assert!(session.parts.is_empty());
+    api.assert_stops(0);
+}
+
+#[test]
+fn idless_resume_does_not_attach_replacement_after_first_recording_stops() {
+    if isolated_api_test(
+        "start_resolution::idless_resume_does_not_attach_replacement_after_first_recording_stops",
+    ) {
+        return;
+    }
+    let (api, mut state, _) = Fixture::start_idle();
+    save_paused_meeting("100-1");
+    state.hex.parts_restore_checked = false;
+    state.parts_sync();
+    assert_eq!(
+        state
+            .live
+            .as_ref()
+            .and_then(|live| live.session.as_ref())
+            .map(|m| (m.id.as_str(), m.parts.len())),
+        Some(("100-1", 1))
+    );
+    let since = chrono::Utc::now().timestamp_millis();
+    {
+        let live = state.live.as_mut().unwrap();
+        live.phase = Phase::Paused;
+        live.began = Instant::now();
+        let meeting = live.session.as_mut().unwrap();
+        meeting.pending_start_ms = Some(since);
+        meeting.save(&core::state_dir()).unwrap();
+    }
+    let recording = state.live.as_ref().unwrap().recording_id;
+    let sequence = 884;
+    state.hex.start_observation = Some(StartObservation {
+        requested_at: Instant::now() - Duration::from_millis(1),
+        recording_seen: false,
+        resolved: None,
+    });
+    state.hex.start_command = Some(StartCommand {
+        sequence,
+        action: None,
+        recording: Some(recording),
+        meeting: Some("100-1".into()),
+        retired: false,
+    });
+    state.hex.record_busy = true;
+    recording_manifest("300-3", "complete", since + 1_000);
+    recording_manifest("400-4", "recording", since + 2_000);
+
+    state.hex_apply(Msg::StartDone(sequence, StartOutcome::Accepted));
+    thread::sleep(Duration::from_millis(2));
+    let replacement = report(&api, &mut state, "recording", None);
+    state.hex_apply(Msg::ObservedStatus(replacement));
+
+    let saved = meeting_parts::read(&core::state_dir(), "100-1")
+        .unwrap()
+        .expect("paused meeting");
+    assert_eq!(saved.parts.len(), 1);
+    assert_eq!(saved.parts[0].id, "100-1");
+    assert_ne!(saved.parts.last().unwrap().id, "400-4");
+    api.assert_stops(0);
+}
+
+#[test]
+fn restored_expired_start_retires_while_hex_is_closed() {
+    if isolated_api_test("start_resolution::restored_expired_start_retires_while_hex_is_closed") {
+        return;
+    }
+    let (_api, mut state, _) = Fixture::start_idle();
+    let root = core::state_dir();
+    let since = chrono::Utc::now().timestamp_millis() - 26_000;
+    let pending = meeting_parts::Meeting::pending(&root, since).unwrap();
+    let folder = meeting_parts::inputs(&root).join(&pending.id);
+    let draft = "Draft notes from the interrupted start";
+    core::live::write_notes(&folder, draft).unwrap();
+    state.hex.parts_restore_checked = false;
+
+    let closed = sample_status(|| Err(HexError::HexNotRunning));
+    state.hex_apply(Msg::ObservedStatus(closed));
+    let second = sample_status(|| Err(HexError::HexNotRunning));
+    state.hex_apply(Msg::ObservedStatus(second));
+
+    assert!(!state.pending_recording_start());
+    let saved = meeting_parts::read(&root, &pending.id).unwrap().unwrap();
+    assert_eq!(saved.pending_start_ms, None);
+    assert_eq!(core::live::read_notes(&folder), draft);
 }
