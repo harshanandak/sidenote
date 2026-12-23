@@ -1284,6 +1284,7 @@ fn process(
         return failure(root, id, job, error);
     }
     let attempt = attempt::Attempt::start(root, id, job)?;
+    let _cancel_guard = attempt.as_ref().map(attempt::Attempt::enter);
     job.active_attempt = attempt.as_ref().map(|attempt| attempt.identity().clone());
     stage(root, id, job, JobStage::Prepare)?;
     let saved_export = || -> io::Result<Option<String>> {
@@ -1393,7 +1394,13 @@ fn process(
         && !keep_saved_input
         && let Some(state) = job.translation.as_mut()
     {
+        let before_translation = state.clone();
         english = translation::invoke(routed.as_ref(), state, run);
+        if is_cancelled(root, attempt.as_ref()) {
+            job.translation = Some(before_translation);
+            let _ = attempt_cancelled(root, id, job, attempt.as_ref())?;
+            return Ok(());
+        }
         store_io::write(&job_path(root, id), job)?;
     }
     // Status only: how the passes went for the transcript this summary is written from.
@@ -1534,6 +1541,7 @@ fn process(
         return redo_tasks(
             job,
             run,
+            attempt.as_ref(),
             Redo {
                 root,
                 folder: &folder,
@@ -1644,7 +1652,12 @@ fn process(
             schema::parse(raw, id, date, &transcript, &teams)
         }) {
             Ok(answer) => answer,
-            Err(error) => return failure(root, id, job, error),
+            Err(error) => {
+                if attempt_cancelled(root, id, job, attempt.as_ref())? {
+                    return Ok(());
+                }
+                return failure(root, id, job, error);
+            }
         };
         job.instructions = if answer.fallback {
             "default-fallback"
@@ -1671,6 +1684,9 @@ fn process(
                 .ok_or_else(|| store_io::invalid("Missing meetings folder"))?
                 .to_owned(),
         );
+        if attempt_cancelled(root, id, job, attempt.as_ref())? {
+            return Ok(());
+        }
         stage(root, id, job, JobStage::Publish)?;
         match settle.publish_summary(id, &serde_json::from_slice(&bytes)?, !job.replace_summary) {
             Ok(()) => {
@@ -1746,6 +1762,9 @@ fn process(
     let answer = call.ladder(run, Agent::Tasks, &material, |raw| {
         schema::sorting(raw, &summary, &projects, &settings.your_name)
     });
+    if is_cancelled(root, attempt.as_ref()) {
+        return finish_sorting_stopped(root, id, job, fallback);
+    }
     let tasks_failed = match answer {
         Err(Failure::Busy) => return Err(io::ErrorKind::WouldBlock.into()),
         Err(Failure::InputBlocked) => return failure(root, id, job, Failure::InputBlocked),
@@ -2490,7 +2509,28 @@ struct Redo<'a> {
     teams: &'a [schema::Team],
     projects: &'a [String],
 }
-fn redo_tasks(job: &mut Job, run: &mut impl Run, redo: Redo<'_>) -> io::Result<()> {
+fn finish_sorting_stopped(root: &Path, id: &str, job: &mut Job, fallback: bool) -> io::Result<()> {
+    partial::discard(root, id);
+    job.active_attempt = None;
+    let _ = log(root, id, "task sorting stopped");
+    write(
+        root,
+        id,
+        job,
+        JobState::Done {
+            fallback,
+            tasks_failed: true,
+        },
+        "done; task sorting stopped",
+    )
+}
+
+fn redo_tasks(
+    job: &mut Job,
+    run: &mut impl Run,
+    attempt: Option<&attempt::Attempt>,
+    redo: Redo<'_>,
+) -> io::Result<()> {
     let Redo {
         root,
         folder,
@@ -2540,8 +2580,18 @@ fn redo_tasks(job: &mut Job, run: &mut impl Run, redo: Redo<'_>) -> io::Result<(
         let value = serde_json::json!({"title":"Tasks", "context":[], "topics":[], "to_settle":[], "todo":todo});
         schema::parse(&value.to_string(),id,date,transcript,teams)
     },Some(include_str!("tasks_redo_tail.txt"))) {
-        Ok(answer) => answer,
-        Err(e) => return failure(root,id,job,e),
+        Ok(answer) => {
+            if attempt_cancelled(root, id, job, attempt)? {
+                return Ok(());
+            }
+            answer
+        }
+        Err(e) => {
+            if attempt_cancelled(root, id, job, attempt)? {
+                return Ok(());
+            }
+            return failure(root, id, job, e);
+        }
     };
     source["todo"] = serde_json::to_value(&answer.value.todo)?;
     // Do not overwrite notes that changed while the helper was running.
@@ -2568,6 +2618,9 @@ fn redo_tasks(job: &mut Job, run: &mut impl Run, redo: Redo<'_>) -> io::Result<(
         &prompt::task_material(&answer.value, projects)?,
         |raw| schema::sorting(raw, &answer.value, projects, &settings.your_name),
     );
+    if is_cancelled(root, attempt) {
+        return finish_sorting_stopped(root, id, job, answer.fallback);
+    }
     let tasks_failed = match sorted {
         Err(Failure::Busy) => return Err(io::ErrorKind::WouldBlock.into()),
         Err(Failure::InputBlocked) => return failure(root, id, job, Failure::InputBlocked),
@@ -2604,6 +2657,37 @@ pub fn input_finished(root: &Path, folder: &Path, id: &str) -> io::Result<bool> 
     }
 }
 
+fn is_cancelled(root: &Path, attempt: Option<&attempt::Attempt>) -> bool {
+    match attempt {
+        Some(attempt) => attempt.identity().cancelled(root).unwrap_or(true),
+        None => false,
+    }
+}
+
+fn attempt_cancelled(
+    root: &Path,
+    id: &str,
+    job: &mut Job,
+    attempt: Option<&attempt::Attempt>,
+) -> io::Result<bool> {
+    if !is_cancelled(root, attempt) {
+        return Ok(false);
+    }
+    partial::discard(root, id);
+    job.active_attempt = None;
+    write(
+        root,
+        id,
+        job,
+        JobState::BackendError {
+            next_try_ms: None,
+            exit: None,
+        },
+        "cancelled for delete",
+    )?;
+    Ok(true)
+}
+
 pub(crate) fn recycle_busy(
     root: &Path,
     id: &str,
@@ -2633,6 +2717,20 @@ pub fn active(root: &Path, id: &str) -> io::Result<bool> {
     }))
 }
 
+#[cfg(test)]
+pub(crate) fn test_active_attempt(root: &Path, id: &str) -> io::Result<attempt::Identity> {
+    let settings = NotesSettings::default();
+    let mut job = Job::new(None, &settings);
+    job.state = JobState::Running;
+    let attempt = attempt::Attempt::start(root, id, &job)?
+        .ok_or_else(|| io::Error::other("could not start test attempt"))?;
+    let identity = attempt.identity().clone();
+    std::mem::forget(attempt);
+    job.active_attempt = Some(identity.clone());
+    store_io::write(&job_path(root, id), &job)?;
+    Ok(identity)
+}
+
 #[cfg(all(test, windows))]
 pub(super) fn bind_fixture(
     root: &Path,
@@ -2650,4 +2748,584 @@ pub(super) fn bind_fixture(
     job.input_revision = Some(revision);
     store_io::write(&job_path(root, &saved.id), &job)?;
     Ok(generation)
+}
+
+#[cfg(test)]
+mod delete_cancel_tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    struct BlockingRunner {
+        started: mpsc::Sender<()>,
+        saw_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl Run for BlockingRunner {
+        fn installed(&self, _: Helper) -> bool {
+            true
+        }
+        fn run(
+            &mut self,
+            _: Helper,
+            _: &str,
+            prompt: String,
+            _: std::time::Duration,
+        ) -> Result<String, Failure> {
+            if prompt.contains("<transcript>") {
+                return Ok("Quick title".into());
+            }
+            let _ = self.started.send(());
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !attempt::cancel_requested() {
+                if std::time::Instant::now() >= deadline {
+                    return Ok(r#"{"title":"Late"}"#.into());
+                }
+                std::thread::yield_now();
+            }
+            self.saw_cancel
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            Err(Failure::Backend { exit: None })
+        }
+    }
+
+    #[test]
+    fn delete_cancels_running_notes_job_through_queue_drain_and_undo_is_retryable() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        let meetings = dir.path().join("meetings");
+        let id = "100-1";
+        let folder = meetings.join(id);
+        fs::create_dir_all(&folder).unwrap();
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            folder.join("manifest.json"),
+            serde_json::json!({
+                "status": "complete",
+                "title": "Delivery planning",
+                "created_at_ms": 1_793_946_600_000_i64,
+                "duration_ms": 300_000
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            folder.join("transcript.ndjson"),
+            serde_json::json!({
+                "start_ms": 1000,
+                "end_ms": 2000,
+                "source": "microphone",
+                "text": format!("hello world {}", vec!["synthetic"; 25].join(" "))
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let settings = NotesSettings {
+            helper: Some(Helper::Claude),
+            enabled_at_ms: Some(1),
+            ..Default::default()
+        };
+        store_io::write(
+            &root.join("config.json"),
+            &serde_json::json!({ "notes": settings }),
+        )
+        .unwrap();
+        enqueue_in(&root, &meetings, id, Some(Request::MakeNotes), &settings).unwrap();
+        let (started_tx, started_rx) = mpsc::channel();
+        let saw_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let saw_cancel_c = saw_cancel.clone();
+        let (drain_tx, drain_rx) = mpsc::channel();
+        let (root_c, meetings_c, settings_c) = (root.clone(), meetings.clone(), settings.clone());
+        let worker = std::thread::spawn(move || {
+            let mut runner = BlockingRunner {
+                started: started_tx,
+                saw_cancel: saw_cancel_c,
+            };
+            let res = drain(&root_c, &meetings_c, &mut runner, || Ok(settings_c.clone()));
+            let _ = drain_tx.send(res);
+        });
+        started_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        let notes_lock = std::sync::Mutex::new(());
+        let mut refusal = None;
+        let txn = core::recycle_meeting_in_for_test(
+            &root,
+            &meetings,
+            (id, "Active".into()),
+            false,
+            &notes_lock,
+            || Some(serde_json::json!({"protocol":6,"meeting_state":"idle"})),
+            &mut refusal,
+        )
+        .expect("delete should cancel active drain and succeed");
+        let drain_res = drain_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        worker.join().unwrap();
+        assert!(drain_res.is_ok());
+        assert!(saw_cancel.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(refusal, None);
+        assert!(!folder.join("english-summary.json").exists());
+        core::meeting_delete::Storage::new(&meetings, &root)
+            .unwrap()
+            .restore(&txn)
+            .unwrap();
+        assert!(!folder.join("english-summary.json").exists());
+        let restored = read(&root, id).unwrap().unwrap();
+        assert!(matches!(
+            restored.state,
+            JobState::BackendError {
+                next_try_ms: None,
+                exit: None
+            }
+        ));
+        assert!(restored.active_attempt.is_none());
+        enqueue_in(&root, &meetings, id, Some(Request::MakeNotes), &settings).unwrap();
+        let retried = read(&root, id).unwrap().unwrap();
+        assert_eq!(retried.state, JobState::Queued);
+    }
+
+    #[test]
+    fn unreadable_cancel_signal_fails_closed_and_does_not_publish() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        let id = "100-1";
+        fs::create_dir_all(jobs(&root)).unwrap();
+        let settings = NotesSettings::default();
+        let mut job = Job::new(Some(Request::MakeNotes), &settings);
+        let attempt = attempt::Attempt::start(&root, id, &job).unwrap().unwrap();
+        attempt.identity().corrupt_signal_for_test(&root).unwrap();
+        {
+            let _guard = attempt.enter();
+            assert!(attempt::cancel_requested());
+        }
+        assert!(attempt_cancelled(&root, id, &mut job, Some(&attempt)).unwrap());
+        assert!(matches!(
+            job.state,
+            JobState::BackendError {
+                next_try_ms: None,
+                exit: None
+            }
+        ));
+        assert!(job.active_attempt.is_none());
+    }
+
+    #[test]
+    fn normal_running_job_is_not_cancelled_in_fresh_or_existing_controls_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        let id = "100-1";
+        fs::create_dir_all(jobs(&root)).unwrap();
+        let settings = NotesSettings::default();
+        let job = Job::new(Some(Request::MakeNotes), &settings);
+        let attempt = attempt::Attempt::start(&root, id, &job).unwrap().unwrap();
+        assert!(!attempt.identity().cancelled(&root).unwrap());
+        {
+            let _guard = attempt.enter();
+            assert!(!attempt::cancel_requested());
+        }
+        fs::create_dir_all(root.join("local/notes-controls")).unwrap();
+        assert!(!attempt.identity().cancelled(&root).unwrap());
+        {
+            let _guard = attempt.enter();
+            assert!(!attempt::cancel_requested());
+        }
+    }
+
+    #[test]
+    fn cancel_after_publication_keeps_summary_and_marks_tasks_failed() {
+        struct CancelOnTasks {
+            root: PathBuf,
+            id: String,
+            saw_tasks_prompt: std::sync::Arc<std::sync::atomic::AtomicBool>,
+            cancelled_ok: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        }
+        impl Run for CancelOnTasks {
+            fn installed(&self, _: Helper) -> bool {
+                true
+            }
+            fn run(
+                &mut self,
+                _: Helper,
+                _: &str,
+                prompt: String,
+                _: std::time::Duration,
+            ) -> Result<String, Failure> {
+                if prompt.contains("<transcript>") {
+                    return Ok("Quick title".into());
+                }
+                if prompt.contains("## Known projects") {
+                    self.saw_tasks_prompt
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                    let active = attempt::active(&self.root, &self.id).unwrap().unwrap();
+                    let ok = attempt::request_cancel(&self.root, &active).unwrap();
+                    self.cancelled_ok
+                        .store(ok, std::sync::atomic::Ordering::SeqCst);
+                    return Ok(
+                        r#"{"meeting_project":null,"tasks":[{"i":0,"project":"Delivery","new":true}]}"#
+                            .into(),
+                    );
+                }
+                Ok(serde_json::json!({
+                    "title": "Plan the delivery",
+                    "context": [],
+                    "topics": [],
+                    "todo": [{"ref": "t1", "title": "Send the report", "description": "Share final figures.", "owner": "You", "at": ["00:00:01"]}],
+                    "to_settle": []
+                })
+                .to_string())
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        let meetings = dir.path().join("meetings");
+        let id = "100-1";
+        let folder = meetings.join(id);
+        fs::create_dir_all(&folder).unwrap();
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            folder.join("manifest.json"),
+            serde_json::json!({
+                "status": "complete",
+                "title": "Published",
+                "created_at_ms": 1_793_946_600_000_i64,
+                "duration_ms": 300_000
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            folder.join("transcript.ndjson"),
+            serde_json::json!({
+                "start_ms": 1000,
+                "end_ms": 2000,
+                "source": "microphone",
+                "text": format!("hello world {}", vec!["synthetic"; 25].join(" "))
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let settings = NotesSettings {
+            helper: Some(Helper::Claude),
+            enabled_at_ms: Some(1),
+            ..Default::default()
+        };
+        let mut config_json = serde_json::to_value(core::Config::default()).unwrap();
+        config_json["notes"] = serde_json::to_value(&settings).unwrap();
+        store_io::write(&root.join("config.json"), &config_json).unwrap();
+        enqueue_in(&root, &meetings, id, Some(Request::MakeNotes), &settings).unwrap();
+        let saw_tasks_prompt = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancelled_ok = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut runner = CancelOnTasks {
+            root: root.clone(),
+            id: id.into(),
+            saw_tasks_prompt: saw_tasks_prompt.clone(),
+            cancelled_ok: cancelled_ok.clone(),
+        };
+        drain(&root, &meetings, &mut runner, || Ok(settings.clone())).unwrap();
+        let saved = read(&root, id).unwrap().unwrap();
+        assert!(
+            saw_tasks_prompt.load(std::sync::atomic::Ordering::SeqCst),
+            "tasks prompt never arrived; saved.message={:?}",
+            saved.message
+        );
+        assert!(
+            cancelled_ok.load(std::sync::atomic::Ordering::SeqCst),
+            "request_cancel returned false; saved.message={:?}",
+            saved.message
+        );
+        assert!(folder.join("english-summary.json").is_file());
+        assert!(!folder.join("tasks.json").exists());
+        assert!(matches!(
+            saved.state,
+            JobState::Done {
+                tasks_failed: true,
+                ..
+            }
+        ));
+        assert_eq!(saved.message, "done; task sorting stopped");
+        assert!(saved.active_attempt.is_none());
+    }
+
+    #[test]
+    fn title_worker_thread_sees_cancel_and_stops() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        let id = "100-1";
+        fs::create_dir_all(jobs(&root)).unwrap();
+        let settings = NotesSettings::default();
+        let mut job = Job::new(Some(Request::MakeNotes), &settings);
+        let attempt = attempt::Attempt::start(&root, id, &job).unwrap().unwrap();
+        job.active_attempt = Some(attempt.identity().clone());
+        store_io::write(&job_path(&root, id), &job).unwrap();
+        let _job_lock =
+            core::meeting_delete::MeetingClaim::lock(&jobs(&root).join(format!("{id}.lock")))
+                .unwrap();
+        let _guard = attempt.enter();
+        let (started_tx, started_rx) = mpsc::channel();
+        let saw_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let saw_cancel_w = saw_cancel.clone();
+        let handle = attempt::spawn_with_cancel(move || {
+            let _ = started_tx.send(());
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while !attempt::cancel_requested() {
+                if std::time::Instant::now() >= deadline {
+                    return;
+                }
+                std::thread::yield_now();
+            }
+            saw_cancel_w.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        started_rx
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .unwrap();
+        assert!(attempt::request_cancel(&root, attempt.identity()).unwrap());
+        handle.join().unwrap();
+        assert!(saw_cancel.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn redo_tasks_cancel_during_extract_preserves_old_summary_and_tasks() {
+        struct CancelOnRedoExtract {
+            root: PathBuf,
+            id: String,
+            reached: std::sync::Arc<std::sync::atomic::AtomicBool>,
+            cancelled_ok: std::sync::Arc<std::sync::atomic::AtomicBool>,
+            guard_saw_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        }
+        impl Run for CancelOnRedoExtract {
+            fn installed(&self, _: Helper) -> bool {
+                true
+            }
+            fn run(
+                &mut self,
+                _: Helper,
+                _: &str,
+                prompt: String,
+                _: std::time::Duration,
+            ) -> Result<String, Failure> {
+                if prompt.contains("Only redo the tasks") {
+                    self.reached
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                    let active = attempt::active(&self.root, &self.id).unwrap().unwrap();
+                    let ok = attempt::request_cancel(&self.root, &active).unwrap();
+                    self.cancelled_ok
+                        .store(ok, std::sync::atomic::Ordering::SeqCst);
+                    if ok {
+                        self.guard_saw_cancel.store(
+                            attempt::cancel_requested(),
+                            std::sync::atomic::Ordering::SeqCst,
+                        );
+                    }
+                    return Ok(r#"{"todo":[{"ref":"t2","title":"New task","description":"New.","owner":"You","at":["00:00:01"]}]}"#.into());
+                }
+                panic!("unexpected prompt: {prompt}");
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        let meetings = dir.path().join("meetings");
+        let id = "100-1";
+        let folder = meetings.join(id);
+        fs::create_dir_all(&folder).unwrap();
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            folder.join("manifest.json"),
+            serde_json::json!({
+                "status": "complete",
+                "title": "Redo meeting",
+                "created_at_ms": 1_793_946_600_000_i64,
+                "duration_ms": 300_000
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            folder.join("transcript.ndjson"),
+            serde_json::json!({
+                "start_ms": 1000,
+                "end_ms": 2000,
+                "source": "microphone",
+                "text": format!("hello world {}", vec!["synthetic"; 25].join(" "))
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let old_summary = serde_json::json!({
+            "title": "Old notes",
+            "context": [],
+            "topics": [],
+            "todo": [{"ref": "t1", "title": "Old task", "description": "Old.", "owner": "You", "at": ["00:00:01"]}],
+            "to_settle": []
+        })
+        .to_string();
+        let old_tasks = r#"{"meeting_project":null,"tasks":[{"i":0,"project":"Old"}]}"#;
+        fs::write(folder.join("english-summary.json"), &old_summary).unwrap();
+        fs::write(folder.join("tasks.json"), old_tasks).unwrap();
+        let settings = NotesSettings {
+            helper: Some(Helper::Claude),
+            enabled_at_ms: Some(1),
+            ..Default::default()
+        };
+        let mut config_json = serde_json::to_value(core::Config::default()).unwrap();
+        config_json["notes"] = serde_json::to_value(&settings).unwrap();
+        store_io::write(&root.join("config.json"), &config_json).unwrap();
+        enqueue_in(&root, &meetings, id, Some(Request::RedoTasks), &settings).unwrap();
+        let reached = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancelled_ok = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let guard_saw_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut runner = CancelOnRedoExtract {
+            root: root.clone(),
+            id: id.into(),
+            reached: reached.clone(),
+            cancelled_ok: cancelled_ok.clone(),
+            guard_saw_cancel: guard_saw_cancel.clone(),
+        };
+        drain(&root, &meetings, &mut runner, || Ok(settings.clone())).unwrap();
+        assert!(reached.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(cancelled_ok.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(guard_saw_cancel.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(
+            fs::read_to_string(folder.join("english-summary.json")).unwrap(),
+            old_summary
+        );
+        assert_eq!(
+            fs::read_to_string(folder.join("tasks.json")).unwrap(),
+            old_tasks
+        );
+        let saved = read(&root, id).unwrap().unwrap();
+        assert!(matches!(
+            saved.state,
+            JobState::BackendError {
+                next_try_ms: None,
+                exit: None
+            }
+        ));
+        assert!(saved.active_attempt.is_none());
+    }
+
+    #[test]
+    fn redo_tasks_cancel_during_sorting_keeps_new_tasks_and_marks_tasks_failed() {
+        struct CancelOnRedoSort {
+            root: PathBuf,
+            id: String,
+            saw_sort: std::sync::Arc<std::sync::atomic::AtomicBool>,
+            cancelled_ok: std::sync::Arc<std::sync::atomic::AtomicBool>,
+            guard_saw_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        }
+        impl Run for CancelOnRedoSort {
+            fn installed(&self, _: Helper) -> bool {
+                true
+            }
+            fn run(
+                &mut self,
+                _: Helper,
+                _: &str,
+                prompt: String,
+                _: std::time::Duration,
+            ) -> Result<String, Failure> {
+                if prompt.contains("Only redo the tasks") {
+                    return Ok(r#"{"todo":[{"ref":"t2","title":"New task","description":"New.","owner":"You","at":["00:00:01"]}]}"#.into());
+                }
+                if prompt.contains("## Known projects") {
+                    self.saw_sort
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                    let active = attempt::active(&self.root, &self.id).unwrap().unwrap();
+                    let ok = attempt::request_cancel(&self.root, &active).unwrap();
+                    self.cancelled_ok
+                        .store(ok, std::sync::atomic::Ordering::SeqCst);
+                    if ok {
+                        self.guard_saw_cancel.store(
+                            attempt::cancel_requested(),
+                            std::sync::atomic::Ordering::SeqCst,
+                        );
+                    }
+                    return Ok(
+                        r#"{"meeting_project":null,"tasks":[{"i":0,"project":"New","new":true}]}"#
+                            .into(),
+                    );
+                }
+                panic!("unexpected prompt: {prompt}");
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        let meetings = dir.path().join("meetings");
+        let id = "100-1";
+        let folder = meetings.join(id);
+        fs::create_dir_all(&folder).unwrap();
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            folder.join("manifest.json"),
+            serde_json::json!({
+                "status": "complete",
+                "title": "Redo meeting",
+                "created_at_ms": 1_793_946_600_000_i64,
+                "duration_ms": 300_000
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            folder.join("transcript.ndjson"),
+            serde_json::json!({
+                "start_ms": 1000,
+                "end_ms": 2000,
+                "source": "microphone",
+                "text": format!("hello world {}", vec!["synthetic"; 25].join(" "))
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let old_summary = serde_json::json!({
+            "title": "Old notes",
+            "context": [],
+            "topics": [],
+            "todo": [{"ref": "t1", "title": "Old task", "description": "Old.", "owner": "You", "at": ["00:00:01"]}],
+            "to_settle": []
+        })
+        .to_string();
+        let old_projects = r#"{"meeting_project":null,"tasks":[{"i":0,"project":"Old"}]}"#;
+        fs::write(folder.join("english-summary.json"), &old_summary).unwrap();
+        fs::write(folder.join("tasks.json"), old_projects).unwrap();
+        let settings = NotesSettings {
+            helper: Some(Helper::Claude),
+            enabled_at_ms: Some(1),
+            ..Default::default()
+        };
+        let mut config_json = serde_json::to_value(core::Config::default()).unwrap();
+        config_json["notes"] = serde_json::to_value(&settings).unwrap();
+        store_io::write(&root.join("config.json"), &config_json).unwrap();
+        enqueue_in(&root, &meetings, id, Some(Request::RedoTasks), &settings).unwrap();
+        let saw_sort = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancelled_ok = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let guard_saw_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut runner = CancelOnRedoSort {
+            root: root.clone(),
+            id: id.into(),
+            saw_sort: saw_sort.clone(),
+            cancelled_ok: cancelled_ok.clone(),
+            guard_saw_cancel: guard_saw_cancel.clone(),
+        };
+        drain(&root, &meetings, &mut runner, || Ok(settings.clone())).unwrap();
+        assert!(saw_sort.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(cancelled_ok.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(guard_saw_cancel.load(std::sync::atomic::Ordering::SeqCst));
+        let updated = fs::read_to_string(folder.join("english-summary.json")).unwrap();
+        assert!(updated.contains("New task"));
+        assert_eq!(
+            fs::read_to_string(folder.join("tasks.json")).unwrap(),
+            old_projects
+        );
+        let saved = read(&root, id).unwrap().unwrap();
+        assert!(matches!(
+            saved.state,
+            JobState::Done {
+                tasks_failed: true,
+                ..
+            }
+        ));
+        assert_eq!(saved.message, "done; task sorting stopped");
+        assert!(saved.active_attempt.is_none());
+    }
 }
