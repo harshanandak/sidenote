@@ -56,26 +56,25 @@ pub fn start(root: PathBuf, meetings: PathBuf, id: String, settings: NotesSettin
 }
 
 fn run_claimed(root: PathBuf, meetings: PathBuf, id: String, settings: NotesSettings) {
-    let Ok(Some(_claim)) = core::meeting_delete::claim_write(&root, &id) else {
-        return;
-    };
     let started = Instant::now();
     let mut run = DraftCli { root: root.clone() };
-    let result = generate(&root, &meetings, &id, &settings, &mut run);
+    let (result, claim) = generate_inner(&root, &meetings, &id, &settings, &mut run);
     let outcome = match result {
         Ok(Outcome::Skipped) => "skipped",
         Ok(Outcome::Written) => "written",
         Ok(Outcome::NoHelper) => "skipped helper unavailable",
         Err(_) => "skipped helper or local data unavailable",
     };
-    let _ = store_io::write(
-        &root.join("local/draft-outcomes").join(format!("{id}.json")),
-        &if outcome == "written" {
-            "written"
-        } else {
-            "deferred"
-        },
-    );
+    if let Some(_claim) = claim {
+        let _ = store_io::write(
+            &root.join("local/draft-outcomes").join(format!("{id}.json")),
+            &if outcome == "written" {
+                "written"
+            } else {
+                "deferred"
+            },
+        );
+    }
     crate::listener::log(&format!(
         "draft {id} duration={:.1}s {outcome}",
         started.elapsed().as_secs_f64()
@@ -131,113 +130,161 @@ pub(super) fn generate(
     settings: &NotesSettings,
     run: &mut impl Run,
 ) -> io::Result<Outcome> {
+    generate_inner(root, meetings, id, settings, run).0
+}
+
+fn generate_inner(
+    root: &Path,
+    meetings: &Path,
+    id: &str,
+    settings: &NotesSettings,
+    run: &mut impl Run,
+) -> (
+    io::Result<Outcome>,
+    Option<core::meeting_delete::MeetingClaim>,
+) {
     if !super::queue::valid_id(id) {
-        return Err(store_io::invalid("Invalid meeting id"));
+        return (Err(store_io::invalid("Invalid meeting id")), None);
     }
-    if !matches!(settings.engine(), Engine::Scripts(_))
-        || core::recording_guard::eligibility(root, meetings, id)?
-            != core::recording_guard::Eligibility::Eligible
-    {
-        return Ok(Outcome::Skipped);
-    }
-    let folder = meetings.join(id);
-    store_io::reject_reparse(&folder)?;
-    if folder.join("english-summary.json").is_file() || path(root, id).is_file() {
-        return Ok(Outcome::Skipped);
-    }
-    let _lock = match store_io::lock(&path(root, id).with_extension("lock")) {
-        Ok(lock) => lock,
-        Err(e)
-            if (cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33)))
-                || (cfg!(unix) && e.kind() == io::ErrorKind::WouldBlock) =>
+    let claim = match core::meeting_delete::claim_write(root, id) {
+        Ok(Some(claim)) => claim,
+        Ok(None) => return (Ok(Outcome::Skipped), None),
+        Err(e) => return (Err(e), None),
+    };
+    let mut claim = Some(claim);
+    let result = (|| -> io::Result<Outcome> {
+        if !matches!(settings.engine(), Engine::Scripts(_))
+            || core::recording_guard::eligibility(root, meetings, id)?
+                != core::recording_guard::Eligibility::Eligible
         {
             return Ok(Outcome::Skipped);
         }
-        Err(e) => return Err(e),
-    };
-    if folder.join("english-summary.json").is_file() || path(root, id).is_file() {
-        return Ok(Outcome::Skipped);
-    }
-    let manifest = super::queue::manifest(&folder)?;
-    if manifest["status"] != "complete" {
-        return Ok(Outcome::Skipped);
-    }
-    let Some(helper) = settings.effective_helper().filter(|h| run.installed(*h)) else {
-        return Ok(Outcome::NoHelper);
-    };
-    let transcript = core::speaker_labels::Labels::load(&folder).render(
-        core::speakers::SpeakerNames::from_manifest(&manifest, false)
-            .render_saved(transcript::read(&folder)?),
-    );
-    if transcript.is_empty() || transcript.chars().count() > prompt::TRANSCRIPT_CAP {
-        return Ok(Outcome::Skipped);
-    }
-    let typed = match file_reads::text(&folder.join("notes.md"), file_reads::JOURNAL_MAX) {
-        Ok(text) => text,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e),
-    };
-    let glossary = run.glossary();
-    if !prompt::bounded_inputs(&typed, &glossary) {
-        return Ok(Outcome::Skipped);
-    }
-    let started = manifest["created_at_ms"]
-        .as_i64()
-        .or_else(|| id.split('-').next()?.parse().ok())
-        .ok_or_else(|| store_io::invalid("Missing meeting date"))?;
-    let date = chrono::DateTime::from_timestamp_millis(started)
-        .ok_or_else(|| store_io::invalid("Invalid meeting date"))?
-        .with_timezone(&chrono::Local)
-        .date_naive();
-    let teams = super::queue::teams(root)?;
-    let material = prompt::material(
-        prompt::Details {
-            title: manifest["title"].as_str().unwrap_or("not provided"),
-            started_ms: started,
-            minutes: manifest["duration_ms"]
-                .as_f64()
-                .map_or(0, |d| (d / 60_000.0).ceil() as u64),
-            your_name: &settings.your_name,
-        },
-        &typed,
-        &transcript,
-        &teams,
-        &glossary,
-    );
-    let model = if settings.model.trim().is_empty() {
-        helper.default_model()
-    } else {
-        &settings.model
-    };
-    let call = prompt::Call {
-        source: None,
-        root,
-        helper,
-        model,
-        timeout: helper::NOTES_TIMEOUT,
-        partial: None,
-        base_override: None,
-    };
-    let answer = call
-        .ladder(run, Agent::Notes, &material, |raw| {
+        let folder = meetings.join(id);
+        store_io::reject_reparse(&folder)?;
+        if folder.join("english-summary.json").is_file() || path(root, id).is_file() {
+            return Ok(Outcome::Skipped);
+        }
+        let _lock = match store_io::lock(&path(root, id).with_extension("lock")) {
+            Ok(lock) => lock,
+            Err(e)
+                if (cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33)))
+                    || (cfg!(unix) && e.kind() == io::ErrorKind::WouldBlock) =>
+            {
+                return Ok(Outcome::Skipped);
+            }
+            Err(e) => return Err(e),
+        };
+        if folder.join("english-summary.json").is_file() || path(root, id).is_file() {
+            return Ok(Outcome::Skipped);
+        }
+        let manifest = super::queue::manifest(&folder)?;
+        if manifest["status"] != "complete" {
+            return Ok(Outcome::Skipped);
+        }
+        let Some(helper) = settings.effective_helper().filter(|h| run.installed(*h)) else {
+            return Ok(Outcome::NoHelper);
+        };
+        let transcript = core::speaker_labels::Labels::load(&folder).render(
+            core::speakers::SpeakerNames::from_manifest(&manifest, false)
+                .render_saved(transcript::read(&folder)?),
+        );
+        if transcript.is_empty() || transcript.chars().count() > prompt::TRANSCRIPT_CAP {
+            return Ok(Outcome::Skipped);
+        }
+        let typed = match file_reads::text(&folder.join("notes.md"), file_reads::JOURNAL_MAX) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e),
+        };
+        let glossary = run.glossary();
+        if !prompt::bounded_inputs(&typed, &glossary) {
+            return Ok(Outcome::Skipped);
+        }
+        let started = manifest["created_at_ms"]
+            .as_i64()
+            .or_else(|| id.split('-').next()?.parse().ok())
+            .ok_or_else(|| store_io::invalid("Missing meeting date"))?;
+        let date = chrono::DateTime::from_timestamp_millis(started)
+            .ok_or_else(|| store_io::invalid("Invalid meeting date"))?
+            .with_timezone(&chrono::Local)
+            .date_naive();
+        let teams = super::queue::teams(root)?;
+        let material = prompt::material(
+            prompt::Details {
+                title: manifest["title"].as_str().unwrap_or("not provided"),
+                started_ms: started,
+                minutes: manifest["duration_ms"]
+                    .as_f64()
+                    .map_or(0, |d| (d / 60_000.0).ceil() as u64),
+                your_name: &settings.your_name,
+            },
+            &typed,
+            &transcript,
+            &teams,
+            &glossary,
+        );
+        let model = if settings.model.trim().is_empty() {
+            helper.default_model()
+        } else {
+            &settings.model
+        };
+        let call = prompt::Call {
+            source: None,
+            root,
+            helper,
+            model,
+            timeout: helper::NOTES_TIMEOUT,
+            partial: None,
+            base_override: None,
+        };
+        // Release the meeting write claim during the helper call so Delete is never blocked.
+        let visibility = *core::meeting_delete::read_visibility();
+        drop(claim.take());
+        let answer = call.ladder(run, Agent::Notes, &material, |raw| {
             schema::parse(raw, id, date, &transcript, &teams)
-        })
-        .map_err(|_| store_io::invalid("Draft helper failed"))?;
-    let mut summary = answer.value;
-    summary.todo.clear();
-    summary.made_by = Some(prompt::provenance(
-        helper,
-        model,
-        answer.custom,
-        answer.fallback,
-    ));
-    // The final script can finish during the helper call; never resurrect its draft.
-    if folder.join("english-summary.json").is_file() {
-        return Ok(Outcome::Skipped);
-    }
-    store_io::write(&path(root, id), &summary)?;
-    let _ = read(root, &folder, id)?;
-    Ok(Outcome::Written)
+        });
+        let Ok(Some(reclaimed)) = core::meeting_delete::claim_write(root, id) else {
+            return Ok(Outcome::Skipped);
+        };
+        let unchanged = *core::meeting_delete::read_visibility() == visibility
+            && store_io::reject_reparse(&folder).is_ok()
+            && folder.is_dir()
+            && !folder.join("english-summary.json").is_file()
+            && !path(root, id).is_file()
+            && super::queue::manifest(&folder).ok().as_ref() == Some(&manifest)
+            && match file_reads::text(&folder.join("notes.md"), file_reads::JOURNAL_MAX) {
+                Ok(text) => text == typed,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => typed.is_empty(),
+                Err(_) => false,
+            }
+            && transcript::read(&folder)
+                .ok()
+                .map(|r| {
+                    core::speaker_labels::Labels::load(&folder).render(
+                        core::speakers::SpeakerNames::from_manifest(&manifest, false)
+                            .render_saved(r),
+                    )
+                })
+                .as_deref()
+                == Some(&transcript);
+        if !unchanged {
+            return Ok(Outcome::Skipped);
+        }
+        claim = Some(reclaimed);
+        let answer = answer.map_err(|_| store_io::invalid("Draft helper failed"))?;
+        let mut summary = answer.value;
+        summary.todo.clear();
+        summary.made_by = Some(prompt::provenance(
+            helper,
+            model,
+            answer.custom,
+            answer.fallback,
+        ));
+        store_io::write(&path(root, id), &summary)?;
+        let _ = read(root, &folder, id)?;
+        Ok(Outcome::Written)
+    })();
+    (result, claim)
 }
 
 #[cfg(test)]
@@ -287,5 +334,310 @@ mod recycle_tests {
         fs::write(folder.join("english-summary.json"), r#"{"title":"Done"}"#).unwrap();
         discard_final(&root, &folder, "100-1");
         assert!(!root.join("local/delete-claims").exists());
+    }
+}
+
+#[cfg(test)]
+mod draft_claim_tests {
+    use super::*;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
+
+    const ID: &str = "100-1";
+
+    struct GateRunner {
+        started: Option<mpsc::Sender<()>>,
+        release: Option<mpsc::Receiver<()>>,
+        called: Arc<AtomicBool>,
+    }
+
+    impl Run for GateRunner {
+        fn installed(&self, _: Helper) -> bool {
+            true
+        }
+        fn run(&mut self, _: Helper, _: &str, _: String, _: Duration) -> Result<String, Failure> {
+            self.called.store(true, Ordering::SeqCst);
+            if let Some(tx) = self.started.take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = self.release.take() {
+                let _ = rx.recv_timeout(Duration::from_secs(5));
+            }
+            Ok(summary_json())
+        }
+    }
+
+    fn summary_json() -> String {
+        serde_json::json!({
+            "title": "Plan the delivery",
+            "context": [],
+            "topics": [],
+            "todo": [{"ref": "t1", "title": "Send report", "description": "Share figures.", "owner": "You", "at": ["00:00:01"]}],
+            "to_settle": []
+        })
+        .to_string()
+    }
+
+    fn setup() -> (tempfile::TempDir, PathBuf, PathBuf, NotesSettings) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        let meetings = dir.path().join("meetings");
+        let folder = meetings.join(ID);
+        fs::create_dir_all(&folder).unwrap();
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            folder.join("manifest.json"),
+            serde_json::json!({
+                "status": "complete",
+                "title": "Delivery planning",
+                "created_at_ms": 1_793_946_600_000_i64,
+                "duration_ms": 300_000
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            folder.join("transcript.ndjson"),
+            serde_json::json!({
+                "start_ms": 1000,
+                "end_ms": 2000,
+                "source": "microphone",
+                "text": format!("hello world {}", vec!["synthetic"; 25].join(" "))
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(folder.join("notes.md"), "original notes").unwrap();
+        let settings = NotesSettings {
+            engine: "scripts".into(),
+            helper: Some(Helper::Claude),
+            enabled_at_ms: Some(1),
+            ..Default::default()
+        };
+        store_io::write(
+            &root.join("config.json"),
+            &serde_json::json!({ "notes": settings }),
+        )
+        .unwrap();
+        (dir, root, meetings, settings)
+    }
+
+    fn run_once(
+        root: &Path,
+        meetings: &Path,
+        settings: &NotesSettings,
+        runner: &mut impl Run,
+    ) -> (io::Result<Outcome>, bool) {
+        let (result, claim) = generate_inner(root, meetings, ID, settings, runner);
+        let wrote_outcome = claim.is_some();
+        if let Some(_claim) = claim {
+            let text = if matches!(result, Ok(Outcome::Written)) {
+                "written"
+            } else {
+                "deferred"
+            };
+            let _ = store_io::write(
+                &root.join("local/draft-outcomes").join(format!("{ID}.json")),
+                &text,
+            );
+        }
+        (result, wrote_outcome)
+    }
+
+    #[test]
+    fn d1_delete_succeeds_during_helper_and_finished_helper_writes_nothing() {
+        let (_dir, root, meetings, settings) = setup();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let called = Arc::new(AtomicBool::new(false));
+        let (called_c, root_c, meetings_c, settings_c) = (
+            called.clone(),
+            root.clone(),
+            meetings.clone(),
+            settings.clone(),
+        );
+        let worker = std::thread::spawn(move || {
+            let mut runner = GateRunner {
+                started: Some(started_tx),
+                release: Some(release_rx),
+                called: called_c,
+            };
+            run_once(&root_c, &meetings_c, &settings_c, &mut runner)
+        });
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let notes_lock = std::sync::Mutex::new(());
+        let mut refusal = None;
+        let deleted = core::recycle_meeting_in_for_test(
+            &root,
+            &meetings,
+            (ID, "Active".into()),
+            false,
+            &notes_lock,
+            || Some(serde_json::json!({"protocol":6,"meeting_state":"idle"})),
+            &mut refusal,
+        );
+        let _ = release_tx.send(());
+        let (res, wrote_outcome) = worker.join().unwrap();
+        assert!(deleted.is_ok(), "delete refused: {deleted:?} {refusal:?}");
+        assert_eq!(refusal, None);
+        assert!(called.load(Ordering::SeqCst));
+        assert_eq!(res.unwrap(), Outcome::Skipped);
+        assert!(!wrote_outcome);
+        assert!(!path(&root, ID).exists());
+        assert!(
+            !root
+                .join(format!("local/draft-outcomes/{ID}.json"))
+                .exists()
+        );
+        assert!(!meetings.join(ID).exists());
+    }
+
+    #[test]
+    fn d2_delete_then_undo_during_helper_writes_no_stale_draft_or_outcome() {
+        let (_dir, root, meetings, settings) = setup();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let called = Arc::new(AtomicBool::new(false));
+        let (called_c, root_c, meetings_c, settings_c) = (
+            called.clone(),
+            root.clone(),
+            meetings.clone(),
+            settings.clone(),
+        );
+        let worker = std::thread::spawn(move || {
+            let mut runner = GateRunner {
+                started: Some(started_tx),
+                release: Some(release_rx),
+                called: called_c,
+            };
+            run_once(&root_c, &meetings_c, &settings_c, &mut runner)
+        });
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let notes_lock = std::sync::Mutex::new(());
+        let mut refusal = None;
+        let txn = core::recycle_meeting_in_for_test(
+            &root,
+            &meetings,
+            (ID, "Active".into()),
+            false,
+            &notes_lock,
+            || Some(serde_json::json!({"protocol":6,"meeting_state":"idle"})),
+            &mut refusal,
+        )
+        .expect("delete should succeed while helper runs");
+        core::meeting_delete::Storage::new(&meetings, &root)
+            .unwrap()
+            .restore(&txn)
+            .unwrap();
+        let _ = release_tx.send(());
+        let (res, wrote_outcome) = worker.join().unwrap();
+        assert!(called.load(Ordering::SeqCst));
+        assert_eq!(res.unwrap(), Outcome::Skipped);
+        assert!(!wrote_outcome);
+        assert_eq!(
+            fs::read_to_string(meetings.join(ID).join("notes.md")).unwrap(),
+            "original notes"
+        );
+        assert!(!path(&root, ID).exists());
+        assert!(
+            !root
+                .join(format!("local/draft-outcomes/{ID}.json"))
+                .exists()
+        );
+    }
+
+    #[test]
+    fn d3_normal_path_writes_draft_and_outcome() {
+        let (_dir, root, meetings, settings) = setup();
+        let called = Arc::new(AtomicBool::new(false));
+        let mut runner = GateRunner {
+            started: None,
+            release: None,
+            called: called.clone(),
+        };
+        let (res, wrote_outcome) = run_once(&root, &meetings, &settings, &mut runner);
+        assert!(called.load(Ordering::SeqCst));
+        assert_eq!(res.unwrap(), Outcome::Written);
+        assert!(wrote_outcome);
+        assert!(path(&root, ID).is_file());
+        assert_eq!(
+            fs::read_to_string(root.join(format!("local/draft-outcomes/{ID}.json"))).unwrap(),
+            "\"written\""
+        );
+    }
+
+    #[test]
+    fn d4_final_summary_arriving_during_helper_wins() {
+        let (_dir, root, meetings, settings) = setup();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let called = Arc::new(AtomicBool::new(false));
+        let (called_c, root_c, meetings_c, settings_c) = (
+            called.clone(),
+            root.clone(),
+            meetings.clone(),
+            settings.clone(),
+        );
+        let worker = std::thread::spawn(move || {
+            let mut runner = GateRunner {
+                started: Some(started_tx),
+                release: Some(release_rx),
+                called: called_c,
+            };
+            run_once(&root_c, &meetings_c, &settings_c, &mut runner)
+        });
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let final_path = meetings.join(ID).join("english-summary.json");
+        fs::write(&final_path, r#"{"title":"Final"}"#).unwrap();
+        let _ = release_tx.send(());
+        let (res, wrote_outcome) = worker.join().unwrap();
+        assert!(called.load(Ordering::SeqCst));
+        assert_eq!(res.unwrap(), Outcome::Skipped);
+        assert!(!wrote_outcome);
+        assert!(!path(&root, ID).exists());
+        assert_eq!(
+            fs::read_to_string(&final_path).unwrap(),
+            r#"{"title":"Final"}"#
+        );
+    }
+
+    #[test]
+    fn d5_second_preview_is_skipped_while_first_runs() {
+        let (_dir, root, meetings, settings) = setup();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let called = Arc::new(AtomicBool::new(false));
+        let (called_c, root_c, meetings_c, settings_c) = (
+            called.clone(),
+            root.clone(),
+            meetings.clone(),
+            settings.clone(),
+        );
+        let worker = std::thread::spawn(move || {
+            let mut runner = GateRunner {
+                started: Some(started_tx),
+                release: Some(release_rx),
+                called: called_c,
+            };
+            run_once(&root_c, &meetings_c, &settings_c, &mut runner)
+        });
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let second_called = Arc::new(AtomicBool::new(false));
+        let mut second = GateRunner {
+            started: None,
+            release: None,
+            called: second_called.clone(),
+        };
+        let (second_res, _) = generate_inner(&root, &meetings, ID, &settings, &mut second);
+        let _ = release_tx.send(());
+        let (first_res, first_wrote_outcome) = worker.join().unwrap();
+        assert!(!second_called.load(Ordering::SeqCst));
+        assert_eq!(second_res.unwrap(), Outcome::Skipped);
+        assert!(called.load(Ordering::SeqCst));
+        assert_eq!(first_res.unwrap(), Outcome::Written);
+        assert!(first_wrote_outcome);
     }
 }
