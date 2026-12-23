@@ -358,6 +358,12 @@ mod close_tests {
 
     fn run_offscreen(test: &str, native: bool, kind: DraftKind) {
         const FLAG: &str = "SIDENOTE_CLOSE_ROUTE_TEST";
+        let thread = std::thread::current();
+        let running = thread.name().unwrap();
+        let suffix = running
+            .strip_prefix("ui::window::close_tests::")
+            .unwrap_or(running);
+        assert_eq!(test, suffix, "isolated close-test name does not match");
         if std::env::var(FLAG).as_deref() != Ok(test) {
             let output = Command::new(std::env::current_exe().unwrap())
                 .args([
