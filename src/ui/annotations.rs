@@ -3869,6 +3869,7 @@ mod tests {
             scan: Scan {
                 captures: captures.clone(),
                 errors: Vec::new(),
+                ..Scan::default()
             },
             roots: None,
             shortcut: None,
@@ -5052,6 +5053,7 @@ mod tests {
             scan: Scan {
                 captures: Vec::new(),
                 errors: Vec::new(),
+                ..Scan::default()
             },
             roots: None,
             shortcut: None,
@@ -5075,6 +5077,7 @@ mod tests {
             scan: Scan {
                 captures: Vec::new(),
                 errors: vec!["scan failed".into()],
+                ..Scan::default()
             },
             roots: None,
             shortcut: None,
