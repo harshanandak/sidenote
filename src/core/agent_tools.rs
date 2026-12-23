@@ -554,7 +554,7 @@ fn authorize(access: &Access, catalog: &Catalog) -> Result<Option<Authorized>, S
     let memory = read(MemoryStore::default().list_records())?;
     let suppressed = read(meeting_delete::suppressed_ids(&state_dir()))?;
     let graph = read(graph::GraphSnapshot::load(&state_dir()))?;
-    let orgs = read(orgs::OrgsSnapshot::load(&state_dir()))?;
+    let orgs = read(orgs::OrgsSnapshot::load_lenient(&state_dir()))?;
     let request = ask_scope::ScopeRequest {
         workspace_id: access.workspace,
         thread_id: "mcp-tools".into(),
@@ -1002,7 +1002,7 @@ fn person_card(
         (name, raw_key.clone())
     };
     let companies = companies::Companies::load(&state_dir()).unwrap_or_default();
-    let orgs = read(orgs::OrgsSnapshot::load(&state_dir()))?;
+    let orgs = read(orgs::OrgsSnapshot::load_lenient(&state_dir()))?;
     let organization = affiliations
         .resolve_by_name(&canonical, teams, |k| {
             if !allows_key(k) {
@@ -1078,7 +1078,7 @@ fn organization_card(
     let companies = companies::Companies::load(&state_dir()).map_err(|_| {
         ToolError::new("Could not read merged app state. Check folder permissions and retry.")
     })?;
-    let orgs = read(orgs::OrgsSnapshot::load(&state_dir()))?;
+    let orgs = read(orgs::OrgsSnapshot::load_lenient(&state_dir()))?;
     let key = people::key(id);
     let source = if orgs.orgs.contains_key(id) || orgs.merges.contains_key(id) {
         id
@@ -1358,7 +1358,7 @@ fn search_rows(a: &meetings_tools::Search, access: &Access) -> ToolResult<Backen
     if config.features.enabled(Feature::People)
         && kinds.contains("organization")
         && let Ok(companies) = companies::Companies::load(&state_dir())
-        && let Ok(orgs) = orgs::OrgsSnapshot::load(&state_dir())
+        && let Ok(orgs) = orgs::OrgsSnapshot::load_lenient(&state_dir())
     {
         let changed = match authorized {
             Some(_) => None,
@@ -3234,5 +3234,33 @@ mod tests {
         )
         .unwrap();
         assert_eq!(merged_again["data"], merged["data"]);
+    }
+
+    #[test]
+    fn organization_card_stays_readable_when_own_journal_is_damaged() {
+        let _scoped = ScopedState::new();
+        let state = state_dir();
+        let own = DeviceSettings::load_in(&state).unwrap().id;
+        TaskStore::new(state.clone())
+            .update_org("org-1", |org| {
+                org.name = "Acme".into();
+            })
+            .unwrap();
+        let store_hash = blake3::hash(orgs::ORGS_STORE.as_bytes())
+            .to_hex()
+            .to_string();
+        let own_dir = state.join("state").join(own).join(store_hash);
+        std::fs::create_dir_all(&own_dir).unwrap();
+        std::fs::write(own_dir.join("corrupt-own.json"), b"{").unwrap();
+
+        assert!(orgs::OrgsSnapshot::load(&state).is_err());
+
+        let result = call_with_access(
+            "card",
+            json!({"kind":"organization","id":"org-1"}),
+            &Access::local_all(),
+        )
+        .unwrap();
+        assert_eq!(result["data"]["name"], "Acme", "{result}");
     }
 }

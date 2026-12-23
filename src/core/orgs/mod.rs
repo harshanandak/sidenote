@@ -251,10 +251,18 @@ fn has_non_cyclic_later_merge(store: &Store, from: &str, into: &str) -> io::Resu
 
 impl OrgsSnapshot {
     pub fn load(root: &Path) -> io::Result<Arc<Self>> {
+        Self::load_inner(root, true)
+    }
+    /// Loads readable organizations even when this device's own journal is damaged,
+    /// reporting the damage in `problems`. Use only for read-only agent tools.
+    pub fn load_lenient(root: &Path) -> io::Result<Arc<Self>> {
+        Self::load_inner(root, false)
+    }
+    fn load_inner(root: &Path, reject_own_bad: bool) -> io::Result<Arc<Self>> {
         let read_seq = next_read_seq();
         let (store, incomplete, own_bad): (Store, bool, bool) =
             sync_state::load_report_detail(root, ORGS_STORE)?;
-        if own_bad {
+        if reject_own_bad && own_bad {
             return Err(store_io::invalid(
                 "Own journal is unreadable; refusing to edit or import",
             ));

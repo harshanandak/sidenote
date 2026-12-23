@@ -407,6 +407,11 @@ fn own_journal_damaged_errors_on_orgs_load_while_peer_damage_stays_readable() ->
         err.to_string().contains("Own journal is unreadable"),
         "unexpected error: {err}"
     );
+
+    // Lenient load still returns the readable organization and reports the problem.
+    let lenient = OrgsSnapshot::load_lenient(root.path())?;
+    assert!(lenient.orgs.contains_key("good"));
+    assert!(lenient.problems.iter().any(|p| p.contains(ORGS_STORE)));
     Ok(())
 }
 

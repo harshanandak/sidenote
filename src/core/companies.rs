@@ -184,13 +184,23 @@ pub struct Companies {
 
 impl PartialEq for Companies {
     fn eq(&self, other: &Self) -> bool {
-        self.catalog == other.catalog
-            && self.undo == other.undo
-            && self.links == other.links
-            && self.companies == other.companies
-            && self.merges == other.merges
-            && self.base == other.base
-            && self.degraded == other.degraded
+        let Self {
+            catalog,
+            undo,
+            links,
+            companies,
+            merges,
+            base,
+            degraded,
+            read_seq: _,
+        } = self;
+        *catalog == other.catalog
+            && *undo == other.undo
+            && *links == other.links
+            && *companies == other.companies
+            && *merges == other.merges
+            && *base == other.base
+            && *degraded == other.degraded
     }
 }
 
