@@ -50,6 +50,7 @@ pub struct ReadingUi {
     transcript_anchor: Option<(String, bool, String)>,
     pub(super) suggestions: speaker_names::Suggestions,
     naming: Option<speaker_names::Naming>,
+    memory_warning: Option<String>,
     pub(in crate::ui) partial: partial::Preview,
     pub window_h: std::cell::Cell<f32>,
 }
@@ -77,6 +78,7 @@ impl ReadingUi {
             transcript_anchor: None,
             suggestions: Default::default(),
             naming: None,
+            memory_warning: None,
             partial: partial::Preview::default(),
             window_h: std::cell::Cell::new(800.0),
         }

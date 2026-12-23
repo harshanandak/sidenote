@@ -132,7 +132,6 @@ fn decide(s: &mut State, tx: &mut Tx, pp: &PendingProposal, accept: bool, next_f
     }
     let id = pp.proposal.id.clone();
     let earlier = s.memory.notice.take();
-    let forwarded = earlier.is_some() && s.notice == earlier;
     if accept {
         s.proposal_accept(pp, AcceptChoice::Shown);
     } else {
@@ -142,10 +141,13 @@ fn decide(s: &mut State, tx: &mut Tx, pp: &PendingProposal, accept: bool, next_f
     let saved = !s.memory.errors.contains_key(&id) && !blocked;
     if s.memory.notice.is_some() {
         s.notice.clone_from(&s.memory.notice);
-    } else if saved && forwarded {
-        s.notice = None;
+        s.meeting_ui.memory_warning.clone_from(&s.memory.notice);
     } else {
         s.memory.notice = earlier;
+        if saved && let Some(warning) = s.meeting_ui.memory_warning.take() {
+            s.notice.take_if(|notice| *notice == warning);
+            s.memory.notice.take_if(|notice| *notice == warning);
+        }
     }
     if saved {
         tx.focus(next_focus, true);
@@ -863,6 +865,7 @@ mod tests {
         assert_eq!(count_key(&rt, "meeting-reading-notice"), 1);
 
         settle_workers(&mut rt);
+        rt.update(|s, _| s.memory.notice = None);
         std::fs::remove_dir(&export).unwrap();
         press_key(&mut rt, "meeting-to-close-accept-p2");
         assert_eq!(
