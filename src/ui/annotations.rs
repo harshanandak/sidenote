@@ -3491,7 +3491,7 @@ mod tests {
         s.apply_annotations(Msg::Scanned {
             scan: Scan {
                 captures: captures.clone(),
-                errors: Vec::new(),
+                ..Scan::default()
             },
             roots: None,
             shortcut: None,
