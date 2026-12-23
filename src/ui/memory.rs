@@ -7402,8 +7402,8 @@ mod refresh_tests {
         state.memory.panel = true;
         state.memory.cursor = Some("cur".into());
         let mut record = synthetic_record("cur", RecordType::Decision, "Vendor pilot");
-        record.sources = vec![source.clone()];
-        state.memory.records = vec![record];
+        record.sources = vec![source];
+        state.memory.records = vec![record.clone()];
         let mut rt = render_memory_page(state, 1320.0);
         assert!(!has_text(&rt, "KB revision not recorded"));
         assert!(!rt.state.annotations.open);
@@ -7414,11 +7414,12 @@ mod refresh_tests {
         s.config.features.annotations = true;
         s.annotations.captures = captures;
         s.annotations.open = true;
+        s.memory.records = vec![record];
         let mut rt = Runtime::with_text(
             s,
-            move |s, _| {
+            |s, _| {
                 let p = theme::palette(false);
-                landing::sources(s, std::slice::from_ref(&source), "recent-0", p)
+                landing::sources(s, &s.memory.records[0].sources, "recent-0", p)
             },
             (640.0, 400.0),
             Env::default(),
