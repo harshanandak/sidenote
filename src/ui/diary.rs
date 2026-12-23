@@ -1411,7 +1411,7 @@ pub fn feed(s: &State, k: &Kit, p: Palette, narrow: bool, _layer: &mut Vec<El>) 
                 .child(roles::SMALL.wrap("Record a meeting to begin your Diary.", p.soft))
                 .child(
                     super::widgets::button(
-                        "New meeting",
+                        "New note",
                         "diary-new-meeting",
                         super::widgets::ButtonRole::Primary,
                         p,

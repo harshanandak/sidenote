@@ -763,6 +763,25 @@ fn person_color(who: &str, p: Palette) -> rune::Color {
     p.people[(hash.finish() as usize) % p.people.len()]
 }
 
+const AVATAR_TINT: f32 = 0.14;
+
+fn mix_over(base: rune::Color, top: rune::Color, alpha: f32) -> rune::Color {
+    rune::Color {
+        r: base.r * (1.0 - alpha) + top.r * alpha,
+        g: base.g * (1.0 - alpha) + top.g * alpha,
+        b: base.b * (1.0 - alpha) + top.b * alpha,
+        a: 1.0,
+    }
+}
+
+fn turn_avatar_colors(who: &str, ink: rune::Color, p: Palette) -> (rune::Color, rune::Color) {
+    if is_unnamed_speaker(&core::people::key(who)) {
+        (p.chip, ink)
+    } else {
+        (mix_over(p.bg, ink, AVATAR_TINT), p.ink)
+    }
+}
+
 fn turn_avatar(who: &str, ink: rune::Color, p: Palette) -> El {
     let initial = who
         .trim()
@@ -770,10 +789,11 @@ fn turn_avatar(who: &str, ink: rune::Color, p: Palette) -> El {
         .next()
         .map(|c| c.to_uppercase().to_string())
         .unwrap_or_default();
+    let (fill, text_color) = turn_avatar_colors(who, ink, p);
     row()
         .size(TURN_AVATAR_SIZE, TURN_AVATAR_SIZE)
         .radius(Radius::PILL)
-        .fill(p.chip)
+        .fill(fill)
         .items_center()
         .justify_center()
         .mt(Space::X1)
@@ -781,7 +801,7 @@ fn turn_avatar(who: &str, ink: rune::Color, p: Palette) -> El {
         .child(
             text(initial)
                 .font(rune::TextStyle::new(TURN_TIME_SIZE, 600.0).lh(TURN_TIME_SIZE))
-                .color(ink),
+                .color(text_color),
         )
 }
 
@@ -1884,7 +1904,9 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
 mod tests {
     use super::super::{hex, theme};
     use super::core::{Summary, Topic};
-    use super::{Meeting, Point, State, find_all, pane, summary_sections};
+    use super::{
+        Meeting, Point, State, find_all, pane, person_color, summary_sections, turn_avatar_colors,
+    };
     use rune::{Env, Runtime, text::TextSystem};
 
     fn tabbed_fixture(topics: usize) -> Meeting {
@@ -2094,6 +2116,39 @@ mod tests {
         for r in find_all(text, "caf\u{e9}") {
             assert!(text.is_char_boundary(r.start));
             assert!(text.is_char_boundary(r.end));
+        }
+    }
+
+    #[test]
+    fn turn_avatar_keeps_four_and_a_half_to_one_in_every_theme() {
+        use sidenote::core::ThemePreset;
+        for dark in [false, true] {
+            let mut palettes = vec![("Classic", theme::classic_palette(dark))];
+            for (name, preset) in [
+                ("Olive", ThemePreset::Olive),
+                ("Lime", ThemePreset::Lime),
+                ("Rose Clay", ThemePreset::RoseClay),
+            ] {
+                palettes.push((name, theme::preset_palettes(preset, None, dark).page));
+            }
+            for (name, p) in palettes {
+                for who in ["You", "Me", "Speaker 1"] {
+                    let (fill, fg) = turn_avatar_colors(who, person_color(who, p), p);
+                    let ratio = theme::contrast_ratio(fill, fg);
+                    assert!(
+                        ratio >= theme::MIN_READABLE_ACCENT_CONTRAST,
+                        "{name} dark={dark} {who} avatar contrast {ratio:.2}:1"
+                    );
+                }
+                for (i, ink) in p.people.into_iter().enumerate() {
+                    let (fill, fg) = turn_avatar_colors("Alex", ink, p);
+                    let ratio = theme::contrast_ratio(fill, fg);
+                    assert!(
+                        ratio >= theme::MIN_READABLE_ACCENT_CONTRAST,
+                        "{name} dark={dark} person[{i}] avatar contrast {ratio:.2}:1"
+                    );
+                }
+            }
         }
     }
 }

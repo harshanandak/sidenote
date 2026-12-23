@@ -9,6 +9,7 @@ mod pause_navigation;
 #[cfg(windows)]
 mod recovery;
 mod restart;
+mod retry_same_note;
 mod start_resolution;
 #[cfg(windows)]
 mod summary_admission;
@@ -2533,7 +2534,7 @@ fn assert_blocked_record_row(runtime: &mut rune::Runtime<State>, reason: &str) {
         .unwrap();
     assert!(button.focusable);
     assert_eq!(button.help.as_deref(), Some(reason));
-    assert_eq!(button.label, Some(format!("New meeting ({reason})")));
+    assert_eq!(button.label, Some(format!("New note ({reason})")));
     let tree = runtime.accessibility_tree();
     let disabled = tree
         .nodes
@@ -2615,8 +2616,8 @@ fn titlebar_new_meeting_preserves_listener_recovery_and_start_guards() {
     rt.settle_all();
     rt.frame(0.0);
     assert!(control(&rt).focusable);
-    assert_eq!(control(&rt).label.as_deref(), Some("New meeting"));
-    assert_eq!(control(&rt).help.as_deref(), Some("New meeting (Ctrl+N)"));
+    assert_eq!(control(&rt).label.as_deref(), Some("New note"));
+    assert_eq!(control(&rt).help.as_deref(), Some("New note (Ctrl+N)"));
 
     rt.update(|s, _| s.listener_finished(Err("Synthetic listener error".into())));
     rt.frame(0.0);
