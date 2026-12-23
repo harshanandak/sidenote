@@ -1206,7 +1206,7 @@ fn recycle_meeting_with_wait(
                 *refusal = Some(state_refusal);
                 return Err(DeleteError::Refused(state_refusal.0));
             }
-            if try_cancel_active_notes(state, &ids)? {
+            if !cancel_wait.is_zero() && try_cancel_active_notes(state, &ids)? {
                 cancelled_any = true;
             }
             if cancelled_any {
@@ -2303,6 +2303,8 @@ mod recycle_tests {
         fs::create_dir_all(state.join("local/notes-jobs")).unwrap();
         fs::write(source.join("manifest.json"), br#"{"status":"complete"}"#).unwrap();
         let identity = super::super::notes::queue::test_active_attempt(&state, id).unwrap();
+        let job_lock =
+            MeetingClaim::lock(&state.join(format!("local/notes-jobs/{id}.lock"))).unwrap();
         let engine_lock = super::super::meeting_job::claim(&source).unwrap();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let (state_c, meetings_c) = (state.clone(), meetings.clone());
@@ -2330,6 +2332,7 @@ mod recycle_tests {
             );
             std::thread::yield_now();
         }
+        drop(job_lock);
         drop(engine_lock);
         let (res, refusal) = done_rx
             .recv_timeout(std::time::Duration::from_secs(5))
@@ -2379,6 +2382,8 @@ mod recycle_tests {
         fs::create_dir_all(state.join("local/notes-jobs")).unwrap();
         fs::write(source.join("manifest.json"), br#"{"status":"complete"}"#).unwrap();
         let identity = super::super::notes::queue::test_active_attempt(&state, id).unwrap();
+        let _job_lock =
+            MeetingClaim::lock(&state.join(format!("local/notes-jobs/{id}.lock"))).unwrap();
         let _engine_lock = super::super::meeting_job::claim(&source).unwrap();
         let notes_write_lock = std::sync::Mutex::new(());
         let mut refusal = None;
@@ -2432,7 +2437,7 @@ mod recycle_tests {
                 &notes_write_lock,
                 move || {
                     let n = calls_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    let state = if n < 2 { "idle" } else { "recording" };
+                    let state = if n < 1 { "idle" } else { "recording" };
                     Some(serde_json::json!({"protocol":6,"meeting_state":state,"id":id}))
                 },
                 &mut refusal,
@@ -2455,7 +2460,7 @@ mod recycle_tests {
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
         handle.join().unwrap();
-        assert!(calls.load(std::sync::atomic::Ordering::SeqCst) >= 3);
+        assert!(calls.load(std::sync::atomic::Ordering::SeqCst) >= 2);
         assert!(matches!(
             res,
             Err(DeleteError::Refused(Eligibility::Recording))

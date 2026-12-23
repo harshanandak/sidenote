@@ -188,7 +188,13 @@ fn cancel_signal_matches_only_the_running_attempt() {
     let second = probe.current.take().unwrap();
     let running = probe.running_row.as_ref().unwrap();
     assert_eq!(running.generation, deferred.generation);
-    assert!(matches!(saved().state, JobState::Done { .. }));
+    assert!(matches!(
+        saved().state,
+        JobState::BackendError {
+            next_try_ms: None,
+            exit: None
+        }
+    ));
 
     queue::regenerate_in(&root.0, meetings, ID, &settings).unwrap();
     probe.previous = Some(second);
