@@ -40,13 +40,13 @@ pub(super) fn pending<'a>(s: &'a State, meeting_id: &str) -> Vec<&'a PendingProp
 }
 
 /// Confirming keeps the saved wording, so a row that reads differently needs the full view.
-fn confirms_other_wording(s: &State, pp: &PendingProposal) -> bool {
+fn confirms_unseen_wording(s: &State, pp: &PendingProposal) -> bool {
     pp.proposal.op == ProposalOp::Confirm
         && s.memory
             .records
             .iter()
             .find(|record| Some(&record.id) == pp.proposal.target_id.as_ref())
-            .is_some_and(|record| {
+            .is_none_or(|record| {
                 record.text.as_deref().map(str::trim) != Some(pp.proposal.text.trim())
             })
 }
@@ -54,7 +54,7 @@ fn confirms_other_wording(s: &State, pp: &PendingProposal) -> bool {
 pub(super) fn needs_memory_review(s: &State, pp: &PendingProposal) -> bool {
     !s.memory.migrated
         || matches!(pp.proposal.op, ProposalOp::Supersede | ProposalOp::Retire)
-        || confirms_other_wording(s, pp)
+        || confirms_unseen_wording(s, pp)
         || (pp.can_rewrite() && pp.comment.is_some())
 }
 
@@ -348,6 +348,24 @@ mod tests {
             comment: None,
             revision: None,
         }
+    }
+
+    fn saved_record(id: &str, text: &str) -> MemoryRecord {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "type": "decision",
+            "text": text,
+            "project": null,
+            "sources": [],
+            "first_seen": null,
+            "last_confirmed": null,
+            "status": "active",
+            "basis": "owner_confirmed",
+            "supersedes": null,
+            "updated_at": "2026-12-01T00:00:00Z",
+            "source_fingerprint": "test"
+        }))
+        .unwrap()
     }
 
     fn write_fixture_meeting(root: &Path, id: &str, with_task: bool) {
@@ -736,6 +754,9 @@ mod tests {
             false,
             saved.proposals,
         );
+        rt.update(|s, _| {
+            s.memory.records = vec![saved_record("missing-record", "Confirm deleted fact")];
+        });
         press_key(&mut rt, "meeting-to-close-accept-s1");
         assert!(rt.state.memory.errors.contains_key("s1"));
         assert_eq!(count_key(&rt, "meeting-to-close-row-s1"), 1);
@@ -757,23 +778,7 @@ mod tests {
         other.proposal.id = "other".into();
         other.proposal.text = "Pilot ends in April".into();
         let (store, mut file) = write_memory_file(root.path(), vec![same, other]);
-        file.records = vec![
-            serde_json::from_value(serde_json::json!({
-                "id": "saved-record",
-                "type": "decision",
-                "text": "Pilot ends in March",
-                "project": null,
-                "sources": [],
-                "first_seen": null,
-                "last_confirmed": null,
-                "status": "active",
-                "basis": "owner_confirmed",
-                "supersedes": null,
-                "updated_at": "2026-12-01T00:00:00Z",
-                "source_fingerprint": "test"
-            }))
-            .unwrap(),
-        ];
+        file.records = vec![saved_record("saved-record", "Pilot ends in March")];
         std::fs::write(
             root.path().join("memory/records.json"),
             serde_json::to_vec(&file).unwrap(),
@@ -787,6 +792,8 @@ mod tests {
             false,
             file.proposals.clone(),
         );
+        rt.update(|s, _| s.memory.records.clear());
+        assert!(needs_memory_review(&rt.state, &file.proposals[0]));
         rt.update(|s, _| s.memory.records = file.records.clone());
         assert!(!needs_memory_review(&rt.state, &file.proposals[0]));
         assert!(needs_memory_review(&rt.state, &file.proposals[1]));
