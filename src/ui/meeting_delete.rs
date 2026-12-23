@@ -158,7 +158,13 @@ fn reason(error: DeleteError) -> Cow<'static, str> {
             "The recorder's state could not be read. Check that the recorder is running, then try again."
         }
         DeleteError::Refused(Eligibility::Paused) => "End this paused meeting before deleting it.",
-        DeleteError::Refused(Eligibility::Processing) | DeleteError::RefusedBusy(_) => {
+        DeleteError::Refused(Eligibility::Processing) => {
+            "This meeting's transcript is still finishing. Try again when it finishes."
+        }
+        DeleteError::RefusedBusy(failure) if matches!(failure.stage, DeleteStage::JobState) => {
+            "Notes for this meeting are still stopping. Try again in a moment."
+        }
+        DeleteError::RefusedBusy(_) => {
             "This meeting is still processing. Try again when it finishes."
         }
         DeleteError::Refused(Eligibility::UnsavedNotes) => {
@@ -1453,7 +1459,6 @@ mod tests {
         for (version, status, owner) in [
             (5, "idle", Some(id.as_str())),
             (6, "unknown", None),
-            (6, "starting", Some("100-7")),
             (6, "recording", None),
         ] {
             let reply = json!({"status":"status", "version":version,
@@ -1480,10 +1485,6 @@ mod tests {
         wait_recycle(&mut rt);
         session.pending_start_ms = None;
         session.pause(&root).unwrap();
-        core::meeting_parts::Meeting::pending(&root, 101).unwrap();
-        replies.push(hex_status("idle", &id));
-        rt.update(|s, _| s.confirm_delete());
-        wait_recycle(&mut rt);
         let mut meeting = rt.state.delete_target(&id).unwrap().into_owned();
         assert!(matches!(
             core::recycle_meeting(&meeting, true),
@@ -1500,12 +1501,10 @@ mod tests {
                 ("ui", "unsaved_notes", "edit_busy", "global"),
                 ("core", "recording", "protocol_mismatch", "unknown"),
                 ("core", "recording", "status_unknown", "unknown"),
-                ("core", "recording", "starting", "other"),
                 ("core", "recording", "recording", "unknown"),
                 ("core", "processing", "final_pending", "target"),
                 ("core", "recording", "saved_recording", "target"),
                 ("core", "recording", "pending_start", "target"),
-                ("core", "recording", "pending_start", "other"),
                 ("core", "unsaved_notes", "unsaved_notes", "target"),
                 ("core", "peer", "remote_meeting", "peer"),
             ],

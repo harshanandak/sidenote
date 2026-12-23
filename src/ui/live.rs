@@ -877,7 +877,10 @@ impl State {
             return Some(Eligibility::Recording);
         }
         if let Some(live) = &self.live {
-            if live.phase == Phase::Starting && !live.start_failed {
+            if live.phase == Phase::Starting
+                && !live.start_failed
+                && (live.session.is_none() || live.matches_delete_id(&meeting.id))
+            {
                 return Some(Eligibility::Recording);
             }
             if live.matches_delete_id(&meeting.id) {
@@ -885,8 +888,7 @@ impl State {
                     if self.hex_record_busy() || self.pending_recording_start() {
                         return Some(Eligibility::Recording);
                     }
-                    return (live.pause_save_pending || live.notes_request.strong_count() > 0)
-                        .then_some(Eligibility::Processing);
+                    return live.pause_save_pending.then_some(Eligibility::Processing);
                 }
                 if live.needs_save(&self.live_notes.text)
                     || !live.queued.is_empty()
@@ -919,17 +921,14 @@ impl State {
     /// Why a Making kept page still has work for this meeting, if it does.
     fn making_delete_running(
         &self,
-        id: &str,
+        _id: &str,
     ) -> Option<sidenote::core::meeting_delete::Eligibility> {
         use sidenote::core::meeting_delete::Eligibility;
         if self.hex_record_busy() || self.pending_recording_start() {
             return Some(Eligibility::Recording);
         }
         let live = self.live.as_ref()?;
-        if live.pause_save_pending || live.notes_request.strong_count() > 0 {
-            return Some(Eligibility::Processing);
-        }
-        if meeting_state::derive(self, Some(id)).state == meeting_state::MeetingState::Generating {
+        if live.pause_save_pending {
             return Some(Eligibility::Processing);
         }
         None

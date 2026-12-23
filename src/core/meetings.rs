@@ -921,6 +921,64 @@ fn reachable_status(
 
 /// Without a Hex `status`, the meeting's saved state decides. Only Hex knows about a
 /// recording Sidenote has no record for, so then the manifest Hex writes decides.
+const DELETE_CANCEL_WAIT: std::time::Duration = std::time::Duration::from_secs(12);
+const DELETE_NOTES_LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+fn target_delete_ids(state: &Path, id: &str) -> Vec<String> {
+    let mut ids = vec![id.to_owned()];
+    if let Ok(Some(session)) = super::meeting_parts::read(state, id) {
+        for part in session.parts {
+            if !ids.contains(&part.id) {
+                ids.push(part.id);
+            }
+        }
+    }
+    ids
+}
+
+fn cancel_active_notes_for_delete(
+    state: &Path,
+    id: &str,
+    wait: std::time::Duration,
+    refusal: &mut Option<DeleteRefusal>,
+) -> Result<(), super::meeting_delete::DeleteError> {
+    use super::failure::AtStage;
+    use super::meeting_delete::{DeleteError, DeleteStage::JobState, Eligibility, busy};
+    let ids = target_delete_ids(state, id);
+    let mut cancelled_any = false;
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        for part_id in &ids {
+            if let Some(active) = super::notes::attempt::active(state, part_id).staged(JobState)? {
+                let _ = super::notes::attempt::request_cancel(state, &active).staged(JobState)?;
+                cancelled_any = true;
+            }
+        }
+        if !cancelled_any {
+            return Ok(());
+        }
+        let mut contended = None;
+        for part_id in &ids {
+            match super::meeting_delete::writer_claim(state, part_id) {
+                Ok(_claim) => {}
+                Err(error) if busy(&error) => {
+                    contended = Some(error);
+                    break;
+                }
+                Err(error) => return Err(JobState.error(error).into()),
+            }
+        }
+        let Some(error) = contended else {
+            return Ok(());
+        };
+        if std::time::Instant::now() >= deadline {
+            *refusal = Some((Eligibility::Processing, "notes_stopping_timeout", "target"));
+            return Err(DeleteError::RefusedBusy(JobState.error(error)));
+        }
+        std::thread::park_timeout(std::time::Duration::from_millis(20));
+    }
+}
+
 fn recycle_meeting_in(
     state: &Path,
     meetings: &Path,
@@ -930,6 +988,31 @@ fn recycle_meeting_in(
     status: impl FnOnce() -> Option<serde_json::Value>,
     refusal: &mut Option<DeleteRefusal>,
 ) -> Result<String, super::meeting_delete::DeleteError> {
+    recycle_meeting_with_wait(
+        state,
+        meetings,
+        (id, title),
+        unsaved_notes,
+        notes_write_lock,
+        status,
+        refusal,
+        DELETE_CANCEL_WAIT,
+        DELETE_NOTES_LOCK_WAIT,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn recycle_meeting_with_wait(
+    state: &Path,
+    meetings: &Path,
+    (id, title): (&str, String),
+    unsaved_notes: bool,
+    notes_write_lock: &std::sync::Mutex<()>,
+    status: impl FnOnce() -> Option<serde_json::Value>,
+    refusal: &mut Option<DeleteRefusal>,
+    cancel_wait: std::time::Duration,
+    notes_lock_wait: std::time::Duration,
+) -> Result<String, super::meeting_delete::DeleteError> {
     use super::failure::AtStage;
     use super::meeting_delete::{
         DeleteError, DeleteStage::*, Eligibility, MeetingClaim, Storage, check_recycle_busy,
@@ -938,118 +1021,175 @@ fn recycle_meeting_in(
         *refusal = Some((Eligibility::UnsavedNotes, "unsaved_notes", "target"));
         return Err(DeleteError::Refused(Eligibility::UnsavedNotes));
     }
+    let hex = status();
+    if let Some(status) = &hex {
+        let target_ids = target_delete_ids(state, id);
+        let owner = status["id"].as_str();
+        let selected = owner.is_none_or(|o| target_ids.iter().any(|t| t == o));
+        let scope = owner.map_or("unknown", |_| if selected { "target" } else { "other" });
+        if !crate::hex_engine::supports_protocol(&status["protocol"]) {
+            let cause = if status["protocol"].is_null() {
+                "status_unknown"
+            } else {
+                "protocol_mismatch"
+            };
+            *refusal = Some((Eligibility::StatusUnknown, cause, "unknown"));
+            return Err(DeleteError::Refused(Eligibility::StatusUnknown));
+        }
+        match status["meeting_state"].as_str() {
+            Some("starting") if selected => {
+                *refusal = Some((Eligibility::Recording, "starting", scope));
+                return Err(DeleteError::Refused(Eligibility::Recording));
+            }
+            Some("recording") if selected => {
+                *refusal = Some((Eligibility::Recording, "recording", scope));
+                return Err(DeleteError::Refused(Eligibility::Recording));
+            }
+            Some("finishing" | "stopping" | "transcribing") if selected => {
+                *refusal = Some((Eligibility::Processing, "status_processing", scope));
+                return Err(DeleteError::Refused(Eligibility::Processing));
+            }
+            Some(
+                "starting" | "recording" | "paused" | "finishing" | "stopping" | "transcribing"
+                | "idle" | "stopped" | "finished" | "complete",
+            ) => {}
+            _ => {
+                *refusal = Some((Eligibility::StatusUnknown, "status_unknown", "unknown"));
+                return Err(DeleteError::Refused(Eligibility::StatusUnknown));
+            }
+        }
+    }
+    cancel_active_notes_for_delete(state, id, cancel_wait, refusal)?;
     let storage = Storage::new(meetings, state).staged(Setup)?;
     let settle = super::settle::Store::new(state.to_owned(), meetings.to_owned());
-    let mut claims = (None, None, None);
-    let mut refuse = |eligibility, cause, scope| {
-        *refusal = Some((eligibility, cause, scope));
-        Ok(eligibility)
-    };
-    storage.delete(
-        id,
-        title,
-        chrono::Utc::now().timestamp_millis(),
-        |ids| {
-            let hex = status();
-            if let Some(status) = &hex {
-                let owner = status["id"].as_str();
-                let selected = owner.is_none_or(|id| ids.contains(id));
-                let scope = owner.map_or("unknown", |_| if selected { "target" } else { "other" });
-                if !crate::hex_engine::supports_protocol(&status["protocol"]) {
-                    let cause = if status["protocol"].is_null() {
-                        "status_unknown"
-                    } else {
-                        "protocol_mismatch"
-                    };
-                    return refuse(Eligibility::StatusUnknown, cause, "unknown");
-                }
-                match status["meeting_state"].as_str() {
-                    Some("starting") => return refuse(Eligibility::Recording, "starting", scope),
-                    Some("recording") if selected => {
-                        return refuse(Eligibility::Recording, "recording", scope);
+    let lock_deadline = std::time::Instant::now() + notes_lock_wait;
+    loop {
+        let mut claims = (None, None, None);
+        *refusal = None;
+        let mut refuse = |eligibility, cause, scope| {
+            *refusal = Some((eligibility, cause, scope));
+            Ok(eligibility)
+        };
+        let result = storage.delete(
+            id,
+            title.clone(),
+            chrono::Utc::now().timestamp_millis(),
+            |ids| {
+                if let Some(status) = &hex {
+                    let owner = status["id"].as_str();
+                    let selected = owner.is_none_or(|o| ids.contains(o));
+                    let scope =
+                        owner.map_or("unknown", |_| if selected { "target" } else { "other" });
+                    if !crate::hex_engine::supports_protocol(&status["protocol"]) {
+                        let cause = if status["protocol"].is_null() {
+                            "status_unknown"
+                        } else {
+                            "protocol_mismatch"
+                        };
+                        return refuse(Eligibility::StatusUnknown, cause, "unknown");
                     }
-                    Some("finishing" | "stopping" | "transcribing") if selected => {
-                        return refuse(Eligibility::Processing, "status_processing", scope);
-                    }
-                    Some(
-                        "recording" | "paused" | "finishing" | "stopping" | "transcribing" | "idle"
-                        | "stopped" | "finished" | "complete",
-                    ) => {}
-                    _ => return refuse(Eligibility::StatusUnknown, "status_unknown", "unknown"),
-                }
-            }
-            let mut grouped = false;
-            for session in super::meeting_parts::list(state).staged(EligibilityCheck)? {
-                grouped |= ids.contains(&session.id);
-                if session.pending_start_ms.is_some() {
-                    let scope = if ids.contains(&session.id) {
-                        "target"
-                    } else {
-                        "other"
-                    };
-                    return refuse(Eligibility::Recording, "pending_start", scope);
-                }
-                if ids.contains(&session.id)
-                    && session.phase == super::meeting_parts::Phase::Recording
-                {
-                    return refuse(Eligibility::Recording, "saved_recording", "target");
-                }
-            }
-            if hex.is_none() && !grouped {
-                let manifest = meetings.join(id).join("manifest.json");
-                let raw = super::store_io::read_bounded(&manifest, super::file_reads::SUMMARY_MAX)
-                    .staged(EligibilityCheck)?;
-                let manifest: serde_json::Value = serde_json::from_slice(&raw)
-                    .map_err(io::Error::from)
-                    .staged(EligibilityCheck)?;
-                match manifest["status"].as_str() {
-                    Some("starting" | "recording") => {
-                        return refuse(Eligibility::Recording, "manifest_recording", "target");
-                    }
-                    Some("transcribing") => {
-                        return refuse(Eligibility::Processing, "manifest_processing", "target");
-                    }
-                    _ => {}
-                }
-            }
-            // Storage holds the exclusive claims through suppression and the move. Queue writers
-            // take a shared claim before locking a job, so a new job cannot start after these probes.
-            for id in ids {
-                if super::notes::queue::recycle_busy(state, id)?
-                    || super::meeting_router::jobs::recycle_busy(state, id)?
-                {
-                    return refuse(Eligibility::Processing, "job_active", "target");
-                }
-                for root in [meetings.to_owned(), super::meeting_parts::inputs(state)] {
-                    let folder = root.join(id);
-                    if check_recycle_busy(
-                        folder.join("final.pending").try_exists(),
-                        &folder.join(".notes-engine.lock"),
-                        JobState,
-                    )? {
-                        return refuse(Eligibility::Processing, "final_pending", "target");
+                    match status["meeting_state"].as_str() {
+                        Some("starting") if selected => {
+                            return refuse(Eligibility::Recording, "starting", scope);
+                        }
+                        Some("recording") if selected => {
+                            return refuse(Eligibility::Recording, "recording", scope);
+                        }
+                        Some("finishing" | "stopping" | "transcribing") if selected => {
+                            return refuse(Eligibility::Processing, "status_processing", scope);
+                        }
+                        Some(
+                            "starting" | "recording" | "paused" | "finishing" | "stopping"
+                            | "transcribing" | "idle" | "stopped" | "finished" | "complete",
+                        ) => {}
+                        _ => {
+                            return refuse(Eligibility::StatusUnknown, "status_unknown", "unknown");
+                        }
                     }
                 }
-            }
-            let live = notes_write_lock.try_lock().ok();
-            let (cause, scope) = if live.is_none() {
-                ("notes_lock_unavailable", "global")
-            } else {
-                ("settle_pending", "target")
-            };
-            if let (Some(live), Some(settle)) = (live, settle.recycle_claim(ids)?) {
-                let scripts = MeetingClaim::try_lock(&state.join("local/notes-script.lock"))
-                    .map_err(|e| ScriptLock.lock_error(e))?;
-                let _ = claims.0.insert(live);
-                let _ = claims.1.insert(settle);
-                let _ = claims.2.insert(scripts);
-                Ok(Eligibility::Ready)
-            } else {
-                refuse(Eligibility::Processing, cause, scope)
-            }
-        },
-        |_| Ok(()),
-    )
+                let mut grouped = false;
+                for session in super::meeting_parts::list(state).staged(EligibilityCheck)? {
+                    grouped |= ids.contains(&session.id);
+                    if ids.contains(&session.id) && session.pending_start_ms.is_some() {
+                        return refuse(Eligibility::Recording, "pending_start", "target");
+                    }
+                    if ids.contains(&session.id)
+                        && session.phase == super::meeting_parts::Phase::Recording
+                    {
+                        return refuse(Eligibility::Recording, "saved_recording", "target");
+                    }
+                }
+                if hex.is_none() && !grouped {
+                    let manifest = meetings.join(id).join("manifest.json");
+                    let raw =
+                        super::store_io::read_bounded(&manifest, super::file_reads::SUMMARY_MAX)
+                            .staged(EligibilityCheck)?;
+                    let manifest: serde_json::Value = serde_json::from_slice(&raw)
+                        .map_err(io::Error::from)
+                        .staged(EligibilityCheck)?;
+                    match manifest["status"].as_str() {
+                        Some("starting" | "recording") => {
+                            return refuse(Eligibility::Recording, "manifest_recording", "target");
+                        }
+                        Some("transcribing") => {
+                            return refuse(
+                                Eligibility::Processing,
+                                "manifest_processing",
+                                "target",
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                for id in ids {
+                    if super::notes::queue::recycle_busy(state, id)?
+                        || super::meeting_router::jobs::recycle_busy(state, id)?
+                    {
+                        return refuse(Eligibility::Processing, "job_active", "target");
+                    }
+                    for root in [meetings.to_owned(), super::meeting_parts::inputs(state)] {
+                        let folder = root.join(id);
+                        if check_recycle_busy(
+                            folder.join("final.pending").try_exists(),
+                            &folder.join(".notes-engine.lock"),
+                            JobState,
+                        )? {
+                            return refuse(Eligibility::Processing, "final_pending", "target");
+                        }
+                    }
+                }
+                let live = notes_write_lock.try_lock().ok();
+                let (cause, scope) = if live.is_none() {
+                    ("notes_lock_unavailable", "global")
+                } else {
+                    ("settle_pending", "target")
+                };
+                if let (Some(live), Some(settle)) = (live, settle.recycle_claim(ids)?) {
+                    let scripts = MeetingClaim::try_lock(&state.join("local/notes-script.lock"))
+                        .map_err(|e| ScriptLock.lock_error(e))?;
+                    let _ = claims.0.insert(live);
+                    let _ = claims.1.insert(settle);
+                    let _ = claims.2.insert(scripts);
+                    Ok(Eligibility::Ready)
+                } else {
+                    refuse(Eligibility::Processing, cause, scope)
+                }
+            },
+            |_| Ok(()),
+        );
+        if matches!(
+            (&result, *refusal),
+            (
+                Err(DeleteError::Refused(Eligibility::Processing)),
+                Some((Eligibility::Processing, "notes_lock_unavailable", "global"))
+            )
+        ) && std::time::Instant::now() < lock_deadline
+        {
+            std::thread::park_timeout(std::time::Duration::from_millis(10));
+            continue;
+        }
+        return result;
+    }
 }
 
 pub fn scan() -> (Vec<Meeting>, Vec<String>) {
@@ -2109,6 +2249,280 @@ mod recycle_tests {
             fs::read(source.join("transcript.ndjson")).unwrap(),
             b"synthetic"
         );
+    }
+
+    #[test]
+    fn delete_with_queued_job_abandons_and_restart_does_not_revive() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let meetings = temp.path().join("meetings");
+        let id = "100-1";
+        let source = meetings.join(id);
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(state.join("local/notes-jobs")).unwrap();
+        fs::create_dir_all(state.join("local/router-queue")).unwrap();
+        fs::write(source.join("manifest.json"), br#"{"status":"complete"}"#).unwrap();
+        let notes_job = state.join(format!("local/notes-jobs/{id}.json"));
+        let router_job = state.join(format!("local/router-queue/{id}.json"));
+        fs::write(
+            &notes_job,
+            serde_json::json!({
+                "state": "queued", "attempts": 0, "model": "", "instructions": "",
+                "updated_at": 1, "message": "queued"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(&router_job, br#"{"id":"100-1","generation":1}"#).unwrap();
+        let notes_write_lock = std::sync::Mutex::new(());
+        let txn = recycle_meeting_in(
+            &state,
+            &meetings,
+            (id, "Queued meeting".into()),
+            false,
+            &notes_write_lock,
+            || Some(serde_json::json!({"protocol":6,"meeting_state":"idle"})),
+            &mut None,
+        )
+        .unwrap();
+        assert!(!notes_job.exists());
+        assert!(!router_job.exists());
+        assert!(
+            super::super::meeting_delete::suppressed_ids(&state)
+                .unwrap()
+                .contains(id)
+        );
+        assert!(
+            super::super::meeting_delete::claim_write(&state, id)
+                .unwrap()
+                .is_none()
+        );
+        let _restarted = super::super::meeting_delete::Storage::new(&meetings, &state).unwrap();
+        assert!(
+            super::super::meeting_delete::suppressed_ids(&state)
+                .unwrap()
+                .contains(id)
+        );
+        assert!(!notes_job.exists());
+        assert!(!router_job.exists());
+        assert!(!txn.is_empty());
+    }
+
+    #[test]
+    fn delete_cancels_running_notes_job_and_blocks_late_write() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let meetings = temp.path().join("meetings");
+        let id = "100-1";
+        let source = meetings.join(id);
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(state.join("local/notes-jobs")).unwrap();
+        fs::write(source.join("manifest.json"), br#"{"status":"complete"}"#).unwrap();
+        fs::write(source.join("transcript.ndjson"), b"hello").unwrap();
+        let identity = super::super::notes::queue::test_active_attempt(&state, id).unwrap();
+        let claim = crate::core::meeting_delete::claim_write(&state, id)
+            .unwrap()
+            .unwrap();
+        let job_lock =
+            MeetingClaim::lock(&state.join(format!("local/notes-jobs/{id}.lock"))).unwrap();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let (state_c, meetings_c) = (state.clone(), meetings.clone());
+        let handle = std::thread::spawn(move || {
+            let notes_write_lock = std::sync::Mutex::new(());
+            let mut refusal = None;
+            let res = recycle_meeting_with_wait(
+                &state_c,
+                &meetings_c,
+                (id, "Running notes".into()),
+                false,
+                &notes_write_lock,
+                || Some(serde_json::json!({"protocol":6,"meeting_state":"idle"})),
+                &mut refusal,
+                std::time::Duration::from_secs(5),
+                std::time::Duration::from_millis(200),
+            );
+            let _ = done_tx.send((res, refusal));
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !identity.cancelled(&state).unwrap() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "cancel signal was not sent"
+            );
+            std::thread::yield_now();
+        }
+        drop(job_lock);
+        drop(claim);
+        let (res, refusal) = done_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        handle.join().unwrap();
+        assert_eq!(refusal, None);
+        let txn = res.expect("delete should succeed after job stops");
+        assert!(
+            super::super::meeting_delete::claim_write(&state, id)
+                .unwrap()
+                .is_none()
+        );
+        super::super::meeting_delete::Storage::new(&meetings, &state)
+            .unwrap()
+            .restore(&txn)
+            .unwrap();
+        assert_eq!(
+            fs::read(source.join("transcript.ndjson")).unwrap(),
+            b"hello"
+        );
+    }
+
+    #[test]
+    fn delete_refuses_when_running_notes_job_does_not_stop() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let meetings = temp.path().join("meetings");
+        let id = "100-1";
+        let source = meetings.join(id);
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(state.join("local/notes-jobs")).unwrap();
+        fs::write(source.join("manifest.json"), br#"{"status":"complete"}"#).unwrap();
+        fs::write(source.join("transcript.ndjson"), b"keep").unwrap();
+        let identity = super::super::notes::queue::test_active_attempt(&state, id).unwrap();
+        let _claim = crate::core::meeting_delete::claim_write(&state, id)
+            .unwrap()
+            .unwrap();
+        let _job_lock =
+            MeetingClaim::lock(&state.join(format!("local/notes-jobs/{id}.lock"))).unwrap();
+        let notes_write_lock = std::sync::Mutex::new(());
+        let mut refusal = None;
+        let res = recycle_meeting_with_wait(
+            &state,
+            &meetings,
+            (id, "Stuck notes".into()),
+            false,
+            &notes_write_lock,
+            || Some(serde_json::json!({"protocol":6,"meeting_state":"idle"})),
+            &mut refusal,
+            std::time::Duration::from_millis(60),
+            std::time::Duration::from_millis(50),
+        );
+        assert!(identity.cancelled(&state).unwrap());
+        assert!(matches!(
+            res,
+            Err(DeleteError::RefusedBusy(failure)) if matches!(failure.stage, DeleteStage::JobState)
+        ));
+        assert_eq!(
+            refusal,
+            Some((Eligibility::Processing, "notes_stopping_timeout", "target"))
+        );
+        assert_eq!(fs::read(source.join("transcript.ndjson")).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn delete_ignores_other_meetings_starting_and_pending_start() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let meetings = temp.path().join("meetings");
+        let id = "100-1";
+        let source = meetings.join(id);
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        fs::write(source.join("manifest.json"), br#"{"status":"complete"}"#).unwrap();
+        super::super::meeting_parts::Meeting::pending(&state, 999).unwrap();
+        let notes_write_lock = std::sync::Mutex::new(());
+        let mut refusal = None;
+        let txn = recycle_meeting_with_wait(
+            &state,
+            &meetings,
+            (id, "Target".into()),
+            false,
+            &notes_write_lock,
+            || Some(serde_json::json!({"protocol":6,"meeting_state":"starting","id":"999-1"})),
+            &mut refusal,
+            std::time::Duration::from_secs(1),
+            std::time::Duration::from_millis(100),
+        )
+        .expect("other meeting starting/pending_start must not block delete");
+        assert_eq!(refusal, None);
+        assert!(!txn.is_empty());
+    }
+
+    #[test]
+    fn delete_still_refuses_live_recording_of_same_meeting() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let meetings = temp.path().join("meetings");
+        let id = "100-1";
+        let source = meetings.join(id);
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        fs::write(source.join("manifest.json"), br#"{"status":"complete"}"#).unwrap();
+        let notes_write_lock = std::sync::Mutex::new(());
+        let mut refusal = None;
+        let res = recycle_meeting_with_wait(
+            &state,
+            &meetings,
+            (id, "Live".into()),
+            false,
+            &notes_write_lock,
+            || Some(serde_json::json!({"protocol":6,"meeting_state":"recording","id":id})),
+            &mut refusal,
+            std::time::Duration::from_secs(1),
+            std::time::Duration::from_millis(100),
+        );
+        assert!(matches!(
+            res,
+            Err(DeleteError::Refused(Eligibility::Recording))
+        ));
+        assert_eq!(
+            refusal,
+            Some((Eligibility::Recording, "recording", "target"))
+        );
+    }
+
+    #[test]
+    fn delete_waits_for_notes_write_lock_without_deadlock() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let meetings = temp.path().join("meetings");
+        let id = "100-1";
+        let source = meetings.join(id);
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        fs::write(source.join("manifest.json"), br#"{"status":"complete"}"#).unwrap();
+        let notes_write_lock = std::sync::Arc::new(std::sync::Mutex::new(()));
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let lock_holder = notes_write_lock.clone();
+        let holder = std::thread::spawn(move || {
+            let guard = lock_holder.lock().unwrap();
+            let _ = locked_tx.send(());
+            let _ = release_rx.recv();
+            drop(guard);
+        });
+        locked_rx.recv().unwrap();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let (state_c, meetings_c) = (state.clone(), meetings.clone());
+        let lock_delete = notes_write_lock.clone();
+        let deleter = std::thread::spawn(move || {
+            let res = recycle_meeting_with_wait(
+                &state_c,
+                &meetings_c,
+                (id, "Wait lock".into()),
+                false,
+                &lock_delete,
+                || Some(serde_json::json!({"protocol":6,"meeting_state":"idle"})),
+                &mut None,
+                std::time::Duration::from_secs(1),
+                std::time::Duration::from_secs(3),
+            );
+            let _ = done_tx.send(res);
+        });
+        let _ = release_tx.send(());
+        let res = done_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        holder.join().unwrap();
+        deleter.join().unwrap();
+        assert!(res.is_ok());
     }
 
     #[test]

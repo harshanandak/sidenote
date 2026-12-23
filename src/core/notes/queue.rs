@@ -1671,6 +1671,9 @@ fn process(
                 .ok_or_else(|| store_io::invalid("Missing meetings folder"))?
                 .to_owned(),
         );
+        if attempt_cancelled(root, id, job, attempt.as_ref())? {
+            return Ok(());
+        }
         stage(root, id, job, JobStage::Publish)?;
         match settle.publish_summary(id, &serde_json::from_slice(&bytes)?, !job.replace_summary) {
             Ok(()) => {
@@ -1750,6 +1753,9 @@ fn process(
         Err(Failure::Busy) => return Err(io::ErrorKind::WouldBlock.into()),
         Err(Failure::InputBlocked) => return failure(root, id, job, Failure::InputBlocked),
         Ok(answer) => {
+            if attempt_cancelled(root, id, job, attempt.as_ref())? {
+                return Ok(());
+            }
             if answer.fallback {
                 let _ = log(root, id, "tasks used default fallback");
             }
@@ -2604,6 +2610,30 @@ pub fn input_finished(root: &Path, folder: &Path, id: &str) -> io::Result<bool> 
     }
 }
 
+fn attempt_cancelled(
+    root: &Path,
+    id: &str,
+    job: &mut Job,
+    attempt: Option<&attempt::Attempt>,
+) -> io::Result<bool> {
+    if !attempt.is_some_and(|a| a.identity().cancelled(root).unwrap_or(false)) {
+        return Ok(false);
+    }
+    partial::discard(root, id);
+    job.active_attempt = None;
+    write(
+        root,
+        id,
+        job,
+        JobState::BackendError {
+            next_try_ms: None,
+            exit: None,
+        },
+        "cancelled for delete",
+    )?;
+    Ok(true)
+}
+
 pub(crate) fn recycle_busy(
     root: &Path,
     id: &str,
@@ -2631,6 +2661,20 @@ pub fn active(root: &Path, id: &str) -> io::Result<bool> {
             JobState::Queued | JobState::Running
         )
     }))
+}
+
+#[cfg(test)]
+pub(crate) fn test_active_attempt(root: &Path, id: &str) -> io::Result<attempt::Identity> {
+    let settings = NotesSettings::default();
+    let mut job = Job::new(None, &settings);
+    job.state = JobState::Running;
+    let attempt = attempt::Attempt::start(root, id, &job)?
+        .ok_or_else(|| io::Error::other("could not start test attempt"))?;
+    let identity = attempt.identity().clone();
+    std::mem::forget(attempt);
+    job.active_attempt = Some(identity.clone());
+    store_io::write(&job_path(root, id), &job)?;
+    Ok(identity)
 }
 
 #[cfg(all(test, windows))]
