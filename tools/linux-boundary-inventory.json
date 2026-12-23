@@ -597,8 +597,6 @@
 
   "src/ui/hex/connection/stop_tests/restart.rs": "f2bd7ee0d5b137ef6c2a75f6d3c2b8091742949287d202b8ef0fbb6d6faad63d",
 
-  "src/ui/hex/connection/stop_tests/start_outcome.rs": "674b53ccbdd0236c4a6fbc47faad50bad99bb96c147e8b632e38eaca72c6a308",
-
   "src/ui/hex/connection/stop_tests/summary_admission.rs": "382ec12411fe7e7a411322505e063f116b77c620fec0323187e1f665e848c733",
 
   "src/ui/hex/connection/stop_tests/timing.rs": "6b56183ec3ff4130702baf68a8720373c0f555304adcb4cdfd6f44fb8a98b4cb",

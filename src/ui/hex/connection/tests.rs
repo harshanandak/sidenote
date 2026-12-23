@@ -735,6 +735,227 @@ fn native_confirmed_start_binds_without_the_hex_cap() {
     let _ = std::fs::remove_dir_all(root.join("local/meeting-inputs").join(&meeting_id));
 }
 
+fn write_recording_manifest(id: &str, created_at_ms: i64) {
+    let folder = sidenote::core::meetings_dir().join(id);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("manifest.json"),
+        serde_json::json!({
+            "id": id,
+            "created_at_ms": created_at_ms,
+            "status": "recording",
+            "duration_ms": 1000,
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn native_confirmed_start_binds_only_the_requesting_attempt() {
+    crate::test_paths::isolate();
+    let _scoped = crate::test_paths::scoped();
+    let (mut state, _client) = setup([], false);
+    let (_recording, _meeting) = state.test_pending_start();
+    let pending = state
+        .live
+        .as_ref()
+        .and_then(|live| live.session.as_ref())
+        .and_then(|session| session.pending_start_ms)
+        .unwrap();
+    let id = native_id();
+    write_recording_manifest(id.as_str(), pending);
+    let stub = std::sync::Arc::new(StartRecordingStub {
+        status: std::sync::Mutex::new(sidenote_recorder::RecorderStatus::Idle),
+        starts: std::sync::Mutex::new(Vec::new()),
+    });
+    state.hex.native_recorder = Some(stub.clone());
+    state.hex_record_start();
+    let sequence = state
+        .hex
+        .start_command
+        .as_ref()
+        .map(|command| command.sequence)
+        .unwrap();
+
+    state.apply_event(crate::ui::Event::Hex(Msg::StartDone(
+        sequence + 1,
+        super::super::map_native_start(Ok(id.clone())),
+    )));
+    assert!(state.hex.start_command.is_some());
+    assert!(state.hex.record_busy);
+    let session = state
+        .live
+        .as_ref()
+        .and_then(|live| live.session.as_ref())
+        .unwrap();
+    assert!(session.pending_start_ms.is_some());
+    assert_eq!(session.pending_start_id, None);
+    assert!(session.parts.is_empty());
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "native start never completed");
+        let event = state.events_rx.recv_timeout(left).unwrap();
+        let done = matches!(&event, crate::ui::Event::Hex(Msg::StartDone(..)));
+        state.apply_event(event);
+        if done {
+            break;
+        }
+    }
+
+    assert!(state.hex.start_command.is_none());
+    assert!(!state.hex.record_busy);
+    assert_eq!(
+        stub.starts
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .len(),
+        1
+    );
+    let live = state.live.as_ref().unwrap();
+    let session = live.session.as_ref().unwrap();
+    assert_eq!(session.pending_start_ms, None);
+    assert_eq!(session.pending_start_id, None);
+    assert_eq!(session.parts.len(), 1);
+    assert_eq!(session.parts[0].id, id.as_str());
+    assert_eq!(session.parts[0].started_ms, pending);
+    assert_eq!(live.phase, crate::ui::live::Phase::Recording);
+
+    state.parts_sync();
+    let session = state
+        .live
+        .as_ref()
+        .and_then(|live| live.session.as_ref())
+        .unwrap();
+    assert_eq!(session.parts.len(), 1);
+    assert_eq!(session.parts[0].id, id.as_str());
+    state.release_native_recorder();
+}
+
+#[test]
+fn refused_native_start_does_not_claim_a_recording() {
+    crate::test_paths::isolate();
+    let _scoped = crate::test_paths::scoped();
+    let (mut state, _client) = setup([], false);
+    let (_recording, meeting) = state.test_pending_start();
+    state.hex.native_recorder = Some(std::sync::Arc::new(StubBackend {
+        status: sidenote_recorder::RecorderStatus::Idle,
+    }));
+
+    state.hex_record_start();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "native start failure never completed");
+        let event = state.events_rx.recv_timeout(left).unwrap();
+        let done = matches!(&event, crate::ui::Event::Hex(Msg::StartDone(..)));
+        state.apply_event(event);
+        if done {
+            break;
+        }
+    }
+
+    assert!(state.hex.start_command.is_none());
+    assert!(!state.hex_record_busy());
+    assert_eq!(state.hex.error, Some("A recording is already active."));
+    let live = state.live.as_ref().unwrap();
+    assert!(live.start_failed);
+    let session = live.session.as_ref().unwrap();
+    assert_eq!(session.pending_start_ms, None);
+    assert_eq!(session.pending_start_id, None);
+    assert!(session.parts.is_empty());
+    let saved = sidenote::core::meeting_parts::read(&sidenote::core::state_dir(), &meeting)
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.pending_start_ms, None);
+    assert_eq!(saved.pending_start_id, None);
+    assert!(saved.parts.is_empty());
+}
+
+#[test]
+fn native_confirmed_start_ignores_a_different_active_recording() {
+    crate::test_paths::isolate();
+    let _scoped = crate::test_paths::scoped();
+    let (mut state, _client) = setup([], false);
+    let (_recording, _meeting) = state.test_pending_start();
+    let confirmed = native_id();
+    state.parts_confirm_start(confirmed.as_str());
+    let pending = state
+        .live
+        .as_ref()
+        .and_then(|live| live.session.as_ref())
+        .and_then(|session| session.pending_start_ms)
+        .unwrap();
+    write_recording_manifest(confirmed.as_str(), pending);
+    let other = sidenote_recorder::RecordingId::new("1765262400001-8").unwrap();
+    state.hex.native_recorder = Some(std::sync::Arc::new(StubBackend {
+        status: sidenote_recorder::RecorderStatus::Recording {
+            id: other,
+            started_at_ms: 1_765_262_400_000,
+        },
+    }));
+
+    state.parts_sync();
+
+    let session = state
+        .live
+        .as_ref()
+        .and_then(|live| live.session.as_ref())
+        .unwrap();
+    assert!(session.pending_start_ms.is_some());
+    assert!(session.parts.is_empty());
+    assert_eq!(
+        session.pending_start_id.as_deref(),
+        Some(confirmed.as_str())
+    );
+    state.release_native_recorder();
+}
+
+#[test]
+fn confirmed_native_stop_targets_the_pending_part_before_its_manifest() {
+    crate::test_paths::isolate();
+    let _scoped = crate::test_paths::scoped();
+    let (mut state, _client) = setup([], false);
+    let confirmed = native_id();
+    let stub = native_control_stub(sidenote_recorder::RecorderStatus::Recording {
+        id: confirmed.clone(),
+        started_at_ms: 1_765_262_400_000,
+    });
+    state.hex.native_recorder = Some(stub.clone());
+    let (_recording, _meeting) = state.test_pending_start();
+    state.parts_confirm_start(confirmed.as_str());
+    state
+        .hex
+        .caps
+        .as_mut()
+        .unwrap()
+        .insert(Feature::RecorderScopedStop, Support::Supported);
+    assert!(
+        state
+            .live
+            .as_ref()
+            .and_then(|live| live.session.as_ref())
+            .is_some_and(|session| session.parts.is_empty())
+    );
+
+    let work = state.capture_live_work();
+    state.meeting_generate();
+    let stop = work.try_recv().expect("native stop work");
+    stop();
+
+    assert_eq!(stub.stop_calls(), vec![confirmed.as_str().to_owned()]);
+    let session = state
+        .live
+        .as_ref()
+        .and_then(|live| live.session.as_ref())
+        .unwrap();
+    assert!(session.pending_start_ms.is_some());
+    assert!(session.parts.is_empty());
+    state.release_native_recorder();
+}
+
 #[test]
 fn native_stop_completion_releases_the_recorder_only_when_applied() {
     let (mut state, _client) = setup([], false);
