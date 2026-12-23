@@ -526,6 +526,7 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
             person
                 .suggestion
                 .as_ref()
+                .filter(|_| s.config.ask_when_unsure)
                 .map(|evidence| confirm_box(s, person, evidence, p)),
         )
         .children(
