@@ -627,7 +627,7 @@
 
   "src/ui/meeting/transcript_tools_tests.rs": "ef773b6ef1e226c99b024458982a736e3a3883f99198d08e46a34a173c7a907e",
 
-  "src/ui/meeting_delete.rs": "15d3e43d899cc69bc495c6f263c9356756fae59dcdafe6ed312720290b4ce943",
+  "src/ui/meeting_delete.rs": "109de807c9a12346896b05a26a102f9aa01bdf316e9d6d095d6224e666932dc9",
 
   "src/ui/meeting_delete/paused_tests.rs": "da355e271e656cd7bab6fa9004c0c4bc52e232c8198a55c46ce13bb2fa4974a5",
 
