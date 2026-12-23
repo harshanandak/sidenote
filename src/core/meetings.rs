@@ -2422,8 +2422,8 @@ mod recycle_tests {
             .unwrap();
         let job_lock =
             MeetingClaim::lock(&state.join(format!("local/notes-jobs/{id}.lock"))).unwrap();
-        let identity_status = identity.clone();
-        let state_status = state.clone();
+        let turn_recording = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let turn_recording_status = turn_recording.clone();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let (state_c, meetings_c) = (state.clone(), meetings.clone());
         let handle = std::thread::spawn(move || {
@@ -2436,7 +2436,7 @@ mod recycle_tests {
                 false,
                 &notes_write_lock,
                 move || {
-                    let state = if identity_status.cancelled(&state_status).unwrap_or(false) {
+                    let state = if turn_recording_status.load(std::sync::atomic::Ordering::SeqCst) {
                         "recording"
                     } else {
                         "idle"
@@ -2457,6 +2457,7 @@ mod recycle_tests {
             );
             std::thread::yield_now();
         }
+        turn_recording.store(true, std::sync::atomic::Ordering::SeqCst);
         drop(job_lock);
         drop(claim);
         let (res, refusal) = done_rx

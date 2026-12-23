@@ -2930,14 +2930,17 @@ mod delete_cancel_tests {
                 if prompt.contains("## Known projects") {
                     let active = attempt::active(&self.root, &self.id).unwrap().unwrap();
                     assert!(attempt::request_cancel(&self.root, &active).unwrap());
-                    return Ok(r#"{"tasks":[]}"#.into());
+                    return Ok(
+                        r#"{"meeting_project":null,"tasks":[{"i":0,"project":"Delivery","new":true}]}"#
+                            .into(),
+                    );
                 }
                 Ok(serde_json::json!({
-                    "title": "Published",
-                    "summary": "Kept summary",
-                    "key_points": [],
-                    "decisions": [],
-                    "todo": []
+                    "title": "Plan the delivery",
+                    "context": [],
+                    "topics": [],
+                    "todo": [{"ref": "t1", "title": "Send the report", "description": "Share final figures.", "owner": "You", "at": ["00:00:01"]}],
+                    "to_settle": []
                 })
                 .to_string())
             }
