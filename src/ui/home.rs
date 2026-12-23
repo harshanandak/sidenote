@@ -673,9 +673,17 @@ fn right_row(spec: RightRow, on_press: impl Fn(&mut State) + 'static, p: Palette
     r.on_press(on_press)
 }
 
-fn task_in_home_window(task: &TaskItem, today: NaiveDate, cutoff: Option<NaiveDate>) -> bool {
-    !task.done
-        && !is_cleared(task, cutoff)
+fn task_in_right_column(
+    s: &State,
+    task: &TaskItem,
+    today: NaiveDate,
+    future: &HashSet<&str>,
+) -> bool {
+    s.config.features.tasks
+        && !task.done
+        && !is_cleared(task, s.tasks.cutoff)
+        && !future.contains(task.meeting_id.as_str())
+        && !task.title.trim().is_empty()
         && task
             .due_date
             .is_some_and(|d| d <= today + chrono::Duration::days(6))
@@ -740,10 +748,8 @@ fn project_update(
         .iter()
         .filter(|t| {
             t.is_overdue(today)
-                && task_in_home_window(t, today, s.tasks.cutoff)
-                && !future.contains(t.meeting_id.as_str())
+                && task_in_right_column(s, t, today, future)
                 && t.project.eq_ignore_ascii_case(project_name)
-                && !t.title.trim().is_empty()
         })
         .min_by_key(|t| t.due_date)
     {
@@ -792,10 +798,8 @@ fn project_update(
         .all
         .iter()
         .filter(|t| {
-            task_in_home_window(t, today, s.tasks.cutoff)
-                && !future.contains(t.meeting_id.as_str())
+            task_in_right_column(s, t, today, future)
                 && t.project.eq_ignore_ascii_case(project_name)
-                && !t.title.trim().is_empty()
         })
         .min_by_key(|t| t.due_date)
     {
@@ -907,11 +911,7 @@ fn teams_section(s: &State, today: NaiveDate, future: &HashSet<&str>, p: Palette
                 .tasks
                 .all
                 .iter()
-                .filter(|t| {
-                    task_in_home_window(t, today, s.tasks.cutoff)
-                        && !future.contains(t.meeting_id.as_str())
-                        && !t.title.trim().is_empty()
-                })
+                .filter(|t| task_in_right_column(s, t, today, future))
                 .filter(|t| {
                     let resolved = s
                         .tasks
@@ -4328,8 +4328,8 @@ mod tests {
     }
 
     #[test]
-    fn right_column_leaves_out_cleared_tasks() {
-        if in_parent("right_column_leaves_out_cleared_tasks") {
+    fn right_column_leaves_out_cleared_and_switched_off_tasks() {
+        if in_parent("right_column_leaves_out_cleared_and_switched_off_tasks") {
             return;
         }
         let root = tempfile::tempdir().unwrap();
@@ -4360,6 +4360,22 @@ mod tests {
         let p = theme::palette(false);
         assert!(teams_section(&s, TODAY, &HashSet::new(), p).is_some());
 
+        s.config.features.tasks = false;
+        assert_eq!(update(&s), None);
+        assert!(teams_section(&s, TODAY, &HashSet::new(), p).is_none());
+        s.config.features.memory = true;
+        s.memory.records.push(memory_record(
+            "m-1",
+            RecordType::Question,
+            "Pilot end date?",
+            Some("Pilot"),
+            "2026-11-25T09:00:00+00:00",
+        ));
+        assert_eq!(update(&s), Some(1));
+
+        s.config.features.memory = false;
+        s.config.features.tasks = true;
+        assert_eq!(update(&s), Some(0));
         s.tasks.cutoff = Some(TODAY - chrono::Duration::days(30));
         assert_eq!(update(&s), None);
         assert!(teams_section(&s, TODAY, &HashSet::new(), p).is_none());
