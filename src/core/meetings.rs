@@ -983,7 +983,7 @@ fn hex_delete_refusal(
     }
 }
 
-fn state_delete_refusal(
+fn state_hard_refusal(
     state: &Path,
     meetings: &Path,
     id: &str,
@@ -991,7 +991,7 @@ fn state_delete_refusal(
     has_hex: bool,
 ) -> Result<Option<DeleteRefusal>, super::meeting_delete::DeleteError> {
     use super::failure::AtStage;
-    use super::meeting_delete::{DeleteStage::*, Eligibility, check_recycle_busy};
+    use super::meeting_delete::{DeleteStage::*, Eligibility};
     let mut grouped = false;
     for session in super::meeting_parts::list(state).staged(EligibilityCheck)? {
         grouped |= ids.contains(&session.id);
@@ -1029,17 +1029,32 @@ fn state_delete_refusal(
     }
     for part_id in ids {
         for root in [meetings.to_owned(), super::meeting_parts::inputs(state)] {
-            let folder = root.join(part_id);
-            if check_recycle_busy(
-                folder.join("final.pending").try_exists(),
-                &folder.join(".notes-engine.lock"),
-                JobState,
-            )? {
+            if root
+                .join(part_id)
+                .join("final.pending")
+                .try_exists()
+                .staged(JobState)?
+            {
                 return Ok(Some((Eligibility::Processing, "final_pending", "target")));
             }
         }
     }
     Ok(None)
+}
+
+fn check_engine_locks_free(
+    state: &Path,
+    meetings: &Path,
+    ids: &std::collections::BTreeSet<String>,
+) -> Result<(), super::meeting_delete::DeleteError> {
+    use super::meeting_delete::{DeleteStage::JobState, check_recycle_busy};
+    for part_id in ids {
+        for root in [meetings.to_owned(), super::meeting_parts::inputs(state)] {
+            let folder = root.join(part_id);
+            let _ = check_recycle_busy(Ok(false), &folder.join(".notes-engine.lock"), JobState)?;
+        }
+    }
+    Ok(())
 }
 
 fn try_cancel_active_notes(
@@ -1143,10 +1158,11 @@ fn recycle_meeting_with_wait(
                     return refuse(hex_refusal.0, hex_refusal.1, hex_refusal.2);
                 }
                 if let Some(state_refusal) =
-                    state_delete_refusal(state, meetings, id, ids, hex.is_some())?
+                    state_hard_refusal(state, meetings, id, ids, hex.is_some())?
                 {
                     return refuse(state_refusal.0, state_refusal.1, state_refusal.2);
                 }
+                check_engine_locks_free(state, meetings, ids)?;
                 for id in ids {
                     if super::notes::queue::recycle_busy(state, id)?
                         || super::meeting_router::jobs::recycle_busy(state, id)?
@@ -1185,7 +1201,7 @@ fn recycle_meeting_with_wait(
                 return Err(DeleteError::Refused(hex_refusal.0));
             }
             if let Some(state_refusal) =
-                state_delete_refusal(state, meetings, id, &ids, hex.is_some())?
+                state_hard_refusal(state, meetings, id, &ids, hex.is_some())?
             {
                 *refusal = Some(state_refusal);
                 return Err(DeleteError::Refused(state_refusal.0));
@@ -2274,6 +2290,114 @@ mod recycle_tests {
             fs::read(source.join("transcript.ndjson")).unwrap(),
             b"synthetic"
         );
+    }
+
+    #[test]
+    fn delete_cancels_running_job_holding_engine_lock() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let meetings = temp.path().join("meetings");
+        let id = "100-1";
+        let source = meetings.join(id);
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(state.join("local/notes-jobs")).unwrap();
+        fs::write(source.join("manifest.json"), br#"{"status":"complete"}"#).unwrap();
+        let identity = super::super::notes::queue::test_active_attempt(&state, id).unwrap();
+        let engine_lock = super::super::meeting_job::claim(&source).unwrap();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let (state_c, meetings_c) = (state.clone(), meetings.clone());
+        let handle = std::thread::spawn(move || {
+            let notes_write_lock = std::sync::Mutex::new(());
+            let mut refusal = None;
+            let res = recycle_meeting_with_wait(
+                &state_c,
+                &meetings_c,
+                (id, "Engine lock".into()),
+                false,
+                &notes_write_lock,
+                || Some(serde_json::json!({"protocol":6,"meeting_state":"idle"})),
+                &mut refusal,
+                std::time::Duration::from_secs(5),
+                std::time::Duration::from_millis(200),
+            );
+            let _ = done_tx.send((res, refusal));
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !identity.cancelled(&state).unwrap() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "cancel signal was not sent while .notes-engine.lock was held"
+            );
+            std::thread::yield_now();
+        }
+        drop(engine_lock);
+        let (res, refusal) = done_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        handle.join().unwrap();
+        assert_eq!(refusal, None);
+        assert!(res.is_ok());
+    }
+
+    #[test]
+    fn delete_refuses_engine_lock_held_with_no_active_attempt() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let meetings = temp.path().join("meetings");
+        let id = "100-1";
+        let source = meetings.join(id);
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        fs::write(source.join("manifest.json"), br#"{"status":"complete"}"#).unwrap();
+        let _engine_lock = super::super::meeting_job::claim(&source).unwrap();
+        let notes_write_lock = std::sync::Mutex::new(());
+        let res = recycle_meeting_with_wait(
+            &state,
+            &meetings,
+            (id, "Orphan lock".into()),
+            false,
+            &notes_write_lock,
+            || Some(serde_json::json!({"protocol":6,"meeting_state":"idle"})),
+            &mut None,
+            std::time::Duration::from_secs(1),
+            std::time::Duration::from_millis(100),
+        );
+        assert!(matches!(
+            res,
+            Err(DeleteError::RefusedBusy(failure)) if matches!(failure.stage, DeleteStage::JobState)
+        ));
+    }
+
+    #[test]
+    fn delete_refuses_engine_lock_plus_live_recording_without_cancel() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let meetings = temp.path().join("meetings");
+        let id = "100-1";
+        let source = meetings.join(id);
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(state.join("local/notes-jobs")).unwrap();
+        fs::write(source.join("manifest.json"), br#"{"status":"complete"}"#).unwrap();
+        let identity = super::super::notes::queue::test_active_attempt(&state, id).unwrap();
+        let _engine_lock = super::super::meeting_job::claim(&source).unwrap();
+        let notes_write_lock = std::sync::Mutex::new(());
+        let mut refusal = None;
+        let res = recycle_meeting_with_wait(
+            &state,
+            &meetings,
+            (id, "Recording + lock".into()),
+            false,
+            &notes_write_lock,
+            || Some(serde_json::json!({"protocol":6,"meeting_state":"recording","id":id})),
+            &mut refusal,
+            std::time::Duration::from_secs(1),
+            std::time::Duration::from_millis(100),
+        );
+        assert!(matches!(
+            res,
+            Err(DeleteError::Refused(Eligibility::Recording))
+        ));
+        assert!(!identity.cancelled(&state).unwrap());
     }
 
     #[test]
