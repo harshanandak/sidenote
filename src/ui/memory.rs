@@ -2371,24 +2371,27 @@ fn source_block(s: &State, sources: &[MemorySource], key: &str, p: Palette) -> E
                         .annotation_capture_title(&reference.capture_id)
                         .unwrap_or("Annotation note")
                         .to_string();
+                    let label = row().gap(6.0).items_center().child(
+                        text(title.clone())
+                            .font(roles::CONTROL.style())
+                            .color(p.ink)
+                            .truncate()
+                            .min_w(0.0)
+                            .shrink(),
+                    );
+                    if !s.config.features.annotations {
+                        c = c.child(label.w_full());
+                        continue;
+                    }
                     c = c.child(
-                        pressable(
-                            row().gap(6.0).items_center().child(
-                                text(title.clone())
-                                    .font(roles::CONTROL.style())
-                                    .color(p.ink)
-                                    .truncate()
-                                    .min_w(0.0)
-                                    .shrink(),
-                            ),
-                        )
-                        .key(format!("{key}-annotation-{n}"))
-                        .label(format!("Open the annotation note: {title}"))
-                        .help("Open the note at this step")
-                        .w_full()
-                        .on_press(move |s: &mut State, _tx: &mut Tx| {
-                            s.open_annotation_step(reference.clone())
-                        }),
+                        pressable(label)
+                            .key(format!("{key}-annotation-{n}"))
+                            .label(format!("Open the annotation note: {title}"))
+                            .help("Open the note at this step")
+                            .w_full()
+                            .on_press(move |s: &mut State, _tx: &mut Tx| {
+                                s.open_annotation_step(reference.clone())
+                            }),
                     );
                 } else {
                     c = c.child(
@@ -4031,6 +4034,10 @@ mod refresh_tests {
         let folder = rt.state.annotations.captures[0].folder.clone();
         assert_eq!(rt.state.annotations.selected.as_ref(), Some(&folder));
         assert_eq!(rt.state.annotations.filmstrip_step, 1);
+
+        rt.update(|s, _| s.config.features.annotations = false);
+        rt.frame(0.0);
+        assert!(rt.find("test-annotation-0").is_none());
     }
 
     fn memory_key(rt: &mut Runtime<State>, key: Key) {

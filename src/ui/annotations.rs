@@ -489,6 +489,9 @@ impl State {
             return;
         }
         self.annotations.pending_step = None;
+        if !self.annotations.open {
+            return;
+        }
         let Some(index) = self
             .annotations
             .captures
@@ -2961,6 +2964,22 @@ mod tests {
         assert!(rt.elements().iter().any(|el| {
             el.text.as_deref() == Some("This capture is no longer on this computer.")
         }));
+    }
+
+    #[test]
+    fn picture_source_does_not_open_after_leaving_the_page() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = step_action_state(root.path(), true);
+        s.annotations.selected = None;
+        s.annotations.open = false;
+        s.annotations.pending_step = Some(AnnotationRef {
+            capture_id: "synthetic".into(),
+            keyframe_index: 2,
+            mark_number: 0,
+        });
+        s.resolve_annotation_step();
+        assert!(s.annotations.pending_step.is_none());
+        assert!(s.annotations.selected.is_none());
     }
 
     #[test]
