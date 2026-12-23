@@ -169,7 +169,11 @@ mod tests {
 
     fn scanned(captures: Vec<Capture>, errors: Vec<String>) -> Msg {
         Msg::Scanned {
-            scan: Scan { captures, errors },
+            scan: Scan {
+                captures,
+                errors,
+                ..Scan::default()
+            },
             roots: None,
             shortcut: None,
             disabled: false,
