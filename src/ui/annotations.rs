@@ -45,8 +45,7 @@ pub(super) use workflow::agents_section;
 pub(super) use workflow::new_button;
 use workflow::*;
 
-pub(in crate::ui) const PICTURE_MISSING_TEXT: &str =
-    "This picture is no longer on this computer.";
+pub(in crate::ui) const PICTURE_MISSING_TEXT: &str = "This picture is no longer on this computer.";
 
 pub(in crate::ui) enum PictureLinkState<'a> {
     Present { title: &'a str, step: Option<usize> },
@@ -848,8 +847,12 @@ impl State {
                     .px(Space::X10)
                     .mx(-Space::X10)
                     .child(
-                        super::icons::draw(&super::icons::ANNOTATIONS, super::icons::INLINE, p.faint)
-                            .a11y_hidden(),
+                        super::icons::draw(
+                            &super::icons::ANNOTATIONS,
+                            super::icons::INLINE,
+                            p.faint,
+                        )
+                        .a11y_hidden(),
                     )
                     .child(
                         roles::SMALL
