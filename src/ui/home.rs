@@ -1102,7 +1102,9 @@ fn home_fingerprints(s: &State) -> (u64, u64, u64, u64, u64) {
             meetings.text(settle.waits_on.as_deref().unwrap_or_default());
         }
     }
+    let affiliations_hash = s.people.affiliations.owner_map_hash();
     let mut tasks = Fnv::new();
+    tasks.value(affiliations_hash);
     for task in &s.tasks.all {
         tasks.text(&task.meeting_id);
         tasks.text(&task.meeting_title);
@@ -1140,9 +1142,6 @@ fn home_fingerprints(s: &State) -> (u64, u64, u64, u64, u64) {
         }
         tasks.text(&task.team);
         tasks.text(task.owner.as_deref().unwrap_or_default());
-        if let Some(owner_name) = task.owner.as_deref() {
-            tasks.text(&s.people.affiliations.owner_name(owner_name, &s.tasks.teams));
-        }
         tasks.text(task.due.as_deref().unwrap_or_default());
         match task.due_date {
             Some(date) => {
@@ -1165,12 +1164,12 @@ fn home_fingerprints(s: &State) -> (u64, u64, u64, u64, u64) {
         tasks.value(u64::from(task.manual));
     }
     let mut teams = Fnv::new();
+    teams.value(affiliations_hash);
     for team in &s.tasks.teams.teams {
         teams.text(&team.id);
         teams.text(&team.name);
         for member in &team.members {
             teams.text(member);
-            teams.text(&s.people.affiliations.owner_name(member, &s.tasks.teams));
         }
         for (alias, name) in &team.aliases {
             teams.text(alias);
@@ -1179,7 +1178,6 @@ fn home_fingerprints(s: &State) -> (u64, u64, u64, u64, u64) {
     }
     for name in &s.tasks.names {
         teams.text(name);
-        teams.text(&s.people.affiliations.owner_name(name, &s.tasks.teams));
     }
     let mut nav = 0u64;
     for (id, name) in &s.nav.meeting_project {
@@ -3227,6 +3225,23 @@ mod tests {
         assert!(teams_after.iter().any(|t| t == "Dana alias task"));
         assert_eq!(rt.state.tasks.all[0].owner.as_deref(), Some("Avery R"));
         assert!(rt.state.tasks.teams.teams[0].aliases.is_empty());
+
+        let ambiguous_roster = "\
+| Person | Role | Aliases |
+| --- | --- | --- |
+| Avery Reed | Lead | Avery R / Avery |
+| Avery Patel | Eng | Avery R / Avery |
+| Dana Ortiz | Design | Dana O |
+";
+        rt.update(|s, _| {
+            s.people.affiliations = people::Affiliations::with_roster(&s.config, ambiguous_roster);
+        });
+        settle(&mut rt);
+
+        let (needs_ambig, waiting_ambig, _) = section_texts(&rt);
+        assert_eq!(task_counts(&rt.state, TODAY), (0, 0));
+        assert!(!needs_ambig.iter().any(|t| t == "Alias late task"));
+        assert!(waiting_ambig.iter().any(|t| t == "Alias late task"));
         isolated_process::acknowledge_pass();
     }
 
