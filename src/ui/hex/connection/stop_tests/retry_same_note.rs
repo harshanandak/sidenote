@@ -154,7 +154,10 @@ fn late_reply_of_first_start_ignored() {
         first_sequence,
         StartOutcome::Failed {
             kind: StartFailure::Busy,
-            error: "stale failure".into(),
+            error: HexError::Failed {
+                code: None,
+                stderr_summary: "stale failure",
+            },
         },
     ));
 
