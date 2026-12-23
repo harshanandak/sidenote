@@ -39,9 +39,22 @@ pub(super) fn pending<'a>(s: &'a State, meeting_id: &str) -> Vec<&'a PendingProp
         .collect()
 }
 
+/// Confirming keeps the saved wording, so a row that reads differently needs the full view.
+fn confirms_unseen_wording(s: &State, pp: &PendingProposal) -> bool {
+    pp.proposal.op == ProposalOp::Confirm
+        && s.memory
+            .records
+            .iter()
+            .find(|record| Some(&record.id) == pp.proposal.target_id.as_ref())
+            .is_none_or(|record| {
+                record.text.as_deref().map(str::trim) != Some(pp.proposal.text.trim())
+            })
+}
+
 pub(super) fn needs_memory_review(s: &State, pp: &PendingProposal) -> bool {
     !s.memory.migrated
         || matches!(pp.proposal.op, ProposalOp::Supersede | ProposalOp::Retire)
+        || confirms_unseen_wording(s, pp)
         || (pp.can_rewrite() && pp.comment.is_some())
 }
 
@@ -78,9 +91,6 @@ fn next_focus_key(
     if panel && has_more {
         return MORE_KEY.to_owned();
     }
-    if panel {
-        return "meeting-side-panel-toggle".to_owned();
-    }
     "meeting-view".to_owned()
 }
 
@@ -92,6 +102,7 @@ fn open_proposal_in_memory(s: &mut State, pp: &PendingProposal) {
     s.memory.kind = None;
     s.memory.project = None;
     s.memory.meeting = None;
+    s.memory.person = None;
     s.memory.search = TextEdit::default();
     s.open_record(&id);
 }
@@ -110,6 +121,7 @@ fn open_memory_to_close(s: &mut State, meeting_id: &str) {
     s.memory.kind = None;
     s.memory.project = None;
     s.memory.meeting = None;
+    s.memory.person = None;
     s.memory.search = TextEdit::default();
 }
 
@@ -119,13 +131,25 @@ fn decide(s: &mut State, tx: &mut Tx, pp: &PendingProposal, accept: bool, next_f
         return;
     }
     let id = pp.proposal.id.clone();
+    let earlier = s.memory.notice.take();
     if accept {
         s.proposal_accept(pp, AcceptChoice::Shown);
     } else {
         s.proposal_reject(&id);
     }
     let blocked = s.memory.bulk_busy || s.memory.comment_for.is_some();
-    if !s.memory.errors.contains_key(&id) && !blocked {
+    let saved = !s.memory.errors.contains_key(&id) && !blocked;
+    if s.memory.notice.is_some() {
+        s.notice.clone_from(&s.memory.notice);
+        s.meeting_ui.memory_warning.clone_from(&s.memory.notice);
+    } else {
+        s.memory.notice = earlier;
+        if saved && let Some(warning) = s.meeting_ui.memory_warning.take() {
+            s.notice.take_if(|notice| *notice == warning);
+            s.memory.notice.take_if(|notice| *notice == warning);
+        }
+    }
+    if saved {
         tx.focus(next_focus, true);
     }
 }
@@ -330,6 +354,24 @@ mod tests {
             comment: None,
             revision: None,
         }
+    }
+
+    fn saved_record(id: &str, text: &str) -> MemoryRecord {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "type": "decision",
+            "text": text,
+            "project": null,
+            "sources": [],
+            "first_seen": null,
+            "last_confirmed": null,
+            "status": "active",
+            "basis": "owner_confirmed",
+            "supersedes": null,
+            "updated_at": "2026-12-01T00:00:00Z",
+            "source_fingerprint": "test"
+        }))
+        .unwrap()
     }
 
     fn write_fixture_meeting(root: &Path, id: &str, with_task: bool) {
@@ -549,6 +591,18 @@ mod tests {
     }
 
     #[test]
+    fn focus_leaves_the_panel_when_its_last_proposal_goes() {
+        let only = ["p1".to_owned()];
+        for accept in [true, false] {
+            assert_eq!(
+                next_focus_key(&only, 0, accept, true, false),
+                "meeting-view"
+            );
+            assert_eq!(next_focus_key(&only, 0, accept, true, true), MORE_KEY);
+        }
+    }
+
+    #[test]
     fn accept_and_dismiss_store_through_memory_and_move_focus() {
         let root = tempfile::tempdir().unwrap();
         write_fixture_meeting(root.path(), "1760000000000-1", false);
@@ -706,10 +760,149 @@ mod tests {
             false,
             saved.proposals,
         );
+        rt.update(|s, _| {
+            s.memory.records = vec![saved_record("missing-record", "Confirm deleted fact")];
+        });
         press_key(&mut rt, "meeting-to-close-accept-s1");
         assert!(rt.state.memory.errors.contains_key("s1"));
         assert_eq!(count_key(&rt, "meeting-to-close-row-s1"), 1);
         assert_eq!(count_key(&rt, "meeting-to-close-error-s1"), 1);
+    }
+
+    #[test]
+    fn confirming_different_wording_opens_memory_without_writing() {
+        let root = tempfile::tempdir().unwrap();
+        write_fixture_meeting(root.path(), "1760000000000-1", false);
+        let mut same = sample_proposal(
+            "same",
+            "1760000000000-1",
+            "Pilot ends in March",
+            ProposalOp::Confirm,
+        );
+        same.proposal.target_id = Some("saved-record".into());
+        let mut other = same.clone();
+        other.proposal.id = "other".into();
+        other.proposal.text = "Pilot ends in April".into();
+        let (store, mut file) = write_memory_file(root.path(), vec![same, other]);
+        file.records = vec![saved_record("saved-record", "Pilot ends in March")];
+        std::fs::write(
+            root.path().join("memory/records.json"),
+            serde_json::to_vec(&file).unwrap(),
+        )
+        .unwrap();
+
+        let mut rt = open_meeting_rt(
+            root.path(),
+            "1760000000000-1",
+            (1280.0, 820.0),
+            false,
+            file.proposals.clone(),
+        );
+        rt.update(|s, _| s.memory.records.clear());
+        assert!(needs_memory_review(&rt.state, &file.proposals[0]));
+        rt.update(|s, _| s.memory.records = file.records.clone());
+        assert!(!needs_memory_review(&rt.state, &file.proposals[0]));
+        assert!(needs_memory_review(&rt.state, &file.proposals[1]));
+        rt.settle_all();
+        rt.frame(0.0);
+        press_key(&mut rt, "meeting-to-close-accept-other");
+        assert!(rt.state.on_memory());
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("other"));
+        assert!(
+            store
+                .load()
+                .unwrap()
+                .proposals
+                .iter()
+                .all(|pp| pp.status == ProposalStatus::Pending)
+        );
+    }
+
+    #[test]
+    fn a_failed_memory_export_shows_on_the_meeting_page_until_one_works() {
+        let root = tempfile::tempdir().unwrap();
+        write_fixture_meeting(root.path(), "1760000000000-1", false);
+        let (store, saved) = write_memory_file(
+            root.path(),
+            vec![
+                sample_proposal(
+                    "p1",
+                    "1760000000000-1",
+                    "Pilot starts in May",
+                    ProposalOp::Add,
+                ),
+                sample_proposal(
+                    "p2",
+                    "1760000000000-1",
+                    "Vendor demo is on Friday",
+                    ProposalOp::Add,
+                ),
+            ],
+        );
+        let mut rt = open_meeting_rt(
+            root.path(),
+            "1760000000000-1",
+            (1280.0, 820.0),
+            false,
+            saved.proposals,
+        );
+        let export = root.path().join("local/memory/company.md");
+        let _ = std::fs::remove_file(&export);
+        std::fs::create_dir_all(&export).unwrap();
+        press_key(&mut rt, "meeting-to-close-accept-p1");
+        assert_eq!(
+            store.load().unwrap().proposals[0].status,
+            ProposalStatus::Accepted
+        );
+        assert!(
+            rt.state
+                .notice
+                .as_deref()
+                .is_some_and(|note| note.contains("export failed")),
+            "{:?}",
+            rt.state.notice
+        );
+        assert_eq!(count_key(&rt, "meeting-reading-notice"), 1);
+
+        settle_workers(&mut rt);
+        rt.update(|s, _| s.memory.notice = None);
+        std::fs::remove_dir(&export).unwrap();
+        press_key(&mut rt, "meeting-to-close-accept-p2");
+        assert_eq!(
+            store.load().unwrap().proposals[1].status,
+            ProposalStatus::Accepted
+        );
+        assert!(export.is_file());
+        assert_eq!(rt.state.notice, None);
+        assert_eq!(rt.state.memory.notice, None);
+        assert_eq!(count_key(&rt, "meeting-reading-notice"), 0);
+    }
+
+    #[test]
+    fn memory_routes_clear_a_leftover_person_filter() {
+        let root = tempfile::tempdir().unwrap();
+        write_fixture_meeting(root.path(), "1760000000000-1", false);
+        let conflict = sample_proposal(
+            "c1",
+            "1760000000000-1",
+            "New pilot end date",
+            ProposalOp::Supersede,
+        );
+        let mut rt = open_meeting_rt(
+            root.path(),
+            "1760000000000-1",
+            (1280.0, 820.0),
+            false,
+            vec![conflict.clone()],
+        );
+        rt.update(|s, _| {
+            s.memory.person = Some("Someone else".into());
+            open_proposal_in_memory(s, &conflict);
+            assert!(s.memory.person.is_none());
+            s.memory.person = Some("Someone else".into());
+            open_memory_to_close(s, "1760000000000-1");
+            assert!(s.memory.person.is_none());
+        });
     }
 
     #[test]
