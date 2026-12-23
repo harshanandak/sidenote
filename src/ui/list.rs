@@ -3759,6 +3759,52 @@ mod tests {
     }
 
     #[test]
+    fn a_notebook_opened_from_notes_can_open_and_add_captures() {
+        crate::test_paths::isolate();
+        let temp = tempfile::tempdir().unwrap();
+        let mut state = mixed_state();
+        state.store = core::StateStore::new(temp.path().to_path_buf());
+        let row = state
+            .note_catalog
+            .rows
+            .iter()
+            .find(|r| r.id.starts_with("notebook:"))
+            .unwrap();
+        let row_key = format!("note-{}", row.id);
+        let listed = state
+            .note_catalog_sources
+            .notebook(row.id.strip_prefix("notebook:").unwrap())
+            .unwrap()
+            .clone();
+        let mut edited = listed.clone();
+        edited.title = "Gamma edited".into();
+        core::annotations::notebook::save(temp.path(), &edited).unwrap();
+        let captures = ["cap-0", "cap-1"].map(|id| synthetic_capture(id, id, 0, 1));
+        state
+            .note_catalog_sources
+            .seed(captures.to_vec(), vec![listed]);
+        let mut rt = render_home(state, 390.0);
+        settle(&mut rt);
+        tap(&mut rt, &row_key);
+        settle(&mut rt);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("Gamma edited"))
+        );
+        tap(&mut rt, "notebook-add-captures");
+        settle(&mut rt);
+        assert!(rt.find("notebook-add-0").is_none());
+        assert!(rt.find("notebook-add-1").is_some());
+        tap(&mut rt, "notebook-open-0");
+        settle(&mut rt);
+        assert_eq!(
+            rt.state.annotations.selected_capture(),
+            Some(std::path::Path::new("synthetic/cap-0.scrawl"))
+        );
+    }
+
+    #[test]
     fn mixed_list_filters_tabs_search_and_project() {
         crate::test_paths::isolate();
         let mut state = mixed_state();

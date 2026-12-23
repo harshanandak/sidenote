@@ -1545,39 +1545,6 @@ impl State {
         self.return_to_list(tx, Self::go_meetings);
     }
 
-    fn open_annotation_catalog_row(&mut self, catalog_id: &str) {
-        if !self.config.features.annotations {
-            return;
-        }
-        match core::note_catalog::parse(catalog_id) {
-            Some(
-                core::note_catalog::NoteRef::Capture(_)
-                | core::note_catalog::NoteRef::CapturePath(_),
-            ) => {
-                let Some(capture) = self.note_catalog_sources.capture(catalog_id).cloned() else {
-                    return;
-                };
-                self.go_home();
-                self.annotations.open = true;
-                self.annotations.leave_notebook();
-                let index = self.annotations.include_capture(capture);
-                self.select_annotation(index);
-                self.nav_done();
-            }
-            Some(core::note_catalog::NoteRef::Notebook(raw_id)) => {
-                let Some(book) = self.note_catalog_sources.notebook(raw_id).cloned() else {
-                    return;
-                };
-                self.go_home();
-                self.annotations.open = true;
-                self.annotations.include_notebook(book);
-                self.open_notebook(raw_id);
-                self.nav_done();
-            }
-            _ => {}
-        }
-    }
-
     fn notes_row_position(&self, id: &str) -> Option<usize> {
         self.groups
             .iter()

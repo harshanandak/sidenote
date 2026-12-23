@@ -96,32 +96,11 @@ impl Annotations {
         self.busy
     }
 
-    pub(super) fn include_capture(&mut self, capture: Capture) -> usize {
-        if let Some(at) = self
-            .captures
-            .iter()
-            .position(|c| c.folder == capture.folder)
-        {
-            self.captures[at] = capture;
-            return at;
-        }
-        self.captures.push(capture);
-        self.captures.len() - 1
-    }
-
-    pub(super) fn leave_notebook(&mut self) {
+    fn leave_notebook(&mut self) {
         self.notebooks.selected = None;
         self.notebooks.shared = None;
         self.notebooks.picker = None;
         self.notebooks.pending = None;
-    }
-
-    pub(super) fn include_notebook(&mut self, book: annotations::notebook::Notebook) {
-        let books = &mut self.notebooks.books;
-        match books.iter_mut().find(|b| b.id == book.id) {
-            Some(old) => *old = book,
-            None => books.insert(0, book),
-        }
     }
 
     #[cfg(test)]
@@ -325,6 +304,56 @@ impl State {
             super::response_time::ready(std::mem::take(&mut self.annotations.response_time));
         }
     }
+    pub(super) fn open_annotation_catalog_row(&mut self, catalog_id: &str) {
+        use sidenote::core::note_catalog::{NoteRef, parse};
+        if !self.config.features.annotations {
+            return;
+        }
+        match parse(catalog_id) {
+            Some(NoteRef::Capture(_) | NoteRef::CapturePath(_)) => {
+                let Some(folder) = self
+                    .note_catalog_sources
+                    .capture(catalog_id)
+                    .map(|c| c.folder.clone())
+                else {
+                    return;
+                };
+                self.enter_annotations_from_notes();
+                if let Some(index) = self
+                    .annotations
+                    .captures
+                    .iter()
+                    .position(|c| c.folder == folder)
+                {
+                    self.select_annotation(index);
+                }
+            }
+            Some(NoteRef::Notebook(id)) => {
+                let Some(book) = self.note_catalog_sources.notebook(id).cloned() else {
+                    return;
+                };
+                self.enter_annotations_from_notes();
+                let notebooks = &mut self.annotations.notebooks;
+                if notebooks.error.is_some() && !notebooks.books.iter().any(|b| b.id == id) {
+                    notebooks.books.insert(0, book);
+                }
+                self.open_notebook(id);
+            }
+            _ => return,
+        }
+        self.nav_done();
+    }
+
+    fn enter_annotations_from_notes(&mut self) {
+        self.go_home();
+        self.annotations.open = true;
+        self.annotations.leave_notebook();
+        self.annotations.captures = self.note_catalog_sources.captures().to_vec();
+        self.load_notebooks();
+        self.load_annotation_options();
+        self.refresh_annotation_thumbnails();
+    }
+
     pub fn refresh_annotations(&mut self) {
         if !self.config.features.annotations
             || self.annotations.loading

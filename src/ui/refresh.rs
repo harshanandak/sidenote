@@ -466,6 +466,10 @@ impl RetainedNoteSources {
         .flatten()
     }
 
+    pub(super) fn captures(&self) -> &[core::annotations::Capture] {
+        &self.captures
+    }
+
     pub(super) fn notebook(&self, raw_id: &str) -> Option<&core::annotations::notebook::Notebook> {
         self.notebooks.iter().find(|b| b.id == raw_id)
     }
