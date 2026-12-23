@@ -205,6 +205,21 @@ pub(crate) fn os_code(error: &io::Error) -> Option<i32> {
 }
 
 #[derive(Debug)]
+struct LinkedPath;
+impl std::fmt::Display for LinkedPath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Linked state paths are not supported")
+    }
+}
+impl std::error::Error for LinkedPath {}
+pub(crate) fn linked_path() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, LinkedPath)
+}
+pub(crate) fn is_linked_path(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|e| e.is::<LinkedPath>())
+}
+
+#[derive(Debug)]
 pub(crate) struct UserMessage(pub String);
 impl std::fmt::Display for UserMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -661,7 +676,7 @@ pub(super) fn reject_reparse(path: &Path) -> io::Result<()> {
         }
         match fs::symlink_metadata(part) {
             Ok(meta) if crate::platform::linked(&meta) => {
-                return Err(invalid("Linked state paths are not supported"));
+                return Err(linked_path());
             }
             Ok(_) => super::file_reads::mark_reparse_ok(part),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}

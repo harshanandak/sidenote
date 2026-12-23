@@ -3,7 +3,9 @@ use chrono::{DateTime, Local, TimeDelta, Utc};
 use rune::{El, ScrollSpec, Tx, col, row};
 use sidenote::core::{
     self, Meeting,
-    meeting_delete::{DeleteError, DeleteStage, Eligibility, Phase, Receipt, Storage, busy},
+    meeting_delete::{
+        DeleteError, DeleteStage, Eligibility, Phase, Receipt, Storage, busy, is_linked_path,
+    },
     meeting_parts,
 };
 use std::{borrow::Cow, cmp::Reverse, io, path::Path, time::Duration};
@@ -202,6 +204,9 @@ fn reason_for(error: DeleteError, cause: Option<&'static str>) -> Cow<'static, s
         }
         DeleteError::Failed(failure) => match failure.source.kind() {
             _ if busy(&failure.source) => "A meeting file is in use. Wait for it to close, then try again.",
+            _ if is_linked_path(&failure.source) => {
+                "This meeting folder is a link to another place, so Sidenote did not delete it. Nothing was removed."
+            }
             io::ErrorKind::NotFound => "A required meeting file is missing. Refresh Notes and try again.",
             io::ErrorKind::InvalidData | io::ErrorKind::InvalidInput | io::ErrorKind::UnexpectedEof => {
                 "Sidenote could not verify this meeting's files. Nothing was deleted."
@@ -1137,6 +1142,70 @@ mod tests {
                 reply(command, body);
             }
         })
+    }
+
+    #[cfg(windows)]
+    fn link_folder(link: &Path, target: &Path) {
+        // A junction needs no privilege, unlike a Windows symlink, and is the case std misses.
+        let status = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "could not create the test junction");
+    }
+
+    #[cfg(unix)]
+    fn link_folder(link: &Path, target: &Path) {
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    #[test]
+    fn linked_meeting_folder_reports_link_message_and_removes_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("state");
+        let meetings = root.path().join("meetings");
+        let target = root.path().join("target");
+        fs::create_dir_all(&state).unwrap();
+        fs::create_dir_all(&meetings).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        let id = "100-1";
+        let target_manifest = target.join("manifest.json");
+        fs::write(&target_manifest, b"{}").unwrap();
+        let link = meetings.join(id);
+        link_folder(&link, &target);
+
+        let store = Storage::new(&meetings, &state).unwrap();
+        let error = store
+            .delete(id, TITLE.into(), 0, |_| Ok(Eligibility::Ready), |_| Ok(()))
+            .unwrap_err();
+        assert!(
+            matches!(&error, DeleteError::Failed(failure) if is_linked_path(&failure.source)),
+            "expected typed linked-path failure, got {error:?}"
+        );
+        let message = reason(error);
+        assert_eq!(
+            message,
+            "This meeting folder is a link to another place, so Sidenote did not delete it. Nothing was removed."
+        );
+        assert!(
+            !message.contains(&root.path().to_string_lossy().into_owned()),
+            "visible message must not leak private paths: {message}"
+        );
+        assert!(fs::symlink_metadata(&link).is_ok(), "link was removed");
+        assert!(target.is_dir(), "target folder was removed");
+        assert!(target_manifest.is_file(), "target manifest was removed");
+        assert!(store.transactions().unwrap().is_empty());
+
+        let denied = DeleteError::Failed(
+            DeleteStage::PhysicalManifest.error(io::ErrorKind::PermissionDenied.into()),
+        );
+        assert_eq!(
+            reason(denied),
+            "Sidenote could not access the meeting's files. Check folder permissions and try again."
+        );
     }
 
     #[test]
