@@ -2011,10 +2011,19 @@ mod tests {
     fn conflicting_saved_sides_stay_undecided_even_with_matching_team_domain() {
         let mut input = meetings();
         input[0] = meeting_with_people(&input[0], "conflict-domain", &["Avery Reed"]);
-        let evidence = Affiliations::with_roster(
-            &Config::default(),
-            "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R / A. Reed |",
-        );
+        let evidence = Affiliations::identity(&Config::default());
+        let team = |id: &str| Team {
+            id: id.into(),
+            name: id.into(),
+            members: vec!["Avery Reed".into()],
+            aliases: BTreeMap::from([
+                ("Avery R".into(), "Avery Reed".into()),
+                ("A. Reed".into(), "Avery Reed".into()),
+            ]),
+        };
+        let teams = Teams {
+            teams: vec![team("design"), team("research")],
+        };
         let mut prefs = UiPrefs {
             people_existing_meetings: Some(BTreeSet::new()),
             people_since_ms: Some(0),
@@ -2026,7 +2035,7 @@ mod tests {
 
         let people = roster_with_domains(
             &input,
-            &Teams::default(),
+            &teams,
             &[],
             &prefs,
             &evidence,
