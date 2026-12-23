@@ -63,7 +63,7 @@ pub(super) struct Picker {
 }
 
 #[derive(Default)]
-pub(super) struct Ui {
+pub(in crate::ui) struct Ui {
     pub(super) picker: Option<Picker>,
     pub(in crate::ui) undo: Option<Undo>,
     pending_toast: Option<(String, Undo)>,
@@ -95,7 +95,7 @@ fn build_entries(s: &State, current_note: Option<&str>) -> Vec<Entry> {
     let mut seen = HashSet::new();
     let mut entries = Vec::new();
     for m in &s.meetings {
-        if m.device.is_some() || deleting.as_deref() == Some(m.id.as_str()) {
+        if m.device.is_some() || deleting == Some(m.id.as_str()) {
             continue;
         }
         let note_id = note_catalog::meeting_id(&m.id);
