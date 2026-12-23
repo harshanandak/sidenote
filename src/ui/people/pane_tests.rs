@@ -940,6 +940,14 @@ fn person_pane_confirm_box_shows_reason_and_is_absent_for_certain_people() {
         );
     }
 
+    rt.update(|s, _| s.config.ask_when_unsure = false);
+    settle(&mut rt);
+    assert!(rt.find("people-pane-confirm-box").is_none());
+    assert!(rt.find("person-side-jamie").is_some());
+    assert!(rt.state.people.prefs.people_sides.is_empty());
+
+    rt.update(|s, _| s.config.ask_when_unsure = true);
+    settle(&mut rt);
     open_person(&mut rt, "tamsin vale");
     assert!(rt.find("people-pane-confirm-box").is_none());
     assert!(rt.find("person-side-tamsin vale").is_some());
