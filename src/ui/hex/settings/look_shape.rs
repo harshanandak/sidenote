@@ -2,6 +2,7 @@ use super::{El, Kit, Palette, State, appearance, col, roles, row};
 use crate::ui::cards::panel;
 use crate::ui::icons;
 use crate::ui::kit::{
+    segmented::{SegmentedVariant, segment, segment_label, segmented_track},
     switch::switch,
     tokens::{Elevation, Space},
 };
@@ -194,7 +195,8 @@ fn setting_row(
     r
 }
 
-fn choice_buttons<T: Copy + Eq + 'static>(
+/// One choice from a short list, with the current one marked.
+pub(super) fn choice_buttons<T: Copy + Eq + 'static>(
     group_key: &'static str,
     group_label: &'static str,
     options: &[(T, &'static str, &'static str)],
@@ -202,21 +204,31 @@ fn choice_buttons<T: Copy + Eq + 'static>(
     p: Palette,
     on_pick: fn(&mut State, T),
 ) -> El {
-    row()
+    let variant = SegmentedVariant::Regular;
+    let segments = options
+        .iter()
+        .enumerate()
+        .map(|(index, &(value, key, label))| {
+            let selected = current == value;
+            segment(
+                group_key,
+                segment_label(label, selected, variant, p),
+                None,
+                selected,
+                variant,
+                p,
+            )
+            .key(key)
+            .label(label)
+            .position_in_set(index + 1, options.len())
+            .focus_selected(selected)
+            .focus_ring(2.0, 1.0, p.accent)
+            .hover(p.button_hover)
+            .on_press(move |s: &mut State| on_pick(s, value))
+        });
+    segmented_track(segments, variant, p)
         .key(group_key)
-        .role("radiogroup")
         .label(group_label)
-        .flex_wrap()
-        .items_center()
-        .gap(Space::X4)
-        .children(options.iter().map(|&(value, key, label)| {
-            let role = if current == value {
-                ButtonRole::Secondary
-            } else {
-                ButtonRole::Ghost
-            };
-            button(label, key, role, p).on_press(move |s: &mut State| on_pick(s, value))
-        }))
 }
 
 fn stepper(
@@ -498,6 +510,33 @@ mod tests {
 
     fn text_system() -> TextSystem {
         TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable"))
+    }
+
+    #[test]
+    fn the_current_choice_is_marked_and_the_mark_moves() {
+        let (_dir, s) = test_state();
+        let mut rt = Runtime::with_text(
+            s,
+            |st: &State, _: &mut Cx<State>| {
+                let p = page_palette(st, false);
+                tab(st, &theme::kit(&p), p, false)
+            },
+            (1280.0, 1200.0),
+            Env::default(),
+            text_system(),
+        );
+        for current in [AppFont::Figtree, AppFont::Inter] {
+            rt.update(|s, _| pick_app_font(s, current));
+            rt.frame(0.0);
+            for (font, key, _) in APP_FONTS {
+                let item = rt
+                    .elements()
+                    .into_iter()
+                    .find(|e| e.key.as_deref() == Some(key))
+                    .expect(key);
+                assert_eq!(item.item_selected, font == current, "{key}");
+            }
+        }
     }
 
     #[test]

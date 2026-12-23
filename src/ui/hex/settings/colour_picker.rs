@@ -194,9 +194,20 @@ fn set_preview_hsv(s: &mut State, hsv: [f32; 3]) {
 fn save_hsv(s: &mut State, dark: bool, token: ColourToken, hsv: [f32; 3]) {
     set_preview_hsv(s, hsv);
     let rgb = hsv_to_rgb(hsv);
-    if rgb != appearance::current_token_rgb(s, dark, token) {
-        appearance::set_token_colour(s, dark, token, rgb);
+    if rgb != appearance::current_token_rgb(s, dark, token)
+        && !appearance::set_token_colour(s, dark, token, rgb)
+    {
+        show_saved_colour(s, dark, token, hsv);
     }
+}
+
+/// Puts the saved colour back in the picker, keeping the hue of `hsv` when that colour has none.
+fn show_saved_colour(s: &mut State, dark: bool, token: ColourToken, hsv: [f32; 3]) {
+    let saved = appearance::current_token_rgb(s, dark, token);
+    let ui = &mut s.hex.shell.appearance;
+    ui.picker_hsv = Some(sync_hsv(Some(hsv), saved));
+    ui.token_input = TextEdit::new(&format_hex_accent(saved));
+    ui.token_error = false;
 }
 
 fn handle_sv_drag(s: &mut State, dark: bool, token: ColourToken, d: &Drag) {
@@ -222,6 +233,8 @@ fn handle_hue_drag(s: &mut State, dark: bool, token: ColourToken, d: &Drag) {
     finish_or_preview_drag(s, dark, token, base, next, d);
 }
 
+/// A drag whose origin is gone was ended by a mode switch, a new token or an undo, so the rest
+/// of it changes nothing.
 fn finish_or_preview_drag(
     s: &mut State,
     dark: bool,
@@ -236,21 +249,19 @@ fn finish_or_preview_drag(
             set_preview_hsv(s, next);
         }
         Phase::Move => {
-            set_preview_hsv(s, next);
+            if s.hex.shell.appearance.picker_drag_origin.is_some() {
+                set_preview_hsv(s, next);
+            }
         }
         Phase::Up => {
-            let origin = s.hex.shell.appearance.picker_drag_origin.take();
-            if d.cancelled() {
-                let saved = appearance::current_token_rgb(s, dark, token);
-                let restored = origin.unwrap_or_else(|| rgb_to_hsv(saved, base[0]));
-                let hex = format_hex_accent(saved);
-                let ui = &mut s.hex.shell.appearance;
-                ui.picker_hsv = Some(restored);
-                ui.token_input = TextEdit::new(&hex);
-                ui.token_error = false;
+            let Some(origin) = s.hex.shell.appearance.picker_drag_origin.take() else {
                 return;
+            };
+            if d.cancelled() {
+                show_saved_colour(s, dark, token, origin);
+            } else {
+                save_hsv(s, dark, token, next);
             }
-            save_hsv(s, dark, token, next);
         }
     }
 }
@@ -529,6 +540,51 @@ mod tests {
         rt.pointer_move(hue[0] + hue[2] * 0.9, hue[1] + hue[3] * 0.5);
         rt.frame(0.0);
         rt.cancel_pointer();
+        rt.frame(0.0);
+        assert_eq!(
+            appearance::current_token_rgb(&rt.state, false, token),
+            initial
+        );
+        assert!(!appearance::undo(&mut rt.state));
+    }
+
+    #[test]
+    fn a_failed_save_puts_the_saved_colour_back_in_the_picker() {
+        let (dir, mut s) = test_state();
+        let token = ColourToken::Accent;
+        let saved = appearance::current_token_rgb(&s, false, token);
+        let lock = dir.path().join("local").join("ui.lock");
+        let _ = std::fs::remove_file(&lock);
+        std::fs::create_dir_all(&lock).unwrap();
+        save_hsv(&mut s, false, token, [300.0, 1.0, 1.0]);
+        assert_eq!(appearance::current_token_rgb(&s, false, token), saved);
+        let ui = &s.hex.shell.appearance;
+        assert_eq!(ui.token_input.text, format_hex_accent(saved));
+        assert_eq!(hsv_to_rgb(ui.picker_hsv.unwrap()), saved);
+    }
+
+    #[test]
+    fn releasing_a_drag_that_was_already_ended_saves_nothing() {
+        let (_dir, s) = test_state();
+        let token = ColourToken::Accent;
+        let initial = appearance::current_token_rgb(&s, false, token);
+        let mut rt = rune::Runtime::new(s, picker_view, (320.0, 220.0), rune::Env::default());
+        rt.frame(0.0);
+        let sv = rt
+            .elements()
+            .into_iter()
+            .find(|item| item.key.as_deref() == Some("colour-picker-sv"))
+            .unwrap()
+            .rect;
+        rt.pointer_move(sv[0] + sv[2] * 0.2, sv[1] + sv[3] * 0.2);
+        rt.pointer_down(sv[0] + sv[2] * 0.2, sv[1] + sv[3] * 0.2);
+        rt.frame(0.0);
+        rt.update(|s, _| {
+            assert!(s.hex.shell.appearance.picker_drag_origin.take().is_some());
+        });
+        rt.frame(0.0);
+        rt.pointer_move(sv[0] + sv[2] * 0.8, sv[1] + sv[3] * 0.3);
+        rt.pointer_up(sv[0] + sv[2] * 0.8, sv[1] + sv[3] * 0.3);
         rt.frame(0.0);
         assert_eq!(
             appearance::current_token_rgb(&rt.state, false, token),

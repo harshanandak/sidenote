@@ -111,27 +111,17 @@ pub(super) fn tab(s: &State, k: &Kit, p: Palette, system_dark: bool) -> El {
     } else {
         "Built-in theme. First change makes My theme.".into()
     };
-    let mode_switch = row()
-        .key("colour-mode-toggle")
-        .role("radiogroup")
-        .label("Editing light or dark colours")
-        .items_center()
-        .gap(Space::X4)
-        .children(
-            [
-                (false, "Light", "colour-mode-light"),
-                (true, "Dark", "colour-mode-dark"),
-            ]
-            .into_iter()
-            .map(|(is_dark, label, key)| {
-                let role = if dark == is_dark {
-                    ButtonRole::Secondary
-                } else {
-                    ButtonRole::Ghost
-                };
-                button(label, key, role, p).on_press(move |s: &mut State| select_mode(s, is_dark))
-            }),
-        );
+    let mode_switch = super::look_shape::choice_buttons(
+        "colour-mode-toggle",
+        "Editing light or dark colours",
+        &[
+            (false, "colour-mode-light", "Light"),
+            (true, "colour-mode-dark", "Dark"),
+        ],
+        dark,
+        p,
+        select_mode,
+    );
     let header = row()
         .key("colours-header")
         .w_full()
@@ -397,10 +387,11 @@ fn picker_panel(
     let base_hex = format_hex_accent(base_rgb_for(s, dark, token));
     let contrast_bg = contrast_bg_token(token)
         .map(|bg_token| accent_color(appearance::current_token_rgb(s, dark, bg_token)));
-    let ratio = contrast_bg.map(|bg| text_contrast_ratio(rgb, bg));
+    let ratio = contrast_bg.map(|bg| text_contrast_ratio(display_rgb, bg));
     let low_contrast = ratio.is_some_and(|r| r < MIN_READABLE_ACCENT_CONTRAST);
     let suggestion = if low_contrast {
-        contrast_bg.and_then(|bg| nearest_readable_rgb(rgb, bg, MIN_READABLE_ACCENT_CONTRAST))
+        contrast_bg
+            .and_then(|bg| nearest_readable_rgb(display_rgb, bg, MIN_READABLE_ACCENT_CONTRAST))
     } else {
         None
     };
@@ -865,6 +856,19 @@ mod tests {
                 .any(|item| item.key.as_deref() == Some("colour-picker-contrast-ok"));
             assert_ne!(has_warn, has_ok);
         }
+        picker_rt.update(|state, _| {
+            let ui = &mut state.hex.shell.appearance;
+            ui.picker_drag_origin = Some(colour_picker::rgb_to_hsv([31, 33, 24], 0.0));
+            ui.picker_hsv = Some(colour_picker::rgb_to_hsv([245, 245, 235], 0.0));
+        });
+        picker_rt.frame(0.0);
+        assert!(
+            picker_rt
+                .elements()
+                .iter()
+                .any(|item| item.key.as_deref() == Some("colour-picker-contrast-warning")),
+            "the contrast line describes the saved colour, not the one being dragged"
+        );
     }
 
     #[test]
