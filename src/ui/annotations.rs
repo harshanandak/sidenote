@@ -3851,6 +3851,7 @@ mod tests {
             scan: Scan {
                 captures: captures.clone(),
                 errors: Vec::new(),
+                ..Scan::default()
             },
             roots: None,
             shortcut: None,
