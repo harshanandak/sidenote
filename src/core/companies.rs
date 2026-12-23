@@ -169,7 +169,7 @@ struct Wire {
     merges: BTreeMap<String, String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(from = "Wire", into = "Wire")]
 pub struct Companies {
     pub catalog: Catalog,
@@ -179,7 +179,32 @@ pub struct Companies {
     merges: BTreeMap<String, String>,
     base: Catalog,
     pub degraded: bool,
+    pub read_seq: u64,
 }
+
+impl PartialEq for Companies {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            catalog,
+            undo,
+            links,
+            companies,
+            merges,
+            base,
+            degraded,
+            read_seq: _,
+        } = self;
+        *catalog == other.catalog
+            && *undo == other.undo
+            && *links == other.links
+            && *companies == other.companies
+            && *merges == other.merges
+            && *base == other.base
+            && *degraded == other.degraded
+    }
+}
+
+impl Eq for Companies {}
 
 impl From<Wire> for Companies {
     fn from(wire: Wire) -> Self {
@@ -191,6 +216,7 @@ impl From<Wire> for Companies {
             merges: wire.merges,
             base: Catalog::default(),
             degraded: false,
+            read_seq: 0,
         };
         data.overlay_entries();
         data.resolve_merged_links();
@@ -303,8 +329,10 @@ impl Companies {
         }
     }
     pub fn load(root: &Path) -> io::Result<Self> {
+        let read_seq = super::orgs::next_read_seq();
         let (mut data, degraded) = sync_state::load_report::<Self>(root, STORE)?;
         data.degraded = degraded;
+        data.read_seq = read_seq;
         Ok(data)
     }
     pub fn find(&self, name: &str) -> Option<&Company> {
@@ -567,7 +595,11 @@ impl Companies {
             },
             |_| Ok(()),
         )
-        .map(|saved| Self::from(Wire::from(saved)))
+        .map(|saved| {
+            let mut saved = Self::from(Wire::from(saved));
+            saved.read_seq = super::orgs::next_read_seq();
+            saved
+        })
     }
     fn change(
         root: &Path,
