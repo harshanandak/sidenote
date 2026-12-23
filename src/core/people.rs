@@ -296,6 +296,24 @@ impl Affiliations {
         teams.owner_name_with_fallback(name, |owner| self.kb_owner(owner))
     }
 
+    /// Stable hash of the knowledge-base name map, including unique vs ambiguous entries.
+    pub fn owner_map_hash(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.kb_owners.len().hash(&mut hasher);
+        for (alias, owner) in &self.kb_owners {
+            alias.hash(&mut hasher);
+            match owner {
+                KbOwner::Unique(member) => {
+                    0u8.hash(&mut hasher);
+                    member.hash(&mut hasher);
+                }
+                KbOwner::Ambiguous => 1u8.hash(&mut hasher),
+            }
+        }
+        hasher.finish()
+    }
+
     /// Returns unambiguous aliases (local Teams before knowledge base) for `name`.
     pub fn aliases_for(&self, name: &str, teams: &Teams) -> Vec<String> {
         let id = key(name);
