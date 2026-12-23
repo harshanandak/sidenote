@@ -1476,13 +1476,12 @@ fn frame_image(
     let unavailable = "Frame image unavailable";
     let loading = || {
         let row = loading_state("Loading frame image...", s, p)
-            .role("status")
             .padding(20.0)
             .w(width);
         if style.blocks {
-            row.live_region(rune::LiveRegion::Off)
-        } else {
             row
+        } else {
+            row.role("status")
         }
     };
     if s.annotations.selected.as_ref() != Some(&c.folder) {
@@ -1938,6 +1937,13 @@ fn capture_page(s: &State, c: &Capture, width: f32, p: Palette, layer: &mut Vec<
     body = body.child(steps_view(s, c, width, p, false));
     col().w_full().child(header).child(body)
 }
+fn frame_is_loading(s: &State, index: usize) -> bool {
+    match s.annotations.images.get(index) {
+        None => true,
+        Some(Ok(image)) => image.error().is_none() && image.size().is_none(),
+        Some(Err(_)) => false,
+    }
+}
 fn blocks(s: &State, c: &Capture, width: f32, p: Palette, mut page: El) -> El {
     let side_by_side = width >= BLOCK_SIDE_BY_SIDE_MIN;
     let image_width = width.min(BLOCK_IMAGE_WIDTH);
@@ -1945,11 +1951,7 @@ fn blocks(s: &State, c: &Capture, width: f32, p: Palette, mut page: El) -> El {
         .keyframes
         .iter()
         .enumerate()
-        .any(|(index, _)| match s.annotations.images.get(index) {
-            None => true,
-            Some(Ok(image)) => image.error().is_none() && image.size().is_none(),
-            Some(Err(_)) => false,
-        })
+        .any(|(index, _)| frame_is_loading(s, index))
     {
         page = page.child(
             el().key("annotation-frames-loading")
@@ -1965,8 +1967,14 @@ fn blocks(s: &State, c: &Capture, width: f32, p: Palette, mut page: El) -> El {
         .min(c.data.keyframes.len().saturating_sub(1));
     for (index, frame) in c.data.keyframes.iter().enumerate() {
         let selected = index == selected_step;
+        let muted_loading = frame_is_loading(s, index).then(|| {
+            el().absolute(0.0, 0.0)
+                .role("status")
+                .label("Loading frame image...")
+                .live_region(rune::LiveRegion::Off)
+        });
         let details = step_details(s, c, index, frame, p, false);
-        let visual = pressable(el().child(frame_image(
+        let visual = pressable(frame_image(
             s,
             c,
             index,
@@ -1978,7 +1986,7 @@ fn blocks(s: &State, c: &Capture, width: f32, p: Palette, mut page: El) -> El {
                 blocks: true,
             },
             p,
-        )))
+        ))
         .label(format!("Step {}", index + 1))
         .checked(selected)
         .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
@@ -2001,6 +2009,7 @@ fn blocks(s: &State, c: &Capture, width: f32, p: Palette, mut page: El) -> El {
                 .w_full()
                 .key(format!("annotation-frame-{}", frame.index))
                 .pb(BLOCK_ROW_GAP)
+                .children(muted_loading)
                 .child(body.w_full()),
         );
     }
@@ -3876,8 +3885,19 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         assert!(rt.state.annotations.pending_jump.is_none());
+        let pane_rect = rt.presented("annotations-pane").unwrap().0;
+        let part_rect = rt.presented("annotation-transcript-part-0").unwrap().0;
         let offset = rt.scroll_offset_f64("annotations-pane").unwrap().1;
-        assert!(offset < 120.0, "jumped to {offset}");
+        assert!(
+            (part_rect[1] - (pane_rect[1] + 12.0)).abs() <= 1.0,
+            "part top {} vs pane top {} + 12 (offset {offset})",
+            part_rect[1],
+            pane_rect[1]
+        );
+        assert!(
+            (offset - 320.0).abs() > 1.0,
+            "jump restored remembered offset {offset}"
+        );
 
         rt.update(|s, _| {
             s.annotations.transcript = false;
@@ -3896,8 +3916,20 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         assert!(rt.state.annotations.pending_jump.is_none());
+        let pane_rect = rt.presented("annotations-pane").unwrap().0;
+        let frame_key = format!("annotation-frame-{}", chosen.data.keyframes[0].index);
+        let frame_rect = rt.presented(&frame_key).unwrap().0;
         let offset = rt.scroll_offset_f64("annotations-pane").unwrap().1;
-        assert!(offset < 120.0, "jumped to {offset}");
+        assert!(
+            (frame_rect[1] - (pane_rect[1] + 12.0)).abs() <= 1.0,
+            "frame top {} vs pane top {} + 12 (offset {offset})",
+            frame_rect[1],
+            pane_rect[1]
+        );
+        assert!(
+            (offset - 400.0).abs() > 1.0,
+            "jump restored remembered offset {offset}"
+        );
     }
 
     #[test]
@@ -3974,32 +4006,13 @@ mod tests {
         other.data.id = "other".into();
         other.data.created_at_ms = capture.data.created_at_ms + 60_000;
         let catalog_id = sidenote::core::note_catalog::capture_id(&capture);
-        let other_id = sidenote::core::note_catalog::capture_id(&other);
-        s.note_catalog_sources
-            .seed(vec![other, capture], Vec::new());
+        let captures = vec![other, capture];
+        s.note_catalog =
+            sidenote::core::note_catalog::catalog(&s.meetings, &captures, Ok(Vec::new()));
+        s.note_catalog_sources.seed(captures, Vec::new());
         s.annotations.open = false;
         s.annotations.selected = None;
-        s.groups = vec![super::super::ListGroup {
-            date: None,
-            items: vec![
-                super::super::ListItem {
-                    index: 0,
-                    hit: None,
-                    kind: super::super::ListKind::Annotation {
-                        catalog_id: other_id,
-                        pictures: 0,
-                    },
-                },
-                super::super::ListItem {
-                    index: 0,
-                    hit: None,
-                    kind: super::super::ListKind::Annotation {
-                        catalog_id: catalog_id.clone(),
-                        pictures: 1,
-                    },
-                },
-            ],
-        }];
+        s.refresh_list();
         s.cursor = 1;
         let mut rt = rune::Runtime::with_text(
             s,
@@ -4426,8 +4439,12 @@ mod tests {
         let elements = rt.elements();
         let mut seen = std::collections::HashSet::new();
         for el in &elements {
-            if let Some(key) = el.key.as_deref() {
-                assert!(seen.insert(key.to_owned()), "duplicate element key: {key}");
+            if el.key.is_some() {
+                assert!(
+                    seen.insert(el.path.clone()),
+                    "duplicate element key: {}",
+                    el.path
+                );
             }
         }
         assert!(
