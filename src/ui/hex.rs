@@ -4314,6 +4314,12 @@ pub(super) mod notes_stop_tests {
     }
 
     fn fixture(name: &str) -> Option<State> {
+        let thread = std::thread::current();
+        let test = thread.name().unwrap();
+        let suffix = test
+            .strip_prefix("ui::hex::notes_stop_tests::")
+            .unwrap_or(test);
+        assert_eq!(name, suffix, "isolated notes-stop test name does not match");
         if std::env::var("SIDENOTE_NOTES_STOP_TEST").as_deref() != Ok(name) {
             let parent = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/test-storage");
             fs::create_dir_all(&parent).unwrap();

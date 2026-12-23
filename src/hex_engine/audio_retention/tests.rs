@@ -18,13 +18,11 @@ const READY: &str = "audio-test-ready";
 fn keep_audio_contracts_through_hex_settings_api() {
     if std::env::var_os("SIDENOTE_AUDIO_TEST").is_none() {
         let root = tempfile::tempdir().unwrap();
+        let current = std::thread::current();
+        let test = current.name().unwrap();
         let mut command = std::process::Command::new(std::env::current_exe().unwrap());
         command
-            .args([
-                "--exact",
-                "hex_engine::audio_retention::tests::keep_audio_contracts_through_hex_settings_api",
-                "--nocapture",
-            ])
+            .args(["--exact", test, "--nocapture"])
             .stdout(std::process::Stdio::piped())
             .env("SIDENOTE_AUDIO_TEST", "1")
             .env("SIDENOTE_DATA_DIR", root.path().join("data"));
