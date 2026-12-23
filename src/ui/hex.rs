@@ -1395,7 +1395,7 @@ impl State {
             && self.hex.start_command.is_none()
             && !self.hex_record_busy()
             && self.hex.last_status_request == Some(now)
-            && self.hex_stop_confirmed()
+            && self.interrupted_start_recorder_idle()
         {
             self.parts_recover_interrupted_starts(now);
         }
@@ -1839,6 +1839,15 @@ impl State {
 
     pub(super) fn hex_stop_confirmed(&self) -> bool {
         !self.hex_status_unknown() && matches!(&self.hex.status, Some(Ok(s)) if stop::terminal(s))
+    }
+
+    fn native_start_recovery_idle(&self) -> bool {
+        self.native_positive_idle()
+            || self.hex.native_recorder.is_none() && self.hex.native_live.is_none()
+    }
+
+    pub(super) fn interrupted_start_recorder_idle(&self) -> bool {
+        self.hex_stop_confirmed() || self.hex.stopped() && self.native_start_recovery_idle()
     }
 
     pub fn hex_running(&self) -> bool {

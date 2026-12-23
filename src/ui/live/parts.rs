@@ -956,7 +956,7 @@ impl State {
         let Some((since, meeting, outcome)) = shown else {
             return;
         };
-        let can_retire = self.hex_stop_confirmed()
+        let can_retire = self.interrupted_start_recorder_idle()
             && !self.hex_record_busy()
             && self.start_confirmation_left() == Some(Duration::ZERO);
         let Some(live) = self.live.as_mut().filter(|live| {
