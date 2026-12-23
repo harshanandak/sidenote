@@ -205,7 +205,9 @@ fn paused_recycle_still_checks_recorder_unsaved_notes_and_pending_start() {
         ),
         Err(DeleteError::Refused(Eligibility::Recording))
     ));
-    Meeting::pending(&f.state, 5000).unwrap();
+    let mut session = meeting_parts::read(&f.state, FIRST).unwrap().unwrap();
+    session.pending_start_ms = Some(5000);
+    session.save(&f.state).unwrap();
     assert!(matches!(
         f.recycle(false, idle),
         Err(DeleteError::Refused(Eligibility::Recording))

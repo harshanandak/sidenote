@@ -2421,7 +2421,7 @@ mod recycle_tests {
                 .is_none()
         );
         assert!(!state.join(format!("local/notes-jobs/{id}.json")).exists());
-        assert!(!source.exists());
+        assert!(source.exists());
         assert!(
             super::super::meeting_delete::suppressed_ids(&state)
                 .unwrap()

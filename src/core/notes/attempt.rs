@@ -99,7 +99,15 @@ impl Identity {
     }
 
     pub fn cancelled(&self, root: &Path) -> io::Result<bool> {
-        match store_io::read_bounded(&self.signal(root)?, 1) {
+        let signal = self.signal(root)?;
+        if let Some(parent) = signal.parent() {
+            match fs::symlink_metadata(parent) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+                Err(error) => return Err(error),
+                Ok(_) => {}
+            }
+        }
+        match store_io::read_bounded(&signal, 1) {
             Ok(bytes) if bytes == b"1" => Ok(true),
             Ok(_) => Err(store_io::invalid("Invalid summary cancellation")),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
