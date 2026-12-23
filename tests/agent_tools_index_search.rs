@@ -178,13 +178,18 @@ fn indexed_search_matches_fixed_catalog_expectations() {
     );
 }
 
-#[test]
-fn warm_indexed_search_and_fetch_do_not_load_catalog() {
-    let _tmp = fixture();
-    // The first read migrates the fixture's old-format stores, which makes the index stale once.
+/// Reads twice: the first read migrates the fixture's old-format stores, which makes the index
+/// stale once.
+fn warm_index() {
     for _ in 0..2 {
         agent_tools::call("search", json!({"query":"canary"})).unwrap();
     }
+}
+
+#[test]
+fn warm_indexed_search_and_fetch_do_not_load_catalog() {
+    let _tmp = fixture();
+    warm_index();
     for (tool, args) in [
         ("search", json!({"query":"canary"})),
         ("search", json!({"query":"canary","kinds":["meeting"]})),
