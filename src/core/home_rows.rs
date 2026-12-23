@@ -4,7 +4,10 @@
 //! Home renders these rows and the startup preview stores them; both call
 //! the helpers below, so the rules live here exactly once. Every row
 //! carries an id that includes its kind.
-use super::{Meeting, TaskItem, TaskStatus, Teams, is_cleared, people};
+use super::{
+    Meeting, TaskItem, TaskStatus, Teams, is_cleared,
+    people::{self, Affiliations},
+};
 use chrono::{DateTime, Local, NaiveDate};
 use std::collections::HashMap;
 
@@ -129,7 +132,12 @@ pub fn recent_meetings(
         .filter(move |m| m.started.is_some_and(in_window))
 }
 
-pub fn owned_by_you(task: &TaskItem, owner: &str, teams: &Teams) -> bool {
+pub fn owned_by_you(
+    task: &TaskItem,
+    owner: &str,
+    teams: &Teams,
+    affiliations: &Affiliations,
+) -> bool {
     if task.mine == Some(true) {
         return true;
     }
@@ -139,7 +147,7 @@ pub fn owned_by_you(task: &TaskItem, owner: &str, teams: &Teams) -> bool {
     let Some(name) = task.owner.as_deref() else {
         return false;
     };
-    let resolved = people::key(&teams.owner_name(name));
+    let resolved = people::key(&affiliations.owner_name(name, teams));
     if resolved == owner {
         return true;
     }
@@ -152,20 +160,25 @@ pub fn owned_by_you(task: &TaskItem, owner: &str, teams: &Teams) -> bool {
     if resolved != first {
         return false;
     }
+    if affiliations.has_roster_name(&resolved) {
+        return false;
+    }
     !teams
         .teams
         .iter()
         .flat_map(|team| &team.members)
         .any(|member| {
-            let member_key = people::key(&teams.owner_name(member));
+            let member_key = people::key(&affiliations.owner_name(member, teams));
             member_key != owner
                 && (member_key.split_whitespace().next() == Some(first)
                     || people::key(member).split_whitespace().next() == Some(first))
         })
 }
 
-pub fn needs_you(task: &TaskItem, owner: &str, teams: &Teams) -> bool {
-    !task.done && task.status != TaskStatus::Waiting && owned_by_you(task, owner, teams)
+pub fn needs_you(task: &TaskItem, owner: &str, teams: &Teams, affiliations: &Affiliations) -> bool {
+    !task.done
+        && task.status != TaskStatus::Waiting
+        && owned_by_you(task, owner, teams, affiliations)
 }
 
 /// Needs-you and waiting rows, most urgent first. `overdue` is per row in
@@ -174,10 +187,11 @@ pub fn task_sections(
     tasks: &[TaskItem],
     owner: &str,
     teams: &Teams,
+    affiliations: &Affiliations,
     cutoff: Option<NaiveDate>,
     today: NaiveDate,
 ) -> (Vec<TaskRow>, Vec<TaskRow>) {
-    let owner = people::key(&teams.owner_name(owner));
+    let owner = people::key(&affiliations.owner_name(owner, teams));
     let mut needs = Vec::new();
     let mut waiting = Vec::new();
     // Tasks the user cleared on the Tasks page stay cleared here.
@@ -186,7 +200,7 @@ pub fn task_sections(
         .enumerate()
         .filter(|(_, task)| !task.done && !is_cleared(task, cutoff))
     {
-        let mine = needs_you(task, &owner, teams);
+        let mine = needs_you(task, &owner, teams, affiliations);
         // Status, not waiting_on: a finished blocker turns the task back to Todo but keeps the link.
         if task.status == TaskStatus::Waiting || (!mine && task.owner.is_some()) {
             waiting.push(index);
@@ -273,7 +287,14 @@ mod tests {
             task("m3", Some("Lee"), TaskStatus::Todo),
         ];
         tasks[1].due_date = today.pred_opt();
-        let (needs, waiting) = task_sections(&tasks, "Casey", &Teams::default(), None, today);
+        let (needs, waiting) = task_sections(
+            &tasks,
+            "Casey",
+            &Teams::default(),
+            &Affiliations::default(),
+            None,
+            today,
+        );
         assert_eq!(needs.len(), 2);
         assert_eq!(waiting.len(), 1);
         let mut seen = std::collections::HashSet::new();
@@ -290,5 +311,91 @@ mod tests {
         assert!(brief_row_id("decided", 0).contains("decided"));
         assert!(brief_row_id("open", 0).contains("open"));
         assert_ne!(brief_row_id("decided", 0), brief_row_id("open", 0));
+    }
+
+    #[test]
+    fn kb_alias_resolves_your_late_task_and_waiting_ownership() {
+        let today = NaiveDate::from_ymd_opt(2026, 11, 25).unwrap();
+        let config = super::super::Config::default();
+        let roster = "\
+| Person | Role | Aliases |
+| --- | --- | --- |
+| Avery Reed | Lead | Avery R |
+| Dana Ortiz | Design | Dana O |
+";
+        let affiliations = Affiliations::with_roster(&config, roster);
+        let teams = Teams::default();
+        let mut late_alias = task("m1", Some("Avery R"), TaskStatus::Todo);
+        late_alias.due_date = today.pred_opt();
+        let other_alias = task("m2", Some("Dana O"), TaskStatus::Todo);
+        let own_waiting = task("m3", Some("Avery R"), TaskStatus::Waiting);
+        let tasks = vec![late_alias, other_alias, own_waiting];
+
+        let (needs, waiting) =
+            task_sections(&tasks, "Avery Reed", &teams, &affiliations, None, today);
+        assert_eq!(needs.len(), 1);
+        assert_eq!(needs[0].index, 0);
+        assert!(needs[0].overdue);
+        assert_eq!(waiting.len(), 2);
+        assert!(waiting.iter().all(|row| row.index != 0));
+        assert!(owned_by_you(&tasks[2], "avery reed", &teams, &affiliations));
+        assert!(!owned_by_you(
+            &tasks[1],
+            "avery reed",
+            &teams,
+            &affiliations
+        ));
+    }
+
+    #[test]
+    fn ambiguous_kb_alias_does_not_merge_into_you() {
+        let today = NaiveDate::from_ymd_opt(2026, 11, 25).unwrap();
+        let config = super::super::Config::default();
+        let roster = "\
+| Person | Role | Aliases |
+| --- | --- | --- |
+| Alex Kim | Eng | Alex / Alex K |
+| Alex Lee | Ops | Alex / Alex K |
+";
+        let affiliations = Affiliations::with_roster(&config, roster);
+        let teams = Teams::default();
+        let tasks = vec![
+            task("m1", Some("Alex"), TaskStatus::Todo),
+            task("m2", Some("Alex K"), TaskStatus::Todo),
+            task("m3", Some("Alex Kim"), TaskStatus::Todo),
+        ];
+
+        let (needs, waiting) =
+            task_sections(&tasks, "Alex Kim", &teams, &affiliations, None, today);
+        assert_eq!(needs.len(), 1);
+        assert_eq!(needs[0].index, 2);
+        assert_eq!(waiting.len(), 2);
+        assert!(!owned_by_you(&tasks[0], "alex kim", &teams, &affiliations));
+        assert!(!owned_by_you(&tasks[1], "alex kim", &teams, &affiliations));
+    }
+
+    #[test]
+    fn affiliations_reload_updates_task_sections_without_task_changes() {
+        let today = NaiveDate::from_ymd_opt(2026, 11, 25).unwrap();
+        let config = super::super::Config::default();
+        let teams = Teams::default();
+        let tasks = vec![task("m1", Some("Avery R"), TaskStatus::Todo)];
+
+        let empty = Affiliations::identity(&config);
+        let (needs_before, waiting_before) =
+            task_sections(&tasks, "Avery Reed", &teams, &empty, None, today);
+        assert!(needs_before.is_empty());
+        assert_eq!(waiting_before.len(), 1);
+
+        let roster = "\
+| Person | Role | Aliases |
+| --- | --- | --- |
+| Avery Reed | Lead | Avery R |
+";
+        let reloaded = Affiliations::with_roster(&config, roster);
+        let (needs_after, waiting_after) =
+            task_sections(&tasks, "Avery Reed", &teams, &reloaded, None, today);
+        assert_eq!(needs_after.len(), 1);
+        assert!(waiting_after.is_empty());
     }
 }

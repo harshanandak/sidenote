@@ -142,6 +142,32 @@ fn queue_place_jump(s: &mut State, target: String) {
     s.annotations.pending_jump = Some((s.annotations.jump_nonce, target));
 }
 
+const FRAME_TARGET: &str = "annotation-frame-";
+
+fn blocks_showing(s: &State) -> bool {
+    let a = &s.annotations;
+    !a.filmstrip && !a.transcript && !a.note_open && a.review.is_none()
+}
+
+/// A jump to a frame waits until every frame image has its final height, because an image
+/// that loads later would push the frame out of view.
+fn jump_ready(s: &State, target: &str) -> bool {
+    if !target.starts_with(FRAME_TARGET) || !blocks_showing(s) {
+        return true;
+    }
+    let a = &s.annotations;
+    a.captures
+        .iter()
+        .find(|c| Some(&c.folder) == a.selected.as_ref())
+        .is_some_and(|c| {
+            a.images.len() == c.data.keyframes.len()
+                && a.images
+                    .iter()
+                    .flatten()
+                    .all(|image| image.size().is_some() || image.error().is_some())
+        })
+}
+
 fn jump_marker(nonce: u64, target: String) -> El {
     el().key(format!("annotation-jump-{nonce}"))
         .absolute(0.0, 0.0)
@@ -152,6 +178,9 @@ fn jump_marker(nonce: u64, target: String) -> El {
                 .is_some_and(|(pending, _)| *pending == nonce)
             {
                 s.annotations.pending_jump = None;
+                if target.starts_with(FRAME_TARGET) && !blocks_showing(s) {
+                    return;
+                }
                 tx.scroll_to_instant("annotations-pane", 0.0, 0.0);
                 tx.scroll_key_to(target.clone(), 12.0);
             }
@@ -636,7 +665,7 @@ impl State {
                 .keyframes
                 .get(self.annotations.filmstrip_step)
         {
-            queue_place_jump(self, format!("annotation-frame-{}", frame.index));
+            queue_place_jump(self, format!("{FRAME_TARGET}{}", frame.index));
         }
     }
 
@@ -659,6 +688,7 @@ impl State {
         self.annotations.leave_notebook();
         self.load_notebooks();
         self.annotations.selected = None;
+        self.annotations.review = None;
         self.annotations.images.clear();
         self.load_annotation_options();
         self.refresh_annotations();
@@ -817,6 +847,7 @@ impl State {
         self.annotations.selected = Some(capture.folder.clone());
         self.annotations.transcript = false;
         self.annotations.filmstrip_step = 0;
+        self.annotations.pending_jump = None;
         self.annotations.menu_open = false;
         self.annotations.images.clear();
         let sender = self.events_tx.clone();
@@ -1583,7 +1614,7 @@ fn blocks(s: &State, c: &Capture, width: f32, p: Palette, mut page: El) -> El {
         page = page.child(
             col()
                 .w_full()
-                .key(format!("annotation-frame-{}", frame.index))
+                .key(format!("{FRAME_TARGET}{}", frame.index))
                 .pb(BLOCK_ROW_GAP)
                 .child(body.w_full()),
         );
@@ -1934,7 +1965,9 @@ pub fn pane(s: &State, k: &Kit, p: Palette, _narrow: bool, layer: &mut Vec<El>) 
         );
     }
     content = content.child(place_marker(place.clone()));
-    if let Some((nonce, target)) = s.annotations.pending_jump.clone() {
+    if let Some((nonce, target)) = s.annotations.pending_jump.clone()
+        && jump_ready(s, &target)
+    {
         content = content.child(jump_marker(nonce, target));
     }
     let viewport = track_place_scroll(
@@ -3287,11 +3320,87 @@ mod tests {
         });
         rt.settle_all();
         rt.frame(0.0);
+        assert!(rt.state.annotations.pending_jump.is_some());
+        assert_eq!(rt.scroll_offset_f64("annotations-pane").unwrap().1, 0.0);
+        rt.update(|s, _| deliver_images(s));
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(rt.state.annotations.images.iter().flatten().count(), 2);
         assert!(rt.state.annotations.pending_jump.is_none());
         assert!(rt.scroll_offset_f64("annotations-pane").unwrap().1 > 0.0);
         let [_, pane_y, _, pane_h] = rt.presented("annotations-pane").unwrap().0;
         let [_, frame_y, _, _] = rt.presented("annotation-frame-2").unwrap().0;
         assert!(frame_y >= pane_y && frame_y < pane_y + pane_h);
+    }
+
+    fn deliver_images(s: &mut State) {
+        let capture = s.annotations.captures[0].clone();
+        s.apply_annotations(Msg::Images {
+            folder: capture.folder.clone(),
+            images: images(&capture, Arc::new(|| {}), true),
+            fingerprint: None,
+        });
+    }
+
+    #[test]
+    fn a_waiting_step_jump_is_dropped_by_another_view_or_note() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = step_action_state(root.path(), false);
+        s.annotations.selected = None;
+        let open = |s: &mut State| {
+            s.open_annotation_step(AnnotationRef {
+                capture_id: "synthetic".into(),
+                keyframe_index: 2,
+                mark_number: 0,
+            });
+        };
+        open(&mut s);
+        let target = s.annotations.pending_jump.clone().unwrap().1;
+        assert!(!jump_ready(&s, &target));
+        s.select_annotation(0);
+        assert!(s.annotations.pending_jump.is_none());
+
+        open(&mut s);
+        s.annotations.transcript = true;
+        let mut rt = alternate_page_runtime(s);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.annotations.pending_jump.is_none());
+        rt.update(|s, _| {
+            s.annotations.transcript = false;
+            deliver_images(s);
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(rt.scroll_offset_f64("annotations-pane").unwrap().1, 0.0);
+    }
+
+    #[test]
+    fn picture_source_opens_its_step_after_leaving_a_review() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = step_action_state(root.path(), true);
+        let captures = s.annotations.captures.clone();
+        s.annotations.review = Some(Vec::new());
+        s.go_home();
+        s.open_annotation_step(AnnotationRef {
+            capture_id: "synthetic".into(),
+            keyframe_index: 2,
+            mark_number: 0,
+        });
+        assert!(s.annotations.loading);
+        s.apply_annotations(Msg::Scanned {
+            scan: Scan {
+                captures: captures.clone(),
+                errors: Vec::new(),
+            },
+            roots: None,
+            shortcut: None,
+            disabled: false,
+            can_record: true,
+        });
+        assert_eq!(s.annotations.selected.as_ref(), Some(&captures[0].folder));
+        assert_eq!(s.annotations.filmstrip_step, 1);
+        assert!(s.annotations.pending_step.is_none());
     }
 
     #[test]
@@ -3609,6 +3718,11 @@ mod tests {
                 capture_id: chosen.data.id.clone(),
                 keyframe_index: chosen.data.keyframes[0].index,
                 mark_number: 0,
+            });
+            s.apply_annotations(Msg::Images {
+                folder: chosen.folder.clone(),
+                images: images(&chosen, Arc::new(|| {}), true),
+                fingerprint: None,
             });
         });
         rt.settle_all();

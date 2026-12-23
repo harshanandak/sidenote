@@ -2343,6 +2343,55 @@ fn legacy_text(s: &State, k: &Kit, p: Palette) -> El {
 
 // ---- the panel -----------------------------------------------------------------------------
 
+/// The row for a picture step an annotation memory came from, or `None` for any other source.
+fn annotation_source_row(s: &State, src: &MemorySource, key: &str, p: Palette) -> Option<El> {
+    let reference = src.annotation_ref()?;
+    let title = s
+        .annotation_capture_title(&reference.capture_id)
+        .unwrap_or("Annotation note")
+        .to_string();
+    let label = row().gap(6.0).items_center().child(
+        text(title.clone())
+            .font(roles::CONTROL.style())
+            .color(p.ink)
+            .truncate()
+            .min_w(0.0)
+            .shrink(),
+    );
+    if !s.config.features.annotations {
+        return Some(label.w_full());
+    }
+    Some(
+        pressable(label)
+            .key(format!("{key}-annotation"))
+            .label(format!("Open the annotation note: {title}"))
+            .help("Open the note at this step")
+            .w_full()
+            .on_press(move |s: &mut State, _tx: &mut Tx| s.open_annotation_step(reference.clone())),
+    )
+}
+
+fn kb_source_row(
+    s: &State,
+    src: &MemorySource,
+    path: &str,
+    revision: Option<&str>,
+    key: String,
+    p: Palette,
+) -> El {
+    annotation_source_row(s, src, &key, p).unwrap_or_else(|| {
+        let revision = match revision {
+            Some(r) => format!("KB revision {}", r.chars().take(7).collect::<String>()),
+            None => "KB revision not recorded".to_string(),
+        };
+        col()
+            .w_full()
+            .gap(Space::X0)
+            .child(copy_row(s, path, format!("{key}-kb"), p))
+            .child(roles::META.wrap(revision, p.faint))
+    })
+}
+
 /// A source row's hover fill reaches past its text, so each row shifts left to line up its text.
 fn source_block(s: &State, sources: &[MemorySource], key: &str, p: Palette) -> El {
     let mut c = col()
@@ -2366,53 +2415,14 @@ fn source_block(s: &State, sources: &[MemorySource], key: &str, p: Palette) -> E
         match src {
             MemorySource::Meeting { .. } => {}
             MemorySource::Kb { path, revision } => {
-                if let Some(reference) = src.annotation_ref() {
-                    let title = s
-                        .annotation_capture_title(&reference.capture_id)
-                        .unwrap_or("Annotation note")
-                        .to_string();
-                    let label = row().gap(6.0).items_center().child(
-                        text(title.clone())
-                            .font(roles::CONTROL.style())
-                            .color(p.ink)
-                            .truncate()
-                            .min_w(0.0)
-                            .shrink(),
-                    );
-                    if !s.config.features.annotations {
-                        c = c.child(label.w_full());
-                        continue;
-                    }
-                    c = c.child(
-                        pressable(label)
-                            .key(format!("{key}-annotation-{n}"))
-                            .label(format!("Open the annotation note: {title}"))
-                            .help("Open the note at this step")
-                            .w_full()
-                            .on_press(move |s: &mut State, _tx: &mut Tx| {
-                                s.open_annotation_step(reference.clone())
-                            }),
-                    );
-                } else {
-                    c = c.child(
-                        col()
-                            .w_full()
-                            .gap(0.0)
-                            .child(copy_row(s, path, format!("{key}-kb-{n}"), p))
-                            .child(roles::META.wrap(
-                                match revision {
-                                    Some(r) => {
-                                        format!(
-                                            "KB revision {}",
-                                            r.chars().take(7).collect::<String>()
-                                        )
-                                    }
-                                    None => "KB revision not recorded".to_string(),
-                                },
-                                p.faint,
-                            )),
-                    );
-                }
+                c = c.child(kb_source_row(
+                    s,
+                    src,
+                    path,
+                    revision.as_deref(),
+                    format!("{key}-{n}"),
+                    p,
+                ));
             }
         }
     }
@@ -2615,21 +2625,14 @@ fn kept_source_block(s: &State, sources: &[MemorySource], key: &str, p: Palette)
                 );
             }
             MemorySource::Kb { path, revision } => {
-                c = c.child(
-                    col()
-                        .w_full()
-                        .gap(Space::X0)
-                        .child(copy_row(s, path, format!("{key}-kb-{i}"), p))
-                        .child(roles::META.wrap(
-                            match revision {
-                                Some(r) => {
-                                    format!("KB revision {}", r.chars().take(7).collect::<String>())
-                                }
-                                None => "KB revision not recorded".to_string(),
-                            },
-                            p.faint,
-                        )),
-                );
+                c = c.child(kb_source_row(
+                    s,
+                    src,
+                    path,
+                    revision.as_deref(),
+                    format!("{key}-{i}"),
+                    p,
+                ));
             }
         }
     }
@@ -4030,14 +4033,14 @@ mod refresh_tests {
         );
         rt.settle_all();
         rt.frame(0.0);
-        click_memory_key(&mut rt, "test-annotation-0");
+        click_memory_key(&mut rt, "test-0-annotation");
         let folder = rt.state.annotations.captures[0].folder.clone();
         assert_eq!(rt.state.annotations.selected.as_ref(), Some(&folder));
         assert_eq!(rt.state.annotations.filmstrip_step, 1);
 
         rt.update(|s, _| s.config.features.annotations = false);
         rt.frame(0.0);
-        assert!(rt.find("test-annotation-0").is_none());
+        assert!(rt.find("test-0-annotation").is_none());
     }
 
     fn memory_key(rt: &mut Runtime<State>, key: Key) {
@@ -7380,6 +7383,53 @@ mod refresh_tests {
             state.memory.history = vec![accepted(), row(operation, changed_at, true)];
             assert_eq!(kept_decided_line(&state.memory, &record), decided);
         }
+    }
+
+    #[test]
+    fn accepted_and_recent_memories_open_the_annotation_step() {
+        crate::test_paths::isolate();
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let captures =
+            sidenote::core::annotations::scan(&fixtures.join("tests/fixtures/annotations"))
+                .captures;
+        let source = MemorySource::from_annotation_frame(&captures[0], 2).unwrap();
+        let folder = captures[0].folder.clone();
+
+        let mut state = memory_page_state(true);
+        state.config.features.annotations = true;
+        state.annotations.captures = captures.clone();
+        state.memory.tab = Tab::Accepted;
+        state.memory.panel = true;
+        state.memory.cursor = Some("cur".into());
+        let mut record = synthetic_record("cur", RecordType::Decision, "Vendor pilot");
+        record.sources = vec![source];
+        state.memory.records = vec![record.clone()];
+        let mut rt = render_memory_page(state, 1320.0);
+        assert!(!has_text(&rt, "KB revision not recorded"));
+        assert!(!rt.state.annotations.open);
+        click_memory_key(&mut rt, "mp-cur-0-annotation");
+        assert!(rt.state.annotations.open);
+
+        let mut s = memory_page_state(true);
+        s.config.features.annotations = true;
+        s.annotations.captures = captures;
+        s.annotations.open = true;
+        s.memory.records = vec![record];
+        let mut rt = Runtime::with_text(
+            s,
+            |s, _| {
+                let p = theme::palette(false);
+                landing::sources(s, &s.memory.records[0].sources, "recent-0", p)
+            },
+            (640.0, 400.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        click_memory_key(&mut rt, "recent-0-source-0-annotation");
+        assert_eq!(rt.state.annotations.selected.as_ref(), Some(&folder));
+        assert_eq!(rt.state.annotations.filmstrip_step, 1);
     }
 
     #[test]
