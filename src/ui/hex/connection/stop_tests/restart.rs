@@ -652,6 +652,28 @@ restart_test!(
     }
 );
 
+restart_test!(
+    tick_n4_hex_live_recording_blocks_hidden_interrupted_start,
+    {
+        let (api, mut state) = restart_fixture();
+        let since = expired_start_ms();
+        let pending = hidden_pending_start(&mut state, since);
+        let key = (pending.id.clone(), since);
+        state.hex.pending_recovery_in_flight = true;
+        status(&api, &mut state, "recording", Some("999-9"), START);
+        state.hex.pending_recovery_in_flight = false;
+
+        state.hex_connection_tick(&mut Tx::default());
+
+        assert!(
+            !state.hex.pending_recovery_in_flight,
+            "hidden-start recovery started while Hex positively reported a live recording"
+        );
+        assert_eq!(saved(&pending.id).pending_start_ms, Some(since));
+        assert!(state.hex.restored_pending_starts.contains(&key));
+    }
+);
+
 restart_test!(busy_native_recorder_does_not_retire_an_interrupted_start, {
     let (_api, mut state) = restart_fixture();
     let root = core::state_dir();
