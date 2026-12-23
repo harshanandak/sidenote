@@ -338,3 +338,144 @@ fn pipeline_diagnostic_writer_failure_preserves_install_result() {
     let expected = "stage=child_exit reason=diagnostic_unavailable target=- exit=1 os_error=-";
     assert!(run.explain(error).contains(expected));
 }
+
+#[test]
+fn window_start_retries_pipeline_when_listener_prepare_fails() {
+    let report = |_: &Status| serde_json::Value::Null;
+    for succeeds in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let updates = root.path();
+        let marker = updates.join("pipeline-install.pending");
+        fs::write(&marker, VERSION).unwrap();
+        write_json(
+            &updates.join("updates.json"),
+            &serde_json::json!({
+                "phase": "Error",
+                "version": VERSION,
+                "error": PIPELINE_INSTALL_ERROR,
+            }),
+        )
+        .unwrap();
+        let listener_error = "synthetic listener preparation failure";
+        let installed = std::cell::Cell::new(false);
+        let result = start_installed(
+            updates,
+            Instant::now(),
+            |_, _| panic!("no listener resume marker"),
+            |_| Err(listener_error.into()),
+            |_| {
+                installed.set(true);
+                if succeeds {
+                    Ok(PipelineCompletion::Complete)
+                } else {
+                    Err(PIPELINE_INSTALL_ERROR.into())
+                }
+            },
+            || panic!("failed listener preparation must not resume auto-apply"),
+            report,
+        );
+        assert!(installed.get());
+        assert_eq!(result.unwrap_err(), listener_error);
+        if succeeds {
+            assert!(!install_state::pipeline_pending(updates));
+            assert_eq!(
+                install_state::completion_receipt_version(updates).as_deref(),
+                Some(VERSION)
+            );
+            assert!(read_saved_status(updates).error.is_none());
+        } else {
+            assert_eq!(fs::read(&marker).unwrap(), VERSION.as_bytes());
+            assert!(install_state::completion_receipt_version(updates).is_none());
+            let status = read_saved_status(updates);
+            assert_eq!(status.phase, Phase::Error);
+            assert_eq!(status.error.as_deref(), Some(PIPELINE_INSTALL_ERROR));
+        }
+    }
+}
+
+#[test]
+fn window_start_repairs_truncated_semver_prefix_marker() {
+    let report = |_: &Status| serde_json::Value::Null;
+    let base = VERSION
+        .split_once('-')
+        .map(|(core, _)| core)
+        .expect("prerelease VERSION required for semver prefix fixture");
+    assert!(semver::Version::parse(base).is_ok());
+    assert!(base.len() < VERSION.len() && VERSION.starts_with(base));
+
+    let root = tempfile::tempdir().unwrap();
+    let updates = root.path();
+    let marker = updates.join("pipeline-install.pending");
+    fs::write(&marker, base).unwrap();
+
+    let installed = std::cell::Cell::new(false);
+    let result = start_installed(
+        updates,
+        Instant::now(),
+        |_, _| panic!("no listener resume marker"),
+        |_| Ok(()),
+        |_| {
+            assert_eq!(fs::read(&marker).unwrap(), VERSION.as_bytes());
+            installed.set(true);
+            Err(PIPELINE_INSTALL_ERROR.into())
+        },
+        || false,
+        report,
+    );
+    assert!(!result.unwrap());
+    assert!(installed.get());
+    assert_eq!(fs::read(&marker).unwrap(), VERSION.as_bytes());
+    assert!(install_state::completion_receipt_version(updates).is_none());
+
+    installed.set(false);
+    let result = start_installed(
+        updates,
+        Instant::now(),
+        |_, _| panic!("no listener resume marker"),
+        |_| Ok(()),
+        |_| {
+            installed.set(true);
+            Ok(PipelineCompletion::Complete)
+        },
+        || false,
+        report,
+    );
+    assert!(!result.unwrap());
+    assert!(installed.get());
+    assert!(!install_state::pipeline_pending(updates));
+    assert_eq!(
+        install_state::completion_receipt_version(updates).as_deref(),
+        Some(VERSION)
+    );
+}
+
+#[test]
+fn window_start_rejects_foreign_semver_pipeline_marker() {
+    let report = |_: &Status| serde_json::Value::Null;
+    for foreign in ["0.1.0-dev.4", "9.9.9"] {
+        assert_ne!(foreign, VERSION);
+        assert!(!VERSION.starts_with(foreign));
+        assert!(semver::Version::parse(foreign).is_ok());
+
+        let root = tempfile::tempdir().unwrap();
+        let updates = root.path();
+        let marker = updates.join("pipeline-install.pending");
+        fs::write(&marker, foreign).unwrap();
+
+        let result = start_installed(
+            updates,
+            Instant::now(),
+            |_, _| panic!("no listener resume marker"),
+            |_| Ok(()),
+            |_| panic!("foreign version marker reached installer"),
+            || false,
+            report,
+        );
+        assert!(!result.unwrap());
+        assert_eq!(fs::read_to_string(&marker).unwrap(), foreign);
+        assert!(install_state::completion_receipt_version(updates).is_none());
+        let status = read_saved_status(updates);
+        assert_eq!(status.phase, Phase::Error);
+        assert_eq!(status.error.as_deref(), Some(PIPELINE_INSTALL_ERROR));
+    }
+}

@@ -1490,9 +1490,7 @@ fn start_installed(
     let prepared = prepare(&guard);
     finish_window_start(
         activation.and_then(|()| {
-            prepared.as_ref().map_or(Ok(()), |_| {
-                complete_pipeline_install(&guard, || install(&guard.pipeline), &make_report)
-            })
+            complete_pipeline_install(&guard, || install(&guard.pipeline), &make_report)
         }),
         |error| {
             let _ = guard.save(
