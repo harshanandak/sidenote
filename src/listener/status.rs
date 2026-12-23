@@ -120,6 +120,40 @@ fn record(status: Option<&Value>, error: Option<&str>, shown: bool) -> Value {
         "has_id":status.map(|s| &s["has_id"]), "status_error":error, "window_visible":shown})
 }
 type Signature = (Option<String>, Option<String>, Option<String>);
+fn status_entry(status: &Result<Value, HexError>, shown: bool) -> Value {
+    // Never format transport errors: a future server error could contain content.
+    let error = status
+        .as_ref()
+        .err()
+        .map(|e| match e {
+            HexError::HexNotRunning => "not_running",
+            HexError::Timeout => "timeout",
+            HexError::Unsupported(_) => "unsupported_protocol",
+            _ => "status_failed",
+        })
+        .or_else(|| {
+            status
+                .as_ref()
+                .ok()
+                .filter(|s| !supports_protocol(&s["protocol"]))
+                .map(|_| "unsupported_protocol")
+        });
+    let mut entry = record(status.as_ref().ok(), error, shown);
+    match status {
+        Err(HexError::Unsupported(detail)) => entry["compatibility"] = json!(detail),
+        Ok(s) if !supports_protocol(&s["protocol"]) => {
+            let detail = json!(CompatibilityDetail::new(
+                CompatibilityReason::ResponseVersion,
+                s["protocol"].as_u64(),
+                s["app_version"].as_str(),
+            ));
+            entry["app_version"] = detail["app_version"].clone();
+            entry["compatibility"] = detail;
+        }
+        _ => {}
+    }
+    entry
+}
 /// The fields that make one poll different from the next. Timestamps and
 /// window visibility never reset the cadence on their own.
 fn signature(entry: &Value) -> Signature {
@@ -175,35 +209,7 @@ pub(super) fn start() -> std::thread::JoinHandle<()> {
         let mut last_signature: Option<Signature> = None;
         'poll: while !crate::updates::listener_stopping() {
             let status = crate::hex_engine::listener_status();
-            // Never format transport errors: a future server error could contain content.
-            let error = status
-                .as_ref()
-                .err()
-                .map(|e| match e {
-                    HexError::HexNotRunning => "not_running",
-                    HexError::Timeout => "timeout",
-                    HexError::Unsupported(_) => "unsupported_protocol",
-                    _ => "status_failed",
-                })
-                .or_else(|| {
-                    status
-                        .as_ref()
-                        .ok()
-                        .filter(|s| !supports_protocol(&s["protocol"]))
-                        .map(|_| "unsupported_protocol")
-                });
-            let mut entry = record(status.as_ref().ok(), error, visible());
-            match &status {
-                Err(HexError::Unsupported(detail)) => entry["compatibility"] = json!(detail),
-                Ok(s) if !supports_protocol(&s["protocol"]) => {
-                    entry["compatibility"] = json!(CompatibilityDetail::new(
-                        CompatibilityReason::ResponseVersion,
-                        s["protocol"].as_u64(),
-                        s["app_version"].as_str(),
-                    ));
-                }
-                _ => {}
-            }
+            let entry = status_entry(&status, visible());
             let failed = append(&path, &entry, 1024 * 1024).is_err();
             if failed && !log_failed {
                 super::log("could not write status evidence");
@@ -310,5 +316,39 @@ mod tests {
             delays.push(poll_delay_slices(unchanged));
         }
         assert_eq!(delays, [12, 12, 120, 120, 12, 12]);
+    }
+
+    #[test]
+    fn unknown_protocol_status_entry_hides_top_level_build() {
+        let unknown = Ok(json!({
+            "protocol": 7,
+            "app_version": "0.0.0-dev-9999",
+            "meeting_state": "idle",
+            "capture_state": "idle",
+            "capture_kind": null,
+            "has_elapsed": false,
+            "has_id": false,
+        }));
+        let entry = status_entry(&unknown, false);
+        assert_eq!(entry["status_error"], "unsupported_protocol");
+        assert_eq!(entry["protocol"], 7);
+        assert!(entry["app_version"].is_null());
+        assert!(entry["compatibility"]["app_version"].is_null());
+        assert_eq!(entry["compatibility"]["reason"], "response_version");
+        assert_eq!(entry["compatibility"]["reported_protocol"], 7);
+
+        let reviewed_old = Ok(json!({
+            "protocol": 4,
+            "app_version": "0.0.0-dev-1705",
+            "meeting_state": "idle",
+            "capture_state": "idle",
+            "capture_kind": null,
+            "has_elapsed": false,
+            "has_id": false,
+        }));
+        let old_entry = status_entry(&reviewed_old, false);
+        assert_eq!(old_entry["status_error"], "unsupported_protocol");
+        assert_eq!(old_entry["app_version"], "0.0.0-dev-1705");
+        assert_eq!(old_entry["compatibility"]["app_version"], "0.0.0-dev-1705");
     }
 }
