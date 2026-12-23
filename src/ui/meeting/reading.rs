@@ -3662,9 +3662,23 @@ mod tests {
             return;
         }
         let id = header_fixture(8, true, true, Some("routed"));
+        let folder = core::meetings_dir().join(&id);
+        let summary_path = folder.join("english-summary.json");
+        let mut summary: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&summary_path).unwrap()).unwrap();
+        let (todo, mine): (Vec<_>, Vec<_>) = (0..30)
+            .map(|i| {
+                (
+                    serde_json::json!({"task": format!("Set up table {i}"), "status": "done"}),
+                    serde_json::json!({"i": i, "mine": true}),
+                )
+            })
+            .unzip();
+        summary["todo"] = todo.into();
+        std::fs::write(&summary_path, summary.to_string()).unwrap();
         std::fs::write(
-            core::meetings_dir().join(&id).join("tasks.json"),
-            serde_json::json!({"tasks": [{"i": 0, "mine": true}]}).to_string(),
+            folder.join("tasks.json"),
+            serde_json::json!({"tasks": mine}).to_string(),
         )
         .unwrap();
         for size in HEADER_VIEWPORTS {
@@ -3687,6 +3701,7 @@ mod tests {
                 header_wheel(&mut rt, rail, -10_000.0);
                 press_visible(&mut rt, "meeting-done");
                 if wide {
+                    header_wheel(&mut rt, rail, -10_000.0);
                     header_wheel(&mut rt, "meeting-scroll", -96.0);
                 } else {
                     header_sections(&mut rt, false);
@@ -4401,7 +4416,7 @@ mod tests {
     }
 
     fn await_next_steps(s: &mut State) {
-        while s.areas.refresh_pending {
+        while s.edit_busy || s.areas.refresh_pending {
             let event = s.events_rx.recv().expect("task fixture loaded");
             s.apply_event(event);
         }
@@ -5836,6 +5851,7 @@ mod tests {
         press_visible(&mut rt, "meeting-back");
         press_visible(&mut rt, &format!("meeting-{grouped}"));
         press_visible(&mut rt, "notes-inspector-open");
+        press_visible(&mut rt, "meeting-side-panel-toggle");
         section_absent(&rt, "meeting-questions-card");
         element(&rt, "sec-open-questions");
         assert_eq!(text_under(&rt, "meeting-task-count"), ["Your tasks"]);
