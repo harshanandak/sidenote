@@ -3198,9 +3198,11 @@ mod tests {
         };
 
         let (needs_before, waiting_before, teams_before) = section_texts(&rt);
-        assert_eq!(task_counts(&rt.state, TODAY), (0, 0));
+        assert_eq!(task_counts(&rt.state, TODAY), (1, 0));
         assert!(!needs_before.iter().any(|t| t == "Alias late task"));
         assert!(waiting_before.iter().any(|t| t == "Alias late task"));
+        assert!(needs_before.iter().any(|t| t == "Ambiguous alias task"));
+        assert!(!waiting_before.iter().any(|t| t == "Ambiguous alias task"));
         assert!(teams_before.is_empty());
 
         let roster = "\
