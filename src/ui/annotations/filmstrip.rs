@@ -1,6 +1,7 @@
 use super::{
-    COLUMN, Capture, El, FrameStyle, ImageRect, Palette, State, col, draw_marks, el, frame_image,
-    pressable, roles, row, step_details, theme, time,
+    COLUMN, Capture, El, FrameStyle, ImageRect, Palette, State, capture_place, capture_view_place,
+    col, draw_marks, drop_place_restore, el, frame_image, pressable, remember_opener, roles, row,
+    step_details, theme, time,
 };
 use crate::ui::kit::tokens::{Radius, Space};
 use rune::{Key, KeyEvent, Mods, SurfaceFit, Tx};
@@ -17,8 +18,22 @@ const LARGE_RADIUS: f32 = Radius::SWITCH;
 pub(super) const RING_WIDTH: f32 = 2.0;
 pub(super) const RING_OFFSET: f32 = 2.0;
 const LEADING_STEPS: usize = 2;
+pub(super) const BLOCKS_TAB: &str = "annotation-view-blocks";
+pub(super) const FILMSTRIP_TAB: &str = "annotation-view-filmstrip";
 
-pub(super) fn view_switch(s: &State, p: Palette) -> El {
+/// Switches the view and keeps the keyboard on the tab that was pressed.
+pub(super) fn show_view(s: &mut State, capture_key: &str, filmstrip: bool) {
+    let (view, tab) = if filmstrip {
+        ("filmstrip", FILMSTRIP_TAB)
+    } else {
+        ("blocks", BLOCKS_TAB)
+    };
+    remember_opener(s, capture_view_place(capture_key, view), tab);
+    s.annotations.filmstrip = filmstrip;
+}
+
+pub(super) fn view_switch(s: &State, capture_key: &str, p: Palette) -> El {
+    let capture_key = capture_key.to_owned();
     let mut kit = theme::kit(&p);
     kit.c.bg_base = p.sel;
     kit.c.border_strong = p.ink;
@@ -27,11 +42,13 @@ pub(super) fn view_switch(s: &State, p: Palette) -> El {
         (!s.annotations.transcript).then_some(usize::from(s.annotations.filmstrip)),
     )
     .label("Annotation view")
+    .segment_key(0, BLOCKS_TAB)
+    .segment_key(1, FILMSTRIP_TAB)
     .width(Some(148.0))
-    .on_pick::<State>(|s, index, tx| {
+    .on_pick::<State>(move |s, index, tx| {
         let filmstrip = index == 1;
         if filmstrip != s.annotations.filmstrip {
-            s.annotations.filmstrip = filmstrip;
+            show_view(s, &capture_key, filmstrip);
             let mut prefs = UiPrefs::load(&s.store.root);
             prefs.annotations_view = index;
             if prefs.save(&s.store.root).is_err() {
@@ -45,7 +62,6 @@ pub(super) fn view_switch(s: &State, p: Palette) -> El {
             let step = s.annotations.filmstrip_step;
             select_step(s, step, tx);
         }
-        tx.scroll_to_y("annotations-pane", 0.0);
     })
     .build(&kit)
     .key("annotation-view")
@@ -95,6 +111,8 @@ pub(super) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     }
     let filmstrip = a.filmstrip;
     let frame_index = capture.data.keyframes[next].index;
+    let place = capture_place(capture, if filmstrip { "filmstrip" } else { "blocks" });
+    drop_place_restore(s, &place);
     if filmstrip {
         select_step(s, next, tx);
     } else {
@@ -221,8 +239,9 @@ pub(super) fn view(s: &State, c: &Capture, width: f32, p: Palette) -> El {
                 width: width.min(COLUMN),
                 radius: LARGE_RADIUS,
                 selected: false,
+                blocks: false,
             },
             p,
         ))
-        .child(step_details(c, index, frame, p, true).w_full())
+        .child(step_details(s, c, index, frame, p, true).w_full())
 }

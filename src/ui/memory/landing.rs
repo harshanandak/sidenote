@@ -256,13 +256,23 @@ pub(super) fn chips(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     active
 }
 
-fn sources(s: &State, values: &[MemorySource], prefix: &str, p: Palette) -> El {
-    let mut out = col().w_full().gap(2.0).children(source_rows(
-        s,
-        values.iter().map(MemorySource::reference),
-        &format!("{prefix}-source"),
-        p,
-    ));
+pub(super) fn sources(s: &State, values: &[MemorySource], prefix: &str, p: Palette) -> El {
+    let key = format!("{prefix}-source");
+    let mut out = col()
+        .w_full()
+        .gap(2.0)
+        .children(source_rows(
+            s,
+            values
+                .iter()
+                .filter(|source| source.annotation_ref().is_none())
+                .map(MemorySource::reference),
+            &key,
+            p,
+        ))
+        .children(values.iter().enumerate().filter_map(|(n, source)| {
+            super::annotation_source_row(s, source, &format!("{key}-{n}"), p)
+        }));
     if values.is_empty() {
         out = out.child(roles::META.wrap("No source recorded", p.faint));
     }

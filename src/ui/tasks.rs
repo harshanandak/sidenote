@@ -18,7 +18,7 @@ use rune_kit::{Kit, Menu, MenuItem, Placement, TextInput};
 use sidenote::core::{
     self, DoneFilter, DueBucket, GroupKind, MANUAL, ManualTask, Meeting, Overrides, Pipeline,
     Projects, TaskCounts, TaskGroup, TaskGrouping, TaskItem, TaskOverride, TaskStore, TaskView,
-    UNSORTED, Urgency, Who,
+    UNSORTED, Urgency, Who, manual_picture_source,
 };
 use std::{
     collections::{BTreeSet, HashMap},
@@ -3778,7 +3778,42 @@ fn detail_property(name: &str, icon: &'static rune::Icon, control: El, p: Palett
 
 fn source_link(s: &State, t: &TaskItem, p: Palette) -> El {
     if t.manual {
-        return roles::META.wrap("Added by you", p.soft);
+        let reference = s
+            .config
+            .features
+            .annotations
+            .then_some(t.meeting_id.as_str())
+            .and_then(|id| id.strip_prefix("manual/"))
+            .and_then(|id| s.tasks.overrides.manual.iter().find(|m| m.id == id))
+            .and_then(manual_picture_source)
+            .and_then(|source| source.annotation_ref());
+        let Some(reference) = reference else {
+            return roles::META.wrap("Added by you", p.soft);
+        };
+        let title = s
+            .annotation_capture_title(&reference.capture_id)
+            .unwrap_or("Annotation note")
+            .to_string();
+        return cards::panel(p).child(
+            pressable(
+                cards::row_shell()
+                    .padding(super::kit::tokens::Space::X8)
+                    .child(cards::icon_tile(&super::icons::ANNOTATIONS, p))
+                    .child(
+                        col()
+                            .min_w(super::kit::tokens::Space::X0)
+                            .grow(1.0)
+                            .gap(super::kit::tokens::Space::X2)
+                            .child(roles::NAME.line(&title, p.ink))
+                            .child(roles::META.wrap("Open note at this step", p.soft)),
+                    ),
+            )
+            .key("task-source-link")
+            .label(format!("Open the annotation note: {title}"))
+            .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
+                s.open_annotation_step(reference.clone())
+            }),
+        );
     }
     let Some(m) = s.meetings.iter().find(|m| m.id == t.meeting_id) else {
         return roles::META.wrap("The meeting is no longer on this computer.", p.soft);
@@ -4683,6 +4718,50 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(0.2);
+    }
+
+    #[test]
+    fn manual_task_picture_source_link_opens_the_note_at_the_step() {
+        let mut rt = tasks_page();
+        rt.update(|s, _| {
+            s.config.features.annotations = true;
+            let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+            s.annotations.captures =
+                sidenote::core::annotations::scan(&fixtures.join("tests/fixtures/annotations"))
+                    .captures;
+            s.annotations.open = true;
+            let capture = s.annotations.captures[0].clone();
+            let source = core::memory::MemorySource::from_annotation_frame(&capture, 2).unwrap();
+            let mut task = ManualTask {
+                id: "picture".into(),
+                task: "Check the review step".into(),
+                ..ManualTask::default()
+            };
+            core::set_manual_picture_source(&mut task, &source);
+            s.tasks.overrides.manual = vec![task];
+            s.tasks.items = core::build_tasks(
+                &[],
+                &s.tasks.pipeline,
+                &s.tasks.projects,
+                &s.tasks.overrides,
+                &s.tasks.checked,
+            );
+            s.tasks.items_changed();
+            s.open_task(&format!("{MANUAL}/picture"), 0);
+        });
+        rt.frame(0.2);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(
+            rt.find("task-source-link").is_some(),
+            "the picture source link renders in the task panel"
+        );
+        tap_task_control(&mut rt, "task-source-link");
+        rt.settle_all();
+        rt.frame(0.0);
+        let folder = rt.state.annotations.captures[0].folder.clone();
+        assert_eq!(rt.state.annotations.selected.as_ref(), Some(&folder));
+        assert_eq!(rt.state.annotations.filmstrip_step, 1);
     }
 
     #[test]
