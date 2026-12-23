@@ -520,6 +520,7 @@ pub struct HexState {
     pub(super) last_status_request: Option<Instant>,
     pub(super) part_recovery_sample: Option<(Instant, String, [Option<u64>; 2])>,
     pub(super) restored_pending_starts: Vec<(String, i64)>,
+    pub(super) restored_start_retry_at: Option<Instant>,
     pub(super) pending_recovery_in_flight: bool,
     pub(super) connection: connection::Connection,
     was_running: bool,
@@ -617,6 +618,7 @@ impl Default for HexState {
             last_status_request: None,
             part_recovery_sample: None,
             restored_pending_starts: Vec::new(),
+            restored_start_retry_at: None,
             pending_recovery_in_flight: false,
             connection: connection::Connection::default(),
             was_running: false,
@@ -1389,12 +1391,7 @@ impl State {
         }
         super::recording_end::reconcile_accepted_status(self, now);
         self.live_sync();
-        if self.hex.start_observation.is_none()
-            && self.hex.start_command.is_none()
-            && !self.hex_record_busy()
-            && self.hex.last_status_request == Some(now)
-            && self.hex_stop_confirmed()
-        {
+        if self.hex.last_status_request == Some(now) && self.interrupted_start_recorder_idle() {
             self.parts_recover_interrupted_starts(now);
         }
         self.hex_refresh_if_due();
@@ -1678,6 +1675,26 @@ impl State {
         {
             tx.wake_after(left);
         }
+        if self.hex.parts_restore_checked
+            && !self.hex.restored_pending_starts.is_empty()
+            && rune::tooling::headless_run().is_none()
+        {
+            let wait = super::live::START_WAIT.as_millis() as i64;
+            let mut oldest = i64::MAX;
+            for (_, since) in &self.hex.restored_pending_starts {
+                oldest = oldest.min(*since);
+            }
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            let left = oldest.saturating_add(wait + 1).saturating_sub(now_ms);
+            if left > 0 {
+                tx.wake_after(Duration::from_millis(left as u64));
+            } else if let Some(retry) = self.hex.restored_start_retry_at.filter(|at| *at > now) {
+                tx.wake_after(retry.saturating_duration_since(now));
+            } else if self.interrupted_start_recorder_idle() {
+                self.hex.restored_start_retry_at = Some(now + Duration::from_secs(30));
+                self.parts_recover_interrupted_starts(now);
+            }
+        }
         if self.hex.visibility.is_some() && !self.hex_connection_status_unknown() {
             self.hex.connection.reset_recovery_backoff();
         } else if cfg!(windows)
@@ -1837,6 +1854,20 @@ impl State {
 
     pub(super) fn hex_stop_confirmed(&self) -> bool {
         !self.hex_status_unknown() && matches!(&self.hex.status, Some(Ok(s)) if stop::terminal(s))
+    }
+
+    fn native_start_recovery_idle(&self) -> bool {
+        self.native_positive_idle()
+            || self.hex.native_recorder.is_none() && self.hex.native_live.is_none()
+    }
+
+    pub(super) fn interrupted_start_recorder_idle(&self) -> bool {
+        self.hex.start_observation.is_none()
+            && self.hex.start_command.is_none()
+            && !self.hex_record_busy()
+            && !self.hex.pending_recovery_in_flight
+            && self.native_start_recovery_idle()
+            && !matches!(&self.hex.status, Some(Ok(state)) if !stop::terminal(state))
     }
 
     pub fn hex_running(&self) -> bool {
