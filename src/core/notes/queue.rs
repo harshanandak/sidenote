@@ -2768,11 +2768,11 @@ mod delete_cancel_tests {
             enabled_at_ms: Some(1),
             ..Default::default()
         };
-        let mut config = core::Config {
-            notes: Some(settings.clone()),
-            ..Default::default()
-        };
-        config.save(&root).unwrap();
+        store_io::write(
+            &root.join("config.json"),
+            &serde_json::json!({ "notes": settings }),
+        )
+        .unwrap();
         enqueue_in(&root, &meetings, id, Some(Request::MakeNotes), &settings).unwrap();
         let (started_tx, started_rx) = mpsc::channel();
         let saw_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
