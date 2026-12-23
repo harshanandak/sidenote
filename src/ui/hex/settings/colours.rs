@@ -168,7 +168,7 @@ pub(super) fn tab(s: &State, k: &Kit, p: Palette, system_dark: bool) -> El {
         .gap(Space::X16)
         .child(group_card(s, p, dark, ColourGroup::Page))
         .child(group_card(s, p, dark, ColourGroup::Text))
-        .child(preview_card(p));
+        .child(preview_card(p, crate::ui::page_palette(s, dark)));
     let right = col()
         .w_full()
         .min_w(Space::X0)
@@ -316,14 +316,15 @@ fn token_row(s: &State, p: Palette, dark: bool, token: ColourToken, bordered: bo
     item
 }
 
-fn preview_card(p: Palette) -> El {
+/// Draws the samples in `shown`, the colours being edited, under a heading in the page's own `p`.
+fn preview_card(p: Palette, shown: Palette) -> El {
     let sample = |e: El| {
         e.focusable(false)
             .inert()
             .cursor(rune::Cursor::Default)
             .a11y_hidden()
     };
-    let card = panel(p)
+    let card = panel(shown)
         .key("colours-preview")
         .w_full()
         .px(Space::X10)
@@ -342,15 +343,15 @@ fn preview_card(p: Palette) -> El {
                     "Generate notes",
                     "colours-preview-primary",
                     ButtonRole::Primary,
-                    p,
+                    shown,
                 )))
                 .child(sample(button(
                     "Share",
                     "colours-preview-secondary",
                     ButtonRole::Secondary,
-                    p,
+                    shown,
                 )))
-                .child(sample(switch(true, p).key("colours-preview-switch")))
+                .child(sample(switch(true, shown).key("colours-preview-switch")))
                 .child(sample(
                     row()
                         .key("colours-preview-tag")
@@ -358,8 +359,8 @@ fn preview_card(p: Palette) -> El {
                         .px(Space::X7)
                         .py(Space::X2)
                         .radius(Space::X10)
-                        .fill(p.button_fill)
-                        .child(roles::SMALL.line("Current", p.button_ink)),
+                        .fill(shown.button_fill)
+                        .child(roles::SMALL.line("Current", shown.button_ink)),
                 )),
         );
     col()
@@ -808,11 +809,8 @@ mod tests {
         use rune::{Cx, Env, Runtime};
 
         fn preview_view(_: &(), _: &mut Cx<()>) -> El {
-            preview_card(palette_for(
-                false,
-                LightTheme::Olive,
-                DarkTheme::OliveCharcoal,
-            ))
+            let p = palette_for(false, LightTheme::Olive, DarkTheme::OliveCharcoal);
+            preview_card(p, p)
         }
 
         fn picker_only_view(s: &State, _: &mut Cx<State>) -> El {
@@ -866,6 +864,45 @@ mod tests {
                 .iter()
                 .any(|item| item.key.as_deref() == Some("colour-picker-contrast-ok"));
             assert_ne!(has_warn, has_ok);
+        }
+    }
+
+    #[test]
+    fn preview_shows_the_mode_being_edited() {
+        use rune::{Cx, Env, Runtime};
+
+        fn light_app_view(s: &State, _: &mut Cx<State>) -> El {
+            let p = page_palette(s, false);
+            let k = crate::ui::theme::kit(&p);
+            tab(s, &k, p, false)
+        }
+
+        let (_dir, s) = test_state();
+        let mut rt = Runtime::new(s, light_app_view, (1280.0, 1200.0), Env::default());
+        for dark in [false, true] {
+            rt.update(|s, _| {
+                select_mode(s, dark);
+                assert!(appearance::set_token_colour(
+                    s,
+                    dark,
+                    ColourToken::Accent,
+                    [70, 90, 160]
+                ));
+            });
+            rt.frame(0.0);
+            let shown = page_palette(&rt.state, dark);
+            let other = page_palette(&rt.state, !dark);
+            assert_ne!(shown.card, other.card);
+            let items = rt.elements();
+            let fill = |key: &str| {
+                items
+                    .iter()
+                    .find(|item| item.key.as_deref() == Some(key))
+                    .unwrap_or_else(|| panic!("missing {key}"))
+                    .fill
+            };
+            assert_eq!(fill("colours-preview"), shown.card);
+            assert_eq!(fill("colours-preview-tag"), shown.button_fill);
         }
     }
 

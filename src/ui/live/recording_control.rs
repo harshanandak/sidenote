@@ -1520,6 +1520,18 @@ mod tests {
     }
 
     #[test]
+    fn live_transcript_rows_follow_a_new_text_size_without_new_lines() {
+        let mut rt = tabbed_live(&[(64, false, "Short body.")]);
+        click(&mut rt, "live-view-transcript");
+        settle_transcript(&mut rt);
+        let height = |rt: &Runtime<State>| transcript_element(rt, "live-transcript-words").rect[3];
+        let before = height(&rt);
+        rt.update(|s, _| s.text_size_tenths = sidenote::core::MAX_TEXT_SIZE_TENTHS);
+        settle_transcript(&mut rt);
+        assert!(height(&rt) > before);
+    }
+
+    #[test]
     fn live_transcript_time_column_widens_past_one_hour() {
         let mut rt = tabbed_live(&[(3725, true, "Past the hour.")]);
         click(&mut rt, "live-view-transcript");
