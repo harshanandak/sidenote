@@ -1559,6 +1559,7 @@ impl State {
                 };
                 self.go_home();
                 self.annotations.open = true;
+                self.annotations.leave_notebook();
                 let index = self.annotations.include_capture(capture);
                 self.select_annotation(index);
                 self.nav_done();

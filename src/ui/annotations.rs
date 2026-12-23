@@ -102,10 +102,18 @@ impl Annotations {
             .iter()
             .position(|c| c.folder == capture.folder)
         {
+            self.captures[at] = capture;
             return at;
         }
         self.captures.push(capture);
         self.captures.len() - 1
+    }
+
+    pub(super) fn leave_notebook(&mut self) {
+        self.notebooks.selected = None;
+        self.notebooks.shared = None;
+        self.notebooks.picker = None;
+        self.notebooks.pending = None;
     }
 
     pub(super) fn include_notebook(&mut self, book: annotations::notebook::Notebook) {
@@ -306,9 +314,7 @@ impl State {
         self.go_home();
         self.annotations.response_time = timing.defer();
         self.annotations.open = true;
-        self.annotations.notebooks.selected = None;
-        self.annotations.notebooks.shared = None;
-        self.annotations.notebooks.pending = None;
+        self.annotations.leave_notebook();
         self.load_notebooks();
         self.annotations.selected = None;
         self.annotations.images.clear();

@@ -3733,6 +3733,23 @@ mod tests {
             Some(raw_book_id.as_str())
         );
 
+        rt.update(|s, _| {
+            s.go_meetings();
+            let fresh = synthetic_capture("cap-1", "Renamed capture", 0, 5);
+            s.note_catalog_sources.seed(vec![fresh], Vec::new());
+        });
+        settle(&mut rt);
+        tap(&mut rt, "note-capture:cap-1");
+        settle(&mut rt);
+        assert_eq!(rt.state.annotations.selected_notebook(), None);
+        let shows = |title: &str| {
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some(title))
+        };
+        assert!(shows("Renamed capture"));
+        assert!(!shows("Beta capture"));
+
         rt.update(|s, _| s.go_meetings());
         settle(&mut rt);
         tap(&mut rt, "meeting-m-1");
