@@ -228,3 +228,176 @@ fn capture_list_reads_only_bundle_paths() {
         assert!(bundles_from_list(bad).is_err());
     }
 }
+
+#[test]
+fn check_control_error_validates_protocol_before_code() {
+    for reply in [
+        json!({"version": 7, "status": "error", "code": "not-running", "app_version": "9.9.9-synthetic"}),
+        json!({"status": "error", "code": "not-running", "app_version": "9.9.9-synthetic"}),
+        json!({"version": 4, "status": "error", "code": "not-running", "app_version": "0.0.0-dev-1705"}),
+    ] {
+        let Err(HexError::Unsupported(detail)) = check_control_error(&reply) else {
+            panic!("unreviewed error envelope must be rejected as Unsupported: {reply}");
+        };
+        assert_eq!(detail.reason, CompatibilityReason::ResponseVersion);
+        let serialized = json!(detail);
+        assert!(serialized["app_version"].is_null());
+        assert_eq!(serialized["reported_protocol"], reply["version"]);
+    }
+    let valid = json!({"version": 6, "status": "error", "code": "not-running"});
+    assert_eq!(check_control_error(&valid), Err(HexError::HexNotRunning));
+}
+
+#[test]
+fn stop_and_error_envelopes_preserve_recovery_and_protocol_gate() {
+    const CHILD: &str = "SIDENOTE_HEX_REPLY_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        let test_name = std::thread::current().name().expect("test thread name");
+        let root = tempfile::tempdir().unwrap();
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", test_name])
+            .env(CHILD, "1")
+            .env("SIDENOTE_DATA_DIR", root.path());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        assert!(command.status().unwrap().success());
+        return;
+    }
+
+    use std::net::TcpListener;
+    let idle_status = json!({
+        "version": 6,
+        "status": "status",
+        "app_version": "fixture",
+        "meeting": {"state": "idle"},
+        "capture": {"state": "idle"},
+        "model": {}
+    });
+    let unreviewed_not_running = json!({
+        "version": 7,
+        "status": "error",
+        "code": "not-running",
+        "app_version": "0.0.0-dev-9999"
+    });
+    let ambiguous_stop_replies = [
+        json!({"version": 7, "status": "done", "changed": true}),
+        json!({"version": 7, "status": "error", "code": "not-running"}),
+        json!({"version": 6, "status": "done"}),
+        json!({"version": 6, "status": "done", "changed": "true"}),
+    ];
+    let mut planned = vec![
+        unreviewed_not_running.clone(),
+        unreviewed_not_running.clone(),
+    ];
+    for reply in &ambiguous_stop_replies {
+        planned.push(reply.clone());
+        planned.push(idle_status.clone());
+    }
+    planned.push(unreviewed_not_running);
+
+    let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    fs::write(
+        crate::test_home().join("local-api.json"),
+        json!({"port": server.local_addr().unwrap().port(), "token": "synthetic"}).to_string(),
+    )
+    .unwrap();
+    let worker = thread::spawn(move || {
+        let mut commands = Vec::with_capacity(planned.len());
+        for reply in planned {
+            let (stream, _) = server.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut first_line = String::new();
+            reader.read_line(&mut first_line).unwrap();
+            let mut length = None;
+            loop {
+                let mut header = String::new();
+                assert_ne!(reader.read_line(&mut header).unwrap(), 0);
+                if header == "\r\n" {
+                    break;
+                }
+                if let Some((key, value)) = header.split_once(':')
+                    && key.eq_ignore_ascii_case("content-length")
+                {
+                    length = Some(value.trim().parse::<usize>().unwrap());
+                }
+            }
+            let mut body = vec![0; length.unwrap()];
+            reader.read_exact(&mut body).unwrap();
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            commands.push(request["command"].as_str().unwrap().to_owned());
+            let body = reply.to_string();
+            write!(
+                reader.get_mut(),
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+        commands
+    });
+
+    let engine = HexEngine::new();
+    // Unreviewed protocol error carrying "not-running" must not complete a pending Stop.
+    let Err(HexError::Unsupported(detail)) = engine.status() else {
+        panic!("protocol 7 error envelope must not become HexNotRunning");
+    };
+    assert_eq!(detail.reason, CompatibilityReason::ResponseVersion);
+    assert_eq!(json!(detail)["reported_protocol"], 7);
+    assert!(json!(detail)["app_version"].is_null());
+
+    let Err(HexError::Unsupported(listener_detail)) = listener_status() else {
+        panic!("protocol 7 error envelope must not become HexNotRunning in listener");
+    };
+    assert_eq!(listener_detail.reason, CompatibilityReason::ResponseVersion);
+
+    let scoped_caps = Capabilities::from([
+        (Feature::RecordStop, Support::Supported),
+        (Feature::RecorderScopedStop, Support::Supported),
+    ]);
+    for reply in &ambiguous_stop_replies {
+        let (_, result) = engine.record_stop("100-1", &scoped_caps);
+        assert!(
+            matches!(
+                result,
+                Err(HexError::Failed {
+                    code: Some(ref code),
+                    ..
+                }) if code == "stop-unconfirmed"
+            ),
+            "ambiguous post-dispatch Stop reply must stay stop-unconfirmed for {reply}: {result:?}"
+        );
+        let recovered = engine.status().expect("status reconciles pending Stop");
+        assert_eq!(recovered.meeting_state, "idle");
+    }
+
+    let legacy_caps = Capabilities::from([(Feature::RecordStop, Support::Supported)]);
+    let (_, preflight_err) = engine.record_stop("100-1", &legacy_caps);
+    assert!(matches!(
+        preflight_err,
+        Err(HexError::Failed {
+            code: Some(ref code),
+            ..
+        }) if code == "stop-unconfirmed"
+    ));
+
+    let commands = worker.join().unwrap();
+    let mut expected = vec!["status", "status"];
+    for _ in &ambiguous_stop_replies {
+        expected.extend(["meeting-stop", "status"]);
+    }
+    expected.push("status");
+    assert_eq!(commands, expected);
+
+    // After the listener closes, genuine local connection refusal still maps to HexNotRunning.
+    assert_eq!(engine.status(), Err(HexError::HexNotRunning));
+}
