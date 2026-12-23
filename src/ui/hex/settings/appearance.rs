@@ -306,40 +306,17 @@ pub(super) fn current_token_rgb(s: &State, dark: bool, token: ColourToken) -> [u
 
 pub(super) fn token_is_changed(s: &State, dark: bool, token: ColourToken) -> bool {
     let ui = &s.hex.shell.appearance;
-    if token == ColourToken::Accent {
-        let (use_my, has_base, active) = if dark {
-            (
-                ui.use_my_dark_theme,
-                ui.my_dark_base.is_some(),
-                ui.my_dark_accent,
-            )
-        } else {
-            (
-                ui.use_my_light_theme,
-                ui.my_light_base.is_some(),
-                ui.my_light_accent,
-            )
-        };
-        let Some(rgb) = active else {
-            return false;
-        };
-        use_my && has_base && rgb != base_accent_rgb(dark, s.light_theme, s.dark_theme)
+    let (accent, colors) = if dark {
+        (ui.my_dark_accent, &ui.my_dark_colors)
     } else {
-        let (use_my, has_base, colors) = if dark {
-            (
-                ui.use_my_dark_theme,
-                ui.my_dark_base.is_some(),
-                &ui.my_dark_colors,
-            )
+        (ui.my_light_accent, &ui.my_light_colors)
+    };
+    my_theme_active(s, dark)
+        && if token == ColourToken::Accent {
+            accent.is_some_and(|rgb| rgb != base_accent_rgb(dark, s.light_theme, s.dark_theme))
         } else {
-            (
-                ui.use_my_light_theme,
-                ui.my_light_base.is_some(),
-                &ui.my_light_colors,
-            )
-        };
-        use_my && has_base && colors.contains_key(token.id())
-    }
+            colors.contains_key(token.id())
+        }
 }
 
 fn current_accent_rgb(s: &State, dark: bool) -> [u8; 3] {
@@ -618,12 +595,6 @@ fn my_theme_section(s: &State, k: &Kit, p: Palette, showing_dark: bool, system_d
     let page_preview = palette_for(showing_dark, s.light_theme, s.dark_theme);
     let low_contrast =
         text_contrast_ratio(accent_rgb, page_preview.bg) < MIN_READABLE_ACCENT_CONTRAST;
-    let accent_changed = token_is_changed(s, showing_dark, ColourToken::Accent);
-    let has_my_theme = if showing_dark {
-        ui.my_dark_base.is_some()
-    } else {
-        ui.my_light_base.is_some()
-    };
     let customise_row = row()
         .w_full()
         .items_center()
@@ -710,7 +681,7 @@ fn my_theme_section(s: &State, k: &Kit, p: Palette, showing_dark: bool, system_d
                             button("Apply", "my-theme-accent-apply", ButtonRole::Secondary, p)
                                 .on_press(move |s: &mut State| apply_accent_input(s, system_dark)),
                         )
-                        .children((has_my_theme || accent_changed).then(|| {
+                        .children(my_theme_active(s, showing_dark).then(|| {
                             button("Reset", "my-theme-reset", ButtonRole::Ghost, p).on_press(
                                 move |s: &mut State| {
                                     reset_all_colours(s, s.theme_mode.is_dark(system_dark));
@@ -1004,31 +975,30 @@ fn customise_current(s: &mut State, system_dark: bool) {
 }
 
 pub(super) fn base_label(s: &State, dark: bool) -> &'static str {
+    let ui = &s.hex.shell.appearance;
+    let mine = my_theme_active(s, dark);
     if dark {
+        let base = ui.my_dark_base.filter(|_| mine).unwrap_or(s.dark_theme);
         DARK_THEMES
             .iter()
-            .find(|(t, _, _)| *t == s.hex.shell.appearance.my_dark_base.unwrap_or(s.dark_theme))
+            .find(|(t, _, _)| *t == base)
             .map_or("Olive charcoal", |(_, _, label)| *label)
     } else {
+        let base = ui.my_light_base.filter(|_| mine).unwrap_or(s.light_theme);
         LIGHT_THEMES
             .iter()
-            .find(|(t, _, _)| {
-                *t == s
-                    .hex
-                    .shell
-                    .appearance
-                    .my_light_base
-                    .unwrap_or(s.light_theme)
-            })
+            .find(|(t, _, _)| *t == base)
             .map_or("Olive", |(_, _, label)| *label)
     }
 }
 
-pub(super) fn has_my_theme(s: &State, dark: bool) -> bool {
+/// Whether My theme is the look in use for this mode, not only saved for later.
+pub(super) fn my_theme_active(s: &State, dark: bool) -> bool {
+    let ui = &s.hex.shell.appearance;
     if dark {
-        s.hex.shell.appearance.my_dark_base.is_some()
+        ui.use_my_dark_theme && ui.my_dark_base.is_some()
     } else {
-        s.hex.shell.appearance.my_light_base.is_some()
+        ui.use_my_light_theme && ui.my_light_base.is_some()
     }
 }
 
@@ -1062,6 +1032,9 @@ pub(super) fn set_token_colour(
 }
 
 pub(super) fn reset_token_colour(s: &mut State, dark: bool, token: ColourToken) -> bool {
+    if !my_theme_active(s, dark) {
+        return false;
+    }
     let mut next = snapshot(s);
     if dark {
         let Some(base) = next.my_dark_base else {
@@ -1086,6 +1059,9 @@ pub(super) fn reset_token_colour(s: &mut State, dark: bool, token: ColourToken) 
 }
 
 pub(super) fn reset_all_colours(s: &mut State, dark: bool) -> bool {
+    if !my_theme_active(s, dark) {
+        return false;
+    }
     let mut next = snapshot(s);
     if dark {
         let Some(base) = next.my_dark_base else {
@@ -1587,6 +1563,39 @@ mod tests {
         assert!(undo(&mut s));
         assert!(token_is_changed(&s, false, ColourToken::Bg));
         assert!(token_is_changed(&s, false, ColourToken::Accent));
+    }
+
+    #[test]
+    fn reset_on_a_builtin_theme_leaves_the_saved_my_theme_alone() {
+        let (_dir, mut s) = test_state();
+        for dark in [false, true] {
+            assert!(set_token_colour(&mut s, dark, ColourToken::Bg, [9, 9, 9]));
+            assert!(my_theme_active(&s, dark));
+        }
+        select_light_choice(&mut s, Choice::BuiltIn(LightTheme::Rose));
+        select_dark_choice(&mut s, Choice::BuiltIn(DarkTheme::Lime));
+        for dark in [false, true] {
+            assert!(!my_theme_active(&s, dark));
+            assert!(!reset_all_colours(&mut s, dark));
+            assert!(!reset_token_colour(&mut s, dark, ColourToken::Bg));
+        }
+        let light = LIGHT_THEMES
+            .iter()
+            .find(|(t, _, _)| *t == LightTheme::Rose)
+            .map(|t| t.2);
+        let dark = DARK_THEMES
+            .iter()
+            .find(|(t, _, _)| *t == DarkTheme::Lime)
+            .map(|t| t.2);
+        assert_eq!(Some(base_label(&s, false)), light);
+        assert_eq!(Some(base_label(&s, true)), dark);
+
+        select_light_choice(&mut s, Choice::MyTheme);
+        select_dark_choice(&mut s, Choice::MyTheme);
+        for dark in [false, true] {
+            assert_eq!(current_token_rgb(&s, dark, ColourToken::Bg), [9, 9, 9]);
+            assert!(reset_all_colours(&mut s, dark));
+        }
     }
 
     #[test]
