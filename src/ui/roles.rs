@@ -3,7 +3,7 @@
 //! Pages use these instead of raw sizes, so every page keeps the same hierarchy.
 use super::theme::{BODY, BODY_LH, Palette};
 use rune::{Color, El, Family, TextStyle, row, text};
-use sidenote::core::ui_prefs::{AppFont, DEFAULT_LINE_HEIGHT_TENTHS, DEFAULT_TEXT_SIZE_TENTHS};
+use sidenote::core::{AppFont, DEFAULT_LINE_HEIGHT_TENTHS, DEFAULT_TEXT_SIZE_TENTHS};
 use std::cell::Cell;
 
 thread_local! {
@@ -235,8 +235,8 @@ mod tests {
     #[test]
     fn active_text_title_and_icon_choices_are_thread_local() {
         set_text_prefs(AppFont::Inter, 155, 18);
-        crate::ui::theme::set_title_font(sidenote::core::ui_prefs::TitleFont::Figtree);
-        crate::ui::icons::set_icon_lines(sidenote::core::ui_prefs::IconLines::Bold);
+        crate::ui::theme::set_title_font(sidenote::core::TitleFont::Figtree);
+        crate::ui::icons::set_icon_lines(sidenote::core::IconLines::Bold);
 
         let (text, title, icon) = std::thread::spawn(|| {
             let style = READ.style();
@@ -258,12 +258,12 @@ mod tests {
                 DEFAULT_LINE_HEIGHT_TENTHS
             )
         );
-        assert_eq!(title, sidenote::core::ui_prefs::TitleFont::Fraunces);
+        assert_eq!(title, sidenote::core::TitleFont::Fraunces);
         assert_eq!(icon, crate::ui::icons::IconWeight::Regular);
         assert_eq!(text_prefs(), (AppFont::Inter, 155, 18));
         assert_eq!(
             crate::ui::theme::active_title_font(),
-            sidenote::core::ui_prefs::TitleFont::Figtree
+            sidenote::core::TitleFont::Figtree
         );
         assert_eq!(
             crate::ui::icons::active_icon_weight(),

@@ -43,8 +43,8 @@ thread_local! {
         const { std::cell::Cell::new(IconWeight::Regular) };
 }
 
-fn weight_for_lines(lines: sidenote::core::ui_prefs::IconLines) -> IconWeight {
-    use sidenote::core::ui_prefs::IconLines;
+fn weight_for_lines(lines: sidenote::core::IconLines) -> IconWeight {
+    use sidenote::core::IconLines;
     match lines {
         IconLines::Thin => IconWeight::Light,
         IconLines::Regular => IconWeight::Regular,
@@ -53,7 +53,7 @@ fn weight_for_lines(lines: sidenote::core::ui_prefs::IconLines) -> IconWeight {
 }
 
 /// Sets the active Solar icon stroke weight read by [`draw`].
-pub(in crate::ui) fn set_icon_lines(lines: sidenote::core::ui_prefs::IconLines) {
+pub(in crate::ui) fn set_icon_lines(lines: sidenote::core::IconLines) {
     ACTIVE_ICON_WEIGHT.set(weight_for_lines(lines));
 }
 
@@ -71,7 +71,7 @@ pub fn draw_weight(
     icon: &'static Icon,
     size: f32,
     ink: Color,
-    lines: sidenote::core::ui_prefs::IconLines,
+    lines: sidenote::core::IconLines,
 ) -> El {
     rune::icon(weighted(icon, weight_for_lines(lines)), size).color(ink)
 }

@@ -70,6 +70,12 @@ LINUX_ARGUMENT_FINGERPRINTS = {
 }
 ARGUMENT_FINGERPRINTS = {"windows": WINDOWS_ARGUMENT_FINGERPRINTS, "linux": LINUX_ARGUMENT_FINGERPRINTS}
 DOCTESTS = {"stable": {"meetings_domain", "meetings_tools", "sidenote", "sidenote_recorder", "sidenote_sync"}, "dev": {"sidenote"}}
+ANNOTATION_SOURCE_WITNESSES = (
+    "core::annotations::tests::hexannotation_removed_before_send_is_rejected",
+    "core::annotations::tests::hexannotation_removed_before_save_is_rejected",
+    "core::annotations::tests::hexannotation_changed_before_send_is_rejected",
+    "core::annotations::tests::hexannotation_changed_before_save_is_rejected",
+)
 SUMMARY = re.compile(r"^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; "
                      r"(\d+) ignored; (\d+) measured; (\d+) filtered out", re.M)
 
@@ -121,6 +127,11 @@ def verify(reports, commands):
             for module in ("meeting_delete", "settle"):
                 require(any(name.startswith(f"core::{module}::recovery_tests::") for name in active),
                         f"dev_lib: {module} recovery tests missing or ignored")
+        if command in {"stable", "dev", "dev_lib"}:
+            active = {name for suite in suites for name in suite["selected"] if name not in suite["ignored"]}
+            missing = [name for name in ANNOTATION_SOURCE_WITNESSES if name not in active]
+            require(not missing,
+                    f"{command}: annotation source witnesses missing or ignored: {', '.join(missing)}")
         if command == "stable_ui":
             exact = report["args"][report["args"].index("--exact") + 1:]
             selected = Counter(name for suite in suites for name in suite["selected"] if name not in suite["ignored"])

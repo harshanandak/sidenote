@@ -8,7 +8,7 @@ use crate::ui::kit::{
 use crate::ui::theme::{PAGE_TITLE, title_font_family};
 use crate::ui::widgets::{ButtonRole, button};
 use rune::{TextStyle, el, text};
-use sidenote::core::ui_prefs::{
+use sidenote::core::{
     AppFont, IconLines, MAX_LINE_HEIGHT_TENTHS, MAX_TEXT_SIZE_TENTHS, MIN_LINE_HEIGHT_TENTHS,
     MIN_TEXT_SIZE_TENTHS, MovementMode, TitleFont,
 };
@@ -615,9 +615,15 @@ mod tests {
             look.title_font = TitleFont::Figtree;
             look.icon_lines = IconLines::Bold;
             assert!(appearance::set_look_shape(&mut s, look));
+            s.theme_mode = if dark {
+                sidenote::core::ThemeMode::Dark
+            } else {
+                sidenote::core::ThemeMode::Light
+            };
             let mut rt = Runtime::with_text(
                 s,
-                move |st: &State, _cx: &mut Cx<State>| {
+                |st: &State, _cx: &mut Cx<State>| {
+                    let dark = st.theme_mode.is_dark(false);
                     let p = page_palette(st, dark);
                     let k = theme::kit(&p);
                     tab(st, &k, p, dark)

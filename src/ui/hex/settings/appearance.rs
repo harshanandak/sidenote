@@ -12,12 +12,9 @@ use crate::ui::theme::{
 use crate::ui::widgets::{ButtonDisabled, ButtonRole, button};
 use rune::{Key, KeyEvent, Mods, el};
 use sidenote::core::{
-    DarkTheme, LightTheme, ThemeMode,
+    AppFont, DEFAULT_LINE_HEIGHT_TENTHS, DEFAULT_TEXT_SIZE_TENTHS, DarkTheme, IconLines,
+    LightTheme, MovementMode, ThemeMode, TitleFont,
     theme_file::{self, ThemeColours, ThemeFile},
-    ui_prefs::{
-        AppFont, DEFAULT_LINE_HEIGHT_TENTHS, DEFAULT_TEXT_SIZE_TENTHS, IconLines, MovementMode,
-        TitleFont,
-    },
 };
 use std::collections::BTreeMap;
 

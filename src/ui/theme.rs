@@ -1504,13 +1504,13 @@ pub const PAGE_TITLE: f32 = 26.0;
 const DISPLAY: Family = Family::Named("Fraunces");
 
 thread_local! {
-    static ACTIVE_TITLE_FONT: std::cell::Cell<sidenote::core::ui_prefs::TitleFont> =
-        const { std::cell::Cell::new(sidenote::core::ui_prefs::TitleFont::Fraunces) };
+    static ACTIVE_TITLE_FONT: std::cell::Cell<sidenote::core::TitleFont> =
+        const { std::cell::Cell::new(sidenote::core::TitleFont::Fraunces) };
 }
 
 /// Returns the bundled family for a stored title font choice.
-pub(in crate::ui) fn title_font_family(font: sidenote::core::ui_prefs::TitleFont) -> Family {
-    use sidenote::core::ui_prefs::TitleFont;
+pub(in crate::ui) fn title_font_family(font: sidenote::core::TitleFont) -> Family {
+    use sidenote::core::TitleFont;
     match font {
         TitleFont::Fraunces => DISPLAY,
         TitleFont::Figtree => Family::Named("Figtree"),
@@ -1519,12 +1519,12 @@ pub(in crate::ui) fn title_font_family(font: sidenote::core::ui_prefs::TitleFont
 }
 
 /// Sets the active display font read by [`display`].
-pub(in crate::ui) fn set_title_font(font: sidenote::core::ui_prefs::TitleFont) {
+pub(in crate::ui) fn set_title_font(font: sidenote::core::TitleFont) {
     ACTIVE_TITLE_FONT.set(font);
 }
 
 /// Returns the active display font choice.
-pub(in crate::ui) fn active_title_font() -> sidenote::core::ui_prefs::TitleFont {
+pub(in crate::ui) fn active_title_font() -> sidenote::core::TitleFont {
     ACTIVE_TITLE_FONT.get()
 }
 
