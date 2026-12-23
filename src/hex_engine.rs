@@ -1450,7 +1450,7 @@ impl HexEngine {
             Ok(reply)
         };
         let send_stop = |command: Value| {
-            request(command).map_err(|error| match error {
+            let reply = request(command).map_err(|error| match error {
                 HexError::Unsupported(detail) => {
                     use CompatibilityReason::*;
                     match detail.reason {
@@ -1472,12 +1472,7 @@ impl HexEngine {
                     }
                 }
                 other => other,
-            })
-        };
-        let scoped = !expected_id.is_empty()
-            && cached.get(&Feature::RecorderScopedStop) == Some(&Support::Supported);
-        let scoped_stop = || {
-            let reply = send_stop(json!({"command":"meeting-stop","id":expected_id}))?;
+            })?;
             if reply["status"] != "done" {
                 return Err(refused("stop-unconfirmed"));
             }
@@ -1490,6 +1485,9 @@ impl HexEngine {
             }
             Ok(())
         };
+        let scoped = !expected_id.is_empty()
+            && cached.get(&Feature::RecorderScopedStop) == Some(&Support::Supported);
+        let scoped_stop = || send_stop(json!({"command":"meeting-stop","id":expected_id}));
         if scoped && !matches!(scope, StopScope::RestoredPart(_)) {
             return scoped_stop();
         }
@@ -1551,14 +1549,7 @@ impl HexEngine {
             return scoped_stop();
         }
         // This is the legacy status-check fallback, not a recorder-enforced scoped Stop.
-        let reply = send_stop(json!({"command":"meeting-stop"}))?;
-        if reply["status"] != "done" {
-            return Err(refused("stop-unconfirmed"));
-        }
-        if reply["changed"] == false {
-            return Err(refused("not-recording"));
-        }
-        Ok(())
+        send_stop(json!({"command":"meeting-stop"}))
     }
     pub fn dictation_stop(&self) -> Result<()> {
         self.change(

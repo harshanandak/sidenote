@@ -278,6 +278,14 @@ fn stop_and_error_envelopes_preserve_recovery_and_protocol_gate() {
         "capture": {"state": "idle"},
         "model": {}
     });
+    let recording_status = json!({
+        "version": 6,
+        "status": "status",
+        "app_version": "fixture",
+        "meeting": {"state": "recording", "id": "100-1"},
+        "capture": {"state": "idle"},
+        "model": {}
+    });
     let unreviewed_not_running = json!({
         "version": 7,
         "status": "error",
@@ -298,6 +306,10 @@ fn stop_and_error_envelopes_preserve_recovery_and_protocol_gate() {
             CompatibilityReason::ServerVersionMismatch,
         ),
     ];
+    let legacy_ambiguous_replies = [
+        json!({"version": 6, "status": "done"}),
+        json!({"version": 6, "status": "done", "changed": "true"}),
+    ];
     let mut planned = vec![
         unreviewed_not_running.clone(),
         unreviewed_not_running.clone(),
@@ -309,6 +321,15 @@ fn stop_and_error_envelopes_preserve_recovery_and_protocol_gate() {
     for (code, _) in &v6_stop_refusals {
         planned.push(json!({"version": 6, "status": "error", "code": code}));
     }
+    for reply in &legacy_ambiguous_replies {
+        planned.push(recording_status.clone());
+        planned.push(reply.clone());
+        planned.push(idle_status.clone());
+    }
+    planned.push(recording_status.clone());
+    planned.push(json!({"version": 6, "status": "done", "changed": true}));
+    planned.push(recording_status);
+    planned.push(json!({"version": 6, "status": "done", "changed": false}));
     planned.push(unreviewed_not_running);
 
     let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -400,6 +421,36 @@ fn stop_and_error_envelopes_preserve_recovery_and_protocol_gate() {
     }
 
     let legacy_caps = Capabilities::from([(Feature::RecordStop, Support::Supported)]);
+    for reply in &legacy_ambiguous_replies {
+        let (_, result) = engine.record_stop("100-1", &legacy_caps);
+        assert!(
+            matches!(
+                result,
+                Err(HexError::Failed {
+                    code: Some(ref code),
+                    ..
+                }) if code == "stop-unconfirmed"
+            ),
+            "ambiguous legacy Stop reply must stay stop-unconfirmed for {reply}: {result:?}"
+        );
+        let recovered = engine.status().expect("status reconciles legacy Stop");
+        assert_eq!(recovered.meeting_state, "idle");
+    }
+
+    let (_, legacy_ok) = engine.record_stop("100-1", &legacy_caps);
+    assert!(
+        legacy_ok.is_ok(),
+        "legacy Stop with changed: true must succeed: {legacy_ok:?}"
+    );
+    let (_, legacy_unchanged) = engine.record_stop("100-1", &legacy_caps);
+    assert!(matches!(
+        legacy_unchanged,
+        Err(HexError::Failed {
+            code: Some(ref code),
+            ..
+        }) if code == "not-recording"
+    ));
+
     let (_, preflight_err) = engine.record_stop("100-1", &legacy_caps);
     assert!(matches!(
         preflight_err,
@@ -417,6 +468,11 @@ fn stop_and_error_envelopes_preserve_recovery_and_protocol_gate() {
     for _ in &v6_stop_refusals {
         expected.push("meeting-stop");
     }
+    for _ in &legacy_ambiguous_replies {
+        expected.extend(["status", "meeting-stop", "status"]);
+    }
+    expected.extend(["status", "meeting-stop"]);
+    expected.extend(["status", "meeting-stop"]);
     expected.push("status");
     assert_eq!(commands, expected);
 
