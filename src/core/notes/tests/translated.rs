@@ -144,6 +144,7 @@ fn cancel_during_translation_ends_promptly_and_retry_translates_again() {
         translate_calls: usize,
         cancel_once: bool,
         cancelled_ok: bool,
+        guard_saw_cancel: bool,
     }
     impl Run for CancelOnTranslate {
         fn installed(&self, helper: Helper) -> bool {
@@ -166,6 +167,9 @@ fn cancel_during_translation_ends_promptly_and_retry_translates_again() {
                     .unwrap();
                 self.cancelled_ok =
                     super::super::attempt::request_cancel(&self.root, &active).unwrap();
+                if self.cancelled_ok {
+                    self.guard_saw_cancel = super::super::attempt::cancel_requested();
+                }
                 return Err("helper_unqualified");
             }
             self.inner.translate(snapshot, prompt, end)
@@ -179,10 +183,12 @@ fn cancel_during_translation_ends_promptly_and_retry_translates_again() {
         translate_calls: 0,
         cancel_once: true,
         cancelled_ok: false,
+        guard_saw_cancel: false,
     };
     drain(&root.0, &settings, &mut runner);
     assert_eq!(runner.translate_calls, 1);
     assert!(runner.cancelled_ok);
+    assert!(runner.guard_saw_cancel);
     assert!(!folder.join("english-summary.json").exists());
     let after_cancel = queue::read(&root.0, ID).unwrap().unwrap();
     assert!(matches!(

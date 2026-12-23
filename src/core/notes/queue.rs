@@ -3091,6 +3091,7 @@ mod delete_cancel_tests {
             id: String,
             reached: std::sync::Arc<std::sync::atomic::AtomicBool>,
             cancelled_ok: std::sync::Arc<std::sync::atomic::AtomicBool>,
+            guard_saw_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
         }
         impl Run for CancelOnRedoExtract {
             fn installed(&self, _: Helper) -> bool {
@@ -3110,6 +3111,12 @@ mod delete_cancel_tests {
                     let ok = attempt::request_cancel(&self.root, &active).unwrap();
                     self.cancelled_ok
                         .store(ok, std::sync::atomic::Ordering::SeqCst);
+                    if ok {
+                        self.guard_saw_cancel.store(
+                            attempt::cancel_requested(),
+                            std::sync::atomic::Ordering::SeqCst,
+                        );
+                    }
                     return Ok(r#"{"todo":[{"ref":"t2","title":"New task","description":"New.","owner":"You","at":["00:00:01"]}]}"#.into());
                 }
                 panic!("unexpected prompt: {prompt}");
@@ -3166,15 +3173,18 @@ mod delete_cancel_tests {
         enqueue_in(&root, &meetings, id, Some(Request::RedoTasks), &settings).unwrap();
         let reached = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let cancelled_ok = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let guard_saw_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut runner = CancelOnRedoExtract {
             root: root.clone(),
             id: id.into(),
             reached: reached.clone(),
             cancelled_ok: cancelled_ok.clone(),
+            guard_saw_cancel: guard_saw_cancel.clone(),
         };
         drain(&root, &meetings, &mut runner, || Ok(settings.clone())).unwrap();
         assert!(reached.load(std::sync::atomic::Ordering::SeqCst));
         assert!(cancelled_ok.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(guard_saw_cancel.load(std::sync::atomic::Ordering::SeqCst));
         assert_eq!(
             fs::read_to_string(folder.join("english-summary.json")).unwrap(),
             old_summary
@@ -3201,6 +3211,7 @@ mod delete_cancel_tests {
             id: String,
             saw_sort: std::sync::Arc<std::sync::atomic::AtomicBool>,
             cancelled_ok: std::sync::Arc<std::sync::atomic::AtomicBool>,
+            guard_saw_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
         }
         impl Run for CancelOnRedoSort {
             fn installed(&self, _: Helper) -> bool {
@@ -3223,6 +3234,12 @@ mod delete_cancel_tests {
                     let ok = attempt::request_cancel(&self.root, &active).unwrap();
                     self.cancelled_ok
                         .store(ok, std::sync::atomic::Ordering::SeqCst);
+                    if ok {
+                        self.guard_saw_cancel.store(
+                            attempt::cancel_requested(),
+                            std::sync::atomic::Ordering::SeqCst,
+                        );
+                    }
                     return Ok(
                         r#"{"meeting_project":null,"tasks":[{"i":0,"project":"New","new":true}]}"#
                             .into(),
@@ -3282,15 +3299,18 @@ mod delete_cancel_tests {
         enqueue_in(&root, &meetings, id, Some(Request::RedoTasks), &settings).unwrap();
         let saw_sort = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let cancelled_ok = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let guard_saw_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut runner = CancelOnRedoSort {
             root: root.clone(),
             id: id.into(),
             saw_sort: saw_sort.clone(),
             cancelled_ok: cancelled_ok.clone(),
+            guard_saw_cancel: guard_saw_cancel.clone(),
         };
         drain(&root, &meetings, &mut runner, || Ok(settings.clone())).unwrap();
         assert!(saw_sort.load(std::sync::atomic::Ordering::SeqCst));
         assert!(cancelled_ok.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(guard_saw_cancel.load(std::sync::atomic::Ordering::SeqCst));
         let updated = fs::read_to_string(folder.join("english-summary.json")).unwrap();
         assert!(updated.contains("New task"));
         assert_eq!(
