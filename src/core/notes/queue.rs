@@ -2763,11 +2763,15 @@ mod delete_cancel_tests {
             b"{\"text\":\"hello world\",\"start\":0.0}\n",
         )
         .unwrap();
-        let mut settings = NotesSettings::default();
-        settings.helper = Some(Helper::Claude);
-        settings.enabled_at_ms = Some(1);
-        let mut config = core::Config::default();
-        config.notes = Some(settings.clone());
+        let settings = NotesSettings {
+            helper: Some(Helper::Claude),
+            enabled_at_ms: Some(1),
+            ..Default::default()
+        };
+        let mut config = core::Config {
+            notes: Some(settings.clone()),
+            ..Default::default()
+        };
         config.save(&root).unwrap();
         enqueue_in(&root, &meetings, id, Some(Request::MakeNotes), &settings).unwrap();
         let (started_tx, started_rx) = mpsc::channel();
