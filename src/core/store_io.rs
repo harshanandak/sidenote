@@ -204,16 +204,21 @@ pub(crate) fn os_code(error: &io::Error) -> Option<i32> {
         .or_else(|| error.get_ref()?.downcast_ref::<RelayFailure>()?.1)
 }
 
+const LINKED_PATH_MESSAGE: &str = "Linked state paths are not supported";
+
 #[derive(Debug)]
 struct LinkedPath;
 impl std::fmt::Display for LinkedPath {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Linked state paths are not supported")
+        f.write_str(LINKED_PATH_MESSAGE)
     }
 }
 impl std::error::Error for LinkedPath {}
 pub(crate) fn linked_path() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, LinkedPath)
+    linked_path_with_kind(io::ErrorKind::InvalidData)
+}
+pub(crate) fn linked_path_with_kind(kind: io::ErrorKind) -> io::Error {
+    io::Error::new(kind, LinkedPath)
 }
 pub(crate) fn is_linked_path(error: &io::Error) -> bool {
     error.get_ref().is_some_and(|e| e.is::<LinkedPath>())
@@ -231,10 +236,14 @@ pub(crate) fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, UserMessage(message.into()))
 }
 pub(crate) fn message(error: &io::Error) -> Option<&str> {
-    error
-        .get_ref()?
-        .downcast_ref::<UserMessage>()
-        .map(|m| m.0.as_str())
+    let inner = error.get_ref()?;
+    if let Some(m) = inner.downcast_ref::<UserMessage>() {
+        Some(m.0.as_str())
+    } else if inner.is::<LinkedPath>() {
+        Some(LINKED_PATH_MESSAGE)
+    } else {
+        None
+    }
 }
 
 /// Contended settings are deferred without replacing the last known state.
@@ -294,11 +303,14 @@ fn open_parent(path: &Path, create: bool) -> io::Result<Parent> {
             .custom_flags(0x02000000 | 0x00200000)
             .open(p)?;
         let m = file.metadata()?;
-        if !m.is_dir() || m.file_attributes() & 0x400 != 0 {
+        if !m.is_dir() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "Unsafe target directory",
             ));
+        }
+        if m.file_attributes() & 0x400 != 0 {
+            return Err(linked_path_with_kind(io::ErrorKind::PermissionDenied));
         }
         pins.push(file);
     }
@@ -971,6 +983,29 @@ mod retry_tests {
             assert_eq!(attempts, if matches!(code, 32 | 33) { 5 } else { 1 });
         }
     }
+    #[test]
+    fn linked_path_preserves_message_and_kind() {
+        let error = linked_path();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(is_linked_path(&error));
+        assert_eq!(
+            message(&error),
+            Some("Linked state paths are not supported")
+        );
+
+        let denied = linked_path_with_kind(io::ErrorKind::PermissionDenied);
+        assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
+        assert!(is_linked_path(&denied));
+        assert_eq!(
+            message(&denied),
+            Some("Linked state paths are not supported")
+        );
+
+        let plain = invalid("Other error");
+        assert!(!is_linked_path(&plain));
+        assert_eq!(message(&plain), Some("Other error"));
+    }
+
     #[test]
     fn sharing_retry_returns_the_first_success_after_a_released_handle() {
         // Deterministic replacement for a thread that released a real handle after 75 ms,

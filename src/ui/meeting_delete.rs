@@ -205,7 +205,7 @@ fn reason_for(error: DeleteError, cause: Option<&'static str>) -> Cow<'static, s
         DeleteError::Failed(failure) => match failure.source.kind() {
             _ if busy(&failure.source) => "A meeting file is in use. Wait for it to close, then try again.",
             _ if is_linked_path(&failure.source) => {
-                "This meeting folder is a link to another place, so Sidenote did not delete it. Nothing was removed."
+                "A folder or file this meeting uses is a link to another place, so Sidenote did not delete it. Nothing was removed."
             }
             io::ErrorKind::NotFound => "A required meeting file is missing. Refresh Notes and try again.",
             io::ErrorKind::InvalidData | io::ErrorKind::InvalidInput | io::ErrorKind::UnexpectedEof => {
@@ -1188,7 +1188,7 @@ mod tests {
         let message = reason(error);
         assert_eq!(
             message,
-            "This meeting folder is a link to another place, so Sidenote did not delete it. Nothing was removed."
+            "A folder or file this meeting uses is a link to another place, so Sidenote did not delete it. Nothing was removed."
         );
         assert!(
             !message.contains(&root.path().to_string_lossy().into_owned()),
@@ -1198,6 +1198,32 @@ mod tests {
         assert!(target.is_dir(), "target folder was removed");
         assert!(target_manifest.is_file(), "target manifest was removed");
         assert!(store.transactions().unwrap().is_empty());
+
+        let meetings_target = root.path().join("meetings-target");
+        let meetings_link = root.path().join("meetings-link");
+        fs::create_dir_all(meetings_target.join(id)).unwrap();
+        let meetings_target_manifest = meetings_target.join(id).join("manifest.json");
+        fs::write(&meetings_target_manifest, b"{}").unwrap();
+        link_folder(&meetings_link, &meetings_target);
+        let setup_error = Storage::new(&meetings_link, &state)
+            .err()
+            .expect("linked meetings folder must be refused");
+        assert!(
+            is_linked_path(&setup_error),
+            "expected typed linked-path failure for meetings folder, got {setup_error:?}"
+        );
+        assert_eq!(
+            reason(DeleteError::Failed(DeleteStage::Setup.error(setup_error))),
+            "A folder or file this meeting uses is a link to another place, so Sidenote did not delete it. Nothing was removed."
+        );
+        assert!(
+            fs::symlink_metadata(&meetings_link).is_ok(),
+            "meetings link was removed"
+        );
+        assert!(
+            meetings_target_manifest.is_file(),
+            "meetings target manifest was removed"
+        );
 
         let denied = DeleteError::Failed(
             DeleteStage::PhysicalManifest.error(io::ErrorKind::PermissionDenied.into()),
