@@ -2421,6 +2421,9 @@ impl State {
             }
             Event::Refreshed(result) => {
                 observe_refreshed(RefreshedStage::Begin);
+                let company_read_finished = result.options.people
+                    && result.data.is_some()
+                    && self.companies.finish_catalog_read();
                 let generation = mutation_generation();
                 let current_options = self.refresh_options();
                 let resolved_check_date = result
@@ -2564,8 +2567,14 @@ impl State {
                 }
                 self.ai_notes.jobs = notes_jobs;
                 self.scan_errors = errors;
-                if result.options.people && companies_read_seq >= self.companies.data.read_seq {
-                    content_changed |= self.companies.apply_catalog_read(companies);
+                if result.options.people {
+                    if companies_read_seq >= self.companies.data.read_seq {
+                        content_changed |= self.companies.apply_catalog_read(companies);
+                    }
+                    if company_read_finished {
+                        self.finish_company_read();
+                        content_changed = true;
+                    }
                 }
                 observe_refreshed(RefreshedStage::Profile);
                 let tasks_unread = tasks::TasksState::unread_notice(
@@ -2868,6 +2877,7 @@ impl State {
             self.refresh_speaker_suggestions();
             changed = true;
         }
+        let mut orgs_applied = false;
         if result.options.people && result.read_seq >= self.orgs.read_seq {
             let failed = result.orgs.is_none();
             changed |= self.companies.org_read_error != failed;
@@ -2876,8 +2886,12 @@ impl State {
                 self.orgs = orgs;
                 self.resolve_selected_org();
                 self.finder_refresh();
+                orgs_applied = true;
                 changed = true;
             }
+        }
+        if orgs_applied {
+            self.reconcile_open_company();
         }
         if let Some(chats) = result.chats {
             if *self.chats_index != *chats {

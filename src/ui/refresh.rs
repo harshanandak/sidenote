@@ -901,6 +901,8 @@ pub(super) struct Handle {
     partial_slot: Arc<Mutex<Option<PartialUpdate>>>,
     dirty: Arc<AtomicBool>,
     watched: Arc<Mutex<Watched>>,
+    #[cfg(test)]
+    company_read_requests: Arc<AtomicU64>,
 }
 impl Handle {
     pub(super) fn watch_partial(&self, target: Option<PartialTarget>) {
@@ -982,12 +984,31 @@ impl Handle {
         drop(current);
         let _ = self.tx.send(Trigger::Request);
     }
-    pub fn invalidate(&self) {
+    pub fn request_company_read(&self, options: Options, migrate: bool) {
+        #[cfg(test)]
+        self.company_read_requests.fetch_add(1, Ordering::AcqRel);
+        let mut current = self.options.lock().unwrap();
+        if *current != options {
+            *current = options;
+            self.dirty.store(true, Ordering::Release);
+        }
+        drop(current);
+        self.force_scan();
+        let _ = self.tx.send(Trigger::CompanyRead(migrate));
+    }
+    #[cfg(test)]
+    pub(super) fn company_read_requests(&self) -> u64 {
+        self.company_read_requests.load(Ordering::Acquire)
+    }
+    fn force_scan(&self) {
         self.dirty.store(true, Ordering::Release);
         self.scheduled
             .lock()
             .unwrap()
             .event(Instant::now(), Hint::AllRoots);
+    }
+    pub fn invalidate(&self) {
+        self.force_scan();
         let _ = self.tx.send(Trigger::Watch);
     }
     pub fn take(&self) -> Option<Result> {
@@ -1119,8 +1140,14 @@ fn read_caught_with(read: impl FnOnce() -> Data + std::panic::UnwindSafe) -> (Da
         }
     }
 }
+fn migrate_company_read(root: &Path) {
+    if std::panic::catch_unwind(|| core::companies::Companies::migrate(root)).is_err() {
+        PANICS.fetch_add(1, Ordering::Relaxed);
+    }
+}
 enum Trigger {
     Request,
+    CompanyRead(bool),
     Watch,
     WatchFailed,
     Partial,
@@ -1405,11 +1432,16 @@ fn start_worker(
             };
             first_iteration = false;
             let mut requested = false;
+            let mut company_migration = false;
             let mut watcher_failed = false;
             let mut partial_triggered = false;
             for trigger in first.into_iter().chain(rx.try_iter()) {
                 match trigger {
                     Trigger::Request => requested = true,
+                    Trigger::CompanyRead(migrate) => {
+                        requested = true;
+                        company_migration |= migrate;
+                    }
                     Trigger::Watch => {}
                     Trigger::WatchFailed => watcher_failed = true,
                     Trigger::Partial => partial_triggered = true,
@@ -1495,8 +1527,11 @@ fn start_worker(
             if !scan_meetings && !scan_background {
                 continue;
             }
-            let generation = core::mutation_generation();
             let options = *worker_options.lock().unwrap();
+            if company_migration && options.people {
+                migrate_company_read(&roots.state);
+            }
+            let generation = core::mutation_generation();
             let force = worker_dirty.swap(false, Ordering::AcqRel);
             let watched = worker_watched.lock().unwrap().clone();
             let mut changed = false;
@@ -1729,6 +1764,8 @@ fn start_worker(
         partial_slot,
         dirty,
         watched,
+        #[cfg(test)]
+        company_read_requests: Default::default(),
     }
 }
 
@@ -1754,6 +1791,7 @@ pub(super) fn observing_handle() -> (Handle, Arc<AtomicBool>) {
             partial_slot: Arc::new(Mutex::new(None)),
             dirty: dirty.clone(),
             watched: Default::default(),
+            company_read_requests: Default::default(),
         },
         dirty,
     )
@@ -1804,6 +1842,85 @@ mod worker_tests {
             assert!(
                 Instant::now() < deadline,
                 "worker scan count did not reach {count}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn wait_for_completed_scans(handle: &Handle, count: u64, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        while handle.completed_scans() < count {
+            assert!(
+                Instant::now() < deadline,
+                "worker completed scan count did not reach {count}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn repeat_company_read_triggers_coalesce_into_one_worker_scan() {
+        let temp = tempfile::tempdir().unwrap();
+        let roots = roots(temp.path());
+        let (release_tx, release_rx) = mpsc::channel();
+        let handle = start_worker(
+            Arc::new(|| {}),
+            options(),
+            || true,
+            roots,
+            WatcherSource::External,
+            move || {
+                release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            },
+        );
+        handle.request_company_read(options(), false);
+        handle.request_company_read(options(), false);
+        release_tx.send(()).unwrap();
+
+        wait_for_completed_scans(&handle, 1, Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(350));
+        assert_eq!(handle.metadata_scans(), 1);
+    }
+
+    #[test]
+    fn company_read_trigger_runs_legacy_migration_on_the_worker() {
+        let temp = tempfile::tempdir().unwrap();
+        let roots = roots(temp.path());
+        std::fs::write(roots.state.join("local/ui.json"), "{}").unwrap();
+        std::fs::write(
+            roots.state.join("people.json"),
+            r#"{"people":[{"name":"Tamsin Vale","company":"Cedar"}]}"#,
+        )
+        .unwrap();
+        let people_options = Options {
+            people: true,
+            ..options()
+        };
+        let handle = start_worker(
+            Arc::new(|| {}),
+            people_options,
+            || true,
+            roots.clone(),
+            WatcherSource::External,
+            || {},
+        );
+        wait_for_scans(&handle, 1, Duration::from_secs(10));
+        assert!(
+            !core::companies::Companies::load(&roots.state)
+                .unwrap()
+                .catalog
+                .migrated
+        );
+
+        handle.request_company_read(people_options, true);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !core::companies::Companies::load(&roots.state)
+            .map(|data| data.catalog.migrated)
+            .unwrap_or(false)
+        {
+            assert!(
+                Instant::now() < deadline,
+                "company read trigger did not migrate the legacy catalog"
             );
             std::thread::sleep(Duration::from_millis(5));
         }
