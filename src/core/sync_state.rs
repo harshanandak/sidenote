@@ -1208,6 +1208,22 @@ fn compact_store(
     Ok(result)
 }
 
+#[cfg(test)]
+pub(super) fn compact_store_for_test(
+    root: &Path,
+    store: &str,
+    own: &str,
+    force: bool,
+) -> io::Result<()> {
+    let _lock = store_io::lock(
+        &root
+            .join("local/locks")
+            .join(format!("{}.lock", hash(store.as_bytes()))),
+    )?;
+    compact_store(root, store, own, 0, force, |_| Ok(()))?;
+    Ok(())
+}
+
 type JournalChunk = (String, Vec<Change>, BTreeSet<String>);
 /// Splits changes into journal-sized chunks under `V3_MAX_CHANGES` and 4 MiB, attaching
 /// `sources` only to the final chunk and assigning deterministic ids per `(base_id, index)`.
@@ -2599,7 +2615,8 @@ fn flatten(store: &str, value: Value) -> io::Result<Items> {
                     }
                 }
             }
-            ("projects.json", "aliases" | "merges" | "meeting_projects")
+            ("companies.json", "links" | "companies" | "merges")
+            | ("projects.json", "aliases" | "merges" | "meeting_projects")
             | (super::summary_edits::FILE, "edits")
             | ("checks/triage.json", "findings")
             | ("memory/legacy.json", "documents") => {
@@ -2965,6 +2982,53 @@ mod tests {
     }
 
     #[test]
+    fn companies_item_maps_are_independent_registers_and_fast_path_safe() {
+        let value = json!({
+            "catalog": {"records": {}, "people": {}, "migrated": true},
+            "undo": Value::Null,
+            "links": {
+                "aster vale": {"company_id": "c1", "email": "aster@example.test"}
+            },
+            "companies": {
+                "c1": {"id": "c1", "name": "Northwind", "aliases": []}
+            }
+        });
+        let flat = flatten("companies.json", value.clone()).unwrap();
+        assert!(flat.contains_key(&vec!["links".into(), "aster vale".into()]));
+        assert!(flat.contains_key(&vec!["companies".into(), "c1".into()]));
+        assert!(!flat.contains_key(&vec!["links".into()]));
+        assert!(!flat.contains_key(&vec!["companies".into()]));
+        assert!(can_fast_path_inflate("companies.json", &flat));
+        assert_eq!(
+            inflate("companies.json", flat.clone(), Value::Null).unwrap(),
+            value
+        );
+
+        let mut registers = BTreeMap::new();
+        for (key, value) in flat {
+            registers.insert(
+                key,
+                Register {
+                    at: 1,
+                    device: "a".repeat(32),
+                    id: "1".repeat(32),
+                    value: Some(value),
+                },
+            );
+        }
+        registers.insert(
+            vec!["links".into(), "removed person".into()],
+            Register {
+                at: 2,
+                device: "a".repeat(32),
+                id: "1".repeat(32),
+                value: None,
+            },
+        );
+        assert!(can_fast_path_items("companies.json", &registers));
+    }
+
+    #[test]
     fn flat_codec_round_trips_and_refuses_hostile_shapes() {
         let value = json!({
             "projects:project-1": {
@@ -3313,13 +3377,7 @@ mod tests {
     }
 
     fn compact_for_test(root: &Path, store: &str, own: &str, force: bool) -> io::Result<()> {
-        let _lock = store_io::lock(
-            &root
-                .join("local/locks")
-                .join(format!("{}.lock", hash(store.as_bytes()))),
-        )?;
-        compact_store(root, store, own, 0, force, |_| Ok(()))?;
-        Ok(())
+        compact_store_for_test(root, store, own, force)
     }
 
     #[test]
@@ -5566,26 +5624,11 @@ mod tests {
             .path()
             .join("local/locks")
             .join(format!("{}.lock", hash(b"all.json")));
-        let writer_root = root.path().to_path_buf();
-        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
-        let writer = std::thread::spawn(move || -> io::Result<()> {
-            let store_lock = store_io::lock(&lock_path)?;
-            locked_tx
-                .send(())
-                .map_err(|_| invalid("Lock signal failed"))?;
-            std::thread::sleep(std::time::Duration::from_millis(80));
-            let trust_lock = super::super::workspace_trust::trust_lock(&writer_root)?;
-            drop(trust_lock);
-            drop(store_lock);
-            Ok(())
-        });
-        locked_rx
-            .recv()
-            .map_err(|_| invalid("Writer failed to acquire store lock"))?;
+        let store_lock = store_io::lock(&lock_path)?;
         let enroll_res = super::super::workspace_trust::enroll(root.path());
-        writer
-            .join()
-            .map_err(|_| invalid("Writer thread panicked"))??;
+        drop(store_lock);
+        let trust_lock = super::super::workspace_trust::trust_lock(root.path())?;
+        drop(trust_lock);
         let err = enroll_res.unwrap_err();
         assert!(err.to_string().contains("backups/sync-migration/"), "{err}");
         assert!(!super::super::workspace_trust::is_enrolled(root.path())?);

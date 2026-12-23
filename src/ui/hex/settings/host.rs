@@ -312,7 +312,7 @@ mod tests {
         crate::test_paths::isolate();
         let mut s = State::new();
         s.open_hex();
-        super::super::navigate(&mut s, super::super::Page::Meetings, 3);
+        super::super::navigate(&mut s, super::super::Page::Hex, 0);
         s.hex.shell.speech_host.loaded = true;
         s.hex.shell.speech_host.token = TextEdit::new("synthetic-token");
         s.hex.shell.speech_host.token.set_secure(true);
