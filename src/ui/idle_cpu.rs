@@ -491,7 +491,8 @@ fn idle_cpu_hidden_window_live_ask_does_not_repaint() {
 }
 
 /// A runtime on one of the tooling perf scenes (`tools/perf`), for the
-/// motion gate cells below.
+/// motion gate cells below. The startup workers finish before the scene is applied, so a late
+/// refresh from the empty disk cannot replace its tasks.
 #[cfg(test)]
 fn motion_runtime(setup: fn(&mut State)) -> Runtime<State> {
     crate::test_paths::isolate();
@@ -503,8 +504,6 @@ fn motion_runtime(setup: fn(&mut State)) -> Runtime<State> {
         TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
     );
     rt.poll = Some(poll);
-    // Let State::new()'s background workers finish before applying the scene
-    // so a late empty-disk refresh cannot overwrite the in-memory fixture.
     drain_background_workers(&mut rt);
     rt.update(|s, _| setup(s));
     rt
