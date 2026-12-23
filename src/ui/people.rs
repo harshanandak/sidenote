@@ -2101,7 +2101,7 @@ mod tests {
         );
         assert!(actions.iter().all(|key| disabled(&rt, key)));
 
-        let companies = core::companies::Companies::load(&state_root).unwrap();
+        let companies = core::companies::Companies::migrate(&state_root).unwrap();
         deliver_company_read(&mut rt, Some(companies));
         assert!(rt.find("company-read-retry").is_none());
         assert!(!shows(&rt, "Reading companies..."));
