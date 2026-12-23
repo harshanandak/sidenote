@@ -3238,8 +3238,13 @@ mod tests {
 
     #[test]
     fn organization_card_stays_readable_when_own_journal_is_damaged() {
-        let _scoped = ScopedState::new();
+        let scoped = ScopedState::new();
         let state = state_dir();
+        let repo = kb_roster_repo(
+            scoped.root.path(),
+            "# Team\n\n| Person | Role | Aliases |\n|---|---|---|\n",
+        );
+        write_kb_config(&state, &repo);
         let own = DeviceSettings::load_in(&state).unwrap().id;
         TaskStore::new(state.clone())
             .update_org("org-1", |org| {
