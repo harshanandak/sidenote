@@ -8,6 +8,7 @@ mod pause_navigation;
 #[cfg(windows)]
 mod recovery;
 mod restart;
+mod retry_same_note;
 mod start_resolution;
 #[cfg(windows)]
 mod summary_admission;
