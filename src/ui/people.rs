@@ -1693,6 +1693,26 @@ mod tests {
             .find(|e| e.key.as_deref() == Some(key.as_str()))
     }
 
+    fn deliver_company_read(
+        rt: &mut Runtime<State>,
+        companies: Option<core::companies::Companies>,
+    ) {
+        rt.update(|s, _| {
+            let _pin = crate::ui::pin_mutation_generation();
+            let options = s.refresh_options();
+            let mut data = crate::ui::refresh::Data::read(options);
+            data.companies = companies;
+            data.meetings = s.meetings.clone();
+            s.apply_event(Event::Refreshed(crate::ui::refresh::Result {
+                generation: crate::ui::mutation_generation(),
+                options,
+                data: Some(Box::new(data)),
+            }));
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
     fn confirm_fixture(width: f32, height: f32) -> (tempfile::TempDir, Runtime<State>) {
         let root = tempfile::tempdir().unwrap();
         let mut rt = fixture(width, height);
@@ -2035,6 +2055,7 @@ mod tests {
         let mut rt = fixture(1320.0, 900.0);
         rt.update(|s, _| {
             s.store.root = state_root.clone();
+            s.scan_tx = Some(crate::ui::refresh::observing_handle().0);
             s.companies = crate::ui::companies::CompanyUi::load(&state_root);
             s.companies.selected = Some("previous-company".into());
             s.companies.person = Some("Tamsin Vale".into());
@@ -2072,7 +2093,19 @@ mod tests {
         std::fs::remove_file(&state_root).unwrap();
         std::fs::create_dir(&state_root).unwrap();
         tap(&mut rt, "company-read-retry");
+        assert!(shows(&rt, "Reading companies..."));
+        assert!(shows(&rt, "Could not read companies"));
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("company-read-retry") && e.inert)
+        );
+        assert!(actions.iter().all(|key| disabled(&rt, key)));
+
+        let companies = core::companies::Companies::migrate(&state_root).unwrap();
+        deliver_company_read(&mut rt, Some(companies));
         assert!(rt.find("company-read-retry").is_none());
+        assert!(!shows(&rt, "Reading companies..."));
         assert!(!shows(&rt, "Could not read companies"));
         assert!(shows(&rt, "Fixture edit failed"));
         assert!(rt.find("people-roster").is_some());
