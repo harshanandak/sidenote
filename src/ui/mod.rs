@@ -7481,25 +7481,14 @@ mod tasks_advanced_scene_tests {
         state.companies.apply_catalog_read(Some(fg_co));
 
         let mut projects = core::Projects::default();
-        projects.projects.push(core::Project {
-            id: "proj-1".into(),
-            name: "Alpha".into(),
-            ..Default::default()
-        });
+        projects.projects.push("Alpha".into());
         state.apply_event(Event::Refreshed(refresh::Result {
             generation,
             options: opts,
             data: Some(make_data(Some(old_co), old_seq, Some(projects))),
         }));
         assert_eq!(state.companies.data.catalog.records["c-1"].name, "NewCo");
-        assert!(
-            state
-                .tasks
-                .projects
-                .projects
-                .iter()
-                .any(|p| p.id == "proj-1")
-        );
+        assert!(state.tasks.projects.projects.iter().any(|p| p == "Alpha"));
 
         state.apply_event(Event::Refreshed(refresh::Result {
             generation,
