@@ -123,6 +123,7 @@ pub(super) enum Outcome {
     NoHelper,
 }
 
+#[cfg(test)]
 pub(super) fn generate(
     root: &Path,
     meetings: &Path,
@@ -413,6 +414,7 @@ mod draft_claim_tests {
         fs::write(folder.join("notes.md"), "original notes").unwrap();
         let settings = NotesSettings {
             engine: "scripts".into(),
+            script: Some(PathBuf::from("C:/synthetic.ps1")),
             helper: Some(Helper::Claude),
             enabled_at_ms: Some(1),
             ..Default::default()
