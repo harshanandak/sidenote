@@ -1355,6 +1355,7 @@ fn summary_fixture() -> (Fixture, State) {
     use std::fs;
 
     let (api, mut state, _) = Fixture::start_idle();
+    state.config.features.annotations = false;
     let root = core::state_dir();
     let hex = core::meetings_dir();
     for id in ["100-1", "101-1", "200-2", "201-2"] {
