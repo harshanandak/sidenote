@@ -116,8 +116,11 @@ fn running_notes_keeps_the_writer_claim_through_publication() {
         } else {
             overlap(
                 |pause| {
+                    let mut pause = Some(pause);
                     f.recycle(false, || {
-                        pause();
+                        if let Some(pause) = pause.take() {
+                            pause();
+                        }
                         idle()
                     })
                 },
@@ -212,8 +215,11 @@ fn resume_save_and_recycle_have_one_winner() {
 
     overlap(
         |pause| {
+            let mut pause = Some(pause);
             f.recycle(false, || {
-                pause();
+                if let Some(pause) = pause.take() {
+                    pause();
+                }
                 idle()
             })
         },

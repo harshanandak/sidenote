@@ -308,7 +308,7 @@ fn a_reply_hex_rejects_is_not_treated_as_hex_being_absent() {
     let status = reachable_status(Err(rejected)).unwrap();
     let f = Fixture::new();
     assert!(matches!(
-        f.recycle(false, || status),
+        f.recycle(false, || status.clone()),
         Err(DeleteError::Refused(Eligibility::StatusUnknown))
     ));
 }

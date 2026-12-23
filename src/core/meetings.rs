@@ -2146,7 +2146,7 @@ mod recycle_tests {
         fs::write(source.join("transcript.ndjson"), b"synthetic").unwrap();
         fs::write(source.join("notes.md"), b"synthetic sidecar").unwrap();
         let diagnostic = std::cell::Cell::new(None);
-        let recycle = |status| {
+        let recycle = |status: Option<serde_json::Value>| {
             let mut refusal = None;
             let result = recycle_meeting_in(
                 &state,
