@@ -271,7 +271,7 @@
 
   "src/core/meeting_watch.rs": "d91a4ab8737a331c29a1c4bdf9e7698cceaa508d2b2ac02dfd7b40481741893c",
 
-  "src/core/meetings.rs": "eabfea576d72f6e238d87d3173d0ff0316007867b63f550fa755b0ffb5cae1ba",
+  "src/core/meetings.rs": "01fbf3a2f8ecadf4a1dde9c8152ef013419d1fcd60f024ea6df3a2ce3b8d874d",
 
   "src/core/meetings/paused_delete_tests.rs": "38c1b36cc48e66c8f71a8d66a781e454bb7b0c37da15b50061be7c761579098f",
 
@@ -285,7 +285,7 @@
 
   "src/core/model_catalog.rs": "8d816babeb07734ca5a2b3ac1c66d8e6afe05f81712ea1badb12f2e0e04bb9d9",
 
-  "src/core/notes/attempt.rs": "de50736629e84261e97e9c956d92c1fa701bd8901b68e608c6d68fd22855523d",
+  "src/core/notes/attempt.rs": "55c9e1e82f77cf1ea0320c3133e636f130d029040ba5b0eb165f285ff159e207",
 
   "src/core/notes/draft.rs": "35f5f608ec64261d33eafe96f987a8b505055235b762223c5f38085870dad0f4",
 
@@ -293,7 +293,7 @@
 
   "src/core/notes/freshness.rs": "7e78c6e292e3d9c21eca9ad44690516b825de3ae2322f4ac4fc4187aedca1001",
 
-  "src/core/notes/helper.rs": "e82acbec60bccc10c4a0624c55e1ca430949dbfa25774d5d8f9b4fa2550ca434",
+  "src/core/notes/helper.rs": "21df2a344533d5f24ea6bbe5281b82d270135ed630e748c99992771472140079",
 
   "src/core/notes/joined.rs": "0356178fd105b0f629a721813770c829a546f7edf3b0d359582db7e73850a6d1",
 
@@ -301,7 +301,7 @@
 
   "src/core/notes/partial.rs": "6b9a7a2e36a0f581dd34f422aa76d53cc1898299b8f3637a43b8d130e057f38f",
 
-  "src/core/notes/queue.rs": "571c143614c2035ecc421eb106a36760a0a98869489ff399d6a0676b7c70ef54",
+  "src/core/notes/queue.rs": "e4621a2adf51216ed2afe9734f0e1a0cbd7ca90a2564e3edcdcdc1535466dd19",
 
   "src/core/notes/source.rs": "9d8254ca385ca626605954802ef193781b6d0c2f31193b997d828ae99a8c3a84",
 
@@ -625,7 +625,7 @@
 
   "src/ui/meeting/transcript_tools_tests.rs": "ef773b6ef1e226c99b024458982a736e3a3883f99198d08e46a34a173c7a907e",
 
-  "src/ui/meeting_delete.rs": "f8f32b7038fd72fd24f64bfd77f7d49470be47a62630569e2a17cb8c0e32012f",
+  "src/ui/meeting_delete.rs": "15d3e43d899cc69bc495c6f263c9356756fae59dcdafe6ed312720290b4ce943",
 
   "src/ui/meeting_delete/paused_tests.rs": "da355e271e656cd7bab6fa9004c0c4bc52e232c8198a55c46ce13bb2fa4974a5",
 

@@ -102,13 +102,12 @@ impl Tracked {
     fn a_blocked(&self) -> bool {
         self.peer_a
             || self.unsaved
-            || self.job_running()
             || self.pending_a
             || self.transcript_a != TranscriptKind::Complete
             || self.pending_start
     }
     fn a_menu_blocked(&self) -> bool {
-        self.job_running() || self.pending_a || self.pending_start
+        self.pending_a || self.pending_start
     }
     fn b_blocked(&self) -> bool {
         self.peer_b || self.transcript_b != TranscriptKind::Complete

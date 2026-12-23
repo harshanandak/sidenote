@@ -174,7 +174,14 @@ fn immediate_delete_refuses_busy_unknown_and_unsaved_targets() {
     saved_page(&mut rt, &id);
     let root = rt.state.store.root.clone();
     let hash = hex_hash(&id);
-    let processing = reason(DeleteError::Refused(Eligibility::Processing));
+    let stopping_notes = reason_for(
+        DeleteError::RefusedBusy(DeleteStage::JobState.error(io::Error::from_raw_os_error(32))),
+        None,
+    );
+    let processing = reason_for(
+        DeleteError::RefusedBusy(DeleteStage::Queue.error(io::Error::from_raw_os_error(32))),
+        None,
+    );
     let assert_refused = |rt: &Runtime<State>, message: &str| {
         assert_eq!(rt.state.notice.as_deref(), Some(message));
         assert_announcement(rt, message, Live::Assertive);
@@ -202,7 +209,10 @@ fn immediate_delete_refuses_busy_unknown_and_unsaved_targets() {
         hex.join().unwrap();
         assert_refused(&rt, &reason(DeleteError::Refused(refusal)));
     }
-    for path in ["notes-jobs", "router-queue"] {
+    for (path, expected) in [
+        ("notes-jobs", &stopping_notes),
+        ("router-queue", &processing),
+    ] {
         let lock = root.join(format!("local/{path}/{id}.lock"));
         fs::create_dir_all(lock.parent().unwrap()).unwrap();
         let file = fs::File::create(lock).unwrap();
@@ -211,7 +221,7 @@ fn immediate_delete_refuses_busy_unknown_and_unsaved_targets() {
         delete(&mut rt, &id);
         wait_recycle(&mut rt);
         hex.join().unwrap();
-        assert_refused(&rt, &processing);
+        assert_refused(&rt, expected);
     }
     let _claim = core::meeting_delete::writer_claim(&root, &id).unwrap();
     delete(&mut rt, &id);
