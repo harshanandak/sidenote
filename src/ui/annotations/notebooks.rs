@@ -21,7 +21,7 @@ pub(super) struct Ui {
     pub pending: Option<String>,
     pub editing: BTreeMap<String, TextEdit>,
     pub images: BTreeMap<String, Image>,
-    pub dragging: Option<usize>,
+    pub dragging: Option<String>,
     pub shared: Option<PathBuf>,
 }
 impl State {
@@ -31,10 +31,18 @@ impl State {
                 self.annotations.notebooks.books = books;
                 self.annotations.notebooks.error = None;
                 self.annotations.notebooks.loaded = true;
+                self.prune_dragging();
             }
             Err(e) => {
                 self.annotations.notebooks.error = Some(e.to_string());
             }
+        }
+    }
+    fn prune_dragging(&mut self) {
+        if let Some(drag) = self.annotations.notebooks.dragging.clone()
+            && self.book_capture_pos(&drag).is_none()
+        {
+            self.annotations.notebooks.dragging = None;
         }
     }
     /// None after a failed read: the kept copies may be older than the files.
@@ -73,6 +81,7 @@ impl State {
         } else {
             self.annotations.notebooks.books.insert(0, b);
         }
+        self.prune_dragging();
         true
     }
     pub(in crate::ui) fn open_notebook(&mut self, id: &str) {
@@ -147,6 +156,11 @@ impl State {
             self.persist_book(b);
         }
     }
+    fn book_capture_pos(&self, key: &str) -> Option<(usize, usize)> {
+        let b = self.book()?;
+        let index = b.captures.iter().position(|r| r.key == key)?;
+        Some((index, b.captures.len()))
+    }
     fn move_book_capture(&mut self, index: usize, target: usize) {
         let Some(mut b) = self.book().cloned() else {
             return;
@@ -155,11 +169,18 @@ impl State {
             self.persist_book(b);
         }
     }
-    fn remove_book_capture(&mut self, key: &str) {
-        let Some(mut b) = self.book().cloned() else {
+    fn move_book_capture_by_key(&mut self, key: &str, delta: isize) {
+        let Some((index, count)) = self.book_capture_pos(key) else {
             return;
         };
-        let Some(index) = b.captures.iter().position(|r| r.key == key) else {
+        let target = (index as isize + delta).clamp(0, count.saturating_sub(1) as isize) as usize;
+        self.move_book_capture(index, target);
+    }
+    fn remove_book_capture(&mut self, key: &str) {
+        let Some((index, _)) = self.book_capture_pos(key) else {
+            return;
+        };
+        let Some(mut b) = self.book().cloned() else {
             return;
         };
         if b.remove(index) {
@@ -674,10 +695,10 @@ pub(super) fn page(s: &State, width: f32, p: Palette) -> El {
     for (i, r) in book.captures.iter().enumerate() {
         let key = r.key.clone();
         let keyboard_key = key.clone();
+        let drag_key = key.clone();
         let open_key = format!("notebook-open-{key}");
         let open_book_id = book.id.clone();
         let remove_key = key.clone();
-        let count = book.captures.len();
         let folder = r.folder.clone();
         let capture = s.annotations.captures.iter().find(|c| c.folder == r.folder);
         let meta = format!(
@@ -748,7 +769,7 @@ pub(super) fn page(s: &State, width: f32, p: Palette) -> El {
         .h(76.0)
         .border(
             1.0,
-            if s.annotations.notebooks.dragging == Some(i) {
+            if s.annotations.notebooks.dragging.as_deref() == Some(key.as_str()) {
                 p.ink
             } else {
                 p.line
@@ -759,15 +780,7 @@ pub(super) fn page(s: &State, width: f32, p: Palette) -> El {
         .help("Drag to reorder. Alt+Up and Alt+Down also move this capture.")
         .on_key(move |s: &mut State, e: &rune::KeyEvent, _| {
             if e.mods.alt && matches!(e.key, Key::Up | Key::Down) {
-                if let Some(index) = s
-                    .book()
-                    .and_then(|b| b.captures.iter().position(|r| r.key == keyboard_key))
-                {
-                    let target = (index as isize + if e.key == Key::Up { -1 } else { 1 })
-                        .clamp(0, count.saturating_sub(1) as isize)
-                        as usize;
-                    s.move_book_capture(index, target);
-                }
+                s.move_book_capture_by_key(&keyboard_key, if e.key == Key::Up { -1 } else { 1 });
                 true
             } else {
                 false
@@ -777,13 +790,13 @@ pub(super) fn page(s: &State, width: f32, p: Palette) -> El {
             if d.phase == rune::Phase::Up {
                 if !d.cancelled() {
                     let distance = ((d.y - d.start_y) / (d.h + 16.0)).round() as isize;
-                    let target =
-                        (i as isize + distance).clamp(0, count.saturating_sub(1) as isize) as usize;
-                    s.move_book_capture(i, target);
+                    s.move_book_capture_by_key(&drag_key, distance);
                 }
                 s.annotations.notebooks.dragging = None;
+            } else if s.book_capture_pos(&drag_key).is_some() {
+                s.annotations.notebooks.dragging = Some(drag_key.clone());
             } else {
-                s.annotations.notebooks.dragging = Some(i);
+                s.annotations.notebooks.dragging = None;
             }
         });
         page = page.child(card);
@@ -1378,5 +1391,142 @@ mod tests {
         assert!(rt.state.annotations.notebooks.picker.is_some());
         assert!(!has_text(&rt, ERROR_TITLE));
         assert!(rt.find(&format!("choose-notebook-{}", book.id)).is_some());
+    }
+
+    fn book_ref(key: &str) -> notebook::Reference {
+        notebook::Reference {
+            key: key.to_owned(),
+            folder: PathBuf::from(format!("/synthetic/{key}.hexannotation")),
+            title: key.to_owned(),
+        }
+    }
+
+    fn keys(s: &State) -> Vec<String> {
+        s.book()
+            .unwrap()
+            .captures
+            .iter()
+            .map(|r| r.key.clone())
+            .collect()
+    }
+
+    fn page_runtime(keys_init: &[&str]) -> (tempfile::TempDir, rune::Runtime<State>) {
+        use rune::{Env, Runtime, text::TextSystem};
+        let root = tempfile::tempdir().unwrap();
+        let store = sidenote::core::StateStore::new(root.path().to_path_buf());
+        let mut s = State::new_in(Some(store), false);
+        s.config.features.annotations = true;
+        let mut book = Notebook::new("Sample");
+        book.captures = keys_init.iter().map(|k| book_ref(k)).collect();
+        notebook::save(&s.store.root, &book).unwrap();
+        s.annotations.notebooks.selected = Some(book.id.clone());
+        s.annotations.notebooks.books = vec![book];
+        let rt = Runtime::with_text(
+            s,
+            |s, _| {
+                let p = theme::palette(false);
+                page(s, 720.0, p)
+            },
+            (800.0, 900.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        (root, rt)
+    }
+
+    #[test]
+    fn dragging_a_card_follows_its_key_after_insert_remove_or_cancel() {
+        let (_root, mut rt) = page_runtime(&["a", "b", "c"]);
+        rt.settle_all();
+        rt.frame(0.0);
+
+        let [bx, by, bw, bh] = rt.presented("notebook-capture-b").unwrap().0;
+        let cx = bx + bw / 2.0;
+        let cy = by + bh / 2.0;
+        rt.pointer_move(cx, cy);
+        rt.pointer_down(cx, cy);
+        rt.pointer_move(cx, cy + bh + 16.0);
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.annotations.notebooks.dragging.as_deref(),
+            Some("b")
+        );
+
+        rt.update(|s, _| {
+            let mut shifted = s.book().unwrap().clone();
+            shifted.captures.insert(0, book_ref("z"));
+            assert!(s.persist_book(shifted));
+        });
+        rt.pointer_up(cx, cy + bh + 16.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(keys(&rt.state), vec!["z", "a", "c", "b"]);
+        assert_eq!(rt.state.annotations.notebooks.dragging, None);
+
+        let [bx, by, bw, bh] = rt.presented("notebook-capture-b").unwrap().0;
+        let cx = bx + bw / 2.0;
+        let cy = by + bh / 2.0;
+        rt.pointer_move(cx, cy);
+        rt.pointer_down(cx, cy);
+        rt.pointer_move(cx, cy - (bh + 16.0));
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.annotations.notebooks.dragging.as_deref(),
+            Some("b")
+        );
+        rt.update(|s, _| {
+            let mut without_b = s.book().unwrap().clone();
+            without_b.captures.retain(|r| r.key != "b");
+            assert!(s.persist_book(without_b));
+        });
+        rt.pointer_up(cx, cy - (bh + 16.0));
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(keys(&rt.state), vec!["z", "a", "c"]);
+        assert_eq!(rt.state.annotations.notebooks.dragging, None);
+        rt.update(|s, _| {
+            let mut restored = s.book().unwrap().clone();
+            restored.captures.push(book_ref("b"));
+            assert!(s.persist_book(restored));
+        });
+        rt.frame(0.0);
+        assert_eq!(rt.state.annotations.notebooks.dragging, None);
+
+        let [bx, by, bw, bh] = rt.presented("notebook-capture-b").unwrap().0;
+        let cx = bx + bw / 2.0;
+        let cy = by + bh / 2.0;
+        rt.pointer_move(cx, cy);
+        rt.pointer_down(cx, cy);
+        rt.pointer_move(cx, cy - (bh + 16.0));
+        rt.frame(0.0);
+        rt.key(rune::KeyEvent {
+            key: Key::Escape,
+            mods: rune::Mods::default(),
+        });
+        rt.pointer_up(cx, cy - (bh + 16.0));
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(keys(&rt.state), vec!["z", "a", "c", "b"]);
+        assert_eq!(rt.state.annotations.notebooks.dragging, None);
+    }
+
+    #[test]
+    fn remove_button_removes_matching_key_after_list_shifts() {
+        let (_root, mut rt) = page_runtime(&["a", "b", "c"]);
+        rt.settle_all();
+        rt.frame(0.0);
+
+        let (rx, ry) = rt.find("notebook-remove-c").unwrap();
+        rt.update(|s, _| {
+            let mut shifted = s.book().unwrap().clone();
+            shifted.captures.insert(0, book_ref("y"));
+            assert!(s.persist_book(shifted));
+        });
+        rt.pointer_move(rx, ry);
+        rt.pointer_down(rx, ry);
+        rt.pointer_up(rx, ry);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(keys(&rt.state), vec!["y", "a", "b"]);
     }
 }

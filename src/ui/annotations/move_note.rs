@@ -1,0 +1,944 @@
+//! Move one capture (with all its steps) to another saved meeting or personal note.
+use super::{Event, Msg, State};
+use crate::ui::{
+    kit::{
+        Kit as DialogKit,
+        button::{ButtonVariant, button},
+        dialog::{dialog, dialog_field},
+        menu::menu_item,
+        tokens::{Size as KitSize, Space},
+    },
+    roles,
+    theme::Palette,
+};
+use rune::{El, Key, KeyEvent, Mods, ScrollSpec, TextEdit, Tx, col, row};
+use sidenote::core::{
+    annotations::{Capture, valid_capture_id},
+    meeting_delete,
+    note_catalog::{self, NoteRef},
+    note_pictures::{NotePictures, NotePicturesStore},
+    personal_notes::{PersonalNoteId, store::PersonalNotesStore},
+};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+const FIELD: &str = "move-note-search";
+const MAX_SHOWN: usize = 50;
+const LIST_ROWS: f32 = 7.0;
+const TOAST_FOR: Duration = Duration::from_secs(8);
+const STORE_ERROR: &str = "Could not move this picture. Its current link was kept.";
+const TARGET_GONE: &str = "That note is no longer available.";
+const INVALID_CAPTURE: &str = "This picture cannot be linked to a note yet.";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Entry {
+    note_id: String,
+    title: String,
+    date: String,
+    at_ms: Option<i64>,
+    folder: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::ui) struct Undo {
+    capture_id: String,
+    previous: Option<String>,
+}
+
+pub(super) struct Picker {
+    capture_id: String,
+    trigger: String,
+    current_note: Option<String>,
+    entries: Vec<Entry>,
+    filtered: Vec<usize>,
+    truncated: bool,
+    last_query: String,
+    cursor: Option<usize>,
+    pub(super) search: TextEdit,
+    busy: bool,
+    error: Option<String>,
+}
+
+#[derive(Default)]
+pub(in crate::ui) struct Ui {
+    pub(super) picker: Option<Picker>,
+    pub(in crate::ui) undo: Option<Undo>,
+    pending_toast: Option<(String, Undo)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reply {
+    Done {
+        capture_id: String,
+        previous: Option<String>,
+        message: String,
+    },
+    Failed(String),
+}
+
+fn format_date(at_ms: Option<i64>) -> String {
+    at_ms
+        .and_then(chrono::DateTime::from_timestamp_millis)
+        .map(|d| {
+            d.with_timezone(&chrono::Local)
+                .format("%d %b %Y")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+fn build_entries(s: &State, current_note: Option<&str>) -> Vec<Entry> {
+    let deleting = s.deleting_meeting();
+    let mut seen = HashSet::new();
+    let mut entries = Vec::new();
+    for m in &s.meetings {
+        if m.device.is_some() || deleting == Some(m.id.as_str()) {
+            continue;
+        }
+        let note_id = note_catalog::meeting_id(&m.id);
+        if Some(note_id.as_str()) == current_note || !seen.insert(note_id.clone()) {
+            continue;
+        }
+        let at_ms = m.started.map(|d| d.timestamp_millis());
+        entries.push(Entry {
+            note_id,
+            title: if m.title.trim().is_empty() {
+                "Untitled meeting".to_owned()
+            } else {
+                m.title.clone()
+            },
+            date: format_date(at_ms),
+            at_ms,
+            folder: Some(m.folder.clone()),
+        });
+    }
+    for r in &s.note_catalog.rows {
+        if r.id.parse::<PersonalNoteId>().is_err()
+            || Some(r.id.as_str()) == current_note
+            || !seen.insert(r.id.clone())
+        {
+            continue;
+        }
+        let at_ms = r.at.map(|d| d.timestamp_millis());
+        entries.push(Entry {
+            note_id: r.id.clone(),
+            title: if r.title.trim().is_empty() {
+                "Untitled note".to_owned()
+            } else {
+                r.title.clone()
+            },
+            date: format_date(at_ms),
+            at_ms,
+            folder: None,
+        });
+    }
+    entries.sort_by(|a, b| {
+        b.at_ms
+            .cmp(&a.at_ms)
+            .then_with(|| a.title.cmp(&b.title))
+            .then_with(|| a.note_id.cmp(&b.note_id))
+    });
+    entries
+}
+
+fn sync_filter(picker: &mut Picker) {
+    let q = picker.search.text.trim().to_lowercase();
+    let mut matched = Vec::new();
+    let mut total = 0usize;
+    for (i, e) in picker.entries.iter().enumerate() {
+        let hit = q.is_empty()
+            || e.title.to_lowercase().contains(&q)
+            || e.date.to_lowercase().contains(&q);
+        if hit {
+            total += 1;
+            if matched.len() < MAX_SHOWN {
+                matched.push(i);
+            }
+        }
+    }
+    picker.filtered = matched;
+    picker.truncated = total > MAX_SHOWN;
+    picker.last_query = picker.search.text.clone();
+    picker.cursor = (!picker.filtered.is_empty()).then_some(0);
+}
+
+fn row_count(picker: &Picker) -> usize {
+    picker.filtered.len() + usize::from(picker.current_note.is_some())
+}
+
+fn target_check(root: &Path, entry: &Entry) -> Result<bool, ()> {
+    if let Some(NoteRef::Meeting(raw)) = note_catalog::parse(&entry.note_id) {
+        let suppressed = meeting_delete::suppressed_ids(root).map_err(|_| ())?;
+        if suppressed.contains(raw) {
+            return Ok(false);
+        }
+        return Ok(entry.folder.as_deref().is_some_and(Path::exists));
+    }
+    if let Ok(id) = entry.note_id.parse::<PersonalNoteId>() {
+        return Ok(PersonalNotesStore::new(root.to_path_buf())
+            .load(&id)
+            .is_ok());
+    }
+    Ok(false)
+}
+
+fn run_move(
+    root: &Path,
+    capture_id: &str,
+    entry: Option<&Entry>,
+) -> (Reply, Option<Result<NotePictures, String>>) {
+    if !valid_capture_id(capture_id) {
+        return (Reply::Failed(INVALID_CAPTURE.into()), None);
+    }
+    let store = NotePicturesStore::new(root.to_path_buf());
+    let (previous, message) = match entry {
+        None => match store.unlink(capture_id) {
+            Ok(prev) => (prev, "Removed from this note.".to_owned()),
+            Err(_) => return (Reply::Failed(STORE_ERROR.into()), None),
+        },
+        Some(target) => {
+            match target_check(root, target) {
+                Ok(true) => {}
+                Ok(false) => return (Reply::Failed(TARGET_GONE.into()), None),
+                Err(()) => return (Reply::Failed(STORE_ERROR.into()), None),
+            }
+            match store.link(capture_id, &target.note_id) {
+                Ok(prev) => (prev, format!("Moved to {}.", target.title)),
+                Err(_) => return (Reply::Failed(STORE_ERROR.into()), None),
+            }
+        }
+    };
+    let fresh = store.load().map_err(|_| STORE_ERROR.to_owned());
+    (
+        Reply::Done {
+            capture_id: capture_id.to_owned(),
+            previous,
+            message,
+        },
+        Some(fresh),
+    )
+}
+
+fn close(s: &mut State) {
+    s.annotations.move_note.picker = None;
+}
+
+fn field(s: &mut State) -> &mut TextEdit {
+    match &mut s.annotations.move_note.picker {
+        Some(picker) => &mut picker.search,
+        None => &mut s.transcript_jump,
+    }
+}
+
+pub(in crate::ui) fn meeting_menu_row(
+    s: &State,
+    meeting_id: &str,
+    trigger: &str,
+    p: Palette,
+) -> Option<El> {
+    let pictures = s.meeting_pictures(meeting_id);
+    let shown = super::selected_capture_for(s, &pictures)?.clone();
+    let trigger = trigger.to_owned();
+    Some(
+        crate::ui::widgets::menu_row("Move to another note", p, None, None, None)
+            .key("meeting-move-picture")
+            .on_press(move |s: &mut State| {
+                s.more_menu = None;
+                s.open_move_note_picker(&shown, &trigger);
+            }),
+    )
+}
+
+impl State {
+    pub(super) fn open_move_note_picker(&mut self, capture: &Capture, trigger: &str) {
+        let capture_id = capture.data.id.clone();
+        let current_note = self
+            .annotations
+            .note_pictures
+            .note_of(&capture_id)
+            .map(str::to_owned);
+        let entries = build_entries(self, current_note.as_deref());
+        let mut search = TextEdit::new("");
+        search.focused = true;
+        let mut picker = Picker {
+            capture_id,
+            trigger: trigger.to_owned(),
+            current_note,
+            entries,
+            filtered: Vec::new(),
+            truncated: false,
+            last_query: String::new(),
+            cursor: None,
+            search,
+            busy: false,
+            error: None,
+        };
+        sync_filter(&mut picker);
+        self.annotations.move_note.picker = Some(picker);
+    }
+
+    pub(in crate::ui) fn move_note_tick(&mut self, tx: &mut Tx) -> bool {
+        let mut changed = false;
+        if let Some(picker) = self.annotations.move_note.picker.as_mut()
+            && picker.last_query != picker.search.text
+        {
+            sync_filter(picker);
+            changed = true;
+        }
+        if let Some((message, undo)) = self.annotations.move_note.pending_toast.take() {
+            self.show_toast_for(message, TOAST_FOR, tx);
+            self.annotations.move_note.undo = Some(undo);
+            changed = true;
+        }
+        changed
+    }
+
+    pub(in crate::ui) fn undo_move_note(&mut self) {
+        let Some(undo) = self.annotations.move_note.undo.take() else {
+            return;
+        };
+        self.toast = None;
+        let seq = self.next_note_pictures_seq();
+        let root = self.store.root.clone();
+        let sender = self.events_tx.clone();
+        let wake = self.waker.clone();
+        std::thread::spawn(move || {
+            let store = NotePicturesStore::new(root);
+            let result = match undo.previous {
+                Some(note_id) => store.link(&undo.capture_id, &note_id).map(|_| ()),
+                None => store.unlink(&undo.capture_id).map(|_| ()),
+            };
+            match result {
+                Ok(()) => {
+                    let fresh = store.load().map_err(|_| STORE_ERROR.to_owned());
+                    let _ =
+                        sender.send(Event::Annotations(Msg::NotePictures { seq, result: fresh }));
+                }
+                Err(_) => {
+                    let _ = sender.send(Event::Annotations(Msg::MoveNote(Reply::Failed(
+                        STORE_ERROR.into(),
+                    ))));
+                }
+            }
+            if let Some(w) = wake {
+                w();
+            }
+        });
+    }
+
+    fn submit_move(&mut self, entry: Option<Entry>) {
+        let Some(picker) = self.annotations.move_note.picker.as_mut() else {
+            return;
+        };
+        if picker.busy {
+            return;
+        }
+        picker.busy = true;
+        picker.error = None;
+        let capture_id = picker.capture_id.clone();
+        let seq = self.next_note_pictures_seq();
+        let root = self.store.root.clone();
+        let sender = self.events_tx.clone();
+        let wake = self.waker.clone();
+        std::thread::spawn(move || {
+            let (reply, fresh) = run_move(&root, &capture_id, entry.as_ref());
+            if let Some(result) = fresh {
+                let _ = sender.send(Event::Annotations(Msg::NotePictures { seq, result }));
+            }
+            let _ = sender.send(Event::Annotations(Msg::MoveNote(reply)));
+            if let Some(w) = wake {
+                w();
+            }
+        });
+    }
+
+    fn submit_selected_move(&mut self, _tx: &mut Tx) {
+        let entry = self
+            .annotations
+            .move_note
+            .picker
+            .as_mut()
+            .and_then(|picker| {
+                if picker.last_query != picker.search.text {
+                    sync_filter(picker);
+                }
+                let idx = picker.cursor?;
+                if idx < picker.filtered.len() {
+                    Some(picker.entries.get(picker.filtered[idx]).cloned())
+                } else if picker.current_note.is_some() && idx == picker.filtered.len() {
+                    Some(None)
+                } else {
+                    None
+                }
+            });
+        if let Some(choice) = entry {
+            self.submit_move(choice);
+        }
+    }
+
+    pub(super) fn apply_move_note_reply(&mut self, reply: Reply) {
+        match reply {
+            Reply::Done {
+                capture_id,
+                previous,
+                message,
+            } => {
+                self.annotations.move_note.picker = None;
+                self.annotations.move_note.pending_toast = Some((
+                    message,
+                    Undo {
+                        capture_id,
+                        previous,
+                    },
+                ));
+            }
+            Reply::Failed(message) => {
+                if let Some(picker) = self.annotations.move_note.picker.as_mut() {
+                    picker.busy = false;
+                    picker.error = Some(message);
+                } else {
+                    self.annotations.status = message;
+                }
+            }
+        }
+    }
+}
+
+pub(in crate::ui) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    let Some(picker) = s.annotations.move_note.picker.as_mut() else {
+        return false;
+    };
+    if e.key == Key::Escape {
+        s.annotations.move_note.picker = None;
+        return true;
+    }
+    if e.mods != Mods::default() {
+        return false;
+    }
+    match e.key {
+        Key::Up => {
+            let len = row_count(picker);
+            picker.cursor = match (picker.cursor, len) {
+                (_, 0) => None,
+                (Some(c), _) => Some(c.saturating_sub(1)),
+                (None, n) => Some(n - 1),
+            };
+            true
+        }
+        Key::Down => {
+            let len = row_count(picker);
+            picker.cursor = match (picker.cursor, len) {
+                (_, 0) => None,
+                (Some(c), n) => Some((c + 1).min(n - 1)),
+                (None, _) => Some(0),
+            };
+            true
+        }
+        Key::Left | Key::Right => true,
+        Key::Enter => {
+            s.submit_selected_move(tx);
+            true
+        }
+        _ => false,
+    }
+}
+
+pub(in crate::ui) fn overlay(s: &State, k: &DialogKit, p: Palette, layer: &mut Vec<El>) {
+    let Some(picker) = s.annotations.move_note.picker.as_ref() else {
+        return;
+    };
+    let mut rows = Vec::with_capacity(row_count(picker));
+    for (pos, &idx) in picker.filtered.iter().enumerate() {
+        let entry = &picker.entries[idx];
+        let chosen = Some(entry.clone());
+        let detail = (!entry.date.is_empty()).then_some(entry.date.as_str());
+        let label = if entry.date.is_empty() {
+            entry.title.clone()
+        } else {
+            format!("{}, {}", entry.title, entry.date)
+        };
+        rows.push(
+            menu_item(&entry.title, detail, None, None, false, p)
+                .key(format!("move-note-row-{}", entry.note_id))
+                .label(label)
+                .role("option")
+                .focus_selected(picker.cursor == Some(pos))
+                .hover(p.chip)
+                .focus_highlight(p.chip)
+                .on_press(move |s: &mut State| s.submit_move(chosen.clone())),
+        );
+    }
+    if picker.current_note.is_some() {
+        let pos = picker.filtered.len();
+        rows.push(
+            menu_item("Remove from this note", None, None, None, false, p)
+                .key("move-note-remove")
+                .label("Remove from this note")
+                .role("option")
+                .focus_selected(picker.cursor == Some(pos))
+                .hover(p.chip)
+                .focus_highlight(p.chip)
+                .on_press(|s: &mut State| s.submit_move(None)),
+        );
+    }
+    let list = if rows.is_empty() {
+        roles::SMALL
+            .wrap("No matching notes.", p.soft)
+            .key("move-note-empty")
+            .role("status")
+    } else {
+        col()
+            .key("move-note-list")
+            .role("listbox")
+            .label("Notes")
+            .focus_group()
+            .w_full()
+            .max_h(KitSize::NAV * LIST_ROWS)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .children(rows)
+    };
+    let mut body = vec![
+        roles::SECTION.wrap("Move to another note", p.ink),
+        dialog_field(
+            &picker.search,
+            (FIELD, "Search notes"),
+            field,
+            State::submit_selected_move,
+            k,
+            p,
+        ),
+    ];
+    if let Some(err) = &picker.error {
+        body.push(
+            roles::SMALL
+                .wrap(err, p.warn)
+                .key("move-note-error")
+                .role("status"),
+        );
+    }
+    if picker.truncated {
+        body.push(
+            roles::SMALL
+                .wrap("Showing the first 50. Type to narrow.", p.soft)
+                .key("move-note-truncated")
+                .role("status"),
+        );
+    }
+    body.push(list);
+    body.push(
+        row().gap(Space::X8).justify_end().child(
+            button("Cancel", ButtonVariant::Ghost, p)
+                .key("move-note-cancel")
+                .on_press(close),
+        ),
+    );
+    dialog(
+        ("move-note-dialog", "Move to another note", &picker.trigger),
+        body,
+        close,
+        p,
+        layer,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sidenote::core::{
+        Meeting,
+        annotations::Scrawl,
+        note_catalog::{NoteRow, NoteType},
+    };
+    use std::fs;
+
+    fn capture(id: &str) -> Capture {
+        Capture {
+            folder: PathBuf::from(format!("/synthetic/{id}.hexannotation")),
+            data: Scrawl {
+                id: id.to_owned(),
+                created_at_ms: 1_700_000_000_000,
+                ..Scrawl::default()
+            },
+        }
+    }
+
+    fn meeting(root: &Path, id: &str, title: &str, peer: bool) -> Meeting {
+        let folder = root.join("meetings").join(id);
+        fs::create_dir_all(&folder).unwrap();
+        Meeting {
+            folder,
+            device: peer.then(|| "peer-device".to_owned()),
+            source_device_id: None,
+            id: id.to_owned(),
+            title: title.to_owned(),
+            diary_title: String::new(),
+            summary: Default::default(),
+            summary_raw: String::new(),
+            draft_raw: String::new(),
+            transcript_raw: String::new(),
+            routed: None,
+            routed_revision: String::new(),
+            summary_language: None,
+            notes_freshness: Default::default(),
+            notes: String::new(),
+            lines: Default::default(),
+            started: chrono::DateTime::from_timestamp_millis(1_700_000_000_000)
+                .map(|d| d.with_timezone(&chrono::Local)),
+            minutes: None,
+            export_path: None,
+            tags: Vec::new(),
+            search: String::new(),
+        }
+    }
+
+    fn test_state() -> (tempfile::TempDir, State) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = State::new_in(
+            Some(sidenote::core::StateStore::new(dir.path().to_path_buf())),
+            false,
+        );
+        (s.events_tx, s.events_rx) = std::sync::mpsc::channel();
+        (dir, s)
+    }
+
+    fn drain(s: &mut State) {
+        while let Ok(ev) = s.events_rx.recv_timeout(Duration::from_millis(250)) {
+            if let Event::Annotations(msg) = ev {
+                s.apply_annotations(msg);
+            }
+        }
+    }
+
+    fn runtime(mut s: State, width: f32, dark: bool) -> rune::Runtime<State> {
+        s.app_w.set(width);
+        s.theme_mode = if dark {
+            sidenote::core::ThemeMode::Dark
+        } else {
+            sidenote::core::ThemeMode::Light
+        };
+        rune::Runtime::new(
+            s,
+            |s, _| {
+                let p = crate::ui::theme::palette(s.theme_mode == sidenote::core::ThemeMode::Dark);
+                let mut layer = Vec::new();
+                overlay(s, &crate::ui::theme::kit(&p), p, &mut layer);
+                col().w(s.app_w.get()).h(700.0).children(layer)
+            },
+            (width, 700.0),
+            rune::Env::default(),
+        )
+    }
+
+    #[test]
+    fn enter_right_after_opening_moves_to_first_note_never_unlinks() {
+        let (dir, mut s) = test_state();
+        let store = NotePicturesStore::new(dir.path().to_path_buf());
+        store.link("cap-1", "meeting:a").unwrap();
+        s.meetings = vec![
+            meeting(dir.path(), "a", "Alpha", false),
+            meeting(dir.path(), "b", "Beta", false),
+        ];
+        s.set_note_pictures_for_test(store.load().unwrap());
+        s.open_move_note_picker(&capture("cap-1"), "annotation-actions-button");
+        assert_eq!(
+            s.annotations.move_note.picker.as_ref().unwrap().cursor,
+            Some(0)
+        );
+
+        let mut rt = runtime(s, 1280.0, false);
+        rt.update(|s, tx| {
+            on_key(
+                s,
+                &KeyEvent {
+                    key: Key::Enter,
+                    mods: Mods::default(),
+                },
+                tx,
+            );
+        });
+        drain(&mut rt.state);
+        assert_eq!(
+            store.note_of("cap-1").unwrap().as_deref(),
+            Some("meeting:b")
+        );
+
+        rt.update(|s, tx| {
+            assert!(s.move_note_tick(tx));
+        });
+        assert!(rt.state.toast.is_some());
+        assert!(rt.state.annotations.move_note.undo.is_some());
+
+        rt.state.undo_move_note();
+        drain(&mut rt.state);
+        assert_eq!(
+            store.note_of("cap-1").unwrap().as_deref(),
+            Some("meeting:a")
+        );
+    }
+
+    #[test]
+    fn move_with_no_notes_starts_unselected_and_enter_does_not_unlink() {
+        let (dir, mut s) = test_state();
+        let store = NotePicturesStore::new(dir.path().to_path_buf());
+        store.link("cap-n", "meeting:a").unwrap();
+        s.set_note_pictures_for_test(store.load().unwrap());
+        s.open_move_note_picker(&capture("cap-n"), "annotation-actions-button");
+        assert_eq!(
+            s.annotations.move_note.picker.as_ref().unwrap().cursor,
+            None
+        );
+        let mut rt = runtime(s, 1280.0, false);
+        rt.update(|s, tx| {
+            on_key(
+                s,
+                &KeyEvent {
+                    key: Key::Enter,
+                    mods: Mods::default(),
+                },
+                tx,
+            );
+        });
+        assert!(rt.state.events_rx.try_recv().is_err());
+        assert_eq!(
+            store.note_of("cap-n").unwrap().as_deref(),
+            Some("meeting:a")
+        );
+    }
+
+    #[test]
+    fn second_capture_of_meeting_moves_when_shown() {
+        let (dir, mut s) = test_state();
+        let store = NotePicturesStore::new(dir.path().to_path_buf());
+        store.link("first", "meeting:a").unwrap();
+        store.link("second", "meeting:a").unwrap();
+        let first = capture("first");
+        let second = capture("second");
+        s.annotations.captures = vec![first, second.clone()];
+        s.annotations.selected = Some(second.folder.clone());
+        s.set_note_pictures_for_test(store.load().unwrap());
+
+        let p = crate::ui::theme::palette(false);
+        assert!(meeting_menu_row(&s, "a", "more-meeting-a-button", p).is_some());
+        let pics = s.meeting_pictures("a");
+        assert_eq!(
+            crate::ui::annotations::selected_capture_for(&s, &pics)
+                .unwrap()
+                .data
+                .id,
+            "second"
+        );
+    }
+
+    #[test]
+    fn move_unlinked_and_remove_with_undo() {
+        let (dir, mut s) = test_state();
+        let store = NotePicturesStore::new(dir.path().to_path_buf());
+        s.meetings = vec![meeting(dir.path(), "b", "Beta", false)];
+        s.set_note_pictures_for_test(NotePictures::default());
+        s.open_move_note_picker(&capture("cap-2"), "annotation-actions-button");
+        let entry = s.annotations.move_note.picker.as_ref().unwrap().entries[0].clone();
+        s.submit_move(Some(entry));
+        drain(&mut s);
+        assert_eq!(
+            store.note_of("cap-2").unwrap().as_deref(),
+            Some("meeting:b")
+        );
+        let mut rt = runtime(s, 1280.0, false);
+        rt.update(|s, tx| {
+            s.move_note_tick(tx);
+        });
+        rt.state.undo_move_note();
+        drain(&mut rt.state);
+        assert_eq!(store.note_of("cap-2").unwrap(), None);
+
+        rt.state
+            .open_move_note_picker(&capture("cap-2"), "annotation-actions-button");
+        store.link("cap-2", "meeting:b").unwrap();
+        rt.state.set_note_pictures_for_test(store.load().unwrap());
+        rt.state.submit_move(None);
+        drain(&mut rt.state);
+        assert_eq!(store.note_of("cap-2").unwrap(), None);
+        rt.update(|s, tx| {
+            s.move_note_tick(tx);
+        });
+        rt.state.undo_move_note();
+        drain(&mut rt.state);
+        assert_eq!(
+            store.note_of("cap-2").unwrap().as_deref(),
+            Some("meeting:b")
+        );
+    }
+
+    #[test]
+    fn unreadable_deleted_list_target_deleted_and_store_failure_refuse_move() {
+        let (dir, mut s) = test_state();
+        let store = NotePicturesStore::new(dir.path().to_path_buf());
+        store.link("cap-4", "meeting:a").unwrap();
+        let keep = meeting(dir.path(), "keep", "Keep", false);
+        let deleted_list = dir.path().join("local/deleted-meeting-ids.json");
+        fs::create_dir_all(deleted_list.parent().unwrap()).unwrap();
+        fs::write(&deleted_list, b"{unreadable").unwrap();
+        let (reply, _) = run_move(
+            dir.path(),
+            "cap-4",
+            Some(&Entry {
+                note_id: "meeting:keep".to_owned(),
+                title: "Keep".to_owned(),
+                date: String::new(),
+                at_ms: None,
+                folder: Some(keep.folder.clone()),
+            }),
+        );
+        assert_eq!(reply, Reply::Failed(STORE_ERROR.into()));
+        assert_eq!(
+            store.note_of("cap-4").unwrap().as_deref(),
+            Some("meeting:a")
+        );
+
+        fs::remove_file(&deleted_list).unwrap();
+        let gone = meeting(dir.path(), "gone", "Gone", false);
+        s.meetings = vec![gone.clone()];
+        s.set_note_pictures_for_test(store.load().unwrap());
+        s.open_move_note_picker(&capture("cap-4"), "annotation-actions-button");
+        fs::remove_dir_all(&gone.folder).unwrap();
+        let entry = s.annotations.move_note.picker.as_ref().unwrap().entries[0].clone();
+        s.submit_move(Some(entry));
+        drain(&mut s);
+        assert_eq!(
+            s.annotations
+                .move_note
+                .picker
+                .as_ref()
+                .unwrap()
+                .error
+                .as_deref(),
+            Some(TARGET_GONE)
+        );
+        assert_eq!(
+            store.note_of("cap-4").unwrap().as_deref(),
+            Some("meeting:a")
+        );
+    }
+
+    #[test]
+    fn filters_wrong_rows_truncates_at_fifty_and_toast_expires() {
+        let (dir, mut s) = test_state();
+        let store = NotePicturesStore::new(dir.path().to_path_buf());
+        store.link("cap-5", "meeting:current").unwrap();
+        s.meetings = (0..55)
+            .map(|i| meeting(dir.path(), &format!("m-{i}"), &format!("Note {i}"), false))
+            .collect();
+        s.meetings
+            .push(meeting(dir.path(), "current", "Current", false));
+        s.meetings.push(meeting(dir.path(), "peer", "Peer", true));
+        s.note_catalog.rows.push(NoteRow {
+            id: "capture:x".to_owned(),
+            note_type: NoteType::Annotation,
+            title: "Skip".to_owned(),
+            at: None,
+            minutes: None,
+            steps: None,
+            annotations: None,
+        });
+        s.set_note_pictures_for_test(store.load().unwrap());
+        s.open_move_note_picker(&capture("cap-5"), "annotation-actions-button");
+        let p = s.annotations.move_note.picker.as_ref().unwrap();
+        assert_eq!(p.filtered.len(), MAX_SHOWN);
+        assert!(p.truncated);
+        assert!(p.entries.iter().all(|e| e.note_id != "meeting:current"));
+        assert!(p.entries.iter().all(|e| e.note_id != "meeting:peer"));
+        assert!(p.entries.iter().all(|e| e.note_id != "capture:x"));
+
+        let mut rt = runtime(s, 390.0, true);
+        rt.frame(0.0);
+        assert!(rt.presented("move-note-truncated").is_some());
+        rt.update(|s, tx| {
+            s.annotations.move_note.picker.as_mut().unwrap().search = TextEdit::new("Note 54");
+            s.move_note_tick(tx);
+        });
+        let p = rt.state.annotations.move_note.picker.as_ref().unwrap();
+        assert_eq!(p.filtered.len(), 1);
+        assert!(!p.truncated);
+        assert_eq!(p.cursor, Some(0));
+
+        rt.update(|s, tx| {
+            s.show_toast_for("Moved.", Duration::from_millis(1), tx);
+            s.annotations.move_note.undo = Some(Undo {
+                capture_id: "cap-5".to_owned(),
+                previous: Some("meeting:current".to_owned()),
+            });
+        });
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(rt.state.expire_toast());
+        assert!(rt.state.toast.is_none());
+        assert!(rt.state.annotations.move_note.undo.is_none());
+    }
+
+    #[test]
+    fn keyboard_blocks_step_arrows_double_enter_and_widths_themes() {
+        for (width, dark) in [
+            (390.0, false),
+            (390.0, true),
+            (1280.0, false),
+            (1280.0, true),
+        ] {
+            let (dir, mut s) = test_state();
+            s.meetings = vec![
+                meeting(dir.path(), "a", "Alpha", false),
+                meeting(dir.path(), "b", "Beta", false),
+            ];
+            s.open_move_note_picker(&capture("cap-6"), "annotation-actions-button");
+            let mut rt = runtime(s, width, dark);
+            rt.frame(0.0);
+            assert!(rt.presented("move-note-dialog").is_some());
+            assert!(rt.presented("move-note-search").is_some());
+            rt.update(|s, tx| {
+                assert!(on_key(
+                    s,
+                    &KeyEvent {
+                        key: Key::Down,
+                        mods: Mods::default()
+                    },
+                    tx
+                ));
+                assert!(on_key(
+                    s,
+                    &KeyEvent {
+                        key: Key::Left,
+                        mods: Mods::default()
+                    },
+                    tx
+                ));
+                assert!(on_key(
+                    s,
+                    &KeyEvent {
+                        key: Key::Right,
+                        mods: Mods::default()
+                    },
+                    tx
+                ));
+                assert_eq!(
+                    s.annotations.move_note.picker.as_ref().unwrap().cursor,
+                    Some(1)
+                );
+                s.annotations.move_note.picker.as_mut().unwrap().busy = true;
+                s.submit_move(None);
+                assert!(s.events_rx.try_recv().is_err());
+                assert!(on_key(
+                    s,
+                    &KeyEvent {
+                        key: Key::Escape,
+                        mods: Mods::default()
+                    },
+                    tx
+                ));
+            });
+            assert!(rt.state.annotations.move_note.picker.is_none());
+        }
+    }
+}
