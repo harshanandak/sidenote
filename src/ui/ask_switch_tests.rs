@@ -1453,7 +1453,6 @@ fn meeting_tasks_cards_keep_every_fact() {
     assert_eq!(everyone.expanded, Some(false));
     tap(&mut rt, "meeting-everyone-toggle");
     assert_eq!(element(&rt, "meeting-everyone-toggle").expanded, Some(true));
-    let row = |i: usize| element(&rt, &format!("meeting-task-{i}")).rect;
     for i in 0..3 {
         let item = element(&rt, &format!("meeting-task-{i}"));
         assert_eq!(item.rect[2], 288.0, "row width {i}");
@@ -1473,16 +1472,16 @@ fn meeting_tasks_cards_keep_every_fact() {
         );
     }
     let warn = p.warn.premul_srgb(1.0);
-    let has_warn = |i: usize| {
-        let r = row(i);
+    let has_warn = |rt: &Runtime<State>, i: usize| {
+        let r = element(rt, &format!("meeting-task-{i}")).rect;
         rt.instances.iter().any(|inst| {
             let [x, y, _, _] = inst.rect;
             x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3] && inst.fill == warn
         })
     };
-    assert!(has_warn(0), "late row has no warning text");
-    assert!(!has_warn(1), "on-time row uses warning text");
-    assert!(!has_warn(2), "unowned row uses warning text");
+    assert!(has_warn(&rt, 0), "late row has no warning text");
+    assert!(!has_warn(&rt, 1), "on-time row uses warning text");
+    assert!(!has_warn(&rt, 2), "unowned row uses warning text");
     let elements = rt.elements();
     let texts: Vec<_> = elements.iter().filter_map(|e| e.text.as_deref()).collect();
     for want in [
@@ -1502,7 +1501,7 @@ fn meeting_tasks_cards_keep_every_fact() {
     rt.update(|s, _| s.tasks.today = chrono::NaiveDate::from_ymd_opt(2026, 11, 26).unwrap());
     rt.settle_all();
     rt.frame(0.0);
-    assert!(!has_warn(0), "due today row uses warning text");
+    assert!(!has_warn(&rt, 0), "due today row uses warning text");
     assert!(
         rt.elements()
             .iter()

@@ -422,6 +422,25 @@ impl TasksState {
         }
     }
 
+    /// Lists every task of one meeting, whatever the page was filtered to before.
+    pub(super) fn show_meeting(&mut self, id: &str) {
+        let hidden = self
+            .all
+            .iter()
+            .find(|t| t.meeting_id == id && self.item(id, t.index).is_none())
+            .map(|t| t.index);
+        if let Some(index) = hidden {
+            self.reveal_cleared(id, index);
+        }
+        self.clear_scope();
+        self.meeting = Some(id.into());
+        self.who = Who::Everyone;
+        self.done = DoneFilter::All;
+        self.search = TextEdit::default();
+        self.diary_filter = None;
+        self.diary_label = None;
+    }
+
     fn task_by_key(&self, key: &TickKey) -> Option<&TaskItem> {
         let snapshot = if self.all.is_empty() {
             &self.items

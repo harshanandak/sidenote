@@ -990,6 +990,15 @@ fn open_tasks_page(s: &mut State) {
     s.view = tasks::View::Tasks;
 }
 
+/// Opens the Tasks page on this meeting, so the tasks the panel left out are in the list.
+fn open_meeting_tasks(s: &mut State) {
+    let Some(id) = s.selected.clone() else {
+        return;
+    };
+    open_tasks_page(s);
+    s.tasks.show_meeting(&id);
+}
+
 fn rail_more_row(count: usize, key: &'static str, p: Palette) -> El {
     let label = format!("{count} more in Tasks");
     pressable(
@@ -1005,7 +1014,7 @@ fn rail_more_row(count: usize, key: &'static str, p: Palette) -> El {
     .key(key)
     .hover(p.chip)
     .focus_ring(Space::X1, Space::X0, p.line)
-    .on_press(open_tasks_page)
+    .on_press(open_meeting_tasks)
 }
 
 fn other_rail_task(s: &State, t: &TaskItem, p: Palette) -> El {
@@ -1425,7 +1434,7 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
                 if !tx.key_repeat() {
                     match &keys[at].1 {
                         RailKey::Task(index, identity) => open_rail_task(s, &id, *index, identity),
-                        RailKey::More => open_tasks_page(s),
+                        RailKey::More => open_meeting_tasks(s),
                         RailKey::YourDone => s.meeting_ui.rail.your_done_open ^= true,
                         RailKey::OtherDone => s.meeting_ui.rail.other_done_open ^= true,
                         RailKey::Toggle(section) => toggle_section(s, *section),
@@ -5842,6 +5851,19 @@ mod tests {
         press_visible(&mut rt, "meeting-everyone-toggle");
         assert_eq!(element(&rt, "meeting-everyone-toggle").expanded, Some(true));
         assert_eq!(element(&rt, "meeting-people-toggle").expanded, Some(false));
+
+        rt.update(|s, _| {
+            s.tasks.who = core::Who::Mine;
+            s.tasks.done = core::DoneFilter::Done;
+            s.tasks.meeting = Some(questions_only.clone());
+            s.tasks.search = TextEdit::new("nothing matches this");
+        });
+        settle_reading(&mut rt);
+        section_focus(&mut rt, "meeting-your-more");
+        section_key(&mut rt, Key::Enter);
+        assert_eq!(rt.state.view, tasks::View::Tasks);
+        let listed = rt.state.tasks.arranged();
+        assert_eq!(listed.groups.iter().map(|g| g.rows.len()).sum::<usize>(), 6);
         isolated_process::acknowledge_pass();
     }
 
