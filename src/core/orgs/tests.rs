@@ -380,6 +380,37 @@ fn malformed_registers_unreadable_peer_journals_and_invalid_inputs_are_handled()
 }
 
 #[test]
+fn own_journal_damaged_errors_on_orgs_load_while_peer_damage_stays_readable() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    write_device(root.path(), &device(1))?;
+    let store = TaskStore::new(root.path().to_path_buf());
+    store.update_org("good", |o| o.name = "Good".into())?;
+
+    // Damaging only a peer journal keeps OrgsSnapshot::load Ok with a problem warning.
+    let store_hash = blake3::hash(ORGS_STORE.as_bytes()).to_hex().to_string();
+    let peer_dir = root.path().join("state").join(device(2)).join(&store_hash);
+    fs::create_dir_all(&peer_dir)?;
+    fs::write(peer_dir.join("corrupt.json"), b"{")?;
+
+    let peer_snap = store.orgs_snapshot()?;
+    assert!(peer_snap.orgs.contains_key("good"));
+    assert!(peer_snap.problems.iter().any(|p| p.contains(ORGS_STORE)));
+
+    // Damaging this device's own journal makes OrgsSnapshot::load return Err even on
+    // foreground reads (outside file_reads::refreshing()).
+    let own_dir = root.path().join("state").join(device(1)).join(&store_hash);
+    fs::create_dir_all(&own_dir)?;
+    fs::write(own_dir.join("corrupt-own.json"), b"{")?;
+
+    let err = store.orgs_snapshot().unwrap_err();
+    assert!(
+        err.to_string().contains("Own journal is unreadable"),
+        "unexpected error: {err}"
+    );
+    Ok(())
+}
+
+#[test]
 fn unreadable_peer_blocks_merge_and_undo_and_backup_guards_preserve_on_uncertain_publish()
 -> io::Result<()> {
     let root = tempfile::tempdir()?;
