@@ -104,7 +104,7 @@ pub struct PanelInputs {
 
 pub type RowId = (String, usize);
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct TaskIdentity {
     stable_id: String,
     text: String,
@@ -424,13 +424,17 @@ impl TasksState {
 
     /// Lists every task of one meeting, whatever the page was filtered to before.
     pub(super) fn show_meeting(&mut self, id: &str) {
-        let hidden = self
-            .all
-            .iter()
-            .find(|t| t.meeting_id == id && self.item(id, t.index).is_none())
-            .map(|t| t.index);
-        if let Some(index) = hidden {
-            self.reveal_cleared(id, index);
+        let has_hidden = self.all.iter().any(|t| {
+            t.meeting_id == id
+                && !self
+                    .items
+                    .iter()
+                    .any(|item| item.meeting_id == id && item.index == t.index)
+        });
+        if has_hidden {
+            self.show_cleared = true;
+            self.items = self.all.clone();
+            self.items_changed();
         }
         self.clear_scope();
         self.meeting = Some(id.into());
@@ -439,6 +443,15 @@ impl TasksState {
         self.search = TextEdit::default();
         self.diary_filter = None;
         self.diary_label = None;
+        self.collapsed.clear();
+        let view = self.board();
+        if view.column(self.board_tab).is_empty()
+            && let Some(col) = core::BoardColumn::ALL
+                .into_iter()
+                .find(|&col| !view.column(col).is_empty())
+        {
+            self.board_tab = col;
+        }
     }
 
     fn task_by_key(&self, key: &TickKey) -> Option<&TaskItem> {
@@ -6654,5 +6667,62 @@ mod tests {
             super::super::theme::palette(true).card,
             "Undo is a secondary button"
         );
+    }
+
+    #[test]
+    fn show_meeting_reveals_cleared_task_even_when_open_in_editor() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, _) = stored_tasks_page(root.path());
+        rt.update(|s, _| {
+            let cleared = s.tasks.all[0].clone();
+            let id = cleared.meeting_id.clone();
+            let index = cleared.index;
+            s.tasks.items.clear();
+            s.tasks.edit_item = Some(cleared);
+            s.tasks.show_cleared = false;
+
+            s.tasks.show_meeting(&id);
+
+            assert!(s.tasks.show_cleared);
+            assert!(
+                s.tasks
+                    .items
+                    .iter()
+                    .any(|t| t.meeting_id == id && t.index == index)
+            );
+        });
+    }
+
+    #[test]
+    fn show_meeting_clears_collapsed_groups_and_selects_nonempty_board_tab() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, _) = stored_tasks_page(root.path());
+        rt.update(|s, _| {
+            let id = s.tasks.all[0].meeting_id.clone();
+            s.tasks.all.truncate(1);
+            s.tasks.all[0].status = core::TaskStatus::Waiting;
+            s.tasks.all[0].done = false;
+            s.tasks.items = s.tasks.all.clone();
+            s.tasks.items_changed();
+            s.tasks.collapsed.insert("later".into());
+            s.tasks.board_tab = core::BoardColumn::Todo;
+
+            s.tasks.show_meeting(&id);
+
+            assert!(s.tasks.collapsed.is_empty());
+            assert_eq!(s.tasks.board_tab, core::BoardColumn::Waiting);
+
+            let mut todo = s.tasks.all[0].clone();
+            todo.index = 1;
+            todo.status = core::TaskStatus::Todo;
+            s.tasks.all.push(todo.clone());
+            s.tasks.items.push(todo);
+            s.tasks.items_changed();
+            s.tasks.board_tab = core::BoardColumn::Waiting;
+
+            s.tasks.show_meeting(&id);
+
+            assert_eq!(s.tasks.board_tab, core::BoardColumn::Waiting);
+        });
     }
 }

@@ -26,7 +26,7 @@ pub(crate) struct RailVisit {
     your_done_open: bool,
     other_done_open: bool,
     open: Option<RailSection>,
-    kept: BTreeSet<usize>,
+    kept: BTreeSet<tasks::TaskIdentity>,
 }
 
 enum RailKey {
@@ -1056,6 +1056,7 @@ fn other_rail_task(s: &State, t: &TaskItem, p: Palette) -> El {
     .role("checkbox")
     .checked(t.done)
     .label(format!("Mark \"{title_str}\" {verb}"))
+    .key(format!("meeting-task-{index}-toggle"))
     .focus_ring(Space::X1, Space::X0, p.line)
     .on_press(toggle_click);
     let open_id = t.meeting_id.clone();
@@ -1087,13 +1088,13 @@ fn other_rail_task(s: &State, t: &TaskItem, p: Palette) -> El {
 }
 
 fn toggle_task_closure(t: &TaskItem) -> impl Fn(&mut State) + 'static {
-    let index = t.index;
+    let identity = tasks::TaskIdentity::from(t);
     let id = t.meeting_id.clone();
     let text_copy = t.task.clone();
     let keep = !t.done;
     move |s: &mut State| {
         if keep {
-            s.meeting_ui.rail.kept.insert(index);
+            s.meeting_ui.rail.kept.insert(identity.clone());
         }
         s.toggle_task_at(&id, &text_copy);
     }
@@ -1129,9 +1130,11 @@ fn rail_task(s: &State, t: &TaskItem, width: f32, p: Palette) -> El {
     let id = t.meeting_id.clone();
     let text = t.task.clone();
     let keep = !t.done;
+    let identity = tasks::TaskIdentity::from(t);
+    let toggle_identity = identity.clone();
     let toggle = Rc::new(move |s: &mut State| {
         if keep {
-            s.meeting_ui.rail.kept.insert(index);
+            s.meeting_ui.rail.kept.insert(toggle_identity.clone());
         }
         s.toggle_task_at(&id, &text);
     });
@@ -1153,7 +1156,6 @@ fn rail_task(s: &State, t: &TaskItem, width: f32, p: Palette) -> El {
         toggle: Some(toggle),
     };
     let id = t.meeting_id.clone();
-    let identity = tasks::TaskIdentity::from(t);
     rows::task_row(
         task,
         rows::Density::MeetingRail,
@@ -1213,7 +1215,7 @@ fn rail_content<'a>(s: &'a State, m: &'a Meeting) -> RailContent<'a> {
     let visit = &s.meeting_ui.rail;
     let (folded, items) = next_steps(s, m)
         .map(|(task, _)| task)
-        .partition(|t| t.done && !visit.kept.contains(&t.index));
+        .partition(|t| t.done && !visit.kept.contains(&tasks::TaskIdentity::from(t.as_ref())));
     let to_close = if main_tab(s, m) == Tab::Transcript {
         0
     } else {
@@ -1421,16 +1423,26 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
         if e.mods != rune::Mods::default() {
             return false;
         }
+        let focused = tx.focused();
+        let is_task_toggle =
+            focused.is_some_and(|k| k.starts_with("meeting-task-") && k.ends_with("-toggle"));
+        let match_key = focused.map(|k| {
+            if is_task_toggle {
+                k.strip_suffix("-toggle").unwrap_or(k)
+            } else {
+                k
+            }
+        });
         let Some(at) = keys
             .iter()
-            .position(|(key, _)| Some(key.as_str()) == tx.focused())
+            .position(|(key, _)| Some(key.as_str()) == match_key)
         else {
             return false;
         };
         let step = match e.key {
             Key::Up => -1,
             Key::Down => 1,
-            Key::Enter => {
+            Key::Enter if !is_task_toggle => {
                 if !tx.key_repeat() {
                     match &keys[at].1 {
                         RailKey::Task(index, identity) => open_rail_task(s, &id, *index, identity),
@@ -6044,6 +6056,98 @@ mod tests {
             element(&rt, "meeting-mark-screen").label.as_deref(),
             Some("Mark the screen")
         );
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn other_rail_checkbox_shares_its_rows_arrow_navigation() {
+        if reading_test_in_parent("other_rail_checkbox_shares_its_rows_arrow_navigation") {
+            return;
+        }
+        let id = header_fixture(996, false, false, None);
+        let summary = serde_json::json!({
+            "title": "Library open house",
+            "todo": [
+                {"owner": "Sam", "task": "Send the map"},
+                {"owner": "Ravi", "task": "Book the hall"},
+            ],
+        });
+        std::fs::write(
+            core::meetings_dir().join(&id).join("english-summary.json"),
+            summary.to_string(),
+        )
+        .unwrap();
+        let mut rt = header_list(HEADER_VIEWPORTS[0], false, &[&id], None);
+        press_visible(&mut rt, &format!("meeting-{id}"));
+        press_visible(&mut rt, "notes-inspector-open");
+        press_visible(&mut rt, "meeting-side-panel-toggle");
+        press_visible(&mut rt, "meeting-everyone-toggle");
+        element(&rt, "meeting-task-0-toggle");
+
+        section_focus(&mut rt, "meeting-task-0-toggle");
+        section_key(&mut rt, Key::Down);
+        assert!(element(&rt, "meeting-task-1").focused);
+
+        section_focus(&mut rt, "meeting-task-1-toggle");
+        section_key(&mut rt, Key::Up);
+        assert!(element(&rt, "meeting-task-0").focused);
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn rail_kept_tracks_task_identity_across_summary_rewrites() {
+        if reading_test_in_parent("rail_kept_tracks_task_identity_across_summary_rewrites") {
+            return;
+        }
+        let id = header_fixture(997, false, false, None);
+        let folder = core::meetings_dir().join(&id);
+        let summary_path = folder.join("english-summary.json");
+        std::fs::write(
+            &summary_path,
+            serde_json::json!({
+                "title": "Library open house",
+                "todo": [{"id": "t1", "task": "Send the map"}],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            folder.join("tasks.json"),
+            serde_json::json!({"tasks":[{"i":0,"mine":true}]}).to_string(),
+        )
+        .unwrap();
+        let mut rt = header_list(HEADER_VIEWPORTS[0], false, &[&id], None);
+        press_visible(&mut rt, &format!("meeting-{id}"));
+        press_visible(&mut rt, "notes-inspector-open");
+        press_visible(&mut rt, "meeting-side-panel-toggle");
+        section_focus(&mut rt, "meeting-task-0");
+        section_key(&mut rt, Key::Text(" ".into()));
+        rt.update(|s, _| await_next_steps(s));
+        settle_reading(&mut rt);
+        assert_eq!(text_under(&rt, "meeting-task-0")[0], "Send the map");
+
+        std::fs::write(
+            &summary_path,
+            serde_json::json!({
+                "title": "Library open house",
+                "todo": [{"id": "t2", "task": "Order chairs", "status": "done"}],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        rt.update(|s, _| {
+            let options = s.refresh_options();
+            let data = refresh::Data::read(options);
+            s.apply_event(Event::Refreshed(refresh::Result {
+                generation: core::mutation_generation(),
+                options,
+                data: Some(Box::new(data)),
+            }));
+            await_next_steps(s);
+        });
+        settle_reading(&mut rt);
+        section_absent(&rt, "meeting-task-0");
+        element(&rt, "meeting-done");
         isolated_process::acknowledge_pass();
     }
 }
