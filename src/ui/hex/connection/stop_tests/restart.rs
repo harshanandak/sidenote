@@ -436,10 +436,22 @@ restart_test!(ambiguous_scan_does_not_retire_an_interrupted_start, {
 
 restart_test!(tick_n1_no_status_clears_shown_start, {
     let (_api, mut state) = restart_fixture();
-    let pending = shown_pending_start(&mut state, expired_start_ms());
+    let since = expired_start_ms();
+    let pending = shown_pending_start(&mut state, since);
     clear_hex_status(&mut state);
     finish_interrupted_start_recovery_through_tick(&mut state);
-    assert_eq!(saved(&pending.id).pending_start_ms, None);
+    assert!(
+        parts::read(&core::state_dir(), &pending.id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(!state.pending_recording_start());
+    assert!(
+        !state
+            .hex
+            .restored_pending_starts
+            .contains(&(pending.id.clone(), since))
+    );
 });
 
 restart_test!(tick_n1_no_status_clears_hidden_start, {
@@ -456,10 +468,22 @@ restart_test!(tick_n1_no_status_clears_hidden_start, {
 
 restart_test!(tick_n1_timeout_clears_shown_start, {
     let (_api, mut state) = restart_fixture();
-    let pending = shown_pending_start(&mut state, expired_start_ms());
+    let since = expired_start_ms();
+    let pending = shown_pending_start(&mut state, since);
     hex_timeout(&mut state);
     finish_interrupted_start_recovery_through_tick(&mut state);
-    assert_eq!(saved(&pending.id).pending_start_ms, None);
+    assert!(
+        parts::read(&core::state_dir(), &pending.id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(!state.pending_recording_start());
+    assert!(
+        !state
+            .hex
+            .restored_pending_starts
+            .contains(&(pending.id.clone(), since))
+    );
 });
 
 restart_test!(tick_n1_timeout_clears_hidden_start, {
@@ -476,10 +500,22 @@ restart_test!(tick_n1_timeout_clears_hidden_start, {
 
 restart_test!(tick_n1_failed_clears_shown_start, {
     let (_api, mut state) = restart_fixture();
-    let pending = shown_pending_start(&mut state, expired_start_ms());
+    let since = expired_start_ms();
+    let pending = shown_pending_start(&mut state, since);
     hex_failed(&mut state);
     finish_interrupted_start_recovery_through_tick(&mut state);
-    assert_eq!(saved(&pending.id).pending_start_ms, None);
+    assert!(
+        parts::read(&core::state_dir(), &pending.id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(!state.pending_recording_start());
+    assert!(
+        !state
+            .hex
+            .restored_pending_starts
+            .contains(&(pending.id.clone(), since))
+    );
 });
 
 restart_test!(tick_n1_failed_clears_hidden_start, {
