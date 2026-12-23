@@ -730,7 +730,22 @@ pub fn query<'a>(
     prefs: &UiPrefs,
     affiliations: &people::Affiliations,
 ) -> CompanyData<'a> {
-    let roster = people::roster(meetings, teams, tasks, prefs, affiliations);
+    let roster =
+        people::roster_with_domains(meetings, teams, tasks, prefs, affiliations, &[], |_| {
+            Vec::new()
+        });
+    query_with_roster(id, companies, meetings, teams, tasks, affiliations, roster)
+}
+
+pub fn query_with_roster<'a>(
+    id: &str,
+    companies: &Companies,
+    meetings: &'a [Meeting],
+    teams: &Teams,
+    tasks: &'a [TaskItem],
+    affiliations: &people::Affiliations,
+    roster: Vec<people::Person>,
+) -> CompanyData<'a> {
     let people: Vec<_> = roster
         .iter()
         .filter(|p| {

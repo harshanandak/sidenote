@@ -347,6 +347,36 @@ pub(super) fn person_email(s: &State, name: &str) -> Option<String> {
         .flatten()
 }
 
+/// Collects every non-empty saved email across a person's canonical record and aliases.
+pub(super) fn person_emails(s: &State, name: &str) -> Vec<String> {
+    let canonical = s.people.affiliations.owner_name(name, &s.tasks.teams);
+    let mut seen = std::collections::BTreeSet::new();
+    let mut emails = Vec::new();
+    for candidate in std::iter::once(canonical.clone()).chain(
+        s.people
+            .affiliations
+            .aliases_for(&canonical, &s.tasks.teams),
+    ) {
+        let k = core::people::key(&candidate);
+        let Some(email) = s
+            .companies
+            .data
+            .catalog
+            .people
+            .get(&k)
+            .and_then(|link| link.email.as_deref())
+            .map(str::trim)
+            .filter(|email| !email.is_empty())
+        else {
+            continue;
+        };
+        if seen.insert(email.to_ascii_lowercase()) {
+            emails.push(email.to_owned());
+        }
+    }
+    emails
+}
+
 /// A catalog holding only this org and the person links that belong to it.
 fn org_view(s: &State, id: &str) -> (String, Companies) {
     let canon = s.orgs.resolve_org_id(id).0;
@@ -394,14 +424,15 @@ pub(super) fn org_query<'a>(
     tasks: &'a [core::TaskItem],
 ) -> core::companies::CompanyData<'a> {
     let (canon, view) = org_view(s, id);
-    core::companies::query(
+    let roster = super::people::roster_for(s, meetings, tasks);
+    core::companies::query_with_roster(
         &canon,
         &view,
         meetings,
         &s.tasks.teams,
         tasks,
-        &s.people.prefs,
         &s.people.affiliations,
+        roster,
     )
 }
 
@@ -3220,6 +3251,80 @@ mod tests {
         drain(&mut rt);
         assert!(rt.state.companies.notice.is_some());
         assert!(rt.find("company-notice").is_some());
+    }
+
+    #[test]
+    fn org_query_counts_domain_only_teammate_in_our_tasks_and_collects_all_emails() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("meetings").join("org-task-1");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("english-summary.json"),
+            serde_json::json!({
+                "title": "Client sync",
+                "people": ["Avery Reed", "Alex Guest"],
+                "todo": [{"id": "followup", "task": "Send follow-up", "owner": "Avery Reed"}]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("manifest.json"),
+            serde_json::json!({"created_at_ms": chrono::Local::now().timestamp_millis()})
+                .to_string(),
+        )
+        .unwrap();
+        let (meetings, errors) = core::scan_in(&root.path().join("meetings"));
+        assert!(errors.is_empty());
+        let tasks = core::build_tasks(
+            &meetings,
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+        );
+
+        let mut s = State::new();
+        s.config.features.people = true;
+        s.config.team_domains = vec!["northwind.example".into()];
+        s.people.prefs.people_existing_meetings = Some(std::collections::BTreeSet::new());
+        s.people.prefs.people_since_ms = Some(0);
+        s.people.affiliations = core::people::Affiliations::with_roster(
+            &s.config,
+            "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R |",
+        );
+        s.companies.data.catalog.people.insert(
+            core::people::key("Avery Reed"),
+            core::companies::PersonLink {
+                explicitly_unlinked: false,
+                company_id: None,
+                email: Some("avery@northwind.example".into()),
+            },
+        );
+        s.companies.data.catalog.people.insert(
+            core::people::key("Avery R"),
+            core::companies::PersonLink {
+                explicitly_unlinked: false,
+                company_id: None,
+                email: Some("avery@gmail.com".into()),
+            },
+        );
+        s.companies.data.catalog.people.insert(
+            core::people::key("Alex Guest"),
+            core::companies::PersonLink {
+                explicitly_unlinked: false,
+                company_id: Some("client".into()),
+                email: Some("alex@client.example".into()),
+            },
+        );
+        assert_eq!(
+            person_emails(&s, "Avery Reed"),
+            vec!["avery@northwind.example", "avery@gmail.com"]
+        );
+
+        let data = org_query(&s, "client", &meetings, &tasks);
+        assert_eq!(data.ours.len(), 1);
+        assert_eq!(data.ours[0].owner.as_deref(), Some("Avery Reed"));
     }
 
     fn copy_tree(from: &Path, to: &Path) {

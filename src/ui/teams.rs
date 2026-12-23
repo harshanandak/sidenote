@@ -277,13 +277,7 @@ pub(super) fn editor(s: &State, k: &Kit, p: Palette) -> El {
                 .wrap(members_heading, p.soft)
                 .key("team-members-label"),
         );
-    let people = core::people::roster(
-        &s.meetings,
-        &s.tasks.teams,
-        &s.tasks.all,
-        &s.people.prefs,
-        &s.people.affiliations,
-    );
+    let people = super::people::roster(s);
     let mut names = std::collections::BTreeMap::new();
     for name in s.tasks.teams.teams.iter().flat_map(|t| &t.members).chain(
         people
@@ -611,4 +605,69 @@ pub fn section(s: &State, k: &Kit, p: Palette) -> El {
         );
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn team_editor_lists_domain_only_our_team_person() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("meetings").join("team-domain-1");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("english-summary.json"),
+            serde_json::json!({"title":"Sync","people":["Jordan Park"],"todo":[]}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("manifest.json"),
+            serde_json::json!({"created_at_ms": chrono::Local::now().timestamp_millis()})
+                .to_string(),
+        )
+        .unwrap();
+        let (meetings, errors) = core::scan_in(&root.path().join("meetings"));
+        assert!(errors.is_empty());
+
+        let mut s = State::new();
+        s.config.features.people = true;
+        s.config.team_domains = vec!["northwind.example".into()];
+        s.people.prefs.people_existing_meetings = Some(BTreeSet::new());
+        s.people.prefs.people_since_ms = Some(0);
+        s.meetings = meetings;
+        s.companies.data.catalog.people.insert(
+            core::people::key("Jordan Park"),
+            core::companies::PersonLink {
+                explicitly_unlinked: false,
+                company_id: None,
+                email: Some("jordan@northwind.example".into()),
+            },
+        );
+        s.open_people();
+        open(&mut s, None);
+
+        let mut rt = rune::Runtime::with_text(
+            s,
+            crate::ui::view,
+            (1280.0, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(
+                crate::ui::theme::fonts(),
+                (crate::ui::theme::SANS, "Inter Variable"),
+            ),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        let labels: Vec<_> = rt
+            .elements()
+            .into_iter()
+            .filter_map(|el| el.label)
+            .collect();
+        assert!(
+            labels.iter().any(|label| label.contains("Jordan Park")),
+            "expected Jordan Park in team editor candidates, got {labels:?}"
+        );
+    }
 }

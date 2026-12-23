@@ -51,13 +51,14 @@ const OPEN_CELL: f32 = 30.0;
 const HEADER_ROW_AT: f32 = 480.0;
 // The saved Our team and External tabs are 0 and 1. The retired import tab was 2.
 const EVERYONE: usize = 3;
-const TO_CONFIRM: usize = 4;
+pub(super) const TO_CONFIRM: usize = 4;
 const CONFLICTING_SIDES_REASON: &str = "Saved answers disagree on our team or external";
+const MIXED_DOMAINS_REASON: &str = "Email addresses include both team and other company domains";
 
-fn on_tab(person: &Person, tab: usize) -> bool {
+fn on_tab(person: &Person, tab: usize, ask_when_unsure: bool) -> bool {
     match tab {
         EVERYONE => true,
-        TO_CONFIRM => person.suggested,
+        TO_CONFIRM => ask_when_unsure && person.suggested,
         _ => (person.side == Some(Side::OurTeam)) == (tab == 0),
     }
 }
@@ -585,6 +586,9 @@ pub fn person_row(
             Some(core::people::SuggestionEvidence::ConflictingSides) => {
                 name = name.child(roles::META.wrap(CONFLICTING_SIDES_REASON, p.soft));
             }
+            Some(core::people::SuggestionEvidence::MixedDomains) => {
+                name = name.child(roles::META.wrap(MIXED_DOMAINS_REASON, p.soft));
+            }
             None if person.side.is_none() => {
                 name = name.child(roles::META.line("Relationship not set", p.faint));
             }
@@ -872,8 +876,15 @@ fn confirm_tab(label: &str, count: usize, selected: bool, p: Palette) -> El {
 }
 
 fn tabs(s: &State, p: Palette, people: &[Person]) -> El {
-    let our_team = people.iter().filter(|person| on_tab(person, 0)).count();
-    let confirm = people.iter().filter(|person| person.suggested).count();
+    let our_team = people
+        .iter()
+        .filter(|person| on_tab(person, 0, s.config.ask_when_unsure))
+        .count();
+    let confirm = if s.config.ask_when_unsure {
+        people.iter().filter(|person| person.suggested).count()
+    } else {
+        0
+    };
     let entries = [
         (EVERYONE, "Everyone", people.len()),
         (0, "Our team", our_team),
@@ -950,6 +961,7 @@ pub(super) fn confirm_reason(evidence: &core::people::SuggestionEvidence) -> Str
             format!("Team roster lists {roster_name} by first name only")
         }
         core::people::SuggestionEvidence::ConflictingSides => CONFLICTING_SIDES_REASON.to_owned(),
+        core::people::SuggestionEvidence::MixedDomains => MIXED_DOMAINS_REASON.to_owned(),
     }
 }
 
@@ -1158,7 +1170,8 @@ fn filtered_people<'a>(
                 person.company.as_deref().unwrap_or(""),
                 company
             );
-            on_tab(person, tab) && (query.is_empty() || searchable.to_lowercase().contains(query))
+            on_tab(person, tab, s.config.ask_when_unsure)
+                && (query.is_empty() || searchable.to_lowercase().contains(query))
         })
         .collect()
 }
@@ -1255,52 +1268,44 @@ fn list(
             p,
             people,
             filtered,
-            Frame {
-                compact,
-                card_edit,
-                actions: None,
-            },
+            Frame { compact, card_edit },
             layer,
         ));
     let page = wide_page_shell_with_outset(width < 780.0, doc, p, Space::X10);
     super::ask::page_scroll(s, page, "people-scroll")
 }
 
-pub(super) fn content(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
-    let compact = s.app_w.get() - nav::width(s) < 900.0;
-    let roster = roster(s);
-    let query = s.people.search.text.to_lowercase();
-    let filtered = filtered_people(s, &roster, s.people.tab, &query);
-    section(
-        s,
-        k,
-        p,
-        &roster,
-        filtered,
-        Frame {
-            compact,
-            card_edit: false,
-            actions: Some(manage_actions(s, p).mt(Space::X12)),
-        },
-        layer,
-    )
+pub(super) fn waiting_count(s: &State) -> usize {
+    if !s.config.ask_when_unsure {
+        return 0;
+    }
+    roster(s).iter().filter(|person| person.suggested).count()
 }
 
-fn roster(s: &State) -> Vec<Person> {
-    core::people::roster(
-        &s.meetings,
+pub(super) fn roster_for(
+    s: &State,
+    meetings: &[core::Meeting],
+    tasks: &[core::TaskItem],
+) -> Vec<Person> {
+    core::people::roster_with_domains(
+        meetings,
         &s.tasks.teams,
-        &s.tasks.all,
+        tasks,
         &s.people.prefs,
         &s.people.affiliations,
+        &s.config.team_domains,
+        |name| super::companies::person_emails(s, name),
     )
 }
 
-/// Layout choices for the People section. `actions` sits under the controls, Settings only.
+pub(super) fn roster(s: &State) -> Vec<Person> {
+    roster_for(s, &s.meetings, &s.tasks.all)
+}
+
+/// Layout choices for the People section.
 struct Frame {
     compact: bool,
     card_edit: bool,
-    actions: Option<El>,
 }
 
 fn section<'a>(
@@ -1312,11 +1317,7 @@ fn section<'a>(
     frame: Frame,
     layer: &mut Vec<El>,
 ) -> El {
-    let Frame {
-        compact,
-        card_edit,
-        actions,
-    } = frame;
+    let Frame { compact, card_edit } = frame;
     s.people.opener_visible.set(false);
     let tab = s.people.tab;
     let query = s.people.search.text.to_lowercase();
@@ -1400,13 +1401,14 @@ fn section<'a>(
         .child(rune::el().grow(1.0))
         .child(search_input)
         .child(group);
-    let unsure: Vec<_> = people.iter().filter(|person| person.suggested).collect();
+    let unsure: Vec<_> = if s.config.ask_when_unsure {
+        people.iter().filter(|person| person.suggested).collect()
+    } else {
+        Vec::new()
+    };
     let mut out = col().key("people-roster").w_full().child(controls);
     if s.page() == nav::Page::People && !unsure.is_empty() {
         out = out.child(confirm_box(s, &unsure, p).mt(Space::X10).mb(Space::X8));
-    }
-    if let Some(actions) = actions {
-        out = out.child(actions);
     }
     if let Some(message) = &s.people.notice {
         out = out.child(error_state("Could not update People", message, None, p).mt(Space::X12));
@@ -1444,7 +1446,11 @@ fn section<'a>(
         } else if tab == TO_CONFIRM {
             (
                 "No one to confirm",
-                "Sidenote asks here only when it cannot tell whether someone is on our team or external.",
+                if s.config.ask_when_unsure {
+                    "Sidenote asks here only when it cannot tell whether someone is on our team or external."
+                } else {
+                    "Turn on Ask me when unsure in Settings to review suggested people here."
+                },
                 None,
             )
         } else if tab == 0 {
@@ -1928,96 +1934,6 @@ mod tests {
     }
 
     #[test]
-    fn settings_people_rows_distinguish_roster_suggestions_from_conflicts() {
-        crate::test_paths::isolate();
-        let root = tempfile::tempdir().unwrap();
-        let meeting_dir = root.path().join("1800000000001-1");
-        std::fs::create_dir(&meeting_dir).unwrap();
-        std::fs::write(
-            meeting_dir.join("english-summary.json"),
-            serde_json::json!({"title": "Check-in", "people": ["Jamie", "Avery Reed"]}).to_string(),
-        )
-        .unwrap();
-        std::fs::write(
-            meeting_dir.join("manifest.json"),
-            serde_json::json!({"created_at_ms": 1800000000001_i64}).to_string(),
-        )
-        .unwrap();
-
-        let mut state = State::new();
-        state.store.root = root.path().into();
-        state.config.features.people = true;
-        state.view = tasks::View::Home;
-        state.selected = None;
-        state.hex_open = true;
-        state.meetings = core::scan_in(root.path()).0;
-        state.people.tab = EVERYONE;
-        state.people.prefs.people_existing_meetings = Some(BTreeSet::new());
-        state.people.prefs.people_since_ms = Some(1800000000001);
-        state.people.affiliations = core::people::Affiliations::with_roster(
-            &state.config,
-            "| Person | Role |\n|---|---|\n| Jamie | Designer |",
-        );
-        state.tasks.teams.teams.push(core::Team {
-            id: "conflict".into(),
-            name: "Conflict".into(),
-            members: vec!["Avery Reed".into()],
-            aliases: BTreeMap::from([
-                ("Avery".into(), "Avery Reed".into()),
-                ("Avery R".into(), "Avery Reed".into()),
-            ]),
-        });
-        state
-            .people
-            .prefs
-            .people_sides
-            .insert(core::people::key("Avery"), Side::OurTeam);
-        state
-            .people
-            .prefs
-            .people_sides
-            .insert(core::people::key("Avery R"), Side::External);
-        state.people.prefs.save(&state.store.root).unwrap();
-
-        let mut rt = rune::Runtime::with_text(
-            state,
-            |s: &State, _: &mut rune::Cx<State>| {
-                let p = crate::ui::theme::palette(false);
-                let k = crate::ui::theme::kit(&p);
-                let mut layer = Vec::new();
-                content(s, &k, p, &mut layer)
-            },
-            (1320.0, 900.0),
-            rune::Env::default(),
-            rune::text::TextSystem::new(
-                crate::ui::theme::fonts(),
-                (crate::ui::theme::SANS, "Inter Variable"),
-            ),
-        );
-        settle(&mut rt);
-
-        assert!(rt.state.page() == nav::Page::Hex);
-        assert!(rt.find("person-suggestion-jamie").is_some());
-        assert!(rt.find("person-confirm-jamie").is_some());
-        assert!(rt.find("person-suggestion-avery reed").is_none());
-        assert!(rt.find("person-confirm-avery reed").is_none());
-        let elements = rt.elements();
-        assert!(
-            elements
-                .iter()
-                .any(|e| e.text.as_deref() == Some(CONFLICTING_SIDES_REASON)),
-            "missing conflict reason in Settings > People"
-        );
-        assert_eq!(
-            elements
-                .iter()
-                .filter(|e| e.text.as_deref() == Some("Suggested: Our team"))
-                .count(),
-            1
-        );
-    }
-
-    #[test]
     fn confirm_box_rows_fit_wide_and_narrow_layouts() {
         let (_root, mut rt) = confirm_fixture(1320.0, 900.0);
         for width in [1320.0, 390.0] {
@@ -2203,12 +2119,14 @@ mod tests {
             );
         });
         let s = &rt.state;
-        let roster = core::people::roster(
+        let roster = core::people::roster_with_domains(
             &s.meetings,
             &s.tasks.teams,
             &s.tasks.all,
             &s.people.prefs,
             &s.people.affiliations,
+            &[],
+            |_| Vec::new(),
         );
         let person = roster
             .iter()
@@ -2239,12 +2157,14 @@ mod tests {
         rt.frame(0.0);
         assert!(rt.find("person-tamsin vale").is_some());
         let s = &rt.state;
-        let roster = core::people::roster(
+        let roster = core::people::roster_with_domains(
             &s.meetings,
             &s.tasks.teams,
             &s.tasks.all,
             &s.people.prefs,
             &s.people.affiliations,
+            &[],
+            |_| Vec::new(),
         );
         let person = roster
             .iter()
@@ -2536,12 +2456,14 @@ mod tests {
             );
         });
         let s = &rt.state;
-        let roster = core::people::roster(
+        let roster = core::people::roster_with_domains(
             &s.meetings,
             &s.tasks.teams,
             &s.tasks.all,
             &s.people.prefs,
             &s.people.affiliations,
+            &[],
+            |_| Vec::new(),
         );
         let found = filtered_people(s, &roster, EVERYONE, "a. reed");
         assert_eq!(found.len(), 1);
@@ -2692,12 +2614,14 @@ mod tests {
             );
         });
         let s = &rt.state;
-        let roster = core::people::roster(
+        let roster = core::people::roster_with_domains(
             &s.meetings,
             &s.tasks.teams,
             &s.tasks.all,
             &s.people.prefs,
             &s.people.affiliations,
+            &[],
+            |_| Vec::new(),
         );
         let person = roster
             .iter()
@@ -2742,12 +2666,14 @@ mod tests {
             );
         });
         let s = &rt.state;
-        let roster = core::people::roster(
+        let roster = core::people::roster_with_domains(
             &s.meetings,
             &s.tasks.teams,
             &s.tasks.all,
             &s.people.prefs,
             &s.people.affiliations,
+            &[],
+            |_| Vec::new(),
         );
         let person = roster
             .iter()

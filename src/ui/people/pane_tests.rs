@@ -196,12 +196,14 @@ fn person_pane_knowledge_base_alias_lists_all_meetings_and_tasks() {
     tap(&mut rt, "person-open-avery reed");
     settle(&mut rt);
     let state = &rt.state;
-    let person = core::people::roster(
+    let person = core::people::roster_with_domains(
         &state.meetings,
         &state.tasks.teams,
         &state.tasks.all,
         &state.people.prefs,
         &state.people.affiliations,
+        &[],
+        |_| Vec::new(),
     )
     .into_iter()
     .find(|person| person.name == "Avery Reed")
