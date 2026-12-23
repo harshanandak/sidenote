@@ -252,7 +252,8 @@ fn check_control_error_validates_protocol_before_code() {
 fn stop_and_error_envelopes_preserve_recovery_and_protocol_gate() {
     const CHILD: &str = "SIDENOTE_HEX_REPLY_TEST";
     if std::env::var_os(CHILD).is_none() {
-        let test_name = std::thread::current().name().expect("test thread name");
+        let thread = std::thread::current();
+        let test_name = thread.name().expect("test thread name");
         let root = tempfile::tempdir().unwrap();
         let mut command = std::process::Command::new(std::env::current_exe().unwrap());
         command
@@ -419,5 +420,5 @@ fn stop_and_error_envelopes_preserve_recovery_and_protocol_gate() {
     expected.push("status");
     assert_eq!(commands, expected);
 
-    assert_eq!(engine.status(), Err(HexError::HexNotRunning));
+    assert!(matches!(engine.status(), Err(HexError::HexNotRunning)));
 }
