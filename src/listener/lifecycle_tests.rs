@@ -171,7 +171,7 @@ fn log_messages(lines: &[String]) -> Vec<&str> {
 
 #[test]
 fn recovery_is_logged_when_the_connection_succeeds() {
-    let (send, receive) = std::sync::mpsc::channel();
+    let (send, receive) = std::sync::mpsc::channel::<String>();
     let mut remaining = 2;
     let mut failed = false;
     reconnect_loop(
@@ -244,7 +244,7 @@ fn reconnect_logs_recovery_and_a_repeated_outage_cause_again() {
         log_messages(&observed.lines),
         [
             "HTTP 503; retrying every 30 s",
-            "HTTP 409; retrying every 30 s",
+            "another app is already listening; retrying every 30 s",
             "hex connection recovered",
             "Hex not reachable (JSONDecodeError); retrying every 30 s",
             "hex connection recovered",
