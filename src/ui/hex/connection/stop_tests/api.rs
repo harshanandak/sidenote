@@ -85,6 +85,7 @@ pub(super) struct FakeNative {
     paused: Mutex<bool>,
     pauses: Mutex<usize>,
     resumes: Mutex<usize>,
+    start_hold: Mutex<Option<(Sender<()>, Receiver<()>)>>,
 }
 
 impl FakeNative {
@@ -107,6 +108,16 @@ impl FakeNative {
             .resumes
             .lock()
             .unwrap_or_else(|error| error.into_inner())
+    }
+
+    pub(super) fn hold_start(&self) -> (Receiver<()>, Sender<()>) {
+        let (arrived_tx, arrived_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        *self
+            .start_hold
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some((arrived_tx, release_rx));
+        (arrived_rx, release_tx)
     }
 
     fn set_paused(
@@ -150,6 +161,19 @@ impl sidenote_recorder::RecorderBackend for FakeNative {
             .starts
             .lock()
             .unwrap_or_else(|error| error.into_inner()) += 1;
+        let hold = self
+            .start_hold
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        if let Some((arrived, release)) = hold {
+            let _ = arrived.send(());
+            if release.recv_timeout(Duration::from_secs(5)).is_err() {
+                return Err(sidenote_recorder::RecorderError::Other(
+                    "interrupted".into(),
+                ));
+            }
+        }
         let id = sidenote_recorder::RecordingId::new("400-4").unwrap();
         let created_at_ms = i64::try_from(
             std::time::SystemTime::now()
@@ -262,6 +286,7 @@ impl Fixture {
             paused: Mutex::new(false),
             pauses: Mutex::new(0),
             resumes: Mutex::new(0),
+            start_hold: Mutex::new(None),
         });
         state.hex.native_recorder = Some(fake.clone());
         fake
