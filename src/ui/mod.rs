@@ -454,6 +454,8 @@ pub struct State {
     pub groups: Vec<ListGroup>,
     /// Counts list rebuilds, so values worked out from the meetings know when to run again.
     list_rev: u64,
+    /// The local day the date filter was last applied for.
+    list_day: Option<chrono::NaiveDate>,
     week_stats: Cell<Option<list::KeptWeekStats>>,
     pub cursor: usize,
     /// The meetings-list row under the pointer, keyed by meeting id.
@@ -997,6 +999,7 @@ impl State {
             search: TextEdit::new(""),
             groups: Vec::new(),
             list_rev: 0,
+            list_day: None,
             week_stats: Cell::new(None),
             cursor: 0,
             hovered_meeting: None,
@@ -1275,6 +1278,18 @@ impl State {
         self.notes_filter_people = people;
     }
 
+    /// Keeps the person filter on the same person when their main name changes.
+    fn rename_notes_filter_person(&mut self) {
+        let Some(old) = self.notes_filter.person_key.as_ref() else {
+            return;
+        };
+        if let Some((_, name)) = self.notes_filter_people.iter().find(|(k, _)| k == old) {
+            let owner = self.people.affiliations.owner_name(name, &self.tasks.teams);
+            self.notes_filter.person_key = Some(core::people::key(&owner));
+        }
+        self.rebuild_notes_filter_people();
+    }
+
     pub(super) fn clear_notes_filters(&mut self) {
         self.notes_filter.clear();
         self.meetings_facet = list::MeetingsFacet::Any;
@@ -1325,6 +1340,7 @@ impl State {
     pub fn refresh_list(&mut self) {
         self.list_rev += 1;
         let today = chrono::Local::now().date_naive();
+        self.list_day = Some(today);
         let query = self.search.text.trim().to_string();
         let query_lower = query.to_lowercase();
         let hits: HashMap<String, SearchHit> = if query.is_empty() {
@@ -1399,6 +1415,16 @@ impl State {
             self.notes_inspector = None;
         }
         self.cursor = self.cursor.min(self.row_count().saturating_sub(1));
+    }
+
+    /// Applies the date filter again once the local day has changed.
+    fn refresh_list_on_new_day(&mut self) -> bool {
+        let stale = self.notes_filter.date != list::NotesDateFilter::AnyTime
+            && self.list_day != Some(chrono::Local::now().date_naive());
+        if stale {
+            self.refresh_list();
+        }
+        stale
     }
 
     /// The note Ctrl+Shift+C copies: the open one, or the list row under the keyboard cursor.
@@ -2995,6 +3021,7 @@ impl State {
             && self.people.affiliations != affiliations
         {
             self.people.affiliations = affiliations;
+            self.rename_notes_filter_person();
             if self.meetings_view != list::MeetingsView::All
                 || self.notes_filter.person_key.is_some()
             {
@@ -3339,6 +3366,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     }
     let (mut changed, _) = apply_pending(s, headless, tx);
     changed |= s.sync_partial_summary();
+    changed |= s.refresh_list_on_new_day();
     if let Some(handle) = &s.scan_tx {
         handle.watch([s.selected.as_deref(), hex::recording_id(s).as_deref()]);
     }

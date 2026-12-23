@@ -37,7 +37,11 @@ impl State {
             }
         }
     }
+    /// None after a failed read: the kept copies may be older than the files.
     fn book(&self) -> Option<&Notebook> {
+        if self.annotations.notebooks.error.is_some() {
+            return None;
+        }
         let id = self.annotations.notebooks.selected.as_ref()?;
         self.annotations
             .notebooks
@@ -47,6 +51,11 @@ impl State {
     }
     fn persist_book(&mut self, b: Notebook) -> bool {
         if !self.config.features.annotations {
+            return false;
+        }
+        if self.annotations.notebooks.error.is_some() {
+            self.annotations.status =
+                "Sidenote could not read your notebooks, so nothing was changed. Try again.".into();
             return false;
         }
         if let Err(e) = notebook::save(&self.store.root, &b) {
@@ -1251,6 +1260,32 @@ mod tests {
         assert_eq!(rt.state.annotations.notebooks.books.len(), 1);
         assert!(has_text(&rt, ERROR_TITLE));
         assert!(rt.find(&format!("notebook-row-{}", book.id)).is_some());
+
+        let mut newer = book.clone();
+        newer.title = "Newer title".into();
+        notebook::save(root.path(), &newer).unwrap();
+        rt.update(|s, _| {
+            s.config.features.annotations = true;
+            s.open_notebook(&book.id);
+            assert!(s.book().is_none());
+            s.annotations.notebooks.title = TextEdit::new("Older title");
+            s.save_notebook_metadata();
+            let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/annotations/synthetic.scrawl");
+            s.annotations.notebooks.picker = Some(annotations::read_capture(&fixture).unwrap());
+            s.add_to_chosen_notebook(&book.id);
+            s.annotations.notebooks.picker = None;
+            s.annotations.notebooks.selected = None;
+            assert!(s.annotations.status.contains("nothing was changed"));
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        std::fs::remove_file(&bad_file).unwrap();
+        let stored = notebook::list(root.path()).unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].title, "Newer title");
+        assert!(stored[0].captures.is_empty());
+        std::fs::write(&bad_file, "{still broken").unwrap();
 
         std::fs::remove_file(&bad_file).unwrap();
         click(&mut rt, "notebooks-retry");

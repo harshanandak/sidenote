@@ -3297,6 +3297,51 @@ mod tests {
     }
 
     #[test]
+    fn date_filter_is_applied_again_on_a_new_day() {
+        crate::test_paths::isolate();
+        let mut state = home_state(solo_meeting());
+        let yesterday = chrono::Local::now().date_naive().pred_opt();
+        state.list_day = yesterday;
+        assert!(!state.refresh_list_on_new_day());
+
+        state.notes_filter.date = NotesDateFilter::Last7Days;
+        assert!(state.refresh_list_on_new_day());
+        assert!(!state.refresh_list_on_new_day());
+    }
+
+    #[test]
+    fn person_filter_keeps_the_person_when_their_main_name_changes() {
+        use crate::ui::refresh::{RelayRead, RelayResult};
+
+        crate::test_paths::isolate();
+        let mut meetings = solo_meeting();
+        meetings[0].summary.people = vec!["Ada".into()];
+        let mut state = home_state(meetings);
+        state.rebuild_notes_filter_people();
+        state.notes_filter.person_key = Some(core::people::key("Ada"));
+        state.refresh_list();
+        assert_eq!(state.row_count(), 1);
+
+        let affiliations = core::people::Affiliations::with_roster(
+            &state.config,
+            "| Person | Role | Aliases |\n| --- | --- | --- |\n| Ada Lovelace | Designer | Ada |\n",
+        );
+        assert!(state.apply_relay_result(RelayResult {
+            generation: core::mutation_generation(),
+            options: state.refresh_options(),
+            read: RelayRead::default(),
+            affiliations: Some(affiliations),
+        }));
+        assert_eq!(state.row_count(), 1);
+        let ada = (
+            core::people::key("Ada Lovelace"),
+            "Ada Lovelace".to_string(),
+        );
+        assert_eq!(state.notes_filter.person_key.as_ref(), Some(&ada.0));
+        assert_eq!(state.notes_filter_people, vec![ada]);
+    }
+
+    #[test]
     fn person_filter_follows_an_affiliations_update() {
         use crate::ui::refresh::{RelayRead, RelayResult};
 

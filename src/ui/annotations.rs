@@ -502,7 +502,21 @@ impl State {
                 } else {
                     super::response_time::ready(timing);
                 }
+                let open_capture = self.annotations.selected.as_ref().and_then(|folder| {
+                    let kept = std::mem::take(&mut self.annotations.captures);
+                    kept.into_iter().find(|c| &c.folder == folder)
+                });
                 self.annotations.captures = scan.captures;
+                if let Some(open) = open_capture
+                    && !self
+                        .annotations
+                        .captures
+                        .iter()
+                        .any(|c| c.folder == open.folder)
+                    && !annotations::source_manifest_missing(&open.folder)
+                {
+                    self.annotations.captures.push(open);
+                }
                 self.annotations.errors = scan.errors;
                 self.annotations.shortcut = shortcut;
                 self.annotations.disabled = disabled;
@@ -2033,6 +2047,33 @@ mod tests {
         assert_eq!(s.annotations.capture_roots, expected);
         s.apply_event(Event::Annotations(Msg::CaptureRoots(vec![fallback])));
         assert_eq!(s.annotations.capture_roots, expected);
+    }
+
+    #[test]
+    fn an_older_scan_keeps_the_open_capture_page() {
+        let root = tempfile::tempdir().unwrap();
+        let store = sidenote::core::StateStore::new(root.path().to_path_buf());
+        let mut s = State::new_in(Some(store), false);
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/annotations/synthetic.scrawl");
+        let open = annotations::read_capture(&fixture).unwrap();
+        let mut other = open.clone();
+        other.folder = root.path().join("other.scrawl");
+        s.annotations.open = true;
+        s.annotations.selected = Some(open.folder.clone());
+        s.annotations.captures = vec![other, open.clone()];
+        for _ in 0..2 {
+            s.apply_event(Event::Annotations(Msg::Scanned {
+                scan: Scan::default(),
+                roots: None,
+                shortcut: None,
+                disabled: false,
+                can_record: true,
+            }));
+            let folders: Vec<_> = s.annotations.captures.iter().map(|c| &c.folder).collect();
+            assert_eq!(folders, [&open.folder]);
+            assert_eq!(s.annotations.selected.as_ref(), Some(&open.folder));
+        }
     }
 
     #[test]
