@@ -149,6 +149,9 @@ git -C ${quote(repo)} update-ref refs/rust-check/last ${sha}
 git -C ${worktree} checkout -q --force --detach ${sha}
 git -C ${worktree} clean -qfd
 cd ${worktree}
+# Refresh tracked file mtimes so Cargo cannot reuse stale artifacts written
+# from another worktree into the shared target-dir.
+git -C ${worktree} ls-files -z | xargs -0 -r touch -c --
 cargo --version
 step() {
   from=$SECONDS rc=0
@@ -160,9 +163,6 @@ step() {
 test_step() {
   local filter=$1 log=${quote(`${job}.test.log`)} from=$SECONDS rc=0
   shift
-  # Refresh local workspace crate source mtimes so Cargo cannot reuse a stale
-  # .rlib written from another worktree into the shared target-dir.
-  find ${worktree}/crates/meetings-domain/src ${worktree}/crates/meetings-tools/src ${worktree}/crates/sidenote-recorder/src ${worktree}/crates/sidenote-sync/src -type f -name '*.rs' -exec touch {} +
   echo "== $*"
   "$@" 9>&- 2>&1 | tee "$log" || rc=$?
   echo "== exit $rc after $((SECONDS - from))s"

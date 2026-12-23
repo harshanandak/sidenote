@@ -18,7 +18,9 @@ node tools/workflows/rust-check.mjs --wsl                # local WSL instead of 
   `~/.cache/sidenote-rust-check/wt`. The main checkout's files and branch are not
   touched.
 - It holds `/home/boxes/box-check.lock`, so it waits behind another build. It
-  uses the box's shared target directory and two build jobs.
+  uses the box's shared target directory and two build jobs, and refreshes
+  tracked file timestamps after checkout so Cargo does not reuse stale
+  artifacts from another worktree.
 - It exits with the failing cargo command's status, or 0. `--test <filter>`
   also exits non-zero when the filter matches or runs 0 tests, and prints the
   passing test count. The last line reports the checked commit, status and
