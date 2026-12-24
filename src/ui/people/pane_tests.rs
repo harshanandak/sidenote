@@ -1512,12 +1512,12 @@ fn person_pane_to_close_sits_after_confirm_box_and_before_properties() {
     );
     write_person_memory(root.path(), vec![proposal.clone()], Vec::new());
     rt.update(|s, _| {
-        ui::area_scene::wait(s);
         s.config.features.memory = true;
         s.memory.migrated = true;
         s.memory.proposals.push(proposal);
     });
     ui::memory::wait_for_workers(&mut rt);
+    settle(&mut rt);
     open_person(&mut rt, "jamie");
     let confirm = rt.presented("people-pane-confirm-box").unwrap().0;
     let to_close = rt.presented("person-to-close").unwrap().0;
