@@ -1332,6 +1332,15 @@ impl State {
         }
         self.meeting_resume();
     }
+    /// Resumes the live meeting `id` while another meeting's page is open, and leaves it open.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(in crate::ui) fn live_meeting_resume(&mut self, id: &str) {
+        let page = self.selected.take_if(|open| open.as_str() != id);
+        self.meeting_resume_for(Some(id));
+        if page.is_some() {
+            self.selected = page;
+        }
+    }
     pub(in crate::ui) fn meeting_resume(&mut self) {
         if self.updates.applying || self.hex_stop_pending() {
             return;

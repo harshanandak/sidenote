@@ -1,0 +1,263 @@
+//! The open bar and what its buttons do.
+use super::super::bar::palette;
+use super::*;
+
+fn opened(status: RecordingStatus) -> (Nub, tempfile::TempDir) {
+    let (mut nub, dir) = nub(status);
+    nub.inside = true;
+    (nub, dir)
+}
+
+fn drawn(nub: Nub, dark: bool, scale: f32) -> Runtime<Nub> {
+    let mut rt = Runtime::new(nub, view, (320.0, 160.0), Env::new(dark, scale));
+    rt.frame(0.0);
+    rt
+}
+
+fn has(rt: &Runtime<Nub>, key: &str) -> bool {
+    rt.elements()
+        .iter()
+        .any(|element| element.key.as_deref() == Some(key))
+}
+
+/// Runs the app until the recorder has answered the Stop on its way.
+fn settle_stop(s: &mut State) {
+    while s.hex_stop_pending() {
+        let event = s.events_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        s.apply_event(event);
+    }
+}
+
+#[test]
+fn nub_bar_looks_the_same_in_every_theme_scale_and_place() {
+    for dark in [false, true] {
+        for scale in [1.0, 1.5] {
+            for (left, height) in [(false, 0.0), (false, 1.0), (true, 0.0), (true, 1.0)] {
+                let context = format!("dark={dark} scale={scale} left={left} at {height}");
+                let (mut nub, _dir) = opened(RecordingStatus::Recording);
+                nub.spot.left = left;
+                nub.spot.height = height;
+                let rt = drawn(nub, dark, scale);
+                let bar = element(&rt, KEY);
+                assert_eq!(bar.rect[3], 38.0, "{context}");
+                assert_eq!(bar.radius, 19.0, "{context}");
+                assert_eq!(bar.fill, shade("#1e1e1c"), "{context}");
+                assert_eq!(bar.border_color, Some(shade("#3d3d39")), "{context}");
+                let time = element(&rt, "meeting-nub-time");
+                assert_eq!(time.text_color, Some(palette().ink), "{context}");
+                for key in ["meeting-nub-pause", "meeting-nub-stop"] {
+                    let [x, _, w, h] = element(&rt, key).rect;
+                    assert_eq!([w, h], [28.0, 28.0], "{context}");
+                    assert!(x > bar.rect[0], "{context}");
+                    assert!(x + w < bar.rect[0] + bar.rect[2], "{context}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn nub_opens_without_moving_the_wave_or_the_time() {
+    for (left, height) in [(false, 0.0), (false, 1.0), (true, 0.0), (true, 1.0)] {
+        let place = |open: bool| {
+            let (mut nub, _dir) = nub(RecordingStatus::Recording);
+            nub.spot.left = left;
+            nub.spot.height = height;
+            nub.inside = open;
+            let rt = drawn(nub, true, 1.0);
+            let pill = element(&rt, KEY).rect;
+            let time = element(&rt, "meeting-nub-time").rect;
+            let edge = if left { pill[0] } else { pill[0] + pill[2] };
+            [time[0] - edge, time[1], edge, pill[1] + pill[3] / 2.0]
+        };
+        let (closed, open) = (place(false), place(true));
+        for (was, is) in closed.iter().zip(open) {
+            assert!((was - is).abs() <= 1.0, "left={left} {closed:?} {open:?}");
+        }
+    }
+}
+
+#[test]
+fn nub_opens_after_a_short_rest_and_closes_after_leaving() {
+    let (nub, _dir) = nub(RecordingStatus::Recording);
+    let mut rt = drawn(nub, true, 1.0);
+    let [x, y, w, h] = element(&rt, KEY).rect;
+    rt.pointer_move(x + w / 2.0, y + h / 2.0);
+    rt.frame(0.05);
+    assert!(!rt.state.open(), "passing over it");
+    rt.frame(0.5);
+    rt.frame(0.6);
+    assert!(rt.state.open());
+    assert!(has(&rt, "meeting-nub-stop"));
+    rt.pointer_leave();
+    rt.frame(0.05);
+    assert!(rt.state.open(), "just left");
+    rt.frame(1.2);
+    rt.frame(1.3);
+    assert!(!rt.state.open());
+    assert!(!has(&rt, "meeting-nub-stop"));
+}
+
+#[test]
+fn nub_buttons_are_named_and_never_take_focus() {
+    for key in ["meeting-nub-pause", "meeting-nub-mark", "meeting-nub-stop"] {
+        let (nub, _dir) = opened(RecordingStatus::Recording);
+        let mut rt = drawn(nub, true, 1.0);
+        let button = element(&rt, key);
+        assert_eq!(button.role, "button");
+        assert!(button.label.is_some(), "{key}");
+        rt.click(key);
+        assert!(rt.state.asked.is_some(), "{key}");
+        assert!(rt.elements().iter().all(|element| !element.focused));
+    }
+}
+
+#[test]
+fn nub_shows_the_controls_that_fit_the_meeting() {
+    for (status, shown, hidden) in [
+        (RecordingStatus::Recording, "pause", "resume"),
+        (RecordingStatus::Unknown, "pause", "resume"),
+        (RecordingStatus::Paused, "resume", "pause"),
+    ] {
+        let (nub, _dir) = opened(status);
+        let rt = drawn(nub, true, 1.0);
+        assert!(has(&rt, &format!("meeting-nub-{shown}")), "{status:?}");
+        assert!(!has(&rt, &format!("meeting-nub-{hidden}")), "{status:?}");
+        assert_eq!(rt.find_all_by_role("button", "Stop").len(), 1);
+    }
+    let (mut nub, _dir) = opened(RecordingStatus::Paused);
+    nub.face.stopping = true;
+    let rt = drawn(nub, true, 1.0);
+    assert!(!has(&rt, "meeting-nub-stop"));
+    let words = element(&rt, "meeting-nub-message").text;
+    assert_eq!(words.as_deref(), Some("Stopping\u{2026}"));
+}
+
+#[test]
+fn nub_button_that_is_off_says_why() {
+    let why = "No built-in recording is active.";
+    let (mut nub, _dir) = opened(RecordingStatus::Recording);
+    nub.face.off = Some(why);
+    let rt = drawn(nub, true, 1.0);
+    for key in ["meeting-nub-pause", "meeting-nub-stop"] {
+        assert!(element(&rt, key).disabled, "{key}");
+    }
+    let panel = element(&rt, "meeting-nub-panel");
+    assert_eq!(panel.label.as_deref(), Some(why));
+}
+
+#[test]
+fn nub_drag_from_a_button_is_never_a_press() {
+    let (nub, _dir) = opened(RecordingStatus::Recording);
+    let mut rt = drawn(nub, true, 1.0);
+    let [x, y, w, h] = element(&rt, "meeting-nub-stop").rect;
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    for (dx, dy) in [(20.0, 0.0), (0.0, 20.0)] {
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_move(x + dx, y + dy);
+        rt.pointer_up(x + dx, y + dy);
+        rt.frame(0.0);
+        assert!(rt.state.asked.is_none(), "moved by {dx}, {dy}");
+        assert!(rt.state.grab.is_none());
+    }
+    rt.click("meeting-nub-stop");
+    let asked = rt.state.asked.as_ref().map(|asked| asked.act);
+    assert_eq!(asked, Some(Act::Stop));
+}
+
+#[test]
+fn nub_press_for_an_old_meeting_does_nothing() {
+    for (paused, act) in [(false, Act::Pause), (true, Act::Resume), (false, Act::Stop)] {
+        let mut s = recording(paused);
+        assert_eq!(act.perform(&mut s, "earlier-meeting"), None);
+        assert_eq!(s.native_paused(), paused);
+        assert!(!s.hex_stop_pending());
+        assert_eq!(s.hex.error, None);
+    }
+    let mut s = recording(true);
+    assert_eq!(Act::Pause.perform(&mut s, "nub-meeting"), None);
+}
+
+#[test]
+fn nub_pause_and_resume_change_the_recording() {
+    let mut s = recording(false);
+    assert_eq!(Act::Pause.perform(&mut s, "nub-meeting"), Some(Ok(())));
+    assert_eq!(face(&s, false).unwrap().status, RecordingStatus::Paused);
+    assert_eq!(Act::Resume.perform(&mut s, "nub-meeting"), Some(Ok(())));
+    let status = face(&s, false).unwrap().status;
+    assert_eq!(status, RecordingStatus::Recording);
+}
+
+#[test]
+fn nub_resumes_while_another_meetings_page_is_open_and_leaves_it_open() {
+    let mut s = recording(false);
+    s.selected = Some("other-meeting".into());
+    assert_eq!(Act::Pause.perform(&mut s, "nub-meeting"), Some(Ok(())));
+    assert_eq!(face(&s, false).unwrap().status, RecordingStatus::Paused);
+    assert_eq!(Act::Resume.perform(&mut s, "nub-meeting"), Some(Ok(())));
+    let status = face(&s, false).unwrap().status;
+    assert_eq!(status, RecordingStatus::Recording);
+    assert_eq!(s.selected.as_deref(), Some("other-meeting"));
+    assert_eq!(s.hex.error, None);
+}
+
+#[test]
+fn nub_refused_pause_and_resume_show_as_failed() {
+    let why = "No built-in recording is active.";
+    for (paused, act, words) in [
+        (false, Act::Pause, "Couldn\u{2019}t pause"),
+        (true, Act::Resume, "Couldn\u{2019}t resume"),
+    ] {
+        let mut s = recording_with(paused, true);
+        let answer = act.perform(&mut s, "nub-meeting");
+        assert_eq!(answer, Some(Err(Some(why.into()))));
+        assert_eq!(s.native_paused(), paused);
+
+        let (mut nub, _dir) = opened(face(&s, false).unwrap().status);
+        press(&mut nub, act);
+        assert!(nub.waiting());
+        nub.hear(act, answer);
+        assert!(!nub.waiting());
+        let mut rt = drawn(nub, true, 1.0);
+        let label = element(&rt, "meeting-nub-panel").label.unwrap();
+        assert_eq!(label, format!("{words}. {why}"));
+        rt.update(|nub, _| nub.inside = false);
+        rt.frame(0.1);
+        let shown = element(&rt, "meeting-nub-message").text;
+        assert_eq!(shown.as_deref(), Some(words));
+        assert!(rt.state.expire(10.0).is_some());
+        assert!(rt.state.expire(10.0 + FAILED_FOR).is_none());
+        assert!(rt.state.said.is_none());
+    }
+}
+
+#[test]
+fn nub_stop_ends_the_meeting_and_asks_for_its_notes() {
+    let mut s = recording(false);
+    assert_eq!(Act::Stop.perform(&mut s, "nub-meeting"), Some(Ok(())));
+    assert!(face(&s, false).unwrap().stopping);
+    let makes_notes = |s: &State| {
+        let live = s.live.as_ref().unwrap();
+        live.generate_after_pause || live.phase == Phase::Making
+    };
+    while !makes_notes(&s) {
+        let event = s.events_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        s.apply_event(event);
+    }
+    assert!(!s.native_recording_active());
+}
+
+#[test]
+fn nub_stop_refused_later_shows_as_failed() {
+    let mut s = recording_with(false, true);
+    let (mut nub, _dir) = nub(RecordingStatus::Recording);
+    press(&mut nub, Act::Stop);
+    nub.hear(Act::Stop, Act::Stop.perform(&mut s, "nub-meeting"));
+    nub.turn(face(&s, false));
+    assert!(nub.said.is_none(), "still stopping");
+    settle_stop(&mut s);
+    nub.turn(face(&s, false));
+    let said = nub.said.as_ref().map(|said| said.text);
+    assert_eq!(said, Some("Couldn\u{2019}t stop"));
+}

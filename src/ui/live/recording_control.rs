@@ -18,6 +18,8 @@ use sidenote::core::{
     notes::JobState,
 };
 
+#[path = "recording_control/highlights.rs"]
+pub(super) mod highlights;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 #[path = "recording_control/nub.rs"]

@@ -134,6 +134,12 @@ solar_icon!(
     r#"<path d="M12 19V22"/>"#,
 );
 
+solar_icon!(
+    BOOKMARK,
+    "bookmark",
+    r#"<path d="M21 16.09V11.1C21 6.81 21 4.67 19.68 3.33S16.24 2 12 2 5.64 2 4.32 3.33 3 6.81 3 11.1V16.09C3 19.19 3 20.74 3.73 21.41 4.08 21.73 4.53 21.94 5 21.99 5.98 22.1 7.14 21.08 9.45 19.04 10.47 18.14 10.98 17.69 11.57 17.57 11.86 17.51 12.15 17.51 12.44 17.57 13.03 17.69 13.54 18.14 14.56 19.04 16.87 21.08 18.02 22.1 19 21.99 19.47 21.94 19.92 21.73 20.27 21.41 21 20.74 21 19.19 21 16.09Z"/>"#,
+);
+
 const REGULAR: usize = IconWeight::Regular as usize;
 pub(super) const HOME: &Icon = &solar::HOME[REGULAR];
 pub(super) const GENERAL: &Icon = &solar::GENERAL[REGULAR];
@@ -143,6 +149,9 @@ pub(super) const APPEARANCE: &Icon = &solar::APPEARANCE[REGULAR];
 pub(super) const PRIVACY: &Icon = &solar::PRIVACY[REGULAR];
 pub(super) const SETTINGS_UPDATES: &Icon = &solar::UPDATES[REGULAR];
 pub(super) const DIAGNOSTICS: &Icon = &solar::DIAGNOSTICS[REGULAR];
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) const PLAY: &Icon = &solar::PLAY[REGULAR];
+pub(super) const HIGHLIGHT: &Icon = &BOOKMARK[REGULAR];
 
 fn action_solar_variants(name: &str) -> Option<&'static [Icon; 3]> {
     Some(match name {
@@ -194,6 +203,7 @@ fn solar_variants(name: &str) -> Option<&'static [Icon; 3]> {
         "lucide-settings" => &solar::SETTINGS,
         "lucide-monitor-smartphone" => &solar::DEVICE,
         "lucide-mic" => &MICROPHONE,
+        "solar-bookmark" => &BOOKMARK,
         "solar-user" => &solar::GENERAL,
         "lucide-scroll-text" => &solar::PROMPTS,
         "lucide-flask-conical" => &solar::EXPERIMENTAL,
@@ -971,6 +981,7 @@ mod tests {
             (HOME, "solar-home-smile"),
             (&*SETTINGS, "solar-settings"),
             (AGENTS, "solar-four-point-star"),
+            (HIGHLIGHT, "solar-bookmark"),
             (&*MIC, "solar-microphone-3"),
         ] {
             assert_solar_weights(source, name);
