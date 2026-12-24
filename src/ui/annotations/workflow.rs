@@ -532,7 +532,8 @@ impl State {
         }
     }
 
-    /// Asks once a second while Hex records or saves, and never otherwise.
+    /// Asks once a second while Hex records or saves, and never otherwise. The wake it asks for
+    /// also comes while the window is minimised.
     pub(in crate::ui) fn annotation_capture_tick(&mut self, tx: &mut rune::Tx) {
         if let Some(left) = self.capture_request_due(Instant::now()) {
             if left.is_zero() {
@@ -543,17 +544,13 @@ impl State {
         }
     }
 
-    /// The meeting nub shows the capture while a meeting runs, even with the window minimised.
-    fn recording_out_of_sight(&self) -> bool {
-        self.live.is_some() && self.config.meeting_icon_enabled
-    }
-
+    /// While a meeting runs, its nub and tray menu show the capture without the window.
     fn capture_request_due(&self, now: Instant) -> Option<Duration> {
         let capture = &self.annotations.capture;
         if !capture.active()
             || capture.in_flight
             || rune::tooling::headless_run().is_some()
-            || !(hex::window_shown() || self.recording_out_of_sight())
+            || !(hex::window_shown() || self.live.is_some())
         {
             return None;
         }
@@ -1800,6 +1797,30 @@ mod capture_tests {
         answer(&mut s, Ok(idle(&[], done)));
         assert_eq!(s.mark_screen(), Some(MarkScreen::Start));
         assert!(s.notice.is_none());
+    }
+
+    #[test]
+    fn marking_is_followed_in_a_meeting_with_the_window_hidden_and_the_nub_off() {
+        let (_dir, mut s) = started();
+        s.config.meeting_icon_enabled = false;
+        s.live = Some(crate::ui::live::Live::scene(
+            crate::ui::live::Phase::Recording,
+            None,
+        ));
+        let shown = crate::ui::hex::TEST_WINDOW_SHOWN.replace(Some(false));
+        s.annotation_capture_tick(&mut rune::Tx::default());
+        assert_eq!(s.annotation_capture_requests(), [false]);
+        assert_eq!(s.mark_screen(), Some(MarkScreen::Starting));
+
+        answer(&mut s, Ok(recording("1005-a", 42_900)));
+        assert!(shows(&s, "0:42"), "the tray offers Stop now");
+        let sent = s.annotations.capture.sent_at.unwrap();
+        assert_eq!(s.capture_request_due(sent), Some(CAPTURE_POLL));
+        s.stop_annotation();
+        assert_eq!(s.annotation_capture_requests(), [false, true]);
+        answer(&mut s, Ok(idle(&[], None)));
+        assert_eq!(s.capture_request_due(Instant::now()), None, "nothing runs");
+        crate::ui::hex::TEST_WINDOW_SHOWN.set(shown);
     }
 
     #[test]
