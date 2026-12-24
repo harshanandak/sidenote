@@ -18,10 +18,12 @@ use std::collections::BTreeMap;
 mod agents;
 mod appearance;
 pub(in crate::ui) use appearance::{ThemeFileMsg, theme_file_event};
+mod colour_picker;
 mod colours;
 mod engine;
 #[cfg(windows)]
 mod host;
+mod look_shape;
 mod people;
 mod registry;
 
@@ -162,7 +164,7 @@ impl Page {
             Self::Meetings => &["Summaries", "Daily check"],
             Self::Hex => &["Engine", "Microphone", "Call apps", "Meeting recording"],
             Self::Helpers => &["Agents", "Speech model"],
-            Self::Appearance => &["Theme", "Colours"],
+            Self::Appearance => &["Theme", "Colours", "Text and shape"],
             _ => &[],
         }
     }
@@ -191,6 +193,7 @@ impl Page {
             Self::ConnectedApps => Section::ConnectedApps,
             Self::Appearance => match tab {
                 1 => Section::Colours,
+                2 => Section::TextAndShape,
                 _ => Section::General,
             },
             Self::Sync => Section::Sync,
@@ -240,6 +243,7 @@ fn current(section: Section) -> (Page, usize) {
         Section::Diagnostics => (Page::Diagnostics, 0),
         Section::General => (Page::Appearance, 0),
         Section::Colours => (Page::Appearance, 1),
+        Section::TextAndShape => (Page::Appearance, 2),
         Section::Sync => (Page::Sync, 0),
         Section::Updates => (Page::Updates, 0),
         Section::Advanced => (Page::Diagnostics, 0),
@@ -1527,7 +1531,7 @@ pub fn sidebar(s: &State, k: &Kit, p: Palette) -> El {
     if !nav_docked(s) {
         return col().key("settings-sidebar").w(0.0).h_full();
     }
-    settings_list(s, k, p, nav::WIDE, true).h_full()
+    settings_list(s, k, p, nav::open_width(s), true).h_full()
 }
 
 fn drawer_open(s: &State) -> bool {
@@ -3337,6 +3341,9 @@ fn body(
         (Page::Appearance, 1) => col()
             .w_full()
             .child(colours::tab(s, k, p, system_dark)),
+        (Page::Appearance, 2) => col()
+            .w_full()
+            .child(look_shape::tab(s, k, p, system_dark)),
         (Page::Appearance, _) => col()
             .w_full()
             .child(appearance::mode_picker(s, k, p, system_dark))
@@ -3532,7 +3539,7 @@ pub fn pane(
                         .on_press(close_drawer),
                 )
                 .child(
-                    settings_list(s, sidebar_k, sidebar_p, nav::WIDE, false)
+                    settings_list(s, sidebar_k, sidebar_p, nav::open_width(s), false)
                         .key("settings-drawer")
                         .role("dialog")
                         .label("Settings pages")
@@ -5684,6 +5691,30 @@ pub(in crate::ui) mod tests {
     }
 
     #[test]
+    fn look_shape_tab_says_when_a_change_cannot_be_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rt = appearance_runtime(dir.path(), (1280.0, 900.0));
+        tap_appearance(&mut rt, "settings-tab-2");
+        assert!(rt.presented("theme-save-failed").is_none());
+
+        let saved = dir.path().join("local").join("ui.json");
+        let _ = std::fs::remove_file(&saved);
+        std::fs::create_dir_all(&saved).unwrap();
+        let mut next = appearance::look_shape(&rt.state);
+        next.app_font = sidenote::core::AppFont::Inter;
+        assert!(!appearance::set_look_shape(&mut rt.state, next));
+        assert_eq!(rt.state.app_font, sidenote::core::AppFont::Figtree);
+        settle_appearance(&mut rt);
+        assert!(rt.presented("theme-save-failed").is_some());
+
+        std::fs::remove_dir(&saved).unwrap();
+        assert!(appearance::set_look_shape(&mut rt.state, next));
+        assert_eq!(rt.state.app_font, sidenote::core::AppFont::Inter);
+        settle_appearance(&mut rt);
+        assert!(rt.presented("theme-save-failed").is_none());
+    }
+
+    #[test]
     fn theme_file_row_lays_out_at_390_and_1280_in_light_and_dark() {
         for (width, height) in [(390.0, 900.0), (1280.0, 900.0)] {
             for dark in [false, true] {
@@ -7249,6 +7280,32 @@ pub(in crate::ui) mod tests {
                 } else {
                     assert_eq!(top[2], size.0, "{label} {size:?}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn settings_sidebar_follows_sidebar_width_setting() {
+        for wanted in [180_u16, 204, 260] {
+            for dark in [false, true] {
+                crate::test_paths::isolate();
+                let mut state = State::new();
+                state.sidebar_width = wanted;
+                state.theme_mode = if dark {
+                    sidenote::core::ThemeMode::Dark
+                } else {
+                    sidenote::core::ThemeMode::Light
+                };
+                state.open_hex();
+                navigate(&mut state, Page::Meetings, 0);
+                let rt = settings_runtime(state, (1280.0, 900.0));
+                let elements = rt.elements();
+                let sidebar_rect = element_rect(&elements, "settings-sidebar");
+                assert_eq!(
+                    sidebar_rect[2],
+                    f32::from(wanted),
+                    "wanted={wanted} dark={dark}: {sidebar_rect:?}"
+                );
             }
         }
     }

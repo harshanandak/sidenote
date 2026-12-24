@@ -425,6 +425,14 @@ pub struct State {
     pub(in crate::ui) dark_theme_accent: Option<[u8; 3]>,
     pub(in crate::ui) light_theme_colors: std::collections::BTreeMap<String, [u8; 3]>,
     pub(in crate::ui) dark_theme_colors: std::collections::BTreeMap<String, [u8; 3]>,
+    pub(in crate::ui) app_font: core::AppFont,
+    pub(in crate::ui) title_font: core::TitleFont,
+    pub(in crate::ui) text_size_tenths: u16,
+    pub(in crate::ui) line_height_tenths: u16,
+    pub(in crate::ui) sidebar_width: u16,
+    pub(in crate::ui) icon_lines: core::IconLines,
+    pub(in crate::ui) shadows_enabled: bool,
+    pub(in crate::ui) movement_mode: core::MovementMode,
     theme_choice_save_failed: bool,
     pub annotations: annotations::Annotations,
     pub meeting_ui: meeting::ReadingUi,
@@ -973,6 +981,14 @@ impl State {
             } else {
                 Default::default()
             },
+            app_font: prefs.app_font,
+            title_font: prefs.title_font,
+            text_size_tenths: prefs.text_size_tenths,
+            line_height_tenths: prefs.line_height_tenths,
+            sidebar_width: prefs.sidebar_width,
+            icon_lines: prefs.icon_lines,
+            shadows_enabled: prefs.shadows_enabled,
+            movement_mode: prefs.movement_mode,
             theme_choice_save_failed: false,
             annotations: annotations::Annotations::default().with_view(prefs.annotations_view),
             meeting_ui: meeting::ReadingUi::new(&store.root),
@@ -3898,7 +3914,7 @@ fn page_header(
             rune::el()
                 .key("phone-drawer-titlebar-patch")
                 .absolute(0.0, 0.0)
-                .size(nav::WIDE, TITLEBAR_H)
+                .size(nav::open_width(s), TITLEBAR_H)
                 .fill(sidebar.side)
                 .window_drag(),
         );
@@ -3941,10 +3957,15 @@ pub(in crate::ui) fn page_palette(s: &State, dark: bool) -> theme::Palette {
     } else {
         (s.light_theme_accent, &s.light_theme_colors)
     };
-    if accent.is_none() && colors.is_empty() {
-        return theme::palette_for(dark, s.light_theme, s.dark_theme);
+    let mut p = if accent.is_none() && colors.is_empty() {
+        theme::palette_for(dark, s.light_theme, s.dark_theme)
+    } else {
+        theme::palette_for_overrides(dark, s.light_theme, s.dark_theme, accent, colors)
+    };
+    if !s.shadows_enabled {
+        p.shadow = rune::Color::TRANSPARENT;
     }
-    theme::palette_for_overrides(dark, s.light_theme, s.dark_theme, accent, colors)
+    p
 }
 
 fn sidebar_palette_for_state(s: &State, dark: bool, p: theme::Palette) -> theme::Palette {
@@ -3953,13 +3974,21 @@ fn sidebar_palette_for_state(s: &State, dark: bool, p: theme::Palette) -> theme:
     } else {
         (s.light_theme_accent, &s.light_theme_colors)
     };
-    if accent.is_none() && colors.is_empty() {
-        return theme::sidebar_palette_for(dark, s.light_theme, s.dark_theme, p);
+    let mut side = if accent.is_none() && colors.is_empty() {
+        theme::sidebar_palette_for(dark, s.light_theme, s.dark_theme, p)
+    } else {
+        theme::sidebar_palette_for_overrides(dark, s.light_theme, s.dark_theme, accent, colors, p)
+    };
+    if !s.shadows_enabled {
+        side.shadow = rune::Color::TRANSPARENT;
     }
-    theme::sidebar_palette_for_overrides(dark, s.light_theme, s.dark_theme, accent, colors, p)
+    side
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    theme::set_title_font(s.title_font);
+    roles::set_text_prefs(s.app_font, s.text_size_tenths, s.line_height_tenths);
+    icons::set_icon_lines(s.icon_lines);
     let system_dark = cx.system_dark();
     let dark = s.theme_mode.is_dark(system_dark);
     let p = page_palette(s, dark);
@@ -3972,7 +4001,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let k = theme::kit(&p);
     let sidebar = sidebar_palette_for_state(s, dark, p);
     let sidebar_k = theme::kit(&sidebar);
-    s.ask_settings.reduced_motion.set(cx.is_reduced_motion());
+    let reduced = s.movement_mode.is_reduced(cx.is_reduced_motion());
+    s.ask_settings.reduced_motion.set(reduced);
+    if s.movement_mode != core::MovementMode::System {
+        cx.reduced_motion(reduced);
+    }
     cx.caption_color(p.ink);
     let insets = cx.chrome_insets();
     s.chrome
@@ -4227,7 +4260,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         }))
         .children(over.map(|header| {
             let left = if s.sidebar_docked() {
-                nav::WIDE + 1.0
+                nav::open_width(s) + 1.0
             } else {
                 0.0
             };
@@ -4245,7 +4278,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 rune::el()
                     .key("nav-scrim")
                     .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                    .fill(p.shadow)
+                    .fill(p.scrim)
                     .transition(kit::motion::scrim())
                     .on_press(|s: &mut State| s.drawer_open.set(false)),
             )

@@ -2573,7 +2573,9 @@ fn overlay_at(
         .label(ask_label)
         .height(DOCK_BUTTON)
         .animate_edit_layout()
-        .text_style(rune::TextStyle::new(13.5, 400.0).lh(20.0))
+        .text_style(roles::control_style(
+            rune::TextStyle::new(13.5, 400.0).lh(20.0),
+        ))
         .on_edit(|s: &mut State| &mut s.question)
         .on_submit(|s: &mut State, tx| {
             let q = s.question.text.clone();
