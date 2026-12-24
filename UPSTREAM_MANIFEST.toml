@@ -108,6 +108,10 @@ local = "crates/sidenote-recorder/src/chunk_level.rs"
 upstream = ["src/meeting/chunk_level.rs@220f9d4fbff3b10371851949fc669e64920e4824"]
 
 [[files]]
+local = "crates/sidenote-recorder/src/downmix.rs"
+upstream = ["src/audio/downmix.rs@0eb6f16ea3774efe4401636a7a73725791433b60"]
+
+[[files]]
 local = "crates/sidenote-recorder/src/dsp.rs"
 upstream = ["src/audio/input_level.rs", "src/audio/mix_format.rs", "src/dictation.rs"]
 

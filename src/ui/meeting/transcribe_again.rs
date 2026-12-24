@@ -21,6 +21,8 @@ const FIELD: &str = "transcribe-search";
 const TOAST_FOR: Duration = Duration::from_secs(6);
 const PROGRESS_EVERY: Duration = Duration::from_millis(500);
 const LIST_ROWS: f32 = 7.0;
+/// The languages listed first, in this order. The rest wait behind "More languages".
+const USUAL: [&str; 3] = ["en", "hi", "te"];
 const STOPPED_EARLY: &str =
     "Sidenote could not finish transcribing. The transcript has not changed.";
 
@@ -31,6 +33,8 @@ pub(super) struct Picker {
     languages: Option<Result<Vec<Language>, NoLanguages>>,
     pub(super) search: TextEdit,
     chosen: Option<Language>,
+    /// "More languages" was pressed.
+    more: bool,
 }
 
 struct Run {
@@ -90,6 +94,7 @@ impl State {
             languages: None,
             search,
             chosen: None,
+            more: false,
         });
         if !self.transcribe_work(|| Msg::Languages(retranscribe::available_languages())) {
             self.transcribe_message(Msg::Languages(Err(NoLanguages::Unknown)));
@@ -100,7 +105,7 @@ impl State {
         let Some(picker) = &self.transcribe.picker else {
             return;
         };
-        let Some(language) = chosen(picker) else {
+        let Some(language) = chosen(picker, &listed(picker).0) else {
             return;
         };
         if let Some(reason) = self.transcribe_busy() {
@@ -218,23 +223,37 @@ impl State {
     }
 }
 
-fn matching(picker: &Picker) -> impl Iterator<Item = Language> {
-    let wanted = picker.search.text.trim().to_lowercase();
-    picker
+/// The languages on show, and those waiting behind "More languages". A search looks through all
+/// of them, and a picked language never waits.
+fn listed(picker: &Picker) -> (Vec<Language>, Vec<Language>) {
+    let place = |language: &Language| USUAL.iter().position(|code| *code == language.code);
+    let mut all: Vec<Language> = picker
         .languages
         .iter()
         .flatten()
         .flatten()
         .copied()
-        .filter(move |language| language.name.to_lowercase().contains(&wanted))
+        .collect();
+    all.sort_by_key(|language| place(language).unwrap_or(USUAL.len()));
+    let wanted = picker.search.text.trim().to_lowercase();
+    if !wanted.is_empty() {
+        all.retain(|language| language.name.to_lowercase().contains(&wanted));
+        return (all, Vec::new());
+    }
+    if picker.more || !all.iter().any(|language| place(language).is_some()) {
+        return (all, Vec::new());
+    }
+    all.into_iter()
+        .partition(|language| place(language).is_some() || picker.chosen == Some(*language))
 }
 
-/// The picked language while the search still shows it, or the only one the search leaves.
-fn chosen(picker: &Picker) -> Option<Language> {
-    let mut found = matching(picker);
-    matching(picker)
-        .find(|language| picker.chosen == Some(*language))
-        .or_else(|| found.next().filter(|_| found.next().is_none()))
+/// The picked language while it is on show, or the only one a search leaves.
+fn chosen(picker: &Picker, shown: &[Language]) -> Option<Language> {
+    let picked = picker.chosen.filter(|language| shown.contains(language));
+    picked.or(match shown {
+        [only] if !picker.search.text.trim().is_empty() => Some(*only),
+        _ => None,
+    })
 }
 
 pub(super) fn menu_rows(s: &State, m: &Meeting, p: Palette) -> Vec<El> {
@@ -312,12 +331,18 @@ fn field(s: &mut State) -> &mut TextEdit {
     }
 }
 
+fn language_key(language: Language) -> String {
+    format!("transcribe-language-{}", language.code)
+}
+
 pub(in crate::ui) fn overlay(s: &State, k: &DialogKit, p: Palette, layer: &mut Vec<El>) {
     let Some(picker) = &s.transcribe.picker else {
         return;
     };
-    let chosen = chosen(picker);
-    let rows: Vec<_> = matching(picker)
+    let (shown, waiting) = listed(picker);
+    let chosen = chosen(picker, &shown);
+    let rows: Vec<_> = shown
+        .into_iter()
         .map(|language| {
             let on = chosen == Some(language);
             menu_item(
@@ -328,7 +353,7 @@ pub(in crate::ui) fn overlay(s: &State, k: &DialogKit, p: Palette, layer: &mut V
                 false,
                 p,
             )
-            .key(format!("transcribe-language-{}", language.code))
+            .key(language_key(language))
             .role("radio")
             .focus_selected(on)
             .hover(p.chip)
@@ -373,13 +398,25 @@ pub(in crate::ui) fn overlay(s: &State, k: &DialogKit, p: Palette, layer: &mut V
             })
             .children(rows),
     };
+    let more = waiting.first().map(|&first| {
+        row().child(
+            button("More languages", ButtonVariant::Ghost, p)
+                .key("transcribe-more")
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if let Some(picker) = &mut s.transcribe.picker {
+                        picker.more = true;
+                        tx.focus(language_key(first), true);
+                    }
+                }),
+        )
+    });
     let mut go = button("Transcribe", ButtonVariant::Primary, p)
         .key("transcribe-start")
         .on_press(|s: &mut State, tx: &mut Tx| s.start_transcribing(tx));
     if chosen.is_none() {
         go = go.disabled(true).focusable(false).layer_opacity(0.5);
     }
-    let body = [
+    let top = [
         roles::SECTION.wrap("Transcribe in another language", p.ink),
         roles::SMALL.wrap(
             "Reads the saved audio again on this device. Your notes stay as they are, and you can restore the current transcript.",
@@ -394,23 +431,23 @@ pub(in crate::ui) fn overlay(s: &State, k: &DialogKit, p: Palette, layer: &mut V
             p,
         ),
         list,
-        row()
-            .gap(Space::X8)
-            .justify_end()
-            .child(
-                button("Cancel", ButtonVariant::Ghost, p)
-                    .key("transcribe-close")
-                    .on_press(close),
-            )
-            .child(go),
     ];
+    let actions = row()
+        .gap(Space::X8)
+        .justify_end()
+        .child(
+            button("Cancel", ButtonVariant::Ghost, p)
+                .key("transcribe-close")
+                .on_press(close),
+        )
+        .child(go);
     dialog(
         (
             "transcribe-dialog",
             "Transcribe in another language",
             &picker.trigger,
         ),
-        body,
+        top.into_iter().chain(more).chain([actions]),
         close,
         p,
         layer,
@@ -448,6 +485,7 @@ pub(in crate::ui) fn scene(s: &mut State, running: bool) {
         languages: Some(Ok(languages.into())),
         search: TextEdit::new(""),
         chosen: Some(languages[4]),
+        more: false,
     });
 }
 
