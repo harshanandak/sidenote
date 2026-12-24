@@ -695,6 +695,7 @@ impl ToolBackend for LocalBackend {
             ToolRequest::ProposeMemory(a) => propose_memory_data(&a, access),
             ToolRequest::ProposeTask(a) => propose_task_data(&a, access),
             ToolRequest::TranscriptSlice(a) => transcript_slice_data(&a, access),
+            ToolRequest::LiveTranscript(a) => live_transcript_data(&a, access),
             ToolRequest::Card(a) => {
                 let catalog = Catalog::load()?;
                 let authorized = authorize(access, &catalog)?;
@@ -1957,6 +1958,193 @@ fn transcript_slice_data(
         data: json!({"id": meeting.id, "from_ms": a.from_ms, "to_ms": a.to_ms,
             "lines": lines, "truncated": truncated}),
         warnings,
+    })
+}
+
+const LIVE_OFF: &str = "Live reading is off. The owner can turn it on in Sidenote Settings.";
+const LIVE_MISSING: &str =
+    "No live meeting found. Leave out meeting_id to read the meeting being recorded now.";
+/// Newest recording folders searched for one that is being recorded.
+const LIVE_FOLDERS: usize = 32;
+
+struct LiveMeeting {
+    id: String,
+    state: &'static str,
+    started_ms: i64,
+    /// Has a saved parts record, which the catalog lists without the short-recording check.
+    joined: bool,
+    parts: Vec<live::Part>,
+}
+
+impl LiveMeeting {
+    /// A pause can end the current part, so the record decides between paused and ended.
+    fn joined(record: &super::meeting_parts::Meeting) -> Option<Self> {
+        use super::meeting_parts::Phase;
+        let last = record.parts.last()?;
+        let mut offset_ms = 0_u64;
+        let mut parts = Vec::new();
+        for part in &record.parts {
+            parts.push(live::Part {
+                folder: meetings_dir().join(&part.id),
+                offset_ms,
+            });
+            offset_ms = offset_ms.saturating_add(part.duration_ms);
+        }
+        let capturing = || live_folder_state(&last.id) == Some("recording");
+        Some(Self {
+            id: record.id.clone(),
+            state: match record.phase {
+                Phase::Ended => "ended",
+                Phase::Recording if capturing() => "recording",
+                Phase::Recording | Phase::Paused => "paused",
+            },
+            started_ms: last.started_ms,
+            joined: true,
+            parts,
+        })
+    }
+
+    fn single(id: &str) -> Option<Self> {
+        Some(Self {
+            id: id.into(),
+            state: live_folder_state(id)?,
+            started_ms: folder_start_ms(id).unwrap_or(0),
+            joined: false,
+            parts: vec![live::Part {
+                folder: meetings_dir().join(id),
+                offset_ms: 0,
+            }],
+        })
+    }
+
+    fn owns(&self, cursor: Option<&str>) -> bool {
+        cursor.is_some_and(|cursor| {
+            self.parts
+                .iter()
+                .any(|part| live::cursor_is_for(cursor, &part.folder))
+        })
+    }
+
+    /// Anything that cannot be checked counts as not visible, so no refusal tells one from another.
+    fn visible(&self, access: &Access) -> bool {
+        let parts = self.parts.iter().filter_map(|part| part.folder.file_name());
+        let mut ids = parts.filter_map(|id| id.to_str()).chain([self.id.as_str()]);
+        if !ids.all(|id| not_suppressed(id).unwrap_or(false)) {
+            return false;
+        }
+        let folder = &self.parts[0].folder;
+        if !self.joined && super::recording_guard::hidden(&state_dir(), folder, &self.id) {
+            return false;
+        }
+        match &access.scope {
+            ToolScope::AllMeetings => true,
+            ToolScope::Meeting(id) => *id == self.id,
+            _ => Catalog::load()
+                .and_then(|catalog| authorize(access, &catalog))
+                .is_ok_and(|scope| scope.is_none_or(|scope| scope.meeting(&self.id))),
+        }
+    }
+}
+
+fn folder_start_ms(id: &str) -> Option<i64> {
+    id.split_once('-')?.0.parse().ok()
+}
+
+fn live_folder_state(id: &str) -> Option<&'static str> {
+    let folder = live::find_folder_explicit(&meetings_dir(), id)?;
+    let folder = super::meetings::listed_folder(folder).ok()??;
+    let manifest = super::speakers::manifest(&folder).ok()?;
+    Some(match manifest["status"].as_str()? {
+        "starting" | "recording" => "recording",
+        _ => "ended",
+    })
+}
+
+/// A meeting being recorded comes first, then the one the cursor belongs to, then a paused one.
+fn live_meetings(
+    records: &[super::meeting_parts::Meeting],
+    cursor: Option<&str>,
+) -> Vec<LiveMeeting> {
+    let in_record = |id: &str| {
+        let mut parts = records.iter().flat_map(|record| &record.parts);
+        parts.any(|part| part.id == id)
+    };
+    let mut folders: Vec<(i64, String)> = super::file_reads::dir_iter(&meetings_dir())
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter_map(|id| Some((folder_start_ms(&id)?, id)))
+        .collect();
+    folders.sort_unstable_by(|a, b| b.cmp(a));
+    folders.truncate(LIVE_FOLDERS);
+    let mut found: Vec<_> = records.iter().filter_map(LiveMeeting::joined).collect();
+    let folders = folders.iter().filter(|(_, id)| !in_record(id));
+    found.extend(folders.filter_map(|(_, id)| LiveMeeting::single(id)));
+    found.retain(|m| m.state != "ended" || m.owns(cursor));
+    found.sort_by_cached_key(|m| {
+        let newest = std::cmp::Reverse(m.started_ms);
+        (m.state != "recording", !m.owns(cursor), newest)
+    });
+    found
+}
+
+/// Reads the lines written since the cursor. The switch is read from disk before anything about a
+/// meeting, so turning it off stops the next call.
+fn live_transcript_data(
+    a: &meetings_tools::LiveTranscript,
+    access: &Access,
+) -> ToolResult<BackendResponse> {
+    if !access.allows_transcripts() {
+        return Err("MCP_ACCESS_DENIED".into());
+    }
+    if !Config::live_transcript_allowed(&state_dir()) {
+        return Err(LIVE_OFF.into());
+    }
+    let cursor = a.cursor.as_deref();
+    let records = read(super::meeting_parts::list(&state_dir()))?;
+    let found: Vec<_> = match &a.meeting_id {
+        Some(id) => records
+            .iter()
+            .find(|record| record.id == *id || record.parts.iter().any(|part| part.id == *id))
+            .map_or_else(|| LiveMeeting::single(id), LiveMeeting::joined)
+            .into_iter()
+            .collect(),
+        None => live_meetings(&records, cursor),
+    };
+    let mut found = found.into_iter();
+    let meeting = found.find(|m| m.visible(access)).ok_or(LIVE_MISSING)?;
+    let mut data = json!({"id": meeting.id, "state": meeting.state, "lines": [],
+        "nextCursor": null, "truncated": false, "reset": false});
+    if meeting.state != "ended" {
+        let limit = live::Limit {
+            lines: meetings_tools::MAX_RESULTS,
+            bytes: meetings_tools::TEXT_BYTES,
+        };
+        let new =
+            live::read_since(&meeting.parts, cursor, limit, a.last_seconds).map_err(|error| {
+                match error.to_string().as_str() {
+                    live::BAD_CURSOR => live::BAD_CURSOR,
+                    live::TOO_LARGE => live::TOO_LARGE,
+                    _ => "Could not read the live transcript. Retry.",
+                }
+            })?;
+        let mut lines = Vec::new();
+        for line in new.lines {
+            let at = line.seconds;
+            let (h, m, s) = (at / 3600, at / 60 % 60, at % 60);
+            let other = line.speaker.as_deref().unwrap_or("Them");
+            lines.push(json!({"at_ms": at * 1000,
+                "speaker": if line.you { "You" } else { other }, "text": line.text,
+                "citation": format!("[[{}@{h:02}:{m:02}:{s:02}]]", meeting.id)}));
+        }
+        data["lines"] = lines.into();
+        data["nextCursor"] = json!(new.next);
+        data["truncated"] = json!(new.truncated);
+        data["reset"] = json!(new.reset);
+    }
+    Ok(BackendResponse::Data {
+        data,
+        warnings: Vec::new(),
     })
 }
 

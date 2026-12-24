@@ -59,14 +59,16 @@ fn dispatch_inner(
             crate::mcp::tools()
                 .into_iter()
                 .filter(|t| {
-                    (!read_only || read_tool(&t.name))
+                    t.name != meetings_tools::LIVE_TOOL
+                        && (!read_only || read_tool(&t.name))
                         && access.as_ref().is_none_or(|a| a.allows_tool(&t.name))
                 })
                 .collect::<Vec<_>>(),
         )?),
         "call" => {
             let name = params["name"].as_str().ok_or_else(super::invalid)?;
-            if (read_only && !read_tool(name))
+            if name == meetings_tools::LIVE_TOOL
+                || (read_only && !read_tool(name))
                 || access.as_ref().is_some_and(|a| !a.allows_tool(name))
             {
                 return Err(super::invalid());
@@ -238,6 +240,27 @@ mod tests {
             assert!(dispatch("call", json!({"name":name,"arguments":{}}), true, None).is_err());
         }
         assert!(read_tool("get_meeting"));
+    }
+    #[test]
+    fn the_live_transcript_is_never_listed_or_served() {
+        use meetings_tools::{Access, Capability, LIVE_TOOL};
+        let caps = std::collections::BTreeSet::from([Capability::TranscriptsRead]);
+        let local = Access::local_all().with_capabilities(caps);
+        let granted = Access {
+            grant_revision: Some("synthetic".into()),
+            ..local.clone()
+        };
+        for access in [None, Some(Access::local_all()), Some(local), Some(granted)] {
+            for read_only in [false, true] {
+                let listed = dispatch("tools", json!({}), read_only, access.clone()).unwrap();
+                let listed: Vec<_> = listed.as_array().unwrap().iter().collect();
+                assert!(listed.iter().any(|tool| tool["name"] == "transcript_slice"));
+                assert!(listed.iter().all(|tool| tool["name"] != LIVE_TOOL));
+                let call = json!({"name": LIVE_TOOL, "arguments": {}});
+                let error = dispatch("call", call, read_only, access.clone()).unwrap_err();
+                assert_eq!(error.to_string(), "SYNC_CONTROL_INVALID_REQUEST");
+            }
+        }
     }
     #[test]
     fn capability_gates_enforce_discovery_invocation_and_resources() {
