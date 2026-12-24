@@ -459,7 +459,7 @@
 
   "src/core/tls12.rs": "e74799a8719a6f4ed8c5384c5af365c07e6dcfebed052a9721c49b6c9c69d6fc",
 
-  "src/core/ui_prefs.rs": "e335d859b3520402bbfa50461b60e0620773a2133ee9fc7ff107e4c9825839c1",
+  "src/core/ui_prefs.rs": "948645c4435e90d6104b930becc4f3b99501d3b5facb05fec4c833e2f8e657db",
 
   "src/core/workspace_trust.rs": "6381f180da3bd419ddc93d5fe539f8537b205850b39fd426e9ce403cfe2f4def",
 
@@ -515,7 +515,7 @@
 
   "src/platform/desktop_lock.rs": "5a31d2bef20498745dc008cb9df92b50c14f10583c32101f4d2d068967d05e6a",
 
-  "src/platform/unix.rs": "6569f49a9bc9b2cc02561f1a9e4c081ba832209025115794a20352f5c9387b12",
+  "src/platform/unix.rs": "6d926779f5a701cf88833a8379ac10e747293ecd32ec767829f79dbaea3a0e5e",
 
   "src/platform/user_runner.rs": "4b8c58b928f7731f10f4540f22f8356ccf3b220703978276b6bb5a9bc1b850b4",
 

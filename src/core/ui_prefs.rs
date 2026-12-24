@@ -531,6 +531,20 @@ fn path(root: &Path) -> PathBuf {
     root.join("local").join("ui.json")
 }
 
+fn write_prefs(file: &Path, value: &impl Serialize) -> std::io::Result<()> {
+    match store_io::write(file, value) {
+        Err(error) if store_io::is_written_not_durable(&error) => {
+            crate::listener::log(&format!(
+                "ui_prefs operation=write path_kind=ui.json kind={:?} os={:?} status=written_not_durable",
+                error.kind(),
+                store_io::os_code(&error)
+            ));
+            Ok(())
+        }
+        result => result,
+    }
+}
+
 /// The saved preferences for a writer that holds `ui.lock`. A file cut short or damaged would
 /// otherwise refuse every later choice, so it is moved to `ui.json.unreadable` and the write
 /// starts again from nothing. A file that could not be opened stays where it is.
@@ -609,7 +623,7 @@ impl UiPrefs {
                 &serde_json::json!({"people_sides":prior.people_sides}),
                 &serde_json::json!({"people_sides":edited}),
             );
-            store_io::write(&path(root), &latest)?;
+            write_prefs(&path(root), &latest)?;
         }
         self.people_sides = edited;
         self.relay_people_base = prior.relay_people_base.map(|_| self.people_sides.clone());
@@ -685,7 +699,7 @@ impl UiPrefs {
                 }
             }
         }
-        store_io::write(&file, &saved)
+        write_prefs(&file, &saved)
     }
 
     pub fn save_theme_mode(root: &Path, mode: ThemeMode) -> std::io::Result<()> {
@@ -801,7 +815,7 @@ impl UiPrefs {
         ] {
             latest.insert(key.into(), value);
         }
-        store_io::write(&file, &latest)
+        write_prefs(&file, &latest)
     }
 
     pub fn save_sidebar_mode(root: &Path, mode: SidebarMode) -> std::io::Result<()> {
@@ -839,7 +853,7 @@ impl UiPrefs {
         let _lock = store_io::lock(&root.join("local/ui.lock"))?;
         let mut latest = read_for_edit(&file)?;
         latest.insert(key.into(), serde_json::to_value(value)?);
-        store_io::write(&file, &latest)
+        write_prefs(&file, &latest)
     }
 }
 
@@ -2013,5 +2027,59 @@ mod tests {
         };
         assert!(UiPrefs::save_appearance_prefs(root.path(), &next).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), before);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn parent_sync_failure_after_rename_counts_as_saved_for_ui_prefs() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let file = path(root);
+
+        let initial = UiPrefs {
+            light_theme: Some(LightTheme::Sage),
+            theme_mode: ThemeMode::Light,
+            ..UiPrefs::default()
+        };
+        UiPrefs::save_appearance_prefs(root, &initial).unwrap();
+
+        let fail_sync = || {
+            store_io::REPLACE_PARENT_SYNC.set(Some(Box::new(|_| {
+                Err(std::io::Error::from_raw_os_error(libc::EIO))
+            })));
+        };
+
+        let mut updated = initial;
+        updated.light_theme = Some(LightTheme::Rose);
+        fail_sync();
+        UiPrefs::save_appearance_prefs(root, &updated).unwrap();
+        assert!(store_io::REPLACE_PARENT_SYNC.take().is_none());
+        assert_eq!(UiPrefs::load(root).light_theme, Some(LightTheme::Rose));
+
+        fail_sync();
+        UiPrefs::save_theme_mode(root, ThemeMode::Dark).unwrap();
+        assert!(store_io::REPLACE_PARENT_SYNC.take().is_none());
+        assert_eq!(UiPrefs::load(root).theme_mode, ThemeMode::Dark);
+
+        let mut snapshot = UiPrefs::load(root);
+        snapshot.show_full_titles = true;
+        fail_sync();
+        snapshot.save(root).unwrap();
+        assert!(store_io::REPLACE_PARENT_SYNC.take().is_none());
+        assert!(UiPrefs::load(root).show_full_titles);
+
+        fail_sync();
+        snapshot
+            .save_person_side(
+                root,
+                "Avery",
+                &super::super::Teams::default(),
+                &super::super::people::Affiliations::default(),
+                Some(super::super::people::Side::OurTeam),
+            )
+            .unwrap();
+        assert!(store_io::REPLACE_PARENT_SYNC.take().is_none());
+        let saved: serde_json::Value = store_io::read(&file).unwrap();
+        assert_eq!(saved["people_sides"]["avery"], "our_team");
     }
 }
