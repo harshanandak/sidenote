@@ -438,6 +438,14 @@ impl State {
     }
 }
 
+/// The open sidebar's width without its divider, clamped to the allowed range.
+pub fn open_width(s: &State) -> f32 {
+    f32::from(
+        s.sidebar_width
+            .clamp(core::MIN_SIDEBAR_WIDTH, core::MAX_SIDEBAR_WIDTH),
+    )
+}
+
 /// The sidebar's width including its divider, for pages that size themselves from the window.
 pub fn width(s: &State) -> f32 {
     if s.narrow.get() || !s.sidebar_open.get() {
@@ -447,7 +455,7 @@ pub fn width(s: &State) -> f32 {
             0.0
         }
     } else {
-        WIDE + 1.0
+        open_width(s) + 1.0
     }
 }
 
@@ -801,7 +809,7 @@ pub fn sidebar(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec
     let mut pane = col()
         .key("nav")
         .transition(motion::drawer())
-        .w(if wide { WIDE } else { RAIL })
+        .w(if wide { open_width(s) } else { RAIL })
         .h_full()
         .min_h(0.0)
         .fill(p.side)
@@ -809,7 +817,11 @@ pub fn sidebar(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec
     if wide {
         pane = pane.on_wheel(sidebar_wheel);
         let controls = !s.narrow.get();
-        pane = pane.child(workspace_header(p, controls, true).w(WIDE).mx(-SIDEBAR_PAD));
+        pane = pane.child(
+            workspace_header(p, controls, true)
+                .w(open_width(s))
+                .mx(-SIDEBAR_PAD),
+        );
         // A phone drawer keeps search in the title bar beside its toggle, so focus stays put.
         if controls {
             pane = pane.child(search_field(p).mb(SIDEBAR_PAD));
@@ -1565,7 +1577,7 @@ fn profile(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>
                 "profile-button",
                 rune::Side::Top,
                 rune::Align::Start,
-                WIDE - 2.0 * SIDEBAR_PAD,
+                open_width(s) - 2.0 * SIDEBAR_PAD,
             ),
             |s| s.nav.profile_menu = false,
         );
@@ -4252,5 +4264,66 @@ mod tests {
             scrolled_bottom.rect[1] + scrolled_bottom.rect[3]
                 <= scroll.rect[1] + scroll.rect[3] + 0.5
         );
+    }
+
+    #[test]
+    fn sidebar_width_setting_resizes_sidebar_header_patch_and_page_start() {
+        for wanted in [180_u16, 204, 260] {
+            for dark in [false, true] {
+                let mut rt = identity_rt(1280.0, 900.0, dark);
+                rt.update(|s, _| {
+                    s.sidebar_width = wanted;
+                    s.sidebar_open.set(true);
+                });
+                settle(&mut rt);
+                let w = f32::from(wanted);
+                assert_eq!(open_width(&rt.state), w);
+                assert_eq!(width(&rt.state), w + 1.0);
+                let nav_rect = el(&rt, "nav").rect;
+                let header_rect = el(&rt, "nav-workspace").rect;
+                let main_rect = el(&rt, "main").rect;
+                assert!(
+                    (nav_rect[2] - w).abs() <= 0.5,
+                    "{wanted}/{dark}: {nav_rect:?}"
+                );
+                assert!(
+                    (header_rect[2] - w).abs() <= 0.5,
+                    "{wanted}/{dark}: {header_rect:?}"
+                );
+                assert!(
+                    (main_rect[0] - (w + 1.0)).abs() <= 0.5,
+                    "{wanted}/{dark}: main {main_rect:?}"
+                );
+                if wanted == 180 {
+                    for key in ["nav-name", "nav-collapse", "nav-search", "profile-button"] {
+                        let rect = el(&rt, key).rect;
+                        assert!(
+                            rect[0] + rect[2] <= nav_rect[0] + nav_rect[2] + 0.5,
+                            "{key} crossed sidebar edge at 180 dark={dark}: {rect:?} vs {nav_rect:?}"
+                        );
+                    }
+                }
+            }
+        }
+
+        for dark in [false, true] {
+            let mut rt = identity_rt(390.0, 844.0, dark);
+            assert_eq!(width(&rt.state), 0.0);
+            rt.update(|s, _| s.sidebar_width = 260);
+            settle(&mut rt);
+            assert_eq!(width(&rt.state), 0.0);
+            tap(&mut rt, "sidebar-toggle");
+            settle(&mut rt);
+            let patch = patch_rect(&rt);
+            assert!(
+                (patch[2] - 260.0).abs() <= 0.5,
+                "dark={dark}: patch {patch:?}"
+            );
+            let drawer = el(&rt, "nav").rect;
+            assert!(
+                (drawer[2] - 260.0).abs() <= 0.5,
+                "dark={dark}: drawer {drawer:?}"
+            );
+        }
     }
 }

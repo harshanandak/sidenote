@@ -55,14 +55,17 @@ impl Problem {
         }
     }
 }
-/// Append a content-free diagnostic to the existing app log.
-pub fn log_process(message: &str) {
+fn process_details(message: &str) -> String {
     let role = if std::env::args_os().any(|arg| arg == "--listen") {
         "listener"
     } else {
         "ui"
     };
-    log(&format!("{message} role={role} pid={}", std::process::id()));
+    format!("{message} role={role} pid={}", std::process::id())
+}
+/// Append a content-free diagnostic to the existing app log.
+pub fn log_process(message: &str) {
+    log(&process_details(message));
 }
 
 /// Append a content-free diagnostic to the existing app log.
@@ -630,7 +633,10 @@ impl Read for Body {
         Ok(n)
     }
 }
-fn listen(corpus: &crate::core::corpus_watch::CorpusWatch) -> Result<(), Problem> {
+fn listen(
+    corpus: &crate::core::corpus_watch::CorpusWatch,
+    mut recover: impl FnMut(bool),
+) -> Result<(), Problem> {
     let path = crate::core::meetings_dir()
         .parent()
         .ok_or(Problem::Value)?
@@ -656,9 +662,11 @@ fn listen(corpus: &crate::core::corpus_watch::CorpusWatch) -> Result<(), Problem
         },
         |connected| {
             if connected {
-                log("connected");
+                recover(true);
                 crate::hex_engine::meeting_event();
                 corpus.notify_full();
+            } else {
+                recover(false);
             }
             continue_after_pipeline(catch_up(), log);
         },
@@ -976,6 +984,47 @@ fn run_full_listener_pass() {
     }
 }
 
+const RECONNECT_AFTER: Duration = Duration::from_secs(30);
+struct ReconnectLog<L> {
+    last: Option<String>,
+    log: L,
+}
+impl<L: FnMut(&str)> ReconnectLog<L> {
+    fn connected(&mut self) {
+        let recovered = self.last.take().is_some();
+        (self.log)(if recovered {
+            "hex connection recovered"
+        } else {
+            "connected"
+        });
+    }
+    fn problem(&mut self, problem: String) {
+        if self.last.as_deref() != Some(problem.as_str()) {
+            (self.log)(&format!("{problem}; retrying every 30 s"));
+            self.last = Some(problem);
+        }
+    }
+}
+fn reconnect_loop<L>(
+    mut attempt: impl FnMut(&mut ReconnectLog<L>) -> Result<(), Problem>,
+    mut wait: impl FnMut(Duration),
+    mut running: impl FnMut() -> bool,
+    log: L,
+) where
+    L: FnMut(&str),
+{
+    let mut recovery = ReconnectLog { last: None, log };
+    while running() {
+        let result = attempt(&mut recovery);
+        let problem = match result {
+            Ok(()) => "stream ended".into(),
+            Err(error) => error.message(),
+        };
+        recovery.problem(problem);
+        wait(RECONNECT_AFTER);
+    }
+}
+
 pub fn run() -> ! {
     let (_instance, isolated) = listener_startup();
     if isolated {
@@ -1058,18 +1107,19 @@ pub fn run() -> ! {
             }
         }
     });
-    let mut last = String::new();
-    loop {
-        let problem = match listen(&corpus) {
-            Ok(()) => "stream ended".into(),
-            Err(e) => e.message(),
-        };
-        if problem != last {
-            log(&format!("{problem}; retrying every 30 s"));
-            last = problem;
-        }
-        std::thread::sleep(Duration::from_secs(30));
-    }
+    reconnect_loop(
+        |recovery| {
+            listen(&corpus, |connected| {
+                if connected {
+                    recovery.connected();
+                }
+            })
+        },
+        std::thread::sleep,
+        || true,
+        log_process,
+    );
+    unreachable!()
 }
 
 #[cfg(not(windows))]
@@ -1102,18 +1152,18 @@ pub(crate) fn service_background() -> Background {
     let watcher = crate::core::meeting_watch::start_with_watch(log, corpus.clone());
     let events_corpus = corpus.clone();
     let events = std::thread::spawn(move || {
-        let mut last = String::new();
-        while !crate::service::stopping() {
-            let problem = match listen(&events_corpus) {
-                Ok(()) => "stream ended".into(),
-                Err(error) => error.message(),
-            };
-            if problem != last {
-                log(&format!("{problem}; retrying every 30 s"));
-                last = problem;
-            }
-            crate::service::pause(Duration::from_secs(30));
-        }
+        reconnect_loop(
+            |recovery| {
+                listen(&events_corpus, |connected| {
+                    if connected {
+                        recovery.connected();
+                    }
+                })
+            },
+            crate::service::pause,
+            || !crate::service::stopping(),
+            log_process,
+        );
     });
     Background {
         corpus,
