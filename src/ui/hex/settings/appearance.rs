@@ -12,7 +12,8 @@ use crate::ui::theme::{
 use crate::ui::widgets::{ButtonDisabled, ButtonRole, button};
 use rune::{Key, KeyEvent, Mods, el};
 use sidenote::core::{
-    DarkTheme, LightTheme, ThemeMode,
+    AppFont, DEFAULT_LINE_HEIGHT_TENTHS, DEFAULT_SIDEBAR_WIDTH, DEFAULT_TEXT_SIZE_TENTHS,
+    DarkTheme, IconLines, LightTheme, MovementMode, ThemeMode, TitleFont,
     theme_file::{self, ThemeColours, ThemeFile},
 };
 use std::collections::BTreeMap;
@@ -72,6 +73,33 @@ enum Choice<T> {
     MyTheme,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct LookShape {
+    pub(super) app_font: AppFont,
+    pub(super) title_font: TitleFont,
+    pub(super) text_size_tenths: u16,
+    pub(super) line_height_tenths: u16,
+    pub(super) sidebar_width: u16,
+    pub(super) icon_lines: IconLines,
+    pub(super) shadows_enabled: bool,
+    pub(super) movement_mode: MovementMode,
+}
+
+impl Default for LookShape {
+    fn default() -> Self {
+        Self {
+            app_font: AppFont::default(),
+            title_font: TitleFont::default(),
+            text_size_tenths: DEFAULT_TEXT_SIZE_TENTHS,
+            line_height_tenths: DEFAULT_LINE_HEIGHT_TENTHS,
+            sidebar_width: DEFAULT_SIDEBAR_WIDTH,
+            icon_lines: IconLines::default(),
+            shadows_enabled: true,
+            movement_mode: MovementMode::default(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Snapshot {
     theme_mode: ThemeMode,
@@ -85,6 +113,7 @@ struct Snapshot {
     my_dark_accent: Option<[u8; 3]>,
     my_light_colors: BTreeMap<String, [u8; 3]>,
     my_dark_colors: BTreeMap<String, [u8; 3]>,
+    look: LookShape,
 }
 
 #[derive(Default)]
@@ -105,6 +134,8 @@ pub(super) struct AppearanceUi {
     pub(super) selected_token: Option<ColourToken>,
     pub(super) token_input: TextEdit,
     pub(super) token_error: bool,
+    pub(super) picker_hsv: Option<[f32; 3]>,
+    pub(super) picker_drag_origin: Option<[f32; 3]>,
     theme_file_busy: bool,
     theme_file_status: Option<(String, bool)>,
     undo_stack: Vec<Snapshot>,
@@ -124,6 +155,16 @@ pub(super) fn load(s: &mut State) {
         my_dark_accent: prefs.my_dark_accent,
         my_light_colors: prefs.my_light_colors,
         my_dark_colors: prefs.my_dark_colors,
+        look: LookShape {
+            app_font: prefs.app_font,
+            title_font: prefs.title_font,
+            text_size_tenths: prefs.text_size_tenths,
+            line_height_tenths: prefs.line_height_tenths,
+            sidebar_width: prefs.sidebar_width,
+            icon_lines: prefs.icon_lines,
+            shadows_enabled: prefs.shadows_enabled,
+            movement_mode: prefs.movement_mode,
+        },
     };
     s.hex.shell.appearance.loaded = true;
     s.hex.shell.appearance.undo_stack.clear();
@@ -144,7 +185,31 @@ fn snapshot(s: &State) -> Snapshot {
         my_dark_accent: ui.my_dark_accent,
         my_light_colors: ui.my_light_colors.clone(),
         my_dark_colors: ui.my_dark_colors.clone(),
+        look: look_shape(s),
     }
+}
+
+pub(super) fn look_shape(s: &State) -> LookShape {
+    LookShape {
+        app_font: s.app_font,
+        title_font: s.title_font,
+        text_size_tenths: s.text_size_tenths,
+        line_height_tenths: s.line_height_tenths,
+        sidebar_width: s.sidebar_width,
+        icon_lines: s.icon_lines,
+        shadows_enabled: s.shadows_enabled,
+        movement_mode: s.movement_mode,
+    }
+}
+
+pub(super) fn set_look_shape(s: &mut State, look: LookShape) -> bool {
+    let mut next = snapshot(s);
+    next.look = look;
+    commit_change(s, next)
+}
+
+pub(super) fn reset_look_shape(s: &mut State) -> bool {
+    set_look_shape(s, LookShape::default())
 }
 
 fn apply_snapshot(s: &mut State, snap: Snapshot) {
@@ -167,6 +232,21 @@ fn apply_snapshot(s: &mut State, snap: Snapshot) {
     } else {
         BTreeMap::new()
     };
+    s.app_font = snap.look.app_font;
+    s.title_font = snap.look.title_font;
+    s.text_size_tenths = snap.look.text_size_tenths;
+    s.line_height_tenths = snap.look.line_height_tenths;
+    s.sidebar_width = snap.look.sidebar_width;
+    s.icon_lines = snap.look.icon_lines;
+    s.shadows_enabled = snap.look.shadows_enabled;
+    s.movement_mode = snap.look.movement_mode;
+    crate::ui::theme::set_title_font(snap.look.title_font);
+    roles::set_text_prefs(
+        snap.look.app_font,
+        snap.look.text_size_tenths,
+        snap.look.line_height_tenths,
+    );
+    crate::ui::icons::set_icon_lines(snap.look.icon_lines);
     let ui = &mut s.hex.shell.appearance;
     ui.use_my_light_theme = snap.use_my_light_theme;
     ui.use_my_dark_theme = snap.use_my_dark_theme;
@@ -182,25 +262,43 @@ fn apply_snapshot(s: &mut State, snap: Snapshot) {
     let picking = ui.selected_token.zip(ui.editing_dark);
     sync_accent_inputs(s);
     if let Some((token, dark)) = picking {
-        let text = format_hex_accent(current_token_rgb(s, dark, token));
-        s.hex.shell.appearance.token_input = TextEdit::new(&text);
+        let rgb = current_token_rgb(s, dark, token);
+        let text = format_hex_accent(rgb);
+        let ui = &mut s.hex.shell.appearance;
+        ui.token_input = TextEdit::new(&text);
+        ui.picker_hsv = Some(super::colour_picker::sync_hsv(ui.picker_hsv, rgb));
+        ui.picker_drag_origin = None;
+    } else {
+        let ui = &mut s.hex.shell.appearance;
+        ui.picker_hsv = None;
+        ui.picker_drag_origin = None;
     }
 }
 
 fn persist_snapshot(s: &State, snap: &Snapshot) -> std::io::Result<()> {
-    let mut prefs = UiPrefs::load(&s.store.root);
-    prefs.theme_mode = snap.theme_mode;
-    prefs.light_theme = Some(snap.light_theme);
-    prefs.dark_theme = Some(snap.dark_theme);
-    prefs.use_my_light_theme = snap.use_my_light_theme;
-    prefs.use_my_dark_theme = snap.use_my_dark_theme;
-    prefs.my_light_base = snap.my_light_base;
-    prefs.my_dark_base = snap.my_dark_base;
-    prefs.custom_accent = snap.my_light_accent;
-    prefs.my_dark_accent = snap.my_dark_accent;
-    prefs.my_light_colors = snap.my_light_colors.clone();
-    prefs.my_dark_colors = snap.my_dark_colors.clone();
-    UiPrefs::save_my_theme_prefs(&s.store.root, &prefs)
+    let prefs = UiPrefs {
+        theme_mode: snap.theme_mode,
+        light_theme: Some(snap.light_theme),
+        dark_theme: Some(snap.dark_theme),
+        use_my_light_theme: snap.use_my_light_theme,
+        use_my_dark_theme: snap.use_my_dark_theme,
+        my_light_base: snap.my_light_base,
+        my_dark_base: snap.my_dark_base,
+        custom_accent: snap.my_light_accent,
+        my_dark_accent: snap.my_dark_accent,
+        my_light_colors: snap.my_light_colors.clone(),
+        my_dark_colors: snap.my_dark_colors.clone(),
+        app_font: snap.look.app_font,
+        title_font: snap.look.title_font,
+        text_size_tenths: snap.look.text_size_tenths,
+        line_height_tenths: snap.look.line_height_tenths,
+        sidebar_width: snap.look.sidebar_width,
+        icon_lines: snap.look.icon_lines,
+        shadows_enabled: snap.look.shadows_enabled,
+        movement_mode: snap.look.movement_mode,
+        ..UiPrefs::default()
+    };
+    UiPrefs::save_appearance_prefs(&s.store.root, &prefs)
 }
 
 pub(super) fn current_token_rgb(s: &State, dark: bool, token: ColourToken) -> [u8; 3] {
@@ -1340,7 +1438,7 @@ mod tests {
         prefs.theme_mode = ThemeMode::Dark;
         prefs.light_theme = Some(LightTheme::Sage);
         prefs.dark_theme = Some(DarkTheme::Charcoal);
-        UiPrefs::save_my_theme_prefs(dir.path(), &prefs).unwrap();
+        UiPrefs::save_appearance_prefs(dir.path(), &prefs).unwrap();
 
         load(&mut s);
         assert_eq!(
@@ -1361,7 +1459,7 @@ mod tests {
         prefs.theme_mode = ThemeMode::System;
         prefs.light_theme = Some(LightTheme::Sage);
         prefs.dark_theme = Some(DarkTheme::Charcoal);
-        UiPrefs::save_my_theme_prefs(dir.path(), &prefs).unwrap();
+        UiPrefs::save_appearance_prefs(dir.path(), &prefs).unwrap();
 
         load(&mut s);
         select_dark_choice(&mut s, Choice::BuiltIn(DarkTheme::OliveLayers));
@@ -1627,5 +1725,130 @@ mod tests {
             before.my_light_colors
         );
         assert_eq!(s.hex.shell.appearance.my_dark_base, before.my_dark_base);
+    }
+
+    #[test]
+    fn appearance_save_writes_theme_and_look_keeps_other_keys_and_undo_restores_both() {
+        let (dir, mut s) = test_state();
+        let file = dir.path().join("local").join("ui.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            serde_json::to_vec(&serde_json::json!({
+                "show_full_titles": true,
+                "future_setting": "kept",
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let mut next = snapshot(&s);
+        next.light_theme = LightTheme::Rose;
+        next.look = LookShape {
+            app_font: AppFont::Inter,
+            title_font: TitleFont::Figtree,
+            text_size_tenths: 155,
+            line_height_tenths: 18,
+            sidebar_width: 228,
+            icon_lines: IconLines::Bold,
+            shadows_enabled: false,
+            movement_mode: MovementMode::Off,
+        };
+        assert!(commit_change(&mut s, next));
+
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved["light_theme"], "rose");
+        assert_eq!(saved["app_font"], "inter");
+        assert_eq!(saved["title_font"], "figtree");
+        assert_eq!(saved["text_size_tenths"], 155);
+        assert_eq!(saved["line_height_tenths"], 18);
+        assert_eq!(saved["sidebar_width"], 228);
+        assert_eq!(saved["icon_lines"], "bold");
+        assert_eq!(saved["shadows_enabled"], false);
+        assert_eq!(saved["movement_mode"], "off");
+        assert_eq!(saved["show_full_titles"], true);
+        assert_eq!(saved["future_setting"], "kept");
+
+        assert!(undo(&mut s));
+        assert_eq!(s.light_theme, LightTheme::Olive);
+        assert_eq!(s.app_font, AppFont::Figtree);
+        assert_eq!(s.text_size_tenths, DEFAULT_TEXT_SIZE_TENTHS);
+        assert_eq!(s.sidebar_width, DEFAULT_SIDEBAR_WIDTH);
+
+        let restored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(restored["light_theme"], "olive");
+        assert_eq!(restored["app_font"], "figtree");
+        assert_eq!(restored["text_size_tenths"], DEFAULT_TEXT_SIZE_TENTHS);
+        assert_eq!(restored["sidebar_width"], DEFAULT_SIDEBAR_WIDTH);
+        assert_eq!(restored["show_full_titles"], true);
+        assert_eq!(restored["future_setting"], "kept");
+    }
+
+    #[test]
+    fn failed_appearance_save_keeps_old_file_and_old_look() {
+        let (dir, mut s) = test_state();
+        let file = dir.path().join("local").join("ui.json");
+        let lock = dir.path().join("local").join("ui.lock");
+
+        let mut initial = snapshot(&s);
+        initial.light_theme = LightTheme::Sage;
+        initial.look = LookShape::default();
+        assert!(commit_change(&mut s, initial));
+        let before = std::fs::read(&file).unwrap();
+
+        let _ = std::fs::remove_file(&lock);
+        std::fs::create_dir_all(&lock).unwrap();
+
+        let mut next = snapshot(&s);
+        next.light_theme = LightTheme::Rose;
+        next.look.app_font = AppFont::Inter;
+        next.look.text_size_tenths = 160;
+        next.look.sidebar_width = 240;
+        assert!(!commit_change(&mut s, next));
+        assert!(s.theme_choice_save_failed);
+        assert_eq!(s.light_theme, LightTheme::Sage);
+        assert_eq!(s.app_font, AppFont::Figtree);
+        assert_eq!(s.text_size_tenths, DEFAULT_TEXT_SIZE_TENTHS);
+        assert_eq!(s.sidebar_width, DEFAULT_SIDEBAR_WIDTH);
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+
+        let opened = ThemeFile {
+            light: Some(ThemeColours {
+                base: LightTheme::Rose,
+                accent: Some([120, 40, 80]),
+                colors: BTreeMap::new(),
+            }),
+            dark: None,
+        };
+        theme_file_event(&mut s, ThemeFileMsg::Opened(Ok(Some(opened))));
+        assert!(s.theme_choice_save_failed);
+        assert_eq!(
+            s.hex.shell.appearance.theme_file_status,
+            Some(("Could not save the opened theme. Try again.".into(), true))
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+
+        std::fs::remove_dir(&lock).unwrap();
+        let mut updated = snapshot(&s);
+        updated.light_theme = LightTheme::Olive;
+        updated.look.app_font = AppFont::Inter;
+        assert!(commit_change(&mut s, updated));
+        let after_update = std::fs::read(&file).unwrap();
+
+        let _ = std::fs::remove_file(&lock);
+        std::fs::create_dir_all(&lock).unwrap();
+        assert!(!undo(&mut s));
+        assert!(s.theme_choice_save_failed);
+        assert_eq!(s.light_theme, LightTheme::Olive);
+        assert_eq!(s.app_font, AppFont::Inter);
+        assert_eq!(std::fs::read(&file).unwrap(), after_update);
+
+        std::fs::remove_dir(&lock).unwrap();
+        assert!(undo(&mut s));
+        assert!(!s.theme_choice_save_failed);
+        assert_eq!(s.light_theme, LightTheme::Sage);
+        assert_eq!(s.app_font, AppFont::Figtree);
     }
 }
