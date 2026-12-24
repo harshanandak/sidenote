@@ -1713,7 +1713,7 @@ fn conversation_pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El 
             .gap(Space::X8)
             .child(
                 roles::SECTION
-                    .wrap(active.meta.title.clone(), p.ink)
+                    .line(active.meta.title.clone(), p.ink)
                     .grow(Space::X1),
             )
             .child(chip(scope_text, ChipVariant::Quiet, p))
@@ -2018,6 +2018,54 @@ mod tests {
             let mut layer = Vec::new();
             message_card(s, record, *answer_actions, &k, p, &mut layer)
         })
+    }
+
+    #[test]
+    fn chat_header_actions_fit_beside_unbroken_titles() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "0");
+        state.start_new_chat(ChatScope::AllMeetings);
+        let id = open_id(&state).unwrap();
+        state.open_chats(Some(id.clone()));
+        let delete = format!("chat-delete-{id}");
+        let mut rt = rune::Runtime::new(
+            state,
+            crate::ui::view,
+            (1000.0, 700.0),
+            rune::Env::default(),
+        );
+        for title in [
+            "Delta all".to_owned(),
+            "https://example.com/docs/planning/2026/quarterly-review/follow-up-notes".to_owned(),
+            "x".repeat(300),
+        ] {
+            rt.update(|s, _| s.chats.active.as_mut().unwrap().meta.title = title.clone());
+            rt.frame(0.0);
+            rt.settle_all();
+            rt.frame(0.0);
+            let elements = rt.elements();
+            assert!(
+                elements
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some(title.as_str()))
+            );
+            for key in [
+                "chat-pin-toggle",
+                "chat-scope-toggle",
+                "chat-rename-start",
+                delete.as_str(),
+            ] {
+                let button = elements
+                    .iter()
+                    .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                    .unwrap();
+                let [x, _, width, _] = button.rect;
+                assert!(
+                    width > 0.0 && x >= 0.0 && x + width <= 1000.0,
+                    "{key} at {x} with width {width} for {title}"
+                );
+            }
+        }
     }
 
     #[test]
