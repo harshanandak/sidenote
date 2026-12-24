@@ -587,11 +587,8 @@ pub(crate) fn setting_row(
             .child(row_control(s, control));
     }
     let title = roles::NAME.wrap(name, p.ink);
-    crate::ui::cards::row_shell()
+    super::plain_row_shell()
         .key(key)
-        .flex_wrap()
-        .px(16.0)
-        .py(11.0)
         .fill(group_highlight(s, key, p))
         .child(crate::ui::cards::copy(title, help, p))
         .child(control)
