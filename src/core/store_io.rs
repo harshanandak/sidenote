@@ -223,7 +223,7 @@ impl std::error::Error for WrittenNotDurable {
         Some(&self.0)
     }
 }
-#[cfg(unix)]
+/// The new file is in place, but the flush after the rename failed.
 pub(crate) fn written_not_durable(error: io::Error) -> io::Error {
     io::Error::new(error.kind(), WrittenNotDurable(error))
 }
