@@ -532,9 +532,6 @@ pub(super) fn raised(e: El, p: Palette) -> El {
         .shadow(8.0, 28.0, p.shadow)
 }
 
-/// What follows the saved messages in a thread: the running reply (or its
-/// progress placeholder), the unanswered notice, an error card and the
-/// endpoint details, each when present.
 fn ask_pending(s: &State, id: &str) -> bool {
     match s.active_scoped_thread_id() {
         Some(tid) => s.chats.running.as_ref().is_some_and(|r| r.thread_id == tid),
@@ -543,6 +540,9 @@ fn ask_pending(s: &State, id: &str) -> bool {
     }
 }
 
+/// What follows the saved messages in a thread: the running reply (or its
+/// progress placeholder), the unanswered notice, an error card and the
+/// endpoint details, each when present.
 fn thread_tail(s: &State, k: &Kit, id: &str, p: Palette, citations: u64) -> Vec<El> {
     let mut out = Vec::new();
     let pending = ask_pending(s, id);
