@@ -3809,7 +3809,7 @@ pub fn pane(
             col().w_full().grow(1.0).min_h(0.0).items_center().child(
                 doc.grow(1.0)
                     .min_h(0.0)
-                    .pb(if bottom_clearance { 84.0 } else { 16.0 }),
+                    .pb(if bottom_clearance { 84.0 } else { 16.0 } + notice_clearance),
             )
         } else {
             super::super::ask::page_scroll(
@@ -7830,6 +7830,25 @@ pub(in crate::ui) mod tests {
             !overlaps(last.rect, notices),
             "last control {:?} overlaps notices {notices:?}",
             last.rect
+        );
+    }
+
+    #[test]
+    fn settings_prompt_fixed_parts_stay_clear_of_an_error() {
+        let _scoped = crate::test_paths::scoped();
+        let mut state = State::new();
+        state.open_hex();
+        navigate(&mut state, Page::Prompts, 0);
+        super::super::super::prompt_library::scene(&mut state, "settings-prompts-edited");
+        state.hex.settings_status_pending = false;
+        state.feature_error = Some("Could not save. Try again.".into());
+        let rt = settings_runtime(state, (1280.0, 900.0));
+        let elements = rt.elements();
+        let fixed = element_rect(&elements, "prompt-fixed");
+        let notices = element_rect(&elements, "settings-notices");
+        assert!(
+            fixed[1] + fixed[3] <= notices[1],
+            "fixed parts {fixed:?} reach under notices {notices:?}"
         );
     }
 
