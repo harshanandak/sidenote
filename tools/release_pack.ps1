@@ -38,7 +38,7 @@ try {
         if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { throw "Required tool is missing: $tool." }
     }
     $toolchains = & rustup toolchain list 2>$null
-    if ($LASTEXITCODE -ne 0 -or -not ($toolchains -match '^stable-x86_64-pc-windows-gnu\b')) { throw 'The stable Windows GNU Rust toolchain is missing.' }
+    if ($LASTEXITCODE -ne 0 -or -not ($toolchains -match '^1\.101\.0-x86_64-pc-windows-gnu\b')) { throw 'The pinned Windows GNU Rust toolchain is missing.' }
     (Get-Process -Id $PID).PriorityClass = 'BelowNormal'
     $env:CARGO_TARGET_DIR = Join-Path $root 'target'
     $env:CARGO_BUILD_JOBS = if ($env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS } else { '1' }

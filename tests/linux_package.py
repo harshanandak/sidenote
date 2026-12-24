@@ -8,7 +8,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'tools'))
 from pack_linux import copy, directory, new_file, put
 MODE, RECEIPTS = sys.argv[1], Path(sys.argv[2]).absolute()
-RUST = Path(os.environ.get('SIDENOTE_RUST_BIN', Path(os.environ.get('RUSTUP_HOME', Path.home() / '.rustup')) / 'toolchains/stable-x86_64-unknown-linux-gnu/bin')).resolve()
+RUST = Path(os.environ.get('SIDENOTE_RUST_BIN', Path(os.environ.get('RUSTUP_HOME', Path.home() / '.rustup')) / 'toolchains/1.101.0-x86_64-unknown-linux-gnu/bin')).resolve()
 MIRROR = os.environ.get('SIDENOTE_GIT_MIRROR')
 CODE = (Path(sys.argv[4]) if len(sys.argv) > 4 else REPO / 'tools/pack_linux.py').read_bytes()
 TEST_CODE = Path(sys.argv[3]).read_bytes() if len(sys.argv) > 3 else Path(__file__).read_bytes()

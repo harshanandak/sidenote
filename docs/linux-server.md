@@ -14,8 +14,8 @@ If execution reaches the desktop entry in a build without `desktop`, it reports
 `UNAVAILABLE_ON_PLATFORM`. The desktop entry also rejects non-Full roles.
 Windows retains its desktop and ASR builds. The checked-in
 Cargo target remains Windows GNU; select `--target x86_64-unknown-linux-gnu` when building on Linux.
-Windows build and packaging scripts select `stable-x86_64-pc-windows-gnu` and
-`--target x86_64-pc-windows-gnu` explicitly; the root toolchain retains the Windows GNU pin. Set `RUSTUP_TOOLCHAIN=stable` on Linux.
+Windows build and packaging scripts select `1.101.0-x86_64-pc-windows-gnu` and
+`--target x86_64-pc-windows-gnu` explicitly; the root toolchain retains the Windows GNU pin. Set `RUSTUP_TOOLCHAIN=1.101.0` on Linux.
 
 Start an isolated service with one of the persisted device roles:
 
@@ -247,7 +247,7 @@ It starts the broker before starting the current session's Sidenote; it does not
 restart an already running user manager or interrupt other user services.
 
 ```sh
-RUSTUP_TOOLCHAIN=stable cargo build --release --locked --no-default-features --features server --target x86_64-unknown-linux-gnu
+RUSTUP_TOOLCHAIN=1.101.0 cargo build --release --locked --no-default-features --features server --target x86_64-unknown-linux-gnu
 owner=$(id -un)
 uid=$(id -u "$owner")
 sudo install -d -m 700 /etc/credstore.encrypted

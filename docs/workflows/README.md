@@ -27,7 +27,7 @@ node tools/workflows/rust-check.mjs --wsl                # local WSL instead of 
   elapsed time.
 - This is a Linux check with default features. It does not compile
   Windows-only code or the `asr-runtime` feature; CI covers both.
-- `--wsl` needs a stable Rust toolchain and the Linux build packages in WSL. It
+- `--wsl` needs the Rust 1.101.0 toolchain and the Linux build packages in WSL. It
   refuses `--test`.
 
 ## Gate a branch before pushing
