@@ -1,10 +1,11 @@
-﻿//! SideNote's own screen recording: what the screens show and may press, the
+//! SideNote's own screen recording: what the screens show and may press, the
 //! state machine the capture engine drives, and a scripted stand-in for scenes.
 //! Nothing here captures, reads a clock or touches a file.
 
-pub mod bundle;
+mod bundle;
 mod fake;
 mod machine;
+pub mod store;
 #[cfg(test)]
 mod tests;
 

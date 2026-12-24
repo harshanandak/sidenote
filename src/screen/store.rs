@@ -1,0 +1,344 @@
+use super::{
+    Clip, Kind,
+    bundle::{self, BUNDLE, VIDEO, require, validate_id},
+};
+use crate::core::{self, file_reads};
+use std::{
+    fs, io,
+    path::{Component, Path, PathBuf},
+};
+
+pub struct Store {
+    pub(super) root: PathBuf,
+}
+
+fn directory(path: &Path) -> io::Result<()> {
+    require(
+        path.is_absolute()
+            && !path.components().any(|c| c == Component::ParentDir)
+            && path.ancestors().all(file_reads::directory),
+    )
+}
+
+fn private_dir(path: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)
+}
+
+#[cfg(windows)]
+fn local(path: &Path) -> io::Result<()> {
+    use std::path::Prefix;
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    let (Prefix::Disk(drive) | Prefix::VerbatimDisk(drive)) = prefix.kind() else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    let root = [drive as u16, 58, 92, 0];
+    // SAFETY: root is a terminated drive root valid for the call.
+    require(unsafe { GetDriveTypeW(root.as_ptr()) } == 3)
+}
+
+#[cfg(target_os = "linux")]
+fn local(path: &Path) -> io::Result<()> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let name =
+        CString::new(path.as_os_str().as_bytes()).map_err(|_| io::ErrorKind::InvalidInput)?;
+    let mut info = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: name is terminated and info is writable for one statfs.
+    if unsafe { libc::statfs(name.as_ptr(), info.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: successful statfs initialized info.
+    let magic = unsafe { info.assume_init() }.f_type as u32;
+    require(matches!(
+        magic,
+        0xef53 | 0x58465342 | 0x9123683e | 0x794c7630 | 0x01021994 | 0xf2f52010
+    ))
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn local(_: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(target_os = "linux")]
+fn publish(from: &Path, to: &Path) -> io::Result<()> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let name =
+        |p: &Path| CString::new(p.as_os_str().as_bytes()).map_err(|_| io::ErrorKind::InvalidInput);
+    let (a, b) = (name(from)?, name(to)?);
+    // SAFETY: both paths are absolute, terminated and live through renameat2.
+    if unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            a.as_ptr(),
+            libc::AT_FDCWD,
+            b.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn publish(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
+    let name = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    let (a, b) = (name(from), name(to));
+    // SAFETY: both buffers are terminated and valid through the call. No replace or copy flags.
+    if unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn publish(_: &Path, _: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+pub(super) fn flush(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    fs::File::open(path)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+impl Store {
+    /// Include any additional configured shares and live import roots.
+    pub fn open(shares: &[PathBuf]) -> io::Result<Self> {
+        let mut excluded = core::annotations::annotation_roots();
+        excluded.extend([
+            core::meetings_dir(),
+            core::peers_dir(),
+            core::state_dir(),
+            crate::platform::data_home().join("hex"),
+        ]);
+        excluded.extend_from_slice(shares);
+        Self::under(&crate::platform::local_home(), &excluded)
+    }
+
+    pub(super) fn under(base: &Path, excluded: &[PathBuf]) -> io::Result<Self> {
+        local(base)?;
+        directory(base)?;
+        let root = base.join("sidenote-screen");
+        for other in excluded {
+            require(other.is_absolute() && !other.components().any(|c| c == Component::ParentDir))?;
+            let mut resolved = other.clone();
+            let mut missing = vec![];
+            while !resolved.try_exists()? {
+                missing.push(
+                    resolved
+                        .file_name()
+                        .ok_or(io::ErrorKind::InvalidInput)?
+                        .to_owned(),
+                );
+                require(resolved.pop())?;
+            }
+            resolved = resolved.canonicalize()?;
+            resolved.extend(missing.into_iter().rev());
+            let candidate = base.canonicalize()?.join("sidenote-screen");
+            let normalized = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+            let (a, b) = (normalized(&candidate), normalized(&resolved));
+            require(!a.starts_with(&b) && !b.starts_with(&a))?;
+        }
+        if !root.try_exists()? {
+            private_dir(&root)?;
+        }
+        directory(&root)?;
+        local(&root)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let m = root.metadata()?;
+            // SAFETY: geteuid has no preconditions.
+            require(m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o077 == 0)?;
+        }
+        Ok(Self { root })
+    }
+
+    pub(super) fn slot(&self, id: &str) -> io::Result<PathBuf> {
+        validate_id(id)?;
+        directory(&self.root)?;
+        Ok(self.root.join(id))
+    }
+
+    /// Reserve once before starting the worker. Only this path may receive its MP4.
+    pub fn stage(&self, id: &str) -> io::Result<PathBuf> {
+        let slot = self.slot(id)?;
+        private_dir(&slot)?;
+        let pending = slot.join("pending");
+        private_dir(&pending)?;
+        let folder = pending.join(BUNDLE);
+        private_dir(&folder)?;
+        for dir in [&pending, &slot, &self.root] {
+            flush(dir)?;
+        }
+        Ok(folder.join(VIDEO))
+    }
+
+    pub fn discard(&self, id: &str) -> io::Result<()> {
+        let slot = self.slot(id)?;
+        directory(&slot)?;
+        let pending = slot.join("pending");
+        directory(&pending)?;
+        require(!slot.join("saved").try_exists()?)?;
+        fs::remove_dir_all(pending)?;
+        fs::remove_dir(slot)?;
+        flush(&self.root)
+    }
+
+    pub fn recovery(&self) -> io::Result<Vec<String>> {
+        directory(&self.root)?;
+        let mut ids = vec![];
+        for entry in fs::read_dir(&self.root)? {
+            let path = entry?.path();
+            let Some(id) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if validate_id(id).is_ok()
+                && file_reads::directory(&path)
+                && !file_reads::directory(&path.join("saved/attached"))
+            {
+                ids.push(id.to_owned());
+            }
+        }
+        Ok(ids)
+    }
+
+    pub(super) fn seal(
+        &self,
+        clip: &Clip,
+        created: i64,
+        kind: Kind,
+        intent: &[u8],
+        mut check: impl FnMut(u8) -> io::Result<()>,
+    ) -> io::Result<Clip> {
+        let slot = self.slot(&clip.capture_id)?;
+        let pending = slot.join("pending");
+        let saved = slot.join("saved");
+        let folder = pending.join(BUNDLE);
+        let final_video = saved.join(BUNDLE).join(VIDEO);
+        let staged = folder.join(VIDEO);
+        require(clip.video == staged || clip.video == final_video)?;
+        directory(&slot)?;
+        if !saved.try_exists()? {
+            directory(&folder)?;
+            require(clip.video == staged)?;
+            check(0)?;
+            core::annotations::check_video(&staged)?;
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&staged)?
+                .sync_all()?;
+            check(1)?;
+            let link = pending.join("destination.json");
+            if !link.try_exists()? {
+                bundle::write_new(&link, intent)?;
+            }
+            require(file_reads::read_fresh(&link, 8192)?.as_ref() == intent)?;
+            check(2)?;
+            if !folder.join("annotation.json").try_exists()? {
+                bundle::finish(&folder, clip, created, kind)?;
+            }
+            let c = bundle::read(&folder, &clip.capture_id)?;
+            require(c.data.duration_ms == clip.duration_ms && c.data.created_at_ms == created)?;
+            check(3)?;
+            flush(&folder)?;
+            flush(&pending)?;
+            check(4)?;
+            publish(&pending, &saved)?;
+            check(5)?;
+        }
+        flush(&slot)?;
+        directory(&saved)?;
+        require(file_reads::read_fresh(&saved.join("destination.json"), 8192)?.as_ref() == intent)?;
+        let c = bundle::read(&saved.join(BUNDLE), &clip.capture_id)?;
+        require(c.data.duration_ms == clip.duration_ms && c.data.created_at_ms == created)?;
+        Ok(Clip {
+            video: final_video,
+            ..clip.clone()
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn faults_preserve_one_whole_video() {
+        for boundary in 0..=5 {
+            let tmp = tempfile::tempdir().unwrap();
+            let store = Store::under(tmp.path(), &[]).unwrap();
+            let video = store.stage("sn-example").unwrap();
+            let clip = bundle::fixture(video.parent().unwrap());
+            assert!(store.stage("sn-example").is_err());
+            assert!(
+                store
+                    .seal(&clip, 1, Kind::Display, b"{}", |i| if i == boundary {
+                        Err(io::Error::other("full"))
+                    } else {
+                        Ok(())
+                    })
+                    .is_err()
+            );
+            assert_eq!(store.recovery().unwrap(), ["sn-example"]);
+            let saved = store
+                .root
+                .join("sn-example/saved/clip.hexannotation/recording.mp4");
+            assert_ne!(video.exists(), saved.exists());
+            assert!(core::annotations::scan(&store.root).captures.is_empty());
+            let result = store
+                .seal(&clip, 1, Kind::Display, b"{}", |_| Ok(()))
+                .unwrap();
+            assert_eq!(fs::read(result.video).unwrap(), b"synthetic mp4");
+            assert!(store.discard("sn-example").is_err());
+        }
+    }
+    #[test]
+    fn refuses_overlap_escape_and_replacement() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(Store::under(tmp.path(), &[tmp.path().to_owned()]).is_err());
+        let store = Store::under(tmp.path(), &[]).unwrap();
+        for id in ["sn-../x", "sn-A", "sn-x:y", "sn-", "other"] {
+            assert!(store.stage(id).is_err());
+        }
+        let video = store.stage("sn-example").unwrap();
+        bundle::fixture(video.parent().unwrap());
+        let slot = store.slot("sn-example").unwrap();
+        fs::create_dir(slot.join("saved")).unwrap();
+        assert!(publish(&slot.join("pending"), &slot.join("saved")).is_err());
+        fs::remove_dir(slot.join("saved")).unwrap();
+        store.discard("sn-example").unwrap();
+        assert_eq!(fs::read_dir(&store.root).unwrap().count(), 0);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn linked_video_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::under(tmp.path(), &[]).unwrap();
+        let video = store.stage("sn-example").unwrap();
+        let clip = bundle::fixture(video.parent().unwrap());
+        let outside = tmp.path().join("outside");
+        fs::rename(&video, &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &video).unwrap();
+        assert!(
+            store
+                .seal(&clip, 1, Kind::Window, b"{}", |_| Ok(()))
+                .is_err()
+        );
+        assert_eq!(fs::read(outside).unwrap(), b"synthetic mp4");
+    }
+}
