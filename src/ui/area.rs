@@ -933,7 +933,8 @@ pub fn project_tools(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> Opt
     Some(
         content
             .children(area_editor::panel(s, k, p, layer))
-            .child(notices(s, p)),
+            .child(notices(s, p))
+            .children(super::meeting::to_close::for_project(s, &project.name, p)),
     )
 }
 fn project_rows(s: &State, area: Option<&str>, p: Palette) -> El {
@@ -1425,5 +1426,352 @@ mod refresh_error_tests {
             s.areas.error.as_deref(),
             Some("Could not finish the area change. Your data was kept. Reload and try again.")
         );
+    }
+}
+
+#[cfg(test)]
+mod to_close_tests {
+    use super::*;
+    use crate::ui::{memory, theme, view};
+    use rune::{Env, Runtime, TextEdit, text::TextSystem};
+    use sidenote::core::memory::{
+        MemoryFile, MemoryProposal, MemoryRecord, MemorySource, MemoryStore, MigrationInfo,
+        PendingProposal, ProposalOp, ProposalStatus, RecordStatus, RecordType,
+    };
+    use std::path::Path;
+
+    fn project_proposal(
+        id: &str,
+        text: &str,
+        project: Option<&str>,
+        op: ProposalOp,
+    ) -> PendingProposal {
+        PendingProposal {
+            proposal: MemoryProposal {
+                id: id.into(),
+                op,
+                target_id: None,
+                text: text.into(),
+                record_type: RecordType::Decision,
+                project: project.map(str::to_owned),
+                people: Vec::new(),
+                sources: vec![MemorySource::Meeting {
+                    reference: "[[1760000000000-1@00:01]]".into(),
+                }],
+                rationale: "Discussed in a project meeting.".into(),
+                target_updated_at: None,
+            },
+            status: ProposalStatus::Pending,
+            created_at: "2026-12-01T10:00:00Z".into(),
+            decided_at: None,
+            comment: None,
+            revision: None,
+        }
+    }
+
+    fn saved_record(id: &str, text: &str) -> MemoryRecord {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "type": "decision",
+            "text": text,
+            "project": null,
+            "sources": [],
+            "first_seen": null,
+            "last_confirmed": null,
+            "status": "active",
+            "basis": "owner_confirmed",
+            "supersedes": null,
+            "updated_at": "2026-12-01T00:00:00Z",
+            "source_fingerprint": "test"
+        }))
+        .unwrap()
+    }
+
+    fn write_memory_file(
+        root: &Path,
+        proposals: Vec<PendingProposal>,
+        records: Vec<MemoryRecord>,
+    ) -> MemoryStore {
+        let file = MemoryFile {
+            records,
+            proposals,
+            events: Vec::new(),
+            migration: Some(MigrationInfo {
+                version: 1,
+                source_path: "local/memory/company.legacy.md".into(),
+                fingerprint: "test".into(),
+                accepted_at: "2026-12-01T00:00:00Z".into(),
+            }),
+            ..MemoryFile::default()
+        };
+        let path = root.join("memory/records.json");
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, serde_json::to_vec(&file).unwrap()).unwrap();
+        MemoryStore::new(root.to_owned())
+    }
+
+    fn open_project_rt(
+        root: &Path,
+        project_name: &str,
+        size: (f32, f32),
+        proposals: Vec<PendingProposal>,
+    ) -> Runtime<State> {
+        let mut state = State::new_in(Some(core::StateStore::new(root.to_owned())), false);
+        state.go_home();
+        state.config.features.projects = true;
+        state.config.features.memory = true;
+        state.memory.migrated = true;
+        state.memory.proposals = proposals;
+        state.tasks.projects.projects.push(project_name.to_owned());
+        state.areas.catalog.projects.insert(
+            "proj-atlas".into(),
+            core::areas::Project {
+                schema_version: 1,
+                id: "proj-atlas".into(),
+                name: project_name.to_owned(),
+                area_id: None,
+                status: core::areas::Status::Active,
+                converted_to: None,
+                extra: BTreeMap::new(),
+            },
+        );
+        state.set_filter(Filter::Project(project_name.to_owned()));
+        let mut rt = Runtime::with_text(
+            state,
+            view,
+            size,
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.on_key = Some(crate::ui::on_key);
+        rt.poll = Some(crate::ui::poll);
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        rt
+    }
+
+    fn count_key(rt: &Runtime<State>, key: &str) -> usize {
+        rt.elements()
+            .into_iter()
+            .filter(|el| !el.exiting && el.key.as_deref() == Some(key))
+            .count()
+    }
+
+    fn press_key(rt: &mut Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("Missing {key}"));
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    fn settle_workers(rt: &mut Runtime<State>) {
+        memory::wait_for_workers(rt);
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    #[test]
+    fn project_page_to_close_filters_by_project_and_memory_flag() {
+        let root = tempfile::tempdir().unwrap();
+        let mut accepted = project_proposal(
+            "accepted",
+            "Already saved",
+            Some("Invented Atlas"),
+            ProposalOp::Add,
+        );
+        accepted.status = ProposalStatus::Accepted;
+        let proposals = vec![
+            project_proposal(
+                "mine",
+                "Ship Atlas v1",
+                Some("Invented Atlas"),
+                ProposalOp::Add,
+            ),
+            project_proposal(
+                "other",
+                "Other project item",
+                Some("Other Project"),
+                ProposalOp::Add,
+            ),
+            project_proposal(
+                "case",
+                "Unsure case match",
+                Some("invented atlas"),
+                ProposalOp::Add,
+            ),
+            accepted,
+        ];
+        let mut rt = open_project_rt(root.path(), "Invented Atlas", (1280.0, 820.0), proposals);
+        assert_eq!(count_key(&rt, "project-to-close"), 1);
+        assert_eq!(count_key(&rt, "project-to-close-row-mine"), 1);
+        assert_eq!(count_key(&rt, "project-to-close-row-other"), 0);
+        assert_eq!(count_key(&rt, "project-to-close-row-case"), 0);
+        assert_eq!(count_key(&rt, "project-to-close-row-accepted"), 0);
+
+        rt.update(|s, _| s.config.features.memory = false);
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(count_key(&rt, "project-to-close"), 0);
+    }
+
+    #[test]
+    fn project_page_to_close_caps_at_three_and_more_filters_memory_and_clears_others() {
+        let root = tempfile::tempdir().unwrap();
+        let proposals = vec![
+            project_proposal("p1", "First item", Some("Invented Atlas"), ProposalOp::Add),
+            project_proposal("p2", "Second item", Some("Invented Atlas"), ProposalOp::Add),
+            project_proposal("p3", "Third item", Some("Invented Atlas"), ProposalOp::Add),
+            project_proposal("p4", "Fourth item", Some("Invented Atlas"), ProposalOp::Add),
+        ];
+        let mut rt = open_project_rt(root.path(), "Invented Atlas", (1280.0, 820.0), proposals);
+        assert_eq!(count_key(&rt, "project-to-close"), 1);
+        assert_eq!(count_key(&rt, "project-to-close-row-p1"), 1);
+        assert_eq!(count_key(&rt, "project-to-close-row-p3"), 1);
+        assert_eq!(count_key(&rt, "project-to-close-row-p4"), 0);
+        assert_eq!(count_key(&rt, "project-to-close-more"), 1);
+
+        rt.update(|s, _| {
+            s.memory.person = Some("Leftover Person".into());
+            s.memory.meeting = Some("1760000000000-9".into());
+            s.memory.kind = Some(RecordType::Decision);
+            s.memory.search = TextEdit::new("stale");
+        });
+        press_key(&mut rt, "project-to-close-more");
+        assert!(rt.state.on_memory());
+        assert_eq!(rt.state.memory.tab, memory::Tab::Review);
+        assert_eq!(rt.state.memory.project.as_deref(), Some("Invented Atlas"));
+        assert!(rt.state.memory.person.is_none());
+        assert!(rt.state.memory.meeting.is_none());
+        assert!(rt.state.memory.kind.is_none());
+        assert!(rt.state.memory.search.text.is_empty());
+    }
+
+    #[test]
+    fn project_page_to_close_accept_dismiss_and_focus() {
+        let root = tempfile::tempdir().unwrap();
+        let p1 = project_proposal(
+            "p1",
+            "Lock Q1 scope",
+            Some("Invented Atlas"),
+            ProposalOp::Add,
+        );
+        let p2 = project_proposal(
+            "p2",
+            "Drop beta flag",
+            Some("Invented Atlas"),
+            ProposalOp::Add,
+        );
+        let store = write_memory_file(root.path(), vec![p1.clone(), p2.clone()], Vec::new());
+
+        let mut rt = open_project_rt(root.path(), "Invented Atlas", (1280.0, 820.0), vec![p1, p2]);
+        press_key(&mut rt, "project-to-close-accept-p1");
+        assert!(rt.state.memory.errors.is_empty());
+        rt.update(|_, tx| assert_eq!(tx.focused(), Some("project-to-close-accept-p2")));
+        settle_workers(&mut rt);
+        let after_accept = store.load().unwrap();
+        assert!(after_accept.records.iter().any(|r| {
+            r.status == RecordStatus::Active && r.text.as_deref() == Some("Lock Q1 scope")
+        }));
+        assert_eq!(count_key(&rt, "project-to-close-row-p1"), 0);
+
+        press_key(&mut rt, "project-to-close-dismiss-p2");
+        rt.update(|_, tx| assert_eq!(tx.focused(), Some("area-move")));
+        settle_workers(&mut rt);
+        let after_dismiss = store.load().unwrap();
+        assert_eq!(
+            after_dismiss
+                .proposals
+                .iter()
+                .find(|p| p.proposal.id == "p2")
+                .map(|p| p.status),
+            Some(ProposalStatus::Rejected)
+        );
+        assert_eq!(count_key(&rt, "project-to-close"), 0);
+    }
+
+    #[test]
+    fn project_page_to_close_failed_save_keeps_row_and_shows_error() {
+        let root = tempfile::tempdir().unwrap();
+        let mut stale = project_proposal(
+            "s1",
+            "Confirm deleted fact",
+            Some("Invented Atlas"),
+            ProposalOp::Confirm,
+        );
+        stale.proposal.target_id = Some("missing-record".into());
+        write_memory_file(root.path(), vec![stale.clone()], Vec::new());
+
+        let mut rt = open_project_rt(root.path(), "Invented Atlas", (1280.0, 820.0), vec![stale]);
+        rt.update(|s, _| {
+            s.memory.records = vec![saved_record("missing-record", "Confirm deleted fact")];
+        });
+        press_key(&mut rt, "project-to-close-accept-s1");
+        assert!(rt.state.memory.errors.contains_key("s1"));
+        assert_eq!(count_key(&rt, "project-to-close-row-s1"), 1);
+        assert_eq!(count_key(&rt, "project-to-close-error-s1"), 1);
+    }
+
+    #[test]
+    fn project_page_to_close_unseen_wording_opens_memory_without_writing() {
+        let root = tempfile::tempdir().unwrap();
+        let mut other = project_proposal(
+            "other",
+            "Atlas ships in April",
+            Some("Invented Atlas"),
+            ProposalOp::Confirm,
+        );
+        other.proposal.target_id = Some("saved-record".into());
+        let record = saved_record("saved-record", "Atlas ships in March");
+        let store = write_memory_file(root.path(), vec![other.clone()], vec![record.clone()]);
+
+        let mut rt = open_project_rt(root.path(), "Invented Atlas", (1280.0, 820.0), vec![other]);
+        rt.update(|s, _| s.memory.records = vec![record]);
+        press_key(&mut rt, "project-to-close-accept-other");
+        assert!(rt.state.on_memory());
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("other"));
+        assert_eq!(
+            store.load().unwrap().proposals[0].status,
+            ProposalStatus::Pending
+        );
+    }
+
+    #[test]
+    fn project_page_to_close_fits_at_390_and_1280_in_light_and_dark() {
+        let root = tempfile::tempdir().unwrap();
+        let long = "Confirm the extended pilot schedule, courier pickup window, and revised pricing sheet before Friday noon";
+        let proposal = project_proposal("l1", long, Some("Invented Atlas"), ProposalOp::Add);
+        let mut rt = open_project_rt(
+            root.path(),
+            "Invented Atlas",
+            (1280.0, 820.0),
+            vec![proposal],
+        );
+        for mode in [core::ThemeMode::Light, core::ThemeMode::Dark] {
+            for width in [390.0_f32, 1280.0_f32] {
+                rt.set_viewport((width, 820.0), 1.0);
+                rt.update(|s, _| {
+                    s.theme_mode = mode;
+                    s.narrow.set(width < 600.0);
+                    s.app_w.set(width);
+                });
+                rt.frame(0.0);
+                rt.settle_all();
+                rt.frame(0.0);
+                let warnings = rt.overflow_warnings();
+                assert!(warnings.is_empty(), "{mode:?} {width}: {warnings:?}");
+                let row_rect = rt.presented("project-to-close-row-l1").unwrap().0;
+                assert!(
+                    row_rect[0] >= -0.5 && row_rect[0] + row_rect[2] <= width + 0.5,
+                    "row overflows at {mode:?} {width}: {row_rect:?}"
+                );
+            }
+        }
     }
 }

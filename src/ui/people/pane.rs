@@ -571,6 +571,7 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 3
                 .filter(|_| s.people.notice_in_card())
                 .map(|message| error_state("Could not update People", message, None, p)),
         )
+        .children(crate::ui::meeting::to_close::for_person(s, &person.name, p))
         .child(
             col()
                 .key("person-properties")

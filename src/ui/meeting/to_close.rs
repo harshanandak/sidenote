@@ -11,7 +11,33 @@ use sidenote::core::memory::{
 const PANEL_LIMIT: usize = 3;
 const BUTTON_SIZE: f32 = Space::X12 * 2.0;
 const ICON_SIZE: f32 = 13.0;
+#[cfg(test)]
 const MORE_KEY: &str = "meeting-to-close-more";
+
+#[derive(Clone)]
+enum Target {
+    Meeting(String),
+    Person(String),
+    Project(String),
+}
+
+impl Target {
+    fn key_prefix(&self) -> &'static str {
+        match self {
+            Self::Meeting(_) => "meeting-to-close",
+            Self::Person(_) => "person-to-close",
+            Self::Project(_) => "project-to-close",
+        }
+    }
+
+    fn fallback_focus(&self) -> &'static str {
+        match self {
+            Self::Meeting(_) => "meeting-view",
+            Self::Person(_) => "people-panel-close",
+            Self::Project(_) => "area-move",
+        }
+    }
+}
 
 pub(super) fn source_matches_meeting(sources: &[MemorySource], meeting_id: &str) -> bool {
     let exact = format!("[[{meeting_id}]]");
@@ -25,18 +51,54 @@ pub(super) fn source_matches_meeting(sources: &[MemorySource], meeting_id: &str)
     })
 }
 
-pub(super) fn pending<'a>(s: &'a State, meeting_id: &str) -> Vec<&'a PendingProposal> {
+fn pending_for<'a>(s: &'a State, target: &Target) -> Vec<&'a PendingProposal> {
     if !s.config.features.memory {
         return Vec::new();
     }
-    s.memory
-        .proposals
-        .iter()
-        .filter(|pp| {
-            pp.status == ProposalStatus::Pending
-                && source_matches_meeting(&pp.proposal.sources, meeting_id)
-        })
-        .collect()
+    match target {
+        Target::Meeting(meeting_id) => s
+            .memory
+            .proposals
+            .iter()
+            .filter(|pp| {
+                pp.status == ProposalStatus::Pending
+                    && source_matches_meeting(&pp.proposal.sources, meeting_id)
+            })
+            .collect(),
+        Target::Person(name) => {
+            let key = core::people::key(&s.tasks.teams.owner_name(name));
+            if key.is_empty() {
+                return Vec::new();
+            }
+            s.memory
+                .proposals
+                .iter()
+                .filter(|pp| {
+                    pp.status == ProposalStatus::Pending
+                        && pp
+                            .proposal
+                            .people
+                            .iter()
+                            .any(|entry| core::people::key(&s.tasks.teams.owner_name(entry)) == key)
+                })
+                .collect()
+        }
+        Target::Project(name) => {
+            let resolved = s.tasks.projects.resolve(name);
+            s.memory
+                .proposals
+                .iter()
+                .filter(|pp| {
+                    pp.status == ProposalStatus::Pending
+                        && pp.proposal.project.as_deref() == Some(resolved.as_str())
+                })
+                .collect()
+        }
+    }
+}
+
+pub(super) fn pending<'a>(s: &'a State, meeting_id: &str) -> Vec<&'a PendingProposal> {
+    pending_for(s, &Target::Meeting(meeting_id.to_owned()))
 }
 
 /// Confirming keeps the saved wording, so a row that reads differently needs the full view.
@@ -66,37 +128,41 @@ pub(super) fn in_summary(s: &State, m: &Meeting) -> bool {
     !in_panel(s, m) && main_tab(s, m) == Tab::Summary
 }
 
-fn accept_key(id: &str) -> String {
-    format!("meeting-to-close-accept-{id}")
+fn accept_key(prefix: &str, id: &str) -> String {
+    format!("{prefix}-accept-{id}")
 }
 
-fn dismiss_key(id: &str) -> String {
-    format!("meeting-to-close-dismiss-{id}")
+fn dismiss_key(prefix: &str, id: &str) -> String {
+    format!("{prefix}-dismiss-{id}")
+}
+
+fn more_key(prefix: &str) -> String {
+    format!("{prefix}-more")
 }
 
 fn next_focus_key(
+    target: &Target,
     ids: &[String],
     index: usize,
     accept: bool,
     panel: bool,
     has_more: bool,
 ) -> String {
+    let prefix = target.key_prefix();
     let button_key = if accept { accept_key } else { dismiss_key };
     if let Some(next_id) = ids.get(index + 1) {
-        return button_key(next_id);
+        return button_key(prefix, next_id);
     }
     if let Some(prev_id) = index.checked_sub(1).and_then(|i| ids.get(i)) {
-        return button_key(prev_id);
+        return button_key(prefix, prev_id);
     }
     if panel && has_more {
-        return MORE_KEY.to_owned();
+        return more_key(prefix);
     }
-    "meeting-view".to_owned()
+    target.fallback_focus().to_owned()
 }
 
-fn open_proposal_in_memory(s: &mut State, pp: &PendingProposal) {
-    let tab = memory::proposal_tab(pp);
-    let id = pp.proposal.id.clone();
+fn clear_memory_filters(s: &mut State, tab: memory::Tab) {
     s.open_memory();
     s.memory.tab = tab;
     s.memory.kind = None;
@@ -104,11 +170,17 @@ fn open_proposal_in_memory(s: &mut State, pp: &PendingProposal) {
     s.memory.meeting = None;
     s.memory.person = None;
     s.memory.search = TextEdit::default();
+}
+
+fn open_proposal_in_memory(s: &mut State, pp: &PendingProposal) {
+    let tab = memory::proposal_tab(pp);
+    let id = pp.proposal.id.clone();
+    clear_memory_filters(s, tab);
     s.open_record(&id);
 }
 
-fn open_memory_to_close(s: &mut State, meeting_id: &str) {
-    let tab = if pending(s, meeting_id)
+fn open_memory_to_close(s: &mut State, target: &Target) {
+    let tab = if pending_for(s, target)
         .iter()
         .any(|pp| memory::proposal_tab(pp) == memory::Tab::Review)
     {
@@ -116,13 +188,16 @@ fn open_memory_to_close(s: &mut State, meeting_id: &str) {
     } else {
         memory::Tab::Conflicts
     };
-    s.open_memory();
-    s.memory.tab = tab;
-    s.memory.kind = None;
-    s.memory.project = None;
-    s.memory.meeting = None;
-    s.memory.person = None;
-    s.memory.search = TextEdit::default();
+    clear_memory_filters(s, tab);
+    match target {
+        Target::Meeting(_) => {}
+        Target::Person(name) => {
+            s.memory.person = Some(s.tasks.teams.owner_name(name));
+        }
+        Target::Project(name) => {
+            s.memory.project = Some(s.tasks.projects.resolve(name));
+        }
+    }
 }
 
 fn decide(s: &mut State, tx: &mut Tx, pp: &PendingProposal, accept: bool, next_focus: &str) {
@@ -194,6 +269,7 @@ fn action_button(
 
 fn row_view(
     s: &State,
+    prefix: &str,
     pp: &PendingProposal,
     next_accept: String,
     next_dismiss: String,
@@ -221,7 +297,7 @@ fn row_view(
         decide(s, tx, &dismiss_pp, false, &next_dismiss);
     });
     let line = row()
-        .key(format!("meeting-to-close-row-{id}"))
+        .key(format!("{prefix}-row-{id}"))
         .w_full()
         .h(Size::TO_CLOSE_ROW)
         .items_center()
@@ -229,7 +305,7 @@ fn row_view(
         .child(
             roles::CONTROL
                 .line(&label, p.ink)
-                .key(format!("meeting-to-close-text-{id}"))
+                .key(format!("{prefix}-text-{id}"))
                 .grow(1.0)
                 .min_w(Space::X0)
                 .shrink()
@@ -239,7 +315,7 @@ fn row_view(
             &icons::CHECK,
             accept_label,
             accept_help,
-            accept_key(&id),
+            accept_key(prefix, &id),
             on_accept,
             p,
         ))
@@ -247,7 +323,7 @@ fn row_view(
             &icons::X,
             format!("Dismiss: {label}"),
             "Dismiss",
-            dismiss_key(&id),
+            dismiss_key(prefix, &id),
             on_dismiss,
             p,
         ));
@@ -256,7 +332,7 @@ fn row_view(
             roles::SMALL
                 .medium()
                 .wrap(error, p.warn)
-                .key(format!("meeting-to-close-error-{id}"))
+                .key(format!("{prefix}-error-{id}"))
                 .role("alert"),
         )
     } else {
@@ -264,11 +340,12 @@ fn row_view(
     }
 }
 
-pub(super) fn section(s: &State, m: &Meeting, panel: bool, p: Palette) -> Option<El> {
-    let items = pending(s, &m.id);
+fn section_for(s: &State, target: &Target, panel: bool, p: Palette) -> Option<El> {
+    let items = pending_for(s, target);
     if items.is_empty() {
         return None;
     }
+    let prefix = target.key_prefix();
     let total = items.len();
     let shown = if panel { total.min(PANEL_LIMIT) } else { total };
     let more = total.saturating_sub(shown);
@@ -287,29 +364,29 @@ pub(super) fn section(s: &State, m: &Meeting, panel: bool, p: Palette) -> Option
         .child(roles::COMPACT_SECTION.line("To close", p.ink))
         .child(roles::META.line(total.to_string(), p.faint));
     let mut container = if panel {
-        col().key("meeting-to-close").w_full().gap(Space::X4)
+        col().key(prefix).w_full().gap(Space::X4)
     } else {
         card::surface(p)
-            .key("meeting-to-close")
+            .key(prefix)
             .px(Space::X12)
             .py(Space::X8)
             .gap(Space::X2)
     };
     container = container.child(heading_row);
     for (index, pp) in items[..shown].iter().enumerate() {
-        let next_accept = next_focus_key(&ids, index, true, panel, has_more);
-        let next_dismiss = next_focus_key(&ids, index, false, panel, has_more);
-        container = container.child(row_view(s, pp, next_accept, next_dismiss, p));
+        let next_accept = next_focus_key(target, &ids, index, true, panel, has_more);
+        let next_dismiss = next_focus_key(target, &ids, index, false, panel, has_more);
+        container = container.child(row_view(s, prefix, pp, next_accept, next_dismiss, p));
     }
     if panel && has_more {
-        let meeting_id = m.id.clone();
+        let more_target = target.clone();
         container = container.child(
             pressable(
                 roles::META
                     .line(format!("{more} more"), p.link.unwrap_or(p.ink))
-                    .key("meeting-to-close-more-label"),
+                    .key(format!("{prefix}-more-label")),
             )
-            .key(MORE_KEY)
+            .key(more_key(prefix))
             .label(format!("{more} more in Memory"))
             .px(Space::X4)
             .py(Space::X2)
@@ -317,10 +394,22 @@ pub(super) fn section(s: &State, m: &Meeting, panel: bool, p: Palette) -> Option
             .self_start()
             .hover(p.button_hover)
             .focus_ring(Space::X2, Space::X1, p.accent)
-            .on_press(move |s: &mut State| open_memory_to_close(s, &meeting_id)),
+            .on_press(move |s: &mut State| open_memory_to_close(s, &more_target)),
         );
     }
     Some(container)
+}
+
+pub(super) fn section(s: &State, m: &Meeting, panel: bool, p: Palette) -> Option<El> {
+    section_for(s, &Target::Meeting(m.id.clone()), panel, p)
+}
+
+pub(in crate::ui) fn for_person(s: &State, name: &str, p: Palette) -> Option<El> {
+    section_for(s, &Target::Person(name.to_owned()), true, p)
+}
+
+pub(in crate::ui) fn for_project(s: &State, name: &str, p: Palette) -> Option<El> {
+    section_for(s, &Target::Project(name.to_owned()), true, p)
 }
 
 #[cfg(test)]
@@ -604,12 +693,16 @@ mod tests {
     #[test]
     fn focus_leaves_the_panel_when_its_last_proposal_goes() {
         let only = ["p1".to_owned()];
+        let target = Target::Meeting("1760000000000-1".to_owned());
         for accept in [true, false] {
             assert_eq!(
-                next_focus_key(&only, 0, accept, true, false),
+                next_focus_key(&target, &only, 0, accept, true, false),
                 "meeting-view"
             );
-            assert_eq!(next_focus_key(&only, 0, accept, true, true), MORE_KEY);
+            assert_eq!(
+                next_focus_key(&target, &only, 0, accept, true, true),
+                MORE_KEY
+            );
         }
     }
 
@@ -914,8 +1007,52 @@ mod tests {
             open_proposal_in_memory(s, &conflict);
             assert!(s.memory.person.is_none());
             s.memory.person = Some("Someone else".into());
-            open_memory_to_close(s, "1760000000000-1");
+            open_memory_to_close(s, &Target::Meeting("1760000000000-1".into()));
             assert!(s.memory.person.is_none());
+        });
+    }
+
+    #[test]
+    fn open_memory_to_close_clears_every_other_leftover_filter() {
+        let root = tempfile::tempdir().unwrap();
+        write_fixture_meeting(root.path(), "1760000000000-1", false);
+        let mut rt = open_meeting_rt(
+            root.path(),
+            "1760000000000-1",
+            (1280.0, 820.0),
+            false,
+            Vec::new(),
+        );
+        rt.update(|s, _| {
+            s.memory.kind = Some(RecordType::Decision);
+            s.memory.search = TextEdit::new("stale query");
+            s.memory.person = Some("Priya Nair".into());
+            open_memory_to_close(s, &Target::Project("Atlas".into()));
+            assert_eq!(s.memory.project.as_deref(), Some("Atlas"));
+            assert!(s.memory.person.is_none());
+            assert!(s.memory.meeting.is_none());
+            assert!(s.memory.kind.is_none());
+            assert!(s.memory.search.text.is_empty());
+
+            s.memory.kind = Some(RecordType::Decision);
+            s.memory.search = TextEdit::new("stale query");
+            open_memory_to_close(s, &Target::Meeting("1760000000000-1".into()));
+            assert!(s.memory.project.is_none());
+            assert!(s.memory.person.is_none());
+            assert!(s.memory.meeting.is_none());
+            assert!(s.memory.kind.is_none());
+            assert!(s.memory.search.text.is_empty());
+
+            s.memory.project = Some("Atlas".into());
+            s.memory.meeting = Some("1760000000000-1".into());
+            s.memory.kind = Some(RecordType::Decision);
+            s.memory.search = TextEdit::new("stale query");
+            open_memory_to_close(s, &Target::Person("Sam Patel".into()));
+            assert_eq!(s.memory.person.as_deref(), Some("Sam Patel"));
+            assert!(s.memory.project.is_none());
+            assert!(s.memory.meeting.is_none());
+            assert!(s.memory.kind.is_none());
+            assert!(s.memory.search.text.is_empty());
         });
     }
 
