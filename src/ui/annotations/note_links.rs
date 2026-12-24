@@ -84,15 +84,6 @@ pub(super) fn start_with(
     (result, reply)
 }
 
-/// Cancels the saved press only if it is still the one made at `pressed_at_ms`.
-pub(super) fn cancel_press(store: &NotePicturesStore, pressed_at_ms: i64) -> std::io::Result<bool> {
-    let saved = store.load()?;
-    if saved.waiting().map(|press| press.pressed_at_ms) != Some(pressed_at_ms) {
-        return Ok(false);
-    }
-    store.cancel()
-}
-
 impl State {
     pub(super) fn check_note_link_arrival(&mut self, captures: Vec<Capture>) {
         if captures.is_empty() || self.annotations.note_links.wait_blocked {

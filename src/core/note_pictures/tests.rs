@@ -45,6 +45,13 @@ fn missing_file_loads_empty_and_begin_replace_cancel_work() {
     assert_eq!(w.note_id, PERSONAL_ID);
     assert_eq!(w.pressed_at_ms, 2_000);
 
+    assert!(!s.cancel_pressed_at(1_000).unwrap());
+    assert_eq!(s.load().unwrap().waiting(), Some(&w));
+    assert!(s.cancel_pressed_at(2_000).unwrap());
+    assert_eq!(s.load().unwrap().waiting(), None);
+    assert!(!s.cancel_pressed_at(2_000).unwrap());
+
+    s.begin(PERSONAL_ID, 2_000).unwrap();
     assert!(s.cancel().unwrap());
     assert_eq!(s.load().unwrap().waiting(), None);
     assert!(!s.cancel().unwrap());

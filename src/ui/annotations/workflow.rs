@@ -244,7 +244,8 @@ fn clear_cancelled_press(
     if !press_cancelled(status, press) {
         return None;
     }
-    note_links::cancel_press(store, press.at_ms)
+    store
+        .cancel_pressed_at(press.at_ms)
         .is_err()
         .then_some(note_links::Reply::Error)
 }
