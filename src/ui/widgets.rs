@@ -15,7 +15,7 @@ pub use pane::{PaneLayout, PaneRect};
 
 use super::{
     State, icons, roles,
-    theme::{BODY, BODY_LH, Palette},
+    theme::{BODY_LH, Palette},
 };
 use rune::{
     Align, Color, Cursor, El, Icon, Key, Link, LinkPaint, ScrollSpec, Side, Span, TextStyle, col,
@@ -256,7 +256,7 @@ pub fn breadcrumb(
     p: Palette,
     back: impl Fn(&mut State) + 'static,
 ) -> El {
-    let style = TextStyle::new(13.0, 400.0).lh(20.0);
+    let style = roles::text_style(TextStyle::new(13.0, 400.0).lh(20.0));
     row()
         .key(key)
         .role("navigation")
@@ -286,7 +286,10 @@ pub fn breadcrumb(
         ))
         .child(
             text(current)
-                .font(TextStyle::new(13.0, 500.0).lh(20.0))
+                .font(TextStyle {
+                    weight: 500.0,
+                    ..style
+                })
                 .color(p.ink)
                 .truncate()
                 .min_w(0.0)
@@ -507,20 +510,23 @@ pub fn scroll(content: El, key: &str) -> El {
 fn bullet(kind: &str, number: Option<usize>, p: Palette) -> El {
     let glyph = |g: &str, ink: Color, weight: f32| {
         text(g.to_string())
-            .font(TextStyle::new(14.0, weight).lh(BODY_LH))
+            .font(roles::text_style(TextStyle::new(14.0, weight).lh(BODY_LH)))
             .color(ink)
     };
+    let line = roles::READ.style().line_height;
+    let icon =
+        |icon, ink| super::icons::draw(icon, 16.0, ink).mt(((line - BODY_LH) / 2.0).max(0.0));
     let mark = match (number, kind) {
         (Some(n), _) => glyph(&format!("{n}."), p.ok, 600.0),
-        (None, "decided") => super::icons::draw(&super::icons::FLAG, 16.0, p.ok),
-        (None, "concern") => super::icons::draw(&super::icons::WARNING, 16.0, p.warn),
-        (None, "open") => super::icons::draw(&super::icons::HELP, 16.0, p.open),
+        (None, "decided") => icon(&super::icons::FLAG, p.ok),
+        (None, "concern") => icon(&super::icons::WARNING, p.warn),
+        (None, "open") => icon(&super::icons::HELP, p.open),
         (None, "response") => el()
             .size(6.0, 6.0)
             .radius(3.0)
             .border(1.3, p.faint)
-            .mt(11.0),
-        _ => el().size(5.0, 5.0).radius(2.5).fill(p.mark).mt(11.0),
+            .mt(line / 2.0),
+        _ => el().size(5.0, 5.0).radius(2.5).fill(p.mark).mt(line / 2.0),
     };
     col().w(22.0).items_center().child(mark)
 }
@@ -573,7 +579,7 @@ pub fn point_row(pt: &Point, key: String, number: Option<usize>, from: bool, p: 
         spans.push(
             Span::new(start, content.len())
                 .weight(400.0)
-                .size(roles::META.size)
+                .size(roles::META.style().size)
                 .color(p.faint),
         );
     }
@@ -585,7 +591,13 @@ pub fn point_row(pt: &Point, key: String, number: Option<usize>, from: bool, p: 
         .min_w(0.0)
         .child(
             text(content)
-                .font(TextStyle::new(BODY, weight).lh(BODY_LH))
+                .font(
+                    roles::Role {
+                        weight,
+                        ..roles::READ
+                    }
+                    .style(),
+                )
                 .color(ink)
                 .wrap()
                 .spans(spans)
@@ -788,7 +800,6 @@ pub fn toast(
     p: Palette,
     on_toast: Palette,
 ) -> El {
-    const STYLE: rune::TextStyle = rune::TextStyle::new(12.5, 500.0).lh(18.0);
     const MAX_TEXT: f32 = 420.0;
     const GUTTERS: f32 = 24.0;
     const PADDING: f32 = 28.0;
@@ -800,7 +811,8 @@ pub fn toast(
         0.0
     };
     let room = (window_w - GUTTERS - PADDING - MARK_AND_GAP - action_w).clamp(80.0, MAX_TEXT);
-    let message = rune::text::measure_line_metrics(text_, STYLE, Some(room))
+    let style = roles::text_style(TextStyle::new(12.5, 500.0).lh(18.0));
+    let message = rune::text::measure_line_metrics(text_, style, Some(room))
         .into_iter()
         .map(|line| text_[line.range].trim_end())
         .collect::<Vec<_>>()
@@ -822,6 +834,78 @@ pub fn toast(
 #[cfg(test)]
 mod tests {
     use super::recording_time;
+
+    #[test]
+    fn points_and_their_labels_follow_the_text_settings() {
+        use super::{Point, breadcrumb, point_row, roles};
+        use crate::ui::theme;
+        use rune::{Cx, El, Env, Runtime, col, text::TextSystem};
+        use sidenote::core::{
+            AppFont, DEFAULT_LINE_HEIGHT_TENTHS, DEFAULT_TEXT_SIZE_TENTHS, MAX_LINE_HEIGHT_TENTHS,
+            MAX_TEXT_SIZE_TENTHS,
+        };
+
+        const KINDS: [(&str, Option<usize>); 4] = [
+            ("fact", None),
+            ("decided", None),
+            ("open", None),
+            ("decided", Some(1)),
+        ];
+        fn view(_: &(), _: &mut Cx<()>) -> El {
+            let p = theme::palette(false);
+            col()
+                .children(KINDS.iter().enumerate().map(|(i, (kind, number))| {
+                    let point = Point {
+                        kind: (*kind).into(),
+                        text: format!("Point {i}"),
+                        ..Default::default()
+                    };
+                    point_row(&point, format!("row-{i}"), *number, false, p)
+                }))
+                .child(breadcrumb("Notes", "Current page", "crumb", p, |_| {}))
+        }
+        let measure = || {
+            let mut rt = Runtime::with_text(
+                (),
+                view,
+                (480.0, 400.0),
+                Env::default(),
+                TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+            );
+            rt.frame(0.0);
+            let elements = rt.elements();
+            ["Point 0", "Point 1", "Point 2", "Point 3", "Notes", "1."].map(|words| {
+                elements
+                    .iter()
+                    .find(|e| e.text.as_deref() == Some(words))
+                    .expect(words)
+                    .rect
+            })
+        };
+        let before = measure();
+        roles::set_text_prefs(
+            AppFont::Figtree,
+            MAX_TEXT_SIZE_TENTHS,
+            MAX_LINE_HEIGHT_TENTHS,
+        );
+        let larger = measure();
+        roles::set_text_prefs(
+            AppFont::Inter,
+            DEFAULT_TEXT_SIZE_TENTHS,
+            DEFAULT_LINE_HEIGHT_TENTHS,
+        );
+        let inter = measure();
+        for i in 0..before.len() {
+            assert!(larger[i][2] > before[i][2], "text {i} keeps its size");
+            assert!(
+                larger[i][3] > before[i][3],
+                "text {i} keeps its line height"
+            );
+            if i < 5 {
+                assert_ne!(inter[i][2], before[i][2], "text {i} keeps its font");
+            }
+        }
+    }
 
     #[test]
     fn disabled_buttons_reject_pointer_and_keyboard_even_with_a_handler() {
