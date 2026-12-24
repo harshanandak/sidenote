@@ -831,7 +831,7 @@ impl State {
     }
 
     pub(in crate::ui) fn meeting_pictures(&self, meeting_id: &str) -> Vec<&Capture> {
-        if self.annotations.note_pictures_error.is_some() {
+        if !self.config.features.annotations || self.annotations.note_pictures_error.is_some() {
             return Vec::new();
         }
         let note_id = sidenote::core::note_catalog::meeting_id(meeting_id);
@@ -5010,6 +5010,27 @@ mod tests {
         assert_eq!(s.annotations.status, "Could not read note picture links.");
         assert!(s.note_pictures_status().is_some());
         assert!(store_path.exists());
+    }
+
+    #[test]
+    fn turning_pictures_off_hides_the_meeting_steps_tab() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = meeting_with_captures(root.path(), 1);
+        s.meeting_tab = super::super::meeting::Tab::Steps;
+        let mut rt = rune::Runtime::with_text(
+            s,
+            super::super::view,
+            (1280.0, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        for shown in [true, false, true] {
+            rt.update(|s, _| s.config.features.annotations = shown);
+            rt.settle_all();
+            rt.frame(0.0);
+            assert_eq!(rt.presented("meeting-steps").is_some(), shown);
+            assert_eq!(rt.presented("meeting-steps-view").is_some(), shown);
+        }
     }
 
     #[test]
