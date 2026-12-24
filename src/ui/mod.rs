@@ -3855,7 +3855,9 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if e.is_command('k') {
-        s.toggle_finder();
+        if !s.delete_ui.asking() {
+            s.toggle_finder();
+        }
         return true;
     }
     // Ctrl+J tucks the Ask dock away and brings it back. Nothing else uses Ctrl+J:
@@ -3886,7 +3888,7 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if !typing && slash {
         if s.on_hex() {
             s.focus_search();
-        } else {
+        } else if !s.delete_ui.asking() {
             s.open_finder();
         }
         return true;
