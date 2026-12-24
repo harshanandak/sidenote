@@ -19,29 +19,21 @@ pub fn updater_child() -> io::Result<Option<u32>> {
 }
 pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
     fs::rename(from, to)?;
-    let sync = |dir: &Path| fs::File::open(dir)?.sync_all();
-    let result = to
-        .parent()
-        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))
-        .and_then(|dir| {
-            #[cfg(all(test, target_os = "linux"))]
-            {
-                crate::core::store_io::REPLACE_PARENT_SYNC
-                    .take()
-                    .map_or_else(|| sync(dir), |hook| hook(dir))
-            }
-            #[cfg(not(all(test, target_os = "linux")))]
-            {
-                sync(dir)
-            }
-        });
-    result.map_err(crate::core::store_io::written_not_durable)
+    sync_parent(to).map_err(crate::core::store_io::written_not_durable)
 }
-/// Moves `from` to `to` without replacing it; the one folder sync covers both names.
+/// Moves `from` to `to` in the same folder without replacing it; one folder sync covers both names.
 pub fn publish_file(from: &Path, to: &Path) -> io::Result<()> {
     fs::hard_link(from, to)?;
     let _ = fs::remove_file(from);
-    fs::File::open(to.parent().ok_or(io::ErrorKind::InvalidInput)?)?.sync_all()
+    sync_parent(to)
+}
+fn sync_parent(path: &Path) -> io::Result<()> {
+    let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    #[cfg(all(test, target_os = "linux"))]
+    if let Some(hook) = crate::core::store_io::REPLACE_PARENT_SYNC.take() {
+        return hook(dir);
+    }
+    fs::File::open(dir)?.sync_all()
 }
 pub struct Instance {
     _lock: fs::File,
@@ -160,7 +152,13 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (from, to) = (root.path().join(".staged.tmp"), root.path().join("saved"));
         std::fs::write(&from, b"first").unwrap();
+        let staged = from.clone();
+        crate::core::store_io::REPLACE_PARENT_SYNC.set(Some(Box::new(move |_| {
+            assert!(!staged.exists());
+            Ok(())
+        })));
         super::publish_file(&from, &to).unwrap();
+        assert!(crate::core::store_io::REPLACE_PARENT_SYNC.take().is_none());
         assert!(!from.exists());
         assert_eq!(std::fs::read(&to).unwrap(), b"first");
 
