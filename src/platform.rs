@@ -7,6 +7,9 @@ pub use windows::*;
 mod unix;
 #[cfg(not(windows))]
 pub use unix::*;
+#[cfg(all(windows, feature = "desktop"))]
+#[path = "platform/windows/meeting_shortcut.rs"]
+pub mod meeting_shortcut;
 mod user_runner;
 pub use user_runner::UserRunner;
 #[cfg(target_os = "linux")]

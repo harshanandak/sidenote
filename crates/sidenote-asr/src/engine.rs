@@ -251,6 +251,29 @@ fn primary_subtag(tag: &str) -> String {
     trimmed[..end].to_ascii_lowercase()
 }
 
+/// Allowed primary subtags for one run: `None` when a forced language is set or no requested
+/// code is supported by the loaded model.
+fn allowed_languages_for(
+    model_languages: &[String],
+    forced: Option<&str>,
+    requested: &[String],
+) -> Option<Vec<String>> {
+    if forced.is_some() {
+        return None;
+    }
+    let mut kept = Vec::new();
+    for tag in requested {
+        let primary = primary_subtag(tag);
+        if primary.is_empty() || primary == "auto" {
+            continue;
+        }
+        if supports_language(model_languages, &primary) && !kept.contains(&primary) {
+            kept.push(primary);
+        }
+    }
+    (!kept.is_empty()).then_some(kept)
+}
+
 /// How a session feeds its model the vocabulary handed to `Load`.
 #[derive(Clone, Copy)]
 enum VocabularySlot {
@@ -1112,12 +1135,15 @@ impl AsrEngine {
         &mut self,
         samples: &[f32],
         language: Option<&str>,
+        allowed_languages: &[String],
         vad: Option<&mut SpeechDetector>,
     ) -> Result<ChunkedTranscript, TranscribeFailure> {
         let hint = self.language_hint(language)?;
+        let allowed = allowed_languages_for(&self.languages, hint.as_deref(), allowed_languages);
         let options = RunOptions {
             timestamps: self.finest_timestamps,
             language: hint,
+            allowed_languages: allowed,
             ..self.base_options.clone()
         };
         let cancel = transcribe_cpp::CancelToken::new();
@@ -1737,5 +1763,32 @@ mod tests {
         assert!(supports_language(&["en".into(), "hi".into()], "hi"));
         assert!(supports_language(&["*".into()], "hi"));
         assert!(!supports_language(&["en".into()], "hi"));
+    }
+
+    #[test]
+    fn allowed_languages_filter_to_supported_and_yield_to_forced() {
+        let model = vec!["en".into(), "hi".into(), "te".into()];
+        let requested = vec![
+            "EN-us".into(),
+            "fr".into(),
+            "hi_IN".into(),
+            "en".into(),
+            "auto".into(),
+            "".into(),
+        ];
+        assert_eq!(
+            allowed_languages_for(&model, None, &requested),
+            Some(vec!["en".into(), "hi".into()])
+        );
+        assert_eq!(
+            allowed_languages_for(&model, None, &["fr".into(), "de".into()]),
+            None
+        );
+        assert_eq!(allowed_languages_for(&model, Some("te"), &requested), None);
+        assert_eq!(allowed_languages_for(&model, None, &[]), None);
+        assert_eq!(
+            allowed_languages_for(&[], None, &["en-GB".into(), "te".into()]),
+            Some(vec!["en".into(), "te".into()])
+        );
     }
 }

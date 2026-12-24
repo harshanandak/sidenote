@@ -912,3 +912,310 @@ fn retranscribe_aborts_on_future_speaker_labels_schema_without_clearing_file() {
     assert_eq!(text(folder.join(speaker_labels::FILE)), corrupt);
     assert_eq!(text(folder.join(READABLE)), OLD_READABLE);
 }
+
+type Spoken = (u64, u64, &'static str, Option<usize>);
+
+/// Three remote turns and one of the user's: two voices, then a turn no voice was found for.
+const SPOKEN: [Spoken; 4] = [
+    (0, 900, "Hello", Some(0)),
+    (2_000, 2_900, "World", Some(1)),
+    (3_500, 4_000, "mine", None),
+    (5_000, 5_900, "Bye", None),
+];
+/// The first voice also says what the second one did, so "s1" starts where it did before.
+const OTHER_VOICES: [Spoken; 3] = [
+    (0, 900, "new one", Some(0)),
+    (2_000, 2_900, "new two", Some(0)),
+    (8_000, 8_900, "new three", Some(1)),
+];
+const NO_VOICES: [Spoken; 2] = [(0, 900, "new one", None), (8_000, 8_900, "new two", None)];
+const GIVEN: [&str; 3] = ["Priya", "Ravi", "Asha"];
+
+fn made(spoken: &[Spoken]) -> NumberedTranscript {
+    let entries = spoken.iter().map(|(start_ms, end_ms, text, _)| {
+        let source = if *text == "mine" {
+            sidenote_recorder::Source::Microphone
+        } else {
+            sidenote_recorder::Source::System
+        };
+        TranscriptEntry {
+            source,
+            start_ms: *start_ms,
+            end_ms: *end_ms,
+            text: (*text).into(),
+        }
+    });
+    let voices: Vec<_> = spoken.iter().map(|spoken| spoken.3).collect();
+    sidenote_recorder::folder::number_transcript(entries, &voices)
+}
+
+fn lines_of(made: &NumberedTranscript) -> String {
+    let line = |row| serde_json::to_string(row).unwrap() + "\n";
+    made.rows.iter().map(line).collect()
+}
+
+fn manifest_of(folder: &Path) -> Value {
+    serde_json::from_str(&text(folder.join("manifest.json"))).unwrap()
+}
+
+/// [`SPOKEN`] as the recorder saves it, with a name on every remote voice.
+fn numbered(f: &Fixture) -> Meeting {
+    let folder = f.plain().folder;
+    let saved = made(&SPOKEN);
+    let manifest = serde_json::json!({"status": "complete", "duration_ms": 20_000,
+        "app": "Synthetic", "speakers": saved.speakers});
+    fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
+    let live = lines_of(&saved);
+    let readable = notes::render_joined_transcript(&live);
+    let labels = serde_json::json!({
+        "schema": 2,
+        "names": {"s1": "Priya", "Speaker 2": "Ravi", "Them": "Asha"},
+        "lines": {},
+        "words_fingerprint": speaker_labels::Words::of(&readable).hex(),
+        "diarization_fingerprint": speaker_labels::Diarization::of(&readable).hex(),
+        "people": {"s1": "person-priya"},
+    });
+    fs::write(folder.join(LIVE), live).unwrap();
+    fs::write(folder.join(READABLE), readable).unwrap();
+    fs::write(folder.join(speaker_labels::FILE), labels.to_string()).unwrap();
+    let meeting = Meeting::load(&folder).unwrap();
+    assert_eq!(who(&folder), ["Priya", "Ravi", "You", "Asha"]);
+    meeting
+}
+
+fn who(folder: &Path) -> Vec<String> {
+    let meeting = Meeting::load(folder).unwrap();
+    meeting.lines.iter().map(|line| line.who.clone()).collect()
+}
+
+/// As a run whose speaker pass answered `spoken` would.
+fn rerun_as(f: &Fixture, meeting: &Meeting, spoken: &[Spoken]) -> Result<(), Failure> {
+    let recordings = f.recordings();
+    let target = Target::open(f.root.path(), &recordings, meeting)?;
+    let current = target.read().unwrap();
+    let parts = vec![remade(&target, &current.parts[0], made(spoken)).unwrap()];
+    let next = Saved {
+        labels: next_labels(&target, &current, &parts)?,
+        parts,
+        ..Saved::default()
+    };
+    target.replace(&current, &next, SAVE_FAILED)
+}
+
+/// Everything a swap changes for the reader.
+fn shown_files(folder: &Path) -> (Value, [Option<String>; 3]) {
+    let files = [LIVE, READABLE, speaker_labels::FILE];
+    let files = files.map(|name| read_text(&folder.join(name)).unwrap());
+    (manifest_of(folder), files)
+}
+
+#[test]
+fn a_transcript_without_voice_numbers_removes_their_table_until_a_restore() {
+    let f = Fixture::new();
+    let meeting = numbered(&f);
+    let folder = &meeting.folder;
+    let old = shown_files(folder);
+    assert_eq!(f.run(&meeting, "naye shabd"), Ok(true));
+    let new = shown_files(folder);
+    assert_eq!(
+        new.0,
+        serde_json::json!({"status": "complete", "duration_ms": 20_000, "app": "Synthetic"})
+    );
+    assert!(!text(folder.join(LIVE)).contains("speaker"));
+    assert_eq!(new.1[2], None);
+    assert!(who(folder).iter().all(|who| who == "Them"));
+    for _ in 0..2 {
+        f.restore(&meeting).unwrap();
+        assert_eq!(shown_files(folder), old);
+        assert_eq!(who(folder), ["Priya", "Ravi", "You", "Asha"]);
+        f.restore(&meeting).unwrap();
+        assert_eq!(shown_files(folder), new);
+    }
+}
+
+#[test]
+fn a_name_stays_only_on_a_voice_that_kept_all_its_lines() {
+    let f = Fixture::new();
+    let meeting = numbered(&f);
+    let folder = &meeting.folder;
+    let old = shown_files(folder);
+    let mut reworded = SPOKEN;
+    reworded[0].2 = "Namaste";
+    reworded[1].2 = "Duniya";
+    rerun_as(&f, &meeting, &reworded).unwrap();
+    assert_eq!(who(folder), ["Priya", "Ravi", "You", "Asha"]);
+    let person = || speaker_labels::person_id(folder, None, Some("s1"), "Speaker 1");
+    assert_eq!(person().as_deref(), Some("person-priya"));
+    f.restore(&meeting).unwrap();
+    assert_eq!(shown_files(folder), old);
+
+    rerun_as(&f, &meeting, &OTHER_VOICES).unwrap();
+    assert_eq!(who(folder), ["Speaker 1", "Speaker 2"]);
+    assert_eq!(person(), None);
+    f.restore(&meeting).unwrap();
+    assert_eq!(shown_files(folder), old);
+    assert_eq!(person().as_deref(), Some("person-priya"));
+}
+
+#[test]
+fn restoring_a_transcript_from_before_the_numbers_removes_their_table() {
+    let f = Fixture::new();
+    let meeting = f.plain();
+    let folder = &meeting.folder;
+    let labels = r#"{"schema":1,"names":{"Them":"Asha"}}"#;
+    fs::write(folder.join(speaker_labels::FILE), labels).unwrap();
+    let old = shown_files(folder);
+    rerun_as(&f, &meeting, &SPOKEN).unwrap();
+    assert_eq!(who(folder), ["Speaker 1", "Speaker 2", "You", "Them"]);
+    f.restore(&meeting).unwrap();
+    assert_eq!(shown_files(folder), old);
+}
+
+/// An older Sidenote kept the table in the manifest and did not say so in its copy.
+#[test]
+fn a_copy_from_an_older_sidenote_leaves_the_table_alone() {
+    let f = Fixture::new();
+    let meeting = numbered(&f);
+    let folder = &meeting.folder;
+    let old = shown_files(folder);
+    rerun_as(&f, &meeting, &NO_VOICES).unwrap();
+    let mut copy: Value = serde_json::from_str(&text(folder.join(PREVIOUS))).unwrap();
+    let part = copy["parts"][0].as_object_mut().unwrap();
+    assert!(part.remove("speakers").is_some());
+    fs::write(folder.join(PREVIOUS), copy.to_string()).unwrap();
+    fs::write(folder.join("manifest.json"), old.0.to_string()).unwrap();
+    f.restore(&meeting).unwrap();
+    assert_eq!(shown_files(folder), old);
+    assert_eq!(who(folder), ["Priya", "Ravi", "You", "Asha"]);
+}
+
+#[test]
+fn a_table_from_somewhere_else_is_never_changed() {
+    for from in ["call_app", "calendar", "user"] {
+        let f = Fixture::new();
+        let meeting = f.plain();
+        let folder = &meeting.folder;
+        let manifest = serde_json::json!({"status": "complete", "duration_ms": 20_000,
+        "speakers": [
+            {"id": "s1", "name": "Mira", "from": from},
+            {"id": "s2", "name": "Speaker 2", "from": "diarization"},
+        ]})
+        .to_string();
+        fs::write(folder.join("manifest.json"), &manifest).unwrap();
+        let live = lines_of(&made(&SPOKEN));
+        fs::write(folder.join(LIVE), &live).unwrap();
+        rerun_as(&f, &meeting, &OTHER_VOICES).unwrap();
+        assert!(!text(folder.join(LIVE)).contains("speaker"), "{from}");
+        assert_eq!(text(folder.join("manifest.json")), manifest);
+        f.restore(&meeting).unwrap();
+        assert_eq!(text(folder.join(LIVE)), live);
+        assert_eq!(text(folder.join("manifest.json")), manifest);
+    }
+}
+
+#[test]
+fn a_meeting_without_voice_numbers_keeps_its_manifest_and_kind_of_copy() {
+    let f = Fixture::new();
+    let meeting = f.plain();
+    let folder = &meeting.folder;
+    let manifest = "{ \"status\":\"complete\",\n\"duration_ms\":20000 }";
+    fs::write(folder.join("manifest.json"), manifest).unwrap();
+    let labels = r#"{"schema":1,"names":{"Them":"Asha"}}"#;
+    fs::write(folder.join(speaker_labels::FILE), labels).unwrap();
+    let unchanged = || {
+        assert_eq!(text(folder.join("manifest.json")), manifest);
+        assert!(!text(folder.join(PREVIOUS)).contains("speakers"));
+        assert!(who(folder).iter().all(|who| who == "Asha"));
+    };
+    assert_eq!(f.run(&meeting, "naye shabd"), Ok(true));
+    unchanged();
+    f.restore(&meeting).unwrap();
+    unchanged();
+    assert_eq!(text(folder.join(LIVE)), OLD);
+    assert_eq!(text(folder.join(READABLE)), OLD_READABLE);
+    assert_eq!(text(folder.join(speaker_labels::FILE)), labels);
+}
+
+/// Runs `change` again and again, stopped one write later each time, until it finishes.
+fn stop_at_every_write(
+    start: impl Fn(&Fixture) -> Meeting,
+    change: impl Fn(&Fixture, &Meeting) -> Result<(), Failure>,
+) {
+    for writes in 0.. {
+        let f = Fixture::new();
+        let meeting = start(&f);
+        let folder = &meeting.folder;
+        let old = shown_files(folder);
+        TEST_WRITES.set(writes);
+        let result = change(&f, &meeting);
+        TEST_WRITES.set(usize::MAX);
+        if result.is_ok() {
+            assert!(writes > 8, "only {writes} writes");
+            assert_ne!(shown_files(folder), old);
+            assert!(!swap_pending(folder));
+            return;
+        }
+        for line in Meeting::load(folder).unwrap().lines.iter() {
+            assert!(
+                !line.text.starts_with("new") || !GIVEN.contains(&line.who.as_str()),
+                "stopped at write {writes}: {} said {}",
+                line.who,
+                line.text
+            );
+        }
+        if swap_pending(folder) {
+            f.restore(&meeting).unwrap();
+        }
+        assert!(!swap_pending(folder));
+        assert_eq!(shown_files(folder), old, "stopped at write {writes}");
+    }
+}
+
+#[test]
+fn a_stop_at_any_write_leaves_one_complete_version() {
+    for spoken in [&OTHER_VOICES[..], &NO_VOICES[..]] {
+        stop_at_every_write(numbered, |f, meeting| rerun_as(f, meeting, spoken));
+        let replaced = |f: &Fixture| {
+            let meeting = numbered(f);
+            rerun_as(f, &meeting, spoken).unwrap();
+            meeting
+        };
+        stop_at_every_write(replaced, |f, meeting| f.restore(meeting));
+    }
+}
+
+#[test]
+fn a_part_with_voice_numbers_loses_and_regains_its_own_table() {
+    let f = Fixture::new();
+    let parts = [f.part("100-1"), f.part("200-2")];
+    let saved = made(&SPOKEN);
+    let manifest = serde_json::json!({"status": "complete", "duration_ms": 20_000,
+        "speakers": saved.speakers});
+    fs::write(parts[1].join("manifest.json"), manifest.to_string()).unwrap();
+    fs::write(parts[1].join(LIVE), lines_of(&saved)).unwrap();
+    let mut session = meeting_parts::Meeting {
+        id: "100-1".into(),
+        parts: ["100-1", "200-2"]
+            .map(|id| Part {
+                id: id.into(),
+                started_ms: 100,
+                duration_ms: 20_000,
+            })
+            .into(),
+        phase: Phase::Ended,
+        ..Default::default()
+    };
+    session.save(f.root.path()).unwrap();
+    let view = session
+        .prepare_notes(f.root.path(), &f.recordings())
+        .unwrap();
+    fs::write(view.join("english-summary.json"), "{}").unwrap();
+    let meeting = Meeting::load(&view).unwrap();
+    let first = text(parts[0].join("manifest.json"));
+    assert_eq!(f.run(&meeting, "naye shabd"), Ok(true));
+    assert!(manifest_of(&parts[1]).get("speakers").is_none());
+    f.restore(&meeting).unwrap();
+    assert_eq!(manifest_of(&parts[1]), manifest);
+    assert_eq!(text(parts[1].join(LIVE)), lines_of(&saved));
+    assert_eq!(text(parts[0].join("manifest.json")), first);
+}

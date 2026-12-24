@@ -164,6 +164,7 @@ pub struct WorkerTranscriber {
     model: PathBuf,
     kind: ModelKind,
     vocabulary: Vec<String>,
+    allowed_languages: Vec<String>,
     gpu: bool,
     child: Option<Child>,
     writer: Option<Sender<WriterJob>>,
@@ -210,6 +211,7 @@ impl WorkerTranscriber {
             model,
             kind,
             vocabulary,
+            allowed_languages: Vec::new(),
             gpu: true,
             child: None,
             writer: None,
@@ -222,6 +224,12 @@ impl WorkerTranscriber {
         };
         worker.start_worker()?;
         Ok(worker)
+    }
+
+    /// Restricts automatic language detection to these BCP 47 tags; empty leaves it unrestricted.
+    pub fn with_allowed_languages(mut self, allowed_languages: Vec<String>) -> Self {
+        self.allowed_languages = allowed_languages;
+        self
     }
 
     /// Compute backends the worker reported at handshake, such as `"vulkan"` and `"cpu"`.
@@ -303,6 +311,7 @@ impl WorkerTranscriber {
                 sample_rate: chunk.sample_rate,
                 samples: count,
                 language: hint.forced.clone(),
+                allowed_languages: self.allowed_languages.clone(),
             },
             chunk.samples,
             deadline,
@@ -736,6 +745,7 @@ mod tests {
             model: PathBuf::from("model.gguf"),
             kind,
             vocabulary: Vec::new(),
+            allowed_languages: Vec::new(),
             gpu: true,
             child: None,
             writer: None,
@@ -943,5 +953,13 @@ mod tests {
         worker.next_id = u64::MAX;
         assert_eq!(worker.take_id(), u64::MAX);
         assert_eq!(worker.take_id(), 1);
+    }
+
+    #[test]
+    fn allowed_languages_default_empty_and_can_be_set() {
+        assert!(test_worker(ModelKind::Whisper).allowed_languages.is_empty());
+        let worker =
+            test_worker(ModelKind::Whisper).with_allowed_languages(vec!["en".into(), "hi".into()]);
+        assert_eq!(worker.allowed_languages, vec!["en", "hi"]);
     }
 }
