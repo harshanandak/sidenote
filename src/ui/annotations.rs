@@ -352,6 +352,7 @@ pub struct Annotations {
     note_pictures_seq: u64,
     note_pictures_applied: u64,
     captures_scanned_clean: bool,
+    hex_folders_known: bool,
 }
 impl Annotations {
     pub(super) fn with_view(mut self, view: usize) -> Self {
@@ -1018,7 +1019,7 @@ impl State {
                 title: capture.title(),
                 step,
             }
-        } else if self.annotations.captures_scanned_clean {
+        } else if self.annotations.captures_scanned_clean && self.annotations.hex_folders_known {
             PictureLinkState::Missing
         } else {
             PictureLinkState::Unknown
@@ -1126,10 +1127,12 @@ impl State {
 
     /// Hex lists only recent captures, so a folder missing from its reply stays known.
     fn learn_capture_roots(&mut self, reported: Vec<PathBuf>) {
+        self.annotations.hex_folders_known = true;
         let known = &self.annotations.capture_roots;
         let roots = annotations::merge_roots(known.clone(), reported);
         if let Some(roots) = super::refresh::capture_roots_change(known, roots) {
             self.annotations.capture_roots = roots.clone();
+            self.annotations.captures_scanned_clean = false;
             if let Some(handle) = &self.scan_tx {
                 handle.update_capture_roots(roots);
             }
@@ -5413,7 +5416,7 @@ mod tests {
                 errors: Vec::new(),
                 ..Scan::default()
             },
-            roots: None,
+            roots: Some(Vec::new()),
             shortcut: None,
             disabled: false,
             can_record: true,
