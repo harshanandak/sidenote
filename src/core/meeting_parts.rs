@@ -680,7 +680,7 @@ impl Meeting {
                     || next.parts.last().map(|part| &part.id)
                         != saved.parts.last().map(|part| &part.id)
                 {
-                    // The same attempt keeps an id or pid saved since it was read.
+                    // The same attempt keeps an id confirmed since it was saved.
                     if next.pending_start_ms != saved.pending_start_ms
                         || next.pending_start_id.is_none()
                     {
