@@ -1054,3 +1054,186 @@ fn unified_ask_menu_keyboard_ticks_and_window_bounds() {
         }
     }
 }
+
+#[test]
+fn slash_enter_sends_unmatched_text() {
+    if isolated_process::run(
+        "SIDENOTE_ASK_SLASH_UNMATCHED_TEST",
+        "ui::ask::dock_tests::slash_enter_sends_unmatched_text",
+        |_| {},
+    ) {
+        return;
+    }
+    let mut rt = home((900.0, 600.0));
+    focus_question(&mut rt);
+    for ch in "/zzzz".chars() {
+        press(&mut rt, Key::Text(ch.to_string()));
+    }
+    assert!(rt.find("ask-slash-empty").is_some());
+    rt.poll = None;
+    rt.key(Key::Enter.into());
+    rt.frame(0.0);
+    assert_eq!(
+        rt.state.saved.messages.last().map(|m| m.text.as_str()),
+        Some("/zzzz")
+    );
+    assert!(rt.find("ask-slash-menu").is_none());
+    assert!(!matches!(
+        rt.state.hex.section,
+        crate::ui::hex::Section::PromptLibrary
+    ));
+    rt.state.stop_ask();
+    isolated_process::acknowledge_pass();
+}
+
+#[test]
+fn slash_pick_keeps_text_while_an_answer_is_running() {
+    let mut rt = home((900.0, 600.0));
+    rt.update(|s, _| {
+        let id = s.ask_key();
+        s.asks
+            .insert(id, crate::ui::AskRun::stand_in("Codex", &[], 0));
+    });
+    settle(&mut rt);
+    focus_question(&mut rt);
+    press(&mut rt, Key::Text("/".into()));
+    let before = rt.state.saved.messages.len();
+    press(&mut rt, Key::Enter);
+    assert_eq!(rt.state.question.text, "/");
+    assert_eq!(rt.state.saved.messages.len(), before);
+    assert!(rt.state.question.focused);
+    assert!(element(&rt, "ask-slash-0").item_selected);
+    click(&mut rt, "ask-slash-0");
+    assert_eq!(rt.state.question.text, "/");
+    assert_eq!(rt.state.saved.messages.len(), before);
+    assert!(rt.state.question.focused);
+}
+
+#[test]
+fn slash_filter_selects_the_first_match() {
+    let mut rt = home((900.0, 600.0));
+    focus_question(&mut rt);
+    press(&mut rt, Key::Text("/".into()));
+    press(&mut rt, Key::Down);
+    press(&mut rt, Key::Down);
+    assert!(element(&rt, "ask-slash-2").item_selected);
+    for ch in "plate".chars() {
+        press(&mut rt, Key::Text(ch.to_string()));
+    }
+    assert!(rt.find("ask-slash-1").is_none());
+    assert!(element(&rt, "ask-slash-0").item_selected);
+    assert!(!element(&rt, "ask-slash-library").item_selected);
+}
+
+#[test]
+fn slash_selection_scrolls_with_arrows_and_filter() {
+    let mut rt = home((900.0, 240.0));
+    focus_question(&mut rt);
+    press(&mut rt, Key::Text("/".into()));
+    let count = super::slash_matches(&rt.state).len();
+    let visible = |rt: &Runtime<State>, key: &str| {
+        let area = element(rt, "ask-slash-scroll-area").rect;
+        let row = element(rt, key);
+        assert!(row.item_selected);
+        assert!(row.rect[1] >= area[1] - 0.5);
+        assert!(row.rect[1] + row.rect[3] <= area[1] + area[3] + 0.5);
+    };
+    let initial = element(&rt, "ask-slash-0").rect[1];
+    for _ in 0..count {
+        press(&mut rt, Key::Down);
+    }
+    visible(&rt, "ask-slash-library");
+    assert!(element(&rt, "ask-slash-0").rect[1] < initial - 1.0);
+    for _ in 0..count {
+        press(&mut rt, Key::Up);
+    }
+    visible(&rt, "ask-slash-0");
+    for _ in 0..count {
+        press(&mut rt, Key::Down);
+    }
+    press(&mut rt, Key::Text("w".into()));
+    visible(&rt, "ask-slash-0");
+}
+
+#[test]
+fn slash_menu_first_vs_later_filter_escape_backspace_enter_and_no_match() {
+    if isolated_process::run(
+        "SIDENOTE_ASK_SLASH_SUBMIT_TEST",
+        "ui::ask::dock_tests::slash_menu_first_vs_later_filter_escape_backspace_enter_and_no_match",
+        |_| {},
+    ) {
+        return;
+    }
+    for (w, h) in [(390.0, 844.0), (1280.0, 900.0)] {
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let mut rt = home((w, h));
+            rt.update(|s, _| s.theme_mode = mode);
+            settle(&mut rt);
+            focus_question(&mut rt);
+
+            press(&mut rt, Key::Text("h".into()));
+            press(&mut rt, Key::Text("/".into()));
+            assert!(
+                rt.find("ask-slash-menu").is_none(),
+                "slash later in text must not open menu"
+            );
+            press(&mut rt, Key::Backspace);
+            press(&mut rt, Key::Backspace);
+
+            press(&mut rt, Key::Text("/".into()));
+            let menu = element(&rt, "ask-slash-menu");
+            assert_eq!(menu.role, "listbox");
+            assert_eq!(menu.rect[2], 280.0);
+            assert!(
+                menu.rect[0] >= 0.0
+                    && menu.rect[1] >= 0.0
+                    && menu.rect[0] + menu.rect[2] <= w + 0.5
+                    && menu.rect[1] + menu.rect[3] <= h + 0.5,
+                "{w}x{h} {mode:?}: slash menu out of bounds {:?}",
+                menu.rect
+            );
+            assert!(rt.find("ask-slash-library").is_some());
+            assert!(rt.state.question.focused, "focus must stay in ask-input");
+            assert!(element(&rt, "ask-slash-0").item_selected);
+
+            press(&mut rt, Key::Down);
+            assert!(element(&rt, "ask-slash-1").item_selected);
+            press(&mut rt, Key::Up);
+            assert!(element(&rt, "ask-slash-0").item_selected);
+
+            press(&mut rt, Key::Escape);
+            assert!(rt.find("ask-slash-menu").is_none());
+            assert_eq!(rt.state.question.text, "/");
+            assert!(rt.state.question.focused);
+
+            press(&mut rt, Key::Backspace);
+            assert_eq!(rt.state.question.text, "");
+            press(&mut rt, Key::Text("/".into()));
+            assert!(rt.find("ask-slash-menu").is_some());
+
+            for ch in "zzzzzz".chars() {
+                press(&mut rt, Key::Text(ch.to_string()));
+            }
+            assert!(rt.find("ask-slash-empty").is_some());
+            assert!(rt.find("ask-slash-0").is_none());
+
+            for _ in 0..6 {
+                press(&mut rt, Key::Backspace);
+            }
+            assert!(rt.find("ask-slash-0").is_some());
+            let first_label = element(&rt, "ask-slash-0").label.unwrap();
+            rt.poll = None;
+            rt.key(Key::Enter.into());
+            rt.frame(0.0);
+            assert!(rt.find("ask-slash-menu").is_none());
+            assert_eq!(rt.state.question.text, "");
+            assert_eq!(
+                rt.state.saved.messages.last().map(|m| m.text.as_str()),
+                Some(first_label.as_str())
+            );
+            assert!(rt.state.question.focused);
+            rt.state.stop_ask();
+        }
+    }
+    isolated_process::acknowledge_pass();
+}

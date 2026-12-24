@@ -17,6 +17,8 @@
 
   "crates/sidenote-recorder/src/capture/wasapi.rs": "042d7dc17e74c81f2cc8d338f87a3362b9df36f9e8be3686da873fedbc974579",
 
+  "crates/sidenote-recorder/src/detection/worker.rs": "042d7dc17e74c81f2cc8d338f87a3362b9df36f9e8be3686da873fedbc974579",
+
   "crates/sidenote-recorder/src/folder.rs": "62cd7b4a3f1a898d7ccc50826cefb2a16311893fe78082c3998e789910185b2d",
 
   "crates/sidenote-recorder/src/gguf_header.rs": "e05a7996f0744396a5b98e98aef274ef9c5b2a61e27f3ca0cde453e1647d21df",
@@ -560,6 +562,8 @@
   "src/ui/ai_notes.rs": "69c21a39839c9f3c6cd82af0a88382be371c558505615b7e3bfa8292a64c63b0",
 
   "src/ui/annotations.rs": "3a2db3db34ba5488652d998f7d415d4acf02400c6c7bf41b7ecc3e8ada38a217",
+
+  "src/ui/annotations/move_note.rs": "6b11c25e7d8f7c01fac99659c48a442be9375ec18fb4977c99cc3d0aa8f177f0",
 
   "src/ui/annotations/note_links.rs": "fbd7ab6dbe69cf2934bcc4f128af06b148fd4f710bbc437e927d3ba2a8d76d89",
 

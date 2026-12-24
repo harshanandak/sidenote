@@ -77,7 +77,14 @@ pub fn menu_items(s: &State, m: &Meeting, menu: El, p: Palette) -> El {
     } else {
         "Your instructions"
     };
-    menu.child(
+    let move_row = (super::main_tab(s, m) == super::Tab::Steps)
+        .then(|| {
+            let trigger = format!("more-meeting-{}-button", m.id);
+            crate::ui::annotations::move_note_meeting_row(s, &m.id, &trigger, p)
+        })
+        .flatten();
+    menu.children(move_row)
+    .child(
         widgets::menu_row("Copy transcript", p, None, None, None)
             .disabled(!has_transcript)
             .focusable(has_transcript)
