@@ -1633,7 +1633,7 @@ fn unusable_notice(parts: &[meeting_parts::LeftOut]) -> String {
 #[cfg(test)]
 #[test]
 fn switching_meetings_keeps_the_pending_summary_install_blocker() {
-    crate::test_paths::isolate();
+    let _scoped = crate::test_paths::scoped();
     let mut s = State::new();
     s.live = Some(Live::scene(Phase::Making, None).scene_pending("100-1"));
     let submission = Arc::new(());
@@ -1658,7 +1658,7 @@ fn switching_meetings_keeps_the_pending_summary_install_blocker() {
 
 #[test]
 fn entering_making_restamps_stopped_so_the_summary_is_not_immediately_slow() {
-    crate::test_paths::isolate();
+    let _scoped = crate::test_paths::scoped();
     let root = core::state_dir();
     let hex = core::meetings_dir();
     for id in ["100-1", "101-1"] {
