@@ -304,15 +304,17 @@ jobs:
           inventory verify
       - name: Run real speech-service interruption proof
         # Kept outside `inventory run` so pinned stable/dev argument fingerprints stay unchanged.
-        if: matrix.shard == 'stable-asr'
-        timeout-minutes: 5
+        # Stable builds refuse the server role, so only a dev build can run this.
+        if: matrix.shard == 'dev-asr' && needs.changes.outputs.full_rust != 'false'
+        timeout-minutes: 10
         shell: bash
         run: |
           set -euo pipefail
-          test -f "target/$CARGO_BUILD_TARGET/debug/sidenote-linux-worker" || {
-            echo "Missing target/$CARGO_BUILD_TARGET/debug/sidenote-linux-worker"
-            exit 1
-          }
+          cargo build --locked -p sidenote-sync --bin sidenote-linux-worker
+          # The same package and features as the shard run above, so the test is not rebuilt.
+          proof=$(cargo test --locked --no-run --message-format=json -p sidenote --lib --features dev,asr-runtime |
+            jq -r 'select(.reason == "compiler-artifact" and .profile.test and .target.name == "sidenote") | .executable // empty')
+          test -f "$proof" || { echo "Expected one sidenote library test binary, got: $proof"; exit 1; }
           uid=$(id -u)
           sudo loginctl enable-linger "$USER"
           # Returns only once the user manager is ready; enabling linger does not wait.
@@ -328,7 +330,10 @@ jobs:
           umask 077
           root=$(mktemp -d)
           trap 'rm -rf "$root"' EXIT
-          mkdir -p "$root"/{state,meetings,peers,cache,data,xdg-state}
+          mkdir -p "$root"/{state,meetings,peers,cache,data,xdg-state,bin}
+          # The service looks for its launcher beside its own binary, as in the package.
+          cp "$proof" "$root/bin/sidenote-proof"
+          cp "target/$CARGO_BUILD_TARGET/debug/sidenote-linux-worker" "$root/bin/"
           tar -xjOf target/l1-fixtures/runtime.tar.bz2 \
             sherpa-onnx-v2.0.1-linux-x64-shared-no-tts/lib/libonnxruntime.so > "$root/libonnxruntime.so"
           export SIDENOTE_L4_RUNTIME="$root/libonnxruntime.so"
@@ -338,9 +343,7 @@ jobs:
           unset DISPLAY WAYLAND_DISPLAY XDG_CONFIG_HOME
           test_name=service::speech::proofs::faults::http_stream_disconnect_releases_slots_and_revocation_ends_replay
           log="$root/proof.log"
-          # The same package and feature set as the shard run above, so nothing is rebuilt.
-          cargo test --locked --workspace --lib --features asr-runtime -- \
-            --exact "$test_name" --nocapture --test-threads=1 | tee "$log"
+          "$root/bin/sidenote-proof" --exact "$test_name" --nocapture --test-threads=1 | tee "$log"
           grep -qE '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$log" || {
             echo "Expected exactly 1 passed proof test ($test_name)"
             exit 1
