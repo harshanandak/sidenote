@@ -2,7 +2,7 @@
 //!
 //! The panel and thread use Rune's shared motion tokens and follow the system's reduced motion setting.
 use super::ask_settings::{AskOptionsSection, PickerGroup, local_picker, picker_groups};
-use super::kit::tokens::Space;
+use super::kit::tokens::{Space, corner, row_height};
 use super::{
     AskRun, State, icons,
     meeting::{self, COLUMN},
@@ -152,7 +152,7 @@ fn message_shell(s: &State, i: usize, m: &Message, p: Palette, body: El) -> El {
         .pt(if user { 14.0 } else { 4.0 })
         .pb(if user { 2.0 } else { 14.0 })
         .px(8.0)
-        .radius(8.0)
+        .radius(corner(8.0))
         .fill(if from { p.hit } else { p.card })
         .transition(if user {
             slide(8.0, pair::GLIDE)
@@ -686,13 +686,13 @@ fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
         col()
             .key("ask-thread")
             .w_full()
-            .radius(22.0)
+            .radius(corner(22.0))
             .transition(slide(12.0, pair::GLIDE))
             .child(header),
         p,
     );
     let panel = if s.on_live() {
-        panel.min_h(0.0).shrink().clip_rounded(22.0)
+        panel.min_h(0.0).shrink().clip_rounded(corner(22.0))
     } else {
         panel
     };
@@ -854,7 +854,7 @@ fn answer_error(s: &State, id: &str, error: &str, p: Palette) -> El {
         return frame
             .py(4.0)
             .gap(6.0)
-            .radius(10.0)
+            .radius(corner(10.0))
             .fill(p.warnbg)
             .child(
                 roles::META
@@ -1005,11 +1005,11 @@ fn ask_model_row(name: impl Into<String>, p: Palette, detail: &str) -> El {
         .role("menuitem")
         .label(name)
         .description(detail)
-        .radius(Radius::MENU_ITEM)
+        .radius(corner(Radius::MENU_ITEM))
         .px(Space::X10)
         .py(Space::X5)
         .gap(Space::X9)
-        .min_h(Size::ROW)
+        .min_h(row_height(Size::ROW))
         .min_w(Space::X0)
         .items_center()
         .focusable(true)
@@ -1091,7 +1091,7 @@ fn mount_ask_menu(
         .role("menu")
         .label(label.to_owned())
         .focus_group()
-        .radius(10.0)
+        .radius(corner(10.0))
         .fill(p.raised)
         .child(menu_scroll(k, &format!("{key}-scroll-area"), rows))
         .shadow(8.0, 24.0, p.shadow)
@@ -1477,7 +1477,7 @@ fn input_menu_row(
         .focus_selected(active)
         .h(DOCK_BUTTON)
         .px(Space::X10)
-        .radius(crate::ui::kit::tokens::Radius::MENU_ITEM)
+        .radius(corner(crate::ui::kit::tokens::Radius::MENU_ITEM))
         .fill(if active { p.chip } else { p.raised })
         .hover(p.chip)
         .preserve_focus_on_press(true)
@@ -1500,7 +1500,7 @@ fn input_menu_surface(
         .min_h(Space::X0)
         .role("listbox")
         .label(label)
-        .radius(crate::ui::kit::tokens::Radius::NOTICE)
+        .radius(corner(crate::ui::kit::tokens::Radius::NOTICE))
         .fill(p.raised)
         .child(menu_scroll(k, scroll, rows))
         .shadow(10.0, 28.0, p.shadow)
@@ -1761,7 +1761,7 @@ fn at_menu_row(
         .focus_selected(active)
         .h(DOCK_BUTTON)
         .px(Space::X10)
-        .radius(crate::ui::kit::tokens::Radius::MENU_ITEM)
+        .radius(corner(crate::ui::kit::tokens::Radius::MENU_ITEM))
         .fill(if active { p.chip } else { p.raised })
         .hover(p.chip)
         .preserve_focus_on_press(true)
@@ -2364,7 +2364,7 @@ pub(super) fn picker_model_row(label: &str, p: Palette, chosen: bool) -> El {
         .h(30.0)
         .px(8.0)
         .py(5.0)
-        .radius(6.0)
+        .radius(corner(6.0))
         .focusable(true)
         .no_focus_ring()
         .hover(p.chip)
@@ -3197,7 +3197,7 @@ fn overlay_at(
                 .w_full()
                 .px(14.0)
                 .py(8.0)
-                .radius(10.0)
+                .radius(corner(10.0))
                 .fill(p.card)
                 .border(1.0, p.line),
         );

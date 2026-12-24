@@ -2,7 +2,9 @@ use super::{
     State, dock_scroll_key,
     dock_tests::{element, focus_question, home, settle},
 };
+use crate::ui::{kit::tokens::set_shape_prefs, theme};
 use rune::{Key, Runtime};
+use sidenote::core::{DEFAULT_CORNERS, MAX_CORNERS, MIN_CORNERS, RowHeight};
 
 #[test]
 fn page_scroll_keeps_the_pill_fixed_through_focus_and_typing() {
@@ -80,4 +82,119 @@ fn check_scroll(rt: &mut Runtime<State>, viewport: &'static str) {
     rt.update(|s, _| s.question = rune::TextEdit::new(""));
     settle(rt);
     assert_eq!(bounds(rt), rest);
+}
+
+/// Opens a long Ask thread with invented messages, scrolled part way down.
+fn long_thread() -> Runtime<State> {
+    let mut rt = home((1280.0, 900.0));
+    rt.poll = None;
+    rt.update(|s, _| {
+        s.saved.messages = (0..40)
+            .map(|i| sidenote::core::Message {
+                role: if i % 2 == 0 { "user" } else { "assistant" }.into(),
+                text: format!("Message {i}"),
+                ..Default::default()
+            })
+            .collect();
+    });
+    settle(&mut rt);
+    rt.update(|_, tx| tx.scroll_to_y("thread-scroll", 600.0));
+    settle(&mut rt);
+    assert!(rt.scroll_offset_f64("thread-scroll").unwrap().1 > 0.0);
+    rt
+}
+
+/// The corner radii of the messages drawn inside the thread viewport.
+fn message_radii(rt: &Runtime<State>) -> Vec<f32> {
+    rt.elements()
+        .into_iter()
+        .filter(|e| {
+            e.visible[3] > 0.0
+                && e.radius > 0.0
+                && e.key
+                    .as_deref()
+                    .is_some_and(|key| key.starts_with("all-msg-"))
+        })
+        .map(|e| e.radius)
+        .collect()
+}
+
+#[test]
+fn ask_rows_follow_corners_and_row_height_and_the_pill_stays() {
+    let mut rt = home((1280.0, 900.0));
+    rt.update(|s, _| s.ask_settings.scope_open = true);
+    for (corners, choice, scale, height) in [
+        (MIN_CORNERS, RowHeight::Compact, 0.0, 32.0),
+        (DEFAULT_CORNERS, RowHeight::Normal, 1.0, 36.0),
+        (MAX_CORNERS, RowHeight::Roomy, 2.0, 42.0),
+    ] {
+        rt.update(|s, _| {
+            s.corners = corners;
+            s.row_height = choice;
+        });
+        settle(&mut rt);
+        let line = element(&rt, "ask-options-model");
+        assert_eq!(
+            (line.radius, line.rect[3]),
+            (8.0 * scale, height),
+            "{choice:?}"
+        );
+        let menu = element(&rt, "ask-options-menu");
+        assert_eq!(menu.radius, 10.0 * scale, "{choice:?}");
+        let pill = element(&rt, "ask-pill");
+        assert_eq!((pill.radius, pill.rect[3]), (24.0, 48.0), "{choice:?}");
+    }
+    set_shape_prefs(DEFAULT_CORNERS, RowHeight::Normal);
+}
+
+#[test]
+fn a_scrolled_thread_redraws_when_either_shape_setting_changes() {
+    let mut rt = long_thread();
+    let palette = theme::palette(false);
+    let first = theme::palette_epoch(&palette);
+    let radii = message_radii(&rt);
+    assert!(
+        !radii.is_empty() && radii.iter().all(|r| *r == 8.0),
+        "{radii:?}"
+    );
+
+    rt.update(|s, _| s.corners = MAX_CORNERS);
+    settle(&mut rt);
+    let second = theme::palette_epoch(&palette);
+    assert_ne!(first, second);
+    let radii = message_radii(&rt);
+    assert!(
+        !radii.is_empty() && radii.iter().all(|r| *r == 16.0),
+        "{radii:?}"
+    );
+    assert_eq!(element(&rt, "ask-thread").radius, 44.0);
+
+    rt.update(|s, _| s.row_height = RowHeight::Roomy);
+    settle(&mut rt);
+    assert_ne!(second, theme::palette_epoch(&palette));
+    assert!(!message_radii(&rt).is_empty());
+    assert!(rt.scroll_offset_f64("thread-scroll").unwrap().1 > 0.0);
+    set_shape_prefs(DEFAULT_CORNERS, RowHeight::Normal);
+}
+
+#[test]
+fn the_last_ask_message_scrolls_into_view_at_roomy() {
+    let mut rt = long_thread();
+    rt.update(|s, _| s.row_height = RowHeight::Roomy);
+    settle(&mut rt);
+    let last = rt.state.msg_key(39);
+    rt.update(|_, tx| tx.scroll_into_view(last));
+    settle(&mut rt);
+    let view = element(&rt, "thread-scroll").rect;
+    let line = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.text.as_deref() == Some("Message 39"))
+        .expect("the last message is drawn")
+        .rect;
+    assert!(
+        line[1] >= view[1] - 0.5 && line[1] + line[3] <= view[1] + view[3] + 0.5,
+        "{line:?} in {view:?}"
+    );
+    set_shape_prefs(DEFAULT_CORNERS, RowHeight::Normal);
 }
