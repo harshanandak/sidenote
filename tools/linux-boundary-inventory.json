@@ -677,6 +677,8 @@
 
   "src/ui/models.rs": "23011ae910165577626f000689472ab71a8d87777b1868014d1f079a66d05abb",
 
+  "src/ui/models/voice_model_tests.rs": "fe4f6c8aac0ff8c1d5948626d9993a125bc6cba98b6a479bd49bd0c1eb193406",
+
   "src/ui/notes_status.rs": "3197486a1ee1faf45d31ea788a2c8440e276d6dd99869b3bc3d17bae0f8a07d1",
 
   "src/ui/perf.rs": "d5036a8910a53f2f6250ca647986c893395c5a2ab4732775471cdc3068fe0258",

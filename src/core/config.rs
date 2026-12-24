@@ -391,6 +391,9 @@ pub struct Config {
     /// Agents on this PC may read a meeting while it is being recorded.
     #[serde(default)]
     pub live_transcript_for_agents: bool,
+    /// Tell the other voices apart and number them after a recording ends.
+    #[serde(default)]
+    pub label_speakers: bool,
     #[serde(default)]
     pub pipeline: super::meeting_router::RoutingConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -429,6 +432,7 @@ impl Default for Config {
             team_domains: Vec::new(),
             ask_when_unsure: default_ask_when_unsure(),
             live_transcript_for_agents: false,
+            label_speakers: false,
             pipeline: super::meeting_router::RoutingConfig::default(),
             notes: None,
             baseline: None,
