@@ -120,13 +120,15 @@ fn message_radii(rt: &Runtime<State>) -> Vec<f32> {
 }
 
 #[test]
-fn ask_rows_follow_corners_and_row_height_and_the_pill_stays() {
+fn ask_menu_follows_corners_and_keeps_its_row_height_and_the_pill_stays() {
     let mut rt = home((1280.0, 900.0));
     rt.update(|s, _| s.ask_settings.scope_open = true);
-    for (corners, choice, scale, height) in [
-        (MIN_CORNERS, RowHeight::Compact, 0.0, 32.0),
-        (DEFAULT_CORNERS, RowHeight::Normal, 1.0, 36.0),
-        (MAX_CORNERS, RowHeight::Roomy, 2.0, 42.0),
+    settle(&mut rt);
+    let height = element(&rt, "ask-options-model").rect[3];
+    for (corners, choice, scale) in [
+        (MIN_CORNERS, RowHeight::Compact, 0.0),
+        (DEFAULT_CORNERS, RowHeight::Normal, 1.0),
+        (MAX_CORNERS, RowHeight::Roomy, 2.0),
     ] {
         rt.update(|s, _| {
             s.corners = corners;

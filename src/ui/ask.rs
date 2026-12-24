@@ -2,7 +2,7 @@
 //!
 //! The panel and thread use Rune's shared motion tokens and follow the system's reduced motion setting.
 use super::ask_settings::{AskOptionsSection, PickerGroup, local_picker, picker_groups};
-use super::kit::tokens::{Space, corner, row_height};
+use super::kit::tokens::{Space, corner};
 use super::{
     AskRun, State, icons,
     meeting::{self, COLUMN},
@@ -1009,7 +1009,7 @@ fn ask_model_row(name: impl Into<String>, p: Palette, detail: &str) -> El {
         .px(Space::X10)
         .py(Space::X5)
         .gap(Space::X9)
-        .min_h(row_height(Size::ROW))
+        .min_h(Size::ROW)
         .min_w(Space::X0)
         .items_center()
         .focusable(true)
