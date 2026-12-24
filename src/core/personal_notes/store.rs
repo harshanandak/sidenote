@@ -143,7 +143,7 @@ impl PersonalNotesStore {
         for _ in 0..8 {
             let id = match reserved {
                 Some(id) => id.clone(),
-                None => random_note_id(),
+                None => random_note_id()?,
             };
             let path = self.note_path(&id);
             let deleted = self.notes_dir().join(format!("{}.deleted.json", id.uuid()));
