@@ -140,6 +140,8 @@ fn sample(status: RecordingStatus) -> Face {
         error: None,
         mark: Some(MarkScreen::Start),
         mark_error: None,
+        question: None,
+        alone: false,
     }
 }
 
@@ -494,5 +496,7 @@ mod messages;
 mod more;
 #[path = "bar_tests.rs"]
 mod open_bar;
+#[path = "question_tests.rs"]
+mod questions;
 #[path = "tray_tests.rs"]
 mod tray_menu;

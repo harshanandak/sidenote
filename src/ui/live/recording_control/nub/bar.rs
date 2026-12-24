@@ -1,12 +1,13 @@
-//! How the nub looks: the resting pill, the open bar and the panel beside it.
+//! How the nub looks: the resting pill, the open bar, a question and the panel beside the bar.
 use super::super::{Palette, RecordingStatus, pill, roles, wave_graphic};
 use super::{
-    Act, BAR, HEIGHT, KEY, Nub, drag,
+    Act, BAR, HEIGHT, KEY, Nub, answer, drag,
     menu::{menu, more_button},
     open_note, press,
 };
 use crate::ui::{
     annotations::MarkScreen,
+    call_question::{Choice, Question, question},
     icons,
     kit::tokens::{Radius, Size, Space},
     theme,
@@ -40,7 +41,7 @@ pub(super) fn palette() -> Palette {
     }
 }
 
-/// The one message beside the time, first match wins. Questions about a call will go first.
+/// The one message beside the time, first match wins. A question about a call replaces it.
 fn message(nub: &Nub, p: Palette) -> Option<(&'static str, Color)> {
     let good = nub.said.as_ref().filter(|said| said.good);
     if let (Some(said), None) = (&nub.said, good) {
@@ -82,7 +83,8 @@ fn time(nub: &Nub, p: Palette) -> El {
         .color(ink)
 }
 
-pub(super) fn button(key: &'static str, label: &'static str, glyph: El) -> El {
+pub(super) fn button(key: &'static str, label: impl Into<String>, glyph: El) -> El {
+    let label: String = label.into();
     row()
         .key(key)
         .size(BUTTON, BUTTON)
@@ -175,6 +177,58 @@ fn marking_bar(nub: &Nub, p: Palette, reduced: bool, screen_time: &str) -> El {
     };
     whole_bar(nub, pad, vec![first, divider(), words, stop])
         .label(format!("Marking the screen, {}", nub.face.status.label()))
+}
+
+/// One answer to a question: its words on a chip, or a close icon.
+fn choice_button(choice: Choice, off: bool) -> El {
+    let button = if let Some(words) = choice.text {
+        let (fill, ink) = if choice.main {
+            ("#fcfbf8", "#1e1e1c")
+        } else {
+            ("#33332f", "#fcfbf8")
+        };
+        let words = text(words).font(roles::NAV.bold().style());
+        row()
+            .key(choice.key)
+            .h(BUTTON)
+            .px(Space::X12)
+            .radius(BUTTON / 2.0)
+            .items_center()
+            .role("button")
+            .label(choice.label)
+            .fill(shade(fill))
+            .preserve_focus_on_press(true)
+            .transition(Transition::none())
+            .child(words.color(shade(ink)).a11y_hidden().inert())
+    } else {
+        button(choice.key, choice.label, glyph(&icons::X, icons::INLINE))
+    };
+    let given = choice.answer;
+    button
+        .on_press(move |nub: &mut Nub| answer(nub, given))
+        .button_disabled(off)
+}
+
+/// The question about a call, after the wave while a meeting runs. A screen reader hears its
+/// words when they appear.
+fn question_bar(nub: &Nub, p: Palette, reduced: bool, ask: Question) -> El {
+    let off = ask.pending() || nub.answered.is_some();
+    let ink = if ask.failed() { p.warn } else { p.ink };
+    let words = text(ask.words)
+        .key("call-question")
+        .font(roles::NAV.medium().style())
+        .color(ink)
+        .role("status");
+    let (wave, pad) = if nub.face.alone {
+        (None, Space::X14)
+    } else {
+        (Some(wave_graphic(p, nub.face.status, reduced)), Space::X0)
+    };
+    let mut parts: Vec<El> = wave.into_iter().collect();
+    parts.extend([words, divider()]);
+    let choices = ask.choices.into_iter();
+    parts.extend(choices.map(|choice| choice_button(choice, off)));
+    whole_bar(nub, pad, parts).label("Question about a call")
 }
 
 /// The open bar. On the right side of the screen the buttons sit left of Pause and the time, so
@@ -285,7 +339,9 @@ pub(super) fn view(nub: &Nub, cx: &mut Cx<Nub>) -> El {
         cx.reduced_motion(reduced);
     }
     let p = palette();
-    let shown = if let Some(screen_time) = nub.face.marking() {
+    let shown = if let Some(prompt) = nub.face.question {
+        question_bar(nub, p, reduced, question(prompt))
+    } else if let Some(screen_time) = nub.face.marking() {
         marking_bar(nub, p, reduced, screen_time)
     } else if nub.open() {
         bar(nub, p)
@@ -313,8 +369,9 @@ pub(super) fn view(nub: &Nub, cx: &mut Cx<Nub>) -> El {
             nub.inside = inside;
             nub.menu &= inside;
         })
-        .on_a11y_action(|_: &mut Nub, key, action, _| {
-            let open = key == KEY && action == a11y::Action::Click;
+        .on_a11y_action(|nub: &mut Nub, key, action, _| {
+            let click = key == KEY && action == a11y::Action::Click;
+            let open = click && nub.face.question.is_none();
             if open {
                 open_note();
             }
