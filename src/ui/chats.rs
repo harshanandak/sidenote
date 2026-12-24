@@ -532,7 +532,12 @@ impl State {
         }
     }
 
+    /// Does nothing to a chat that is already gone.
     pub fn delete_chat(&mut self, id: &str) {
+        if matches!(chat_store(self).load_thread(id), Ok(None)) {
+            self.request_refresh();
+            return;
+        }
         if self
             .chats
             .running
@@ -1666,7 +1671,8 @@ fn conversation_pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El 
     };
 
     let scope_text = scope_display(s, &active.meta.scope);
-    let delete_id = active.meta.id.clone();
+    let (delete_id, delete_title) = (active.meta.id.clone(), active.meta.title.clone());
+    let delete_key = format!("chat-delete-{delete_id}");
     let streaming_here = s
         .chats
         .running
@@ -1731,8 +1737,10 @@ fn conversation_pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El 
             )
             .child(
                 button("Delete", ButtonVariant::Danger, p)
-                    .key(format!("chat-delete-{delete_id}"))
-                    .on_press(move |s: &mut State| s.delete_chat(&delete_id)),
+                    .key(delete_key.clone())
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        s.ask_to_delete_chat(&delete_id, &delete_title, &delete_key, tx)
+                    }),
             )
     };
 
@@ -2594,7 +2602,9 @@ mod tests {
     fn chats_page(dir: &std::path::Path) -> (rune::Runtime<State>, [String; 3]) {
         fn view(s: &State, _: &mut rune::Cx<State>) -> El {
             let p = theme::palette(true);
-            pane(s, &theme::kit(&p), p, false)
+            let mut layer = Vec::new();
+            crate::ui::meeting_delete::overlay(s, p, &mut layer);
+            rune_kit::root(pane(s, &theme::kit(&p), p, false), layer)
         }
         let mut state = state_in(dir, "0");
         let ids = [
@@ -2630,6 +2640,20 @@ mod tests {
             .find(|key| key.starts_with("chat-delete"))
     }
 
+    /// Asks to delete the open chat and waits until a click no longer counts as a double-click.
+    fn ask_to_delete(rt: &mut rune::Runtime<State>) -> String {
+        let delete = delete_key(rt).unwrap();
+        press(rt, &delete);
+        rt.frame(1.0);
+        assert!(rt.find("delete-confirm").is_some());
+        delete
+    }
+
+    fn listed(rt: &rune::Runtime<State>) -> Vec<String> {
+        let threads = &rt.state.chats_index.threads;
+        threads.iter().map(|t| t.id.clone()).collect()
+    }
+
     #[test]
     fn deleting_under_a_filter_only_opens_chats_the_list_shows() {
         let dir = tempfile::tempdir().unwrap();
@@ -2638,12 +2662,12 @@ mod tests {
         press(&mut rt, "chats-filter-meetings");
         assert_eq!(open_id(&rt.state), Some(first));
 
-        let delete = delete_key(&rt).unwrap();
-        press(&mut rt, &delete);
+        ask_to_delete(&mut rt);
+        press(&mut rt, "delete-confirm");
         assert_eq!(open_id(&rt.state), Some(second));
 
-        let delete = delete_key(&rt).unwrap();
-        press(&mut rt, &delete);
+        ask_to_delete(&mut rt);
+        press(&mut rt, "delete-confirm");
         assert_eq!(open_id(&rt.state), None);
         assert_eq!(rt.state.hub.chat_id, None);
         assert_eq!(delete_key(&rt), None);
@@ -2693,6 +2717,7 @@ mod tests {
         rt.frame(0.0);
         assert_eq!(rt.state.chats_index.threads.len(), 3);
         assert_eq!(open_id(&rt.state), Some(first.clone()));
+        assert!(rt.find("delete-confirm").is_none());
 
         rt.update(|s, _| {
             s.chats.composer.text = "half typed".into();
@@ -2703,6 +2728,111 @@ mod tests {
         let left = &rt.state.chats_index.threads;
         assert_eq!(left.len(), 2);
         assert!(left.iter().all(|t| t.id == first || t.id == second));
+    }
+
+    #[test]
+    fn two_quick_clicks_on_delete_delete_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut rt, _) = chats_page(dir.path());
+        let before = listed(&rt);
+        let (x, y) = rt.find(&delete_key(&rt).unwrap()).unwrap();
+        rt.pointer_move(x, y);
+        for _ in 0..2 {
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.1);
+        }
+        assert_eq!(listed(&rt), before);
+        rt.frame(1.0);
+        if rt.find("delete-cancel").is_some() {
+            press(&mut rt, "delete-cancel");
+        }
+
+        let delete = delete_key(&rt).unwrap();
+        press(&mut rt, &delete);
+        press(&mut rt, "delete-confirm");
+        assert_eq!(listed(&rt), before);
+        assert!(rt.find("delete-confirm").is_some());
+
+        rt.frame(1.0);
+        press(&mut rt, "delete-confirm");
+        assert_eq!(listed(&rt).len(), before.len() - 1);
+    }
+
+    #[test]
+    fn confirm_deletes_the_named_chat_even_if_another_one_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut rt, [pinned, first, second]) = chats_page(dir.path());
+        let title = rt.state.chats.active.as_ref().unwrap().meta.title.clone();
+        ask_to_delete(&mut rt);
+        let question = format!("Delete {title}?");
+        let elements = rt.elements();
+        assert!(
+            elements
+                .iter()
+                .any(|e| e.text.as_deref() == Some(question.as_str()))
+        );
+
+        rt.update(|s, _| {
+            s.sync_active_chat(Some(first.clone()));
+            s.chats.composer.text = "half typed".into();
+        });
+        rt.frame(0.0);
+        press(&mut rt, "delete-confirm");
+        assert!(rt.find("delete-confirm").is_none());
+        assert_eq!(open_id(&rt.state), Some(first.clone()));
+        assert_eq!(rt.state.chats.composer.text, "half typed");
+        let left = listed(&rt);
+        assert_eq!(left.len(), 2);
+        assert!(left.contains(&first) && left.contains(&second) && !left.contains(&pinned));
+    }
+
+    #[test]
+    fn cancel_and_escape_delete_nothing_and_return_to_the_delete_button() {
+        fn focused(rt: &rune::Runtime<State>) -> Option<String> {
+            let mut elements = rt.elements().into_iter();
+            elements.find(|e| e.focused).and_then(|e| e.key)
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (mut rt, _) = chats_page(dir.path());
+        rt.set_full_keyboard_access(true);
+        let before = listed(&rt);
+        for escape in [false, true] {
+            let delete = ask_to_delete(&mut rt);
+            for _ in 0..4 {
+                if focused(&rt).as_deref() == Some("delete-cancel") {
+                    break;
+                }
+                rt.key(rune::Key::Tab.into());
+                rt.frame(0.0);
+            }
+            assert_eq!(focused(&rt).as_deref(), Some("delete-cancel"));
+            let key = if escape {
+                rune::Key::Escape
+            } else {
+                rune::Key::Enter
+            };
+            rt.key(key.into());
+            rt.frame(1.0);
+            assert!(rt.find("delete-confirm").is_none());
+            assert_eq!(listed(&rt), before);
+            assert_eq!(focused(&rt), Some(delete));
+        }
+    }
+
+    #[test]
+    fn confirming_a_chat_that_is_already_gone_just_closes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut rt, [pinned, first, _]) = chats_page(dir.path());
+        ask_to_delete(&mut rt);
+        rt.update(|s, _| s.sync_active_chat(Some(first.clone())));
+        let store = ChatStore::new(dir.path().to_path_buf());
+        store.delete_thread(&pinned).unwrap();
+        press(&mut rt, "delete-confirm");
+        assert!(rt.find("delete-confirm").is_none());
+        assert_eq!(rt.state.chats.error, None);
+        assert_eq!(open_id(&rt.state), Some(first));
+        assert_eq!(store.list_threads().unwrap().len(), 2);
     }
 
     #[test]
