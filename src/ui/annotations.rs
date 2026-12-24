@@ -115,6 +115,20 @@ fn remember_capture_opener(s: &State, capture_key: &str, control: &str) {
     remember_opener(s, capture_view_place(capture_key, capture_view(s)), control);
 }
 
+/// Puts the keyboard back on the control that left this place. The full page does this when its
+/// place mounts; the meeting's Steps tab has no place marker, so it asks here.
+fn focus_opener(s: &State, place: &str, tx: &mut rune::Tx) {
+    let opener = s
+        .annotations
+        .places
+        .borrow()
+        .get(place)
+        .and_then(|memory| memory.opener.clone());
+    if let Some(control) = opener {
+        tx.focus_when_shown(control, tx.focus_visible());
+    }
+}
+
 fn track_place_scroll(s: &State, viewport: El, place: String) -> El {
     let places = s.annotations.places.clone();
     viewport.chain_scroll_offset(move |at| {
@@ -1553,12 +1567,13 @@ fn frame_image(
     let unavailable = "Frame image unavailable";
     let loading = || {
         let row = loading_state("Loading frame image...", s, p)
+            .role("status")
             .padding(20.0)
             .w(width);
         if style.blocks {
-            row
+            row.live_region(rune::LiveRegion::Off)
         } else {
-            row.role("status")
+            row
         }
     };
     if s.annotations.selected.as_ref() != Some(&c.folder) {
@@ -1791,11 +1806,18 @@ fn close_capture_to_notes(s: &mut State, tx: &mut rune::Tx) {
 
 pub(in crate::ui) fn view_switch_for(s: &State, capture_key: &str, p: Palette) -> El {
     if s.annotations.transcript {
-        let transcript_place = capture_view_place(capture_key, "transcript");
+        let capture_key = capture_key.to_owned();
         super::widgets::quiet_button("Back to steps", "annotation-steps", p).on_press(
-            move |s: &mut State, _tx: &mut rune::Tx| {
-                remember_opener(s, transcript_place.clone(), "annotation-steps");
+            move |s: &mut State, tx: &mut rune::Tx| {
+                remember_opener(
+                    s,
+                    capture_view_place(&capture_key, "transcript"),
+                    "annotation-steps",
+                );
                 s.annotations.transcript = false;
+                if !s.annotations.open {
+                    focus_opener(s, &capture_view_place(&capture_key, capture_view(s)), tx);
+                }
             },
         )
     } else {
@@ -2024,13 +2046,6 @@ fn capture_page(s: &State, c: &Capture, width: f32, p: Palette, layer: &mut Vec<
     body = body.child(steps_view(s, c, width, p, false));
     col().w_full().child(header).child(body)
 }
-fn frame_is_loading(s: &State, index: usize) -> bool {
-    match s.annotations.images.get(index) {
-        None => true,
-        Some(Ok(image)) => image.error().is_none() && image.size().is_none(),
-        Some(Err(_)) => false,
-    }
-}
 fn blocks(s: &State, c: &Capture, width: f32, p: Palette, mut page: El) -> El {
     let side_by_side = width >= BLOCK_SIDE_BY_SIDE_MIN;
     let image_width = width.min(BLOCK_IMAGE_WIDTH);
@@ -2038,7 +2053,11 @@ fn blocks(s: &State, c: &Capture, width: f32, p: Palette, mut page: El) -> El {
         .keyframes
         .iter()
         .enumerate()
-        .any(|(index, _)| frame_is_loading(s, index))
+        .any(|(index, _)| match s.annotations.images.get(index) {
+            None => true,
+            Some(Ok(image)) => image.error().is_none() && image.size().is_none(),
+            Some(Err(_)) => false,
+        })
     {
         page = page.child(
             el().key("annotation-frames-loading")
@@ -2054,12 +2073,6 @@ fn blocks(s: &State, c: &Capture, width: f32, p: Palette, mut page: El) -> El {
         .min(c.data.keyframes.len().saturating_sub(1));
     for (index, frame) in c.data.keyframes.iter().enumerate() {
         let selected = index == selected_step;
-        let muted_loading = frame_is_loading(s, index).then(|| {
-            el().absolute(0.0, 0.0)
-                .role("status")
-                .label("Loading frame image...")
-                .live_region(rune::LiveRegion::Off)
-        });
         let details = step_details(s, c, index, frame, p, false);
         let visual = pressable(frame_image(
             s,
@@ -2096,7 +2109,6 @@ fn blocks(s: &State, c: &Capture, width: f32, p: Palette, mut page: El) -> El {
                 .w_full()
                 .key(format!("{FRAME_TARGET}{}", frame.index))
                 .pb(BLOCK_ROW_GAP)
-                .children(muted_loading)
                 .child(body.w_full()),
         );
     }
