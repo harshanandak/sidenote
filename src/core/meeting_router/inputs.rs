@@ -22,9 +22,9 @@ thread_local! {static BODY_READS: std::cell::Cell<usize> = const { std::cell::Ce
 thread_local! {
     pub(crate) static FIXED_FILE_STAMP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 thread_local! {
-    static AFTER_FILE_READ: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+    pub(crate) static AFTER_FILE_READ: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
 }
 #[cfg(test)]
 pub(crate) fn body_reads() -> usize {
@@ -51,6 +51,19 @@ fn retry_replaced<T>(mut read: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     for _ in 1..REPLACED_TRIES {
         match read() {
             Err(e) if e.get_ref().is_some_and(|e| e.to_string() == REPLACED) => {}
+            result => return result,
+        }
+    }
+    read()
+}
+const CHANGED_TRIES: usize = 5;
+/// Reads again when a writer changed the file during the read, and gives up after a few tries.
+pub(crate) fn retry_changed<T>(mut read: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    for _ in 1..CHANGED_TRIES {
+        match read() {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
             result => return result,
         }
     }
@@ -128,6 +141,13 @@ fn open(parent: &fs::File, name: &std::ffi::OsStr, directory: bool) -> io::Resul
     }
     Ok(unsafe { fs::File::from_raw_fd(fd) })
 }
+/// What Windows lets others do to a file while it is open here. Unix never locks it.
+#[derive(Clone, Copy)]
+enum Sharing {
+    Read,
+    /// Also write, rename and delete, for the live transcript.
+    Live,
+}
 struct Directory {
     #[cfg(windows)]
     path: PathBuf,
@@ -184,11 +204,16 @@ impl Directory {
     }
 
     fn open_file(&mut self, relative: &str, required: bool) -> io::Result<Option<fs::File>> {
-        retry_replaced(|| self.open_once(relative, required))
+        retry_replaced(|| self.open_once(relative, required, Sharing::Read))
     }
 
-    fn open_once(&mut self, relative: &str, required: bool) -> io::Result<Option<fs::File>> {
-        let file = self.open_regular(relative, required)?;
+    fn open_once(
+        &mut self,
+        relative: &str,
+        required: bool,
+        sharing: Sharing,
+    ) -> io::Result<Option<fs::File>> {
+        let file = self.open_regular(relative, required, sharing)?;
         #[cfg(unix)]
         if let Some(m) = file.as_ref().map(fs::File::metadata).transpose()?
             && m.nlink() != 1
@@ -198,7 +223,14 @@ impl Directory {
         Ok(file)
     }
 
-    fn open_regular(&mut self, relative: &str, required: bool) -> io::Result<Option<fs::File>> {
+    fn open_regular(
+        &mut self,
+        relative: &str,
+        required: bool,
+        sharing: Sharing,
+    ) -> io::Result<Option<fs::File>> {
+        #[cfg(unix)]
+        let _ = sharing;
         let parts: Vec<_> = Path::new(relative).components().collect();
         if parts.is_empty() || parts.iter().any(|p| !matches!(p, Component::Normal(_))) {
             return Err(invalid());
@@ -228,7 +260,10 @@ impl Directory {
             }
             fs::OpenOptions::new()
                 .read(true)
-                .share_mode(1)
+                .share_mode(match sharing {
+                    Sharing::Read => 1,
+                    Sharing::Live => 7,
+                })
                 .custom_flags(0x00200000)
                 .open(self.path.join(relative))
         })();
@@ -269,7 +304,7 @@ pub(crate) fn copy_fixture(source: &Path, destination: &Path) -> io::Result<()> 
                 let name = name.to_str().ok_or_else(invalid)?;
                 let input = scan
                     .directory
-                    .open_regular(name, true)?
+                    .open_regular(name, true, Sharing::Read)?
                     .ok_or_else(invalid)?;
                 if input.metadata()?.len() > FILE_LIMIT {
                     return Err(invalid());
@@ -378,6 +413,15 @@ pub(in crate::core) fn file_id(file: &fs::File) -> io::Result<(u64, [u8; 16])> {
     }
     Ok((info.VolumeSerialNumber, info.FileId.Identifier))
 }
+fn same_file(left: &fs::File, right: &fs::File) -> io::Result<bool> {
+    #[cfg(windows)]
+    return Ok(file_id(left)? == file_id(right)?);
+    #[cfg(unix)]
+    {
+        let (left, right) = (left.metadata()?, right.metadata()?);
+        Ok((left.dev(), left.ino()) == (right.dev(), right.ino()))
+    }
+}
 pub(crate) struct Snapshot {
     directory: Directory,
     files: Vec<Input>,
@@ -450,21 +494,62 @@ impl Snapshot {
     }
 
     pub(crate) fn open_file(path: &Path) -> io::Result<fs::File> {
-        retry_replaced(|| Self::open_once(path))
+        retry_replaced(|| Self::open_once(path, Sharing::Read))
     }
-    fn open_once(path: &Path) -> io::Result<fs::File> {
+    /// Opens the live transcript without stopping the recorder from adding to it.
+    pub(crate) fn open_file_live(path: &Path) -> io::Result<fs::File> {
+        retry_replaced(|| Self::open_once(path, Sharing::Live))
+    }
+    fn open_once(path: &Path, sharing: Sharing) -> io::Result<fs::File> {
         let mut directory = Directory::open(path.parent().ok_or_else(invalid)?)?;
         let name = path
             .file_name()
             .and_then(|n| n.to_str())
             .ok_or_else(invalid)?;
-        directory.open_once(name, true)?.ok_or_else(invalid)
+        directory
+            .open_once(name, true, sharing)?
+            .ok_or_else(invalid)
     }
     pub(crate) fn read_file(path: &Path, cap: u64) -> io::Result<Vec<u8>> {
-        Self::read_with(path, cap, || Self::open_once(path)).map(|(bytes, _, _)| bytes)
+        Self::read_with(path, cap, || Self::open_once(path, Sharing::Read))
+            .map(|(bytes, _, _)| bytes)
     }
     pub(crate) fn read_stamped(path: &Path, cap: u64) -> io::Result<(Vec<u8>, String)> {
-        let (bytes, file, stamp) = Self::read_with(path, cap, || Self::open_once(path))?;
+        Self::read_stamped_as(path, cap, Sharing::Read)
+    }
+    /// Like `read_stamped`, through [`Self::open_file_live`]. A change during the read is `WouldBlock`.
+    pub(crate) fn read_file_live(path: &Path, cap: u64) -> io::Result<(Vec<u8>, String)> {
+        Self::read_stamped_as(path, cap, Sharing::Live)
+    }
+    /// Reads a file that others may add to meanwhile, up to its size when opened, so the last
+    /// line can be cut. A file that shrinks or is replaced is read again, then `WouldBlock`.
+    pub(crate) fn read_file_growing(path: &Path, cap: u64) -> io::Result<Vec<u8>> {
+        retry_changed(|| {
+            let mut read = crate::core::idle_pass::Span::begin("file_reads");
+            let mut file = Self::open_file_live(path)?;
+            let size = file.metadata()?.len();
+            if size > cap {
+                return Err(invalid());
+            }
+            let mut bytes = Vec::new();
+            (&mut file).take(size).read_to_end(&mut bytes)?;
+            read.bytes(bytes.len());
+            #[cfg(test)]
+            if let Some(hook) = AFTER_FILE_READ.take() {
+                hook(path);
+            }
+            let now = Self::open_file_live(path)?;
+            if bytes.len() as u64 != size
+                || now.metadata()?.len() < size
+                || !same_file(&file, &now)?
+            {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            Ok(bytes)
+        })
+    }
+    fn read_stamped_as(path: &Path, cap: u64, sharing: Sharing) -> io::Result<(Vec<u8>, String)> {
+        let (bytes, file, stamp) = Self::read_with(path, cap, || Self::open_once(path, sharing))?;
         #[cfg(unix)]
         drop(file);
         #[cfg(windows)]
@@ -506,7 +591,7 @@ impl Snapshot {
         if bytes.len() as u64 > cap {
             return Err(invalid());
         }
-        #[cfg(all(test, target_os = "linux"))]
+        #[cfg(test)]
         if let Some(hook) = AFTER_FILE_READ.take() {
             hook(_path);
         }
@@ -762,6 +847,22 @@ pub(in crate::core) mod windows_tests {
         file.set_modified(modified).unwrap();
         drop(file);
         assert_eq!(fs::metadata(path).unwrap().modified().unwrap(), modified);
+    }
+
+    #[test]
+    fn only_a_live_read_lets_others_write_the_open_file() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("live.ndjson");
+        fs::write(&path, b"one\n").unwrap();
+        let append = || fs::OpenOptions::new().append(true).open(&path);
+        let held = Snapshot::open_file(&path).unwrap();
+        assert_eq!(append().unwrap_err().raw_os_error(), Some(32));
+        drop(held);
+        let held = Snapshot::open_file_live(&path).unwrap();
+        append().unwrap().write_all(b"two\n").unwrap();
+        let (bytes, _) = Snapshot::read_file_live(&path, 100).unwrap();
+        assert_eq!(bytes, b"one\ntwo\n");
+        drop(held);
     }
 
     #[test]

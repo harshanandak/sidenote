@@ -189,8 +189,22 @@ pub(crate) fn read_fresh(path: &Path, cap: u64) -> io::Result<Arc<[u8]>> {
 }
 
 pub fn read(path: &Path, cap: u64) -> io::Result<Arc<[u8]>> {
+    read_with(path, cap, read_fresh)
+}
+/// Like `read`, for the live transcript: the recorder can add to it meanwhile, so the last
+/// line can be cut.
+pub fn read_live(path: &Path, cap: u64) -> io::Result<Arc<[u8]>> {
+    read_with(path, cap, |path, cap| {
+        super::meeting_router::inputs::Snapshot::read_file_growing(path, cap).map(Arc::<[u8]>::from)
+    })
+}
+fn read_with(
+    path: &Path,
+    cap: u64,
+    fresh: fn(&Path, u64) -> io::Result<Arc<[u8]>>,
+) -> io::Result<Arc<[u8]>> {
     if uncached() {
-        return read_fresh(path, cap);
+        return fresh(path, cap);
     }
     if let Some(cached) =
         CACHE.with(|c| c.borrow().as_ref().and_then(|c| c.files.get(path).cloned()))
@@ -205,8 +219,7 @@ pub fn read(path: &Path, cap: u64) -> io::Result<Arc<[u8]>> {
                 }
             });
     }
-    let result =
-        super::meeting_router::inputs::Snapshot::read_file(path, cap).map(Arc::<[u8]>::from);
+    let result = fresh(path, cap);
     CACHE.with(|c| {
         if let Some(c) = c.borrow_mut().as_mut() {
             if let Ok(b) = &result {
@@ -241,6 +254,16 @@ pub fn read(path: &Path, cap: u64) -> io::Result<Arc<[u8]>> {
 pub fn text(path: &Path, cap: u64) -> io::Result<String> {
     String::from_utf8(read(path, cap)?.to_vec())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Invalid text"))
+}
+/// Like `text`, through [`read_live`]. Leaves out a character that is cut at the end.
+pub fn text_live(path: &Path, cap: u64) -> io::Result<String> {
+    let mut bytes = read_live(path, cap)?.to_vec();
+    if let Err(error) = std::str::from_utf8(&bytes)
+        && error.error_len().is_none()
+    {
+        bytes.truncate(error.valid_up_to());
+    }
+    String::from_utf8(bytes).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Invalid text"))
 }
 /// Forget a failed read and the listing that named the file, so both can be tried again.
 pub(super) fn forget(path: &Path) {
