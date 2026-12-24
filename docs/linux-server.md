@@ -204,7 +204,21 @@ The unattended worker retains its ordinary 512 MiB, 32-task and one-CPU budget.
 Speech admission requires that exact unit and those finite ceilings; ordinary
 helpers retain their existing admission. The speech template copies the unattended
 template's hardening. The outer credential launcher remains at 1 GiB/64 tasks.
-The Server role selects its speech-only lifetime with `--speech-port PORT` (0 chooses an ephemeral port); the packaged speech service defaults to loopback port 6792. `--speech-host box.tail-name.ts.net` adds exactly that HTTPS tailnet authority. Issue and revoke a separate token with `--mcp-access grant NAME /absolute/token speech` and `--mcp-access revoke NAME speech`. Existing grants remain MCP-only. `GET /v1/host` reports the hash-checked runtime probe (`--runtime-library PATH`, or the adjacent library); `ready` describes that runtime only. Languages and models remain empty and speech jobs are disabled. Requests have 8 slots, 32 connections, a 2-second header deadline, a 5-second handler/body deadline, a 10-second connection deadline and a 10,000,000-byte body cap. Uploads and SSE are later lanes.
+The Server role selects its speech-only lifetime with `--speech-port PORT` (0 chooses an ephemeral port); the packaged speech service defaults to loopback port 6792. `--speech-host box.tail-name.ts.net` adds exactly that HTTPS tailnet authority. Issue and revoke a separate token with `--mcp-access grant NAME /absolute/token speech` and `--mcp-access revoke NAME speech`. Existing grants remain MCP-only. `GET /v1/host` reports the hash-checked runtime probe (`--runtime-library PATH`, or the adjacent library); `ready` describes that runtime only. `languages` and `models` list Hindi or Telugu only when the runtime is ready and both Silero VAD and that language's model are installed. Requests have 8 slots, 32 connections, a 2-second header deadline, a 5-second handler/body deadline, a 10-second connection deadline and a 10,000,000-byte body cap. An event stream is exempt from the 10-second deadline; it closes after 60 seconds without a successful write.
+
+Speech jobs use these routes, each with the speech token:
+
+| Route | Use |
+| --- | --- |
+| `POST /v1/sessions` | Open a session |
+| `PUT /v1/sessions/{session}/pieces/{piece}` | Upload one WAV piece |
+| `GET /v1/sessions/{session}/pieces/{piece}` | Read one piece's state |
+| `POST /v1/sessions/{session}/finish` | Say how many pieces there are |
+| `GET /v1/sessions/{session}/events` | Follow results as server-sent events |
+| `DELETE /v1/sessions/{session}` | Retire the session |
+
+The packaged `sidenote-speech@.service` does not pass `--speech-host`, so it answers only requests addressed to its loopback address. Reaching it from another device needs that flag and an HTTPS proxy on the host; that setup has not been tested on a real host.
+
 The speech child's address-space rlimit is 4 GiB, CPU rlimit 120 seconds, core limit
 zero, with no-new-privileges and nice +10. The existing namespace launcher's
 120-second wall deadline still applies. Cgroup memory bounds resident memory;
