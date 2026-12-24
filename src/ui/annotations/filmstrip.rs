@@ -1,11 +1,17 @@
 use super::{
     COLUMN, Capture, El, FrameStyle, ImageRect, Palette, State, capture_place, capture_view_place,
     col, draw_marks, drop_place_restore, el, frame_image, pressable, remember_opener, roles, row,
-    step_details, theme, time,
+    step_details, time,
 };
-use crate::ui::kit::tokens::{Radius, Space, corner};
+use crate::ui::{
+    kit::{
+        segmented::{SegmentedVariant, segment, segment_label, segmented_track},
+        tokens::{Radius, Space, corner},
+    },
+    widgets::plain_enter,
+};
 use rune::{Key, KeyEvent, Mods, SurfaceFit, Tx};
-use rune_kit::{ScrollBar, ScrollBarStyle, SegmentedControl};
+use rune_kit::{ScrollBar, ScrollBarStyle};
 use sidenote::core::UiPrefs;
 
 const STRIP: &str = "annotation-filmstrip";
@@ -33,38 +39,57 @@ pub(super) fn show_view(s: &mut State, capture_key: &str, filmstrip: bool) {
 }
 
 pub(super) fn view_switch(s: &State, capture_key: &str, p: Palette) -> El {
-    let capture_key = capture_key.to_owned();
-    let mut kit = theme::kit(&p);
-    kit.c.bg_base = p.sel;
-    kit.c.border_strong = p.ink;
-    SegmentedControl::new(
-        &["Blocks", "Filmstrip"],
-        (!s.annotations.transcript).then_some(usize::from(s.annotations.filmstrip)),
-    )
-    .label("Annotation view")
-    .segment_key(0, BLOCKS_TAB)
-    .segment_key(1, FILMSTRIP_TAB)
-    .width(Some(148.0))
-    .on_pick::<State>(move |s, index, tx| {
-        let filmstrip = index == 1;
-        if filmstrip != s.annotations.filmstrip {
-            show_view(s, &capture_key, filmstrip);
-            let mut prefs = UiPrefs::load(&s.store.root);
-            prefs.annotations_view = index;
-            if prefs.save(&s.store.root).is_err() {
-                s.annotations
-                    .errors
-                    .push("Could not save the annotation view.".into());
-            }
-        }
-        s.annotations.transcript = false;
-        if filmstrip {
-            let step = s.annotations.filmstrip_step;
-            select_step(s, step, tx);
-        }
-    })
-    .build(&kit)
-    .key("annotation-view")
+    let options = [
+        (false, "Blocks", BLOCKS_TAB),
+        (true, "Filmstrip", FILMSTRIP_TAB),
+    ];
+    let segments = options
+        .iter()
+        .enumerate()
+        .map(|(index, &(filmstrip, label, key))| {
+            let capture_key = capture_key.to_owned();
+            let selected = !s.annotations.transcript && s.annotations.filmstrip == filmstrip;
+            let pick = move |s: &mut State, tx: &mut Tx| {
+                if filmstrip != s.annotations.filmstrip {
+                    show_view(s, &capture_key, filmstrip);
+                    let mut prefs = UiPrefs::load(&s.store.root);
+                    prefs.annotations_view = index;
+                    if prefs.save(&s.store.root).is_err() {
+                        s.annotations
+                            .errors
+                            .push("Could not save the annotation view.".into());
+                    }
+                }
+                s.annotations.transcript = false;
+                if filmstrip {
+                    let step = s.annotations.filmstrip_step;
+                    select_step(s, step, tx);
+                }
+            };
+            segment(
+                "annotation-view",
+                segment_label(label, selected, SegmentedVariant::Regular, p).a11y_hidden(),
+                None,
+                selected,
+                SegmentedVariant::Regular,
+                p,
+            )
+            .key(key)
+            .label(label)
+            .grow(Space::X1)
+            .justify_center()
+            .checked(selected)
+            .position_in_set(index + 1, options.len())
+            .focus_selected(selected)
+            .focus_ring(Space::X2, Space::X1, p.accent)
+            .hover(p.button_hover)
+            .on_press(pick.clone())
+            .on_key(plain_enter(pick))
+        });
+    segmented_track(segments, SegmentedVariant::Regular, p)
+        .key("annotation-view")
+        .label("Annotation view")
+        .w(148.0)
 }
 
 pub(super) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
@@ -248,4 +273,37 @@ pub(super) fn view(s: &State, c: &Capture, width: f32, p: Palette) -> El {
             p,
         ))
         .child(step_details(s, c, index, frame, p, true).w_full())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::kit::tokens::set_shape_prefs;
+    use sidenote::core::{DEFAULT_CORNERS, RowHeight};
+
+    #[test]
+    fn view_switch_follows_the_corners_setting() {
+        for (corners, want) in [(0u16, 0.0f32), (12, 9.0), (24, 18.0)] {
+            set_shape_prefs(corners, RowHeight::Normal);
+            let expected = corner(Radius::SEGMENTED);
+            assert_eq!(expected, want, "corners={corners}");
+            let mut rt = rune::Runtime::new(
+                State::new(),
+                |s, _| {
+                    let p = crate::ui::theme::palette(false);
+                    view_switch(s, "cap", p)
+                },
+                (240.0, 80.0),
+                rune::Env::new(false, 1.0),
+            );
+            rt.frame(0.0);
+            let elements = rt.elements();
+            let el = elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some("annotation-view"))
+                .unwrap_or_else(|| panic!("missing annotation-view at corners={corners}"));
+            assert_eq!(el.radius, expected, "annotation-view at corners={corners}");
+        }
+        set_shape_prefs(DEFAULT_CORNERS, RowHeight::Normal);
+    }
 }
