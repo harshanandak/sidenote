@@ -22,6 +22,8 @@ EXE = "sidenote.exe"
 TARGET = "x86_64-pc-windows-gnu"
 SCENE = "settings-general"
 SCENES_TIMEOUT = 60
+# Windows ships these and the debug app imports them; the release list stays stricter.
+QA_WINDOWS_DLLS = frozenset({"ktmw32.dll", "ncrypt.dll", "rpcrt4.dll"})
 README = """This is NOT a release. It is a debug build that CI made to test one commit.
 Run it only with headless arguments, for example:
   sidenote.exe --list-scenes
@@ -51,16 +53,17 @@ def pack(exe, folder, dll_dir, sha, run_id):
     folder.mkdir(parents=True)
     shutil.copy2(exe, folder / EXE)
     available = {path.name.casefold(): path for path in dll_dir.iterdir() if path.suffix.casefold() == ".dll"}
+    provided = imports.WINDOWS_DLLS | imports.DELAY_LOAD_ONLY_DLLS | QA_WINDOWS_DLLS
     packed = []
     queue = [folder / EXE]
     while queue:
         _, hard, delayed = imports.pe_imports(queue.pop().read_bytes())
-        for name in sorted((hard | delayed) - imports.WINDOWS_DLLS - imports.DELAY_LOAD_ONLY_DLLS):
+        for name in sorted((hard | delayed) - provided):
             if name in available and name not in packed:
                 shutil.copy2(available[name], folder / name)
                 packed.append(name)
                 queue.append(folder / name)
-    errors = imports.check_binaries(binaries(folder), ())
+    errors = imports.check_binaries(binaries(folder), (), QA_WINDOWS_DLLS)
     if errors:
         raise ValueError("\n".join(errors))
     build = {
@@ -141,6 +144,11 @@ def self_test():
         assert packed("static", "KERNEL32.dll") == plain
         assert packed("dynamic", "libouter.dll") == plain | {"libouter.dll", "libinner.dll"}
         rejects("missing imported DLL absent.dll", packed, "absent", "absent.dll")
+        for dll in ("ktmw32.dll", "ncrypt.dll", "rpcrt4.dll"):
+            (dlls / dll).write_bytes(imports.fixture_pe("kernel32.dll"))
+            assert packed(dll, dll) == plain, dll
+            errors = imports.check_binaries([(PurePosixPath(EXE), imports.fixture_pe(dll))], ())
+            assert errors == [f"{EXE}: missing imported DLL {dll}"], errors
 
         check_identity(root / "static", "a" * 40, "7")
         rejects("build.json sha", check_identity, root / "static", "b" * 40, "7")
