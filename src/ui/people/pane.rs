@@ -387,17 +387,17 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 3
     let affiliations = &s.people.affiliations;
     let email = companies::person_email(s, &person.name);
     let history = person_meetings(&s.meetings, affiliations, teams, &id);
-    let tasks: Vec<_> = s
+    let own_tasks: Vec<_> = s
         .tasks
         .all
         .iter()
         .filter(|task| {
             let owner = task.owner.as_deref();
             s.config.features.tasks
-                && !task.done
                 && owner.is_some_and(|owner| key(&affiliations.owner_name(owner, teams)) == id)
         })
         .collect();
+    let tasks: Vec<_> = own_tasks.iter().copied().filter(|t| !t.done).collect();
     let today = chrono::Local::now().date_naive();
     let meetings = match person.last_seen {
         Some(date) => format!("{}, last seen {}", person.meetings, short_day(date, today)),
@@ -472,7 +472,7 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 3
     let title = wrap(roles::TITLE.bold(), &person.name, p.ink).w_full();
     let address = email.map(|email| wrap(roles::META, email, p.soft).key("person-email-address"));
     let mut picture_refs = Vec::new();
-    for task in &tasks {
+    for task in &own_tasks {
         if let Some(reference) = s.task_picture_ref(task) {
             picture_refs.push(reference);
         }

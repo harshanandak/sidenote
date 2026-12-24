@@ -511,6 +511,10 @@ pub(super) fn publish_rename_checked(
         Err(error) => return Err(error),
     };
     #[cfg(target_os = "linux")]
+    if !published {
+        let _ = fs::remove_file(&temp.path);
+    }
+    #[cfg(target_os = "linux")]
     BINDING_PARENT_SYNC
         .take()
         .map_or_else(|| parent.sync_all(), |sync| sync(parent))?;
@@ -1005,6 +1009,108 @@ mod unix_tests {
 
         assert!(!super::is_written_not_durable(&error));
         assert!(path.is_dir());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn publish_rename_checked_unlinks_staged_file_before_parent_sync_on_matching_occupant() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("marker");
+        std::fs::write(&path, b"matching").unwrap();
+        let observed = root.path().to_path_buf();
+        let (sync_seen, rx) = std::sync::mpsc::channel();
+        super::BINDING_PARENT_SYNC.set(Some(Box::new(move |_| {
+            let mut entries = std::fs::read_dir(&observed)?
+                .map(|entry| Ok(entry?.file_name()))
+                .collect::<std::io::Result<Vec<_>>>()?;
+            entries.sort();
+            sync_seen.send(entries).unwrap();
+            Ok(())
+        })));
+
+        super::publish_rename_checked(
+            &path,
+            b"matching",
+            64,
+            |_| Ok(()),
+            |current| {
+                assert_eq!(current, b"matching");
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        assert!(super::BINDING_PARENT_SYNC.take().is_none());
+        assert_eq!(rx.recv().unwrap(), vec![std::ffi::OsString::from("marker")]);
+        assert_eq!(std::fs::read(&path).unwrap(), b"matching");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn publish_rename_checked_keeps_parent_sync_error_on_matching_occupant() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("marker");
+        std::fs::write(&path, b"matching").unwrap();
+        let observed = root.path().to_path_buf();
+        super::BINDING_PARENT_SYNC.set(Some(Box::new(move |_| {
+            let entries = std::fs::read_dir(&observed)?
+                .map(|entry| Ok(entry?.file_name()))
+                .collect::<std::io::Result<Vec<_>>>()?;
+            assert_eq!(entries, vec![std::ffi::OsString::from("marker")]);
+            Err(std::io::Error::from_raw_os_error(libc::EIO))
+        })));
+
+        let error = super::publish_rename_checked(
+            &path,
+            b"matching",
+            64,
+            |_| Ok(()),
+            |current| {
+                assert_eq!(current, b"matching");
+                Ok(())
+            },
+        )
+        .expect_err("parent sync failure must be returned");
+
+        assert!(super::BINDING_PARENT_SYNC.take().is_none());
+        assert_eq!(error.raw_os_error(), Some(libc::EIO));
+        assert_eq!(
+            error.kind(),
+            std::io::Error::from_raw_os_error(libc::EIO).kind()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"matching");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn publish_rename_checked_leaves_mismatching_occupant_untouched() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("marker");
+        std::fs::write(&path, b"existing").unwrap();
+        super::BINDING_PARENT_SYNC.set(Some(Box::new(|_| {
+            panic!("parent sync must not run when occupant does not match")
+        })));
+
+        let error = super::publish_rename_checked(
+            &path,
+            b"replacement",
+            64,
+            |_| Ok(()),
+            |current| {
+                assert_eq!(current, b"existing");
+                Err(super::invalid("mismatch"))
+            },
+        )
+        .expect_err("mismatching occupant must fail");
+
+        assert!(super::BINDING_PARENT_SYNC.take().is_some());
+        assert_eq!(super::message(&error), Some("mismatch"));
+        let entries = std::fs::read_dir(root.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>();
+        assert_eq!(entries, vec![std::ffi::OsString::from("marker")]);
+        assert_eq!(std::fs::read(&path).unwrap(), b"existing");
     }
 }
 

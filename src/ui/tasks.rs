@@ -3909,6 +3909,7 @@ fn source_link(s: &State, t: &TaskItem, p: Palette) -> El {
                     ),
             )
             .key("task-source-link")
+            .press_on_return()
             .label(format!("Open the annotation note: {title}"))
             .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
                 s.open_annotation_step(reference.clone())
