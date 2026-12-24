@@ -1503,20 +1503,18 @@ fn person_pane_shows_failed_memory_export_until_one_works() {
 
 #[test]
 fn person_pane_to_close_sits_after_confirm_box_and_before_properties() {
-    let (root, mut rt) = unsure_fixture(1280.0, WHOLE_LIST_HEIGHT);
+    let (_root, mut rt) = unsure_fixture(1280.0, WHOLE_LIST_HEIGHT);
     let proposal = person_proposal(
         "p1",
         "Check team side",
         vec!["Jamie"],
         core::memory::ProposalOp::Add,
     );
-    write_person_memory(root.path(), vec![proposal.clone()], Vec::new());
     rt.update(|s, _| {
         s.config.features.memory = true;
         s.memory.migrated = true;
         s.memory.proposals.push(proposal);
     });
-    ui::memory::wait_for_workers(&mut rt);
     settle(&mut rt);
     open_person(&mut rt, "jamie");
     let confirm = rt.presented("people-pane-confirm-box").unwrap().0;
