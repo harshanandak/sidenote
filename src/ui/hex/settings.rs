@@ -3578,20 +3578,14 @@ fn named_folder(s: &State, k: &Kit, p: Palette) -> El {
     }
     out
 }
-fn floating_alert(text: &str, anywhere: bool, p: Palette) -> El {
-    let line = roles::SMALL.medium().wrap(text, p.warn);
-    let line = if anywhere { line.wrap_anywhere() } else { line };
-    crate::ui::kit::notice::notice_surface(crate::ui::kit::notice::NoticeVariant::Problem, p)
-        .child(line.role("alert"))
+fn floating_notice(content: El, variant: crate::ui::kit::notice::NoticeVariant, p: Palette) -> El {
+    crate::ui::kit::notice::notice_surface(variant, p).child(content)
 }
 /// The recorder's page note as a notice. Fix opens the Engine tab, which holds the speech model download, so that tab shows no action.
 fn recorder_notice(s: &State, tab: usize, text: &str, p: Palette) -> El {
     use super::{RecorderAction, RecorderState};
     use crate::ui::kit::notice::{NoticeVariant, notice};
     let recorder = super::recorder_state(s);
-    if text != recorder.guidance() {
-        return floating_alert(text, true, p);
-    }
     let turn_on = recorder == RecorderState::NeedsAttention(RecorderAction::TurnOn);
     let action = recorder
         .action_label()
@@ -3611,7 +3605,9 @@ fn recorder_notice(s: &State, tab: usize, text: &str, p: Palette) -> El {
         RecorderState::Ready | RecorderState::SettingUp => NoticeVariant::Info,
     };
     let body = (text != recorder.label()).then_some(text);
-    notice(None, recorder.label(), body, action, variant, p).key("meetings-recorder-notice")
+    notice(None, recorder.label(), body, action, variant, p)
+        .key("meetings-recorder-notice")
+        .mt(crate::ui::kit::tokens::Space::X12)
 }
 pub fn pane(
     s: &State,
@@ -3631,44 +3627,58 @@ pub fn pane(
     let page_note = super::page_note(s);
     let recording_dock = super::super::ask::recording_dock(s, p);
     let bottom_clearance = recording_dock.is_some();
-    let mut doc = col()
-        .key("hex-top")
-        .w_full()
-        .max_w(pane_width)
-        .px(gutter)
-        .pb(if bottom_clearance { 108.0 } else { 40.0 });
+    let mut guidance = None;
     let mut notices = Vec::new();
     if s.hex.settings_status_pending && page != Page::Hex {
-        notices.push(
-            crate::ui::kit::notice::notice_surface(crate::ui::kit::notice::NoticeVariant::Info, p)
-                .child(
-                    roles::SMALL
-                        .wrap(super::RecorderState::SettingUp.label(), p.soft)
-                        .role("status")
-                        .key("settings-hex-check"),
-                ),
-        );
+        notices.push(floating_notice(
+            roles::SMALL
+                .wrap(super::RecorderState::SettingUp.label(), p.soft)
+                .role("status")
+                .key("settings-hex-check"),
+            crate::ui::kit::notice::NoticeVariant::Info,
+            p,
+        ));
     } else if let Some(text) = page_note.as_deref() {
         match page {
-            Page::Hex => notices.push(recorder_notice(s, tab, text, p)),
-            Page::Appearance => notices.push(floating_alert(text, true, p)),
+            Page::Hex if text == super::recorder_state(s).guidance() => {
+                guidance = Some(recorder_notice(s, tab, text, p));
+            }
+            Page::Hex | Page::Appearance => notices.push(floating_notice(
+                roles::SMALL
+                    .medium()
+                    .wrap(text, p.warn)
+                    .wrap_anywhere()
+                    .role("alert"),
+                crate::ui::kit::notice::NoticeVariant::Problem,
+                p,
+            )),
             _ => {}
         }
     }
     if let Some(problem) = s.hex.settings_note {
-        notices.push(floating_alert(problem, false, p));
+        notices.push(floating_notice(
+            roles::SMALL.medium().wrap(problem, p.warn).role("alert"),
+            crate::ui::kit::notice::NoticeVariant::Problem,
+            p,
+        ));
     }
     if let Some(problem) = &s.feature_error {
-        notices.push(
-            crate::ui::kit::notice::notice_surface(
-                crate::ui::kit::notice::NoticeVariant::Problem,
-                p,
-            )
-            .child(roles::SMALL.wrap(problem, p.warn).role("alert")),
-        );
+        notices.push(floating_notice(
+            roles::SMALL.wrap(problem, p.warn).role("alert"),
+            crate::ui::kit::notice::NoticeVariant::Problem,
+            p,
+        ));
     }
     let notice_bottom = if bottom_clearance { 88.0 } else { 16.0 };
-    let doc = doc.child(body(s, k, p, system_dark, layer, page, tab));
+    let notice_clearance = if notices.is_empty() { 0.0 } else { 88.0 };
+    let doc = col()
+        .key("hex-top")
+        .w_full()
+        .max_w(pane_width)
+        .px(gutter)
+        .pb(if bottom_clearance { 108.0 } else { 40.0 } + notice_clearance)
+        .children(guidance)
+        .child(body(s, k, p, system_dark, layer, page, tab));
     if drawer {
         let top = Some(crate::ui::TITLEBAR_H);
         layer.push(
@@ -7685,7 +7695,7 @@ pub(in crate::ui) mod tests {
         };
         for (dark, mode) in [(false, ThemeMode::Light), (true, ThemeMode::Dark)] {
             for size in [(1280.0, 900.0), (390.0, 844.0)] {
-                crate::test_paths::isolate();
+                let _scoped = crate::test_paths::scoped();
                 let root = tempfile::tempdir().unwrap();
                 let mut state = State::new();
                 state.store.root = root.path().to_path_buf();
@@ -7746,7 +7756,7 @@ pub(in crate::ui) mod tests {
         };
         for (dark, mode) in [(false, ThemeMode::Light), (true, ThemeMode::Dark)] {
             for size in [(1280.0, 900.0), (390.0, 844.0)] {
-                crate::test_paths::isolate();
+                let _scoped = crate::test_paths::scoped();
                 let root = tempfile::tempdir().unwrap();
                 std::fs::create_dir_all(root.path().join("local/ui.json")).unwrap();
                 let mut state = State::new();
@@ -7789,9 +7799,44 @@ pub(in crate::ui) mod tests {
     }
 
     #[test]
+    fn settings_recorder_last_control_scrolls_clear_of_error_on_narrow() {
+        let overlaps = |a: [f32; 4], b: [f32; 4]| {
+            a[0] < b[0] + b[2] && a[0] + a[2] > b[0] && a[1] < b[1] + b[3] && a[1] + a[3] > b[1]
+        };
+        let _scoped = crate::test_paths::scoped();
+        let mut state = State::new();
+        state.open_hex();
+        navigate(&mut state, Page::Hex, 3);
+        state.hex.settings_status_pending = false;
+        state.feature_error = Some("Could not save recorder settings. Try again.".into());
+        let mut rt = settings_runtime(state, (390.0, 844.0));
+        let scroll = element_rect(&rt.elements(), "hex-scroll");
+        rt.wheel(scroll[0] + scroll[2] / 2.0, scroll[1] + 80.0, -5000.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let top = elements
+            .iter()
+            .find(|element| element.key.as_deref() == Some("hex-top"))
+            .expect("missing hex-top");
+        let inside = format!("{}/", top.path);
+        let last = elements
+            .iter()
+            .filter(|element| element.focusable && element.path.starts_with(&inside))
+            .max_by(|a, b| (a.rect[1] + a.rect[3]).total_cmp(&(b.rect[1] + b.rect[3])))
+            .expect("missing control inside hex-top");
+        let notices = element_rect(&elements, "settings-notices");
+        assert!(
+            !overlaps(last.rect, notices),
+            "last control {:?} overlaps notices {notices:?}",
+            last.rect
+        );
+    }
+
+    #[test]
     fn settings_listener_check_does_not_move_the_page() {
         for size in [(1280.0, 900.0), (390.0, 844.0)] {
-            crate::test_paths::isolate();
+            let _scoped = crate::test_paths::scoped();
             let mut state = State::new();
             state.open_hex();
             navigate(&mut state, Page::General, 0);
@@ -7799,6 +7844,19 @@ pub(in crate::ui) mod tests {
             let mut rt = settings_runtime(state, size);
             let before_title = element_rect(&rt.elements(), "settings-title");
             let before_top = element_rect(&rt.elements(), "hex-top");
+            let before_elements = rt.elements();
+            let top_path = before_elements
+                .iter()
+                .find(|element| element.key.as_deref() == Some("hex-top"))
+                .expect("missing hex-top")
+                .path
+                .clone();
+            let inside = format!("{top_path}/");
+            let first_before = before_elements
+                .iter()
+                .find(|element| element.focusable && element.path.starts_with(&inside))
+                .expect("missing control inside hex-top")
+                .rect;
             rt.update(|s, _| s.hex.settings_status_pending = true);
             rt.settle_all();
             rt.frame(0.0);
@@ -7809,7 +7867,14 @@ pub(in crate::ui) mod tests {
                 before_title,
                 "{size:?}"
             );
-            assert_eq!(element_rect(&elements, "hex-top"), before_top, "{size:?}");
+            let after_top = element_rect(&elements, "hex-top");
+            assert_eq!(&after_top[..3], &before_top[..3], "{size:?}");
+            let first_after = elements
+                .iter()
+                .find(|element| element.focusable && element.path.starts_with(&inside))
+                .expect("missing control inside hex-top")
+                .rect;
+            assert_eq!(first_after, first_before, "{size:?}");
         }
     }
 
