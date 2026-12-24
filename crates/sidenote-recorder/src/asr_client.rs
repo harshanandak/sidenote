@@ -74,9 +74,29 @@ fn remaining_until(deadline: Instant) -> Duration {
     deadline.saturating_duration_since(Instant::now())
 }
 
+/// The worker at `exe`, ready to start without a window and with its input, output
+/// and errors piped.
+pub(crate) fn hidden_worker(exe: &Path) -> Command {
+    let mut command = Command::new(exe);
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    command
+}
+
 /// The worker's next answer, or `None` once it is gone, late or no longer wanted.
-fn wait_for<T>(receiver: &Receiver<T>, deadline: Instant, cancel: &AtomicBool) -> Option<T> {
-    while !cancel.load(Ordering::Acquire) {
+pub(crate) fn wait_for<T>(
+    receiver: &Receiver<T>,
+    deadline: Instant,
+    cancelled: impl Fn() -> bool,
+) -> Option<T> {
+    while !cancelled() {
         let left = remaining_until(deadline);
         match receiver.recv_timeout(left.min(CANCEL_POLL)) {
             Ok(answer) => return Some(answer),
@@ -361,17 +381,7 @@ impl WorkerTranscriber {
         if self.cancel.load(Ordering::Acquire) {
             return Err(TranscribeError::WorkerExited);
         }
-        let mut command = Command::new(&self.exe);
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x0800_0000);
-        }
-        let mut child = command.spawn().map_err(|error| {
+        let mut child = hidden_worker(&self.exe).spawn().map_err(|error| {
             TranscribeError::Engine(format!(
                 "failed to start ASR worker {}: {error}",
                 self.exe.display()
@@ -534,7 +544,7 @@ impl WorkerTranscriber {
             self.kill();
             return Err(TranscribeError::WorkerExited);
         }
-        match wait_for(&ack_rx, deadline, &self.cancel) {
+        match wait_for(&ack_rx, deadline, || self.cancel.load(Ordering::Acquire)) {
             Some(Ok(())) => Ok(()),
             Some(Err(_)) | None => {
                 self.kill();
@@ -547,7 +557,7 @@ impl WorkerTranscriber {
         let Some(reader) = self.reader.as_ref() else {
             return Err(TranscribeError::WorkerExited);
         };
-        match wait_for(reader, deadline, &self.cancel) {
+        match wait_for(reader, deadline, || self.cancel.load(Ordering::Acquire)) {
             Some(Ok(Some(response))) => Ok(response),
             Some(Ok(None)) | None => {
                 self.kill();

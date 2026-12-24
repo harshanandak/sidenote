@@ -40,6 +40,7 @@ pub mod retention;
 pub mod segment;
 pub mod session;
 pub mod silence_phrase;
+pub mod speaker_client;
 pub mod tags;
 pub mod track;
 pub mod transcriber;
