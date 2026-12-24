@@ -94,7 +94,10 @@ impl Upload<'_> {
                 changes.push(Change::HostFailed)
             }
             Some("failed") if complete => changes.push(Change::HostFailed),
-            Some("done") if complete => changes.push(Change::Done(failures.clone())),
+            Some("done") if complete && failures.is_empty() => {
+                changes.push(Change::Done(failures.clone()))
+            }
+            Some("done") if complete => changes.push(Change::HostFailed),
             Some("lost") if journal.replacement() => changes.push(Change::HostFailed),
             Some("lost") => changes.push(Change::Lost),
             _ => {}
