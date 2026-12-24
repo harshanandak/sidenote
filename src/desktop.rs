@@ -79,6 +79,8 @@ pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
     if !headless {
         rune::warm_gpu(Default::default());
     }
+    #[cfg(windows)]
+    let _shortcut = (!headless && !probe::active()).then(platform::meeting_shortcut::desktop);
     open_screens();
     if probe::active() {
         probe::fail("STARTUP_PROBE_NATIVE_FRAME_UNAVAILABLE");
