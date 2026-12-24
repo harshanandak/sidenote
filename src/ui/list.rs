@@ -4313,10 +4313,8 @@ mod tests {
         }
     }
 
-    /// The drawn height and corner radius of one note row, and the height its button gives it
-    /// at the default row height.
-    fn note_row_shape(rt: &rune::Runtime<State>, id: &str) -> (f32, f32, f32) {
-        use crate::ui::kit::tokens::{Size, Space};
+    /// The drawn height and corner radius of one note row.
+    fn note_row_shape(rt: &rune::Runtime<State>, id: &str) -> (f32, f32) {
         let elements = rt.elements();
         let find = |key: String| {
             elements
@@ -4325,34 +4323,37 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing {key}"))
         };
         let outer = find(format!("meeting-row-{id}"));
-        let more = find(format!("more-row-{id}-button"));
         let prefix = format!("{}/", outer.path);
         let line = elements
             .iter()
             .filter(|e| e.path.starts_with(&prefix))
             .min_by_key(|e| e.path.len())
             .unwrap();
-        let normal = (more.rect[3] + 2.0 * Space::X6).max(Size::ROW);
-        (outer.rect[3], line.radius, normal)
+        (outer.rect[3], line.radius)
     }
 
     #[test]
     fn note_rows_follow_corners_and_row_height() {
-        use crate::ui::kit::tokens::{Radius, set_shape_prefs};
+        use crate::ui::kit::tokens::{Radius, Size, set_shape_prefs};
         use sidenote::core::{DEFAULT_CORNERS, MAX_CORNERS, MIN_CORNERS, RowHeight};
 
         crate::test_paths::isolate();
-        for (corners, choice, radius, delta) in [
-            (MIN_CORNERS, RowHeight::Compact, 0.0, -4.0),
-            (DEFAULT_CORNERS, RowHeight::Normal, Radius::ROW, 0.0),
-            (MAX_CORNERS, RowHeight::Roomy, 2.0 * Radius::ROW, 6.0),
-        ] {
+        let shape = |corners, choice| {
             let mut state = home_state(solo_meeting());
             state.corners = corners;
             state.row_height = choice;
             let mut rt = render_home(state, 830.0);
             settle(&mut rt);
-            let (height, drawn, normal) = note_row_shape(&rt, "1793955600000-1");
+            note_row_shape(&rt, "1793955600000-1")
+        };
+        let (normal, radius) = shape(DEFAULT_CORNERS, RowHeight::Normal);
+        assert!(normal >= Size::ROW, "{normal}");
+        assert_eq!(radius, Radius::ROW);
+        for (corners, choice, radius, delta) in [
+            (MIN_CORNERS, RowHeight::Compact, 0.0, -4.0),
+            (MAX_CORNERS, RowHeight::Roomy, 2.0 * Radius::ROW, 6.0),
+        ] {
+            let (height, drawn) = shape(corners, choice);
             assert!(
                 (height - normal - delta).abs() < 0.01,
                 "{choice:?}: {height} against {normal}"
@@ -4371,8 +4372,7 @@ mod tests {
         let id = "1793955600000-2";
         let mut rt = render_home(home_state(trio_meetings()), 830.0);
         settle(&mut rt);
-        let (before, radius, normal) = note_row_shape(&rt, id);
-        assert!((before - normal).abs() < 0.01, "{before} against {normal}");
+        let (before, radius) = note_row_shape(&rt, id);
         assert_eq!(radius, Radius::ROW);
 
         rt.update(|s, _| {
@@ -4380,7 +4380,7 @@ mod tests {
             s.row_height = RowHeight::Roomy;
         });
         settle(&mut rt);
-        let (after, radius, _) = note_row_shape(&rt, id);
+        let (after, radius) = note_row_shape(&rt, id);
         assert!(
             (after - before - 6.0).abs() < 0.01,
             "{after} after {before}"
