@@ -1,8 +1,9 @@
 //! Display-time roster from meeting names, owner identity and explicit team evidence.
-use super::{Config, Meeting, TaskItem, Teams, UiPrefs};
+use super::{Config, Meeting, TaskItem, Teams, UiPrefs, speakers::is_number_label};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -52,22 +53,44 @@ struct RosterKey {
 #[derive(Default)]
 struct RosterCache {
     reads: usize,
-    entry: Option<(RosterKey, Option<Vec<RosterRow>>)>,
+    entry: Option<(RosterKey, CachedRoster)>,
 }
+enum CachedRoster {
+    Fixed(Option<Vec<RosterRow>>),
+    Failed(Instant),
+}
+enum RosterRead {
+    Rows(Vec<RosterRow>),
+    NoTable,
+    Failed,
+}
+const ROSTER_RETRY: Duration = Duration::from_secs(60);
 impl RosterCache {
     fn read(
         &mut self,
         key: RosterKey,
-        read: impl FnOnce() -> Option<Vec<RosterRow>>,
+        now: Instant,
+        read: impl FnOnce() -> RosterRead,
     ) -> Option<Vec<RosterRow>> {
-        if let Some((cached, rows)) = &self.entry
+        if let Some((cached, entry)) = &self.entry
             && *cached == key
         {
-            return rows.clone();
+            match entry {
+                CachedRoster::Fixed(rows) => return rows.clone(),
+                CachedRoster::Failed(retry_at) if now < *retry_at => return None,
+                CachedRoster::Failed(_) => {}
+            }
         }
         self.reads += 1;
-        let rows = read();
-        self.entry = Some((key, rows.clone()));
+        let (entry, rows) = match read() {
+            RosterRead::Rows(rows) => {
+                let cached = rows.clone();
+                (CachedRoster::Fixed(Some(cached)), Some(rows))
+            }
+            RosterRead::NoTable => (CachedRoster::Fixed(None), None),
+            RosterRead::Failed => (CachedRoster::Failed(now + ROSTER_RETRY), None),
+        };
+        self.entry = Some((key, entry));
         rows
     }
 }
@@ -199,14 +222,20 @@ impl Affiliations {
         }
         let rows = RosterKey::resolve(kb).ok().and_then(|cache_key| {
             let mut cache = ROSTER_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-            cache.read(cache_key.clone(), || {
-                let bytes = super::daily_check::git(
+            cache.read(
+                cache_key.clone(),
+                Instant::now(),
+                || match super::daily_check::git(
                     &kb.repo_path,
                     &["show", &format!("{}:{}", cache_key.commit, cache_key.path)],
-                )
-                .ok()?;
-                Self::parse_members(std::str::from_utf8(&bytes).ok()?)
-            })
+                ) {
+                    Ok(bytes) => std::str::from_utf8(&bytes)
+                        .ok()
+                        .and_then(Self::parse_members)
+                        .map_or(RosterRead::NoTable, RosterRead::Rows),
+                    Err(_) => RosterRead::Failed,
+                },
+            )
         });
         match rows {
             Some(rows) => result.set_members(rows),
@@ -292,7 +321,11 @@ impl Affiliations {
         names
     }
 
+    /// The person `name` stands for. A number label stands for nobody, even as an alias.
     pub fn owner_name(&self, name: &str, teams: &Teams) -> String {
+        if is_number_label(name) {
+            return name.to_owned();
+        }
         teams.owner_name_with_fallback(name, |owner| self.kb_owner(owner))
     }
 
@@ -707,6 +740,7 @@ fn named(name: &str) -> bool {
     !k.is_empty()
         && !matches!(k.as_str(), "you" | "me" | "them" | "unknown")
         && !k.starts_with("speaker ")
+        && !is_number_label(&k)
         && !k.starts_with("them-")
 }
 fn names(m: &Meeting, teams: &Teams, affiliations: &Affiliations) -> BTreeSet<String> {
@@ -899,6 +933,52 @@ mod tests {
     }
 
     #[test]
+    fn number_labels_are_never_people_or_task_owners() {
+        let base = meetings().remove(0);
+        let labels = ["Speaker 1", "Speaker_1", "speaker 12"];
+        let mut people = labels.to_vec();
+        people.extend(["Mira Fennick", "Sam Speaker"]);
+        let meeting = meeting_with_people(&base, "numbered-1", &people);
+        let mut overrides = super::super::Overrides::default();
+        for owner in labels.iter().chain(&["Mira Fennick"]) {
+            let task = serde_json::json!({"id": owner, "task": "Send it", "owner": owner});
+            overrides.manual.push(serde_json::from_value(task).unwrap());
+        }
+        let tasks = super::super::build_tasks(
+            &[],
+            &Default::default(),
+            &Default::default(),
+            &overrides,
+            &Default::default(),
+        );
+        let teams = Teams {
+            teams: vec![Team {
+                id: "core".into(),
+                name: "Core".into(),
+                members: vec!["Mira Fennick".into()],
+                aliases: BTreeMap::from([("Speaker 1".into(), "Mira Fennick".into())]),
+            }],
+        };
+        let prefs = UiPrefs {
+            people_existing_meetings: Some(Default::default()),
+            people_since_ms: Some(0),
+            ..Default::default()
+        };
+        let evidence = affiliations();
+        let roster =
+            roster_with_domains(&[meeting], &teams, &tasks, &prefs, &evidence, &[], |_| {
+                Vec::new()
+            });
+        let shown: Vec<_> = roster.iter().map(|p| (p.name.as_str(), p.open)).collect();
+        assert_eq!(shown, [("Mira Fennick", 1), ("Sam Speaker", 0)]);
+        for label in labels {
+            assert!(!named(label), "{label}");
+            assert_eq!(evidence.owner_name(label, &teams), label);
+            assert!(!evidence.is_self(label, &teams), "{label}");
+        }
+    }
+
+    #[test]
     fn identity_does_not_load_roster_or_resolve_repository() {
         let mut config = Config::default();
         config.knowledge_base.repo_path = "//unreachable/synthetic".into();
@@ -911,13 +991,16 @@ mod tests {
     #[test]
     fn cache_key_tracks_repo_resolved_commit_and_roster_path() {
         let mut cache = RosterCache::default();
+        let now = Instant::now();
         let base = RosterKey {
             repo: "synthetic-a".into(),
             commit: "a".repeat(40),
             path: "people.md".into(),
         };
-        cache.read(base.clone(), || Some(Vec::new()));
-        cache.read(base.clone(), || panic!("warm refresh must not read roster"));
+        cache.read(base.clone(), now, || RosterRead::Rows(Vec::new()));
+        cache.read(base.clone(), now, || {
+            panic!("warm refresh must not read roster")
+        });
         assert_eq!(cache.reads, 1);
         for changed in [
             RosterKey {
@@ -933,9 +1016,83 @@ mod tests {
                 ..base
             },
         ] {
-            cache.read(changed, || Some(Vec::new()));
+            cache.read(changed, now, || RosterRead::Rows(Vec::new()));
         }
         assert_eq!(cache.reads, 4);
+    }
+
+    #[test]
+    fn failed_roster_read_retries_after_backoff_and_recovers() {
+        let mut cache = RosterCache::default();
+        let now = Instant::now();
+        let key = RosterKey {
+            repo: "synthetic".into(),
+            commit: "a".repeat(40),
+            path: "people.md".into(),
+        };
+        assert!(
+            cache
+                .read(key.clone(), now, || RosterRead::Failed)
+                .is_none()
+        );
+        for elapsed in [0, 1, 59] {
+            assert!(
+                cache
+                    .read(key.clone(), now + Duration::from_secs(elapsed), || {
+                        panic!("failed roster must not read again before backoff")
+                    })
+                    .is_none(),
+                "elapsed {elapsed}"
+            );
+        }
+        assert_eq!(cache.reads, 1);
+        let rows = cache
+            .read(key.clone(), now + ROSTER_RETRY, || {
+                RosterRead::Rows(vec![RosterRow::default()])
+            })
+            .expect("failed read retries after backoff");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(cache.reads, 2);
+        assert!(
+            cache
+                .read(key, now + ROSTER_RETRY, || {
+                    panic!("successful retry must stay cached")
+                })
+                .is_some()
+        );
+        assert_eq!(cache.reads, 2);
+    }
+
+    #[test]
+    fn readable_roster_without_a_table_is_read_once_per_key() {
+        let mut cache = RosterCache::default();
+        let now = Instant::now();
+        let key = RosterKey {
+            repo: "synthetic".into(),
+            commit: "a".repeat(40),
+            path: "people.md".into(),
+        };
+        assert!(
+            cache
+                .read(key.clone(), now, || RosterRead::NoTable)
+                .is_none()
+        );
+        assert!(
+            cache
+                .read(
+                    key.clone(),
+                    now + ROSTER_RETRY + Duration::from_secs(1),
+                    || panic!("readable roster without a table must not read again"),
+                )
+                .is_none()
+        );
+        assert_eq!(cache.reads, 1);
+        let changed = RosterKey {
+            path: "other.md".into(),
+            ..key
+        };
+        assert!(cache.read(changed, now, || RosterRead::NoTable).is_none());
+        assert_eq!(cache.reads, 2);
     }
 
     #[test]

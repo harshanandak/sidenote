@@ -563,17 +563,7 @@ fn path(root: &Path) -> PathBuf {
 }
 
 fn write_prefs(file: &Path, value: &impl Serialize) -> std::io::Result<()> {
-    match store_io::write(file, value) {
-        Err(error) if store_io::is_written_not_durable(&error) => {
-            crate::listener::log(&format!(
-                "ui_prefs operation=write path_kind=ui.json kind={:?} os={:?} status=written_not_durable",
-                error.kind(),
-                store_io::os_code(&error)
-            ));
-            Ok(())
-        }
-        result => result,
-    }
+    store_io::write_settings(file, value, "ui.json")
 }
 
 /// The saved preferences for a writer that holds `ui.lock`. A file cut short or damaged would

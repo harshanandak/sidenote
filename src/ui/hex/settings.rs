@@ -666,6 +666,12 @@ fn entry(
         advanced,
     }
 }
+/// Hex's own setting for signing in to a network proxy with the Windows account.
+const PROXY_SIGN_IN: &str = "labs.windows_proxy_sign_in";
+/// True when the installed Hex offers [`PROXY_SIGN_IN`]; otherwise nothing is shown for it.
+fn offers_proxy_sign_in(st: &Setting) -> bool {
+    st.key == PROXY_SIGN_IN && st.kind == "bool" && st.available != Some(false)
+}
 fn location(st: &Setting) -> (Page, usize, bool) {
     let key = st.key.as_str();
     match key {
@@ -686,6 +692,7 @@ fn location(st: &Setting) -> (Page, usize, bool) {
             (Page::Diagnostics, 0, false)
         }
         "cloud.api_key" | "network.proxy" => (Page::Hex, 0, true),
+        PROXY_SIGN_IN => (Page::Hex, 0, false),
         "sound_effects" | "sound_effect_volume" | "sound_theme" | "ui_language" => {
             (Page::Appearance, 0, false)
         }
@@ -725,6 +732,7 @@ pub(super) fn setting_name(st: &Setting) -> String {
         "cloud.api_key" => "Cloud credential".into(),
         "about.build" => "Hex build".into(),
         "network.proxy" => "Download proxy".into(),
+        PROXY_SIGN_IN => "Sign in to the proxy with your Windows account".into(),
         "diagnostics.log_level" => "Log level".into(),
         "labs.meeting_finished_event" => "Recording-finished notification".into(),
         "meetings.auto_start" => "Start when a call starts".into(),
@@ -749,6 +757,7 @@ pub(super) fn setting_help(st: &Setting) -> String {
         "meetings.opencode_model" => "Used when Hex writes a summary with OpenCode.".into(),
         "meetings.providers" => "Choose what Hex does when a call starts in each app.".into(),
         "labs.gpu_overlay" => "Experimental GPU rendering for the recording overlay.".into(),
+        PROXY_SIGN_IN => "For Hex's own downloads. Sidenote's model downloads don't use it.".into(),
         "labs.meetings" | "meetings.enabled" => "Hex records calls for Sidenote.".into(),
         _ if st.about.contains(&st.key)
             || st.about.contains('{')
@@ -1329,7 +1338,7 @@ fn app_index() -> Vec<Destination> {
 }
 fn searchable_hex_key(st: &Setting) -> bool {
     let (page, tab, _) = location(st);
-    page != Page::Hex || tab > 0
+    page != Page::Hex || tab > 0 || offers_proxy_sign_in(st)
 }
 fn index(s: &State) -> Vec<Destination> {
     index_for_channel(s, CHANNEL)
@@ -3281,6 +3290,18 @@ fn body(
                     vocabulary(s, k, p),
                     p,
                 ))
+                .children(
+                    s.hex
+                        .setting(PROXY_SIGN_IN)
+                        .filter(|st| offers_proxy_sign_in(st))
+                        .map(|st| {
+                            settings_card(
+                                "Hex · Downloads",
+                                super::setting_row(s, k, st, place(st), p, layer),
+                                p,
+                            )
+                        }),
+                )
                 .children(hex_import_card(p))
         }
         (Page::Hex, 1) => col()
@@ -6412,6 +6433,127 @@ pub(in crate::ui) mod tests {
         assert_eq!(retired, 9);
         assert_eq!(live, 15);
     }
+    const PROXY_ROW: &str = "hs-labs.windows_proxy_sign_in";
+    const PROXY_SWITCH: &str = "hs-sw-labs.windows_proxy_sign_in";
+    const PROXY_NAME: &str = "Sign in to the proxy with your Windows account";
+
+    fn proxy_sign_in(value: bool, writable: bool, available: bool) -> Setting {
+        serde_json::from_value(serde_json::json!({
+            "key": PROXY_SIGN_IN, "value": value, "kind": "bool", "writable": writable,
+            "available": available, "about": "Synthetic proxy sign-in setting."
+        }))
+        .unwrap()
+    }
+
+    fn proxy_page(settings: Vec<Setting>, page: Page) -> rune::Runtime<State> {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        (state.events_tx, state.events_rx) = std::sync::mpsc::channel();
+        state.open_hex();
+        navigate(&mut state, page, 0);
+        state.hex.status = Some(Ok(super::super::notes_stop_tests::status(false)));
+        state.hex.caps = Some([(Feature::SettingsSet, Support::Supported)].into());
+        state.hex.settings = settings;
+        settings_runtime(state, (1280.0, 6000.0))
+    }
+
+    fn proxy_switch_on(rt: &rune::Runtime<State>) -> Option<bool> {
+        rt.accessibility_tree()
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == rune::rune_a11y::Role::Switch && node.label() == Some(PROXY_NAME)
+            })
+            .and_then(|(_, node)| node.toggled())
+            .map(|toggled| toggled == rune::rune_a11y::Toggled::True)
+    }
+
+    #[test]
+    fn proxy_sign_in_shows_on_the_engine_tab_only_when_hex_offers_it() {
+        let mut rt = proxy_page(vec![proxy_sign_in(false, true, true)], Page::Hex);
+        let elements = rt.elements();
+        for text in [
+            PROXY_NAME,
+            "For Hex's own downloads. Sidenote's model downloads don't use it.",
+        ] {
+            assert!(row_shows_text(&elements, PROXY_ROW, text), "{text}");
+        }
+        assert_eq!(proxy_switch_on(&rt), Some(false));
+
+        for settings in [Vec::new(), vec![proxy_sign_in(false, true, false)]] {
+            rt.update(move |s, _| s.hex.settings = settings);
+            rt.settle_all();
+            rt.frame(0.0);
+            assert!(rt.find(PROXY_ROW).is_none());
+            assert!(proxy_switch_on(&rt).is_none());
+            assert!(
+                index_for_channel(&rt.state, Channel::Dev)
+                    .iter()
+                    .all(|destination| destination.key != PROXY_ROW)
+            );
+        }
+    }
+
+    #[test]
+    fn proxy_sign_in_has_one_home_beside_the_download_proxy() {
+        let proxy: Setting = serde_json::from_value(serde_json::json!({
+            "key": "network.proxy", "value": "", "kind": "text", "writable": true
+        }))
+        .unwrap();
+        let sign_in = proxy_sign_in(true, true, true);
+        let (page, tab, _) = location(&proxy);
+        let (own_page, own_tab, _) = location(&sign_in);
+        assert!((page, tab) == (own_page, own_tab));
+
+        let rt = proxy_page(vec![sign_in], Page::Diagnostics);
+        assert!(rt.find(PROXY_ROW).is_none());
+        let found: Vec<_> = index_for_channel(&rt.state, Channel::Dev)
+            .into_iter()
+            .filter(|destination| destination.key == PROXY_ROW)
+            .collect();
+        assert_eq!(found.len(), 1);
+        assert!(found[0].page == Page::Hex && found[0].tab == 0);
+    }
+
+    #[test]
+    fn proxy_sign_in_failed_write_keeps_the_saved_value() {
+        for saved in [false, true] {
+            let mut rt = proxy_page(vec![proxy_sign_in(saved, true, true)], Page::Hex);
+            tap_key(&mut rt, PROXY_SWITCH);
+            assert_eq!(
+                rt.state.hex.busy_keys,
+                HashSet::from([PROXY_SIGN_IN.to_owned()])
+            );
+            assert!(row_shows_text(&rt.elements(), PROXY_ROW, "Saving."));
+
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let left = deadline.saturating_duration_since(Instant::now());
+                let event = rt.state.events_rx.recv_timeout(left).expect("write reply");
+                if let crate::ui::Event::Hex(Msg::Done(Action::Set(key), result)) = event {
+                    assert_eq!(key, PROXY_SIGN_IN);
+                    assert!(result.is_err(), "no Hex runs in this test");
+                    rt.update(|s, _| s.hex_apply(Msg::Done(Action::Set(key), result)));
+                    break;
+                }
+            }
+            rt.settle_all();
+            rt.frame(0.0);
+            assert!(rt.state.hex.busy_keys.is_empty());
+            let error = rt.state.hex.row_errors[PROXY_SIGN_IN].clone();
+            assert!(row_shows_text(&rt.elements(), PROXY_ROW, &error));
+            assert_eq!(proxy_switch_on(&rt), Some(saved));
+        }
+    }
+
+    #[test]
+    fn proxy_sign_in_read_only_has_no_switch() {
+        let rt = proxy_page(vec![proxy_sign_in(true, false, true)], Page::Hex);
+        assert!(row_shows_text(&rt.elements(), PROXY_ROW, "Read only."));
+        assert!(rt.find(PROXY_SWITCH).is_none());
+        assert!(proxy_switch_on(&rt).is_none());
+    }
+
     #[test]
     fn connected_apps_search_and_navigation() {
         let entries = app_index();

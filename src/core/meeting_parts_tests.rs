@@ -169,6 +169,49 @@ fn prepared_speaker_ids_resolve_by_part_without_changing_inputs() {
 }
 
 #[test]
+fn the_same_number_in_two_parts_names_nobody() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let hex = root.join("hex");
+    let mut paused = guard2_recording(root, &hex);
+    for (id, name) in [("100-1", "Mira Fennick"), ("200-2", "Asha Rao")] {
+        named_part(&hex, id, name, 0);
+        let path = hex.join(id).join("manifest.json");
+        let mut manifest = crate::core::speakers::manifest(&hex.join(id)).unwrap();
+        manifest["speakers"] = serde_json::json!([
+            {"id":"s1","name":"Speaker 1","from":"diarization"},
+            {"id":"s2","name":"Speaker 2","from":"diarization"},
+            {"id":"s2","name":name,"from":"user"}
+        ]);
+        store_io::write(&path, &manifest).unwrap();
+        let rows = ["s1", "s2"].map(|speaker| {
+            serde_json::json!({"source":"system","start_ms":0,"end_ms":100,
+                "text":"Synthetic words","speaker":speaker})
+            .to_string()
+        });
+        fs::write(hex.join(id).join("transcript.ndjson"), rows.join("\n")).unwrap();
+    }
+    let who = |text: &str| -> Vec<String> {
+        let lines = crate::core::parse_transcript(text);
+        lines.into_iter().map(|line| line.who).collect()
+    };
+    let joined = ["Them", "Mira Fennick", "Them", "Asha Rao"];
+    paused.pause(root).unwrap();
+    assert_eq!(who(&paused.view_text(&hex).unwrap()), joined);
+    for part in &mut paused.parts {
+        part.duration_ms = 20_500;
+    }
+    let raw = [(0, "s1"), (0, "s2"), (21, "s1"), (21, "s2")]
+        .map(|(second, id)| format!("[00:00:{second:02}] {id} (English): Words"))
+        .join("\n");
+    assert_eq!(who(&paused.prepared_text(&hex, raw)), joined);
+
+    paused.parts.truncate(1);
+    let alone = ["Speaker 1", "Mira Fennick"];
+    assert_eq!(who(&paused.view_text(&hex).unwrap()), alone);
+}
+
+#[test]
 fn unreadable_part_keeps_the_other_live_speaker_table() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
@@ -2650,6 +2693,7 @@ fn held_ids_and_pending_share_one_scan() {
         pending_start_ms: None,
         pending_start_id: None,
         pending_start_pid: None,
+        pending_start_saver: None,
         requested_parts: 1,
     };
     ended.save(root).unwrap();
@@ -2662,6 +2706,7 @@ fn held_ids_and_pending_share_one_scan() {
         pending_start_ms: Some(300),
         pending_start_id: None,
         pending_start_pid: None,
+        pending_start_saver: None,
         requested_parts: 0,
     };
     pending.save(root).unwrap();
@@ -3232,4 +3277,145 @@ fn save_preserves_clears_and_isolates_pending_start_pid() {
     let stored = read(state, &paused.id).unwrap().unwrap();
     assert_eq!(stored.pending_start_ms, Some(700));
     assert_eq!(stored.pending_start_pid, None);
+}
+
+/// Rewrites the record as if process 4242 saved the pending start and exited before sending it.
+fn saved_by_exited_process(state: &Path, id: &str) -> Meeting {
+    let mut saved = read(state, id).unwrap().unwrap();
+    assert_eq!(saved.pending_start_pid, None);
+    let saver = saved.pending_start_saver.as_mut().unwrap();
+    assert_eq!(Some(saver.start_ms), saved.pending_start_ms);
+    assert_eq!(saver.pid, std::process::id());
+    saver.pid = 4242;
+    store_io::write(&path(state, id).unwrap(), &saved).unwrap();
+    read(state, id).unwrap().unwrap()
+}
+
+fn unsent_starts(state: &Path) -> [String; 2] {
+    let first = Meeting::pending(state, 200).unwrap();
+    let mut resumed = Meeting::begin(state, "100-4242", 100).unwrap();
+    resumed.pause(state).unwrap();
+    resumed.pending_start_ms = Some(50_000);
+    resumed.save(state).unwrap();
+    [first.id, resumed.id]
+}
+
+#[test]
+fn exit_before_the_start_is_sent_refuses_a_foreign_recording() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path();
+    let hex = state.join("hex");
+    for (id, foreign) in unsent_starts(state).iter().zip(["250-9999", "50050-9999"]) {
+        let mut restarted = saved_by_exited_process(state, id);
+        let parts = restarted.parts.clone();
+        part(&hex, foreign, 1_000, "complete");
+        assert!(!held_in(state, &hex, foreign).unwrap());
+        assert!(unclaimed_for_recovery(state, &hex, foreign).unwrap());
+        assert!(matches!(
+            restarted.recover_pending_start(state, &hex).unwrap(),
+            PendingStartRecovery::Unmatched
+        ));
+        assert_eq!(read(state, id).unwrap().unwrap().parts, parts);
+        assert!(owner(state, foreign).unwrap().is_none());
+    }
+}
+
+#[test]
+fn exit_before_the_start_pid_is_saved_still_attaches_our_recording() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path();
+    let hex = state.join("hex");
+    for (id, own) in unsent_starts(state).iter().zip(["250-4242", "50050-4242"]) {
+        let mut restarted = saved_by_exited_process(state, id);
+        part(&hex, own, 1_000, "complete");
+        assert!(matches!(
+            restarted.recover_pending_start(state, &hex).unwrap(),
+            PendingStartRecovery::Adopted
+        ));
+        let saved = read(state, id).unwrap().unwrap();
+        assert_eq!(saved.parts.last().unwrap().id, own);
+        assert_eq!(saved.pending_start_ms, None);
+        assert_eq!(saved.pending_start_saver, None);
+    }
+}
+
+#[test]
+fn a_start_sent_again_by_a_new_process_replaces_the_saved_process() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path();
+    let hex = state.join("hex");
+    let id = Meeting::pending(state, 200).unwrap().id;
+    let mut restarted = saved_by_exited_process(state, &id);
+    assert!(restarted.record_pending_start_pid(state, 200, 777).unwrap());
+    part(&hex, "240-4242", 1_000, "complete");
+    part(&hex, "250-777", 1_000, "complete");
+    let restored = restarted.restore(state, &hex).unwrap();
+    assert_eq!(restored.parts.len(), 1);
+    assert_eq!(restored.parts[0].id, "250-777");
+}
+
+#[test]
+fn old_pending_start_without_any_process_keeps_time_matching() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path();
+    let hex = state.join("hex");
+    let id = Meeting::pending(state, 200).unwrap().id;
+    let record = path(state, &id).unwrap();
+    let mut old: serde_json::Value = store_io::read(&record).unwrap();
+    let removed = old.as_object_mut().unwrap().remove("pending_start_saver");
+    assert!(removed.is_some());
+    store_io::write(&record, &old).unwrap();
+
+    read(state, &id).unwrap().unwrap().save(state).unwrap();
+    let old = read(state, &id).unwrap().unwrap();
+    assert_eq!(old.pending_start_saver, None);
+    part(&hex, "250-9999", 1_000, "complete");
+    let restored = old.restore(state, &hex).unwrap();
+    assert_eq!(restored.parts[0].id, "250-9999");
+}
+
+#[test]
+fn stale_save_does_not_move_the_saved_process() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path();
+    let recording = Meeting::begin(state, "100-1", 100).unwrap();
+    let mut ended = end_in_hex(state, "100-1", "100-1").unwrap().unwrap();
+    ended.pending_start_ms = Some(200);
+    ended.save(state).unwrap();
+    let old_start = saved_by_exited_process(state, "100-1");
+    ended.save(state).unwrap();
+    let kept = read(state, "100-1").unwrap().unwrap();
+    assert_eq!(kept.pending_start_saver, old_start.pending_start_saver);
+
+    retire_start(state, "100-1", 200, None).unwrap();
+    let mut newer = read(state, "100-1").unwrap().unwrap();
+    assert_eq!(newer.pending_start_saver, None);
+    newer.pending_start_ms = Some(300);
+    newer.save(state).unwrap();
+    old_start.save(state).unwrap();
+    recording.save(state).unwrap();
+    let saved = read(state, "100-1").unwrap().unwrap();
+    assert_eq!(saved.pending_start_ms, Some(300));
+    assert_eq!(
+        saved.pending_start_saver,
+        Some(PendingStartSaver::current(300))
+    );
+}
+
+#[test]
+fn a_start_never_borrows_the_process_of_another_start() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path();
+    let hex = state.join("hex");
+    let id = Meeting::pending(state, 200).unwrap().id;
+    let mut meeting = saved_by_exited_process(state, &id);
+    meeting.pending_start_ms = Some(50_000);
+    meeting.save(state).unwrap();
+    assert_eq!(
+        read(state, &id).unwrap().unwrap().pending_start_saver,
+        Some(PendingStartSaver::current(50_000))
+    );
+    let own = format!("50050-{}", std::process::id());
+    part(&hex, &own, 1_000, "complete");
+    assert!(meeting.adopt_part(state, &hex, Some(&own), false).unwrap());
 }

@@ -18,7 +18,7 @@ use rune_kit::{Kit, Menu, MenuItem, Placement, TextInput};
 use sidenote::core::{
     self, DoneFilter, DueBucket, GroupKind, MANUAL, ManualTask, Meeting, Overrides, Pipeline,
     Projects, TaskCounts, TaskGroup, TaskGrouping, TaskItem, TaskOverride, TaskStore, TaskView,
-    UNSORTED, Urgency, Who, manual_picture_source,
+    UNSORTED, Urgency, Who,
 };
 use std::{
     collections::{BTreeSet, HashMap},
@@ -2278,9 +2278,7 @@ fn avatar(name: &str, me: bool, size: f32, p: Palette) -> El {
         )
 }
 
-/// The due date as a short pill: late in amber, today in the accent. A date the summary
-/// guessed is drawn softer than one somebody chose.
-fn date_chip(t: &TaskItem, today: NaiveDate, p: Palette) -> Option<El> {
+fn date_chip_text(t: &TaskItem, today: NaiveDate) -> Option<(String, String, Urgency)> {
     let (phrase, urgency) = core::due_phrase(t, today)?;
     let dated = if matches!(urgency, Urgency::Soon | Urgency::Calm) && phrase != "Due tomorrow" {
         t.due_date.map(due_text).unwrap_or_else(|| phrase.clone())
@@ -2292,6 +2290,13 @@ fn date_chip(t: &TaskItem, today: NaiveDate, p: Palette) -> Option<El> {
     if let Some(first) = shown.get(..1) {
         shown = format!("{}{}", first.to_uppercase(), &shown[1..]);
     }
+    Some((shown, phrase, urgency))
+}
+
+/// The due date as a short pill: late in amber, today in the accent. A date the summary
+/// guessed is drawn softer than one somebody chose.
+fn date_chip(t: &TaskItem, today: NaiveDate, p: Palette) -> Option<El> {
+    let (shown, phrase, urgency) = date_chip_text(t, today)?;
     let guessed = t.due_default;
     let (ink, weight, fill) = match urgency {
         Urgency::Late => (p.warn, 600.0, Some(p.warnbg)),
@@ -2378,6 +2383,67 @@ fn compact_meta(t: &TaskItem, today: NaiveDate, p: Palette) -> El {
     meta
 }
 
+/// What tells visible rows with the same title apart, for screen readers. Unique titles are absent.
+fn duplicate_title_details(s: &State, view: &TaskView) -> HashMap<RowId, String> {
+    let rows: Vec<(&str, &TaskItem)> = view
+        .rows(false, &s.tasks.collapsed)
+        .into_iter()
+        .map(|row| (shown_title(s, &s.tasks.items[row]), &s.tasks.items[row]))
+        .collect();
+    let mut titles: HashMap<&str, usize> = HashMap::new();
+    for (title, _) in &rows {
+        *titles.entry(*title).or_default() += 1;
+    }
+    let mut same: HashMap<(&str, &str), Vec<&TaskItem>> = HashMap::new();
+    for (title, task) in rows {
+        if titles[title] > 1 {
+            same.entry((title, task.meeting_title.as_str()))
+                .or_default()
+                .push(task);
+        }
+    }
+    let mut details = HashMap::new();
+    for ((_, meeting), tasks) in same {
+        let facts: Vec<[String; 4]> = tasks
+            .iter()
+            .map(|task| {
+                let date = task.meeting_date.map(|d| d.format("%-d %b %Y").to_string());
+                let owner = owner_name(task).map(|(name, _)| name);
+                let due = date_chip_text(task, s.tasks.today).map(|(shown, _, _)| shown);
+                [
+                    format!("meeting date: {}", date.as_deref().unwrap_or("none")),
+                    format!("owner: {}", owner.as_deref().unwrap_or("none")),
+                    format!("due: {}", due.as_deref().unwrap_or("none")),
+                    format!("status: {}", s.shown_card(task).status_label()),
+                ]
+            })
+            .collect();
+        let varies: [bool; 4] =
+            std::array::from_fn(|column| facts.iter().any(|fact| fact[column] != facts[0][column]));
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        for (task, own) in tasks.iter().zip(&facts) {
+            let mut parts: Vec<&str> = Vec::new();
+            if !meeting.is_empty() {
+                parts.push(meeting);
+            }
+            for (fact, varies) in own.iter().zip(varies) {
+                if varies {
+                    parts.push(fact);
+                }
+            }
+            let mut text = parts.join(", ");
+            let count = seen.entry(text.clone()).or_default();
+            *count += 1;
+            if *count > 1 || text.is_empty() {
+                let separator = if text.is_empty() { "" } else { ", " };
+                text = format!("{text}{separator}copy {count}");
+            }
+            details.insert((task.meeting_id.clone(), task.index), text);
+        }
+    }
+    details
+}
+
 /// How much of the row the properties take, which depends on the room the list has.
 #[derive(Clone, Copy)]
 struct RowLayout<'a> {
@@ -2385,6 +2451,7 @@ struct RowLayout<'a> {
     /// The project column's width; zero hides it.
     project_w: f32,
     compact: bool,
+    duplicates: &'a HashMap<RowId, String>,
 }
 
 fn task_tick_feedback(s: &State, task: &TaskItem, scope: &str, p: Palette) -> Option<El> {
@@ -2419,7 +2486,13 @@ fn task_row(s: &State, t: &TaskItem, lay: RowLayout<'_>, p: Palette) -> El {
     let t = &*shown;
     let id = t.meeting_id.clone();
     let index = t.index;
-    let me = Some((id.clone(), index));
+    let row_id = (id.clone(), index);
+    let name = shown_title(s, t);
+    let spoken = match lay.duplicates.get(&row_id) {
+        Some(details) => format!("{name} ({details})"),
+        None => name.to_owned(),
+    };
+    let me = Some(row_id);
     let tasks = &s.tasks;
     let key = tick_key(t);
     let on = t.done;
@@ -2438,11 +2511,10 @@ fn task_row(s: &State, t: &TaskItem, lay: RowLayout<'_>, p: Palette) -> El {
     )
     .role("checkbox")
     .checked(on)
-    .label(t.task.clone())
+    .label(spoken.clone())
     .help(status)
     .key(format!("ttick-{id}-{index}"))
     .on_press(move |s: &mut State| s.toggle_list_tick(&key));
-    let name = shown_title(s, t);
     let role = if on { roles::SMALL } else { roles::NAME };
     let ink = if on { p.faint } else { p.ink };
     let title = if lay.compact {
@@ -2492,7 +2564,7 @@ fn task_row(s: &State, t: &TaskItem, lay: RowLayout<'_>, p: Palette) -> El {
     };
     let open_title = pressable(content)
         .key(format!("ttask-{row_key}"))
-        .label(format!("Open the task: {}", t.task))
+        .label(format!("Open the task: {spoken}"))
         .w_full()
         .min_w(0.0)
         .min_h(36.0)
@@ -2511,7 +2583,7 @@ fn task_row(s: &State, t: &TaskItem, lay: RowLayout<'_>, p: Palette) -> El {
         .label(format!(
             "{} subtasks: {}",
             if expanded { "Hide" } else { "Show" },
-            t.title
+            spoken
         ))
         .expanded(expanded)
         .min_h(28.0)
@@ -3810,22 +3882,18 @@ fn detail_property(name: &str, icon: &'static rune::Icon, control: El, p: Palett
 
 fn source_link(s: &State, t: &TaskItem, p: Palette) -> El {
     if t.manual {
-        let reference = s
-            .config
-            .features
-            .annotations
-            .then_some(t.meeting_id.as_str())
-            .and_then(|id| id.strip_prefix("manual/"))
-            .and_then(|id| s.tasks.overrides.manual.iter().find(|m| m.id == id))
-            .and_then(manual_picture_source)
-            .and_then(|source| source.annotation_ref());
-        let Some(reference) = reference else {
+        let Some(reference) = s.task_picture_ref(t) else {
             return roles::META.wrap("Added by you", p.soft);
         };
-        let title = s
-            .annotation_capture_title(&reference.capture_id)
-            .unwrap_or("Annotation note")
-            .to_string();
+        let title = match s.picture_link_state(&reference) {
+            super::annotations::PictureLinkState::Present { title, .. } => title.to_owned(),
+            super::annotations::PictureLinkState::Unknown => "Annotation note".to_owned(),
+            super::annotations::PictureLinkState::Missing => {
+                return roles::META
+                    .wrap(super::annotations::PICTURE_MISSING_TEXT, p.soft)
+                    .key("task-source-missing");
+            }
+        };
         return cards::panel(p).child(
             pressable(
                 cards::row_shell()
@@ -3841,6 +3909,7 @@ fn source_link(s: &State, t: &TaskItem, p: Palette) -> El {
                     ),
             )
             .key("task-source-link")
+            .press_on_return()
             .label(format!("Open the annotation note: {title}"))
             .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
                 s.open_annotation_step(reference.clone())
@@ -4156,6 +4225,14 @@ fn list_column(
         140.0
     };
     let board_mode = t.layout == core::TasksLayout::Board;
+    let wide_board = board_mode && list_w >= board::WIDE_MIN;
+    t.board_single.set(board_mode && !wide_board);
+    let v = if board_mode {
+        TaskView::default()
+    } else {
+        t.arranged()
+    };
+    let duplicates = duplicate_title_details(s, &v);
     let lay = RowLayout {
         project_w,
         compact,
@@ -4164,13 +4241,7 @@ fn list_column(
         } else {
             s.live_panel_task()
         },
-    };
-    let wide_board = board_mode && list_w >= board::WIDE_MIN;
-    t.board_single.set(board_mode && !wide_board);
-    let v = if board_mode {
-        TaskView::default()
-    } else {
-        t.arranged()
+        duplicates: &duplicates,
     };
     let mut doc = col()
         .key("tasks-top")
@@ -5796,6 +5867,227 @@ mod tests {
         t.overrides.manual = serde_json::from_str(fixture).unwrap();
         t.items = core::build_tasks(&[], &t.pipeline, &t.projects, &t.overrides, &t.checked);
         t.items_changed();
+    }
+
+    fn write_meeting_summary(root: &Path, id: &str, title: &str, todos: &str) {
+        let folder = root.join(id);
+        fs::create_dir(&folder).unwrap();
+        let todos: serde_json::Value = serde_json::from_str(todos).unwrap();
+        let summary = serde_json::json!({"title": title, "todo": todos});
+        fs::write(
+            folder.join("english-summary.json"),
+            serde_json::to_vec(&summary).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn build_task_items(s: &mut State) {
+        let meetings = &s.meetings;
+        let t = &mut s.tasks;
+        t.items = core::build_tasks(meetings, &t.pipeline, &t.projects, &t.overrides, &t.checked);
+        t.items_changed();
+    }
+
+    fn seed_meeting_tasks(s: &mut State, root: &Path, meetings: &[(&str, &str, &str)]) {
+        for &(id, title, todos) in meetings {
+            write_meeting_summary(root, id, title, todos);
+        }
+        s.meetings = meetings
+            .iter()
+            .map(|&(id, _, _)| Meeting::load(&root.join(id)).unwrap())
+            .collect();
+        let pipeline = core::load_pipeline(&s.meetings);
+        s.tasks.pipeline = pipeline;
+        build_task_items(s);
+    }
+
+    #[test]
+    fn same_named_tasks_from_different_meetings_have_distinct_control_labels() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = tasks_page();
+        rt.update(|s, _| {
+            seed_meeting_tasks(
+                s,
+                root.path(),
+                &[
+                    (
+                        "1800000000001-1",
+                        "Alpha planning",
+                        r#"[{"task":"Send follow-up"}]"#,
+                    ),
+                    (
+                        "1800000000002-1",
+                        "Beta review",
+                        r#"[{"task":"Send follow-up"}]"#,
+                    ),
+                ],
+            );
+        });
+        rt.frame(0.0);
+
+        let first_tick = task_element(&rt, "ttick-1800000000001-1-0");
+        let second_tick = task_element(&rt, "ttick-1800000000002-1-0");
+        assert_eq!(
+            first_tick.label.as_deref(),
+            Some("Send follow-up (Alpha planning)")
+        );
+        assert_eq!(
+            second_tick.label.as_deref(),
+            Some("Send follow-up (Beta review)")
+        );
+        assert_ne!(first_tick.label, second_tick.label);
+        assert_eq!(
+            task_element(&rt, "ttask-1800000000001-1-0")
+                .label
+                .as_deref(),
+            Some("Open the task: Send follow-up (Alpha planning)")
+        );
+        assert_eq!(
+            task_element(&rt, "ttask-1800000000002-1-0")
+                .label
+                .as_deref(),
+            Some("Open the task: Send follow-up (Beta review)")
+        );
+    }
+
+    #[test]
+    fn same_named_tasks_in_one_meeting_use_visible_owner_details() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = tasks_page();
+        rt.update(|s, _| {
+            seed_meeting_tasks(
+                s,
+                root.path(),
+                &[(
+                    "1800000000003-1",
+                    "Weekly sync",
+                    r#"[
+                    {"task":"Send follow-up","owner":"Priya"},
+                    {"task":"Send follow-up","owner":"Alex"}
+                    ]"#,
+                )],
+            );
+        });
+        rt.frame(0.0);
+
+        for (index, owner) in [(0, "Priya"), (1, "Alex")] {
+            let expected = format!("Send follow-up (Weekly sync, owner: {owner})");
+            assert_eq!(
+                task_element(&rt, &format!("ttick-1800000000003-1-{index}")).label,
+                Some(expected.clone())
+            );
+            assert_eq!(
+                task_element(&rt, &format!("ttask-1800000000003-1-{index}")).label,
+                Some(format!("Open the task: {expected}"))
+            );
+        }
+    }
+
+    #[test]
+    fn identical_manual_tasks_have_distinct_control_labels() {
+        let mut rt = tasks_page();
+        rt.update(|s, _| {
+            seed_manual_tasks(&mut s.tasks, &[("one", false), ("two", false)]);
+            for item in &mut s.tasks.items {
+                item.task = "Send follow-up".into();
+                item.title = "Send follow-up".into();
+            }
+            s.tasks.items_changed();
+        });
+        rt.frame(0.0);
+
+        let labels: BTreeSet<_> = rt
+            .elements()
+            .iter()
+            .filter(|e| {
+                e.key
+                    .as_deref()
+                    .is_some_and(|key| key.starts_with("ttick-"))
+            })
+            .filter_map(|e| e.label.clone())
+            .collect();
+        assert_eq!(labels.len(), 2, "{labels:?}");
+    }
+
+    #[test]
+    fn edited_task_title_names_the_list_controls() {
+        let root = tempfile::tempdir().unwrap();
+        let meeting = "1800000000004-1";
+        let mut rt = tasks_page();
+        rt.update(|s, _| {
+            seed_meeting_tasks(
+                s,
+                root.path(),
+                &[(
+                    meeting,
+                    "Alpha planning",
+                    r#"[{"id":"first","task":"Send follow-up","subtasks":[{"id":"step","title":"Draft the note"}]}]"#,
+                )],
+            );
+            let (stable_id, original) = {
+                let todo = &s.meetings[0].summary.todo[0];
+                (todo.id.clone(), todo.text().to_string())
+            };
+            let key = core::task_override_key(meeting, &stable_id, &original, 0);
+            s.tasks.overrides.tasks.entry(meeting.into()).or_default().insert(
+                key,
+                TaskOverride {
+                    task: Some(original),
+                    title: Some("Send revised notes".into()),
+                    ..TaskOverride::default()
+                },
+            );
+            build_task_items(s);
+        });
+        rt.frame(0.0);
+
+        assert_eq!(
+            task_element(&rt, &format!("ttick-{meeting}-0"))
+                .label
+                .as_deref(),
+            Some("Send revised notes")
+        );
+        assert_eq!(
+            task_element(&rt, &format!("ttask-{meeting}-id-first"))
+                .label
+                .as_deref(),
+            Some("Open the task: Send revised notes")
+        );
+        assert_eq!(
+            task_element(&rt, &format!("subtasks-toggle-{meeting}-0"))
+                .label
+                .as_deref(),
+            Some("Show subtasks: Send revised notes")
+        );
+    }
+
+    #[test]
+    fn uniquely_named_tasks_keep_short_control_labels() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = tasks_page();
+        rt.update(|s, _| {
+            seed_meeting_tasks(
+                s,
+                root.path(),
+                &[(
+                    "1800000000005-1",
+                    "Alpha planning",
+                    r#"[{"task":"Collect samples"},{"task":"Email samples"}]"#,
+                )],
+            );
+        });
+        rt.frame(0.0);
+
+        for (index, title) in [(0, "Collect samples"), (1, "Email samples")] {
+            assert_eq!(
+                task_element(&rt, &format!("ttick-1800000000005-1-{index}")).label,
+                Some(title.to_string())
+            );
+            assert_eq!(
+                task_element(&rt, &format!("ttask-1800000000005-1-{index}")).label,
+                Some(format!("Open the task: {title}"))
+            );
+        }
     }
 
     #[test]

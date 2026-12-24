@@ -17,6 +17,8 @@
 
   "crates/sidenote-recorder/src/capture/wasapi.rs": "042d7dc17e74c81f2cc8d338f87a3362b9df36f9e8be3686da873fedbc974579",
 
+  "crates/sidenote-recorder/src/detection/worker.rs": "042d7dc17e74c81f2cc8d338f87a3362b9df36f9e8be3686da873fedbc974579",
+
   "crates/sidenote-recorder/src/folder.rs": "62cd7b4a3f1a898d7ccc50826cefb2a16311893fe78082c3998e789910185b2d",
 
   "crates/sidenote-recorder/src/gguf_header.rs": "e05a7996f0744396a5b98e98aef274ef9c5b2a61e27f3ca0cde453e1647d21df",
@@ -32,6 +34,10 @@
   "crates/sidenote-recorder/src/track.rs": "859b1e4b55eb3dc60eb8875daf0c3321da57f8686502b127906d37f6cac42ba4",
 
   "crates/sidenote-recorder/src/watcher.rs": "cd6c0cf6883658b0c355600b5ba161faffa893a5acb8b7676287772ded2d51e7",
+
+  "crates/sidenote-speakers/src/call_tests.rs": "a93a562f17b1c1d16b99c35a04d97a2db13d763f62f66cd9c805dd46a1cb8e74",
+
+  "crates/sidenote-speakers/src/wav.rs": "87c00b0356399bfdae821cd1fc3a1bef85ead79cfa0dea7ebfa61cc7051d15e2",
 
   "crates/sidenote-sync/examples/linux_notes_root.rs": "f50e25e4160f6a61f728d69313148dc66d55d4a9339e9b3fb4979e5e28a08e89",
 
@@ -67,7 +73,7 @@
 
   "src/core/agent_instructions.rs": "0597eb6e93a4bdf1094ea399e328ff0a597d76948ac391330b1cc3c88298dc38",
 
-  "src/core/agent_tools.rs": "bea036ad3dd44469dc6d0a30747337766fa2fecdb0370583696d5132396ddf7c",
+  "src/core/agent_tools.rs": "5703f3e01147e50cdd038f2af0042db9061d4487134122a45a941910ad2bf574",
 
   "src/core/annotations/generation.rs": "a867ef5c9f6882e625abb9f08a7f54a8acd02afecd9dd90e0bd27ae5e1e9216f",
 
@@ -121,7 +127,7 @@
 
   "src/core/companies_tests.rs": "d994933e09fe9ed7f1960f3baca857473476f5b38dbd97fe026e2d7a4fd6ff2c",
 
-  "src/core/config.rs": "76d07ac7bcc9def4bd026d9e63318e2c226a3c6ece30f2c9cd16b2e587db8402",
+  "src/core/config.rs": "0aa7a37e022f5cebd1ba8acb063a468faac93b17e7ea068a6af0cd569c92af7c",
 
   "src/core/daily_check.rs": "13e5189caef1b9b9a0f3e9f3e52219baacf9a3317026dbfedd2048ff3813a42f",
 
@@ -201,7 +207,7 @@
 
   "src/core/meeting_parts_left_out_tests.rs": "b2956c9c6c36de44cf1c67c30e6b10c2d13c2d4a1b295f8991581bec600318bd",
 
-  "src/core/meeting_parts_tests.rs": "5e1d2ddc33a415271c5abaaf2d4f12176422b3a21b1019acc5c6d852d0920632",
+  "src/core/meeting_parts_tests.rs": "6289e4532bffdeee171e74059fb094c3abec3595f946279357dc108345ff704e",
 
   "src/core/meeting_router/batches.rs": "a2a6fcc5e17ae3c4feeceb525ae8a38f1bf6291058d9ba7a6cfa990fb3bcf576",
 
@@ -229,7 +235,7 @@
 
   "src/core/meeting_router/inputs.rs": "6f1194e5c7826481304cd3934f5ceb6d576c7949242d421154198f3fe8ad35bd",
 
-  "src/core/meeting_router/jobs.rs": "7bf15b3414ae6b435526a936c510cf08bfc0651fef9971425512d25797cbb259",
+  "src/core/meeting_router/jobs.rs": "85e8002112adb00f69531704c757b9bcb88f81c79cdcf82e55f5bd6878c5b561",
 
   "src/core/meeting_router/jobs/handoff.rs": "72363e9e8d36f378a511d61bef70771c893c8ac2a19e07d104ee0af551924eec",
 
@@ -283,7 +289,7 @@
 
   "src/core/memory_migration.rs": "b916a59b0a5a39b7d92ee6264c49f1e764bf0d069dfd91b5efca60b5de4957a3",
 
-  "src/core/model_catalog.rs": "8d816babeb07734ca5a2b3ac1c66d8e6afe05f81712ea1badb12f2e0e04bb9d9",
+  "src/core/model_catalog.rs": "c2b4c014b885803d7fad342a0b7c20eb4a146e9c04d4a75fe30d63c5539991bc",
 
   "src/core/note_pictures.rs": "35ef97ab4932de16a6990dafd2da469f243e0d092cf9e809cdc2f1e58ca4d28c",
 
@@ -305,7 +311,7 @@
 
   "src/core/notes/partial.rs": "6b9a7a2e36a0f581dd34f422aa76d53cc1898299b8f3637a43b8d130e057f38f",
 
-  "src/core/notes/queue.rs": "e4621a2adf51216ed2afe9734f0e1a0cbd7ca90a2564e3edcdcdc1535466dd19",
+  "src/core/notes/queue.rs": "2666d1ba0da8ea38d255b08520de11036108097fa355a7616f8d45745995dc57",
 
   "src/core/notes/source.rs": "9d8254ca385ca626605954802ef193781b6d0c2f31193b997d828ae99a8c3a84",
 
@@ -375,7 +381,7 @@
 
   "src/core/recognition/sources.rs": "62c6592b6d7b2ad3212f7b624acf9a1520d7e36225c3cb9a119d40d275d2d5c9",
 
-  "src/core/recording_guard.rs": "607b74858ce8f38c8845c47b7bb03ec0db4edb3d01486596fb80b2c30770e235",
+  "src/core/recording_guard.rs": "8a0b8d1d9cffdc6a0a1343d3b67af4f4551e880b06960266afdffd9469e2d69e",
 
   "src/core/recording_source.rs": "ea2ffff73a7a2c0b703940fe09307bde30d9d5adcbcb5ca0419b01d16ae58a2c",
 
@@ -441,11 +447,11 @@
 
   "src/core/speech_sessions.rs": "61acd03987a7ada59244f50877470d96c4859d4989a125abc983051c6afff6a8",
 
-  "src/core/store_io.rs": "beeb82461af512fc6588626c45e5689b4f1003ce75645614f29f7eb2acdeaeed",
+  "src/core/store_io.rs": "998a979ac324ad0c602346c29a2b166372cc4b6c9e5cbdcc8ac7d27a680d2da4",
 
   "src/core/summary_edits.rs": "6df7641cfe3f2ff44bdc97a8b4be19904f6c7be9e864b387cb26d8f104ff6062",
 
-  "src/core/sync_state.rs": "e48c98793d9b63f9fb3cc6d2febca2ce758956e7e94751507069b203d58ac52f",
+  "src/core/sync_state.rs": "7630ef68a8ca27ca55e05921fa1c2dfee1450044f3f7f5c90483398bd52a5001",
 
   "src/core/task_proposals.rs": "7135c003ca7353147eeaa0c916388a64cae2f716e3e0c0ad0f8c4372b562f889",
 
@@ -515,7 +521,7 @@
 
   "src/platform/desktop_lock.rs": "5a31d2bef20498745dc008cb9df92b50c14f10583c32101f4d2d068967d05e6a",
 
-  "src/platform/unix.rs": "6d926779f5a701cf88833a8379ac10e747293ecd32ec767829f79dbaea3a0e5e",
+  "src/platform/unix.rs": "1cf2e8614389ad0f5013300b8bea3f3930112a09ffb4866f76b94c0870ce9e90",
 
   "src/platform/user_runner.rs": "4b8c58b928f7731f10f4540f22f8356ccf3b220703978276b6bb5a9bc1b850b4",
 
@@ -559,11 +565,17 @@
 
   "src/ui/ai_notes.rs": "69c21a39839c9f3c6cd82af0a88382be371c558505615b7e3bfa8292a64c63b0",
 
-  "src/ui/annotations.rs": "216be5344c67f64c7ffd996feb81064db2b9ff8e61d44939654f376c28db3622",
+  "src/ui/annotations.rs": "3a2db3db34ba5488652d998f7d415d4acf02400c6c7bf41b7ecc3e8ada38a217",
+
+  "src/ui/annotations/move_note.rs": "6b11c25e7d8f7c01fac99659c48a442be9375ec18fb4977c99cc3d0aa8f177f0",
+
+  "src/ui/annotations/note_links.rs": "fbd7ab6dbe69cf2934bcc4f128af06b148fd4f710bbc437e927d3ba2a8d76d89",
 
   "src/ui/annotations/notebooks.rs": "8046080829c56289bf770a2d4b94d203cb8bc5f96f9a3610a3ccbf5df2a6b8dd",
 
-  "src/ui/annotations/workflow.rs": "d0e33491fe8f7fa6e0732298205e317ddc0135e1479f59350fdaa034af1e39ef",
+  "src/ui/annotations/video.rs": "6b11c25e7d8f7c01fac99659c48a442be9375ec18fb4977c99cc3d0aa8f177f0",
+
+  "src/ui/annotations/workflow.rs": "40e85972b88452c5ef265b22bcc6f370486695ca0d4453e63c18b23d96faac20",
 
   "src/ui/area.rs": "22e3b11707bcae637c382bee68225bd3dd694e80e3ea9a364f8d71c358d7d086",
 
@@ -681,15 +693,15 @@
 
   "src/updates_windows/activity/stage_tests.rs": "a0d7ef0507b06ba8cf66f387a18f3960e4b068e20dbc2274c143cb005f594f1e",
 
-  "src/updates_windows/auto_apply.rs": "b99e9dd4784fd99abbcf077842709442066ceae902f1f39a9d80d743b036f7cf",
+  "src/updates_windows/auto_apply.rs": "4260418bcf415c94b6d30a837a5617a0fc8e015bd4c038b06830059832cf9f58",
 
-  "src/updates_windows/auto_apply_wiring_tests.rs": "e173c1659c3d6b5fa82a44e10dd0f38c38a4dd858d06223770e3491f678d2ecc",
+  "src/updates_windows/auto_apply_wiring_tests.rs": "3213b044e7f9bc03380dab12900e16d7614400c9d431a9291408065a3395aa08",
 
   "src/updates_windows/drain_tests.rs": "1cf874522ee1a47c05191f5a7cacc89eb2e41372c9d2fee827880eba1702536a",
 
   "src/updates_windows/install_record.rs": "b2147efe6bfe2addf3dc9d1abc8ad1a5e89e3d515158bb2286974d18ba89d158",
 
-  "src/updates_windows/install_state.rs": "43ac02195b2c3785a99a0cddbb85ed00d5086cf3ef7b6695e888dd40a1d29026",
+  "src/updates_windows/install_state.rs": "92194ee0f21729eb7d6ac6fe4efbea0838bf8aab7610fb0eb7f5a8fe321e7664",
 
   "src/updates_windows/log_writer.rs": "61d31a75975292541e04c7a8b2bdc44b7fabec31f77e5ac30361642ad385b5f7",
 

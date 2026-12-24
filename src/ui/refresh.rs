@@ -402,12 +402,29 @@ pub(super) struct NoteCatalogRead {
     captures: Vec<core::annotations::Capture>,
     capture_errors: bool,
     unreadable_roots: Vec<PathBuf>,
+    scanned_roots: Vec<PathBuf>,
     notebooks: std::io::Result<Vec<core::annotations::notebook::Notebook>>,
+}
+
+#[cfg(test)]
+pub(super) fn note_catalog_read_for_test(
+    captures: Vec<core::annotations::Capture>,
+    capture_errors: bool,
+    scanned_roots: Vec<PathBuf>,
+) -> NoteCatalogRead {
+    NoteCatalogRead {
+        captures,
+        capture_errors,
+        unreadable_roots: Vec::new(),
+        scanned_roots,
+        notebooks: Ok(Vec::new()),
+    }
 }
 
 #[derive(Default)]
 pub(super) struct RetainedNoteSources {
     captures: Vec<core::annotations::Capture>,
+    scanned_roots: Vec<PathBuf>,
     notebooks: Vec<core::annotations::notebook::Notebook>,
 }
 
@@ -428,6 +445,7 @@ impl RetainedNoteSources {
             );
         }
         self.captures = next_captures;
+        self.scanned_roots = incoming.scanned_roots;
         let (notebooks_unavailable, notebooks) = match incoming.notebooks {
             Ok(books) => {
                 self.notebooks = books.clone();
@@ -459,6 +477,10 @@ impl RetainedNoteSources {
 
     pub(super) fn captures(&self) -> &[core::annotations::Capture] {
         &self.captures
+    }
+
+    pub(super) fn scanned_roots(&self) -> &[PathBuf] {
+        &self.scanned_roots
     }
 
     #[cfg(test)]
@@ -496,6 +518,7 @@ fn read_note_catalog_sources(state: &Path, capture_roots: &[PathBuf]) -> NoteCat
         captures: scan.captures,
         capture_errors: !scan.errors.is_empty(),
         unreadable_roots,
+        scanned_roots: capture_roots.to_vec(),
         notebooks,
     }
 }
@@ -507,7 +530,7 @@ fn normalized_capture_roots(roots: Vec<PathBuf>) -> Vec<PathBuf> {
         .collect()
 }
 
-fn same_capture_roots(a: &[PathBuf], b: &[PathBuf]) -> bool {
+pub(super) fn same_capture_roots(a: &[PathBuf], b: &[PathBuf]) -> bool {
     a.iter().collect::<BTreeSet<_>>() == b.iter().collect()
 }
 

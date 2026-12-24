@@ -60,6 +60,7 @@ impl State {
         self.memory.settle_toast_action = None;
         self.memory.bulk_toast_action = false;
         self.delete_ui.undo = None;
+        self.annotations.move_note.undo = None;
         self.ask_switch_toast = None;
         self.toast = Some((text.into(), Instant::now() + duration));
         tx.wake_after(duration + Duration::from_millis(60));
@@ -76,6 +77,7 @@ impl State {
             self.delete_ui.undo = None;
             self.memory.settle_toast_action = None;
             self.memory.bulk_toast_action = false;
+            self.annotations.move_note.undo = None;
             self.ask_switch_toast = None;
             return true;
         }
@@ -87,6 +89,7 @@ impl State {
         self.toast.is_none()
             && self.delete_ui.undo.is_none()
             && self.memory.settle_toast_action.is_none()
+            && self.annotations.move_note.undo.is_none()
             && !self.memory.bulk_toast_action
     }
 

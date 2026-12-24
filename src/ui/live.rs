@@ -8,7 +8,7 @@ use super::{
     roles,
     theme::Palette,
     widgets::{
-        dot, label, link, quiet_button,
+        dot, label, link, notice_bar, quiet_button,
         state::{empty_state, error_state},
     },
 };
@@ -672,6 +672,13 @@ impl Live {
         self.session.as_ref().is_some_and(|session| {
             session.id == id || session.parts.iter().any(|part| part.id == id)
         }) || !self.known.contains(id) && self.meeting_id().as_deref() == Some(id)
+    }
+
+    #[cfg(test)]
+    pub(in crate::ui) fn with_session(session: sidenote::core::meeting_parts::Meeting) -> Self {
+        let mut live = Self::new(Phase::Recording, HashSet::new());
+        live.session = Some(session);
+        live
     }
 
     pub fn scene_pending(mut self, id: &str) -> Self {
@@ -3006,8 +3013,11 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .min_w(0.0)
         .min_h(0.0)
         .w_full()
-        .fill(p.bg)
-        .child(ask::page_scroll(s, doc, "live-scroll"));
+        .fill(p.bg);
+    if let Some(note) = &s.notice {
+        pane = pane.child(notice_bar(note, p));
+    }
+    pane = pane.child(ask::page_scroll(s, doc, "live-scroll"));
     // An external stop can arrive while the user is typing in Ask.
     if live_ask_bar_mounted(s)
         || (!stopping
@@ -4364,7 +4374,7 @@ mod writer_tests {
         rt.settle_all();
         rt.frame(0.0);
         assert!(rt.state.annotation_record_busy());
-        assert!(rt.find("live-mark-screen").is_none());
+        assert!(element(&rt, "live-mark-screen").disabled);
         for key in [rune::Key::Enter, rune::Key::Text(" ".into())] {
             rt.update(|s, _| {
                 s.apply_event(crate::ui::Event::Annotations(
@@ -4384,7 +4394,64 @@ mod writer_tests {
             rt.settle_all();
             rt.frame(0.0);
             assert!(rt.state.annotation_record_busy());
-            assert!(rt.find("live-mark-screen").is_none());
+            assert!(element(&rt, "live-mark-screen").disabled);
+        }
+    }
+
+    #[test]
+    fn mark_screen_button_times_and_stops_a_recording() {
+        use super::super::view;
+        fn element(rt: &rune::Runtime<State>, key: &str) -> rune::ElementInfo {
+            rt.elements()
+                .into_iter()
+                .find(|el| !el.exiting && el.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+        }
+        fn show(rt: &mut rune::Runtime<State>, elapsed_ms: Option<u64>) -> rune::ElementInfo {
+            rt.update(|s, _| s.annotation_capture_fixture(elapsed_ms));
+            rt.settle_all();
+            rt.frame(0.0);
+            element(rt, "live-mark-screen")
+        }
+        for width in [390.0, 1280.0] {
+            for dark in [false, true] {
+                let (_root, mut state) = close_fixture();
+                crate::ui::updates::settings_fixture(&mut state);
+                state.live_open = true;
+                state.config.features.annotations = true;
+                state.hex.status = None;
+                if let Some(live) = state.live.as_mut() {
+                    live.scene = false;
+                }
+                let mut rt = rune::Runtime::new(state, view, (width, 820.0), rune::Env::default());
+                rt.set_system_dark(dark);
+                let first = show(&mut rt, Some(42_000));
+                assert!(!rt.state.can_start_annotation());
+                assert_eq!(first.label.as_deref(), Some("Stop marking the screen"));
+                assert_eq!(first.role, "button");
+                assert!(
+                    rt.elements()
+                        .iter()
+                        .any(|e| e.text.as_deref() == Some("0:42"))
+                );
+                for elapsed_ms in [43_000, 611_000, 3_661_000] {
+                    let later = show(&mut rt, Some(elapsed_ms));
+                    assert_eq!(later.rect, first.rect);
+                    assert_eq!(later.label, first.label);
+                }
+                let back = element(&rt, "live-back").rect;
+                assert!(back[0] + back[2] <= first.rect[0]);
+                assert!(first.rect[0] + first.rect[2] <= width);
+                rt.click("live-mark-screen");
+                assert_eq!(rt.state.annotation_capture_requests(), [true]);
+
+                let saving = show(&mut rt, None);
+                assert_eq!(saving.label.as_deref(), Some("Saving the pictures…"));
+                assert_eq!(saving.role, "status");
+                assert!(saving.disabled);
+                assert!(back[0] + back[2] <= saving.rect[0]);
+                assert!(saving.rect[0] + saving.rect[2] <= width);
+            }
         }
     }
 }

@@ -18,8 +18,8 @@ Source: <https://github.com/anomalyco/hex> (base commit
 `e8cbeb9805616d053d44a0a1ca850156076b7ad1`). File headers that name `007218615` mean an
 unpublished local commit whose parent is that base. `UPSTREAM_MANIFEST.toml` maps every
 adapted file to its Hex source, revision and later ported commits.
-Used in: `crates/sidenote-recorder` and `crates/sidenote-asr`. Files adapted from Hex
-name the Hex source file in their module documentation. See
+Used in: `crates/sidenote-recorder`, `crates/sidenote-asr` and `crates/sidenote-speakers`.
+Files adapted from Hex name the Hex source file in their module documentation. See
 `docs/architecture/adr-0011-native-recorder.md`.
 
 ```text
@@ -262,6 +262,18 @@ with every speech model, so transcription can skip audio with no speech; it
 does not ship the weights.
 
 License: https://opensource.org/license/mit
+
+## 3D-Speaker CAM++
+
+3D-Speaker `CAM++` (`speech_campplus_sv_zh_en_16k-common_advanced`) by Alibaba
+DAMO Academy / ModelScope (`https://github.com/modelscope/3D-Speaker`), with
+ONNX packaging from `k2-fsa/sherpa-onnx`
+(`https://github.com/k2-fsa/sherpa-onnx`), both licensed under the Apache
+License 2.0. Sidenote downloads
+`3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx` only when the user
+installs it, and does not ship the weights.
+
+License: https://www.apache.org/licenses/LICENSE-2.0
 
 ## Compiled Rust components
 
