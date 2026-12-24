@@ -1564,3 +1564,54 @@ fn person_pane_to_close_fits_at_390_and_1280_in_light_and_dark() {
         }
     }
 }
+
+#[test]
+fn person_pane_to_close_follows_knowledge_base_aliases_but_not_shared_ones() {
+    let root = tempfile::tempdir().unwrap();
+    let proposals = ["p1", "p2", "p3", "p4"]
+        .map(|id| {
+            person_proposal(
+                id,
+                "Share vendor list",
+                vec!["Avery R"],
+                core::memory::ProposalOp::Add,
+            )
+        })
+        .to_vec();
+    let mut rt = person_to_close_rt(root.path(), proposals, Vec::new(), (1280.0, 820.0));
+    let set_roster = |s: &mut State, roster: &str| {
+        let affiliations = core::people::Affiliations::with_roster(&s.config, roster);
+        s.memory.set_affiliations(affiliations.clone());
+        s.people.affiliations = affiliations;
+    };
+    let unique = "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R |\n| Avery Roe | Designer | A. Roe |";
+    let shared = "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R |\n| Avery Roe | Designer | Avery R |";
+    rt.update(|s, _| {
+        let people = &mut s.meetings[0].summary.people;
+        people.extend(["Avery Reed".to_owned(), "Avery Roe".to_owned()]);
+        set_roster(s, unique);
+        s.people.detail = Some("avery reed".into());
+    });
+    settle(&mut rt);
+    assert_eq!(count_visible(&rt, "person-card"), 1);
+    assert_eq!(count_visible(&rt, "person-to-close-row-p1"), 1);
+    assert_eq!(count_visible(&rt, "person-to-close-row-p4"), 0);
+
+    rt.update(|s, _| set_roster(s, shared));
+    for id in ["avery reed", "avery roe"] {
+        rt.update(|s, _| s.people.detail = Some(id.into()));
+        settle(&mut rt);
+        assert_eq!(count_visible(&rt, "person-card"), 1, "{id}");
+        assert_eq!(count_visible(&rt, "person-to-close"), 0, "{id}");
+    }
+
+    rt.update(|s, _| {
+        set_roster(s, unique);
+        s.people.detail = Some("avery reed".into());
+    });
+    settle(&mut rt);
+    tap(&mut rt, "person-to-close-more");
+    assert!(rt.state.on_memory());
+    assert_eq!(rt.state.memory.person.as_deref(), Some("Avery Reed"));
+    assert!(rt.state.memory.person_matches(&["Avery R".to_owned()]));
+}

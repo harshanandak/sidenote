@@ -51,6 +51,10 @@ pub(super) fn source_matches_meeting(sources: &[MemorySource], meeting_id: &str)
     })
 }
 
+fn person_name(s: &State, name: &str) -> String {
+    s.people.affiliations.owner_name(name, &s.tasks.teams)
+}
+
 fn pending_for<'a>(s: &'a State, target: &Target) -> Vec<&'a PendingProposal> {
     if !s.config.features.memory {
         return Vec::new();
@@ -66,7 +70,7 @@ fn pending_for<'a>(s: &'a State, target: &Target) -> Vec<&'a PendingProposal> {
             })
             .collect(),
         Target::Person(name) => {
-            let key = core::people::key(&s.tasks.teams.owner_name(name));
+            let key = core::people::key(&person_name(s, name));
             if key.is_empty() {
                 return Vec::new();
             }
@@ -79,7 +83,7 @@ fn pending_for<'a>(s: &'a State, target: &Target) -> Vec<&'a PendingProposal> {
                             .proposal
                             .people
                             .iter()
-                            .any(|entry| core::people::key(&s.tasks.teams.owner_name(entry)) == key)
+                            .any(|entry| core::people::key(&person_name(s, entry)) == key)
                 })
                 .collect()
         }
@@ -192,7 +196,7 @@ fn open_memory_to_close(s: &mut State, target: &Target) {
     match target {
         Target::Meeting(_) => {}
         Target::Person(name) => {
-            s.memory.person = Some(s.tasks.teams.owner_name(name));
+            s.memory.person = Some(person_name(s, name));
         }
         Target::Project { name, .. } => {
             s.memory.project = Some(s.tasks.projects.resolve(name));
