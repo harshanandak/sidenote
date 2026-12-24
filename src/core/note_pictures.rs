@@ -184,7 +184,7 @@ impl NotePicturesStore {
 
     pub fn begin(&self, note_id: &str, pressed_at_ms: i64) -> io::Result<()> {
         validate_note_id(note_id)?;
-        let _lock = store_io::lock(&self.lock_path())?;
+        let _lock = store_io::background_lock(&self.lock_path())?;
         let mut data = self.load_fresh()?;
         data.waiting = Some(Waiting {
             note_id: note_id.to_owned(),
@@ -205,7 +205,7 @@ impl NotePicturesStore {
     }
 
     fn cancel_if(&self, matches: impl FnOnce(&Waiting) -> bool) -> io::Result<bool> {
-        let _lock = store_io::lock(&self.lock_path())?;
+        let _lock = store_io::background_lock(&self.lock_path())?;
         let mut data = self.load_fresh()?;
         if data.waiting.take_if(|press| matches(press)).is_none() {
             return Ok(false);
@@ -217,7 +217,7 @@ impl NotePicturesStore {
     /// Matches a pending Mark-the-screen press using `created_at_ms` as capture start time.
     /// A pending press for a note ID that cannot be linked is dropped, so it never blocks later ones.
     pub fn arrive(&self, captures: &[Capture]) -> io::Result<ArriveOutcome> {
-        let _lock = store_io::lock(&self.lock_path())?;
+        let _lock = store_io::background_lock(&self.lock_path())?;
         let mut data = self.load_fresh()?;
         let Some(waiting) = data.waiting.as_ref() else {
             return Ok(ArriveOutcome::Idle);
@@ -266,7 +266,7 @@ impl NotePicturesStore {
     pub fn link(&self, capture_id: &str, note_id: &str) -> io::Result<Option<String>> {
         validate_capture_id(capture_id)?;
         validate_note_id(note_id)?;
-        let _lock = store_io::lock(&self.lock_path())?;
+        let _lock = store_io::background_lock(&self.lock_path())?;
         let mut data = self.load_fresh()?;
         if let Some(existing) = data.links.get(capture_id) {
             let Some(previous) = existing.as_str() else {
@@ -292,7 +292,7 @@ impl NotePicturesStore {
 
     pub fn unlink(&self, capture_id: &str) -> io::Result<Option<String>> {
         validate_capture_id(capture_id)?;
-        let _lock = store_io::lock(&self.lock_path())?;
+        let _lock = store_io::background_lock(&self.lock_path())?;
         let mut data = self.load_fresh()?;
         let Some(existing) = data.links.get(capture_id) else {
             return Ok(None);
