@@ -2260,6 +2260,7 @@ pub(super) mod install_tests {
             status: std::sync::Mutex::new(sidenote_recorder::RecorderStatus::Idle),
             paused: std::sync::atomic::AtomicBool::new(false),
         });
+        let _scoped = crate::test_paths::scoped();
         let mut rt = ready_card();
         rt.state.hex.native_recorder = Some(fake.clone());
         assert_ne!(
