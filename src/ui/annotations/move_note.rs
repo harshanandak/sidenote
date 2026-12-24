@@ -26,6 +26,8 @@ use std::{
 };
 
 const FIELD: &str = "move-note-search";
+const LIST: &str = "move-note-list";
+const REMOVE: &str = "move-note-remove";
 const MAX_SHOWN: usize = 50;
 const LIST_ROWS: f32 = 7.0;
 const TOAST_FOR: Duration = Duration::from_secs(8);
@@ -168,6 +170,20 @@ fn sync_filter(picker: &mut Picker) {
     picker.cursor = (!picker.filtered.is_empty()).then_some(0);
 }
 
+fn row_key(entry: &Entry) -> String {
+    format!("move-note-row-{}", entry.note_id)
+}
+
+fn show_cursor(picker: &Picker, tx: &mut Tx) {
+    if let Some(pos) = picker.cursor {
+        let key = picker
+            .filtered
+            .get(pos)
+            .map_or_else(|| REMOVE.to_owned(), |&i| row_key(&picker.entries[i]));
+        tx.scroll_into_view_in(LIST, key);
+    }
+}
+
 fn row_count(picker: &Picker) -> usize {
     picker.filtered.len() + usize::from(picker.current_note.is_some())
 }
@@ -291,6 +307,7 @@ impl State {
             && picker.last_query != picker.search.text
         {
             sync_filter(picker);
+            show_cursor(picker, tx);
             changed = true;
         }
         if let Some((message, undo)) = self.annotations.move_note.pending_toast.take() {
@@ -436,6 +453,7 @@ pub(in crate::ui) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
                 (Some(c), _) => Some(c.saturating_sub(1)),
                 (None, n) => Some(n - 1),
             };
+            show_cursor(picker, tx);
             true
         }
         Key::Down => {
@@ -445,6 +463,7 @@ pub(in crate::ui) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
                 (Some(c), n) => Some((c + 1).min(n - 1)),
                 (None, _) => Some(0),
             };
+            show_cursor(picker, tx);
             true
         }
         Key::Left | Key::Right => true,
@@ -470,29 +489,35 @@ pub(in crate::ui) fn overlay(s: &State, k: &DialogKit, p: Palette, layer: &mut V
         } else {
             format!("{}, {}", entry.title, entry.date)
         };
-        rows.push(
-            menu_item(&entry.title, detail, None, None, false, p)
-                .key(format!("move-note-row-{}", entry.note_id))
-                .label(label)
-                .role("option")
-                .focus_selected(picker.cursor == Some(pos))
-                .hover(p.chip)
-                .focus_highlight(p.chip)
-                .on_press(move |s: &mut State| s.submit_move(chosen.clone())),
-        );
+        let item = menu_item(&entry.title, detail, None, None, false, p)
+            .key(row_key(entry))
+            .label(label)
+            .role("option")
+            .focus_selected(picker.cursor == Some(pos))
+            .hover(p.chip)
+            .focus_highlight(p.chip)
+            .on_press(move |s: &mut State| s.submit_move(chosen.clone()));
+        rows.push(if picker.cursor == Some(pos) {
+            item.fill(p.chip)
+        } else {
+            item
+        });
     }
     if picker.current_note.is_some() {
         let pos = picker.filtered.len();
-        rows.push(
-            menu_item("Remove from this note", None, None, None, false, p)
-                .key("move-note-remove")
-                .label("Remove from this note")
-                .role("option")
-                .focus_selected(picker.cursor == Some(pos))
-                .hover(p.chip)
-                .focus_highlight(p.chip)
-                .on_press(|s: &mut State| s.submit_move(None)),
-        );
+        let item = menu_item("Remove from this note", None, None, None, false, p)
+            .key(REMOVE)
+            .label("Remove from this note")
+            .role("option")
+            .focus_selected(picker.cursor == Some(pos))
+            .hover(p.chip)
+            .focus_highlight(p.chip)
+            .on_press(|s: &mut State| s.submit_move(None));
+        rows.push(if picker.cursor == Some(pos) {
+            item.fill(p.chip)
+        } else {
+            item
+        });
     }
     let list = if rows.is_empty() {
         roles::SMALL
@@ -501,7 +526,7 @@ pub(in crate::ui) fn overlay(s: &State, k: &DialogKit, p: Palette, layer: &mut V
             .role("status")
     } else {
         col()
-            .key("move-note-list")
+            .key(LIST)
             .role("listbox")
             .label("Notes")
             .focus_group()
@@ -833,6 +858,51 @@ mod tests {
             store.note_of("cap-4").unwrap().as_deref(),
             Some("meeting:a")
         );
+    }
+
+    #[test]
+    fn arrow_keys_mark_the_selected_row_and_keep_it_in_view() {
+        let (dir, mut s) = test_state();
+        s.meetings = (0..30)
+            .map(|i| {
+                meeting(
+                    dir.path(),
+                    &format!("m-{i}"),
+                    &format!("Note {i:02}"),
+                    false,
+                )
+            })
+            .collect();
+        s.open_move_note_picker(&capture("cap-7"), "annotation-actions-button");
+        let mut rt = runtime(s, 1280.0, false);
+        rt.frame(0.0);
+        let chip = crate::ui::theme::palette(false).chip;
+        for (key, presses, pos) in [(Key::Down, 20, 20), (Key::Up, 18, 2)] {
+            for _ in 0..presses {
+                rt.update(|s, tx| {
+                    let mods = Mods::default();
+                    let key = key.clone();
+                    assert!(on_key(s, &KeyEvent { key, mods }, tx));
+                });
+                rt.frame(0.0);
+            }
+            rt.settle_all();
+            rt.frame(0.0);
+            let picker = rt.state.annotations.move_note.picker.as_ref().unwrap();
+            assert_eq!(picker.cursor, Some(pos));
+            let chosen = row_key(&picker.entries[picker.filtered[pos]]);
+            let elements = rt.elements();
+            let find = |key: &str| {
+                elements
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some(key))
+                    .unwrap()
+            };
+            let (list, row) = (find(LIST).rect, find(&chosen));
+            assert_eq!(row.fill, chip);
+            assert!(row.rect[1] >= list[1] - 0.5);
+            assert!(row.rect[1] + row.rect[3] <= list[1] + list[3] + 0.5);
+        }
     }
 
     #[test]
