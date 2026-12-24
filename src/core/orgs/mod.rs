@@ -25,8 +25,8 @@ pub fn next_read_seq() -> u64 {
 }
 
 pub const ORGS_STORE: &str = "organizations.json";
-pub const REMOVED_COMPANY_MESSAGE: &str =
-    "This company was removed. Your typed text is still here.";
+pub const COMPANY_CHANGED: &str =
+    "This company changed while you were editing. Reopen the editor, then try saving again.";
 const ORG_PREFIX: &str = "org:";
 const MERGE_PREFIX: &str = "org_merge:";
 const OP_PREFIX: &str = "org_op:";
@@ -227,33 +227,6 @@ fn active_merge(store: &Store, id: &str) -> io::Result<Option<Register<OrgMerge>
         .transpose()?
         .filter(|r| r.data.active))
 }
-fn live_org_id(store: &Store, start: &str) -> io::Result<Option<String>> {
-    let mut cur = start.to_string();
-    let (mut path, mut seen) = (Vec::new(), BTreeMap::new());
-    while let Some(merge) = active_merge(store, &cur)? {
-        if let Some(&pos) = seen.get(&cur) {
-            let mut cycle = path[pos..].to_vec();
-            cycle.sort();
-            cur = cycle[0].clone();
-            break;
-        }
-        seen.insert(cur.clone(), path.len());
-        path.push(cur);
-        cur = merge.data.into_org_id;
-    }
-    let key = format!("{ORG_PREFIX}{cur}");
-    let Some(raw) = store.get(&key) else {
-        return Ok(None);
-    };
-    let org = decode::<Organization>(raw)?;
-    Ok((!org.data.archived).then_some(cur))
-}
-fn removed_company_error() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::NotFound,
-        store_io::UserMessage(REMOVED_COMPANY_MESSAGE.into()),
-    )
-}
 fn check_endpoints(store: &Store, from: &str, into: &str) -> io::Result<(String, String)> {
     let a = decode_at::<Organization>(store, &format!("{ORG_PREFIX}{from}"), "Missing org")?;
     let b = decode_at::<Organization>(store, &format!("{ORG_PREFIX}{into}"), "Missing org")?;
@@ -398,6 +371,7 @@ impl TaskStore {
     pub fn orgs_snapshot(&self) -> io::Result<Arc<OrgsSnapshot>> {
         OrgsSnapshot::load(&self.root)
     }
+    /// Refuses to change a company that was merged into another one, where the edit would be hidden.
     pub fn update_org(
         &self,
         org_id: &str,
@@ -417,36 +391,15 @@ impl TaskStore {
             change(&mut reg.data);
             normalize_org(&mut reg.data)?;
             if !(existed && reg.data == before) {
+                let merges = OrgsSnapshot {
+                    merges: read_prefix(state, MERGE_PREFIX, &mut Vec::new()),
+                    ..Default::default()
+                };
+                ensure(merges.resolve_org_id(org_id).0 == org_id, COMPANY_CHANGED)?;
                 state.insert(key.clone(), stamped(&reg, &now())?);
             }
             Ok(())
         })
-    }
-    pub fn edit_org(
-        &self,
-        org_id: &str,
-        change: impl FnOnce(&mut Organization),
-    ) -> io::Result<Store> {
-        ensure(valid_id(org_id), "Org id must be nonempty and without ':'")?;
-        sync_state::update_checked_complete(
-            &self.root,
-            ORGS_STORE,
-            |state: &mut Store| {
-                let Some(id) = live_org_id(state, org_id)? else {
-                    return Err(removed_company_error());
-                };
-                let key = format!("{ORG_PREFIX}{id}");
-                let mut reg = decode_at::<Organization>(state, &key, "Missing org")?;
-                let before = reg.data.clone();
-                change(&mut reg.data);
-                normalize_org(&mut reg.data)?;
-                if reg.data != before {
-                    state.insert(key, stamped(&reg, &now())?);
-                }
-                Ok(())
-            },
-            |_| Ok(()),
-        )
     }
     pub fn merge_orgs(&self, from: &str, into: &str) -> io::Result<String> {
         let valid = valid_id(from) && valid_id(into) && from != into;
