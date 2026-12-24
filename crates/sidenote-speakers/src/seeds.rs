@@ -88,7 +88,7 @@ pub fn extract_seeds(
     deadline: Instant,
     cancelled: &dyn Fn() -> bool,
 ) -> Vec<Seed> {
-    let windows = sampled(&candidate_windows(turns));
+    let windows = sampled(&candidate_windows(turns, wav.duration_ms()));
     let mut seeds = Vec::with_capacity(windows.len());
 
     for span in windows {
@@ -96,9 +96,6 @@ pub fn extract_seeds(
             break;
         }
         let (start_ms, end_ms) = (span.start_ms(), span.end_ms());
-        if !wav.covers_ms(end_ms) {
-            continue;
-        }
         let Some((embedding, stats)) = cache.embed_span(embedder, wav, start_ms, end_ms) else {
             continue;
         };
@@ -166,7 +163,7 @@ fn local_mic_exclusions(turns: &[SpeechTurn]) -> Vec<Interval> {
         .map(|t| {
             Interval::new(
                 t.start_ms.saturating_sub(MIC_BLEED_GUARD_MS),
-                t.end_ms + MIC_BLEED_GUARD_MS,
+                t.end_ms.saturating_add(MIC_BLEED_GUARD_MS),
             )
         })
         .collect();
@@ -174,7 +171,7 @@ fn local_mic_exclusions(turns: &[SpeechTurn]) -> Vec<Interval> {
     let mut merged: Vec<Interval> = Vec::with_capacity(mic.len());
     for iv in mic {
         match merged.last_mut() {
-            Some(last) if iv.start_ms() <= last.end_ms() + MERGE_PAUSE_MS => {
+            Some(last) if iv.start_ms() <= last.end_ms().saturating_add(MERGE_PAUSE_MS) => {
                 *last = Interval::new(last.start_ms(), last.end_ms().max(iv.end_ms()));
             }
             _ => merged.push(iv),
@@ -183,13 +180,13 @@ fn local_mic_exclusions(turns: &[SpeechTurn]) -> Vec<Interval> {
     merged
 }
 
-/// Solo remote windows in time order.
+/// Solo remote windows in time order, up to `audio_end_ms`.
 ///
 /// Pauses under 300 ms are merged while building a seed-sized stretch. Longer
 /// pauses always split, and so does any pause once the current stretch has
 /// reached [`MIN_SEED_MS`], so back-to-back turns by different speakers keep
 /// their ASR boundary.
-fn candidate_windows(turns: &[SpeechTurn]) -> Vec<Interval> {
+fn candidate_windows(turns: &[SpeechTurn], audio_end_ms: u64) -> Vec<Interval> {
     let mic_exclusions = local_mic_exclusions(turns);
     let mut remote: Vec<Interval> = turns
         .iter()
@@ -221,7 +218,7 @@ fn candidate_windows(turns: &[SpeechTurn]) -> Vec<Interval> {
             if dur < MIN_SEED_MS {
                 continue;
             }
-            tile_solo_stretch(solo, &mut windows);
+            tile_solo_stretch(solo, audio_end_ms, &mut windows);
         }
     }
     windows
@@ -257,11 +254,15 @@ fn subtract_exclusions(span: Interval, exclusions: &[Interval]) -> Vec<Interval>
     pieces
 }
 
-fn tile_solo_stretch(solo: Interval, out: &mut Vec<Interval>) {
+/// Adds the windows of `solo` that end by `audio_end_ms`. A turn can claim to
+/// last far longer than the recording, so tiling stops where the audio does.
+fn tile_solo_stretch(solo: Interval, audio_end_ms: u64, out: &mut Vec<Interval>) {
     let start = solo.start_ms();
     let dur = solo.end_ms().saturating_sub(start);
     if dur <= MAX_SEED_MS {
-        out.push(solo);
+        if solo.end_ms() <= audio_end_ms {
+            out.push(solo);
+        }
         return;
     }
     let mut tiles = (dur / TARGET_TILE_MS).max(1);
@@ -271,13 +272,12 @@ fn tile_solo_stretch(solo: Interval, out: &mut Vec<Interval>) {
     while tiles > 1 && dur / tiles < MIN_SEED_MS {
         tiles -= 1;
     }
+    let edge = |t: u64| start + (u128::from(dur) * u128::from(t) / u128::from(tiles)) as u64;
     for t in 0..tiles {
-        let s = start + dur * t / tiles;
-        let e = if t + 1 == tiles {
-            solo.end_ms()
-        } else {
-            start + dur * (t + 1) / tiles
-        };
+        let (s, e) = (edge(t), edge(t + 1));
+        if e > audio_end_ms {
+            break;
+        }
         if e.saturating_sub(s) >= MIN_SEED_MS {
             out.push(Interval::new(s, e));
         }
@@ -291,18 +291,12 @@ mod tests {
 
     use super::*;
     use crate::campplus::INFERRED_WINDOWS;
-    use crate::testing::{NoDebug, TempDir, Voice, synthetic_embedder, system, voice, write_wav};
-
-    fn mic(start_ms: u64, end_ms: u64) -> SpeechTurn {
-        SpeechTurn {
-            source: SpeechSource::Microphone,
-            start_ms,
-            end_ms,
-        }
-    }
+    use crate::testing::{
+        NoDebug, TempDir, Voice, mic, synthetic_embedder, system, voice, write_wav,
+    };
 
     fn windows(turns: &[SpeechTurn]) -> Vec<(u64, u64)> {
-        candidate_windows(turns)
+        candidate_windows(turns, 60_000)
             .iter()
             .map(|iv| (iv.start_ms(), iv.end_ms()))
             .collect()
@@ -338,6 +332,16 @@ mod tests {
             .map(|t| (1_000 + t * 2_500, 3_500 + t * 2_500))
             .collect();
         assert_eq!(tiles, expected);
+    }
+
+    #[test]
+    fn windows_stop_where_the_audio_does() {
+        assert_eq!(windows(&[system(56_000, 60_000)]), [(56_000, 60_000)]);
+        assert!(windows(&[system(57_000, 60_001)]).is_empty());
+        let huge = windows(&[system(50_000, u64::MAX), mic(u64::MAX - 1, u64::MAX)]);
+        assert_eq!(huge.len(), 4);
+        assert!(huge.iter().all(|&(start, end)| end - start == 2_400));
+        assert!(windows(&[system(u64::MAX - 9_000, u64::MAX)]).is_empty());
     }
 
     #[test]

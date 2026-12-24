@@ -93,6 +93,15 @@ pub(crate) fn system(start_ms: u64, end_ms: u64) -> SpeechTurn {
     }
 }
 
+/// A turn heard on the microphone.
+pub(crate) fn mic(start_ms: u64, end_ms: u64) -> SpeechTurn {
+    SpeechTurn {
+        source: SpeechSource::Microphone,
+        start_ms,
+        end_ms,
+    }
+}
+
 /// Two synthetic voices the generated model tells apart.
 #[derive(Clone, Copy)]
 pub(crate) enum Voice {
