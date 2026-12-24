@@ -34,11 +34,33 @@ pub(crate) fn body_reads() -> usize {
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "UNSAFE_MEETING_INPUT")
 }
+const REPLACED: &str = "MEETING_INPUT_REPLACED";
+const REPLACED_TRIES: usize = 8;
+/// Saving renames a new file over the old one, which leaves an open old file with no links.
+/// More than one link means the file is shared with another path, which is refused.
+#[cfg(unix)]
+fn link_error(links: u64) -> io::Error {
+    if links == 0 {
+        io::Error::new(io::ErrorKind::WouldBlock, REPLACED)
+    } else {
+        invalid()
+    }
+}
+/// Opens the path again when the file was replaced, and gives up after a few tries.
+fn retry_replaced<T>(mut read: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    for _ in 1..REPLACED_TRIES {
+        match read() {
+            Err(e) if e.get_ref().is_some_and(|e| e.to_string() == REPLACED) => {}
+            result => return result,
+        }
+    }
+    read()
+}
 fn stamp(file: &fs::File, directory: bool) -> io::Result<String> {
     let m = file.metadata()?;
     #[cfg(unix)]
     if !directory && m.nlink() != 1 {
-        return Err(invalid());
+        return Err(link_error(m.nlink()));
     }
     #[cfg(test)]
     if !directory && FIXED_FILE_STAMP.get() {
@@ -162,14 +184,16 @@ impl Directory {
     }
 
     fn open_file(&mut self, relative: &str, required: bool) -> io::Result<Option<fs::File>> {
-        let file = self.open_regular(relative, required)?;
-        #[cfg(unix)]
-        if let Some(m) = file.as_ref().map(fs::File::metadata).transpose()?
-            && m.nlink() != 1
-        {
-            return Err(invalid());
-        }
-        Ok(file)
+        retry_replaced(|| {
+            let file = self.open_regular(relative, required)?;
+            #[cfg(unix)]
+            if let Some(m) = file.as_ref().map(fs::File::metadata).transpose()?
+                && m.nlink() != 1
+            {
+                return Err(link_error(m.nlink()));
+            }
+            Ok(file)
+        })
     }
 
     fn open_regular(&mut self, relative: &str, required: bool) -> io::Result<Option<fs::File>> {
@@ -454,9 +478,16 @@ impl Snapshot {
         .map(|(bytes, _, _)| bytes)
     }
     fn read_with(
+        path: &Path,
+        cap: u64,
+        open: impl Fn() -> io::Result<fs::File>,
+    ) -> io::Result<(Vec<u8>, fs::File, String)> {
+        retry_replaced(|| Self::read_once(path, cap, &open))
+    }
+    fn read_once(
         _path: &Path,
         cap: u64,
-        open: impl FnOnce() -> io::Result<fs::File>,
+        open: impl Fn() -> io::Result<fs::File>,
     ) -> io::Result<(Vec<u8>, fs::File, String)> {
         let mut read = crate::core::idle_pass::Span::begin("file_reads");
         let mut file = open()?;
@@ -774,6 +805,73 @@ mod tests {
             Snapshot::read_file(&path, 1).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
+    }
+    #[test]
+    fn a_file_replaced_during_the_read_is_read_again() {
+        let (_root, folder) = fixture();
+        let path = folder.join("transcript.ndjson");
+        AFTER_FILE_READ.set(Some(|path| {
+            let next = path.with_extension("next");
+            fs::write(&next, b"replacement").unwrap();
+            fs::rename(next, path).unwrap();
+        }));
+        assert_eq!(
+            Snapshot::read_file(&path, JSON_MAX).unwrap(),
+            b"replacement"
+        );
+        AFTER_FILE_READ.set(Some(|path| fs::remove_file(path).unwrap()));
+        assert_eq!(
+            Snapshot::read_file(&path, JSON_MAX).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+    }
+    #[test]
+    fn an_open_file_with_no_links_is_busy_and_a_hard_link_is_unsafe() {
+        let (root, folder) = fixture();
+        let path = folder.join("transcript.ndjson");
+        let file = Snapshot::open_file(&path).unwrap();
+        fs::hard_link(&path, root.path().join("second")).unwrap();
+        for error in [
+            Snapshot::stamp(&file).unwrap_err(),
+            Snapshot::open_file(&path).unwrap_err(),
+            Snapshot::read_file(&path, JSON_MAX).unwrap_err(),
+        ] {
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        }
+        fs::remove_file(root.path().join("second")).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert_eq!(
+            Snapshot::stamp(&file).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+    }
+    #[test]
+    fn replaced_files_are_retried_a_bounded_number_of_times() {
+        let mut tries = 0;
+        let read = retry_replaced(|| {
+            tries += 1;
+            if tries < 3 {
+                return Err(link_error(0));
+            }
+            Ok(tries)
+        });
+        assert_eq!(read.unwrap(), 3);
+        let mut tries = 0;
+        let error = retry_replaced(|| -> io::Result<()> {
+            tries += 1;
+            Err(link_error(0))
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(tries, REPLACED_TRIES);
+        let mut tries = 0;
+        let error = retry_replaced(|| -> io::Result<()> {
+            tries += 1;
+            Err(link_error(2))
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(tries, 1);
     }
     #[test]
     fn stamps_key_defers_when_a_file_changes_between_stamp_passes() {
