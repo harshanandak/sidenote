@@ -431,6 +431,7 @@ mod tests {
             mutation_generation: 0,
             projects,
             teams: Default::default(),
+            affiliations: Default::default(),
             file: MemoryView {
                 file: MemoryFile {
                     records: records[1..].to_vec(),

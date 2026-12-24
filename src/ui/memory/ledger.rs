@@ -58,7 +58,7 @@ fn slot(kind: RecordType) -> usize {
 }
 
 fn canonical_key(m: &MemState, name: &str) -> String {
-    sidenote::core::people::key(&m.teams.owner_name(name))
+    sidenote::core::people::key(&m.owner_name(name))
 }
 
 fn name_matches(m: &MemState, chosen: &str, people: &[String]) -> bool {
@@ -76,7 +76,8 @@ fn bump_all(
 ) {
     let mut seen: BTreeSet<String> = BTreeSet::new();
     for name in people {
-        let key = canonical_key(m, name);
+        let resolved = m.owner_name(name);
+        let key = sidenote::core::people::key(&resolved);
         if !seen.insert(key.clone()) {
             continue;
         }
@@ -84,7 +85,7 @@ fn bump_all(
             rows.insert(
                 key.clone(),
                 PersonRow {
-                    name: m.teams.owner_name(name),
+                    name: resolved,
                     ..Default::default()
                 },
             );
@@ -1045,6 +1046,97 @@ mod tests {
             layout::effective_layout(memory.layout_choice, memory.tab, false),
             layout::EffectiveLayout::List
         );
+    }
+
+    #[test]
+    fn ledger_merges_knowledge_base_alias_and_keeps_ambiguous_alias_separate() {
+        let config = sidenote::core::Config::default();
+        let roster = "\
+| Person | Role | Aliases |
+| --- | --- | --- |
+| Avery Reed | Lead | Avery R / Avery |
+| Avery Patel | Eng | Avery |
+";
+        let mut memory = MemState {
+            migrated: true,
+            tab: Tab::All,
+            affiliations: sidenote::core::people::Affiliations::with_roster(&config, roster),
+            ..Default::default()
+        };
+        memory.records.push(record(
+            "r1".into(),
+            RecordType::Decision,
+            "note-a",
+            &["Avery R"],
+        ));
+        memory.records.push(record(
+            "r2".into(),
+            RecordType::Person,
+            "note-a",
+            &["Avery Reed", "Avery R"],
+        ));
+        memory.records.push(record(
+            "r3".into(),
+            RecordType::Decision,
+            "note-a",
+            &["Avery"],
+        ));
+        let everyone = people(&memory);
+        assert_eq!(everyone.len(), 2);
+        let avery_reed = &everyone[0];
+        assert_eq!(avery_reed.name, "Avery Reed");
+        assert_eq!(avery_reed.remembered, 2);
+        assert_eq!(avery_reed.total(), 2);
+        assert_eq!(avery_reed.by_kind[slot(RecordType::Decision)], 1);
+        assert_eq!(avery_reed.by_kind[slot(RecordType::Person)], 1);
+        let ambiguous = &everyone[1];
+        assert_eq!(ambiguous.name, "Avery");
+        assert_eq!(ambiguous.remembered, 1);
+        assert_eq!(ambiguous.total(), 1);
+    }
+
+    #[test]
+    fn ledger_local_team_alias_wins_over_knowledge_base() {
+        let config = sidenote::core::Config::default();
+        let roster = "\
+| Person | Role | Aliases |
+| --- | --- | --- |
+| Avery Reed | Lead | Avery R |
+";
+        let mut teams = sidenote::core::Teams::default();
+        teams.teams.push(sidenote::core::Team {
+            id: "team".into(),
+            name: "Team".into(),
+            members: vec!["Avery Local".into()],
+            aliases: [("Avery R".to_string(), "Avery Local".to_string())]
+                .into_iter()
+                .collect(),
+        });
+        let mut memory = MemState {
+            migrated: true,
+            tab: Tab::All,
+            teams,
+            affiliations: sidenote::core::people::Affiliations::with_roster(&config, roster),
+            ..Default::default()
+        };
+        memory.records.push(record(
+            "r1".into(),
+            RecordType::Decision,
+            "note-a",
+            &["Avery R"],
+        ));
+        memory.records.push(record(
+            "r2".into(),
+            RecordType::Decision,
+            "note-a",
+            &["Avery Reed"],
+        ));
+        let everyone = people(&memory);
+        assert_eq!(everyone.len(), 2);
+        assert_eq!(everyone[0].name, "Avery Local");
+        assert_eq!(everyone[0].total(), 1);
+        assert_eq!(everyone[1].name, "Avery Reed");
+        assert_eq!(everyone[1].total(), 1);
     }
 
     fn page_state(root: &std::path::Path) -> State {
