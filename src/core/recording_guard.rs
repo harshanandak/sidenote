@@ -3,7 +3,7 @@ use super::{recording_source::revision, store_io};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, BufRead, Read},
     path::{Path, PathBuf},
@@ -263,15 +263,7 @@ pub fn eligibility(root: &Path, meetings: &Path, id: &str) -> io::Result<Eligibi
         });
     }
     let mut cache_state_rev = initial_state_rev;
-    if state.short && state.input_revision != revision {
-        let _lock = store_io::lock(&path.with_extension("lock"))?;
-        let mut state: State = store_io::read(&path)?;
-        state.short = false;
-        state.input_revision = None;
-        store_io::write(&path, &state)?;
-        invalidate(&path);
-        cache_state_rev = revision::file(&path).ok();
-    }
+    let stale_short = state.short && state.input_revision != revision;
     let gen_before = generation_for(&path);
     let pre_rev = revision::input(&folder).ok();
     let pre_dir = super::meeting_router::inputs::Snapshot::dir_identity(&folder).ok();
@@ -297,7 +289,13 @@ pub fn eligibility(root: &Path, meetings: &Path, id: &str) -> io::Result<Eligibi
     let classified = classification
         .map(|(result, _)| result)
         .unwrap_or(Eligibility::Unknown);
-    let (result, wrote_guard) = apply_eligibility(root, id, classified, None, true)?;
+    let (result, wrote_guard) = if stale_short && classified == Eligibility::Unknown {
+        (Eligibility::Unknown, false)
+    } else {
+        let cleared = stale_short && clear_stale_short(&path, &state)?;
+        let (result, wrote) = apply_eligibility(root, id, classified, None, true)?;
+        (result, cleared || wrote)
+    };
     if wrote_guard {
         cache_state_rev = revision::file(&path).ok();
     }
@@ -342,6 +340,20 @@ pub fn eligibility(root: &Path, meetings: &Path, id: &str) -> io::Result<Eligibi
         }
     }
     Ok(result)
+}
+/// Clears a Short decision made for an earlier input, unless the receipt has
+/// changed since `seen` was read: a newer decision is never cleared here.
+fn clear_stale_short(path: &Path, seen: &State) -> io::Result<bool> {
+    let _lock = store_io::lock(&path.with_extension("lock"))?;
+    let mut current: State = store_io::read(path)?;
+    if current != *seen {
+        return Ok(false);
+    }
+    current.short = false;
+    current.input_revision = None;
+    store_io::write(path, &current)?;
+    invalidate(path);
+    Ok(true)
 }
 pub(crate) fn eligibility_captured(
     root: &Path,
@@ -445,6 +457,22 @@ pub(super) fn receipt_unreadable(root: &Path, id: &str) -> bool {
     valid_id(id)
         && store_io::read::<State>(&state_path(root, id))
             .is_err_and(|error| !super::meeting_delete::busy(&error))
+}
+
+/// Whether this meeting's own receipt holds malformed JSON, logged once per run.
+/// Failures to reach the file are not damage, so callers still propagate them.
+pub(super) fn receipt_damaged(root: &Path, id: &str) -> bool {
+    static LOGGED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+    if !valid_id(id) {
+        return false;
+    }
+    let path = state_path(root, id);
+    let damaged = store_io::read::<State>(&path)
+        .is_err_and(|error| error.get_ref().is_some_and(|e| e.is::<serde_json::Error>()));
+    if damaged && LOGGED.lock().unwrap().insert(path) {
+        crate::listener::log("recording guard receipt is damaged; skipped that meeting");
+    }
+    damaged
 }
 
 /// UI status reads only the listener's receipt; missing or unreadable means unclassified.
@@ -616,7 +644,10 @@ pub fn short_recordings(root: &Path, meetings: &Path) -> io::Result<Vec<ShortRec
         }
         let folder = entry.path();
         let path = state_path(root, &id);
-        let state: State = store_io::read(&path)?;
+        let state: State = match store_io::read(&path) {
+            Err(_) if receipt_damaged(root, &id) => continue,
+            state => state?,
+        };
         if state.kept {
             continue;
         }
@@ -936,6 +967,135 @@ mod tests {
             Eligibility::Eligible
         );
         assert_eq!(crate::core::meeting_router::inputs::body_reads(), reads);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn malformed_input_keeps_the_saved_short_receipt() {
+        let root = fixture();
+        let meetings = root.join("meetings");
+        write(&root, serde_json::json!(2000), &"Synthetic ".repeat(25));
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Short
+        );
+        let guard = state_path(&root, ID);
+        let saved = fs::read(&guard).unwrap();
+        fs::write(
+            meetings.join(ID).join("transcript.ndjson"),
+            b"{\"text\":\"unfinished synthetic row",
+        )
+        .unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                eligibility(&root, &meetings, ID).unwrap(),
+                Eligibility::Unknown
+            );
+            assert_eq!(fs::read(&guard).unwrap(), saved);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn eligible_input_clears_the_saved_short_receipt() {
+        let root = fixture();
+        let meetings = root.join("meetings");
+        write(&root, serde_json::json!(2000), &"Synthetic ".repeat(25));
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Short
+        );
+        write(&root, serde_json::json!(60000), &"Different ".repeat(31));
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Eligible
+        );
+        let state: State = store_io::read(&state_path(&root, ID)).unwrap();
+        assert!(!state.short);
+        assert_eq!(
+            state.input_revision,
+            revision::input(&meetings.join(ID)).ok()
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stale_short_clear_keeps_a_decision_saved_during_classification() {
+        let root = fixture();
+        let meetings = root.join("meetings");
+        write(&root, serde_json::json!(2000), &"Synthetic ".repeat(25));
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Short
+        );
+        write(&root, serde_json::json!(60000), &"Different ".repeat(31));
+        AFTER_CLASSIFY.set(Some(Box::new({
+            let root = root.clone();
+            move || {
+                eligibility_captured(
+                    &root,
+                    ID,
+                    br#"{"status":"complete","duration_ms":20000}"#,
+                    br#"{"text":"synthetic"}"#,
+                    Some("later"),
+                )
+                .unwrap();
+            }
+        })));
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Short
+        );
+        let state: State = store_io::read(&state_path(&root, ID)).unwrap();
+        assert!(state.short);
+        assert_eq!(state.input_revision.as_deref(), Some("later"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn short_list_skips_only_the_meeting_with_a_damaged_receipt() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let meetings = root.join("meetings");
+        let ids = ["1793946600001-1", "1793946600002-1", "1793946600003-1"];
+        for id in ids {
+            let folder = meetings.join(id);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(
+                folder.join("manifest.json"),
+                r#"{"status":"complete","duration_ms":2000}"#,
+            )
+            .unwrap();
+            fs::write(folder.join("transcript.ndjson"), r#"{"text":"synthetic"}"#).unwrap();
+        }
+        let guard = state_path(root, ids[1]);
+        fs::create_dir_all(guard.parent().unwrap()).unwrap();
+        for damage in [&b"{broken"[..], b"", b"[]x"] {
+            fs::write(&guard, damage).unwrap();
+            let listed: Vec<_> = short_recordings(root, &meetings)
+                .unwrap()
+                .into_iter()
+                .map(|r| r.id)
+                .collect();
+            assert_eq!(listed, [ids[2], ids[0]]);
+            assert_eq!(fs::read(&guard).unwrap(), damage);
+        }
+        assert!(eligibility(root, &meetings, ids[1]).is_err());
+    }
+
+    #[test]
+    fn short_list_still_reports_store_wide_failures() {
+        let root = fixture();
+        let meetings = root.join("meetings");
+        write(&root, serde_json::json!(2000), "synthetic");
+        assert!(short_recordings(&root, &root.join("absent")).is_err());
+        let suppression = root.join("local/deleted-meeting-ids.json");
+        fs::create_dir_all(suppression.parent().unwrap()).unwrap();
+        fs::write(&suppression, b"{broken").unwrap();
+        assert!(short_recordings(&root, &meetings).is_err());
+        fs::remove_file(suppression).unwrap();
+        fs::create_dir_all(state_path(&root, ID).with_extension("lock")).unwrap();
+        assert!(short_recordings(&root, &meetings).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 
