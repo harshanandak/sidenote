@@ -6,7 +6,7 @@ use rune::{Cx, El, ElementInfo, Env, Runtime, a11y, row};
 use sidenote::core::meeting_parts::{Meeting, Part, Phase as SavedPhase};
 use sidenote_recorder::{
     Availability, BackendKind, Levels, RecorderBackend, RecorderError, RecorderStatus, RecordingId,
-    StartRequest, StopReport,
+    StartRequest, StopReport, warning::TrackWarning,
 };
 use std::sync::{
     Arc,
@@ -16,7 +16,9 @@ use std::sync::{
 const PART: &str = "1765262400000-7";
 const STARTED_MS: u64 = 1_765_262_400_000;
 
+#[derive(Default)]
 struct Recorder {
+    silent: AtomicBool,
     paused: AtomicBool,
     stopped: AtomicBool,
     refuses: bool,
@@ -79,6 +81,11 @@ impl RecorderBackend for Recorder {
     fn levels(&self) -> Result<Option<Levels>, RecorderError> {
         Ok(None)
     }
+
+    fn warning(&self) -> Option<TrackWarning> {
+        let silent = self.silent.load(Ordering::SeqCst);
+        silent.then_some(TrackWarning::DigitalSilence)
+    }
 }
 
 fn recording(paused: bool) -> State {
@@ -104,8 +111,8 @@ fn recording_with(paused: bool, refuses: bool) -> State {
     s.live = Some(live);
     s.hex.native_recorder = Some(Arc::new(Recorder {
         paused: paused.into(),
-        stopped: false.into(),
         refuses,
+        ..Default::default()
     }));
     s.hex.native_live = None;
     s.config.meeting_icon_enabled = true;
@@ -120,6 +127,7 @@ fn sample(status: RecordingStatus) -> Face {
         movement: MovementMode::System,
         in_captures: false,
         meeting: Some("nub-meeting".into()),
+        silent: false,
         busy: false,
         stopping: false,
         off: None,
@@ -470,5 +478,7 @@ fn nub_click_opens_the_live_note_with_the_ask_bar_ready() {
     }
 }
 
+#[path = "message_tests.rs"]
+mod messages;
 #[path = "bar_tests.rs"]
 mod open_bar;

@@ -152,6 +152,8 @@ struct Face {
     time: String,
     movement: MovementMode,
     in_captures: bool,
+    /// The recorder hears nothing from the microphone.
+    silent: bool,
     busy: bool,
     stopping: bool,
     /// Why the recording cannot be paused, resumed or stopped right now.
@@ -188,13 +190,15 @@ fn face(s: &State, in_front: bool) -> Option<Face> {
         _ => false,
     };
     let stopping = s.hex_stop_pending();
+    let status = if stopping {
+        RecordingStatus::Paused
+    } else {
+        control_status(s, &view)
+    };
     shown.then(|| Face {
         meeting: view.id.clone(),
-        status: if stopping {
-            RecordingStatus::Paused
-        } else {
-            control_status(s, &view)
-        },
+        silent: status != RecordingStatus::Paused && s.microphone_silent(),
+        status,
         time: elapsed_text(&view),
         movement: s.movement_mode,
         in_captures: s.config.meeting_icon_in_captures,

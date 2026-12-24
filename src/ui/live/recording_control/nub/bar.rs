@@ -15,6 +15,7 @@ const PAD: f32 = Space::X5;
 const BUTTON: f32 = Size::CONTROL;
 /// Puts the time where the resting pill has it, so opening moves neither the time nor the wave.
 const LEAD: f32 = HEIGHT + Space::X4 - PAD - BUTTON;
+const SILENT: &str = "Mic is silent";
 const PANEL: f32 = 278.0;
 const OPEN_AFTER: Duration = Duration::from_millis(150);
 const CLOSE_AFTER: Duration = Duration::from_millis(300);
@@ -38,7 +39,10 @@ fn message(nub: &Nub, p: Palette) -> Option<(&'static str, Color)> {
     if let Some(said) = &nub.said {
         return Some((said.text, p.warn));
     }
-    nub.face.stopping.then_some(("Stopping\u{2026}", p.soft))
+    if nub.face.stopping {
+        return Some(("Stopping\u{2026}", p.soft));
+    }
+    nub.face.silent.then_some((SILENT, p.warn))
 }
 
 fn shape(height: f32, radius: f32) -> El {
@@ -172,6 +176,10 @@ fn panel(nub: &Nub, p: Palette) -> Option<El> {
             let reason = said.reason.as_deref().unwrap_or("Try again.");
             (format!("{}. {reason}", said.text), p.warn)
         }
+        (None, _) if nub.face.silent => (
+            format!("{SILENT}. Check that it is connected and not muted."),
+            p.warn,
+        ),
         (None, reason) => (reason?.to_owned(), p.soft),
     };
     Some(
