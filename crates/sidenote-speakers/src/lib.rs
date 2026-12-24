@@ -10,6 +10,8 @@
 //! see `THIRD_PARTY_NOTICES.md` at the repository root.
 
 mod cache;
+#[cfg(test)]
+mod call_tests;
 mod campplus;
 mod cluster;
 mod diarize;
