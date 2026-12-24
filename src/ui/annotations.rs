@@ -5708,6 +5708,31 @@ mod tests {
     }
 
     #[test]
+    fn person_page_keeps_the_picture_of_a_done_task() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut s, _) = picture_links_state(root.path());
+        s.people.detail = Some(sidenote::core::people::key("Jordan Patel"));
+        s.tasks.all[1].done = true;
+        let mut rt = rune::Runtime::with_text(
+            s,
+            |s, _| {
+                let p = theme::palette(false);
+                super::super::people::pane(s, &theme::kit(&p), p, false, &mut Vec::new())
+            },
+            (1280.0, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let shows = |text: &str| elements.iter().any(|el| el.text.as_deref() == Some(text));
+        assert!(shows("Show 1 more picture"));
+        assert!(shows("Task 0"));
+        assert!(!shows("Task 1"));
+    }
+
+    #[test]
     fn task_picture_ref_respects_feature_flag_and_manual_flag() {
         let root = tempfile::tempdir().unwrap();
         let mut s = step_action_state(root.path(), true);
