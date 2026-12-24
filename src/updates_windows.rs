@@ -2430,6 +2430,7 @@ fn launch_update(
             },
         )
         .inspect_err(|_| event("handoff_recording_busy", None))?;
+        crate::recorder::cancel_speaker_passes(Duration::from_secs(3));
         write_json(
             &guard.directory.join(crate::updates::CONFIRMATION_TARGET),
             &asset.Version,

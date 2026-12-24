@@ -29,11 +29,11 @@
 
   "crates/sidenote-recorder/src/protocol.rs": "042d7dc17e74c81f2cc8d338f87a3362b9df36f9e8be3686da873fedbc974579",
 
-  "crates/sidenote-recorder/src/session.rs": "2e46db09eab34d5623b87767d9966e22db2706f77a17a90d2bdb2e67f96bd03a",
+  "crates/sidenote-recorder/src/session.rs": "8d335b2fb20bac899452c96746ecd2c7adb463ac5f44f13e9ed7bee0e701d7e2",
 
   "crates/sidenote-recorder/src/session/retranscribe.rs": "a47764f35d29d729c24b442a0afb09359399f213c39392578502eb2841ac5d5d",
 
-  "crates/sidenote-recorder/src/session/speakers.rs": "340f1a505e7db9a49a70c31ea829cecbdc2c2a60ae90867715a4bbc9c1f1b79a",
+  "crates/sidenote-recorder/src/session/speakers.rs": "1b1730f9d183d9f00783a3018555710a33f168961fd9707f58d4952f9b378f9a",
 
   "crates/sidenote-recorder/src/speaker_client.rs": "6f15132dffe764ef8f7795a623641e3cfcbc96020163519e94ce6199bd1d8165",
 

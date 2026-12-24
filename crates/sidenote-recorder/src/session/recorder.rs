@@ -10,7 +10,7 @@ use std::{
 
 use super::lock;
 use super::sources::{SourceFactory, device_capture_availability, open_default_sources};
-use super::speakers::SpeakerPass;
+use super::speakers::{ChoosePass, SpeakerPass, SpeakerRuns};
 use super::state::{Active, FinishFailure, FinishingShared, PendingFinish, StartingShared, State};
 use crate::backend::{
     Availability, BackendKind, Levels, RecorderBackend, RecorderError, RecorderStatus, RecordingId,
@@ -50,7 +50,8 @@ pub struct NativeRecorder {
     /// `join_timeout` so a slow transcriber never costs the captured audio.
     pub(super) transcription_join_timeout: Duration,
     pub(super) capture_clock: Option<CaptureClock>,
-    pub(super) speaker_pass: Option<SpeakerPass>,
+    pub(super) speaker_pass: Option<ChoosePass>,
+    pub(super) speaker_runs: SpeakerRuns,
 }
 
 impl NativeRecorder {
@@ -139,6 +140,7 @@ impl NativeRecorder {
             transcription_join_timeout: DEFAULT_JOIN_TIMEOUT,
             capture_clock: None,
             speaker_pass: None,
+            speaker_runs: SpeakerRuns::default(),
         }
     }
 
@@ -151,17 +153,24 @@ impl NativeRecorder {
         self
     }
 
-    /// Numbers the remote voices of every later recording that completes, using `pass`.
-    /// Without one, the whole remote side is saved as one speaker.
+    /// Numbers the remote voices of later recordings with the pass `choose` returns.
+    /// `choose` is asked as each recording finishes, inside [`RecorderBackend::stop`], so
+    /// it must be quick. Without a pass, `stop` completes the recording itself and saves
+    /// the whole remote side as one speaker.
     ///
-    /// The pass runs at most once per recording, inside [`RecorderBackend::stop`] and
-    /// after the ordinary transcript is saved. Until it returns, `stop` waits and a new
-    /// start is refused as [`RecorderError::Busy`]. If it fails, the recording completes
-    /// without numbers. `stop` borrows the recorder, so dropping the recorder cannot
-    /// interrupt a pass: whoever builds `pass` must be able to cancel it.
+    /// With one, `stop` saves the ordinary transcript and returns while the recording is
+    /// still [`MeetingStatus::Transcribing`](crate::folder::MeetingStatus). The pass then
+    /// runs at most once, on its own thread, and the recording completes when it ends,
+    /// without numbers if it failed or was cancelled. Dropping the recorder does not stop
+    /// it. A start on any recorder sharing `runs` cancels it, and so can the owner of `runs`.
     #[must_use]
-    pub fn with_speaker_pass(mut self, pass: SpeakerPass) -> Self {
-        self.speaker_pass = Some(pass);
+    pub fn with_speaker_pass(
+        mut self,
+        choose: impl Fn() -> Option<SpeakerPass> + Send + Sync + 'static,
+        runs: SpeakerRuns,
+    ) -> Self {
+        self.speaker_pass = Some(Arc::new(choose));
+        self.speaker_runs = runs;
         self
     }
 
