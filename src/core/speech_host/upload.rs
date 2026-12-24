@@ -33,10 +33,6 @@ pub(in crate::core) fn digest(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-pub(super) fn elapsed_ms(started: Instant) -> u64 {
-    started.elapsed().as_millis().min(u64::MAX as u128) as u64
-}
-
 fn remote_error() -> io::Error {
     io::ErrorKind::ConnectionAborted.into()
 }
@@ -372,7 +368,6 @@ impl<'a> Upload<'a> {
             changes.extend([Change::Ack(false), Change::Cursor(0)]);
         }
         journal.record(changes)?;
-        let mut upload_started = None;
         if !journal.acknowledged() {
             let headers = format!(
                 "Content-Type: audio/wav\r\nX-Piece: {}\r\n",
@@ -387,7 +382,6 @@ impl<'a> Upload<'a> {
             }
             let started = Instant::now();
             let (code, result) = self.send(&piece_path, "PUT", &headers, &audio, Some(deadline))?;
-            let upload_ms = elapsed_ms(started);
             if result["piece"] != id
                 || !matches!(
                     (code, result["state"].as_str()),
@@ -396,22 +390,10 @@ impl<'a> Upload<'a> {
             {
                 return Err(remote_error());
             }
-            upload_started = Some(started);
-            journal.set_metrics(|m| {
-                m.uploaded_bytes = Some(audio.len() as u64);
-                m.upload_ms = Some(upload_ms);
-            });
+            journal.uploaded(audio.len(), started);
             journal.record(vec![Change::Ack(true)])?;
         }
-        self.consume(
-            &path,
-            &piece_path,
-            &id,
-            journal,
-            latest,
-            deadline,
-            upload_started,
-        )
+        self.consume(&path, &piece_path, &id, journal, latest, deadline)
     }
 
     fn retire(&self, journal: &mut Journal) -> io::Result<()> {
