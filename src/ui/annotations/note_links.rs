@@ -141,7 +141,8 @@ impl State {
         let captures = source.to_vec();
         let frames = self.selected_frame_files();
         self.merge_captures(captures.clone(), &[], false);
-        self.annotations.captures_scanned_clean = !read_failed;
+        self.annotations.clean_scan_roots =
+            (!read_failed).then(|| self.note_catalog_sources.scanned_roots().to_vec());
         if self.selected_frame_files() != frames {
             self.annotations.images.clear();
             self.sync_meeting_step_selection();
@@ -488,6 +489,7 @@ mod tests {
                 note_catalog_read: Some(crate::ui::refresh::note_catalog_read_for_test(
                     captures,
                     capture_errors,
+                    s.annotations.capture_roots.clone(),
                 )),
                 search_index: None,
                 short_recordings: None,
@@ -803,8 +805,14 @@ mod tests {
         refresh(&mut s, false);
         assert!(missing(&s));
 
+        let in_flight = refresh_result(&s, Vec::new(), false);
         s.apply_annotations(Msg::CaptureRoots(vec![dir.path().join("elsewhere")]));
         assert!(!missing(&s), "the new folder has not been read yet");
+        s.apply_event(Event::Refreshed(in_flight));
+        assert!(
+            !missing(&s),
+            "that read began before the new folder was known"
+        );
         refresh(&mut s, false);
         assert!(missing(&s));
         assert!(!s.annotations.open);

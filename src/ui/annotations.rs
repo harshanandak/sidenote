@@ -351,7 +351,7 @@ pub struct Annotations {
     note_pictures_error: Option<String>,
     note_pictures_seq: u64,
     note_pictures_applied: u64,
-    captures_scanned_clean: bool,
+    clean_scan_roots: Option<Vec<PathBuf>>,
     hex_folders_known: bool,
 }
 impl Annotations {
@@ -1019,11 +1019,20 @@ impl State {
                 title: capture.title(),
                 step,
             }
-        } else if self.annotations.captures_scanned_clean && self.annotations.hex_folders_known {
+        } else if self.capture_folders_read() {
             PictureLinkState::Missing
         } else {
             PictureLinkState::Unknown
         }
+    }
+
+    /// Hex has reported its folders, and the last clean read covered every known one.
+    fn capture_folders_read(&self) -> bool {
+        let a = &self.annotations;
+        a.hex_folders_known
+            && a.clean_scan_roots
+                .as_ref()
+                .is_some_and(|read| super::refresh::same_capture_roots(read, &a.capture_roots))
     }
 
     pub(in crate::ui) fn unique_picture_refs(refs: Vec<AnnotationRef>) -> Vec<AnnotationRef> {
@@ -1132,7 +1141,6 @@ impl State {
         let roots = annotations::merge_roots(known.clone(), reported);
         if let Some(roots) = super::refresh::capture_roots_change(known, roots) {
             self.annotations.capture_roots = roots.clone();
-            self.annotations.captures_scanned_clean = false;
             if let Some(handle) = &self.scan_tx {
                 handle.update_capture_roots(roots);
             }
@@ -1308,6 +1316,7 @@ impl State {
                 can_record,
             } => {
                 let timing = std::mem::take(&mut self.annotations.response_time);
+                let clean_roots = roots.clone().filter(|_| scan.errors.is_empty());
                 if let Some(roots) = roots {
                     self.learn_capture_roots(roots);
                 }
@@ -1324,7 +1333,7 @@ impl State {
                     !scan.errors.is_empty(),
                 );
                 self.annotations.errors = scan.errors;
-                self.annotations.captures_scanned_clean = self.annotations.errors.is_empty();
+                self.annotations.clean_scan_roots = clean_roots;
                 if self.annotations.errors.is_empty() {
                     prune_capture_places(&self.annotations.places, &self.annotations.captures);
                     self.check_note_link_arrival(self.annotations.captures.clone());
@@ -5410,13 +5419,14 @@ mod tests {
         assert_eq!(rt.state.annotations.filmstrip_step, 1);
 
         let mut scanned_clean = rt.state;
+        let folders = scanned_clean.annotations.capture_roots.clone();
         scanned_clean.apply_annotations(Msg::Scanned {
             scan: Scan {
                 captures: Vec::new(),
                 errors: Vec::new(),
                 ..Scan::default()
             },
-            roots: Some(Vec::new()),
+            roots: Some(folders),
             shortcut: None,
             disabled: false,
             can_record: true,
