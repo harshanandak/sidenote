@@ -220,11 +220,8 @@ pub fn cancel_speaker_passes(limit: Duration) -> bool {
 fn speaker_pass(root: &Path, worker: Option<PathBuf>) -> Option<SpeakerPass> {
     use crate::core::model_catalog::{ModelStore, VOICE_MODEL};
     use sidenote_recorder::folder::TranscriptEntry;
-    if !crate::core::config::Config::label_speakers_allowed(root) {
-        return None;
-    }
+    let store = ModelStore::new(crate::core::config::Config::speaker_model_state(root)?);
     let worker = worker?;
-    let store = ModelStore::new(root.to_path_buf());
     let model = store.installed_paths(VOICE_MODEL.id).ok()??.pop()?;
     Some(Arc::new(
         move |system_wav: &Path,
@@ -1253,15 +1250,18 @@ mod tests {
 
     #[test]
     fn a_speaker_pass_needs_the_setting_and_an_undamaged_model() {
-        use crate::core::{config::Config, model_catalog::VOICE_MODEL};
+        use crate::core::model_catalog::VOICE_MODEL;
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let worker = || Some(root.join("no-worker"));
-        let set = |on: bool| {
-            let config = serde_json::json!({"version": 1, "features": {}, "label_speakers": on});
+        let save = |on: bool, models: &Path| {
+            let config = serde_json::json!({
+                "version": 1, "features": {}, "label_speakers": on,
+                "pipeline": {"model_state_dir": models},
+            });
             std::fs::write(root.join("config.json"), config.to_string()).unwrap();
-            assert_eq!(Config::label_speakers_allowed(root), on);
         };
+        let set = |on| save(on, Path::new(""));
         set(true);
         assert!(speaker_pass(root, worker()).is_none());
 
@@ -1282,6 +1282,15 @@ mod tests {
             pass(&root.join("system.wav"), &[], 0, &AtomicBool::new(false)),
             Err(NoVoices::NotRun(SpeakersNotRun::Model))
         );
+
+        let configured = root.join("configured");
+        save(true, &configured);
+        assert!(speaker_pass(root, worker()).is_none());
+        std::fs::create_dir(&configured).unwrap();
+        std::fs::rename(root.join("models"), configured.join("models")).unwrap();
+        assert!(speaker_pass(root, worker()).is_some());
+        set(true);
+        assert!(speaker_pass(root, worker()).is_none());
     }
 
     #[test]
