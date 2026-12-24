@@ -871,6 +871,8 @@ pub fn approve_join_request(
         if !saved_join_add(invite, request, &trust) {
             return Err(invalid("Stale, replayed, or mismatched pairing request"));
         }
+        // The earlier save may not be durable yet, and the joiner relies on this Add.
+        trust.file.save(root)?;
         return Ok(PairingGrant {
             workspace_id: trust.file.workspace_id,
             nonce: invite.nonce.clone(),
@@ -1165,12 +1167,14 @@ mod tests {
         let ws = enroll(sponsor.path())?;
         let invite = create_pairing_invite(sponsor.path())?;
         let request = prepare_join_request(joiner.path(), &invite)?;
-        store_io::REPLACE_PARENT_SYNC.set(Some(Box::new(|_| {
-            Err(io::Error::from_raw_os_error(libc::EIO))
-        })));
-        let err = approve_join_request(sponsor.path(), &invite, &request).unwrap_err();
-        assert!(store_io::is_written_not_durable(&err), "{err}");
-        assert!(store_io::REPLACE_PARENT_SYNC.take().is_none());
+        for _ in 0..2 {
+            store_io::REPLACE_PARENT_SYNC.set(Some(Box::new(|_| {
+                Err(io::Error::from_raw_os_error(libc::EIO))
+            })));
+            let err = approve_join_request(sponsor.path(), &invite, &request).unwrap_err();
+            assert!(store_io::is_written_not_durable(&err), "{err}");
+            assert!(store_io::REPLACE_PARENT_SYNC.take().is_none());
+        }
 
         let grant = approve_join_request(sponsor.path(), &invite, &request)?;
         let again = approve_join_request(sponsor.path(), &invite, &request)?;
