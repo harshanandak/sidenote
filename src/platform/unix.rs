@@ -133,6 +133,30 @@ pub fn reveal_file(path: &Path) -> io::Result<()> {
     let path = path.canonicalize()?;
     open_folder(path.parent().ok_or(io::ErrorKind::InvalidInput)?)
 }
+/// Opens an `.mp4` in the default player. The path goes to `xdg-open` as one argument, never
+/// through a shell. It must be absolute and an existing regular file, not a link.
+pub fn open_video_file(file: &Path) -> io::Result<()> {
+    let mp4 = file
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("mp4"));
+    if !mp4 || !file.is_absolute() || !fs::symlink_metadata(file)?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    if !crate::service::ui_allowed() {
+        return Err(super::unavailable());
+    }
+    let status = std::process::Command::new("xdg-open")
+        .arg(file)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(super::unavailable())
+    }
+}
 pub fn guard_window_close(_hwnd: isize, _request: impl Fn() + 'static) -> io::Result<()> {
     Err(super::unavailable())
 }
@@ -167,6 +191,24 @@ mod tests {
         assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
         assert!(from.exists());
         assert_eq!(std::fs::read(&to).unwrap(), b"first");
+    }
+
+    #[test]
+    fn open_video_file_refuses_everything_but_a_regular_mp4() {
+        let root = tempfile::tempdir().unwrap();
+        let (video, script) = (root.path().join("a.mp4"), root.path().join("a.sh"));
+        fs::write(&video, b"synthetic").unwrap();
+        fs::write(&script, b"synthetic").unwrap();
+        fs::create_dir(root.path().join("folder.mp4")).unwrap();
+        std::os::unix::fs::symlink(&video, root.path().join("link.mp4")).unwrap();
+        for refused in ["a.sh", "folder.mp4", "link.mp4"] {
+            let error = open_video_file(&root.path().join(refused)).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{refused}");
+        }
+        let gone = open_video_file(&root.path().join("gone.mp4")).unwrap_err();
+        assert_eq!(gone.kind(), io::ErrorKind::NotFound);
+        let relative = open_video_file(Path::new("a.mp4")).unwrap_err();
+        assert_eq!(relative.kind(), io::ErrorKind::InvalidInput);
     }
 
     #[test]

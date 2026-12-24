@@ -481,6 +481,54 @@ pub fn reveal_file(file: &Path) -> io::Result<()> {
         .map(|_| ())
 }
 
+#[cfg(feature = "desktop")]
+#[link(name = "ole32")]
+unsafe extern "system" {
+    fn CoInitializeEx(reserved: *mut std::ffi::c_void, flags: u32) -> i32;
+    fn CoUninitialize();
+}
+
+/// Opens an `.mp4` in the default player. The path is the one file named to Windows' own open
+/// call, with no arguments and no shell command line. It must be absolute and an existing
+/// regular file, not a link. Call it from a worker: Windows can take a while to answer.
+#[cfg(feature = "desktop")]
+pub fn open_video_file(file: &Path) -> io::Result<()> {
+    use windows_sys::Win32::UI::{
+        Shell::{SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW},
+        WindowsAndMessaging::SW_SHOWNORMAL,
+    };
+    const APARTMENT_THREADED_NO_DDE: u32 = 0x2 | 0x4;
+    let mp4 = file
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("mp4"));
+    if !mp4 || !file.is_absolute() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let meta = std::fs::symlink_metadata(file)?;
+    if !meta.is_file() || super::linked(&meta) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let path = wide(file.as_os_str());
+    // SAFETY: `path` is NUL-terminated and outlives the call; a successful CoInitializeEx is balanced.
+    unsafe {
+        let com = CoInitializeEx(std::ptr::null_mut(), APARTMENT_THREADED_NO_DDE);
+        let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        info.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+        info.lpFile = path.as_ptr();
+        info.nShow = SW_SHOWNORMAL;
+        let result = if ShellExecuteExW(&mut info) == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        };
+        if com >= 0 {
+            CoUninitialize();
+        }
+        result
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -503,6 +551,22 @@ mod tests {
         assert!(command.get_envs().any(|(key, value)| {
             key == std::ffi::OsStr::new("PSModulePath") && value.is_none()
         }));
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn open_video_file_refuses_everything_but_a_regular_mp4() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("a.cmd"), b"synthetic").unwrap();
+        fs::create_dir(root.path().join("folder.mp4")).unwrap();
+        for refused in ["a.cmd", "folder.mp4"] {
+            let error = open_video_file(&root.path().join(refused)).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{refused}");
+        }
+        let gone = open_video_file(&root.path().join("gone.mp4")).unwrap_err();
+        assert_eq!(gone.kind(), io::ErrorKind::NotFound);
+        let relative = open_video_file(Path::new("a.mp4")).unwrap_err();
+        assert_eq!(relative.kind(), io::ErrorKind::InvalidInput);
     }
 
     #[test]
