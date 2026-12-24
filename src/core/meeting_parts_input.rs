@@ -429,7 +429,8 @@ impl Meeting {
             .map(|part| {
                 end = end.saturating_add(part.duration_ms);
                 let manifest = speakers::manifest(&hex.join(&part.id)).unwrap_or_default();
-                (end, SpeakerNames::from_manifest(&manifest, false))
+                let only = self.parts.len() == 1;
+                (end, SpeakerNames::from_part(&manifest, false, only))
             })
             .collect();
         speakers::render_saved(raw, |time, id| {
@@ -456,6 +457,7 @@ impl Meeting {
                 &hex.join(&part.id),
                 self.phase == Phase::Recording && i + 1 == self.parts.len(),
                 manifests.get(i).unwrap_or(&Value::Null),
+                self.parts.len() == 1,
             )?;
             out.push_str(&super::super::notes::shift_transcript(&text, offset)?);
             offset = offset.saturating_add(part.duration_ms);
@@ -481,6 +483,7 @@ impl Meeting {
                 &hex.join(&part.id),
                 self.phase == Phase::Recording && i + 1 == self.parts.len(),
                 manifests.get(i).unwrap_or(&Value::Null),
+                self.parts.len() == 1,
             ) {
                 out.extend(
                     super::super::parse_transcript(&text)
@@ -499,7 +502,7 @@ impl Meeting {
         out
     }
 }
-fn part_text(folder: &Path, active: bool, manifest: &Value) -> io::Result<String> {
+fn part_text(folder: &Path, active: bool, manifest: &Value, only: bool) -> io::Result<String> {
     let read = |name: &str| match file_reads::text(
         &folder.join(name),
         super::super::live::ROLLING_MAX_BYTES,
@@ -511,7 +514,7 @@ fn part_text(folder: &Path, active: bool, manifest: &Value) -> io::Result<String
     if !active {
         let english = read("english-transcript.md")?;
         if !english.trim().is_empty() {
-            return Ok(SpeakerNames::from_manifest(manifest, false).render_saved(english));
+            return Ok(SpeakerNames::from_part(manifest, false, only).render_saved(english));
         }
     }
     let files = ["transcript.ndjson", "transcript.rolling.ndjson"];
@@ -522,7 +525,7 @@ fn part_text(folder: &Path, active: bool, manifest: &Value) -> io::Result<String
         raw = read(files[usize::from(rolling)])?;
     }
     let raw = super::super::notes::render_joined_transcript(&raw);
-    Ok(SpeakerNames::from_manifest(manifest, rolling).render_saved(raw))
+    Ok(SpeakerNames::from_part(manifest, rolling, only).render_saved(raw))
 }
 
 #[test]
@@ -534,7 +537,7 @@ fn paused_part_keeps_transcribing_names_only_for_rolling_rows() {
     });
     let row = r#"{"source":"system","speaker":"s1","start_ms":0,"end_ms":800,"text":"Hello"}"#;
     let speaker = || {
-        let text = part_text(folder.path(), false, &manifest).unwrap();
+        let text = part_text(folder.path(), false, &manifest, true).unwrap();
         crate::core::parse_transcript(&text).remove(0).who
     };
     std::fs::write(folder.path().join("transcript.rolling.ndjson"), row).unwrap();

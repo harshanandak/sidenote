@@ -976,6 +976,11 @@ fn find_task<'a>(catalog: &'a Catalog, id: &str) -> Option<&'a TaskItem> {
         })
 }
 
+/// Whether a key in the people store can be a person; loaded meetings are already filtered.
+fn is_person_key(key: &str) -> bool {
+    !key.trim().is_empty() && !super::speakers::is_number_label(key)
+}
+
 /// People mentioned as participants in authorized meetings or listed in the people store.
 ///
 /// Store keys are normalized, so participant names supply display names when available.
@@ -1000,7 +1005,7 @@ fn people_index(catalog: &Catalog, authorized: Option<&Authorized>) -> BTreeSet<
                 .catalog
                 .people
                 .into_keys()
-                .filter(|key| !key.trim().is_empty() && !participants.contains(key)),
+                .filter(|key| is_person_key(key) && !participants.contains(key)),
         );
     }
     names
@@ -1123,6 +1128,7 @@ fn organization_card(
         .catalog
         .people
         .iter()
+        .filter(|(key, _)| is_person_key(key))
         .filter(|(key, _)| authorized.is_none_or(|auth| auth.people.contains(*key)))
         .filter(|(_, link)| {
             link.company_id
@@ -1455,7 +1461,7 @@ fn search_rows_indexed(
                     .catalog
                     .people
                     .into_keys()
-                    .filter(|key| !key.trim().is_empty() && !participants.contains(key)),
+                    .filter(|key| is_person_key(key) && !participants.contains(key)),
             );
         }
         for name in names {
@@ -3281,6 +3287,71 @@ mod tests {
         );
         write_fixture(&folder.join("english-transcript.md"), "");
         write_fixture(&folder.join("notes.md"), "Synthetic typed notes\n");
+    }
+
+    #[test]
+    fn number_labels_are_not_people_in_agent_tools() {
+        let _scoped = ScopedState::new();
+        let state = state_dir();
+        write_fixture(
+            &state.join("config.json"),
+            r#"{"version":1,"features":{"people":true,"tasks":true},"notes":{}}"#,
+        );
+        let folder = meetings_dir().join("300-1");
+        write_meeting(&folder, "Planning", &[]);
+        let summary = folder.join("english-summary.json");
+        let saved = json!({
+            "title": "Planning",
+            "people": ["Speaker 1", "Speaker_1", "speaker 12", "Mira Fennick"],
+            "todo": [{"id": "first", "title": "Send it", "owner": "Speaker 1"}],
+        })
+        .to_string();
+        write_fixture(&summary, &saved);
+        TaskStore::new(state.clone())
+            .update_org("org-1", |org| org.name = "Acme".into())
+            .unwrap();
+        write_fixture(
+            &state.join("companies.json"),
+            &json!({
+                "catalog": {
+                    "records": {"org-1": {"id":"org-1","name":"Acme","domain":null,"aliases":[],"notes":""}},
+                    "people": {
+                        "speaker 2": {"company_id":"org-1","email":null},
+                        "mira fennick": {"company_id":"org-1","email":null}
+                    },
+                    "migrated": true
+                },
+                "undo": null
+            })
+            .to_string(),
+        );
+
+        let catalog = Catalog::load().unwrap();
+        assert_eq!(
+            people_index(&catalog, None),
+            BTreeSet::from(["Mira Fennick".to_owned()])
+        );
+        assert_eq!(catalog.all_tasks[0].owner.as_deref(), Some("Speaker 1"));
+        let built = catalog.sources().unwrap();
+        let indexed: Vec<_> = built
+            .sources
+            .iter()
+            .filter(|source| source.kind == Kind::Person)
+            .map(|source| source.title.as_str())
+            .collect();
+        assert_eq!(indexed, ["Mira Fennick"]);
+
+        for id in ["speaker 1", "speaker_1", "speaker 2"] {
+            assert!(
+                call("card", json!({"kind":"person","id":id})).is_err(),
+                "{id}"
+            );
+        }
+        let mira = call("card", json!({"kind":"person","id":"mira fennick"})).unwrap();
+        assert_eq!(mira["data"]["counts"]["meetings"], 1, "{mira}");
+        let org = call("card", json!({"kind":"organization","id":"org-1"})).unwrap();
+        assert_eq!(org["data"]["counts"]["people"], 1, "{org}");
+        assert_eq!(std::fs::read_to_string(&summary).unwrap(), saved);
     }
 
     #[test]

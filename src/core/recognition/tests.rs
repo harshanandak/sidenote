@@ -469,6 +469,48 @@ fn make_full_meeting(
 }
 
 #[test]
+fn number_labels_are_never_candidates() {
+    let root = tempfile::tempdir().unwrap();
+    let m = make_full_meeting(
+        root.path(),
+        "310-1",
+        r#"{"status":"complete","attendees":["Speaker 3","Asha Rao"],"speakers":[
+            {"id":"s1","name":"Speaker 1","from":"call_app"},
+            {"id":"s2","name":"Mira Fennick","from":"user"}]}"#,
+        "[00:00:01.000] s1 (English): Hi, I'm Speaker 1.\n\
+         [00:00:02.000] s1 (English): Ask Speaker_1 about it.\n\
+         [00:00:03.000] s1 (English): Hello, I'm Asha Rao.\n",
+        r#"{"people":["Speaker 1","Speaker_1","speaker 12","Mira Fennick"],
+            "todo":[{"owner":"Speaker_1"},{"owner":"Mira Fennick"}],
+            "to_settle":[{"question":"When?","waits_on":"speaker 12"}]}"#,
+    );
+    let graph = GraphSnapshot::default();
+    let roster = "| Person | Role |\n|---|---|\n| Mira Fennick | Engineer |\n| Speaker_1 | Guest |";
+    let aff = Affiliations::with_roster(&Default::default(), roster);
+    let domains = BTreeMap::new();
+    let orgs = OrgsSnapshot::default();
+    let ctx = SignalContext {
+        graph: &graph,
+        affiliations: &aff,
+        org_domains: &domains,
+        orgs: &orgs,
+    };
+    let names = |source: &dyn ParticipantSignalSource| -> std::collections::BTreeSet<String> {
+        let signals = source.extract(&m, &ctx);
+        signals
+            .into_iter()
+            .filter_map(|s| s.candidate_name)
+            .collect()
+    };
+    let only = |name: &str| std::collections::BTreeSet::from([name.to_owned()]);
+    assert_eq!(names(&HexManifestSignalSource), only("Mira Fennick"));
+    assert_eq!(names(&CalendarAndImportSource), only("Asha Rao"));
+    assert_eq!(names(&TranscriptCueScanner), only("Asha Rao"));
+    assert_eq!(names(&SummaryAndTaskSource), only("Mira Fennick"));
+    assert_eq!(names(&MarkdownRosterSource), only("Mira Fennick"));
+}
+
+#[test]
 fn golden_quoted_negated_handoff_and_third_person_mentions() {
     let root = tempfile::tempdir().unwrap();
     let transcript = "\
