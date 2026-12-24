@@ -4982,6 +4982,7 @@ mod tests {
                 key: Key::Right,
                 mods: rune::Mods::default(),
             });
+            rt.frame(0.0);
             assert_eq!(rt.state.annotations.filmstrip_step, 1);
         }
     }
