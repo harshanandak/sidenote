@@ -391,6 +391,9 @@ pub struct Config {
     /// Agents on this PC may read a meeting while it is being recorded.
     #[serde(default)]
     pub live_transcript_for_agents: bool,
+    /// Tell the remote voices of a finished recording apart, when the voice model is installed.
+    #[serde(default)]
+    pub label_speakers: bool,
     #[serde(default)]
     pub pipeline: super::meeting_router::RoutingConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -429,6 +432,7 @@ impl Default for Config {
             team_domains: Vec::new(),
             ask_when_unsure: default_ask_when_unsure(),
             live_transcript_for_agents: false,
+            label_speakers: false,
             pipeline: super::meeting_router::RoutingConfig::default(),
             notes: None,
             baseline: None,
@@ -537,6 +541,11 @@ impl Config {
     /// Reads the saved setting from disk each time. A missing or unreadable file means off.
     pub fn live_transcript_allowed(root: &Path) -> bool {
         matches!(Self::read_config(root), Ok(Some(config)) if config.live_transcript_for_agents)
+    }
+
+    /// Reads the saved setting from disk each time. A missing or unreadable file means off.
+    pub fn label_speakers_allowed(root: &Path) -> bool {
+        matches!(Self::read_config(root), Ok(Some(config)) if config.label_speakers)
     }
 
     fn decode(bytes: &[u8]) -> serde_json::Result<Self> {
@@ -1211,6 +1220,32 @@ mod tests {
         ] {
             std::fs::write(&path, unreadable).unwrap();
             assert!(!Config::live_transcript_allowed(root));
+        }
+    }
+
+    #[test]
+    fn label_speakers_defaults_off_and_is_read_from_disk() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        assert!(!Config::label_speakers_allowed(root));
+        let path = root.join("config.json");
+        std::fs::write(&path, r#"{"version":1,"features":{}}"#).unwrap();
+        assert!(!Config::label_speakers_allowed(root));
+        for on in [true, false, true] {
+            let mut config = Config::load_in(root).unwrap();
+            assert_eq!(config.label_speakers, !on);
+            config.label_speakers = on;
+            config.save(root).unwrap();
+            assert_eq!(Config::label_speakers_allowed(root), on);
+        }
+        for unreadable in [
+            r#"{"version":1,"features":{},"label_speakers":"true"}"#,
+            r#"{"version":2,"features":{},"label_speakers":true}"#,
+            r#"{"version":1,"features":{},"label_speakers":true"#,
+            "",
+        ] {
+            std::fs::write(&path, unreadable).unwrap();
+            assert!(!Config::label_speakers_allowed(root));
         }
     }
 
