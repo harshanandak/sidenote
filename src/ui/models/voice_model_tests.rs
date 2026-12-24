@@ -13,15 +13,17 @@ const MISSING: &str = "Needed to tell speakers apart. Not downloaded, 28 MB. Unt
 struct Screen {
     rt: rune::Runtime<State>,
     installs: mpsc::Receiver<&'static str>,
+    _paths: crate::test_paths::Scoped,
 }
 
 fn page(root: &Path, on: bool, width: f32) -> Screen {
     page_with_models_in(root, Path::new(""), on, width)
 }
 
-/// `folder` is the `pipeline.model_state_dir` setting.
+/// `folder` is the `pipeline.model_state_dir` setting. The first save
+/// scans every meeting, so the page has its own folders, away from tests running beside it.
 fn page_with_models_in(root: &Path, folder: &Path, on: bool, width: f32) -> Screen {
-    crate::test_paths::isolate();
+    let paths = crate::test_paths::scoped();
     let mut state = State::new();
     state.config = sidenote::core::Config::default();
     state.config.label_speakers = on;
@@ -34,7 +36,11 @@ fn page_with_models_in(root: &Path, folder: &Path, on: bool, width: f32) -> Scre
     state.hex.native_recorder = None;
     navigate(&mut state, Page::Hex, 3);
     let rt = settings_runtime(state, (width, 1000.0));
-    Screen { rt, installs }
+    Screen {
+        rt,
+        installs,
+        _paths: paths,
+    }
 }
 
 impl Screen {
