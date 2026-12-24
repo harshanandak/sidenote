@@ -741,6 +741,7 @@ impl UiPrefs {
     }
 
     /// Win32 modifier mask and virtual key for a single non-repeating press.
+    /// Refuses keys that every program relies on.
     pub fn shortcut_keys(text: &str) -> Option<(u32, u32)> {
         let text = text.to_ascii_uppercase();
         let mut parts = text.split('+').map(str::trim);
@@ -759,7 +760,6 @@ impl UiPrefs {
             }
             mask |= bit;
         }
-        // Taking one of these over would break it in every program.
         let common = match mask {
             1 => matches!(key, "F4" | "SPACE"),
             2 => matches!(key, "C" | "V" | "X" | "Z" | "A" | "S" | "N"),
