@@ -65,6 +65,9 @@ pub struct Seed {
     pub embedding: Embedding,
     /// How alike its two halves sound.
     pub half_cosine: f32,
+    /// Who a call app showed speaking. Always `None`: Sidenote reads no call
+    /// app, and the key stays only so Hex's clustering is ported unchanged.
+    pub(crate) floor_holder: Option<u32>,
 }
 
 impl Drop for Seed {
@@ -117,6 +120,7 @@ pub fn extract_seeds(
             span,
             embedding,
             half_cosine,
+            floor_holder: None,
         });
     }
     seeds
