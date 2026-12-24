@@ -482,6 +482,11 @@ impl State {
             return;
         }
         self.go_home();
+        if self.scan_tx.is_some() {
+            self.retry_company_read();
+            self.show_company(id);
+            return;
+        }
         self.companies.reload(&self.store.root);
         self.load_missing_orgs();
         self.migrate_orgs();
@@ -503,8 +508,24 @@ impl State {
     }
 
     pub(super) fn reconcile_open_company(&mut self) {
-        if self.companies.open
-            && let Some(id) = &self.companies.selected
+        if !self.companies.open {
+            self.companies.pending_open = None;
+            return;
+        }
+        if self.companies.editing {
+            self.companies.pending_open = None;
+        } else if let Some(id) = self.companies.pending_open.clone() {
+            let resolved = self.orgs.resolve_org_id(&id).0;
+            if self.orgs.orgs.contains_key(&resolved) {
+                self.companies.pending_open = None;
+                self.show_company(Some(id));
+                return;
+            }
+            if !self.companies.reading && !self.companies.migrating {
+                self.companies.pending_open = None;
+            }
+        }
+        if let Some(id) = &self.companies.selected
             && !self.orgs.orgs.contains_key(&self.orgs.resolve_org_id(id).0)
         {
             self.show_company(None);
@@ -548,6 +569,7 @@ impl State {
         }
         if let Some(id) = c.pending_open.take()
             && c.open
+            && !c.editing
         {
             self.show_company(Some(id));
         }
@@ -566,7 +588,7 @@ impl State {
         // A company removed since it was opened falls back to the list, not its old Ask thread.
         let resolved = id.as_deref().map(|id| self.orgs.resolve_org_id(id).0);
         self.companies.pending_open = id.filter(|_| {
-            self.companies.migrating
+            (self.companies.reading || self.companies.migrating)
                 && resolved
                     .as_ref()
                     .is_some_and(|id| !self.orgs.orgs.contains_key(id))
@@ -2528,6 +2550,141 @@ mod tests {
         assert!(rt.find("company-merge-target-keep").is_none());
         assert!(rt.find("company-merge-target-gone").is_none());
         assert!(rt.find("company-merge-target-other").is_some());
+    }
+
+    fn worker_directory(root: &Path) -> Runtime<State> {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.config.features.people = true;
+        state.sidebar_open.set(false);
+        state.store.root = root.into();
+        state.companies = CompanyUi::default();
+        state.companies.open = true;
+        state.scan_tx = Some(refresh::observing_handle().0);
+        let mut rt = Runtime::with_text(
+            state,
+            crate::ui::view,
+            (360.0, 900.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        rt
+    }
+
+    fn deliver_company_read(rt: &mut Runtime<State>, root: &Path) {
+        let companies = Companies::load(root).unwrap();
+        refresh_catalog(rt, Some(companies));
+        rt.update(|s, _| {
+            let options = s.refresh_options();
+            with_current_hub_result(s, root, options, |s, result| {
+                assert!(s.apply_hub_result(result));
+            });
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    #[test]
+    fn open_company_with_worker_requests_read_without_reading_disk() {
+        let root = tempfile::tempdir().unwrap();
+        let store = core::TaskStore::new(root.path().to_path_buf());
+        store
+            .update_org("alpha", |o| o.name = "Alpha".into())
+            .unwrap();
+        let mut rt = worker_directory(root.path());
+        rt.update(|s, _| s.open_company(None));
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(company_read_requests(&rt), 1);
+        assert!(!rt.state.orgs.orgs.contains_key("alpha"));
+        assert!(!shows(&rt, "Alpha"));
+
+        deliver_company_read(&mut rt, root.path());
+        assert!(rt.state.orgs.orgs.contains_key("alpha"));
+        assert!(shows(&rt, "Alpha"));
+    }
+
+    #[test]
+    fn open_company_while_read_is_running_sends_no_second_request() {
+        let root = tempfile::tempdir().unwrap();
+        let store = core::TaskStore::new(root.path().to_path_buf());
+        store
+            .update_org("alpha", |o| o.name = "Alpha".into())
+            .unwrap();
+        let mut rt = worker_directory(root.path());
+        rt.update(|s, _| s.open_company(None));
+        rt.update(|s, _| s.open_company(Some("alpha".into())));
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(company_read_requests(&rt), 1);
+        assert!(rt.state.companies.open);
+    }
+
+    #[test]
+    fn open_company_missing_from_memory_opens_after_read_unless_user_moved() {
+        let root = tempfile::tempdir().unwrap();
+        let store = core::TaskStore::new(root.path().to_path_buf());
+        store
+            .update_org("alpha", |o| o.name = "Alpha".into())
+            .unwrap();
+        store
+            .update_org("beta", |o| o.name = "Beta".into())
+            .unwrap();
+
+        let mut rt = worker_directory(root.path());
+        rt.update(|s, _| s.open_company(Some("alpha".into())));
+        assert_eq!(company_read_requests(&rt), 1);
+        assert!(rt.state.companies.selected.is_none());
+        assert_eq!(rt.state.companies.pending_open.as_deref(), Some("alpha"));
+        deliver_company_read(&mut rt, root.path());
+        assert_eq!(rt.state.companies.selected.as_deref(), Some("alpha"));
+
+        let mut moved_to_list = worker_directory(root.path());
+        moved_to_list.update(|s, _| {
+            s.open_company(Some("alpha".into()));
+            s.open_company(None);
+        });
+        deliver_company_read(&mut moved_to_list, root.path());
+        assert!(moved_to_list.state.companies.selected.is_none());
+
+        let mut moved_to_other = worker_directory(root.path());
+        moved_to_other.update(|s, _| {
+            s.open_company(Some("alpha".into()));
+            s.open_company(Some("beta".into()));
+        });
+        deliver_company_read(&mut moved_to_other, root.path());
+        assert_eq!(
+            moved_to_other.state.companies.selected.as_deref(),
+            Some("beta")
+        );
+    }
+
+    #[test]
+    fn background_read_finishing_while_editing_keeps_typed_text() {
+        let root = tempfile::tempdir().unwrap();
+        let store = core::TaskStore::new(root.path().to_path_buf());
+        store
+            .update_org("alpha", |o| o.name = "Alpha".into())
+            .unwrap();
+        let mut rt = worker_directory(root.path());
+        rt.update(|s, _| {
+            s.orgs = store.orgs_snapshot().unwrap();
+            s.open_company(Some("alpha".into()));
+            s.edit_company();
+            s.companies.name = TextEdit::new("Alpha Draft");
+            s.question = TextEdit::new("Ask draft");
+            s.companies.tab = 1;
+            s.companies.expanded_decisions.insert("d-1".into());
+        });
+        assert_eq!(company_read_requests(&rt), 1);
+        deliver_company_read(&mut rt, root.path());
+        assert!(rt.state.companies.editing);
+        assert_eq!(rt.state.companies.name.text, "Alpha Draft");
+        assert_eq!(rt.state.question.text, "Ask draft");
+        assert_eq!(rt.state.companies.tab, 1);
+        assert!(rt.state.companies.expanded_decisions.contains("d-1"));
     }
 
     #[test]
