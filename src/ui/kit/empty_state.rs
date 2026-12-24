@@ -1,5 +1,6 @@
 //! The locked empty-state primitive.
 use super::tokens::Space;
+use crate::ui::roles;
 use crate::ui::theme::Palette;
 use rune::{El, IntoTextStr, TextStyle, col, text};
 
@@ -17,14 +18,14 @@ pub fn empty_state(
         .gap(Space::X6)
         .child(
             text(title)
-                .font(TextStyle::new(14.0, 600.0).lh(20.0))
+                .font(roles::text_style(TextStyle::new(14.0, 600.0).lh(20.0)))
                 .color(p.ink)
                 .wrap_anywhere()
                 .w_full(),
         )
         .child(
             text(body)
-                .font(TextStyle::new(12.5, 400.0).lh(19.0))
+                .font(roles::text_style(TextStyle::new(12.5, 400.0).lh(19.0)))
                 .color(p.soft)
                 .wrap_anywhere()
                 .w_full(),

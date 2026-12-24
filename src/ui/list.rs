@@ -4148,6 +4148,16 @@ mod tests {
             state.row_at(0).unwrap().row_key(&state.meetings),
             "meeting-m-old"
         );
+        assert_eq!(state.list_total_count(), 3);
+        state.notes_filter.clear();
+        state.search = TextEdit::new("atlas sketch");
+        state.on_search_changed();
+        assert_eq!(state.row_count(), 1);
+        assert_eq!(
+            state.row_at(0).unwrap().row_key(&state.meetings),
+            "meeting-m-old"
+        );
+        state.search = TextEdit::new("");
         state.set_note_pictures_for_test(Default::default());
 
         state.clear_notes_filters();

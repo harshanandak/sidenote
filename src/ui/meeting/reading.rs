@@ -278,7 +278,7 @@ fn view_switch(s: &State, k: &Kit, m: &Meeting, p: Palette) -> El {
 const ENGLISH_ONLY: &str = "English-only transcript. Hindi or Telugu parts may be missing.";
 
 fn english_only(s: &State, m: &Meeting) -> bool {
-    s.meeting_tab == Tab::Summary
+    main_tab(s, m) == Tab::Summary
         && m.has_summary()
         && m.summary_language == Some(core::notes::Language::EnglishOnly)
 }
@@ -290,7 +290,7 @@ pub(super) fn status_chip(
     p: Palette,
     layer: &mut Vec<El>,
 ) -> Option<El> {
-    if s.meeting_tab != Tab::Summary {
+    if main_tab(s, m) != Tab::Summary {
         return None;
     }
     let english = english_only(s, m);
@@ -485,7 +485,7 @@ fn bullet(kind: &str, origin: &str, p: Palette) -> El {
         _ => widgets::dot(5.0, p.ink.alpha(0.55)),
     };
     col()
-        .size(MARKER, READ.lh)
+        .size(MARKER, READ.style().line_height)
         .center()
         .child(mark.key(format!("meeting-bullet-{origin}")))
 }
@@ -591,7 +591,7 @@ fn decisions_first(points: &[Point]) -> Vec<(usize, &Point)> {
 
 fn empty_summary_generate_offered(s: &State, m: &Meeting) -> bool {
     if s.selected.as_deref() != Some(m.id.as_str())
-        || s.meeting_tab != Tab::Summary
+        || main_tab(s, m) != Tab::Summary
         || s.meeting_ui.tabs
         || m.device.is_some()
         || m.lines.is_empty()
@@ -2701,6 +2701,13 @@ mod tests {
         element(&rt, "meeting-empty-summary");
         let generate = element(&rt, "meeting-empty-summary-generate");
         assert_eq!(generate.label.as_deref(), Some("Generate notes"));
+        rt.update(|s, _| s.meeting_tab = Tab::Steps);
+        rt.settle_all();
+        rt.frame(0.0);
+        element(&rt, "meeting-empty-summary-generate");
+        rt.update(|s, _| s.meeting_tab = Tab::Summary);
+        rt.settle_all();
+        rt.frame(0.0);
         assert!(
             !rt.elements()
                 .iter()
@@ -5050,8 +5057,8 @@ mod tests {
         rt.update(|s, tx| s.ask_open = ask::focus_open(s, tx));
         rt.settle_all();
         rt.frame(0.0);
-        assert!(rt.state.ask_open && element(&rt, "ask-chip-row").visible[3] > 0.0);
-        assert_ask_below_transcript(&rt, "ask-chip-row");
+        assert!(rt.state.ask_open && rt.find("ask-chip-row").is_none());
+        assert_ask_below_transcript(&rt, "ask-pill");
 
         let [x, y, w, h] = element(&rt, "meeting-transcript-surface").rect;
         for key in ["transcript-toolbar", "back-to-summary"] {
@@ -5076,7 +5083,23 @@ mod tests {
         );
         section_absent(&rt, "sec-context");
         if with_thread {
-            assert_eq!(element(&rt, "ask-thread").opacity > 0.0, height == 900.0);
+            let visible = element(&rt, "ask-thread").opacity > 0.0;
+            if visible {
+                let transcript = element(&rt, "meeting-transcript-surface").rect;
+                let minimum = element(&rt, "transcript-header").rect[3]
+                    + element(&rt, "transcript-intro").rect[3]
+                    + 56.0;
+                assert!(
+                    transcript[3] >= minimum,
+                    "size={size:?}: visible thread squeezed transcript to {} (< {minimum})",
+                    transcript[3]
+                );
+            } else {
+                assert_eq!(
+                    height, 480.0,
+                    "size={size:?}: tall window must keep the expanded thread visible"
+                );
+            }
         }
         let hide = with_thread && width == 1334.0 && height == 480.0;
         press_visible(&mut rt, if hide { "segment0" } else { "back-to-summary" });

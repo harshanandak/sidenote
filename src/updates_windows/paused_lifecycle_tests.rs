@@ -4,6 +4,7 @@ use std::cell::Cell;
 
 fn idle_recorder() -> Result<(), String> {
     recording_idle_with(
+        false,
         Ok(EngineState {
             running: true,
             version: "synthetic".into(),

@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use std::{
     io,
     path::{Path, PathBuf},
+    time::Instant,
 };
 
 pub(in crate::core) const MAX_WAV: u64 = 10_000_000;
@@ -379,6 +380,7 @@ impl<'a> Upload<'a> {
             if digest(&audio) != journal.piece().sha256 {
                 return Err(io::ErrorKind::InvalidData.into());
             }
+            let started = Instant::now();
             let (code, result) = self.send(&piece_path, "PUT", &headers, &audio, Some(deadline))?;
             if result["piece"] != id
                 || !matches!(
@@ -388,6 +390,7 @@ impl<'a> Upload<'a> {
             {
                 return Err(remote_error());
             }
+            journal.uploaded(audio.len(), started);
             journal.record(vec![Change::Ack(true)])?;
         }
         self.consume(&path, &piece_path, &id, journal, latest, deadline)

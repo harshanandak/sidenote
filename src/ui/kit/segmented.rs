@@ -2,6 +2,7 @@
 //! compact `.k-seg` pair from the same benchmark sheet.
 use super::motion;
 use super::tokens::{Elevation, Radius, Size, Space};
+use crate::ui::roles;
 use crate::ui::theme::Palette;
 use rune::{Cursor, El, IntoTextStr, TextStyle, row, text};
 
@@ -113,9 +114,8 @@ pub fn segment_label(
     let look = look(variant);
     let weight = if selected { 600.0 } else { 400.0 };
     let ink = if selected { p.ink } else { p.soft };
-    text(label)
-        .font(TextStyle::new(look.font_size, weight).lh(look.font_lh))
-        .color(ink)
+    let style = roles::control_style(TextStyle::new(look.font_size, weight).lh(look.font_lh));
+    text(label).font(style).color(ink)
 }
 
 #[cfg(test)]
@@ -200,6 +200,41 @@ mod tests {
                 .expect("track");
             assert_eq!(element.radius, radius, "{variant:?}");
             assert_eq!(element.fill, p.chip, "{variant:?}");
+        }
+    }
+
+    #[test]
+    fn labels_follow_the_text_size_inside_the_same_track() {
+        use sidenote::core::{
+            AppFont, DEFAULT_LINE_HEIGHT_TENTHS, DEFAULT_TEXT_SIZE_TENTHS, MAX_LINE_HEIGHT_TENTHS,
+            MAX_TEXT_SIZE_TENTHS,
+        };
+        for view in [
+            regular as fn(&Palette, &mut Cx<Palette>) -> El,
+            compact as fn(&Palette, &mut Cx<Palette>) -> El,
+        ] {
+            let measure = || {
+                let p = theme::palette(false);
+                let mut rt =
+                    Runtime::with_text(p, view, (320.0, 120.0), Env::default(), text_system());
+                rt.frame(0.0);
+                let rect = |key: &str| rt.presented(key).expect(key).0;
+                (rect("track")[3], rect("segment-on")[2])
+            };
+            let (height, width) = measure();
+            roles::set_text_prefs(
+                AppFont::Figtree,
+                MAX_TEXT_SIZE_TENTHS,
+                MAX_LINE_HEIGHT_TENTHS,
+            );
+            let (large_height, large_width) = measure();
+            roles::set_text_prefs(
+                AppFont::Figtree,
+                DEFAULT_TEXT_SIZE_TENTHS,
+                DEFAULT_LINE_HEIGHT_TENTHS,
+            );
+            assert_eq!(large_height, height);
+            assert!(large_width > width);
         }
     }
 

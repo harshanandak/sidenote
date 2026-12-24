@@ -111,8 +111,8 @@ impl Fnv {
     }
 }
 
-/// Every colour in the palette folded into one epoch: a theme or dark-mode
-/// change rebuilds memoized subtrees, an unchanged palette does not.
+/// Every colour in the palette and the active text and icon choices folded into one epoch:
+/// a change to any of them rebuilds memoized subtrees, an unchanged look does not.
 pub(super) fn palette_epoch(p: &Palette) -> u64 {
     let mut hash = Fnv::new();
     for color in [
@@ -165,6 +165,16 @@ pub(super) fn palette_epoch(p: &Palette) -> u64 {
         for part in [link.r, link.g, link.b, link.a] {
             hash.value(u64::from(part.to_bits()));
         }
+    }
+    let (font, size_tenths, line_height_tenths) = super::roles::text_prefs();
+    for choice in [
+        font as u64,
+        u64::from(size_tenths),
+        u64::from(line_height_tenths),
+        active_title_font() as u64,
+        super::icons::active_icon_weight() as u64,
+    ] {
+        hash.value(choice);
     }
     hash.finish()
 }
@@ -1431,23 +1441,25 @@ pub fn kit(p: &Palette) -> Kit {
         fg: p.ink,
         accent: p.accent,
     });
+    let weight = super::icons::active_icon_weight();
+    let glyph = |icon| super::icons::weighted(icon, weight);
     kit.glyph = rune_kit::Glyphs {
-        check: &super::icons::CHECK,
-        check_small: &super::icons::CHECK,
-        chevron_down: &super::icons::CHEVRON_DOWN,
-        chevron_up: &super::icons::CHEVRON_UP,
-        caret_right: &super::icons::CHEVRON_RIGHT,
-        triangle_down: &super::icons::CHEVRON_DOWN,
-        triangle_right: &super::icons::CHEVRON_RIGHT,
-        close: &super::icons::X,
-        clear: &super::icons::X,
-        copy: &super::icons::COPY,
-        search: &super::icons::SEARCH,
-        lock: &super::icons::LOCK,
-        eye: &super::icons::EYE,
-        eye_off: &super::icons::EYE_OFF,
-        circle_x: &super::icons::CIRCLE_X,
-        dash: &super::icons::DASH,
+        check: glyph(&super::icons::CHECK),
+        check_small: glyph(&super::icons::CHECK),
+        chevron_down: glyph(&super::icons::CHEVRON_DOWN),
+        chevron_up: glyph(&super::icons::CHEVRON_UP),
+        caret_right: glyph(&super::icons::CHEVRON_RIGHT),
+        triangle_down: glyph(&super::icons::CHEVRON_DOWN),
+        triangle_right: glyph(&super::icons::CHEVRON_RIGHT),
+        close: glyph(&super::icons::X),
+        clear: glyph(&super::icons::X),
+        copy: glyph(&super::icons::COPY),
+        search: glyph(&super::icons::SEARCH),
+        lock: glyph(&super::icons::LOCK),
+        eye: glyph(&super::icons::EYE),
+        eye_off: glyph(&super::icons::EYE_OFF),
+        circle_x: glyph(&super::icons::CIRCLE_X),
+        dash: glyph(&super::icons::DASH),
     };
     kit.c.bg_accent = p.switch_on;
     kit.c.knob_on = p.switch_knob;
@@ -1472,13 +1484,40 @@ pub const BODY_LH: f32 = 22.0;
 /// them all.
 pub const PAGE_TITLE: f32 = 26.0;
 
-/// Titles use bundled Fraunces on every platform, so Windows and Linux draw the same face.
+/// Titles use bundled Fraunces by default on every platform, so Windows and Linux draw the same face.
 const DISPLAY: Family = Family::Named("Fraunces");
+
+thread_local! {
+    static ACTIVE_TITLE_FONT: std::cell::Cell<sidenote::core::TitleFont> =
+        const { std::cell::Cell::new(sidenote::core::TitleFont::Fraunces) };
+}
+
+/// Returns the bundled family for a stored title font choice.
+pub(in crate::ui) fn title_font_family(font: sidenote::core::TitleFont) -> Family {
+    use sidenote::core::TitleFont;
+    match font {
+        TitleFont::Fraunces => DISPLAY,
+        TitleFont::Figtree => Family::Named("Figtree"),
+        TitleFont::Inter => Family::Named("Inter Variable"),
+    }
+}
+
+/// Sets the active display font read by [`display`].
+pub(in crate::ui) fn set_title_font(font: sidenote::core::TitleFont) {
+    ACTIVE_TITLE_FONT.set(font);
+}
+
+/// Returns the active display font choice.
+pub(in crate::ui) fn active_title_font() -> sidenote::core::TitleFont {
+    ACTIVE_TITLE_FONT.get()
+}
 
 pub fn display(size: f32) -> TextStyle {
     let size = size.min(PAGE_TITLE);
     let line_height = (size * 1.25).round().min(32.0);
-    TextStyle::new(size, 400.0).family(DISPLAY).lh(line_height)
+    TextStyle::new(size, 400.0)
+        .family(title_font_family(active_title_font()))
+        .lh(line_height)
 }
 
 #[cfg(test)]
@@ -1498,6 +1537,26 @@ mod tests {
                 expected,
                 "requested {request}"
             );
+        }
+    }
+
+    #[test]
+    fn kit_glyphs_follow_the_icon_line_setting() {
+        use crate::ui::icons;
+        use sidenote::core::IconLines;
+        let glyphs = |lines| {
+            icons::set_icon_lines(lines);
+            let glyph = super::kit(&palette(false)).glyph;
+            icons::set_icon_lines(IconLines::Regular);
+            [glyph.close, glyph.search, glyph.chevron_down].map(|icon| icon.body)
+        };
+        let regular = glyphs(IconLines::Regular);
+        assert_eq!(
+            regular,
+            [icons::X.body, icons::SEARCH.body, icons::CHEVRON_DOWN.body]
+        );
+        for (bold, regular) in glyphs(IconLines::Bold).into_iter().zip(regular) {
+            assert_ne!(bold, regular);
         }
     }
 
