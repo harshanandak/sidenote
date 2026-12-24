@@ -100,7 +100,7 @@ fn nub_opens_after_a_short_rest_and_closes_after_leaving() {
 
 #[test]
 fn nub_buttons_are_named_and_never_take_focus() {
-    for key in ["meeting-nub-pause", "meeting-nub-stop"] {
+    for key in ["meeting-nub-pause", "meeting-nub-mark", "meeting-nub-stop"] {
         let (nub, _dir) = opened(RecordingStatus::Recording);
         let mut rt = drawn(nub, true, 1.0);
         let button = element(&rt, key);

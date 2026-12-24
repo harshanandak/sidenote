@@ -27,8 +27,10 @@ use std::{
 mod act;
 #[path = "nub/bar.rs"]
 mod bar;
+#[path = "nub/menu.rs"]
+mod menu;
 
-use act::{Act, Answer};
+use act::{Act, Answer, current};
 
 const KEY: &str = "meeting-nub";
 const HEIGHT: f32 = Size::LIVE_PILL;
@@ -197,6 +199,11 @@ fn face(s: &State, in_front: bool) -> Option<Face> {
     if in_front || !s.config.meeting_icon_enabled {
         return None;
     }
+    running(s)
+}
+
+/// The meeting SideNote records or holds paused now.
+fn running(s: &State) -> Option<Face> {
     let live = s.live.as_ref()?;
     let view = meeting_state::derive(s, live.session.as_ref().map(|m| m.id.as_str()));
     let shown = match view.state {
@@ -248,6 +255,16 @@ struct Asked {
     taken: bool,
 }
 
+impl Asked {
+    fn new(act: Act, meeting: String) -> Self {
+        Self {
+            act,
+            meeting,
+            taken: false,
+        }
+    }
+}
+
 /// A short message the nub shows by itself and then drops.
 struct Said {
     text: &'static str,
@@ -267,6 +284,8 @@ struct Nub {
     ticked: f64,
     /// The pointer has rested on the nub, or a screen reader asked for the controls.
     inside: bool,
+    /// More was pressed. The menu closes with the bar.
+    menu: bool,
     asked: Option<Asked>,
     said: Option<Said>,
 }
@@ -281,6 +300,7 @@ impl Nub {
             grab: None,
             ticked: f64::NEG_INFINITY,
             inside: false,
+            menu: false,
             asked: None,
             said: None,
         }
@@ -290,12 +310,14 @@ impl Nub {
         self.shown = face.is_some();
         let Some(face) = face else {
             self.inside = false;
+            self.menu = false;
             self.said = None;
             self.rest(&rune::displays());
             return;
         };
         if face.meeting != self.face.meeting {
             self.said = None;
+            self.menu = false;
         }
         self.face = face;
         self.check_asked();
@@ -303,6 +325,10 @@ impl Nub {
 
     fn open(&self) -> bool {
         self.inside && !self.face.stopping
+    }
+
+    fn menu_open(&self) -> bool {
+        self.menu && self.open() && self.grab.is_none()
     }
 
     /// The bar's full height is in use: it is open, or it times a screen recording.
@@ -503,6 +529,26 @@ fn show_note(s: &mut State, tx: &mut Tx) {
     s.toggle_ask_hidden(tx);
 }
 
+/// Opens the live note with Ask set to this meeting, whatever it was set to. Asks nothing.
+fn show_ask(s: &mut State, tx: &mut Tx) {
+    show_note(s, tx);
+    s.set_ask_scope(false);
+}
+
+/// Ask live, for the meeting its row was drawn for.
+fn ask_live(nub: &mut Nub) {
+    nub.menu = false;
+    let (Some(meeting), Some(app)) = (nub.face.meeting.clone(), window::handle()) else {
+        return;
+    };
+    app.update(move |s: &mut State, tx: &mut Tx| {
+        if current(s) == Some(meeting.as_str()) {
+            show_ask(s, tx);
+            app.open();
+        }
+    });
+}
+
 fn open_note() {
     if let Some(app) = window::handle() {
         app.update(show_note);
@@ -516,16 +562,22 @@ fn press(nub: &mut Nub, act: Act) {
         return;
     };
     nub.said = None;
-    nub.asked = Some(Asked {
-        act,
-        meeting: meeting.clone(),
-        taken: false,
-    });
+    nub.menu = false;
+    nub.asked = Some(Asked::new(act, meeting.clone()));
     if let Some(app) = window::handle() {
-        app.update(move |s: &mut State, _: &mut Tx| {
-            let answer = act.perform(s, &meeting);
-            if let Some(nub) = made() {
-                nub.update(move |nub, _| nub.hear(act, answer));
+        app.update(move |s: &mut State, _: &mut Tx| send(s, act, &meeting));
+    }
+}
+
+/// Runs `act` in the app and gives the nub its answer. A hidden nub keeps no message for later.
+fn send(s: &mut State, act: Act, meeting: &str) {
+    let answer = act.perform(s, meeting);
+    if let Some(nub) = made() {
+        nub.update(move |nub, _| {
+            if nub.shown {
+                nub.hear(act, answer);
+            } else {
+                nub.asked = None;
             }
         });
     }

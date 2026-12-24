@@ -1,6 +1,10 @@
 //! How the nub looks: the resting pill, the open bar and the panel beside it.
 use super::super::{Palette, RecordingStatus, pill, roles, wave_graphic};
-use super::{Act, BAR, HEIGHT, KEY, Nub, drag, open_note, press};
+use super::{
+    Act, BAR, HEIGHT, KEY, Nub, drag,
+    menu::{menu, more_button},
+    open_note, press,
+};
 use crate::ui::{
     annotations::MarkScreen,
     icons,
@@ -13,12 +17,12 @@ use sidenote::core::MovementMode;
 use std::time::Duration;
 
 const PAD: f32 = Space::X5;
-const BUTTON: f32 = Size::CONTROL;
+pub(super) const BUTTON: f32 = Size::CONTROL;
 /// Puts the time where the resting pill has it, so opening moves neither the time nor the wave.
 const LEAD: f32 = HEIGHT + Space::X4 - PAD - BUTTON;
 const SILENT: &str = "Mic is silent";
 const SAVING: &str = "Saving\u{2026}";
-const PANEL: f32 = 278.0;
+pub(super) const PANEL: f32 = 278.0;
 const OPEN_AFTER: Duration = Duration::from_millis(150);
 const CLOSE_AFTER: Duration = Duration::from_millis(300);
 
@@ -78,7 +82,7 @@ fn time(nub: &Nub, p: Palette) -> El {
         .color(ink)
 }
 
-fn button(key: &'static str, label: &'static str, glyph: El) -> El {
+pub(super) fn button(key: &'static str, label: &'static str, glyph: El) -> El {
     row()
         .key(key)
         .size(BUTTON, BUTTON)
@@ -188,6 +192,7 @@ fn bar(nub: &Nub, p: Palette) -> El {
     );
     let mut parts = vec![lead(nub, p), divider(), highlight];
     parts.extend(mark_button(nub));
+    parts.push(more_button(nub));
     parts.push(divider());
     parts.push(stop);
     whole_bar(nub, PAD, parts).label("Meeting controls")
@@ -292,7 +297,7 @@ pub(super) fn view(nub: &Nub, cx: &mut Cx<Nub>) -> El {
         .claims_drag_axis(false)
         .child(shown.on_drag(drag).claims_drag_axis(true));
     let mut parts = vec![row().h(BAR).items_center().child(shown)];
-    parts.extend(panel(nub, p));
+    parts.extend(menu(nub, p).or_else(|| panel(nub, p)));
     if nub.spot.low() {
         parts.reverse();
     }
@@ -304,7 +309,10 @@ pub(super) fn view(nub: &Nub, cx: &mut Cx<Nub>) -> El {
     };
     whole
         .hover_delays(OPEN_AFTER, CLOSE_AFTER)
-        .on_hover_change(|nub: &mut Nub, inside, _: &mut Tx| nub.inside = inside)
+        .on_hover_change(|nub: &mut Nub, inside, _: &mut Tx| {
+            nub.inside = inside;
+            nub.menu &= inside;
+        })
         .on_a11y_action(|_: &mut Nub, key, action, _| {
             let open = key == KEY && action == a11y::Action::Click;
             if open {

@@ -490,5 +490,7 @@ fn nub_click_opens_the_live_note_with_the_ask_bar_ready() {
 mod highlighting;
 #[path = "message_tests.rs"]
 mod messages;
+#[path = "menu_tests.rs"]
+mod more;
 #[path = "bar_tests.rs"]
 mod open_bar;

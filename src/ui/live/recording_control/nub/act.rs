@@ -23,7 +23,7 @@ pub(super) enum Act {
 }
 
 /// The meeting the app records or holds paused now.
-fn current(s: &State) -> Option<&str> {
+pub(super) fn current(s: &State) -> Option<&str> {
     let live = s.live.as_ref()?;
     live.session.as_ref().map(|meeting| meeting.id.as_str())
 }
