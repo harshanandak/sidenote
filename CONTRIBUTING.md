@@ -32,9 +32,11 @@ Python 3 is needed for the tool checks. Bun 1.4.4 is needed for work in `relay/`
 (`rust-toolchain.toml`), so you also need a full MinGW GNU toolchain. CI uses MSYS2:
 
 ```powershell
-rustup toolchain install 1.101.0-x86_64-pc-windows-gnu
-rustup component add rustfmt clippy --toolchain 1.101.0-x86_64-pc-windows-gnu
+rustup toolchain install 1.101.0-x86_64-pc-windows-gnu --profile minimal --component rustfmt --component clippy
 ```
+
+Run this again whenever the pinned version changes. Until that version is installed, every `cargo`
+command in the repo stops with "target tuple in channel name".
 
 Install [MSYS2](https://www.msys2.org), run `pacman -S mingw-w64-x86_64-toolchain` in its
 shell, then add `<msys2 folder>\mingw64\bin` to PATH (or set `RUST_GNU_BIN` to it).
