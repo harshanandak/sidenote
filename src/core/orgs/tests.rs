@@ -275,6 +275,38 @@ fn undo_survives_compaction_and_refuses_stale_redirect_versions() -> io::Result<
 }
 
 #[test]
+fn an_edit_of_a_company_merged_elsewhere_is_refused_and_writes_nothing() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    write_device(root.path(), &device(1))?;
+    let store = TaskStore::new(root.path().to_path_buf());
+    store.update_org("gone", |o| o.name = "Gone Co".into())?;
+    store.update_org("keep", |o| o.name = "Keep Co".into())?;
+    let op = store.merge_orgs("gone", "keep")?;
+    let before = super::super::sync_state::load::<Store>(root.path(), ORGS_STORE)?;
+
+    let err = store
+        .update_org("gone", |o| o.notes = "Typed late".into())
+        .unwrap_err();
+    assert_eq!(
+        super::super::validation_message(&err),
+        Some(COMPANY_CHANGED)
+    );
+    store.update_org("gone", |_| {})?;
+    assert_eq!(
+        super::super::sync_state::load::<Store>(root.path(), ORGS_STORE)?,
+        before
+    );
+
+    store.update_org("keep", |o| o.notes = "Kept".into())?;
+    store.undo_org_merge(&op)?;
+    store.update_org("gone", |o| o.notes = "Back".into())?;
+    let snap = store.orgs_snapshot()?;
+    assert_eq!(snap.orgs["keep"].data.notes, "Kept");
+    assert_eq!(snap.orgs["gone"].data.notes, "Back");
+    Ok(())
+}
+
+#[test]
 fn concurrent_offline_merge_cycle_resolves_deterministically_and_reports_conflict() -> io::Result<()>
 {
     let zero = device(0);

@@ -639,7 +639,7 @@ pub(super) fn check_recycle_busy(
     lock: &Path,
     stage: DeleteStage,
 ) -> Result<bool, DeleteError> {
-    if active.staged(stage)? {
+    if active.map_err(|e| stage.lock_error(e))? {
         return Ok(true);
     }
     match lock_contention(lock).staged(stage)? {
@@ -1532,6 +1532,28 @@ mod tests {
         drop(claim);
         delete().unwrap();
         drop(inherited);
+    }
+
+    #[test]
+    fn a_busy_job_read_refuses_and_other_read_errors_fail() {
+        use super::{DeleteError, io};
+
+        let root = tempfile::tempdir().unwrap();
+        let check = |kind: io::ErrorKind| {
+            super::check_recycle_busy(
+                Err(kind.into()),
+                &root.path().join("job.lock"),
+                super::DeleteStage::JobState,
+            )
+        };
+        assert!(matches!(
+            check(io::ErrorKind::WouldBlock),
+            Err(DeleteError::RefusedBusy(_))
+        ));
+        assert!(matches!(
+            check(io::ErrorKind::InvalidData),
+            Err(DeleteError::Failed(_))
+        ));
     }
 
     #[test]
