@@ -2656,6 +2656,65 @@ mod tests {
     }
 
     #[test]
+    fn delete_questions_keep_the_keyboard_until_dismissed() {
+        use crate::ui::meeting_delete;
+        use rune::{Key, KeyEvent, Mods};
+
+        fn view(s: &State, _: &mut rune::Cx<State>) -> El {
+            let p = theme::palette(true);
+            let mut layer = Vec::new();
+            meeting_delete::overlay(s, p, &mut layer);
+            rune_kit::root(meeting_delete::menu_row("m", "delete-meeting", p), layer)
+        }
+
+        let shortcut = || KeyEvent {
+            key: Key::Text("k".into()),
+            mods: Mods {
+                ctrl: true,
+                ..Default::default()
+            },
+        };
+        for chat in [true, false] {
+            for dismiss in [Key::Escape, Key::Enter] {
+                let dir = tempfile::tempdir().unwrap();
+                let mut rt = if chat {
+                    chats_page(dir.path()).0
+                } else {
+                    let mut state = state_in(dir.path(), "0");
+                    state.meetings = vec![meeting("m")];
+                    rune::Runtime::new(state, view, (1000.0, 700.0), rune::Env::default())
+                };
+                rt.on_key = Some(crate::ui::on_key);
+                rt.frame(0.0);
+                if chat {
+                    ask_to_delete(&mut rt);
+                } else {
+                    press(&mut rt, "delete-meeting");
+                }
+                assert!(rt.state.delete_ui.asking());
+                let before = listed(&rt);
+                rt.key(shortcut());
+                rt.frame(0.0);
+                assert!(rt.state.finder.is_none());
+                rt.update(|_, tx| assert_eq!(tx.focused(), Some("delete-cancel")));
+                rt.key(Key::Text("Gamma".into()).into());
+                rt.frame(0.0);
+                assert!(rt.state.delete_ui.asking());
+                assert!(rt.state.chats.composer.text.is_empty());
+                assert!(rt.state.search.text.is_empty());
+                rt.key(dismiss.into());
+                rt.frame(0.0);
+                assert!(!rt.state.delete_ui.asking());
+                assert_eq!(listed(&rt), before);
+                assert!(rt.state.selected.is_none());
+                rt.key(shortcut());
+                rt.frame(0.0);
+                assert!(rt.state.finder.is_some());
+            }
+        }
+    }
+
+    #[test]
     fn deleting_under_a_filter_only_opens_chats_the_list_shows() {
         let dir = tempfile::tempdir().unwrap();
         let (mut rt, [pinned, first, second]) = chats_page(dir.path());

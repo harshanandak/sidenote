@@ -265,6 +265,9 @@ fn meeting_detail(m: &core::Meeting) -> String {
 
 impl State {
     pub fn open_finder(&mut self) {
+        if self.delete_ui.asking() {
+            return;
+        }
         let timing = super::Operation::new(super::TimedAction::Finder);
         self.updates.listener_open.set(None);
         if self.config.features.people {
