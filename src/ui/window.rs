@@ -3,6 +3,8 @@
 use super::DEFAULT_SIZE;
 use super::State;
 static WINDOW: std::sync::OnceLock<rune::AppHandle<State>> = std::sync::OnceLock::new();
+#[cfg(windows)]
+static NATIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 thread_local! {
     // A close approved by either entry point can be followed by Rune's quit-time close hook.
@@ -34,6 +36,8 @@ pub(super) fn configure(app: rune::App<State>) -> rune::App<State> {
         |state| state.turn_lock_budget = Some(sidenote::core::UiLockBudget::begin()),
         |state| state.turn_lock_budget = None,
     );
+    #[cfg(windows)]
+    let app = app.on_displays(|_, _| super::live::nub::displays_changed());
     // The OS places a new window at a cascade offset, which at 125% scaling on a 1080p screen
     // pushes the bottom (and the Ask bar) off screen. Fit the size to the work area and centre.
     app.on_window(move |win| {
@@ -47,6 +51,25 @@ fn note_shown() {
     if cfg!(not(windows)) || super::hex::window_shown() {
         super::startup::observe(super::startup::WINDOW_SHOWN, std::time::Instant::now());
     }
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn handle() -> Option<&'static rune::AppHandle<State>> {
+    WINDOW.get()
+}
+
+/// Whether a SideNote window is the one in use. Without a desktop window there is nothing to float
+/// over, so that counts as in front.
+#[cfg(windows)]
+fn in_front() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging as wm;
+    if !NATIVE.load(std::sync::atomic::Ordering::Relaxed) {
+        return true;
+    }
+    let mut process = 0;
+    // SAFETY: both calls only read window state; a null window leaves `process` at zero.
+    unsafe { wm::GetWindowThreadProcessId(wm::GetForegroundWindow(), &mut process) };
+    super::live::nub::window_in_front(super::hex::window_shown(), process)
 }
 
 #[cfg(windows)]
@@ -64,6 +87,7 @@ fn native_window(win: &rune::WindowHandle, close_handle: &rune::AppHandle<State>
             return;
         }
         super::hex::remember_window(hwnd);
+        NATIVE.store(true, std::sync::atomic::Ordering::Relaxed);
         sidenote::platform::set_window_icon(hwnd);
         win.resize_instant(sidenote::platform::fit_to_work_area(hwnd, DEFAULT_SIZE));
     }
@@ -621,6 +645,9 @@ pub(super) mod meeting_icon {
                 open(hwnd, wp as HWND, &*data);
                 return 0;
             }
+            if msg == WM_ACTIVATEAPP || (msg == WM_SIZE && wp as u32 == SIZE_MINIMIZED) {
+                (*data).wake();
+            }
             if msg == WM_WINDOWPOSCHANGED {
                 let saved = PLACEMENT.get();
                 PLACEMENT.set(saved.filter(|p| can_restore(p.placed, rect(hwnd))));
@@ -658,6 +685,7 @@ pub(super) mod meeting_icon {
     }
 
     pub(in crate::ui) fn poll(s: &mut State) -> bool {
+        crate::ui::live::nub::sync(s, super::in_front());
         let pending = OPEN_LIVE.get();
         if pending.is_some() && s.hex_recording() {
             OPEN_LIVE.set(None);

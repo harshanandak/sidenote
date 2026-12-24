@@ -30,6 +30,9 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+#[cfg(windows)]
+pub(super) use recording_control::nub;
+
 type Work = Box<dyn FnOnce() + Send>;
 
 pub(super) const NO_ID_COPY: &str = "Recording saved. Its summary will appear in Notes.";
