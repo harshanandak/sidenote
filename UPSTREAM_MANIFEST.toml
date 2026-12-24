@@ -7,7 +7,7 @@
 # Zone 1 (port) holds code adapted from Hex and must not depend on zone 3.
 # Zone 2 (interop) reads Hex's folders or talks to Hex. Zone 3 is the product.
 [zones]
-port = ["crates/sidenote-asr/src", "crates/sidenote-recorder/src"]
+port = ["crates/sidenote-asr/src", "crates/sidenote-recorder/src", "crates/sidenote-speakers/src"]
 interop = ["src/core/recording_source", "src/hex_engine", "src/recorder"]
 product = ["src/core", "src/ui"]
 
@@ -58,6 +58,14 @@ local = "crates/sidenote-recorder/src/artifacts.rs"
 upstream = ["src/transcription/artifacts.rs"]
 
 [[files]]
+local = "crates/sidenote-recorder/src/call_apps.rs"
+upstream = [
+  "src/microphone_activity.rs@26e54a836bad1398b825bccd436b67eb573004b5",
+  "src/microphone_activity/catalog.rs@26e54a836bad1398b825bccd436b67eb573004b5",
+  "src/microphone_activity/windows.rs@26e54a836bad1398b825bccd436b67eb573004b5",
+]
+
+[[files]]
 local = "crates/sidenote-recorder/src/capture/loopback.rs"
 upstream = ["src/meeting/windows.rs"]
 
@@ -102,6 +110,14 @@ upstream = [
 [[files]]
 local = "crates/sidenote-recorder/src/delta.rs"
 upstream = ["src/meeting/delta.rs"]
+
+[[files]]
+local = "crates/sidenote-recorder/src/detection.rs"
+upstream = [
+  "src/meeting/detection.rs@26e54a836bad1398b825bccd436b67eb573004b5",
+  "src/meeting/detection/catalog.rs@26e54a836bad1398b825bccd436b67eb573004b5",
+  "src/meeting/detection/detector.rs@26e54a836bad1398b825bccd436b67eb573004b5",
+]
 
 [[files]]
 local = "crates/sidenote-recorder/src/chunk_level.rs"
@@ -217,3 +233,11 @@ ported = ["e117dbe0cd5ede6228cc2d2734a7cb2fe8fbab3a", "8bdcb94c685670062095a827e
 local = "crates/sidenote-recorder/src/watcher.rs"
 upstream = ["src/meeting/runtime.rs", "src/meeting/watcher.rs"]
 ported = ["12157b471d555c0759861efa61a71453dfcd537d"]
+
+[[files]]
+local = "crates/sidenote-speakers/src/campplus.rs"
+upstream = ["src/meeting/speakers/campplus.rs@26e54a836bad1398b825bccd436b67eb573004b5"]
+
+[[files]]
+local = "crates/sidenote-speakers/src/fbank.rs"
+upstream = ["src/meeting/speakers/fbank.rs@26e54a836bad1398b825bccd436b67eb573004b5"]

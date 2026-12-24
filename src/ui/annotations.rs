@@ -46,6 +46,7 @@ use std::{
     rc::Rc,
     sync::Arc,
 };
+pub(super) use workflow::MarkScreen;
 pub(super) use workflow::agents_section;
 pub(super) use workflow::new_button;
 use workflow::*;
@@ -352,6 +353,7 @@ pub struct Annotations {
     jump_nonce: u64,
     pending_jump: Option<(u64, String)>,
     note_links: note_links::Ui,
+    capture: CaptureWatch,
     pub(super) note_pictures: sidenote::core::note_pictures::NotePictures,
     note_pictures_error: Option<String>,
     note_pictures_seq: u64,
@@ -423,6 +425,7 @@ pub enum Msg {
         fingerprint: Option<String>,
     },
     Recording(Result<(), String>),
+    CaptureStatus(CaptureReply),
     Progress {
         id: u64,
         progress: Progress,
@@ -1415,8 +1418,10 @@ impl State {
                     }
                 }
             }
+            Msg::CaptureStatus(reply) => self.apply_capture_reply(reply, std::time::Instant::now()),
             Msg::Recording(result) => {
                 self.annotations.record_busy = false;
+                self.annotations.capture.started(result.is_ok());
                 self.annotations.status = match result {
                     Ok(()) => "Recording in Hex. Stop it in Hex, then refresh Annotations.".into(),
                     Err(e) => e,
