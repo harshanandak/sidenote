@@ -75,8 +75,11 @@ TOOLCHAIN_FILES = [
     ".github/workflows/release.yml",
     ".github/workflows/render.yml",
     "CONTRIBUTING.md",
+    "README.md",
+    "build.ps1",
     "docs/linux-desktop.md",
     "docs/linux-server.md",
+    "src/ui/kit/gallery/README.md",
     "tests/linux_package.py",
     "tools/check.py",
     "tools/linux_test_env.sh",
@@ -93,7 +96,7 @@ TOOLCHAIN_FILES = [
 ]
 TOOLCHAIN_NAME = re.compile(
     r"""(?:RUSTUP_TOOLCHAIN[ \t]*[:=]|\btoolchain:|--toolchain[ ]|toolchain[ ]install[ ]|toolchains/"""
-    r"""|cargo[ ]\+|\.ps1[ ]\+|'\+(?=\S+-x86_64)|'\^(?=\S+-x86_64))[ \t]*["']?([\w.\\]+)""")
+    r"""|cargo[ ]\+|\.ps1[ ]\+|'\+(?=\S+-x86_64)|`(?=[\w.]+-x86_64)|'\^(?=\S+-x86_64))[ \t]*["']?([\w.\\]+)""")
 SETUP_CACHE_INPUTS = {
     "msys2/setup-msys2": ("cache", "${{ " + MAIN_PUSH + " }}"),
     "oven-sh/setup-bun": ("no-cache", "${{ !(" + MAIN_PUSH + ") }}"),
