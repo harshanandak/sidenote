@@ -163,6 +163,7 @@ fn sample(status: RecordingStatus) -> Face {
         mark_error: None,
         question: None,
         alone: false,
+        shared: false,
     }
 }
 
@@ -519,5 +520,7 @@ mod more;
 mod open_bar;
 #[path = "question_tests.rs"]
 mod questions;
+#[path = "share_tests.rs"]
+mod sharing;
 #[path = "tray_tests.rs"]
 mod tray_menu;

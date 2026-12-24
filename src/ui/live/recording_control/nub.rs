@@ -176,6 +176,8 @@ struct Face {
     question: Option<NubPrompt>,
     /// No meeting runs, so the nub shows the question alone.
     alone: bool,
+    /// The Settings switch lets agents read this meeting while it runs.
+    shared: bool,
 }
 
 impl Face {
@@ -196,6 +198,7 @@ impl Face {
             mark_error: None,
             question: None,
             alone: true,
+            shared: false,
         }
     }
 
@@ -264,6 +267,7 @@ fn running(s: &State) -> Option<Face> {
         mark_error: s.mark_screen_refusal().map(str::to_owned),
         question: None,
         alone: false,
+        shared: s.config.live_transcript_for_agents,
     })
 }
 
@@ -399,6 +403,34 @@ impl Nub {
         }
     }
 
+    fn done(&mut self, text: &'static str) {
+        self.said = Some(Said {
+            text,
+            reason: None,
+            good: true,
+            lasts: DONE_FOR,
+            until: None,
+        });
+    }
+
+    /// Takes the clipboard's answer to a copy made for `meeting`.
+    fn copied(&mut self, meeting: &str, worked: bool) {
+        if !self.shown || self.face.meeting.as_deref() != Some(meeting) {
+            return;
+        }
+        if worked {
+            self.done("Copied");
+            return;
+        }
+        self.said = Some(Said {
+            text: "Couldn\u{2019}t copy",
+            reason: None,
+            good: false,
+            lasts: FAILED_FOR,
+            until: None,
+        });
+    }
+
     fn fail(&mut self, act: Act, reason: Option<String>) {
         self.said = Some(Said {
             text: act.failed(self.face.marking().is_some()),
@@ -414,13 +446,7 @@ impl Nub {
         match (answer, &mut self.asked) {
             (Some(Ok(())), _) if act == Act::Highlight => {
                 self.asked = None;
-                self.said = Some(Said {
-                    text: "Highlighted",
-                    reason: None,
-                    good: true,
-                    lasts: DONE_FOR,
-                    until: None,
-                });
+                self.done("Highlighted");
             }
             (Some(Ok(())), Some(asked)) => asked.taken = true,
             (Some(Err(reason)), _) => {
@@ -594,6 +620,25 @@ fn ask_live(nub: &mut Nub) {
             show_ask(s, tx);
             app.open();
         }
+    });
+}
+
+/// What an agent needs to follow this meeting. It grants nothing: only the Settings switch does.
+fn agent_text(meeting: &str) -> String {
+    format!(
+        "Use Sidenote's live_transcript tool to follow the meeting being recorded. Call it without a cursor first, then pass nextCursor each time. Pass \"{meeting}\" as meeting_id."
+    )
+}
+
+/// Share live with an agent, for the meeting its row was drawn for.
+fn share_live(nub: &mut Nub, tx: &mut Tx) {
+    nub.menu = false;
+    nub.said = None;
+    let Some(meeting) = nub.face.meeting.clone() else {
+        return;
+    };
+    tx.copy_then(agent_text(&meeting), move |nub: &mut Nub, result, _| {
+        nub.copied(&meeting, result.is_ok());
     });
 }
 
