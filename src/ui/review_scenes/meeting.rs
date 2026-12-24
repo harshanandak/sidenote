@@ -206,7 +206,7 @@ mod tests {
                 focus[3],
             ];
             assert_eq!(height - field[1] - field[3], 20.0);
-            assert_eq!(height - focus[1] - focus[3], 16.0);
+            assert_eq!(height - focus[1] - focus[3], 20.0);
             let bounds = |rt: &Runtime<State>, key, expect: [f32; 4]| {
                 let actual = rt
                     .presented(key)

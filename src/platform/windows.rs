@@ -192,7 +192,7 @@ fn move_file(from: &Path, to: &Path, flags: u32) -> io::Result<()> {
     let from = rename_path(from)?;
     let to = rename_path(to)?;
     let mut published = None;
-    move_file_using(
+    let result = move_file_using(
         &from,
         &to,
         flags,
@@ -211,7 +211,14 @@ fn move_file(from: &Path, to: &Path, flags: u32) -> io::Result<()> {
             }
         },
         || replace_open_file(&from, &to, &mut published),
-    )
+    );
+    result.map_err(|error| {
+        if published.is_some() {
+            crate::core::store_io::written_not_durable(error)
+        } else {
+            error
+        }
+    })
 }
 fn move_file_using(
     from: &Path,
