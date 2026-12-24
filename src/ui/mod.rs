@@ -1312,8 +1312,15 @@ impl State {
         self.refresh_list();
     }
 
-    fn matches_notes_filter_meeting(&self, meeting: &Meeting, today: chrono::NaiveDate) -> bool {
-        if self.notes_filter.with_pictures {
+    fn matches_notes_filter_meeting(
+        &self,
+        meeting: &Meeting,
+        with_pictures: &std::collections::HashSet<&str>,
+        today: chrono::NaiveDate,
+    ) -> bool {
+        if self.notes_filter.with_pictures
+            && (meeting.device.is_some() || !with_pictures.contains(meeting.id.as_str()))
+        {
             return false;
         }
         if let Some(target_key) = self.notes_filter.person_key.as_deref() {
@@ -1349,25 +1356,24 @@ impl State {
         self.notes_filter.date.matches(row.at, today)
     }
 
-    fn capture_linked_to_meeting_set(
-        &self,
+    /// The meeting on this PC that shows this capture in its Steps tab.
+    fn capture_meeting<'a>(
+        &'a self,
         row: &core::note_catalog::NoteRow,
         local_meetings: &std::collections::HashSet<&str>,
-    ) -> bool {
+    ) -> Option<&'a str> {
         if self.note_pictures_status().is_some() {
-            return false;
+            return None;
         }
-        let Some(core::note_catalog::NoteRef::Capture(raw_id)) = core::note_catalog::parse(&row.id)
+        let core::note_catalog::NoteRef::Capture(raw_id) = core::note_catalog::parse(&row.id)?
         else {
-            return false;
+            return None;
         };
-        self.annotations
-            .note_pictures
-            .note_of(raw_id)
-            .and_then(core::note_catalog::parse)
-            .is_some_and(|target| {
-                matches!(target, core::note_catalog::NoteRef::Meeting(mid) if local_meetings.contains(mid))
-            })
+        let note_id = self.annotations.note_pictures.note_of(raw_id)?;
+        match core::note_catalog::parse(note_id)? {
+            core::note_catalog::NoteRef::Meeting(id) if local_meetings.contains(id) => Some(id),
+            _ => None,
+        }
     }
 
     /// Rebuilds the grouped list from the search box.
@@ -1381,6 +1387,13 @@ impl State {
             .collect();
         let today = chrono::Local::now().date_naive();
         self.list_day = Some(today);
+        let with_pictures: std::collections::HashSet<&str> = self
+            .note_catalog
+            .rows
+            .iter()
+            .filter(|row| self.supported_annotation_row(row).is_some_and(|n| n > 0))
+            .filter_map(|row| self.capture_meeting(row, &local_meetings))
+            .collect();
         let query = self.search.text.trim().to_string();
         let query_lower = query.to_lowercase();
         let hits: HashMap<String, SearchHit> = if query.is_empty() {
@@ -1397,7 +1410,7 @@ impl State {
             .enumerate()
             .filter(|(_, m)| self.matches_filter(m))
             .filter(|(_, m)| self.matches_meetings_view(m))
-            .filter(|(_, m)| self.matches_notes_filter_meeting(m, today))
+            .filter(|(_, m)| self.matches_notes_filter_meeting(m, &with_pictures, today))
             .filter(|(_, m)| query.is_empty() || hits.contains_key(&m.id))
             .map(|(index, m)| {
                 let hit = hits.get(&m.id).cloned();
@@ -1412,7 +1425,7 @@ impl State {
             })
             .collect();
         for (index, row) in self.note_catalog.rows.iter().enumerate() {
-            if self.capture_linked_to_meeting_set(row, &local_meetings) {
+            if self.capture_meeting(row, &local_meetings).is_some() {
                 continue;
             }
             if let Some(pictures) = self.supported_annotation_row(row)
