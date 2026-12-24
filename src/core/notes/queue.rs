@@ -1911,10 +1911,17 @@ pub(super) fn drain_locked(
                         retries_dirty = true;
                     }
                     if job.ready(current_time, root) {
-                        if job_input(root, meetings, id, &job, false)?.is_some() {
-                            ready.push(id.to_owned());
-                        } else if job.state == JobState::InputBlocked {
-                            deferred.insert(id.to_owned());
+                        match job_input(root, meetings, id, &job, false) {
+                            Ok(Some(_)) => ready.push(id.to_owned()),
+                            Ok(None) => {
+                                if job.state == JobState::InputBlocked {
+                                    deferred.insert(id.to_owned());
+                                }
+                            }
+                            Err(_) if core::recording_guard::receipt_damaged(root, id) => {
+                                deferred.insert(id.to_owned());
+                            }
+                            Err(error) => return Err(error),
                         }
                     } else if job.state == JobState::HelperMissing
                         && !binding_refused(root, id, job.input_revision.as_deref())
@@ -2033,9 +2040,17 @@ pub(super) fn drain_locked(
             continue;
         }
         // Keep the input read under the claims so processing cannot fall back to the capture.
-        let Some(mut input) = job_input(root, meetings, &id, &job, true)? else {
-            deferred.insert(id);
-            continue;
+        let mut input = match job_input(root, meetings, &id, &job, true) {
+            Ok(Some(input)) => input,
+            Ok(None) => {
+                deferred.insert(id);
+                continue;
+            }
+            Err(_) if core::recording_guard::receipt_damaged(root, &id) => {
+                deferred.insert(id);
+                continue;
+            }
+            Err(error) => return Err(error),
         };
         #[cfg(test)]
         if let Some(checkpoint) = AFTER_JOB_INPUT.take() {
@@ -2748,6 +2763,115 @@ pub(super) fn bind_fixture(
     job.input_revision = Some(revision);
     store_io::write(&job_path(root, &saved.id), &job)?;
     Ok(generation)
+}
+
+#[cfg(test)]
+mod damaged_guard_tests {
+    use super::*;
+    const IDS: [&str; 3] = ["100-1", "200-1", "300-1"];
+
+    fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf, NotesSettings) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("state");
+        let meetings = temp.path().join("meetings");
+        let settings = NotesSettings {
+            helper: Some(Helper::Claude),
+            enabled_at_ms: Some(1),
+            ..Default::default()
+        };
+        store_io::write(
+            &root.join("config.json"),
+            &serde_json::json!({ "notes": settings }),
+        )
+        .unwrap();
+        for id in IDS {
+            let folder = meetings.join(id);
+            fs::create_dir_all(&folder).unwrap();
+            let manifest = serde_json::json!({"status":"complete","title":"Synthetic",
+                "created_at_ms":1_793_946_600_000_i64,"duration_ms":300_000});
+            fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
+            let row = serde_json::json!({"start_ms":1000,"end_ms":2000,"source":"microphone",
+                "text":"synthetic ".repeat(25)});
+            fs::write(folder.join("transcript.ndjson"), row.to_string()).unwrap();
+            enqueue_in(&root, &meetings, id, None, &settings).unwrap();
+            assert_eq!(
+                read(&root, id).unwrap().unwrap().state,
+                JobState::Queued,
+                "{id}"
+            );
+        }
+        (temp, root, meetings, settings)
+    }
+    fn guard(root: &Path, id: &str) -> PathBuf {
+        root.join(format!("local/recording-guard/{id}.json"))
+    }
+    fn assert_only_middle_waits(root: &Path, meetings: &Path, job: &[u8]) {
+        for id in [IDS[0], IDS[2]] {
+            let state = read(root, id).unwrap().unwrap().state;
+            assert!(matches!(state, JobState::Done { .. }), "{id}: {state:?}");
+            assert!(meetings.join(id).join("english-summary.json").is_file());
+        }
+        assert_eq!(fs::read(job_path(root, IDS[1])).unwrap(), job);
+        assert_eq!(fs::read(guard(root, IDS[1])).unwrap(), b"{broken");
+        assert!(!meetings.join(IDS[1]).join("english-summary.json").exists());
+    }
+
+    #[test]
+    fn drain_defers_only_the_job_with_a_damaged_guard() {
+        let (_temp, root, meetings, settings) = fixture();
+        fs::write(guard(&root, IDS[1]), b"{broken").unwrap();
+        let job = fs::read(job_path(&root, IDS[1])).unwrap();
+        let mut launched = false;
+        start_worker_in(&root, &meetings, i64::MAX, || {
+            launched = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(launched);
+        drain_fake_summary(&root, &meetings, &settings).unwrap();
+        assert_only_middle_waits(&root, &meetings, &job);
+        start_worker_in(&root, &meetings, i64::MAX, || {
+            panic!("a damaged guard alone launched a worker")
+        })
+        .unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn drain_defers_a_guard_damaged_after_the_scan() {
+        let (_temp, root, meetings, settings) = fixture();
+        let job = fs::read(job_path(&root, IDS[1])).unwrap();
+        let damaged = guard(&root, IDS[1]);
+        BEFORE_JOB_CLAIM.set(Some(Box::new(move |id| {
+            if id == IDS[1] {
+                fs::write(&damaged, b"{broken").unwrap();
+            }
+        })));
+        let result = drain_fake_summary(&root, &meetings, &settings);
+        drop(BEFORE_JOB_CLAIM.take());
+        result.unwrap();
+        assert_only_middle_waits(&root, &meetings, &job);
+    }
+
+    #[test]
+    fn store_wide_failures_still_stop_the_drain() {
+        let (_temp, root, meetings, settings) = fixture();
+        let suppression = root.join("local/deleted-meeting-ids.json");
+        fs::write(&suppression, b"{broken").unwrap();
+        assert!(drain_fake_summary(&root, &meetings, &settings).is_err());
+        fs::remove_file(suppression).unwrap();
+        for id in IDS {
+            let path = guard(&root, id);
+            fs::remove_file(&path).unwrap();
+            let lock = path.with_extension("lock");
+            let _ = fs::remove_file(&lock);
+            fs::create_dir(lock).unwrap();
+        }
+        assert!(drain_fake_summary(&root, &meetings, &settings).is_err());
+        for id in IDS {
+            assert_eq!(read(&root, id).unwrap().unwrap().state, JobState::Queued);
+        }
+    }
 }
 
 #[cfg(test)]

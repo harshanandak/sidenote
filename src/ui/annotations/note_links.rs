@@ -141,6 +141,8 @@ impl State {
         let captures = source.to_vec();
         let frames = self.selected_frame_files();
         self.merge_captures(captures.clone(), &[], false);
+        self.annotations.clean_scan_roots =
+            (!read_failed).then(|| self.note_catalog_sources.scanned_roots().to_vec());
         if self.selected_frame_files() != frames {
             self.annotations.images.clear();
             self.sync_meeting_step_selection();
@@ -487,6 +489,7 @@ mod tests {
                 note_catalog_read: Some(crate::ui::refresh::note_catalog_read_for_test(
                     captures,
                     capture_errors,
+                    s.annotations.capture_roots.clone(),
                 )),
                 search_index: None,
                 short_recordings: None,
@@ -775,6 +778,44 @@ mod tests {
             s.annotations.note_pictures.note_of("cap-a"),
             Some("meeting:100-1")
         );
+    }
+
+    #[test]
+    fn refresh_says_a_picture_is_missing_only_once_hex_folders_are_known_and_read() {
+        use crate::ui::annotations::PictureLinkState;
+        let (dir, mut s) = ready_state();
+        let gone = sidenote::core::memory::AnnotationRef {
+            capture_id: "gone-cap".into(),
+            keyframe_index: 1,
+            mark_number: 0,
+        };
+        let missing = |s: &State| matches!(s.picture_link_state(&gone), PictureLinkState::Missing);
+        let refresh = |s: &mut State, failed: bool| {
+            let result = refresh_result(s, Vec::new(), failed);
+            s.apply_event(Event::Refreshed(result));
+        };
+
+        refresh(&mut s, false);
+        assert!(!missing(&s), "Hex has not said where it saves yet");
+        s.apply_annotations(Msg::CaptureRoots(Vec::new()));
+        assert!(missing(&s));
+
+        refresh(&mut s, true);
+        assert!(!missing(&s), "a failed read proves nothing");
+        refresh(&mut s, false);
+        assert!(missing(&s));
+
+        let in_flight = refresh_result(&s, Vec::new(), false);
+        s.apply_annotations(Msg::CaptureRoots(vec![dir.path().join("elsewhere")]));
+        assert!(!missing(&s), "the new folder has not been read yet");
+        s.apply_event(Event::Refreshed(in_flight));
+        assert!(
+            !missing(&s),
+            "that read began before the new folder was known"
+        );
+        refresh(&mut s, false);
+        assert!(missing(&s));
+        assert!(!s.annotations.open);
     }
 
     #[test]
