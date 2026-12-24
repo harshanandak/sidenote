@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::campplus::CampPlus;
+use crate::seeds::{SpeechSource, SpeechTurn};
 use crate::wav::WavSpanReader;
 
 /// Fails to compile where `holds` is called on a type that implements `Debug`,
@@ -81,6 +82,15 @@ pub(crate) fn write_wav(dir: &TempDir, samples: &[f32]) -> WavSpanReader {
     let path = dir.path("system.wav");
     fs::write(&path, float_wav(1, 16_000, samples)).unwrap();
     WavSpanReader::open(&path).unwrap()
+}
+
+/// A turn heard on the system track.
+pub(crate) fn system(start_ms: u64, end_ms: u64) -> SpeechTurn {
+    SpeechTurn {
+        source: SpeechSource::System,
+        start_ms,
+        end_ms,
+    }
 }
 
 /// Two synthetic voices the generated model tells apart.

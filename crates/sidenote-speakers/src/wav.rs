@@ -114,6 +114,11 @@ impl WavSpanReader {
         None
     }
 
+    /// Whether the file holds audio up to `end_ms`.
+    pub(crate) fn covers_ms(&self, end_ms: u64) -> bool {
+        (end_ms as usize).saturating_mul(SAMPLE_RATE / 1_000) <= self.total_frames
+    }
+
     /// Maximum audio window read per span (12 s covers CAM++'s three 2.0 s crops).
     const MAX_READ_SPAN_MS: u64 = 12_000;
 
@@ -234,7 +239,9 @@ mod tests {
             let (slice, complete) = reader.read_range_ms(start_ms, end_ms).unwrap();
             assert!(slice.is_empty());
             assert!(!complete);
+            assert!(!reader.covers_ms(end_ms));
         }
+        assert!(reader.covers_ms(100));
     }
 
     #[test]
