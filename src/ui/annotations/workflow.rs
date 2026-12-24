@@ -1,6 +1,7 @@
 use super::*;
 use crate::ui::widgets::ButtonDisabled;
 use serde_json::{Value, json};
+use sidenote::hex_engine::{AnnotationStage, AnnotationState, AnnotationStatus, HexError};
 use sidenote::platform::CommandExt;
 use std::{
     path::Path,
@@ -51,10 +52,212 @@ pub(in crate::ui) fn new_button(s: &State, p: Palette, narrow: bool) -> El {
     if s.can_start_annotation() {
         b.help("Record your screen while you draw and talk in Hex")
             .on_press(|s: &mut State| s.start_annotation())
+    } else if s.mark_screen().is_some() {
+        b.dim(0.5)
+            .help("Hex is already recording or saving the screen.")
+            .disabled(true)
     } else {
         b.dim(0.5).help("Hex is not answering or Annotate is unavailable. Open Hex and refresh Annotations.").disabled(true)
     }
 }
+const CAPTURE_POLL: Duration = Duration::from_secs(1);
+/// Hex sets no limit on writing a capture, so Sidenote stops asking after this long.
+const FINISHING_LIMIT: Duration = Duration::from_secs(10 * 60);
+const FAILED_REPLIES: u8 = 3;
+const SAVE_FAILED: &str = "Hex could not save the pictures. Try again.";
+const STOP_FAILED: &str = "Hex did not stop the recording. Try again.";
+
+/// What the Mark the screen control shows. The control is absent when Hex cannot record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum MarkScreen {
+    Start,
+    Starting,
+    /// The time Hex last reported, as `0:42`.
+    Recording(String),
+    Finishing,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum CapturePhase {
+    #[default]
+    Idle,
+    Recording {
+        bundle: PathBuf,
+        elapsed_ms: u64,
+    },
+    Finishing {
+        bundle: PathBuf,
+        since: Instant,
+    },
+}
+
+/// A press made in this session, and the capture Hex began for it once that is known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Press {
+    at_ms: i64,
+    bundle: Option<PathBuf>,
+}
+
+/// Follows Hex's one screen recording by asking for its status, one request at a time.
+#[derive(Default)]
+pub(super) struct CaptureWatch {
+    phase: CapturePhase,
+    press: Option<Press>,
+    /// Hex accepted a start and has not yet said what it is recording.
+    awaiting: bool,
+    generation: u64,
+    in_flight: bool,
+    sent_at: Option<Instant>,
+    stop_wanted: bool,
+    failures: u8,
+    gave_up: Option<PathBuf>,
+    #[cfg(test)]
+    sent: Vec<bool>,
+}
+
+pub struct CaptureReply {
+    generation: u64,
+    stop: bool,
+    result: Result<AnnotationStatus, HexError>,
+}
+
+impl CaptureWatch {
+    fn pressed(&mut self, at_ms: i64) {
+        self.generation += 1;
+        self.press = Some(Press {
+            at_ms,
+            bundle: None,
+        });
+    }
+
+    pub(super) fn started(&mut self, ok: bool) {
+        self.awaiting = ok;
+        self.failures = 0;
+        self.sent_at = None;
+        if !ok {
+            self.press = None;
+        }
+    }
+
+    fn active(&self) -> bool {
+        self.awaiting || self.phase != CapturePhase::Idle
+    }
+
+    fn starting(&self) -> bool {
+        self.awaiting && (self.in_flight || self.failures > 0)
+    }
+
+    fn rest(&mut self) {
+        self.phase = CapturePhase::Idle;
+        self.press = None;
+        self.awaiting = false;
+        self.stop_wanted = false;
+        self.failures = 0;
+    }
+
+    /// Takes one confirmed status, and returns true when the followed capture failed to save.
+    fn follow(&mut self, status: AnnotationStatus, now: Instant) -> bool {
+        self.failures = 0;
+        let awaited = std::mem::take(&mut self.awaiting);
+        if let (AnnotationState::Recording, Some(bundle), Some(elapsed_ms)) =
+            (status.state, status.bundle.clone(), status.elapsed_ms)
+        {
+            if awaited {
+                self.press = self.press.take().filter(|p| made_since(&bundle, p.at_ms));
+                if let Some(press) = &mut self.press {
+                    press.bundle = Some(bundle.clone());
+                }
+            }
+            self.phase = CapturePhase::Recording { bundle, elapsed_ms };
+            return false;
+        }
+        let (bundle, since) = match &self.phase {
+            CapturePhase::Recording { bundle, .. } => (Some(bundle.clone()), now),
+            CapturePhase::Finishing { bundle, since } => (Some(bundle.clone()), *since),
+            CapturePhase::Idle if awaited => {
+                let press = self.press.as_ref();
+                (press.and_then(|p| first_since(&status, p.at_ms)), now)
+            }
+            CapturePhase::Idle => {
+                let mut finishing = status.finishing.iter();
+                let fresh = finishing.find(|bundle| self.gave_up.as_ref() != Some(*bundle));
+                (fresh.cloned(), now)
+            }
+        };
+        let Some(bundle) = bundle else {
+            self.rest();
+            return false;
+        };
+        if status.finishing.contains(&bundle) {
+            if now.saturating_duration_since(since) < FINISHING_LIMIT {
+                self.stop_wanted = false;
+                self.phase = CapturePhase::Finishing { bundle, since };
+            } else {
+                self.gave_up = Some(bundle);
+                self.rest();
+            }
+            return false;
+        }
+        self.rest();
+        status
+            .last
+            .is_some_and(|last| last.bundle == bundle && last.stage == AnnotationStage::Failed)
+    }
+}
+
+/// Hex names a capture folder `<start in ms>-<random>`.
+fn made_at_ms(bundle: &Path) -> Option<i64> {
+    let name = bundle.file_name()?.to_str()?;
+    name.split_once('-')?.0.parse().ok()
+}
+fn made_since(bundle: &Path, at_ms: i64) -> bool {
+    made_at_ms(bundle).is_some_and(|made| made >= at_ms)
+}
+/// The oldest stopped capture made at or after `at_ms`.
+fn first_since(status: &AnnotationStatus, at_ms: i64) -> Option<PathBuf> {
+    status
+        .finishing
+        .iter()
+        .chain(status.last.as_ref().map(|last| &last.bundle))
+        .filter(|bundle| made_since(bundle, at_ms))
+        .min_by_key(|bundle| made_at_ms(bundle))
+        .cloned()
+}
+/// Whether `status` says the capture this press began was cancelled. Unsure means no.
+fn press_cancelled(status: &AnnotationStatus, press: &Press) -> bool {
+    let Some(last) = &status.last else {
+        return false;
+    };
+    let own = press.bundle.clone();
+    last.stage == AnnotationStage::Cancelled
+        && own.or_else(|| first_since(status, press.at_ms)).as_ref() == Some(&last.bundle)
+}
+/// Cancelling a capture on Hex's bar also drops its press, so a later capture cannot use it.
+fn clear_cancelled_press(
+    store: &sidenote::core::note_pictures::NotePicturesStore,
+    result: &Result<AnnotationStatus, HexError>,
+    press: Option<&Press>,
+) -> Option<note_links::Reply> {
+    let (Ok(status), Some(press)) = (result, press) else {
+        return None;
+    };
+    if !press_cancelled(status, press) {
+        return None;
+    }
+    note_links::cancel_press(store, press.at_ms)
+        .is_err()
+        .then_some(note_links::Reply::Error)
+}
+fn capture_clock(elapsed_ms: u64) -> String {
+    let seconds = elapsed_ms / 1000;
+    let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
 fn run_hex_start() -> Result<(), String> {
     if cfg!(test) {
         return Ok(());
@@ -274,6 +477,159 @@ impl State {
             && self.annotations.can_record
             && self.hex.status.as_ref().is_some_and(Result::is_ok)
             && !self.annotations.record_busy
+            && !self.annotations.capture.starting()
+            && self.annotations.capture.phase == CapturePhase::Idle
+    }
+
+    /// Stop stays offered while Hex records, even when a new start would be refused.
+    pub(in crate::ui) fn mark_screen(&self) -> Option<MarkScreen> {
+        let capture = &self.annotations.capture;
+        match &capture.phase {
+            CapturePhase::Recording { elapsed_ms, .. } => {
+                Some(MarkScreen::Recording(capture_clock(*elapsed_ms)))
+            }
+            CapturePhase::Finishing { .. } => Some(MarkScreen::Finishing),
+            CapturePhase::Idle if self.annotations.record_busy || capture.starting() => {
+                Some(MarkScreen::Starting)
+            }
+            CapturePhase::Idle => self.can_start_annotation().then_some(MarkScreen::Start),
+        }
+    }
+
+    pub(in crate::ui) fn stop_annotation(&mut self) {
+        let capture = &mut self.annotations.capture;
+        if matches!(capture.phase, CapturePhase::Recording { .. }) {
+            capture.stop_wanted = true;
+            if !capture.in_flight {
+                self.send_capture_request();
+            }
+        }
+    }
+
+    /// Asks once, so a recording started from Hex shows here too.
+    pub(in crate::ui) fn check_annotation_recording(&mut self) {
+        if self.config.features.annotations
+            && (cfg!(windows) || cfg!(test))
+            && rune::tooling::headless_run().is_none()
+            && !self.annotations.record_busy
+            && !self.annotations.capture.active()
+            && !self.annotations.capture.in_flight
+        {
+            self.send_capture_request();
+        }
+    }
+
+    /// Asks once a second while Hex records or saves, and never otherwise.
+    pub(in crate::ui) fn annotation_capture_tick(&mut self, tx: &mut rune::Tx) {
+        if let Some(left) = self.capture_request_due(Instant::now()) {
+            if left.is_zero() {
+                self.send_capture_request();
+            } else {
+                tx.wake_after(left);
+            }
+        }
+    }
+
+    fn capture_request_due(&self, now: Instant) -> Option<Duration> {
+        let capture = &self.annotations.capture;
+        if !capture.active()
+            || capture.in_flight
+            || rune::tooling::headless_run().is_some()
+            || !hex::window_shown()
+        {
+            return None;
+        }
+        Some(match capture.sent_at {
+            Some(at) if !capture.stop_wanted => {
+                CAPTURE_POLL.saturating_sub(now.saturating_duration_since(at))
+            }
+            _ => Duration::ZERO,
+        })
+    }
+
+    fn send_capture_request(&mut self) {
+        let capture = &mut self.annotations.capture;
+        let stop = std::mem::take(&mut capture.stop_wanted);
+        capture.in_flight = true;
+        capture.sent_at = Some(Instant::now());
+        #[cfg(test)]
+        capture.sent.push(stop);
+        if cfg!(test) {
+            return;
+        }
+        let generation = capture.generation;
+        let press = capture.press.clone();
+        let root = self.store.root.clone();
+        let sender = self.events_tx.clone();
+        let wake = self.waker.clone();
+        let spawned = std::thread::Builder::new().spawn(move || {
+            let engine = HexEngine::new();
+            let result = if stop {
+                engine.annotation_stop()
+            } else {
+                engine.annotation_status()
+            };
+            let store = sidenote::core::note_pictures::NotePicturesStore::new(root);
+            if let Some(reply) = clear_cancelled_press(&store, &result, press.as_ref()) {
+                let _ = sender.send(Event::Annotations(Msg::NoteLinks(reply)));
+            }
+            let _ = sender.send(Event::Annotations(Msg::CaptureStatus(CaptureReply {
+                generation,
+                stop,
+                result,
+            })));
+            if let Some(wake) = wake {
+                wake();
+            }
+        });
+        if spawned.is_err() {
+            self.annotations.capture.in_flight = false;
+        }
+    }
+
+    pub(super) fn apply_capture_reply(&mut self, reply: CaptureReply, now: Instant) {
+        let capture = &mut self.annotations.capture;
+        capture.in_flight = false;
+        if reply.generation != capture.generation {
+            return;
+        }
+        let message = match reply.result {
+            Ok(status) => capture.follow(status, now).then_some(SAVE_FAILED),
+            Err(error) => {
+                capture.failures += 1;
+                if !capture.active()
+                    || capture.failures >= FAILED_REPLIES
+                    || matches!(error, HexError::Unsupported(_))
+                {
+                    capture.rest();
+                }
+                reply.stop.then_some(STOP_FAILED)
+            }
+        };
+        if let Some(message) = message {
+            self.annotations.status = message.into();
+            if !self.annotations.open {
+                self.annotation_start_notice = Some(message.into());
+                self.notice = Some(message.into());
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::ui) fn annotation_capture_fixture(&mut self, elapsed_ms: Option<u64>) {
+        let bundle = PathBuf::from("/synthetic/1-a.hexannotation");
+        self.annotations.capture.phase = match elapsed_ms {
+            Some(elapsed_ms) => CapturePhase::Recording { bundle, elapsed_ms },
+            None => CapturePhase::Finishing {
+                bundle,
+                since: Instant::now(),
+            },
+        };
+    }
+
+    #[cfg(test)]
+    pub(in crate::ui) fn annotation_capture_requests(&self) -> &[bool] {
+        &self.annotations.capture.sent
     }
 
     pub(in crate::ui) fn should_follow_up_annotation_probe(&self) -> bool {
@@ -328,6 +684,7 @@ impl State {
         let root = self.store.root.clone();
         let note_id = note_links::open_note_id(self);
         let pressed_at_ms = note_links::now_ms();
+        self.annotations.capture.pressed(pressed_at_ms);
         let sender = self.events_tx.clone();
         let wake = self.waker.clone();
         std::thread::spawn(move || {
@@ -1333,4 +1690,291 @@ fn opening_saved_or_personal_note_probes_annotation_recording_when_enabled() {
     personal_off.hex.status = None;
     personal_off.select("personal-note", &mut tx);
     assert!(!personal_off.hex.settings_status_pending);
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::*;
+    use sidenote::core::note_pictures::NotePicturesStore;
+    use sidenote::hex_engine::{AnnotationOutcome, CompatibilityReason};
+
+    const NOTE: &str = "meeting:100-1";
+
+    fn bundle(name: &str) -> PathBuf {
+        PathBuf::from(format!("/synthetic/{name}.hexannotation"))
+    }
+
+    fn recording(name: &str, elapsed_ms: u64) -> AnnotationStatus {
+        AnnotationStatus {
+            state: AnnotationState::Recording,
+            bundle: Some(bundle(name)),
+            elapsed_ms: Some(elapsed_ms),
+            finishing: Vec::new(),
+            last: None,
+        }
+    }
+
+    fn idle(finishing: &[&str], last: Option<(&str, AnnotationStage)>) -> AnnotationStatus {
+        AnnotationStatus {
+            state: AnnotationState::Idle,
+            bundle: None,
+            elapsed_ms: None,
+            finishing: finishing.iter().map(|name| bundle(name)).collect(),
+            last: last.map(|(name, stage)| AnnotationOutcome {
+                bundle: bundle(name),
+                stage,
+            }),
+        }
+    }
+
+    fn ready() -> (tempfile::TempDir, State) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = State::new_in(
+            Some(sidenote::core::StateStore::new(dir.path().to_path_buf())),
+            false,
+        );
+        s.config.features.annotations = true;
+        s.hex.status = Some(Ok(crate::ui::ask_switch_tests::hex_engine_recording()));
+        s.annotation_recording_available(true);
+        (dir, s)
+    }
+
+    /// A press at 1000 ms that Hex accepted, before Hex says what it records.
+    fn started() -> (tempfile::TempDir, State) {
+        let (dir, mut s) = ready();
+        s.annotations.record_busy = true;
+        s.annotations.capture.pressed(1_000);
+        assert_eq!(s.mark_screen(), Some(MarkScreen::Starting));
+        s.apply_annotations(Msg::Recording(Ok(())));
+        (dir, s)
+    }
+
+    fn answer(s: &mut State, result: Result<AnnotationStatus, HexError>) {
+        let reply = CaptureReply {
+            generation: s.annotations.capture.generation,
+            stop: false,
+            result,
+        };
+        s.apply_capture_reply(reply, Instant::now());
+    }
+
+    fn shows(s: &State, time: &str) -> bool {
+        s.mark_screen() == Some(MarkScreen::Recording(time.into()))
+    }
+
+    #[test]
+    fn a_start_then_a_stop_on_hex_saves_and_returns_to_the_button() {
+        let (_dir, mut s) = started();
+        s.send_capture_request();
+        assert_eq!(s.mark_screen(), Some(MarkScreen::Starting));
+        assert!(!s.can_start_annotation());
+        answer(&mut s, Ok(recording("1005-a", 42_900)));
+        assert!(shows(&s, "0:42"));
+        assert!(!s.can_start_annotation());
+        s.hex.status = None;
+        assert!(shows(&s, "0:42"));
+        s.hex.status = Some(Ok(crate::ui::ask_switch_tests::hex_engine_recording()));
+
+        answer(&mut s, Ok(idle(&["1005-a"], None)));
+        assert_eq!(s.mark_screen(), Some(MarkScreen::Finishing));
+        let done = Some(("1005-a", AnnotationStage::Done));
+        answer(&mut s, Ok(idle(&[], done)));
+        assert_eq!(s.mark_screen(), Some(MarkScreen::Start));
+        assert!(s.notice.is_none());
+    }
+
+    #[test]
+    fn requests_go_one_at_a_time_and_only_while_hex_is_busy() {
+        let (_dir, mut s) = ready();
+        let now = Instant::now();
+        assert_eq!(s.capture_request_due(now), None);
+        s.check_annotation_recording();
+        s.check_annotation_recording();
+        assert_eq!(s.annotation_capture_requests(), [false]);
+        answer(&mut s, Ok(idle(&[], None)));
+        assert_eq!(s.capture_request_due(Instant::now()), None);
+
+        s.check_annotation_recording();
+        answer(&mut s, Ok(recording("5-hex", 1_000)));
+        assert!(shows(&s, "0:01"));
+        let sent = s.annotations.capture.sent_at.unwrap();
+        assert_eq!(s.capture_request_due(sent), Some(CAPTURE_POLL));
+        assert_eq!(
+            s.capture_request_due(sent + CAPTURE_POLL),
+            Some(Duration::ZERO)
+        );
+        let shown = crate::ui::hex::TEST_WINDOW_SHOWN.replace(Some(false));
+        assert_eq!(s.capture_request_due(sent + CAPTURE_POLL), None);
+        crate::ui::hex::TEST_WINDOW_SHOWN.set(shown);
+
+        s.send_capture_request();
+        s.stop_annotation();
+        assert_eq!(s.annotation_capture_requests(), [false, false, false]);
+        answer(&mut s, Ok(recording("5-hex", 2_000)));
+        assert_eq!(s.capture_request_due(Instant::now()), Some(Duration::ZERO));
+        s.send_capture_request();
+        assert_eq!(s.annotation_capture_requests().last(), Some(&true));
+        answer(&mut s, Ok(idle(&[], None)));
+        assert_eq!(s.capture_request_due(Instant::now()), None);
+    }
+
+    #[test]
+    fn a_failed_save_says_so_and_an_older_outcome_does_not() {
+        let (_dir, mut s) = started();
+        answer(&mut s, Ok(recording("1005-a", 1_000)));
+        let mut older = idle(&["1005-a"], Some(("900-old", AnnotationStage::Failed)));
+        answer(&mut s, Ok(older.clone()));
+        assert_eq!(s.mark_screen(), Some(MarkScreen::Finishing));
+        assert!(s.notice.is_none());
+        older.finishing.clear();
+        answer(&mut s, Ok(older));
+        assert_eq!(s.mark_screen(), Some(MarkScreen::Start));
+        assert!(s.notice.is_none());
+
+        let (_dir, mut s) = started();
+        answer(&mut s, Ok(recording("1005-a", 1_000)));
+        let failed = Some(("1005-a", AnnotationStage::Failed));
+        answer(&mut s, Ok(idle(&[], failed)));
+        assert_eq!(s.mark_screen(), Some(MarkScreen::Start));
+        assert_eq!(s.notice.as_deref(), Some(SAVE_FAILED));
+    }
+
+    #[test]
+    fn one_failed_reply_keeps_the_time_and_three_drop_it_silently() {
+        let (_dir, mut s) = started();
+        answer(&mut s, Ok(recording("1005-a", 7_000)));
+        answer(&mut s, Err(HexError::Timeout));
+        assert!(shows(&s, "0:07"));
+        answer(&mut s, Ok(recording("1005-a", 9_000)));
+        answer(&mut s, Err(HexError::Timeout));
+        answer(&mut s, Err(HexError::Timeout));
+        assert!(shows(&s, "0:09"));
+        answer(&mut s, Err(HexError::Timeout));
+        assert_eq!(s.mark_screen(), Some(MarkScreen::Start));
+        assert_eq!(s.capture_request_due(Instant::now()), None);
+        assert!(s.notice.is_none());
+    }
+
+    #[test]
+    fn a_hex_without_the_command_leaves_the_plain_button() {
+        let (_dir, mut s) = started();
+        s.send_capture_request();
+        let unknown = HexError::unsupported(CompatibilityReason::ServerUnknownCommand);
+        answer(&mut s, Err(unknown));
+        assert_eq!(s.mark_screen(), Some(MarkScreen::Start));
+        assert_eq!(s.capture_request_due(Instant::now()), None);
+        assert!(s.notice.is_none());
+    }
+
+    #[test]
+    fn a_refused_stop_is_reported_and_stop_stays() {
+        let (_dir, mut s) = started();
+        answer(&mut s, Ok(recording("1005-a", 7_000)));
+        let reply = CaptureReply {
+            generation: s.annotations.capture.generation,
+            stop: true,
+            result: Err(HexError::Timeout),
+        };
+        s.apply_capture_reply(reply, Instant::now());
+        assert!(shows(&s, "0:07"));
+        assert_eq!(s.notice.as_deref(), Some(STOP_FAILED));
+    }
+
+    #[test]
+    fn a_reply_from_before_the_newest_press_is_dropped() {
+        let (_dir, mut s) = ready();
+        s.check_annotation_recording();
+        let late = CaptureReply {
+            generation: s.annotations.capture.generation,
+            stop: false,
+            result: Ok(recording("5-old", 60_000)),
+        };
+        s.annotations.capture.pressed(1_000);
+        s.apply_annotations(Msg::Recording(Ok(())));
+        s.apply_capture_reply(late, Instant::now());
+        assert_eq!(s.mark_screen(), Some(MarkScreen::Start));
+        assert_eq!(s.capture_request_due(Instant::now()), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn saving_is_followed_for_ten_minutes_and_not_picked_up_again() {
+        let (_dir, mut s) = started();
+        answer(&mut s, Ok(recording("1005-a", 1_000)));
+        answer(&mut s, Ok(idle(&["1005-a"], None)));
+        let late = CaptureReply {
+            generation: s.annotations.capture.generation,
+            stop: false,
+            result: Ok(idle(&["1005-a"], None)),
+        };
+        s.apply_capture_reply(late, Instant::now() + FINISHING_LIMIT);
+        assert_eq!(s.mark_screen(), Some(MarkScreen::Start));
+        answer(&mut s, Ok(idle(&["1005-a"], None)));
+        assert_eq!(s.mark_screen(), Some(MarkScreen::Start));
+    }
+
+    #[test]
+    fn only_the_cancelled_capture_clears_its_own_press() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = NotePicturesStore::new(dir.path().to_path_buf());
+        let waits = || store.load().unwrap().waiting().is_some();
+        let press = |name: Option<&str>| Press {
+            at_ms: 1_000,
+            bundle: name.map(bundle),
+        };
+        let cancelled = |name| Ok(idle(&[], Some((name, AnnotationStage::Cancelled))));
+        store.begin(NOTE, 1_000).unwrap();
+
+        let known = press(Some("1005-a"));
+        let unknown = press(None);
+        let done = Ok(idle(&[], Some(("1005-a", AnnotationStage::Done))));
+        for (result, press) in [
+            (&cancelled("900-old"), Some(&known)),
+            (&cancelled("1200-later"), Some(&known)),
+            (&cancelled("900-old"), Some(&unknown)),
+            (&cancelled("unnamed"), Some(&unknown)),
+            (&cancelled("1005-a"), None),
+            (&done, Some(&known)),
+            (&Err(HexError::Timeout), Some(&known)),
+        ] {
+            assert_eq!(clear_cancelled_press(&store, result, press), None);
+            assert!(waits());
+        }
+
+        clear_cancelled_press(&store, &cancelled("1005-a"), Some(&known));
+        assert!(!waits());
+        store.begin(NOTE, 1_000).unwrap();
+        clear_cancelled_press(&store, &cancelled("1005-a"), Some(&unknown));
+        assert!(!waits());
+        store.begin(NOTE, 2_000).unwrap();
+        clear_cancelled_press(&store, &cancelled("1005-a"), Some(&known));
+        assert!(waits(), "a newer press stays");
+    }
+
+    #[test]
+    fn a_press_while_hex_already_records_is_not_tied_to_that_capture() {
+        let (_dir, mut s) = started();
+        answer(&mut s, Ok(recording("900-old", 60_000)));
+        assert!(shows(&s, "1:00"));
+        assert_eq!(s.annotations.capture.press, None);
+    }
+
+    #[test]
+    fn a_cancelled_capture_returns_to_the_button_without_a_message() {
+        let (_dir, mut s) = started();
+        answer(&mut s, Ok(recording("1005-a", 1_000)));
+        let press = s.annotations.capture.press.clone().unwrap();
+        assert_eq!(press.bundle, Some(bundle("1005-a")));
+        let cancelled = Some(("1005-a", AnnotationStage::Cancelled));
+        answer(&mut s, Ok(idle(&[], cancelled)));
+        assert_eq!(s.mark_screen(), Some(MarkScreen::Start));
+        assert!(s.notice.is_none());
+    }
+
+    #[test]
+    fn the_time_reads_as_minutes_then_hours() {
+        assert_eq!(capture_clock(0), "0:00");
+        assert_eq!(capture_clock(42_999), "0:42");
+        assert_eq!(capture_clock(600_000), "10:00");
+        assert_eq!(capture_clock(3_661_000), "1:01:01");
+    }
 }

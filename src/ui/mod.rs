@@ -3537,6 +3537,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed |= s.hex_connection_tick(tx);
+    s.annotation_capture_tick(tx);
     changed |= s.discard_no_speech(tx);
     changed |= s.warn_silent_microphone(tx);
     if s.expire_toast() {
@@ -4067,6 +4068,7 @@ fn window_focus(s: &mut State, focused: bool, _: &mut Tx) {
         } else {
             s.discover_capture_roots();
         }
+        s.check_annotation_recording();
         s.updates_focus();
     }
     s.hex_visibility(focused || hex::window_shown());

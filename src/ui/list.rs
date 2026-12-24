@@ -3,14 +3,16 @@
 mod inspector;
 
 use super::{
-    ListGroup, ListItem, ListKind, State, ask,
+    ListGroup, ListItem, ListKind, State,
+    annotations::MarkScreen,
+    ask,
     nav::Filter,
     project, roles,
     theme::{PAGE_TITLE, Palette, display},
     widgets::{
-        highlighted, icon_button, link, menu_row, menu_surface, menu_trigger, notice_bar,
-        page_shell, pressable, quiet_button, row_button, screen_header, scroll, shell_is_wide,
-        state::empty_state,
+        ButtonDisabled, highlighted, icon_button, link, menu_row, menu_surface, menu_trigger,
+        notice_bar, page_shell, pressable, quiet_button, row_button, screen_header, scroll,
+        shell_is_wide, state::empty_state,
     },
 };
 use rune::{Align, El, Key, Side, TextEdit, TextStyle, col, el, row, text};
@@ -1102,21 +1104,66 @@ fn start_mark_screen(s: &mut State) {
     s.start_annotation();
 }
 
-/// The title bar icon button that starts screen annotation recording when available.
+fn stop_mark_screen(s: &mut State) {
+    s.more_menu = None;
+    s.stop_annotation();
+}
+
+const MARK_SCREEN: &str = "Mark the screen";
+const STOP_MARKING: &str = "Stop marking the screen";
+const SAVING_PICTURES: &str = "Saving the pictures…";
+/// Room for `0:00:00` in tabular figures, so the button keeps one width as time passes.
+const MARK_TIME_EMS: f32 = 4.6;
+
+/// The title bar control that starts, times and stops Hex's screen annotation recording.
 pub(in crate::ui) fn mark_screen_button(s: &State, key: &str, p: Palette) -> Option<El> {
-    if !s.can_start_annotation() {
-        return None;
-    }
-    Some(
-        icon_button(
-            &super::icons::ANNOTATIONS,
-            "Mark the screen",
-            key,
-            super::widgets::ButtonRole::Ghost,
-            p,
-        )
-        .on_press(start_mark_screen),
-    )
+    use crate::ui::kit::tokens::{Size, Space};
+    let ghost = super::widgets::ButtonRole::Ghost;
+    let start = || icon_button(&super::icons::ANNOTATIONS, MARK_SCREEN, key, ghost, p);
+    Some(match s.mark_screen()? {
+        MarkScreen::Start => start().on_press(start_mark_screen),
+        MarkScreen::Starting => start().button_disabled(true),
+        MarkScreen::Recording(time) => {
+            let time_w = roles::CONTROL.style().size * MARK_TIME_EMS;
+            let time = roles::CONTROL.line(time, p.ink).w(time_w).a11y_hidden();
+            icon_button(&super::icons::STOP, STOP_MARKING, key, ghost, p)
+                .w(Size::ICON_BUTTON + Space::X6 + time_w)
+                .gap(Space::X6)
+                .child(time)
+                .on_press(stop_mark_screen)
+        }
+        MarkScreen::Finishing => row()
+            .key(key)
+            .h(Size::ICON_BUTTON)
+            .px(Space::X6)
+            .items_center()
+            .role("status")
+            .label(SAVING_PICTURES)
+            .disabled(true)
+            .child(roles::CONTROL.line(SAVING_PICTURES, p.soft).a11y_hidden()),
+    })
+}
+
+fn mark_screen_row(s: &State, p: Palette) -> Option<El> {
+    let item = |label: &str, icon: &'static rune::Icon| {
+        menu_row(label, p, None, Some(icon), None).key("meetings-mark-screen")
+    };
+    let waiting = |label: &str| {
+        item(label, &super::icons::ANNOTATIONS)
+            .disabled(true)
+            .focusable(false)
+            .layer_opacity(0.5)
+    };
+    Some(match s.mark_screen()? {
+        MarkScreen::Start => {
+            item(MARK_SCREEN, &super::icons::ANNOTATIONS).on_press(start_mark_screen)
+        }
+        MarkScreen::Starting => waiting(MARK_SCREEN),
+        MarkScreen::Recording(_) => {
+            item(STOP_MARKING, &super::icons::STOP).on_press(stop_mark_screen)
+        }
+        MarkScreen::Finishing => waiting(SAVING_PICTURES),
+    })
 }
 
 fn title_more(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
@@ -1140,20 +1187,7 @@ fn title_more(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         },
     );
     if open {
-        let mut menu = col();
-        if s.can_start_annotation() {
-            menu = menu.child(
-                menu_row(
-                    "Mark the screen",
-                    p,
-                    None,
-                    Some(&super::icons::ANNOTATIONS),
-                    None,
-                )
-                .key("meetings-mark-screen")
-                .on_press(start_mark_screen),
-            );
-        }
+        let mut menu = col().children(mark_screen_row(s, p));
         // The delete gate stays, as with the old button; hidden without the capability.
         if s.delete_available() {
             menu = menu.child(title_menu_row(
@@ -2944,6 +2978,41 @@ mod tests {
         assert!(rt.find("meetings-mark-screen").is_none());
     }
 
+    fn title_row(rt: &rune::Runtime<State>) -> rune::ElementInfo {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("meetings-mark-screen"))
+            .expect("mark the screen row")
+    }
+
+    #[test]
+    fn title_more_stops_a_recording_and_shows_saving() {
+        crate::test_paths::isolate();
+        for width in [1280.0, 390.0] {
+            for dark in [false, true] {
+                let mut state = home_state(trio_meetings());
+                state.config.features.annotations = true;
+                state.annotation_capture_fixture(Some(42_000));
+                let mut rt = render_home(state, width);
+                rt.set_system_dark(dark);
+                tap(&mut rt, "meetings-title-more");
+                let stop = title_row(&rt);
+                assert_eq!(stop.label.as_deref(), Some("Stop marking the screen"));
+                assert!(!stop.disabled);
+                assert!(stop.rect[0] >= 0.0 && stop.rect[0] + stop.rect[2] <= width);
+                tap(&mut rt, "meetings-mark-screen");
+                assert!(rt.state.more_menu.is_none());
+                assert_eq!(rt.state.annotation_capture_requests(), [true]);
+
+                rt.update(|s, _| s.annotation_capture_fixture(None));
+                tap(&mut rt, "meetings-title-more");
+                let saving = title_row(&rt);
+                assert_eq!(saving.label.as_deref(), Some("Saving the pictures…"));
+                assert!(saving.disabled);
+            }
+        }
+    }
+
     #[test]
     fn title_more_mark_the_screen_annotation() {
         crate::test_paths::isolate();
@@ -2963,7 +3032,9 @@ mod tests {
         assert!(rt.state.more_menu.is_none());
         assert!(rt.state.annotation_record_busy());
         tap(&mut rt, "meetings-title-more");
-        assert!(rt.find("meetings-mark-screen").is_none());
+        let starting = title_row(&rt);
+        assert!(starting.disabled);
+        assert_eq!(starting.label.as_deref(), Some("Mark the screen"));
         let error = "Hex could not start recording.";
         rt.update(|s, _| {
             s.apply_event(crate::ui::Event::Annotations(
