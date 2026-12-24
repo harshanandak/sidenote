@@ -1172,6 +1172,7 @@ impl State {
                 }
                 if let StartOutcome::AcceptedConfirmed(id) = &outcome {
                     self.hex_bind_confirmed_start(&command, id);
+                    self.call_detection.start_confirmed(sequence, id);
                     if self.native_recording_active() {
                         self.start_native_watcher();
                     }
@@ -1888,6 +1889,29 @@ impl State {
             .start_command
             .as_ref()
             .is_some_and(|command| meeting.is_none_or(|id| command.meeting.as_deref() == Some(id)))
+    }
+
+    /// The start command under way, unless it was given up on.
+    pub(super) fn hex_start_sequence(&self) -> Option<u64> {
+        let command = self.hex.start_command.as_ref()?;
+        (!command.retired).then_some(command.sequence)
+    }
+
+    /// Whether the Hex app may itself ask to record a call. An answer that is
+    /// missing, late or unclear counts as yes, so nobody is asked twice.
+    pub(super) fn hex_may_offer_calls(&self) -> bool {
+        if self.hex_needs_install() || self.hex.stopped() {
+            return false;
+        }
+        let Some(state) = self.hex.state() else {
+            return true;
+        };
+        let setting = self.hex.setting("meetings.enabled");
+        let switch = state
+            .labs
+            .state("meetings")
+            .or_else(|| setting?.value.as_bool());
+        switch != Some(false)
     }
 
     pub(in crate::ui) fn hex_start_refused(&mut self) -> bool {

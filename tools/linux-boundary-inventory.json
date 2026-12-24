@@ -593,6 +593,8 @@
 
   "src/ui/ask_switch_tests.rs": "4dd0bc2fc685f008a8c1b7032122a594bbd27e72136a5d3c7b399869b508723a",
 
+  "src/ui/call_detection.rs": "61849ab034ee1396b64acfa3c21baeb69e3b3608b4114da107f3c380a0c7ce59",
+
   "src/ui/check.rs": "4f31bf7f246b3e764b5facb6cce14bc3db6b8f18f82dd65aa8d35aae8cf60fed",
 
   "src/ui/cloud_ask.rs": "32d6578dcff6bc56acab4ee26112c89174dca7c5f38f3ab89460a4142928f6a9",
