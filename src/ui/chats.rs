@@ -532,12 +532,8 @@ impl State {
         }
     }
 
-    /// Does nothing to a chat that is already gone.
+    /// Also closes a chat that is already gone from the store, and stops its answer.
     pub fn delete_chat(&mut self, id: &str) {
-        if matches!(chat_store(self).load_thread(id), Ok(None)) {
-            self.request_refresh();
-            return;
-        }
         if self
             .chats
             .running
@@ -546,8 +542,13 @@ impl State {
         {
             self.stop_chat_stream();
         }
-        match chat_store(self).delete_thread(id) {
-            Ok(_) => {
+        let store = chat_store(self);
+        let deleted = match store.load_thread(id) {
+            Ok(None) => Ok(()),
+            _ => store.delete_thread(id).map(drop),
+        };
+        match deleted {
+            Ok(()) => {
                 self.chats.unsaved_replies.retain(|r| r.thread_id != id);
                 self.chats.drafts.remove(id);
                 self.chats.thread_errors.remove(id);
@@ -2833,6 +2834,23 @@ mod tests {
         assert_eq!(rt.state.chats.error, None);
         assert_eq!(open_id(&rt.state), Some(first));
         assert_eq!(store.list_threads().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn confirming_an_answering_chat_that_is_already_gone_stops_and_closes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut rt, [pinned, first, second]) = chats_page(dir.path());
+        ask_to_delete(&mut rt);
+        rt.update(|s, _| s.chats.running = Some(answering(&pinned)));
+        let store = ChatStore::new(dir.path().to_path_buf());
+        store.delete_thread(&pinned).unwrap();
+        press(&mut rt, "delete-confirm");
+        let run = rt.state.chats.running.as_ref().unwrap();
+        assert!(run.thread_id == pinned && run.cancel.stopped());
+        let open = open_id(&rt.state).unwrap();
+        assert!(open == first || open == second);
+        assert!(!listed(&rt).contains(&pinned));
+        assert_eq!(rt.state.chats.error, None);
     }
 
     #[test]
