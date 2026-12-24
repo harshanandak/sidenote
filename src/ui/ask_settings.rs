@@ -192,7 +192,6 @@ impl State {
         self.ask_settings.warm_signature.clear();
         self.load_saved();
     }
-    #[cfg(test)]
     pub fn set_ask_target(&mut self, scope: core::ask_scope::AskScope) {
         match scope {
             core::ask_scope::AskScope::AllMeetings => self.set_ask_scope(true),
