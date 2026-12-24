@@ -1473,9 +1473,16 @@ pub fn window_start(
         report,
     )?;
     // Apply acquires the check lock first, so startup must release its guard.
-    apply_pending(resume_apply, |intent| {
-        apply_with_intent(intent, true, Vec::new(), publish)
-    })
+    apply_at_startup(resume_apply, publish, apply_with_intent)
+}
+
+/// Startup always applies as the window, automatically and with no extra restart arguments.
+fn apply_at_startup<P>(
+    pending: bool,
+    publish: P,
+    apply: impl FnOnce(ApplyIntent, bool, Vec<String>, P) -> Result<(), String>,
+) -> Result<(), String> {
+    apply_pending(pending, |intent| apply(intent, true, Vec::new(), publish))
 }
 
 fn apply_pending(
