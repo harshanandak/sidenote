@@ -2799,6 +2799,12 @@ mod tests {
             rune_kit::root(meeting_delete::menu_row("m", "delete-meeting", p), layer)
         }
 
+        /// Ctrl+N then only says why it can't start, so the test never records.
+        fn block_recording(s: &mut State) {
+            s.updates.applying = true;
+            s.updates.status.phase = sidenote::updates::Phase::Preparing;
+        }
+
         fn cmd(ch: char, shift: bool) -> KeyEvent {
             KeyEvent {
                 key: Key::Command(ch),
@@ -2829,6 +2835,7 @@ mod tests {
             state.config.features.projects = true;
             state.meetings = vec![meeting("m")];
             state.selected = Some("m".into());
+            block_recording(&mut state);
             let mut rt = rune::Runtime::new(state, view, (1000.0, 700.0), rune::Env::default());
             rt.on_key = Some(crate::ui::on_key);
             rt.frame(0.0);
@@ -2863,6 +2870,7 @@ mod tests {
                 press(&mut rt, "delete-meeting");
             }
             assert!(rt.state.delete_ui.asking());
+            rt.update(|s, _| block_recording(s));
             let before = snapshot(&rt.state);
             for (name, key) in cases {
                 rt.key(key());
