@@ -11,6 +11,7 @@ fn message(rt: &Runtime<Nub>) -> Option<String> {
     let elements = rt.elements();
     let mut shown = elements
         .iter()
+        .filter(|element| !element.exiting)
         .filter(|element| element.key.as_deref() == Some("meeting-nub-message"));
     let message = shown.next().and_then(|element| element.text.clone());
     assert!(shown.next().is_none(), "one message at a time");

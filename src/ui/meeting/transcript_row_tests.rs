@@ -235,7 +235,8 @@ fn drawn(state: State) -> Runtime<State> {
     rt
 }
 
-/// The transcript's rows and highlight marks, in the order they are drawn.
+/// The transcript's rows and highlight marks, in the order they are drawn. A marked row shares its
+/// key with the box around it, so the pair counts once.
 fn rows_and_marks(rt: &Runtime<State>) -> Vec<String> {
     let shown = |key: &str| {
         ["line-", "meeting-gap-", "transcript-highlight"]
@@ -249,12 +250,15 @@ fn rows_and_marks(rt: &Runtime<State>) -> Vec<String> {
     {
         assert_eq!(mark.label.as_deref(), Some("Highlighted"));
     }
-    elements
+    let mut keys: Vec<String> = elements
         .iter()
+        .filter(|e| !e.exiting)
         .filter_map(|e| e.key.as_deref())
         .filter(|key| shown(key))
         .map(str::to_owned)
-        .collect()
+        .collect();
+    keys.dedup();
+    keys
 }
 
 #[test]
