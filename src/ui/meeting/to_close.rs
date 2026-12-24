@@ -1,7 +1,7 @@
 //! Pending Memory proposals tied to a saved meeting.
 use super::*;
 use crate::ui::kit::card;
-use crate::ui::kit::tokens::{Radius, Size, Space};
+use crate::ui::kit::tokens::{Radius, Size, Space, corner, row_height};
 use crate::ui::{icons, memory};
 use rune::KeyEvent;
 use sidenote::core::memory::{
@@ -303,7 +303,7 @@ fn row_view(
     let line = row()
         .key(format!("{prefix}-row-{id}"))
         .w_full()
-        .h(Size::TO_CLOSE_ROW)
+        .h(row_height(Size::TO_CLOSE_ROW))
         .items_center()
         .gap(Space::X6)
         .child(
@@ -394,7 +394,7 @@ fn section_for(s: &State, target: &Target, panel: bool, p: Palette) -> Option<El
             .label(format!("{more} more in Memory"))
             .px(Space::X4)
             .py(Space::X2)
-            .radius(Radius::ROW)
+            .radius(corner(Radius::ROW))
             .self_start()
             .hover(p.button_hover)
             .focus_ring(Space::X2, Space::X1, p.accent)
@@ -1097,5 +1097,46 @@ mod tests {
         let pane_rect = rect_of(&rt, "meeting-pane");
         assert_eq!(row_rect[3], Size::TO_CLOSE_ROW);
         assert!(row_rect[0] + row_rect[2] <= pane_rect[0] + pane_rect[2]);
+    }
+
+    #[test]
+    fn meeting_rows_follow_corners_and_row_height() {
+        use crate::ui::kit::tokens::set_shape_prefs;
+        use sidenote::core::{DEFAULT_CORNERS, MAX_CORNERS, MIN_CORNERS, RowHeight};
+
+        let root = tempfile::tempdir().unwrap();
+        write_fixture_meeting(root.path(), "1760000000000-1", true);
+        let proposals = ["p1", "p2", "p3", "p4"]
+            .map(|id| sample_proposal(id, "1760000000000-1", id, ProposalOp::Add))
+            .to_vec();
+        let mut rt = open_meeting_rt(
+            root.path(),
+            "1760000000000-1",
+            (1280.0, 820.0),
+            true,
+            proposals,
+        );
+        for (corners, choice, radius, height) in [
+            (MIN_CORNERS, RowHeight::Compact, 0.0, 30.0),
+            (DEFAULT_CORNERS, RowHeight::Normal, Radius::ROW, 34.0),
+            (MAX_CORNERS, RowHeight::Roomy, 2.0 * Radius::ROW, 40.0),
+        ] {
+            rt.update(|s, _| {
+                s.corners = corners;
+                s.row_height = choice;
+            });
+            rt.frame(0.0);
+            rt.settle_all();
+            rt.frame(0.0);
+            let line = rect_of(&rt, "meeting-to-close-row-p1");
+            assert_eq!(line[3], height, "{choice:?}");
+            let more = rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(MORE_KEY))
+                .unwrap();
+            assert_eq!(more.radius, radius, "{choice:?}");
+        }
+        set_shape_prefs(DEFAULT_CORNERS, RowHeight::Normal);
     }
 }

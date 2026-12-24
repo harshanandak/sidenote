@@ -6,7 +6,10 @@ use super::{
     theme::Palette,
     widgets::pressable,
 };
-use crate::ui::widgets::ButtonDisabled;
+use crate::ui::{
+    kit::tokens::{corner, row_height},
+    widgets::ButtonDisabled,
+};
 use rune::{El, col, row};
 use rune_kit::Kit;
 use sidenote::core::{
@@ -968,7 +971,7 @@ fn project_rows(s: &State, area: Option<&str>, p: Palette) -> El {
     let keys = ids.clone();
     col()
         .w_full()
-        .h((projects.len() as f32 * 58.0).min(300.0))
+        .h((projects.len() as f32 * row_height(58.0)).min(300.0))
         .min_h(0.0)
         .scroll(rune::ScrollSpec {
             stick_bottom: false,
@@ -979,7 +982,7 @@ fn project_rows(s: &State, area: Option<&str>, p: Palette) -> El {
                 .growth(rune::GrowthSpec::default())
                 .virtual_rows(
                     ids.len(),
-                    58.0,
+                    row_height(58.0),
                     move |_: &State, i| {
                         keys.get(i)
                             .cloned()
@@ -999,7 +1002,7 @@ fn project_rows(s: &State, area: Option<&str>, p: Palette) -> El {
                                 .w_full()
                                 .gap(12.0)
                                 .items_center()
-                                .py(12.0)
+                                .py(row_height(24.0) / 2.0)
                                 .child(roles::NAME.line(&project.name, p.ink).grow(1.0))
                                 .child(
                                     roles::META
@@ -1008,7 +1011,7 @@ fn project_rows(s: &State, area: Option<&str>, p: Palette) -> El {
                         )
                         .key(format!("area-project-{}", project.id))
                         .hover(p.chip)
-                        .radius(6.0)
+                        .radius(corner(6.0))
                         .px(8.0)
                         .on_press(move |s: &mut State| s.set_filter(Filter::Project(name.clone())))
                     },
@@ -1035,7 +1038,7 @@ fn area_tasks(s: &State, area: &str, p: Palette) -> El {
     let keys = indices.clone();
     col()
         .w_full()
-        .h((indices.len() as f32 * 76.0).min(320.0))
+        .h((indices.len() as f32 * row_height(76.0)).min(320.0))
         .min_h(0.0)
         .scroll(rune::ScrollSpec {
             stick_bottom: false,
@@ -1046,7 +1049,7 @@ fn area_tasks(s: &State, area: &str, p: Palette) -> El {
                 .growth(rune::GrowthSpec::default())
                 .virtual_rows(
                     indices.len(),
-                    76.0,
+                    row_height(76.0),
                     move |s: &State, i| {
                         keys.get(i)
                             .and_then(|j| s.tasks.all.get(*j))
@@ -1061,7 +1064,7 @@ fn area_tasks(s: &State, area: &str, p: Palette) -> El {
                         pressable(
                             col()
                                 .w_full()
-                                .py(9.0)
+                                .py(row_height(18.0) / 2.0)
                                 .gap(2.0)
                                 .child(
                                     roles::SMALL
@@ -1104,7 +1107,7 @@ fn area_meetings(s: &State, area: &str, p: Palette) -> El {
     let keys = ids.clone();
     col()
         .w_full()
-        .h((ids.len() as f32 * 56.0).min(280.0))
+        .h((ids.len() as f32 * row_height(56.0)).min(280.0))
         .min_h(0.0)
         .scroll(rune::ScrollSpec {
             stick_bottom: false,
@@ -1115,7 +1118,7 @@ fn area_meetings(s: &State, area: &str, p: Palette) -> El {
                 .growth(rune::GrowthSpec::default())
                 .virtual_rows(
                     ids.len(),
-                    56.0,
+                    row_height(56.0),
                     move |s: &State, i| {
                         keys.get(i)
                             .and_then(|j| s.meetings.get(*j))
@@ -1129,7 +1132,7 @@ fn area_meetings(s: &State, area: &str, p: Palette) -> El {
                         };
                         let id = m.id.clone();
                         pressable(roles::SMALL.wrap(&m.title, p.ink))
-                            .py(10.0)
+                            .py(row_height(20.0) / 2.0)
                             .hover(p.chip)
                             .on_press(move |s: &mut State, tx: &mut rune::Tx| s.select(&id, tx))
                     },
@@ -1253,7 +1256,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                     pressable(
                         col()
                             .w_full()
-                            .py(12.0)
+                            .py(row_height(24.0) / 2.0)
                             .gap(3.0)
                             .child(roles::TITLE.wrap(&area.name, p.ink))
                             .child(roles::META.wrap(
@@ -2038,5 +2041,136 @@ mod to_close_tests {
                 );
             }
         }
+    }
+
+    fn area_lists(s: &State, _: &mut rune::Cx<State>) -> El {
+        crate::ui::kit::tokens::set_shape_prefs(s.corners, s.row_height);
+        let p = theme::palette(false);
+        let projects = project_rows(s, None, p);
+        let tasks = area_tasks(s, "area-a", p);
+        let meetings = area_meetings(s, "area-a", p);
+        col()
+            .w_full()
+            .child(col().w_full().key("probe-projects").child(projects))
+            .child(col().w_full().key("probe-tasks").child(tasks))
+            .child(col().w_full().key("probe-meetings").child(meetings))
+    }
+
+    /// Fills the three area lists with `count` rows each.
+    fn seed_area_lists(state: &mut State, count: usize) {
+        let fixture = core::Meeting::load(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tools/ui-fixtures/screens/meetings/1793955600000-1"),
+        )
+        .unwrap();
+        state.areas.catalog.projects.clear();
+        state.meetings.clear();
+        for n in 0..count {
+            let id = format!("proj-{n:02}");
+            state.areas.activity.projects.insert(id.clone());
+            state.areas.catalog.projects.insert(
+                id.clone(),
+                core::areas::Project {
+                    schema_version: 1,
+                    id,
+                    name: format!("Project {n:02}"),
+                    area_id: None,
+                    status: core::areas::Status::Active,
+                    converted_to: None,
+                    extra: BTreeMap::new(),
+                },
+            );
+            let mut meeting = fixture.clone();
+            meeting.id = format!("meet-{n:02}");
+            meeting.title = format!("Meeting {n:02}");
+            state.areas.activity.meetings.insert(
+                meeting.id.clone(),
+                core::areas::Target {
+                    area_id: "area-a".into(),
+                    project_id: None,
+                },
+            );
+            state.meetings.push(meeting);
+        }
+        let tasks = &mut state.tasks;
+        tasks.overrides.manual = (0..count)
+            .map(|n| core::ManualTask {
+                id: format!("task-{n:02}"),
+                task: format!("Task {n:02}"),
+                ..core::ManualTask::default()
+            })
+            .collect();
+        tasks.all = core::build_tasks(
+            &[],
+            &tasks.pipeline,
+            &tasks.projects,
+            &tasks.overrides,
+            &tasks.checked,
+        );
+        for task in &mut tasks.all {
+            task.area_id = Some("area-a".into());
+        }
+    }
+
+    #[test]
+    fn area_lists_fit_their_rows_and_reveal_the_last_one() {
+        use sidenote::core::{DEFAULT_CORNERS, RowHeight};
+
+        for (choice, count, heights) in [
+            (RowHeight::Compact, 2, [108.0, 144.0, 104.0]),
+            (RowHeight::Normal, 2, [116.0, 152.0, 112.0]),
+            (RowHeight::Roomy, 2, [128.0, 164.0, 124.0]),
+            (RowHeight::Roomy, 20, [300.0, 320.0, 280.0]),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let store = core::StateStore::new(root.path().to_owned());
+            let mut state = State::new_in(Some(store), false);
+            crate::ui::area_scene::wait(&mut state);
+            state.row_height = choice;
+            seed_area_lists(&mut state, count);
+            let last = count - 1;
+            let labels = ["Project", "Task", "Meeting"].map(|kind| format!("{kind} {last:02}"));
+            let last_task = state
+                .tasks
+                .all
+                .iter()
+                .find(|t| t.task == labels[1])
+                .map(core::areas::task_key)
+                .unwrap();
+            let mut rt = Runtime::with_text(
+                state,
+                area_lists,
+                (800.0, 1000.0),
+                Env::default(),
+                TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+            );
+            rt.settle_all();
+            rt.frame(0.0);
+            for key in [
+                format!("proj-{last:02}"),
+                last_task,
+                format!("meet-{last:02}"),
+            ] {
+                rt.update(|_, tx| tx.scroll_into_view(key));
+                rt.settle_all();
+                rt.frame(0.0);
+            }
+            let elements = rt.elements();
+            let probes = ["probe-projects", "probe-tasks", "probe-meetings"];
+            for ((key, label), height) in probes.into_iter().zip(&labels).zip(heights) {
+                let view = rt.presented(key).unwrap().0;
+                assert_eq!(view[3], height, "{key} with {count} at {choice:?}");
+                let line = elements
+                    .iter()
+                    .find(|e| e.text.as_deref() == Some(label.as_str()))
+                    .unwrap_or_else(|| panic!("missing {label}"))
+                    .rect;
+                assert!(
+                    line[1] >= view[1] - 0.5 && line[1] + line[3] <= view[1] + view[3] + 0.5,
+                    "{label} at {choice:?}: {line:?} in {view:?}"
+                );
+            }
+        }
+        crate::ui::kit::tokens::set_shape_prefs(DEFAULT_CORNERS, RowHeight::Normal);
     }
 }

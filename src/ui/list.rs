@@ -433,7 +433,7 @@ fn home_row(
     p: Palette,
     layer: &mut Vec<El>,
 ) -> El {
-    use crate::ui::kit::tokens::{Radius, Size, Space};
+    use crate::ui::kit::tokens::{Radius, Size, Space, corner, row_height};
     let m = &s.meetings[item.index];
     let at = m
         .started
@@ -638,12 +638,12 @@ fn home_row(
     let hover_id = m.id.clone();
     let mut r = col()
         .w_full()
-        .min_h(Size::ROW)
+        .min_h(row_height(Size::ROW))
         .justify_center()
         .gap(Space::X6)
         .px(Space::X10)
-        .py(Space::X6)
-        .radius(Radius::ROW)
+        .py(row_height(2.0 * Space::X6) / 2.0)
+        .radius(corner(Radius::ROW))
         .on_hover_change(move |s: &mut State, inside, _| {
             if inside {
                 s.hovered_meeting = Some(hover_id.clone());
@@ -676,7 +676,7 @@ fn annotation_row(
     (narrow, stack_meta): (bool, bool),
     p: Palette,
 ) -> El {
-    use crate::ui::kit::tokens::{Radius, Size, Space};
+    use crate::ui::kit::tokens::{Radius, Size, Space, corner, row_height};
     let ListKind::Annotation {
         catalog_id,
         pictures,
@@ -736,12 +736,12 @@ fn annotation_row(
     }
     let mut r = col()
         .w_full()
-        .min_h(Size::ROW)
+        .min_h(row_height(Size::ROW))
         .justify_center()
         .gap(Space::X6)
         .px(Space::X10)
-        .py(Space::X6)
-        .radius(Radius::ROW)
+        .py(row_height(2.0 * Space::X6) / 2.0)
+        .radius(corner(Radius::ROW))
         .child(top);
     if keyboard {
         r = r.fill(p.chip);
@@ -814,7 +814,7 @@ fn week_chip(meetings: usize, minutes: u64, open: usize, p: Palette) -> El {
         .gap(Space::X6)
         .px(Space::X8)
         .py(Space::X4)
-        .radius(Space::X8)
+        .radius(corner(Space::X8))
         .fill(p.card)
         .child(roles::meta("This week \u{b7}", p))
         .child(roles::meta(plural(meetings, "meeting", "meetings"), p).key("week-meetings"))
@@ -985,7 +985,7 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                 .growth(rune::GrowthSpec::default())
                 .virtual_rows(
                     total,
-                    crate::ui::kit::tokens::Size::ROW,
+                    crate::ui::kit::tokens::row_height(crate::ui::kit::tokens::Size::ROW),
                     move |s: &State, i| {
                         flat_item(s, i).map_or_else(
                             || format!("meeting-row-missing-{i}").into(),
@@ -4311,5 +4311,114 @@ mod tests {
             settle(&mut rt);
             assert!(rt.state.more_menu.is_none());
         }
+    }
+
+    /// The drawn height and corner radius of one note row, and the height its button gives it
+    /// at the default row height.
+    fn note_row_shape(rt: &rune::Runtime<State>, id: &str) -> (f32, f32, f32) {
+        use crate::ui::kit::tokens::{Size, Space};
+        let elements = rt.elements();
+        let find = |key: String| {
+            elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key.as_str()))
+                .unwrap_or_else(|| panic!("missing {key}"))
+        };
+        let outer = find(format!("meeting-row-{id}"));
+        let more = find(format!("more-row-{id}-button"));
+        let prefix = format!("{}/", outer.path);
+        let line = elements
+            .iter()
+            .filter(|e| e.path.starts_with(&prefix))
+            .min_by_key(|e| e.path.len())
+            .unwrap();
+        let normal = (more.rect[3] + 2.0 * Space::X6).max(Size::ROW);
+        (outer.rect[3], line.radius, normal)
+    }
+
+    #[test]
+    fn note_rows_follow_corners_and_row_height() {
+        use crate::ui::kit::tokens::{Radius, set_shape_prefs};
+        use sidenote::core::{DEFAULT_CORNERS, MAX_CORNERS, MIN_CORNERS, RowHeight};
+
+        crate::test_paths::isolate();
+        for (corners, choice, radius, delta) in [
+            (MIN_CORNERS, RowHeight::Compact, 0.0, -4.0),
+            (DEFAULT_CORNERS, RowHeight::Normal, Radius::ROW, 0.0),
+            (MAX_CORNERS, RowHeight::Roomy, 2.0 * Radius::ROW, 6.0),
+        ] {
+            let mut state = home_state(solo_meeting());
+            state.corners = corners;
+            state.row_height = choice;
+            let mut rt = render_home(state, 830.0);
+            settle(&mut rt);
+            let (height, drawn, normal) = note_row_shape(&rt, "1793955600000-1");
+            assert!(
+                (height - normal - delta).abs() < 0.01,
+                "{choice:?}: {height} against {normal}"
+            );
+            assert_eq!(drawn, radius, "{choice:?}");
+        }
+        set_shape_prefs(DEFAULT_CORNERS, RowHeight::Normal);
+    }
+
+    #[test]
+    fn a_note_row_already_on_screen_takes_the_new_shape() {
+        use crate::ui::kit::tokens::{Radius, set_shape_prefs};
+        use sidenote::core::{DEFAULT_CORNERS, MAX_CORNERS, RowHeight};
+
+        crate::test_paths::isolate();
+        let id = "1793955600000-2";
+        let mut rt = render_home(home_state(trio_meetings()), 830.0);
+        settle(&mut rt);
+        let (before, radius, normal) = note_row_shape(&rt, id);
+        assert!((before - normal).abs() < 0.01, "{before} against {normal}");
+        assert_eq!(radius, Radius::ROW);
+
+        rt.update(|s, _| {
+            s.corners = MAX_CORNERS;
+            s.row_height = RowHeight::Roomy;
+        });
+        settle(&mut rt);
+        let (after, radius, _) = note_row_shape(&rt, id);
+        assert!(
+            (after - before - 6.0).abs() < 0.01,
+            "{after} after {before}"
+        );
+        assert_eq!(radius, 2.0 * Radius::ROW);
+        set_shape_prefs(DEFAULT_CORNERS, RowHeight::Normal);
+    }
+
+    #[test]
+    fn the_keyboard_note_stays_in_view_on_roomy_rows() {
+        use crate::ui::kit::tokens::set_shape_prefs;
+        use sidenote::core::{DEFAULT_CORNERS, RowHeight};
+
+        crate::test_paths::isolate();
+        let meetings = (0..60)
+            .map(|n| synthetic_meeting(&format!("1793955600000-{n}"), &format!("Note {n}")))
+            .collect();
+        let mut state = home_state(meetings);
+        state.row_height = RowHeight::Roomy;
+        let mut rt = render_home(state, 830.0);
+        settle(&mut rt);
+        for _ in 0..40 {
+            rt.update(|s, tx| s.move_cursor(1, tx));
+            settle(&mut rt);
+        }
+        assert_eq!(rt.state.cursor, 40);
+        let key = rt.state.row_at(40).unwrap().row_key(&rt.state.meetings);
+        let elements = rt.elements();
+        let rect = |key: &str| {
+            elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+                .rect
+        };
+        let (line, view) = (rect(&key), rect("list-scroll"));
+        assert!(rt.scroll_offset_f64("list-scroll").unwrap().1 > 0.0);
+        assert!(line[1] >= view[1] - 0.5 && line[1] + line[3] <= view[1] + view[3] + 0.5);
+        set_shape_prefs(DEFAULT_CORNERS, RowHeight::Normal);
     }
 }
