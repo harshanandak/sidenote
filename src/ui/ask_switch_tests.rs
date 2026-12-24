@@ -4231,7 +4231,7 @@ fn check_ask_card_model_picker(base: &str) {
             tree.nodes
                 .iter()
                 .find(|(_, node)| node.label() == Some(label))
-                .map(|(_, node)| node.toggled() == Some(true.into()))
+                .map(|(_, node)| node.toggled() == Some(rune::rune_a11y::Toggled::True))
         };
         assert_eq!(ticked("On this PC"), Some(local), "{base}");
         assert_eq!(ticked("openrouter.ai"), (!local).then_some(true), "{base}");
