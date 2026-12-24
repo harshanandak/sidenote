@@ -1056,6 +1056,52 @@ fn unified_ask_menu_keyboard_ticks_and_window_bounds() {
 }
 
 #[test]
+fn slash_filter_selects_the_first_match() {
+    let mut rt = home((900.0, 600.0));
+    focus_question(&mut rt);
+    press(&mut rt, Key::Text("/".into()));
+    press(&mut rt, Key::Down);
+    press(&mut rt, Key::Down);
+    assert!(element(&rt, "ask-slash-2").item_selected);
+    for ch in "plate".chars() {
+        press(&mut rt, Key::Text(ch.to_string()));
+    }
+    assert!(rt.find("ask-slash-1").is_none());
+    assert!(element(&rt, "ask-slash-0").item_selected);
+    assert!(!element(&rt, "ask-slash-library").item_selected);
+}
+
+#[test]
+fn slash_selection_scrolls_with_arrows_and_filter() {
+    let mut rt = home((900.0, 240.0));
+    focus_question(&mut rt);
+    press(&mut rt, Key::Text("/".into()));
+    let count = super::slash_matches(&rt.state).len();
+    let visible = |rt: &Runtime<State>, key: &str| {
+        let area = element(rt, "ask-slash-scroll-area").rect;
+        let row = element(rt, key);
+        assert!(row.item_selected);
+        assert!(row.rect[1] >= area[1] - 0.5);
+        assert!(row.rect[1] + row.rect[3] <= area[1] + area[3] + 0.5);
+    };
+    let initial = element(&rt, "ask-slash-0").rect[1];
+    for _ in 0..count {
+        press(&mut rt, Key::Down);
+    }
+    visible(&rt, "ask-slash-library");
+    assert!(element(&rt, "ask-slash-0").rect[1] < initial - 1.0);
+    for _ in 0..count {
+        press(&mut rt, Key::Up);
+    }
+    visible(&rt, "ask-slash-0");
+    for _ in 0..count {
+        press(&mut rt, Key::Down);
+    }
+    press(&mut rt, Key::Text("w".into()));
+    visible(&rt, "ask-slash-0");
+}
+
+#[test]
 fn slash_menu_first_vs_later_filter_escape_backspace_enter_and_no_match() {
     if isolated_process::run(
         "SIDENOTE_ASK_SLASH_SUBMIT_TEST",
