@@ -1878,7 +1878,7 @@ fn hex_hides_offers_unless_its_own_switch_is_known_to_be_off() {
             panic!("Hex answered");
         };
         let answer = serde_json::json!({"features": {"meetings": on}, "labs": []});
-        status.labs = Box::new(sidenote::hex_labs::Snapshot::status(&answer));
+        *status.labs = sidenote::hex_labs::Snapshot::status(&answer);
         assert_eq!(state.hex_may_offer_calls(), on);
     }
     state.hex.status = Some(Err(HexError::HexNotRunning));
