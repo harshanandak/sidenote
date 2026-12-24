@@ -55,6 +55,17 @@ pub(in crate::ui) fn apply_text_prefs_to_style(
     out
 }
 
+/// The chosen font, size and line height on a style that no role covers.
+pub(in crate::ui) fn text_style(style: TextStyle) -> TextStyle {
+    let (font, size_tenths, lh_tenths) = text_prefs();
+    apply_text_prefs_to_style(style, font, size_tenths, lh_tenths)
+}
+
+/// The chosen font and size on a label whose control has a fixed height.
+pub(in crate::ui) fn control_style(style: TextStyle) -> TextStyle {
+    text_style(style).lh(style.line_height)
+}
+
 /// A size, weight, line height and letter spacing. The colour comes from the caller's palette.
 #[derive(Clone, Copy)]
 pub struct Role {
@@ -116,8 +127,7 @@ impl Role {
     }
 
     pub fn style(self) -> TextStyle {
-        let (font, size_tenths, lh_tenths) = text_prefs();
-        apply_text_prefs_to_style(self.base_style(), font, size_tenths, lh_tenths)
+        text_style(self.base_style())
     }
 
     /// Wrapping text in this role.

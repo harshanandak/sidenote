@@ -5,7 +5,6 @@ use super::tokens::{Elevation, Radius, Size, Space};
 use crate::ui::roles;
 use crate::ui::theme::Palette;
 use rune::{Cursor, El, IntoTextStr, TextStyle, row, text};
-use sidenote::core::DEFAULT_LINE_HEIGHT_TENTHS;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SegmentedVariant {
@@ -115,14 +114,8 @@ pub fn segment_label(
     let look = look(variant);
     let weight = if selected { 600.0 } else { 400.0 };
     let ink = if selected { p.ink } else { p.soft };
-    let (font, size_tenths, _) = roles::text_prefs();
-    let style = roles::apply_text_prefs_to_style(
-        TextStyle::new(look.font_size, weight),
-        font,
-        size_tenths,
-        DEFAULT_LINE_HEIGHT_TENTHS,
-    );
-    text(label).font(style.lh(look.font_lh)).color(ink)
+    let style = roles::control_style(TextStyle::new(look.font_size, weight).lh(look.font_lh));
+    text(label).font(style).color(ink)
 }
 
 #[cfg(test)]
@@ -213,7 +206,8 @@ mod tests {
     #[test]
     fn labels_follow_the_text_size_inside_the_same_track() {
         use sidenote::core::{
-            AppFont, DEFAULT_TEXT_SIZE_TENTHS, MAX_LINE_HEIGHT_TENTHS, MAX_TEXT_SIZE_TENTHS,
+            AppFont, DEFAULT_LINE_HEIGHT_TENTHS, DEFAULT_TEXT_SIZE_TENTHS, MAX_LINE_HEIGHT_TENTHS,
+            MAX_TEXT_SIZE_TENTHS,
         };
         for view in [
             regular as fn(&Palette, &mut Cx<Palette>) -> El,

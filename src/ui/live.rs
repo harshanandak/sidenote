@@ -2887,7 +2887,7 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
 fn plain_notes(notes: &str, p: Palette) -> El {
     col().w_full().children(notes.lines().map(|line| {
         if line.trim().is_empty() {
-            el().h(roles::READ.lh)
+            el().h(roles::READ.style().line_height)
         } else {
             roles::READ.wrap(line, p.body)
         }

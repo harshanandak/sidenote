@@ -773,9 +773,11 @@ fn turn_avatar(who: &str, ink: rune::Color, p: Palette) -> El {
 }
 
 fn reading_time_style() -> rune::TextStyle {
-    rune::TextStyle::new(TURN_TIME_SIZE, 400.0)
-        .lh(roles::NAME.lh)
-        .features("'tnum' 1")
+    roles::text_style(
+        rune::TextStyle::new(TURN_TIME_SIZE, 400.0)
+            .lh(roles::NAME.lh)
+            .features("'tnum' 1"),
+    )
 }
 
 struct TurnDisplay {
