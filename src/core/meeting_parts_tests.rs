@@ -169,6 +169,49 @@ fn prepared_speaker_ids_resolve_by_part_without_changing_inputs() {
 }
 
 #[test]
+fn the_same_number_in_two_parts_names_nobody() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let hex = root.join("hex");
+    let mut paused = guard2_recording(root, &hex);
+    for (id, name) in [("100-1", "Mira Fennick"), ("200-2", "Asha Rao")] {
+        named_part(&hex, id, name, 0);
+        let path = hex.join(id).join("manifest.json");
+        let mut manifest = crate::core::speakers::manifest(&hex.join(id)).unwrap();
+        manifest["speakers"] = serde_json::json!([
+            {"id":"s1","name":"Speaker 1","from":"diarization"},
+            {"id":"s2","name":"Speaker 2","from":"diarization"},
+            {"id":"s2","name":name,"from":"user"}
+        ]);
+        store_io::write(&path, &manifest).unwrap();
+        let rows = ["s1", "s2"].map(|speaker| {
+            serde_json::json!({"source":"system","start_ms":0,"end_ms":100,
+                "text":"Synthetic words","speaker":speaker})
+            .to_string()
+        });
+        fs::write(hex.join(id).join("transcript.ndjson"), rows.join("\n")).unwrap();
+    }
+    let who = |text: &str| -> Vec<String> {
+        let lines = crate::core::parse_transcript(text);
+        lines.into_iter().map(|line| line.who).collect()
+    };
+    let joined = ["Them", "Mira Fennick", "Them", "Asha Rao"];
+    paused.pause(root).unwrap();
+    assert_eq!(who(&paused.view_text(&hex).unwrap()), joined);
+    for part in &mut paused.parts {
+        part.duration_ms = 20_500;
+    }
+    let raw = [(0, "s1"), (0, "s2"), (21, "s1"), (21, "s2")]
+        .map(|(second, id)| format!("[00:00:{second:02}] {id} (English): Words"))
+        .join("\n");
+    assert_eq!(who(&paused.prepared_text(&hex, raw)), joined);
+
+    paused.parts.truncate(1);
+    let alone = ["Speaker 1", "Mira Fennick"];
+    assert_eq!(who(&paused.view_text(&hex).unwrap()), alone);
+}
+
+#[test]
 fn unreadable_part_keeps_the_other_live_speaker_table() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

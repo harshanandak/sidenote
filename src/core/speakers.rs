@@ -63,6 +63,16 @@ impl SpeakerNames {
         }))
     }
 
+    /// One part's names inside a meeting. Two parts may give the same number to two people,
+    /// so a number label names nobody there unless it is the only part.
+    pub fn from_part(manifest: &Value, rolling: bool, only: bool) -> Self {
+        let mut names = Self::from_manifest(manifest, rolling);
+        if let Some(table) = names.0.as_mut().filter(|_| !only) {
+            table.retain(|_, name| !is_number_label(name));
+        }
+        names
+    }
+
     pub fn lookup(&self, id: &str) -> Option<&str> {
         self.0.as_ref()?.get(id).map(String::as_str)
     }
@@ -97,6 +107,19 @@ const MAX_NUMBERED: u32 = 12;
 fn numbered_name(id: &str) -> Option<String> {
     let number: u32 = id.strip_prefix('s').filter(|_| hex_id(id))?.parse().ok()?;
     (number <= MAX_NUMBERED).then(|| format!("Speaker {number}"))
+}
+
+/// Whether `name` is only a number given to a voice, such as "Speaker 1" or `Speaker_1`.
+/// It means nothing outside its own meeting, so it is never a person.
+pub(super) fn is_number_label(name: &str) -> bool {
+    let mut words = name
+        .split(|c: char| c.is_whitespace() || c == '_')
+        .filter(|word| !word.is_empty());
+    matches!(
+        (words.next(), words.next(), words.next()),
+        (Some(label), Some(number), None)
+            if label.eq_ignore_ascii_case("speaker") && number.chars().all(char::is_numeric)
+    )
 }
 
 pub(super) fn clean_name(raw: &str) -> Option<String> {
@@ -332,6 +355,38 @@ mod tests {
                 let names = SpeakerNames::from_manifest(&table("complete", &rows), false);
                 assert_eq!(names.lookup("s1"), Some("Mira"), "{from}");
             }
+        }
+    }
+
+    #[test]
+    fn number_labels_are_told_apart_from_names() {
+        for label in [
+            "Speaker 1",
+            "Speaker_1",
+            "speaker 12",
+            "SPEAKER_07",
+            "  Speaker   3 ",
+            "Speaker__4",
+            "Speaker _ 5_",
+            "Speaker 4096",
+        ] {
+            assert!(is_number_label(label), "{label:?}");
+        }
+        for name in [
+            "",
+            "Speaker",
+            "Speaker_",
+            "1",
+            "Speaker Johnson",
+            "Speaker_Johnson",
+            "Sam Speaker",
+            "Sam Speaker 1",
+            "Speaker 1 Johnson",
+            "Speaker 1a",
+            "Speaker A",
+            "Mira Fennick",
+        ] {
+            assert!(!is_number_label(name), "{name:?}");
         }
     }
 

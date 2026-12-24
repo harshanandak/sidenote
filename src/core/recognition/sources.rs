@@ -70,6 +70,10 @@ fn push_org(out: &mut Vec<ParticipantSignal>, src: &str, email: &str, ctx: &Sign
         out.push(s);
     }
 }
+/// A cleaned name that can be a person, which a number label such as "Speaker 1" cannot.
+fn person_name(raw: &str) -> Option<String> {
+    speakers::clean_name(raw).filter(|name| !speakers::is_number_label(name))
+}
 fn name_kind(name: &str, full: K) -> K {
     if name.split_whitespace().count() >= 2 {
         full
@@ -106,7 +110,7 @@ impl ParticipantSignalSource for HexManifestSignalSource {
             if raw_email.is_some_and(denylists::is_shared_or_role_mailbox) {
                 continue;
             }
-            let name = row["name"].as_str().and_then(speakers::clean_name);
+            let name = row["name"].as_str().and_then(person_name);
             if let Some(email) = raw_email {
                 let Some(norm) = denylists::canonical_email(email) else {
                     continue;
@@ -165,7 +169,7 @@ impl ParticipantSignalSource for CalendarAndImportSource {
             if email.is_some_and(denylists::is_shared_or_role_mailbox) {
                 continue;
             }
-            let clean = name.and_then(speakers::clean_name);
+            let clean = name.and_then(person_name);
             if let Some(email) = email {
                 let mut s = sig(src, D::Attendance, K::TrustedSpeakerEmail, "calendar_email");
                 s.candidate_email = denylists::canonical_email(email);
@@ -227,14 +231,14 @@ impl ParticipantSignalSource for SummaryAndTaskSource {
     }
     fn extract(&self, meeting: &Meeting, _ctx: &SignalContext<'_>) -> Vec<ParticipantSignal> {
         let (mut out, src, sum) = (Vec::new(), self.source_id(), &meeting.summary);
-        for name in sum.people.iter().filter_map(|p| speakers::clean_name(p)) {
+        for name in sum.people.iter().filter_map(|p| person_name(p)) {
             let mut s = sig(src, D::Attendance, K::SummaryParticipant, "summary_people");
             s.candidate_name = Some(name);
             out.push(s);
         }
         let todos = sum.todo.iter().filter_map(|t| t.owner.as_deref());
         let settles = sum.to_settle.iter().filter_map(|q| q.waits_on.as_deref());
-        for who in todos.chain(settles).filter_map(speakers::clean_name) {
+        for who in todos.chain(settles).filter_map(person_name) {
             let mut s = sig(src, D::Mention, K::TranscriptMention, "task_or_settle");
             s.candidate_name = Some(who);
             out.push(s);
@@ -251,12 +255,7 @@ impl ParticipantSignalSource for MarkdownRosterSource {
     }
     fn extract(&self, meeting: &Meeting, ctx: &SignalContext<'_>) -> Vec<ParticipantSignal> {
         let (mut out, src) = (Vec::new(), self.source_id());
-        for name in meeting
-            .summary
-            .people
-            .iter()
-            .filter_map(|p| speakers::clean_name(p))
-        {
+        for name in meeting.summary.people.iter().filter_map(|p| person_name(p)) {
             if !ctx.affiliations.has_roster_name(&name) {
                 continue;
             }
@@ -456,5 +455,5 @@ fn take_name_tokens(tail: &str) -> Option<String> {
             break;
         }
     }
-    speakers::clean_name(&parts.join(" "))
+    person_name(&parts.join(" "))
 }
