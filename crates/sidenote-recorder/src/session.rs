@@ -52,7 +52,7 @@ pub use recorder::{CaptureClock, NativeRecorder, TranscriberFactory};
 pub use sources::open_device_sources;
 pub use sources::{SourceFactory, SourcePair};
 use speakers::Labels;
-pub use speakers::SpeakerPass;
+pub use speakers::{SpeakerPass, SpeakerRuns};
 use state::{
     Active, FinishFailure, FinishingShared, LevelShared, PauseClock, PendingFinish, StartingGuard,
     StartingShared, State,
@@ -610,7 +610,8 @@ impl NativeRecorder {
             }
         }
         let (cleaned, suppressed) = cleaned_entries(entries, &envelope);
-        let labels = Labels::waiting(self.speaker_pass.as_ref(), &cleaned, &manifest);
+        let choose = || self.speaker_pass.as_ref().and_then(|choose| choose());
+        let labels = Labels::waiting(choose, &cleaned, &manifest);
         let coalesced = coalesce_transcript(cleaned);
         manifest.extra.insert(
             "echo_suppressed_utterances".to_owned(),
@@ -658,7 +659,8 @@ impl NativeRecorder {
             duration_ms,
             no_speech,
         });
-        let attempt = Self::attempt_finish(pending);
+        let attempt =
+            speakers::finish_later(pending, &self.speaker_runs).or_else(Self::attempt_finish);
         self.settle_finish(attempt, &shared)
     }
 
@@ -684,6 +686,7 @@ impl NativeRecorder {
                 _ => return Err(RecorderError::Busy),
             }
         };
+        self.speaker_runs.cancel();
         let restore_idle = |last_finished: Option<(RecordingId, Option<u64>)>,
                             failure: &RecorderError| {
             *lock(&self.state) = State::Idle { last_finished };
@@ -3932,8 +3935,11 @@ mod tests {
 
     /// Starts a recording of both tracks and waits until all its audio is written.
     /// Its speaker pass hears a new voice in every remote entry and keeps what it was
-    /// asked.
-    fn record_with_speaker_pass(root: &Path) -> (NativeRecorder, RecordingId, PassCalls) {
+    /// asked. It answers once `hold` is false, or gives up when cancelled.
+    fn record_with_speaker_pass(
+        root: &Path,
+        hold: &Arc<AtomicBool>,
+    ) -> (NativeRecorder, RecordingId, PassCalls) {
         let microphone = vec![0.2_f32; 32_000];
         let system = speech_audio();
         let source = |source, audio: &[f32]| -> Option<Box<dyn AudioSource>> {
@@ -3942,17 +3948,25 @@ mod tests {
         };
         let calls = PassCalls::default();
         let asked = Arc::clone(&calls);
+        let hold = Arc::clone(hold);
+        let pass: SpeakerPass = Arc::new(
+            move |wav: &Path, entries: &[TranscriptEntry], _: i64, cancelled: &AtomicBool| {
+                lock(&asked).push((wav.to_path_buf(), entries.to_vec()));
+                while hold.load(Ordering::Acquire) {
+                    if cancelled.load(Ordering::Acquire) {
+                        return Err(crate::speaker_client::NoVoices::Cancelled);
+                    }
+                    thread::sleep(Duration::from_millis(2));
+                }
+                Ok(a_voice_for_each(entries))
+            },
+        );
         let recorder = fixture_recorder(
             root,
             source(Source::Microphone, &microphone),
             source(Source::System, &system),
         )
-        .with_speaker_pass(Arc::new(
-            move |wav: &Path, entries: &[TranscriptEntry], _: i64| {
-                lock(&asked).push((wav.to_path_buf(), entries.to_vec()));
-                Ok(a_voice_for_each(entries))
-            },
-        ));
+        .with_speaker_pass(move || Some(Arc::clone(&pass)), SpeakerRuns::default());
         let id = recorder.start(&StartRequest::default()).unwrap();
         let folder = root.join(id.as_str());
         wait_until("both fixture tracks to be written", || {
@@ -3962,17 +3976,33 @@ mod tests {
         (recorder, id, calls)
     }
 
+    /// Waits for `folder` to be complete. A read that meets the write is tried again.
+    fn wait_until_complete(folder: &Path) {
+        wait_until("the recording to complete", || {
+            fs::read_to_string(folder.join("manifest.json"))
+                .is_ok_and(|saved| saved.contains(r#""status": "complete""#))
+        });
+    }
+
     #[test]
-    fn stop_saves_the_voices_the_speaker_pass_heard() {
+    fn stop_answers_before_the_speaker_pass_and_its_voices_are_saved_later() {
         let root = tempfile::tempdir().unwrap();
-        let (recorder, id, calls) = record_with_speaker_pass(root.path());
+        let hold = Arc::new(AtomicBool::new(true));
+        let (recorder, id, calls) = record_with_speaker_pass(root.path(), &hold);
         let report = recorder.stop(&id).unwrap();
         assert_eq!(recorder.stop(&id).unwrap(), report);
+        assert_eq!(recorder.status().unwrap(), RecorderStatus::Idle);
+        let folder = root.path().join(id.as_str());
+        assert_eq!(read_manifest(&folder).status, MeetingStatus::Transcribing);
+        let ordinary = fs::read_to_string(folder.join("transcript.ndjson")).unwrap();
+        assert!(!ordinary.is_empty() && !ordinary.contains("speaker"));
+        drop(recorder);
+        hold.store(false, Ordering::Release);
+        wait_until_complete(&folder);
         let calls = lock(&calls);
         let [(wav, entries)] = calls.as_slice() else {
             panic!("the pass must run once: {calls:?}");
         };
-        let folder = root.path().join(id.as_str());
         assert_eq!(
             *wav,
             std::path::absolute(folder.join("system.wav")).unwrap()
@@ -3992,9 +4022,40 @@ mod tests {
     }
 
     #[test]
+    fn a_new_recording_cancels_the_pass_and_the_first_still_completes() {
+        let root = tempfile::tempdir().unwrap();
+        let hold = Arc::new(AtomicBool::new(true));
+        let (recorder, id, calls) = record_with_speaker_pass(root.path(), &hold);
+        recorder.stop(&id).unwrap();
+        wait_until("the pass to run", || !lock(&calls).is_empty());
+        let folder = root.path().join(id.as_str());
+        assert_eq!(read_manifest(&folder).status, MeetingStatus::Transcribing);
+        assert_ne!(recorder.start(&StartRequest::default()).unwrap(), id);
+        wait_until_complete(&folder);
+        assert!(!read_manifest(&folder).extra.contains_key("speakers"));
+        let saved = fs::read_to_string(folder.join("transcript.ndjson")).unwrap();
+        assert!(!saved.is_empty() && !saved.contains("speaker"));
+    }
+
+    #[test]
+    fn without_a_chosen_pass_stop_completes_the_recording_itself() {
+        let root = tempfile::tempdir().unwrap();
+        let (recorder, id, calls) = record_with_speaker_pass(root.path(), &Arc::default());
+        let recorder = recorder.with_speaker_pass(|| None, SpeakerRuns::default());
+        recorder.stop(&id).unwrap();
+        let folder = root.path().join(id.as_str());
+        let manifest = read_manifest(&folder);
+        assert_eq!(manifest.status, MeetingStatus::Complete);
+        assert!(!manifest.extra.contains_key("speakers"));
+        let saved = fs::read_to_string(folder.join("transcript.ndjson")).unwrap();
+        assert!(!saved.is_empty() && !saved.contains("speaker"));
+        assert!(lock(&calls).is_empty());
+    }
+
+    #[test]
     fn dropping_the_recorder_while_recording_never_runs_the_speaker_pass() {
         let root = tempfile::tempdir().unwrap();
-        let (recorder, id, calls) = record_with_speaker_pass(root.path());
+        let (recorder, id, calls) = record_with_speaker_pass(root.path(), &Arc::default());
         drop(recorder);
         assert!(lock(&calls).is_empty());
         let manifest = read_manifest(&root.path().join(id.as_str()));

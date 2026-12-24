@@ -1,10 +1,6 @@
 use super::{Clip, Kind};
 use crate::core::annotations::{self, Capture};
-use std::{
-    fs::File,
-    io::{self, Write},
-    path::Path,
-};
+use std::{io, path::Path};
 
 pub(super) const VIDEO: &str = "recording.mp4";
 pub(super) const BUNDLE: &str = "clip.hexannotation";
@@ -28,14 +24,12 @@ pub(super) fn validate_id(id: &str) -> io::Result<()> {
 }
 
 pub(super) fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = File::create_new(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
+    crate::core::store_io::publish(path, bytes)
 }
 
 pub(super) fn read(folder: &Path, id: &str) -> io::Result<Capture> {
     validate_id(id)?;
-    let capture = annotations::read_capture(folder)?;
+    let capture = annotations::read_capture(folder).map_err(|e| io::Error::from(e.kind()))?;
     let video = folder.join(VIDEO);
     require(
         capture.data.id == id
@@ -95,6 +89,15 @@ pub(super) fn fixture(folder: &Path) -> Clip {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn metadata_publication_never_replaces_existing_bytes() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("destination.json");
+        write_new(&path, b"first").unwrap();
+        assert!(write_new(&path, b"second").is_err());
+        assert_eq!(std::fs::read(path).unwrap(), b"first");
+    }
 
     #[test]
     fn reader_contract() {

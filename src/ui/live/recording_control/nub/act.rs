@@ -38,6 +38,30 @@ fn trouble(s: &State, meeting: &str) -> Option<String> {
         .or_else(|| parts.map(|(_, text)| text.clone()))
 }
 
+#[cfg(windows)]
+impl State {
+    pub(in crate::ui) fn shortcut_stop(&mut self, tx: &mut rune::Tx) {
+        if let Some(face) = super::running(self) {
+            if let Some(reason) = face.off {
+                self.show_toast_for(reason, std::time::Duration::from_secs(4), tx);
+                return;
+            }
+            if !face.busy
+                && !face.stopping
+                && let Some(id) = face.meeting
+            {
+                super::send(self, Act::Stop, &id);
+                return;
+            }
+        }
+        self.show_toast_for(
+            "The meeting cannot be stopped yet.",
+            std::time::Duration::from_secs(4),
+            tx,
+        );
+    }
+}
+
 impl Act {
     pub(super) fn failed(self, marking: bool) -> &'static str {
         match self {

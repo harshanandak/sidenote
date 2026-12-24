@@ -13,19 +13,20 @@ pub mod onnx_transcriber;
 
 use sidenote_recorder::asr_client::WorkerTranscriber;
 use sidenote_recorder::backend::RecorderError;
-use sidenote_recorder::protocol::{ErrorKind, ModelKind, Request, Response};
-use sidenote_recorder::session::{NativeRecorder, SourcePair};
+use sidenote_recorder::protocol::{ErrorKind, ModelKind, Request, Response, SpeakersNotRun};
+use sidenote_recorder::session::{NativeRecorder, SourcePair, SpeakerPass, SpeakerRuns};
+use sidenote_recorder::speaker_client::{NoVoices, label_entries};
 use sidenote_recorder::{Availability, StartRequest};
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::sync::{
-    Arc,
+    Arc, LazyLock,
     atomic::{AtomicBool, Ordering},
 };
 #[cfg(any(windows, test))]
-use std::sync::{LazyLock, Mutex, MutexGuard, TryLockError};
+use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::Duration;
 use std::time::Instant;
 
@@ -184,13 +185,17 @@ impl RecorderBackend for HandoffRecorder {
 /// real capture sources. Construction never spawns the worker; that happens
 /// when a recording starts, through the transcriber factory.
 pub fn native_backend_with_dir(meetings_dir: PathBuf) -> Arc<dyn RecorderBackend> {
-    let inner: Arc<dyn RecorderBackend> =
-        Arc::new(NativeRecorder::with_factories_and_availability_probe(
-            meetings_dir,
-            Box::new(worker_transcriber),
-            Box::new(open_sources),
-            native_availability,
-        ));
+    let recorder = NativeRecorder::with_factories_and_availability_probe(
+        meetings_dir,
+        Box::new(worker_transcriber),
+        Box::new(open_sources),
+        native_availability,
+    )
+    .with_speaker_pass(
+        || speaker_pass(&crate::core::state_dir(), worker_exe()),
+        SPEAKER_RUNS.clone(),
+    );
+    let inner: Arc<dyn RecorderBackend> = Arc::new(recorder);
     #[cfg(any(windows, test))]
     let backend: Arc<dyn RecorderBackend> =
         Arc::new(HandoffRecorder::new(inner, update_handoff_gate()));
@@ -199,6 +204,38 @@ pub fn native_backend_with_dir(meetings_dir: PathBuf) -> Arc<dyn RecorderBackend
     #[cfg(windows)]
     register_native_recorder(&backend);
     backend
+}
+
+/// The speaker passes of every built-in recorder this process made.
+static SPEAKER_RUNS: LazyLock<SpeakerRuns> = LazyLock::new(SpeakerRuns::default);
+
+/// Cancels any speaker pass and waits up to `limit` for its meeting to be saved with the
+/// ordinary transcript, for an app about to exit. Returns whether it was.
+pub fn cancel_speaker_passes(limit: Duration) -> bool {
+    SPEAKER_RUNS.cancel_and_wait(limit)
+}
+
+/// The speaker pass for a recording that is finishing now, when the setting is on and the
+/// voice model is installed. The pass itself hashes the model, so Stop never waits for that.
+fn speaker_pass(root: &Path, worker: Option<PathBuf>) -> Option<SpeakerPass> {
+    use crate::core::model_catalog::{ModelStore, VOICE_MODEL};
+    use sidenote_recorder::folder::TranscriptEntry;
+    let store = ModelStore::new(crate::core::config::Config::speaker_model_state(root)?);
+    let worker = worker?;
+    let model = store.installed_paths(VOICE_MODEL.id).ok()??.pop()?;
+    Some(Arc::new(
+        move |system_wav: &Path,
+              entries: &[TranscriptEntry],
+              delay_ms: i64,
+              cancelled: &AtomicBool| {
+            if !matches!(store.verify_installed(VOICE_MODEL.id), Ok(true)) {
+                return Err(NoVoices::NotRun(SpeakersNotRun::Model));
+            }
+            label_entries(&worker, &model, system_wav, entries, delay_ms, || {
+                cancelled.load(Ordering::Acquire)
+            })
+        },
+    ))
 }
 
 #[cfg(windows)]
@@ -521,8 +558,11 @@ pub fn worker_transcriber() -> Result<Box<dyn Transcriber>, RecorderError> {
             return Err(error);
         }
     };
-    match WorkerTranscriber::spawn(&exe, &model_path, kind, Vec::new()) {
-        Ok(worker) => Ok(Box::new(worker)),
+    let state_dir = crate::core::state_dir();
+    let allowed_languages = crate::core::config::Config::allowed_languages(&state_dir);
+    let vocabulary = crate::core::config::Config::vocabulary(&state_dir);
+    match WorkerTranscriber::spawn(&exe, &model_path, kind, vocabulary) {
+        Ok(worker) => Ok(Box::new(worker.with_allowed_languages(allowed_languages))),
         Err(error) => {
             let error = RecorderError::Unavailable(error.to_string());
             log_worker_startup_error(&error);
@@ -543,8 +583,11 @@ pub(crate) fn saved_audio_transcriber(
     let kind = model_kind(id);
     Box::new(move || {
         let cancelled = Arc::clone(&cancel);
-        match WorkerTranscriber::spawn_cancellable(&worker, &model, kind, Vec::new(), cancelled) {
-            Ok(worker) => Ok(Box::new(worker)),
+        let state_dir = crate::core::state_dir();
+        let allowed_languages = crate::core::config::Config::allowed_languages(&state_dir);
+        let vocabulary = crate::core::config::Config::vocabulary(&state_dir);
+        match WorkerTranscriber::spawn_cancellable(&worker, &model, kind, vocabulary, cancelled) {
+            Ok(worker) => Ok(Box::new(worker.with_allowed_languages(allowed_languages))),
             Err(error) => {
                 let error = RecorderError::Unavailable(error.to_string());
                 if !cancel.load(Ordering::Acquire) {
@@ -834,6 +877,7 @@ fn probe_worker(exe: &std::path::Path) -> Result<(Vec<String>, String), String> 
             sample_rate: sidenote_recorder::ASR_SAMPLE_RATE,
             samples: 1_600,
             language: None,
+            allowed_languages: Vec::new(),
         },
         &samples,
     )
@@ -1209,6 +1253,51 @@ mod tests {
     fn the_built_in_backend_is_built_without_starting_it() {
         let backend = native_backend_with_dir(PathBuf::from("unused-meetings"));
         assert_eq!(backend.kind(), BackendKind::Native);
+    }
+
+    #[test]
+    fn a_speaker_pass_needs_the_setting_and_an_undamaged_model() {
+        use crate::core::model_catalog::VOICE_MODEL;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let worker = || Some(root.join("no-worker"));
+        let save = |on: bool, models: &Path| {
+            let config = serde_json::json!({
+                "version": 1, "features": {}, "label_speakers": on,
+                "pipeline": {"model_state_dir": models},
+            });
+            std::fs::write(root.join("config.json"), config.to_string()).unwrap();
+        };
+        let set = |on| save(on, Path::new(""));
+        set(true);
+        assert!(speaker_pass(root, worker()).is_none());
+
+        let file = &VOICE_MODEL.files[0];
+        let dir = root.join("models").join(VOICE_MODEL.id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let model = std::fs::File::create(dir.join(file.name)).unwrap();
+        model.set_len(file.bytes).unwrap();
+        drop(model);
+        let receipt = serde_json::to_vec(&[(file.name, file.sha256, file.bytes)]).unwrap();
+        std::fs::write(dir.join("installed.json"), receipt).unwrap();
+        set(false);
+        assert!(speaker_pass(root, worker()).is_none());
+        set(true);
+        assert!(speaker_pass(root, None).is_none());
+        let pass = speaker_pass(root, worker()).unwrap();
+        assert_eq!(
+            pass(&root.join("system.wav"), &[], 0, &AtomicBool::new(false)),
+            Err(NoVoices::NotRun(SpeakersNotRun::Model))
+        );
+
+        let configured = root.join("configured");
+        save(true, &configured);
+        assert!(speaker_pass(root, worker()).is_none());
+        std::fs::create_dir(&configured).unwrap();
+        std::fs::rename(root.join("models"), configured.join("models")).unwrap();
+        assert!(speaker_pass(root, worker()).is_some());
+        set(true);
+        assert!(speaker_pass(root, worker()).is_none());
     }
 
     #[test]

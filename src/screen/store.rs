@@ -21,6 +21,18 @@ fn directory(path: &Path) -> io::Result<()> {
     )
 }
 
+fn check_private(path: &Path) -> io::Result<()> {
+    directory(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let m = path.metadata()?;
+        // SAFETY: geteuid has no preconditions.
+        require(m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o077 == 0)?;
+    }
+    Ok(())
+}
+
 fn private_dir(path: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(false);
@@ -159,15 +171,8 @@ impl Store {
         if !root.try_exists()? {
             private_dir(&root)?;
         }
-        directory(&root)?;
+        check_private(&root)?;
         local(&root)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            let m = root.metadata()?;
-            // SAFETY: geteuid has no preconditions.
-            require(m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o077 == 0)?;
-        }
         Ok(Self {
             root,
             state: state.to_owned(),
@@ -176,8 +181,12 @@ impl Store {
 
     pub(super) fn slot(&self, id: &str) -> io::Result<PathBuf> {
         validate_id(id)?;
-        directory(&self.root)?;
-        Ok(self.root.join(id))
+        check_private(&self.root)?;
+        let slot = self.root.join(id);
+        if slot.try_exists()? {
+            check_private(&slot)?;
+        }
+        Ok(slot)
     }
 
     /// Reserve once before starting the worker. Only this path may receive its MP4.
@@ -244,7 +253,7 @@ impl Store {
     }
 
     pub fn recovery(&self) -> io::Result<Vec<String>> {
-        directory(&self.root)?;
+        check_private(&self.root)?;
         let mut ids = vec![];
         for entry in fs::read_dir(&self.root)? {
             let path = entry?.path();
@@ -252,7 +261,7 @@ impl Store {
                 continue;
             };
             if validate_id(id).is_ok()
-                && file_reads::directory(&path)
+                && check_private(&path).is_ok()
                 && !file_reads::directory(&path.join("saved/attached"))
             {
                 ids.push(id.to_owned());
@@ -393,6 +402,19 @@ mod tests {
         fs::remove_dir(slot.join("pending")).unwrap();
         store.discard("sn-example").unwrap();
         assert!(!slot.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shared_slot_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::under(tmp.path(), &tmp.path().join("state"), &[]).unwrap();
+        store.stage("sn-example").unwrap();
+        let slot = store.slot("sn-example").unwrap();
+        fs::set_permissions(slot, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(store.slot("sn-example").is_err());
+        assert!(store.recovery().unwrap().is_empty());
     }
 
     #[cfg(unix)]

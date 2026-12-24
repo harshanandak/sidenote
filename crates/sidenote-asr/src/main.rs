@@ -117,6 +117,7 @@ impl Worker {
         sample_rate: u32,
         samples: &[f32],
         language: Option<String>,
+        allowed_languages: Vec<String>,
     ) -> Response {
         if sample_rate != ASR_SAMPLE_RATE {
             return error(
@@ -140,7 +141,7 @@ impl Worker {
         }
         let vad = self.vad.as_mut();
         let result = match self.asr.as_mut() {
-            Some(asr) => asr.transcribe(samples, language.as_deref(), vad),
+            Some(asr) => asr.transcribe(samples, language.as_deref(), &allowed_languages, vad),
             None => {
                 return error(Some(id), ErrorKind::NotLoaded, "no model loaded".into());
             }
@@ -242,8 +243,9 @@ impl Worker {
                 id,
                 sample_rate,
                 language,
+                allowed_languages,
                 ..
-            } => self.handle_transcribe(id, sample_rate, &audio, language),
+            } => self.handle_transcribe(id, sample_rate, &audio, language, allowed_languages),
             Request::Detect {
                 id, sample_rate, ..
             } => self.handle_detect(id, sample_rate, &audio),
@@ -464,6 +466,7 @@ mod tests {
                 sample_rate: ASR_SAMPLE_RATE,
                 samples: audio.len() as u32,
                 language: None,
+                allowed_languages: Vec::new(),
             },
             audio.clone(),
         );
@@ -502,6 +505,7 @@ mod tests {
                 sample_rate: 48_000,
                 samples: 3,
                 language: None,
+                allowed_languages: Vec::new(),
             },
             vec![0.0; 3],
         );
@@ -539,6 +543,7 @@ mod tests {
             sample_rate: ASR_SAMPLE_RATE,
             samples: 3,
             language: Some("hi".into()),
+            allowed_languages: Vec::new(),
         };
         let mut wire = Vec::new();
         write_frame(&mut wire, &request, &[0.5, -0.25, 0.0]).unwrap();

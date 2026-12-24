@@ -28,7 +28,8 @@ fn intent(note: &Destination) -> io::Result<Vec<u8>> {
 
 fn destination(saved: &Path) -> io::Result<Destination> {
     let bytes = file_reads::read_fresh(&saved.join("destination.json"), 8192)?;
-    let (kind, id): (String, String) = serde_json::from_slice(&bytes)?;
+    let (kind, id): (String, String) =
+        serde_json::from_slice(&bytes).map_err(|_| io::ErrorKind::InvalidData)?;
     let note = match kind.as_str() {
         "meeting" => Destination::Meeting(id),
         "note" => Destination::Note(id),
@@ -55,9 +56,7 @@ fn reservation(saved: &Path, create: bool) -> io::Result<PersonalNoteId> {
         }
         Err(e) if create && e.kind() == io::ErrorKind::NotFound => {
             let id = random_note_id().map_err(io::Error::other)?;
-            let temp = saved.join(format!(".{}.tmp", id.uuid()));
-            bundle::write_new(&temp, id.to_string().as_bytes())?;
-            super::store::publish(&temp, &path)?;
+            bundle::write_new(&path, id.to_string().as_bytes())?;
             flush(saved)?;
             Ok(id)
         }
@@ -142,7 +141,10 @@ impl Store {
                     {
                         Kept::Playable(clip)
                     }
-                    _ => Kept::Recovery(clip.capture_id),
+                    _ if bundle::validate_id(&clip.capture_id).is_ok() => {
+                        Kept::Recovery(clip.capture_id)
+                    }
+                    _ => Kept::Nothing,
                 };
                 Event::Fault {
                     reason:
@@ -221,6 +223,50 @@ mod tests {
         let video = store.stage("sn-example").unwrap();
         let clip = bundle::fixture(video.parent().unwrap());
         (tmp, store, clip)
+    }
+
+    #[test]
+    fn invalid_id_is_never_returned_as_recovery_data() {
+        let (_tmp, store, mut clip) = setup();
+        clip.capture_id = "../private".into();
+        assert!(matches!(
+            store.attach(Destination::NewNote, clip, 1, Kind::Window, |_| false),
+            Event::Fault {
+                kept: Kept::Nothing,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn malformed_destination_does_not_echo_private_text() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("destination.json"), br#""private""#).unwrap();
+        let error = destination(tmp.path()).unwrap_err();
+        assert!(!error.to_string().contains("private"));
+    }
+
+    #[test]
+    fn resume_refuses_area() {
+        let (_tmp, store, clip) = setup();
+        let area = Kind::Area(crate::screen::RectPx {
+            x: 0,
+            y: 0,
+            w: 2,
+            h: 2,
+        });
+        store
+            .seal(
+                &clip,
+                1,
+                area,
+                &intent(&Destination::NewNote).unwrap(),
+                |_| Ok(()),
+            )
+            .unwrap();
+        assert!(
+            matches!(store.resume("sn-example", |_| true), Err(e) if e.kind() == io::ErrorKind::Unsupported)
+        );
     }
 
     #[test]
