@@ -53,6 +53,7 @@ pub struct CompanyUi {
     pub notice: Option<String>,
     read_error: bool,
     reading: bool,
+    read_requested_seq: u64,
     org_move_due: bool,
     loaded_complete: bool,
     pub(super) org_read_error: bool,
@@ -102,6 +103,7 @@ impl CompanyUi {
             return false;
         }
         self.reading = true;
+        self.read_requested_seq = core::orgs::next_read_seq();
         self.org_move_due = true;
         true
     }
@@ -521,7 +523,10 @@ impl State {
                 self.show_company(Some(id));
                 return;
             }
-            if !self.companies.reading && !self.companies.migrating {
+            if !self.companies.reading
+                && !self.companies.migrating
+                && self.orgs.read_seq >= self.companies.read_requested_seq
+            {
                 self.companies.pending_open = None;
             }
         }
@@ -2672,6 +2677,43 @@ mod tests {
             moved_to_other.state.companies.selected.as_deref(),
             Some("beta")
         );
+    }
+
+    #[test]
+    fn older_org_result_keeps_the_requested_company_pending() {
+        let root = tempfile::tempdir().unwrap();
+        let store = core::TaskStore::new(root.path().to_path_buf());
+        let mut rt = worker_directory(root.path());
+        let options = rt.state.refresh_options();
+        let mut older = refresh::HubResult::read(root.path(), 0, options);
+        store
+            .update_org("alpha", |o| o.name = "Alpha".into())
+            .unwrap();
+
+        rt.update(|s, _| s.open_company(Some("alpha".into())));
+        refresh_catalog(&mut rt, Some(Companies::load(root.path()).unwrap()));
+        assert!(!rt.state.companies.reading);
+        rt.update(|s, _| {
+            let _pin = pin_mutation_generation();
+            older.generation = mutation_generation();
+            assert!(s.apply_hub_result(older));
+        });
+        assert!(rt.state.companies.selected.is_none());
+        assert_eq!(rt.state.companies.pending_open.as_deref(), Some("alpha"));
+
+        deliver_company_read(&mut rt, root.path());
+        assert_eq!(rt.state.companies.selected.as_deref(), Some("alpha"));
+    }
+
+    #[test]
+    fn requested_org_result_without_the_company_ends_the_pending_open() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = worker_directory(root.path());
+        rt.update(|s, _| s.open_company(Some("gone".into())));
+        assert_eq!(rt.state.companies.pending_open.as_deref(), Some("gone"));
+        deliver_company_read(&mut rt, root.path());
+        assert!(rt.state.companies.pending_open.is_none());
+        assert!(rt.state.companies.selected.is_none());
     }
 
     #[test]
