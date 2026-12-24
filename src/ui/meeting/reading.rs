@@ -5043,8 +5043,8 @@ mod tests {
         rt.update(|s, tx| s.ask_open = ask::focus_open(s, tx));
         rt.settle_all();
         rt.frame(0.0);
-        assert!(rt.state.ask_open && element(&rt, "ask-chip-row").visible[3] > 0.0);
-        assert_ask_below_transcript(&rt, "ask-chip-row");
+        assert!(rt.state.ask_open && rt.find("ask-chip-row").is_none());
+        assert_ask_below_transcript(&rt, "ask-pill");
 
         let [x, y, w, h] = element(&rt, "meeting-transcript-surface").rect;
         for key in ["transcript-toolbar", "back-to-summary"] {
@@ -5069,7 +5069,23 @@ mod tests {
         );
         section_absent(&rt, "sec-context");
         if with_thread {
-            assert_eq!(element(&rt, "ask-thread").opacity > 0.0, height == 900.0);
+            let visible = element(&rt, "ask-thread").opacity > 0.0;
+            if visible {
+                let transcript = element(&rt, "meeting-transcript-surface").rect;
+                let minimum = element(&rt, "transcript-header").rect[3]
+                    + element(&rt, "transcript-intro").rect[3]
+                    + 56.0;
+                assert!(
+                    transcript[3] >= minimum,
+                    "size={size:?}: visible thread squeezed transcript to {} (< {minimum})",
+                    transcript[3]
+                );
+            } else {
+                assert_eq!(
+                    height, 480.0,
+                    "size={size:?}: tall window must keep the expanded thread visible"
+                );
+            }
         }
         let hide = with_thread && width == 1334.0 && height == 480.0;
         press_visible(&mut rt, if hide { "segment0" } else { "back-to-summary" });

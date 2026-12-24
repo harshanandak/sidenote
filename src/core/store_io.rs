@@ -201,7 +201,34 @@ pub(crate) fn os_code(error: &io::Error) -> Option<i32> {
     error
         .raw_os_error()
         .or_else(|| error.get_ref()?.downcast_ref::<io::Error>()?.raw_os_error())
+        .or_else(|| {
+            error
+                .get_ref()?
+                .downcast_ref::<WrittenNotDurable>()?
+                .0
+                .raw_os_error()
+        })
         .or_else(|| error.get_ref()?.downcast_ref::<RelayFailure>()?.1)
+}
+
+#[derive(Debug)]
+struct WrittenNotDurable(io::Error);
+impl std::fmt::Display for WrittenNotDurable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl std::error::Error for WrittenNotDurable {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+/// The new file is in place, but the flush after the rename failed.
+pub(crate) fn written_not_durable(error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), WrittenNotDurable(error))
+}
+pub(crate) fn is_written_not_durable(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|e| e.is::<WrittenNotDurable>())
 }
 
 const LINKED_PATH_MESSAGE: &str = "Linked state paths are not supported";
@@ -444,8 +471,11 @@ fn stage_write(
 #[cfg(all(test, target_os = "linux"))]
 type BindingParentSync = Box<dyn FnOnce(&fs::File) -> io::Result<()>>;
 #[cfg(all(test, target_os = "linux"))]
+type ReplaceParentSync = Box<dyn FnOnce(&Path) -> io::Result<()>>;
+#[cfg(all(test, target_os = "linux"))]
 thread_local! {
     pub(super) static BINDING_PARENT_SYNC: Cell<Option<BindingParentSync>> = const { Cell::new(None) };
+    pub(crate) static REPLACE_PARENT_SYNC: Cell<Option<ReplaceParentSync>> = const { Cell::new(None) };
 }
 
 #[cfg(all(test, any(windows, target_os = "linux")))]
@@ -937,6 +967,44 @@ mod unix_tests {
         .err()
         .expect("parent traversal must be rejected");
         assert_eq!(super::message(&error), Some("INVALID_STATE_PATH"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn write_marks_parent_sync_failure_after_rename_with_kind_and_os_code() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        super::write(&path, &serde_json::json!({ "value": "old" })).unwrap();
+
+        super::REPLACE_PARENT_SYNC.set(Some(Box::new(|_| {
+            Err(std::io::Error::from_raw_os_error(libc::EIO))
+        })));
+        let error = super::write(&path, &serde_json::json!({ "value": "new" }))
+            .expect_err("parent sync failure must still be reported as an error");
+
+        assert!(super::REPLACE_PARENT_SYNC.take().is_none());
+        assert!(super::is_written_not_durable(&error));
+        assert_eq!(
+            error.kind(),
+            std::io::Error::from_raw_os_error(libc::EIO).kind()
+        );
+        assert_eq!(super::os_code(&error), Some(libc::EIO));
+        let saved: serde_json::Value = super::read(&path).unwrap();
+        assert_eq!(saved["value"], "new");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn write_does_not_mark_failure_before_rename() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        std::fs::create_dir(&path).unwrap();
+
+        let error = super::write(&path, &serde_json::json!({ "value": "new" }))
+            .expect_err("renaming a file over a directory must fail");
+
+        assert!(!super::is_written_not_durable(&error));
+        assert!(path.is_dir());
     }
 }
 

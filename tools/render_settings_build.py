@@ -255,7 +255,7 @@ def render(job, allow_missing_scene=False, *, flow_at=None, video=None, picture_
   if width==390:
    assert elements['ask-input']['rect'][2]>=92.0,base.name
   assert elements['meeting-source-pt-0-1']['opacity']==int(name.endswith('-time')),base.name
-  assert elements['help-hint-model-tip']['opacity']==int(name.endswith('-hint')),base.name
+  assert 'help-hint-model-tip' not in elements,base.name
   # Engine status shows before the status control opens (was only inside it before S4).
   assert 'meeting-engine-status' in elements,base.name
  if name.startswith('meeting-refine-p6-') and name.endswith('-after'):
@@ -686,7 +686,6 @@ def meeting_lift(phase, output, exe):
    for suffix,event in (
     ('status',tap('meeting-status')),
     ('time',dict(type='move',key='meeting-point-text-pt-0-1',t=.3)),
-    ('hint',dict(type='move',key='help-hint-model',t=.3)),
    ):
     render((f'meeting-lift-{phase}-{suffix}','screens-summary',1334,'dark',900,[event]))
 
