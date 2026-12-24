@@ -97,7 +97,7 @@ impl Act {
                 if let Some(live) = s.live.as_mut() {
                     live.generate_refused = None;
                 }
-                s.meeting_resume_for(Some(meeting));
+                s.live_meeting_resume(meeting);
             }
             Self::Stop => s.meeting_generate_for(meeting),
             _ => return None,

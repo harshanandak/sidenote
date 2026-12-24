@@ -190,6 +190,19 @@ fn nub_pause_and_resume_change_the_recording() {
 }
 
 #[test]
+fn nub_resumes_while_another_meetings_page_is_open_and_leaves_it_open() {
+    let mut s = recording(false);
+    s.selected = Some("other-meeting".into());
+    assert_eq!(Act::Pause.perform(&mut s, "nub-meeting"), Some(Ok(())));
+    assert_eq!(face(&s, false).unwrap().status, RecordingStatus::Paused);
+    assert_eq!(Act::Resume.perform(&mut s, "nub-meeting"), Some(Ok(())));
+    let status = face(&s, false).unwrap().status;
+    assert_eq!(status, RecordingStatus::Recording);
+    assert_eq!(s.selected.as_deref(), Some("other-meeting"));
+    assert_eq!(s.hex.error, None);
+}
+
+#[test]
 fn nub_refused_pause_and_resume_show_as_failed() {
     let why = "No built-in recording is active.";
     for (paused, act, words) in [
