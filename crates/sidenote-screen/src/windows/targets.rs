@@ -261,7 +261,7 @@ pub fn enumerate_displays() -> Result<Vec<DisplayInfo>, String> {
         let mut info: MONITORINFOEXW = unsafe { std::mem::zeroed() };
         info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
         // SAFETY: the callback supplies the monitor. The full writable EXW structure
-        // SAFETY: starts with MONITORINFO and cbSize describes the full allocation.
+        // SAFETY: starts with MONITORINFO, and cbSize describes the full allocation.
         let ok = unsafe {
             GetMonitorInfoW(monitor, std::ptr::from_mut(&mut info).cast::<MONITORINFO>())
         };
