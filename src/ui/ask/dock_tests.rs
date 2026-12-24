@@ -1056,6 +1056,37 @@ fn unified_ask_menu_keyboard_ticks_and_window_bounds() {
 }
 
 #[test]
+fn slash_enter_sends_unmatched_text() {
+    if isolated_process::run(
+        "SIDENOTE_ASK_SLASH_UNMATCHED_TEST",
+        "ui::ask::dock_tests::slash_enter_sends_unmatched_text",
+        |_| {},
+    ) {
+        return;
+    }
+    let mut rt = home((900.0, 600.0));
+    focus_question(&mut rt);
+    for ch in "/zzzz".chars() {
+        press(&mut rt, Key::Text(ch.to_string()));
+    }
+    assert!(rt.find("ask-slash-empty").is_some());
+    rt.poll = None;
+    rt.key(Key::Enter.into());
+    rt.frame(0.0);
+    assert_eq!(
+        rt.state.saved.messages.last().map(|m| m.text.as_str()),
+        Some("/zzzz")
+    );
+    assert!(rt.find("ask-slash-menu").is_none());
+    assert!(!matches!(
+        rt.state.hex.section,
+        crate::ui::hex::Section::PromptLibrary
+    ));
+    rt.state.stop_ask();
+    isolated_process::acknowledge_pass();
+}
+
+#[test]
 fn slash_pick_keeps_text_while_an_answer_is_running() {
     let mut rt = home((900.0, 600.0));
     rt.update(|s, _| {
