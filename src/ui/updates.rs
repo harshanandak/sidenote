@@ -2119,6 +2119,14 @@ pub(super) mod install_tests {
         s.hex_apply(hex::Msg::Caps(status.version.clone(), Ok(caps)));
         s.live = Some(Live::scene(LivePhase::Paused, None));
         s.hex_apply(hex::Msg::ObservedStatus(sample_status(|| Ok(status))));
+        struct NativeReady;
+        impl Drop for NativeReady {
+            fn drop(&mut self) {
+                sidenote::recorder::set_native_ready_for_tests(None);
+            }
+        }
+        sidenote::recorder::set_native_ready_for_tests(Some(true));
+        let _native_ready = NativeReady;
         assert!(hex::start_blocked(&s).is_none());
         s.live_open = true;
         s.live.as_mut().unwrap().generate_after_pause = true;
