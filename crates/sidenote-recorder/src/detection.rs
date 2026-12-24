@@ -11,6 +11,10 @@ use std::time::{Duration, Instant};
 
 use crate::call_apps::CallApp;
 
+mod end;
+
+pub use end::{CallEnd, EndChange, EndId, Sighting};
+
 /// How long an app that opens the microphone only for calls must hold it.
 const STABLE_FOR: Duration = Duration::from_secs(2);
 /// How long a browser or an app with voice notes must hold the microphone.
