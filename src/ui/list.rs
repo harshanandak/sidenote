@@ -4133,6 +4133,23 @@ mod tests {
             "note-capture:cap-pics"
         );
 
+        let root = tempfile::tempdir().unwrap();
+        let links = core::note_pictures::NotePicturesStore::new(root.path().to_path_buf());
+        links
+            .link("cap-pics", &core::note_catalog::meeting_id("m-old"))
+            .unwrap();
+        links
+            .link("cap-empty", &core::note_catalog::meeting_id("m-today"))
+            .unwrap();
+        state.set_note_pictures_for_test(links.load().unwrap());
+        state.refresh_list();
+        assert_eq!(state.row_count(), 1);
+        assert_eq!(
+            state.row_at(0).unwrap().row_key(&state.meetings),
+            "meeting-m-old"
+        );
+        state.set_note_pictures_for_test(Default::default());
+
         state.clear_notes_filters();
         state.notes_filter.person_key = Some(core::people::key("Ada Lovelace"));
         state.refresh_list();
