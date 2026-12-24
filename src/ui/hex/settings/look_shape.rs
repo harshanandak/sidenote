@@ -12,8 +12,8 @@ use crate::ui::widgets::{ButtonRole, button};
 use rune::{TextStyle, el, text};
 use sidenote::core::{
     AppFont, IconLines, MAX_CORNERS, MAX_LINE_HEIGHT_TENTHS, MAX_SIDEBAR_WIDTH,
-    MAX_TEXT_SIZE_TENTHS, MIN_CORNERS, MIN_LINE_HEIGHT_TENTHS, MIN_SIDEBAR_WIDTH,
-    MIN_TEXT_SIZE_TENTHS, MovementMode, RowHeight, TitleFont,
+    MAX_TEXT_SIZE_TENTHS, MIN_LINE_HEIGHT_TENTHS, MIN_SIDEBAR_WIDTH, MIN_TEXT_SIZE_TENTHS,
+    MovementMode, RowHeight, TitleFont,
 };
 
 const TEXT_SIZE_STEP_TENTHS: u16 = 5;
@@ -313,7 +313,7 @@ fn step_corners(s: &mut State, grow: bool) {
     look.corners = if grow {
         (look.corners + CORNERS_STEP).min(MAX_CORNERS)
     } else {
-        look.corners.saturating_sub(CORNERS_STEP).max(MIN_CORNERS)
+        look.corners.saturating_sub(CORNERS_STEP)
     };
     appearance::set_look_shape(s, look);
 }
@@ -565,7 +565,7 @@ mod tests {
     use super::*;
     use crate::ui::{page_palette, theme};
     use rune::{Cx, Env, Runtime, text::TextSystem};
-    use sidenote::core::UiPrefs;
+    use sidenote::core::{MIN_CORNERS, UiPrefs};
 
     fn test_state() -> (tempfile::TempDir, State) {
         let dir = tempfile::tempdir().unwrap();
