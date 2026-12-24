@@ -10,15 +10,12 @@ use super::{
 use crate::ui::{
     edit_worker::Job,
     icons,
-    kit::{
-        segmented::{SegmentedVariant, segment, segment_label, segmented_track},
-        tokens::{Radius, Size, Space},
-    },
+    kit::tokens::{Radius, Size},
     theme::Palette,
-    widgets::{plain_enter, state::empty_state},
+    widgets::state::empty_state,
 };
 use rune::{El, Key, KeyEvent, Tx, col, row};
-use rune_kit::{Kit, Menu, MenuItem, Placement};
+use rune_kit::{Kit, Menu, MenuItem, Placement, SegmentedControl};
 use sidenote::core::{self, BoardColumn, BoardView, MoveIntent, TaskItem};
 use std::{
     borrow::Cow,
@@ -904,42 +901,30 @@ pub fn board(
         return Some(out);
     }
     let tab = s.tasks.board_tab;
+    let labels: Vec<String> = BoardColumn::ALL
+        .iter()
+        .map(|c| format!("{} {}", c.short_label(), view.column(*c).len()))
+        .collect();
+    let names: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let mut selected = k.clone();
+    selected.c.bg_base = p.sel;
+    selected.c.border_strong = p.ink;
     let tabs_width = rune::memo::layout_with("tasks-board", |rect| rect[2]).unwrap_or(240.0);
-    let tab_segments = BoardColumn::ALL.iter().enumerate().map(|(index, &c)| {
-        let label = format!("{} {}", c.short_label(), view.column(c).len());
-        let selected = c == tab;
-        let pick = move |s: &mut State, _: &mut Tx| {
-            s.tasks.board_tab = c;
-        };
-        segment(
-            "tasks-board-tabs",
-            segment_label(label.clone(), selected, SegmentedVariant::Regular, p).a11y_hidden(),
-            None,
-            selected,
-            SegmentedVariant::Regular,
-            p,
-        )
-        .key(format!("tasks-board-tab-{}", c.index()))
-        .label(label)
-        .grow(Space::X1)
-        .justify_center()
-        .checked(selected)
-        .position_in_set(index + 1, BoardColumn::ALL.len())
-        .focus_selected(selected)
-        .focus_ring(Space::X2, Space::X1, p.accent)
-        .hover(p.button_hover)
-        .on_press(pick.clone())
-        .on_key(plain_enter(pick))
-    });
     let tabs = col()
         .key("tasks-board")
         .w_full()
         .gap(10.0)
         .child(
-            segmented_track(tab_segments, SegmentedVariant::Regular, p)
-                .key("tasks-board-tabs")
+            SegmentedControl::new(&names, Some(tab.index()))
                 .label("Board column")
-                .w(tabs_width),
+                .width(Some(tabs_width))
+                .on_pick::<State>(|s, index, _| {
+                    if let Some(c) = BoardColumn::ALL.get(index) {
+                        s.tasks.board_tab = *c;
+                    }
+                })
+                .build(&selected)
+                .key("tasks-board-tabs"),
         )
         .child(heading(&view, tab, s, p))
         .child(column_cards(s, k, &view, tab, None, p, layer));
@@ -959,43 +944,26 @@ pub fn live_line(s: &State, p: Palette) -> Option<El> {
 }
 
 /// The List / Board switch in the toolbar.
-pub fn layout_toggle(s: &State, _k: &Kit, p: Palette) -> El {
-    let options = [
-        (core::TasksLayout::List, "List", "tasks-layout-list"),
-        (core::TasksLayout::Board, "Board", "tasks-layout-board"),
-    ];
-    let segments = options
-        .iter()
-        .enumerate()
-        .map(|(index, &(target, label, key))| {
-            let selected = s.tasks.layout == target;
-            let pick = move |s: &mut State, _: &mut Tx| {
-                s.set_layout(target);
-            };
-            segment(
-                "tasks-layout",
-                segment_label(label, selected, SegmentedVariant::Regular, p).a11y_hidden(),
-                None,
-                selected,
-                SegmentedVariant::Regular,
-                p,
-            )
-            .key(key)
-            .label(label)
-            .grow(Space::X1)
-            .justify_center()
-            .checked(selected)
-            .position_in_set(index + 1, options.len())
-            .focus_selected(selected)
-            .focus_ring(Space::X2, Space::X1, p.accent)
-            .hover(p.button_hover)
-            .on_press(pick.clone())
-            .on_key(plain_enter(pick))
-        });
-    segmented_track(segments, SegmentedVariant::Regular, p)
-        .key("tasks-layout")
-        .label("Tasks layout")
-        .w(132.0)
+pub fn layout_toggle(s: &State, k: &Kit, p: Palette) -> El {
+    let mut selected = k.clone();
+    selected.c.bg_base = p.sel;
+    selected.c.border_strong = p.ink;
+    selected.c.text_muted = p.soft;
+    SegmentedControl::new(
+        &["List", "Board"],
+        Some(usize::from(s.tasks.layout == core::TasksLayout::Board)),
+    )
+    .label("Tasks layout")
+    .width(Some(132.0))
+    .on_pick::<State>(|s, index, _| {
+        s.set_layout(if index == 0 {
+            core::TasksLayout::List
+        } else {
+            core::TasksLayout::Board
+        })
+    })
+    .build(&selected)
+    .key("tasks-layout")
 }
 
 /// Which of the three filter menus is open.

@@ -1,17 +1,11 @@
 use super::{
     COLUMN, Capture, El, FrameStyle, ImageRect, Palette, State, capture_place, capture_view_place,
     col, draw_marks, drop_place_restore, el, frame_image, pressable, remember_opener, roles, row,
-    step_details, time,
+    step_details, theme, time,
 };
-use crate::ui::{
-    kit::{
-        segmented::{SegmentedVariant, segment, segment_label, segmented_track},
-        tokens::{Radius, Space, corner},
-    },
-    widgets::plain_enter,
-};
+use crate::ui::kit::tokens::{Radius, Space, corner};
 use rune::{Key, KeyEvent, Mods, SurfaceFit, Tx};
-use rune_kit::{ScrollBar, ScrollBarStyle};
+use rune_kit::{ScrollBar, ScrollBarStyle, SegmentedControl};
 use sidenote::core::UiPrefs;
 
 const STRIP: &str = "annotation-filmstrip";
@@ -39,57 +33,38 @@ pub(super) fn show_view(s: &mut State, capture_key: &str, filmstrip: bool) {
 }
 
 pub(super) fn view_switch(s: &State, capture_key: &str, p: Palette) -> El {
-    let options = [
-        (false, "Blocks", BLOCKS_TAB),
-        (true, "Filmstrip", FILMSTRIP_TAB),
-    ];
-    let segments = options
-        .iter()
-        .enumerate()
-        .map(|(index, &(filmstrip, label, key))| {
-            let capture_key = capture_key.to_owned();
-            let selected = !s.annotations.transcript && s.annotations.filmstrip == filmstrip;
-            let pick = move |s: &mut State, tx: &mut Tx| {
-                if filmstrip != s.annotations.filmstrip {
-                    show_view(s, &capture_key, filmstrip);
-                    let mut prefs = UiPrefs::load(&s.store.root);
-                    prefs.annotations_view = index;
-                    if prefs.save(&s.store.root).is_err() {
-                        s.annotations
-                            .errors
-                            .push("Could not save the annotation view.".into());
-                    }
-                }
-                s.annotations.transcript = false;
-                if filmstrip {
-                    let step = s.annotations.filmstrip_step;
-                    select_step(s, step, tx);
-                }
-            };
-            segment(
-                "annotation-view",
-                segment_label(label, selected, SegmentedVariant::Regular, p).a11y_hidden(),
-                None,
-                selected,
-                SegmentedVariant::Regular,
-                p,
-            )
-            .key(key)
-            .label(label)
-            .grow(Space::X1)
-            .justify_center()
-            .checked(selected)
-            .position_in_set(index + 1, options.len())
-            .focus_selected(selected)
-            .focus_ring(Space::X2, Space::X1, p.accent)
-            .hover(p.button_hover)
-            .on_press(pick.clone())
-            .on_key(plain_enter(pick))
-        });
-    segmented_track(segments, SegmentedVariant::Regular, p)
-        .key("annotation-view")
-        .label("Annotation view")
-        .w(148.0)
+    let capture_key = capture_key.to_owned();
+    let mut kit = theme::kit(&p);
+    kit.c.bg_base = p.sel;
+    kit.c.border_strong = p.ink;
+    SegmentedControl::new(
+        &["Blocks", "Filmstrip"],
+        (!s.annotations.transcript).then_some(usize::from(s.annotations.filmstrip)),
+    )
+    .label("Annotation view")
+    .segment_key(0, BLOCKS_TAB)
+    .segment_key(1, FILMSTRIP_TAB)
+    .width(Some(148.0))
+    .on_pick::<State>(move |s, index, tx| {
+        let filmstrip = index == 1;
+        if filmstrip != s.annotations.filmstrip {
+            show_view(s, &capture_key, filmstrip);
+            let mut prefs = UiPrefs::load(&s.store.root);
+            prefs.annotations_view = index;
+            if prefs.save(&s.store.root).is_err() {
+                s.annotations
+                    .errors
+                    .push("Could not save the annotation view.".into());
+            }
+        }
+        s.annotations.transcript = false;
+        if filmstrip {
+            let step = s.annotations.filmstrip_step;
+            select_step(s, step, tx);
+        }
+    })
+    .build(&kit)
+    .key("annotation-view")
 }
 
 pub(super) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
