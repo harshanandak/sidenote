@@ -459,7 +459,7 @@
 
   "src/core/tls12.rs": "e74799a8719a6f4ed8c5384c5af365c07e6dcfebed052a9721c49b6c9c69d6fc",
 
-  "src/core/ui_prefs.rs": "d8ba11115a17303e6d5f6db647fe14566b540f3171556143f5f5dc5a72580522",
+  "src/core/ui_prefs.rs": "e335d859b3520402bbfa50461b60e0620773a2133ee9fc7ff107e4c9825839c1",
 
   "src/core/workspace_trust.rs": "6381f180da3bd419ddc93d5fe539f8537b205850b39fd426e9ce403cfe2f4def",
 
@@ -607,7 +607,7 @@
 
   "src/ui/hex/settings.rs": "16f41fb7be857fd20718ac0ba04ffdaf08317218bcfa93411767fa1589067082",
 
-  "src/ui/hex/settings/appearance.rs": "6b11c25e7d8f7c01fac99659c48a442be9375ec18fb4977c99cc3d0aa8f177f0",
+  "src/ui/hex/settings/appearance.rs": "d1fe102e1d2bb9a37008e76e7f8b14608954729728a9aba5b995bf0f5aed1171",
 
   "src/ui/home.rs": "98c0547badaf84402aef1b5ecdf360460d4707219501ab2915c43ed5eeb9abf0",
 
@@ -662,6 +662,8 @@
   "src/ui/refresh_delivery_tests.rs": "3191269db1c9695ed3436d1f3ceb28edfccae3c2e5d178bbec0eff9c613130a2",
 
   "src/ui/relay.rs": "32d6578dcff6bc56acab4ee26112c89174dca7c5f38f3ab89460a4142928f6a9",
+
+  "src/ui/roles.rs": "81e9a44a2c8a7550dfebfd17a5d27499834dffcd6448013e2405fb622acf2ee8",
 
   "src/ui/tasks_board.rs": "21b2384913bae0950b8320461205d832f29deb8bf19bab5774673b92a72906ec",
 
