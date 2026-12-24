@@ -17,20 +17,26 @@ pub(super) struct SpeakerNames(Option<BTreeMap<String, String>>);
 
 impl SpeakerNames {
     pub fn from_manifest(manifest: &Value, rolling: bool) -> Self {
-        Self::from_rows(
-            manifest["speakers"].as_array().map(Vec::as_slice),
-            if rolling {
-                matches!(
-                    manifest["status"].as_str(),
-                    Some("recording" | "transcribing")
-                )
-            } else {
-                manifest["status"] == "complete"
-            },
-        )
+        let rows = manifest["speakers"].as_array().map(Vec::as_slice);
+        if rolling {
+            let recording = matches!(
+                manifest["status"].as_str(),
+                Some("recording" | "transcribing")
+            );
+            Self::table(rows, recording, false)
+        } else {
+            Self::from_rows(rows, manifest["status"] == "complete")
+        }
     }
 
-    pub fn from_rows(rows: Option<&[Value]>, matching_phase: bool) -> Self {
+    /// The names in a saved meeting's table, which count only once it is complete.
+    pub fn from_rows(rows: Option<&[Value]>, complete: bool) -> Self {
+        Self::table(rows, complete, complete)
+    }
+
+    /// `numbered` also accepts the speakers voice separation found. They only fill IDs
+    /// that no real name covers, wherever their rows stand in the table.
+    fn table(rows: Option<&[Value]>, matching_phase: bool, numbered: bool) -> Self {
         Self(rows.map(|rows| {
             let mut names = BTreeMap::new();
             for row in rows.iter().filter(|_| matching_phase) {
@@ -40,6 +46,15 @@ impl SpeakerNames {
                     row["from"].as_str(),
                 ) && hex_id(id)
                     && let Some(name) = clean_name(name)
+                {
+                    names.entry(id.to_owned()).or_insert(name);
+                }
+            }
+            for row in rows.iter().filter(|_| numbered) {
+                if row["from"] == "diarization"
+                    && let Some(id) = row["id"].as_str()
+                    && let Some(name) = numbered_name(id)
+                    && row["name"].as_str() == Some(name.as_str())
                 {
                     names.entry(id.to_owned()).or_insert(name);
                 }
@@ -73,6 +88,15 @@ pub(super) fn hex_id(speaker: &str) -> bool {
         .strip_prefix('s')
         .and_then(|digits| digits.parse::<NonZeroU32>().ok())
         .is_some_and(|id| format!("s{id}") == speaker)
+}
+
+/// Most speakers voice separation numbers in one meeting.
+const MAX_NUMBERED: u32 = 12;
+
+/// The only name a voice-separation row may give `id`: `s3` is "Speaker 3".
+fn numbered_name(id: &str) -> Option<String> {
+    let number: u32 = id.strip_prefix('s').filter(|_| hex_id(id))?.parse().ok()?;
+    (number <= MAX_NUMBERED).then(|| format!("Speaker {number}"))
 }
 
 pub(super) fn clean_name(raw: &str) -> Option<String> {
@@ -241,6 +265,149 @@ mod tests {
         );
         assert_eq!(names.lookup("s1"), Some("Mira Fennick"));
         assert_eq!(names.lookup("s01"), None);
+    }
+
+    fn numbered(id: &str, name: &str) -> Value {
+        json!({"id": id, "name": name, "from": "diarization"})
+    }
+
+    fn table(status: &str, rows: &[Value]) -> Value {
+        json!({"status": status, "speakers": rows})
+    }
+
+    #[test]
+    fn numbered_speakers_need_a_canonical_id_and_its_own_number() {
+        let all: Vec<_> = (0..=13)
+            .map(|n| numbered(&format!("s{n}"), &format!("Speaker {n}")))
+            .collect();
+        let names = SpeakerNames::from_manifest(&table("complete", &all), false);
+        for n in 1..=12 {
+            assert_eq!(
+                names.lookup(&format!("s{n}")),
+                Some(format!("Speaker {n}").as_str())
+            );
+        }
+        assert_eq!(names.lookup("s0"), None);
+        assert_eq!(names.lookup("s13"), None);
+
+        for (id, name) in [
+            ("s1", "Speaker 2"),
+            ("s1", "speaker 1"),
+            ("s1", "Speaker  1"),
+            ("s1", " Speaker 1"),
+            ("s1", "Speaker 01"),
+            ("s1", "Mira"),
+            ("s01", "Speaker 1"),
+            ("s01", "Speaker 01"),
+            ("s+1", "Speaker 1"),
+            ("S1", "Speaker 1"),
+            ("1", "Speaker 1"),
+        ] {
+            let names =
+                SpeakerNames::from_manifest(&table("complete", &[numbered(id, name)]), false);
+            assert_eq!(names.lookup(id), None, "{id} {name}");
+            assert_eq!(
+                names.render_saved("[00:00:01] s1 (English): Hello".into()),
+                "[00:00:01] Them (English): Hello",
+                "{id} {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_repeated_numbered_speaker_reads_once_and_never_replaces_a_name() {
+        let good = numbered("s1", "Speaker 1");
+        let wrong = numbered("s1", "Speaker 2");
+        for rows in [
+            [good.clone(), good.clone()],
+            [good.clone(), wrong.clone()],
+            [wrong, good.clone()],
+        ] {
+            let names = SpeakerNames::from_manifest(&table("complete", &rows), false);
+            assert_eq!(names.lookup("s1"), Some("Speaker 1"));
+        }
+        for from in ["call_app", "calendar", "user"] {
+            let named = json!({"id": "s1", "name": "Mira", "from": from});
+            for rows in [[good.clone(), named.clone()], [named, good.clone()]] {
+                let names = SpeakerNames::from_manifest(&table("complete", &rows), false);
+                assert_eq!(names.lookup("s1"), Some("Mira"), "{from}");
+            }
+        }
+    }
+
+    #[test]
+    fn numbered_speakers_wait_for_a_complete_meeting() {
+        let rows = [
+            numbered("s1", "Speaker 1"),
+            json!({"id": "s2", "name": "Mira", "from": "call_app"}),
+        ];
+        for status in ["recording", "transcribing", "failed", "interrupted"] {
+            for rolling in [true, false] {
+                let names = SpeakerNames::from_manifest(&table(status, &rows), rolling);
+                assert_eq!(names.lookup("s1"), None, "{status} {rolling}");
+                let live = rolling && matches!(status, "recording" | "transcribing");
+                assert_eq!(
+                    names.lookup("s2"),
+                    live.then_some("Mira"),
+                    "{status} {rolling}"
+                );
+            }
+        }
+        let complete = table("complete", &rows);
+        let rolling = SpeakerNames::from_manifest(&complete, true);
+        assert_eq!(rolling.lookup("s1"), None);
+        let saved = SpeakerNames::from_manifest(&complete, false);
+        assert_eq!(saved.lookup("s1"), Some("Speaker 1"));
+        let incomplete = SpeakerNames::from_rows(Some(&rows), false);
+        assert_eq!(incomplete.lookup("s1"), None);
+    }
+
+    #[test]
+    fn a_missing_table_leaves_ids_as_them_and_old_transcripts_unchanged() {
+        let missing = SpeakerNames::from_manifest(&json!({"status": "complete"}), false);
+        assert_eq!(
+            missing.render_saved("[00:00:01] s1 (English): Hello".into()),
+            "[00:00:01] Them (English): Hello"
+        );
+        let present = table("complete", &[numbered("s1", "Speaker 1")]);
+        let present = SpeakerNames::from_manifest(&present, false);
+        let old = "[00:00:01] You (English): Hi\n[00:00:02] Them (English): Hello\n[00:00:03] Mira_Fennick (English): Bye\n";
+        for names in [missing, present] {
+            assert_eq!(names.render_saved(old.into()), old);
+        }
+    }
+
+    #[test]
+    fn numbered_speakers_are_not_evidence_of_a_person() {
+        use crate::core::recognition::{
+            ParticipantSignalSource, SignalContext, sources::HexManifestSignalSource,
+        };
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("100-1");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("english-summary.json"), "{}").unwrap();
+        let mut row = numbered("s1", "Speaker 1");
+        row["email"] = "mira@example.com".into();
+        let manifest = table("complete", &[row]).to_string();
+        std::fs::write(folder.join("manifest.json"), manifest).unwrap();
+        std::fs::write(
+            folder.join("english-transcript.md"),
+            "[00:00:01.000] s1 (English): Hello\n",
+        )
+        .unwrap();
+        let meeting = crate::core::Meeting::load(&folder).unwrap();
+        assert_eq!(meeting.lines[0].who, "Speaker 1");
+        let graph = crate::core::graph::GraphSnapshot::default();
+        let orgs = crate::core::orgs::OrgsSnapshot::default();
+        let (affiliations, domains) = (Default::default(), BTreeMap::new());
+        let context = SignalContext {
+            graph: &graph,
+            affiliations: &affiliations,
+            org_domains: &domains,
+            orgs: &orgs,
+        };
+        let signals = HexManifestSignalSource.extract(&meeting, &context);
+        assert!(signals.is_empty(), "{signals:?}");
     }
 
     #[test]
