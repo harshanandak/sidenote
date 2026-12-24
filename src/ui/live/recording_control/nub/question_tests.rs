@@ -4,10 +4,10 @@ use super::*;
 use crate::ui::{
     call_detection::PromptState,
     call_question::{Answer, bar, follow, question, seen, unseen},
-    hex::Installation,
     isolated_process,
 };
 use rune::TrayItem;
+use sidenote::hex_install::Installation;
 use sidenote_recorder::capture::app_sessions::{AudioSessions, Flow, RunningProcess};
 use sidenote_recorder::detection::{CallScanner, EndId, OfferId};
 use std::{
