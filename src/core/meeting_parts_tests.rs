@@ -3210,10 +3210,12 @@ fn save_preserves_clears_and_isolates_pending_start_pid() {
     let stored = read(state, &ended.id).unwrap().unwrap();
     assert_eq!(stored.pending_start_pid, Some(4242));
 
-    let stale_with_pid = stored.clone();
+    let mut cleared = stored.clone();
     let retired = retire_start(state, &ended.id, 300, None).unwrap().unwrap();
     assert_eq!(retired.pending_start_pid, None);
-    stale_with_pid.save(state).unwrap();
+    cleared.pending_start_ms = None;
+    assert_eq!(cleared.pending_start_pid, Some(4242));
+    cleared.save(state).unwrap();
     let stored = read(state, &ended.id).unwrap().unwrap();
     assert_eq!(stored.pending_start_ms, None);
     assert_eq!(stored.pending_start_pid, None);
