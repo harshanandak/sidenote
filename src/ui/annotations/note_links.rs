@@ -137,11 +137,13 @@ impl State {
             .collect();
         let need_load = !a.note_links.links_loaded;
         let changed = a.note_links.last_checked.as_ref() != Some(&signature);
-        if !need_load && !changed {
-            return;
-        }
         let captures = source.to_vec();
+        let frames = self.selected_frame_files();
         self.merge_captures(captures.clone(), &[], false);
+        if self.selected_frame_files() != frames {
+            self.annotations.images.clear();
+            self.sync_meeting_step_selection();
+        }
         let do_arrive = changed
             && !read_failed
             && !captures.is_empty()
@@ -668,6 +670,27 @@ mod tests {
             Some("meeting:100-1")
         );
         assert_eq!(s.annotations.captures.len(), 1);
+    }
+
+    #[test]
+    fn refresh_updates_a_known_capture_without_checking_links_again() {
+        let (_dir, mut s) = ready_state();
+        let mut cap = capture("cap-a", 10_500);
+        s.apply_event(Event::Refreshed(refresh_result(
+            &s,
+            vec![cap.clone()],
+            false,
+        )));
+        wait_for_note_pictures(&mut s);
+        let seq = s.annotations.note_pictures_seq;
+
+        cap.data.note = Some("Added later".into());
+        s.apply_event(Event::Refreshed(refresh_result(&s, vec![cap], false)));
+        assert_eq!(
+            s.annotations.captures[0].data.note.as_deref(),
+            Some("Added later")
+        );
+        assert_eq!(s.annotations.note_pictures_seq, seq);
     }
 
     #[test]
