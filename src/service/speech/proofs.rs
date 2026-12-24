@@ -201,14 +201,31 @@ impl Service {
         )
     }
     fn stream(&self, method: &str, path: &str, body: &[u8], extra: &str) -> TcpStream {
+        self.try_stream(method, path, body, extra).unwrap()
+    }
+    /// Returns only write errors. A failed connect panics, because the kernel completes it
+    /// before the service can drop the connection.
+    fn try_stream(
+        &self,
+        method: &str,
+        path: &str,
+        body: &[u8],
+        extra: &str,
+    ) -> std::io::Result<TcpStream> {
         let mut stream = TcpStream::connect(&self.address)
             .unwrap_or_else(|error| panic!("{method} {path}: {error}: {}", self.log()));
         stream
             .set_read_timeout(Some(Duration::from_secs(3)))
             .unwrap();
-        write!(stream,"{method} {path} HTTP/1.1\r\nHost: {}\r\n{}Content-Length: {}\r\n{extra}Connection: close\r\n\r\n",self.address,self.auth.as_str(),body.len()).unwrap();
-        stream.write_all(body).unwrap();
-        stream
+        write!(
+            stream,
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\n{}Content-Length: {}\r\n{extra}Connection: close\r\n\r\n",
+            self.address,
+            self.auth.as_str(),
+            body.len()
+        )?;
+        stream.write_all(body)?;
+        Ok(stream)
     }
     fn upload(&self, request: &SessionRequest, index: u32) -> (String, String) {
         let (status, v) = self.send(
