@@ -38,7 +38,7 @@ pub(crate) fn shell(variant: ListRowVariant) -> El {
         ListRowVariant::Regular => shell.min_h(row_height(Size::ROW)).items_center(),
         ListRowVariant::Tall => shell
             .min_h(row_height(Size::ROW_TALL))
-            .py(Space::X8)
+            .py(row_height(2.0 * Space::X8) / 2.0)
             .items_start(),
     }
 }
@@ -132,5 +132,36 @@ mod tests {
         rt.frame(0.0);
         let row = rt.presented("wrapped-row").expect("wrapped row").0;
         assert!(row[3] > Size::ROW);
+    }
+
+    #[test]
+    fn a_two_line_tall_row_follows_row_height() {
+        use crate::ui::kit::tokens::set_shape_prefs;
+        use sidenote::core::{DEFAULT_CORNERS, RowHeight};
+
+        for (choice, height) in [
+            (RowHeight::Compact, 48.0),
+            (RowHeight::Normal, 52.0),
+            (RowHeight::Roomy, 58.0),
+        ] {
+            set_shape_prefs(DEFAULT_CORNERS, choice);
+            let p = theme::palette(false);
+            let view = |p: &Palette, _: &mut Cx<Palette>| {
+                col().child(
+                    list_row(
+                        [el().size(10.0, 36.0)],
+                        ListRowVariant::Tall,
+                        ListRowState::Rest,
+                        *p,
+                    )
+                    .key("two-line-row"),
+                )
+            };
+            let mut rt = Runtime::with_text(p, view, (320.0, 100.0), Env::default(), text_system());
+            rt.frame(0.0);
+            let row = rt.presented("two-line-row").expect("row").0;
+            assert_eq!(row[3], height, "{choice:?}");
+        }
+        set_shape_prefs(DEFAULT_CORNERS, RowHeight::Normal);
     }
 }
