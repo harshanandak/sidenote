@@ -12,8 +12,10 @@ use std::time::{Duration, Instant};
 use crate::call_apps::CallApp;
 
 mod end;
+mod worker;
 
 pub use end::{CallEnd, EndChange, EndId, Sighting};
+pub use worker::{Accepted, CallScanner, Prompts};
 
 /// How long an app that opens the microphone only for calls must hold it.
 const STABLE_FOR: Duration = Duration::from_secs(2);
@@ -255,6 +257,15 @@ impl CallDetector {
         self.apps.clear();
         self.last_scan = None;
         withdrawn
+    }
+
+    /// Whether an app is waiting to be offered or an offer is open, so that
+    /// scans must come often. Nothing waits during a recording.
+    pub fn is_timing(&self) -> bool {
+        let mut tracked = self.apps.values();
+        !self.recording
+            && tracked
+                .any(|tracked| matches!(tracked.state, State::Waiting(_) | State::Offered { .. }))
     }
 
     /// The one app that may be offered now, if there is exactly one.
