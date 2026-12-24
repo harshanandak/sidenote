@@ -774,6 +774,7 @@ mod tests {
             ),
         );
         rt.update(|s, _| {
+            let _pin = super::super::pin_mutation_generation();
             let applied = s.apply_hub_result(super::super::refresh::HubResult {
                 generation: super::super::mutation_generation(),
                 read_seq: sidenote::core::orgs::next_read_seq(),
@@ -846,6 +847,7 @@ mod tests {
                 ),
             );
         }
+        let _pin = super::super::pin_mutation_generation();
         let applied = state.apply_hub_result(super::super::refresh::HubResult {
             generation: super::super::mutation_generation(),
             read_seq: sidenote::core::orgs::next_read_seq(),

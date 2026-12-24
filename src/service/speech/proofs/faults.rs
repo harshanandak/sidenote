@@ -309,7 +309,18 @@ fn http_stream_disconnect_releases_slots_and_revocation_ends_replay() {
     }
     drop(streams);
     wait(|| {
-        let mut stream = service.stream("GET", "/v1/host", &[], "");
+        let mut stream = match service.try_stream("GET", "/v1/host", &[], "") {
+            Ok(stream) => stream,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe
+                ) =>
+            {
+                return false;
+            }
+            Err(error) => panic!("GET /v1/host: {error}: {}", service.log()),
+        };
         let mut reply = String::new();
         stream.read_to_string(&mut reply).is_ok() && reply.starts_with("HTTP/1.1 200")
     });
