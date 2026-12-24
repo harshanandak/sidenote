@@ -32,6 +32,7 @@ const MAX_SHOWN: usize = 50;
 const LIST_ROWS: f32 = 7.0;
 const TOAST_FOR: Duration = Duration::from_secs(8);
 const STORE_ERROR: &str = "Could not move this picture. Its current link was kept.";
+const UNDO_ERROR: &str = "Could not undo. The picture was left as it is.";
 const TARGET_GONE: &str = "That note is no longer available.";
 const INVALID_CAPTURE: &str = "This picture cannot be linked to a note yet.";
 
@@ -71,7 +72,7 @@ pub(in crate::ui) struct Ui {
     pub(super) picker: Option<Picker>,
     opened: u64,
     pub(in crate::ui) undo: Option<Undo>,
-    pending_toast: Option<(String, Undo)>,
+    pending_toast: Option<(String, Option<Undo>)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,6 +83,7 @@ pub enum Reply {
         message: String,
     },
     Failed(String),
+    UndoFailed(Undo),
 }
 
 fn format_date(at_ms: Option<i64>) -> String {
@@ -312,7 +314,7 @@ impl State {
         }
         if let Some((message, undo)) = self.annotations.move_note.pending_toast.take() {
             self.show_toast_for(message, TOAST_FOR, tx);
-            self.annotations.move_note.undo = Some(undo);
+            self.annotations.move_note.undo = undo;
             changed = true;
         }
         changed
@@ -329,8 +331,8 @@ impl State {
         let wake = self.waker.clone();
         std::thread::spawn(move || {
             let store = NotePicturesStore::new(root);
-            let result = match undo.previous {
-                Some(note_id) => store.link(&undo.capture_id, &note_id).map(|_| ()),
+            let result = match &undo.previous {
+                Some(note_id) => store.link(&undo.capture_id, note_id).map(|_| ()),
                 None => store.unlink(&undo.capture_id).map(|_| ()),
             };
             match result {
@@ -340,7 +342,7 @@ impl State {
                         sender.send(Event::Annotations(Msg::NotePictures { seq, result: fresh }));
                 }
                 Err(_) => {
-                    let failed = Reply::Failed(STORE_ERROR.into());
+                    let failed = Reply::UndoFailed(undo);
                     let _ = sender.send(Event::Annotations(Msg::MoveNote(None, failed)));
                 }
             }
@@ -416,10 +418,10 @@ impl State {
                 }
                 self.annotations.move_note.pending_toast = Some((
                     message,
-                    Undo {
+                    Some(Undo {
                         capture_id,
                         previous,
-                    },
+                    }),
                 ));
             }
             Reply::Failed(message) => {
@@ -427,8 +429,11 @@ impl State {
                     picker.busy = false;
                     picker.error = Some(message);
                 } else {
-                    self.annotations.status = message;
+                    self.annotations.move_note.pending_toast = Some((message, None));
                 }
+            }
+            Reply::UndoFailed(undo) => {
+                self.annotations.move_note.pending_toast = Some((UNDO_ERROR.into(), Some(undo)));
             }
         }
     }
@@ -906,6 +911,29 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_undo_shows_a_toast_and_can_be_retried() {
+        let (dir, mut s) = test_state();
+        let store = NotePicturesStore::new(dir.path().to_path_buf());
+        store.link("cap-8", "meeting:b").unwrap();
+        s.annotations.move_note.undo = Some(Undo {
+            capture_id: "cap-8".to_owned(),
+            previous: Some("not a note".to_owned()),
+        });
+        s.undo_move_note();
+        drain(&mut s);
+        let mut rt = runtime(s, 1280.0, false);
+        rt.update(|s, tx| {
+            assert!(s.move_note_tick(tx));
+        });
+        assert_eq!(rt.state.toast.as_ref().unwrap().0, UNDO_ERROR);
+        assert!(rt.state.annotations.move_note.undo.is_some());
+        assert_eq!(
+            store.note_of("cap-8").unwrap().as_deref(),
+            Some("meeting:b")
+        );
+    }
+
+    #[test]
     fn a_late_reply_leaves_a_newer_picker_alone() {
         let (dir, mut s) = test_state();
         s.meetings = vec![meeting(dir.path(), "b", "Beta", false)];
@@ -916,11 +944,11 @@ mod tests {
         s.annotations.move_note.picker.as_mut().unwrap().busy = true;
 
         s.apply_move_note_reply(Some(old), Reply::Failed(TARGET_GONE.into()));
-        s.apply_move_note_reply(None, Reply::Failed(STORE_ERROR.into()));
         let picker = s.annotations.move_note.picker.as_ref().unwrap();
         assert!(picker.busy);
         assert!(picker.error.is_none());
-        assert_eq!(s.annotations.status, STORE_ERROR);
+        let toast = s.annotations.move_note.pending_toast.take();
+        assert_eq!(toast, Some((TARGET_GONE.to_owned(), None)));
 
         let done = Reply::Done {
             capture_id: "cap-old".to_owned(),
