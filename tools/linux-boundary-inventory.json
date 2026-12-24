@@ -515,7 +515,7 @@
 
   "src/platform/desktop_lock.rs": "5a31d2bef20498745dc008cb9df92b50c14f10583c32101f4d2d068967d05e6a",
 
-  "src/platform/unix.rs": "94d9308ee89e2c534b406acd62178c5f3669f5d124eacd94a93d50577213d45c",
+  "src/platform/unix.rs": "a728104e90b549bee8053ac006986bc39e233477a0a1d8b7194af82c38211fd3",
 
   "src/platform/user_runner.rs": "4b8c58b928f7731f10f4540f22f8356ccf3b220703978276b6bb5a9bc1b850b4",
 
