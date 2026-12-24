@@ -1,0 +1,12 @@
+[package]
+name = "sidenote-speakers"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later AND MIT"
+description = "Speaker voice features and embeddings for Sidenote's native meeting recorder"
+publish = false
+
+[dependencies]
+rustfft = "6.4.1"
+tract-onnx = { version = "=0.23.11", default-features = false }
+zeroize = "1.9.0"

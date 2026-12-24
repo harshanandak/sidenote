@@ -497,14 +497,19 @@ fn enqueue_with(root: &Path, meetings: &Path, id: &str, automatic: bool) -> Resu
         Ok(input) => input,
         Err(_) => return Ok(()),
     };
-    if super::super::recording_guard::eligibility_captured(
+    let eligibility = match super::super::recording_guard::eligibility_captured(
         root,
         id,
         &input.manifest,
         &input.transcript,
         None,
-    )? != super::super::recording_guard::Eligibility::Eligible
-    {
+    ) {
+        Err(_) if automatic && super::super::recording_guard::receipt_damaged(root, id) => {
+            return Ok(());
+        }
+        eligibility => eligibility?,
+    };
+    if eligibility != super::super::recording_guard::Eligibility::Eligible {
         return Ok(());
     }
     let _update_activity = crate::updates::activity(crate::updates::ActivityKind::RoutingEnqueue)?;
@@ -1278,6 +1283,7 @@ fn run_pending_in(
                 Ok(Some(captured)) => captured.job,
                 Ok(None) => continue,
                 Err(_) => {
+                    super::super::recording_guard::receipt_damaged(&root, &pending.id);
                     record_setup_failure(
                         &root.join("local/router-work").join(&pending.id),
                         pending.generation,
@@ -2188,6 +2194,92 @@ mod recording_guard_tests {
         let before = fs::read(&path).unwrap();
         enqueue_in(&root, &meetings, id).unwrap();
         assert_eq!(fs::read(path).unwrap(), before);
+    }
+}
+
+#[cfg(test)]
+mod damaged_guard_tests {
+    use super::*;
+    const IDS: [&str; 3] = ["100-1", "200-1", "300-1"];
+
+    fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("state");
+        let meetings = temp.path().join("meetings");
+        let mut config = super::super::super::Config::default();
+        config.features.indic_engine = true;
+        config.labs.after_stop_language_routing = false;
+        config.pipeline.profile = "experimental".into();
+        store_io::write(&root.join("config.json"), &config).unwrap();
+        let row = serde_json::json!({"source":"system","start_ms":0,"end_ms":100,
+            "text":"synthetic ".repeat(25)});
+        for id in IDS {
+            let folder = meetings.join(id);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(
+                folder.join("manifest.json"),
+                r#"{"status":"complete","duration_ms":60000}"#,
+            )
+            .unwrap();
+            fs::write(folder.join("transcript.ndjson"), row.to_string()).unwrap();
+        }
+        let guard = root.join("local/recording-guard/200-1.json");
+        store_io::atomic_write(&guard, b"{broken").unwrap();
+        (temp, root, meetings)
+    }
+    fn pending(root: &Path) -> [bool; 3] {
+        IDS.map(|id| queue(root).join(format!("{id}.json")).is_file())
+    }
+    fn guard_bytes(root: &Path) -> Vec<u8> {
+        fs::read(root.join("local/recording-guard/200-1.json")).unwrap()
+    }
+    fn drain(root: &Path, meetings: &Path) -> Result<()> {
+        run_pending_in(
+            root.to_owned(),
+            meetings,
+            &[],
+            true,
+            |_, _| panic!("English-only routing launched a worker"),
+            &mut RecordingWatch::default(),
+        )
+    }
+
+    #[test]
+    fn automatic_enqueue_skips_only_the_damaged_meeting() {
+        let (_temp, root, meetings) = fixture();
+        for id in IDS {
+            enqueue_automatic_in(&root, &meetings, id).unwrap();
+        }
+        assert_eq!(pending(&root), [true, false, true]);
+        assert!(enqueue_in(&root, &meetings, IDS[1]).is_err());
+        assert_eq!(pending(&root), [true, false, true]);
+        assert_eq!(guard_bytes(&root), b"{broken");
+    }
+
+    #[test]
+    fn job_scan_defers_only_the_damaged_meeting() {
+        let (_temp, root, meetings) = fixture();
+        for id in IDS {
+            let path = queue(&root).join(format!("{id}.json"));
+            let id = id.into();
+            store_io::write(&path, &Pending { id, generation: 1 }).unwrap();
+        }
+        drain(&root, &meetings).unwrap();
+        assert_eq!(pending(&root), [false, true, false]);
+        let completed = IDS.map(|id| automatic_revision(&root, id).unwrap().is_some());
+        assert_eq!(completed, [true, false, true]);
+        assert_eq!(guard_bytes(&root), b"{broken");
+    }
+
+    #[test]
+    fn store_wide_failures_still_stop_the_scan() {
+        let (_temp, root, meetings) = fixture();
+        let suppression = root.join("local/deleted-meeting-ids.json");
+        fs::write(&suppression, b"{broken").unwrap();
+        assert!(enqueue_automatic_in(&root, &meetings, IDS[0]).is_err());
+        fs::remove_file(suppression).unwrap();
+        fs::write(queue(&root), b"not a folder").unwrap();
+        assert!(drain(&root, &meetings).is_err());
     }
 }
 

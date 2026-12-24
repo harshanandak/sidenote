@@ -45,6 +45,14 @@ pub(super) use workflow::agents_section;
 pub(super) use workflow::new_button;
 use workflow::*;
 
+pub(in crate::ui) const PICTURE_MISSING_TEXT: &str = "This picture is no longer on this computer.";
+
+pub(in crate::ui) enum PictureLinkState<'a> {
+    Present { title: &'a str, step: Option<usize> },
+    Unknown,
+    Missing,
+}
+
 const SOURCE_UNAVAILABLE: &str = "Source unavailable. Sidenote could not find this capture in Hex.";
 const CAPTURES_FOLDER_MISSING: &str = "Could not find the Hex captures folder.";
 const BLOCK_IMAGE_WIDTH: f32 = 260.0;
@@ -343,6 +351,8 @@ pub struct Annotations {
     note_pictures_error: Option<String>,
     note_pictures_seq: u64,
     note_pictures_applied: u64,
+    clean_scan_roots: Option<Vec<PathBuf>>,
+    hex_folders_known: bool,
 }
 impl Annotations {
     pub(super) fn with_view(mut self, view: usize) -> Self {
@@ -972,6 +982,138 @@ impl State {
             .map(|c| c.title())
     }
 
+    pub(in crate::ui) fn task_picture_ref(
+        &self,
+        task: &sidenote::core::TaskItem,
+    ) -> Option<AnnotationRef> {
+        if !self.config.features.annotations || !task.manual {
+            return None;
+        }
+        let id = task.meeting_id.strip_prefix("manual/")?;
+        self.tasks
+            .overrides
+            .manual
+            .iter()
+            .find(|m| m.id == id)
+            .and_then(manual_picture_source)
+            .and_then(|source| source.annotation_ref())
+    }
+
+    pub(in crate::ui) fn picture_link_state(
+        &self,
+        reference: &AnnotationRef,
+    ) -> PictureLinkState<'_> {
+        if let Some(capture) = self
+            .annotations
+            .captures
+            .iter()
+            .find(|c| c.data.id == reference.capture_id)
+        {
+            let step = capture
+                .data
+                .keyframes
+                .iter()
+                .position(|frame| frame.index == reference.keyframe_index)
+                .map(|i| i + 1);
+            PictureLinkState::Present {
+                title: capture.title(),
+                step,
+            }
+        } else if self.capture_folders_read() {
+            PictureLinkState::Missing
+        } else {
+            PictureLinkState::Unknown
+        }
+    }
+
+    /// Hex has reported its folders, and the last clean read covered every known one.
+    fn capture_folders_read(&self) -> bool {
+        let a = &self.annotations;
+        a.hex_folders_known
+            && a.clean_scan_roots
+                .as_ref()
+                .is_some_and(|read| super::refresh::same_capture_roots(read, &a.capture_roots))
+    }
+
+    pub(in crate::ui) fn unique_picture_refs(refs: Vec<AnnotationRef>) -> Vec<AnnotationRef> {
+        let mut seen = std::collections::HashSet::new();
+        refs.into_iter()
+            .filter(|r| seen.insert((r.capture_id.clone(), r.keyframe_index)))
+            .collect()
+    }
+
+    pub(in crate::ui) fn picture_link_row(
+        &self,
+        reference: AnnotationRef,
+        key: String,
+        p: Palette,
+    ) -> El {
+        let (title, step) = match self.picture_link_state(&reference) {
+            PictureLinkState::Present { title, step } => (title.to_owned(), step),
+            PictureLinkState::Unknown => ("Annotation note".to_owned(), None),
+            PictureLinkState::Missing => {
+                return row()
+                    .key(key)
+                    .w_full()
+                    .min_h(Size::NAV)
+                    .gap(Space::X8)
+                    .items_center()
+                    .px(Space::X10)
+                    .mx(-Space::X10)
+                    .child(
+                        super::icons::draw(
+                            &super::icons::ANNOTATIONS,
+                            super::icons::INLINE,
+                            p.faint,
+                        )
+                        .a11y_hidden(),
+                    )
+                    .child(
+                        roles::SMALL
+                            .line(PICTURE_MISSING_TEXT, p.soft)
+                            .min_w(Space::X0)
+                            .grow(1.0),
+                    );
+            }
+        };
+        let label = match step {
+            Some(step) => format!("Open {title} at step {step}"),
+            None => format!("Open {title}"),
+        };
+        let step_tag = step.map(|n| roles::META.line(format!("Step {n}"), p.faint));
+        pressable(
+            row()
+                .w_full()
+                .min_h(Size::NAV)
+                .gap(Space::X8)
+                .items_center()
+                .px(Space::X10)
+                .mx(-Space::X10)
+                .radius(Radius::ROW)
+                .child(
+                    super::icons::draw(&super::icons::ANNOTATIONS, super::icons::INLINE, p.soft)
+                        .a11y_hidden(),
+                )
+                .child(
+                    roles::SMALL
+                        .line(title.clone(), p.ink)
+                        .help(title)
+                        .min_w(Space::X0)
+                        .grow(1.0),
+                )
+                .children(step_tag),
+        )
+        .key(key)
+        .press_on_return()
+        .label(label)
+        .focus_ring(1.0, 0.0, p.line)
+        .hover(p.chip)
+        .focus_fill(p.chip)
+        .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
+            s.open_annotation_step(reference.clone());
+        })
+    }
+
     pub fn open_annotations(&mut self) {
         if !self.config.features.annotations {
             return;
@@ -995,6 +1137,7 @@ impl State {
 
     /// Hex lists only recent captures, so a folder missing from its reply stays known.
     fn learn_capture_roots(&mut self, reported: Vec<PathBuf>) {
+        self.annotations.hex_folders_known = true;
         let known = &self.annotations.capture_roots;
         let roots = annotations::merge_roots(known.clone(), reported);
         if let Some(roots) = super::refresh::capture_roots_change(known, roots) {
@@ -1174,6 +1317,7 @@ impl State {
                 can_record,
             } => {
                 let timing = std::mem::take(&mut self.annotations.response_time);
+                let clean_roots = roots.clone().filter(|_| scan.errors.is_empty());
                 if let Some(roots) = roots {
                     self.learn_capture_roots(roots);
                 }
@@ -1190,6 +1334,7 @@ impl State {
                     !scan.errors.is_empty(),
                 );
                 self.annotations.errors = scan.errors;
+                self.annotations.clean_scan_roots = clean_roots;
                 if self.annotations.errors.is_empty() {
                     prune_capture_places(&self.annotations.places, &self.annotations.captures);
                     self.check_note_link_arrival(self.annotations.captures.clone());
@@ -5183,6 +5328,457 @@ mod tests {
             mark_number: 0,
         });
         assert!(s.annotations.open);
+    }
+
+    #[test]
+    fn unique_picture_refs_deduplicates_preserving_newest_first_order() {
+        let a = AnnotationRef {
+            capture_id: "cap-a".into(),
+            keyframe_index: 1,
+            mark_number: 0,
+        };
+        let b = AnnotationRef {
+            capture_id: "cap-b".into(),
+            keyframe_index: 2,
+            mark_number: 0,
+        };
+        let dup_a = AnnotationRef {
+            capture_id: "cap-a".into(),
+            keyframe_index: 1,
+            mark_number: 3,
+        };
+        let result = State::unique_picture_refs(vec![a.clone(), b.clone(), dup_a]);
+        assert_eq!(result, vec![a, b]);
+    }
+
+    #[test]
+    fn picture_link_row_distinguishes_unknown_missing_and_present_and_opens_step() {
+        let root = tempfile::tempdir().unwrap();
+        let s = meeting_with_captures(root.path(), 1);
+        let missing = AnnotationRef {
+            capture_id: "gone-cap".into(),
+            keyframe_index: 1,
+            mark_number: 0,
+        };
+        let render = |s: State| {
+            let mut rt = rune::Runtime::with_text(
+                s,
+                |s, _| {
+                    let present = AnnotationRef {
+                        capture_id: s
+                            .annotations
+                            .captures
+                            .first()
+                            .map(|c| c.data.id.clone())
+                            .unwrap_or_else(|| "gone-cap".into()),
+                        keyframe_index: 2,
+                        mark_number: 0,
+                    };
+                    let missing = AnnotationRef {
+                        capture_id: "gone-cap".into(),
+                        keyframe_index: 1,
+                        mark_number: 0,
+                    };
+                    let p = theme::palette(false);
+                    col()
+                        .w_full()
+                        .child(s.picture_link_row(present, "pic-present".into(), p))
+                        .child(s.picture_link_row(missing, "pic-missing".into(), p))
+                },
+                (390.0, 400.0),
+                rune::Env::default(),
+                rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+            );
+            rt.settle_all();
+            rt.frame(0.0);
+            rt
+        };
+
+        let mut rt = render(s);
+        assert!(matches!(
+            rt.state.picture_link_state(&missing),
+            PictureLinkState::Unknown
+        ));
+        let elements = rt.elements();
+        let present_el = elements
+            .iter()
+            .find(|el| el.key.as_deref() == Some("pic-present"))
+            .unwrap();
+        assert!(present_el.label.as_deref().unwrap().contains("at step 2"));
+        let unknown_el = elements
+            .iter()
+            .find(|el| el.key.as_deref() == Some("pic-missing"))
+            .unwrap();
+        assert_eq!(unknown_el.label.as_deref(), Some("Open Annotation note"));
+        assert!(
+            !elements
+                .iter()
+                .any(|el| el.text.as_deref() == Some(PICTURE_MISSING_TEXT))
+        );
+        click_press(&mut rt, "pic-present");
+        assert_eq!(rt.state.meeting_tab, super::super::meeting::Tab::Steps);
+        assert_eq!(rt.state.annotations.filmstrip_step, 1);
+
+        let mut scanned_clean = rt.state;
+        let folders = scanned_clean.annotations.capture_roots.clone();
+        scanned_clean.apply_annotations(Msg::Scanned {
+            scan: Scan {
+                captures: Vec::new(),
+                errors: Vec::new(),
+                ..Scan::default()
+            },
+            roots: Some(folders),
+            shortcut: None,
+            disabled: false,
+            can_record: true,
+        });
+        assert!(matches!(
+            scanned_clean.picture_link_state(&missing),
+            PictureLinkState::Missing
+        ));
+        let rt_clean = render(scanned_clean);
+        assert!(
+            rt_clean
+                .elements()
+                .iter()
+                .any(|el| el.text.as_deref() == Some(PICTURE_MISSING_TEXT))
+        );
+
+        let mut scanned_err = rt_clean.state;
+        scanned_err.apply_annotations(Msg::Scanned {
+            scan: Scan {
+                captures: Vec::new(),
+                errors: vec!["scan failed".into()],
+                ..Scan::default()
+            },
+            roots: None,
+            shortcut: None,
+            disabled: false,
+            can_record: true,
+        });
+        assert!(matches!(
+            scanned_err.picture_link_state(&missing),
+            PictureLinkState::Unknown
+        ));
+        let rt_err = render(scanned_err);
+        assert!(
+            !rt_err
+                .elements()
+                .iter()
+                .any(|el| el.text.as_deref() == Some(PICTURE_MISSING_TEXT))
+        );
+    }
+
+    #[test]
+    fn enter_on_a_picture_link_opens_its_step() {
+        let root = tempfile::tempdir().unwrap();
+        let s = meeting_with_captures(root.path(), 1);
+        let mut rt = rune::Runtime::with_text(
+            s,
+            |s, _| {
+                let reference = AnnotationRef {
+                    capture_id: s.annotations.captures[0].data.id.clone(),
+                    keyframe_index: 2,
+                    mark_number: 0,
+                };
+                s.picture_link_row(reference, "pic".into(), theme::palette(false))
+            },
+            (390.0, 400.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.frame(0.0);
+        rt.update(|_, tx| tx.focus("pic", true));
+        rt.frame(0.0);
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::default(),
+        });
+        rt.frame(0.0);
+        assert_eq!(rt.state.meeting_tab, super::super::meeting::Tab::Steps);
+        assert_eq!(rt.state.annotations.filmstrip_step, 1);
+    }
+
+    fn picture_links_state(root: &std::path::Path) -> (State, String) {
+        let mut s = meeting_with_captures(root, 1);
+        s.config.features.projects = true;
+        s.meetings[0].summary.people = vec!["Jordan Patel".into(), "Alex Rivera".into()];
+        s.people.prefs.people_existing_meetings = Some(Default::default());
+        s.people.prefs.people_since_ms = Some(0);
+        let projects = s.tasks.store.add_project("Apollo").unwrap();
+        let proj_id = sidenote::core::areas::project_id("Apollo");
+        s.tasks.projects = projects;
+        s.areas.catalog = s.tasks.projects.area_catalog().unwrap();
+        let base = s.annotations.captures[0].clone();
+        s.annotations.captures.clear();
+        for i in 0..4 {
+            let mut c = base.clone();
+            c.folder = root.join(format!("proj-cap-{i}.hexannotation"));
+            c.data.id = format!("proj-cap-{i}");
+            if c.data.keyframes.is_empty() {
+                c.data.keyframes.push(Keyframe {
+                    index: 1,
+                    ..Keyframe::default()
+                });
+            }
+            let frame_index = c.data.keyframes[0].index;
+            let src = MemorySource::from_annotation_frame(&c, frame_index).unwrap();
+            s.annotations.captures.push(c);
+            let mut m = ManualTask {
+                id: format!("p-{i}"),
+                title: Some(format!("Task {i}")),
+                project: Some("Apollo".into()),
+                ..ManualTask::default()
+            };
+            set_manual_picture_source(&mut m, &src);
+            s.tasks.overrides.manual.push(m);
+            s.tasks.all.push(manual_task_item(
+                &format!("p-{i}"),
+                i,
+                &format!("Task {i}"),
+                "Apollo",
+                Some("Jordan Patel"),
+            ));
+        }
+        (s, proj_id)
+    }
+
+    fn manual_task_item(
+        id: &str,
+        index: usize,
+        title: &str,
+        project: &str,
+        owner: Option<&str>,
+    ) -> sidenote::core::TaskItem {
+        sidenote::core::TaskItem {
+            meeting_id: format!("manual/{id}"),
+            meeting_title: String::new(),
+            meeting_date: None,
+            meeting_rank: 0,
+            index,
+            task: title.into(),
+            stable_id: id.into(),
+            title: title.into(),
+            description: String::new(),
+            status: Default::default(),
+            waiting_on: None,
+            waiting_label: None,
+            subtasks: Vec::new(),
+            team: String::new(),
+            owner: owner.map(Into::into),
+            due: None,
+            due_date: None,
+            due_default: false,
+            stamp: None,
+            project: project.into(),
+            area_id: None,
+            mine: None,
+            done: false,
+            edited: false,
+            manual: true,
+        }
+    }
+
+    #[test]
+    fn project_page_caps_picture_links_hides_empty_and_resets_toggle() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut s, proj_id) = picture_links_state(root.path());
+        s.open_project_detail(Some(proj_id));
+        let mut rt_proj = rune::Runtime::with_text(
+            s,
+            |s, _| {
+                let p = theme::palette(false);
+                super::super::project_workspace::pane(s, &theme::kit(&p), p, false)
+            },
+            (1280.0, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt_proj.settle_all();
+        rt_proj.frame(0.0);
+        assert!(rt_proj.presented("project-picture-0").is_some());
+        assert!(rt_proj.presented("project-picture-2").is_some());
+        assert!(rt_proj.presented("project-picture-3").is_none());
+        assert!(rt_proj.presented("project-pictures-toggle").is_some());
+        click_press(&mut rt_proj, "project-pictures-toggle");
+        assert!(rt_proj.state.project_workspace.show_all_pictures);
+        assert!(rt_proj.presented("project-picture-3").is_some());
+        rt_proj.update(|s, _| s.open_project_detail(Some("other-proj".into())));
+        assert!(!rt_proj.state.project_workspace.show_all_pictures);
+
+        let empty_root = tempfile::tempdir().unwrap();
+        let mut empty = step_action_state(empty_root.path(), true);
+        empty.config.features.projects = true;
+        let projects = empty.tasks.store.add_project("Quiet").unwrap();
+        let quiet_id = sidenote::core::areas::project_id("Quiet");
+        empty.tasks.projects = projects;
+        empty.areas.catalog = empty.tasks.projects.area_catalog().unwrap();
+        empty.open_project_detail(Some(quiet_id));
+        let mut rt = rune::Runtime::with_text(
+            empty,
+            |s, _| {
+                let p = theme::palette(false);
+                super::super::project_workspace::pane(s, &theme::kit(&p), p, false)
+            },
+            (1280.0, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.presented("project-pictures").is_none());
+    }
+
+    #[test]
+    fn person_page_caps_pictures_filters_active_memories_and_resets_toggle() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut s, _) = picture_links_state(root.path());
+        s.people.detail = Some(sidenote::core::people::key("Jordan Patel"));
+        let mut rt = rune::Runtime::with_text(
+            s,
+            |s, _| {
+                let p = theme::palette(false);
+                super::super::people::pane(s, &theme::kit(&p), p, false, &mut Vec::new())
+            },
+            (1280.0, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.presented("person-history-pictures").is_some());
+        assert!(rt.presented("people-pane-more-pictures-0").is_some());
+        assert!(rt.presented("people-pane-more-pictures-2").is_some());
+        assert!(rt.presented("people-pane-more-pictures-3").is_none());
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|el| el.text.as_deref() == Some("Show 1 more picture"))
+        );
+        click_press(&mut rt, "people-pane-more-pictures");
+        assert!(rt.presented("people-pane-more-pictures-3").is_some());
+
+        rt.update(|s, _| {
+            s.people.detail = Some(sidenote::core::people::key("Alex Rivera"));
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.presented("person-history-pictures").is_none());
+
+        rt.update(|s, _| {
+            s.people.detail = Some(sidenote::core::people::key("Jordan Patel"));
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.presented("people-pane-more-pictures-3").is_none());
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|el| el.text.as_deref() == Some("Show 1 more picture"))
+        );
+
+        rt.update(|s, _| {
+            s.people.detail = Some(sidenote::core::people::key("Alex Rivera"));
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+
+        rt.update(|s, _| {
+            let active_cap = s.annotations.captures[0].clone();
+            let retired_cap = s.annotations.captures[1].clone();
+            let active_src = MemorySource::from_annotation_frame(
+                &active_cap,
+                active_cap.data.keyframes[0].index,
+            )
+            .unwrap();
+            let retired_src = MemorySource::from_annotation_frame(
+                &retired_cap,
+                retired_cap.data.keyframes[0].index,
+            )
+            .unwrap();
+            s.memory.records.push(sidenote::core::memory::MemoryRecord {
+                assignment: None,
+                id: "mem-active".into(),
+                record_type: RecordType::Decision,
+                text: Some("Active note".into()),
+                project: None,
+                people: vec!["Alex Rivera".into()],
+                sources: vec![active_src],
+                first_seen: None,
+                last_confirmed: None,
+                status: sidenote::core::memory::RecordStatus::Active,
+                basis: sidenote::core::memory::Basis::OwnerConfirmed,
+                supersedes: None,
+                updated_at: "2026-12-01T00:00:00Z".into(),
+                source_fingerprint: String::new(),
+                source_fingerprints: Vec::new(),
+            });
+            s.memory.records.push(sidenote::core::memory::MemoryRecord {
+                assignment: None,
+                id: "mem-retired".into(),
+                record_type: RecordType::Decision,
+                text: Some("Retired note".into()),
+                project: None,
+                people: vec!["Alex Rivera".into()],
+                sources: vec![retired_src],
+                first_seen: None,
+                last_confirmed: None,
+                status: sidenote::core::memory::RecordStatus::Retired,
+                basis: sidenote::core::memory::Basis::OwnerConfirmed,
+                supersedes: None,
+                updated_at: "2026-12-02T00:00:00Z".into(),
+                source_fingerprint: String::new(),
+                source_fingerprints: Vec::new(),
+            });
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.presented("person-history-pictures").is_some());
+        assert!(rt.presented("people-pane-more-pictures-0").is_some());
+        assert!(rt.presented("people-pane-more-pictures-1").is_none());
+    }
+
+    #[test]
+    fn person_page_keeps_the_picture_of_a_done_task() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut s, _) = picture_links_state(root.path());
+        s.people.detail = Some(sidenote::core::people::key("Jordan Patel"));
+        s.tasks.all[1].done = true;
+        let mut rt = rune::Runtime::with_text(
+            s,
+            |s, _| {
+                let p = theme::palette(false);
+                super::super::people::pane(s, &theme::kit(&p), p, false, &mut Vec::new())
+            },
+            (1280.0, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let shows = |text: &str| elements.iter().any(|el| el.text.as_deref() == Some(text));
+        assert!(shows("Show 1 more picture"));
+        assert!(shows("Task 0"));
+        assert!(!shows("Task 1"));
+    }
+
+    #[test]
+    fn task_picture_ref_respects_feature_flag_and_manual_flag() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = step_action_state(root.path(), true);
+        let capture = s.annotations.captures[0].clone();
+        let mut manual = ManualTask {
+            id: "t-1".into(),
+            ..ManualTask::default()
+        };
+        let source = MemorySource::from_annotation_frame(&capture, 1).unwrap();
+        set_manual_picture_source(&mut manual, &source);
+        s.tasks.overrides.manual.push(manual);
+        let task = manual_task_item("t-1", 0, "", "", None);
+        assert!(s.task_picture_ref(&task).is_some());
+        s.config.features.annotations = false;
+        assert!(s.task_picture_ref(&task).is_none());
     }
 
     fn embedded_fixture_state(root: &std::path::Path) -> State {
