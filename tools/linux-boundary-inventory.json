@@ -41,6 +41,8 @@
 
   "crates/sidenote-recorder/src/watcher.rs": "cd6c0cf6883658b0c355600b5ba161faffa893a5acb8b7676287772ded2d51e7",
 
+  "crates/sidenote-screen-worker/tests/process.rs": "9a1217b8615a9af92464f40b557682bef07f6763c85878da4a58fbc7c90c3409",
+
   "crates/sidenote-speakers/src/call_tests.rs": "a93a562f17b1c1d16b99c35a04d97a2db13d763f62f66cd9c805dd46a1cb8e74",
 
   "crates/sidenote-speakers/src/wav.rs": "87c00b0356399bfdae821cd1fc3a1bef85ead79cfa0dea7ebfa61cc7051d15e2",
@@ -548,6 +550,8 @@
   "src/recorder/hex_backend.rs": "239893ac0c1dd0e00325ea605ee219be0ca8cdfc5ec97b526fe4d922116a4804",
 
   "src/response_time.rs": "ffc77eeb615ada46bf5d738cbce5ff86e6cfdeb46b48b31f033fcd1f11a2b311",
+
+  "src/screen/supervisor.rs": "f99270ed2ee5fef94fa19031999c48fab95c03dfca9db61ea84e21740bcca512",
 
   "src/service.rs": "6c47d3dd9fe4ac4fddf2585b1ad00bd80b711b9bbf6c14fce61919c646dc6537",
 

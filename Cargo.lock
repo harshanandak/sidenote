@@ -4155,11 +4155,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "sidenote-screen"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "sidenote-screen-worker"
 version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "sidenote-screen",
 ]
 
 [[package]]

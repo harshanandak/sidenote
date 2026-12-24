@@ -2,19 +2,38 @@
 //! over private pipes and always ends it. Started any other way, it exits.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-use sidenote_screen_worker::{Incoming, Outgoing, Reply, Request, Source, VERSION, refused};
+use sidenote_screen_worker::{
+    Bounds, Incoming, Outgoing, Reply, Request, Source, VERSION, refused,
+};
 use std::io::{self, IsTerminal, Read, Write};
 use std::process::ExitCode;
 
-const NO_LIST: &str = "Listing screens and windows isn't available yet.";
 const NO_CAPTURE: &str = "Recording the screen isn't available yet.";
+
+fn list(app: u32) -> Result<Vec<Source>, String> {
+    let targets = sidenote_screen::list(app)?;
+    Ok(targets
+        .into_iter()
+        .map(|target| Source {
+            id: target.id,
+            window: target.window,
+            label: target.label,
+            bounds: target.bounds.map(|b| Bounds {
+                x: b.x,
+                y: b.y,
+                w: b.w,
+                h: b.h,
+            }),
+        })
+        .collect())
+}
 
 fn main() -> ExitCode {
     let (input, output) = (io::stdin(), io::stdout());
     if std::env::args_os().len() > 1 || input.is_terminal() || output.is_terminal() {
         return ExitCode::from(2);
     }
-    match serve(input.lock(), output.lock(), |_| Err(NO_LIST.into())) {
+    match serve(input.lock(), output.lock(), list) {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::FAILURE,
     }

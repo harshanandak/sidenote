@@ -1,8 +1,8 @@
 [workspace]
-members = ["crates/meetings-domain", "crates/meetings-tools", "crates/sidenote-recorder", "crates/sidenote-screen-worker", "crates/sidenote-speakers", "crates/sidenote-sync"]
+members = ["crates/meetings-domain", "crates/meetings-tools", "crates/sidenote-recorder", "crates/sidenote-screen", "crates/sidenote-screen-worker", "crates/sidenote-speakers", "crates/sidenote-sync"]
 # sidenote-asr is its own workspace: it builds transcribe.cpp for MSVC (ADR 0011).
 exclude = ["crates/sidenote-asr", "crates/sidenote-sync/vendor/spake2"]
-default-members = [".", "crates/meetings-domain", "crates/meetings-tools", "crates/sidenote-recorder", "crates/sidenote-screen-worker", "crates/sidenote-speakers", "crates/sidenote-sync"]
+default-members = [".", "crates/meetings-domain", "crates/meetings-tools", "crates/sidenote-recorder", "crates/sidenote-screen", "crates/sidenote-screen-worker", "crates/sidenote-speakers", "crates/sidenote-sync"]
 resolver = "3"
 
 [package]
