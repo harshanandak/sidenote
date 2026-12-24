@@ -104,7 +104,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::testing::{TempDir, Voice, pcm16_wav, synthetic_embedder, system, voice, write_wav};
+    use crate::testing::{TempDir, Voice, pcm16_wav, synthetic_model, system, voice, write_wav};
 
     fn later() -> Instant {
         Instant::now() + Duration::from_secs(600)
@@ -128,11 +128,10 @@ mod tests {
     #[test]
     fn an_unusable_model_or_recording_is_not_a_result() {
         let dir = TempDir::new("pass-unusable");
-        let (model, wav) = (dir.path("model.onnx"), dir.path("system.wav"));
+        let (model, wav) = (synthetic_model(&dir), dir.path("system.wav"));
         let turns = [system(0, 2_000)];
         let run = || label_voices(&model, &wav, &turns, later(), &|| false);
 
-        drop(synthetic_embedder(&dir));
         assert_eq!(run(), Err(NotRun::Audio));
         fs::write(&wav, pcm16_wav(1, 48_000, &[0; 48_000])).unwrap();
         assert_eq!(run(), Err(NotRun::Audio));
