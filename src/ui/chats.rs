@@ -2716,7 +2716,7 @@ mod tests {
         }
 
         let shortcut = || KeyEvent {
-            key: Key::Text("k".into()),
+            key: Key::Command('k'),
             mods: Mods {
                 ctrl: true,
                 ..Default::default()
