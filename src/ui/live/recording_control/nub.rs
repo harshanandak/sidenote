@@ -29,6 +29,8 @@ mod act;
 mod bar;
 #[path = "nub/menu.rs"]
 mod menu;
+#[path = "nub/tray.rs"]
+pub(in crate::ui) mod tray;
 
 use act::{Act, Answer, current};
 

@@ -494,3 +494,5 @@ mod messages;
 mod more;
 #[path = "bar_tests.rs"]
 mod open_bar;
+#[path = "tray_tests.rs"]
+mod tray_menu;
