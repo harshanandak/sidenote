@@ -94,6 +94,60 @@ fn picker_words(rt: &Runtime<State>) -> String {
     empty.and_then(|e| e.text.clone()).unwrap().to_string()
 }
 
+const OFFERED: [(&str, &str); 6] = [
+    ("nl", "Dutch"),
+    ("en", "English"),
+    ("fr", "French"),
+    ("hi", "Hindi"),
+    ("ta", "Tamil"),
+    ("te", "Telugu"),
+];
+
+fn offer(rt: &mut Runtime<State>, languages: &[(&'static str, &'static str)]) {
+    let languages = languages
+        .iter()
+        .map(|&(code, name)| Language { code, name })
+        .collect();
+    rt.update(|s, _| {
+        s.transcribe_message(transcribe_again::Msg::Languages(Ok(languages)));
+    });
+    settle(rt);
+}
+
+/// The open picker with these languages in it.
+fn picker(languages: &[(&'static str, &'static str)]) -> Runtime<State> {
+    let mut rt = page(true);
+    tap(&mut rt, &format!("more-meeting-{ID}-button"));
+    tap(&mut rt, "transcribe-again");
+    offer(&mut rt, languages);
+    rt
+}
+
+fn search_for(rt: &mut Runtime<State>, search: &str) {
+    rt.update(|s, _| {
+        s.transcribe.picker.as_mut().unwrap().search = TextEdit::new(search);
+    });
+    settle(rt);
+}
+
+/// The codes of the languages on show, from the top.
+fn listed(rt: &Runtime<State>) -> Vec<String> {
+    rt.elements()
+        .iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| e.key.as_deref()?.strip_prefix("transcribe-language-"))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn disabled(rt: &Runtime<State>) -> bool {
+    rt.elements()
+        .iter()
+        .find(|e| e.key.as_deref() == Some("transcribe-start"))
+        .unwrap()
+        .disabled
+}
+
 fn speakers(rt: &mut Runtime<State>) -> Vec<String> {
     rt.update(|s, _| s.meetings = core::scan().0);
     settle(rt);
@@ -215,32 +269,94 @@ fn the_language_picker_needs_a_choice_and_narrows_as_you_type() {
     );
     tap(&mut rt, "transcribe-again");
     assert!(rt.find("transcribe-dialog").is_some());
-    let languages = [("hi", "Hindi"), ("ta", "Tamil"), ("te", "Telugu")]
-        .map(|(code, name)| Language { code, name });
-    rt.update(|s, _| {
-        s.transcribe_message(transcribe_again::Msg::Languages(Ok(languages.into())));
-    });
-    settle(&mut rt);
-    let disabled = |rt: &Runtime<State>| {
-        rt.elements()
-            .iter()
-            .find(|e| e.key.as_deref() == Some("transcribe-start"))
-            .unwrap()
-            .disabled
-    };
+    offer(
+        &mut rt,
+        &[("hi", "Hindi"), ("ta", "Tamil"), ("te", "Telugu")],
+    );
     assert!(disabled(&rt));
     tap(&mut rt, "transcribe-language-hi");
     assert!(!disabled(&rt));
     for (search, stopped) in [("t", true), ("tel", false), ("", false)] {
-        rt.update(|s, _| {
-            s.transcribe.picker.as_mut().unwrap().search = TextEdit::new(search);
-        });
-        settle(&mut rt);
+        search_for(&mut rt, search);
         assert_eq!(disabled(&rt), stopped, "searching {search:?}");
     }
     rt.key(Key::Escape.into());
     settle(&mut rt);
     assert!(rt.find("transcribe-dialog").is_none());
+    isolated_process::acknowledge_pass();
+}
+
+#[test]
+fn the_usual_languages_come_first_and_more_opens_the_rest() {
+    if isolated() {
+        return;
+    }
+    let mut rt = picker(&OFFERED);
+    assert_eq!(listed(&rt), ["en", "hi", "te"]);
+    tap(&mut rt, "transcribe-more");
+    assert_eq!(listed(&rt), ["en", "hi", "te", "nl", "fr", "ta"]);
+    assert!(rt.find("transcribe-more").is_none());
+    rt.update(|_, tx| assert_eq!(tx.focused(), Some("transcribe-language-nl")));
+    assert!(disabled(&rt), "opening the list picks nothing");
+    tap(&mut rt, "transcribe-language-fr");
+    assert!(!disabled(&rt));
+    isolated_process::acknowledge_pass();
+}
+
+#[test]
+fn only_offered_languages_are_listed_and_a_lone_usual_one_is_not_picked() {
+    if isolated() {
+        return;
+    }
+    let mut rt = picker(&[("nl", "Dutch"), ("en", "English"), ("te", "Telugu")]);
+    assert_eq!(listed(&rt), ["en", "te"]);
+    offer(&mut rt, &[("nl", "Dutch"), ("te", "Telugu")]);
+    assert_eq!(listed(&rt), ["te"]);
+    assert!(rt.find("transcribe-more").is_some());
+    assert!(disabled(&rt), "Telugu is not picked for the user");
+    offer(&mut rt, &[("en", "English"), ("hi", "Hindi")]);
+    assert!(rt.find("transcribe-more").is_none(), "nothing more to show");
+    offer(&mut rt, &[("nl", "Dutch"), ("fr", "French")]);
+    assert_eq!(listed(&rt), ["nl", "fr"]);
+    assert!(rt.find("transcribe-more").is_none());
+    isolated_process::acknowledge_pass();
+}
+
+#[test]
+fn a_search_finds_every_language_and_keeps_what_it_picked() {
+    if isolated() {
+        return;
+    }
+    let mut rt = picker(&OFFERED);
+    search_for(&mut rt, "h");
+    assert_eq!(listed(&rt), ["en", "hi", "nl", "fr"]);
+    assert!(rt.find("transcribe-more").is_none());
+    search_for(&mut rt, "tam");
+    assert_eq!(listed(&rt), ["ta"]);
+    assert!(!disabled(&rt), "the only one a search leaves is picked");
+    search_for(&mut rt, "");
+    assert_eq!(listed(&rt), ["en", "hi", "te"]);
+    assert!(disabled(&rt), "a language only searched for is not kept");
+
+    search_for(&mut rt, "tam");
+    tap(&mut rt, "transcribe-language-ta");
+    search_for(&mut rt, "h");
+    assert!(disabled(&rt), "Tamil is picked but not on show");
+    rt.update(|s, _| {
+        s.transcribe.picker.as_mut().unwrap().search.focused = true;
+    });
+    settle(&mut rt);
+    rt.key(Key::Enter.into());
+    settle(&mut rt);
+    assert!(rt.find("transcribe-dialog").is_some(), "nothing started");
+
+    search_for(&mut rt, "");
+    assert_eq!(listed(&rt), ["en", "hi", "te", "ta"]);
+    assert!(!disabled(&rt));
+    tap(&mut rt, "transcribe-more");
+    assert_eq!(listed(&rt), ["en", "hi", "te", "nl", "fr", "ta"]);
+    rt.update(|_, tx| assert_eq!(tx.focused(), Some("transcribe-language-nl")));
+    assert!(!disabled(&rt), "Tamil is still picked");
     isolated_process::acknowledge_pass();
 }
 
