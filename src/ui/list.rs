@@ -807,7 +807,7 @@ fn week_hours(minutes: u64) -> String {
 }
 
 fn week_chip(meetings: usize, minutes: u64, open: usize, p: Palette) -> El {
-    use crate::ui::kit::tokens::Space;
+    use crate::ui::kit::tokens::{Space, corner};
     row()
         .key("meetings-week-chip")
         .items_center()
