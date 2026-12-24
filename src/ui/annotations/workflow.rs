@@ -140,6 +140,20 @@ pub(super) fn load_note(
     note::validate(&note, &approved).map_err(std::io::Error::other)?;
     Ok(Some((approved, note)))
 }
+pub(super) fn ensure_review_source_unchanged(
+    capture: &Capture,
+    expected: Option<&str>,
+) -> Result<(), String> {
+    if media::source_fingerprint(capture)
+        .map_err(|e| e.to_string())?
+        .as_str()
+        != expected.unwrap_or("")
+    {
+        return Err("Capture changed since review. Open Write note and review it again.".into());
+    }
+    Ok(())
+}
+
 impl State {
     pub fn cancel_annotation_note(&mut self) {
         if let Some(t) = self.annotations.ticket.take() {
@@ -311,10 +325,17 @@ impl State {
             return;
         }
         self.annotations.record_busy = true;
+        let root = self.store.root.clone();
+        let note_id = note_links::open_note_id(self);
+        let pressed_at_ms = note_links::now_ms();
         let sender = self.events_tx.clone();
         let wake = self.waker.clone();
         std::thread::spawn(move || {
-            let _ = sender.send(Event::Annotations(Msg::Recording(run_hex_start())));
+            let store = sidenote::core::note_pictures::NotePicturesStore::new(root);
+            let (result, reply) =
+                note_links::start_with(&store, note_id.as_deref(), pressed_at_ms, run_hex_start);
+            let _ = sender.send(Event::Annotations(Msg::Recording(result)));
+            let _ = sender.send(Event::Annotations(Msg::NoteLinks(reply)));
             if let Some(w) = wake {
                 w();
             }
@@ -458,15 +479,8 @@ impl State {
         let _ = self.spawn_annotation_note(id, move |guard| {
             let result = (|| {
                 ticket.check()?;
-                if preparing
-                    && media::source_fingerprint(&capture)
-                        .map_err(|e| e.to_string())?
-                        .as_str()
-                        != expected.as_deref().unwrap_or("")
-                {
-                    return Err(
-                        "Capture changed since review. Open Write note and review it again.".into(),
-                    );
+                if preparing {
+                    ensure_review_source_unchanged(&capture, expected.as_deref())?;
                 }
                 let approved = if let Some(a) = previous {
                     a
