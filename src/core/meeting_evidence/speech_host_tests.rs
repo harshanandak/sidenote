@@ -19,6 +19,7 @@ const READY: &str = r#"{"api":1,"role":"server","speech_jobs":true,"session_reti
 #[derive(Clone, Copy, Debug)]
 enum Mode {
     Normal,
+    BadMetrics,
     CutPut,
     Partial,
     FailedRanges,
@@ -203,6 +204,15 @@ impl Fixture {
         assert!(staged.is_file(), "Completed ranges must stage a revision");
         let bytes = fs::read(staged).unwrap();
         serde_json::from_slice(&sidenote_sync::identity::unprotect(&bytes).unwrap()).unwrap()
+    }
+
+    fn journal(&self) -> speech_host::journal::Journal {
+        let root = self.data.join("local/speech-uploads").join(MEETING);
+        let config = folders(&root).swap_remove(0);
+        let receipts = folders(&config).swap_remove(0);
+        speech_host::journal::Journal::load(receipts.join("microphone-0.dpapi"))
+            .unwrap()
+            .unwrap()
     }
 
     fn golden(&self) -> Vec<String> {
@@ -427,14 +437,20 @@ impl Server {
         let cursor = headers
             .get("last-event-id")
             .map_or(0, |v| v.parse::<usize>().unwrap());
-        let done = json!({"piece":piece,"ranges_total":3,"ranges_ok":3,"failed":[]});
+        let done = if matches!(mode, Mode::BadMetrics) {
+            json!({"piece":piece,"ranges_total":3,"ranges_ok":3,"failed":[],
+                "asr_seconds":-1.0,"audio_seconds":"bad"})
+        } else {
+            json!({"piece":piece,"ranges_total":3,"ranges_ok":3,"failed":[],
+                "asr_seconds":1.25,"audio_seconds":3.0})
+        };
         let result = |seq, n| frame(seq, "range.result", &readings[n]);
         write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n").unwrap();
         if matches!(mode, Mode::Idle | Mode::Lost(1)) {
             return true;
         }
         let mut payload = match mode {
-            Mode::Normal => {
+            Mode::Normal | Mode::BadMetrics => {
                 result(1, 0) + &result(2, 1) + &result(3, 2) + &frame(4, "piece.done", &done)
             }
             Mode::Replay if cursor == 1 => {
@@ -455,7 +471,8 @@ impl Server {
             }
             _ => unreachable!(),
         };
-        let terminal = matches!(mode, Mode::Normal) || matches!(mode, Mode::Replay) && cursor == 1;
+        let terminal = matches!(mode, Mode::Normal | Mode::BadMetrics)
+            || matches!(mode, Mode::Replay) && cursor == 1;
         if terminal {
             // Let the client read terminal frames while the HTTP stream remains open.
             payload.push(':');
@@ -869,4 +886,70 @@ fn speech_host_without_runtime_does_not_consume_a_local_attempt() {
         calls, 1,
         "An unavailable runtime must leave the local attempt eligible"
     );
+}
+
+#[test]
+fn speech_host_records_piece_upload_metrics() {
+    let mut fixture = Fixture::finished();
+    let wav_len = fs::metadata(
+        fixture
+            .collector
+            .root
+            .join(MEETING)
+            .join("microphone-000000")
+            .join("audio.wav"),
+    )
+    .unwrap()
+    .len();
+    fixture.run(Mode::Normal).unwrap();
+    let journal = fixture.journal();
+    let metrics = journal.metrics().unwrap();
+    assert_eq!(metrics.uploaded_bytes, Some(wav_len));
+    assert!(metrics.upload_ms.is_some());
+    let first_range_ms = metrics.first_range_ms.unwrap();
+    let done_ms = metrics.done_ms.unwrap();
+    assert!(first_range_ms <= done_ms);
+    assert_eq!(metrics.asr_seconds, Some(1.25));
+    assert_eq!(metrics.audio_seconds, Some(3.0));
+}
+
+#[test]
+fn speech_host_ignores_invalid_host_metrics() {
+    let mut fixture = Fixture::finished();
+    fixture.run(Mode::BadMetrics).unwrap();
+    fixture.golden();
+    let journal = fixture.journal();
+    let metrics = journal.metrics().unwrap();
+    assert!(metrics.uploaded_bytes.is_some());
+    assert!(metrics.upload_ms.is_some());
+    assert!(metrics.first_range_ms.is_some());
+    assert!(metrics.done_ms.is_some());
+    assert_eq!(metrics.asr_seconds, None);
+    assert_eq!(metrics.audio_seconds, None);
+}
+
+#[test]
+fn speech_host_resumed_piece_leaves_unmeasured_durations_absent() {
+    let mut fixture = Fixture::finished();
+    let wav_len = fs::metadata(
+        fixture
+            .collector
+            .root
+            .join(MEETING)
+            .join("microphone-000000")
+            .join("audio.wav"),
+    )
+    .unwrap()
+    .len();
+    fixture.run(Mode::Partial).unwrap();
+    fixture.run(Mode::Replay).unwrap();
+    fixture.golden();
+    let journal = fixture.journal();
+    let metrics = journal.metrics().unwrap();
+    assert_eq!(metrics.uploaded_bytes, Some(wav_len));
+    assert!(metrics.upload_ms.is_some());
+    assert!(metrics.first_range_ms.is_some());
+    assert_eq!(metrics.done_ms, None);
+    assert_eq!(metrics.asr_seconds, Some(1.25));
+    assert_eq!(metrics.audio_seconds, Some(3.0));
 }
