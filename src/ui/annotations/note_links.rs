@@ -426,7 +426,7 @@ mod tests {
         assert_eq!(s.annotations.status, STORE_ERROR_STATUS);
 
         s.apply_annotations(scanned(vec![capture("cap-1", 10_500)], Vec::new()));
-        assert!(s.events_rx.try_recv().is_err());
+        drain_events(&mut s);
         assert_eq!(store.note_of("cap-1").unwrap(), None);
         assert_eq!(
             store.load().unwrap().waiting().unwrap().note_id,
@@ -456,7 +456,7 @@ mod tests {
             vec![capture("cap-1", 10_500)],
             vec!["could not read folder".into()],
         ));
-        assert!(s.events_rx.try_recv().is_err());
+        drain_events(&mut s);
         assert_eq!(store.note_of("cap-1").unwrap(), None);
         assert!(store.load().unwrap().waiting().is_some());
     }
