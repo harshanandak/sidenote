@@ -13,11 +13,21 @@ use std::{
 };
 
 static LOCAL_MUTATIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(test)]
+thread_local! {
+    static THREAD_MUTATION_FENCES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
 pub fn mutation_generation() -> u64 {
     LOCAL_MUTATIONS.load(std::sync::atomic::Ordering::Acquire)
 }
+#[cfg(test)]
+fn thread_mutation_fences() -> u64 {
+    THREAD_MUTATION_FENCES.with(std::cell::Cell::get)
+}
 // A successful no-op may adopt peer fields in the UI without publishing a transaction.
 fn fence_local_mutation() -> u64 {
+    #[cfg(test)]
+    THREAD_MUTATION_FENCES.with(|count| count.set(count.get() + 1));
     LOCAL_MUTATIONS.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1
 }
 
@@ -1464,14 +1474,27 @@ impl Session {
                 {
                     return Err(invalid("Store byte limit exceeded"));
                 }
-                store_io::publish(&path, &bytes)?;
-                self.view.own_files.push(OwnJournalFile {
-                    path,
-                    id: j.id.clone(),
-                    bytes: bytes.len() as u64,
-                });
-                self.view.merge(&j);
-                published_any = true;
+                let publish_result = store_io::publish(&path, &bytes);
+                let installed = match &publish_result {
+                    Ok(()) => true,
+                    Err(_) => {
+                        let _uncached = super::file_reads::Uncached::begin();
+                        store_io::read_bounded(&path, super::file_reads::JOURNAL_MAX)
+                            .is_ok_and(|existing| existing == bytes)
+                    }
+                };
+                if installed {
+                    if !self.view.own_files.iter().any(|file| file.id == j.id) {
+                        self.view.own_files.push(OwnJournalFile {
+                            path,
+                            id: j.id.clone(),
+                            bytes: bytes.len() as u64,
+                        });
+                    }
+                    self.view.merge(&j);
+                    published_any = true;
+                }
+                publish_result?;
             }
             Ok(())
         })();
@@ -6047,6 +6070,71 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("mid-chunk"), "{err}");
         assert!(mutation_generation() > before);
+        Ok(())
+    }
+
+    #[test]
+    fn publish_as_fences_first_chunk_installed_despite_publish_error() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let own = DeviceSettings::load_in(root.path())?.id;
+        let mut session = Session::open(root.path(), "all.json")?;
+        let changes: Vec<Change> = (0..=V3_MAX_CHANGES)
+            .map(|i| Change {
+                key: vec!["checked".into(), format!("installed-{i}")],
+                at: 1,
+                value: Some(json!(format!("installed-{i}"))),
+            })
+            .collect();
+        let first_key = changes[0].key.clone();
+        let first_value = changes[0].value.clone();
+        let fences = thread_mutation_fences();
+        store_io::publish_fault::arm();
+        let err = session
+            .publish_as("f".repeat(32), changes, BTreeSet::new())
+            .unwrap_err();
+        assert!(err.to_string().contains("post-link"), "{err}");
+        assert_eq!(thread_mutation_fences(), fences + 1);
+
+        let paths = own_journal_paths(root.path(), &own, "all.json");
+        assert_eq!(paths.len(), 1);
+        let journal: Journal = serde_json::from_slice(&fs::read(&paths[0])?)?;
+        assert_eq!(journal.version, 2);
+        assert_eq!(journal.changes.len(), V3_MAX_CHANGES);
+        assert_eq!(session.view.own_files.len(), 1);
+        assert_eq!(session.view.own_files[0].path, paths[0]);
+        assert_eq!(
+            session
+                .view
+                .items
+                .get(&first_key)
+                .and_then(|register| register.value.as_ref()),
+            first_value.as_ref()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn publish_as_pre_install_error_does_not_fence() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let own = DeviceSettings::load_in(root.path())?.id;
+        let mut session = Session::open(root.path(), "all.json")?;
+        let journal_id = "e".repeat(32);
+        let key = vec!["checked".into(), "not-installed".into()];
+        let changes = vec![Change {
+            key: key.clone(),
+            at: 1,
+            value: Some(json!("not-installed")),
+        }];
+        let fences = thread_mutation_fences();
+        store_io::publish_fault::arm_before_link();
+        let err = session
+            .publish_as(journal_id.clone(), changes, BTreeSet::new())
+            .unwrap_err();
+        assert!(err.to_string().contains("pre-link"), "{err}");
+        assert_eq!(thread_mutation_fences(), fences);
+        assert!(!journal_path(root.path(), &own, &format!("{journal_id}.json")).exists());
+        assert!(session.view.own_files.is_empty());
+        assert!(!session.view.items.contains_key(&key));
         Ok(())
     }
 
