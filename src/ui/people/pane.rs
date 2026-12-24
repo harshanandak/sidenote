@@ -13,7 +13,8 @@ use crate::ui::{
     nav, roles, tasks, teams,
     theme::Palette,
     widgets::{
-        ButtonDisabled, ButtonRole, button, pane_edge, pane_layout, pressable, state::error_state,
+        ButtonDisabled, ButtonRole, button, notice_bar, pane_edge, pane_layout, pressable,
+        state::error_state,
     },
 };
 use chrono::{Datelike, NaiveDate};
@@ -571,6 +572,14 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 3
                 .filter(|_| s.people.notice_in_card())
                 .map(|message| error_state("Could not update People", message, None, p)),
         )
+        .children(
+            s.meeting_ui
+                .memory_warning
+                .as_deref()
+                .filter(|warning| s.notice.as_deref() == Some(*warning))
+                .map(|note| notice_bar(note, p).key("person-to-close-notice")),
+        )
+        .children(crate::ui::meeting::to_close::for_person(s, &person.name, p))
         .child(
             col()
                 .key("person-properties")

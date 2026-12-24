@@ -924,6 +924,12 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
             col()
                 .w_full()
                 .gap(Space::X14)
+                .children(super::meeting::to_close::for_project(
+                    s,
+                    &entry.name,
+                    "project-tab-overview",
+                    p,
+                ))
                 .child(stats)
                 .children(people_row)
                 .children(pictures_section)
