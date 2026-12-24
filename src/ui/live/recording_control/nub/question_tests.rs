@@ -4,10 +4,10 @@ use super::*;
 use crate::ui::{
     call_detection::PromptState,
     call_question::{Answer, bar, follow, question, seen, unseen},
-    hex::Installation,
     isolated_process,
 };
 use rune::TrayItem;
+use sidenote::hex_install::Installation;
 use sidenote_recorder::capture::app_sessions::{AudioSessions, Flow, RunningProcess};
 use sidenote_recorder::detection::{CallScanner, EndId, OfferId};
 use std::{
@@ -188,7 +188,7 @@ fn drawn<S: 'static>(state: S, view: fn(&S, &mut Cx<S>) -> El, env: Env) -> Runt
 fn count<S: 'static>(rt: &Runtime<S>, key: &str) -> usize {
     let elements = rt.elements().into_iter();
     elements
-        .filter(|element| element.key.as_deref() == Some(key))
+        .filter(|element| !element.exiting && element.key.as_deref() == Some(key))
         .count()
 }
 
@@ -198,7 +198,7 @@ fn only<S: 'static>(rt: &Runtime<S>, key: &str) -> ElementInfo {
 }
 
 fn window(s: &State, _: &mut Cx<State>) -> El {
-    bar(s, theme::palette(true)).unwrap_or_else(row)
+    row().children(bar(s, theme::palette(true)))
 }
 
 #[test]
@@ -383,6 +383,7 @@ fn call_question_is_in_the_window_only_while_the_nub_does_not_ask() {
         assert_eq!(only(&rt, WORDS).role, "status");
         rt.update(|s, _| s.call_question.on_nub = true);
         rt.frame(0.1);
+        assert!(bar(&rt.state, theme::palette(true)).is_none());
         assert_eq!(count(&rt, WORDS), 0, "never both");
         rt.update(|s, _| assert!(sync(s, true), "it moved to the window"));
         rt.frame(0.2);
@@ -544,18 +545,12 @@ fn one_call_from_its_offer_to_its_stop() {
     }
     let mut s = quiet();
     crate::ui::hex::notes_stop_tests::set_listener_ready(&mut s, true);
-    let at = chrono::Utc::now().timestamp_millis();
-    let part = format!("{at}-7");
-    let folder = core::meetings_dir().join(&part);
-    std::fs::create_dir_all(&folder).unwrap();
-    let manifest =
-        serde_json::json!({"status": "complete", "created_at_ms": at, "duration_ms": 60_000});
-    std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
-    s.hex.native_recorder = Some(Arc::new(Recorder {
+    let recorder = Arc::new(Recorder {
         stopped: true.into(),
-        starts: Some((part.clone(), at as u64)),
+        create_part: Some(OnceLock::new()),
         ..Default::default()
-    }));
+    });
+    s.hex.native_recorder = Some(recorder.clone());
 
     let call = Call::new(&mut s);
     let offer = call.offer(&mut s);
@@ -571,6 +566,7 @@ fn one_call_from_its_offer_to_its_stop() {
         let event = s.events_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         s.apply_event(event);
     }
+    let (part, _) = recorder.create_part.as_ref().unwrap().get().unwrap();
     let id = s
         .live
         .as_ref()

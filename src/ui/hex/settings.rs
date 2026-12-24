@@ -6898,7 +6898,7 @@ pub(in crate::ui) mod tests {
     #[test]
     fn call_questions_are_off_until_turned_on_and_save() {
         let root = tempfile::tempdir().unwrap();
-        crate::test_paths::isolate();
+        let _scoped = crate::test_paths::scoped();
         let mut state = State::new();
         state.config = sidenote::core::Config::default();
         state.store.root = root.path().to_path_buf();
