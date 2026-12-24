@@ -451,7 +451,8 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    fn read(store: &MemoryStore, full: bool) -> io::Result<Self> {
+    /// Takes the app's settings: loading them here could migrate and write every store.
+    fn read(store: &MemoryStore, config: &sidenote::core::Config, full: bool) -> io::Result<Self> {
         if full {
             store.list_pending_proposals()?;
         }
@@ -461,9 +462,7 @@ impl Snapshot {
         let teams = sidenote::core::TaskStore::new(store.root.clone())
             .load_teams()
             .unwrap_or_default();
-        let affiliations = sidenote::core::Config::load_in(&store.root)
-            .map(|config| sidenote::core::people::Affiliations::load(&config))
-            .unwrap_or_default();
+        let affiliations = sidenote::core::people::Affiliations::load(config);
         let file = MemoryView::read(store)?;
         let (preview, legacy) = if file.file.migration.is_some() {
             (None, String::new())
@@ -859,10 +858,11 @@ impl State {
         let events = self.events_tx.clone();
         let waker = self.waker.clone();
         let store = self.memory_store();
+        let config = self.config.clone();
         let result = std::thread::Builder::new()
             .name("memory-refresh".into())
             .spawn(move || {
-                let result = std::panic::catch_unwind(|| Snapshot::read(&store, full))
+                let result = std::panic::catch_unwind(|| Snapshot::read(&store, &config, full))
                 .map_err(|_| "The Memory update stopped. Reopen Memory or Diary to try again.".into())
                 .and_then(|r| {
                     r.map_err(|_| {
@@ -4453,7 +4453,7 @@ mod refresh_tests {
         let store = MemoryStore::new(root.path().to_path_buf());
         std::fs::create_dir(root.path().join("memory")).unwrap();
         std::fs::write(root.path().join("memory/company.md"), "# Workshop notes\n").unwrap();
-        let loaded = Snapshot::read(&store, false).unwrap();
+        let loaded = Snapshot::read(&store, &sidenote::core::Config::default(), false).unwrap();
         assert!(loaded.legacy.contains("Workshop notes"));
         assert!(loaded.preview.as_ref().unwrap().candidates.is_empty());
         let mut state = memory_page_state(true);
@@ -5995,6 +5995,14 @@ mod refresh_tests {
         assert!(state.memory.person_matches(&["Avery Reed".into()]));
         assert!(state.memory.person_matches(&["Avery R".into()]));
         assert!(!state.memory.person_matches(&["Avery".into()]));
+    }
+
+    #[test]
+    fn reading_memory_does_not_migrate_settings() {
+        let root = tempfile::tempdir().unwrap();
+        let store = MemoryStore::new(root.path().to_path_buf());
+        Snapshot::read(&store, &sidenote::core::Config::default(), true).unwrap();
+        assert!(!root.path().join("config.json").exists());
     }
 
     #[test]
