@@ -93,17 +93,51 @@ pub(crate) fn system(start_ms: u64, end_ms: u64) -> SpeechTurn {
     }
 }
 
-/// Two synthetic voices the generated model tells apart.
+/// A turn heard on the microphone.
+pub(crate) fn mic(start_ms: u64, end_ms: u64) -> SpeechTurn {
+    SpeechTurn {
+        source: SpeechSource::Microphone,
+        start_ms,
+        end_ms,
+    }
+}
+
+/// Synthetic voices, which the generated model tells apart.
 #[derive(Clone, Copy)]
 pub(crate) enum Voice {
     Low,
+    /// The speaker of [`Voice::Low`] on another headset.
+    LowOtherHeadset,
+    Mid,
     High,
+    Top,
+    /// [`Voice::Low`] and [`Voice::Mid`] at once, equally loud to the model.
+    LowAndMid,
+}
+
+impl Voice {
+    /// For each person speaking: syllables a second, pitch, how far and how
+    /// often it sweeps, its level, and its overtone's level and ratio.
+    fn people(self) -> &'static [[f32; 7]] {
+        match self {
+            Voice::Low => &[[4.6, 185.0, 28.0, 5.3, 0.28, 0.14, 1.6]],
+            Voice::LowOtherHeadset => &[[4.6, 188.0, 29.0, 5.3, 0.24, 0.17, 1.6]],
+            Voice::Mid => &[[5.1, 740.0, 95.0, 6.1, 0.27, 0.13, 1.35]],
+            Voice::High => &[[5.6, 2_050.0, 240.0, 6.9, 0.27, 0.12, 1.28]],
+            Voice::Top => &[[6.1, 5_100.0, 520.0, 7.7, 0.27, 0.11, 1.18]],
+            Voice::LowAndMid => &[
+                [4.6, 185.0, 28.0, 5.3, 0.36, 0.18, 1.6],
+                [5.1, 740.0, 95.0, 6.1, 0.14, 0.07, 1.35],
+            ],
+        }
+    }
 }
 
 /// `ms` milliseconds of syllable-shaped speech in one voice, at 16 kHz.
 pub(crate) fn voice(voice: Voice, ms: usize) -> Vec<f32> {
     let two_pi = 2.0 * std::f32::consts::PI;
-    let [
+    let mut samples: Vec<f32> = (0..ms * 16).map(room_floor).collect();
+    for &[
         syllables,
         base,
         sweep,
@@ -111,21 +145,19 @@ pub(crate) fn voice(voice: Voice, ms: usize) -> Vec<f32> {
         level,
         overtone_level,
         overtone,
-    ]: [f32; 7] = match voice {
-        Voice::Low => [4.6, 185.0, 28.0, 5.3, 0.28, 0.14, 1.6],
-        Voice::High => [5.6, 2_050.0, 240.0, 6.9, 0.27, 0.12, 1.28],
-    };
-    let mut phase = 0.0_f32;
-    (0..ms * 16)
-        .map(|k| {
+    ] in voice.people()
+    {
+        let mut phase = 0.0_f32;
+        for (k, sample) in samples.iter_mut().enumerate() {
             let t = k as f32 / 16_000.0;
             let s = 0.5 + 0.5 * (two_pi * syllables * t).sin();
             let env = 0.04 + 0.96 * s * s;
             let hz = base + sweep * (two_pi * sweep_hz * t).sin();
             phase += two_pi * hz / 16_000.0;
-            room_floor(k) + env * (level * phase.sin() + overtone_level * (overtone * phase).sin())
-        })
-        .collect()
+            *sample += env * (level * phase.sin() + overtone_level * (overtone * phase).sin());
+        }
+    }
+    samples
 }
 
 fn room_floor(k: usize) -> f32 {
@@ -147,10 +179,15 @@ fn encode_proto_bytes(tag: u8, payload: &[u8], out: &mut Vec<u8>) {
     out.extend_from_slice(payload);
 }
 
-/// Loads a minimal ONNX v6 (opset 11) model computing
+/// Loads [`synthetic_model`].
+pub(crate) fn synthetic_embedder(dir: &TempDir) -> CampPlus {
+    CampPlus::from_path(&synthetic_model(dir)).unwrap()
+}
+
+/// Writes a minimal ONNX v6 (opset 11) model computing
 /// `ReduceMean(Abs(x), axes=[1], keepdims=0)` over `[1, 200, 80] -> [1, 80]`, so
 /// tests exercise `CampPlus` and its features end to end without the real model.
-pub(crate) fn synthetic_embedder(dir: &TempDir) -> CampPlus {
+pub(crate) fn synthetic_model(dir: &TempDir) -> PathBuf {
     let tensor_float_type = {
         let mut tensor = Vec::new();
         tensor.extend_from_slice(&[0x08, 0x01]);
@@ -198,5 +235,5 @@ pub(crate) fn synthetic_embedder(dir: &TempDir) -> CampPlus {
     encode_proto_bytes(0x42, &[0x10, 11], &mut model);
     let path = dir.path("model.onnx");
     fs::write(&path, model).unwrap();
-    CampPlus::from_path(&path).unwrap()
+    path
 }

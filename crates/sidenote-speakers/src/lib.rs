@@ -1,30 +1,27 @@
-//! Speaker voice features and embeddings for Sidenote's native meeting recorder.
+//! Tells the remote speakers in a recorded meeting apart, for Sidenote's native
+//! meeting recorder.
 //!
-//! [`CampPlus`] loads a 3D-Speaker CAM++ ONNX model from a path and turns 16 kHz
-//! mono speech into an [`Embedding`]. [`FbankExtractor`] computes the log-Mel
-//! features the model reads and measures how much of a clip is speech.
-//! [`WavSpanReader`] reads short spans of a recording, and [`SpanCache`]
-//! remembers their embeddings for one meeting. [`extract_seeds`] picks the
-//! windows where one remote voice is heard clearly, each a [`Seed`],
-//! and [`cluster_seeds`] groups them into [`ClusteredVoices`].
+//! [`label_voices`] is the whole of it: given a 3D-Speaker CAM++ ONNX model, the
+//! recording of everyone else on the call and when each [`SpeechTurn`] was
+//! spoken, it returns a voice number for each turn it is sure of, or [`NotRun`].
+//! Nothing it learns about a voice outlives the call or is written anywhere.
 //!
 //! Parts of this crate are adapted from Hex (<https://github.com/anomalyco/hex>, MIT);
 //! see `THIRD_PARTY_NOTICES.md` at the repository root.
 
 mod cache;
+#[cfg(test)]
+mod call_tests;
 mod campplus;
 mod cluster;
+mod diarize;
 mod evidence;
 mod fbank;
+mod scoring;
 mod seeds;
 #[cfg(test)]
 mod testing;
 mod wav;
 
-pub use cache::SpanCache;
-pub use campplus::{CampPlus, Embedding};
-pub use cluster::{ClusterMatch, ClusteredVoices, VoiceClusterProfile, cluster_seeds};
-pub use evidence::Interval;
-pub use fbank::{FbankExtractor, SignalStats};
-pub use seeds::{Seed, SpeechSource, SpeechTurn, extract_seeds};
-pub use wav::WavSpanReader;
+pub use diarize::{NotRun, label_voices};
+pub use seeds::{SpeechSource, SpeechTurn};

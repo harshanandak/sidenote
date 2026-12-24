@@ -114,6 +114,11 @@ impl WavSpanReader {
         None
     }
 
+    /// How much audio the file holds, in whole milliseconds.
+    pub(crate) fn duration_ms(&self) -> u64 {
+        (self.total_frames / (SAMPLE_RATE / 1_000)) as u64
+    }
+
     /// Whether the file holds audio up to `end_ms`.
     pub(crate) fn covers_ms(&self, end_ms: u64) -> bool {
         (end_ms as usize).saturating_mul(SAMPLE_RATE / 1_000) <= self.total_frames

@@ -35,6 +35,8 @@
 
   "crates/sidenote-recorder/src/watcher.rs": "cd6c0cf6883658b0c355600b5ba161faffa893a5acb8b7676287772ded2d51e7",
 
+  "crates/sidenote-speakers/src/call_tests.rs": "a93a562f17b1c1d16b99c35a04d97a2db13d763f62f66cd9c805dd46a1cb8e74",
+
   "crates/sidenote-speakers/src/wav.rs": "87c00b0356399bfdae821cd1fc3a1bef85ead79cfa0dea7ebfa61cc7051d15e2",
 
   "crates/sidenote-sync/examples/linux_notes_root.rs": "f50e25e4160f6a61f728d69313148dc66d55d4a9339e9b3fb4979e5e28a08e89",
@@ -71,7 +73,7 @@
 
   "src/core/agent_instructions.rs": "0597eb6e93a4bdf1094ea399e328ff0a597d76948ac391330b1cc3c88298dc38",
 
-  "src/core/agent_tools.rs": "bea036ad3dd44469dc6d0a30747337766fa2fecdb0370583696d5132396ddf7c",
+  "src/core/agent_tools.rs": "5703f3e01147e50cdd038f2af0042db9061d4487134122a45a941910ad2bf574",
 
   "src/core/annotations/generation.rs": "a867ef5c9f6882e625abb9f08a7f54a8acd02afecd9dd90e0bd27ae5e1e9216f",
 
@@ -287,7 +289,7 @@
 
   "src/core/memory_migration.rs": "b916a59b0a5a39b7d92ee6264c49f1e764bf0d069dfd91b5efca60b5de4957a3",
 
-  "src/core/model_catalog.rs": "8d816babeb07734ca5a2b3ac1c66d8e6afe05f81712ea1badb12f2e0e04bb9d9",
+  "src/core/model_catalog.rs": "c2b4c014b885803d7fad342a0b7c20eb4a146e9c04d4a75fe30d63c5539991bc",
 
   "src/core/note_pictures.rs": "35ef97ab4932de16a6990dafd2da469f243e0d092cf9e809cdc2f1e58ca4d28c",
 
