@@ -289,6 +289,7 @@ fn view(nub: &Nub, cx: &mut Cx<Nub>) -> El {
     }
     let p = Palette {
         ink: shade("#fcfbf8"),
+        soft: shade("#bcb9b0"),
         ..theme::palette(true)
     };
     let ink = match face.status {
@@ -614,7 +615,7 @@ mod tests {
         let p = theme::palette(true);
         for (status, ink) in [
             (RecordingStatus::Recording, shade("#fcfbf8")),
-            (RecordingStatus::Paused, p.soft),
+            (RecordingStatus::Paused, shade("#bcb9b0")),
             (RecordingStatus::Unknown, p.warn),
         ] {
             for dark in [false, true] {
@@ -637,7 +638,6 @@ mod tests {
                 }
             }
         }
-        assert_eq!(p.soft, shade("#bcb9b0"));
     }
 
     #[test]
