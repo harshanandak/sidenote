@@ -823,17 +823,6 @@ pub fn prepare_join_request(root: &Path, invite: &PairingInvite) -> io::Result<J
     })
 }
 
-fn saved_join_add(invite: &PairingInvite, request: &JoinRequest, trust: &LoadedTrust) -> bool {
-    let Some((add, prefix)) = trust.file.roster.split_last() else {
-        return false;
-    };
-    prefix == invite.roster.as_slice()
-        && matches!(add.action, RosterAction::Add)
-        && add.author_device_id == trust.file.local_device_id
-        && add.target_device_id == request.device_id
-        && add.target_public_key.as_deref() == Some(request.public_key.as_str())
-}
-
 /// Verifies a fresh join request on an active device and appends the new member to the roster.
 pub fn approve_join_request(
     root: &Path,
@@ -848,6 +837,7 @@ pub fn approve_join_request(
     let _ = verify_invite(invite)?;
     if invite.workspace_id != trust.file.workspace_id
         || invite.sponsor_device_id != trust.file.local_device_id
+        || invite.roster != trust.file.roster
         || request.workspace_id != trust.file.workspace_id
         || request.nonce != invite.nonce
         || !device::valid_id(&request.device_id)
@@ -867,19 +857,6 @@ pub fn approve_join_request(
     )?;
     verify(&req_key, &payload, &req_sig)
         .map_err(|_| invalid("Invalid pairing join request signature"))?;
-    if invite.roster != trust.file.roster {
-        if !saved_join_add(invite, request, &trust) {
-            return Err(invalid("Stale, replayed, or mismatched pairing request"));
-        }
-        trust.file.save(root)?;
-        return Ok(PairingGrant {
-            workspace_id: trust.file.workspace_id,
-            nonce: invite.nonce.clone(),
-            joined_device_id: request.device_id.clone(),
-            joined_public_key: request.public_key.clone(),
-            roster: trust.file.roster.clone(),
-        });
-    }
     let add = RosterEvent {
         workspace_id: trust.file.workspace_id,
         seq: trust.roster.seq + 1,
@@ -1155,106 +1132,6 @@ mod tests {
                 assert!(!joiner.path().join(STAGING_DIR).exists(), "{step:?}");
             }
         }
-        Ok(())
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn approve_join_request_retry_after_parent_sync_fault_returns_saved_grant() -> io::Result<()> {
-        let sponsor = tempfile::tempdir()?;
-        let joiner = tempfile::tempdir()?;
-        let ws = enroll(sponsor.path())?;
-        let invite = create_pairing_invite(sponsor.path())?;
-        let request = prepare_join_request(joiner.path(), &invite)?;
-        for _ in 0..2 {
-            store_io::REPLACE_PARENT_SYNC.set(Some(Box::new(|_| {
-                Err(io::Error::from_raw_os_error(libc::EIO))
-            })));
-            let err = approve_join_request(sponsor.path(), &invite, &request).unwrap_err();
-            assert!(store_io::is_written_not_durable(&err), "{err}");
-            assert!(store_io::REPLACE_PARENT_SYNC.take().is_none());
-        }
-
-        let grant = approve_join_request(sponsor.path(), &invite, &request)?;
-        let again = approve_join_request(sponsor.path(), &invite, &request)?;
-        assert_eq!(grant, again);
-        assert_eq!(grant.workspace_id, ws);
-        assert_eq!(grant.nonce, invite.nonce);
-        assert_eq!(grant.joined_device_id, request.device_id);
-        assert_eq!(grant.joined_public_key, request.public_key);
-        assert_eq!(grant.roster.len(), invite.roster.len() + 1);
-        assert!(grant.roster.starts_with(&invite.roster));
-        assert_eq!(
-            grant
-                .roster
-                .iter()
-                .filter(|event| matches!(&event.action, RosterAction::Add))
-                .count(),
-            1
-        );
-        assert_eq!(load_required(sponsor.path())?.events(), grant.roster);
-        assert_eq!(accept_pairing_grant(joiner.path(), &invite, &grant)?, ws);
-        Ok(())
-    }
-
-    #[test]
-    fn approve_join_request_retry_refuses_different_key() -> io::Result<()> {
-        let sponsor = tempfile::tempdir()?;
-        let joiner = tempfile::tempdir()?;
-        let _ = enroll(sponsor.path())?;
-        let invite = create_pairing_invite(sponsor.path())?;
-        let request = prepare_join_request(joiner.path(), &invite)?;
-        let _ = approve_join_request(sponsor.path(), &invite, &request)?;
-
-        let replacement = Identity::generate();
-        let mut altered = request.clone();
-        altered.public_key = hex::encode(replacement.public());
-        let payload = domain_json(
-            b"sidenote-pair-join-v3\0",
-            &(
-                altered.workspace_id,
-                &altered.device_id,
-                &altered.public_key,
-                &altered.nonce,
-            ),
-        )?;
-        altered.signature = hex::encode(replacement.sign(&payload));
-        let err = approve_join_request(sponsor.path(), &invite, &altered).unwrap_err();
-        assert!(
-            err.to_string()
-                .contains("Stale, replayed, or mismatched pairing request"),
-            "{err}"
-        );
-        assert_eq!(
-            load_required(sponsor.path())?.events().len(),
-            invite.roster.len() + 1
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn approve_join_request_retry_refuses_after_later_roster_change() -> io::Result<()> {
-        let sponsor = tempfile::tempdir()?;
-        let joiner = tempfile::tempdir()?;
-        let later = tempfile::tempdir()?;
-        let _ = enroll(sponsor.path())?;
-        let invite = create_pairing_invite(sponsor.path())?;
-        let request = prepare_join_request(joiner.path(), &invite)?;
-        let _ = approve_join_request(sponsor.path(), &invite, &request)?;
-
-        let later_invite = create_pairing_invite(sponsor.path())?;
-        let later_request = prepare_join_request(later.path(), &later_invite)?;
-        let _ = approve_join_request(sponsor.path(), &later_invite, &later_request)?;
-        let err = approve_join_request(sponsor.path(), &invite, &request).unwrap_err();
-        assert!(
-            err.to_string()
-                .contains("Stale, replayed, or mismatched pairing request"),
-            "{err}"
-        );
-        assert_eq!(
-            load_required(sponsor.path())?.events().len(),
-            invite.roster.len() + 2
-        );
         Ok(())
     }
 
