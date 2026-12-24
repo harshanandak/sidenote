@@ -1104,6 +1104,7 @@ impl State {
                 .children(step_tag),
         )
         .key(key)
+        .press_on_return()
         .label(label)
         .focus_ring(1.0, 0.0, p.line)
         .hover(p.chip)
@@ -5466,6 +5467,36 @@ mod tests {
                 .iter()
                 .any(|el| el.text.as_deref() == Some(PICTURE_MISSING_TEXT))
         );
+    }
+
+    #[test]
+    fn enter_on_a_picture_link_opens_its_step() {
+        let root = tempfile::tempdir().unwrap();
+        let s = meeting_with_captures(root.path(), 1);
+        let mut rt = rune::Runtime::with_text(
+            s,
+            |s, _| {
+                let reference = AnnotationRef {
+                    capture_id: s.annotations.captures[0].data.id.clone(),
+                    keyframe_index: 2,
+                    mark_number: 0,
+                };
+                s.picture_link_row(reference, "pic".into(), theme::palette(false))
+            },
+            (390.0, 400.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.frame(0.0);
+        rt.update(|_, tx| tx.focus("pic", true));
+        rt.frame(0.0);
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::default(),
+        });
+        rt.frame(0.0);
+        assert_eq!(rt.state.meeting_tab, super::super::meeting::Tab::Steps);
+        assert_eq!(rt.state.annotations.filmstrip_step, 1);
     }
 
     fn picture_links_state(root: &std::path::Path) -> (State, String) {
