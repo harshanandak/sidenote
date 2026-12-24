@@ -1,7 +1,7 @@
 use super::*;
 use crate::ui::{
     icons,
-    kit::tokens::{Elevation, Radius, Size, Space},
+    kit::tokens::{Elevation, Radius, Size, Space, corner, row_height},
     theme::display,
     widgets::{ButtonDisabled, keycap},
 };
@@ -126,11 +126,11 @@ fn queue_row(
     };
     let mut shell = row()
         .w_full()
-        .h(QUEUE_ROW_H)
+        .h(row_height(QUEUE_ROW_H))
         .px(Space::X8)
         .gap(Space::X6)
         .items_center()
-        .radius(Radius::ROW)
+        .radius(corner(Radius::ROW))
         .hover(p.chip);
     if selected {
         shell = shell.fill(p.sel);
@@ -337,7 +337,7 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
 fn sheet(inset: f32, top: f32, bottom: f32, opacity: f32, key: &str, p: Palette) -> El {
     el().key(key)
         .pin(Some(inset), Some(top), Some(inset), Some(bottom))
-        .radius(Radius::CARD)
+        .radius(corner(Radius::CARD))
         .fill(p.card)
         .border(Elevation::RING_SPREAD, p.line)
         .opacity(opacity)
@@ -413,7 +413,7 @@ fn compared_block(s: &State, pp: &PendingProposal, p: Palette) -> El {
                 .w_full()
                 .px(Space::X12)
                 .py(Space::X10)
-                .radius(Radius::ROW)
+                .radius(corner(Radius::ROW))
                 .fill(p.warnbg)
                 .child(roles::SMALL.wrap(comparison, p.ink).selectable(true))
         }
@@ -511,7 +511,7 @@ fn card(s: &State, pp: &PendingProposal, next: &str, p: Palette) -> El {
         .px(X24)
         .pb(Space::X18)
         .gap(Space::X12)
-        .radius(Radius::CARD)
+        .radius(corner(Radius::CARD))
         .fill(p.card);
     for shadow in Elevation::card(p.line, p.shadow) {
         shell = shell.box_shadow(shadow);
