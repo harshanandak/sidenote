@@ -693,12 +693,19 @@ impl State {
     }
 
     pub(in crate::ui) fn start_annotation(&mut self) {
+        self.start_annotation_on(note_links::open_note_id(self));
+    }
+    /// Starts a capture whose pictures belong to `meeting`, whatever page is open.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(in crate::ui) fn start_annotation_for(&mut self, meeting: &str) {
+        self.start_annotation_on(Some(sidenote::core::note_catalog::meeting_id(meeting)));
+    }
+    fn start_annotation_on(&mut self, note_id: Option<String>) {
         if !self.can_start_annotation() || rune::tooling::headless_run().is_some() {
             return;
         }
         self.annotations.record_busy = true;
         let root = self.store.root.clone();
-        let note_id = note_links::open_note_id(self);
         let pressed_at_ms = note_links::now_ms();
         self.annotations.capture.pressed(pressed_at_ms);
         let sender = self.events_tx.clone();

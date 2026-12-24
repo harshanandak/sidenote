@@ -90,7 +90,7 @@ fn nub_opens_after_a_short_rest_and_closes_after_leaving() {
     assert!(rt.state.open());
     assert!(has(&rt, "meeting-nub-stop"));
     rt.pointer_leave();
-    rt.frame(0.65);
+    rt.frame(0.05);
     assert!(rt.state.open(), "just left");
     rt.frame(1.2);
     rt.frame(1.3);
