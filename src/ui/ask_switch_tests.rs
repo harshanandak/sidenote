@@ -4221,8 +4221,22 @@ fn check_ask_card_model_picker(base: &str) {
         focus_ask_card(&mut rt);
         tap(&mut rt, "ask-options");
         assert_rendered(&rt, "local-fixture-model", true);
+        assert!(
+            rt.find("ask-options-agent-Codex").is_none(),
+            "{base}: an agent the connection overrides is offered"
+        );
+        let local = base == LOCAL_URL;
+        let tree = rt.accessibility_tree();
+        let ticked = |label: &str| {
+            tree.nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(label))
+                .map(|(_, node)| node.toggled() == Some(true.into()))
+        };
+        assert_eq!(ticked("On this PC"), Some(local), "{base}");
+        assert_eq!(ticked("openrouter.ai"), (!local).then_some(true), "{base}");
         tap(&mut rt, "ask-options-model");
-        if base == LOCAL_URL {
+        if local {
             assert!(rt.state.runner_open);
             tap(&mut rt, "ask-model-picker-agent-Local");
             tap(&mut rt, "ask-model-picker-local-settings");
