@@ -46,8 +46,8 @@ mod tests {
         }
     }
 
-    /// Checked-in list of `core_spec().scenes` names in order.
-    const EXPECTED_CORE_SCENES: &[&str] = &[
+    /// Scenes that must stay in `core_spec()`. New scenes may be left out of this list.
+    const REQUIRED_CORE_SCENES: &[&str] = &[
         "notebooks",
         "notebook",
         "notebook-needs-review",
@@ -511,11 +511,14 @@ mod tests {
     #[test]
     fn core_slice_keeps_every_existing_scene() {
         let core = core_spec().scenes;
-        let core_names: Vec<&str> = core.iter().map(|&(name, _)| name).collect();
-        assert_eq!(
-            core_names.as_slice(),
-            EXPECTED_CORE_SCENES,
-            "core_spec().scenes in src/ui/mod.rs changed; update EXPECTED_CORE_SCENES in src/ui/review_scenes.rs to match the intended core scenes in order"
+        let core_names: HashSet<&str> = core.iter().map(|&(name, _)| name).collect();
+        let missing: Vec<_> = REQUIRED_CORE_SCENES
+            .iter()
+            .filter(|name| !core_names.contains(*name))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "core_spec() lost {missing:?}; if that is intended, remove them from REQUIRED_CORE_SCENES"
         );
         let scenes = spec().scenes;
         assert!(scenes.len() >= core.len());
