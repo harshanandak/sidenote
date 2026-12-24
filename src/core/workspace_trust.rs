@@ -871,7 +871,6 @@ pub fn approve_join_request(
         if !saved_join_add(invite, request, &trust) {
             return Err(invalid("Stale, replayed, or mismatched pairing request"));
         }
-        // The earlier save may not be durable yet, and the joiner relies on this Add.
         trust.file.save(root)?;
         return Ok(PairingGrant {
             workspace_id: trust.file.workspace_id,
