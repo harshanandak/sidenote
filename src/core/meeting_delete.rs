@@ -1536,6 +1536,8 @@ mod tests {
 
     #[test]
     fn a_busy_job_read_refuses_and_other_read_errors_fail() {
+        use super::{DeleteError, io};
+
         let root = tempfile::tempdir().unwrap();
         let check = |kind: io::ErrorKind| {
             super::check_recycle_busy(
