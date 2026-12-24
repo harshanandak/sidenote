@@ -429,7 +429,7 @@ paused_test!(interrupted_resume_reopens_the_original_pause, {
     reopened.frame(0.2);
     assert_restored(&reopened, &paused, expired);
 
-    let incomplete = core::meetings_dir().join("500-5");
+    let incomplete = core::meetings_dir().join(format!("500-{}", std::process::id()));
     std::fs::create_dir_all(incomplete.join("manifest.json")).unwrap();
     deliver_status(&mut reopened);
     reopened.update(|s, _| finish_part_recovery(s));
