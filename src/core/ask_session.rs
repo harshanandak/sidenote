@@ -1436,6 +1436,36 @@ mod tests {
     }
 
     #[test]
+    fn followup_sends_its_own_matching_lines_without_the_stable_prompt() {
+        let root = tempfile::tempdir().unwrap();
+        let runner = fixture_runner("claude");
+        let target = Answerer::runner(&runner);
+        let stable = "rules\n\n<meetings>\n=== Meeting 1-1 ===\n</meetings>\n\nConversation:\n\n";
+        let mut first = Prompt::new(stable.into(), &[message("user", "one")]);
+        first.matching_lines = Some("first lines".into());
+        let mut session = protocol_session(root.path(), "claude");
+        session.carried = Some(Carried::after(&first, "answer one"));
+        let history = [
+            message("user", "one"),
+            message("assistant", "answer one"),
+            message("user", "two"),
+        ];
+        let mut second = Prompt::new(stable.into(), &history);
+        second.matching_lines = Some("second lines".into());
+        assert_eq!(first.stable_hash(), second.stable_hash());
+        let plan = plan_turn(&session, &second, &target);
+        assert!(!plan.fresh_session);
+        assert_eq!(
+            plan.text,
+            "Me: two\n\n<matching_lines>\nsecond lines\n</matching_lines>\n\nYou:"
+        );
+        second.matching_lines = None;
+        let plan = plan_turn(&session, &second, &target);
+        assert!(!plan.fresh_session);
+        assert_eq!(plan.text, "Me: two\n\nYou:");
+    }
+
+    #[test]
     fn followup_plan_covers_elsewhere_answers_stable_changes_deletion_and_cap() {
         let runner = fixture_runner("claude");
         let target = Answerer::runner(&runner);
