@@ -7,16 +7,20 @@
 //! (MIT); see ADR 0011. A model loads once per role per process: a repeated
 //! `Load` naming the loaded model is answered from the cache, and a `Load`
 //! naming another replaces it only after the new model loads successfully.
+//!
+//! Started with [`SPEAKERS_ARG`](sidenote_recorder::protocol::SPEAKERS_ARG) it
+//! instead answers one speaker request and exits (`speakers.rs`).
 
 mod engine;
+mod speakers;
 mod vad;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", feature = "vulkan"))]
 mod vulkan;
 
 use sidenote_recorder::ASR_SAMPLE_RATE;
 use sidenote_recorder::protocol::{
-    ErrorKind, ModelKind, PROTOCOL_VERSION, Request, Response, WireWord, read_header, read_samples,
-    write_frame,
+    ErrorKind, ModelKind, PROTOCOL_VERSION, Request, Response, WireWord, WorkerMode, read_header,
+    read_samples, write_frame,
 };
 use std::io::{self, BufReader, BufWriter, Write};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -366,6 +370,17 @@ fn cpu_supports_required_isa() -> bool {
 }
 
 fn main() -> io::Result<()> {
+    match WorkerMode::from_args(std::env::args_os().skip(1)) {
+        Some(WorkerMode::Speech) => serve_speech(),
+        Some(WorkerMode::Speakers) => speakers::serve(),
+        None => {
+            eprintln!("sidenote-asr: unknown arguments");
+            std::process::exit(2);
+        }
+    }
+}
+
+fn serve_speech() -> io::Result<()> {
     let mut output = BufWriter::new(io::stdout().lock());
     if !cpu_supports_required_isa() {
         let message = avx2_missing_message().to_string();

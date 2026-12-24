@@ -52,7 +52,7 @@ ASR_JOB = "windows-asr-msvc"
 ASR_VULKAN_DIMENSION = "${{ env.VULKAN_SDK_VERSION }}"
 ASR_HASH_FILES = ("${{ hashFiles('source/crates/sidenote-asr/Cargo.lock', "
                   "'source/crates/sidenote-asr/Cargo.toml', 'source/crates/sidenote-recorder/Cargo.toml', "
-                  "'source/.cargo/config.toml') }}")
+                  "'source/crates/sidenote-speakers/Cargo.toml', 'source/.cargo/config.toml') }}")
 ASR_PATHS = [
     "~/.cargo/registry",
     "~/.cargo/git",
