@@ -11,10 +11,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub(super) const AMBIGUOUS_STATUS: &str =
     "Two pictures arrived together, so neither was added to the note.";
 pub(super) const STORE_ERROR_STATUS: &str = "Could not update note pictures on this PC.";
+pub(super) const NOTE_PICTURES_READ_ERROR: &str =
+    "Could not read note picture links. Links were kept as they are.";
 
 #[derive(Default)]
 pub(super) struct Ui {
     wait_blocked: bool,
+    links_loaded: bool,
+    last_checked: Option<Vec<(std::path::PathBuf, String, i64)>>,
+    last_notice: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,17 +116,110 @@ impl State {
         });
     }
 
+    /// An open job, review or note works from the current captures; the next refresh retries.
+    pub(in crate::ui) fn sync_note_pictures_from_refresh(&mut self, read_failed: bool) {
+        let a = &self.annotations;
+        if !self.config.features.annotations
+            || a.open
+            || a.loading
+            || a.busy
+            || a.review.is_some()
+            || a.note_open
+            || !a.editing.is_empty()
+            || rune::tooling::headless_run().is_some()
+        {
+            return;
+        }
+        let source = self.note_catalog_sources.captures();
+        let signature: Vec<_> = source
+            .iter()
+            .map(|c| (c.folder.clone(), c.data.id.clone(), c.data.created_at_ms))
+            .collect();
+        let need_load = !a.note_links.links_loaded;
+        let changed = a.note_links.last_checked.as_ref() != Some(&signature);
+        if !need_load && !changed {
+            return;
+        }
+        let captures = source.to_vec();
+        self.merge_captures(captures.clone(), &[], false);
+        let do_arrive = changed
+            && !read_failed
+            && !captures.is_empty()
+            && !self.annotations.note_links.wait_blocked;
+        if !read_failed {
+            self.annotations.note_links.last_checked = Some(signature);
+        }
+        if !need_load && !do_arrive {
+            return;
+        }
+        let seq = self.next_note_pictures_seq();
+        let root = self.store.root.clone();
+        let sender = self.events_tx.clone();
+        let wake = self.waker.clone();
+        std::thread::spawn(move || {
+            let store = NotePicturesStore::new(root);
+            let mut reply = None;
+            if do_arrive {
+                match store.arrive(&captures) {
+                    Ok(ArriveOutcome::Ambiguous) => reply = Some(Reply::Ambiguous),
+                    Ok(
+                        ArriveOutcome::Idle | ArriveOutcome::Waiting | ArriveOutcome::Linked { .. },
+                    ) => {}
+                    Err(_) => reply = Some(Reply::Error),
+                }
+            }
+            let result = store
+                .load()
+                .map_err(|_| NOTE_PICTURES_READ_ERROR.to_owned());
+            if let Some(reply) = reply {
+                let _ = sender.send(Event::Annotations(Msg::NoteLinks(reply)));
+            }
+            let _ = sender.send(Event::Annotations(Msg::NotePictures { seq, result }));
+            if let Some(w) = wake {
+                w();
+            }
+        });
+    }
+
+    pub(super) fn note_link_notice(&mut self, message: &str) {
+        if self.annotations.open {
+            return;
+        }
+        if self.annotations.note_links.last_notice.as_deref() == Some(message) {
+            return;
+        }
+        self.annotations.note_links.last_notice = Some(message.to_owned());
+        self.notice = Some(message.to_owned());
+    }
+
+    pub(super) fn clear_note_link_notice(&mut self, message: &str) {
+        if self.annotations.note_links.last_notice.as_deref() == Some(message) {
+            self.annotations.note_links.last_notice = None;
+            if self.notice.as_deref() == Some(message) {
+                self.notice = None;
+            }
+        }
+    }
+
+    pub(super) fn mark_note_links_loaded(&mut self) {
+        self.annotations.note_links.links_loaded = true;
+    }
+
     pub(super) fn apply_note_link_reply(&mut self, reply: Reply) {
         match reply {
             Reply::Ready => {
                 self.annotations.note_links.wait_blocked = false;
+                self.clear_note_link_notice(STORE_ERROR_STATUS);
             }
             Reply::Ambiguous => {
                 self.annotations.status = AMBIGUOUS_STATUS.into();
+                self.clear_note_link_notice(AMBIGUOUS_STATUS);
+                self.note_link_notice(AMBIGUOUS_STATUS);
             }
             Reply::Error => {
                 self.annotations.note_links.wait_blocked = true;
                 self.annotations.status = STORE_ERROR_STATUS.into();
+                self.note_link_notice(STORE_ERROR_STATUS);
             }
         }
     }
@@ -347,6 +445,284 @@ mod tests {
         assert_eq!(store.note_of("two").unwrap(), None);
         assert_eq!(store.load().unwrap().waiting(), None);
         assert_eq!(s.annotations.status, AMBIGUOUS_STATUS);
+    }
+
+    fn wait_for_note_pictures(s: &mut State) {
+        loop {
+            let ev = s
+                .events_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("expected note pictures event");
+            let done = matches!(ev, Event::Annotations(Msg::NotePictures { .. }));
+            s.apply_event(ev);
+            if done {
+                break;
+            }
+        }
+    }
+
+    fn refresh_result(
+        s: &State,
+        captures: Vec<Capture>,
+        capture_errors: bool,
+    ) -> crate::ui::refresh::Result {
+        crate::ui::refresh::Result {
+            generation: sidenote::core::mutation_generation(),
+            options: s.refresh_options(),
+            data: Some(Box::new(crate::ui::refresh::Data {
+                meetings: s.meetings.clone(),
+                note_catalog_read: Some(crate::ui::refresh::note_catalog_read_for_test(
+                    captures,
+                    capture_errors,
+                )),
+                search_index: None,
+                short_recordings: None,
+                recent_meeting: None,
+                notes_jobs: Default::default(),
+                retained: Vec::new(),
+                temporary: false,
+                errors: Vec::new(),
+                pipeline: Default::default(),
+                shared: None,
+                projects: None,
+                companies: None,
+                companies_read_seq: 0,
+                overrides: None,
+                cutoff: None,
+                saved: Default::default(),
+                profile: None,
+                check: None,
+            })),
+        }
+    }
+
+    fn saved_meeting(root: &std::path::Path, id: &str) -> sidenote::core::Meeting {
+        let folder = root.join(id);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(
+            folder.join("manifest.json"),
+            r#"{"title":"Weekly check","status":"complete","created_at_ms":1700000001234,"duration_ms":60000}"#,
+        )
+        .unwrap();
+        fs::write(
+            folder.join("english-summary.json"),
+            r#"{"title":"Weekly check","topics":[]}"#,
+        )
+        .unwrap();
+        sidenote::core::Meeting::load(&folder).unwrap()
+    }
+
+    #[test]
+    fn refresh_links_meeting_capture_and_shows_steps_tab_without_opening_annotations() {
+        let (dir, mut s) = ready_state();
+        let meeting = saved_meeting(dir.path(), "1700000001234-501");
+        let id = meeting.id.clone();
+        s.meetings = vec![meeting];
+        s.selected = Some(id.clone());
+        s.meeting_tab = crate::ui::meeting::Tab::Summary;
+        s.annotations.open = false;
+
+        s.start_annotation();
+        drain_events(&mut s);
+        let store = NotePicturesStore::new(dir.path().to_path_buf());
+        let pressed = store.load().unwrap().waiting().unwrap().pressed_at_ms;
+
+        let ev = Event::Refreshed(refresh_result(
+            &s,
+            vec![capture("cap-m", pressed + 5)],
+            false,
+        ));
+        s.apply_event(ev);
+        wait_for_note_pictures(&mut s);
+
+        assert_eq!(
+            store.note_of("cap-m").unwrap().as_deref(),
+            Some("meeting:1700000001234-501")
+        );
+        assert!(!s.meeting_pictures(&id).is_empty());
+        assert_eq!(s.meeting_tab, crate::ui::meeting::Tab::Summary);
+        assert!(!s.annotations.open);
+    }
+
+    #[test]
+    fn refresh_links_live_recording_and_personal_note() {
+        let (dir, mut s) = ready_state();
+        let store = NotePicturesStore::new(dir.path().to_path_buf());
+        s.live_open = true;
+        s.live = Some(crate::ui::live::Live::with_session(
+            sidenote::core::meeting_parts::Meeting {
+                id: "200-live".to_owned(),
+                ..Default::default()
+            },
+        ));
+        s.start_annotation();
+        drain_events(&mut s);
+        let pressed = store.load().unwrap().waiting().unwrap().pressed_at_ms;
+        s.apply_event(Event::Refreshed(refresh_result(
+            &s,
+            vec![capture("cap-live", pressed + 5)],
+            false,
+        )));
+        wait_for_note_pictures(&mut s);
+        assert_eq!(
+            store.note_of("cap-live").unwrap().as_deref(),
+            Some("meeting:200-live")
+        );
+
+        s.live = None;
+        s.live_open = false;
+        s.selected = Some(PERSONAL_ID.to_owned());
+        s.start_annotation();
+        drain_events(&mut s);
+        let pressed = store.load().unwrap().waiting().unwrap().pressed_at_ms;
+        s.apply_event(Event::Refreshed(refresh_result(
+            &s,
+            vec![
+                capture("cap-live", pressed - 10),
+                capture("cap-personal", pressed + 5),
+            ],
+            false,
+        )));
+        wait_for_note_pictures(&mut s);
+        assert_eq!(
+            store.note_of("cap-personal").unwrap().as_deref(),
+            Some(PERSONAL_ID)
+        );
+    }
+
+    #[test]
+    fn restart_loads_saved_link_on_first_refresh() {
+        let (dir, mut s) = ready_state();
+        let meeting = saved_meeting(dir.path(), "1700000001234-502");
+        let id = meeting.id.clone();
+        let store = NotePicturesStore::new(dir.path().to_path_buf());
+        store.link("cap-saved", &format!("meeting:{id}")).unwrap();
+
+        s.meetings = vec![meeting];
+        s.selected = Some(id.clone());
+        s.meeting_tab = crate::ui::meeting::Tab::Summary;
+        s.annotations.open = false;
+        assert!(s.meeting_pictures(&id).is_empty());
+
+        s.apply_event(Event::Refreshed(refresh_result(
+            &s,
+            vec![capture("cap-saved", 5_000)],
+            false,
+        )));
+        wait_for_note_pictures(&mut s);
+
+        assert!(!s.meeting_pictures(&id).is_empty());
+        assert_eq!(s.meeting_tab, crate::ui::meeting::Tab::Summary);
+    }
+
+    #[test]
+    fn refresh_two_arrivals_show_notice_once_and_do_not_repeat() {
+        let (dir, mut s) = ready_state();
+        let meeting = saved_meeting(dir.path(), "1700000001234-503");
+        let id = meeting.id.clone();
+        s.meetings = vec![meeting];
+        s.selected = Some(id);
+        s.annotations.open = false;
+
+        let store = NotePicturesStore::new(dir.path().to_path_buf());
+        store.begin("meeting:1700000001234-503", 10_000).unwrap();
+        let caps = vec![capture("two-a", 10_100), capture("two-b", 10_200)];
+
+        s.apply_event(Event::Refreshed(refresh_result(&s, caps.clone(), false)));
+        wait_for_note_pictures(&mut s);
+        assert_eq!(store.note_of("two-a").unwrap(), None);
+        assert_eq!(store.note_of("two-b").unwrap(), None);
+        assert_eq!(s.notice.as_deref(), Some(AMBIGUOUS_STATUS));
+
+        let seq_after = s.annotations.note_pictures_seq;
+        s.notice = None;
+        s.apply_event(Event::Refreshed(refresh_result(&s, caps, false)));
+        assert_eq!(s.annotations.note_pictures_seq, seq_after);
+        assert!(s.notice.is_none());
+
+        store.begin("meeting:1700000001234-503", 20_000).unwrap();
+        let later = vec![capture("two-c", 20_100), capture("two-d", 20_200)];
+        s.apply_event(Event::Refreshed(refresh_result(&s, later, false)));
+        wait_for_note_pictures(&mut s);
+        assert_eq!(s.notice.as_deref(), Some(AMBIGUOUS_STATUS));
+    }
+
+    #[test]
+    fn refresh_waits_for_an_open_note_then_links_the_same_capture() {
+        let (dir, mut s) = ready_state();
+        let store = NotePicturesStore::new(dir.path().to_path_buf());
+        store.begin("meeting:100-1", 10_000).unwrap();
+        let caps = vec![capture("cap-later", 10_100)];
+
+        let seq = s.annotations.note_pictures_seq;
+        s.annotations.note_open = true;
+        s.apply_event(Event::Refreshed(refresh_result(&s, caps.clone(), false)));
+        assert_eq!(s.annotations.note_pictures_seq, seq);
+        assert!(s.annotations.captures.is_empty());
+
+        s.annotations.note_open = false;
+        s.apply_event(Event::Refreshed(refresh_result(&s, caps, false)));
+        wait_for_note_pictures(&mut s);
+        assert_eq!(
+            store.note_of("cap-later").unwrap().as_deref(),
+            Some("meeting:100-1")
+        );
+        assert_eq!(s.annotations.captures.len(), 1);
+    }
+
+    #[test]
+    fn a_failed_link_read_is_tried_again_on_the_next_refresh() {
+        let (_dir, mut s) = ready_state();
+        let caps = vec![capture("cap-a", 10_500)];
+        let seq = s.next_note_pictures_seq();
+        s.apply_annotations(Msg::NotePictures {
+            seq,
+            result: Err(NOTE_PICTURES_READ_ERROR.to_owned()),
+        });
+        assert_eq!(s.notice.as_deref(), Some(NOTE_PICTURES_READ_ERROR));
+
+        s.apply_event(Event::Refreshed(refresh_result(&s, caps, false)));
+        wait_for_note_pictures(&mut s);
+        assert!(s.annotations.note_links.links_loaded);
+        assert!(s.note_pictures_status().is_none());
+        assert!(s.notice.is_none());
+    }
+
+    #[test]
+    fn refresh_skips_unchanged_errors_and_disabled_annotations() {
+        let (dir, mut s) = ready_state();
+        let store = NotePicturesStore::new(dir.path().to_path_buf());
+        let cap_a = capture("cap-a", 10_500);
+
+        s.apply_event(Event::Refreshed(refresh_result(
+            &s,
+            vec![cap_a.clone()],
+            false,
+        )));
+        wait_for_note_pictures(&mut s);
+        let seq_after_first = s.annotations.note_pictures_seq;
+
+        s.apply_event(Event::Refreshed(refresh_result(&s, vec![cap_a], false)));
+        assert_eq!(s.annotations.note_pictures_seq, seq_after_first);
+
+        store.begin("meeting:100-err", 10_000).unwrap();
+        s.apply_event(Event::Refreshed(refresh_result(
+            &s,
+            vec![capture("cap-err", 10_500)],
+            true,
+        )));
+        assert_eq!(s.annotations.note_pictures_seq, seq_after_first);
+        assert_eq!(store.note_of("cap-err").unwrap(), None);
+        assert!(store.load().unwrap().waiting().is_some());
+
+        s.config.features.annotations = false;
+        s.apply_event(Event::Refreshed(refresh_result(
+            &s,
+            vec![capture("cap-off", 10_500)],
+            false,
+        )));
+        assert_eq!(s.annotations.note_pictures_seq, seq_after_first);
+        assert_eq!(store.note_of("cap-off").unwrap(), None);
     }
 
     #[test]

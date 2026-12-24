@@ -405,6 +405,19 @@ pub(super) struct NoteCatalogRead {
     notebooks: std::io::Result<Vec<core::annotations::notebook::Notebook>>,
 }
 
+#[cfg(test)]
+pub(super) fn note_catalog_read_for_test(
+    captures: Vec<core::annotations::Capture>,
+    capture_errors: bool,
+) -> NoteCatalogRead {
+    NoteCatalogRead {
+        captures,
+        capture_errors,
+        unreadable_roots: Vec::new(),
+        notebooks: Ok(Vec::new()),
+    }
+}
+
 #[derive(Default)]
 pub(super) struct RetainedNoteSources {
     captures: Vec<core::annotations::Capture>,
