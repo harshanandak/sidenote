@@ -16,6 +16,10 @@ pub const MAX_BYTES: u32 = 512 * 1024;
 /// The most screens and windows in one [`Reply::Sources`].
 pub const MAX_SOURCES: usize = 256;
 
+/// Only these fixed diagnostics can cross the worker boundary into the app.
+pub const NO_CAPTURE: &str = "Recording the screen isn't available yet.";
+pub const LIST_FAILED: &str = "Couldn't list the connected displays and open windows.";
+
 /// App to process.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -127,7 +131,8 @@ impl<R: Read> Incoming<R> {
         }
         let mut bytes = vec![0; size as usize];
         self.input.read_exact(&mut bytes)?;
-        let frame: Frame<T> = serde_json::from_slice(&bytes)?;
+        let frame: Frame<T> =
+            serde_json::from_slice(&bytes).map_err(|_| refused("invalid message"))?;
         if *self.session.get_or_insert(frame.session) != frame.session {
             return Err(refused("another session"));
         }
@@ -223,6 +228,16 @@ mod tests {
         assert_eq!(kind(&second, None), REFUSED);
         assert_eq!(kind(&one, Some(8)), REFUSED);
         assert_eq!(kind(&[one, foreign].concat(), None), REFUSED);
+    }
+
+    #[test]
+    fn invalid_messages_do_not_echo_private_fields() {
+        let mut bytes = Vec::new();
+        Outgoing::new(&mut bytes, 7).send(&"private title").unwrap();
+        let error = Incoming::new(bytes.as_slice(), None)
+            .next_message::<Reply>()
+            .unwrap_err();
+        assert_eq!(error.to_string(), "invalid message");
     }
 
     #[test]

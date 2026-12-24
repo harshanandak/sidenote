@@ -356,6 +356,33 @@ fn quit_and_drop_always_end_child() {
 }
 
 #[test]
+fn private_worker_text_never_becomes_a_diagnostic() {
+    for reply in [
+        Reply::Fault("private title".into()),
+        Reply::Warning("private path".into()),
+    ] {
+        let mut h = harness(9, long_limits());
+        reach_choosing(&mut h);
+        h.sup
+            .order(&Order::Begin(Session(9), selection(Kind::Display)));
+        assert!(matches!(
+            h.requests.next_message::<Request>().unwrap(),
+            Some(Request::Begin { .. })
+        ));
+        h.replies.send(&reply).unwrap();
+        assert_eq!(
+            next_event(&mut h.sup),
+            Event::Fault {
+                reason: CONFUSED.into(),
+                kept: Kept::Nothing
+            }
+        );
+        assert_eq!(next_event(&mut h.sup), Event::Closed);
+        wait_ended(&h.ended);
+    }
+}
+
+#[test]
 fn begin_fault_stops_and_closes_cleanly() {
     let mut h = harness(9, long_limits());
     reach_choosing(&mut h);

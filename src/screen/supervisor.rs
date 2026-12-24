@@ -406,9 +406,15 @@ impl Run {
                 let _ = pipe.send(&Request::List);
                 self.enter(Phase::Listing);
             }
-            Reply::Sources { sources, mic_block } if self.phase == Phase::Listing => {
+            Reply::Sources {
+                sources,
+                mic_block: None,
+            } if self.phase == Phase::Listing => {
                 let sources = read_sources(sources).ok_or_else(|| Some(CONFUSED.to_owned()))?;
-                self.tell(Event::Sources { sources, mic_block });
+                self.tell(Event::Sources {
+                    sources,
+                    mic_block: None,
+                });
                 self.enter(Phase::Choosing);
             }
             Reply::FirstSample if open && !self.sampled => {
@@ -425,7 +431,6 @@ impl Run {
                     self.enter(Phase::Recording);
                 }
             }
-            Reply::Warning(text) if open => self.tell(Event::Warning(text)),
             Reply::Closed if open => {
                 self.close();
                 self.enter(Phase::Stopping);
@@ -434,11 +439,13 @@ impl Run {
                 self.discarded = true;
                 self.tell(Event::Discarded);
             }
-            Reply::Fault(reason) if begun => {
+            Reply::Fault(reason) if open && reason == wire::NO_CAPTURE => {
                 self.fault(reason);
                 self.ask(pipe, &Request::Stop);
             }
-            Reply::Fault(reason) => return Err(Some(reason)),
+            Reply::Fault(reason) if self.phase == Phase::Listing && reason == wire::LIST_FAILED => {
+                return Err(Some(reason));
+            }
             _ => return Err(Some(CONFUSED.into())),
         }
         Ok(())

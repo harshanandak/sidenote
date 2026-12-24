@@ -29,6 +29,13 @@ enum Dialog {
         title: String,
         trigger: String,
     },
+    Chat {
+        id: String,
+        title: String,
+        trigger: String,
+        /// The window's clock when it opened. See `confirm_chat_delete`.
+        opened: f64,
+    },
     Deleted {
         rows: Vec<(String, Receipt)>,
         incomplete: bool,
@@ -317,6 +324,33 @@ impl State {
                 trigger: trigger.into(),
             });
         }
+    }
+
+    pub(super) fn ask_to_delete_chat(&mut self, id: &str, title: &str, trigger: &str, tx: &mut Tx) {
+        if self.delete_ui.pending.is_some() {
+            return;
+        }
+        self.delete_ui.error = None;
+        self.delete_ui.dialog = Some(Dialog::Chat {
+            id: id.into(),
+            title: title.into(),
+            trigger: trigger.into(),
+            opened: tx.clock(),
+        });
+    }
+
+    /// In a small window this button can open right under the pointer, so the second half of a
+    /// double-click on Delete is ignored.
+    fn confirm_chat_delete(&mut self, tx: &mut Tx) {
+        let Some(Dialog::Chat { id, opened, .. }) = &self.delete_ui.dialog else {
+            return;
+        };
+        if tx.press_clicks() > 0 && tx.clock() - opened < tx.double_click_interval() {
+            return;
+        }
+        let id = id.clone();
+        self.leave_delete_view();
+        self.delete_chat(&id);
     }
 
     fn delete_target(&self, id: &str) -> Option<Cow<'_, Meeting>> {
@@ -822,6 +856,32 @@ pub(super) fn undo_button(s: &State, id: &str, p: Palette) -> El {
     .on_press(move |s: &mut State| s.restore_deleted(&id))
 }
 
+fn confirm_body(
+    content: El,
+    title: &str,
+    lines: [&str; 2],
+    confirm: El,
+    busy: bool,
+    p: Palette,
+) -> El {
+    let [effect, kept] = lines;
+    content
+        .child(roles::SECTION.wrap(format!("Delete {title}?"), p.ink))
+        .child(roles::READ.wrap(effect, p.body))
+        .child(roles::SMALL.wrap(kept, p.soft))
+        .child(
+            row()
+                .gap(8.0)
+                .justify_end()
+                .child(
+                    widgets::quiet_button("Cancel", "delete-cancel", p)
+                        .disabled(busy)
+                        .on_press(State::close_delete_dialog),
+                )
+                .child(confirm),
+        )
+}
+
 pub(super) fn overlay(s: &State, p: Palette, layer: &mut Vec<El>) {
     let Some(dialog) = &s.delete_ui.dialog else {
         return;
@@ -833,15 +893,45 @@ pub(super) fn overlay(s: &State, p: Palette, layer: &mut Vec<El>) {
         Dialog::Confirm { title, trigger, .. } => (
             "Delete meeting",
             trigger.as_str(),
-            content
-                .child(roles::SECTION.wrap(format!("Delete {title}?"), p.ink))
-                .child(roles::READ.wrap("This meeting will leave Notes, search, tasks and Ask on this device. You can restore it for 30 days from Deleted notes. Folder sync may affect copies on other devices.", p.body))
-                .child(roles::SMALL.wrap("Original recordings, exports, earlier Ask answers, daily-check history and accepted memory are kept.", p.soft))
-                .child(row().gap(8.0).justify_end()
-                    .child(widgets::quiet_button("Cancel", "delete-cancel", p)
-                        .disabled(pending.is_some()).on_press(close))
-                    .child(widgets::row_button(pending.unwrap_or("Delete meeting"), "delete-confirm", widgets::ButtonRole::Destructive, p)
-                        .disabled(pending.is_some()).on_press(State::confirm_delete))),
+            confirm_body(
+                content,
+                title,
+                [
+                    "This meeting will leave Notes, search, tasks and Ask on this device. You can restore it for 30 days from Deleted notes. Folder sync may affect copies on other devices.",
+                    "Original recordings, exports, earlier Ask answers, daily-check history and accepted memory are kept.",
+                ],
+                widgets::row_button(
+                    pending.unwrap_or("Delete meeting"),
+                    "delete-confirm",
+                    widgets::ButtonRole::Destructive,
+                    p,
+                )
+                .disabled(pending.is_some())
+                .on_press(State::confirm_delete),
+                pending.is_some(),
+                p,
+            ),
+        ),
+        Dialog::Chat { title, trigger, .. } => (
+            "Delete chat",
+            trigger.as_str(),
+            confirm_body(
+                content,
+                title,
+                [
+                    "This chat will leave Chats, and you can't restore it. Folder sync may affect copies on other devices.",
+                    "Your notes, recordings and tasks are kept.",
+                ],
+                widgets::row_button(
+                    "Delete chat",
+                    "delete-confirm",
+                    widgets::ButtonRole::Destructive,
+                    p,
+                )
+                .on_press(State::confirm_chat_delete),
+                false,
+                p,
+            ),
         ),
         Dialog::Deleted { rows, incomplete } => (
             "Deleted notes",
@@ -849,28 +939,63 @@ pub(super) fn overlay(s: &State, p: Palette, layer: &mut Vec<El>) {
             // (old: the removed quiet button's key).
             "meetings-title-more",
             content
-                .child(row().gap(8.0).items_center()
-                    .child(roles::SECTION.wrap("Deleted notes", p.ink).grow(1.0))
-                    .child(widgets::quiet_button("Close", "deleted-close", p)
-                        .disabled(pending.is_some()).on_press(close)))
+                .child(
+                    row()
+                        .gap(8.0)
+                        .items_center()
+                        .child(roles::SECTION.wrap("Deleted notes", p.ink).grow(1.0))
+                        .child(
+                            widgets::quiet_button("Close", "deleted-close", p)
+                                .disabled(pending.is_some())
+                                .on_press(close),
+                        ),
+                )
                 .children(pending.map(|label| roles::SMALL.wrap(label, p.soft).role("status")))
-                .children((rows.is_empty() && !incomplete && s.delete_ui.error.is_none()).then(|| roles::SMALL.wrap("No deleted notes.", p.soft)))
-                .child(col().gap(8.0).max_h(420.0).scroll(ScrollSpec { stick_bottom: false })
-                    .children(rows.iter().map(|(id, receipt)| {
-                        let date = DateTime::from_timestamp_millis(receipt.deleted_ms)
-                            .map(|date| date.with_timezone(&Local).format("%-d %b %Y").to_string())
-                            .unwrap_or_default();
-                        let days = remaining_days(receipt);
-                        let id = id.clone();
-                        row().gap(12.0).items_center()
-                            .child(col().grow(1.0).min_w(0.0)
-                                .child(roles::TITLE.wrap(&receipt.title, p.ink))
-                                .child(roles::META.wrap(format!("Deleted {date} | {days} {} left", if days == 1 { "day" } else { "days" }), p.soft)))
-                            .child(widgets::quiet_button("Restore", &format!("restore-{id}"), p)
-                                .disabled(days == 0 || pending.is_some())
-                                .on_press(move |s: &mut State| s.restore_deleted(&id)))
-                    })))
-                .children(incomplete.then(|| roles::SMALL.wrap(INCOMPLETE_LIST, p.warn).role("status"))),
+                .children(
+                    (rows.is_empty() && !incomplete && s.delete_ui.error.is_none())
+                        .then(|| roles::SMALL.wrap("No deleted notes.", p.soft)),
+                )
+                .child(
+                    col()
+                        .gap(8.0)
+                        .max_h(420.0)
+                        .scroll(ScrollSpec {
+                            stick_bottom: false,
+                        })
+                        .children(rows.iter().map(|(id, receipt)| {
+                            let date = DateTime::from_timestamp_millis(receipt.deleted_ms)
+                                .map(|date| {
+                                    date.with_timezone(&Local).format("%-d %b %Y").to_string()
+                                })
+                                .unwrap_or_default();
+                            let days = remaining_days(receipt);
+                            let id = id.clone();
+                            row()
+                                .gap(12.0)
+                                .items_center()
+                                .child(
+                                    col()
+                                        .grow(1.0)
+                                        .min_w(0.0)
+                                        .child(roles::TITLE.wrap(&receipt.title, p.ink))
+                                        .child(roles::META.wrap(
+                                            format!(
+                                                "Deleted {date} | {days} {} left",
+                                                if days == 1 { "day" } else { "days" }
+                                            ),
+                                            p.soft,
+                                        )),
+                                )
+                                .child(
+                                    widgets::quiet_button("Restore", &format!("restore-{id}"), p)
+                                        .disabled(days == 0 || pending.is_some())
+                                        .on_press(move |s: &mut State| s.restore_deleted(&id)),
+                                )
+                        })),
+                )
+                .children(
+                    incomplete.then(|| roles::SMALL.wrap(INCOMPLETE_LIST, p.warn).role("status")),
+                ),
         ),
     };
     layer.push(rune_kit::scrim("meeting-delete-scrim", close).fill(p.scrim));

@@ -50,8 +50,8 @@ MINIMUM_REDUCED_PARTS = {
 WINDOWS_ARGUMENT_FINGERPRINTS = {
     "boundary": "be12bb966c9890a23fa810975e01074a548a57b1ebc42f32df821171310be94e",
     "desktop": "380d4bd63f6739bef0f1a41a0234936b52ae9748d4e85e3c4516f919de1637af",
-    "dev_bin": "38c5daf6b7cfb5b2e359b506e0598003afe8153fb3b1eeb35cf7408a6e20eda8",
-    "dev_lib": "aba798183c7fc5b8325f53820515c4c1d5208f0c6859668ae001bc6224275544",
+    "dev_bin": "33bd6264bb6e139a920746c2f3c413ea7eea059cbc62e6f91894a4371fecab83",
+    "dev_lib": "d1e14e7fb687cad15581c0db085d4f1595823f9587995d3ba2b2a60fdd8376e5",
     "integration": "f52cee9606c57af1152f487a1a80199495295aaa23735423c2cc8ea734121eef",
     "no_asr": "4bd5a185e206eb0dea9324420902fc92e154110347bfe40e01b4c29815d6abcd",
     "routing": "2788e3ca9a8258c04dcc8770f7fbb20f3d96b0bcc0a3b55827b9a9b43eaa1774",
@@ -69,13 +69,14 @@ LINUX_ARGUMENT_FINGERPRINTS = {
     "stable_ui": "939ddb811784c6178a5305961022a7e8be891a2811ba0bb3abf9ff20219ebe4c",
 }
 ARGUMENT_FINGERPRINTS = {"windows": WINDOWS_ARGUMENT_FINGERPRINTS, "linux": LINUX_ARGUMENT_FINGERPRINTS}
-DOCTESTS = {"stable": {"meetings_domain", "meetings_tools", "sidenote", "sidenote_recorder", "sidenote_speakers", "sidenote_sync"}, "dev": {"sidenote"}}
+DOCTESTS = {"stable": {"meetings_domain", "meetings_tools", "sidenote", "sidenote_recorder", "sidenote_screen", "sidenote_screen_worker", "sidenote_speakers", "sidenote_sync"}, "dev": {"sidenote"}}
 ANNOTATION_SOURCE_WITNESSES = (
     "core::annotations::tests::hexannotation_removed_before_send_is_rejected",
     "core::annotations::tests::hexannotation_removed_before_save_is_rejected",
     "core::annotations::tests::hexannotation_changed_before_send_is_rejected",
     "core::annotations::tests::hexannotation_changed_before_save_is_rejected",
 )
+WINDOWS_TEST_EXCEPTIONS = Path(__file__).resolve().parent.parent / ".github/windows-test-exceptions.toml"
 SUMMARY = re.compile(r"^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; "
                      r"(\d+) ignored; (\d+) measured; (\d+) filtered out", re.M)
 
@@ -89,6 +90,14 @@ def feature_flags(args):
     args = args[:args.index("--")] if "--" in args else args
     features = sorted(args[args.index("--features") + 1].split(",")) if "--features" in args else []
     return ("!" if "--no-default-features" in args else "") + ",".join(features)
+
+
+def dead_filters(args, active):
+    """Return the libtest filters in args that select none of the active test names."""
+    options = args[args.index("--") + 1:] if "--" in args else []
+    exact = "--exact" in options
+    return [item for item in options if not item.startswith("-")
+            and not any(item == name if exact else item in name for name in active)]
 
 
 def listed(output):
@@ -136,6 +145,9 @@ def verify(reports, commands):
             exact = report["args"][report["args"].index("--exact") + 1:]
             selected = Counter(name for suite in suites for name in suite["selected"] if name not in suite["ignored"])
             require(exact and selected == Counter(exact), "stable_ui: Stable UI tests missing or ignored")
+        dead = dead_filters(report["args"], {name for suite in suites for name in suite["selected"]
+                                             if name not in suite["ignored"]})
+        require(not dead, f"{command}: test filters that run no test: {', '.join(dead)}")
         for suite in suites:
             context = f"{command}/{suite['key'][:3]}"
             selected, ignored = Counter(suite["selected"]), Counter(suite["ignored"])
@@ -205,6 +217,41 @@ def verify_shards(shards, job, selected=None, *, full_run=False, require_minimum
     verify([report for reports in shards.values() for report in reports], commands)
 
 
+def tests_run(reports):
+    return {("/".join(suite["key"][:3]), name) for report in reports for suite in report["suites"]
+            for name in suite["selected"] if name not in suite["ignored"]}
+
+
+def verify_windows_coverage(windows, linux, exceptions, *, full_run=False):
+    """Fail when a compiled Windows test runs in no job, or when an exception is not needed.
+
+    A test that only Linux runs counts as run, and the returned number says how many there are.
+    Linux never compiles a Windows-only test, so it can hide one only if both systems define the same name.
+    A reduced run compiles fewer targets, so it checks only the exceptions of those it compiled.
+    """
+    compiled, targets = set(), set()
+    for report in windows:
+        for suite in report["suites"]:
+            target = "/".join(suite["key"][:3])
+            names = set(suite.get("compiled", ()))
+            require(names >= set(suite["selected"]), f"{report['command']}/{target}: incomplete compiled test list")
+            targets.add(target)
+            compiled |= {(target, name) for name in names}
+    allowed = set()
+    for target, tests in exceptions.items():
+        for name, reason in tests.items():
+            require(isinstance(reason, str) and reason.strip(), f"{target} {name}: exception has no reason")
+            allowed.add((target, name))
+    on_windows, on_linux = tests_run(windows), tests_run(linux)
+    unrun = compiled - on_windows - on_linux
+    missing = sorted(unrun - allowed)
+    require(not missing, "compiled Windows tests that no CI job runs:\n  "
+            + "\n  ".join(map(" ".join, missing)))
+    stale = sorted(item for item in allowed - unrun if full_run or item[0] in targets)
+    require(not stale, "Windows test exceptions that are not needed:\n  " + "\n  ".join(map(" ".join, stale)))
+    return len(compiled - on_windows - unrun)
+
+
 def capture(command, env):
     return subprocess.run(command, env=env, stdout=subprocess.PIPE, encoding="utf-8", errors="replace")
 
@@ -240,6 +287,8 @@ def harness(mode, args):
     list_started = perf_counter()
     selected = capture([*args, *flags("--list")], env)
     ignored = capture([*args, *flags("--list", "--ignored")], env)
+    # Command filters hide tests from the listings above. Windows CI compares this full one with what ran.
+    compiled = capture([args[0], "--list"], env) if native and os.name == "nt" else None
     list_seconds = perf_counter() - list_started
     with tempfile.TemporaryDirectory(dir=scratch) as logs:
         log = Path(logs) / "libtest.log"
@@ -254,6 +303,9 @@ def harness(mode, args):
         record = dict(selected=listed(selected.stdout), ignored=listed(ignored.stdout),
                       status=result.returncode, summaries=summaries[-1:] if native else summaries,
                       outcomes=outcomes(result.stdout, log.read_text(encoding="utf-8") if native else None))
+    if compiled:
+        require(compiled.returncode == 0, "full libtest listing failed")
+        record["compiled"] = listed(compiled.stdout)
     if native:
         record["ref"] = os.path.normcase(str(Path(args[0]).resolve()))
     else:
@@ -348,6 +400,12 @@ def read_reports(directory, target, *, shard_job=None):
     return reports
 
 
+def read_shards(artifacts, job, target):
+    prefix = f"test-inventory-{job}-shard-"
+    return {path.name.removeprefix(prefix): read_reports(path, target, shard_job=job)
+            for path in artifacts.glob(f"{prefix}*") if path.is_dir()}
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     mode, *args = sys.argv[1:]
@@ -370,11 +428,17 @@ def main():
         selected = json.loads(args[0]) if args else None
         require(not args or isinstance(selected, list), "expected a JSON shard list")
         artifacts = temp / "shard-inventories"
-        prefix = f"test-inventory-{job}-shard-"
-        shards = {path.name.removeprefix(prefix): read_reports(path, target, shard_job=job)
-                  for path in artifacts.glob(f"{prefix}*") if path.is_dir()}
+        shards = read_shards(artifacts, job, target)
         verify_shards(shards, job, selected, full_run=full_run, require_minimum=require_minimum)
         print(f"Verified all {len(shards)} {job.title()} shard inventories")
+        if job == "windows":
+            linux = read_shards(artifacts, "linux", "x86_64-unknown-linux-gnu")
+            exceptions = tomllib.loads(WINDOWS_TEST_EXCEPTIONS.read_text(encoding="utf-8"))
+            only_linux = verify_windows_coverage(
+                [report for reports in shards.values() for report in reports],
+                [report for reports in linux.values() for report in reports], exceptions, full_run=full_run,
+            )
+            print(f"Every compiled Windows test runs in CI or is a named exception; {only_linux} run only on Linux")
         return 0
     require(mode == "verify", f"unknown inventory operation: {mode}")
     job = os.environ["GITHUB_JOB"]

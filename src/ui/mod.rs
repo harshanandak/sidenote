@@ -12,6 +12,7 @@ mod ask_settings;
 #[cfg(test)]
 mod ask_switch_tests;
 mod call_detection;
+mod call_question;
 mod cards;
 mod chats;
 mod check;
@@ -609,6 +610,7 @@ pub struct State {
     pub hex_open: bool,
     pub hex: hex::HexState,
     call_detection: call_detection::CallDetection,
+    call_question: call_question::Place,
     recording_timing: recording_timing::Last,
     pub connection: mcp_connect::Connection,
     import: import::Import,
@@ -1144,6 +1146,7 @@ impl State {
             hex_open: false,
             hex: hex::HexState::default(),
             call_detection: call_detection::CallDetection::default(),
+            call_question: call_question::Place::default(),
             recording_timing: recording_timing::Last::default(),
             connection: mcp_connect::Connection::default(),
             import: import::Import::default(),
@@ -3657,12 +3660,13 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     }
     changed |= s.apply_recycle_result(tx);
     changed |= s.memory_close_tick(tx);
+    changed |= s.hex_connection_tick(tx);
+    changed |= s.call_detection_tick(tx);
     #[cfg(windows)]
     if window::meeting_icon::poll(s) {
         changed = true;
     }
-    changed |= s.hex_connection_tick(tx);
-    changed |= s.call_detection_tick(tx);
+    changed |= call_question::follow(s, window::in_front(), tx);
     s.annotation_capture_tick(tx);
     changed |= s.discard_no_speech(tx);
     changed |= s.warn_silent_microphone(tx);
@@ -4411,7 +4415,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .children(over.is_some().then(|| header_space(s)))
         .children((!on_hex).then(|| page_actions(s, p)).flatten())
         .children(updates::listener_wait_notice(s, p))
-        .children(updates::recorder_gap_notice(s, p));
+        .children(updates::recorder_gap_notice(s, p))
+        .children(call_question::bar(s, p));
     if let Some(bar) = hex::error_bar(s, p) {
         main = main.child(bar);
     }

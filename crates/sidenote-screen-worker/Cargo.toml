@@ -6,9 +6,6 @@ license = "AGPL-3.0-or-later"
 description = "Sidenote's screen recording process, and the messages it exchanges with the app"
 publish = false
 
-[lib]
-path = "src/wire.rs"
-
 [[bin]]
 name = "sidenote-screen-worker"
 path = "src/main.rs"

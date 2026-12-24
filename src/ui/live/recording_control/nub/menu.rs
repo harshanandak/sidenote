@@ -3,6 +3,7 @@ use super::super::{Palette, roles};
 use super::{
     Nub, ask_live,
     bar::{BUTTON, PANEL, button, shade},
+    share_live,
 };
 use crate::ui::{
     icons,
@@ -30,8 +31,21 @@ pub(super) fn more_button(nub: &Nub) -> El {
     more
 }
 
-fn item(key: &'static str, label: &'static str, icon: &'static Icon, p: Palette) -> El {
-    row()
+fn item(
+    key: &'static str,
+    label: &'static str,
+    more: Option<&'static str>,
+    icon: &'static Icon,
+    p: Palette,
+) -> El {
+    let words = col()
+        .grow(1.0)
+        .min_w(Space::X0)
+        .a11y_hidden()
+        .inert()
+        .child(roles::NAV.medium().line(label, p.ink))
+        .children(more.map(|more| roles::META.wrap(more, p.soft)));
+    let item = row()
         .key(key)
         .w_full()
         .min_h(Size::CONTROL + Space::X6)
@@ -46,7 +60,11 @@ fn item(key: &'static str, label: &'static str, icon: &'static Icon, p: Palette)
         .preserve_focus_on_press(true)
         .transition(Transition::none())
         .child(icons::draw(icon, icons::INLINE, shade("#cbc8bf")).inert())
-        .child(roles::NAV.medium().line(label, p.ink).a11y_hidden().inert())
+        .child(words);
+    match more {
+        Some(more) => item.description(more),
+        None => item,
+    }
 }
 
 /// The rows More opens, or `None` while it is closed.
@@ -54,7 +72,12 @@ pub(super) fn menu(nub: &Nub, p: Palette) -> Option<El> {
     if !nub.menu_open() {
         return None;
     }
-    let ask = item("meeting-nub-ask", "Ask live", &CHAT, p).on_press(ask_live);
+    let ask = item("meeting-nub-ask", "Ask live", None, &CHAT, p).on_press(ask_live);
+    let share = (nub.face.shared && nub.face.meeting.is_some()).then(|| {
+        let more = "What it reads goes to its model provider.";
+        let label = "Share live with an agent";
+        item("meeting-nub-share", label, Some(more), &icons::COPY, p).on_press(share_live)
+    });
     Some(
         col()
             .key("meeting-nub-menu")
@@ -67,6 +90,7 @@ pub(super) fn menu(nub: &Nub, p: Palette) -> Option<El> {
             .role("menu")
             .label("More")
             .transition(Transition::none())
-            .child(ask),
+            .child(ask)
+            .children(share),
     )
 }

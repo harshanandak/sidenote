@@ -75,7 +75,7 @@ impl Catalog {
                 .then_with(|| a.bounds.x.cmp(&b.bounds.x))
                 .then_with(|| a.device.cmp(&b.device))
         });
-        for (index, display) in displays.into_iter().enumerate() {
+        for (index, display) in displays.into_iter().take(MAX_TARGETS).enumerate() {
             let label = if display.primary {
                 format!("Display {} (Main)", index + 1)
             } else {
@@ -257,9 +257,14 @@ pub fn enumerate_displays() -> Result<Vec<DisplayInfo>, String> {
     ) -> BOOL {
         // SAFETY: `data` is the `&mut Vec<DisplayInfo>` passed to `EnumDisplayMonitors`.
         let list = unsafe { &mut *(data as *mut Vec<DisplayInfo>) };
+        // SAFETY: the structure contains only integers and arrays of integers.
         let mut info: MONITORINFOEXW = unsafe { std::mem::zeroed() };
         info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
-        let ok = unsafe { GetMonitorInfoW(monitor, (&mut info.monitorInfo) as *mut MONITORINFO) };
+        // SAFETY: the callback supplies the monitor. The full writable EXW structure
+        // SAFETY: starts with MONITORINFO and cbSize describes the full allocation.
+        let ok = unsafe {
+            GetMonitorInfoW(monitor, std::ptr::from_mut(&mut info).cast::<MONITORINFO>())
+        };
         if ok != 0 {
             let r = info.monitorInfo.rcMonitor;
             let w = r.right.saturating_sub(r.left).max(0) as u32;
@@ -315,17 +320,23 @@ pub fn enumerate_windows() -> Result<Vec<WindowInfo>, String> {
     unsafe extern "system" fn callback(hwnd: HWND, data: LPARAM) -> BOOL {
         // SAFETY: `data` is the `&mut Vec<WindowInfo>` passed to `EnumWindows`.
         let list = unsafe { &mut *(data as *mut Vec<WindowInfo>) };
+        // SAFETY: The callback supplies a borrowed HWND. IsWindow accepts stale handles.
         if unsafe { IsWindow(hwnd) } == 0 {
             return TRUE;
         }
+        // SAFETY: Visibility is queried by value for the borrowed callback handle.
         let visible = unsafe { IsWindowVisible(hwnd) } != 0;
         let mut pid = 0u32;
+        // SAFETY: pid is a writable DWORD for the duration of the call.
         unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        // SAFETY: GWL_EXSTYLE selects a scalar style value on the borrowed window.
         let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
         let tool_window = (ex_style & WS_EX_TOOLWINDOW) != 0;
         let app_window = (ex_style & WS_EX_APPWINDOW) != 0;
+        // SAFETY: GW_OWNER returns a borrowed handle, only checked for null.
         let has_owner = unsafe { !GetWindow(hwnd, GW_OWNER).is_null() };
         let mut cloaked_val = 0u32;
+        // SAFETY: DWMWA_CLOAKED writes a DWORD to the sized, aligned local buffer.
         let hr = unsafe {
             DwmGetWindowAttribute(
                 hwnd,
@@ -335,9 +346,11 @@ pub fn enumerate_windows() -> Result<Vec<WindowInfo>, String> {
             )
         };
         let cloaked = hr == 0 && cloaked_val != 0;
+        // SAFETY: The callback HWND is borrowed and the query takes no buffer.
         let len = unsafe { GetWindowTextLengthW(hwnd) };
         let title = if len > 0 {
-            let mut buf = vec![0u16; len as usize + 1];
+            let mut buf = vec![0u16; len.saturating_add(1) as usize];
+            // SAFETY: buf is writable for the supplied count in UTF-16 units including NUL.
             let written = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
             if written > 0 {
                 String::from_utf16_lossy(&buf[..written as usize])
@@ -447,6 +460,25 @@ mod tests {
         assert_eq!(targets.len(), MAX_TARGETS);
         assert!(!targets[0].window);
         assert_eq!(targets[1].label.chars().count(), MAX_LABEL);
+    }
+
+    #[test]
+    fn displays_alone_cannot_exceed_the_source_limit() {
+        let bounds = Bounds {
+            x: 0,
+            y: 0,
+            w: 1,
+            h: 1,
+        };
+        let displays = (0..=MAX_TARGETS)
+            .map(|i| display(i as isize, "screen", bounds, i == 0))
+            .collect();
+        assert_eq!(
+            Catalog::from_snapshots(displays, Vec::new(), 1)
+                .targets()
+                .len(),
+            MAX_TARGETS
+        );
     }
 
     #[test]

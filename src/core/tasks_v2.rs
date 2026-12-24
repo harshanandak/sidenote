@@ -205,6 +205,7 @@ impl Teams {
         owner: Option<&str>,
         suggested: Option<&str>,
     ) -> Option<&Team> {
+        let owner = owner.filter(|owner| !super::speakers::is_number_label(owner));
         if let Some(owner) = owner.map(name).filter(|n| !n.is_empty()) {
             let matches: Vec<_> = self
                 .teams
@@ -223,7 +224,12 @@ impl Teams {
         }
         suggested.and_then(|s| self.teams.iter().find(|t| name(&t.name) == name(s)))
     }
+    /// A number label such as "Speaker 1" is a different voice in every meeting, so it stands
+    /// for nobody, even as an alias.
     fn owner_lookup<'a>(&'a self, owner: &str) -> OwnerLookup<'a> {
+        if super::speakers::is_number_label(owner) {
+            return OwnerLookup::Ambiguous;
+        }
         let owner_key = name(owner);
         let mut first = None;
         let mut ambiguous = false;
@@ -279,6 +285,7 @@ impl Teams {
             }
             t.team = self.resolve(t.owner.as_deref(), Some(&t.team));
             if let Some(owner) = &t.owner
+                && !super::speakers::is_number_label(owner)
                 && let Some(team) = self.teams.iter().find(|team| team.name == t.team)
                 && let Some(member) = team
                     .members
@@ -1060,6 +1067,23 @@ mod tests {
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].label, "Alex Chen");
         assert_eq!(groups[0].rows.len(), 2);
+
+        let mut numbered = teams.clone();
+        numbered.teams[0]
+            .aliases
+            .insert("Speaker 1".into(), "Alex Chen".into());
+        let fallback = |_: &str| Some("Alex Chen");
+        for label in ["Speaker 1", "speaker_1"] {
+            assert_eq!(numbered.owner_name(label), label);
+            assert_eq!(numbered.owner_name_with_fallback(label, fallback), label);
+            for team in ["Delivery", "Design"] {
+                tasks[0].owner = Some(label.into());
+                tasks[0].team = team.into();
+                numbered.apply(&mut tasks);
+                assert_eq!(tasks[0].owner.as_deref(), Some(label));
+                assert_eq!(tasks[0].team, team);
+            }
+        }
     }
     #[test]
     fn fallback_owner_names_yield_to_local_claims_and_refuse_ambiguity() {

@@ -8,7 +8,7 @@ use sidenote_screen_worker::{
 use std::io::{self, IsTerminal, Read, Write};
 use std::process::ExitCode;
 
-const NO_CAPTURE: &str = "Recording the screen isn't available yet.";
+use sidenote_screen_worker::{LIST_FAILED, NO_CAPTURE};
 const _: () = assert!(sidenote_screen::MAX_TARGETS <= MAX_SOURCES);
 
 fn list(app: u32) -> Result<Vec<Source>, String> {
@@ -62,7 +62,7 @@ fn serve(
     }
     let sources = match look(app) {
         Ok(sources) => sources,
-        Err(reason) => return output.send(&Reply::Fault(reason)),
+        Err(_) => return output.send(&Reply::Fault(LIST_FAILED.into())),
     };
     let ids: Vec<u64> = sources.iter().map(|source| source.id).collect();
     output.send(&Reply::Sources {
