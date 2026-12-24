@@ -558,8 +558,10 @@ pub fn worker_transcriber() -> Result<Box<dyn Transcriber>, RecorderError> {
             return Err(error);
         }
     };
+    let allowed_languages =
+        crate::core::config::Config::allowed_languages(&crate::core::state_dir());
     match WorkerTranscriber::spawn(&exe, &model_path, kind, Vec::new()) {
-        Ok(worker) => Ok(Box::new(worker)),
+        Ok(worker) => Ok(Box::new(worker.with_allowed_languages(allowed_languages))),
         Err(error) => {
             let error = RecorderError::Unavailable(error.to_string());
             log_worker_startup_error(&error);
@@ -580,8 +582,10 @@ pub(crate) fn saved_audio_transcriber(
     let kind = model_kind(id);
     Box::new(move || {
         let cancelled = Arc::clone(&cancel);
+        let allowed_languages =
+            crate::core::config::Config::allowed_languages(&crate::core::state_dir());
         match WorkerTranscriber::spawn_cancellable(&worker, &model, kind, Vec::new(), cancelled) {
-            Ok(worker) => Ok(Box::new(worker)),
+            Ok(worker) => Ok(Box::new(worker.with_allowed_languages(allowed_languages))),
             Err(error) => {
                 let error = RecorderError::Unavailable(error.to_string());
                 if !cancel.load(Ordering::Acquire) {
@@ -871,6 +875,7 @@ fn probe_worker(exe: &std::path::Path) -> Result<(Vec<String>, String), String> 
             sample_rate: sidenote_recorder::ASR_SAMPLE_RATE,
             samples: 1_600,
             language: None,
+            allowed_languages: Vec::new(),
         },
         &samples,
     )

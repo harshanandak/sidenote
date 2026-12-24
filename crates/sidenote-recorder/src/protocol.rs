@@ -77,6 +77,9 @@ pub enum Request {
         samples: u32,
         /// Forced language as a BCP 47 tag, if any.
         language: Option<String>,
+        /// Languages automatic detection may pick from as BCP 47 tags; empty means unrestricted.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        allowed_languages: Vec<String>,
     },
     /// Finds speech in the `samples` that follow the header (needs a loaded VAD).
     Detect {
@@ -495,6 +498,7 @@ mod tests {
             sample_rate: 16_000,
             samples: 3,
             language: Some("hi".into()),
+            allowed_languages: Vec::new(),
         };
         let mut wire = Vec::new();
         write_frame(&mut wire, &request, &[0.5, -0.25, 0.0]).unwrap();
@@ -527,6 +531,34 @@ mod tests {
     }
 
     #[test]
+    fn transcribe_allowed_languages_round_trips_and_defaults_empty() {
+        let old: Request = serde_json::from_str(
+            r#"{"type":"transcribe","id":7,"sample_rate":16000,"samples":0,"language":null}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            old,
+            Request::Transcribe {
+                allowed_languages,
+                ..
+            } if allowed_languages.is_empty()
+        ));
+        let with_list = Request::Transcribe {
+            id: 7,
+            sample_rate: 16_000,
+            samples: 0,
+            language: None,
+            allowed_languages: vec!["en".into(), "hi".into(), "te".into()],
+        };
+        let mut wire = Vec::new();
+        write_frame(&mut wire, &with_list, &[]).unwrap();
+        let decoded: Request = read_header(&mut wire.as_slice()).unwrap().unwrap();
+        assert_eq!(decoded, with_list);
+        let json = String::from_utf8(wire[4..].to_vec()).unwrap();
+        assert!(json.contains(r#""allowed_languages":["en","hi","te"]"#));
+    }
+
+    #[test]
     fn oversized_frames_are_refused() {
         let mut wire = (MAX_HEADER_BYTES + 1).to_le_bytes().to_vec();
         wire.extend_from_slice(b"{}");
@@ -556,6 +588,7 @@ mod tests {
             sample_rate: 16_000,
             samples: 0,
             language: None,
+            allowed_languages: Vec::new(),
         };
         let detect = Request::Detect {
             id: 8,

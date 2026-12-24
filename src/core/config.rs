@@ -400,6 +400,9 @@ pub struct Config {
     /// Tell the remote voices of a finished recording apart, when the voice model is installed.
     #[serde(default)]
     pub label_speakers: bool,
+    /// Limit built-in recorder automatic language detection to these BCP 47 codes; empty means unrestricted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_languages: Vec<String>,
     #[serde(default)]
     pub pipeline: super::meeting_router::RoutingConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -408,6 +411,32 @@ pub struct Config {
     extra: BTreeMap<String, serde_json::Value>,
     #[serde(skip)]
     baseline: Option<serde_json::Value>,
+}
+
+/// Most languages the built-in recorder's automatic detection may be limited to.
+pub const MAX_ALLOWED_LANGUAGES: usize = 16;
+
+/// Keeps at most [`MAX_ALLOWED_LANGUAGES`] valid BCP 47 primary subtags (2 or 3 ASCII letters),
+/// lowercased and deduplicated, ignoring anything else.
+fn normalize_allowed_languages(codes: &[String]) -> Vec<String> {
+    let mut kept = Vec::new();
+    for raw in codes {
+        if kept.len() == MAX_ALLOWED_LANGUAGES {
+            break;
+        }
+        let primary = raw
+            .trim()
+            .split(['-', '_'])
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let valid = (2..=3).contains(&primary.len())
+            && primary.bytes().all(|byte| byte.is_ascii_lowercase());
+        if valid && !kept.contains(&primary) {
+            kept.push(primary);
+        }
+    }
+    kept
 }
 
 fn meeting_icon_default() -> bool {
@@ -439,6 +468,7 @@ impl Default for Config {
             ask_when_unsure: default_ask_when_unsure(),
             live_transcript_for_agents: false,
             label_speakers: false,
+            allowed_languages: Vec::new(),
             pipeline: super::meeting_router::RoutingConfig::default(),
             notes: None,
             baseline: None,
@@ -541,6 +571,15 @@ impl Config {
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
+        }
+    }
+
+    /// Languages the built-in recorder may choose from when detecting automatically, read from
+    /// disk each time. A missing, unreadable, or empty setting means unrestricted.
+    pub fn allowed_languages(root: &Path) -> Vec<String> {
+        match Self::read_config(root) {
+            Ok(Some(config)) => normalize_allowed_languages(&config.allowed_languages),
+            Ok(None) | Err(_) => Vec::new(),
         }
     }
 
@@ -1801,5 +1840,44 @@ mod tests {
         let config = Config::load_in(root.path()).unwrap();
         assert!(config.team_domains.is_empty());
         assert!(config.ask_when_unsure);
+        assert!(config.allowed_languages.is_empty());
+    }
+
+    #[test]
+    fn allowed_languages_defaults_empty_ignores_bad_and_caps_at_limit() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(Config::allowed_languages(root.path()).is_empty());
+        let path = root.path().join("config.json");
+        std::fs::write(&path, r#"{"version":1,"features":{}}"#).unwrap();
+        assert!(Config::allowed_languages(root.path()).is_empty());
+        let mut config = Config::load_in(root.path()).unwrap();
+        config.allowed_languages = vec![
+            "EN-us".into(),
+            "".into(),
+            "e1".into(),
+            "toolong".into(),
+            "a".into(),
+            "hi_IN".into(),
+            "en".into(),
+            "te".into(),
+        ];
+        config.save(root.path()).unwrap();
+        assert_eq!(
+            Config::allowed_languages(root.path()),
+            vec!["en", "hi", "te"]
+        );
+        let many: Vec<String> = (b'a'..=b't')
+            .map(|letter| format!("e{}", letter as char))
+            .collect();
+        assert_eq!(
+            normalize_allowed_languages(&many).len(),
+            MAX_ALLOWED_LANGUAGES
+        );
+        std::fs::write(
+            &path,
+            r#"{"version":1,"features":{},"allowed_languages":"en"}"#,
+        )
+        .unwrap();
+        assert!(Config::allowed_languages(root.path()).is_empty());
     }
 }
