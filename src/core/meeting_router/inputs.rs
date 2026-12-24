@@ -184,16 +184,18 @@ impl Directory {
     }
 
     fn open_file(&mut self, relative: &str, required: bool) -> io::Result<Option<fs::File>> {
-        retry_replaced(|| {
-            let file = self.open_regular(relative, required)?;
-            #[cfg(unix)]
-            if let Some(m) = file.as_ref().map(fs::File::metadata).transpose()?
-                && m.nlink() != 1
-            {
-                return Err(link_error(m.nlink()));
-            }
-            Ok(file)
-        })
+        retry_replaced(|| self.open_once(relative, required))
+    }
+
+    fn open_once(&mut self, relative: &str, required: bool) -> io::Result<Option<fs::File>> {
+        let file = self.open_regular(relative, required)?;
+        #[cfg(unix)]
+        if let Some(m) = file.as_ref().map(fs::File::metadata).transpose()?
+            && m.nlink() != 1
+        {
+            return Err(link_error(m.nlink()));
+        }
+        Ok(file)
     }
 
     fn open_regular(&mut self, relative: &str, required: bool) -> io::Result<Option<fs::File>> {
@@ -448,18 +450,21 @@ impl Snapshot {
     }
 
     pub(crate) fn open_file(path: &Path) -> io::Result<fs::File> {
+        retry_replaced(|| Self::open_once(path))
+    }
+    fn open_once(path: &Path) -> io::Result<fs::File> {
         let mut directory = Directory::open(path.parent().ok_or_else(invalid)?)?;
         let name = path
             .file_name()
             .and_then(|n| n.to_str())
             .ok_or_else(invalid)?;
-        directory.open_file(name, true)?.ok_or_else(invalid)
+        directory.open_once(name, true)?.ok_or_else(invalid)
     }
     pub(crate) fn read_file(path: &Path, cap: u64) -> io::Result<Vec<u8>> {
-        Self::read_with(path, cap, || Self::open_file(path)).map(|(bytes, _, _)| bytes)
+        Self::read_with(path, cap, || Self::open_once(path)).map(|(bytes, _, _)| bytes)
     }
     pub(crate) fn read_stamped(path: &Path, cap: u64) -> io::Result<(Vec<u8>, String)> {
-        let (bytes, file, stamp) = Self::read_with(path, cap, || Self::open_file(path))?;
+        let (bytes, file, stamp) = Self::read_with(path, cap, || Self::open_once(path))?;
         #[cfg(unix)]
         drop(file);
         #[cfg(windows)]
@@ -824,6 +829,25 @@ mod tests {
             Snapshot::read_file(&path, JSON_MAX).unwrap_err().kind(),
             io::ErrorKind::NotFound
         );
+    }
+    #[test]
+    fn a_file_replaced_during_every_read_is_busy_after_the_last_try() {
+        fn replace(path: &Path) {
+            let mut tries = fs::read(path).unwrap();
+            tries.push(b'x');
+            let next = path.with_extension("next");
+            fs::write(&next, tries).unwrap();
+            fs::rename(next, path).unwrap();
+            AFTER_FILE_READ.set(Some(replace));
+        }
+        let (_root, folder) = fixture();
+        let path = folder.join("transcript.ndjson");
+        fs::write(&path, b"").unwrap();
+        AFTER_FILE_READ.set(Some(replace));
+        let error = Snapshot::read_file(&path, JSON_MAX).unwrap_err();
+        AFTER_FILE_READ.set(None);
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(fs::read(&path).unwrap().len(), REPLACED_TRIES);
     }
     #[test]
     fn an_open_file_with_no_links_is_busy_and_a_hard_link_is_unsafe() {
