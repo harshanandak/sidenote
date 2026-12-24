@@ -1778,6 +1778,17 @@ impl State {
     /// Called on every poll. Hands the reader thread its hint and whether to read, adopts the
     /// meeting folder, and saves the notes 2 s after the last key. True when the page changed.
     pub(super) fn live_tick_tx(&mut self, tx: &mut Tx) -> bool {
+        #[cfg(windows)]
+        {
+            static INIT: std::sync::Once = std::sync::Once::new();
+            INIT.call_once(|| {
+                sidenote::platform::meeting_shortcut::initialize(|| {
+                    if let Some(app) = super::window::handle() {
+                        app.update(super::nav::meeting_shortcut);
+                    }
+                });
+            });
+        }
         let changed = self.live_tick();
         self.publish_transcript_error(tx) || changed
     }

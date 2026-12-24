@@ -477,7 +477,7 @@
 
   "src/core/tls12.rs": "e74799a8719a6f4ed8c5384c5af365c07e6dcfebed052a9721c49b6c9c69d6fc",
 
-  "src/core/ui_prefs.rs": "948645c4435e90d6104b930becc4f3b99501d3b5facb05fec4c833e2f8e657db",
+  "src/core/ui_prefs.rs": "7bde49813a2653c03fadedd542573d0d1f74f682fa5d6da610c031b4dc794746",
 
   "src/core/workspace_trust.rs": "6381f180da3bd419ddc93d5fe539f8537b205850b39fd426e9ce403cfe2f4def",
 
@@ -540,6 +540,8 @@
   "src/platform/windows.rs": "e6294fc509fc098663d2f7d07ca75deb80455aaf2aadabf22e698d39b168f3a5",
 
   "src/platform/windows/job_process.rs": "ebd7b1e2b7c307999510b4f31bb07a57c42ca6c9992b3d976e94af079148f249",
+
+  "src/platform/windows/meeting_shortcut.rs": "042d7dc17e74c81f2cc8d338f87a3362b9df36f9e8be3686da873fedbc974579",
 
   "src/platform/windows/update_processes.rs": "1d0788b311d32fc0a43e58fa0a38f1ce4220686777e0e4be419a82163c16abde",
 

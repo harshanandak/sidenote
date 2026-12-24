@@ -725,6 +725,58 @@ impl UiPrefs {
         write_prefs(&file, &saved)
     }
 
+    /// Device-local shortcut, disabled when missing or invalid.
+    pub fn meeting_shortcut(root: &Path) -> Option<String> {
+        let prefs = store_io::read::<serde_json::Value>(&path(root)).ok()?;
+        let text = prefs.get("meeting_shortcut")?.as_str()?;
+        Self::shortcut_keys(text)?;
+        Some(text.into())
+    }
+
+    pub fn save_meeting_shortcut(root: &Path, value: Option<&str>) -> std::io::Result<()> {
+        if value.is_some_and(|text| Self::shortcut_keys(text).is_none()) {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        Self::save_preference(root, "meeting_shortcut", value)
+    }
+
+    /// Win32 modifier mask and virtual key for a single non-repeating press.
+    /// Refuses keys that every program relies on.
+    pub fn shortcut_keys(text: &str) -> Option<(u32, u32)> {
+        let text = text.to_ascii_uppercase();
+        let mut parts = text.split('+').map(str::trim);
+        let key = parts.next_back()?;
+        let mut mask = 0;
+        for part in parts {
+            let bit = match part {
+                "ALT" => 1,
+                "CTRL" => 2,
+                "SHIFT" => 4,
+                "WIN" => 8,
+                _ => return None,
+            };
+            if mask & bit != 0 {
+                return None;
+            }
+            mask |= bit;
+        }
+        let common = match mask {
+            1 => matches!(key, "F4" | "SPACE"),
+            2 => matches!(key, "C" | "V" | "X" | "Z" | "A" | "S" | "N"),
+            _ => false,
+        };
+        if mask & 11 == 0 || common {
+            return None;
+        }
+        let vk = match key.as_bytes() {
+            [k] if k.is_ascii_alphanumeric() => u32::from(*k),
+            b"SPACE" => 32,
+            [b'F', b'1'..=b'9', ..] => 111 + key[1..].parse::<u32>().ok().filter(|n| *n <= 24)?,
+            _ => return None,
+        };
+        Some((mask | 0x4000, vk))
+    }
+
     pub fn save_theme_mode(root: &Path, mode: ThemeMode) -> std::io::Result<()> {
         Self::save_preference(root, "theme_mode", mode)
     }
@@ -885,6 +937,48 @@ impl UiPrefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortcut_is_local_optional_and_non_repeating() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert_eq!(UiPrefs::meeting_shortcut(root), None);
+        for bad in [
+            "",
+            "Shift+M",
+            "Alt",
+            "M",
+            "Ctrl+Alt",
+            "Win+Win+B",
+            "Alt+F25",
+            "Alt+F4",
+            "Alt+Space",
+            "Ctrl+C",
+            "Ctrl+V",
+            "Ctrl+X",
+            "Ctrl+Z",
+            "Ctrl+A",
+            "Ctrl+S",
+            "Ctrl+N",
+        ] {
+            assert_eq!(UiPrefs::shortcut_keys(bad), None);
+            assert!(UiPrefs::save_meeting_shortcut(root, Some(bad)).is_err());
+        }
+        assert_eq!(UiPrefs::shortcut_keys("ctrl+Shift+n"), Some((0x4006, 78)));
+        assert_eq!(UiPrefs::shortcut_keys("Win+F10"), Some((0x4008, 121)));
+        UiPrefs::save_meeting_shortcut(root, Some("Alt+M")).unwrap();
+        assert_eq!(UiPrefs::meeting_shortcut(root).as_deref(), Some("Alt+M"));
+        UiPrefs::save_meeting_shortcut(root, None).unwrap();
+        assert_eq!(UiPrefs::meeting_shortcut(root), None);
+        for bad in [
+            r#"{"meeting_shortcut":42}"#,
+            r#"{"meeting_shortcut":"Ctrl+C"}"#,
+            "{",
+        ] {
+            std::fs::write(path(root), bad).unwrap();
+            assert_eq!(UiPrefs::meeting_shortcut(root), None);
+        }
+    }
 
     #[test]
     fn meeting_side_panel_defaults_closed_and_round_trips_without_losing_other_prefs() {
