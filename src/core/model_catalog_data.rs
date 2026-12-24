@@ -1,5 +1,24 @@
 // Verified from pinned Hugging Face API metadata, 2026-11-09. See docs/models.md.
 use super::model_catalog::{Model, ModelFile, Role, Runtime};
+/// Tells remote voices apart. Kept out of [`MODELS`] because that list feeds the speech model
+/// pickers, Settings and the server's list; `model_catalog::model` still finds it by id.
+pub static VOICE_MODEL: Model = Model {
+    id: "campplus-speaker-embedding",
+    name: "3D-Speaker CAM++",
+    languages: &[],
+    runtime: Runtime::Tract,
+    role: Role::Diarization,
+    files: &[ModelFile {
+        name: "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
+        url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
+        sha256: "53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b",
+        bytes: 28_281_165,
+    }],
+    licence: "Apache-2.0",
+    minimum_ram_mb: None,
+    source: "https://github.com/modelscope/3D-Speaker",
+    runtime_note: "Pinned as Hex pins it. Pure Rust inference in the speech worker; explicit installation only.",
+};
 pub static MODELS: &[Model] = &[
     Model {
         id: "silero-vad",
