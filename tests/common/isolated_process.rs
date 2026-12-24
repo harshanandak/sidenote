@@ -38,6 +38,8 @@ pub(super) fn run(marker: &str, name: &str, seed_state: impl FnOnce(&Path)) -> b
     true
 }
 
+/// Writes to the folder the parent watches, even while the test holds a scoped data folder.
 pub(super) fn acknowledge_pass() {
-    std::fs::write(sidenote::core::state_dir().join(PASS_FILE), []).unwrap();
+    let state = std::env::var_os("SIDENOTE_STATE_DIR").unwrap();
+    std::fs::write(Path::new(&state).join(PASS_FILE), []).unwrap();
 }

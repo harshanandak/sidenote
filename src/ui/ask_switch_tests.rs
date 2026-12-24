@@ -1374,6 +1374,15 @@ fn page_with_tasks(size: (f32, f32)) -> Runtime<State> {
 
 /// `page_with_tasks`, optionally with a context line and a topic above the tasks.
 fn tasks_page(size: (f32, f32), notes: bool) -> Runtime<State> {
+    tasks_page_with_mine(size, notes, false)
+}
+
+/// `tasks_page` with all three tasks marked as belonging to the user.
+fn tasks_page_for_user(size: (f32, f32), notes: bool) -> Runtime<State> {
+    tasks_page_with_mine(size, notes, true)
+}
+
+fn tasks_page_with_mine(size: (f32, f32), notes: bool, mine: bool) -> Runtime<State> {
     let mut rt = page_with(size, || {
         let folder = core::meetings_dir().join(MEETING);
         let mut summary = serde_json::json!({
@@ -1398,6 +1407,16 @@ fn tasks_page(size: (f32, f32), notes: bool) -> Runtime<State> {
                 {"type": "fact", "text": "Copy is with Priya."}]}]);
         }
         std::fs::write(folder.join("english-summary.json"), summary.to_string()).unwrap();
+        if mine {
+            let tags = serde_json::json!({
+                "tasks": [
+                    {"i": 0, "mine": true},
+                    {"i": 1, "mine": true},
+                    {"i": 2, "mine": true},
+                ]
+            });
+            std::fs::write(folder.join("tasks.json"), tags.to_string()).unwrap();
+        }
         let state = core::state_dir();
         std::fs::create_dir_all(&state).unwrap();
         let config = serde_json::json!({"version":1,"features":{"tasks":true}});
@@ -1444,24 +1463,102 @@ fn meeting_tasks_cards_keep_every_fact() {
     rt.update(|s, _| s.tasks.today = chrono::NaiveDate::from_ymd_opt(2026, 11, 27).unwrap());
     rt.settle_all();
     rt.frame(0.0);
-    // meeting-summary, owner picks 10 and 11: the sections sit flush with the rail.
     let p = theme::palette(true);
-    for key in ["meeting-tasks-card", "meeting-questions-card"] {
-        let card = element(&rt, key);
-        assert_eq!(card.radius, 0.0);
-        assert_eq!(card.fill, rune::Color::TRANSPARENT);
-        assert!(rt.presented_pose(key).unwrap().shadows().is_empty());
-    }
-    let questions = element(&rt, "meeting-questions");
-    let tasks = element(&rt, "meeting-tasks");
+    assert!(rt.find("meeting-questions-card").is_none());
+    assert!(rt.find("meeting-tasks-card").is_none());
     assert!(rt.find("meeting-rail-caption").is_none());
-    assert!(questions.rect[1] < tasks.rect[1]);
-    for key in ["help-hint-tasks", "help-hint-questions"] {
+    for key in [
+        "help-hint-tasks",
+        "help-hint-questions",
+        "meeting-late-count",
+    ] {
         assert!(rt.find(key).is_none(), "{key}");
     }
-    let late = element(&rt, "meeting-late-count");
-    assert_eq!(late.text.as_deref(), Some("1 late"));
-    assert_eq!(late.text_color, Some(p.warn));
+    let everyone = element(&rt, "meeting-everyone-toggle");
+    assert_eq!(everyone.expanded, Some(false));
+    tap(&mut rt, "meeting-everyone-toggle");
+    assert_eq!(element(&rt, "meeting-everyone-toggle").expanded, Some(true));
+    for i in 0..3 {
+        let item = element(&rt, &format!("meeting-task-{i}"));
+        assert_eq!(item.rect[2], 288.0, "row width {i}");
+        assert_eq!(item.rect[3], 32.0, "row height {i}");
+        assert_eq!(item.radius, 8.0, "row radius {i}");
+        let tick = rail_checkbox(&rt, i).rect;
+        let path = item.path + "/";
+        let title = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.path.starts_with(&path) && e.key.as_deref() == Some("title"))
+            .unwrap()
+            .rect;
+        assert!(
+            tick[0] + tick[2] <= title[0],
+            "tick {i} stops before the title"
+        );
+    }
+    let warn = p.warn.premul_srgb(1.0);
+    let has_warn = |rt: &Runtime<State>, i: usize| {
+        let r = element(rt, &format!("meeting-task-{i}")).rect;
+        rt.instances.iter().any(|inst| {
+            let [x, y, _, _] = inst.rect;
+            x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3] && inst.fill == warn
+        })
+    };
+    assert!(has_warn(&rt, 0), "late row has no warning text");
+    assert!(!has_warn(&rt, 1), "on-time row uses warning text");
+    assert!(!has_warn(&rt, 2), "unowned row uses warning text");
+    let elements = rt.elements();
+    let texts: Vec<_> = elements.iter().filter_map(|e| e.text.as_deref()).collect();
+    for want in [
+        "Send the survey results",
+        "Maya, late",
+        "Share the pricing page copy",
+        "Priya",
+        "Book five customer tests",
+        "Should the work email move to the end of sign-up?",
+        "Who owns the survey follow-up?",
+    ] {
+        assert!(texts.contains(&want), "missing {want}");
+    }
+    assert!(rt.find("sec-open-questions").is_some());
+    assert!(!texts.contains(&"Send the survey results to the team"));
+    assert!(!texts.iter().any(|text| text.contains("No date")));
+    rt.update(|s, _| s.tasks.today = chrono::NaiveDate::from_ymd_opt(2026, 11, 26).unwrap());
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(!has_warn(&rt, 0), "due today row uses warning text");
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("Maya"))
+    );
+    assert!(
+        !rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("Maya, late"))
+    );
+    assert!(rt.find("meeting-late-count").is_none());
+}
+
+#[test]
+fn your_task_rows_keep_every_fact() {
+    if in_parent("your_task_rows_keep_every_fact") {
+        return;
+    }
+    let mut rt = tasks_page_for_user(DEFAULT_SIZE, false);
+    rt.update(|s, _| s.tasks.today = chrono::NaiveDate::from_ymd_opt(2026, 11, 27).unwrap());
+    rt.settle_all();
+    rt.frame(0.0);
+    let p = theme::palette(true);
+    let card = element(&rt, "meeting-tasks-card");
+    assert_eq!(card.radius, 0.0);
+    assert_eq!(card.fill, rune::Color::TRANSPARENT);
+    assert!(
+        rt.presented_pose("meeting-tasks-card")
+            .unwrap()
+            .shadows()
+            .is_empty()
+    );
     let row = |i: usize| element(&rt, &format!("meeting-task-{i}")).rect;
     for i in 0..3 {
         let tick = rail_checkbox(&rt, i).rect;
@@ -1473,10 +1570,6 @@ fn meeting_tasks_cards_keep_every_fact() {
             .unwrap()
             .rect;
         assert_eq!((tick[2], tick[3]), (24.0, 32.0), "check target {i}");
-        assert!(
-            tick[0] + tick[2] <= title[0],
-            "tick {i} stops before the title"
-        );
         assert_eq!(tick[0] - row(i)[0], 0.0, "tick {i}");
         assert_eq!(
             (title[0] - row(i)[0], title[1] - row(i)[1]),
@@ -1485,7 +1578,6 @@ fn meeting_tasks_cards_keep_every_fact() {
         );
         assert_eq!(row(i)[2], 288.0, "row width {i}");
     }
-    // Only the late task's due date uses warning colour.
     let warn = p.warn.premul_srgb(1.0);
     let has_warn = |i: usize| {
         let r = row(i);
@@ -1496,37 +1588,21 @@ fn meeting_tasks_cards_keep_every_fact() {
     };
     assert!(has_warn(0), "late row has no warning text");
     assert!(!has_warn(1), "on-time row uses warning text");
-    // meeting-summary: 13/20 headings with 4 px before the body.
     let label = element(&rt, "meeting-task-count").rect;
     assert_eq!(label[3], 20.0);
     assert_eq!(row(0)[1] - (label[1] + label[3]), 4.0);
-    assert_eq!(element(&rt, "meeting-question-0").rect[0], row(0)[0]);
-    // The rail shows the title and plain metadata. The description lives in detail.
-    let elements = rt.elements();
-    let texts: Vec<_> = elements.iter().filter_map(|e| e.text.as_deref()).collect();
-    for want in [
-        "Send the survey results",
-        // S4 late-count fixture: was due 27 Nov ("Today"), now 26 Nov ("1 day late").
-        "Maya \u{b7} 1 day late",
-        "Share the pricing page copy",
-        "Priya \u{b7} 1 Dec \u{b7} guessed",
-        "Book five customer tests",
-        "No owner",
-        "Should the work email move to the end of sign-up?",
-        "Waiting on Priya",
-        "Who owns the survey follow-up?",
-    ] {
-        assert!(texts.contains(&want), "missing {want}");
+    let shows = |rt: &Runtime<State>, want: &str| {
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some(want))
+    };
+    for want in ["You \u{b7} 1 day late", "You \u{b7} 1 Dec \u{b7} guessed"] {
+        assert!(shows(&rt, want), "missing {want}");
     }
-    assert!(!texts.contains(&"Send the survey results to the team"));
-    assert!(!texts.iter().any(|text| text.contains("No date")));
-    // Due today is not late: the row says Today and the late count is gone.
     rt.update(|s, _| s.tasks.today = chrono::NaiveDate::from_ymd_opt(2026, 11, 26).unwrap());
     rt.settle_all();
     rt.frame(0.0);
-    let today = Some("Maya \u{b7} Today");
-    assert!(rt.elements().iter().any(|e| e.text.as_deref() == today));
-    assert!(rt.find("meeting-late-count").is_none());
+    assert!(shows(&rt, "You \u{b7} Today"));
 }
 
 #[test]
@@ -1534,7 +1610,7 @@ fn meeting_tasks_column_fits_a_narrow_window() {
     if in_parent("meeting_tasks_column_fits_a_narrow_window") {
         return;
     }
-    let rt = page_with_tasks((390.0, 900.0));
+    let rt = tasks_page_for_user((390.0, 900.0), false);
     for i in 0..3 {
         let row = element(&rt, &format!("meeting-task-{i}")).rect;
         // meeting-ph-rail: task rows fill the column between the phone gutters.
@@ -1579,7 +1655,7 @@ fn meeting_task_rows_work_by_keyboard_and_checking_one_saves() {
         });
         rt.frame(0.2);
     };
-    let mut rt = page_with_tasks(DEFAULT_SIZE);
+    let mut rt = tasks_page_for_user(DEFAULT_SIZE, false);
     rt.update(|_, tx| tx.focus("meeting-task-0", true));
     rt.frame(0.0);
     let tick = rail_checkbox(&rt, 0);
@@ -1634,8 +1710,8 @@ fn meeting_task_rows_work_by_keyboard_and_checking_one_saves() {
 }
 
 #[test]
-fn meeting_tasks_label_names_the_sides_only_when_they_will_has_tasks() {
-    if in_parent("meeting_tasks_label_names_the_sides_only_when_they_will_has_tasks") {
+fn meeting_tasks_group_everyone_else_when_not_mine() {
+    if in_parent("meeting_tasks_group_everyone_else_when_not_mine") {
         return;
     }
     let mut rt = page_with_tasks(DEFAULT_SIZE);
@@ -1647,38 +1723,21 @@ fn meeting_tasks_label_names_the_sides_only_when_they_will_has_tasks() {
             .filter_map(|e| e.text)
             .collect()
     };
-    // Everyone is on our side: one label, "Tasks 3", and no side labels.
-    assert_eq!(inside(&rt, "meeting-task-count")[..2], ["Tasks", "3"]);
+    assert!(rt.find("meeting-tasks-card").is_none());
     assert!(rt.find("meeting-ours-task-count").is_none());
     assert!(rt.find("meeting-external-task-count").is_none());
-    // Priya owns one task and is on the other side: "Tasks 3" over "Ours 2" and "They will 1".
-    rt.update(|s, _| {
-        s.people
-            .prefs
-            .people_sides
-            .insert(core::people::key("Priya"), core::people::Side::External);
-    });
-    rt.settle_all();
-    rt.frame(0.0);
-    assert_eq!(inside(&rt, "meeting-task-count")[..2], ["Tasks", "3"]);
-    assert_eq!(inside(&rt, "meeting-ours-task-count"), ["Ours", "2"]);
+    let everyone = element(&rt, "meeting-everyone-toggle");
+    assert_eq!(everyone.label.as_deref(), Some("Everyone else"));
+    assert_eq!(everyone.expanded, Some(false));
     assert_eq!(
-        inside(&rt, "meeting-external-task-count"),
-        ["They will", "1"]
+        inside(&rt, "meeting-everyone-toggle"),
+        ["Everyone else", "3"]
     );
-    // meeting-summary: 4 px below the heading, with the existing inter-group gap.
-    let (tasks, ours, theirs) = (
-        element(&rt, "meeting-task-count").rect,
-        element(&rt, "meeting-ours-task-count").rect,
-        element(&rt, "meeting-external-task-count").rect,
-    );
-    let list = element(&rt, "meeting-tasks").rect;
-    assert_eq!(ours[1] - (tasks[1] + tasks[3]), 4.0);
-    assert_eq!(
-        theirs[1] - (list[1] + list[3]),
-        8.0,
-        "theirs {theirs:?}, list {list:?}"
-    );
+    tap(&mut rt, "meeting-everyone-toggle");
+    assert_eq!(element(&rt, "meeting-everyone-toggle").expanded, Some(true));
+    for i in 0..3 {
+        element(&rt, &format!("meeting-task-{i}"));
+    }
 }
 
 #[test]
@@ -6407,19 +6466,16 @@ fn recentring_the_grid_keeps_scroll_focus_and_the_ask_bar() {
         return;
     }
     for dark in [false, true] {
-        let mut rt = tasks_page((1334.0, 900.0), true);
+        let mut rt = tasks_page_for_user((1334.0, 900.0), true);
         rt.set_system_dark(dark);
         rt.update(|s, _| {
             scene_agents(s, ALL_AGENTS);
             s.meetings[0].summary.verify = vec![POINT.into(); 40];
-            s.meetings[0].summary.to_settle = vec![
-                core::Unsettled {
-                    question: "Invented open question for the rail scroll probe.".into(),
-                    waits_on: None,
-                };
-                40
-            ];
+            s.meetings[0].summary.people = (0..40).map(|i| format!("Person {i}")).collect();
         });
+        rt.settle_all();
+        rt.frame(0.0);
+        tap(&mut rt, "meeting-people-toggle");
         rt.settle_all();
         rt.frame(0.0);
         assert!(rt.find("ask-input").is_some());
@@ -7135,7 +7191,7 @@ fn meeting_grid_keeps_its_strip_and_column_below_its_width_with_the_tasks_stacke
         return;
     }
     // 1024 leaves 819 beside the sidebar, enough for the fixed reading column and its gutters.
-    let mut rt = tasks_page((1024.0, 800.0), true);
+    let mut rt = tasks_page_for_user((1024.0, 800.0), true);
     let r = |rt: &Runtime<State>, key: &str| rect_of(rt, key);
     let (grid, strip, main) = (
         r(&rt, "meeting-grid"),
@@ -8526,10 +8582,7 @@ fn meeting_summary_keeps_scroll_across_the_rail_breakpoint() {
     rt.update(|s, _| {
         s.meeting_ui.side_panel_open = true;
         s.meetings[0].summary.verify = vec![POINT.into(); 40];
-        s.meetings[0].summary.to_settle = vec![core::Unsettled {
-            question: "Invented open question for the rail breakpoint.".into(),
-            waits_on: None,
-        }];
+        s.meetings[0].summary.people = vec!["Priya".into()];
     });
     rt.settle_all();
     rt.frame(0.0);
@@ -8594,7 +8647,7 @@ fn meeting_rail_sections_match_design() {
     if in_parent("meeting_rail_sections_match_design") {
         return;
     }
-    let mut rt = page_with_tasks(DEFAULT_SIZE);
+    let mut rt = tasks_page_for_user(DEFAULT_SIZE, false);
     rt.update(|s, _| s.config.features.memory = true);
     rt.frame(0.0);
     assert!(rt.state.memory.settled.is_empty());
@@ -8619,33 +8672,16 @@ fn meeting_rail_sections_match_design() {
     rt.frame(0.0);
     let rect = |key: &str| rect_of(&rt, key);
     let rail = rect("meeting-actions");
-    let questions = rect("meeting-questions-card");
     let tasks = rect("meeting-tasks-card");
+    let closed = rect("meeting-rail-closed");
     let memory = rect("meeting-memory-card");
     assert!(rt.find("meeting-rail-caption").is_none());
-    assert_eq!(questions[1], rail[1]);
-    // meeting-summary and meeting-transcript, owner pick 9: identical plain sections.
-    assert_eq!(tasks[1] - (questions[1] + questions[3]), 24.0);
-    assert_eq!(memory[1] - (tasks[1] + tasks[3]), 24.0);
-    assert_eq!(questions[2], 288.0);
+    assert!(rt.find("meeting-questions-card").is_none());
+    assert_eq!(tasks[1], rail[1]);
+    assert!(closed[1] > tasks[1] + tasks[3]);
+    assert!(memory[1] >= closed[1]);
     assert_eq!(element(&rt, "meeting-memory-toggle").expanded, Some(false));
     assert!(rt.find("meeting-settle-memory").is_none());
-    let question = element(&rt, "meeting-question-0");
-    let elements = rt.elements();
-    let question_path = format!("{}/", question.path);
-    let copy = elements
-        .iter()
-        .find(|item| {
-            item.path.starts_with(&question_path) && item.key.as_deref() == Some("question-text")
-        })
-        .unwrap();
-    assert_eq!(question.rect[0], questions[0]);
-    assert_eq!(copy.rect[0] - question.rect[0], 12.0);
-    assert_eq!(copy.rect[1] - question.rect[1], 3.0);
-    let heading = rect("meeting-questions-heading");
-    let [_, y, _, h] = question.rect;
-    assert_eq!(y - heading[1] - heading[3], 5.0);
-    assert_eq!(rect("meeting-question-1")[1] - y - h, 5.0);
     let first = rect("meeting-task-0");
     assert_eq!(rect("meeting-task-1")[1] - (first[1] + first[3]), 8.0);
 
