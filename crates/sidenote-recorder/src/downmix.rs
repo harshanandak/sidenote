@@ -83,6 +83,12 @@ impl Downmix {
         mono
     }
 
+    /// Mixes `frames` frames the device reported as silent without sending their
+    /// data, so channel levels keep falling through the pause.
+    pub fn silence(&mut self, frames: usize) -> Vec<f32> {
+        self.mix(frames, |_, _| 0.0)
+    }
+
     /// Updates each channel's level and leaves the target weights in `scratch`.
     fn measure(&mut self, frames: usize, sample: &impl Fn(usize, usize) -> f32) {
         self.scratch.fill(0.0);
@@ -190,6 +196,18 @@ mod tests {
         assert!(downmix.weights[0] > 0.9);
         let mono = downmix.mono(&frames(4, 480, 0, 0.3, 0.0), |sample| *sample);
         assert!(mono.iter().all(|sample| sample.abs() > 0.27));
+    }
+
+    #[test]
+    fn a_quieter_input_takes_over_after_reported_silence() {
+        let mut downmix = Downmix::new(2, RATE);
+        downmix.mono(&frames(2, 480, 0, 0.5, 0.0), |sample| *sample);
+        for _ in 0..300 {
+            let mono = downmix.silence(480);
+            assert_eq!(mono, vec![0.0; 480]);
+        }
+        downmix.mono(&frames(2, 480, 1, 0.05, 0.0), |sample| *sample);
+        assert!(downmix.weights[1] > 0.7);
     }
 
     #[test]

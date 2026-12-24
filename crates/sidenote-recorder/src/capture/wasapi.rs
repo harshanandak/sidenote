@@ -993,7 +993,7 @@ fn capture_wasapi(
             .map_err(|error| format!("microphone stream failed: {}", hresult(&error)))?;
             let frame_count = frames as usize;
             let samples = if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
-                vec![0.0; frame_count]
+                downmix.silence(frame_count)
             } else {
                 // SAFETY: GetBuffer returned `frames` frames of `block` bytes.
                 let bytes = unsafe { std::slice::from_raw_parts(data, frame_count * block) };
