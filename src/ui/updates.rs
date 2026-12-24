@@ -541,7 +541,8 @@ impl State {
             Some("Sidenote is getting the update ready to install.")
         } else if self.hex_record_busy() || self.hex_start_unresolved(None) {
             Some("Waiting for the recording command.")
-        } else if self.hex_recording() {
+        } else if self.hex_recording() || (self.native_recording_active() && !self.native_paused())
+        {
             Some("Stop the recording before installing.")
         } else if let Some(reason) = self.live_install_blocker() {
             Some(reason)
@@ -2197,5 +2198,91 @@ pub(super) mod install_tests {
                 .iter()
                 .any(|e| e.text.as_deref() == Some(message))
         );
+    }
+
+    #[test]
+    fn install_blocker_refuses_while_native_recorder_captures_and_allows_idle_or_paused() {
+        struct FakeNativeRecorder {
+            status: std::sync::Mutex<sidenote_recorder::RecorderStatus>,
+            paused: std::sync::atomic::AtomicBool,
+        }
+
+        impl sidenote_recorder::RecorderBackend for FakeNativeRecorder {
+            fn kind(&self) -> sidenote_recorder::BackendKind {
+                sidenote_recorder::BackendKind::Native
+            }
+
+            fn availability(&self) -> sidenote_recorder::Availability {
+                sidenote_recorder::Availability::Ready
+            }
+
+            fn start(
+                &self,
+                _request: &sidenote_recorder::StartRequest,
+            ) -> Result<sidenote_recorder::RecordingId, sidenote_recorder::RecorderError>
+            {
+                Err(sidenote_recorder::RecorderError::NotRecording)
+            }
+
+            fn stop(
+                &self,
+                _id: &sidenote_recorder::RecordingId,
+            ) -> Result<sidenote_recorder::StopReport, sidenote_recorder::RecorderError>
+            {
+                Err(sidenote_recorder::RecorderError::NotRecording)
+            }
+
+            fn is_paused(&self, _id: &sidenote_recorder::RecordingId) -> bool {
+                self.paused.load(std::sync::atomic::Ordering::Acquire)
+            }
+
+            fn status(
+                &self,
+            ) -> Result<sidenote_recorder::RecorderStatus, sidenote_recorder::RecorderError>
+            {
+                Ok(self
+                    .status
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .clone())
+            }
+
+            fn levels(
+                &self,
+            ) -> Result<Option<sidenote_recorder::Levels>, sidenote_recorder::RecorderError>
+            {
+                Ok(None)
+            }
+        }
+
+        let id = sidenote_recorder::RecordingId::new("100-1").unwrap();
+        let fake = std::sync::Arc::new(FakeNativeRecorder {
+            status: std::sync::Mutex::new(sidenote_recorder::RecorderStatus::Idle),
+            paused: std::sync::atomic::AtomicBool::new(false),
+        });
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = ready_card();
+        rt.state.hex.native_recorder = Some(fake.clone());
+        assert_ne!(
+            rt.state.install_blocker(),
+            Some("Stop the recording before installing.")
+        );
+
+        *fake.status.lock().unwrap() = sidenote_recorder::RecorderStatus::Recording {
+            id: id.clone(),
+            started_at_ms: 100,
+        };
+        assert_eq!(
+            rt.state.install_blocker(),
+            Some("Stop the recording before installing.")
+        );
+
+        fake.paused
+            .store(true, std::sync::atomic::Ordering::Release);
+        assert_ne!(
+            rt.state.install_blocker(),
+            Some("Stop the recording before installing.")
+        );
+        assert_eq!(rt.state.install_blocker(), None);
     }
 }
