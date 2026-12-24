@@ -249,3 +249,36 @@ pub(super) fn view(s: &State, c: &Capture, width: f32, p: Palette) -> El {
         ))
         .child(step_details(s, c, index, frame, p, true).w_full())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::kit::tokens::set_shape_prefs;
+    use sidenote::core::{DEFAULT_CORNERS, RowHeight};
+
+    #[test]
+    fn view_switch_follows_the_corners_setting() {
+        for (corners, want) in [(0u16, 0.0f32), (12, 9.0), (24, 18.0)] {
+            set_shape_prefs(corners, RowHeight::Normal);
+            let expected = corner(Radius::SEGMENTED);
+            assert_eq!(expected, want, "corners={corners}");
+            let mut rt = rune::Runtime::new(
+                State::new(),
+                |s, _| {
+                    let p = crate::ui::theme::palette(false);
+                    view_switch(s, "cap", p)
+                },
+                (240.0, 80.0),
+                rune::Env::new(false, 1.0),
+            );
+            rt.frame(0.0);
+            let elements = rt.elements();
+            let el = elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some("annotation-view"))
+                .unwrap_or_else(|| panic!("missing annotation-view at corners={corners}"));
+            assert_eq!(el.radius, expected, "annotation-view at corners={corners}");
+        }
+        set_shape_prefs(DEFAULT_CORNERS, RowHeight::Normal);
+    }
+}
