@@ -1565,7 +1565,6 @@ fn mount_slash_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) {
                 idx == selected,
                 p,
                 move |s: &mut State, tx: &mut Tx| {
-                    s.question.clear();
                     submit(s, prompt, tx);
                 },
             ));
@@ -3311,6 +3310,12 @@ fn overlay_at(
             rune::TextStyle::new(13.5, 400.0).lh(20.0),
         ))
         .on_edit(|s: &mut State| &mut s.question)
+        .on_change(|s: &mut State, tx| {
+            if slash_menu_open(s) {
+                s.ask_scroll.slash_index.set(0);
+                tx.scroll_into_view_in("ask-slash-scroll-area", "ask-slash-0");
+            }
+        })
         .on_submit(|s: &mut State, tx| {
             let q = s.question.text.clone();
             submit(s, &q, tx);
@@ -3358,12 +3363,20 @@ fn overlay_at(
                 ) {
                     if action == InputMenuAction::Pick {
                         let selected = s.ask_scroll.slash_index.get().min(total - 1);
-                        s.question.clear();
                         if selected < matches.len() {
                             submit(s, matches[selected], tx);
                         } else {
+                            s.question.clear();
                             open_prompt_library(s, tx);
                         }
+                    } else if matches!(e.key, Key::Up | Key::Down) {
+                        let selected = s.ask_scroll.slash_index.get();
+                        let key = if selected == matches.len() {
+                            "ask-slash-library".into()
+                        } else {
+                            format!("ask-slash-{selected}")
+                        };
+                        tx.scroll_into_view_in("ask-slash-scroll-area", key);
                     }
                     return true;
                 }
