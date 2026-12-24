@@ -1598,7 +1598,7 @@ impl State {
     }
 
     /// The row the keyboard acts on.
-    fn cursor_row(&self) -> Option<&ListItem> {
+    fn notes_cursor_row(&self) -> Option<&ListItem> {
         self.row_at(self.cursor).filter(|_| !self.cursor_gone)
     }
 
@@ -1625,7 +1625,7 @@ impl State {
             return None;
         }
         self.selected.clone().or_else(|| {
-            self.cursor_row()
+            self.notes_cursor_row()
                 .filter(|row| self.keyboard && row.is_meeting())
                 .map(|row| self.meetings[row.index].id.clone())
         })
@@ -1935,7 +1935,7 @@ impl State {
     }
 
     pub fn open_cursor(&mut self, tx: &mut Tx) {
-        let Some(item) = self.cursor_row().cloned() else {
+        let Some(item) = self.notes_cursor_row().cloned() else {
             return;
         };
         match item.kind {
