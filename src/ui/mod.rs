@@ -1716,6 +1716,7 @@ impl State {
         self.notes_inspector = None;
         self.notes_return = None;
         self.selected = Some(id.to_string());
+        self.clear_embedded_step_state();
         self.sync_meeting_step_selection();
         self.probe_annotation_recording();
         self.ask_settings.saved_all = false;
@@ -2841,11 +2842,13 @@ impl State {
                 observe_refreshed(RefreshedStage::List);
                 if let Some(read) = note_catalog_read {
                     let catalog = self.note_catalog_sources.build(&self.meetings, read);
+                    let captures_unavailable = catalog.captures_unavailable;
                     if self.note_catalog != catalog {
                         self.note_catalog = catalog;
                         content_changed = true;
                         self.refresh_list();
                     }
+                    self.sync_note_pictures_from_refresh(captures_unavailable);
                 }
                 self.acknowledge_floating_draft();
                 if let Some(recordings) = short_recordings {
