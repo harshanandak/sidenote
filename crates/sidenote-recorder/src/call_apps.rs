@@ -194,6 +194,8 @@ pub fn is_playing(sessions: &impl AudioSessions, app: CallApp) -> Result<bool, S
 
 /// The known apps with an active session in `flow`. Sessions are read before
 /// processes, so no process is listed unless another process has a session.
+/// A WebView2 helper whose host has exited belongs to no running app and is left
+/// out; it is not an error.
 fn active(sessions: &impl AudioSessions, flow: Flow) -> Result<Vec<CallApp>, String> {
     let own_pid = sessions.own_pid();
     let mut pids = sessions.active_pids(flow)?;
