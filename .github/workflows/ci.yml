@@ -134,9 +134,23 @@ jobs:
               with response:
                   status = response.getcode()
                   content_type = response.headers.get("content-type", "<missing>")
-                  body = response.read((256 << 20) + 1)
+                  if status is None or not (200 <= status < 300):
+                      raise SystemExit(
+                          f"{name} download returned non-2xx status: "
+                          f"status={status} content-type={content_type}"
+                      )
+                  try:
+                      body = response.read((256 << 20) + 1)
+                  except Exception as error:
+                      raise SystemExit(
+                          f"{name} body read failed: status={status} "
+                          f"content-type={content_type}: {error}"
+                      )
               if len(body) > 256 << 20:
-                  raise SystemExit(f"{name} exceeds the 256 MiB fixture limit")
+                  raise SystemExit(
+                      f"{name} exceeds the 256 MiB fixture limit: "
+                      f"status={status} content-type={content_type} bytes>={len(body)}"
+                  )
               actual = hashlib.sha256(body).hexdigest()
               if actual != expected:
                   raise SystemExit(
