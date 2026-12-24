@@ -2,7 +2,7 @@ use super::super::{meeting_router, store_io};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sidenote_sync::identity::{protect, unprotect};
-use std::{collections::BTreeMap, io, path::PathBuf};
+use std::{collections::BTreeMap, io, path::PathBuf, time::Instant};
 use zeroize::Zeroizing;
 
 const LIMIT: u64 = 16 << 20;
@@ -31,16 +31,41 @@ pub enum Change {
     Local((u64, u64), Option<Vec<Value>>),
 }
 
+/// Local timing and size measurements for one piece upload.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct PieceMetrics {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uploaded_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_range_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asr_seconds: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_seconds: Option<f64>,
+}
+
+/// The host's numbers are untrusted, so only finite, non-negative ones are kept.
+fn host_seconds(value: &Value) -> Option<f64> {
+    value.as_f64().filter(|n| n.is_finite() && *n >= 0.0)
+}
+
 #[derive(Deserialize, Serialize)]
 struct Log {
     cut: Piece,
     changes: Vec<Change>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    metrics: Option<PieceMetrics>,
 }
 
 /// A private, flushed sequence of receipts. The collector owns the WAV throughout.
 pub struct Journal {
     path: PathBuf,
     log: Log,
+    started: Option<Instant>,
 }
 
 fn invalid() -> io::Error {
@@ -59,7 +84,11 @@ impl Journal {
         match store_io::read_bounded(&path, LIMIT) {
             Ok(bytes) => {
                 let log = serde_json::from_slice(&unprotect(&bytes).map_err(|_| invalid())?)?;
-                Ok(Some(Self { path, log }))
+                Ok(Some(Self {
+                    path,
+                    log,
+                    started: None,
+                }))
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
@@ -72,7 +101,9 @@ impl Journal {
             log: Log {
                 cut: piece,
                 changes: Vec::new(),
+                metrics: None,
             },
+            started: None,
         };
         journal.persist()?;
         Ok(journal)
@@ -102,6 +133,46 @@ impl Journal {
 
     pub fn piece(&self) -> &Piece {
         &self.log.cut
+    }
+
+    pub fn metrics(&self) -> Option<&PieceMetrics> {
+        self.log.metrics.as_ref()
+    }
+
+    /// Starts fresh measurements for an accepted upload. The next `record` saves them.
+    pub(super) fn uploaded(&mut self, bytes: usize, started: Instant) {
+        self.started = Some(started);
+        self.log.metrics = Some(PieceMetrics {
+            uploaded_bytes: Some(bytes as u64),
+            upload_ms: self.elapsed_ms(),
+            ..PieceMetrics::default()
+        });
+    }
+
+    /// Call before recording a new range. Only the piece's first range is timed.
+    pub(super) fn mark_range(&mut self) {
+        if let Some(ms) = self.elapsed_ms()
+            && self.ranges().is_empty()
+        {
+            let metrics = self.log.metrics.get_or_insert_default();
+            metrics.first_range_ms = metrics.first_range_ms.or(Some(ms));
+        }
+    }
+
+    /// Call before recording that the host is done. `event` may lack the host's own timings.
+    pub(super) fn mark_done(&mut self, event: &Value) {
+        let ms = self.elapsed_ms();
+        let metrics = self.log.metrics.get_or_insert_default();
+        metrics.done_ms = metrics.done_ms.or(ms);
+        metrics.asr_seconds = metrics.asr_seconds.or(host_seconds(&event["asr_seconds"]));
+        metrics.audio_seconds = metrics
+            .audio_seconds
+            .or(host_seconds(&event["audio_seconds"]));
+    }
+
+    /// Absent when this process did not upload the piece.
+    fn elapsed_ms(&self) -> Option<u64> {
+        u64::try_from(self.started?.elapsed().as_millis()).ok()
     }
 
     pub fn acknowledged(&self) -> bool {
@@ -371,5 +442,93 @@ mod tests {
                 .windows(13)
                 .any(|part| part == b"first reading")
         );
+    }
+
+    fn sample_piece() -> Piece {
+        Piece {
+            track: "system".into(),
+            index: 0,
+            origin_sample: 0,
+            start_sample: 0,
+            end_sample: 16000,
+            context_start_sample: 0,
+            sha256: "a".repeat(64),
+        }
+    }
+
+    #[test]
+    fn old_journal_without_metrics_loads_with_none() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("journal.dpapi");
+        let old = json!({
+            "cut": sample_piece(),
+            "changes": [{"Ack": true}]
+        });
+        let encrypted = protect(&serde_json::to_vec(&old).unwrap()).unwrap();
+        store_io::atomic_write(&path, &encrypted).unwrap();
+        let loaded = Journal::load(path).unwrap().unwrap();
+        assert!(loaded.acknowledged());
+        assert!(loaded.metrics().is_none());
+    }
+
+    #[test]
+    fn journal_with_metrics_remains_readable_by_old_log_shape() {
+        #[derive(Deserialize)]
+        struct OldLog {
+            cut: Piece,
+            changes: Vec<Change>,
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("journal.dpapi");
+        let mut journal = Journal::create(path.clone(), sample_piece()).unwrap();
+        journal.log.metrics = Some(PieceMetrics {
+            uploaded_bytes: Some(4096),
+            upload_ms: Some(12),
+            asr_seconds: Some(0.5),
+            ..PieceMetrics::default()
+        });
+        journal.record(vec![Change::Ack(true)]).unwrap();
+        let reopened = Journal::load(path.clone()).unwrap().unwrap();
+        let metrics = reopened.metrics().unwrap();
+        assert_eq!(metrics.uploaded_bytes, Some(4096));
+        assert_eq!(metrics.upload_ms, Some(12));
+        assert_eq!(metrics.first_range_ms, None);
+        assert_eq!(metrics.done_ms, None);
+        assert_eq!(metrics.asr_seconds, Some(0.5));
+        assert_eq!(metrics.audio_seconds, None);
+        let raw = unprotect(&std::fs::read(&path).unwrap()).unwrap();
+        let old: OldLog = serde_json::from_slice(&raw).unwrap();
+        assert!(old.cut == sample_piece());
+        assert_eq!(old.changes.len(), 1);
+    }
+
+    #[test]
+    fn a_second_upload_does_not_keep_the_first_uploads_times() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("journal.dpapi");
+        let mut journal = Journal::create(path, sample_piece()).unwrap();
+        journal.uploaded(10, Instant::now());
+        journal.mark_range();
+        journal.mark_done(&json!({"asr_seconds":1.0,"audio_seconds":2.0}));
+        let first = journal.metrics().unwrap();
+        assert!(first.first_range_ms.is_some() && first.done_ms.is_some());
+        assert_eq!(first.audio_seconds, Some(2.0));
+        journal.uploaded(20, Instant::now());
+        let second = journal.metrics().unwrap();
+        assert_eq!(second.uploaded_bytes, Some(20));
+        assert!(second.upload_ms.is_some());
+        assert_eq!(second.first_range_ms, None);
+        assert_eq!(second.done_ms, None);
+        assert_eq!(second.asr_seconds, None);
+        assert_eq!(second.audio_seconds, None);
+    }
+
+    #[test]
+    fn host_seconds_rejects_untrusted_values() {
+        assert_eq!(host_seconds(&json!(1.25)), Some(1.25));
+        assert_eq!(host_seconds(&json!(0.0)), Some(0.0));
+        for bad in [json!(-0.1), json!("1.25"), json!(null), json!([1.0])] {
+            assert_eq!(host_seconds(&bad), None);
+        }
     }
 }

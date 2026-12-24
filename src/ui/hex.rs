@@ -2401,6 +2401,16 @@ impl State {
             self.hex.connection.finish_action();
             return;
         }
+        if let Some(live) = self.live.as_mut()
+            && let Some(meeting) = live.session.as_mut()
+            && let Some(pending_ms) = meeting.pending_start_ms
+        {
+            let _ = meeting.record_pending_start_pid(
+                &sidenote::core::state_dir(),
+                pending_ms,
+                std::process::id(),
+            );
+        }
         self.hex.retry_start = None;
         self.hex.start_failure = None;
         self.hex.start_observation = Some(StartObservation {
@@ -3377,6 +3387,7 @@ pub enum Section {
     Vocabulary,
     General,
     Colours,
+    TextAndShape,
     Dictation,
     Meetings,
     Shortcuts,
@@ -3436,6 +3447,7 @@ impl Section {
             Self::Vocabulary => "Names and terms",
             Self::General => "Appearance and startup",
             Self::Colours => "Colours",
+            Self::TextAndShape => "Text and shape",
             Self::Dictation => "Recording",
             Self::Meetings => "Meetings",
             Self::Shortcuts => "Shortcuts",
@@ -3467,6 +3479,7 @@ impl Section {
             Self::Vocabulary => "Names and terms Hex should spell the way you do.",
             Self::General => "How Hex starts and how it sounds.",
             Self::Colours => "Change the colours of My theme.",
+            Self::TextAndShape => "Choose fonts, text size and icons.",
             Self::Dictation => "Microphone, system audio and built-in speech model.",
             Self::Meetings => "How Hex records and saves meetings.",
             Self::Shortcuts => "Keys that start, stop and paste.",

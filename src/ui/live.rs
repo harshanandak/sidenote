@@ -1988,17 +1988,17 @@ enum TranscriptBody {
 }
 
 fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
-    let colors = (p.ink, p.link, p.faint, p.body);
+    let look = super::theme::palette_epoch(&p);
     memo(
         "live-tx-rows",
-        (live.recording_id, feed.version, colors),
+        (live.recording_id, feed.version, look),
         || {
             let time_role = roles::Role {
                 lh: 21.0,
                 ..roles::TIME.medium()
             };
             let time_width = transcript_time_width(feed, time_role);
-            let row_context = (live.recording_id, colors, time_width as u32);
+            let row_context = (live.recording_id, look, time_width as u32);
             let speaker_role = roles::Role {
                 lh: 21.0,
                 ..roles::NAME.bold()
@@ -2894,7 +2894,7 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
 fn plain_notes(notes: &str, p: Palette) -> El {
     col().w_full().children(notes.lines().map(|line| {
         if line.trim().is_empty() {
-            el().h(roles::READ.lh)
+            el().h(roles::READ.style().line_height)
         } else {
             roles::READ.wrap(line, p.body)
         }

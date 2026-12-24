@@ -3,6 +3,7 @@ use super::{Config, Meeting, TaskItem, Teams, UiPrefs};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -52,22 +53,44 @@ struct RosterKey {
 #[derive(Default)]
 struct RosterCache {
     reads: usize,
-    entry: Option<(RosterKey, Option<Vec<RosterRow>>)>,
+    entry: Option<(RosterKey, CachedRoster)>,
 }
+enum CachedRoster {
+    Fixed(Option<Vec<RosterRow>>),
+    Failed(Instant),
+}
+enum RosterRead {
+    Rows(Vec<RosterRow>),
+    NoTable,
+    Failed,
+}
+const ROSTER_RETRY: Duration = Duration::from_secs(60);
 impl RosterCache {
     fn read(
         &mut self,
         key: RosterKey,
-        read: impl FnOnce() -> Option<Vec<RosterRow>>,
+        now: Instant,
+        read: impl FnOnce() -> RosterRead,
     ) -> Option<Vec<RosterRow>> {
-        if let Some((cached, rows)) = &self.entry
+        if let Some((cached, entry)) = &self.entry
             && *cached == key
         {
-            return rows.clone();
+            match entry {
+                CachedRoster::Fixed(rows) => return rows.clone(),
+                CachedRoster::Failed(retry_at) if now < *retry_at => return None,
+                CachedRoster::Failed(_) => {}
+            }
         }
         self.reads += 1;
-        let rows = read();
-        self.entry = Some((key, rows.clone()));
+        let (entry, rows) = match read() {
+            RosterRead::Rows(rows) => {
+                let cached = rows.clone();
+                (CachedRoster::Fixed(Some(cached)), Some(rows))
+            }
+            RosterRead::NoTable => (CachedRoster::Fixed(None), None),
+            RosterRead::Failed => (CachedRoster::Failed(now + ROSTER_RETRY), None),
+        };
+        self.entry = Some((key, entry));
         rows
     }
 }
@@ -199,14 +222,20 @@ impl Affiliations {
         }
         let rows = RosterKey::resolve(kb).ok().and_then(|cache_key| {
             let mut cache = ROSTER_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-            cache.read(cache_key.clone(), || {
-                let bytes = super::daily_check::git(
+            cache.read(
+                cache_key.clone(),
+                Instant::now(),
+                || match super::daily_check::git(
                     &kb.repo_path,
                     &["show", &format!("{}:{}", cache_key.commit, cache_key.path)],
-                )
-                .ok()?;
-                Self::parse_members(std::str::from_utf8(&bytes).ok()?)
-            })
+                ) {
+                    Ok(bytes) => std::str::from_utf8(&bytes)
+                        .ok()
+                        .and_then(Self::parse_members)
+                        .map_or(RosterRead::NoTable, RosterRead::Rows),
+                    Err(_) => RosterRead::Failed,
+                },
+            )
         });
         match rows {
             Some(rows) => result.set_members(rows),
@@ -911,13 +940,16 @@ mod tests {
     #[test]
     fn cache_key_tracks_repo_resolved_commit_and_roster_path() {
         let mut cache = RosterCache::default();
+        let now = Instant::now();
         let base = RosterKey {
             repo: "synthetic-a".into(),
             commit: "a".repeat(40),
             path: "people.md".into(),
         };
-        cache.read(base.clone(), || Some(Vec::new()));
-        cache.read(base.clone(), || panic!("warm refresh must not read roster"));
+        cache.read(base.clone(), now, || RosterRead::Rows(Vec::new()));
+        cache.read(base.clone(), now, || {
+            panic!("warm refresh must not read roster")
+        });
         assert_eq!(cache.reads, 1);
         for changed in [
             RosterKey {
@@ -933,9 +965,83 @@ mod tests {
                 ..base
             },
         ] {
-            cache.read(changed, || Some(Vec::new()));
+            cache.read(changed, now, || RosterRead::Rows(Vec::new()));
         }
         assert_eq!(cache.reads, 4);
+    }
+
+    #[test]
+    fn failed_roster_read_retries_after_backoff_and_recovers() {
+        let mut cache = RosterCache::default();
+        let now = Instant::now();
+        let key = RosterKey {
+            repo: "synthetic".into(),
+            commit: "a".repeat(40),
+            path: "people.md".into(),
+        };
+        assert!(
+            cache
+                .read(key.clone(), now, || RosterRead::Failed)
+                .is_none()
+        );
+        for elapsed in [0, 1, 59] {
+            assert!(
+                cache
+                    .read(key.clone(), now + Duration::from_secs(elapsed), || {
+                        panic!("failed roster must not read again before backoff")
+                    })
+                    .is_none(),
+                "elapsed {elapsed}"
+            );
+        }
+        assert_eq!(cache.reads, 1);
+        let rows = cache
+            .read(key.clone(), now + ROSTER_RETRY, || {
+                RosterRead::Rows(vec![RosterRow::default()])
+            })
+            .expect("failed read retries after backoff");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(cache.reads, 2);
+        assert!(
+            cache
+                .read(key, now + ROSTER_RETRY, || {
+                    panic!("successful retry must stay cached")
+                })
+                .is_some()
+        );
+        assert_eq!(cache.reads, 2);
+    }
+
+    #[test]
+    fn readable_roster_without_a_table_is_read_once_per_key() {
+        let mut cache = RosterCache::default();
+        let now = Instant::now();
+        let key = RosterKey {
+            repo: "synthetic".into(),
+            commit: "a".repeat(40),
+            path: "people.md".into(),
+        };
+        assert!(
+            cache
+                .read(key.clone(), now, || RosterRead::NoTable)
+                .is_none()
+        );
+        assert!(
+            cache
+                .read(
+                    key.clone(),
+                    now + ROSTER_RETRY + Duration::from_secs(1),
+                    || panic!("readable roster without a table must not read again"),
+                )
+                .is_none()
+        );
+        assert_eq!(cache.reads, 1);
+        let changed = RosterKey {
+            path: "other.md".into(),
+            ..key
+        };
+        assert!(cache.read(changed, now, || RosterRead::NoTable).is_none());
+        assert_eq!(cache.reads, 2);
     }
 
     #[test]

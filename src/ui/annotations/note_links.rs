@@ -26,7 +26,11 @@ pub(super) struct Ui {
 pub enum Reply {
     Ready,
     Ambiguous,
+    /// The press could not be saved, so an older one may still be waiting: link nothing.
     Error,
+    /// The press is still saved, so the next refresh checks the pictures again.
+    ArriveFailed,
+    Arrived,
 }
 
 /// Returns the stored note id for the recording, saved meeting or personal note open right now.
@@ -107,7 +111,7 @@ impl State {
                 }
                 Ok(ArriveOutcome::Idle | ArriveOutcome::Waiting) => {}
                 Err(_) => {
-                    let _ = sender.send(Event::Annotations(Msg::NoteLinks(Reply::Error)));
+                    let _ = sender.send(Event::Annotations(Msg::NoteLinks(Reply::ArriveFailed)));
                     if let Some(w) = wake {
                         w();
                     }
@@ -116,16 +120,13 @@ impl State {
         });
     }
 
-    /// An open job, review or note works from the current captures; the next refresh retries.
+    /// The open Annotations page works from the current captures; the next refresh retries.
     pub(in crate::ui) fn sync_note_pictures_from_refresh(&mut self, read_failed: bool) {
         let a = &self.annotations;
         if !self.config.features.annotations
             || a.open
             || a.loading
             || a.busy
-            || a.review.is_some()
-            || a.note_open
-            || !a.editing.is_empty()
             || rune::tooling::headless_run().is_some()
         {
             return;
@@ -160,16 +161,11 @@ impl State {
         let wake = self.waker.clone();
         std::thread::spawn(move || {
             let store = NotePicturesStore::new(root);
-            let mut reply = None;
-            if do_arrive {
-                match store.arrive(&captures) {
-                    Ok(ArriveOutcome::Ambiguous) => reply = Some(Reply::Ambiguous),
-                    Ok(
-                        ArriveOutcome::Idle | ArriveOutcome::Waiting | ArriveOutcome::Linked { .. },
-                    ) => {}
-                    Err(_) => reply = Some(Reply::Error),
-                }
-            }
+            let reply = do_arrive.then(|| match store.arrive(&captures) {
+                Ok(ArriveOutcome::Ambiguous) => Reply::Ambiguous,
+                Ok(_) => Reply::Arrived,
+                Err(_) => Reply::ArriveFailed,
+            });
             let result = store
                 .load()
                 .map_err(|_| NOTE_PICTURES_READ_ERROR.to_owned());
@@ -203,8 +199,9 @@ impl State {
         }
     }
 
-    pub(super) fn mark_note_links_loaded(&mut self) {
-        self.annotations.note_links.links_loaded = true;
+    /// False after any failed read or discarded reply, so the next refresh reads the links again.
+    pub(super) fn set_note_links_loaded(&mut self, loaded: bool) {
+        self.annotations.note_links.links_loaded = loaded;
     }
 
     pub(super) fn apply_note_link_reply(&mut self, reply: Reply) {
@@ -222,6 +219,20 @@ impl State {
                 self.annotations.note_links.wait_blocked = true;
                 self.annotations.status = STORE_ERROR_STATUS.into();
                 self.note_link_notice(STORE_ERROR_STATUS);
+            }
+            Reply::ArriveFailed => {
+                self.annotations.note_links.last_checked = None;
+                self.annotations.status = STORE_ERROR_STATUS.into();
+                self.note_link_notice(STORE_ERROR_STATUS);
+            }
+            Reply::Arrived => {
+                if self.annotations.note_links.wait_blocked {
+                    return;
+                }
+                self.clear_note_link_notice(STORE_ERROR_STATUS);
+                if self.annotations.status == STORE_ERROR_STATUS {
+                    self.annotations.status.clear();
+                }
             }
         }
     }
@@ -650,19 +661,20 @@ mod tests {
     }
 
     #[test]
-    fn refresh_waits_for_an_open_note_then_links_the_same_capture() {
+    fn refresh_waits_for_an_open_page_then_links_even_if_its_note_was_left_open() {
         let (dir, mut s) = ready_state();
         let store = NotePicturesStore::new(dir.path().to_path_buf());
         store.begin("meeting:100-1", 10_000).unwrap();
         let caps = vec![capture("cap-later", 10_100)];
 
         let seq = s.annotations.note_pictures_seq;
+        s.annotations.open = true;
         s.annotations.note_open = true;
         s.apply_event(Event::Refreshed(refresh_result(&s, caps.clone(), false)));
         assert_eq!(s.annotations.note_pictures_seq, seq);
         assert!(s.annotations.captures.is_empty());
 
-        s.annotations.note_open = false;
+        s.annotations.open = false;
         s.apply_event(Event::Refreshed(refresh_result(&s, caps, false)));
         wait_for_note_pictures(&mut s);
         assert_eq!(
@@ -697,18 +709,72 @@ mod tests {
     fn a_failed_link_read_is_tried_again_on_the_next_refresh() {
         let (_dir, mut s) = ready_state();
         let caps = vec![capture("cap-a", 10_500)];
-        let seq = s.next_note_pictures_seq();
+        for _ in ["before the first good read", "after one"] {
+            let seq = s.next_note_pictures_seq();
+            s.apply_annotations(Msg::NotePictures {
+                seq,
+                result: Err(NOTE_PICTURES_READ_ERROR.to_owned()),
+            });
+            assert_eq!(s.notice.as_deref(), Some(NOTE_PICTURES_READ_ERROR));
+
+            s.apply_event(Event::Refreshed(refresh_result(&s, caps.clone(), false)));
+            wait_for_note_pictures(&mut s);
+            assert!(s.annotations.note_links.links_loaded);
+            assert!(s.note_pictures_status().is_none());
+            assert!(s.notice.is_none());
+            assert!(s.annotations.status.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_failed_arrival_check_is_tried_again_on_the_next_refresh() {
+        let (dir, mut s) = ready_state();
+        let store = NotePicturesStore::new(dir.path().to_path_buf());
+        store.begin("meeting:100-1", 10_000).unwrap();
+        let saved = fs::read(store.path()).unwrap();
+        let caps = vec![capture("cap-a", 10_500)];
+
+        fs::write(store.path(), b"{damaged").unwrap();
+        s.apply_event(Event::Refreshed(refresh_result(&s, caps.clone(), false)));
+        wait_for_note_pictures(&mut s);
+        assert!(!s.annotations.note_links.wait_blocked);
+        assert!(s.notice.is_some());
+
+        fs::write(store.path(), saved).unwrap();
+        s.apply_annotations(Msg::NoteLinks(Reply::ArriveFailed));
+        assert_eq!(s.notice.as_deref(), Some(STORE_ERROR_STATUS));
+        s.apply_event(Event::Refreshed(refresh_result(&s, caps, false)));
+        wait_for_note_pictures(&mut s);
+        assert_eq!(
+            store.note_of("cap-a").unwrap().as_deref(),
+            Some("meeting:100-1")
+        );
+        assert!(s.notice.is_none());
+        assert!(s.annotations.status.is_empty());
+    }
+
+    #[test]
+    fn a_discarded_older_reply_makes_the_next_refresh_read_the_links_again() {
+        let (dir, mut s) = ready_state();
+        let store = NotePicturesStore::new(dir.path().to_path_buf());
+        let caps = vec![capture("cap-a", 10_500)];
+        let older = s.next_note_pictures_seq();
+        s.apply_event(Event::Refreshed(refresh_result(&s, caps.clone(), false)));
+        wait_for_note_pictures(&mut s);
+
+        store.link("cap-a", "meeting:100-1").unwrap();
         s.apply_annotations(Msg::NotePictures {
-            seq,
-            result: Err(NOTE_PICTURES_READ_ERROR.to_owned()),
+            seq: older,
+            result: Ok(store.load().unwrap()),
         });
-        assert_eq!(s.notice.as_deref(), Some(NOTE_PICTURES_READ_ERROR));
+        assert_eq!(s.annotations.note_pictures.note_of("cap-a"), None);
 
         s.apply_event(Event::Refreshed(refresh_result(&s, caps, false)));
         wait_for_note_pictures(&mut s);
-        assert!(s.annotations.note_links.links_loaded);
-        assert!(s.note_pictures_status().is_none());
-        assert!(s.notice.is_none());
+        assert_eq!(
+            s.annotations.note_pictures.note_of("cap-a"),
+            Some("meeting:100-1")
+        );
     }
 
     #[test]

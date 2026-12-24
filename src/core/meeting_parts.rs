@@ -36,6 +36,8 @@ pub struct Meeting {
     pub pending_start_ms: Option<i64>,
     #[serde(default)]
     pub pending_start_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_start_pid: Option<u32>,
     pub requested_parts: usize,
 }
 fn valid(id: &str) -> bool {
@@ -370,6 +372,7 @@ pub fn retire_start(
     }
     m.pending_start_ms = None;
     m.pending_start_id = None;
+    m.pending_start_pid = None;
     store_io::write(&record, &m)?;
     Ok(Some(m))
 }
@@ -392,7 +395,9 @@ fn discard_empty_record(
     if remove_empty_inputs(&folder, &m).unwrap_or(false) {
         return std::fs::remove_file(record);
     }
-    if m.pending_start_ms.take().is_some() | m.pending_start_id.take().is_some()
+    if m.pending_start_ms.take().is_some()
+        | m.pending_start_id.take().is_some()
+        | m.pending_start_pid.take().is_some()
         || m.phase != Phase::Ended
     {
         m.phase = Phase::Ended;
@@ -573,6 +578,7 @@ impl Meeting {
             && self.requested_parts == 0
             && self.pending_start_ms.is_none()
             && self.pending_start_id.is_none()
+            && self.pending_start_pid.is_none()
     }
 
     pub fn start_ms(&self) -> Option<i64> {
@@ -680,9 +686,25 @@ impl Meeting {
                     {
                         next.pending_start_id = saved.pending_start_id.clone();
                     }
+                    if next.pending_start_ms != saved.pending_start_ms
+                        || next.pending_start_pid.is_none()
+                    {
+                        next.pending_start_pid = saved.pending_start_pid;
+                    }
                     next.pending_start_ms = saved.pending_start_ms;
                 }
                 next.terminal_reason = saved.terminal_reason;
+            }
+            if next.pending_start_ms.is_none() {
+                next.pending_start_pid = None;
+            } else if next.pending_start_ms == saved.pending_start_ms {
+                if next.pending_start_pid.is_none() {
+                    next.pending_start_pid = saved.pending_start_pid;
+                }
+            } else if saved.pending_start_ms.is_some()
+                && next.pending_start_pid == saved.pending_start_pid
+            {
+                next.pending_start_pid = None;
             }
             let mut parts = saved.parts;
             for part in &next.parts {
@@ -788,7 +810,7 @@ impl Meeting {
                 ));
             }
             if let Some(at) = external_start
-                && pending_at(root, at)?.next().is_some()
+                && pending_at(root, at, id)?.next().is_some()
             {
                 return Ok(None);
             }
@@ -807,6 +829,7 @@ impl Meeting {
                 notes_parts: 0,
                 pending_start_ms: None,
                 pending_start_id: None,
+                pending_start_pid: None,
                 requested_parts: 0,
             };
             m.save(root)?;
@@ -881,6 +904,46 @@ impl Meeting {
         self.phase = Phase::Recording;
         self.pending_start_ms = None;
         self.pending_start_id = None;
+        self.pending_start_pid = None;
+    }
+    /// Record the process that sent the Start for this exact pending attempt.
+    /// Leaves other saved fields untouched and never overwrites a different start.
+    pub fn record_pending_start_pid(
+        &mut self,
+        root: &Path,
+        pending_ms: i64,
+        pid: u32,
+    ) -> io::Result<bool> {
+        let _claim = self.claim(root)?;
+        let record = path(root, &self.id)?;
+        let _lock = super::meeting_delete::MeetingClaim::lock(&record.with_extension("lock"))?;
+        let Some(mut saved) = read_locked(&record, &self.id)? else {
+            return Ok(false);
+        };
+        if saved.pending_start_ms != Some(pending_ms) {
+            return Ok(false);
+        }
+        if saved.pending_start_pid == Some(pid) {
+            self.pending_start_pid = Some(pid);
+            return Ok(true);
+        }
+        saved.pending_start_pid = Some(pid);
+        store_io::write(&record, &saved)?;
+        self.pending_start_pid = Some(pid);
+        Ok(true)
+    }
+    /// Whether `id` can belong to this meeting's pending Start.
+    /// A record without a saved pid keeps the legacy time-only behavior.
+    fn pending_start_accepts(&self, id: &str) -> bool {
+        let Some(pid) = self.pending_start_pid else {
+            return true;
+        };
+        if self.pending_start_id.as_deref() == Some(id) {
+            return true;
+        }
+        id.rsplit_once('-')
+            .and_then(|(_, suffix)| suffix.parse::<u32>().ok())
+            == Some(pid)
     }
     /// Remembers the id a confirmed Start reply names so a later status poll
     /// can adopt the part once its manifest lands. Persists with the pending
@@ -981,7 +1044,7 @@ impl Meeting {
         let Some(since) = self.pending_start_ms else {
             return Ok(false);
         };
-        let Ok(Some(candidate)) = adoption_candidate(root, hex, since, &self.parts) else {
+        let Ok(Some(candidate)) = adoption_candidate(root, hex, since, self) else {
             return Ok(false);
         };
         if active && wire.is_none() {
@@ -1010,7 +1073,7 @@ impl Meeting {
         let Some(since) = self.pending_start_ms else {
             return Some("no pending start".to_owned());
         };
-        let (id, at, manifest) = match adoption_candidate(root, hex, since, &self.parts) {
+        let (id, at, manifest) = match adoption_candidate(root, hex, since, self) {
             Err(error) => {
                 return Some(format!("adoption scan rejected the manifests: {error}"));
             }
@@ -1045,7 +1108,7 @@ impl Meeting {
             Ok(_) => {}
             Err(error) => return Some(format!("owner lookup for part {id} failed: {error}")),
         }
-        match pending_at(root, at) {
+        match pending_at(root, at, &id) {
             Ok(contenders) => {
                 if let Some(other) = contenders.into_iter().find(|m| m.id != self.id) {
                     return Some(format!(
@@ -1081,7 +1144,7 @@ impl Meeting {
         }
         with_part_owner(root, &id, |owner| {
             if owner.is_some_and(|m| m.id != self.id)
-                || pending_at(root, at)?.any(|m| m.id != self.id)
+                || pending_at(root, at, &id)?.any(|m| m.id != self.id)
             {
                 return Ok(false);
             }
@@ -1152,7 +1215,7 @@ impl Meeting {
     }
 
     fn pending_start_owned_by_other(&self, root: &Path, hex: &Path, since: i64) -> bool {
-        let Ok(found) = window_manifests(root, hex, since, &self.parts) else {
+        let Ok(found) = window_manifests(root, hex, since, self) else {
             return false;
         };
         if found.is_empty() {
@@ -1176,7 +1239,7 @@ impl Meeting {
         let Some(since) = self.pending_start_ms else {
             return Ok(PendingStartRecovery::Waiting);
         };
-        Ok(match adoption_candidate(root, hex, since, &self.parts) {
+        Ok(match adoption_candidate(root, hex, since, self) {
             Ok(Some(candidate)) => {
                 if self.adopt_candidate(root, None, false, candidate)? {
                     PendingStartRecovery::Adopted
@@ -1308,10 +1371,16 @@ fn in_window(since: i64, at: i64) -> bool {
     (since..=since.saturating_add(25_000)).contains(&at)
 }
 
-fn pending_at(root: &Path, at: i64) -> io::Result<impl Iterator<Item = Meeting>> {
-    Ok(list(root)?
-        .into_iter()
-        .filter(move |m| m.pending_start_ms.is_some_and(|since| in_window(since, at))))
+fn pending_at(
+    root: &Path,
+    at: i64,
+    recording_id: &str,
+) -> io::Result<impl Iterator<Item = Meeting>> {
+    let recording_id = recording_id.to_owned();
+    Ok(list(root)?.into_iter().filter(move |m| {
+        m.pending_start_ms.is_some_and(|since| in_window(since, at))
+            && m.pending_start_accepts(&recording_id)
+    }))
 }
 
 pub fn unclaimed_for_recovery(root: &Path, hex: &Path, id: &str) -> io::Result<bool> {
@@ -1324,7 +1393,7 @@ pub fn unclaimed_for_recovery(root: &Path, hex: &Path, id: &str) -> io::Result<b
         let at = manifest["created_at_ms"]
             .as_i64()
             .ok_or_else(|| store_io::invalid("Recording manifest has no start time"))?;
-        Ok(pending_at(root, at)?.next().is_none())
+        Ok(pending_at(root, at, id)?.next().is_none())
     })
 }
 
@@ -1333,7 +1402,7 @@ fn window_manifests(
     root: &Path,
     hex: &Path,
     since: i64,
-    owned: &[Part],
+    meeting: &Meeting,
 ) -> io::Result<Vec<(String, i64, serde_json::Value)>> {
     let suppressed = super::meeting_delete::suppressed_ids(root)?;
     let mut entries = file_reads::dir_iter(hex)?;
@@ -1344,7 +1413,11 @@ fn window_manifests(
             continue;
         }
         let id = entry.file_name().to_string_lossy().into_owned();
-        if !valid(&id) || suppressed.contains(&id) || owned.iter().any(|p| p.id == id) {
+        if !valid(&id)
+            || suppressed.contains(&id)
+            || meeting.parts.iter().any(|p| p.id == id)
+            || !meeting.pending_start_accepts(&id)
+        {
             continue;
         }
         let raw = file_reads::read(&entry.path().join("manifest.json"), 1024 * 1024)?;
@@ -1371,9 +1444,9 @@ fn adoption_candidate(
     root: &Path,
     hex: &Path,
     since: i64,
-    owned: &[Part],
+    meeting: &Meeting,
 ) -> io::Result<Option<(String, i64, serde_json::Value)>> {
-    let mut found = window_manifests(root, hex, since, owned)?;
+    let mut found = window_manifests(root, hex, since, meeting)?;
     match found.len() {
         0 => Ok(None),
         1 => Ok(found.pop()),
@@ -1397,7 +1470,7 @@ fn retire_completed_pair(meeting: &Meeting, root: &Path, hex: &Path) -> io::Resu
     let Some(since) = meeting.pending_start_ms else {
         return Ok(false);
     };
-    let Ok(found) = window_manifests(root, hex, since, &meeting.parts) else {
+    let Ok(found) = window_manifests(root, hex, since, meeting) else {
         return Ok(false);
     };
     if found.len() < 2 || found.iter().any(|(_, _, m)| m["status"] != "complete") {
@@ -1423,7 +1496,7 @@ pub fn held_in(root: &Path, hex: &Path, id: &str) -> io::Result<bool> {
     let raw = file_reads::read(&hex.join(id).join("manifest.json"), 1024 * 1024)?;
     let manifest: serde_json::Value = serde_json::from_slice(&raw)?;
     if let Some(at) = manifest["created_at_ms"].as_i64() {
-        let mut contenders = pending_at(root, at)?;
+        let mut contenders = pending_at(root, at, id)?;
         if let Some(mut meeting) = contenders.next() {
             if contenders.next().is_none() {
                 if meeting.adopt_part(root, hex, Some(id), false)? {
