@@ -18,6 +18,10 @@ use sidenote::core::{
     notes::JobState,
 };
 
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+#[path = "recording_control/nub.rs"]
+pub(in crate::ui) mod nub;
 #[path = "pill.rs"]
 mod pill;
 
