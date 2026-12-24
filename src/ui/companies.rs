@@ -717,6 +717,13 @@ impl State {
     pub(super) fn company_edit_blocked(&self) -> bool {
         self.edit_busy || self.companies.read_error || self.companies.org_read_error
     }
+    /// Duplicate names are checked against memory, so a save waits for the first organization read.
+    fn org_save_blocked(&self) -> bool {
+        self.company_edit_blocked() || self.orgs_unread()
+    }
+    fn orgs_unread(&self) -> bool {
+        self.scan_tx.is_some() && self.orgs.read_seq == 0
+    }
     pub fn edit_person_company(&mut self, person: &str) {
         if self.company_edit_blocked() {
             return;
@@ -889,7 +896,7 @@ fn editor(s: &State, k: &Kit, p: Palette) -> El {
                     .child(
                         kit_button("Save", ButtonVariant::Primary, p)
                             .key("company-save")
-                            .button_disabled(s.company_edit_blocked())
+                            .button_disabled(s.org_save_blocked())
                             .on_press(State::save_org),
                     )
                     .child(
@@ -1355,7 +1362,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             None,
             vec![
                 button("Add company", "company-add", p)
-                    .button_disabled(s.company_edit_blocked())
+                    .button_disabled(s.org_save_blocked())
                     .on_press(|s: &mut State| {
                         s.companies.selected = None;
                         s.companies.new_company_id = None;
@@ -1399,7 +1406,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         if orgs.is_empty() {
             if !moving
                 && !read_failed
-                && (s.companies.reading || s.companies.pending_open.is_some())
+                && (s.companies.reading || s.companies.pending_open.is_some() || s.orgs_unread())
             {
                 doc = doc.child(
                     loading_state("Reading companies...", s, p)
@@ -2617,8 +2624,15 @@ mod tests {
         assert!(!shows(&rt, "Alpha"));
         assert!(rt.find("company-reading").is_some());
         assert!(!shows(&rt, "No companies yet"));
+        assert!(rt.state.org_save_blocked());
+
+        refresh_catalog(&mut rt, Some(Companies::load(root.path()).unwrap()));
+        assert!(rt.state.org_save_blocked());
+        assert!(rt.find("company-reading").is_some());
+        assert!(!shows(&rt, "No companies yet"));
 
         deliver_company_read(&mut rt, root.path());
+        assert!(!rt.state.org_save_blocked());
         assert!(rt.state.orgs.orgs.contains_key("alpha"));
         assert!(rt.find("company-reading").is_none());
         assert!(shows(&rt, "Alpha"));
