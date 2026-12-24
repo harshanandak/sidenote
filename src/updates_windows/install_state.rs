@@ -203,11 +203,11 @@ pub(super) fn install_pending_pipeline(
     clear_status: impl FnOnce() -> Result<(), String>,
 ) -> Result<bool, String> {
     let marker = guard.directory.join(PIPELINE);
-    if !marker.exists() {
-        return Ok(false);
-    }
-    let version =
-        fs::read(&marker).map_err(|error| guard.pipeline.io_error("pending_read", &error))?;
+    let version = match fs::read(&marker) {
+        Ok(version) => version,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(guard.pipeline.io_error("pending_read", &error)),
+    };
     if version != VERSION.as_bytes() {
         return Err(guard.pipeline.fail(
             Detail("pending_read", "version_mismatch", PENDING, None),

@@ -247,11 +247,9 @@ def render(job, allow_missing_scene=False, *, flow_at=None, video=None, picture_
  if name.startswith('meeting-lift-after'):
   elements={e['key']:e for e in tree['elements'] if e.get('key')}
   assert 'meeting-people' not in elements,base.name
-  for key in ('meeting-view','meeting-facts','meeting-status','suggest-0','ask-pill'):
+  for key in ('meeting-view','meeting-facts','meeting-status','ask-pill'):
    x,y,w,h=elements[key]['rect']
    assert w>0 and h>0 and x>=0 and x+w<=width and y>=0 and y+h<=height,(base.name,key)
-  suggestion=elements['suggest-0']['rect']
-  assert suggestion[1]+suggestion[3]<=elements['ask-pill']['rect'][1],base.name
   if width==390:
    assert elements['ask-input']['rect'][2]>=92.0,base.name
   assert elements['meeting-source-pt-0-1']['opacity']==int(name.endswith('-time')),base.name

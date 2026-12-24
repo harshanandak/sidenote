@@ -4,6 +4,7 @@ on:
     paths:
       - 'crates/sidenote-asr/**'
       - 'crates/sidenote-recorder/**'
+      - 'crates/sidenote-speakers/**'
       - 'Cargo.toml'
       - 'THIRD_PARTY_NOTICES.md'
       - 'UPSTREAM_*.toml'

@@ -46,6 +46,7 @@ use std::{
     rc::Rc,
     sync::Arc,
 };
+pub(super) use workflow::MarkScreen;
 pub(super) use workflow::agents_section;
 pub(super) use workflow::new_button;
 use workflow::*;
@@ -352,11 +353,13 @@ pub struct Annotations {
     jump_nonce: u64,
     pending_jump: Option<(u64, String)>,
     note_links: note_links::Ui,
+    capture: CaptureWatch,
     pub(super) note_pictures: sidenote::core::note_pictures::NotePictures,
     note_pictures_error: Option<String>,
     note_pictures_seq: u64,
     note_pictures_applied: u64,
-    captures_scanned_clean: bool,
+    clean_scan_roots: Option<Vec<PathBuf>>,
+    hex_folders_known: bool,
     pub(super) move_note: move_note::Ui,
 }
 impl Annotations {
@@ -422,6 +425,7 @@ pub enum Msg {
         fingerprint: Option<String>,
     },
     Recording(Result<(), String>),
+    CaptureStatus(CaptureReply),
     Progress {
         id: u64,
         progress: Progress,
@@ -449,7 +453,7 @@ pub enum Msg {
         seq: u64,
         result: Result<sidenote::core::note_pictures::NotePictures, String>,
     },
-    MoveNote(move_note::Reply),
+    MoveNote(Option<u64>, move_note::Reply),
 }
 
 fn images(capture: &Capture, wake: rune::Waker, wait: bool) -> Vec<Result<Image, String>> {
@@ -1025,11 +1029,20 @@ impl State {
                 title: capture.title(),
                 step,
             }
-        } else if self.annotations.captures_scanned_clean {
+        } else if self.capture_folders_read() {
             PictureLinkState::Missing
         } else {
             PictureLinkState::Unknown
         }
+    }
+
+    /// Hex has reported its folders, and the last clean read covered every known one.
+    fn capture_folders_read(&self) -> bool {
+        let a = &self.annotations;
+        a.hex_folders_known
+            && a.clean_scan_roots
+                .as_ref()
+                .is_some_and(|read| super::refresh::same_capture_roots(read, &a.capture_roots))
     }
 
     pub(in crate::ui) fn unique_picture_refs(refs: Vec<AnnotationRef>) -> Vec<AnnotationRef> {
@@ -1101,6 +1114,7 @@ impl State {
                 .children(step_tag),
         )
         .key(key)
+        .press_on_return()
         .label(label)
         .focus_ring(1.0, 0.0, p.line)
         .hover(p.chip)
@@ -1133,6 +1147,7 @@ impl State {
 
     /// Hex lists only recent captures, so a folder missing from its reply stays known.
     fn learn_capture_roots(&mut self, reported: Vec<PathBuf>) {
+        self.annotations.hex_folders_known = true;
         let known = &self.annotations.capture_roots;
         let roots = annotations::merge_roots(known.clone(), reported);
         if let Some(roots) = super::refresh::capture_roots_change(known, roots) {
@@ -1312,6 +1327,7 @@ impl State {
                 can_record,
             } => {
                 let timing = std::mem::take(&mut self.annotations.response_time);
+                let clean_roots = roots.clone().filter(|_| scan.errors.is_empty());
                 if let Some(roots) = roots {
                     self.learn_capture_roots(roots);
                 }
@@ -1328,7 +1344,7 @@ impl State {
                     !scan.errors.is_empty(),
                 );
                 self.annotations.errors = scan.errors;
-                self.annotations.captures_scanned_clean = self.annotations.errors.is_empty();
+                self.annotations.clean_scan_roots = clean_roots;
                 if self.annotations.errors.is_empty() {
                     prune_capture_places(&self.annotations.places, &self.annotations.captures);
                     self.check_note_link_arrival(self.annotations.captures.clone());
@@ -1374,7 +1390,7 @@ impl State {
             }
             Msg::Images { .. } => {}
             Msg::NoteLinks(reply) => self.apply_note_link_reply(reply),
-            Msg::MoveNote(reply) => self.apply_move_note_reply(reply),
+            Msg::MoveNote(picker, reply) => self.apply_move_note_reply(picker, reply),
             Msg::NotePictures { seq, result } => {
                 if seq < self.annotations.note_pictures_applied {
                     self.set_note_links_loaded(false);
@@ -1402,8 +1418,10 @@ impl State {
                     }
                 }
             }
+            Msg::CaptureStatus(reply) => self.apply_capture_reply(reply, std::time::Instant::now()),
             Msg::Recording(result) => {
                 self.annotations.record_busy = false;
+                self.annotations.capture.started(result.is_ok());
                 self.annotations.status = match result {
                     Ok(()) => "Recording in Hex. Stop it in Hex, then refresh Annotations.".into(),
                     Err(e) => e,
@@ -5425,13 +5443,14 @@ mod tests {
         assert_eq!(rt.state.annotations.filmstrip_step, 1);
 
         let mut scanned_clean = rt.state;
+        let folders = scanned_clean.annotations.capture_roots.clone();
         scanned_clean.apply_annotations(Msg::Scanned {
             scan: Scan {
                 captures: Vec::new(),
                 errors: Vec::new(),
                 ..Scan::default()
             },
-            roots: None,
+            roots: Some(folders),
             shortcut: None,
             disabled: false,
             can_record: true,
@@ -5471,6 +5490,36 @@ mod tests {
                 .iter()
                 .any(|el| el.text.as_deref() == Some(PICTURE_MISSING_TEXT))
         );
+    }
+
+    #[test]
+    fn enter_on_a_picture_link_opens_its_step() {
+        let root = tempfile::tempdir().unwrap();
+        let s = meeting_with_captures(root.path(), 1);
+        let mut rt = rune::Runtime::with_text(
+            s,
+            |s, _| {
+                let reference = AnnotationRef {
+                    capture_id: s.annotations.captures[0].data.id.clone(),
+                    keyframe_index: 2,
+                    mark_number: 0,
+                };
+                s.picture_link_row(reference, "pic".into(), theme::palette(false))
+            },
+            (390.0, 400.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.frame(0.0);
+        rt.update(|_, tx| tx.focus("pic", true));
+        rt.frame(0.0);
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::default(),
+        });
+        rt.frame(0.0);
+        assert_eq!(rt.state.meeting_tab, super::super::meeting::Tab::Steps);
+        assert_eq!(rt.state.annotations.filmstrip_step, 1);
     }
 
     fn picture_links_state(root: &std::path::Path) -> (State, String) {
@@ -5710,6 +5759,31 @@ mod tests {
         assert!(rt.presented("person-history-pictures").is_some());
         assert!(rt.presented("people-pane-more-pictures-0").is_some());
         assert!(rt.presented("people-pane-more-pictures-1").is_none());
+    }
+
+    #[test]
+    fn person_page_keeps_the_picture_of_a_done_task() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut s, _) = picture_links_state(root.path());
+        s.people.detail = Some(sidenote::core::people::key("Jordan Patel"));
+        s.tasks.all[1].done = true;
+        let mut rt = rune::Runtime::with_text(
+            s,
+            |s, _| {
+                let p = theme::palette(false);
+                super::super::people::pane(s, &theme::kit(&p), p, false, &mut Vec::new())
+            },
+            (1280.0, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let shows = |text: &str| elements.iter().any(|el| el.text.as_deref() == Some(text));
+        assert!(shows("Show 1 more picture"));
+        assert!(shows("Task 0"));
+        assert!(!shows("Task 1"));
     }
 
     #[test]

@@ -6195,7 +6195,7 @@ mod tests {
         assert!(!rt.state.annotation_record_busy());
         press_visible(&mut rt, "meeting-mark-screen");
         assert!(rt.state.annotation_record_busy());
-        section_absent(&rt, "meeting-mark-screen");
+        assert!(element(&rt, "meeting-mark-screen").disabled);
         for key in [Key::Enter, Key::Text(" ".into())] {
             rt.update(|s, _| {
                 s.apply_event(crate::ui::Event::Annotations(
@@ -6208,7 +6208,7 @@ mod tests {
             section_focus(&mut rt, "meeting-mark-screen");
             section_key(&mut rt, key);
             assert!(rt.state.annotation_record_busy());
-            section_absent(&rt, "meeting-mark-screen");
+            assert!(element(&rt, "meeting-mark-screen").disabled);
         }
         rt.update(|s, _| {
             s.apply_event(crate::ui::Event::Annotations(
@@ -6226,6 +6226,25 @@ mod tests {
             element(&rt, "meeting-mark-screen").label.as_deref(),
             Some("Mark the screen")
         );
+        for width in [1280.0, 390.0] {
+            rt.set_viewport((width, 820.0), 1.0);
+            for (elapsed_ms, label) in [
+                (Some(42_000), "Stop marking the screen"),
+                (None, "Saving the pictures…"),
+            ] {
+                rt.update(|s, _| s.annotation_capture_fixture(elapsed_ms));
+                rt.settle_all();
+                rt.frame(0.0);
+                let mark = element(&rt, "meeting-mark-screen");
+                assert_eq!(mark.label.as_deref(), Some(label));
+                assert_eq!(mark.disabled, elapsed_ms.is_none());
+                let back = element(&rt, "meeting-back").rect;
+                let more = element(&rt, &format!("more-meeting-{id}-button")).rect;
+                assert!(back[0] + back[2] <= mark.rect[0]);
+                assert!(mark.rect[0] + mark.rect[2] <= more[0]);
+                assert!(more[0] + more[2] <= width);
+            }
+        }
         isolated_process::acknowledge_pass();
     }
 

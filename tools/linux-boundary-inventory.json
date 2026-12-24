@@ -229,7 +229,7 @@
 
   "src/core/meeting_router/inputs.rs": "6f1194e5c7826481304cd3934f5ceb6d576c7949242d421154198f3fe8ad35bd",
 
-  "src/core/meeting_router/jobs.rs": "7bf15b3414ae6b435526a936c510cf08bfc0651fef9971425512d25797cbb259",
+  "src/core/meeting_router/jobs.rs": "85e8002112adb00f69531704c757b9bcb88f81c79cdcf82e55f5bd6878c5b561",
 
   "src/core/meeting_router/jobs/handoff.rs": "72363e9e8d36f378a511d61bef70771c893c8ac2a19e07d104ee0af551924eec",
 
@@ -305,7 +305,7 @@
 
   "src/core/notes/partial.rs": "6b9a7a2e36a0f581dd34f422aa76d53cc1898299b8f3637a43b8d130e057f38f",
 
-  "src/core/notes/queue.rs": "e4621a2adf51216ed2afe9734f0e1a0cbd7ca90a2564e3edcdcdc1535466dd19",
+  "src/core/notes/queue.rs": "2666d1ba0da8ea38d255b08520de11036108097fa355a7616f8d45745995dc57",
 
   "src/core/notes/source.rs": "9d8254ca385ca626605954802ef193781b6d0c2f31193b997d828ae99a8c3a84",
 
@@ -375,7 +375,7 @@
 
   "src/core/recognition/sources.rs": "62c6592b6d7b2ad3212f7b624acf9a1520d7e36225c3cb9a119d40d275d2d5c9",
 
-  "src/core/recording_guard.rs": "607b74858ce8f38c8845c47b7bb03ec0db4edb3d01486596fb80b2c30770e235",
+  "src/core/recording_guard.rs": "8a0b8d1d9cffdc6a0a1343d3b67af4f4551e880b06960266afdffd9469e2d69e",
 
   "src/core/recording_source.rs": "ea2ffff73a7a2c0b703940fe09307bde30d9d5adcbcb5ca0419b01d16ae58a2c",
 
@@ -441,7 +441,7 @@
 
   "src/core/speech_sessions.rs": "61acd03987a7ada59244f50877470d96c4859d4989a125abc983051c6afff6a8",
 
-  "src/core/store_io.rs": "beeb82461af512fc6588626c45e5689b4f1003ce75645614f29f7eb2acdeaeed",
+  "src/core/store_io.rs": "998a979ac324ad0c602346c29a2b166372cc4b6c9e5cbdcc8ac7d27a680d2da4",
 
   "src/core/summary_edits.rs": "6df7641cfe3f2ff44bdc97a8b4be19904f6c7be9e864b387cb26d8f104ff6062",
 
@@ -515,7 +515,7 @@
 
   "src/platform/desktop_lock.rs": "5a31d2bef20498745dc008cb9df92b50c14f10583c32101f4d2d068967d05e6a",
 
-  "src/platform/unix.rs": "6d926779f5a701cf88833a8379ac10e747293ecd32ec767829f79dbaea3a0e5e",
+  "src/platform/unix.rs": "a728104e90b549bee8053ac006986bc39e233477a0a1d8b7194af82c38211fd3",
 
   "src/platform/user_runner.rs": "4b8c58b928f7731f10f4540f22f8356ccf3b220703978276b6bb5a9bc1b850b4",
 
@@ -567,7 +567,7 @@
 
   "src/ui/annotations/notebooks.rs": "8046080829c56289bf770a2d4b94d203cb8bc5f96f9a3610a3ccbf5df2a6b8dd",
 
-  "src/ui/annotations/workflow.rs": "d0e33491fe8f7fa6e0732298205e317ddc0135e1479f59350fdaa034af1e39ef",
+  "src/ui/annotations/workflow.rs": "40e85972b88452c5ef265b22bcc6f370486695ca0d4453e63c18b23d96faac20",
 
   "src/ui/area.rs": "22e3b11707bcae637c382bee68225bd3dd694e80e3ea9a364f8d71c358d7d086",
 
@@ -683,15 +683,15 @@
 
   "src/updates_windows/activity/stage_tests.rs": "a0d7ef0507b06ba8cf66f387a18f3960e4b068e20dbc2274c143cb005f594f1e",
 
-  "src/updates_windows/auto_apply.rs": "b99e9dd4784fd99abbcf077842709442066ceae902f1f39a9d80d743b036f7cf",
+  "src/updates_windows/auto_apply.rs": "4260418bcf415c94b6d30a837a5617a0fc8e015bd4c038b06830059832cf9f58",
 
-  "src/updates_windows/auto_apply_wiring_tests.rs": "e173c1659c3d6b5fa82a44e10dd0f38c38a4dd858d06223770e3491f678d2ecc",
+  "src/updates_windows/auto_apply_wiring_tests.rs": "3213b044e7f9bc03380dab12900e16d7614400c9d431a9291408065a3395aa08",
 
   "src/updates_windows/drain_tests.rs": "1cf874522ee1a47c05191f5a7cacc89eb2e41372c9d2fee827880eba1702536a",
 
   "src/updates_windows/install_record.rs": "b2147efe6bfe2addf3dc9d1abc8ad1a5e89e3d515158bb2286974d18ba89d158",
 
-  "src/updates_windows/install_state.rs": "43ac02195b2c3785a99a0cddbb85ed00d5086cf3ef7b6695e888dd40a1d29026",
+  "src/updates_windows/install_state.rs": "92194ee0f21729eb7d6ac6fe4efbea0838bf8aab7610fb0eb7f5a8fe321e7664",
 
   "src/updates_windows/log_writer.rs": "61d31a75975292541e04c7a8b2bdc44b7fabec31f77e5ac30361642ad385b5f7",
 

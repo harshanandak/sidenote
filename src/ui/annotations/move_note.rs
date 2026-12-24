@@ -26,10 +26,13 @@ use std::{
 };
 
 const FIELD: &str = "move-note-search";
+const LIST: &str = "move-note-list";
+const REMOVE: &str = "move-note-remove";
 const MAX_SHOWN: usize = 50;
 const LIST_ROWS: f32 = 7.0;
 const TOAST_FOR: Duration = Duration::from_secs(8);
 const STORE_ERROR: &str = "Could not move this picture. Its current link was kept.";
+const UNDO_ERROR: &str = "Could not undo. The picture was left as it is.";
 const TARGET_GONE: &str = "That note is no longer available.";
 const INVALID_CAPTURE: &str = "This picture cannot be linked to a note yet.";
 
@@ -43,12 +46,14 @@ struct Entry {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::ui) struct Undo {
+pub struct Undo {
     capture_id: String,
     previous: Option<String>,
 }
 
 pub(super) struct Picker {
+    /// Tells a late reply apart from one for a picker opened since.
+    id: u64,
     capture_id: String,
     trigger: String,
     current_note: Option<String>,
@@ -65,8 +70,9 @@ pub(super) struct Picker {
 #[derive(Default)]
 pub(in crate::ui) struct Ui {
     pub(super) picker: Option<Picker>,
+    opened: u64,
     pub(in crate::ui) undo: Option<Undo>,
-    pending_toast: Option<(String, Undo)>,
+    pending_toast: Option<(String, Option<Undo>)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,6 +83,7 @@ pub enum Reply {
         message: String,
     },
     Failed(String),
+    UndoFailed(Undo),
 }
 
 fn format_date(at_ms: Option<i64>) -> String {
@@ -163,6 +170,20 @@ fn sync_filter(picker: &mut Picker) {
     picker.truncated = total > MAX_SHOWN;
     picker.last_query = picker.search.text.clone();
     picker.cursor = (!picker.filtered.is_empty()).then_some(0);
+}
+
+fn row_key(entry: &Entry) -> String {
+    format!("move-note-row-{}", entry.note_id)
+}
+
+fn show_cursor(picker: &Picker, tx: &mut Tx) {
+    if let Some(pos) = picker.cursor {
+        let key = picker
+            .filtered
+            .get(pos)
+            .map_or_else(|| REMOVE.to_owned(), |&i| row_key(&picker.entries[i]));
+        tx.scroll_into_view_in(LIST, key);
+    }
 }
 
 fn row_count(picker: &Picker) -> usize {
@@ -263,7 +284,9 @@ impl State {
         let entries = build_entries(self, current_note.as_deref());
         let mut search = TextEdit::new("");
         search.focused = true;
+        self.annotations.move_note.opened += 1;
         let mut picker = Picker {
+            id: self.annotations.move_note.opened,
             capture_id,
             trigger: trigger.to_owned(),
             current_note,
@@ -286,11 +309,12 @@ impl State {
             && picker.last_query != picker.search.text
         {
             sync_filter(picker);
+            show_cursor(picker, tx);
             changed = true;
         }
         if let Some((message, undo)) = self.annotations.move_note.pending_toast.take() {
             self.show_toast_for(message, TOAST_FOR, tx);
-            self.annotations.move_note.undo = Some(undo);
+            self.annotations.move_note.undo = undo;
             changed = true;
         }
         changed
@@ -307,8 +331,8 @@ impl State {
         let wake = self.waker.clone();
         std::thread::spawn(move || {
             let store = NotePicturesStore::new(root);
-            let result = match undo.previous {
-                Some(note_id) => store.link(&undo.capture_id, &note_id).map(|_| ()),
+            let result = match &undo.previous {
+                Some(note_id) => store.link(&undo.capture_id, note_id).map(|_| ()),
                 None => store.unlink(&undo.capture_id).map(|_| ()),
             };
             match result {
@@ -318,9 +342,8 @@ impl State {
                         sender.send(Event::Annotations(Msg::NotePictures { seq, result: fresh }));
                 }
                 Err(_) => {
-                    let _ = sender.send(Event::Annotations(Msg::MoveNote(Reply::Failed(
-                        STORE_ERROR.into(),
-                    ))));
+                    let failed = Reply::UndoFailed(undo);
+                    let _ = sender.send(Event::Annotations(Msg::MoveNote(None, failed)));
                 }
             }
             if let Some(w) = wake {
@@ -338,6 +361,7 @@ impl State {
         }
         picker.busy = true;
         picker.error = None;
+        let picker_id = picker.id;
         let capture_id = picker.capture_id.clone();
         let seq = self.next_note_pictures_seq();
         let root = self.store.root.clone();
@@ -348,7 +372,7 @@ impl State {
             if let Some(result) = fresh {
                 let _ = sender.send(Event::Annotations(Msg::NotePictures { seq, result }));
             }
-            let _ = sender.send(Event::Annotations(Msg::MoveNote(reply)));
+            let _ = sender.send(Event::Annotations(Msg::MoveNote(Some(picker_id), reply)));
             if let Some(w) = wake {
                 w();
             }
@@ -379,29 +403,37 @@ impl State {
         }
     }
 
-    pub(super) fn apply_move_note_reply(&mut self, reply: Reply) {
+    /// `from` is the picker that sent the change, or `None` for Undo.
+    pub(super) fn apply_move_note_reply(&mut self, from: Option<u64>, reply: Reply) {
+        let picker = &mut self.annotations.move_note.picker;
+        let current = picker.as_ref().is_some_and(|p| Some(p.id) == from);
         match reply {
             Reply::Done {
                 capture_id,
                 previous,
                 message,
             } => {
-                self.annotations.move_note.picker = None;
+                if current {
+                    *picker = None;
+                }
                 self.annotations.move_note.pending_toast = Some((
                     message,
-                    Undo {
+                    Some(Undo {
                         capture_id,
                         previous,
-                    },
+                    }),
                 ));
             }
             Reply::Failed(message) => {
-                if let Some(picker) = self.annotations.move_note.picker.as_mut() {
+                if let Some(picker) = picker.as_mut().filter(|_| current) {
                     picker.busy = false;
                     picker.error = Some(message);
                 } else {
-                    self.annotations.status = message;
+                    self.annotations.move_note.pending_toast = Some((message, None));
                 }
+            }
+            Reply::UndoFailed(undo) => {
+                self.annotations.move_note.pending_toast = Some((UNDO_ERROR.into(), Some(undo)));
             }
         }
     }
@@ -426,6 +458,7 @@ pub(in crate::ui) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
                 (Some(c), _) => Some(c.saturating_sub(1)),
                 (None, n) => Some(n - 1),
             };
+            show_cursor(picker, tx);
             true
         }
         Key::Down => {
@@ -435,6 +468,7 @@ pub(in crate::ui) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
                 (Some(c), n) => Some((c + 1).min(n - 1)),
                 (None, _) => Some(0),
             };
+            show_cursor(picker, tx);
             true
         }
         Key::Left | Key::Right => true,
@@ -460,29 +494,35 @@ pub(in crate::ui) fn overlay(s: &State, k: &DialogKit, p: Palette, layer: &mut V
         } else {
             format!("{}, {}", entry.title, entry.date)
         };
-        rows.push(
-            menu_item(&entry.title, detail, None, None, false, p)
-                .key(format!("move-note-row-{}", entry.note_id))
-                .label(label)
-                .role("option")
-                .focus_selected(picker.cursor == Some(pos))
-                .hover(p.chip)
-                .focus_highlight(p.chip)
-                .on_press(move |s: &mut State| s.submit_move(chosen.clone())),
-        );
+        let item = menu_item(&entry.title, detail, None, None, false, p)
+            .key(row_key(entry))
+            .label(label)
+            .role("option")
+            .focus_selected(picker.cursor == Some(pos))
+            .hover(p.chip)
+            .focus_highlight(p.chip)
+            .on_press(move |s: &mut State| s.submit_move(chosen.clone()));
+        rows.push(if picker.cursor == Some(pos) {
+            item.fill(p.chip)
+        } else {
+            item
+        });
     }
     if picker.current_note.is_some() {
         let pos = picker.filtered.len();
-        rows.push(
-            menu_item("Remove from this note", None, None, None, false, p)
-                .key("move-note-remove")
-                .label("Remove from this note")
-                .role("option")
-                .focus_selected(picker.cursor == Some(pos))
-                .hover(p.chip)
-                .focus_highlight(p.chip)
-                .on_press(|s: &mut State| s.submit_move(None)),
-        );
+        let item = menu_item("Remove from this note", None, None, None, false, p)
+            .key(REMOVE)
+            .label("Remove from this note")
+            .role("option")
+            .focus_selected(picker.cursor == Some(pos))
+            .hover(p.chip)
+            .focus_highlight(p.chip)
+            .on_press(|s: &mut State| s.submit_move(None));
+        rows.push(if picker.cursor == Some(pos) {
+            item.fill(p.chip)
+        } else {
+            item
+        });
     }
     let list = if rows.is_empty() {
         roles::SMALL
@@ -491,7 +531,7 @@ pub(in crate::ui) fn overlay(s: &State, k: &DialogKit, p: Palette, layer: &mut V
             .role("status")
     } else {
         col()
-            .key("move-note-list")
+            .key(LIST)
             .role("listbox")
             .label("Notes")
             .focus_group()
@@ -602,6 +642,7 @@ mod tests {
             Some(sidenote::core::StateStore::new(dir.path().to_path_buf())),
             false,
         );
+        s.config.features.annotations = true;
         (s.events_tx, s.events_rx) = std::sync::mpsc::channel();
         (dir, s)
     }
@@ -823,6 +864,107 @@ mod tests {
             store.note_of("cap-4").unwrap().as_deref(),
             Some("meeting:a")
         );
+    }
+
+    #[test]
+    fn arrow_keys_mark_the_selected_row_and_keep_it_in_view() {
+        let (dir, mut s) = test_state();
+        s.meetings = (0..30)
+            .map(|i| {
+                meeting(
+                    dir.path(),
+                    &format!("m-{i}"),
+                    &format!("Note {i:02}"),
+                    false,
+                )
+            })
+            .collect();
+        s.open_move_note_picker(&capture("cap-7"), "annotation-actions-button");
+        let mut rt = runtime(s, 1280.0, false);
+        rt.frame(0.0);
+        let chip = crate::ui::theme::palette(false).chip;
+        for (key, presses, pos) in [(Key::Down, 20, 20), (Key::Up, 18, 2)] {
+            for _ in 0..presses {
+                rt.update(|s, tx| {
+                    let mods = Mods::default();
+                    let key = key.clone();
+                    assert!(on_key(s, &KeyEvent { key, mods }, tx));
+                });
+                rt.frame(0.0);
+            }
+            rt.settle_all();
+            rt.frame(0.0);
+            let picker = rt.state.annotations.move_note.picker.as_ref().unwrap();
+            assert_eq!(picker.cursor, Some(pos));
+            let chosen = row_key(&picker.entries[picker.filtered[pos]]);
+            let elements = rt.elements();
+            let find = |key: &str| {
+                elements
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some(key))
+                    .unwrap()
+            };
+            let (list, row) = (find(LIST).rect, find(&chosen));
+            assert_eq!(row.fill, chip);
+            assert!(row.rect[1] >= list[1] - 0.5);
+            assert!(row.rect[1] + row.rect[3] <= list[1] + list[3] + 0.5);
+        }
+    }
+
+    #[test]
+    fn a_failed_undo_shows_a_toast_and_can_be_retried() {
+        let (dir, mut s) = test_state();
+        let store = NotePicturesStore::new(dir.path().to_path_buf());
+        store.link("cap-8", "meeting:b").unwrap();
+        s.annotations.move_note.undo = Some(Undo {
+            capture_id: "cap-8".to_owned(),
+            previous: Some("not a note".to_owned()),
+        });
+        s.undo_move_note();
+        drain(&mut s);
+        let mut rt = runtime(s, 1280.0, false);
+        rt.update(|s, tx| {
+            assert!(s.move_note_tick(tx));
+        });
+        assert_eq!(rt.state.toast.as_ref().unwrap().0, UNDO_ERROR);
+        assert!(rt.state.annotations.move_note.undo.is_some());
+        assert_eq!(
+            store.note_of("cap-8").unwrap().as_deref(),
+            Some("meeting:b")
+        );
+    }
+
+    #[test]
+    fn a_late_reply_leaves_a_newer_picker_alone() {
+        let (dir, mut s) = test_state();
+        s.meetings = vec![meeting(dir.path(), "b", "Beta", false)];
+        s.open_move_note_picker(&capture("cap-old"), "annotation-actions-button");
+        let old = s.annotations.move_note.picker.as_ref().unwrap().id;
+        close(&mut s);
+        s.open_move_note_picker(&capture("cap-new"), "annotation-actions-button");
+        s.annotations.move_note.picker.as_mut().unwrap().busy = true;
+
+        s.apply_move_note_reply(Some(old), Reply::Failed(TARGET_GONE.into()));
+        let picker = s.annotations.move_note.picker.as_ref().unwrap();
+        assert!(picker.busy);
+        assert!(picker.error.is_none());
+        let toast = s.annotations.move_note.pending_toast.take();
+        assert_eq!(toast, Some((TARGET_GONE.to_owned(), None)));
+
+        let done = Reply::Done {
+            capture_id: "cap-old".to_owned(),
+            previous: None,
+            message: "Moved to Beta.".to_owned(),
+        };
+        s.apply_move_note_reply(Some(old), done.clone());
+        let picker = s.annotations.move_note.picker.as_ref().unwrap();
+        assert_eq!(picker.capture_id, "cap-new");
+        assert!(picker.busy);
+        let newer = picker.id;
+        assert!(s.annotations.move_note.pending_toast.is_some());
+
+        s.apply_move_note_reply(Some(newer), done);
+        assert!(s.annotations.move_note.picker.is_none());
     }
 
     #[test]
