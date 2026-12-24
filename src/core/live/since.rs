@@ -79,6 +79,11 @@ pub fn read_since(
     }
 }
 
+/// Whether `cursor` was given for the recording in `folder`.
+pub fn cursor_is_for(cursor: &str, folder: &Path) -> bool {
+    Position::decode(cursor).is_ok_and(|at| at.tag == tag(&folder_key(folder)))
+}
+
 fn read_part(
     part: &Part,
     at: Option<Position>,

@@ -17,7 +17,7 @@ use std::{
 
 mod since;
 mod tail;
-pub use since::{BAD_CURSOR, Limit, Part, Since, TOO_LARGE, read_since};
+pub use since::{BAD_CURSOR, Limit, Part, Since, TOO_LARGE, cursor_is_for, read_since};
 pub use tail::{Candidate, Cursor, RollingReader};
 
 /// Where the user's own notes live, beside Hex's files. It syncs like other meeting text.

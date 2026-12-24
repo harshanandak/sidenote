@@ -777,6 +777,17 @@ fn catalog_outputs_validate_on_first_and_conditional_reads() {
             assert!(data(&fetched)["card"].is_object());
         }
     }
+    write(
+        &state.join("config.json"),
+        r#"{"version":1,"features":{"memory":true,"daily_check":true,"people":true,"projects":true,"tasks":true},"notes":{},"live_transcript_for_agents":true}"#,
+    );
+    let live = sidenote::core::meetings_dir().join("1800000000000-1");
+    write(&live.join("manifest.json"), r#"{"status":"recording"}"#);
+    write(
+        &live.join("transcript.rolling.ndjson"),
+        "{\"start_ms\":1000,\"text\":\"Synthetic live line\"}\n",
+    );
+    check("live_transcript", json!({"last_seconds":60}));
     assert_eq!(seen.len(), catalog.len());
     assert!(agent_tools::call("card", json!({"kind":"meeting","id":"person:100-1"})).is_err());
 }
