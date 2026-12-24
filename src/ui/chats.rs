@@ -8,7 +8,7 @@ use super::{
         dialog::dialog_field,
         empty_state::empty_state,
         segmented::{SegmentedVariant, segment, segment_label, segmented_track},
-        tokens::{Radius, Size, Space},
+        tokens::{Radius, Size, Space, corner, row_height},
     },
     projects_page::project_entries,
     refresh::{ChatSummary, ChatsIndex},
@@ -1388,7 +1388,7 @@ fn history_list(s: &State, p: Palette) -> El {
                             .w_full()
                             .gap(Space::X4)
                             .px(Space::X12)
-                            .py(Space::X10)
+                            .py(row_height(2.0 * Space::X10) / 2.0)
                             .child(
                                 row()
                                     .w_full()
@@ -1409,7 +1409,7 @@ fn history_list(s: &State, p: Palette) -> El {
                     )
                     .key(format!("chat-row-{}", entry.id))
                     .label(format!("Open chat {}", entry.title))
-                    .radius(Radius::CARD)
+                    .radius(corner(Radius::CARD))
                     .fill(if selected { p.sel } else { p.card })
                     .hover(p.chip)
                     .on_press(move |s: &mut State| s.open_chats(Some(id.clone()))),

@@ -8,7 +8,7 @@ use super::{
     kit::{
         button::{ButtonVariant, button as kit_button},
         notice::{NoticeVariant, notice_surface},
-        tokens::{Elevation, Radius, Size, Space},
+        tokens::{Elevation, Radius, Size, Space, corner},
     },
     roles, rows,
     tasks::{button, prop_row},
@@ -1492,7 +1492,7 @@ fn row_shell(
         .label(name)
         .w_full()
         .px(Space::X8)
-        .radius(Radius::ROW)
+        .radius(corner(Radius::ROW))
         .hover(p.chip)
         .on_press(move |s: &mut State, tx: &mut Tx| {
             if s.try_open_memory_detail(&id, s.memory.diary_claim_only) {
@@ -1556,7 +1556,7 @@ fn record_row(m: &MemState, r: &MemoryRecord, width: f32, edit_busy: bool, p: Pa
             .px(Space::X10)
             .gap(Space::X10)
             .items_center()
-            .radius(Radius::ROW)
+            .radius(corner(Radius::ROW))
             .fill(bg)
             .child(
                 roles::SMALL
@@ -1949,7 +1949,7 @@ fn record_list(s: &State, width: f32, p: Palette) -> El {
                 of.len()
             ))
             .w_full()
-            .radius(Radius::ROW)
+            .radius(corner(Radius::ROW))
             .hover(p.chip)
             .expanded(!collapsed)
             .on_press(move |s: &mut State| {
@@ -2010,7 +2010,7 @@ fn record_list(s: &State, width: f32, p: Palette) -> El {
             of.len()
         ))
         .w_full()
-        .radius(Radius::ROW)
+        .radius(corner(Radius::ROW))
         .hover(p.chip)
         .expanded(!collapsed)
         .on_press(move |s: &mut State| {
@@ -2621,7 +2621,7 @@ fn kept_source_block(s: &State, sources: &[MemorySource], key: &str, p: Palette)
                     .px(Space::X4)
                     .gap(Space::X8)
                     .items_center()
-                    .radius(Radius::ROW)
+                    .radius(corner(Radius::ROW))
                     .child(icons::draw(&icons::DIARY, icons::INLINE, p.faint))
                     .child(roles::SMALL.line(&title, p.ink).grow(1.0).min_w(Space::X0))
                     .children((!date.is_empty()).then(|| roles::META.line(date, p.faint)));
@@ -2630,7 +2630,7 @@ fn kept_source_block(s: &State, sources: &[MemorySource], key: &str, p: Palette)
                         .key(row_key)
                         .label(format!("Open {title}"))
                         .w_full()
-                        .radius(Radius::ROW)
+                        .radius(corner(Radius::ROW))
                         .hover(p.sel)
                         .on_press(move |s: &mut State, tx: &mut Tx| {
                             s.open_check_citation(&target, origin.clone(), tx)
@@ -2665,7 +2665,7 @@ fn kept_used_in_block(s: &State, r: &MemoryRecord, p: Palette) -> Option<El> {
         .px(Space::X4)
         .gap(Space::X8)
         .items_center()
-        .radius(Radius::ROW)
+        .radius(corner(Radius::ROW))
         .child(icons::draw(&icons::FOLDER, icons::INLINE, p.faint))
         .child(roles::SMALL.line(project, p.ink).grow(1.0).min_w(Space::X0));
     let item = if s.config.features.projects {
@@ -2681,7 +2681,7 @@ fn kept_used_in_block(s: &State, r: &MemoryRecord, p: Palette) -> Option<El> {
             .key("mem-kept-used-project")
             .label(format!("Open project {project}"))
             .w_full()
-            .radius(Radius::ROW)
+            .radius(corner(Radius::ROW))
             .hover(p.sel)
             .on_press(move |s: &mut State| s.open_project_detail(Some(project_id.clone())))
     } else {
@@ -2752,7 +2752,7 @@ fn kept_history_disclosure(s: &State, r: &MemoryRecord, p: Palette) -> El {
     .key("mem-history-toggle")
     .label(if open { "Hide history" } else { "Show history" })
     .w_full()
-    .radius(Radius::ROW)
+    .radius(corner(Radius::ROW))
     .hover(p.sel)
     .expanded(open)
     .on_press(|s: &mut State| s.memory.history_open = !s.memory.history_open);
@@ -2806,7 +2806,7 @@ fn record_panel(s: &State, k: &Kit, r: &MemoryRecord, overlay: bool, p: Palette)
                 .on_key(edit_key)
                 .build(k)
                 .key("mem-edit")
-                .radius(Radius::ROW)
+                .radius(corner(Radius::ROW))
                 .fill(p.bg)
                 .border(
                     Elevation::RING_SPREAD,
@@ -3062,7 +3062,7 @@ fn before_after_block(before: Option<(&str, String)>, after: (&str, String), p: 
                 .gap(Space::X4)
                 .px(Space::X12)
                 .py(Space::X10)
-                .radius(Radius::ROW)
+                .radius(corner(Radius::ROW))
                 .fill(p.chip)
                 .child(spaced_caps(name, p))
                 .child(roles::SMALL.wrap(text_, p.soft).selectable(true)),
@@ -3074,7 +3074,7 @@ fn before_after_block(before: Option<(&str, String)>, after: (&str, String), p: 
             .gap(Space::X4)
             .px(Space::X12)
             .py(Space::X10)
-            .radius(Radius::ROW)
+            .radius(corner(Radius::ROW))
             .fill(p.okbg)
             .child(spaced_caps(after.0, p))
             .child(roles::CONTROL.wrap(after.1, p.ink).selectable(true)),
@@ -3327,7 +3327,7 @@ fn choice_card(spec: ChoiceCard<'_>, p: Palette) -> El {
             .key(src_key.clone())
             .label(a11y)
             .hover(p.chip)
-            .radius(Radius::ROW)
+            .radius(corner(Radius::ROW))
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 s.open_check_citation(&cite_target, src_key.clone(), tx);
             })
@@ -3348,7 +3348,7 @@ fn choice_card(spec: ChoiceCard<'_>, p: Palette) -> El {
         .px(Space::X14)
         .py(Space::X12)
         .gap(Space::X4)
-        .radius(Radius::CARD)
+        .radius(corner(Radius::CARD))
         .fill(bg)
         .border(border_w, border_col)
         .child(

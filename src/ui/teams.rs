@@ -196,7 +196,7 @@ fn native_field(input: El, focused: bool, p: Palette) -> El {
             Elevation::RING_SPREAD,
             if focused { p.accent } else { p.field_line },
         )
-        .radius(Radius::ROW)
+        .radius(crate::ui::kit::tokens::corner(Radius::ROW))
         .fill(p.bg)
 }
 
@@ -298,7 +298,7 @@ pub(super) fn editor(s: &State, k: &Kit, p: Palette) -> El {
             .height(Size::CONTROL)
             .build(k)
             .key("team-member-search")
-            .radius(Radius::ROW)
+            .radius(crate::ui::kit::tokens::corner(Radius::ROW))
             .fill(p.chip)
             .w_full();
         if p.is_dark() {

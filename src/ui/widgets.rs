@@ -196,9 +196,14 @@ impl ButtonDisabled for El {
 
 /// A text link with a quiet hover.
 pub fn link(s: impl Into<String>, p: Palette) -> El {
-    pressable(roles::CONTROL.icon_label(s, p.ink).px(4.0).radius(5.0))
-        .hover(p.chip)
-        .press_on_return()
+    pressable(
+        roles::CONTROL
+            .icon_label(s, p.ink)
+            .px(4.0)
+            .radius(crate::ui::kit::tokens::corner(5.0)),
+    )
+    .hover(p.chip)
+    .press_on_return()
 }
 
 /// Drill-down navigation has one parent and one current item.
@@ -504,7 +509,7 @@ pub fn stamp(at: &[String], origin: &str, p: Palette) -> Option<El> {
             .help("Time in the recording. Open the transcript.")
             .px(5.0)
             .py(1.0)
-            .radius(4.0)
+            .radius(crate::ui::kit::tokens::corner(4.0))
             .hover(p.chip)
             .on_press(move |s: &mut State, tx: &mut rune::Tx| s.jump(&first, origin.clone(), tx)),
     )
@@ -581,7 +586,7 @@ pub fn point_row(pt: &Point, key: String, number: Option<usize>, from: bool, p: 
         .gap(8.0)
         .py(3.0)
         .pr(6.0)
-        .radius(8.0)
+        .radius(crate::ui::kit::tokens::corner(8.0))
         .child(bullet(&pt.kind, number, p))
         .child(body);
     if pt.kind == "response" {
@@ -691,7 +696,7 @@ pub fn panel_top(title: &str, back: &str, overlay: bool, close: fn(&mut State), 
                 .label(format!("Back to {back} (Escape)"))
                 .px(10.0)
                 .py(4.0)
-                .radius(8.0)
+                .radius(crate::ui::kit::tokens::corner(8.0))
                 .hover(p.chip)
                 .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     close(s);
@@ -736,7 +741,7 @@ pub fn keycap(s: impl Into<String>, p: Palette) -> El {
         .wrap(s, p.faint)
         .px(6.0)
         .py(1.0)
-        .radius(5.0)
+        .radius(crate::ui::kit::tokens::corner(5.0))
         .border(1.0, p.line)
 }
 

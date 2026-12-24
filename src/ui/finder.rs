@@ -439,7 +439,7 @@ fn result_row(i: usize, e: &Entry, active: bool, p: Palette) -> El {
         .items_center()
         .px(12.0)
         .py(if single { 7.0 } else { 8.0 })
-        .radius(8.0)
+        .radius(crate::ui::kit::tokens::corner(8.0))
         .child(text_col);
     if active {
         r = r.fill(p.chip).child(keycap("Enter", p));
@@ -524,7 +524,7 @@ pub fn overlay(s: &State, k: &Kit, p: Palette, narrow: bool) -> Option<El> {
         .key("finder-card")
         .w_full()
         .max_w(620.0)
-        .radius(14.0)
+        .radius(crate::ui::kit::tokens::corner(14.0))
         .fill(p.card)
         .border(1.0, p.line)
         .shadow(12.0, 40.0, p.shadow)

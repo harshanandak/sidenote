@@ -91,7 +91,7 @@ impl Visit {
             .children(glow.then(|| {
                 el().key(format!("section-glow-{}", self.pulse))
                     .pin(Some(-4.0), Some(-2.0), Some(0.0), Some(-2.0))
-                    .radius(4.0)
+                    .radius(crate::ui::kit::tokens::corner(4.0))
                     .fill(p.ink.alpha(0.06))
                     .sequence(Sequence::new(GLOW))
                     .a11y_hidden()

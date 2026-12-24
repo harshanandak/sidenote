@@ -1,5 +1,5 @@
 use super::*;
-use crate::ui::kit::tokens::{Radius, Size, Space};
+use crate::ui::kit::tokens::{Radius, Size, Space, corner, row_height};
 use crate::ui::widgets::ButtonDisabled;
 use chrono::NaiveDate;
 use std::collections::{BTreeSet, HashMap};
@@ -296,7 +296,7 @@ fn person_row_el(
 ) -> El {
     let mut content = row()
         .w_full()
-        .h(ROW_H)
+        .h(row_height(ROW_H))
         .px(Space::X8)
         .gap(Space::X8)
         .items_center()
@@ -333,7 +333,7 @@ fn person_row_el(
             s.memory.ledger_cursor = index;
         });
     if chosen {
-        shell = shell.fill(p.sel).radius(Radius::ROW);
+        shell = shell.fill(p.sel).radius(corner(Radius::ROW));
     }
     shell
 }
@@ -440,7 +440,7 @@ fn conflict_box(s: &State, pp: &PendingProposal, p: Palette) -> El {
         .px(Space::X12)
         .py(Space::X10)
         .gap(Space::X8)
-        .radius(Radius::ROW)
+        .radius(corner(Radius::ROW))
         .fill(p.warnbg)
         .child(roles::SMALL.wrap(comparison, p.ink).selectable(true))
         .child(roles::META.wrap(source, p.faint))
@@ -481,7 +481,7 @@ pub(super) fn fact_row(fact: &Fact<'_>, key: &str, p: Palette) -> El {
     )
     .key(format!("{key}-{id}"))
     .label(format!("Open the claim: {claim}"))
-    .radius(Radius::ROW)
+    .radius(corner(Radius::ROW))
     .hover(p.chip)
     .on_press(move |s: &mut State| s.open_memory_detail(&id, s.memory.diary_claim_only))
 }
@@ -869,7 +869,7 @@ pub(super) fn person_pill(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -
             .build(k)
             .key("memory-person-search")
             .border(Space::X1, p.line)
-            .radius(Radius::ROW)
+            .radius(corner(Radius::ROW))
             .fill(p.card)
             .min_w(Space::X0)
             .w_full();
@@ -1328,5 +1328,30 @@ mod tests {
         rt.frame(0.0);
         assert!(rt.state.memory.panel);
         assert!(has_text(&rt, "Verify revised budget"));
+    }
+
+    #[test]
+    fn ledger_person_rows_follow_row_height_and_corners() {
+        use crate::ui::kit::tokens::set_shape_prefs;
+        use sidenote::core::{DEFAULT_CORNERS, RowHeight};
+
+        for (choice, expected_h) in [
+            (RowHeight::Compact, ROW_H - 4.0),
+            (RowHeight::Normal, ROW_H),
+            (RowHeight::Roomy, ROW_H + 6.0),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let mut state = page_state(root.path());
+            state.memory.person = None;
+            state.memory.layout_choice = layout::LayoutChoice::Ledger;
+            state.row_height = choice;
+            let rt = render(state, 1320.0);
+            let rect = rt
+                .presented("memory-ledger-person-hana")
+                .expect("hana row")
+                .0;
+            assert_eq!(rect[3], expected_h, "{choice:?}");
+        }
+        set_shape_prefs(DEFAULT_CORNERS, RowHeight::Normal);
     }
 }

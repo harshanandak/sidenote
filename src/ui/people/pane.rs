@@ -8,7 +8,7 @@ use crate::ui::{
         ask_pill::ask_pill,
         chip::{ChipVariant, chip as kit_chip},
         list_row::{ListRowState, ListRowVariant, list_row},
-        tokens::{Elevation, Radius, Size, Space},
+        tokens::{Elevation, Radius, Size, Space, corner, row_height},
     },
     nav, roles, tasks, teams,
     theme::Palette,
@@ -278,12 +278,12 @@ fn meeting_row(meeting: &Meeting, today: NaiveDate, p: Palette) -> El {
     let date = meeting.started.map(|d| short_day(d.date_naive(), today));
     pressable(
         row()
-            .min_h(Size::NAV)
+            .min_h(row_height(Size::NAV))
             .gap(Space::X8)
             .items_center()
             .px(Space::X10)
             .mx(-Space::X10)
-            .radius(Radius::ROW)
+            .radius(corner(Radius::ROW))
             .children(date.map(|date| roles::META.line(date, p.soft).w(72.0)))
             .child(
                 roles::SMALL
@@ -332,7 +332,7 @@ fn confirm_box(
         .items_start()
         .px(Space::X12)
         .py(Space::X10)
-        .radius(Radius::CARD)
+        .radius(corner(Radius::CARD))
         .fill(p.card)
         .border(Elevation::RING_SPREAD, p.line)
         .role("group")
@@ -709,7 +709,7 @@ pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &
                 .label("Back to People (Escape)")
                 .px(Space::X8)
                 .py(Space::X4)
-                .radius(Radius::ROW)
+                .radius(corner(Radius::ROW))
                 .hover(p.chip)
                 .on_press(close_action)
                 .on_key(plain_enter(close_action))

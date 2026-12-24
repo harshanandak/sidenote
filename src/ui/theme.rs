@@ -167,12 +167,15 @@ pub(super) fn palette_epoch(p: &Palette) -> u64 {
         }
     }
     let (font, size_tenths, line_height_tenths) = super::roles::text_prefs();
+    let (corners, row_height) = super::kit::tokens::shape_prefs();
     for choice in [
         font as u64,
         u64::from(size_tenths),
         u64::from(line_height_tenths),
         active_title_font() as u64,
         super::icons::active_icon_weight() as u64,
+        u64::from(corners),
+        row_height as u64,
     ] {
         hash.value(choice);
     }

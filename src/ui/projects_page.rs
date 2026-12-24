@@ -406,7 +406,7 @@ fn project_card(entry: &ProjectEntry, p: Palette) -> El {
     .label(format!("Open project {}", entry.name))
     .px(Space::X16)
     .py(Space::X14)
-    .radius(Radius::CARD)
+    .radius(crate::ui::kit::tokens::corner(Radius::CARD))
     .hover(p.chip)
     .on_press(move |s: &mut State| s.open_project_detail(Some(open_id.clone())));
 

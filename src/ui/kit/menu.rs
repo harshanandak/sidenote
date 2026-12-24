@@ -1,5 +1,5 @@
 //! The locked menu primitive: the floating surface, its items and separators.
-use super::tokens::{Elevation, Radius, Size, Space};
+use super::tokens::{Elevation, Radius, Size, Space, corner};
 use crate::ui::{icons, roles, theme::Palette};
 use rune::{Cursor, El, Icon, col, el, row};
 
@@ -9,8 +9,8 @@ pub fn menu_surface(p: Palette) -> El {
     let mut surface = col()
         .min_h(0.0)
         .padding(Space::X5)
-        .radius(Radius::MENU)
-        .clip_rounded(Radius::MENU)
+        .radius(corner(Radius::MENU))
+        .clip_rounded(corner(Radius::MENU))
         .fill(p.raised);
     for shadow in Elevation::float(p.line, p.shadow) {
         surface = surface.box_shadow(shadow);
@@ -48,7 +48,7 @@ pub fn menu_item(
     let mut entry = row()
         .role("menuitem")
         .label(name)
-        .radius(Radius::MENU_ITEM)
+        .radius(corner(Radius::MENU_ITEM))
         .px(Space::X10)
         .gap(Space::X9)
         .items_center()

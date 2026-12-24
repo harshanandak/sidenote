@@ -2543,7 +2543,7 @@ fn notes_view(s: &State, k: &Kit, p: Palette, narrow: bool, more: Option<El>) ->
                 .on_focus_within_change(notes_focus_changed)
                 .w_full()
                 .padding(16.0)
-                .radius(10.0)
+                .radius(crate::ui::kit::tokens::corner(10.0))
                 .border(1.0, p.warn)
                 .fill(p.warnbg)
                 .gap(12.0)

@@ -6,7 +6,7 @@ use super::{
 };
 use crate::ui::{
     icons,
-    kit::tokens::{Radius, Size, Space},
+    kit::tokens::{Radius, Size, Space, corner, row_height},
     meeting::Tab,
 };
 use std::{
@@ -242,12 +242,12 @@ fn video_row(s: &State, c: &Capture, path: PathBuf, named: bool, p: Palette) -> 
     };
     let line = row()
         .w_full()
-        .min_h(Size::NAV)
+        .min_h(row_height(Size::NAV))
         .gap(Space::X8)
         .items_center()
         .px(Space::X10)
         .mx(-Space::X10)
-        .radius(Radius::ROW)
+        .radius(corner(Radius::ROW))
         .child(icons::draw(&icons::MONITOR, icons::INLINE, icon_ink).a11y_hidden())
         .child(roles::SMALL.line(words, ink))
         .children(title.map(|title| {

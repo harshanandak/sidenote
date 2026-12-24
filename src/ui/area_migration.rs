@@ -206,7 +206,7 @@ fn project(s: &State, index: usize, p: Palette, narrow: bool) -> El {
         .w_full()
         .min_w(0.0)
         .border(1.0, p.line)
-        .radius(6.0)
+        .radius(crate::ui::kit::tokens::corner(6.0))
         .disabled(s.areas.pending.is_some());
     let key = format!("migration-default-{index}");
     let mut menu = picker(
@@ -298,7 +298,7 @@ fn project(s: &State, index: usize, p: Palette, narrow: bool) -> El {
                     .key(format!("migration-item-search-{index}"))
                     .w_full()
                     .border(1.0, p.line)
-                    .radius(6.0),
+                    .radius(crate::ui::kit::tokens::corner(6.0)),
             )
             .children(
                 r.visible_items
@@ -379,7 +379,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
                 .key("migration-project-search")
                 .w_full()
                 .border(1.0, p.line)
-                .radius(6.0),
+                .radius(crate::ui::kit::tokens::corner(6.0)),
         );
     let mut rows = col()
         .key("migration-project-rows")

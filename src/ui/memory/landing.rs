@@ -1,6 +1,6 @@
 //! Memory search, filters, and the actions that accompany the list.
 use super::*;
-use crate::ui::kit::tokens::{Elevation, Radius, Size, Space};
+use crate::ui::kit::tokens::{Elevation, Radius, Size, Space, corner};
 use crate::ui::widgets::ButtonDisabled;
 use crate::ui::{cards, icons};
 
@@ -56,7 +56,7 @@ pub(super) fn search(s: &State, k: &Kit, p: Palette) -> El {
         .height(Size::CONTROL)
         .build(k)
         .key("mem-search")
-        .radius(Radius::ROW)
+        .radius(corner(Radius::ROW))
         .fill(p.chip)
         .min_w(Space::X0);
     if p.is_dark() {
@@ -398,7 +398,7 @@ pub(super) fn comment_editor(
                     .key("memory-comment-input")
                     .focus_return("mem-search")
                     .w_full()
-                    .radius(Radius::ROW)
+                    .radius(corner(Radius::ROW))
                     .fill(p.bg)
                     .border(
                         Elevation::RING_SPREAD,

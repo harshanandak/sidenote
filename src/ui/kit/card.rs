@@ -1,5 +1,5 @@
 //! The locked card primitive.
-use super::tokens::{Elevation, Radius, Space};
+use super::tokens::{Elevation, Radius, Space, corner};
 use crate::ui::theme::Palette;
 use rune::{El, col};
 
@@ -21,8 +21,8 @@ pub(crate) fn surface(p: Palette) -> El {
     let mut surface = col()
         .w_full()
         .min_w(0.0)
-        .radius(Radius::CARD)
-        .clip_rounded(Radius::CARD)
+        .radius(corner(Radius::CARD))
+        .clip_rounded(corner(Radius::CARD))
         .fill(p.card);
     for shadow in Elevation::card(p.line, p.shadow) {
         surface = surface.box_shadow(shadow);

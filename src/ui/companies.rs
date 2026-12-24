@@ -747,7 +747,7 @@ fn native_field(input: El, focused: bool, p: Palette) -> El {
             Elevation::RING_SPREAD,
             if focused { p.accent } else { p.field_line },
         )
-        .radius(Radius::ROW)
+        .radius(crate::ui::kit::tokens::corner(Radius::ROW))
         .fill(p.bg)
 }
 

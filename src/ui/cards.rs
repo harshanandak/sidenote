@@ -11,7 +11,7 @@ pub fn icon_tile(icon: &'static Icon, p: Palette) -> El {
         .w(34.0)
         .h(34.0)
         .center()
-        .radius(8.0)
+        .radius(super::kit::tokens::corner(super::kit::tokens::Radius::ROW))
         .fill(p.chip)
         .child(icons::draw(icon, 18.0, p.soft))
 }
@@ -165,7 +165,7 @@ mod soft_card_tests {
         );
         let card_src = include_str!("kit/card.rs");
         assert!(
-            card_src.contains(".clip_rounded(Radius::CARD)"),
+            card_src.contains(".clip_rounded(corner(Radius::CARD))"),
             "soft card clips"
         );
         assert!(

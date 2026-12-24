@@ -1,7 +1,7 @@
 //! Finished meetings default to Reading, with a tabbed main column and an independent action rail.
 use super::{
     State, ask,
-    kit::tokens::{Radius, Size, Space},
+    kit::tokens::{Radius, Size, Space, corner},
     list::text_title,
     more, project, roles,
     theme::{self, Palette},
@@ -391,7 +391,7 @@ fn counts(m: &Meeting, p: Palette) -> El {
                 .key(format!("card-{target}"))
                 .label(content)
                 .px(4.0)
-                .radius(5.0)
+                .radius(corner(5.0))
                 .hover(p.chip)
                 .on_press(move |_s: &mut State, tx: &mut rune::Tx| tx.scroll_key_to(target, 12.0))
         };
@@ -547,7 +547,7 @@ fn tab_button(key: &str, name: &str, count: Option<usize>, open: bool, p: Palett
         .items_center()
         .px(8.0)
         .py(3.0)
-        .radius(6.0)
+        .radius(corner(6.0))
         .child(
             if open {
                 roles::CONTROL.bold()
@@ -572,7 +572,7 @@ fn tab_button(key: &str, name: &str, count: Option<usize>, open: bool, p: Palett
     .key(key.to_string())
     .label(name.to_string())
     .hover(p.chip)
-    .radius(6.0)
+    .radius(corner(6.0))
 }
 
 /// Summary, Your notes and Transcript, then the "..." menu at the far end.
@@ -1324,7 +1324,7 @@ impl<'a> TranscriptRowBuilder<'a> {
             .gap(2.0)
             .px(10.0)
             .py(7.0)
-            .radius(8.0)
+            .radius(corner(8.0))
             .fill(if hit {
                 p.hit
             } else if near {
@@ -1376,7 +1376,7 @@ fn transcript_panel(
         .build(k)
         .key("transcript-filter")
         .border(1.0, if focused { p.accent } else { p.line })
-        .radius(10.0)
+        .radius(corner(10.0))
         .fill(p.bg)
         .grow(1.0)
         .min_w(0.0);
@@ -1430,7 +1430,7 @@ fn transcript_panel(
                         p.line
                     },
                 )
-                .radius(10.0)
+                .radius(corner(10.0))
                 .fill(p.bg),
         );
     }
