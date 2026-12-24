@@ -437,6 +437,7 @@ jobs:
       - run: python3 -I tools/test_ci_test_inventory.py
       - run: python3 -I tools/test_frame_contracts.py
       - run: python3 -I tools/test_pack_release_asr.py
+      - run: python3 -I tools/qa_build.py --self-test
       - run: python3 -I tools/test_pre_push_hook.py
 
   windows:
@@ -741,6 +742,28 @@ jobs:
           path: artifacts/kit
           if-no-files-found: warn
           retention-days: 7
+      # Pull requests run this too, so a packing fault shows before merge. Only main uploads.
+      - name: Pack and check the QA build
+        id: qa-build
+        if: success() && steps.ui-kit-build.outcome == 'success'
+        shell: bash
+        env:
+          DLL_DIR: ${{ steps.msys2.outputs.msys2-location }}/mingw64/bin
+        run: |
+          python -I tools/qa_build.py pack --folder "$RUNNER_TEMP/qa-build" \
+            --exe "target/$CARGO_BUILD_TARGET/debug/sidenote.exe" --dll-dir "$DLL_DIR" \
+            --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID"
+      - name: Upload the QA build (not a release)
+        if: >-
+          success() && steps.qa-build.outcome == 'success' &&
+          github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: qa-build-not-a-release-${{ github.sha }}
+          path: ${{ runner.temp }}/qa-build
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 3
       - name: Verify Windows shard inventory
         if: &windows-has-inventory >-
           !cancelled() && steps.cargo-cache.outcome == 'success' && (
