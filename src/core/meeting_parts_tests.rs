@@ -3200,7 +3200,6 @@ fn save_preserves_clears_and_isolates_pending_start_pid() {
     let state = temp.path();
     let mut saved = Meeting::pending(state, 100).unwrap();
     saved.resume(state, "100-1", 100).unwrap();
-    saved.pause(state).unwrap();
     let mut ended = end_in_hex(state, &saved.id, "100-1").unwrap().unwrap();
     ended.pending_start_ms = Some(300);
     ended.save(state).unwrap();
