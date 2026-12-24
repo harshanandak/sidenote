@@ -3185,7 +3185,7 @@ impl State {
             self.request_refresh();
             return false;
         }
-        if result.generation != core::mutation_generation() {
+        if result.generation != mutation_generation() {
             if let Some(handle) = &self.scan_tx {
                 handle.invalidate();
             }
@@ -3215,7 +3215,7 @@ impl State {
             self.request_refresh();
             return false;
         }
-        if result.generation != core::mutation_generation() {
+        if result.generation != mutation_generation() {
             if let Some(handle) = &self.scan_tx {
                 handle.invalidate();
             }

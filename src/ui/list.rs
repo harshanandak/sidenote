@@ -3359,8 +3359,9 @@ mod tests {
             "| Person | Role |\n|---|---|\n| Casey | Designer |",
         );
         affiliations.your_name = "Casey Morgan".into();
+        let _pin = crate::ui::pin_mutation_generation();
         assert!(state.apply_relay_result(RelayResult {
-            generation: core::mutation_generation(),
+            generation: crate::ui::mutation_generation(),
             options: state.refresh_options(),
             read: RelayRead::default(),
             affiliations: Some(affiliations),
@@ -3399,8 +3400,9 @@ mod tests {
             &state.config,
             "| Person | Role | Aliases |\n| --- | --- | --- |\n| Ada Lovelace | Designer | Ada |\n",
         );
+        let _pin = crate::ui::pin_mutation_generation();
         assert!(state.apply_relay_result(RelayResult {
-            generation: core::mutation_generation(),
+            generation: crate::ui::mutation_generation(),
             options: state.refresh_options(),
             read: RelayRead::default(),
             affiliations: Some(affiliations),
@@ -3430,8 +3432,9 @@ mod tests {
             &state.config,
             "| Person | Role | Aliases |\n| --- | --- | --- |\n| Ada Lovelace | Designer | Ada |\n",
         );
+        let _pin = crate::ui::pin_mutation_generation();
         assert!(state.apply_relay_result(RelayResult {
-            generation: core::mutation_generation(),
+            generation: crate::ui::mutation_generation(),
             options: state.refresh_options(),
             read: RelayRead::default(),
             affiliations: Some(affiliations),
