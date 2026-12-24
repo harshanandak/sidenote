@@ -49,6 +49,8 @@ pub(in crate::ui) struct Undo {
 }
 
 pub(super) struct Picker {
+    /// Tells a late reply apart from one for a picker opened since.
+    id: u64,
     capture_id: String,
     trigger: String,
     current_note: Option<String>,
@@ -65,6 +67,7 @@ pub(super) struct Picker {
 #[derive(Default)]
 pub(in crate::ui) struct Ui {
     pub(super) picker: Option<Picker>,
+    opened: u64,
     pub(in crate::ui) undo: Option<Undo>,
     pending_toast: Option<(String, Undo)>,
 }
@@ -263,7 +266,9 @@ impl State {
         let entries = build_entries(self, current_note.as_deref());
         let mut search = TextEdit::new("");
         search.focused = true;
+        self.annotations.move_note.opened += 1;
         let mut picker = Picker {
+            id: self.annotations.move_note.opened,
             capture_id,
             trigger: trigger.to_owned(),
             current_note,
@@ -318,9 +323,8 @@ impl State {
                         sender.send(Event::Annotations(Msg::NotePictures { seq, result: fresh }));
                 }
                 Err(_) => {
-                    let _ = sender.send(Event::Annotations(Msg::MoveNote(Reply::Failed(
-                        STORE_ERROR.into(),
-                    ))));
+                    let failed = Reply::Failed(STORE_ERROR.into());
+                    let _ = sender.send(Event::Annotations(Msg::MoveNote(None, failed)));
                 }
             }
             if let Some(w) = wake {
@@ -338,6 +342,7 @@ impl State {
         }
         picker.busy = true;
         picker.error = None;
+        let picker_id = picker.id;
         let capture_id = picker.capture_id.clone();
         let seq = self.next_note_pictures_seq();
         let root = self.store.root.clone();
@@ -348,7 +353,7 @@ impl State {
             if let Some(result) = fresh {
                 let _ = sender.send(Event::Annotations(Msg::NotePictures { seq, result }));
             }
-            let _ = sender.send(Event::Annotations(Msg::MoveNote(reply)));
+            let _ = sender.send(Event::Annotations(Msg::MoveNote(Some(picker_id), reply)));
             if let Some(w) = wake {
                 w();
             }
@@ -379,14 +384,19 @@ impl State {
         }
     }
 
-    pub(super) fn apply_move_note_reply(&mut self, reply: Reply) {
+    /// `from` is the picker that sent the change, or `None` for Undo.
+    pub(super) fn apply_move_note_reply(&mut self, from: Option<u64>, reply: Reply) {
+        let picker = &mut self.annotations.move_note.picker;
+        let current = picker.as_ref().is_some_and(|p| Some(p.id) == from);
         match reply {
             Reply::Done {
                 capture_id,
                 previous,
                 message,
             } => {
-                self.annotations.move_note.picker = None;
+                if current {
+                    *picker = None;
+                }
                 self.annotations.move_note.pending_toast = Some((
                     message,
                     Undo {
@@ -396,7 +406,7 @@ impl State {
                 ));
             }
             Reply::Failed(message) => {
-                if let Some(picker) = self.annotations.move_note.picker.as_mut() {
+                if let Some(picker) = picker.as_mut().filter(|_| current) {
                     picker.busy = false;
                     picker.error = Some(message);
                 } else {
@@ -823,6 +833,39 @@ mod tests {
             store.note_of("cap-4").unwrap().as_deref(),
             Some("meeting:a")
         );
+    }
+
+    #[test]
+    fn a_late_reply_leaves_a_newer_picker_alone() {
+        let (dir, mut s) = test_state();
+        s.meetings = vec![meeting(dir.path(), "b", "Beta", false)];
+        s.open_move_note_picker(&capture("cap-old"), "annotation-actions-button");
+        let old = s.annotations.move_note.picker.as_ref().unwrap().id;
+        close(&mut s);
+        s.open_move_note_picker(&capture("cap-new"), "annotation-actions-button");
+        s.annotations.move_note.picker.as_mut().unwrap().busy = true;
+
+        s.apply_move_note_reply(Some(old), Reply::Failed(TARGET_GONE.into()));
+        s.apply_move_note_reply(None, Reply::Failed(STORE_ERROR.into()));
+        let picker = s.annotations.move_note.picker.as_ref().unwrap();
+        assert!(picker.busy);
+        assert!(picker.error.is_none());
+        assert_eq!(s.annotations.status, STORE_ERROR);
+
+        let done = Reply::Done {
+            capture_id: "cap-old".to_owned(),
+            previous: None,
+            message: "Moved to Beta.".to_owned(),
+        };
+        s.apply_move_note_reply(Some(old), done.clone());
+        let picker = s.annotations.move_note.picker.as_ref().unwrap();
+        assert_eq!(picker.capture_id, "cap-new");
+        assert!(picker.busy);
+        let newer = picker.id;
+        assert!(s.annotations.move_note.pending_toast.is_some());
+
+        s.apply_move_note_reply(Some(newer), done);
+        assert!(s.annotations.move_note.picker.is_none());
     }
 
     #[test]

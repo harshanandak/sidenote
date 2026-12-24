@@ -450,7 +450,7 @@ pub enum Msg {
         seq: u64,
         result: Result<sidenote::core::note_pictures::NotePictures, String>,
     },
-    MoveNote(move_note::Reply),
+    MoveNote(Option<u64>, move_note::Reply),
 }
 
 fn images(capture: &Capture, wake: rune::Waker, wait: bool) -> Vec<Result<Image, String>> {
@@ -1387,7 +1387,7 @@ impl State {
             }
             Msg::Images { .. } => {}
             Msg::NoteLinks(reply) => self.apply_note_link_reply(reply),
-            Msg::MoveNote(reply) => self.apply_move_note_reply(reply),
+            Msg::MoveNote(picker, reply) => self.apply_move_note_reply(picker, reply),
             Msg::NotePictures { seq, result } => {
                 if seq < self.annotations.note_pictures_applied {
                     self.set_note_links_loaded(false);
