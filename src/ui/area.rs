@@ -1517,13 +1517,17 @@ mod to_close_tests {
         project_name: &str,
         size: (f32, f32),
         proposals: Vec<PendingProposal>,
+        records: Vec<MemoryRecord>,
     ) -> Runtime<State> {
+        write_memory_file(root, proposals.clone(), records.clone());
         let mut state = State::new_in(Some(core::StateStore::new(root.to_owned())), false);
+        crate::ui::area_scene::wait(&mut state);
         state.go_home();
         state.config.features.projects = true;
         state.config.features.memory = true;
         state.memory.migrated = true;
         state.memory.proposals = proposals;
+        state.memory.records = records;
         state.tasks.projects.projects.push(project_name.to_owned());
         state.areas.catalog.projects.insert(
             "proj-atlas".into(),
@@ -1546,8 +1550,8 @@ mod to_close_tests {
             TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         rt.on_key = Some(crate::ui::on_key);
-        rt.poll = Some(crate::ui::poll);
         rt.frame(0.0);
+        memory::wait_for_workers(&mut rt);
         rt.settle_all();
         rt.frame(0.0);
         rt
@@ -1607,7 +1611,13 @@ mod to_close_tests {
             ),
             accepted,
         ];
-        let mut rt = open_project_rt(root.path(), "Invented Atlas", (1280.0, 820.0), proposals);
+        let mut rt = open_project_rt(
+            root.path(),
+            "Invented Atlas",
+            (1280.0, 820.0),
+            proposals,
+            Vec::new(),
+        );
         assert_eq!(count_key(&rt, "project-to-close"), 1);
         assert_eq!(count_key(&rt, "project-to-close-row-mine"), 1);
         assert_eq!(count_key(&rt, "project-to-close-row-other"), 0);
@@ -1630,7 +1640,13 @@ mod to_close_tests {
             project_proposal("p3", "Third item", Some("Invented Atlas"), ProposalOp::Add),
             project_proposal("p4", "Fourth item", Some("Invented Atlas"), ProposalOp::Add),
         ];
-        let mut rt = open_project_rt(root.path(), "Invented Atlas", (1280.0, 820.0), proposals);
+        let mut rt = open_project_rt(
+            root.path(),
+            "Invented Atlas",
+            (1280.0, 820.0),
+            proposals,
+            Vec::new(),
+        );
         assert_eq!(count_key(&rt, "project-to-close"), 1);
         assert_eq!(count_key(&rt, "project-to-close-row-p1"), 1);
         assert_eq!(count_key(&rt, "project-to-close-row-p3"), 1);
@@ -1668,21 +1684,42 @@ mod to_close_tests {
             Some("Invented Atlas"),
             ProposalOp::Add,
         );
-        let store = write_memory_file(root.path(), vec![p1.clone(), p2.clone()], Vec::new());
+        let store = MemoryStore::new(root.path().to_owned());
 
-        let mut rt = open_project_rt(root.path(), "Invented Atlas", (1280.0, 820.0), vec![p1, p2]);
+        let mut rt = open_project_rt(
+            root.path(),
+            "Invented Atlas",
+            (1280.0, 820.0),
+            vec![p1, p2],
+            Vec::new(),
+        );
         press_key(&mut rt, "project-to-close-accept-p1");
         assert!(rt.state.memory.errors.is_empty());
         rt.update(|_, tx| assert_eq!(tx.focused(), Some("project-to-close-accept-p2")));
         settle_workers(&mut rt);
+        assert_eq!(rt.state.memory.last_decision.len(), 1);
         let after_accept = store.load().unwrap();
         assert!(after_accept.records.iter().any(|r| {
             r.status == RecordStatus::Active && r.text.as_deref() == Some("Lock Q1 scope")
         }));
         assert_eq!(count_key(&rt, "project-to-close-row-p1"), 0);
 
+        rt.update(|s, _| s.memory_undo_last());
+        settle_workers(&mut rt);
+        assert_eq!(count_key(&rt, "project-to-close-row-p1"), 1);
+        assert_eq!(
+            store
+                .load()
+                .unwrap()
+                .proposals
+                .iter()
+                .find(|p| p.proposal.id == "p1")
+                .map(|p| p.status),
+            Some(ProposalStatus::Pending)
+        );
+
         press_key(&mut rt, "project-to-close-dismiss-p2");
-        rt.update(|_, tx| assert_eq!(tx.focused(), Some("area-move")));
+        rt.update(|_, tx| assert_eq!(tx.focused(), Some("project-to-close-dismiss-p1")));
         settle_workers(&mut rt);
         let after_dismiss = store.load().unwrap();
         assert_eq!(
@@ -1693,6 +1730,9 @@ mod to_close_tests {
                 .map(|p| p.status),
             Some(ProposalStatus::Rejected)
         );
+        press_key(&mut rt, "project-to-close-dismiss-p1");
+        rt.update(|_, tx| assert_eq!(tx.focused(), Some("area-move")));
+        settle_workers(&mut rt);
         assert_eq!(count_key(&rt, "project-to-close"), 0);
     }
 
@@ -1706,9 +1746,14 @@ mod to_close_tests {
             ProposalOp::Confirm,
         );
         stale.proposal.target_id = Some("missing-record".into());
-        write_memory_file(root.path(), vec![stale.clone()], Vec::new());
 
-        let mut rt = open_project_rt(root.path(), "Invented Atlas", (1280.0, 820.0), vec![stale]);
+        let mut rt = open_project_rt(
+            root.path(),
+            "Invented Atlas",
+            (1280.0, 820.0),
+            vec![stale],
+            Vec::new(),
+        );
         rt.update(|s, _| {
             s.memory.records = vec![saved_record("missing-record", "Confirm deleted fact")];
         });
@@ -1729,10 +1774,15 @@ mod to_close_tests {
         );
         other.proposal.target_id = Some("saved-record".into());
         let record = saved_record("saved-record", "Atlas ships in March");
-        let store = write_memory_file(root.path(), vec![other.clone()], vec![record.clone()]);
+        let store = MemoryStore::new(root.path().to_owned());
 
-        let mut rt = open_project_rt(root.path(), "Invented Atlas", (1280.0, 820.0), vec![other]);
-        rt.update(|s, _| s.memory.records = vec![record]);
+        let mut rt = open_project_rt(
+            root.path(),
+            "Invented Atlas",
+            (1280.0, 820.0),
+            vec![other],
+            vec![record],
+        );
         press_key(&mut rt, "project-to-close-accept-other");
         assert!(rt.state.on_memory());
         assert_eq!(rt.state.memory.cursor.as_deref(), Some("other"));
@@ -1740,6 +1790,64 @@ mod to_close_tests {
             store.load().unwrap().proposals[0].status,
             ProposalStatus::Pending
         );
+    }
+
+    #[test]
+    fn project_page_shows_failed_memory_export_until_one_works() {
+        let root = tempfile::tempdir().unwrap();
+        let p1 = project_proposal(
+            "p1",
+            "Atlas starts in May",
+            Some("Invented Atlas"),
+            ProposalOp::Add,
+        );
+        let p2 = project_proposal(
+            "p2",
+            "Atlas demo is on Friday",
+            Some("Invented Atlas"),
+            ProposalOp::Add,
+        );
+        let store = MemoryStore::new(root.path().to_owned());
+        let mut rt = open_project_rt(
+            root.path(),
+            "Invented Atlas",
+            (1280.0, 820.0),
+            vec![p1, p2],
+            Vec::new(),
+        );
+        let export = root.path().join("local/memory/company.md");
+        let _ = std::fs::remove_file(&export);
+        std::fs::create_dir_all(&export).unwrap();
+        press_key(&mut rt, "project-to-close-accept-p1");
+        assert_eq!(
+            store.load().unwrap().proposals[0].status,
+            ProposalStatus::Accepted
+        );
+        assert!(
+            rt.state
+                .notice
+                .as_deref()
+                .is_some_and(|note| note.contains("export failed")),
+            "{:?}",
+            rt.state.notice
+        );
+        assert_eq!(count_key(&rt, "notice-dismiss"), 1);
+
+        settle_workers(&mut rt);
+        rt.update(|s, _| {
+            s.memory.notice = None;
+            s.memory.comment_for = Some("another-suggestion".into());
+        });
+        std::fs::remove_dir(&export).unwrap();
+        press_key(&mut rt, "project-to-close-accept-p2");
+        assert_eq!(
+            store.load().unwrap().proposals[1].status,
+            ProposalStatus::Accepted
+        );
+        assert!(export.is_file());
+        assert_eq!(rt.state.notice, None);
+        assert_eq!(rt.state.memory.notice, None);
+        assert_eq!(count_key(&rt, "notice-dismiss"), 0);
     }
 
     #[test]
@@ -1752,6 +1860,7 @@ mod to_close_tests {
             "Invented Atlas",
             (1280.0, 820.0),
             vec![proposal],
+            Vec::new(),
         );
         for mode in [core::ThemeMode::Light, core::ThemeMode::Dark] {
             for width in [390.0_f32, 1280.0_f32] {

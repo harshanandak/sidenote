@@ -1185,8 +1185,10 @@ fn write_person_memory(
 fn person_to_close_rt(
     root: &std::path::Path,
     proposals: Vec<core::memory::PendingProposal>,
+    records: Vec<core::memory::MemoryRecord>,
     size: (f32, f32),
 ) -> Runtime<State> {
+    write_person_memory(root, proposals.clone(), records.clone());
     let seed_meeting = root.join("meetings/1800000000000-1");
     std::fs::create_dir_all(&seed_meeting).unwrap();
     std::fs::write(
@@ -1200,12 +1202,14 @@ fn person_to_close_rt(
     )
     .unwrap();
     let mut state = State::new_in(Some(core::StateStore::new(root.to_owned())), false);
+    ui::area_scene::wait(&mut state);
     state.meetings = core::scan_in(&root.join("meetings")).0;
     state.config.features.people = true;
     state.config.features.memory = true;
     state.sidebar_open.set(false);
     state.memory.migrated = true;
     state.memory.proposals = proposals;
+    state.memory.records = records;
     let name = "Priya Nair";
     let titles = ["Kickoff", "Kickoff", "Review", "Kickoff", "Kickoff"];
     seed(
@@ -1225,7 +1229,8 @@ fn person_to_close_rt(
         rune::text::TextSystem::new(ui::theme::fonts(), (ui::theme::SANS, "Inter Variable")),
     );
     rt.on_key = Some(ui::on_key);
-    rt.poll = Some(ui::poll);
+    rt.frame(0.0);
+    ui::memory::wait_for_workers(&mut rt);
     settle(&mut rt);
     rt
 }
@@ -1268,7 +1273,7 @@ fn person_pane_to_close_filters_by_person_and_alias_and_memory_flag() {
         ),
         accepted,
     ];
-    let mut rt = person_to_close_rt(root.path(), proposals, (1280.0, 820.0));
+    let mut rt = person_to_close_rt(root.path(), proposals, Vec::new(), (1280.0, 820.0));
     assert_eq!(count_visible(&rt, "person-to-close"), 1);
     assert_eq!(count_visible(&rt, "person-to-close-row-exact"), 1);
     assert_eq!(count_visible(&rt, "person-to-close-row-alias"), 1);
@@ -1309,7 +1314,7 @@ fn person_pane_to_close_caps_at_three_and_more_filters_memory_and_clears_others(
             core::memory::ProposalOp::Add,
         ),
     ];
-    let mut rt = person_to_close_rt(root.path(), proposals, (1280.0, 820.0));
+    let mut rt = person_to_close_rt(root.path(), proposals, Vec::new(), (1280.0, 820.0));
     assert_eq!(count_visible(&rt, "person-to-close-row-p1"), 1);
     assert_eq!(count_visible(&rt, "person-to-close-row-p3"), 1);
     assert_eq!(count_visible(&rt, "person-to-close-row-p4"), 0);
@@ -1346,22 +1351,38 @@ fn person_pane_to_close_accept_dismiss_and_focus() {
         vec!["P Nair"],
         core::memory::ProposalOp::Add,
     );
-    let store = write_person_memory(root.path(), vec![p1.clone(), p2.clone()], Vec::new());
+    let store = core::memory::MemoryStore::new(root.path().to_owned());
 
-    let mut rt = person_to_close_rt(root.path(), vec![p1, p2], (1280.0, 820.0));
+    let mut rt = person_to_close_rt(root.path(), vec![p1, p2], Vec::new(), (1280.0, 820.0));
     tap(&mut rt, "person-to-close-accept-p1");
     assert!(rt.state.memory.errors.is_empty());
     assert!(focused(&rt, "person-to-close-accept-p2"));
     ui::memory::wait_for_workers(&mut rt);
     settle(&mut rt);
+    assert_eq!(rt.state.memory.last_decision.len(), 1);
     let after_accept = store.load().unwrap();
     assert!(after_accept.records.iter().any(|r| {
         r.status == core::memory::RecordStatus::Active && r.text.as_deref() == Some("Lock Q1 scope")
     }));
     assert_eq!(count_visible(&rt, "person-to-close-row-p1"), 0);
 
+    rt.update(|s, _| s.memory_undo_last());
+    ui::memory::wait_for_workers(&mut rt);
+    settle(&mut rt);
+    assert_eq!(count_visible(&rt, "person-to-close-row-p1"), 1);
+    assert_eq!(
+        store
+            .load()
+            .unwrap()
+            .proposals
+            .iter()
+            .find(|p| p.proposal.id == "p1")
+            .map(|p| p.status),
+        Some(core::memory::ProposalStatus::Pending)
+    );
+
     tap(&mut rt, "person-to-close-dismiss-p2");
-    assert!(focused(&rt, "people-panel-close"));
+    assert!(focused(&rt, "person-to-close-dismiss-p1"));
     ui::memory::wait_for_workers(&mut rt);
     settle(&mut rt);
     let after_dismiss = store.load().unwrap();
@@ -1373,6 +1394,10 @@ fn person_pane_to_close_accept_dismiss_and_focus() {
             .map(|p| p.status),
         Some(core::memory::ProposalStatus::Rejected)
     );
+    tap(&mut rt, "person-to-close-dismiss-p1");
+    assert!(focused(&rt, "people-panel-close"));
+    ui::memory::wait_for_workers(&mut rt);
+    settle(&mut rt);
     assert_eq!(count_visible(&rt, "person-to-close"), 0);
 }
 
@@ -1386,9 +1411,8 @@ fn person_pane_to_close_failed_save_keeps_row_and_shows_error() {
         core::memory::ProposalOp::Confirm,
     );
     stale.proposal.target_id = Some("missing-record".into());
-    write_person_memory(root.path(), vec![stale.clone()], Vec::new());
 
-    let mut rt = person_to_close_rt(root.path(), vec![stale], (1280.0, 820.0));
+    let mut rt = person_to_close_rt(root.path(), vec![stale], Vec::new(), (1280.0, 820.0));
     rt.update(|s, _| {
         s.memory.records = vec![saved_memory_record(
             "missing-record",
@@ -1412,10 +1436,9 @@ fn person_pane_to_close_unseen_wording_opens_memory_without_writing() {
     );
     other.proposal.target_id = Some("saved-record".into());
     let record = saved_memory_record("saved-record", "Pilot ends in March");
-    let store = write_person_memory(root.path(), vec![other.clone()], vec![record.clone()]);
+    let store = core::memory::MemoryStore::new(root.path().to_owned());
 
-    let mut rt = person_to_close_rt(root.path(), vec![other], (1280.0, 820.0));
-    rt.update(|s, _| s.memory.records = vec![record]);
+    let mut rt = person_to_close_rt(root.path(), vec![other], vec![record], (1280.0, 820.0));
     tap(&mut rt, "person-to-close-accept-other");
     assert!(rt.state.on_memory());
     assert_eq!(rt.state.memory.cursor.as_deref(), Some("other"));
@@ -1426,35 +1449,87 @@ fn person_pane_to_close_unseen_wording_opens_memory_without_writing() {
 }
 
 #[test]
-fn person_pane_to_close_sits_after_confirm_box_and_before_properties() {
+fn person_pane_shows_failed_memory_export_until_one_works() {
     let root = tempfile::tempdir().unwrap();
-    let proposal = person_proposal(
+    let p1 = person_proposal(
         "p1",
-        "Check team side",
+        "Pilot starts in May",
         vec!["Priya Nair"],
         core::memory::ProposalOp::Add,
     );
-    let mut rt = person_to_close_rt(root.path(), vec![proposal], (1280.0, 900.0));
-    rt.update(|s, _| {
-        s.config.ask_when_unsure = true;
-        s.people.affiliations = core::people::Affiliations::with_roster(
-            &s.config,
-            "| Person | Role |\n|---|---|\n| Priya Nair | Designer |",
-        );
-    });
+    let p2 = person_proposal(
+        "p2",
+        "Vendor demo is on Friday",
+        vec!["Priya Nair"],
+        core::memory::ProposalOp::Add,
+    );
+    let store = core::memory::MemoryStore::new(root.path().to_owned());
+    let mut rt = person_to_close_rt(root.path(), vec![p1, p2], Vec::new(), (1280.0, 820.0));
+    let export = root.path().join("local/memory/company.md");
+    let _ = std::fs::remove_file(&export);
+    std::fs::create_dir_all(&export).unwrap();
+    tap(&mut rt, "person-to-close-accept-p1");
+    assert_eq!(
+        store.load().unwrap().proposals[0].status,
+        core::memory::ProposalStatus::Accepted
+    );
+    assert!(
+        rt.state
+            .notice
+            .as_deref()
+            .is_some_and(|note| note.contains("export failed")),
+        "{:?}",
+        rt.state.notice
+    );
+    assert_eq!(count_visible(&rt, "person-to-close-notice"), 1);
+
+    ui::memory::wait_for_workers(&mut rt);
     settle(&mut rt);
+    rt.update(|s, _| {
+        s.memory.notice = None;
+        s.memory.comment_for = Some("another-suggestion".into());
+    });
+    std::fs::remove_dir(&export).unwrap();
+    tap(&mut rt, "person-to-close-accept-p2");
+    assert_eq!(
+        store.load().unwrap().proposals[1].status,
+        core::memory::ProposalStatus::Accepted
+    );
+    assert!(export.is_file());
+    assert_eq!(rt.state.notice, None);
+    assert_eq!(rt.state.memory.notice, None);
+    assert_eq!(count_visible(&rt, "person-to-close-notice"), 0);
+}
+
+#[test]
+fn person_pane_to_close_sits_after_confirm_box_and_before_properties() {
+    let (root, mut rt) = unsure_fixture(1280.0, WHOLE_LIST_HEIGHT);
+    let proposal = person_proposal(
+        "p1",
+        "Check team side",
+        vec!["Jamie"],
+        core::memory::ProposalOp::Add,
+    );
+    write_person_memory(root.path(), vec![proposal.clone()], Vec::new());
+    rt.update(|s, _| {
+        ui::area_scene::wait(s);
+        s.config.features.memory = true;
+        s.memory.migrated = true;
+        s.memory.proposals.push(proposal);
+    });
+    ui::memory::wait_for_workers(&mut rt);
+    open_person(&mut rt, "jamie");
+    let confirm = rt.presented("people-pane-confirm-box").unwrap().0;
     let to_close = rt.presented("person-to-close").unwrap().0;
     let props = rt.presented("person-properties").unwrap().0;
+    assert!(
+        confirm[1] < to_close[1],
+        "confirm={confirm:?} to_close={to_close:?}"
+    );
     assert!(
         to_close[1] < props[1],
         "to_close={to_close:?} props={props:?}"
     );
-    if let Some((confirm, _)) = rt.presented("people-pane-confirm-box") {
-        assert!(
-            confirm[1] < to_close[1],
-            "confirm={confirm:?} to_close={to_close:?}"
-        );
-    }
 }
 
 #[test]
@@ -1467,7 +1542,7 @@ fn person_pane_to_close_fits_at_390_and_1280_in_light_and_dark() {
         vec!["Priya Nair"],
         core::memory::ProposalOp::Add,
     );
-    let mut rt = person_to_close_rt(root.path(), vec![proposal], (1280.0, 900.0));
+    let mut rt = person_to_close_rt(root.path(), vec![proposal], Vec::new(), (1280.0, 900.0));
     for mode in [core::ThemeMode::Light, core::ThemeMode::Dark] {
         for width in [390.0_f32, 1280.0_f32] {
             rt.set_viewport((width, 900.0), 1.0);
