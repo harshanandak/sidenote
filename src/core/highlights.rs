@@ -8,7 +8,7 @@ use super::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
-    io,
+    fs, io,
     path::{Path, PathBuf},
 };
 
@@ -34,30 +34,53 @@ fn path(root: &Path, id: &str) -> PathBuf {
     meeting_parts::inputs(root).join(id).join("highlights.json")
 }
 
-/// A missing or damaged file holds no highlights. Any other error means it could not be read.
-fn load(bytes: io::Result<impl AsRef<[u8]>>) -> io::Result<Saved> {
+/// `None` means the file is damaged or too large. An error means it could not be read just now.
+fn load(bytes: io::Result<impl AsRef<[u8]>>) -> io::Result<Option<Saved>> {
     match bytes {
-        Ok(bytes) => Ok(serde_json::from_slice(bytes.as_ref()).unwrap_or_default()),
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::InvalidData
-            ) =>
-        {
-            Ok(Saved::default())
-        }
+        Ok(bytes) => Ok(serde_json::from_slice(bytes.as_ref()).ok()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Some(Saved::default())),
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => Ok(None),
         Err(error) => Err(error),
     }
 }
 
-/// Saves one more highlight. Fails for a deleted meeting.
+fn kept(path: &Path, number: u32) -> PathBuf {
+    path.with_extension(format!("json.{number}.quarantined"))
+}
+
+/// Moves a damaged file to a free name beside it. The caller holds the lock.
+fn keep_damaged(path: &Path) -> io::Result<()> {
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    for number in 1.. {
+        let target = kept(path, number);
+        match fs::symlink_metadata(&target) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return store_io::retry_sharing_violation(|| fs::rename(path, &target));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::ErrorKind::AlreadyExists.into())
+}
+
+/// Saves one more highlight. A damaged file is kept beside the new one, never replaced.
+/// Fails for a deleted meeting.
 pub fn add(root: &Path, id: &str, highlight: Highlight) -> io::Result<()> {
     let Some(_claim) = meeting_delete::claim_write(root, id)? else {
         return Err(io::ErrorKind::NotFound.into());
     };
     let path = path(root, id);
     let _lock = store_io::lock(&path.with_extension("lock"))?;
-    let mut saved = load(file_reads::read_fresh(&path, CAP))?;
+    let mut saved = match load(file_reads::read_fresh(&path, CAP))? {
+        Some(saved) => saved,
+        None => {
+            keep_damaged(&path)?;
+            Saved::default()
+        }
+    };
     saved.highlights.push(highlight);
     store_io::write(&path, &saved)
 }
@@ -69,7 +92,7 @@ pub fn read(root: &Path, id: &str) -> Vec<Highlight> {
         return Vec::new();
     }
     let saved = load(file_reads::read(&path(root, id), CAP));
-    saved.unwrap_or_default().highlights
+    saved.ok().flatten().unwrap_or_default().highlights
 }
 
 /// Where the highlights fall in the whole meeting, in seconds, like the times of its transcript.
@@ -148,16 +171,31 @@ mod tests {
     }
 
     #[test]
-    fn highlights_from_a_damaged_file_are_none_and_the_next_one_is_saved() {
+    fn highlights_from_a_damaged_file_are_none_and_the_next_save_keeps_its_bytes() {
         let root = tempfile::tempdir().unwrap();
         let file = path(root.path(), MEETING);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        for damaged in ["", "{\"highlights\":[{", "[]", "{\"highlights\":7}"] {
+        let too_large = " ".repeat(CAP as usize + 1);
+        let damaged = [
+            "",
+            "{\"highlights\":[{",
+            "[]",
+            "{\"highlights\":7}",
+            &too_large,
+        ];
+        for (case, damaged) in damaged.iter().enumerate() {
             std::fs::write(&file, damaged).unwrap();
-            assert!(read(root.path(), MEETING).is_empty(), "{damaged}");
+            assert!(read(root.path(), MEETING).is_empty(), "case {case}");
             add(root.path(), MEETING, at("1", 1_000)).unwrap();
-            assert_eq!(read(root.path(), MEETING), [at("1", 1_000)]);
+            add(root.path(), MEETING, at("1", 2_000)).unwrap();
+            let saved = [at("1", 1_000), at("1", 2_000)];
+            assert_eq!(read(root.path(), MEETING), saved);
         }
+        for (number, damaged) in (1..).zip(damaged) {
+            let bytes = std::fs::read(kept(&file, number)).unwrap();
+            assert!(bytes == damaged.as_bytes(), "kept copy {number}");
+        }
+        assert!(!kept(&file, 6).exists(), "a good file is never set aside");
     }
 
     #[test]
@@ -177,8 +215,10 @@ mod tests {
     fn a_failed_save_is_an_error() {
         let root = tempfile::tempdir().unwrap();
         assert!(add(root.path(), "not a meeting", at("1", 1_000)).is_err());
-        std::fs::create_dir_all(path(root.path(), MEETING)).unwrap();
+        let file = path(root.path(), MEETING);
+        std::fs::create_dir_all(&file).unwrap();
         assert!(add(root.path(), MEETING, at("1", 1_000)).is_err());
+        assert!(file.is_dir(), "what cannot be kept is left alone");
     }
 
     #[test]
