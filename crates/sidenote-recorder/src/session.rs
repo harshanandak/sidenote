@@ -42,6 +42,7 @@ mod progress;
 mod recorder;
 pub mod retranscribe;
 mod sources;
+mod speakers;
 mod state;
 
 use backlog::{BACKLOG_MEMORY_BYTES, ChunkBacklog, ChunkJob};
@@ -50,6 +51,8 @@ pub use recorder::{CaptureClock, NativeRecorder, TranscriberFactory};
 #[cfg(any(windows, target_os = "linux"))]
 pub use sources::open_device_sources;
 pub use sources::{SourceFactory, SourcePair};
+use speakers::Labels;
+pub use speakers::SpeakerPass;
 use state::{
     Active, FinishFailure, FinishingShared, LevelShared, PauseClock, PendingFinish, StartingGuard,
     StartingShared, State,
@@ -399,6 +402,7 @@ impl NativeRecorder {
             levels,
             base,
             coalesced,
+            mut labels,
             capture_error,
             transcription_error,
             has_audio,
@@ -411,6 +415,7 @@ impl NativeRecorder {
                        capture_error: Option<String>,
                        transcription_error: Option<String>,
                        coalesced: Vec<TranscriptEntry>,
+                       labels: Labels,
                        transcribing_write_error: Option<String>|
          -> Box<PendingFinish> {
             Box::new(PendingFinish {
@@ -419,6 +424,7 @@ impl NativeRecorder {
                 levels: Arc::clone(&levels),
                 base,
                 coalesced,
+                labels,
                 capture_error,
                 transcription_error,
                 has_audio,
@@ -445,6 +451,7 @@ impl NativeRecorder {
                     capture_error,
                     transcription_error,
                     coalesced,
+                    labels,
                     transcribing_write_error,
                 ),
                 error: returned,
@@ -478,6 +485,7 @@ impl NativeRecorder {
             manifest.status = MeetingStatus::Interrupted;
             manifest.error = Some("recording ended when the recorder was dropped".to_owned());
         } else {
+            labels = labels.save(&folder, &coalesced, &mut manifest);
             manifest.status = MeetingStatus::Complete;
             manifest.error = None;
         }
@@ -488,6 +496,7 @@ impl NativeRecorder {
                     capture_error,
                     transcription_error,
                     coalesced,
+                    labels,
                     transcribing_write_error,
                 ),
                 error: RecorderError::Io(error),
@@ -600,7 +609,9 @@ impl NativeRecorder {
                 ));
             }
         }
-        let (coalesced, suppressed) = final_entries(entries, &envelope);
+        let (cleaned, suppressed) = cleaned_entries(entries, &envelope);
+        let labels = Labels::waiting(self.speaker_pass.as_ref(), &cleaned, &manifest);
+        let coalesced = coalesce_transcript(cleaned);
         manifest.extra.insert(
             "echo_suppressed_utterances".to_owned(),
             serde_json::Value::from(suppressed),
@@ -638,6 +649,7 @@ impl NativeRecorder {
             levels,
             base: manifest,
             coalesced,
+            labels,
             capture_error,
             transcription_error,
             has_audio,
@@ -893,10 +905,19 @@ fn default_title(created_at_ms: u64) -> String {
     )
 }
 
-/// Turns the pass's entries into the final transcript: in order, without
-/// speaker echo and call announcements, and joined into turns. Also returns
-/// how many echoed utterances were dropped.
+/// Turns the pass's entries into the final transcript: [`cleaned_entries`] joined
+/// into turns, and how many echoed utterances were dropped.
 fn final_entries(
+    entries: Vec<TranscriptEntry>,
+    envelope: &EchoEnvelope,
+) -> (Vec<TranscriptEntry>, u64) {
+    let (cleaned, suppressed) = cleaned_entries(entries, envelope);
+    (coalesce_transcript(cleaned), suppressed)
+}
+
+/// Puts the pass's entries in order without speaker echo and call announcements,
+/// and counts the echoed utterances dropped.
+fn cleaned_entries(
     mut entries: Vec<TranscriptEntry>,
     envelope: &EchoEnvelope,
 ) -> (Vec<TranscriptEntry>, u64) {
@@ -906,7 +927,7 @@ fn final_entries(
     let kept = kept.into_iter().filter(|entry| {
         !crate::announcements::is_call_announcement(entry.source, entry.start_ms, &entry.text)
     });
-    (coalesce_transcript(kept), suppressed)
+    (kept.collect(), suppressed)
 }
 
 /// Sort order for same-start entries: the remote side first.
@@ -3900,6 +3921,87 @@ mod tests {
         assert!(!transcript.trim().is_empty());
     }
 
+    type PassCalls = Arc<Mutex<Vec<(PathBuf, Vec<TranscriptEntry>)>>>;
+
+    fn a_voice_for_each(entries: &[TranscriptEntry]) -> Vec<Option<usize>> {
+        let voice = |(index, entry): (usize, &TranscriptEntry)| {
+            (entry.source == Source::System).then_some(index)
+        };
+        entries.iter().enumerate().map(voice).collect()
+    }
+
+    /// Starts a recording of both tracks and waits until all its audio is written.
+    /// Its speaker pass hears a new voice in every remote entry and keeps what it was
+    /// asked.
+    fn record_with_speaker_pass(root: &Path) -> (NativeRecorder, RecordingId, PassCalls) {
+        let microphone = vec![0.2_f32; 32_000];
+        let system = speech_audio();
+        let source = |source, audio: &[f32]| -> Option<Box<dyn AudioSource>> {
+            let fixture = FixtureSource::new(source, ASR_SAMPLE_RATE, audio, 1_600);
+            Some(Box::new(fixture))
+        };
+        let calls = PassCalls::default();
+        let asked = Arc::clone(&calls);
+        let recorder = fixture_recorder(
+            root,
+            source(Source::Microphone, &microphone),
+            source(Source::System, &system),
+        )
+        .with_speaker_pass(Arc::new(
+            move |wav: &Path, entries: &[TranscriptEntry], _: i64| {
+                lock(&asked).push((wav.to_path_buf(), entries.to_vec()));
+                Ok(a_voice_for_each(entries))
+            },
+        ));
+        let id = recorder.start(&StartRequest::default()).unwrap();
+        let folder = root.join(id.as_str());
+        wait_until("both fixture tracks to be written", || {
+            wav_samples(&folder.join("microphone.wav")) == microphone.len() as u64
+                && wav_samples(&folder.join("system.wav")) == system.len() as u64
+        });
+        (recorder, id, calls)
+    }
+
+    #[test]
+    fn stop_saves_the_voices_the_speaker_pass_heard() {
+        let root = tempfile::tempdir().unwrap();
+        let (recorder, id, calls) = record_with_speaker_pass(root.path());
+        let report = recorder.stop(&id).unwrap();
+        assert_eq!(recorder.stop(&id).unwrap(), report);
+        let calls = lock(&calls);
+        let [(wav, entries)] = calls.as_slice() else {
+            panic!("the pass must run once: {calls:?}");
+        };
+        let folder = root.path().join(id.as_str());
+        assert_eq!(
+            *wav,
+            std::path::absolute(folder.join("system.wav")).unwrap()
+        );
+        let voices = a_voice_for_each(entries);
+        let expected = crate::folder::number_transcript(entries.clone(), &voices);
+        assert!(expected.speakers.len() > 1, "{entries:?}");
+        let line = |row| serde_json::to_string(row).unwrap() + "\n";
+        assert_eq!(
+            fs::read_to_string(folder.join("transcript.ndjson")).unwrap(),
+            expected.rows.iter().map(line).collect::<String>()
+        );
+        let manifest = read_manifest(&folder);
+        assert_eq!(manifest.status, MeetingStatus::Complete);
+        let table = serde_json::json!(expected.speakers);
+        assert_eq!(manifest.extra["speakers"], table);
+    }
+
+    #[test]
+    fn dropping_the_recorder_while_recording_never_runs_the_speaker_pass() {
+        let root = tempfile::tempdir().unwrap();
+        let (recorder, id, calls) = record_with_speaker_pass(root.path());
+        drop(recorder);
+        assert!(lock(&calls).is_empty());
+        let manifest = read_manifest(&root.path().join(id.as_str()));
+        assert_eq!(manifest.status, MeetingStatus::Interrupted);
+        assert!(!manifest.extra.contains_key("speakers"));
+    }
+
     #[test]
     fn partial_audio_failure_finishes_interrupted_with_audio() {
         let root = tempfile::tempdir().unwrap();
@@ -5034,6 +5136,7 @@ mod tests {
             levels: Arc::new(LevelShared::default()),
             base: base_for_finish,
             coalesced: Vec::new(),
+            labels: Labels::Ordinary,
             capture_error: None,
             transcription_error: None,
             has_audio: true,

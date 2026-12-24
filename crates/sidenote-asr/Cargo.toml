@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 sidenote-recorder = { path = "../sidenote-recorder" }
+sidenote-speakers = { path = "../sidenote-speakers" }
 transcribe-cpp = "=0.6.0"
 
 [target.'cfg(all(target_os = "windows", target_arch = "x86_64"))'.dependencies]

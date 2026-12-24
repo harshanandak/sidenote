@@ -53,7 +53,7 @@ RUST_KEPT_FILES = frozenset({
     "tools/pipeline-tests.py",
     "tools/pipeline-install-dryrun.py",
 })
-ASR_PREFIXES = ("crates/sidenote-asr/", "crates/sidenote-recorder/", ".cargo/")
+ASR_PREFIXES = ("crates/sidenote-asr/", "crates/sidenote-recorder/", "crates/sidenote-speakers/", ".cargo/")
 TOOLS_ONLY_WORKFLOW_FILES = {".github/workflows/render.yml"}
 TOOLS_ONLY_WORKFLOW_DIRS = (".github/actions/pinned-ffmpeg/",)
 
@@ -87,7 +87,7 @@ def classify(paths, event_name, event):
     run_rust = force_full or run_all or bool(rust | kept)
     full_rust = run_rust and (force_full or any(p in CORE_ASSETS or not p.startswith(UI_DIRS) for p in paths - docs))
     asr = force_full or run_all or any(p.startswith(ASR_PREFIXES) for p in paths)
-    run_tools = run_all or bool(tools)
+    run_tools = run_all or bool(tools) or "rust-toolchain.toml" in paths
     if force_full:
         windows_entries = WINDOWS_FULL_ENTRIES
     elif full_rust:
@@ -217,8 +217,11 @@ def self_test():
         root_manifest = classify({path}, "pull_request", main_pr)
         check_full(root_manifest)
         assert not root_manifest["asr"], root_manifest
+    toolchain = classify({"rust-toolchain.toml"}, "pull_request", main_pr)
+    check_full(toolchain)
+    assert toolchain["tools"] and not (toolchain["relay"] or toolchain["asr"]), toolchain
     for path in ("crates/sidenote-asr/src/main.rs", "crates/sidenote-recorder/src/main.rs",
-                 ".cargo/config.toml"):
+                 "crates/sidenote-speakers/src/diarize.rs", ".cargo/config.toml"):
         result = classify({path}, "pull_request", main_pr)
         check_full(result)
         assert result["asr"], result
