@@ -3647,6 +3647,13 @@ fn keep_audio_row(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         .child(control)
 }
 
+fn plain_row_shell() -> El {
+    crate::ui::cards::row_shell()
+        .flex_wrap()
+        .px(16.0)
+        .py(crate::ui::kit::tokens::row_height(2.0 * 11.0) / 2.0)
+}
+
 fn setting_row(
     s: &State,
     k: &Kit,
@@ -3842,10 +3849,7 @@ fn setting_row(
             settings::row_control(s, control),
         )
     } else {
-        (
-            crate::ui::cards::row_shell().flex_wrap().px(16.0).py(11.0),
-            control,
-        )
+        (plain_row_shell(), control)
     };
     shell
         .key(format!("hs-{}", st.key))
@@ -4887,5 +4891,36 @@ pub(super) mod notes_stop_tests {
                 ..
             }) if code == "native-not-recording"
         ));
+    }
+}
+
+#[cfg(test)]
+mod row_height_tests {
+    use super::plain_row_shell;
+    use crate::ui::kit::tokens::set_shape_prefs;
+    use rune::{Cx, Env, Runtime, col, el};
+    use sidenote::core::{DEFAULT_CORNERS, RowHeight};
+
+    #[test]
+    fn a_plain_settings_row_grows_at_roomy_and_keeps_its_default_height() {
+        for (choice, padding) in [
+            (RowHeight::Compact, 9.0),
+            (RowHeight::Normal, 11.0),
+            (RowHeight::Roomy, 14.0),
+        ] {
+            set_shape_prefs(DEFAULT_CORNERS, choice);
+            let view = |_: &(), _: &mut Cx<()>| {
+                col().child(
+                    plain_row_shell()
+                        .key("plain-row")
+                        .child(el().size(20.0, 36.0).grow(1.0)),
+                )
+            };
+            let mut rt = Runtime::new((), view, (320.0, 100.0), Env::default());
+            rt.frame(0.0);
+            let row = rt.presented("plain-row").expect("row").0;
+            assert_eq!(row[3], 36.0 + 2.0 * padding, "{choice:?}");
+        }
+        set_shape_prefs(DEFAULT_CORNERS, RowHeight::Normal);
     }
 }

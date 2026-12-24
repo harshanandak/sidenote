@@ -94,7 +94,7 @@ def pe_imports(data):
     return machine, imports, delay_imports
 
 
-def check_binaries(binaries, runtimes):
+def check_binaries(binaries, runtimes, extra_windows_dlls=frozenset()):
     parsed = {}
     shipped = set()
     errors = []
@@ -117,7 +117,7 @@ def check_binaries(binaries, runtimes):
             shipped.add((parent, name, machine))
 
     for (parent, _), (path, machine, imports, delay_imports) in parsed.items():
-        allowed = WINDOWS_DLLS
+        allowed = WINDOWS_DLLS | extra_windows_dlls
         if machine == 0x8664 and "vcredist143-x64" in runtimes:
             allowed |= VC143_X64_DLLS
         for dll in sorted(imports):

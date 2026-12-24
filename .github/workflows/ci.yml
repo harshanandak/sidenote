@@ -437,6 +437,7 @@ jobs:
       - run: python3 -I tools/test_ci_test_inventory.py
       - run: python3 -I tools/test_frame_contracts.py
       - run: python3 -I tools/test_pack_release_asr.py
+      - run: python3 -I tools/qa_build.py --self-test
       - run: python3 -I tools/test_pre_push_hook.py
 
   windows:
@@ -741,6 +742,28 @@ jobs:
           path: artifacts/kit
           if-no-files-found: warn
           retention-days: 7
+      # Pull requests run this too, so a packing fault shows before merge. Only main uploads.
+      - name: Pack and check the QA build
+        id: qa-build
+        if: success() && steps.ui-kit-build.outcome == 'success'
+        shell: bash
+        env:
+          DLL_DIR: ${{ steps.msys2.outputs.msys2-location }}/mingw64/bin
+        run: |
+          python -I tools/qa_build.py pack --folder "$RUNNER_TEMP/qa-build" \
+            --exe "target/$CARGO_BUILD_TARGET/debug/sidenote.exe" --dll-dir "$DLL_DIR" \
+            --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID"
+      - name: Upload the QA build (not a release)
+        if: >-
+          success() && steps.qa-build.outcome == 'success' &&
+          github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: qa-build-not-a-release-${{ github.sha }}
+          path: ${{ runner.temp }}/qa-build
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 3
       - name: Verify Windows shard inventory
         if: &windows-has-inventory >-
           !cancelled() && steps.cargo-cache.outcome == 'success' && (
@@ -854,6 +877,16 @@ jobs:
           $delay = ($sections | Select-Object -Skip 1) -join "`n"
           if ($static -match 'vulkan-1\.dll') { throw "sidenote-asr.exe imports vulkan-1.dll at load time instead of delay-loading it" }
           if ($delay -notmatch 'vulkan-1\.dll') { throw "sidenote-asr.exe does not delay-load vulkan-1.dll" }
+      - name: Test sidenote-asr for MSVC
+        working-directory: source/crates/sidenote-asr
+        shell: pwsh
+        run: |
+          cargo test --release --locked --target x86_64-pc-windows-msvc | Tee-Object -Variable output
+          if ($LASTEXITCODE -ne 0) { throw "sidenote-asr tests failed with exit code $LASTEXITCODE" }
+          $source = Get-ChildItem src -Recurse -Filter *.rs | Get-Content
+          $expected = @($source -match '^\s*#\[test\]').Count - @($source -match '^\s*#\[ignore\b').Count
+          $passed = ($output | Select-String '^test result: ok\. (\d+) passed' | ForEach-Object { [int]$_.Matches[0].Groups[1].Value } | Measure-Object -Sum).Sum
+          if ($expected -lt 1 -or $passed -lt $expected) { throw "sidenote-asr ran $passed tests; its source has $expected" }
       - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         if: >-
           success() && github.event_name == 'push' &&
