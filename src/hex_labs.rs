@@ -143,7 +143,7 @@ pub const REGISTRY: &[Lab] = &[
     },
     Lab {
         id: "unload-idle",
-        name: "Unload model when idle",
+        name: "Free memory when idle",
         class: Class::Changes,
         effect: "The first pass after a quiet period waits while Hex reloads the model.",
         action: "Measure and tolerate cold starts.",
@@ -234,7 +234,7 @@ pub const REGISTRY: &[Lab] = &[
     },
     Lab {
         id: "sided-modifier-chords",
-        name: "Sided modifier chords",
+        name: "Left and right keys",
         class: Class::None,
         effect: "Record which side each modifier of a shortcut is on, such as Right ⌘ + Right ⌥",
         action: "No change to Sidenote meeting processing is needed.",
@@ -248,14 +248,14 @@ pub const REGISTRY: &[Lab] = &[
     },
     Lab {
         id: "double-tap-modifiers",
-        name: "Double-tap on a lone modifier",
+        name: "Double-tap Option, Command, or Globe",
         class: Class::None,
         effect: "Let Double-tap shortcut mode work when the shortcut has no key, such as Option, Globe, or ⌃⌥",
         action: "No change to Sidenote meeting processing is needed.",
     },
     Lab {
         id: "benchmark-details",
-        name: "Benchmark details",
+        name: "Model test details",
         class: Class::None,
         effect: "Show each model's raw error rate, benchmark, and source in the Local transcription picker.",
         action: "No action pending deeper verification.",
@@ -339,7 +339,7 @@ pub const REGISTRY: &[Lab] = &[
     },
     Lab {
         id: "section-key",
-        name: "Section key alone",
+        name: "§ key alone",
         class: Class::None,
         effect: "Use the § key, left of 1 on ISO keyboards, as a shortcut without a modifier. Hex takes § from every app while it's bound",
         action: "No change to Sidenote meeting processing is needed.",
@@ -423,7 +423,7 @@ pub const REGISTRY: &[Lab] = &[
     },
     Lab {
         id: "gnome-meeting-capsules",
-        name: "Floating meeting capsules on GNOME",
+        name: "Call recording controls on GNOME",
         class: Class::None,
         effect: "Show the recording offer and recording indicator floating over your call, through XWayland. Works only while XWayland is already running",
         action: "No change to Sidenote meeting processing is needed.",
@@ -458,7 +458,7 @@ pub const REGISTRY: &[Lab] = &[
     },
     Lab {
         id: "annotate-replay",
-        name: "Annotate 15 s replay",
+        name: "Annotate last 15 seconds",
         class: Class::Opportunity,
         effect: "Sidenote can make notes from a saved replay of your last 15 seconds on screen.",
         action: "Use only the captures and frames the user selects for notes.",
@@ -561,6 +561,321 @@ pub const REGISTRY: &[Lab] = &[
         effect: "Sidenote can turn Hex screen recordings and drawings into notes.",
         action: "Use only the captures and frames the user selects for notes.",
     },
+    Lab {
+        id: "faster-live-text",
+        name: "Faster live text",
+        class: Class::Changes,
+        effect: "Hex may show live words sooner from less audio, so live text can differ.",
+        action: "Read final transcripts for the settled text.",
+    },
+    Lab {
+        id: "model-switch-shortcut",
+        name: "Model switch shortcut",
+        class: Class::Changes,
+        effect: "A shortcut may switch Hex's model and language and interrupt Sidenote's language pass.",
+        action: "Preserve the router guard.",
+    },
+    Lab {
+        id: "keep-microphone-open",
+        name: "Keep mic open after dictating",
+        class: Class::None,
+        effect: "Keep the microphone open for a while after each dictation so the next one starts at once.",
+        action: "No change to Sidenote meeting processing is needed.",
+    },
+    Lab {
+        id: "tech-words",
+        name: "Tech terms",
+        class: Class::None,
+        effect: "Dictation output transform; API Global processing is opt-in.",
+        action: "Keep raw API output by default.",
+    },
+    Lab {
+        id: "italian-cleanup",
+        name: "Clean up Italian",
+        class: Class::None,
+        effect: "Dictation output transform; API Global processing is opt-in.",
+        action: "Keep raw API output by default.",
+    },
+    Lab {
+        id: "history-stats-strip",
+        name: "Stats on History",
+        class: Class::None,
+        effect: "Show dictation totals in a strip at the top of Hex's History.",
+        action: "No change to Sidenote meeting processing is needed.",
+    },
+    Lab {
+        id: "k-quant-models",
+        name: "Smaller model files",
+        class: Class::Changes,
+        effect: "Hex can use speech model files in smaller formats it has not checked, so accuracy may vary.",
+        action: "Verify the model in use before relying on its transcripts.",
+    },
+    Lab {
+        id: "screen-recording",
+        name: "Screen recording",
+        class: Class::None,
+        effect: "Record the screen to a movie file, separately from Annotate captures.",
+        action: "No change to Sidenote meeting processing is needed.",
+    },
+    Lab {
+        id: "voice-prompt",
+        name: "Rewrite by voice",
+        class: Class::None,
+        effect: "Dictation output transform; API Global processing is opt-in.",
+        action: "Keep raw API output by default.",
+    },
+    Lab {
+        id: "copy-capture-zip",
+        name: "Copy a capture as one file",
+        class: Class::Changes,
+        effect: "Hex adds a zip copy inside an Annotate capture's folder, which counts toward the capture size Sidenote checks.",
+        action: "Read the original capture files rather than the zip.",
+    },
+    Lab {
+        id: "yolo-mode",
+        name: "YOLO mode",
+        class: Class::None,
+        effect: "Press Return after a dictation is pasted, so the message sends itself.",
+        action: "No change to Sidenote meeting processing is needed.",
+    },
+    Lab {
+        id: "copy-dictation-audio",
+        name: "Copy dictation audio",
+        class: Class::None,
+        effect: "Copy a kept dictation's audio as a file from History or the tray.",
+        action: "No change to Sidenote meeting processing is needed.",
+    },
+    Lab {
+        id: "stop-phrase",
+        name: "Stop phrase",
+        class: Class::None,
+        effect: "Say a phrase to finish a hands-free dictation.",
+        action: "No change to Sidenote meeting processing is needed.",
+    },
+    Lab {
+        id: "hold-through-keys",
+        name: "Hold through other keys",
+        class: Class::None,
+        effect: "Keep a dictation going when another key is pressed while a modifier-only shortcut is held.",
+        action: "No change to Sidenote meeting processing is needed.",
+    },
+    Lab {
+        id: "modes-editor",
+        name: "Modes editor",
+        class: Class::None,
+        effect: "Edit each dictation mode's apps, corrections, and rewrite in a Modes pane.",
+        action: "Keep raw API output by default.",
+    },
+    Lab {
+        id: "skip-short-rewrites",
+        name: "Paste short dictations fast",
+        class: Class::None,
+        effect: "Dictation output transform; API Global processing is opt-in.",
+        action: "Keep raw API output by default.",
+    },
+    Lab {
+        id: "drop-transcribe",
+        name: "Transcribe dropped audio",
+        class: Class::None,
+        effect: "Drop an audio file on the Hex window to save its transcript as a text file next to it.",
+        action: "No change to Sidenote meeting processing is needed.",
+    },
+    Lab {
+        id: "vocabulary-files",
+        name: "Vocabulary files",
+        class: Class::None,
+        effect: "Import vocabulary terms from a CSV file, or save the list as one.",
+        action: "No change to Sidenote meeting processing is needed.",
+    },
+    Lab {
+        id: "annotate-agent-tools",
+        name: "Agent tools for captures",
+        class: Class::Changes,
+        effect: "Hex adds commands that let Sidenote and coding agents read a capture as structured data.",
+        action: "Check that this is on before using the commands.",
+    },
+    Lab {
+        id: "annotate-agent-install",
+        name: "Install agent skill from Annotate",
+        class: Class::None,
+        effect: "Add buttons that install Hex's Annotate skill for coding agents.",
+        action: "No change to Sidenote meeting processing is needed.",
+    },
+    Lab {
+        id: "annotate-last-session",
+        name: "Suggest the last session",
+        class: Class::None,
+        effect: "Suggest the last OpenCode session you picked for the same site, folder, or app.",
+        action: "No change to Sidenote meeting processing is needed.",
+    },
+    Lab {
+        id: "annotate-repeat-send",
+        name: "Repeat the last send",
+        class: Class::None,
+        effect: "Send the next capture of the same site, folder, or app to the OpenCode session you just picked.",
+        action: "No change to Sidenote meeting processing is needed.",
+    },
+    Lab {
+        id: "signature",
+        name: "Signature",
+        class: Class::None,
+        effect: "Add a line to the end of each dictation; API output is left alone.",
+        action: "No change to Sidenote meeting processing is needed.",
+    },
+    Lab {
+        id: "dictation-style",
+        name: "Dictation style",
+        class: Class::None,
+        effect: "Format each dictation in a chosen style; meetings and API output are left alone.",
+        action: "No change to Sidenote meeting processing is needed.",
+    },
+    Lab {
+        id: "stop-any-call-recording",
+        name: "Stop every call recording when the call ends",
+        class: Class::Changes,
+        effect: "Hex may stop any call recording 30 seconds after the call app leaves the microphone.",
+        action: "No change to Sidenote meeting processing is needed.",
+    },
+    Lab {
+        id: "clipboard-phrase",
+        name: "Clipboard phrase",
+        class: Class::None,
+        effect: "Say a phrase to insert the clipboard's text in a dictation; API output is left alone.",
+        action: "No change to Sidenote meeting processing is needed.",
+    },
+    Lab {
+        id: "meeting-audio-source",
+        name: "Choose meeting audio",
+        class: Class::Changes,
+        effect: "Meetings recorded in Hex may contain only one app's or one output device's sound.",
+        action: "Expect silence on the system track when the chosen source is not playing.",
+    },
+    Lab {
+        id: "meeting-api-status",
+        name: "Meeting status in the API",
+        class: Class::Changes,
+        effect: "Hex reports a recording meeting's audio levels and how far its final transcript has got.",
+        action: "Treat missing levels and progress as unknown while this is off.",
+    },
+    Lab {
+        id: "meeting-shortcut",
+        name: "Meeting shortcut",
+        class: Class::Changes,
+        effect: "A keyboard shortcut can start or stop a meeting recording in Hex.",
+        action: "Accept recordings that Sidenote did not start.",
+    },
+    Lab {
+        id: "classic-indicator",
+        name: "Classic indicator",
+        class: Class::None,
+        effect: "Show Hex's slim red recording bar instead of the dot indicator.",
+        action: "No change to Sidenote meeting processing is needed.",
+    },
+    Lab {
+        id: "rise-and-fall-sounds",
+        name: "Rise and fall sounds",
+        class: Class::None,
+        effect: "Add a rising start sound and a falling stop sound to Hex's sound choices.",
+        action: "No change to Sidenote meeting processing is needed.",
+    },
+    Lab {
+        id: "meet-app-speaker-names",
+        name: "Google Meet speaker names",
+        class: Class::Changes,
+        effect: "Meetings recorded in Hex can name remote speakers from the installed Google Meet app.",
+        action: "Treat them as upstream speaker names.",
+    },
+    Lab {
+        id: "meeting-lifecycle-events",
+        name: "Meeting events for other apps",
+        class: Class::Changes,
+        effect: "Hex tells Sidenote when a meeting recording starts, stops, or fails.",
+        action: "Keep catch-up and reconnect handling.",
+    },
+    Lab {
+        id: "meeting-tags",
+        name: "Meeting tags",
+        class: Class::Changes,
+        effect: "Hex can save your own tags in a meeting's details and exported Markdown.",
+        action: "Ignore unfamiliar tags without rejecting the meeting.",
+    },
+    Lab {
+        id: "vocabulary-spellings",
+        name: "Misheard as for every model",
+        class: Class::Changes,
+        effect: "Hex may replace misheard spellings with your saved terms in transcripts from more models.",
+        action: "Verify requested models and preserve source text.",
+    },
+    Lab {
+        id: "sound-alike-vocabulary",
+        name: "Sound-alike vocabulary",
+        class: Class::Changes,
+        effect: "Hex may respell names and split words in transcripts to match your saved terms.",
+        action: "Verify requested models and preserve source text.",
+    },
+    Lab {
+        id: "cancel-any-mode",
+        name: "Cancel in any mode",
+        class: Class::None,
+        effect: "Let the Cancel shortcut discard a dictation in every trigger mode.",
+        action: "No change to Sidenote meeting processing is needed.",
+    },
+    Lab {
+        id: "meeting-retranscribe",
+        name: "Transcribe meetings again",
+        class: Class::Changes,
+        effect: "Hex can replace a finished meeting's transcript and clear its summary and chapters.",
+        action: "Reload the transcript when the meeting changes.",
+    },
+    Lab {
+        id: "history-actions",
+        name: "History actions",
+        class: Class::None,
+        effect: "Compare a dictation with its original transcript, or copy it rewritten by a mode.",
+        action: "No change to Sidenote meeting processing is needed.",
+    },
+    Lab {
+        id: "speaker-diarization",
+        name: "Speaker diarization",
+        class: Class::Changes,
+        effect: "Meetings recorded in Hex can label remote speakers as Speaker 1, Speaker 2, and so on.",
+        action: "Treat the labels as separate voices rather than known people.",
+    },
+    Lab {
+        id: "only-my-languages",
+        name: "Only my languages",
+        class: Class::None,
+        effect: "Limit dictations on Auto to the languages you choose; meetings are left alone.",
+        action: "No change to Sidenote meeting processing is needed.",
+    },
+    Lab {
+        id: "new-settings-window",
+        name: "New settings window",
+        class: Class::None,
+        effect: "Show Hex's settings in flat groups with plainer names.",
+        action: "No change to Sidenote meeting processing is needed.",
+    },
+    Lab {
+        id: "meeting-exclude-dictation",
+        name: "Leave dictation out of meetings",
+        class: Class::Changes,
+        effect: "Meetings recorded in Hex leave out your microphone while you dictate.",
+        action: "Expect silent gaps on the microphone track.",
+    },
+    Lab {
+        id: "windows-proxy-sign-in",
+        name: "Sign in to proxies with Windows",
+        class: Class::Changes,
+        effect: "Hex can sign in to a network proxy with your Windows account, so model downloads can get through.",
+        action: "No change to Sidenote model requests is needed.",
+    },
+    Lab {
+        id: "local-ocr",
+        name: "Read text from screen",
+        class: Class::None,
+        effect: "Read text from the focused window to help with dictation; API requests and Annotate are left alone.",
+        action: "No change to Sidenote meeting processing is needed.",
+    },
 ];
 pub fn find(id: &str) -> Option<&'static Lab> {
     REGISTRY.iter().find(|lab| lab.id == id)
@@ -586,6 +901,7 @@ pub fn setting_id(key: &str) -> Option<String> {
         "labs.section_key_alone" => "section-key".into(),
         "experimental.hex_microphone" => "voice-filter".into(),
         "pause_browser_media" => "pause-browser".into(),
+        "labs.signature_same_line" | "labs.new_settings_window_agents_done" => return None,
         _ => key.strip_prefix("labs.")?.replace('_', "-"),
     };
     valid_id(&id).then_some(id)
@@ -816,6 +1132,26 @@ mod tests {
             && !lab.effect.is_empty()
             && !lab.action.is_empty()));
         assert!(REGISTRY.iter().all(|lab| lab.class != Class::Breaks));
+    }
+    #[test]
+    fn companion_switches_are_not_reported_as_labs() {
+        let settings: Vec<Setting> = [
+            "labs.signature",
+            "labs.signature_same_line",
+            "labs.new_settings_window",
+            "labs.new_settings_window_agents_done",
+        ]
+        .into_iter()
+        .map(|key| {
+            serde_json::from_value(serde_json::json!({
+                "key": key, "kind": "bool", "value": true, "writable": true, "available": true
+            }))
+            .unwrap()
+        })
+        .collect();
+        let snapshot = Snapshot::settings(&settings);
+        let ids: Vec<_> = snapshot.states.keys().map(String::as_str).collect();
+        assert_eq!(ids, ["new-settings-window", "signature"]);
     }
     #[test]
     fn missing_or_invalid_status_never_means_off() {
