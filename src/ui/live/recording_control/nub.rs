@@ -29,6 +29,8 @@ mod act;
 mod bar;
 #[path = "nub/menu.rs"]
 mod menu;
+#[path = "nub/notice.rs"]
+mod notice;
 #[path = "nub/tray.rs"]
 pub(in crate::ui) mod tray;
 
@@ -361,7 +363,7 @@ impl Nub {
 
     fn fail(&mut self, act: Act, reason: Option<String>) {
         self.said = Some(Said {
-            text: act.failed(&self.face),
+            text: act.failed(self.face.marking().is_some()),
             reason,
             good: false,
             lasts: FAILED_FOR,
@@ -571,9 +573,12 @@ fn press(nub: &mut Nub, act: Act) {
     }
 }
 
-/// Runs `act` in the app and gives the nub its answer. A hidden nub keeps no message for later.
+/// Runs `act` in the app and gives the nub its answer. A hidden nub keeps no message for later;
+/// the app's notice says it instead.
 fn send(s: &mut State, act: Act, meeting: &str) {
     let answer = act.perform(s, meeting);
+    let shown = SEEN.with_borrow(Option::is_some);
+    notice::hear(s, act, meeting, &answer, shown);
     if let Some(nub) = made() {
         nub.update(move |nub, _| {
             if nub.shown {
@@ -619,13 +624,15 @@ fn make(face: Face) -> Option<OverlayHandle<Nub>> {
 }
 
 /// Brings the nub in line with the app. Runs on every app poll and stops early when nothing changed.
-pub(in crate::ui) fn sync(s: &State, in_front: bool) {
+/// Returns whether the app has something new to draw.
+pub(in crate::ui) fn sync(s: &mut State, in_front: bool) -> bool {
     let next = face(s, in_front);
+    let told = notice::follow(s, next.is_some());
     if SEEN.with_borrow(|last| *last == next) {
-        return;
+        return told;
     }
     let Some(nub) = made().or_else(|| make(next.clone()?)) else {
-        return;
+        return told;
     };
     let last = SEEN.replace(next.clone());
     if let Some(face) = &next {
@@ -638,6 +645,7 @@ pub(in crate::ui) fn sync(s: &State, in_front: bool) {
         (true, false) => nub.hide(),
         _ => {}
     }
+    told
 }
 
 /// Keeps the nub on a screen when one is added, removed, resized or rescaled.

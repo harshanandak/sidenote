@@ -1,6 +1,7 @@
 //! The tray menu, without a real tray icon.
 use super::super::tray::{items, picked};
 use super::*;
+use crate::ui::annotations::Msg;
 use rune::TrayItem;
 
 /// Each row's action and whether it can be picked.
@@ -76,4 +77,65 @@ fn tray_choices_act_on_the_meeting_they_were_made_for() {
     rt.update(|s, tx| picked(s, "ask:nub-meeting", tx));
     assert!(rt.state.on_live());
     assert!(rt.state.question.focused);
+}
+
+const NOT_SAVED: &str = "The highlight could not be saved.";
+
+fn pick(s: &mut State, id: &str) {
+    picked(s, id, &mut Tx::default());
+}
+
+#[test]
+fn tray_highlight_that_failed_with_the_nub_hidden_shows_in_the_apps_notice() {
+    let mut s = recording(false);
+    s.config.meeting_icon_enabled = false;
+    s.hex.error = Some("Another problem.");
+    pick(&mut s, "highlight:nub-meeting");
+    assert_eq!(s.notice.as_deref(), Some(NOT_SAVED));
+
+    s.notice = None;
+    pick(&mut s, "highlight:earlier-meeting");
+    assert!(!sync(&mut s, true));
+    assert_eq!(s.notice, None, "nothing was tried, and nothing repeats");
+}
+
+#[test]
+fn tray_failure_the_shown_nub_says_is_not_in_the_notice_too() {
+    let mut s = recording(false);
+    SEEN.set(face(&s, false));
+    pick(&mut s, "highlight:nub-meeting");
+    assert_eq!(s.notice, None);
+}
+
+#[test]
+fn tray_failure_the_app_already_shows_is_not_repeated() {
+    for (paused, id) in [(false, "pause:nub-meeting"), (true, "resume:nub-meeting")] {
+        let mut s = recording_with(paused, true);
+        pick(&mut s, id);
+        assert!(hex::error_bar(&s, theme::palette(false)).is_some(), "{id}");
+        assert_eq!(s.notice, None, "{id}");
+    }
+}
+
+#[test]
+fn tray_marking_refused_later_shows_once_in_the_apps_notice() {
+    for (open, in_front) in [(false, true), (true, true), (false, false)] {
+        let mut s = recording(false);
+        s.config.features.annotations = true;
+        s.hex.status = Some(Ok(crate::ui::ask_switch_tests::hex_engine_recording()));
+        s.annotation_recording_available(true);
+        s.annotations.open = open;
+        pick(&mut s, "mark:nub-meeting");
+        assert!(!sync(&mut s, in_front));
+        assert_eq!(s.notice, None, "no answer yet");
+        pick(&mut s, "highlight:earlier-meeting");
+
+        s.apply_annotations(Msg::Recording(Err("Hex did not answer.".into())));
+        assert_eq!(sync(&mut s, in_front), !open);
+        let notice = (!open).then_some("Hex did not answer.");
+        assert_eq!(s.notice.as_deref(), notice, "Annotations open: {open}");
+        s.notice = None;
+        assert!(!sync(&mut s, in_front));
+        assert_eq!(s.notice, None, "said once");
+    }
 }

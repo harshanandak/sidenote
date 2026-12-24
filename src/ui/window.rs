@@ -685,7 +685,7 @@ pub(super) mod meeting_icon {
     }
 
     pub(in crate::ui) fn poll(s: &mut State) -> bool {
-        crate::ui::live::nub::sync(s, super::in_front());
+        let told = crate::ui::live::nub::sync(s, super::in_front());
         if super::NATIVE.load(std::sync::atomic::Ordering::Relaxed) {
             crate::ui::live::nub::tray::sync(s);
         }
@@ -696,7 +696,7 @@ pub(super) mod meeting_icon {
             return true;
         }
         if pending.is_some_and(|at| at.elapsed().as_secs() < 10) {
-            return false;
+            return told;
         }
         OPEN_LIVE.set(None);
         let finished = ["idle", "stopped", "complete", "finished"];
@@ -706,6 +706,6 @@ pub(super) mod meeting_icon {
         {
             restore(saved);
         }
-        false
+        told
     }
 }

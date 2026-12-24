@@ -39,13 +39,13 @@ fn trouble(s: &State, meeting: &str) -> Option<String> {
 }
 
 impl Act {
-    pub(super) fn failed(self, face: &Face) -> &'static str {
+    pub(super) fn failed(self, marking: bool) -> &'static str {
         match self {
             Self::Pause => "Couldn\u{2019}t pause",
             Self::Resume => "Couldn\u{2019}t resume",
             Self::Stop => "Couldn\u{2019}t stop",
             Self::Mark => "Couldn\u{2019}t mark the screen",
-            Self::StopMark if face.marking().is_some() => "Couldn\u{2019}t stop marking",
+            Self::StopMark if marking => "Couldn\u{2019}t stop marking",
             Self::StopMark => "Couldn\u{2019}t save the pictures",
             Self::Highlight => "Couldn\u{2019}t save the highlight",
         }
