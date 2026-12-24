@@ -4,7 +4,13 @@
 use super::{
     State,
     call_detection::{NubPrompt, PromptState},
+    icons,
+    kit::tokens::Space,
+    roles,
+    theme::Palette,
+    widgets::{self, ButtonDisabled, ButtonRole},
 };
+use rune::{El, Tx, row};
 use sidenote_recorder::detection::{EndId, OfferId};
 use std::time::Instant;
 
@@ -152,4 +158,62 @@ pub(super) fn seen(s: &mut State, id: OfferId) {
     if let Some(wake) = &s.waker {
         wake();
     }
+}
+
+/// Starts an offer's time once the window has drawn it while in front. Returns whether there is
+/// something to draw.
+pub(super) fn follow(s: &State, in_front: bool, tx: &mut Tx) -> bool {
+    let Some(id) = unseen(s).filter(|_| in_front && !s.call_question.on_nub) else {
+        return false;
+    };
+    tx.after_presented(move |s: &mut State, outcome, _| {
+        if outcome.is_presented() {
+            seen(s, id);
+        }
+    });
+    true
+}
+
+/// The question as a bar above the open page, unless the nub asks it.
+pub(super) fn bar(s: &State, p: Palette) -> Option<El> {
+    let prompt = s
+        .call_detection
+        .prompt
+        .filter(|_| !s.call_question.on_nub)?;
+    let ask = question(prompt);
+    let pending = ask.pending();
+    let ink = if ask.failed() { p.warn } else { p.ink };
+    let words = roles::CONTROL
+        .wrap(ask.words, ink)
+        .key("call-question")
+        .role("status")
+        .shrink();
+    let button = |choice: Choice| {
+        let role = if choice.main {
+            ButtonRole::Primary
+        } else {
+            ButtonRole::Secondary
+        };
+        let button = match choice.text {
+            Some(words) => widgets::button(words, choice.key, role, p).label(choice.label),
+            None => {
+                widgets::icon_button(&icons::X, &choice.label, choice.key, ButtonRole::Ghost, p)
+            }
+        };
+        button
+            .preserve_focus_on_press(true)
+            .on_press(move |s: &mut State| choice.answer.give(s))
+            .button_disabled(pending)
+    };
+    Some(
+        row()
+            .key("call-question-bar")
+            .w_full()
+            .px(Space::X26)
+            .py(Space::X6)
+            .gap(Space::X8)
+            .items_center()
+            .child(words)
+            .children(ask.choices.into_iter().map(button)),
+    )
 }

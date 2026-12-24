@@ -2,7 +2,7 @@
 use super::*;
 use crate::ui::{
     call_detection::PromptState,
-    call_question::{Answer, question},
+    call_question::{Answer, bar, follow, question, seen, unseen},
     hex::Installation,
     isolated_process,
 };
@@ -195,6 +195,10 @@ fn only<S: 'static>(rt: &Runtime<S>, key: &str) -> ElementInfo {
     element(rt, key)
 }
 
+fn window(s: &State, _: &mut Cx<State>) -> El {
+    bar(s, theme::palette(true)).unwrap_or_else(row)
+}
+
 #[test]
 fn nub_draws_both_questions_in_every_state_theme_scale_and_place() {
     for (prompt, state) in prompts()
@@ -338,6 +342,114 @@ fn nub_shows_an_offer_without_a_meeting_and_drops_a_withdrawn_one() {
     assert_eq!(rt.state.ticked, ticked, "a question alone never ticks");
     s.call_detection.prompt = None;
     assert_eq!(face(&s, false), None, "withdrawn");
+}
+
+#[test]
+fn call_question_is_in_the_window_only_while_the_nub_does_not_ask() {
+    for prompt in prompts() {
+        let mut s = quiet();
+        s.call_detection.prompt = Some(prompt);
+        assert!(!sync(&mut s, true), "the window asked already");
+        assert!(!s.call_question.on_nub);
+        s.config.meeting_icon_enabled = false;
+        assert!(!sync(&mut s, false), "the floating pill is turned off");
+        assert!(!s.call_question.on_nub);
+        let mut rt = drawn(s, window, Env::new(true, 1.0));
+        assert_eq!(only(&rt, WORDS).role, "status");
+        rt.update(|s, _| s.call_question.on_nub = true);
+        rt.frame(0.1);
+        assert_eq!(count(&rt, WORDS), 0, "never both");
+        rt.update(|s, _| assert!(sync(s, true), "it moved to the window"));
+        rt.frame(0.2);
+        assert_eq!(count(&rt, WORDS), 1);
+        rt.update(|s, _| s.call_detection.prompt = None);
+        rt.frame(0.3);
+        assert_eq!(count(&rt, "call-question-bar"), 0, "withdrawn");
+    }
+}
+
+#[test]
+fn window_draws_every_question_on_any_page() {
+    for prompt in prompts() {
+        for (state, dark, scale) in [
+            (PromptState::Open, false, 1.0),
+            (PromptState::Pending, true, 1.5),
+            (PromptState::Failed, false, 1.5),
+            (PromptState::Open, true, 1.0),
+        ] {
+            for hex_open in [false, true] {
+                let mut s = quiet();
+                s.call_detection.prompt = Some(in_state(prompt, state));
+                if hex_open {
+                    s.open_hex();
+                }
+                let env = Env::new(dark, scale);
+                let mut rt = Runtime::new(s, crate::ui::view, (1280.0, 900.0), env);
+                rt.frame(0.0);
+                let ask = question(in_state(prompt, state));
+                assert_eq!(only(&rt, WORDS).text, Some(ask.words));
+                for choice in ask.choices {
+                    let button = only(&rt, choice.key);
+                    assert_eq!(button.label, Some(choice.label));
+                    assert_eq!(button.disabled, state == PromptState::Pending);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn window_answers_without_taking_focus() {
+    let mut s = quiet();
+    let call = Call::new(&mut s);
+    call.offer(&mut s);
+    let mut rt = drawn(s, window, Env::new(true, 1.0));
+    rt.click("call-close");
+    rt.frame(0.1);
+    assert_eq!(rt.state.call_detection.prompt, None);
+    assert!(rt.elements().iter().all(|element| !element.focused));
+    call.wait(20);
+    update(&mut rt.state);
+    assert_eq!(rt.state.call_detection.prompt, None, "never asked again");
+    assert!(rt.state.live.is_none() && rt.state.hex_start_sequence().is_none());
+
+    call.sounds.in_call.store(false, Ordering::SeqCst);
+    call.wait(80);
+    call.sounds.in_call.store(true, Ordering::SeqCst);
+    call.offer(&mut rt.state);
+}
+
+#[test]
+fn call_offer_time_starts_once_and_only_when_it_is_visible() {
+    let mut s = quiet();
+    let call = Call::new(&mut s);
+    let id = call.offer(&mut s);
+    let mut rt = drawn(s, window, Env::new(true, 1.0));
+    rt.update(|s, tx| {
+        assert!(!follow(s, false, tx), "the window is behind");
+        s.call_question.on_nub = true;
+        assert!(!follow(s, true, tx), "the nub asks");
+        s.call_question.on_nub = false;
+        assert!(follow(s, true, tx));
+    });
+    let s = &mut rt.state;
+    let later = Instant::now() + Duration::from_secs(3600);
+    let (_, left) = s.update_call_detection(true, || None, later);
+    assert_eq!(left, None, "drawn, but not on screen yet");
+    assert_eq!(unseen(s), Some(id));
+
+    seen(s, id);
+    let at = Instant::now();
+    assert_eq!(unseen(s), None);
+    s.call_question.on_nub = true;
+    seen(s, id);
+    let (_, left) = s.update_call_detection(true, || None, at + Duration::from_secs(20));
+    assert!(left.is_some_and(|left| left <= Duration::from_secs(10)));
+    s.update_call_detection(true, || None, at + Duration::from_secs(31));
+    assert_eq!(s.call_detection.prompt, None);
+    Answer::Record(id).give(s);
+    assert_eq!(s.call_detection.prompt, None, "an old button does nothing");
+    assert!(s.live.is_none() && s.hex_start_sequence().is_none());
 }
 
 fn accept(s: &mut State, id: OfferId) {

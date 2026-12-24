@@ -3573,6 +3573,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     if window::meeting_icon::poll(s) {
         changed = true;
     }
+    changed |= call_question::follow(s, window::in_front(), tx);
     s.annotation_capture_tick(tx);
     changed |= s.discard_no_speech(tx);
     changed |= s.warn_silent_microphone(tx);
@@ -4321,7 +4322,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .children(over.is_some().then(|| header_space(s)))
         .children((!on_hex).then(|| page_actions(s, p)).flatten())
         .children(updates::listener_wait_notice(s, p))
-        .children(updates::recorder_gap_notice(s, p));
+        .children(updates::recorder_gap_notice(s, p))
+        .children(call_question::bar(s, p));
     if let Some(bar) = hex::error_bar(s, p) {
         main = main.child(bar);
     }
