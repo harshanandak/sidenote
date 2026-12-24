@@ -458,6 +458,7 @@ impl State {
         }
         if self.meeting_tab == Tab::Steps && tab != Tab::Steps {
             self.cancel_annotation_note();
+            self.clear_embedded_step_state();
         }
         if self.meeting_tab == Tab::Transcript
             && tab != Tab::Transcript
