@@ -3930,6 +3930,7 @@ pub fn scene(s: &mut State, name: &str) {
         "settings-privacy" => (Page::Privacy, 0),
         "settings-diagnostics" => (Page::Diagnostics, 0),
         "settings-appearance" => (Page::Appearance, 0),
+        "look-shape" => (Page::Appearance, 2),
         "settings-sync" => (Page::Sync, 0),
         "settings-updates" => (Page::Updates, 0),
         "settings-search" => (Page::Hex, 0),

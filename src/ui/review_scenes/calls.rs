@@ -90,19 +90,19 @@ pub(in crate::ui) fn call_over(state: PromptState) -> NubPrompt {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::ui::{isolated_process, poll, spec, theme, view};
     use rune::{ElementInfo, Env, Runtime, text::TextSystem};
     use std::path::Path;
 
-    fn seed(state: &Path) {
+    pub(in crate::ui::review_scenes) fn seed(state: &Path) {
         let fixture = include_str!("../../../tools/ui-fixtures/hex.json");
         std::fs::write(state.join("hex-fixture.json"), fixture).unwrap();
     }
 
     /// The named scene after a poll, as the picture tool draws it.
-    fn drawn(name: &str, dark: bool) -> Vec<ElementInfo> {
+    pub(in crate::ui::review_scenes) fn drawn(name: &str, dark: bool) -> Vec<ElementInfo> {
         let mut scenes = spec().scenes.iter();
         let found = scenes.find(|(known, _)| *known == name);
         let (_, scene) = found.unwrap_or_else(|| panic!("{name} is not registered"));

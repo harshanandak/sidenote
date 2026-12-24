@@ -3,5 +3,10 @@
   ["nub-questions", "nub-questions", 1000],
   ["call-question-offer", "call-question-offer", 900],
   ["call-question-ended", "call-question-ended", 900],
-  ["recording-new-switches", "recording-new-switches", 1200]
+  ["recording-new-switches", "recording-new-switches", 1200],
+  ["look-shape", "look-shape", 1400],
+  ["corners-small", "corners-small", 900],
+  ["corners-large", "corners-large", 900],
+  ["rows-compact", "rows-compact", 900],
+  ["rows-roomy", "rows-roomy", 900]
 ]

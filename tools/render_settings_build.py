@@ -514,7 +514,8 @@ def self_test_render_catalogs():
  case=TestCase()
  settings={item['key']:item for item in LEGACY_SEARCH_MAPPING}
  case.assertEqual(len(settings),49)
- new_screens=('nub-states','nub-questions','call-question-offer','call-question-ended','recording-new-switches')
+ new_screens=('nub-states','nub-questions','call-question-offer','call-question-ended','recording-new-switches',
+              'look-shape','corners-small','corners-large','rows-compact','rows-roomy')
  case.assertEqual([page[:2] for page in PAGES if page[0] in new_screens],[(name,name) for name in new_screens])
  for channel,missing in [('stable',11),('dev',10)]:
   case.assertEqual(sum(unavailable_setting(item,channel) for item in settings.values()),missing)
