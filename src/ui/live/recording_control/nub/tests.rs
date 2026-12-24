@@ -24,9 +24,27 @@ struct Recorder {
     refuses: bool,
     /// The recording a Start makes, and when it began.
     starts: Option<(String, u64)>,
+    create_part: Option<std::sync::OnceLock<(String, u64)>>,
 }
 
 impl Recorder {
+    fn create_recording() -> (String, u64) {
+        let at = chrono::Utc::now().timestamp_millis();
+        let part = format!("{at}-7");
+        let folder = core::meetings_dir().join(&part);
+        std::fs::create_dir_all(&folder).unwrap();
+        let manifest =
+            serde_json::json!({"status": "complete", "created_at_ms": at, "duration_ms": 60_000});
+        std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
+        (part, at as u64)
+    }
+
+    fn started_part(&self) -> Option<&(String, u64)> {
+        self.starts
+            .as_ref()
+            .or_else(|| self.create_part.as_ref()?.get())
+    }
+
     fn set(&self, flag: &AtomicBool, on: bool) -> Result<(), RecorderError> {
         if self.refuses {
             return Err(RecorderError::NotRecording);
@@ -46,7 +64,10 @@ impl RecorderBackend for Recorder {
     }
 
     fn start(&self, _: &StartRequest) -> Result<RecordingId, RecorderError> {
-        let (id, _) = self.starts.as_ref().ok_or(RecorderError::Busy)?;
+        if let Some(part) = &self.create_part {
+            part.get_or_init(Self::create_recording);
+        }
+        let (id, _) = self.started_part().ok_or(RecorderError::Busy)?;
         self.set(&self.stopped, false)?;
         Ok(RecordingId::new(id.clone()).unwrap())
     }
@@ -76,7 +97,7 @@ impl RecorderBackend for Recorder {
         if self.stopped.load(Ordering::SeqCst) {
             return Ok(RecorderStatus::Idle);
         }
-        let made = self.starts.as_ref();
+        let made = self.started_part();
         let (id, started_at_ms) = made.map_or((PART, STARTED_MS), |(id, at)| (id, *at));
         Ok(RecorderStatus::Recording {
             id: RecordingId::new(id).unwrap(),
