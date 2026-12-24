@@ -347,9 +347,7 @@ impl State {
     }
 }
 
-/// The user's answers. Nothing draws the prompt yet, so only tests call these;
-/// the change that draws it removes this `cfg`.
-#[cfg(test)]
+/// The user's answers.
 impl State {
     /// The offer is on screen, so its time starts now.
     pub(super) fn call_offer_shown(&mut self, id: OfferId, now: Instant) {

@@ -1,13 +1,15 @@
 //! The meeting nub: a small floating pill with the wave and the time, shown while SideNote
-//! records and its window is not in front. It draws and places what the capsule already knows;
-//! no recording decision is made here. Windows only for now.
+//! records and its window is not in front, and while there is a question about a call. It draws
+//! and places what the capsule already knows; no recording decision is made here. Windows only
+//! for now.
 use super::{
     RecordingStatus, State, control_status, elapsed_text,
     meeting_state::{self, MeetingState},
 };
 use crate::ui::{
     annotations::MarkScreen,
-    hex,
+    call_detection::NubPrompt,
+    call_question, hex,
     kit::tokens::{Size, Space},
     window,
 };
@@ -170,9 +172,33 @@ struct Face {
     /// Hex's screen recording; `None` when Hex cannot make one.
     mark: Option<MarkScreen>,
     mark_error: Option<String>,
+    /// The question about a call. It comes before everything else the nub shows.
+    question: Option<NubPrompt>,
+    /// No meeting runs, so the nub shows the question alone.
+    alone: bool,
 }
 
 impl Face {
+    /// The nub without a meeting.
+    fn alone(s: &State) -> Self {
+        Self {
+            meeting: None,
+            status: RecordingStatus::Paused,
+            time: String::new(),
+            movement: s.movement_mode,
+            in_captures: s.config.meeting_icon_in_captures,
+            silent: false,
+            busy: false,
+            stopping: false,
+            off: None,
+            error: None,
+            mark: None,
+            mark_error: None,
+            question: None,
+            alone: true,
+        }
+    }
+
     /// The time of the screen recording under way.
     fn marking(&self) -> Option<&str> {
         match &self.mark {
@@ -203,7 +229,9 @@ fn face(s: &State, in_front: bool) -> Option<Face> {
     if in_front || !s.config.meeting_icon_enabled {
         return None;
     }
-    running(s)
+    let question = s.call_detection.prompt;
+    let face = running(s).or_else(|| question.is_some().then(|| Face::alone(s)))?;
+    Some(Face { question, ..face })
 }
 
 /// The meeting SideNote records or holds paused now.
@@ -234,6 +262,8 @@ fn running(s: &State) -> Option<Face> {
         error: s.hex.error,
         mark: s.mark_screen(),
         mark_error: s.mark_screen_refusal().map(str::to_owned),
+        question: None,
+        alone: false,
     })
 }
 
@@ -292,6 +322,8 @@ struct Nub {
     menu: bool,
     asked: Option<Asked>,
     said: Option<Said>,
+    /// The answer to the question, on its way through the app.
+    answered: Option<call_question::Answer>,
 }
 
 impl Nub {
@@ -307,9 +339,11 @@ impl Nub {
             menu: false,
             asked: None,
             said: None,
+            answered: None,
         }
     }
 
+    /// Takes what to show. The bar never opens under a pointer that has just answered a question.
     fn turn(&mut self, face: Option<Face>) {
         self.shown = face.is_some();
         let Some(face) = face else {
@@ -323,21 +357,25 @@ impl Nub {
             self.said = None;
             self.menu = false;
         }
+        if self.face.question.is_some() && face.question.is_none() {
+            self.inside = false;
+            self.menu = false;
+        }
         self.face = face;
         self.check_asked();
     }
 
     fn open(&self) -> bool {
-        self.inside && !self.face.stopping
+        self.inside && !self.face.stopping && self.face.question.is_none()
     }
 
     fn menu_open(&self) -> bool {
         self.menu && self.open() && self.grab.is_none()
     }
 
-    /// The bar's full height is in use: it is open, or it times a screen recording.
+    /// The bar's full height is in use: it is open, asks a question or times a screen recording.
     fn tall(&self) -> bool {
-        self.open() || self.face.marking().is_some()
+        self.open() || self.face.question.is_some() || self.face.marking().is_some()
     }
 
     fn waiting(&self) -> bool {
@@ -393,9 +431,14 @@ impl Nub {
         }
     }
 
-    /// Drops a message whose time is up; otherwise says how long it has left.
+    /// Drops a message whose time is up; otherwise says how long it has left. A question hides
+    /// the message, so its time starts over after that.
     fn expire(&mut self, clock: f64) -> Option<f64> {
         let said = self.said.as_mut()?;
+        if self.face.question.is_some() {
+            said.until = None;
+            return None;
+        }
         let left = *said.until.get_or_insert(clock + said.lasts) - clock;
         if left <= 0.0 {
             self.said = None;
@@ -475,7 +518,8 @@ fn drag(nub: &mut Nub, d: &mut Drag, _: &mut Tx) {
         }
         rune::Phase::Up if d.cancelled() => nub.rest(&rune::displays()),
         rune::Phase::Up => {
-            if nub.release(&rune::displays(), d.screen_point()) && !nub.open() {
+            let click = nub.release(&rune::displays(), d.screen_point());
+            if click && !nub.open() && nub.face.question.is_none() {
                 open_note();
             }
         }
@@ -573,6 +617,19 @@ fn press(nub: &mut Nub, act: Act) {
     }
 }
 
+/// Sends an answer to the app, for the question its button was drawn for.
+fn answer(nub: &mut Nub, answer: call_question::Answer) {
+    nub.answered = Some(answer);
+    if let Some(app) = window::handle() {
+        app.update(move |s: &mut State, _: &mut Tx| {
+            answer.give(s);
+            if let Some(nub) = made() {
+                nub.update(|nub, _| nub.answered = None);
+            }
+        });
+    }
+}
+
 /// Runs `act` in the app and gives the nub its answer. A hidden nub keeps no message for later;
 /// the app's notice says it instead.
 fn send(s: &mut State, act: Act, meeting: &str) {
@@ -626,6 +683,13 @@ fn make(face: Face) -> Option<OverlayHandle<Nub>> {
 /// Brings the nub in line with the app. Runs on every app poll and stops early when nothing changed.
 /// Returns whether the app has something new to draw.
 pub(in crate::ui) fn sync(s: &mut State, in_front: bool) -> bool {
+    let told = follow(s, in_front);
+    let on_nub = SEEN.with_borrow(|face| face.as_ref().is_some_and(|face| face.question.is_some()));
+    let moved = std::mem::replace(&mut s.call_question.on_nub, on_nub) != on_nub;
+    told || moved
+}
+
+fn follow(s: &mut State, in_front: bool) -> bool {
     let next = face(s, in_front);
     let told = notice::follow(s, next.is_some());
     if SEEN.with_borrow(|last| *last == next) {
@@ -644,6 +708,13 @@ pub(in crate::ui) fn sync(s: &mut State, in_front: bool) -> bool {
         (false, true) => nub.show(),
         (true, false) => nub.hide(),
         _ => {}
+    }
+    if let Some(id) = call_question::unseen(s).filter(|_| shown) {
+        nub.after_presented(move |_, outcome, _| {
+            if let Some(app) = window::handle().filter(|_| outcome.is_presented()) {
+                app.update(move |s: &mut State, _: &mut Tx| call_question::seen(s, id));
+            }
+        });
     }
     told
 }

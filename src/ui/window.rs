@@ -61,7 +61,7 @@ pub(super) fn handle() -> Option<&'static rune::AppHandle<State>> {
 /// Whether a SideNote window is the one in use. Without a desktop window there is nothing to float
 /// over, so that counts as in front.
 #[cfg(windows)]
-fn in_front() -> bool {
+pub(super) fn in_front() -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging as wm;
     if !NATIVE.load(std::sync::atomic::Ordering::Relaxed) {
         return true;
@@ -152,6 +152,10 @@ fn rune_close(state: &mut State, tx: &mut rune::Tx) {
 #[cfg(not(windows))]
 fn native_window(win: &rune::WindowHandle, _: &rune::AppHandle<State>) {
     win.center();
+}
+#[cfg(not(windows))]
+pub(super) fn in_front() -> bool {
+    super::hex::window_shown()
 }
 #[cfg(not(windows))]
 pub(super) fn shown() -> bool {

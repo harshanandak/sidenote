@@ -268,6 +268,22 @@ mod tests {
         }
     }
 
+    fn wait_for_note_links(s: &mut State) {
+        loop {
+            let ev = s
+                .events_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("expected note links event");
+            let done = matches!(ev, Event::Annotations(Msg::NoteLinks(_)));
+            if let Event::Annotations(msg) = ev {
+                s.apply_annotations(msg);
+            }
+            if done {
+                break;
+            }
+        }
+    }
+
     fn ready_state() -> (tempfile::TempDir, State) {
         let dir = tempfile::tempdir().unwrap();
         let mut s = State::new_in(
@@ -300,7 +316,7 @@ mod tests {
         s.selected = Some("100-1".to_owned());
         let before = now_ms() - 10_000;
         s.start_annotation();
-        drain_events(&mut s);
+        wait_for_note_links(&mut s);
 
         let store = NotePicturesStore::new(dir.path().to_path_buf());
         let pressed = store.load().unwrap().waiting().unwrap().pressed_at_ms;
@@ -315,7 +331,7 @@ mod tests {
         assert!(store.load().unwrap().waiting().is_some());
 
         s.apply_annotations(scanned(vec![capture("new-1", pressed + 5)], Vec::new()));
-        drain_events(&mut s);
+        wait_for_note_pictures(&mut s);
         assert_eq!(
             store.note_of("new-1").unwrap().as_deref(),
             Some("meeting:100-1")
@@ -327,7 +343,7 @@ mod tests {
         let (dir, mut s) = ready_state();
         s.selected = Some(PERSONAL_ID.to_owned());
         s.start_annotation();
-        drain_events(&mut s);
+        wait_for_note_links(&mut s);
 
         let store = NotePicturesStore::new(dir.path().to_path_buf());
         let waiting = store.load().unwrap().waiting().cloned().unwrap();
@@ -337,7 +353,7 @@ mod tests {
             vec![capture("p-1", waiting.pressed_at_ms + 1)],
             Vec::new(),
         ));
-        drain_events(&mut s);
+        wait_for_note_pictures(&mut s);
         assert_eq!(store.note_of("p-1").unwrap().as_deref(), Some(PERSONAL_ID));
     }
 
@@ -356,7 +372,7 @@ mod tests {
             s.annotations.open = setup == 1;
             s.live_open = setup == 2;
             s.start_annotation();
-            drain_events(&mut s);
+            wait_for_note_links(&mut s);
             assert_eq!(store.load().unwrap().waiting(), None, "case {setup}");
         }
     }
@@ -374,13 +390,13 @@ mod tests {
             },
         ));
         s.start_annotation();
-        drain_events(&mut s);
+        wait_for_note_links(&mut s);
         let pressed = store.load().unwrap().waiting().unwrap().pressed_at_ms;
 
         s.live = None;
         s.live_open = false;
         s.apply_annotations(scanned(vec![capture("shot-1", pressed + 5)], Vec::new()));
-        drain_events(&mut s);
+        wait_for_note_pictures(&mut s);
         assert_eq!(
             store.note_of("shot-1").unwrap().as_deref(),
             Some("meeting:200-1")
@@ -419,11 +435,11 @@ mod tests {
 
         s.selected = Some("meeting-next".to_owned());
         s.start_annotation();
-        drain_events(&mut s);
+        wait_for_note_links(&mut s);
         assert!(!s.annotations.note_links.wait_blocked);
         let pressed = store.load().unwrap().waiting().unwrap().pressed_at_ms;
         s.apply_annotations(scanned(vec![capture("cap-2", pressed + 10)], Vec::new()));
-        drain_events(&mut s);
+        wait_for_note_pictures(&mut s);
         assert_eq!(
             store.note_of("cap-2").unwrap().as_deref(),
             Some("meeting:meeting-next")
@@ -455,7 +471,7 @@ mod tests {
             vec![capture("one", 10_100), capture("two", 10_200)],
             Vec::new(),
         ));
-        drain_events(&mut s);
+        wait_for_note_links(&mut s);
         assert_eq!(store.note_of("one").unwrap(), None);
         assert_eq!(store.note_of("two").unwrap(), None);
         assert_eq!(store.load().unwrap().waiting(), None);
@@ -540,7 +556,7 @@ mod tests {
         s.annotations.open = false;
 
         s.start_annotation();
-        drain_events(&mut s);
+        wait_for_note_links(&mut s);
         let store = NotePicturesStore::new(dir.path().to_path_buf());
         let pressed = store.load().unwrap().waiting().unwrap().pressed_at_ms;
 
@@ -574,7 +590,7 @@ mod tests {
             },
         ));
         s.start_annotation();
-        drain_events(&mut s);
+        wait_for_note_links(&mut s);
         let pressed = store.load().unwrap().waiting().unwrap().pressed_at_ms;
         s.apply_event(Event::Refreshed(refresh_result(
             &s,
@@ -591,7 +607,7 @@ mod tests {
         s.live_open = false;
         s.selected = Some(PERSONAL_ID.to_owned());
         s.start_annotation();
-        drain_events(&mut s);
+        wait_for_note_links(&mut s);
         let pressed = store.load().unwrap().waiting().unwrap().pressed_at_ms;
         s.apply_event(Event::Refreshed(refresh_result(
             &s,
@@ -877,7 +893,7 @@ mod tests {
 
         s.selected = Some("100-1".to_owned());
         s.start_annotation();
-        drain_events(&mut s);
+        wait_for_note_links(&mut s);
 
         assert_eq!(fs::read(&path).unwrap().as_slice(), damaged);
         assert_eq!(s.annotations.status, STORE_ERROR_STATUS);
