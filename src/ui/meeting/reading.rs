@@ -203,8 +203,10 @@ fn meeting_facts(m: &Meeting, p: Palette) -> Option<El> {
 
 fn view_switch(s: &State, k: &Kit, m: &Meeting, p: Palette) -> El {
     let current = main_tab(s, m);
+    let has_steps = !s.meeting_pictures(&m.id).is_empty();
     let tabs: Vec<(usize, Tab, &str, &str)> = [
         (0, Tab::Summary, MEETING_TAB_LABELS[0], READING_TAB_KEYS[0]),
+        (3, Tab::Steps, MEETING_TAB_LABELS[3], READING_TAB_KEYS[3]),
         (1, Tab::Notes, MEETING_TAB_LABELS[1], READING_TAB_KEYS[1]),
         (
             2,
@@ -214,7 +216,11 @@ fn view_switch(s: &State, k: &Kit, m: &Meeting, p: Palette) -> El {
         ),
     ]
     .into_iter()
-    .filter(|(_, tab, _, _)| *tab != Tab::Notes || !m.notes.is_empty())
+    .filter(|(_, tab, _, _)| match tab {
+        Tab::Steps => has_steps,
+        Tab::Notes => !m.notes.is_empty(),
+        _ => true,
+    })
     .collect();
     let count = tabs.len();
     note_frame::tab_group(p)
@@ -265,7 +271,7 @@ fn view_switch(s: &State, k: &Kit, m: &Meeting, p: Palette) -> El {
 const ENGLISH_ONLY: &str = "English-only transcript. Hindi or Telugu parts may be missing.";
 
 fn english_only(s: &State, m: &Meeting) -> bool {
-    s.meeting_tab == Tab::Summary
+    main_tab(s, m) == Tab::Summary
         && m.has_summary()
         && m.summary_language == Some(core::notes::Language::EnglishOnly)
 }
@@ -277,7 +283,7 @@ pub(super) fn status_chip(
     p: Palette,
     layer: &mut Vec<El>,
 ) -> Option<El> {
-    if s.meeting_tab != Tab::Summary {
+    if main_tab(s, m) != Tab::Summary {
         return None;
     }
     let english = english_only(s, m);
@@ -578,7 +584,7 @@ fn decisions_first(points: &[Point]) -> Vec<(usize, &Point)> {
 
 fn empty_summary_generate_offered(s: &State, m: &Meeting) -> bool {
     if s.selected.as_deref() != Some(m.id.as_str())
-        || s.meeting_tab != Tab::Summary
+        || main_tab(s, m) != Tab::Summary
         || s.meeting_ui.tabs
         || m.device.is_some()
         || m.lines.is_empty()
@@ -1557,6 +1563,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let side = frame.side;
     let phone = frame.phone;
     let transcript = s.meeting_tab == Tab::Transcript;
+    let steps_open = main_tab(s, m) == Tab::Steps;
     let yield_thread = transcript
         && transcript_yields_thread(
             s,
@@ -1572,6 +1579,29 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         };
     let (doc, marks, chip) = if transcript {
         (None, None, None)
+    } else if steps_open {
+        let pictures = s.meeting_pictures(&m.id);
+        let width = (page_w(s) - 2.0 * side).clamp(1.0, READING_COLUMN);
+        let selected = crate::ui::annotations::selected_capture_for(s, &pictures);
+        let picker = crate::ui::annotations::capture_picker(s, &pictures, p);
+        let switch = selected.map(|c| {
+            crate::ui::annotations::view_switch_for(
+                s,
+                &crate::ui::annotations::capture_key_of(c),
+                p,
+            )
+        });
+        let mut doc = col()
+            .key("meeting-steps-view")
+            .w_full()
+            .gap(Space::X14)
+            .children(picker)
+            .children(switch.map(|el| row().w_full().justify_end().child(el)))
+            .children(selected.map(|c| crate::ui::annotations::steps_view(s, c, width, p, true)));
+        if !wide {
+            doc = doc.child(rail(s, m, p).mt(roles::SECTION_TOP));
+        }
+        (Some(doc), None, None)
     } else {
         let mut visit = s.meeting_ui.sections.borrow_mut();
         visit.sync(
@@ -2664,6 +2694,13 @@ mod tests {
         element(&rt, "meeting-empty-summary");
         let generate = element(&rt, "meeting-empty-summary-generate");
         assert_eq!(generate.label.as_deref(), Some("Generate notes"));
+        rt.update(|s, _| s.meeting_tab = Tab::Steps);
+        rt.settle_all();
+        rt.frame(0.0);
+        element(&rt, "meeting-empty-summary-generate");
+        rt.update(|s, _| s.meeting_tab = Tab::Summary);
+        rt.settle_all();
+        rt.frame(0.0);
         assert!(
             !rt.elements()
                 .iter()
@@ -4267,9 +4304,17 @@ mod tests {
         for size in HEADER_VIEWPORTS {
             let mut rt = reading_page_at(Some(&id), size, None);
             assert_isolated_catalog(&rt, &[&id]);
+            let tab_keys = &READING_TAB_KEYS[..3];
+            assert!(
+                rt.elements()
+                    .iter()
+                    .all(|el| el.key.as_deref() != Some(READING_TAB_KEYS[3])),
+                "meeting without pictures must not show meeting-steps at {size:?}"
+            );
             for (key, label) in
-                READING_TAB_KEYS
-                    .into_iter()
+                tab_keys
+                    .iter()
+                    .copied()
                     .zip(["Summary", "Your notes", "Transcript"])
             {
                 assert_eq!(element(&rt, key).label.as_deref(), Some(label));
@@ -4283,7 +4328,7 @@ mod tests {
             let tabs = element(&rt, "meeting-view").rect;
             assert!(tabs[1] >= title[1] + title[3], "tab row at {size:?}");
             let column = element(&rt, "sec-context").rect;
-            for tab in READING_TAB_KEYS {
+            for tab in tab_keys.iter().copied() {
                 press_visible(&mut rt, tab);
                 let view = element(&rt, "meeting-view").rect;
                 let moved = format!("{tab} moves the tab row at {size:?}");
