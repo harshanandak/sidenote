@@ -84,6 +84,12 @@ impl ReadingUi {
         }
     }
 
+    /// Reads the highlights again when the saved transcript is next drawn.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(in crate::ui) fn highlights_changed(&self) {
+        self.transcript_window.replace(None);
+    }
+
     pub(in crate::ui) fn refresh_summary_template(
         &mut self,
         root: &std::path::Path,

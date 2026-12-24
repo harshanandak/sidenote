@@ -1,5 +1,9 @@
 use super::*;
-use crate::ui::{hex, isolated_process, theme};
+use crate::ui::{
+    hex, isolated_process,
+    live::{Live, Phase},
+    theme,
+};
 use rune::{Cx, Env, Runtime, text::TextSystem};
 use sidenote::core::meeting_parts;
 
@@ -221,15 +225,18 @@ fn transcript_row_trees_preserve_source_order_and_metadata() {
     isolated_process::acknowledge_pass();
 }
 
-/// The transcript's rows and highlight marks, in the order they are drawn.
-fn rows_and_marks() -> Vec<String> {
-    let state = workshop();
+fn drawn(state: State) -> Runtime<State> {
     let size = (390.0, 820.0);
     state.app_w.set(size.0);
     let fonts = TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable"));
     let mut rt = Runtime::with_text(state, full, size, Env::default(), fonts);
     rt.settle_all();
     rt.frame(0.0);
+    rt
+}
+
+/// The transcript's rows and highlight marks, in the order they are drawn.
+fn rows_and_marks(rt: &Runtime<State>) -> Vec<String> {
     let shown = |key: &str| {
         ["line-", "meeting-gap-", "transcript-highlight"]
             .iter()
@@ -268,13 +275,13 @@ fn a_highlighted_paragraph_shows_the_mark_and_a_gap_never_does() {
         core::highlights::add(&core::state_dir(), ID, highlight).unwrap();
     };
     assert_eq!(
-        rows_and_marks(),
+        rows_and_marks(&drawn(workshop())),
         ["line-0", "line-2", "meeting-gap-3", "line-3"],
         "no highlights file"
     );
     highlight("1800000007174-1", 500);
     assert_eq!(
-        rows_and_marks(),
+        rows_and_marks(&drawn(workshop())),
         [
             "line-0",
             "line-2",
@@ -286,7 +293,7 @@ fn a_highlighted_paragraph_shows_the_mark_and_a_gap_never_does() {
     );
     highlight(ID, 5_000);
     assert_eq!(
-        rows_and_marks(),
+        rows_and_marks(&drawn(workshop())),
         [
             "line-0",
             "line-2",
@@ -296,6 +303,32 @@ fn a_highlighted_paragraph_shows_the_mark_and_a_gap_never_does() {
             "transcript-highlight"
         ],
         "and one in the first part"
+    );
+    isolated_process::acknowledge_pass();
+}
+
+#[test]
+fn a_highlight_shows_on_a_transcript_that_is_already_drawn() {
+    if isolated_process::run(
+        "SIDENOTE_TRANSCRIPT_NEW_HIGHLIGHT_TEST",
+        std::thread::current().name().unwrap(),
+        |_| {},
+    ) {
+        return;
+    }
+    crate::test_paths::isolate();
+    let mut state = workshop();
+    let mut live = Live::scene(Phase::Paused, None);
+    live.session = meeting_parts::read(&core::state_dir(), ID).unwrap();
+    state.live = Some(live);
+    let mut rt = drawn(state);
+    let rows = ["line-0", "line-2", "meeting-gap-3", "line-3"];
+    assert_eq!(rows_and_marks(&rt), rows);
+    rt.update(|s, _| s.highlight_now().unwrap());
+    rt.frame(0.1);
+    assert_eq!(
+        rows_and_marks(&rt),
+        [rows.as_slice(), &["transcript-highlight"]].concat()
     );
     isolated_process::acknowledge_pass();
 }

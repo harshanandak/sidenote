@@ -63,6 +63,7 @@ impl State {
         };
         highlights::add(&core::state_dir(), &meeting.id, highlight).map_err(|_| NOT_SAVED)?;
         live.highlights.replace(None);
+        self.meeting_ui.highlights_changed();
         Ok(())
     }
 }
