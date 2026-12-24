@@ -132,6 +132,8 @@ fn sample(status: RecordingStatus) -> Face {
         stopping: false,
         off: None,
         error: None,
+        mark: Some(MarkScreen::Start),
+        mark_error: None,
     }
 }
 

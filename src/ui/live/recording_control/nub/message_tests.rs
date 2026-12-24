@@ -66,3 +66,113 @@ fn nub_shows_a_refusal_before_a_silent_microphone() {
     let rt = drawn(nub);
     assert_eq!(message(&rt).as_deref(), Some("Couldn\u{2019}t pause"));
 }
+
+fn stops(rt: &Runtime<Nub>) -> Vec<String> {
+    rt.elements()
+        .into_iter()
+        .filter(|element| element.role == "button")
+        .filter_map(|element| element.label)
+        .filter(|label| label.starts_with("Stop"))
+        .collect()
+}
+
+#[test]
+fn nub_shows_only_the_screen_recordings_stop_while_marking() {
+    for status in [RecordingStatus::Recording, RecordingStatus::Paused] {
+        for open in [false, true] {
+            for left in [false, true] {
+                let (mut nub, _dir) = nub(status);
+                nub.inside = open;
+                nub.spot.left = left;
+                nub.face.mark = Some(MarkScreen::Recording("0:42".into()));
+                let mut rt = drawn(nub);
+                assert_eq!(element(&rt, KEY).rect[3], 38.0);
+                assert_eq!(message(&rt).as_deref(), Some("Screen 0:42"));
+                assert_eq!(stops(&rt), ["Stop marking the screen"]);
+                rt.click("meeting-nub-stop-marking");
+                let asked = rt.state.asked.as_ref().map(|asked| asked.act);
+                assert_eq!(asked, Some(Act::StopMark));
+                assert!(rt.elements().iter().all(|element| !element.focused));
+            }
+        }
+    }
+}
+
+#[test]
+fn nub_says_saving_until_the_pictures_are_saved() {
+    let (mut nub, _dir) = nub(RecordingStatus::Recording);
+    nub.face.mark = Some(MarkScreen::Finishing);
+    let mut rt = drawn(nub);
+    assert_eq!(message(&rt).as_deref(), Some("Saving\u{2026}"));
+    assert!(stops(&rt).is_empty());
+    rt.update(|nub, _| nub.inside = true);
+    rt.frame(0.1);
+    assert!(element(&rt, "meeting-nub-mark").disabled);
+    assert_eq!(stops(&rt), ["Stop"]);
+    rt.update(|nub, _| {
+        nub.inside = false;
+        nub.turn(Some(sample(RecordingStatus::Recording)));
+    });
+    rt.frame(0.2);
+    assert_eq!(message(&rt), None);
+}
+
+#[test]
+fn nub_silent_microphone_comes_before_marking_and_saving() {
+    for mark in [MarkScreen::Recording("0:42".into()), MarkScreen::Finishing] {
+        let (mut nub, _dir) = nub(RecordingStatus::Recording);
+        nub.face.mark = Some(mark);
+        nub.face.silent = true;
+        assert_eq!(message(&drawn(nub)).as_deref(), Some("Mic is silent"));
+    }
+}
+
+#[test]
+fn nub_starts_and_stops_marking_through_the_app() {
+    let mut s = recording(false);
+    assert_eq!(Act::Mark.perform(&mut s, "nub-meeting"), None, "no Hex");
+    s.config.features.annotations = true;
+    s.hex.status = Some(Ok(crate::ui::ask_switch_tests::hex_engine_recording()));
+    s.annotation_recording_available(true);
+    assert_eq!(Act::Mark.perform(&mut s, "earlier-meeting"), None);
+    assert!(!s.annotation_record_busy());
+    assert_eq!(Act::Mark.perform(&mut s, "nub-meeting"), Some(Ok(())));
+    assert!(s.annotation_record_busy());
+
+    s.annotation_capture_fixture(Some(42_000));
+    let shown = face(&s, false).unwrap();
+    assert_eq!(shown.marking(), Some("0:42"));
+    let stop = Act::StopMark.perform(&mut s, "nub-meeting");
+    assert_eq!(stop, Some(Ok(())));
+    assert_eq!(s.annotation_capture_requests(), [true]);
+}
+
+#[test]
+fn nub_refused_marking_shows_as_failed() {
+    let recording = Some(MarkScreen::Recording("0:42".into()));
+    for (act, mark, words) in [
+        (
+            Act::Mark,
+            Some(MarkScreen::Start),
+            "Couldn\u{2019}t mark the screen",
+        ),
+        (Act::StopMark, recording, "Couldn\u{2019}t stop marking"),
+        (
+            Act::StopMark,
+            Some(MarkScreen::Start),
+            "Couldn\u{2019}t save the pictures",
+        ),
+    ] {
+        let (mut nub, _dir) = nub(RecordingStatus::Recording);
+        press(&mut nub, act);
+        nub.hear(act, Some(Ok(())));
+        let mut refused = sample(RecordingStatus::Recording);
+        refused.mark = mark;
+        refused.mark_error = Some("Hex did not answer.".into());
+        nub.turn(Some(refused));
+        let said = nub.said.as_ref().unwrap();
+        assert_eq!(said.text, words);
+        assert_eq!(said.reason.as_deref(), Some("Hex did not answer."));
+        assert_eq!(message(&drawn(nub)).as_deref(), Some(words));
+    }
+}

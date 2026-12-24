@@ -143,6 +143,7 @@ pub(super) const APPEARANCE: &Icon = &solar::APPEARANCE[REGULAR];
 pub(super) const PRIVACY: &Icon = &solar::PRIVACY[REGULAR];
 pub(super) const SETTINGS_UPDATES: &Icon = &solar::UPDATES[REGULAR];
 pub(super) const DIAGNOSTICS: &Icon = &solar::DIAGNOSTICS[REGULAR];
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(super) const PLAY: &Icon = &solar::PLAY[REGULAR];
 
 fn action_solar_variants(name: &str) -> Option<&'static [Icon; 3]> {

@@ -1,10 +1,13 @@
 //! What the nub's buttons do. Each one calls the function the app's own control calls and then
 //! looks at the meeting again, so a refusal is never shown as if it had worked.
-use super::super::{
-    RecordingStatus, State,
-    meeting_state::{self, MeetingState},
+use super::{
+    super::{
+        RecordingStatus, State,
+        meeting_state::{self, MeetingState},
+    },
+    Face,
 };
-use crate::ui::hex;
+use crate::ui::{annotations::MarkScreen, hex};
 
 /// `None` when the meeting had changed and nothing was done; a refusal carries the app's reason.
 pub(super) type Answer = Option<Result<(), Option<String>>>;
@@ -14,6 +17,8 @@ pub(super) enum Act {
     Pause,
     Resume,
     Stop,
+    Mark,
+    StopMark,
 }
 
 /// The meeting the app records or holds paused now.
@@ -33,27 +38,49 @@ fn trouble(s: &State, meeting: &str) -> Option<String> {
 }
 
 impl Act {
-    pub(super) fn failed(self) -> &'static str {
+    pub(super) fn failed(self, face: &Face) -> &'static str {
         match self {
             Self::Pause => "Couldn\u{2019}t pause",
             Self::Resume => "Couldn\u{2019}t resume",
             Self::Stop => "Couldn\u{2019}t stop",
+            Self::Mark => "Couldn\u{2019}t mark the screen",
+            Self::StopMark if face.marking().is_some() => "Couldn\u{2019}t stop marking",
+            Self::StopMark => "Couldn\u{2019}t save the pictures",
         }
     }
 
-    /// Whether a meeting shown as `status` has not changed the way this act asked.
-    pub(super) fn undone(self, status: RecordingStatus) -> bool {
-        match self {
-            Self::Pause => status != RecordingStatus::Paused,
-            Self::Resume => status == RecordingStatus::Paused,
-            Self::Stop => true,
+    /// How an accepted press ended, or `None` while its answer is still on the way.
+    pub(super) fn outcome(self, face: &Face) -> Option<Result<(), String>> {
+        if matches!(self, Self::Mark | Self::StopMark) {
+            if let Some(reason) = &face.mark_error {
+                return Some(Err(reason.clone()));
+            }
+            let settled = match self {
+                Self::Mark => face.marking().is_some(),
+                _ => matches!(face.mark, None | Some(MarkScreen::Start)),
+            };
+            return settled.then_some(Ok(()));
         }
+        if face.busy || face.stopping {
+            return None;
+        }
+        let paused = face.status == RecordingStatus::Paused;
+        let undone = match self {
+            Self::Pause => !paused,
+            Self::Resume => paused,
+            _ => true,
+        };
+        let reason = face.error.filter(|_| undone);
+        Some(reason.map_or(Ok(()), |reason| Err(reason.into())))
     }
 
     /// Runs this act for `meeting`, the one its button was drawn for.
     pub(super) fn perform(self, s: &mut State, meeting: &str) -> Answer {
         if current(s) != Some(meeting) {
             return None;
+        }
+        if matches!(self, Self::Mark | Self::StopMark) {
+            return self.mark(s);
         }
         let before = meeting_state::derive(s, Some(meeting)).state;
         match self {
@@ -68,14 +95,24 @@ impl Act {
                 s.meeting_resume_for(Some(meeting));
             }
             Self::Stop => s.meeting_generate_for(meeting),
-            Self::Pause | Self::Resume => return None,
+            _ => return None,
         }
         let after = meeting_state::derive(s, Some(meeting));
         let done = s.hex_stop_pending()
             || match self {
                 Self::Pause | Self::Resume => after.busy || after.state != before,
-                Self::Stop => after.state == MeetingState::Generating,
+                _ => after.state == MeetingState::Generating,
             };
         Some(done.then_some(()).ok_or_else(|| trouble(s, meeting)))
+    }
+
+    fn mark(self, s: &mut State) -> Answer {
+        match (self, s.mark_screen()) {
+            (Self::Mark, Some(MarkScreen::Start)) => s.start_annotation(),
+            (Self::StopMark, Some(MarkScreen::Recording(_))) => s.stop_annotation(),
+            _ => return None,
+        }
+        let started = self == Self::StopMark || s.mark_screen() == Some(MarkScreen::Starting);
+        Some(started.then_some(()).ok_or(None))
     }
 }

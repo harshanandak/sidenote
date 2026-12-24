@@ -2,6 +2,7 @@
 use super::super::{Palette, RecordingStatus, pill, roles, wave_graphic};
 use super::{Act, BAR, HEIGHT, KEY, Nub, drag, open_note, press};
 use crate::ui::{
+    annotations::MarkScreen,
     icons,
     kit::tokens::{Radius, Size, Space},
     theme,
@@ -16,6 +17,7 @@ const BUTTON: f32 = Size::CONTROL;
 /// Puts the time where the resting pill has it, so opening moves neither the time nor the wave.
 const LEAD: f32 = HEIGHT + Space::X4 - PAD - BUTTON;
 const SILENT: &str = "Mic is silent";
+const SAVING: &str = "Saving\u{2026}";
 const PANEL: f32 = 278.0;
 const OPEN_AFTER: Duration = Duration::from_millis(150);
 const CLOSE_AFTER: Duration = Duration::from_millis(300);
@@ -42,7 +44,10 @@ fn message(nub: &Nub, p: Palette) -> Option<(&'static str, Color)> {
     if nub.face.stopping {
         return Some(("Stopping\u{2026}", p.soft));
     }
-    nub.face.silent.then_some((SILENT, p.warn))
+    if nub.face.silent {
+        return Some((SILENT, p.warn));
+    }
+    (nub.face.mark == Some(MarkScreen::Finishing)).then_some((SAVING, p.soft))
 }
 
 fn shape(height: f32, radius: f32) -> El {
@@ -118,23 +123,75 @@ fn lead(nub: &Nub, p: Palette) -> El {
     row().items_center().gap(LEAD).child(first).child(time)
 }
 
+/// The wave and the time at rest, held by the taller bar.
+fn held(nub: &Nub, p: Palette, reduced: bool) -> El {
+    row()
+        .items_center()
+        .gap(Space::X4)
+        .child(wave_graphic(p, nub.face.status, reduced))
+        .child(time(nub, p))
+}
+
+fn mark_button(nub: &Nub) -> Option<El> {
+    let mark = nub.face.mark.as_ref()?;
+    let icon = glyph(&icons::ANNOTATIONS, icons::INLINE);
+    let button = button("meeting-nub-mark", "Mark the screen", icon)
+        .on_press(|nub: &mut Nub| press(nub, Act::Mark));
+    let button = match mark {
+        MarkScreen::Finishing => button.description("Saving the pictures."),
+        _ => button,
+    };
+    Some(button.button_disabled(*mark != MarkScreen::Start || nub.waiting()))
+}
+
+/// While the screen is recorded the bar shows that recording's time and its Stop. The meeting's
+/// own Stop is not drawn, so there is never a choice between two.
+fn marking_bar(nub: &Nub, p: Palette, reduced: bool, screen_time: &str) -> El {
+    let (words, ink) = match message(nub, p) {
+        Some((words, ink)) => (words.to_owned(), ink),
+        None => (format!("Screen {screen_time}"), p.warn),
+    };
+    let words = text(words)
+        .key("meeting-nub-message")
+        .font(roles::NAV.medium().style().features("'tnum' 1"))
+        .color(ink);
+    let stop = glyph(&icons::STOP, icons::INLINE);
+    let stop = button("meeting-nub-stop-marking", "Stop marking the screen", stop)
+        .on_press(|nub: &mut Nub| press(nub, Act::StopMark))
+        .button_disabled(nub.waiting());
+    let (first, pad) = if nub.open() {
+        (lead(nub, p), PAD)
+    } else {
+        (held(nub, p, reduced), Space::X0)
+    };
+    whole_bar(nub, pad, vec![first, divider(), words, stop])
+        .label(format!("Marking the screen, {}", nub.face.status.label()))
+}
+
 /// The open bar. On the right side of the screen the buttons sit left of Pause and the time, so
 /// Pause opens under the pointer there too and Stop is always the furthest button.
 fn bar(nub: &Nub, p: Palette) -> El {
     let stop = glyph(&icons::STOP, icons::INLINE);
     let stop = act_button(nub, Act::Stop, "meeting-nub-stop", "Stop", stop);
-    let mut parts = vec![lead(nub, p), divider(), stop];
-    let end = if nub.spot.left {
-        PAD
+    let mut parts = vec![lead(nub, p), divider()];
+    parts.extend(mark_button(nub));
+    parts.push(divider());
+    parts.push(stop);
+    whole_bar(nub, PAD, parts).label("Meeting controls")
+}
+
+/// Lays `parts` out from the wave towards the middle of the screen. `pad` goes before the wave.
+fn whole_bar(nub: &Nub, pad: f32, mut parts: Vec<El>) -> El {
+    let (start, end) = if nub.spot.left {
+        (pad, PAD)
     } else {
         parts.reverse();
-        Space::X12
+        (PAD, Space::X12)
     };
     shape(BAR, BAR / 2.0)
         .role("group")
-        .label("Meeting controls")
         .gap(Space::X6)
-        .pl(PAD)
+        .pl(start)
         .pr(end)
         .children(parts)
 }
@@ -180,7 +237,11 @@ fn panel(nub: &Nub, p: Palette) -> Option<El> {
             format!("{SILENT}. Check that it is connected and not muted."),
             p.warn,
         ),
-        (None, reason) => (reason?.to_owned(), p.soft),
+        (None, reason) => {
+            let saving = nub.face.mark == Some(MarkScreen::Finishing);
+            let saving = saving.then_some("Saving the pictures\u{2026}");
+            (reason.or(saving)?.to_owned(), p.soft)
+        }
     };
     Some(
         col()
@@ -205,7 +266,9 @@ pub(super) fn view(nub: &Nub, cx: &mut Cx<Nub>) -> El {
         cx.reduced_motion(reduced);
     }
     let p = palette();
-    let shown = if nub.open() {
+    let shown = if let Some(screen_time) = nub.face.marking() {
+        marking_bar(nub, p, reduced, screen_time)
+    } else if nub.open() {
         bar(nub, p)
     } else {
         resting(nub, p, reduced)

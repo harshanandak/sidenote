@@ -110,6 +110,8 @@ pub(super) struct CaptureWatch {
     sent_at: Option<Instant>,
     stop_wanted: bool,
     failures: u8,
+    /// The newest start, stop or save failed, and `status` says why.
+    refused: bool,
     gave_up: Option<PathBuf>,
     #[cfg(test)]
     sent: Vec<bool>,
@@ -124,6 +126,7 @@ pub struct CaptureReply {
 impl CaptureWatch {
     fn pressed(&mut self, at_ms: i64) {
         self.generation += 1;
+        self.refused = false;
         self.press = Some(Press {
             at_ms,
             bundle: None,
@@ -132,6 +135,7 @@ impl CaptureWatch {
 
     pub(super) fn started(&mut self, ok: bool) {
         self.awaiting = ok;
+        self.refused = !ok;
         self.failures = 0;
         self.sent_at = None;
         if !ok {
@@ -497,10 +501,18 @@ impl State {
         }
     }
 
+    /// Why the newest start, stop or save failed.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(in crate::ui) fn mark_screen_refusal(&self) -> Option<&str> {
+        let refused = self.annotations.capture.refused;
+        refused.then_some(self.annotations.status.as_str())
+    }
+
     pub(in crate::ui) fn stop_annotation(&mut self) {
         let capture = &mut self.annotations.capture;
         if matches!(capture.phase, CapturePhase::Recording { .. }) {
             capture.stop_wanted = true;
+            capture.refused = false;
             if !capture.in_flight {
                 self.send_capture_request();
             }
@@ -531,12 +543,17 @@ impl State {
         }
     }
 
+    /// The meeting nub shows the capture while a meeting runs, even with the window minimised.
+    fn recording_out_of_sight(&self) -> bool {
+        self.live.is_some() && self.config.meeting_icon_enabled
+    }
+
     fn capture_request_due(&self, now: Instant) -> Option<Duration> {
         let capture = &self.annotations.capture;
         if !capture.active()
             || capture.in_flight
             || rune::tooling::headless_run().is_some()
-            || !hex::window_shown()
+            || !(hex::window_shown() || self.recording_out_of_sight())
         {
             return None;
         }
@@ -608,6 +625,7 @@ impl State {
             }
         };
         if let Some(message) = message {
+            self.annotations.capture.refused = true;
             self.annotations.status = message.into();
             if !self.annotations.open {
                 self.annotation_start_notice = Some(message.into());
@@ -1806,6 +1824,17 @@ mod capture_tests {
         );
         let shown = crate::ui::hex::TEST_WINDOW_SHOWN.replace(Some(false));
         assert_eq!(s.capture_request_due(sent + CAPTURE_POLL), None);
+        s.live = Some(crate::ui::live::Live::scene(
+            crate::ui::live::Phase::Recording,
+            None,
+        ));
+        s.config.meeting_icon_enabled = true;
+        assert_eq!(
+            s.capture_request_due(sent + CAPTURE_POLL),
+            Some(Duration::ZERO),
+            "the nub still shows the time"
+        );
+        s.live = None;
         crate::ui::hex::TEST_WINDOW_SHOWN.set(shown);
 
         s.send_capture_request();
@@ -1879,6 +1908,9 @@ mod capture_tests {
         s.apply_capture_reply(reply, Instant::now());
         assert!(shows(&s, "0:07"));
         assert_eq!(s.notice.as_deref(), Some(STOP_FAILED));
+        assert_eq!(s.mark_screen_refusal(), Some(STOP_FAILED));
+        s.stop_annotation();
+        assert_eq!(s.mark_screen_refusal(), None);
     }
 
     #[test]

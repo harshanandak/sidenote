@@ -6,6 +6,7 @@ use super::{
     meeting_state::{self, MeetingState},
 };
 use crate::ui::{
+    annotations::MarkScreen,
     hex,
     kit::tokens::{Size, Space},
     window,
@@ -159,6 +160,19 @@ struct Face {
     /// Why the recording cannot be paused, resumed or stopped right now.
     off: Option<&'static str>,
     error: Option<&'static str>,
+    /// Hex's screen recording; `None` when Hex cannot make one.
+    mark: Option<MarkScreen>,
+    mark_error: Option<String>,
+}
+
+impl Face {
+    /// The time of the screen recording under way.
+    fn marking(&self) -> Option<&str> {
+        match &self.mark {
+            Some(MarkScreen::Recording(time)) => Some(time),
+            _ => None,
+        }
+    }
 }
 
 /// Why this meeting's buttons are off, in the words the app already uses.
@@ -206,6 +220,8 @@ fn face(s: &State, in_front: bool) -> Option<Face> {
         stopping,
         off: off(s, &view),
         error: s.hex.error,
+        mark: s.mark_screen(),
+        mark_error: s.mark_screen_refusal().map(str::to_owned),
     })
 }
 
@@ -286,30 +302,35 @@ impl Nub {
         self.inside && !self.face.stopping
     }
 
+    /// The bar's full height is in use: it is open, or it times a screen recording.
+    fn tall(&self) -> bool {
+        self.open() || self.face.marking().is_some()
+    }
+
     fn waiting(&self) -> bool {
         self.face.busy || self.asked.as_ref().is_some_and(|asked| !asked.taken)
     }
 
     /// Notices an accepted press that the recorder refused later.
     fn check_asked(&mut self) {
-        if self.face.busy || self.face.stopping {
+        let taken = self.asked.as_ref().filter(|asked| asked.taken);
+        let Some(result) = taken.and_then(|asked| asked.act.outcome(&self.face)) else {
             return;
-        }
-        let Some(asked) = self.asked.take_if(|asked| asked.taken) else {
+        };
+        let Some(asked) = self.asked.take() else {
             return;
         };
         let same = self.face.meeting.as_ref() == Some(&asked.meeting);
-        if same
-            && asked.act.undone(self.face.status)
-            && let Some(reason) = self.face.error
+        if let Err(reason) = result
+            && same
         {
-            self.fail(asked.act, Some(reason.into()));
+            self.fail(asked.act, Some(reason));
         }
     }
 
     fn fail(&mut self, act: Act, reason: Option<String>) {
         self.said = Some(Said {
-            text: act.failed(),
+            text: act.failed(&self.face),
             reason,
             lasts: FAILED_FOR,
             until: None,
@@ -341,7 +362,7 @@ impl Nub {
 
     /// The gap between the overlay's top and the top of the pill or bar drawn in it.
     fn strip(&self) -> f32 {
-        if self.open() {
+        if self.tall() {
             0.0
         } else {
             (BAR - HEIGHT) / 2.0
@@ -423,7 +444,11 @@ fn tick(nub: &mut Nub, clock: f64, tx: &mut Tx) -> bool {
     if let Some(left) = nub.expire(clock) {
         tx.wake_after(Duration::from_secs_f64(left));
     }
-    if nub.shown && nub.face.status != RecordingStatus::Paused {
+    let marking = matches!(
+        nub.face.mark,
+        Some(MarkScreen::Starting | MarkScreen::Recording(_) | MarkScreen::Finishing)
+    );
+    if nub.shown && (marking || nub.face.status != RecordingStatus::Paused) {
         if clock - nub.ticked >= TICK {
             nub.ticked = clock;
             if let Some(app) = window::handle() {
