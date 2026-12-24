@@ -1056,6 +1056,29 @@ fn unified_ask_menu_keyboard_ticks_and_window_bounds() {
 }
 
 #[test]
+fn slash_pick_keeps_text_while_an_answer_is_running() {
+    let mut rt = home((900.0, 600.0));
+    rt.update(|s, _| {
+        let id = s.ask_key();
+        s.asks
+            .insert(id, crate::ui::AskRun::stand_in("Codex", &[], 0));
+    });
+    settle(&mut rt);
+    focus_question(&mut rt);
+    press(&mut rt, Key::Text("/".into()));
+    let before = rt.state.saved.messages.len();
+    press(&mut rt, Key::Enter);
+    assert_eq!(rt.state.question.text, "/");
+    assert_eq!(rt.state.saved.messages.len(), before);
+    assert!(rt.state.question.focused);
+    assert!(element(&rt, "ask-slash-0").item_selected);
+    click(&mut rt, "ask-slash-0");
+    assert_eq!(rt.state.question.text, "/");
+    assert_eq!(rt.state.saved.messages.len(), before);
+    assert!(rt.state.question.focused);
+}
+
+#[test]
 fn slash_filter_selects_the_first_match() {
     let mut rt = home((900.0, 600.0));
     focus_question(&mut rt);

@@ -1517,7 +1517,6 @@ fn mount_slash_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) {
                 idx == selected,
                 p,
                 move |s: &mut State, tx: &mut Tx| {
-                    s.question.clear();
                     submit(s, prompt, tx);
                 },
             ));
@@ -2802,10 +2801,10 @@ fn overlay_at(
                 ) {
                     if action == InputMenuAction::Pick {
                         let selected = s.ask_scroll.slash_index.get().min(total - 1);
-                        s.question.clear();
                         if selected < matches.len() {
                             submit(s, matches[selected], tx);
                         } else {
+                            s.question.clear();
                             open_prompt_library(s, tx);
                         }
                     } else if matches!(e.key, Key::Up | Key::Down) {
