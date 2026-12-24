@@ -28,6 +28,7 @@ pub struct RelayUi {
     generation: u64,
     pub code: Option<SecretCode>,
     pub expires: Option<Instant>,
+    shown_secs: u64,
     pub confirmation: Option<(u64, String, String, String)>,
     pub join: TextEdit,
     pub join_open: bool,
@@ -110,16 +111,41 @@ fn human_time_at(at: &str, now: chrono::DateTime<chrono::Local>) -> String {
     format!("{day}, {}", time.format("%H:%M"))
 }
 
-fn presence_text(presence: Presence, now: chrono::DateTime<chrono::Local>) -> String {
+fn presence_text(presence: Presence) -> &'static str {
     match presence {
-        Presence::Online => "Online".into(),
-        Presence::Unknown => "Not known".into(),
-        Presence::Offline(None) => "Offline, not seen yet".into(),
-        Presence::Offline(Some(at)) => {
-            let at = chrono::DateTime::<chrono::Local>::from(at).to_rfc3339();
-            format!("Offline, last seen {}", human_time_at(&at, now))
+        Presence::Online => "Connected",
+        Presence::Offline(_) => "Offline",
+        Presence::Unknown => "Not known",
+    }
+}
+
+fn peer_help(peer: &PairedDevice, now: chrono::DateTime<chrono::Local>) -> String {
+    if peer.unconfirmed {
+        "Pairing not confirmed".into()
+    } else if peer.local {
+        "Other devices show this name.".into()
+    } else {
+        match peer.presence {
+            Presence::Online | Presence::Unknown => "Paired for relay sync.".into(),
+            Presence::Offline(None) => "Not seen yet".into(),
+            Presence::Offline(Some(at)) => {
+                let at = chrono::DateTime::<chrono::Local>::from(at).to_rfc3339();
+                format!("Seen {}", human_time_at(&at, now))
+            }
         }
     }
+}
+
+fn seconds_left(expires: Instant, now: Instant) -> u64 {
+    let left = expires.saturating_duration_since(now);
+    left.as_secs() + u64::from(left.subsec_nanos() > 0)
+}
+
+fn expires_label(expires: Instant, now: Instant) -> String {
+    let secs = seconds_left(expires, now);
+    let mins = secs / 60;
+    let rem = secs % 60;
+    format!("Expires in {mins}:{rem:02}")
 }
 
 fn lost_days(presence: Presence, now: SystemTime) -> Option<u64> {
@@ -336,6 +362,7 @@ impl State {
 }
 
 pub fn tick(s: &mut State, tx: &mut Tx) -> bool {
+    let mut changed = false;
     if s.hex.shell.relay.enabled && !s.relay_ui.fixture {
         tx.wake_after(Duration::from_secs(5));
         if s.relay_ui
@@ -362,22 +389,30 @@ pub fn tick(s: &mut State, tx: &mut Tx) -> bool {
                     .collect::<Vec<_>>();
             if let Ok(status) = core::operations::status(&s.store.root) {
                 s.relay_ui.operational = status;
-                return true;
-            }
-            if moved {
-                return true;
+                changed = true;
+            } else if moved {
+                changed = true;
             }
         }
     }
     if let Some(expires) = s.relay_ui.expires {
-        if Instant::now() >= expires {
+        let now = Instant::now();
+        if now >= expires {
             s.relay_cancel();
             s.relay_ui.error = Some("The code expired. Create a new code.".into());
             return true;
         }
-        tx.wake_after(expires.saturating_duration_since(Instant::now()));
+        let left = expires.saturating_duration_since(now);
+        if s.relay_ui.code.is_some() {
+            tx.wake_after(left.min(Duration::from_secs(1)));
+            let secs = seconds_left(expires, now);
+            changed |= secs != s.relay_ui.shown_secs;
+            s.relay_ui.shown_secs = secs;
+        } else {
+            tx.wake_after(left);
+        }
     }
-    false
+    changed
 }
 
 pub fn status_banner(s: &State, p: Palette) -> Option<El> {
@@ -455,8 +490,23 @@ pub fn section(s: &State, k: &Kit, p: Palette) -> El {
             code.chars().take(4).collect::<String>(),
             code.chars().skip(4).collect::<String>()
         );
+        let mut code_row = row()
+            .flex_wrap()
+            .items_center()
+            .gap(super::kit::tokens::Space::X8)
+            .child(
+                roles::SECTION
+                    .wrap(shown, p.ink)
+                    .key("relay-invitation-code"),
+            );
+        if let Some(expires) = s.relay_ui.expires {
+            code_row = code_row.child(
+                super::widgets::chip(expires_label(expires, Instant::now()), p)
+                    .key("relay-code-expires"),
+            );
+        }
         pair=pair.child(roles::NAME.wrap("Enter this code on the other device",p.ink))
-            .child(roles::SECTION.wrap(shown,p.ink).key("relay-invitation-code"))
+            .child(code_row)
             .child(roles::SMALL.wrap("This code expires after 10 minutes and works once. Both devices must also confirm the matching safety words.",p.soft))
             .child(button("Cancel pairing","relay-cancel",p).self_start().on_press(|s:&mut State|s.relay_cancel()));
     } else if s.relay_ui.waiting {
@@ -519,7 +569,7 @@ pub fn section(s: &State, k: &Kit, p: Palette) -> El {
             );
         }
     }
-    out = out.child(card("Pair a device", pair, p).key("relay-pair-card"));
+    out = out.child(card("Add a device", pair, p).key("relay-pair-card"));
     out = out.child(peers_card(s, p));
     if let Some(error) = &s.relay_ui.error
         && !matches!(
@@ -591,7 +641,7 @@ fn presence_control(index: usize, peer: &PairedDevice, p: Palette) -> El {
     if peer.local {
         return super::widgets::chip("This device", p).key(format!("relay-this-device-{index}"));
     }
-    let text = presence_text(peer.presence, chrono::Local::now());
+    let text = presence_text(peer.presence);
     if peer.presence == Presence::Online {
         super::widgets::badge(text, p.ok, Some(p.okbg)).key(key)
     } else {
@@ -612,22 +662,17 @@ pub fn peers_card(s: &State, p: Palette) -> El {
         #[cfg(not(target_os = "linux"))]
         let line = "Relay sync is off. Turn it on in Labs, then choose \"Show a pairing code\" to pair a device.".to_owned();
         body = body.child(note(&line, "relay-off-notice", p));
-        return card("Paired devices", body, p).key("relay-peers-card");
+        return card("Your devices", body, p).key("relay-peers-card");
     }
+    let now = chrono::Local::now();
     for (index, peer) in s.relay_ui.peers.iter().enumerate() {
         let lost = lost_days(peer.presence, SystemTime::now()).filter(|_| !peer.unconfirmed);
-        let help = if peer.unconfirmed {
-            "Pairing not confirmed"
-        } else if peer.local {
-            "Other devices show this name."
-        } else {
-            "Paired for relay sync."
-        };
+        let help = peer_help(peer, now);
         let mut device = col()
             .w_full()
             .min_w(0.0)
             .key(format!("relay-device-{index}"))
-            .child(peer_row(s, index, peer, help, p));
+            .child(peer_row(s, index, peer, &help, p));
         if peer.unconfirmed {
             device = device.child(
                 roles::SMALL
@@ -661,7 +706,7 @@ pub fn peers_card(s: &State, p: Palette) -> El {
             p,
         ));
     }
-    card("Paired devices", body, p).key("relay-peers-card")
+    card("Your devices", body, p).key("relay-peers-card")
 }
 
 fn chooser(_s: &State, conflict: &Conflict, p: Palette) -> El {
@@ -966,15 +1011,41 @@ mod tests {
             .unwrap();
         let at =
             SystemTime::from(now - chrono::Duration::hours(17) - chrono::Duration::minutes(20));
-        assert_eq!(presence_text(Presence::Online, now), "Online");
-        assert_eq!(presence_text(Presence::Unknown, now), "Not known");
+        assert_eq!(presence_text(Presence::Online), "Connected");
+        assert_eq!(presence_text(Presence::Unknown), "Not known");
+        assert_eq!(presence_text(Presence::Offline(None)), "Offline");
+        assert_eq!(presence_text(Presence::Offline(Some(at))), "Offline");
+        let make_peer = |local: bool, unconfirmed: bool, presence: Presence| PairedDevice {
+            token: "synthetic-peer".into(),
+            tag: String::new(),
+            name: "Travel laptop".into(),
+            local,
+            unconfirmed,
+            presence,
+        };
         assert_eq!(
-            presence_text(Presence::Offline(None), now),
-            "Offline, not seen yet"
+            peer_help(&make_peer(true, false, Presence::Online), now),
+            "Other devices show this name."
         );
         assert_eq!(
-            presence_text(Presence::Offline(Some(at)), now),
-            "Offline, last seen yesterday, 18:40"
+            peer_help(&make_peer(false, true, Presence::Unknown), now),
+            "Pairing not confirmed"
+        );
+        assert_eq!(
+            peer_help(&make_peer(false, false, Presence::Online), now),
+            "Paired for relay sync."
+        );
+        assert_eq!(
+            peer_help(&make_peer(false, false, Presence::Unknown), now),
+            "Paired for relay sync."
+        );
+        assert_eq!(
+            peer_help(&make_peer(false, false, Presence::Offline(None)), now),
+            "Not seen yet"
+        );
+        assert_eq!(
+            peer_help(&make_peer(false, false, Presence::Offline(Some(at))), now),
+            "Seen yesterday, 18:40"
         );
         let clock = SystemTime::from(now);
         let ago = |days: u64, extra: u64| {
@@ -990,6 +1061,255 @@ mod tests {
         assert_eq!(lost_days(Presence::Offline(None), clock), None);
         assert_eq!(lost_days(Presence::Online, clock), None);
         assert_eq!(lost_days(Presence::Unknown, clock), None);
+    }
+
+    #[test]
+    fn countdown_formats_ten_minutes_under_a_minute_and_just_before_expiry() {
+        let now = Instant::now();
+        assert_eq!(
+            expires_label(now + Duration::from_secs(600), now),
+            "Expires in 10:00"
+        );
+        assert_eq!(
+            expires_label(now + Duration::from_secs(59), now),
+            "Expires in 0:59"
+        );
+        assert_eq!(
+            expires_label(now + Duration::from_millis(500), now),
+            "Expires in 0:01"
+        );
+        assert_eq!(
+            expires_label(now + Duration::from_millis(1), now),
+            "Expires in 0:01"
+        );
+        assert_eq!(expires_label(now, now), "Expires in 0:00");
+    }
+
+    #[test]
+    fn tick_wakes_every_second_only_while_a_code_is_shown() {
+        let mut s = State::new_in(None, false);
+        s.relay_ui.fixture = true;
+        s.hex.shell.relay.enabled = true;
+
+        let mut tx = Tx::default();
+        assert!(!tick(&mut s, &mut tx));
+        assert_eq!(format!("{tx:?}"), format!("{:?}", Tx::default()));
+
+        s.relay_ui.expires = Some(Instant::now() + Duration::from_secs(600));
+        let mut tx = Tx::default();
+        assert!(!tick(&mut s, &mut tx));
+        let mut one_sec = Tx::default();
+        one_sec.wake_after(Duration::from_secs(1));
+        assert_ne!(format!("{tx:?}"), format!("{:?}", Tx::default()));
+        assert_ne!(format!("{tx:?}"), format!("{one_sec:?}"));
+
+        s.relay_ui.code = Some(SecretCode::new("12345678".into()));
+        let mut tx = Tx::default();
+        assert!(tick(&mut s, &mut tx));
+        assert_eq!(format!("{tx:?}"), format!("{one_sec:?}"));
+        s.relay_ui.expires = Some(Instant::now() + Duration::from_millis(400_500));
+        assert!(tick(&mut s, &mut Tx::default()));
+        assert!(!tick(&mut s, &mut Tx::default()));
+
+        s.relay_ui.expires = Some(Instant::now() - Duration::from_secs(1));
+        let mut tx = Tx::default();
+        assert!(tick(&mut s, &mut tx));
+        assert!(s.relay_ui.code.is_none());
+        assert!(s.relay_ui.expires.is_none());
+        assert_eq!(
+            s.relay_ui.error.as_deref(),
+            Some("The code expired. Create a new code.")
+        );
+    }
+
+    fn section_light(s: &State, _: &mut rune::Cx<State>) -> El {
+        let p = super::super::theme::palette(false);
+        let k = super::super::theme::kit(&p);
+        section(s, &k, p)
+    }
+
+    fn section_dark(s: &State, _: &mut rune::Cx<State>) -> El {
+        let p = super::super::theme::palette(true);
+        let k = super::super::theme::kit(&p);
+        section(s, &k, p)
+    }
+
+    fn peers_off_light(s: &State, _: &mut rune::Cx<State>) -> El {
+        let p = super::super::theme::palette(false);
+        peers_card(s, p)
+    }
+
+    fn sample_peers_state(narrow: bool) -> State {
+        let mut s = State::new_in(None, false);
+        s.relay_ui.fixture = true;
+        s.hex.shell.relay.enabled = true;
+        s.narrow.set(narrow);
+        s.relay_ui.code = Some(SecretCode::new("48291307".into()));
+        s.relay_ui.expires = Some(Instant::now() + Duration::from_secs(600));
+        let now = SystemTime::now();
+        let long_name = "NorthWingSharedLaptop".repeat(4);
+        let mut local = demo_peer("This PC", Presence::Online);
+        local.local = true;
+        let mut unconfirmed = demo_peer("Guest phone", Presence::Unknown);
+        unconfirmed.unconfirmed = true;
+        let mut twin_a = demo_peer("Laptop", Presence::Online);
+        twin_a.token = "synthetic-twin-a".into();
+        twin_a.tag = "a1b2".into();
+        let mut twin_b = demo_peer("Laptop", Presence::Offline(None));
+        twin_b.token = "synthetic-twin-b".into();
+        twin_b.tag = "c3d4".into();
+        s.relay_ui.peers = vec![
+            local,
+            demo_peer("Pixel 9", Presence::Online),
+            demo_peer(
+                "Work laptop",
+                Presence::Offline(Some(now - Duration::from_secs(3600))),
+            ),
+            demo_peer(
+                "Old tablet",
+                Presence::Offline(Some(now - Duration::from_secs(20 * 86_400))),
+            ),
+            demo_peer("Spare phone", Presence::Unknown),
+            unconfirmed,
+            twin_a,
+            twin_b,
+            demo_peer(&long_name, Presence::Online),
+        ];
+        s
+    }
+
+    #[test]
+    fn device_rows_and_countdown_render_wide_narrow_light_and_dark() {
+        use rune::{Env, Runtime, text::TextSystem};
+        let fonts = super::super::theme::fonts();
+        let sans = (super::super::theme::SANS, "Inter Variable");
+
+        for (size, narrow, dark, view) in [
+            (
+                (1280.0, 900.0),
+                false,
+                false,
+                section_light as fn(&State, &mut rune::Cx<State>) -> El,
+            ),
+            (
+                (1280.0, 900.0),
+                false,
+                true,
+                section_dark as fn(&State, &mut rune::Cx<State>) -> El,
+            ),
+            (
+                (390.0, 900.0),
+                true,
+                false,
+                section_light as fn(&State, &mut rune::Cx<State>) -> El,
+            ),
+            (
+                (390.0, 900.0),
+                true,
+                true,
+                section_dark as fn(&State, &mut rune::Cx<State>) -> El,
+            ),
+        ] {
+            let mut rt = Runtime::with_text(
+                sample_peers_state(narrow),
+                view,
+                size,
+                Env::new(dark, 1.0),
+                TextSystem::new(fonts, sans),
+            );
+            rt.settle_all();
+            rt.frame(0.0);
+            let elements = rt.elements();
+            let has_text = |needle: &str| {
+                elements
+                    .iter()
+                    .any(|e| !e.exiting && e.text.as_deref() == Some(needle))
+            };
+            assert!(has_text("Add a device"), "pair card title missing");
+            assert!(has_text("Your devices"), "peers card title missing");
+            assert!(has_text("This device"), "local chip missing");
+            assert!(
+                has_text("Other devices show this name."),
+                "local help missing"
+            );
+            assert!(has_text("Connected"), "connected badge missing");
+            assert!(has_text("Paired for relay sync."), "connected help missing");
+            assert!(has_text("Offline"), "offline label missing");
+            assert!(has_text("Not seen yet"), "not seen help missing");
+            assert!(has_text("Not known"), "unknown label missing");
+            assert!(
+                has_text("Pairing not confirmed"),
+                "unconfirmed help missing"
+            );
+            assert!(
+                has_text("(a1b2)") && has_text("(c3d4)"),
+                "twin tags missing"
+            );
+            assert!(
+                elements.iter().any(
+                    |e| !e.exiting && e.text.as_deref().is_some_and(|t| t.starts_with("Seen "))
+                ),
+                "last seen line missing"
+            );
+            assert!(
+                elements.iter().any(|e| !e.exiting
+                    && e.text
+                        .as_deref()
+                        .is_some_and(|t| t.starts_with("Not seen for 20 days."))),
+                "lost device warning missing"
+            );
+            let expires = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("relay-code-expires"))
+                .expect("countdown tag missing");
+            assert!(
+                expires
+                    .text
+                    .as_deref()
+                    .is_some_and(|t| t.starts_with("Expires in ")),
+                "countdown label format"
+            );
+            assert_ne!(expires.role, "alert", "countdown must not be an alert");
+
+            let card = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("relay-peers-card"))
+                .expect("peers card missing");
+            let card_right = card.rect[0] + card.rect[2];
+            for e in &elements {
+                if !e.exiting
+                    && e.text.is_some()
+                    && e.rect[1] >= card.rect[1] - 0.5
+                    && e.rect[1] <= card.rect[1] + card.rect[3] + 0.5
+                {
+                    assert!(
+                        e.rect[0] + e.rect[2] <= card_right + 0.5,
+                        "text {:?} crossed card right edge ({} > {card_right})",
+                        e.text,
+                        e.rect[0] + e.rect[2]
+                    );
+                }
+            }
+        }
+
+        let mut off = State::new_in(None, false);
+        off.relay_ui.fixture = true;
+        off.hex.shell.relay.enabled = false;
+        let mut rt = Runtime::with_text(
+            off,
+            peers_off_light,
+            (1280.0, 900.0),
+            Env::new(false, 1.0),
+            TextSystem::new(fonts, sans),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some("Your devices")),
+            "relay-off card title must be Your devices"
+        );
     }
 
     #[test]

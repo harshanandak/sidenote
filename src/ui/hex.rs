@@ -50,10 +50,10 @@ const MEETINGS_AUTO_RETRY: Duration = Duration::from_secs(60);
 /// How often the forwarder looks for a visibility change while the window is visible.
 const FORWARD_TICK: Duration = Duration::from_millis(500);
 
-/// The error-bar Retry after a failed start: begin a fresh meeting with the
-/// built-in recorder. Hex is never launched for recording.
+/// The error-bar Retry after a failed start: record into the open failed note
+/// with the built-in recorder, or begin a new meeting if none is open.
 pub(super) fn retry_failed_start(s: &mut State) {
-    s.new_meeting()
+    s.retry_failed_start()
 }
 
 // ---- window visibility ----------------------------------------------------------------------
@@ -518,7 +518,12 @@ pub struct HexState {
     /// Latest result, separate from the bounded last-known-good snapshot.
     pub status: Option<Result<EngineState, HexError>>,
     pub(super) last_status_request: Option<Instant>,
-    pub(super) part_recovery_sample: Option<(Instant, String, [Option<u64>; 2])>,
+    pub(super) part_recovery_sample: Option<(
+        Instant,
+        String,
+        [Option<sidenote::core::live::RecoveryAudioSample>; 2],
+        bool,
+    )>,
     pub(super) restored_pending_starts: Vec<(String, i64)>,
     pub(super) restored_start_retry_at: Option<Instant>,
     pub(super) pending_recovery_in_flight: bool,
@@ -3371,6 +3376,7 @@ pub enum Section {
     Model,
     Vocabulary,
     General,
+    Colours,
     Dictation,
     Meetings,
     Shortcuts,
@@ -3429,6 +3435,7 @@ impl Section {
             Self::Model => "Model",
             Self::Vocabulary => "Names and terms",
             Self::General => "Appearance and startup",
+            Self::Colours => "Colours",
             Self::Dictation => "Recording",
             Self::Meetings => "Meetings",
             Self::Shortcuts => "Shortcuts",
@@ -3459,6 +3466,7 @@ impl Section {
             Self::Model => "The speech model Hex uses to write down what it hears.",
             Self::Vocabulary => "Names and terms Hex should spell the way you do.",
             Self::General => "How Hex starts and how it sounds.",
+            Self::Colours => "Change the colours of My theme.",
             Self::Dictation => "Microphone, system audio and built-in speech model.",
             Self::Meetings => "How Hex records and saves meetings.",
             Self::Shortcuts => "Keys that start, stop and paste.",

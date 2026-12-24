@@ -93,6 +93,38 @@ fn load_joined_notes(live: &mut Live, editor: &mut TextEdit, saved: String) {
     live.notes_loaded = true;
 }
 
+fn recovery_sample_step(
+    prev_id: &str,
+    prev_audio: [Option<feed_io::RecoveryAudioSample>; 2],
+    cooling: bool,
+    part: &str,
+    audio: [Option<feed_io::RecoveryAudioSample>; 2],
+) -> (bool, bool) {
+    if prev_id != part {
+        return (false, false);
+    }
+    let mut reset = false;
+    let mut growing = false;
+    for (before, after) in prev_audio.into_iter().zip(audio) {
+        match (before, after) {
+            (Some(before), Some(after)) if before.id != after.id || after.len < before.len => {
+                reset = true;
+            }
+            (Some(before), Some(after)) if after.len > before.len => {
+                growing = true;
+            }
+            (Some(_), None) => {
+                reset = true;
+            }
+            _ => {}
+        }
+    }
+    if reset {
+        return (false, true);
+    }
+    (!cooling && growing, false)
+}
+
 impl State {
     pub(super) fn hex_starts_next_live(&self, meeting: Option<&Meeting>) -> bool {
         if !self.hex_fresh_recording()
@@ -119,21 +151,19 @@ impl State {
             .hex
             .part_recovery_sample
             .as_ref()
-            .is_some_and(|(last, _, _)| *last >= sent)
+            .is_some_and(|(last, _, _, _)| *last >= sent)
         {
             return None;
         }
         let previous = self.hex.part_recovery_sample.take();
         let (part, audio) = feed_io::recovery_part(hex, hex::recording_start_ms(self)?)?;
-        let growing = previous.is_some_and(|(_, id, lengths)| {
-            id == part
-                && lengths.into_iter().zip(audio).any(|(before, after)| {
-                    before
-                        .zip(after)
-                        .is_some_and(|(before, after)| after > before)
-                })
-        });
-        self.hex.part_recovery_sample = Some((sent, part.clone(), audio));
+        let (growing, cooling) = match previous {
+            Some((_, prev_id, prev_audio, cooling)) => {
+                recovery_sample_step(&prev_id, prev_audio, cooling, &part, audio)
+            }
+            None => (false, false),
+        };
+        self.hex.part_recovery_sample = Some((sent, part.clone(), audio, cooling));
         growing.then_some(part)
     }
 
@@ -1603,7 +1633,7 @@ fn unusable_notice(parts: &[meeting_parts::LeftOut]) -> String {
 #[cfg(test)]
 #[test]
 fn switching_meetings_keeps_the_pending_summary_install_blocker() {
-    crate::test_paths::isolate();
+    let _scoped = crate::test_paths::scoped();
     let mut s = State::new();
     s.live = Some(Live::scene(Phase::Making, None).scene_pending("100-1"));
     let submission = Arc::new(());
@@ -1628,7 +1658,7 @@ fn switching_meetings_keeps_the_pending_summary_install_blocker() {
 
 #[test]
 fn entering_making_restamps_stopped_so_the_summary_is_not_immediately_slow() {
-    crate::test_paths::isolate();
+    let _scoped = crate::test_paths::scoped();
     let root = core::state_dir();
     let hex = core::meetings_dir();
     for id in ["100-1", "101-1"] {
@@ -2081,6 +2111,109 @@ mod left_out_tests {
                 meeting_state::Control::Resume(id.clone()),
                 meeting_state::Control::Generate(id),
             ]
+        );
+    }
+
+    fn recovery_fixture() -> (tempfile::TempDir, PathBuf, String, State, Instant) {
+        let temp = tempfile::tempdir().unwrap();
+        let start_ms: i64 = 1_765_262_401_000;
+        let id = format!("{start_ms}-1");
+        let folder = temp.path().join(&id);
+        std::fs::create_dir_all(&folder).unwrap();
+        let manifest = serde_json::json!({
+            "id": id,
+            "status": "recording",
+            "created_at_ms": start_ms,
+        });
+        std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
+        let mut status = crate::ui::ask_switch_tests::hex_engine_recording();
+        let recording = status.recording.as_mut().unwrap();
+        recording.id = None;
+        recording.since = Some(std::time::UNIX_EPOCH + Duration::from_millis(start_ms as u64));
+        let mut state = State::new();
+        state.hex.status = Some(Ok(status));
+        (temp, folder, id, state, Instant::now())
+    }
+
+    fn sample_recovery(state: &mut State, hex: &Path, base: Instant, tick: u64) -> Option<String> {
+        state.hex.last_status_request = Some(base + Duration::from_secs(tick));
+        state.growing_recovery_part(hex)
+    }
+
+    fn replace_with_new_file(target: &Path, bytes: &[u8]) {
+        let replacement = target.with_extension("replacement");
+        std::fs::write(&replacement, bytes).unwrap();
+        std::fs::rename(&replacement, target).unwrap();
+    }
+
+    #[test]
+    fn recovery_normal_growth_still_recovers() {
+        let (temp, folder, id, mut state, base) = recovery_fixture();
+        let mic = folder.join("microphone.wav");
+        std::fs::write(&mic, [0; 44]).unwrap();
+
+        assert_eq!(sample_recovery(&mut state, temp.path(), base, 1), None);
+        std::fs::write(&mic, [0; 48]).unwrap();
+        assert_eq!(
+            sample_recovery(&mut state, temp.path(), base, 2).as_deref(),
+            Some(id.as_str())
+        );
+    }
+
+    #[test]
+    fn recovery_swap_for_larger_file_does_not_count_as_growth() {
+        let (temp, folder, id, mut state, base) = recovery_fixture();
+        let mic = folder.join("microphone.wav");
+        std::fs::write(&mic, [0; 44]).unwrap();
+
+        assert_eq!(sample_recovery(&mut state, temp.path(), base, 1), None);
+        replace_with_new_file(&mic, &[0; 128]);
+        assert_eq!(sample_recovery(&mut state, temp.path(), base, 2), None);
+        std::fs::write(&mic, [0; 132]).unwrap();
+        assert_eq!(sample_recovery(&mut state, temp.path(), base, 3), None);
+        std::fs::write(&mic, [0; 136]).unwrap();
+        assert_eq!(
+            sample_recovery(&mut state, temp.path(), base, 4).as_deref(),
+            Some(id.as_str())
+        );
+    }
+
+    #[test]
+    fn recovery_shrink_then_first_regrowth_does_not_count() {
+        let (temp, folder, id, mut state, base) = recovery_fixture();
+        let sys = folder.join("system.wav");
+        std::fs::write(&sys, [0; 100]).unwrap();
+
+        assert_eq!(sample_recovery(&mut state, temp.path(), base, 1), None);
+        std::fs::write(&sys, [0; 40]).unwrap();
+        assert_eq!(sample_recovery(&mut state, temp.path(), base, 2), None);
+        std::fs::write(&sys, [0; 60]).unwrap();
+        assert_eq!(sample_recovery(&mut state, temp.path(), base, 3), None);
+        std::fs::write(&sys, [0; 64]).unwrap();
+        assert_eq!(
+            sample_recovery(&mut state, temp.path(), base, 4).as_deref(),
+            Some(id.as_str())
+        );
+    }
+
+    #[test]
+    fn recovery_growth_on_one_track_while_other_is_swapped_does_not_count() {
+        let (temp, folder, id, mut state, base) = recovery_fixture();
+        let mic = folder.join("microphone.wav");
+        let sys = folder.join("system.wav");
+        std::fs::write(&mic, [0; 44]).unwrap();
+        std::fs::write(&sys, [0; 44]).unwrap();
+
+        assert_eq!(sample_recovery(&mut state, temp.path(), base, 1), None);
+        std::fs::write(&mic, [0; 48]).unwrap();
+        replace_with_new_file(&sys, &[0; 96]);
+        assert_eq!(sample_recovery(&mut state, temp.path(), base, 2), None);
+        std::fs::write(&mic, [0; 52]).unwrap();
+        assert_eq!(sample_recovery(&mut state, temp.path(), base, 3), None);
+        std::fs::write(&mic, [0; 56]).unwrap();
+        assert_eq!(
+            sample_recovery(&mut state, temp.path(), base, 4).as_deref(),
+            Some(id.as_str())
         );
     }
 }

@@ -18,7 +18,7 @@ use rune_kit::{Kit, Menu, MenuItem, Placement, TextInput};
 use sidenote::core::{
     self, DoneFilter, DueBucket, GroupKind, MANUAL, ManualTask, Meeting, Overrides, Pipeline,
     Projects, TaskCounts, TaskGroup, TaskGrouping, TaskItem, TaskOverride, TaskStore, TaskView,
-    UNSORTED, Urgency, Who,
+    UNSORTED, Urgency, Who, manual_picture_source,
 };
 use std::{
     collections::{BTreeSet, HashMap},
@@ -104,7 +104,7 @@ pub struct PanelInputs {
 
 pub type RowId = (String, usize);
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct TaskIdentity {
     stable_id: String,
     text: String,
@@ -419,6 +419,38 @@ impl TasksState {
             self.show_cleared = true;
             self.items = self.all.clone();
             self.items_changed();
+        }
+    }
+
+    /// Lists every task of one meeting, whatever the page was filtered to before.
+    pub(super) fn show_meeting(&mut self, id: &str) {
+        let has_hidden = self.all.iter().any(|t| {
+            t.meeting_id == id
+                && !self
+                    .items
+                    .iter()
+                    .any(|item| item.meeting_id == id && item.index == t.index)
+        });
+        if has_hidden {
+            self.show_cleared = true;
+            self.items = self.all.clone();
+            self.items_changed();
+        }
+        self.clear_scope();
+        self.meeting = Some(id.into());
+        self.who = Who::Everyone;
+        self.done = DoneFilter::All;
+        self.search = TextEdit::default();
+        self.diary_filter = None;
+        self.diary_label = None;
+        self.collapsed.clear();
+        let view = self.board();
+        if view.column(self.board_tab).is_empty()
+            && let Some(col) = core::BoardColumn::ALL
+                .into_iter()
+                .find(|&col| !view.column(col).is_empty())
+        {
+            self.board_tab = col;
         }
     }
 
@@ -3778,7 +3810,42 @@ fn detail_property(name: &str, icon: &'static rune::Icon, control: El, p: Palett
 
 fn source_link(s: &State, t: &TaskItem, p: Palette) -> El {
     if t.manual {
-        return roles::META.wrap("Added by you", p.soft);
+        let reference = s
+            .config
+            .features
+            .annotations
+            .then_some(t.meeting_id.as_str())
+            .and_then(|id| id.strip_prefix("manual/"))
+            .and_then(|id| s.tasks.overrides.manual.iter().find(|m| m.id == id))
+            .and_then(manual_picture_source)
+            .and_then(|source| source.annotation_ref());
+        let Some(reference) = reference else {
+            return roles::META.wrap("Added by you", p.soft);
+        };
+        let title = s
+            .annotation_capture_title(&reference.capture_id)
+            .unwrap_or("Annotation note")
+            .to_string();
+        return cards::panel(p).child(
+            pressable(
+                cards::row_shell()
+                    .padding(super::kit::tokens::Space::X8)
+                    .child(cards::icon_tile(&super::icons::ANNOTATIONS, p))
+                    .child(
+                        col()
+                            .min_w(super::kit::tokens::Space::X0)
+                            .grow(1.0)
+                            .gap(super::kit::tokens::Space::X2)
+                            .child(roles::NAME.line(&title, p.ink))
+                            .child(roles::META.wrap("Open note at this step", p.soft)),
+                    ),
+            )
+            .key("task-source-link")
+            .label(format!("Open the annotation note: {title}"))
+            .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
+                s.open_annotation_step(reference.clone())
+            }),
+        );
     }
     let Some(m) = s.meetings.iter().find(|m| m.id == t.meeting_id) else {
         return roles::META.wrap("The meeting is no longer on this computer.", p.soft);
@@ -4683,6 +4750,50 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(0.2);
+    }
+
+    #[test]
+    fn manual_task_picture_source_link_opens_the_note_at_the_step() {
+        let mut rt = tasks_page();
+        rt.update(|s, _| {
+            s.config.features.annotations = true;
+            let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+            s.annotations.captures =
+                sidenote::core::annotations::scan(&fixtures.join("tests/fixtures/annotations"))
+                    .captures;
+            s.annotations.open = true;
+            let capture = s.annotations.captures[0].clone();
+            let source = core::memory::MemorySource::from_annotation_frame(&capture, 2).unwrap();
+            let mut task = ManualTask {
+                id: "picture".into(),
+                task: "Check the review step".into(),
+                ..ManualTask::default()
+            };
+            core::set_manual_picture_source(&mut task, &source);
+            s.tasks.overrides.manual = vec![task];
+            s.tasks.items = core::build_tasks(
+                &[],
+                &s.tasks.pipeline,
+                &s.tasks.projects,
+                &s.tasks.overrides,
+                &s.tasks.checked,
+            );
+            s.tasks.items_changed();
+            s.open_task(&format!("{MANUAL}/picture"), 0);
+        });
+        rt.frame(0.2);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(
+            rt.find("task-source-link").is_some(),
+            "the picture source link renders in the task panel"
+        );
+        tap_task_control(&mut rt, "task-source-link");
+        rt.settle_all();
+        rt.frame(0.0);
+        let folder = rt.state.annotations.captures[0].folder.clone();
+        assert_eq!(rt.state.annotations.selected.as_ref(), Some(&folder));
+        assert_eq!(rt.state.annotations.filmstrip_step, 1);
     }
 
     #[test]
@@ -6556,5 +6667,63 @@ mod tests {
             super::super::theme::palette(true).card,
             "Undo is a secondary button"
         );
+    }
+
+    #[test]
+    fn show_meeting_reveals_cleared_task_even_when_open_in_editor() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, _) = stored_tasks_page(root.path());
+        rt.update(|s, _| {
+            let cleared = s.tasks.all[0].clone();
+            let id = cleared.meeting_id.clone();
+            let index = cleared.index;
+            s.tasks.items.clear();
+            s.tasks.edit_item = Some(cleared);
+            s.tasks.show_cleared = false;
+
+            s.tasks.show_meeting(&id);
+
+            assert!(s.tasks.show_cleared);
+            assert!(
+                s.tasks
+                    .items
+                    .iter()
+                    .any(|t| t.meeting_id == id && t.index == index)
+            );
+        });
+    }
+
+    #[test]
+    fn show_meeting_clears_collapsed_groups_and_selects_nonempty_board_tab() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, _) = stored_tasks_page(root.path());
+        rt.update(|s, _| {
+            s.tasks.all.retain(|t| !t.manual);
+            let id = s.tasks.all[0].meeting_id.clone();
+            s.tasks.all.truncate(1);
+            s.tasks.all[0].status = core::TaskStatus::Waiting;
+            s.tasks.all[0].done = false;
+            s.tasks.items = s.tasks.all.clone();
+            s.tasks.items_changed();
+            s.tasks.collapsed.insert("later".into());
+            s.tasks.board_tab = core::BoardColumn::Todo;
+
+            s.tasks.show_meeting(&id);
+
+            assert!(s.tasks.collapsed.is_empty());
+            assert_eq!(s.tasks.board_tab, core::BoardColumn::Waiting);
+
+            let mut todo = s.tasks.all[0].clone();
+            todo.index = 1;
+            todo.status = core::TaskStatus::Todo;
+            s.tasks.all.push(todo.clone());
+            s.tasks.items.push(todo);
+            s.tasks.items_changed();
+            s.tasks.board_tab = core::BoardColumn::Waiting;
+
+            s.tasks.show_meeting(&id);
+
+            assert_eq!(s.tasks.board_tab, core::BoardColumn::Waiting);
+        });
     }
 }

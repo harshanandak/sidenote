@@ -20,6 +20,7 @@ pub(super) const ROLLBACK: &str =
 pub(super) enum PipelineCompletion {
     Complete,
     NotConfigured,
+    Deferred,
 }
 
 impl Record {
@@ -110,13 +111,24 @@ pub(super) fn pipeline_version(directory: &Path) -> Option<String> {
     fs::read_to_string(directory.join(PIPELINE)).ok()
 }
 
+fn write_atomic(directory: &Path, name: &str, contents: &[u8]) -> io::Result<()> {
+    let mut temp = tempfile::NamedTempFile::new_in(directory)?;
+    temp.write_all(contents)?;
+    temp.as_file().sync_all()?;
+    crate::platform::replace_file(&temp.into_temp_path(), &directory.join(name))
+}
+
+fn is_truncated_version_prefix(marker: &[u8]) -> bool {
+    !marker.is_empty() && marker.len() < VERSION.len() && VERSION.as_bytes().starts_with(marker)
+}
+
 impl InstallGuard<'_> {
     pub(super) fn listener_pending(&self) -> bool {
         listener_pending(self.directory)
     }
 
     pub(super) fn mark_listener_pending(&self) -> io::Result<()> {
-        fs::write(self.directory.join(RESUME), b"resume")
+        write_atomic(self.directory, RESUME, b"resume")
     }
 
     pub(super) fn clear_listener_pending(&self) -> io::Result<()> {
@@ -124,13 +136,8 @@ impl InstallGuard<'_> {
     }
 
     fn write_pipeline_pending(&self, marker: &str) -> Result<(), String> {
-        let write = || -> io::Result<()> {
-            let mut temp = tempfile::NamedTempFile::new_in(self.directory)?;
-            temp.write_all(marker.as_bytes())?;
-            temp.as_file().sync_all()?;
-            crate::platform::replace_file(&temp.into_temp_path(), &self.directory.join(PIPELINE))
-        };
-        write().map_err(|error| self.pipeline.io_error("pending_write", &error))
+        write_atomic(self.directory, PIPELINE, marker.as_bytes())
+            .map_err(|error| self.pipeline.io_error("pending_write", &error))
     }
 
     pub(super) fn activate_pipeline_retry(&self, repair_malformed: bool) -> Result<(), String> {
@@ -141,8 +148,9 @@ impl InstallGuard<'_> {
         let version = std::str::from_utf8(version)
             .ok()
             .and_then(|version| semver::Version::parse(version).ok());
-        // A malformed legacy marker still records debt. Preserve recognizable foreign versions.
-        if marker == DEFERRED_PIPELINE.as_bytes() || (repair_malformed && version.is_none()) {
+        if marker == DEFERRED_PIPELINE.as_bytes()
+            || (repair_malformed && (version.is_none() || is_truncated_version_prefix(&marker)))
+        {
             self.write_pipeline_pending(VERSION).inspect_err(|_| {
                 let _ = fs::File::create(self.directory.join(ACTIVATION_FAILED));
             })?;
@@ -184,7 +192,7 @@ impl InstallGuard<'_> {
     }
 
     pub(super) fn publish_completion_receipt(&self) -> Result<(), String> {
-        fs::write(self.directory.join(RECEIPT), VERSION)
+        write_atomic(self.directory, RECEIPT, VERSION.as_bytes())
             .map_err(|_| "Could not save install hook completion.".into())
     }
 }
@@ -206,7 +214,9 @@ pub(super) fn install_pending_pipeline(
             None,
         ));
     }
-    install()?;
+    if matches!(install()?, PipelineCompletion::Deferred) {
+        return Ok(false);
+    }
     clear_status()?;
     fs::remove_file(marker).map_err(|error| guard.pipeline.io_error("pending_remove", &error))?;
     let _ = fs::remove_file(guard.directory.join(ACTIVATION_FAILED));

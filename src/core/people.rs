@@ -296,6 +296,24 @@ impl Affiliations {
         teams.owner_name_with_fallback(name, |owner| self.kb_owner(owner))
     }
 
+    /// Stable hash of the knowledge-base name map, including unique vs ambiguous entries.
+    pub fn owner_map_hash(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.kb_owners.len().hash(&mut hasher);
+        for (alias, owner) in &self.kb_owners {
+            alias.hash(&mut hasher);
+            match owner {
+                KbOwner::Unique(member) => {
+                    0u8.hash(&mut hasher);
+                    member.hash(&mut hasher);
+                }
+                KbOwner::Ambiguous => 1u8.hash(&mut hasher),
+            }
+        }
+        hasher.finish()
+    }
+
     /// Returns unambiguous aliases (local Teams before knowledge base) for `name`.
     pub fn aliases_for(&self, name: &str, teams: &Teams) -> Vec<String> {
         let id = key(name);
@@ -579,7 +597,7 @@ impl Affiliations {
         }
         (self.is_self(name, teams)
             || self.automatic(name, teams)
-            || teams.resolve(Some(name), None) != "No team"
+            || teams.resolve_team(Some(name), None).is_some()
             || (domain_matches_team && state == ResolvedName::Unset))
             .then_some(Side::OurTeam)
     }
@@ -714,6 +732,7 @@ pub fn initialize(prefs: &mut UiPrefs, meetings: &[Meeting]) -> bool {
     true
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub struct RosterTeam {
     pub id: String,
     pub name: String,
@@ -2159,5 +2178,84 @@ mod tests {
         assert_eq!(domain_calls, 1);
         assert_eq!(people[0].meetings, 3);
         assert_eq!(people[0].side, Some(Side::OurTeam));
+    }
+
+    #[test]
+    fn no_team_named_team_classifies_members_and_aliases_as_our_team() {
+        let teams = Teams {
+            teams: vec![Team {
+                id: "t-no-team".into(),
+                name: "No team".into(),
+                members: vec!["Ellis Vale".into(), "Morgan Reed".into()],
+                aliases: BTreeMap::from([("E. Vale".into(), "Ellis Vale".into())]),
+            }],
+        };
+        let expected_team = Some(RosterTeam {
+            id: "t-no-team".into(),
+            name: "No team".into(),
+        });
+        let base = meetings().remove(0);
+        let meeting = meeting_with_people(
+            &base,
+            "no-team-1",
+            &["Ellis Vale", "E. Vale", "Morgan Reed", "Outside Guest"],
+        );
+        let mut prefs = UiPrefs {
+            people_existing_meetings: Some(BTreeSet::new()),
+            people_since_ms: Some(0),
+            ..UiPrefs::default()
+        };
+        prefs
+            .people_sides
+            .insert(key("Morgan Reed"), Side::External);
+        let affiliations = Affiliations::default();
+
+        assert_eq!(
+            affiliations.side("Ellis Vale", &teams, &prefs),
+            Some(Side::OurTeam)
+        );
+        assert_eq!(
+            affiliations.side("E. Vale", &teams, &prefs),
+            Some(Side::OurTeam)
+        );
+        assert_eq!(affiliations.side("Outside Guest", &teams, &prefs), None);
+        assert_eq!(
+            affiliations.side("Morgan Reed", &teams, &prefs),
+            Some(Side::External)
+        );
+
+        let people =
+            roster_with_domains(&[meeting], &teams, &[], &prefs, &affiliations, &[], |_| {
+                Vec::new()
+            });
+        let ellis = people.iter().find(|p| p.name == "Ellis Vale").unwrap();
+        assert_eq!(ellis.side, Some(Side::OurTeam));
+        assert_eq!(ellis.team, expected_team);
+        assert!(!ellis.manual_side);
+
+        let morgan = people.iter().find(|p| p.name == "Morgan Reed").unwrap();
+        assert_eq!(morgan.side, Some(Side::External));
+        assert_eq!(morgan.team, expected_team);
+        assert!(morgan.manual_side);
+
+        let guest = people.iter().find(|p| p.name == "Outside Guest").unwrap();
+        assert_eq!(guest.side, None);
+        assert_eq!(guest.team, None);
+        assert!(!guest.manual_side);
+
+        let alias_only = meeting_with_people(&base, "no-team-2", &["E. Vale"]);
+        let alias_people = roster_with_domains(
+            &[alias_only],
+            &teams,
+            &[],
+            &prefs,
+            &affiliations,
+            &[],
+            |_| Vec::new(),
+        );
+        assert_eq!(alias_people.len(), 1);
+        assert_eq!(alias_people[0].name, "Ellis Vale");
+        assert_eq!(alias_people[0].side, Some(Side::OurTeam));
+        assert_eq!(alias_people[0].team, expected_team);
     }
 }
