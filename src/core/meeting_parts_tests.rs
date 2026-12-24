@@ -2649,6 +2649,7 @@ fn held_ids_and_pending_share_one_scan() {
         notes_parts: 1,
         pending_start_ms: None,
         pending_start_id: None,
+        pending_start_pid: None,
         requested_parts: 1,
     };
     ended.save(root).unwrap();
@@ -2660,6 +2661,7 @@ fn held_ids_and_pending_share_one_scan() {
         notes_parts: 0,
         pending_start_ms: Some(300),
         pending_start_id: None,
+        pending_start_pid: None,
         requested_parts: 0,
     };
     pending.save(root).unwrap();
@@ -3015,4 +3017,217 @@ fn held_in_sees_competing_publication_between_owner_scans() {
     assert!(held_in(state, &hex, "200-2").unwrap());
     assert!(BETWEEN_HELD_IN_SCANS.take().is_none());
     assert_eq!(owner(state, "200-2").unwrap().unwrap().id, "200-2");
+}
+
+#[test]
+fn pending_start_pid_blocks_foreign_active_part_with_estimated_start() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path();
+    let hex = state.join("hex");
+    let pid = 4242;
+    let mut meeting = Meeting::pending(state, 100).unwrap();
+    meeting.resume(state, "100-4242", 100).unwrap();
+    meeting.pause(state).unwrap();
+    meeting.pending_start_ms = Some(200);
+    meeting.save(state).unwrap();
+    assert!(meeting.record_pending_start_pid(state, 200, pid).unwrap());
+
+    part(&hex, "250-9999", 1_000, "recording");
+    store_io::write(
+        &hex.join("250-9999/manifest.json"),
+        &serde_json::json!({
+            "id": "250-9999",
+            "status": "recording",
+            "created_at_ms": 250,
+            "duration_ms": 1_000
+        }),
+    )
+    .unwrap();
+    assert!(
+        !meeting
+            .adopt_part_with_start(state, &hex, None, true, Some(250))
+            .unwrap()
+    );
+    let saved = read(state, &meeting.id).unwrap().unwrap();
+    assert_eq!(saved.pending_start_ms, Some(200));
+    assert_eq!(saved.pending_start_pid, Some(pid));
+    assert_eq!(saved.parts.len(), 1);
+}
+
+#[test]
+fn pending_start_pid_blocks_foreign_complete_part_and_frees_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path();
+    let hex = state.join("hex");
+    let pid = 4242;
+    let mut meeting = Meeting::pending(state, 100).unwrap();
+    meeting.resume(state, "100-4242", 100).unwrap();
+    meeting.pause(state).unwrap();
+    meeting.pending_start_ms = Some(200);
+    meeting.save(state).unwrap();
+    assert!(meeting.record_pending_start_pid(state, 200, pid).unwrap());
+
+    part(&hex, "250-9999", 1_000, "complete");
+    let restored = meeting.clone().restore(state, &hex).unwrap();
+    assert_eq!(restored.pending_start_ms, Some(200));
+    assert_eq!(restored.parts.len(), 1);
+
+    let mut recovering = read(state, &meeting.id).unwrap().unwrap();
+    assert!(matches!(
+        recovering.recover_pending_start(state, &hex).unwrap(),
+        PendingStartRecovery::Unmatched
+    ));
+    assert!(!held_in(state, &hex, "250-9999").unwrap());
+    assert!(unclaimed_for_recovery(state, &hex, "250-9999").unwrap());
+}
+
+#[test]
+fn pending_start_pid_adopts_own_recording_after_reload_active_and_complete() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path();
+    let hex = state.join("hex");
+    let pid = 4242;
+
+    let mut active_meeting = Meeting::pending(state, 100).unwrap();
+    active_meeting.pending_start_ms = Some(200);
+    active_meeting.save(state).unwrap();
+    assert!(
+        active_meeting
+            .record_pending_start_pid(state, 200, pid)
+            .unwrap()
+    );
+    let mut reloaded_active = read(state, &active_meeting.id).unwrap().unwrap();
+    part(&hex, "250-4242", 1_000, "recording");
+    store_io::write(
+        &hex.join("250-4242/manifest.json"),
+        &serde_json::json!({
+            "id": "250-4242",
+            "status": "recording",
+            "created_at_ms": 250,
+            "duration_ms": 1_000
+        }),
+    )
+    .unwrap();
+    assert!(
+        reloaded_active
+            .adopt_part_with_start(state, &hex, None, true, Some(250))
+            .unwrap()
+    );
+    let saved_active = read(state, &active_meeting.id).unwrap().unwrap();
+    assert_eq!(saved_active.pending_start_ms, None);
+    assert_eq!(saved_active.pending_start_pid, None);
+    assert_eq!(saved_active.parts[0].id, "250-4242");
+
+    let mut complete_meeting = Meeting::pending(state, 1_000).unwrap();
+    complete_meeting.pending_start_ms = Some(2_000);
+    complete_meeting.save(state).unwrap();
+    assert!(
+        complete_meeting
+            .record_pending_start_pid(state, 2_000, pid)
+            .unwrap()
+    );
+    let reloaded_complete = read(state, &complete_meeting.id).unwrap().unwrap();
+    part(&hex, "2050-4242", 1_000, "complete");
+    let restored = reloaded_complete.restore(state, &hex).unwrap();
+    assert_eq!(restored.pending_start_ms, None);
+    assert_eq!(restored.pending_start_pid, None);
+    assert_eq!(restored.parts[0].id, "2050-4242");
+}
+
+#[test]
+fn pending_start_pid_picks_own_recording_beside_foreign_one() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path();
+    let hex = state.join("hex");
+    let pid = 4242;
+    let mut meeting = Meeting::pending(state, 100).unwrap();
+    meeting.pending_start_ms = Some(200);
+    meeting.save(state).unwrap();
+    assert!(meeting.record_pending_start_pid(state, 200, pid).unwrap());
+
+    part(&hex, "220-9999", 1_000, "complete");
+    part(&hex, "240-4242", 1_000, "complete");
+    let restored = meeting.restore(state, &hex).unwrap();
+    assert_eq!(restored.pending_start_ms, None);
+    assert_eq!(restored.pending_start_pid, None);
+    assert_eq!(restored.parts.len(), 1);
+    assert_eq!(restored.parts[0].id, "240-4242");
+}
+
+#[test]
+fn pending_start_pid_skips_unreadable_foreign_manifest() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path();
+    let hex = state.join("hex");
+    let pid = 4242;
+    let mut meeting = Meeting::pending(state, 100).unwrap();
+    meeting.pending_start_ms = Some(200);
+    meeting.save(state).unwrap();
+    assert!(meeting.record_pending_start_pid(state, 200, pid).unwrap());
+
+    let foreign = hex.join("220-9999");
+    std::fs::create_dir_all(&foreign).unwrap();
+    std::fs::write(foreign.join("manifest.json"), b"{not valid json").unwrap();
+    part(&hex, "240-4242", 1_000, "complete");
+
+    let restored = meeting.restore(state, &hex).unwrap();
+    assert_eq!(restored.pending_start_ms, None);
+    assert_eq!(restored.parts.len(), 1);
+    assert_eq!(restored.parts[0].id, "240-4242");
+}
+
+#[test]
+fn pending_start_without_pid_keeps_legacy_matching_and_omits_field() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path();
+    let hex = state.join("hex");
+    let meeting = Meeting::pending(state, 200).unwrap();
+    let raw = std::fs::read_to_string(path(state, &meeting.id).unwrap()).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert!(json.get("pending_start_pid").is_none());
+    assert_eq!(meeting.pending_start_pid, None);
+
+    part(&hex, "250-9999", 1_000, "complete");
+    let restored = meeting.restore(state, &hex).unwrap();
+    assert_eq!(restored.pending_start_ms, None);
+    assert_eq!(restored.parts[0].id, "250-9999");
+}
+
+#[test]
+fn save_preserves_clears_and_isolates_pending_start_pid() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path();
+    let mut saved = Meeting::pending(state, 100).unwrap();
+    saved.resume(state, "100-1", 100).unwrap();
+    saved.pause(state).unwrap();
+    let mut ended = end_in_hex(state, &saved.id, "100-1").unwrap().unwrap();
+    ended.pending_start_ms = Some(300);
+    ended.save(state).unwrap();
+
+    let stale_without_pid = read(state, &ended.id).unwrap().unwrap();
+    assert!(ended.record_pending_start_pid(state, 300, 4242).unwrap());
+    stale_without_pid.save(state).unwrap();
+    let stored = read(state, &ended.id).unwrap().unwrap();
+    assert_eq!(stored.pending_start_pid, Some(4242));
+
+    let stale_with_pid = stored.clone();
+    let retired = retire_start(state, &ended.id, 300, None).unwrap().unwrap();
+    assert_eq!(retired.pending_start_pid, None);
+    stale_with_pid.save(state).unwrap();
+    let stored = read(state, &ended.id).unwrap().unwrap();
+    assert_eq!(stored.pending_start_ms, None);
+    assert_eq!(stored.pending_start_pid, None);
+
+    let mut paused = Meeting::pending(state, 500).unwrap();
+    paused.resume(state, "500-1", 500).unwrap();
+    paused.pause(state).unwrap();
+    paused.pending_start_ms = Some(600);
+    paused.save(state).unwrap();
+    assert!(paused.record_pending_start_pid(state, 600, 4242).unwrap());
+    let mut next_resume = read(state, &paused.id).unwrap().unwrap();
+    next_resume.pending_start_ms = Some(700);
+    next_resume.save(state).unwrap();
+    let stored = read(state, &paused.id).unwrap().unwrap();
+    assert_eq!(stored.pending_start_ms, Some(700));
+    assert_eq!(stored.pending_start_pid, None);
 }
