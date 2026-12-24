@@ -1392,7 +1392,16 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             });
         }
         if orgs.is_empty() {
-            if !moving && !read_failed && !s.edit_busy {
+            if !moving
+                && !read_failed
+                && (s.companies.reading || s.companies.pending_open.is_some())
+            {
+                doc = doc.child(
+                    loading_state("Reading companies...", s, p)
+                        .role("status")
+                        .key("company-reading"),
+                );
+            } else if !moving && !read_failed && !s.edit_busy {
                 doc = doc.child(empty_state(
                     "No companies yet",
                     "Add a company, then choose it for a person in People.",
@@ -1802,8 +1811,8 @@ mod tests {
         state.sidebar_open.set(false);
         state.store.root = root.into();
         state.companies = CompanyUi::default();
-        state.scan_tx = Some(refresh::observing_handle().0);
         state.open_company(None);
+        state.scan_tx = Some(refresh::observing_handle().0);
         let mut rt = Runtime::with_text(
             state,
             crate::ui::view,
@@ -2283,6 +2292,7 @@ mod tests {
         )
         .unwrap();
         rt.update(|s, _| s.open_company(None));
+        refresh_catalog(&mut rt, Some(Companies::load(root.path()).unwrap()));
         drain(&mut rt);
         let orgs = store.orgs_snapshot().unwrap();
         assert_eq!(orgs.orgs["c-late"].data.name, "Late Co");
@@ -2600,9 +2610,12 @@ mod tests {
         assert_eq!(company_read_requests(&rt), 1);
         assert!(!rt.state.orgs.orgs.contains_key("alpha"));
         assert!(!shows(&rt, "Alpha"));
+        assert!(rt.find("company-reading").is_some());
+        assert!(!shows(&rt, "No companies yet"));
 
         deliver_company_read(&mut rt, root.path());
         assert!(rt.state.orgs.orgs.contains_key("alpha"));
+        assert!(rt.find("company-reading").is_none());
         assert!(shows(&rt, "Alpha"));
     }
 
@@ -3156,6 +3169,7 @@ mod tests {
         )
         .unwrap();
         rt.update(|s, _| s.open_company(Some("c-001".into())));
+        refresh_catalog(&mut rt, Some(Companies::load(root.path()).unwrap()));
         drain(&mut rt);
         assert_eq!(rt.state.companies.selected.as_deref(), Some("c-001"));
         rt.update(|s, _| {
