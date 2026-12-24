@@ -101,6 +101,132 @@ impl DarkTheme {
     }
 }
 
+/// Bundled text font choices for UI copy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppFont {
+    #[default]
+    Figtree,
+    Inter,
+}
+
+/// Bundled display font choices for page titles.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TitleFont {
+    #[default]
+    Fraunces,
+    Figtree,
+    Inter,
+}
+
+/// Solar icon stroke thickness choices.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IconLines {
+    Thin,
+    #[default]
+    Regular,
+    Bold,
+}
+
+/// Reduced-motion preference for animations, waves and menus.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MovementMode {
+    #[default]
+    System,
+    On,
+    Off,
+}
+
+impl MovementMode {
+    pub fn is_reduced(self, system_reduced: bool) -> bool {
+        match self {
+            Self::System => system_reduced,
+            Self::On => false,
+            Self::Off => true,
+        }
+    }
+}
+
+pub const DEFAULT_TEXT_SIZE_TENTHS: u16 = 135;
+pub const MIN_TEXT_SIZE_TENTHS: u16 = 115;
+pub const MAX_TEXT_SIZE_TENTHS: u16 = 175;
+
+pub const DEFAULT_LINE_HEIGHT_TENTHS: u16 = 16;
+pub const MIN_LINE_HEIGHT_TENTHS: u16 = 13;
+pub const MAX_LINE_HEIGHT_TENTHS: u16 = 20;
+
+pub const DEFAULT_SIDEBAR_WIDTH: u16 = 204;
+pub const MIN_SIDEBAR_WIDTH: u16 = 180;
+pub const MAX_SIDEBAR_WIDTH: u16 = 260;
+
+fn default_text_size_tenths() -> u16 {
+    DEFAULT_TEXT_SIZE_TENTHS
+}
+
+fn default_line_height_tenths() -> u16 {
+    DEFAULT_LINE_HEIGHT_TENTHS
+}
+
+fn default_sidebar_width() -> u16 {
+    DEFAULT_SIDEBAR_WIDTH
+}
+
+fn deserialize_bounded_u16<'de, D>(
+    deserializer: D,
+    min: u16,
+    max: u16,
+    default: u16,
+) -> Result<u16, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let parsed = value
+        .as_u64()
+        .and_then(|n| u16::try_from(n).ok())
+        .filter(|&n| (min..=max).contains(&n));
+    Ok(parsed.unwrap_or(default))
+}
+
+fn deserialize_text_size_tenths<'de, D>(deserializer: D) -> Result<u16, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_bounded_u16(
+        deserializer,
+        MIN_TEXT_SIZE_TENTHS,
+        MAX_TEXT_SIZE_TENTHS,
+        DEFAULT_TEXT_SIZE_TENTHS,
+    )
+}
+
+fn deserialize_line_height_tenths<'de, D>(deserializer: D) -> Result<u16, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_bounded_u16(
+        deserializer,
+        MIN_LINE_HEIGHT_TENTHS,
+        MAX_LINE_HEIGHT_TENTHS,
+        DEFAULT_LINE_HEIGHT_TENTHS,
+    )
+}
+
+fn deserialize_sidebar_width<'de, D>(deserializer: D) -> Result<u16, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_bounded_u16(
+        deserializer,
+        MIN_SIDEBAR_WIDTH,
+        MAX_SIDEBAR_WIDTH,
+        DEFAULT_SIDEBAR_WIDTH,
+    )
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SidebarMode {
@@ -238,6 +364,31 @@ pub struct UiPrefs {
     pub my_light_colors: BTreeMap<String, [u8; 3]>,
     #[serde(default, deserialize_with = "deserialize_colour_overrides")]
     pub my_dark_colors: BTreeMap<String, [u8; 3]>,
+    #[serde(default, deserialize_with = "deserialize_or_default")]
+    pub app_font: AppFont,
+    #[serde(default, deserialize_with = "deserialize_or_default")]
+    pub title_font: TitleFont,
+    #[serde(
+        default = "default_text_size_tenths",
+        deserialize_with = "deserialize_text_size_tenths"
+    )]
+    pub text_size_tenths: u16,
+    #[serde(
+        default = "default_line_height_tenths",
+        deserialize_with = "deserialize_line_height_tenths"
+    )]
+    pub line_height_tenths: u16,
+    #[serde(
+        default = "default_sidebar_width",
+        deserialize_with = "deserialize_sidebar_width"
+    )]
+    pub sidebar_width: u16,
+    #[serde(default, deserialize_with = "deserialize_or_default")]
+    pub icon_lines: IconLines,
+    #[serde(default = "default_true", deserialize_with = "deserialize_or_true")]
+    pub shadows_enabled: bool,
+    #[serde(default, deserialize_with = "deserialize_or_default")]
+    pub movement_mode: MovementMode,
     #[serde(deserialize_with = "deserialize_or_default")]
     pub memory_layout: MemoryLayout,
     #[serde(deserialize_with = "deserialize_or_default")]
@@ -332,6 +483,14 @@ impl Default for UiPrefs {
             my_dark_accent: None,
             my_light_colors: Default::default(),
             my_dark_colors: Default::default(),
+            app_font: AppFont::default(),
+            title_font: TitleFont::default(),
+            text_size_tenths: DEFAULT_TEXT_SIZE_TENTHS,
+            line_height_tenths: DEFAULT_LINE_HEIGHT_TENTHS,
+            sidebar_width: DEFAULT_SIDEBAR_WIDTH,
+            icon_lines: IconLines::default(),
+            shadows_enabled: true,
+            movement_mode: MovementMode::default(),
             memory_layout: MemoryLayout::default(),
             memory_kind: None,
             memory_pending: false,
@@ -370,6 +529,20 @@ impl Default for UiPrefs {
 
 fn path(root: &Path) -> PathBuf {
     root.join("local").join("ui.json")
+}
+
+fn write_prefs(file: &Path, value: &impl Serialize) -> std::io::Result<()> {
+    match store_io::write(file, value) {
+        Err(error) if store_io::is_written_not_durable(&error) => {
+            crate::listener::log(&format!(
+                "ui_prefs operation=write path_kind=ui.json kind={:?} os={:?} status=written_not_durable",
+                error.kind(),
+                store_io::os_code(&error)
+            ));
+            Ok(())
+        }
+        result => result,
+    }
 }
 
 /// The saved preferences for a writer that holds `ui.lock`. A file cut short or damaged would
@@ -450,7 +623,7 @@ impl UiPrefs {
                 &serde_json::json!({"people_sides":prior.people_sides}),
                 &serde_json::json!({"people_sides":edited}),
             );
-            store_io::write(&path(root), &latest)?;
+            write_prefs(&path(root), &latest)?;
         }
         self.people_sides = edited;
         self.relay_people_base = prior.relay_people_base.map(|_| self.people_sides.clone());
@@ -491,7 +664,7 @@ impl UiPrefs {
         }
         let mut saved = serde_json::to_value(local)?;
         // Another window or a newer version may have written these values.
-        const PRESERVED: [&str; 18] = [
+        const PRESERVED: [&str; 26] = [
             "theme_preset",
             "light_theme",
             "dark_theme",
@@ -503,6 +676,14 @@ impl UiPrefs {
             "my_dark_accent",
             "my_light_colors",
             "my_dark_colors",
+            "app_font",
+            "title_font",
+            "text_size_tenths",
+            "line_height_tenths",
+            "sidebar_width",
+            "icon_lines",
+            "shadows_enabled",
+            "movement_mode",
             "memory_layout",
             "sidebar_mode",
             "meeting_side_panel_open",
@@ -518,7 +699,7 @@ impl UiPrefs {
                 }
             }
         }
-        store_io::write(&file, &saved)
+        write_prefs(&file, &saved)
     }
 
     pub fn save_theme_mode(root: &Path, mode: ThemeMode) -> std::io::Result<()> {
@@ -583,7 +764,7 @@ impl UiPrefs {
             .flatten()
     }
 
-    pub fn save_my_theme_prefs(root: &Path, prefs: &Self) -> std::io::Result<()> {
+    pub fn save_appearance_prefs(root: &Path, prefs: &Self) -> std::io::Result<()> {
         let file = path(root);
         let _lock = store_io::lock(&root.join("local/ui.lock"))?;
         let mut latest = read_for_edit(&file)?;
@@ -614,10 +795,27 @@ impl UiPrefs {
                 "my_dark_colors",
                 serde_json::to_value(&prefs.my_dark_colors)?,
             ),
+            ("app_font", serde_json::to_value(prefs.app_font)?),
+            ("title_font", serde_json::to_value(prefs.title_font)?),
+            (
+                "text_size_tenths",
+                serde_json::to_value(prefs.text_size_tenths)?,
+            ),
+            (
+                "line_height_tenths",
+                serde_json::to_value(prefs.line_height_tenths)?,
+            ),
+            ("sidebar_width", serde_json::to_value(prefs.sidebar_width)?),
+            ("icon_lines", serde_json::to_value(prefs.icon_lines)?),
+            (
+                "shadows_enabled",
+                serde_json::to_value(prefs.shadows_enabled)?,
+            ),
+            ("movement_mode", serde_json::to_value(prefs.movement_mode)?),
         ] {
             latest.insert(key.into(), value);
         }
-        store_io::write(&file, &latest)
+        write_prefs(&file, &latest)
     }
 
     pub fn save_sidebar_mode(root: &Path, mode: SidebarMode) -> std::io::Result<()> {
@@ -655,7 +853,7 @@ impl UiPrefs {
         let _lock = store_io::lock(&root.join("local/ui.lock"))?;
         let mut latest = read_for_edit(&file)?;
         latest.insert(key.into(), serde_json::to_value(value)?);
-        store_io::write(&file, &latest)
+        write_prefs(&file, &latest)
     }
 }
 
@@ -1537,7 +1735,7 @@ mod tests {
         updated.use_my_light_theme = true;
         updated.my_light_base = Some(LightTheme::Sage);
         updated.custom_accent = Some([18, 52, 86]);
-        UiPrefs::save_my_theme_prefs(root.path(), &updated).unwrap();
+        UiPrefs::save_appearance_prefs(root.path(), &updated).unwrap();
 
         let reloaded = UiPrefs::load(root.path());
         assert!(reloaded.is_my_light_active());
@@ -1568,7 +1766,7 @@ mod tests {
         prefs.use_my_dark_theme = false;
         prefs.my_dark_base = Some(DarkTheme::OliveLayers);
         prefs.my_dark_accent = Some([200, 210, 120]);
-        UiPrefs::save_my_theme_prefs(root.path(), &prefs).unwrap();
+        UiPrefs::save_appearance_prefs(root.path(), &prefs).unwrap();
 
         stale.show_full_titles = true;
         stale.save(root.path()).unwrap();
@@ -1626,7 +1824,7 @@ mod tests {
         updated
             .my_dark_colors
             .insert("danger".into(), [244, 161, 154]);
-        UiPrefs::save_my_theme_prefs(root.path(), &updated).unwrap();
+        UiPrefs::save_appearance_prefs(root.path(), &updated).unwrap();
 
         stale.show_full_titles = false;
         stale.save(root.path()).unwrap();
@@ -1637,5 +1835,251 @@ mod tests {
         assert_eq!(reloaded.my_dark_colors, updated.my_dark_colors);
         let saved: serde_json::Value = store_io::read(&file).unwrap();
         assert_eq!(saved["future_setting"], "kept");
+    }
+
+    #[test]
+    fn look_shape_defaults_round_trip_and_invalid_values_fall_back() {
+        let root = tempfile::tempdir().unwrap();
+        let file = path(root.path());
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+
+        let defaults = UiPrefs::default();
+        assert_eq!(defaults.app_font, AppFont::Figtree);
+        assert_eq!(defaults.title_font, TitleFont::Fraunces);
+        assert_eq!(defaults.text_size_tenths, DEFAULT_TEXT_SIZE_TENTHS);
+        assert_eq!(defaults.line_height_tenths, DEFAULT_LINE_HEIGHT_TENTHS);
+        assert_eq!(defaults.sidebar_width, DEFAULT_SIDEBAR_WIDTH);
+        assert_eq!(defaults.icon_lines, IconLines::Regular);
+        assert!(defaults.shadows_enabled);
+        assert_eq!(defaults.movement_mode, MovementMode::System);
+        assert!(!MovementMode::System.is_reduced(false));
+        assert!(MovementMode::System.is_reduced(true));
+        assert!(!MovementMode::On.is_reduced(true));
+        assert!(MovementMode::Off.is_reduced(false));
+
+        std::fs::write(&file, r#"{"show_full_titles":true,"future_key":42}"#).unwrap();
+        let old = UiPrefs::load(root.path());
+        assert!(old.show_full_titles);
+        assert_eq!(old.app_font, AppFont::Figtree);
+        assert_eq!(old.title_font, TitleFont::Fraunces);
+        assert_eq!(old.text_size_tenths, DEFAULT_TEXT_SIZE_TENTHS);
+        assert_eq!(old.line_height_tenths, DEFAULT_LINE_HEIGHT_TENTHS);
+        assert_eq!(old.sidebar_width, DEFAULT_SIDEBAR_WIDTH);
+        assert_eq!(old.icon_lines, IconLines::Regular);
+        assert!(old.shadows_enabled);
+        assert_eq!(old.movement_mode, MovementMode::System);
+
+        std::fs::write(
+            &file,
+            r#"{"show_full_titles":true,"app_font":"comic","title_font":99,"text_size_tenths":999,"line_height_tenths":2,"sidebar_width":100,"icon_lines":"huge","shadows_enabled":"no","movement_mode":"warp","future_key":42}"#,
+        )
+        .unwrap();
+        let bad = UiPrefs::load(root.path());
+        assert!(bad.show_full_titles);
+        assert_eq!(bad.app_font, AppFont::Figtree);
+        assert_eq!(bad.title_font, TitleFont::Fraunces);
+        assert_eq!(bad.text_size_tenths, DEFAULT_TEXT_SIZE_TENTHS);
+        assert_eq!(bad.line_height_tenths, DEFAULT_LINE_HEIGHT_TENTHS);
+        assert_eq!(bad.sidebar_width, DEFAULT_SIDEBAR_WIDTH);
+        assert_eq!(bad.icon_lines, IconLines::Regular);
+        assert!(bad.shadows_enabled);
+        assert_eq!(bad.movement_mode, MovementMode::System);
+
+        std::fs::write(&file, r#"{"sidebar_width":300}"#).unwrap();
+        let too_large = UiPrefs::load(root.path());
+        assert_eq!(too_large.sidebar_width, DEFAULT_SIDEBAR_WIDTH);
+
+        std::fs::write(&file, r#"{"sidebar_width":"wide"}"#).unwrap();
+        let bad_type = UiPrefs::load(root.path());
+        assert_eq!(bad_type.sidebar_width, DEFAULT_SIDEBAR_WIDTH);
+
+        std::fs::write(&file, r#"{"show_full_titles":true,"future_key":42}"#).unwrap();
+        let mut custom = UiPrefs::load(root.path());
+        custom.app_font = AppFont::Inter;
+        custom.title_font = TitleFont::Figtree;
+        custom.text_size_tenths = 155;
+        custom.line_height_tenths = 18;
+        custom.sidebar_width = 228;
+        custom.icon_lines = IconLines::Bold;
+        custom.shadows_enabled = false;
+        custom.movement_mode = MovementMode::Off;
+        UiPrefs::save_appearance_prefs(root.path(), &custom).unwrap();
+
+        let mut stale = UiPrefs::load(root.path());
+        stale.show_full_titles = false;
+        stale.app_font = AppFont::Figtree;
+        stale.sidebar_width = 184;
+        stale.save(root.path()).unwrap();
+
+        let reloaded = UiPrefs::load(root.path());
+        assert!(!reloaded.show_full_titles);
+        assert_eq!(reloaded.app_font, AppFont::Inter);
+        assert_eq!(reloaded.title_font, TitleFont::Figtree);
+        assert_eq!(reloaded.text_size_tenths, 155);
+        assert_eq!(reloaded.line_height_tenths, 18);
+        assert_eq!(reloaded.sidebar_width, 228);
+        assert_eq!(reloaded.icon_lines, IconLines::Bold);
+        assert!(!reloaded.shadows_enabled);
+        assert_eq!(reloaded.movement_mode, MovementMode::Off);
+        let raw: serde_json::Value = store_io::read(&file).unwrap();
+        assert_eq!(raw["future_key"], 42);
+    }
+
+    #[test]
+    fn appearance_prefs_save_theme_and_look_together_and_keep_other_keys() {
+        let root = tempfile::tempdir().unwrap();
+        let file = path(root.path());
+        store_io::write(
+            &file,
+            &serde_json::json!({
+                "show_full_titles": true,
+                "memory_layout": "deck",
+                "future_flag": "kept-from-newer-version",
+                "light_theme": "olive",
+                "app_font": "figtree",
+            }),
+        )
+        .unwrap();
+
+        let stale = UiPrefs::load(root.path());
+        let updated = UiPrefs {
+            theme_mode: ThemeMode::Dark,
+            light_theme: Some(LightTheme::Rose),
+            dark_theme: Some(DarkTheme::OliveLayers),
+            use_my_light_theme: true,
+            my_light_base: Some(LightTheme::Rose),
+            custom_accent: Some([12, 34, 56]),
+            app_font: AppFont::Inter,
+            title_font: TitleFont::Figtree,
+            text_size_tenths: 155,
+            line_height_tenths: 18,
+            sidebar_width: 228,
+            icon_lines: IconLines::Bold,
+            shadows_enabled: false,
+            movement_mode: MovementMode::Off,
+            ..UiPrefs::default()
+        };
+        UiPrefs::save_appearance_prefs(root.path(), &updated).unwrap();
+
+        let saved: serde_json::Value = store_io::read(&file).unwrap();
+        assert_eq!(saved["theme_mode"], "dark");
+        assert_eq!(saved["light_theme"], "rose");
+        assert_eq!(saved["dark_theme"], "olive_layers");
+        assert_eq!(saved["use_my_light_theme"], true);
+        assert_eq!(saved["my_light_base"], "rose");
+        assert_eq!(saved["custom_accent"], serde_json::json!([12, 34, 56]));
+        assert_eq!(saved["app_font"], "inter");
+        assert_eq!(saved["title_font"], "figtree");
+        assert_eq!(saved["text_size_tenths"], 155);
+        assert_eq!(saved["line_height_tenths"], 18);
+        assert_eq!(saved["sidebar_width"], 228);
+        assert_eq!(saved["icon_lines"], "bold");
+        assert_eq!(saved["shadows_enabled"], false);
+        assert_eq!(saved["movement_mode"], "off");
+        assert_eq!(saved["show_full_titles"], true);
+        assert_eq!(saved["memory_layout"], "deck");
+        assert_eq!(saved["future_flag"], "kept-from-newer-version");
+
+        let mut stale_edit = stale;
+        stale_edit.show_full_titles = false;
+        stale_edit.save(root.path()).unwrap();
+
+        let reloaded = UiPrefs::load(root.path());
+        assert!(!reloaded.show_full_titles);
+        assert_eq!(reloaded.memory_layout, MemoryLayout::Deck);
+        assert_eq!(reloaded.theme_mode, ThemeMode::Dark);
+        assert_eq!(reloaded.light_theme, Some(LightTheme::Rose));
+        assert_eq!(reloaded.dark_theme, Some(DarkTheme::OliveLayers));
+        assert_eq!(reloaded.app_font, AppFont::Inter);
+        assert_eq!(reloaded.title_font, TitleFont::Figtree);
+        assert_eq!(reloaded.text_size_tenths, 155);
+        assert_eq!(reloaded.line_height_tenths, 18);
+        assert_eq!(reloaded.icon_lines, IconLines::Bold);
+        assert!(!reloaded.shadows_enabled);
+        assert_eq!(reloaded.movement_mode, MovementMode::Off);
+        let after_stale: serde_json::Value = store_io::read(&file).unwrap();
+        assert_eq!(after_stale["future_flag"], "kept-from-newer-version");
+    }
+
+    #[test]
+    fn appearance_prefs_failed_save_leaves_old_file_unchanged() {
+        let root = tempfile::tempdir().unwrap();
+        let file = path(root.path());
+        let initial = UiPrefs {
+            light_theme: Some(LightTheme::Sage),
+            app_font: AppFont::Figtree,
+            text_size_tenths: 135,
+            ..UiPrefs::default()
+        };
+        UiPrefs::save_appearance_prefs(root.path(), &initial).unwrap();
+        let before = std::fs::read(&file).unwrap();
+
+        let lock = root.path().join("local/ui.lock");
+        let _ = std::fs::remove_file(&lock);
+        std::fs::create_dir_all(&lock).unwrap();
+
+        let next = UiPrefs {
+            light_theme: Some(LightTheme::Rose),
+            app_font: AppFont::Inter,
+            text_size_tenths: 160,
+            sidebar_width: 240,
+            ..UiPrefs::default()
+        };
+        assert!(UiPrefs::save_appearance_prefs(root.path(), &next).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn parent_sync_failure_after_rename_counts_as_saved_for_ui_prefs() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let file = path(root);
+
+        let initial = UiPrefs {
+            light_theme: Some(LightTheme::Sage),
+            theme_mode: ThemeMode::Light,
+            ..UiPrefs::default()
+        };
+        UiPrefs::save_appearance_prefs(root, &initial).unwrap();
+
+        let fail_sync = || {
+            store_io::REPLACE_PARENT_SYNC.set(Some(Box::new(|_| {
+                Err(std::io::Error::from_raw_os_error(libc::EIO))
+            })));
+        };
+
+        let mut updated = initial;
+        updated.light_theme = Some(LightTheme::Rose);
+        fail_sync();
+        UiPrefs::save_appearance_prefs(root, &updated).unwrap();
+        assert!(store_io::REPLACE_PARENT_SYNC.take().is_none());
+        assert_eq!(UiPrefs::load(root).light_theme, Some(LightTheme::Rose));
+
+        fail_sync();
+        UiPrefs::save_theme_mode(root, ThemeMode::Dark).unwrap();
+        assert!(store_io::REPLACE_PARENT_SYNC.take().is_none());
+        assert_eq!(UiPrefs::load(root).theme_mode, ThemeMode::Dark);
+
+        let mut snapshot = UiPrefs::load(root);
+        snapshot.show_full_titles = true;
+        fail_sync();
+        snapshot.save(root).unwrap();
+        assert!(store_io::REPLACE_PARENT_SYNC.take().is_none());
+        assert!(UiPrefs::load(root).show_full_titles);
+
+        fail_sync();
+        snapshot
+            .save_person_side(
+                root,
+                "Avery",
+                &super::super::Teams::default(),
+                &super::super::people::Affiliations::default(),
+                Some(super::super::people::Side::OurTeam),
+            )
+            .unwrap();
+        assert!(store_io::REPLACE_PARENT_SYNC.take().is_none());
+        let saved: serde_json::Value = store_io::read(&file).unwrap();
+        assert_eq!(saved["people_sides"]["avery"], "our_team");
     }
 }

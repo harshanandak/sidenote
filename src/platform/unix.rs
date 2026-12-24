@@ -19,7 +19,23 @@ pub fn updater_child() -> io::Result<Option<u32>> {
 }
 pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
     fs::rename(from, to)?;
-    fs::File::open(to.parent().ok_or(io::ErrorKind::InvalidInput)?)?.sync_all()
+    let sync = |dir: &Path| fs::File::open(dir)?.sync_all();
+    let result = to
+        .parent()
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))
+        .and_then(|dir| {
+            #[cfg(all(test, target_os = "linux"))]
+            {
+                crate::core::store_io::REPLACE_PARENT_SYNC
+                    .take()
+                    .map_or_else(|| sync(dir), |hook| hook(dir))
+            }
+            #[cfg(not(all(test, target_os = "linux")))]
+            {
+                sync(dir)
+            }
+        });
+    result.map_err(crate::core::store_io::written_not_durable)
 }
 pub fn publish_file(from: &Path, to: &Path) -> io::Result<()> {
     fs::hard_link(from, to)?;

@@ -1,6 +1,7 @@
 //! The locked tab primitive: a filled selected tab, no underline.
 use super::motion;
 use super::tokens::{Radius, Size, Space};
+use crate::ui::roles;
 use crate::ui::theme::Palette;
 use rune::{Cursor, El, IntoTextStr, TextStyle, row, text};
 
@@ -25,7 +26,9 @@ pub fn tab(
         .cursor(Cursor::Pointer)
         .child(
             text(label.as_str())
-                .font(TextStyle::new(12.5, 500.0).lh(Size::CONTROL))
+                .font(roles::control_style(
+                    TextStyle::new(12.5, 500.0).lh(Size::CONTROL),
+                ))
                 .color(ink),
         )
         .label(label);
@@ -37,7 +40,7 @@ pub fn tab(
     if let Some(detail) = detail {
         tab = tab.child(
             text(detail)
-                .font(TextStyle::new(11.5, 400.0).lh(16.0))
+                .font(roles::control_style(TextStyle::new(11.5, 400.0).lh(16.0)))
                 .color(p.faint),
         );
     }

@@ -472,7 +472,7 @@ fn bullet(kind: &str, origin: &str, p: Palette) -> El {
         _ => widgets::dot(5.0, p.ink.alpha(0.55)),
     };
     col()
-        .size(MARKER, READ.lh)
+        .size(MARKER, READ.style().line_height)
         .center()
         .child(mark.key(format!("meeting-bullet-{origin}")))
 }

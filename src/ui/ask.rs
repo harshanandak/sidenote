@@ -1153,9 +1153,6 @@ fn ask_menu_separator(p: Palette) -> El {
 }
 
 fn current_agent_name(s: &State) -> Option<&'static str> {
-    if s.ask_settings.connection.settings.enabled {
-        return Some("Local");
-    }
     let name = s.ask_runner_name()?;
     s.runners
         .iter()
@@ -1164,6 +1161,14 @@ fn current_agent_name(s: &State) -> Option<&'static str> {
 }
 
 fn first_options_focus_key(s: &State) -> String {
+    if s.ask_settings.connection.settings.enabled {
+        let agent = if local_picker::configured(s) {
+            "Local"
+        } else {
+            "Cloud"
+        };
+        return format!("{OPTIONS_KEY}-agent-{agent}");
+    }
     if let Some(group) = picker_groups(s).first() {
         return format!("{OPTIONS_KEY}-agent-{}", group.0);
     }
@@ -1173,10 +1178,49 @@ fn first_options_focus_key(s: &State) -> String {
     format!("{OPTIONS_KEY}-agent-Local")
 }
 
+/// The model choices. A saved connection answers every question while it is on, so the agents are
+/// left out, and one that is not on this PC shows its host.
 fn unified_model_rows(s: &State, p: Palette, menu: &mut AskMenu) {
+    let connection = &s.ask_settings.connection.settings;
+    if connection.enabled {
+        if !local_picker::configured(s) {
+            let host = connection
+                .endpoint()
+                .ok()
+                .and_then(|url| url.host_str().map(str::to_owned));
+            menu.item(
+                ask_menu_checked(
+                    ask_menu_focus(
+                        menu_row_base(
+                            host.as_deref().unwrap_or("Connection"),
+                            p,
+                            None,
+                            Some(icons::provider_mark("auto")),
+                            None,
+                        )
+                        .hover(p.chip)
+                        .h(DOCK_BUTTON),
+                        p,
+                    ),
+                    p,
+                    true,
+                )
+                .key(format!("{OPTIONS_KEY}-agent-Cloud"))
+                .autofocus()
+                .on_press(|s: &mut State| {
+                    s.ask_settings.scope_open = false;
+                    s.open_connection_settings();
+                }),
+            );
+        }
+    } else {
+        agent_rows(s, p, menu);
+    }
+    local_row(s, p, menu);
+}
+
+fn agent_rows(s: &State, p: Palette, menu: &mut AskMenu) {
     let active_agent = current_agent_name(s);
-    let connected = s.ask_settings.connection.settings.enabled;
-    let busy_connected = connected && s.asks.contains_key(&s.ask_key());
     let mut first = true;
     for (agent, runner, models, _) in picker_groups(s) {
         let checked = active_agent == Some(agent);
@@ -1199,14 +1243,10 @@ fn unified_model_rows(s: &State, p: Palette, menu: &mut AskMenu) {
         } else {
             item
         };
-        menu.item(if busy_connected {
-            ask_menu_disabled(item)
-        } else {
-            item.on_press(move |s: &mut State, tx: &mut Tx| {
-                s.ask_settings.scope_open = false;
-                s.choose_ask_pick_with_feedback(runner.clone(), default_model.clone(), tx);
-            })
-        });
+        menu.item(item.on_press(move |s: &mut State, tx: &mut Tx| {
+            s.ask_settings.scope_open = false;
+            s.choose_ask_pick_with_feedback(runner.clone(), default_model.clone(), tx);
+        }));
     }
     for agent in missing_agents(s) {
         let provider = agent_provider(agent);
@@ -1236,7 +1276,10 @@ fn unified_model_rows(s: &State, p: Palette, menu: &mut AskMenu) {
         };
         menu.item(item);
     }
-    let local_checked = active_agent == Some("Local");
+}
+
+fn local_row(s: &State, p: Palette, menu: &mut AskMenu) {
+    let first = menu.rows.is_empty();
     let local_item = ask_menu_checked(
         ask_menu_focus(
             menu_row_base(
@@ -1251,7 +1294,7 @@ fn unified_model_rows(s: &State, p: Palette, menu: &mut AskMenu) {
             p,
         ),
         p,
-        local_checked,
+        local_picker::configured(s),
     )
     .key(format!("{OPTIONS_KEY}-agent-Local"))
     .on_press(|s: &mut State, tx: &mut Tx| {
@@ -3264,7 +3307,9 @@ fn overlay_at(
         .label(ask_label)
         .height(DOCK_BUTTON)
         .animate_edit_layout()
-        .text_style(rune::TextStyle::new(13.5, 400.0).lh(20.0))
+        .text_style(roles::control_style(
+            rune::TextStyle::new(13.5, 400.0).lh(20.0),
+        ))
         .on_edit(|s: &mut State| &mut s.question)
         .on_submit(|s: &mut State, tx| {
             let q = s.question.text.clone();
