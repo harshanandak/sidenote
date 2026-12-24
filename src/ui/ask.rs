@@ -33,6 +33,9 @@ mod dock_tests;
 mod isolated_process_tests;
 #[cfg(test)]
 mod scroll_tests;
+mod unsaved;
+#[cfg(test)]
+mod unsaved_tests;
 
 static STAMP: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\[((?:\d{1,2}:)?\d{1,2}:\d{2})\]").expect("stamp pattern"));
@@ -107,6 +110,8 @@ pub(super) fn link_citations(answer: &str, meetings: &[Meeting]) -> String {
     .into_owned()
 }
 
+/// One message. An answer past the saved ones exists only in memory, so its text can be selected
+/// and copied.
 fn message(s: &State, k: &Kit, i: usize, m: &Message, p: Palette) -> El {
     let key = s.msg_key(i);
     let user = m.role == "user";
@@ -127,6 +132,7 @@ fn message(s: &State, k: &Kit, i: usize, m: &Message, p: Palette) -> El {
                 .link(p.ink)
                 .body_font(roles::READ.style()),
         )
+        .selectable(i >= s.saved.messages.len())
         .on_link_tx(move |s: &mut State, url, tx| {
             if let Some(stamp) = url.strip_prefix("stamp:") {
                 s.jump(stamp, origin.clone(), tx);
@@ -546,6 +552,10 @@ fn ask_pending(s: &State, id: &str) -> bool {
 fn thread_tail(s: &State, k: &Kit, id: &str, p: Palette, citations: u64) -> Vec<El> {
     let mut out = Vec::new();
     let pending = ask_pending(s, id);
+    let unsaved = s.unsaved_answer(id);
+    if let Some(answer) = unsaved {
+        out.extend(unsaved::tail(s, k, id, answer, p));
+    }
     if let Some(run) = s.asks.get(id) {
         out.push(if run.text.is_empty() {
             progress(run, s, p)
@@ -597,6 +607,7 @@ fn thread_tail(s: &State, k: &Kit, id: &str, p: Palette, citations: u64) -> Vec<
         }
     }
     let unanswered = !pending
+        && unsaved.is_none()
         && !s.ask_errors.contains_key(id)
         && s.saved.messages.last().is_some_and(|m| m.role == "user");
     if unanswered {
@@ -628,7 +639,8 @@ fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
     let run = s.asks.get(id);
     let pending = ask_pending(s, id);
     let error = s.ask_errors.get(id);
-    if s.saved.messages.is_empty() && !pending && error.is_none() {
+    let unsaved = s.unsaved_answer(id).is_some();
+    if s.saved.messages.is_empty() && !pending && error.is_none() && !unsaved {
         return None;
     }
     let hidden = s.thread_hidden && !pending;
@@ -715,10 +727,12 @@ fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
         let has_tail = pending
             || error.is_some()
             || unanswered
+            || unsaved
             || s.ask_settings.connection.labels.contains_key(id);
         let version = (
             saved_count,
             has_tail,
+            unsaved,
             citations,
             s.ask_meeting_id().is_some(),
             s.ask_current_live(),
@@ -2777,7 +2791,10 @@ pub(super) fn thread_shown(s: &State) -> bool {
         return false;
     }
     let id = s.ask_key();
-    !s.saved.messages.is_empty() || ask_pending(s, &id) || s.ask_errors.contains_key(&id)
+    !s.saved.messages.is_empty()
+        || ask_pending(s, &id)
+        || s.ask_errors.contains_key(&id)
+        || s.unsaved_answer(&id).is_some()
 }
 
 #[derive(Default)]

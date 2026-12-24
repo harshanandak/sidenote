@@ -2347,7 +2347,7 @@ impl State {
         let submitted = Instant::now();
         let text = text.trim();
         let id = self.ask_key();
-        if text.is_empty() || self.asks.contains_key(&id) {
+        if text.is_empty() || self.asks.contains_key(&id) || !self.save_unsaved_answer(&id) {
             return;
         }
         let visibility = core::meeting_delete::read_visibility();
@@ -2603,7 +2603,10 @@ impl State {
         self.ask_settings.retry_questions.remove(&id);
         self.ask_settings.overrides.retain(|(key, _), _| key != &id);
         match self.store.clear_history(&id) {
-            Ok(saved) => self.saved = saved,
+            Ok(saved) => {
+                self.drop_unsaved_answer(&id);
+                self.saved = saved;
+            }
             Err(_) => self.notice = Some("Could not clear the saved answers.".into()),
         }
     }
@@ -2639,7 +2642,7 @@ impl State {
             && matches!(&outcome, Err(message) if message == core::ask::STOPPED)
             && !run.text.trim().is_empty();
         let result = match if stopped { Ok(run.text) } else { outcome } {
-            Ok(text) => self.store.append_message(
+            Ok(text) => self.save_answer(
                 id,
                 Message {
                     role: "assistant".into(),
@@ -2693,7 +2696,7 @@ impl State {
                 self.show_latest_question();
             }
             Ok(_) => {}
-            Err(_) => self.notice = Some("Could not save the answer.".into()),
+            Err(_) => self.report_unsaved_answer(id),
         }
     }
 
@@ -3189,7 +3192,7 @@ impl State {
             self.request_refresh();
             return false;
         }
-        if result.generation != core::mutation_generation() {
+        if result.generation != mutation_generation() {
             if let Some(handle) = &self.scan_tx {
                 handle.invalidate();
             }
@@ -3219,7 +3222,7 @@ impl State {
             self.request_refresh();
             return false;
         }
-        if result.generation != core::mutation_generation() {
+        if result.generation != mutation_generation() {
             if let Some(handle) = &self.scan_tx {
                 handle.invalidate();
             }

@@ -482,7 +482,7 @@ mod tests {
         capture_errors: bool,
     ) -> crate::ui::refresh::Result {
         crate::ui::refresh::Result {
-            generation: sidenote::core::mutation_generation(),
+            generation: crate::ui::mutation_generation(),
             options: s.refresh_options(),
             data: Some(Box::new(crate::ui::refresh::Data {
                 meetings: s.meetings.clone(),
@@ -530,6 +530,7 @@ mod tests {
 
     #[test]
     fn refresh_links_meeting_capture_and_shows_steps_tab_without_opening_annotations() {
+        let _pin = crate::ui::pin_mutation_generation();
         let (dir, mut s) = ready_state();
         let meeting = saved_meeting(dir.path(), "1700000001234-501");
         let id = meeting.id.clone();
@@ -562,6 +563,7 @@ mod tests {
 
     #[test]
     fn refresh_links_live_recording_and_personal_note() {
+        let _pin = crate::ui::pin_mutation_generation();
         let (dir, mut s) = ready_state();
         let store = NotePicturesStore::new(dir.path().to_path_buf());
         s.live_open = true;
@@ -608,6 +610,7 @@ mod tests {
 
     #[test]
     fn restart_loads_saved_link_on_first_refresh() {
+        let _pin = crate::ui::pin_mutation_generation();
         let (dir, mut s) = ready_state();
         let meeting = saved_meeting(dir.path(), "1700000001234-502");
         let id = meeting.id.clone();
@@ -633,6 +636,7 @@ mod tests {
 
     #[test]
     fn refresh_two_arrivals_show_notice_once_and_do_not_repeat() {
+        let _pin = crate::ui::pin_mutation_generation();
         let (dir, mut s) = ready_state();
         let meeting = saved_meeting(dir.path(), "1700000001234-503");
         let id = meeting.id.clone();
@@ -665,6 +669,7 @@ mod tests {
 
     #[test]
     fn refresh_waits_for_an_open_page_then_links_even_if_its_note_was_left_open() {
+        let _pin = crate::ui::pin_mutation_generation();
         let (dir, mut s) = ready_state();
         let store = NotePicturesStore::new(dir.path().to_path_buf());
         store.begin("meeting:100-1", 10_000).unwrap();
@@ -689,6 +694,7 @@ mod tests {
 
     #[test]
     fn refresh_updates_a_known_capture_without_checking_links_again() {
+        let _pin = crate::ui::pin_mutation_generation();
         let (_dir, mut s) = ready_state();
         let mut cap = capture("cap-a", 10_500);
         s.apply_event(Event::Refreshed(refresh_result(
@@ -710,6 +716,7 @@ mod tests {
 
     #[test]
     fn a_failed_link_read_is_tried_again_on_the_next_refresh() {
+        let _pin = crate::ui::pin_mutation_generation();
         let (_dir, mut s) = ready_state();
         let caps = vec![capture("cap-a", 10_500)];
         for _ in ["before the first good read", "after one"] {
@@ -731,6 +738,7 @@ mod tests {
 
     #[test]
     fn a_failed_arrival_check_is_tried_again_on_the_next_refresh() {
+        let _pin = crate::ui::pin_mutation_generation();
         let (dir, mut s) = ready_state();
         let store = NotePicturesStore::new(dir.path().to_path_buf());
         store.begin("meeting:100-1", 10_000).unwrap();
@@ -758,6 +766,7 @@ mod tests {
 
     #[test]
     fn a_discarded_older_reply_makes_the_next_refresh_read_the_links_again() {
+        let _pin = crate::ui::pin_mutation_generation();
         let (dir, mut s) = ready_state();
         let store = NotePicturesStore::new(dir.path().to_path_buf());
         let caps = vec![capture("cap-a", 10_500)];
@@ -783,6 +792,7 @@ mod tests {
     #[test]
     fn refresh_says_a_picture_is_missing_only_once_hex_folders_are_known_and_read() {
         use crate::ui::annotations::PictureLinkState;
+        let _pin = crate::ui::pin_mutation_generation();
         let (dir, mut s) = ready_state();
         let gone = sidenote::core::memory::AnnotationRef {
             capture_id: "gone-cap".into(),
@@ -820,6 +830,7 @@ mod tests {
 
     #[test]
     fn refresh_skips_unchanged_errors_and_disabled_annotations() {
+        let _pin = crate::ui::pin_mutation_generation();
         let (dir, mut s) = ready_state();
         let store = NotePicturesStore::new(dir.path().to_path_buf());
         let cap_a = capture("cap-a", 10_500);
