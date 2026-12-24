@@ -1158,3 +1158,178 @@ restart_test!(a_part_left_open_by_a_killed_app_closes_and_makes_notes, {
     assert_eq!(state.hex.error, None);
     assert_eq!(state.live.as_ref().unwrap().phase, Phase::Making);
 });
+
+restart_test!(
+    unaccepted_resume_does_not_adopt_unrelated_recording_on_restart,
+    {
+        let (api, mut state) = restart_fixture();
+        let root = core::state_dir();
+        let since = 160_000;
+        let mut meeting = paused_meeting(ACTIVE, START);
+        meeting.pending_start_ms = Some(since);
+        meeting.save(&root).unwrap();
+        assert!(meeting.mark_start_unaccepted(&root, since).unwrap());
+
+        let other = "162000-2";
+        manifest(other, 162_000, "recording");
+        status(&api, &mut state, "recording", Some(other), 162_000);
+
+        let after = saved(&meeting.id);
+        assert_eq!(after.pending_start_ms, None);
+        assert!(!after.pending_start_unaccepted);
+        assert_eq!(after.parts.len(), 1);
+        assert_eq!(after.parts[0].id, ACTIVE);
+        assert!(parts::owner(&root, other).unwrap().is_none());
+        assert!(
+            state
+                .hex
+                .restored_pending_starts
+                .iter()
+                .all(|(id, _)| id != &meeting.id)
+        );
+    }
+);
+
+restart_test!(
+    unaccepted_resume_releases_completed_unrelated_recording_to_held_in,
+    {
+        let (_api, mut state) = restart_fixture();
+        let root = core::state_dir();
+        let since = 160_000;
+        let mut meeting = paused_meeting(ACTIVE, START);
+        meeting.pending_start_ms = Some(since);
+        meeting.save(&root).unwrap();
+        assert!(meeting.mark_start_unaccepted(&root, since).unwrap());
+
+        let other = "162000-2";
+        manifest(other, 162_000, "complete");
+        state.parts_sync();
+
+        let after = saved(&meeting.id);
+        assert_eq!(after.pending_start_ms, None);
+        assert!(!after.pending_start_unaccepted);
+        assert_eq!(after.parts.len(), 1);
+        assert_eq!(after.parts[0].id, ACTIVE);
+        assert!(!parts::held_in(&root, &core::meetings_dir(), other).unwrap());
+        assert!(parts::owner(&root, other).unwrap().is_none());
+    }
+);
+
+restart_test!(accepted_resume_is_still_adopted_after_restart, {
+    let (api, mut state) = restart_fixture();
+    let root = core::state_dir();
+    let since = 160_000;
+    let mut meeting = paused_meeting(ACTIVE, START);
+    meeting.pending_start_ms = Some(since);
+    meeting.save(&root).unwrap();
+    assert!(meeting.mark_start_unaccepted(&root, since).unwrap());
+    assert!(meeting.clear_start_unaccepted(&root, since).unwrap());
+
+    let part = "162000-2";
+    manifest(part, 162_000, "recording");
+    status(&api, &mut state, "recording", Some(part), 162_000);
+
+    let after = saved(&meeting.id);
+    assert_eq!(after.pending_start_ms, None);
+    assert!(!after.pending_start_unaccepted);
+    assert_eq!(after.parts.len(), 2);
+    assert_eq!(after.parts[1].id, part);
+});
+
+restart_test!(
+    accepted_reply_without_id_clears_unaccepted_and_refusal_clears_pending,
+    {
+        let (_api, mut state) = restart_fixture();
+        let root = core::state_dir();
+        let since = 160_000;
+        let mut meeting = paused_meeting(ACTIVE, START);
+        meeting.pending_start_ms = Some(since);
+        meeting.save(&root).unwrap();
+        assert!(meeting.mark_start_unaccepted(&root, since).unwrap());
+
+        let mut live = crate::ui::live::Live::scene(Phase::Starting, None);
+        live.session = Some(meeting.clone());
+        let recording_id = live.recording_id;
+        state.live = Some(live);
+        state.hex.start_unaccepted = Some((meeting.id.clone(), since));
+        state.hex.start_command = Some(StartCommand {
+            sequence: 7,
+            action: None,
+            recording: Some(recording_id),
+            meeting: Some(meeting.id.clone()),
+            retired: false,
+        });
+        state.hex_apply(Msg::StartDone(7, StartOutcome::Accepted));
+        let accepted = saved(&meeting.id);
+        assert_eq!(accepted.pending_start_ms, Some(since));
+        assert!(!accepted.pending_start_unaccepted);
+        assert!(state.hex.start_unaccepted.is_none());
+
+        // Refused start leaves no pending start with the field set.
+        let mut meeting = accepted;
+        assert!(meeting.mark_start_unaccepted(&root, since).unwrap());
+        state.live.as_mut().unwrap().session = Some(meeting.clone());
+        state.hex.start_unaccepted = Some((meeting.id.clone(), since));
+        state.hex.start_command = Some(StartCommand {
+            sequence: 8,
+            action: None,
+            recording: Some(recording_id),
+            meeting: Some(meeting.id.clone()),
+            retired: false,
+        });
+        state.hex_apply(Msg::StartDone(
+            8,
+            StartOutcome::Failed {
+                kind: StartFailure::Busy,
+                error: HexError::Failed {
+                    code: None,
+                    stderr_summary: "busy",
+                },
+            },
+        ));
+        let refused = saved(&meeting.id);
+        assert_eq!(refused.pending_start_ms, None);
+        assert!(!refused.pending_start_unaccepted);
+        assert!(state.hex.start_unaccepted.is_none());
+    }
+);
+
+restart_test!(
+    unaccepted_new_meeting_with_typed_notes_keeps_notes_on_restart,
+    {
+        let (_api, mut state) = restart_fixture();
+        let root = core::state_dir();
+        let since = 160_000;
+        let mut pending = parts::Meeting::pending(&root, since).unwrap();
+        let folder = parts::inputs(&root).join(&pending.id);
+        fs::write(folder.join("notes.md"), "typed draft").unwrap();
+        assert!(pending.mark_start_unaccepted(&root, since).unwrap());
+
+        state.parts_sync();
+
+        let after = saved(&pending.id);
+        assert_eq!(after.pending_start_ms, None);
+        assert!(!after.pending_start_unaccepted);
+        assert_eq!(after.phase, parts::Phase::Ended);
+        assert_eq!(
+            fs::read_to_string(folder.join("notes.md")).unwrap(),
+            "typed draft"
+        );
+    }
+);
+
+restart_test!(builtin_recorder_start_never_sets_unaccepted_flag, {
+    let (_api, mut state) = restart_fixture();
+    let root = core::state_dir();
+    let since = 160_000;
+    let meeting = parts::Meeting::pending(&root, since).unwrap();
+    let mut live = crate::ui::live::Live::scene(Phase::Starting, None);
+    live.session = Some(meeting.clone());
+    state.live = Some(live);
+    native_idle(&mut state);
+
+    state.hex_record_start();
+
+    assert!(!saved(&meeting.id).pending_start_unaccepted);
+    assert!(state.hex.start_unaccepted.is_none());
+});

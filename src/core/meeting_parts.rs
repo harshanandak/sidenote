@@ -36,6 +36,8 @@ pub struct Meeting {
     pub pending_start_ms: Option<i64>,
     #[serde(default)]
     pub pending_start_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending_start_unaccepted: bool,
     pub requested_parts: usize,
 }
 fn valid(id: &str) -> bool {
@@ -370,6 +372,7 @@ pub fn retire_start(
     }
     m.pending_start_ms = None;
     m.pending_start_id = None;
+    m.pending_start_unaccepted = false;
     store_io::write(&record, &m)?;
     Ok(Some(m))
 }
@@ -392,7 +395,9 @@ fn discard_empty_record(
     if remove_empty_inputs(&folder, &m).unwrap_or(false) {
         return std::fs::remove_file(record);
     }
-    if m.pending_start_ms.take().is_some() | m.pending_start_id.take().is_some()
+    if m.pending_start_ms.take().is_some()
+        | m.pending_start_id.take().is_some()
+        | std::mem::take(&mut m.pending_start_unaccepted)
         || m.phase != Phase::Ended
     {
         m.phase = Phase::Ended;
@@ -680,9 +685,18 @@ impl Meeting {
                     {
                         next.pending_start_id = saved.pending_start_id.clone();
                     }
+                    if next.pending_start_ms != saved.pending_start_ms {
+                        next.pending_start_unaccepted = saved.pending_start_unaccepted;
+                    } else {
+                        next.pending_start_unaccepted &= saved.pending_start_unaccepted;
+                    }
                     next.pending_start_ms = saved.pending_start_ms;
                 }
                 next.terminal_reason = saved.terminal_reason;
+            } else if next.pending_start_ms == saved.pending_start_ms
+                && !saved.pending_start_unaccepted
+            {
+                next.pending_start_unaccepted = false;
             }
             let mut parts = saved.parts;
             for part in &next.parts {
@@ -807,6 +821,7 @@ impl Meeting {
                 notes_parts: 0,
                 pending_start_ms: None,
                 pending_start_id: None,
+                pending_start_unaccepted: false,
                 requested_parts: 0,
             };
             m.save(root)?;
@@ -881,6 +896,47 @@ impl Meeting {
         self.phase = Phase::Recording;
         self.pending_start_ms = None;
         self.pending_start_id = None;
+        self.pending_start_unaccepted = false;
+    }
+    /// Marks the pending Hex Start attempt as not yet accepted on disk.
+    pub fn mark_start_unaccepted(&mut self, root: &Path, expected_ms: i64) -> io::Result<bool> {
+        let _claim = self.claim(root)?;
+        let record = path(root, &self.id)?;
+        let _lock = super::meeting_delete::MeetingClaim::lock(&record.with_extension("lock"))?;
+        let Some(mut saved) = read_locked(&record, &self.id)? else {
+            return Ok(false);
+        };
+        if saved.pending_start_ms != Some(expected_ms) || saved.pending_start_id.is_some() {
+            return Ok(false);
+        }
+        if saved.pending_start_unaccepted {
+            *self = saved;
+            return Ok(true);
+        }
+        saved.pending_start_unaccepted = true;
+        store_io::write(&record, &saved)?;
+        *self = saved;
+        Ok(true)
+    }
+    /// Clears the unaccepted marker once Hex accepts the matching pending Start attempt.
+    pub fn clear_start_unaccepted(&mut self, root: &Path, expected_ms: i64) -> io::Result<bool> {
+        let _claim = self.claim(root)?;
+        let record = path(root, &self.id)?;
+        let _lock = super::meeting_delete::MeetingClaim::lock(&record.with_extension("lock"))?;
+        let Some(mut saved) = read_locked(&record, &self.id)? else {
+            return Ok(false);
+        };
+        if saved.pending_start_ms != Some(expected_ms) {
+            return Ok(false);
+        }
+        if !saved.pending_start_unaccepted {
+            *self = saved;
+            return Ok(true);
+        }
+        saved.pending_start_unaccepted = false;
+        store_io::write(&record, &saved)?;
+        *self = saved;
+        Ok(true)
     }
     /// Remembers the id a confirmed Start reply names so a later status poll
     /// can adopt the part once its manifest lands. Persists with the pending

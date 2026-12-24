@@ -2649,6 +2649,7 @@ fn held_ids_and_pending_share_one_scan() {
         notes_parts: 1,
         pending_start_ms: None,
         pending_start_id: None,
+        pending_start_unaccepted: false,
         requested_parts: 1,
     };
     ended.save(root).unwrap();
@@ -2660,6 +2661,7 @@ fn held_ids_and_pending_share_one_scan() {
         notes_parts: 0,
         pending_start_ms: Some(300),
         pending_start_id: None,
+        pending_start_unaccepted: false,
         requested_parts: 0,
     };
     pending.save(root).unwrap();
@@ -3015,4 +3017,76 @@ fn held_in_sees_competing_publication_between_owner_scans() {
     assert!(held_in(state, &hex, "200-2").unwrap());
     assert!(BETWEEN_HELD_IN_SCANS.take().is_none());
     assert_eq!(owner(state, "200-2").unwrap().unwrap().id, "200-2");
+}
+
+#[test]
+fn unaccepted_start_defaults_false_omits_when_false_and_survives_stale_save() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let hex = root.join("hex");
+    part(&hex, "100-1", 1_000, "complete");
+    let mut meeting = Meeting::begin(root, "100-1", 100).unwrap();
+    meeting.pause(root).unwrap();
+    meeting.pending_start_ms = Some(300);
+    meeting.save(root).unwrap();
+
+    // Older saved file without the field still loads as false.
+    let record_path = path(root, &meeting.id).unwrap();
+    let mut old: serde_json::Value =
+        serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
+    old.as_object_mut()
+        .unwrap()
+        .remove("pending_start_unaccepted");
+    let old: Meeting = serde_json::from_value(old).unwrap();
+    assert!(!old.pending_start_unaccepted);
+    assert_eq!(old.pending_start_ms, Some(300));
+
+    // Omitted from JSON when false.
+    let serialized = serde_json::to_value(&meeting).unwrap();
+    assert!(serialized.get("pending_start_unaccepted").is_none());
+
+    // Mark true, verify persisted, clone stale copy, clear, verify stale save cannot bring it back.
+    assert!(meeting.mark_start_unaccepted(root, 300).unwrap());
+    assert!(
+        read(root, &meeting.id)
+            .unwrap()
+            .unwrap()
+            .pending_start_unaccepted
+    );
+    let stale = meeting.clone();
+    assert!(meeting.clear_start_unaccepted(root, 300).unwrap());
+    assert!(
+        !read(root, &meeting.id)
+            .unwrap()
+            .unwrap()
+            .pending_start_unaccepted
+    );
+    stale.save(root).unwrap();
+    assert!(
+        !read(root, &meeting.id)
+            .unwrap()
+            .unwrap()
+            .pending_start_unaccepted
+    );
+
+    // retire_start clears it too.
+    assert!(meeting.mark_start_unaccepted(root, 300).unwrap());
+    let retired = retire_start(root, &meeting.id, 300, None).unwrap().unwrap();
+    assert!(!retired.pending_start_unaccepted);
+    assert_eq!(retired.pending_start_ms, None);
+
+    // Ended-in-Hex meeting: mark/clear and stale save cannot bring it back.
+    let mut ended = end_in_hex(root, &meeting.id, "100-1").unwrap().unwrap();
+    ended.pending_start_ms = Some(400);
+    ended.save(root).unwrap();
+    assert!(ended.mark_start_unaccepted(root, 400).unwrap());
+    let stale_ended = ended.clone();
+    assert!(ended.clear_start_unaccepted(root, 400).unwrap());
+    stale_ended.save(root).unwrap();
+    assert!(
+        !read(root, &meeting.id)
+            .unwrap()
+            .unwrap()
+            .pending_start_unaccepted
+    );
 }

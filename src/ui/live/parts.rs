@@ -237,6 +237,30 @@ impl State {
             match candidates {
                 Ok((mut all, mut cleanup_failed, mut retry)) => {
                     if restoring {
+                        let mut unaccepted_retry = false;
+                        let mut remaining = Vec::with_capacity(all.len());
+                        for mut m in all {
+                            if m.pending_start_unaccepted
+                                && m.pending_start_id.is_none()
+                                && let Some(since) = m.pending_start_ms
+                            {
+                                let draft = m.parts.is_empty().then_some(Draft::Empty);
+                                match meeting_parts::retire_start(&root, &m.id, since, draft) {
+                                    Ok(Some(retired)) => m = retired,
+                                    Ok(None) => continue,
+                                    Err(_) => {
+                                        unaccepted_retry = true;
+                                        continue;
+                                    }
+                                }
+                            }
+                            remaining.push(m);
+                        }
+                        if unaccepted_retry {
+                            self.hex.parts_restore_checked = false;
+                            return;
+                        }
+                        all = remaining;
                         self.hex.restored_pending_starts = all
                             .iter()
                             .filter_map(|m| Some((m.id.clone(), m.pending_start_ms?)))

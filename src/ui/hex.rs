@@ -557,6 +557,7 @@ pub struct HexState {
     vocab_error: Option<&'static str>,
     record_busy: bool,
     start_command: Option<StartCommand>,
+    start_unaccepted: Option<(String, i64)>,
     start_recheck_after: Option<Instant>,
     start_observation: Option<StartObservation>,
     start_failure: Option<&'static str>,
@@ -653,6 +654,7 @@ impl Default for HexState {
             vocab_error: None,
             record_busy: false,
             start_command: None,
+            start_unaccepted: None,
             start_recheck_after: None,
             start_observation: None,
             start_failure: None,
@@ -1180,6 +1182,12 @@ impl State {
                     StartOutcome::Accepted
                     | StartOutcome::AcceptedConfirmed(_)
                     | StartOutcome::Unchanged => {
+                        if matches!(
+                            outcome,
+                            StartOutcome::Accepted | StartOutcome::AcceptedConfirmed(_)
+                        ) {
+                            self.hex_clear_unaccepted_start(command.meeting.as_deref());
+                        }
                         if let Some(start) = &mut self.hex.start_observation {
                             start.resolved =
                                 Some((Instant::now(), matches!(outcome, StartOutcome::Unchanged)));
@@ -1194,6 +1202,7 @@ impl State {
                             | StartFailure::OtherRefusal,
                         error,
                     } => {
+                        self.hex.start_unaccepted = None;
                         self.release_native_recorder();
                         self.hex_retire_start(plain(&error));
                         return;
@@ -1813,6 +1822,23 @@ impl State {
         }
     }
 
+    fn hex_clear_unaccepted_start(&mut self, meeting: Option<&str>) {
+        let Some((id, since)) = self.hex.start_unaccepted.take() else {
+            return;
+        };
+        if meeting != Some(id.as_str()) {
+            self.hex.start_unaccepted = Some((id, since));
+            return;
+        }
+        if let Some(live) = &mut self.live
+            && let Some(m) = &mut live.session
+            && m.id == id
+            && m.pending_start_ms == Some(since)
+        {
+            let _ = m.clear_start_unaccepted(&sidenote::core::state_dir(), since);
+        }
+    }
+
     pub fn hex_recording(&self) -> bool {
         self.hex.recording().is_some()
     }
@@ -2420,6 +2446,17 @@ impl State {
             retired: false,
         });
         let backend = self.recorder_backend();
+        self.hex.start_unaccepted = None;
+        if backend.kind() == sidenote_recorder::BackendKind::Hex
+            && let Some(live) = &mut self.live
+            && let Some(m) = &mut live.session
+            && let Some(since) = m.pending_start_ms
+            && m.pending_start_id.is_none()
+            && m.mark_start_unaccepted(&sidenote::core::state_dir(), since)
+                .unwrap_or(false)
+        {
+            self.hex.start_unaccepted = Some((m.id.clone(), since));
+        }
         self.hex.native_recorder = Some(Arc::clone(&backend));
         self.start_native_watcher();
         let request = sidenote_recorder::StartRequest {
