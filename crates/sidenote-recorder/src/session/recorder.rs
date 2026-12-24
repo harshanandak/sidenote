@@ -10,6 +10,7 @@ use std::{
 
 use super::lock;
 use super::sources::{SourceFactory, device_capture_availability, open_default_sources};
+use super::speakers::SpeakerPass;
 use super::state::{Active, FinishFailure, FinishingShared, PendingFinish, StartingShared, State};
 use crate::backend::{
     Availability, BackendKind, Levels, RecorderBackend, RecorderError, RecorderStatus, RecordingId,
@@ -49,6 +50,7 @@ pub struct NativeRecorder {
     /// `join_timeout` so a slow transcriber never costs the captured audio.
     pub(super) transcription_join_timeout: Duration,
     pub(super) capture_clock: Option<CaptureClock>,
+    pub(super) speaker_pass: Option<SpeakerPass>,
 }
 
 impl NativeRecorder {
@@ -136,6 +138,7 @@ impl NativeRecorder {
             join_timeout: DEFAULT_JOIN_TIMEOUT,
             transcription_join_timeout: DEFAULT_JOIN_TIMEOUT,
             capture_clock: None,
+            speaker_pass: None,
         }
     }
 
@@ -145,6 +148,20 @@ impl NativeRecorder {
     #[must_use]
     pub fn with_capture_clock(mut self, now_us: CaptureClock) -> Self {
         self.capture_clock = Some(now_us);
+        self
+    }
+
+    /// Numbers the remote voices of every later recording that completes, using `pass`.
+    /// Without one, the whole remote side is saved as one speaker.
+    ///
+    /// The pass runs at most once per recording, inside [`RecorderBackend::stop`] and
+    /// after the ordinary transcript is saved. Until it returns, `stop` waits and a new
+    /// start is refused as [`RecorderError::Busy`]. If it fails, the recording completes
+    /// without numbers. `stop` borrows the recorder, so dropping the recorder cannot
+    /// interrupt a pass: whoever builds `pass` must be able to cancel it.
+    #[must_use]
+    pub fn with_speaker_pass(mut self, pass: SpeakerPass) -> Self {
+        self.speaker_pass = Some(pass);
         self
     }
 
