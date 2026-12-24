@@ -19,6 +19,7 @@ pub mod backend;
 pub mod capture;
 mod chunk_level;
 pub mod delta;
+pub mod downmix;
 pub mod dsp;
 pub mod echo;
 pub(crate) mod echo_words;
