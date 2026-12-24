@@ -427,7 +427,7 @@
 
   "src/core/speech_host.rs": "45c9013bc92a44191af909ee6e8a7c4b053b2650c930fbec3fd9f5a618ab49ef",
 
-  "src/core/speech_host/journal.rs": "3865af0e7186c6c79381ea837dbb9e0c3f26bc6faabbb6872a7b3ba54e03e050",
+  "src/core/speech_host/journal.rs": "bbcc4d7b70befd123b485acca2c2bb990399bbb119ee42dd8f51febddce78af7",
 
   "src/core/speech_host/tests.rs": "b8ed0182375250e2ab874f1e94f9342ea682290d4c1eb61bbf3d2adc043e5540",
 

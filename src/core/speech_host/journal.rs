@@ -31,10 +31,40 @@ pub enum Change {
     Local((u64, u64), Option<Vec<Value>>),
 }
 
+/// Local timing and size measurements for one piece upload.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct PieceMetrics {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uploaded_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_range_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asr_seconds: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_seconds: Option<f64>,
+}
+
+impl PieceMetrics {
+    fn is_empty(&self) -> bool {
+        self.uploaded_bytes.is_none()
+            && self.upload_ms.is_none()
+            && self.first_range_ms.is_none()
+            && self.done_ms.is_none()
+            && self.asr_seconds.is_none()
+            && self.audio_seconds.is_none()
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 struct Log {
     cut: Piece,
     changes: Vec<Change>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    metrics: Option<PieceMetrics>,
 }
 
 /// A private, flushed sequence of receipts. The collector owns the WAV throughout.
@@ -72,6 +102,7 @@ impl Journal {
             log: Log {
                 cut: piece,
                 changes: Vec::new(),
+                metrics: None,
             },
         };
         journal.persist()?;
@@ -102,6 +133,26 @@ impl Journal {
 
     pub fn piece(&self) -> &Piece {
         &self.log.cut
+    }
+
+    pub fn metrics(&self) -> Option<&PieceMetrics> {
+        self.log.metrics.as_ref()
+    }
+
+    pub(super) fn set_metrics(&mut self, update: impl FnOnce(&mut PieceMetrics)) -> bool {
+        let mut next = self.log.metrics.clone().unwrap_or_default();
+        update(&mut next);
+        if next.is_empty() || self.log.metrics.as_ref() == Some(&next) {
+            return false;
+        }
+        self.log.metrics = Some(next);
+        true
+    }
+
+    pub(super) fn persist_metrics(&self) {
+        if self.log.metrics.is_some() {
+            let _ = self.persist();
+        }
     }
 
     pub fn acknowledged(&self) -> bool {
@@ -371,5 +422,62 @@ mod tests {
                 .windows(13)
                 .any(|part| part == b"first reading")
         );
+    }
+
+    fn sample_piece() -> Piece {
+        Piece {
+            track: "system".into(),
+            index: 0,
+            origin_sample: 0,
+            start_sample: 0,
+            end_sample: 16000,
+            context_start_sample: 0,
+            sha256: "a".repeat(64),
+        }
+    }
+
+    #[test]
+    fn old_journal_without_metrics_loads_with_none() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("journal.dpapi");
+        let old = json!({
+            "cut": sample_piece(),
+            "changes": [{"Ack": true}]
+        });
+        let encrypted = protect(&serde_json::to_vec(&old).unwrap()).unwrap();
+        store_io::atomic_write(&path, &encrypted).unwrap();
+        let loaded = Journal::load(path).unwrap().unwrap();
+        assert!(loaded.acknowledged());
+        assert!(loaded.metrics().is_none());
+    }
+
+    #[test]
+    fn journal_with_metrics_remains_readable_by_old_log_shape() {
+        #[derive(Deserialize)]
+        struct OldLog {
+            cut: Piece,
+            changes: Vec<Change>,
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("journal.dpapi");
+        let mut journal = Journal::create(path.clone(), sample_piece()).unwrap();
+        assert!(journal.set_metrics(|m| {
+            m.uploaded_bytes = Some(4096);
+            m.upload_ms = Some(12);
+            m.asr_seconds = Some(0.5);
+        }));
+        journal.record(vec![Change::Ack(true)]).unwrap();
+        let reopened = Journal::load(path.clone()).unwrap().unwrap();
+        let metrics = reopened.metrics().unwrap();
+        assert_eq!(metrics.uploaded_bytes, Some(4096));
+        assert_eq!(metrics.upload_ms, Some(12));
+        assert_eq!(metrics.first_range_ms, None);
+        assert_eq!(metrics.done_ms, None);
+        assert_eq!(metrics.asr_seconds, Some(0.5));
+        assert_eq!(metrics.audio_seconds, None);
+        let raw = unprotect(&std::fs::read(&path).unwrap()).unwrap();
+        let old: OldLog = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(old.cut, sample_piece());
+        assert_eq!(old.changes.len(), 1);
     }
 }
