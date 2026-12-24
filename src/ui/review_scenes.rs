@@ -1,5 +1,6 @@
 mod appearance;
 mod ask;
+pub(in crate::ui) mod calls;
 mod foundation;
 pub(in crate::ui) mod kit;
 mod meeting;
@@ -9,6 +10,11 @@ mod tasks_people;
 
 use super::State;
 use std::sync::OnceLock;
+
+#[cfg(any(windows, test))]
+use super::live::nub::scene::SCENES as NUB_SCENES;
+#[cfg(not(any(windows, test)))]
+const NUB_SCENES: &[Scene] = &[];
 
 pub(super) type Scene = (&'static str, fn(&mut State));
 
@@ -25,6 +31,8 @@ pub(super) fn all(core: &'static [Scene]) -> &'static [Scene] {
             memory::SCENES,
             appearance::SCENES,
             kit::SCENES,
+            calls::SCENES,
+            NUB_SCENES,
         ]
         .into_iter()
         .flatten()

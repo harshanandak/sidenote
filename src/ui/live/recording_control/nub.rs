@@ -33,6 +33,8 @@ mod bar;
 mod menu;
 #[path = "nub/notice.rs"]
 mod notice;
+#[path = "nub/scene.rs"]
+pub(in crate::ui) mod scene;
 #[path = "nub/tray.rs"]
 pub(in crate::ui) mod tray;
 

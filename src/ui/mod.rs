@@ -3568,7 +3568,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     changed |= s.apply_recycle_result(tx);
     changed |= s.memory_close_tick(tx);
     changed |= s.hex_connection_tick(tx);
-    changed |= s.call_detection_tick(tx);
+    changed |= !s.call_question.scene && s.call_detection_tick(tx);
     #[cfg(windows)]
     if window::meeting_icon::poll(s) {
         changed = true;

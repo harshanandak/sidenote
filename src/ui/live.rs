@@ -30,7 +30,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 pub(super) use recording_control::nub;
 
 type Work = Box<dyn FnOnce() + Send>;

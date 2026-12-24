@@ -133,6 +133,8 @@ pub(super) fn question(prompt: NubPrompt) -> Question {
 #[derive(Default)]
 pub(super) struct Place {
     pub(super) on_nub: bool,
+    /// A review scene set the question, so looking for calls does not clear it.
+    pub(super) scene: bool,
     seen: Option<OfferId>,
 }
 

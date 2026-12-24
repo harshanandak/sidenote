@@ -42,6 +42,9 @@ pub(in crate::ui) enum Gallery {
     SearchField,
     AskPill,
     LivePill,
+    /// The meeting nub, which only the Windows app has.
+    #[cfg(any(windows, test))]
+    Nub(fn(&State, &Cx<State>, Palette) -> El),
 }
 
 thread_local! {
@@ -77,7 +80,7 @@ pub(in crate::ui) fn gallery_for(_: &State) -> Option<Gallery> {
     GALLERY.with(|selected| selected.get())
 }
 
-fn scene(s: &mut State, gallery: Gallery) {
+pub(in crate::ui) fn scene(s: &mut State, gallery: Gallery) {
     s.row_sheet = true;
     select(gallery);
 }
@@ -175,6 +178,8 @@ pub(in crate::ui) fn render(gallery: Gallery, s: &State, cx: &mut Cx<State>, p: 
         Gallery::SearchField => search_field_gallery(p),
         Gallery::AskPill => ask_pill_gallery(p),
         Gallery::LivePill => live_pill_gallery(p),
+        #[cfg(any(windows, test))]
+        Gallery::Nub(draw) => draw(s, cx, p),
     }
 }
 
@@ -186,7 +191,7 @@ fn section(title: &str, content: El, p: Palette) -> El {
         .child(content)
 }
 
-fn page(title: &str, content: El, p: Palette) -> El {
+pub(in crate::ui) fn page(title: &str, content: El, p: Palette) -> El {
     col()
         .key("kit-gallery")
         .w_full()
