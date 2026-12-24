@@ -934,7 +934,12 @@ pub fn project_tools(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> Opt
         content
             .children(area_editor::panel(s, k, p, layer))
             .child(notices(s, p))
-            .children(super::meeting::to_close::for_project(s, &project.name, p)),
+            .children(super::meeting::to_close::for_project(
+                s,
+                &project.name,
+                "area-move",
+                p,
+            )),
     )
 }
 fn project_rows(s: &State, area: Option<&str>, p: Palette) -> El {
@@ -1879,6 +1884,157 @@ mod to_close_tests {
                 assert!(
                     row_rect[0] >= -0.5 && row_rect[0] + row_rect[2] <= width + 0.5,
                     "row overflows at {mode:?} {width}: {row_rect:?}"
+                );
+            }
+        }
+    }
+
+    fn settle_page(rt: &mut Runtime<State>) {
+        rt.frame(0.0);
+        for _ in 0..200 {
+            if !rt.elements().iter().any(|el| el.exiting) {
+                break;
+            }
+            rt.frame(0.05);
+        }
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    fn open_project_page_rt(
+        root: &Path,
+        id: &str,
+        proposals: Vec<PendingProposal>,
+    ) -> Runtime<State> {
+        let mut rt = open_project_rt(
+            root,
+            "Invented Atlas",
+            (1280.0, 820.0),
+            proposals,
+            Vec::new(),
+        );
+        rt.update(|s, _| {
+            s.areas
+                .catalog
+                .redirects
+                .insert("merged-old-id".into(), "proj-atlas".into());
+            s.open_project_detail(Some(id.to_owned()));
+        });
+        settle_page(&mut rt);
+        assert_eq!(count_key(&rt, "project-workspace"), 1);
+        assert_eq!(count_key(&rt, "area-move"), 0);
+        rt
+    }
+
+    #[test]
+    fn project_detail_to_close_shows_only_this_project_and_more_opens_memory() {
+        let root = tempfile::tempdir().unwrap();
+        let mut proposals = vec![project_proposal(
+            "other",
+            "Other project item",
+            Some("Other Project"),
+            ProposalOp::Add,
+        )];
+        proposals.extend(["p1", "p2", "p3", "p4"].map(|id| {
+            project_proposal(id, "Ship Atlas v1", Some("Invented Atlas"), ProposalOp::Add)
+        }));
+        let mut rt = open_project_page_rt(root.path(), "merged-old-id", proposals);
+        assert_eq!(count_key(&rt, "project-to-close"), 1);
+        assert_eq!(count_key(&rt, "project-to-close-row-p1"), 1);
+        assert_eq!(count_key(&rt, "project-to-close-row-p3"), 1);
+        assert_eq!(count_key(&rt, "project-to-close-row-p4"), 0);
+        assert_eq!(count_key(&rt, "project-to-close-row-other"), 0);
+
+        press_key(&mut rt, "project-to-close-more");
+        assert!(rt.state.on_memory());
+        assert_eq!(rt.state.memory.project.as_deref(), Some("Invented Atlas"));
+    }
+
+    #[test]
+    fn project_detail_to_close_accept_saves_undoes_and_focuses_overview() {
+        let root = tempfile::tempdir().unwrap();
+        let proposal = project_proposal(
+            "p1",
+            "Lock Q1 scope",
+            Some("Invented Atlas"),
+            ProposalOp::Add,
+        );
+        let store = MemoryStore::new(root.path().to_owned());
+        let mut rt = open_project_page_rt(root.path(), "proj-atlas", vec![proposal]);
+        press_key(&mut rt, "project-to-close-accept-p1");
+        assert!(rt.state.memory.errors.is_empty());
+        rt.update(|_, tx| assert_eq!(tx.focused(), Some("project-tab-overview")));
+        settle_workers(&mut rt);
+        assert_eq!(count_key(&rt, "project-to-close"), 0);
+        assert!(store.load().unwrap().records.iter().any(|r| {
+            r.status == RecordStatus::Active && r.text.as_deref() == Some("Lock Q1 scope")
+        }));
+
+        rt.update(|s, _| s.memory_undo_last());
+        settle_workers(&mut rt);
+        assert_eq!(count_key(&rt, "project-to-close-row-p1"), 1);
+        assert_eq!(
+            store.load().unwrap().proposals[0].status,
+            ProposalStatus::Pending
+        );
+    }
+
+    #[test]
+    fn project_detail_shows_failed_memory_export_once() {
+        let root = tempfile::tempdir().unwrap();
+        let proposal = project_proposal(
+            "p1",
+            "Atlas starts in May",
+            Some("Invented Atlas"),
+            ProposalOp::Add,
+        );
+        let store = MemoryStore::new(root.path().to_owned());
+        let mut rt = open_project_page_rt(root.path(), "proj-atlas", vec![proposal]);
+        let export = root.path().join("local/memory/company.md");
+        let _ = std::fs::remove_file(&export);
+        std::fs::create_dir_all(&export).unwrap();
+        press_key(&mut rt, "project-to-close-accept-p1");
+        assert_eq!(
+            store.load().unwrap().proposals[0].status,
+            ProposalStatus::Accepted
+        );
+        assert_eq!(count_key(&rt, "project-notice"), 1);
+        let shown = rt
+            .elements()
+            .into_iter()
+            .filter(|el| !el.exiting)
+            .filter_map(|el| el.text)
+            .filter(|text| text.contains("export failed"))
+            .count();
+        assert_eq!(shown, 1, "{:?}", rt.state.notice);
+    }
+
+    #[test]
+    fn project_detail_to_close_fits_at_390_and_1280_in_light_and_dark() {
+        let root = tempfile::tempdir().unwrap();
+        let long = "Confirm the extended pilot schedule, courier pickup window, and revised pricing sheet before Friday noon";
+        let proposal = project_proposal("l1", long, Some("Invented Atlas"), ProposalOp::Add);
+        let mut rt = open_project_page_rt(root.path(), "proj-atlas", vec![proposal]);
+        for mode in [core::ThemeMode::Light, core::ThemeMode::Dark] {
+            for width in [390.0_f32, 1280.0_f32] {
+                rt.set_viewport((width, 820.0), 1.0);
+                rt.update(|s, _| {
+                    s.theme_mode = mode;
+                    s.narrow.set(width < 600.0);
+                    s.app_w.set(width);
+                });
+                settle_page(&mut rt);
+                let mut warnings = rt.overflow_warnings();
+                warnings.retain(|warning| warning.path.contains("project-to-close"));
+                assert!(warnings.is_empty(), "{mode:?} {width}: {warnings:?}");
+                let page = rt.presented("project-workspace").unwrap().0;
+                let row = rt.presented("project-to-close-row-l1").unwrap().0;
+                assert!(
+                    page[0] >= -0.5
+                        && page[0] + page[2] <= width + 0.5
+                        && row[0] >= page[0] - 0.5
+                        && row[0] + row[2] <= page[0] + page[2] + 0.5,
+                    "row overflows at {mode:?} {width}: {row:?} vs {page:?}"
                 );
             }
         }

@@ -18,7 +18,7 @@ const MORE_KEY: &str = "meeting-to-close-more";
 enum Target {
     Meeting(String),
     Person(String),
-    Project(String),
+    Project { name: String, focus: &'static str },
 }
 
 impl Target {
@@ -26,7 +26,7 @@ impl Target {
         match self {
             Self::Meeting(_) => "meeting-to-close",
             Self::Person(_) => "person-to-close",
-            Self::Project(_) => "project-to-close",
+            Self::Project { .. } => "project-to-close",
         }
     }
 
@@ -34,7 +34,7 @@ impl Target {
         match self {
             Self::Meeting(_) => "meeting-view",
             Self::Person(_) => "people-panel-close",
-            Self::Project(_) => "area-move",
+            Self::Project { focus, .. } => *focus,
         }
     }
 }
@@ -83,7 +83,7 @@ fn pending_for<'a>(s: &'a State, target: &Target) -> Vec<&'a PendingProposal> {
                 })
                 .collect()
         }
-        Target::Project(name) => {
+        Target::Project { name, .. } => {
             let resolved = s.tasks.projects.resolve(name);
             s.memory
                 .proposals
@@ -194,7 +194,7 @@ fn open_memory_to_close(s: &mut State, target: &Target) {
         Target::Person(name) => {
             s.memory.person = Some(s.tasks.teams.owner_name(name));
         }
-        Target::Project(name) => {
+        Target::Project { name, .. } => {
             s.memory.project = Some(s.tasks.projects.resolve(name));
         }
     }
@@ -408,8 +408,18 @@ pub(in crate::ui) fn for_person(s: &State, name: &str, p: Palette) -> Option<El>
     section_for(s, &Target::Person(name.to_owned()), true, p)
 }
 
-pub(in crate::ui) fn for_project(s: &State, name: &str, p: Palette) -> Option<El> {
-    section_for(s, &Target::Project(name.to_owned()), true, p)
+/// `focus` is the control on the calling page that takes focus once the last row is answered.
+pub(in crate::ui) fn for_project(
+    s: &State,
+    name: &str,
+    focus: &'static str,
+    p: Palette,
+) -> Option<El> {
+    let target = Target::Project {
+        name: name.to_owned(),
+        focus,
+    };
+    section_for(s, &target, true, p)
 }
 
 #[cfg(test)]
