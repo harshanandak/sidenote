@@ -255,12 +255,20 @@ local = "crates/sidenote-speakers/src/cluster.rs"
 upstream = ["src/meeting/speakers/diarize/cluster.rs@26e54a836bad1398b825bccd436b67eb573004b5"]
 
 [[files]]
+local = "crates/sidenote-speakers/src/diarize.rs"
+upstream = ["src/meeting/speakers/diarize/mod.rs@26e54a836bad1398b825bccd436b67eb573004b5"]
+
+[[files]]
 local = "crates/sidenote-speakers/src/evidence.rs"
 upstream = ["src/meeting/speakers/evidence.rs@26e54a836bad1398b825bccd436b67eb573004b5"]
 
 [[files]]
 local = "crates/sidenote-speakers/src/fbank.rs"
 upstream = ["src/meeting/speakers/fbank.rs@26e54a836bad1398b825bccd436b67eb573004b5"]
+
+[[files]]
+local = "crates/sidenote-speakers/src/scoring.rs"
+upstream = ["src/meeting/speakers/diarize/resegment.rs@26e54a836bad1398b825bccd436b67eb573004b5"]
 
 [[files]]
 local = "crates/sidenote-speakers/src/seeds.rs"

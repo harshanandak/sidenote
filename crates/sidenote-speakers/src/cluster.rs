@@ -14,7 +14,7 @@ use crate::campplus::Embedding;
 use crate::seeds::Seed;
 
 /// Minimum purity-verified seeds required for a voice cluster to stand on its own.
-const MIN_CLUSTER_SEEDS: usize = 3;
+pub(crate) const MIN_CLUSTER_SEEDS: usize = 3;
 /// Maximum voice clusters tracked in a single recording.
 const MAX_CLUSTERS: usize = 12;
 
@@ -154,7 +154,9 @@ impl ClusteredVoices {
 /// 2. Splinters under three seeds are pruned without poisoning centroids.
 /// 3. Conservative explained-split consolidation, with a spectral eigengap
 ///    tiebreaker.
-pub fn cluster_seeds(raw_seeds: &[Seed]) -> ClusteredVoices {
+///
+/// Before each merge it stops if `stopped` returns true, and returns no voices.
+pub fn cluster_seeds(raw_seeds: &[Seed], stopped: &dyn Fn() -> bool) -> ClusteredVoices {
     if raw_seeds.is_empty() {
         return ClusteredVoices::default();
     }
@@ -235,6 +237,9 @@ pub fn cluster_seeds(raw_seeds: &[Seed]) -> ClusteredVoices {
     loop {
         if clusters.len() <= 1 {
             break;
+        }
+        if stopped() {
+            return ClusteredVoices::default();
         }
         let mut best: Option<(f32, usize, usize)> = None;
         for a in 0..clusters.len() {
@@ -845,7 +850,7 @@ mod tests {
             seeds.push(make_192d_seed(t, spk, 0.58, jitter));
             t += 3_000;
         }
-        let clustered = cluster_seeds(&seeds);
+        let clustered = cluster_seeds(&seeds, &|| false);
         assert_eq!(clustered.profiles.len(), 4);
     }
 
@@ -876,7 +881,7 @@ mod tests {
                 floor_holder: None,
             });
         }
-        let clustered = cluster_seeds(&seeds);
+        let clustered = cluster_seeds(&seeds, &|| false);
         assert_eq!(
             clustered.profiles.len(),
             1,
@@ -903,13 +908,13 @@ mod tests {
                 floor_holder: Some(if is_b { 3 } else { 2 }),
             });
         }
-        let clustered = cluster_seeds(&seeds);
+        let clustered = cluster_seeds(&seeds, &|| false);
         assert_eq!(clustered.profiles.len(), 2);
     }
 
     #[test]
     fn no_seeds_make_no_clusters() {
-        let clustered = cluster_seeds(&[]);
+        let clustered = cluster_seeds(&[], &|| false);
         assert!(clustered.profiles.is_empty());
         let voice = Embedding::from_raw(vec![1.0, 0.0]).unwrap();
         assert!(clustered.rank(&voice).is_empty());
@@ -933,7 +938,7 @@ mod tests {
         );
         assert_eq!(seeds.len(), 8);
 
-        let clustered = cluster_seeds(&seeds);
+        let clustered = cluster_seeds(&seeds, &|| false);
         let shape: Vec<_> = clustered
             .profiles
             .iter()
