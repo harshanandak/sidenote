@@ -890,8 +890,14 @@ impl State {
             .iter()
             .position(|c| c.folder == target)
         {
+            let jump = self
+                .annotations
+                .pending_jump
+                .take()
+                .filter(|_| already_selected);
             self.select_annotation(index);
             self.annotations.filmstrip_step = step;
+            self.annotations.pending_jump = jump;
         }
     }
 
@@ -3947,6 +3953,41 @@ mod tests {
         assert_eq!(s.annotations.selected.as_ref(), Some(&captures[0].folder));
         assert_eq!(s.annotations.filmstrip_step, 1);
         assert!(s.annotations.pending_step.is_none());
+    }
+
+    #[test]
+    fn a_picture_link_that_waits_for_a_scan_still_scrolls_to_its_step() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = meeting_with_captures(root.path(), 1);
+        let meeting = s.selected.clone();
+        let captures = std::mem::take(&mut s.annotations.captures);
+        s.annotations.filmstrip = false;
+        s.open_annotation_step(AnnotationRef {
+            capture_id: captures[0].data.id.clone(),
+            keyframe_index: 2,
+            mark_number: 0,
+        });
+        assert!(s.annotations.loading);
+        s.apply_annotations(Msg::Scanned {
+            scan: Scan {
+                captures,
+                ..Scan::default()
+            },
+            roots: None,
+            shortcut: None,
+            disabled: false,
+            can_record: true,
+        });
+        assert_eq!(s.selected, meeting);
+        assert_eq!(s.meeting_tab, super::super::meeting::Tab::Steps);
+        assert_eq!(s.annotations.filmstrip_step, 1);
+        assert_eq!(
+            s.annotations
+                .pending_jump
+                .as_ref()
+                .map(|(_, to)| to.as_str()),
+            Some("annotation-frame-2")
+        );
     }
 
     #[test]
