@@ -92,7 +92,10 @@ jobs:
 
   qa-webhook:
     # Only main pushes in this repo: a fork PR from a branch named main also matches branches: [main].
+    # find-build is only looked up: the webhook is sent even if it failed or found nothing.
+    needs: find-build
     if: >-
+      !cancelled() &&
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_repository.full_name == github.repository
@@ -104,10 +107,17 @@ jobs:
           WEBHOOK_URL: ${{ secrets.T3_SIDENOTE_QA_WEBHOOK_URL }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
+          CI_RUN_ID: ${{ github.event.workflow_run.id }}
+          ARTIFACT: ${{ needs.find-build.outputs.artifact }}
         run: |
           set -euo pipefail
           if [ -z "${WEBHOOK_URL:-}" ]; then echo "T3_SIDENOTE_QA_WEBHOOK_URL not set; skipping QA webhook."; exit 0; fi
-          payload=$(jq -n --arg branch main --arg sha "$HEAD_SHA" --arg workflow "$WORKFLOW_NAME" '{branch:$branch,sha:$sha,workflow:$workflow}')
-          status=$(curl -fsS --max-time 15 -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' --data "$payload" "$WEBHOOK_URL")
+          payload=$(jq -n --arg branch main --arg sha "$HEAD_SHA" --arg workflow "$WORKFLOW_NAME" \
+            --arg run_id "$CI_RUN_ID" --arg artifact "$ARTIFACT" \
+            '{branch:$branch,sha:$sha,workflow:$workflow,run_id:$run_id,artifact:(if $artifact == "" then null else $artifact end)}')
+          # curl's own errors can name the host, so report only its exit code.
+          curl_exit=0
+          status=$(curl -s --max-time 15 -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' --data "$payload" "$WEBHOOK_URL" 2>/dev/null) || curl_exit=$?
+          if [ "$curl_exit" -ne 0 ]; then echo "QA webhook request failed (curl exit $curl_exit)"; exit 1; fi
           case "$status" in 2??) ;; *) echo "QA webhook returned HTTP $status"; exit 1 ;; esac
           echo "QA webhook sent for $HEAD_SHA"
