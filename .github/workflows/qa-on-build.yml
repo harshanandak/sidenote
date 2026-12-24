@@ -9,6 +9,87 @@ on:
 permissions: {}
 
 jobs:
+  find-build:
+    # Only main pushes in this repo: a fork PR from a branch named main also matches branches: [main].
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      artifact: ${{ steps.find.outputs.artifact }}
+    steps:
+      - name: Look for the QA build of this commit
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          CI_RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          name="qa-build-not-a-release-$HEAD_SHA"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID/artifacts?name=$name" \
+            --jq '[.artifacts[] | select(.expired | not)] | length')
+          if [ "$count" -gt 0 ]; then
+            echo "artifact=$name" >> "$GITHUB_OUTPUT"
+            message="Found $name in CI run $CI_RUN_ID."
+          else
+            message="No build for this commit: $HEAD_SHA, CI run $CI_RUN_ID. QA did not run, so this is not a pass."
+          fi
+          echo "$message" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  qa-app:
+    name: QA the built app
+    needs: find-build
+    # Skipped, not passed, when there is no build. find-build carries the main-push conditions too.
+    if: >-
+      needs.find-build.outputs.artifact != '' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: windows-latest
+    timeout-minutes: 25
+    permissions:
+      actions: read
+      contents: read
+    env:
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      CI_RUN_ID: ${{ github.event.workflow_run.id }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ needs.find-build.outputs.artifact }}
+          path: ${{ runner.temp }}/qa-build
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+      # Must stay before the suite: a build without Rune tooling must never be started by it.
+      - name: Check the build's commit, run and headless tooling
+        shell: bash
+        run: python -I tools/qa_build.py verify --folder "$RUNNER_TEMP/qa-build" --sha "$HEAD_SHA" --run-id "$CI_RUN_ID"
+      - name: Run the QA routine
+        shell: bash
+        run: |
+          echo "QA of $HEAD_SHA from CI run $CI_RUN_ID" | tee -a "$GITHUB_STEP_SUMMARY"
+          python -I tools/qa-routine/run.py --mode short --deadline 900 \
+            --exe "$RUNNER_TEMP/qa-build/sidenote.exe" --gallery "$RUNNER_TEMP/qa-gallery" |
+            tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Upload the QA gallery
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: qa-gallery-${{ github.event.workflow_run.head_sha }}
+          path: ${{ runner.temp }}/qa-gallery
+          overwrite: true
+          if-no-files-found: warn
+          retention-days: 3
+
   qa-webhook:
     # Only main pushes in this repo: a fork PR from a branch named main also matches branches: [main].
     if: >-
