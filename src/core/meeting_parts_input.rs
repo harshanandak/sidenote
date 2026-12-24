@@ -503,13 +503,18 @@ impl Meeting {
     }
 }
 fn part_text(folder: &Path, active: bool, manifest: &Value, only: bool) -> io::Result<String> {
-    let read = |name: &str| match file_reads::text(
-        &folder.join(name),
-        super::super::live::ROLLING_MAX_BYTES,
-    ) {
-        Ok(text) => Ok(text),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
-        Err(e) => Err(e),
+    const ROLLING: &str = "transcript.rolling.ndjson";
+    let read = |name: &str| {
+        let (path, cap) = (folder.join(name), super::super::live::ROLLING_MAX_BYTES);
+        let text = if name == ROLLING {
+            file_reads::text_live(&path, cap)
+        } else {
+            file_reads::text(&path, cap)
+        };
+        match text {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+            text => text,
+        }
     };
     if !active {
         let english = read("english-transcript.md")?;
@@ -517,7 +522,7 @@ fn part_text(folder: &Path, active: bool, manifest: &Value, only: bool) -> io::R
             return Ok(SpeakerNames::from_part(manifest, false, only).render_saved(english));
         }
     }
-    let files = ["transcript.ndjson", "transcript.rolling.ndjson"];
+    let files = ["transcript.ndjson", ROLLING];
     let mut rolling = active;
     let mut raw = read(files[usize::from(rolling)])?;
     if raw.trim().is_empty() {

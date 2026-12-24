@@ -413,6 +413,15 @@ pub(in crate::core) fn file_id(file: &fs::File) -> io::Result<(u64, [u8; 16])> {
     }
     Ok((info.VolumeSerialNumber, info.FileId.Identifier))
 }
+fn same_file(left: &fs::File, right: &fs::File) -> io::Result<bool> {
+    #[cfg(windows)]
+    return Ok(file_id(left)? == file_id(right)?);
+    #[cfg(unix)]
+    {
+        let (left, right) = (left.metadata()?, right.metadata()?);
+        Ok((left.dev(), left.ino()) == (right.dev(), right.ino()))
+    }
+}
 pub(crate) struct Snapshot {
     directory: Directory,
     files: Vec<Input>,
@@ -511,6 +520,33 @@ impl Snapshot {
     /// Like `read_stamped`, through [`Self::open_file_live`]. A change during the read is `WouldBlock`.
     pub(crate) fn read_file_live(path: &Path, cap: u64) -> io::Result<(Vec<u8>, String)> {
         Self::read_stamped_as(path, cap, Sharing::Live)
+    }
+    /// Reads a file that others may add to meanwhile, up to its size when opened, so the last
+    /// line can be cut. A file that shrinks or is replaced is read again, then `WouldBlock`.
+    pub(crate) fn read_file_growing(path: &Path, cap: u64) -> io::Result<Vec<u8>> {
+        retry_changed(|| {
+            let mut read = crate::core::idle_pass::Span::begin("file_reads");
+            let mut file = Self::open_file_live(path)?;
+            let size = file.metadata()?.len();
+            if size > cap {
+                return Err(invalid());
+            }
+            let mut bytes = Vec::new();
+            (&mut file).take(size).read_to_end(&mut bytes)?;
+            read.bytes(bytes.len());
+            #[cfg(test)]
+            if let Some(hook) = AFTER_FILE_READ.take() {
+                hook(path);
+            }
+            let now = Self::open_file_live(path)?;
+            if bytes.len() as u64 != size
+                || now.metadata()?.len() < size
+                || !same_file(&file, &now)?
+            {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            Ok(bytes)
+        })
     }
     fn read_stamped_as(path: &Path, cap: u64, sharing: Sharing) -> io::Result<(Vec<u8>, String)> {
         let (bytes, file, stamp) = Self::read_with(path, cap, || Self::open_once(path, sharing))?;
