@@ -10,7 +10,7 @@
 //! Some drivers (Intel Smart Sound) refuse every stream cpal builds with
 //! `E_INVALIDARG`, and in one process even the endpoint's unchanged mix
 //! format, so the direct path tries several activation and initialization
-//! combinations in turn. Frames are averaged to mono here; the capture
+//! combinations in turn. Frames are mixed to mono here by [`Downmix`]; the capture
 //! timeline resamples them.
 
 use std::sync::Arc;
@@ -41,6 +41,7 @@ use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::core::{HRESULT, HSTRING, IUnknown, Interface, PCWSTR, Ref, implement};
 
 use crate::capture::{AudioSource, Packet, SourceEvent};
+use crate::downmix::Downmix;
 use crate::dsp::MixFormat;
 use crate::{RecorderError, Source};
 
@@ -494,7 +495,7 @@ fn start_cpal(
     Ok(Running::Cpal(stream))
 }
 
-/// Builds a cpal input stream that averages frames to mono and stamps each
+/// Builds a cpal input stream that mixes frames to mono and stamps each
 /// packet with its device timestamp and its arrival on `clock`.
 fn build_stream<T: SizedSample>(
     device: &Device,
@@ -506,6 +507,7 @@ fn build_stream<T: SizedSample>(
     convert: impl Fn(T) -> f32 + Send + 'static,
 ) -> Result<Stream, String> {
     let error_sender = sender.clone();
+    let mut downmix = Downmix::new(channels, sample_rate);
     device
         .build_input_stream(
             *config,
@@ -513,12 +515,7 @@ fn build_stream<T: SizedSample>(
                 if channels == 0 || data.is_empty() {
                     return;
                 }
-                let samples = data
-                    .chunks(channels)
-                    .map(|frame| {
-                        frame.iter().map(|sample| convert(*sample)).sum::<f32>() / channels as f32
-                    })
-                    .collect::<Vec<f32>>();
+                let samples = downmix.mono(data, |sample| convert(*sample));
                 if samples.is_empty() {
                     return;
                 }
@@ -963,6 +960,7 @@ fn capture_wasapi(
 ) -> Result<(), String> {
     let block = usize::from(opened.format.block_align);
     let rate = opened.format.sample_rate;
+    let mut downmix = Downmix::new(usize::from(opened.format.channels), rate);
     while !stop.load(Ordering::Acquire) {
         match &opened.event {
             Some(event) => {
@@ -999,7 +997,7 @@ fn capture_wasapi(
             } else {
                 // SAFETY: GetBuffer returned `frames` frames of `block` bytes.
                 let bytes = unsafe { std::slice::from_raw_parts(data, frame_count * block) };
-                opened.format.decode_mono(bytes)
+                opened.format.decode_mono(bytes, &mut downmix)
             };
             // SAFETY: `frames` is the count `GetBuffer` just returned for this packet, so releasing exactly that many frames is valid.
             unsafe { opened.capture.ReleaseBuffer(frames) }
@@ -1142,12 +1140,15 @@ mod tests {
     }
 
     #[test]
-    fn averages_float_frames_to_mono() {
+    fn mixes_float_frames_of_equal_power_to_their_average() {
         let format = MixFormat::parse(&intel_smart_sound()).unwrap();
-        let bytes: Vec<u8> = [0.5_f32, 0.25, -1.0, 1.0]
+        let bytes: Vec<u8> = [0.5_f32, 0.25, 0.25, 0.5]
             .iter()
             .flat_map(|sample| sample.to_le_bytes())
             .collect();
-        assert_eq!(format.decode_mono(&bytes), vec![0.375, 0.0]);
+        assert_eq!(
+            format.decode_mono(&bytes, &mut Downmix::new(2, 48_000)),
+            vec![0.375, 0.375]
+        );
     }
 }
