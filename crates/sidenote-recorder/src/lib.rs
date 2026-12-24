@@ -16,6 +16,7 @@ pub mod announcements;
 pub mod artifacts;
 pub mod asr_client;
 pub mod backend;
+pub mod call_apps;
 pub mod capture;
 mod chunk_level;
 pub mod delta;
