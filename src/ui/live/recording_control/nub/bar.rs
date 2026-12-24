@@ -1,0 +1,230 @@
+//! How the nub looks: the resting pill, the open bar and the panel beside it.
+use super::super::{Palette, RecordingStatus, pill, roles, wave_graphic};
+use super::{Act, BAR, HEIGHT, KEY, Nub, drag, open_note, press};
+use crate::ui::{
+    icons,
+    kit::tokens::{Radius, Size, Space},
+    theme,
+    widgets::ButtonDisabled,
+};
+use rune::{Color, Cx, El, Transition, Tx, a11y, col, el, row, text};
+use sidenote::core::MovementMode;
+use std::time::Duration;
+
+const PAD: f32 = Space::X5;
+const BUTTON: f32 = Size::CONTROL;
+/// Puts the time where the resting pill has it, so opening moves neither the time nor the wave.
+const LEAD: f32 = HEIGHT + Space::X4 - PAD - BUTTON;
+const PANEL: f32 = 278.0;
+const OPEN_AFTER: Duration = Duration::from_millis(150);
+const CLOSE_AFTER: Duration = Duration::from_millis(300);
+
+pub(super) fn shade(hex: &str) -> Color {
+    rune::hex(hex).unwrap_or(Color::BLACK)
+}
+
+/// The nub's own colours, the same in every theme.
+pub(super) fn palette() -> Palette {
+    Palette {
+        ink: shade("#fcfbf8"),
+        soft: shade("#bcb9b0"),
+        warn: shade("#e3aa55"),
+        ..theme::palette(true)
+    }
+}
+
+/// The one message beside the time, first match wins. Questions about a call will go first.
+fn message(nub: &Nub, p: Palette) -> Option<(&'static str, Color)> {
+    if let Some(said) = &nub.said {
+        return Some((said.text, p.warn));
+    }
+    nub.face.stopping.then_some(("Stopping\u{2026}", p.soft))
+}
+
+fn shape(height: f32, radius: f32) -> El {
+    row()
+        .key(KEY)
+        .h(height)
+        .items_center()
+        .radius(radius)
+        .fill(shade("#1e1e1c"))
+        .border(Space::X1, shade("#3d3d39"))
+        .transition(Transition::none())
+}
+
+fn time(nub: &Nub, p: Palette) -> El {
+    let ink = match nub.face.status {
+        RecordingStatus::Unknown => p.warn,
+        RecordingStatus::Paused => p.soft,
+        _ => p.ink,
+    };
+    text(nub.face.time.clone())
+        .key("meeting-nub-time")
+        .font(roles::NAME.style().features("'tnum' 1"))
+        .color(ink)
+}
+
+fn button(key: &'static str, label: &'static str, glyph: El) -> El {
+    row()
+        .key(key)
+        .size(BUTTON, BUTTON)
+        .radius(BUTTON / 2.0)
+        .items_center()
+        .justify_center()
+        .role("button")
+        .label(label)
+        .hover_fill(shade("#33332f"))
+        .preserve_focus_on_press(true)
+        .transition(Transition::none())
+        .child(glyph.a11y_hidden().inert())
+}
+
+/// A button that asks the app to do `act`, or says why it can't right now.
+fn act_button(nub: &Nub, act: Act, key: &'static str, label: &'static str, glyph: El) -> El {
+    let button = button(key, label, glyph).on_press(move |nub: &mut Nub| press(nub, act));
+    let button = match nub.face.off {
+        Some(reason) => button.description(reason),
+        None => button,
+    };
+    button.button_disabled(nub.face.off.is_some() || nub.waiting())
+}
+
+fn glyph(icon: &'static rune::Icon, size: f32) -> El {
+    icons::draw(icon, size, shade("#cbc8bf"))
+}
+
+fn divider() -> El {
+    el().size(Space::X1, Space::X18).fill(shade("#3f3f3b"))
+}
+
+/// Pause or Resume and the time, where the resting pill has the wave and the time.
+fn lead(nub: &Nub, p: Palette) -> El {
+    let first = if nub.face.status == RecordingStatus::Paused {
+        let play = glyph(icons::PLAY, icons::INLINE);
+        act_button(nub, Act::Resume, "meeting-nub-resume", "Resume", play)
+    } else {
+        let bars = pill::pause_bars(p);
+        act_button(nub, Act::Pause, "meeting-nub-pause", "Pause", bars)
+    };
+    let time = time(nub, p)
+        .role("button")
+        .label("Open the live note")
+        .preserve_focus_on_press(true)
+        .on_press(|_: &mut Nub| open_note());
+    row().items_center().gap(LEAD).child(first).child(time)
+}
+
+/// The open bar. On the right side of the screen the buttons sit left of Pause and the time, so
+/// Pause opens under the pointer there too and Stop is always the furthest button.
+fn bar(nub: &Nub, p: Palette) -> El {
+    let stop = glyph(&icons::STOP, icons::INLINE);
+    let stop = act_button(nub, Act::Stop, "meeting-nub-stop", "Stop", stop);
+    let mut parts = vec![lead(nub, p), divider(), stop];
+    let end = if nub.spot.left {
+        PAD
+    } else {
+        parts.reverse();
+        Space::X12
+    };
+    shape(BAR, BAR / 2.0)
+        .role("group")
+        .label("Meeting controls")
+        .gap(Space::X6)
+        .pl(PAD)
+        .pr(end)
+        .children(parts)
+}
+
+fn resting(nub: &Nub, p: Palette, reduced: bool) -> El {
+    let face = &nub.face;
+    let mut label = format!("{}, {}", face.status.label(), face.time);
+    let message = message(nub, p).map(|(words, ink)| {
+        label = format!("{label}, {words}");
+        text(words)
+            .key("meeting-nub-message")
+            .font(roles::NAV.medium().style())
+            .color(ink)
+            .pl(Space::X4)
+            .a11y_hidden()
+            .inert()
+    });
+    shape(HEIGHT, Radius::LIVE_PILL)
+        .gap(Space::X4)
+        .pr(Space::X12)
+        .role("button")
+        .label(label)
+        .a11y_actions(&[a11y::Action::Click])
+        .a11y_action("controls", "Show the controls", |nub: &mut Nub, _| {
+            nub.inside = true;
+        })
+        .child(wave_graphic(p, face.status, reduced))
+        .child(time(nub, p).a11y_hidden().inert())
+        .children(message)
+}
+
+/// Says in full, beside the open bar, what the bar has no room for.
+fn panel(nub: &Nub, p: Palette) -> Option<El> {
+    if !nub.open() || nub.grab.is_some() {
+        return None;
+    }
+    let (words, ink) = match (&nub.said, nub.face.off) {
+        (Some(said), _) => {
+            let reason = said.reason.as_deref().unwrap_or("Try again.");
+            (format!("{}. {reason}", said.text), p.warn)
+        }
+        (None, reason) => (reason?.to_owned(), p.soft),
+    };
+    Some(
+        col()
+            .key("meeting-nub-panel")
+            .w(PANEL)
+            .px(Space::X14)
+            .py(Space::X9)
+            .radius(Radius::NOTICE)
+            .fill(shade("#1e1e1c"))
+            .border(Space::X1, shade("#3d3d39"))
+            .role("status")
+            .label(words.clone())
+            .transition(Transition::none())
+            .child(roles::NAV.wrap(words, ink).a11y_hidden()),
+    )
+}
+
+pub(super) fn view(nub: &Nub, cx: &mut Cx<Nub>) -> El {
+    let movement = nub.face.movement;
+    let reduced = movement.is_reduced(cx.is_reduced_motion());
+    if movement != MovementMode::System {
+        cx.reduced_motion(reduced);
+    }
+    let p = palette();
+    let shown = if nub.open() {
+        bar(nub, p)
+    } else {
+        resting(nub, p, reduced)
+    };
+    let shown = row()
+        .on_drag(drag)
+        .claims_drag_axis(false)
+        .child(shown.on_drag(drag).claims_drag_axis(true));
+    let mut parts = vec![row().h(BAR).items_center().child(shown)];
+    parts.extend(panel(nub, p));
+    if nub.spot.low() {
+        parts.reverse();
+    }
+    let whole = col().gap(Space::X8).children(parts);
+    let whole = if nub.spot.left {
+        whole.items_start()
+    } else {
+        whole.items_end()
+    };
+    whole
+        .hover_delays(OPEN_AFTER, CLOSE_AFTER)
+        .on_hover_change(|nub: &mut Nub, inside, _: &mut Tx| nub.inside = inside)
+        .on_a11y_action(|_: &mut Nub, key, action, _| {
+            let open = key == KEY && action == a11y::Action::Click;
+            if open {
+                open_note();
+            }
+            open
+        })
+}
