@@ -22,6 +22,7 @@ fn directory(path: &Path) -> io::Result<()> {
 
 fn private_dir(path: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
+    builder.recursive(false);
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
@@ -233,12 +234,14 @@ impl Store {
         let final_video = saved.join(BUNDLE).join(VIDEO);
         let staged = folder.join(VIDEO);
         require(clip.video == staged || clip.video == final_video)?;
+        require(clip.pictures.is_empty() && clip.marks.is_empty() && clip.comments.is_empty())?;
         directory(&slot)?;
         if !saved.try_exists()? {
             directory(&folder)?;
             require(clip.video == staged)?;
             check(0)?;
             core::annotations::check_video(&staged)?;
+            file_reads::nofollow(&staged)?;
             fs::OpenOptions::new()
                 .write(true)
                 .open(&staged)?

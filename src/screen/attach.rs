@@ -1,0 +1,325 @@
+use super::{
+    Clip, Destination, Event, Kept, Kind,
+    bundle::{self, BUNDLE, require},
+    store::{Store, flush},
+};
+use crate::core::{
+    annotations::Capture, file_reads, personal_notes::store::PersonalNotesStore, store_io,
+};
+use std::{fs, io, path::Path};
+
+fn intent(note: &Destination) -> io::Result<Vec<u8>> {
+    let pair = match note {
+        Destination::Note(id) => ("note", id.as_str()),
+        Destination::Meeting(id) => ("meeting", id.as_str()),
+        Destination::NewNote => ("new", ""),
+    };
+    require(pair.0 == "new" || (!pair.1.is_empty() && !pair.1.chars().any(char::is_control)))?;
+    let bytes = serde_json::to_vec(&pair)?;
+    require(bytes.len() <= 8192)?;
+    Ok(bytes)
+}
+
+fn destination(saved: &Path) -> io::Result<Destination> {
+    let bytes = file_reads::read_fresh(&saved.join("destination.json"), 8192)?;
+    let (kind, id): (String, String) = serde_json::from_slice(&bytes)?;
+    let note = match kind.as_str() {
+        "meeting" => Destination::Meeting(id),
+        "note" => Destination::Note(id),
+        "new" => Destination::NewNote,
+        _ => return Err(io::ErrorKind::InvalidData.into()),
+    };
+    require(intent(&note)? == bytes.as_ref())?;
+    Ok(note)
+}
+
+/// The ordinary personal-note store, rooted inside one private capture slot.
+/// A tombstone or an unreadable record must never turn a retry into creation.
+fn resolve(saved: &Path, note: Destination, create: bool) -> io::Result<Destination> {
+    if note != Destination::NewNote {
+        return Ok(note);
+    }
+    let notes = PersonalNotesStore::new(saved);
+    let listing = notes.list().map_err(io::Error::other)?;
+    require(listing.deleted.is_empty() && listing.problems.is_empty())?;
+    let id = match listing.notes.as_slice() {
+        [only] => notes.load(&only.id).map_err(io::Error::other)?.note.id,
+        [] if create && !saved.join("attached").try_exists()? => {
+            notes
+                .create("Untitled", &[])
+                .map_err(io::Error::other)?
+                .note
+                .id
+        }
+        _ => return Err(io::ErrorKind::NotFound.into()),
+    };
+    Ok(Destination::Note(id.to_string()))
+}
+
+impl Store {
+    /// Answer Order::Attach with the session's original metadata. The caller
+    /// checks the current catalog by stable id, independently of navigation.
+    pub fn attach(
+        &self,
+        note: Destination,
+        mut clip: Clip,
+        created_ms: i64,
+        kind: Kind,
+        exists: impl Fn(&Destination) -> bool,
+    ) -> Event {
+        let result = (|| -> io::Result<Destination> {
+            let slot = self.slot(&clip.capture_id)?;
+            require(file_reads::directory(&slot))?;
+            let _lock = store_io::lock(&slot.join("attach.lock"))?;
+            clip = self.seal(&clip, created_ms, kind, &intent(&note)?, |_| Ok(()))?;
+            let saved = slot.join("saved");
+            if note != Destination::NewNote && !exists(&note) {
+                return Err(io::ErrorKind::NotFound.into());
+            }
+            let actual = resolve(&saved, note, true)?;
+            let marker = saved.join("attached");
+            if !marker.try_exists()? {
+                fs::create_dir(&marker)?;
+            }
+            require(file_reads::directory(&marker))?;
+            flush(&saved)?;
+            Ok(actual)
+        })();
+        match result {
+            Ok(note) => Event::Committed {
+                note,
+                clip,
+                warning: None,
+            },
+            Err(_) => {
+                let kept = match self.published(&clip.capture_id) {
+                    Ok((_, whole))
+                        if whole.duration_ms == clip.duration_ms
+                            && (clip.video == whole.video
+                                || self.slot(&clip.capture_id).is_ok_and(|s| {
+                                    s.join("pending").join(BUNDLE).join(bundle::VIDEO) == clip.video
+                                })) =>
+                    {
+                        Kept::Playable(whole)
+                    }
+                    _ if self.slot(&clip.capture_id).is_ok_and(|slot| {
+                        clip.video == slot.join("pending").join(BUNDLE).join(bundle::VIDEO)
+                    }) && file_reads::nofollow(&clip.video)
+                        .is_ok_and(|f| f.metadata().is_ok_and(|m| m.len() > 0)) =>
+                    {
+                        Kept::Playable(clip)
+                    }
+                    _ => Kept::Recovery(clip.capture_id),
+                };
+                Event::Fault {
+                    reason:
+                        "The recording could not be added to the note. The local files were kept."
+                            .into(),
+                    kept,
+                }
+            }
+        }
+    }
+
+    /// Read the durable choice and finished video after a restart, even if
+    /// the app stopped before the attachment marker was flushed.
+    pub fn published(&self, id: &str) -> io::Result<(Destination, Clip)> {
+        let saved = self.slot(id)?.join("saved");
+        let note = destination(&saved)?;
+        let capture = bundle::read(&saved.join(BUNDLE), id)?;
+        Ok((
+            note,
+            Clip {
+                capture_id: id.to_owned(),
+                video: capture.folder.join(bundle::VIDEO),
+                duration_ms: capture.data.duration_ms,
+                pictures: vec![],
+                marks: vec![],
+                comments: vec![],
+            },
+        ))
+    }
+
+    /// Resume a published attachment using its stored timestamp and destination.
+    pub fn resume(&self, id: &str, exists: impl Fn(&Destination) -> bool) -> io::Result<Event> {
+        let (note, clip) = self.published(id)?;
+        let capture = bundle::read(&self.slot(id)?.join("saved").join(BUNDLE), id)?;
+        let kind = match capture.data.target.mode.as_deref() {
+            Some("window") => Kind::Window,
+            Some("display") => Kind::Display,
+            _ => return Err(io::ErrorKind::Unsupported.into()),
+        };
+        Ok(self.attach(note, clip, capture.data.created_at_ms, kind, exists))
+    }
+
+    /// Visit only attached captures. Keep this projection in the note view,
+    /// separate from the shared imports used for notebooks and generation.
+    pub fn visit_attached(&self, mut visit: impl FnMut(Destination, Capture)) -> io::Result<()> {
+        for entry in fs::read_dir(&self.root)? {
+            let path = entry?.path();
+            let Some(id) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let Ok(slot) = self.slot(id) else { continue };
+            let saved = slot.join("saved");
+            if !file_reads::directory(&saved.join("attached")) {
+                continue;
+            }
+            let Ok(note) = destination(&saved).and_then(|n| resolve(&saved, n, false)) else {
+                continue;
+            };
+            if let Ok(capture) = bundle::read(&saved.join(BUNDLE), id) {
+                visit(note, capture);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core;
+
+    fn setup() -> (tempfile::TempDir, Store, Clip) {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::under(tmp.path(), &[]).unwrap();
+        let video = store.stage("sn-example").unwrap();
+        let clip = bundle::fixture(video.parent().unwrap());
+        (tmp, store, clip)
+    }
+
+    #[test]
+    fn restart_retry_twice_and_delete() {
+        let (tmp, store, clip) = setup();
+        store
+            .seal(
+                &clip,
+                1,
+                Kind::Window,
+                &intent(&Destination::NewNote).unwrap(),
+                |_| Ok(()),
+            )
+            .unwrap();
+        drop(store);
+        let mut ids = vec![];
+        for _ in 0..3 {
+            let store = Store::under(tmp.path(), &[]).unwrap();
+
+            let Event::Committed {
+                note: Destination::Note(id),
+                ..
+            } = store.resume("sn-example", |_| false).unwrap()
+            else {
+                panic!("not committed")
+            };
+            ids.push(id);
+        }
+        assert_eq!(ids, [ids[0].clone(), ids[0].clone(), ids[0].clone()]);
+        let store = Store::under(tmp.path(), &[]).unwrap();
+        let notes = PersonalNotesStore::new(store.root.join("sn-example/saved"));
+        let loaded = notes.load(&ids[0].parse().unwrap()).unwrap();
+        notes.delete(&loaded).unwrap();
+        assert!(matches!(
+            store.attach(Destination::NewNote, clip, 1, Kind::Window, |_| true),
+            Event::Fault {
+                kept: Kept::Playable(_),
+                ..
+            }
+        ));
+        assert!(notes.list().unwrap().notes.is_empty());
+        store.visit_attached(|_, _| panic!("deleted")).unwrap();
+    }
+
+    #[test]
+    fn deleted_target_cannot_be_redirected() {
+        let (_tmp, store, clip) = setup();
+        let note = Destination::Note("gone".into());
+        let Event::Fault {
+            kept: Kept::Playable(whole),
+            ..
+        } = store.attach(note, clip, 1, Kind::Display, |_| false)
+        else {
+            panic!("lost clip")
+        };
+        assert!(whole.video.is_file());
+        assert!(matches!(
+            store.attach(Destination::NewNote, whole, 1, Kind::Display, |_| true),
+            Event::Fault { .. }
+        ));
+        store
+            .visit_attached(|_, _| panic!("wrong destination"))
+            .unwrap();
+    }
+
+    #[test]
+    fn private_marker_never_enters_meeting_or_import_inputs() {
+        let (tmp, store, mut clip) = setup();
+        let marker = "sn-private-canary";
+        store.discard(&clip.capture_id).unwrap();
+        clip.video = store.stage(marker).unwrap();
+        clip.capture_id = marker.into();
+        fs::write(&clip.video, marker).unwrap();
+        let root = tmp.path().join("state");
+        let meetings = tmp.path().join("meetings");
+        let peers = tmp.path().join("peers");
+        let folder = meetings.join("demo");
+        fs::create_dir_all(&folder).unwrap();
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&peers).unwrap();
+        fs::write(
+            folder.join("english-summary.json"),
+            br#"{"title":"Public example"}"#,
+        )
+        .unwrap();
+        fs::write(folder.join("notes.md"), "Public notes").unwrap();
+        struct Reset(Option<core::TestScopedPaths>);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                core::restore_test_scoped_paths(self.0.take());
+            }
+        }
+        let _reset = Reset(core::set_test_scoped_paths((
+            Some(root.clone()),
+            Some(meetings),
+            Some(peers),
+        )));
+        let note = Destination::Meeting("demo".into());
+        assert!(matches!(
+            store.attach(note.clone(), clip, 1, Kind::Display, |d| d == &note),
+            Event::Committed { .. }
+        ));
+        let mut captures = vec![];
+        Store::under(tmp.path(), &[])
+            .unwrap()
+            .visit_attached(|d, c| {
+                assert_eq!(d, note);
+                captures.push(c);
+            })
+            .unwrap();
+        assert_eq!(captures.len(), 1);
+        assert_eq!(captures[0].data.id, marker);
+        let generation = core::annotations::media::prepare(&captures[0], &[], &root);
+        let Err(reason) = generation else {
+            panic!("private capture approved")
+        };
+        assert!(!reason.to_string().contains(marker));
+        assert!(!root.join("local/personal-notes").exists());
+        let m = core::Meeting::load(&folder).unwrap();
+        assert!(!core::search(std::slice::from_ref(&m), "Public").is_empty());
+        assert!(core::search(std::slice::from_ref(&m), marker).is_empty());
+        let ask = core::ask::prompt("rules", &m, &[]);
+        let export = core::export::export_markdown(&m);
+        let tools = core::agent_tools::call("list_meetings", serde_json::json!({}))
+            .unwrap()
+            .to_string();
+        for text in [ask, export, tools] {
+            assert!(!text.contains(marker) && !text.contains("sidenote-screen"));
+        }
+        assert!(
+            core::annotations::scan_roots(&core::annotations::annotation_roots())
+                .captures
+                .is_empty()
+        );
+    }
+}

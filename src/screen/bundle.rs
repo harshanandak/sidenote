@@ -43,7 +43,7 @@ pub(super) fn read(folder: &Path, id: &str) -> io::Result<Capture> {
             && capture.data.duration_ms > 0,
     )?;
     annotations::check_video(&video)?;
-    require(video.metadata()?.len() > 0)?;
+    require(crate::core::file_reads::nofollow(&video)?.metadata()?.len() > 0)?;
     Ok(capture)
 }
 
