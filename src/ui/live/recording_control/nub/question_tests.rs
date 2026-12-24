@@ -1,4 +1,5 @@
 //! The questions about calls: on the nub, in the window, and one call from its offer to its Stop.
+use super::super::tray::{items, picked};
 use super::*;
 use crate::ui::{
     call_detection::PromptState,
@@ -6,6 +7,7 @@ use crate::ui::{
     hex::Installation,
     isolated_process,
 };
+use rune::TrayItem;
 use sidenote_recorder::capture::app_sessions::{AudioSessions, Flow, RunningProcess};
 use sidenote_recorder::detection::{CallScanner, EndId, OfferId};
 use std::{
@@ -342,6 +344,29 @@ fn nub_shows_an_offer_without_a_meeting_and_drops_a_withdrawn_one() {
     assert_eq!(rt.state.ticked, ticked, "a question alone never ticks");
     s.call_detection.prompt = None;
     assert_eq!(face(&s, false), None, "withdrawn");
+}
+
+/// The question hides the nub's own Stop marking, so the tray has to offer it all along.
+#[test]
+fn tray_stops_marking_while_the_nub_asks_a_call_question() {
+    for prompt in prompts() {
+        let mut s = recording(false);
+        s.config.features.annotations = true;
+        s.hex.status = Some(Ok(crate::ui::ask_switch_tests::hex_engine_recording()));
+        s.annotation_recording_available(true);
+        s.annotation_capture_fixture(Some(42_000));
+        s.call_detection.prompt = Some(prompt);
+        let shown = face(&s, false).unwrap();
+        assert_eq!(shown.question, Some(prompt));
+        assert_eq!(shown.marking(), Some("0:42"));
+
+        let id = "stop-marking:nub-meeting";
+        let row = TrayItem::action(id, "Stop marking the screen");
+        assert!(items(&running(&s).unwrap()).contains(&row));
+        picked(&mut s, id, &mut Tx::default());
+        assert_eq!(s.annotation_capture_requests(), [true]);
+        assert_eq!(s.call_detection.prompt, Some(prompt), "it still asks");
+    }
 }
 
 #[test]
