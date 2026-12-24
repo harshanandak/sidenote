@@ -558,9 +558,10 @@ pub fn worker_transcriber() -> Result<Box<dyn Transcriber>, RecorderError> {
             return Err(error);
         }
     };
-    let allowed_languages =
-        crate::core::config::Config::allowed_languages(&crate::core::state_dir());
-    match WorkerTranscriber::spawn(&exe, &model_path, kind, Vec::new()) {
+    let state_dir = crate::core::state_dir();
+    let allowed_languages = crate::core::config::Config::allowed_languages(&state_dir);
+    let vocabulary = crate::core::config::Config::vocabulary(&state_dir);
+    match WorkerTranscriber::spawn(&exe, &model_path, kind, vocabulary) {
         Ok(worker) => Ok(Box::new(worker.with_allowed_languages(allowed_languages))),
         Err(error) => {
             let error = RecorderError::Unavailable(error.to_string());
@@ -582,9 +583,10 @@ pub(crate) fn saved_audio_transcriber(
     let kind = model_kind(id);
     Box::new(move || {
         let cancelled = Arc::clone(&cancel);
-        let allowed_languages =
-            crate::core::config::Config::allowed_languages(&crate::core::state_dir());
-        match WorkerTranscriber::spawn_cancellable(&worker, &model, kind, Vec::new(), cancelled) {
+        let state_dir = crate::core::state_dir();
+        let allowed_languages = crate::core::config::Config::allowed_languages(&state_dir);
+        let vocabulary = crate::core::config::Config::vocabulary(&state_dir);
+        match WorkerTranscriber::spawn_cancellable(&worker, &model, kind, vocabulary, cancelled) {
             Ok(worker) => Ok(Box::new(worker.with_allowed_languages(allowed_languages))),
             Err(error) => {
                 let error = RecorderError::Unavailable(error.to_string());

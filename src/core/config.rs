@@ -2,7 +2,7 @@
 use super::{CHANNEL, Channel, StateStore, TaskStore, memory::MemoryStore, state_dir, store_io};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io,
     path::{Path, PathBuf},
     sync::Mutex,
@@ -403,6 +403,9 @@ pub struct Config {
     /// Limit built-in recorder automatic language detection to these BCP 47 codes; empty means unrestricted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_languages: Vec<String>,
+    /// SideNote's own word list for the built-in recorder; empty means none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vocabulary: Vec<String>,
     #[serde(default)]
     pub pipeline: super::meeting_router::RoutingConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -415,6 +418,35 @@ pub struct Config {
 
 /// Most languages the built-in recorder's automatic detection may be limited to.
 pub const MAX_ALLOWED_LANGUAGES: usize = 16;
+
+/// Most vocabulary entries kept for the built-in recorder.
+pub const MAX_VOCABULARY_ENTRIES: usize = 1_000;
+
+/// Most characters kept in one vocabulary entry.
+pub const MAX_VOCABULARY_CHARS: usize = 200;
+
+/// Keeps at most [`MAX_VOCABULARY_ENTRIES`] trimmed entries of up to [`MAX_VOCABULARY_CHARS`]
+/// characters, dropping control characters, blanks, and case-insensitive repeats while
+/// keeping the first spelling and original order.
+fn normalize_vocabulary(terms: &[String]) -> Vec<String> {
+    let mut kept = Vec::new();
+    let mut seen = BTreeSet::new();
+    for raw in terms {
+        if kept.len() == MAX_VOCABULARY_ENTRIES {
+            break;
+        }
+        let cleaned: String = raw.chars().filter(|ch| !ch.is_control()).collect();
+        let entry: String = cleaned.trim().chars().take(MAX_VOCABULARY_CHARS).collect();
+        let entry = entry.trim().to_owned();
+        if entry.is_empty() {
+            continue;
+        }
+        if seen.insert(entry.to_lowercase()) {
+            kept.push(entry);
+        }
+    }
+    kept
+}
 
 /// Keeps at most [`MAX_ALLOWED_LANGUAGES`] valid BCP 47 primary subtags (2 or 3 ASCII letters),
 /// lowercased and deduplicated, ignoring anything else.
@@ -469,6 +501,7 @@ impl Default for Config {
             live_transcript_for_agents: false,
             label_speakers: false,
             allowed_languages: Vec::new(),
+            vocabulary: Vec::new(),
             pipeline: super::meeting_router::RoutingConfig::default(),
             notes: None,
             baseline: None,
@@ -579,6 +612,15 @@ impl Config {
     pub fn allowed_languages(root: &Path) -> Vec<String> {
         match Self::read_config(root) {
             Ok(Some(config)) => normalize_allowed_languages(&config.allowed_languages),
+            Ok(None) | Err(_) => Vec::new(),
+        }
+    }
+
+    /// SideNote's own word list for the built-in recorder, read from disk each time.
+    /// A missing, unreadable, or empty setting means none.
+    pub fn vocabulary(root: &Path) -> Vec<String> {
+        match Self::read_config(root) {
+            Ok(Some(config)) => normalize_vocabulary(&config.vocabulary),
             Ok(None) | Err(_) => Vec::new(),
         }
     }
@@ -1879,5 +1921,43 @@ mod tests {
         )
         .unwrap();
         assert!(Config::allowed_languages(root.path()).is_empty());
+    }
+
+    #[test]
+    fn vocabulary_defaults_empty_cleans_preserves_order_and_caps() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(Config::vocabulary(root.path()).is_empty());
+        let path = root.path().join("config.json");
+        std::fs::write(&path, r#"{"version":1,"features":{}}"#).unwrap();
+        assert!(Config::vocabulary(root.path()).is_empty());
+        let mut config = Config::load_in(root.path()).unwrap();
+        config.vocabulary = vec![
+            "  SideNote  ".into(),
+            "".into(),
+            "\x07\n".into(),
+            "sidenote".into(),
+            "Atlas\x00Db".into(),
+            "  Meera ".into(),
+            "ATLASDB".into(),
+        ];
+        config.save(root.path()).unwrap();
+        assert_eq!(
+            Config::vocabulary(root.path()),
+            vec!["SideNote", "AtlasDb", "Meera"]
+        );
+        let long = "a".repeat(MAX_VOCABULARY_CHARS + 50);
+        assert_eq!(
+            normalize_vocabulary(&[long])[0].chars().count(),
+            MAX_VOCABULARY_CHARS
+        );
+        let many: Vec<String> = (0..MAX_VOCABULARY_ENTRIES + 25)
+            .map(|i| format!("term-{i}"))
+            .collect();
+        let capped = normalize_vocabulary(&many);
+        assert_eq!(capped.len(), MAX_VOCABULARY_ENTRIES);
+        assert_eq!(capped[0], "term-0");
+        assert_eq!(capped[MAX_VOCABULARY_ENTRIES - 1], "term-999");
+        std::fs::write(&path, r#"{"version":1,"features":{},"vocabulary":"oops"}"#).unwrap();
+        assert!(Config::vocabulary(root.path()).is_empty());
     }
 }
