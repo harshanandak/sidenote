@@ -642,6 +642,7 @@ mod tests {
             Some(sidenote::core::StateStore::new(dir.path().to_path_buf())),
             false,
         );
+        s.config.features.annotations = true;
         (s.events_tx, s.events_rx) = std::sync::mpsc::channel();
         (dir, s)
     }
