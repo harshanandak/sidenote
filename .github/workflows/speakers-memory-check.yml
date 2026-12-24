@@ -1,0 +1,89 @@
+name: Speakers memory check
+
+# Measuring only: this file lives on check/speakers-memory and is never merged.
+on:
+  push:
+    branches: [check/speakers-memory]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: speakers-memory-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    name: ${{ matrix.platform.name }}, ${{ matrix.profile.name }} profile
+    runs-on: ${{ matrix.platform.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - { name: Windows x64, runner: windows-latest, target: x86_64-pc-windows-msvc }
+          # SideNote builds nothing for arm64 yet. Hex v3.9.1 builds its arm64
+          # release natively on this runner, with the same Rust action.
+          - { name: Windows arm64, runner: windows-11-arm, target: aarch64-pc-windows-msvc }
+          - { name: Linux x64, runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
+        # SideNote's two release profiles: the root Cargo.toml's, and Cargo's
+        # defaults, which crates/sidenote-asr uses. Both strip symbols.
+        profile:
+          - { name: app, opt: 's', lto: 'thin', units: '1' }
+          - { name: speech worker, opt: '3', lto: 'false', units: '16' }
+    env:
+      TARGET: ${{ matrix.platform.target }}
+      # Overrides rust-toolchain.toml, which names the windows-gnu toolchain.
+      RUSTUP_TOOLCHAIN: stable-${{ matrix.platform.target }}
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ matrix.profile.opt }}
+      CARGO_PROFILE_RELEASE_LTO: ${{ matrix.profile.lto }}
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ matrix.profile.units }}
+      # The static C runtime, as in crates/sidenote-asr/.cargo/config.toml.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+      CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+      # Address and checksum from Hex v3.9.1, src/meeting/speakers/model.rs.
+      MODEL_URL: https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx
+      MODEL_SHA256: 53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
+      - name: Show the compilers
+        run: |
+          rustc -vV
+          clang --version || echo "clang is not on PATH; only the arm64 build needs it"
+      - name: Build the examples
+        run: cargo build --release --locked --target "$TARGET" -p sidenote-speakers --examples
+      - name: Download and verify the model
+        run: |
+          curl -fsSL --retry 3 --max-time 300 -o target/speaker-model.onnx "$MODEL_URL"
+          echo "$MODEL_SHA256 *target/speaker-model.onnx" | sha256sum -c -
+      - name: Measure
+        run: |
+          suffix=
+          if [[ "$RUNNER_OS" == Windows ]]; then suffix=.exe; fi
+          examples="target/$TARGET/release/examples"
+          cost=$(wc -c < "$examples/speakers_cost$suffix")
+          empty=$(wc -c < "$examples/speakers_empty$suffix")
+          {
+            printf '{"stage":"size","with_model_runner_bytes":%d,"empty_bytes":%d,"added_bytes":%d}\n' \
+              "$cost" "$empty" "$((cost - empty))"
+            "$examples/speakers_cost$suffix" target/speaker-model.onnx
+          } | tee target/speakers-cost.jsonl
+      - name: Add the results to the job summary
+        if: always()
+        env:
+          TITLE: ${{ matrix.platform.name }}, ${{ matrix.profile.name }} profile
+        run: |
+          {
+            echo "### $TITLE"
+            echo '```json'
+            cat target/speakers-cost.jsonl || echo "No results: an earlier step failed."
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
