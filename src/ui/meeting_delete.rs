@@ -693,6 +693,9 @@ impl State {
         self.tasks.all.retain(keep);
         self.tasks.items.retain(keep);
         self.tasks.items_changed();
+        for id in hidden.iter().flatten() {
+            self.drop_unsaved_answer(id);
+        }
         if self.selected.is_some() && self.current().is_none() {
             if current {
                 self.reset_navigation();

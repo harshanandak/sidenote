@@ -52,6 +52,8 @@ pub struct AskSettings {
     pub(super) shown_seconds: Cell<u64>,
     pub details_open: Option<String>,
     pub retry_questions: HashMap<String, core::Message>,
+    /// Answers whose save failed, by chat. In memory only.
+    pub(super) unsaved_answers: HashMap<String, core::Message>,
     pub saved_all: bool,
     pub scoped: Option<core::ask_scope::AskScope>,
     pub scoped_threads: HashMap<String, String>,
@@ -104,6 +106,7 @@ impl AskSettings {
             shown_seconds: Cell::default(),
             details_open: None,
             retry_questions: HashMap::new(),
+            unsaved_answers: HashMap::new(),
             saved_all: false,
             scoped: None,
             scoped_threads: HashMap::new(),
