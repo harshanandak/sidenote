@@ -3,12 +3,13 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use sidenote_screen_worker::{
-    Bounds, Incoming, Outgoing, Reply, Request, Source, VERSION, refused,
+    Bounds, Incoming, MAX_SOURCES, Outgoing, Reply, Request, Source, VERSION, refused,
 };
 use std::io::{self, IsTerminal, Read, Write};
 use std::process::ExitCode;
 
 const NO_CAPTURE: &str = "Recording the screen isn't available yet.";
+const _: () = assert!(sidenote_screen::MAX_TARGETS <= MAX_SOURCES);
 
 fn list(app: u32) -> Result<Vec<Source>, String> {
     let targets = sidenote_screen::list(app)?;

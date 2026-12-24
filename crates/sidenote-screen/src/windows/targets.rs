@@ -1,7 +1,7 @@
 //! Lists displays and ordinary visible windows by label and checks that a chosen
 //! source still refers to the same display or window and process before capture.
 
-use crate::{Bounds, Target};
+use crate::{Bounds, MAX_LABEL, MAX_TARGETS, Target};
 
 pub const SOURCE_GONE: &str = "That screen or window is gone. Choose another.";
 pub const WINDOW_GONE: &str = "That window is no longer open. Choose another.";
@@ -97,6 +97,9 @@ impl Catalog {
             next_id += 1;
         }
         for window in windows {
+            if entries.len() >= MAX_TARGETS {
+                break;
+            }
             if !is_ordinary_window(&window, app_pid) {
                 continue;
             }
@@ -105,7 +108,7 @@ impl Catalog {
                 target: Target {
                     id: next_id,
                     window: true,
-                    label: title.to_owned(),
+                    label: title.chars().take(MAX_LABEL).collect(),
                     bounds: None,
                 },
                 identity: SourceIdentity::Window {
@@ -197,6 +200,7 @@ pub fn validate_identity(
 pub fn list(app_pid: u32) -> Result<Vec<Target>, String> {
     #[cfg(windows)]
     {
+        let _physical = PhysicalPixels::enter()?;
         let displays = enumerate_displays()?;
         let windows = enumerate_windows()?;
         Ok(Catalog::from_snapshots(displays, windows, app_pid).targets())
@@ -205,6 +209,35 @@ pub fn list(app_pid: u32) -> Result<Vec<Target>, String> {
     {
         let _ = app_pid;
         Err(crate::NOT_HERE.into())
+    }
+}
+
+/// Makes Windows report real pixels on this thread. Without it, a process that hasn't
+/// declared itself aware of scaling gets the scaled-down size of a display above 100%.
+#[cfg(windows)]
+struct PhysicalPixels(windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT);
+
+#[cfg(windows)]
+impl PhysicalPixels {
+    fn enter() -> Result<Self, String> {
+        use windows_sys::Win32::UI::HiDpi::{
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
+        };
+        // SAFETY: the argument is a documented constant; only this thread changes.
+        let before =
+            unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        if before.is_null() {
+            return Err("Couldn't read the size of the connected displays.".into());
+        }
+        Ok(Self(before))
+    }
+}
+
+#[cfg(windows)]
+impl Drop for PhysicalPixels {
+    fn drop(&mut self) {
+        // SAFETY: the value came from the matching call on this thread.
+        unsafe { windows_sys::Win32::UI::HiDpi::SetThreadDpiAwarenessContext(self.0) };
     }
 }
 
@@ -394,6 +427,26 @@ mod tests {
         let targets = catalog.targets();
         let labels: Vec<&str> = targets.iter().map(|t| t.label.as_str()).collect();
         assert_eq!(labels, ["Popout", "Editor"]);
+    }
+
+    #[test]
+    fn many_windows_and_long_titles_stay_within_the_limits() {
+        let bounds = Bounds {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1080,
+        };
+        let windows = (1..=400).map(|n| window(n, 200, &"é".repeat(5_000)));
+        let targets = Catalog::from_snapshots(
+            vec![display(1, r"\\.\DISPLAY1", bounds, true)],
+            windows.collect(),
+            999,
+        )
+        .targets();
+        assert_eq!(targets.len(), MAX_TARGETS);
+        assert!(!targets[0].window);
+        assert_eq!(targets[1].label.chars().count(), MAX_LABEL);
     }
 
     #[test]

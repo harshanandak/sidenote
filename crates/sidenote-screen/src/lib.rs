@@ -24,6 +24,11 @@ pub struct Target {
     pub bounds: Option<Bounds>,
 }
 
+/// The most displays and windows listed. Windows furthest behind are left out first.
+pub const MAX_TARGETS: usize = 256;
+/// The longest label, in characters.
+pub const MAX_LABEL: usize = 200;
+
 /// Shown when recording is requested on a platform that does not support it yet.
 pub const NOT_HERE: &str = "Screen recording isn't available on Linux yet.";
 
