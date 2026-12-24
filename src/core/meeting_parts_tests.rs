@@ -3067,6 +3067,7 @@ fn pending_start_pid_blocks_foreign_complete_part_and_frees_it() {
     meeting.save(state).unwrap();
     assert!(meeting.record_pending_start_pid(state, 200, pid).unwrap());
 
+    part(&hex, "100-4242", 1_000, "complete");
     part(&hex, "250-9999", 1_000, "complete");
     let restored = meeting.clone().restore(state, &hex).unwrap();
     assert_eq!(restored.pending_start_ms, Some(200));
