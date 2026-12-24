@@ -263,15 +263,7 @@ pub fn eligibility(root: &Path, meetings: &Path, id: &str) -> io::Result<Eligibi
         });
     }
     let mut cache_state_rev = initial_state_rev;
-    if state.short && state.input_revision != revision {
-        let _lock = store_io::lock(&path.with_extension("lock"))?;
-        let mut state: State = store_io::read(&path)?;
-        state.short = false;
-        state.input_revision = None;
-        store_io::write(&path, &state)?;
-        invalidate(&path);
-        cache_state_rev = revision::file(&path).ok();
-    }
+    let stale_short = state.short && state.input_revision != revision;
     let gen_before = generation_for(&path);
     let pre_rev = revision::input(&folder).ok();
     let pre_dir = super::meeting_router::inputs::Snapshot::dir_identity(&folder).ok();
@@ -297,7 +289,13 @@ pub fn eligibility(root: &Path, meetings: &Path, id: &str) -> io::Result<Eligibi
     let classified = classification
         .map(|(result, _)| result)
         .unwrap_or(Eligibility::Unknown);
-    let (result, wrote_guard) = apply_eligibility(root, id, classified, None, true)?;
+    let (result, wrote_guard) = if stale_short && classified == Eligibility::Unknown {
+        (Eligibility::Unknown, false)
+    } else {
+        let cleared = stale_short && clear_stale_short(&path, &state)?;
+        let (result, wrote) = apply_eligibility(root, id, classified, None, true)?;
+        (result, cleared || wrote)
+    };
     if wrote_guard {
         cache_state_rev = revision::file(&path).ok();
     }
@@ -342,6 +340,20 @@ pub fn eligibility(root: &Path, meetings: &Path, id: &str) -> io::Result<Eligibi
         }
     }
     Ok(result)
+}
+/// Clears a Short decision made for an earlier input, unless the receipt has
+/// changed since `seen` was read: a newer decision is never cleared here.
+fn clear_stale_short(path: &Path, seen: &State) -> io::Result<bool> {
+    let _lock = store_io::lock(&path.with_extension("lock"))?;
+    let mut current: State = store_io::read(path)?;
+    if current != *seen {
+        return Ok(false);
+    }
+    current.short = false;
+    current.input_revision = None;
+    store_io::write(path, &current)?;
+    invalidate(path);
+    Ok(true)
 }
 pub(crate) fn eligibility_captured(
     root: &Path,
@@ -936,6 +948,88 @@ mod tests {
             Eligibility::Eligible
         );
         assert_eq!(crate::core::meeting_router::inputs::body_reads(), reads);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn malformed_input_keeps_the_saved_short_receipt() {
+        let root = fixture();
+        let meetings = root.join("meetings");
+        write(&root, serde_json::json!(2000), &"Synthetic ".repeat(25));
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Short
+        );
+        let guard = state_path(&root, ID);
+        let saved = fs::read(&guard).unwrap();
+        fs::write(
+            meetings.join(ID).join("transcript.ndjson"),
+            b"{\"text\":\"unfinished synthetic row",
+        )
+        .unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                eligibility(&root, &meetings, ID).unwrap(),
+                Eligibility::Unknown
+            );
+            assert_eq!(fs::read(&guard).unwrap(), saved);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn eligible_input_clears_the_saved_short_receipt() {
+        let root = fixture();
+        let meetings = root.join("meetings");
+        write(&root, serde_json::json!(2000), &"Synthetic ".repeat(25));
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Short
+        );
+        write(&root, serde_json::json!(60000), &"Different ".repeat(31));
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Eligible
+        );
+        let state: State = store_io::read(&state_path(&root, ID)).unwrap();
+        assert!(!state.short);
+        assert_eq!(
+            state.input_revision,
+            revision::input(&meetings.join(ID)).ok()
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stale_short_clear_keeps_a_decision_saved_during_classification() {
+        let root = fixture();
+        let meetings = root.join("meetings");
+        write(&root, serde_json::json!(2000), &"Synthetic ".repeat(25));
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Short
+        );
+        write(&root, serde_json::json!(60000), &"Different ".repeat(31));
+        AFTER_CLASSIFY.set(Some(Box::new({
+            let root = root.clone();
+            move || {
+                eligibility_captured(
+                    &root,
+                    ID,
+                    br#"{"status":"complete","duration_ms":20000}"#,
+                    br#"{"text":"synthetic"}"#,
+                    Some("later"),
+                )
+                .unwrap();
+            }
+        })));
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Short
+        );
+        let state: State = store_io::read(&state_path(&root, ID)).unwrap();
+        assert!(state.short);
+        assert_eq!(state.input_revision.as_deref(), Some("later"));
         fs::remove_dir_all(root).unwrap();
     }
 
