@@ -50,8 +50,8 @@ MINIMUM_REDUCED_PARTS = {
 WINDOWS_ARGUMENT_FINGERPRINTS = {
     "boundary": "be12bb966c9890a23fa810975e01074a548a57b1ebc42f32df821171310be94e",
     "desktop": "380d4bd63f6739bef0f1a41a0234936b52ae9748d4e85e3c4516f919de1637af",
-    "dev_bin": "38c5daf6b7cfb5b2e359b506e0598003afe8153fb3b1eeb35cf7408a6e20eda8",
-    "dev_lib": "aba798183c7fc5b8325f53820515c4c1d5208f0c6859668ae001bc6224275544",
+    "dev_bin": "33bd6264bb6e139a920746c2f3c413ea7eea059cbc62e6f91894a4371fecab83",
+    "dev_lib": "d1e14e7fb687cad15581c0db085d4f1595823f9587995d3ba2b2a60fdd8376e5",
     "integration": "f52cee9606c57af1152f487a1a80199495295aaa23735423c2cc8ea734121eef",
     "no_asr": "4bd5a185e206eb0dea9324420902fc92e154110347bfe40e01b4c29815d6abcd",
     "routing": "2788e3ca9a8258c04dcc8770f7fbb20f3d96b0bcc0a3b55827b9a9b43eaa1774",
@@ -89,6 +89,14 @@ def feature_flags(args):
     args = args[:args.index("--")] if "--" in args else args
     features = sorted(args[args.index("--features") + 1].split(",")) if "--features" in args else []
     return ("!" if "--no-default-features" in args else "") + ",".join(features)
+
+
+def dead_filters(args, active):
+    """Return the libtest filters in args that select none of the active test names."""
+    options = args[args.index("--") + 1:] if "--" in args else []
+    exact = "--exact" in options
+    return [item for item in options if not item.startswith("-")
+            and not any(item == name if exact else item in name for name in active)]
 
 
 def listed(output):
@@ -136,6 +144,9 @@ def verify(reports, commands):
             exact = report["args"][report["args"].index("--exact") + 1:]
             selected = Counter(name for suite in suites for name in suite["selected"] if name not in suite["ignored"])
             require(exact and selected == Counter(exact), "stable_ui: Stable UI tests missing or ignored")
+        dead = dead_filters(report["args"], {name for suite in suites for name in suite["selected"]
+                                             if name not in suite["ignored"]})
+        require(not dead, f"{command}: test filters that run no test: {', '.join(dead)}")
         for suite in suites:
             context = f"{command}/{suite['key'][:3]}"
             selected, ignored = Counter(suite["selected"]), Counter(suite["ignored"])

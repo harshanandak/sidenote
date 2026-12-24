@@ -596,7 +596,13 @@ jobs:
             core::notes::tests::edited_summary:: \
             core::note_edit_tool::tests:: \
             core::note_edit_tool::transport::tests:: \
-            core::meeting_delete::recovery_tests:: core::settle::recovery_tests::
+            core::meeting_delete::recovery_tests:: core::settle::recovery_tests:: \
+            hex_reconcile::tests:: core::graph::migrate::tests:: \
+            core::notes::queue::damaged_guard_tests::drain_defers_ \
+            core::agent_tools::tests::preview_supplies_shared_stores_including_unjournaled_teams \
+            core::recording_source::folders::tests::targeted_drain_ids_preserves_transient_capture_failures_for_retry \
+            core::runners::discovery::tests::closing_the_probe_job_kills_the_child \
+            core::sync_state::tests::compaction_waits_while_the_relay_preview_may_be_turned_off
       - name: Test Windows evidence without ASR
         if: "!cancelled() && steps.cargo-cache.outcome == 'success' && contains(matrix.entry.parts, 'admission-stress')"
         shell: bash
@@ -626,7 +632,7 @@ jobs:
             ui::notes_status::projection::tests:: ui::notes_status::tests::pending_banner_only_offers_supported_retry \
             ui::list::tests::meeting_row_uses_the_singular_for_one_task \
             ui::list::tests::title_ \
-            ui::list::tests::rows_keep_their_more_menu_and_lose_the_project_chip \
+            ui::list::tests::rows_keep_their_more_menu_and_show_the_project \
             ui::list::tests::toolbar_ \
             ui::list::tests::with_ \
             ui::list::tests::filter_ \
@@ -650,7 +656,6 @@ jobs:
             ui::ask_switch_tests::suppression_failure_during_ui_apply_retries_unchanged_catalog \
             ui::ask_switch_tests::meeting_ticks_keep_the_all_meetings_chat \
             ui::list::tests::home_last_row_scrolls_clear_of_ask \
-            ui::recording_state_tests::pause_is_two_bars_apart_from_stop_and_works_by_mouse_and_keyboard \
             ui::ask_switch_tests::meeting_grid_is_a_44_strip_620_notes_36_gap_and_290_tasks \
             ui::ask_switch_tests::the_ask_bar_is_centered_at_ \
             ui::ask_switch_tests::the_dock_leaves_the_last_notes_row_clear \
@@ -661,7 +666,6 @@ jobs:
             ui::ask_switch_tests::ask_has_no_fade_overlay_on_any_page \
             ui::ask_switch_tests::ask_motion_blur_reverses_in_140ms \
             ui::ask_switch_tests::ask_motion_card_grows_from_the_bottom_edge \
-            ui::ask_switch_tests::ask_motion_chips_fade_after_60ms \
             ui::ask_switch_tests::ask_motion_focus_reversal_is_continuous \
             ui::ask_switch_tests::ask_motion_hover_preserves_keyboard_focus \
             ui::ask_switch_tests::ask_motion_reduced_card_lands_at_once \
@@ -676,7 +680,9 @@ jobs:
             ui::ask_switch_tests::ask_options_menu_closes_without_an_agent \
             ui::ask_switch_tests::ask_retry_submits_the_failed_question_once \
             ui::ask_switch_tests::stop_keeps_the_streamed_answer_and_marks_it_in_the_thread \
-            ui::ask::meeting_agent_tests::
+            ui::ask::meeting_agent_tests:: \
+            ui::updates::install_tests:: \
+            ui::annotations::workflow::opening_saved_or_personal_note_probes_annotation_recording_when_enabled
       - name: Test Windows baseline behavior
         if: "!cancelled() && steps.cargo-cache.outcome == 'success' && contains(matrix.entry.parts, 'baseline-pipeline')"
         shell: bash

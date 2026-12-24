@@ -367,6 +367,26 @@ class InventoryContract(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "annotation source witnesses missing or ignored"):
                         verify_shards(shards, job)
 
+    def test_every_filter_must_run_a_test(self):
+        key = ["sidenote", "lib", "sidenote", "dev"]
+        names = ["core::a::tests::one", "core::b::tests::two"]
+        for tail, ignored, dead in (
+            (["core::a::", "core::b::tests::two"], [], None),
+            (["--skip=core::gone", "core::a::"], [], None),
+            (["core::a::", "core::gone::"], [], "core::gone::"),
+            (["core::a::", "core::b::"], names[1:], "core::b::"),
+            (["--exact", *names], [], None),
+            (["--exact", names[0], "core::b::tests::"], [], "core::b::tests::"),
+        ):
+            with self.subTest(tail=tail, ignored=ignored):
+                report = dict(command="no_asr", args=["--features", "dev", "--", *tail], status=0,
+                              expected=[key], suites=[suite(key, names, ignored)])
+                if dead is None:
+                    verify([report], {"no_asr": "dev"})
+                else:
+                    with self.assertRaisesRegex(ValueError, f"run no test: {dead}$"):
+                        verify([report], {"no_asr": "dev"})
+
     def test_windows_filter_change_with_consistent_outcomes(self):
         name = "core::meeting_evidence::speech_host_tests::speech_host_without_runtime_does_not_consume_a_local_attempt"
         args = ["--locked", "--features", "dev", "-p", "sidenote", "--lib", "--", name]
@@ -377,7 +397,11 @@ class InventoryContract(unittest.TestCase):
         for replacement, selected in (("unit::other", ["unit::other"]), (name + "_typo", [])):
             with self.subTest(selected=selected):
                 report.update(args=[*args[:-1], replacement], suites=[suite(key, selected)])
-                verify([report], commands)
+                if selected:
+                    verify([report], commands)
+                else:
+                    with self.assertRaisesRegex(ValueError, "run no test"):
+                        verify([report], commands)
                 with self.assertRaisesRegex(ValueError, "arguments differ"):
                     verify_shard_arguments(report, "windows")
 
@@ -401,7 +425,8 @@ class InventoryContract(unittest.TestCase):
         report = dict(command="desktop", args=args, status=0, expected=[key], suites=[suite(key, [name])])
         verify_shard_arguments(report, "linux")
         report.update(args=[*args[:args.index("--") + 1], name + "_typo"], suites=[suite(key, [])])
-        verify([report], {"desktop": ""})
+        with self.assertRaisesRegex(ValueError, "run no test"):
+            verify([report], {"desktop": ""})
         with self.assertRaisesRegex(ValueError, "arguments differ"):
             verify_shard_arguments(report, "linux")
 
