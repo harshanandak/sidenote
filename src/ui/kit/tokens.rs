@@ -3,6 +3,42 @@
 //! benchmark's shadow geometry.
 use rune::{Color, Shadow};
 use rune_motion::{Spring, SpringPair};
+use sidenote::core::{DEFAULT_CORNERS, MAX_CORNERS, MIN_CORNERS, RowHeight};
+use std::cell::Cell;
+
+thread_local! {
+    static ACTIVE_CORNERS: Cell<u16> = const { Cell::new(DEFAULT_CORNERS) };
+    static ACTIVE_ROW_HEIGHT: Cell<RowHeight> = const { Cell::new(RowHeight::Normal) };
+}
+
+/// Updates the active corner radius and list-row height preferences.
+pub(in crate::ui) fn set_shape_prefs(corners: u16, row_height: RowHeight) {
+    ACTIVE_CORNERS.set(corners.clamp(MIN_CORNERS, MAX_CORNERS));
+    ACTIVE_ROW_HEIGHT.set(row_height);
+}
+
+/// Returns the active corner radius and list-row height preferences.
+pub(in crate::ui) fn shape_prefs() -> (u16, RowHeight) {
+    (ACTIVE_CORNERS.get(), ACTIVE_ROW_HEIGHT.get())
+}
+
+/// Scales a corner radius relative to the 12 pt card default. At the default it returns `base`.
+pub(in crate::ui) fn corner(base: f32) -> f32 {
+    let corners = ACTIVE_CORNERS.get();
+    if corners == DEFAULT_CORNERS {
+        return base;
+    }
+    base * f32::from(corners) / f32::from(DEFAULT_CORNERS)
+}
+
+/// Adjusts a list-row height for the active row-height choice. At Normal it returns `base`.
+pub(in crate::ui) fn row_height(base: f32) -> f32 {
+    match ACTIVE_ROW_HEIGHT.get() {
+        RowHeight::Compact => (base - 4.0).max(0.0),
+        RowHeight::Normal => base,
+        RowHeight::Roomy => base + 6.0,
+    }
+}
 
 /// Spacing scale, in points.
 pub struct Space;
@@ -355,5 +391,34 @@ mod tests {
         assert_eq!(Motion::SNAP, rune_motion::tokens::SNAP);
         assert_eq!(Motion::SETTLE, rune_motion::tokens::SETTLE);
         assert_eq!(Motion::POP, rune_motion::tokens::POP);
+    }
+
+    #[test]
+    fn shape_helpers_return_exact_base_at_defaults_and_scale_otherwise() {
+        set_shape_prefs(DEFAULT_CORNERS, RowHeight::Normal);
+        for base in [0.0, 5.0, 8.0, 12.0, 14.0, 18.0, 36.0, 44.0, 48.0] {
+            assert_eq!(corner(base).to_bits(), base.to_bits());
+            assert_eq!(row_height(base).to_bits(), base.to_bits());
+        }
+
+        set_shape_prefs(MIN_CORNERS, RowHeight::Compact);
+        assert_eq!(corner(Radius::CARD), 0.0);
+        assert_eq!(corner(Radius::ROW), 0.0);
+        assert_eq!(row_height(Size::ROW), 32.0);
+        assert_eq!(row_height(Size::ROW_TALL), 44.0);
+        assert_eq!(row_height(Size::SETTINGS_ROW), 40.0);
+        assert_eq!(row_height(2.0), 0.0);
+
+        set_shape_prefs(MAX_CORNERS, RowHeight::Roomy);
+        assert_eq!(corner(Radius::CARD), 24.0);
+        assert_eq!(corner(Radius::ROW), 16.0);
+        assert_eq!(row_height(Size::ROW), 42.0);
+        assert_eq!(row_height(Size::ROW_TALL), 54.0);
+        assert_eq!(row_height(Size::SETTINGS_ROW), 50.0);
+
+        let spawned = std::thread::spawn(shape_prefs).join().unwrap();
+        assert_eq!(spawned, (DEFAULT_CORNERS, RowHeight::Normal));
+        assert_eq!(shape_prefs(), (MAX_CORNERS, RowHeight::Roomy));
+        set_shape_prefs(DEFAULT_CORNERS, RowHeight::Normal);
     }
 }

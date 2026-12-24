@@ -397,7 +397,7 @@ fn list(s: &State, p: Palette) -> El {
                     entry.purpose,
                     if open { " Open." } else { "" }
                 ))
-                .radius(8.0)
+                .radius(crate::ui::kit::tokens::corner(8.0))
                 .fill(if open { p.sel } else { Color::TRANSPARENT })
                 .hover(p.chip)
                 .focus_ring(2.0, 1.0, p.soft)
@@ -792,7 +792,7 @@ fn input(s: &State, entry: &Entry, ei: usize, e: &Editor, d: &Derived, p: Palett
         .py(12.0)
         .fill(p.bg)
         .border(1.0, if valid { p.line } else { p.warn })
-        .radius(8.0);
+        .radius(crate::ui::kit::tokens::corner(8.0));
     let field = if editable { field } else { field.dim(0.6) };
     col()
         .w_full()
@@ -840,8 +840,8 @@ fn diff_rows(diff: &DiffCache, p: Palette) -> El {
     let mut rows = col()
         .w_full()
         .py(4.0)
-        .radius(8.0)
-        .clip_rounded(8.0)
+        .radius(crate::ui::kit::tokens::corner(8.0))
+        .clip_rounded(crate::ui::kit::tokens::corner(8.0))
         .border(1.0, p.line)
         .fill(p.bg);
     for chunk in &diff.chunks {
@@ -921,7 +921,7 @@ fn fixed_block(text: String, p: Palette) -> El {
         .w_full()
         .px(14.0)
         .py(12.0)
-        .radius(8.0)
+        .radius(crate::ui::kit::tokens::corner(8.0))
         .fill(p.bg)
         .border(1.0, p.line)
         .child(
@@ -991,7 +991,7 @@ fn fixed_footer(s: &State, entry: &Entry, p: Palette) -> El {
             .key(format!("prompt-fixed-{i}"))
             .label(format!("{} (read only)", part.label))
             .expanded(open)
-            .radius(6.0)
+            .radius(crate::ui::kit::tokens::corner(6.0))
             .border(1.0, p.line)
             .hover(p.chip)
             .focus_ring(2.0, 1.0, p.soft)

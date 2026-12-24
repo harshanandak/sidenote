@@ -8,7 +8,7 @@ use super::{
         dialog::dialog_field,
         empty_state::empty_state,
         tabs::{tab, tabs_row},
-        tokens::{Radius, Space},
+        tokens::{Radius, Space, corner, row_height},
     },
     projects_page::{ProjectEntry, project_dot_color, project_entries},
     roles,
@@ -576,7 +576,7 @@ fn meeting_row(m: &Meeting, p: Palette) -> El {
             .items_center()
             .gap(Space::X8)
             .px(Space::X14)
-            .py(Space::X10)
+            .py(row_height(2.0 * Space::X10) / 2.0)
             .child(
                 pressable(
                     col()
@@ -592,7 +592,7 @@ fn meeting_row(m: &Meeting, p: Palette) -> El {
                 .key(format!("project-meeting-{}", m.id))
                 .label(format!("Open meeting {}", m.title))
                 .grow(Space::X1)
-                .radius(Radius::ROW)
+                .radius(corner(Radius::ROW))
                 .hover(p.chip)
                 .on_press(move |s: &mut State, tx: &mut Tx| s.select(&open_id, tx)),
             )
@@ -629,7 +629,7 @@ fn task_row(task: &TaskItem, today: chrono::NaiveDate, p: Palette) -> El {
                 .items_center()
                 .gap(Space::X10)
                 .px(Space::X14)
-                .py(Space::X10)
+                .py(row_height(2.0 * Space::X10) / 2.0)
                 .child(
                     icons::draw(
                         if task.done {
@@ -658,7 +658,7 @@ fn task_row(task: &TaskItem, today: chrono::NaiveDate, p: Palette) -> El {
         )
         .key(format!("project-task-{}-{}", task.meeting_id, task.index))
         .label(format!("Open task {}", task.task))
-        .radius(Radius::CARD)
+        .radius(corner(Radius::CARD))
         .hover(p.chip)
         .on_press(move |s: &mut State| {
             s.go_home();
@@ -703,7 +703,7 @@ fn decisions_list(meetings: &[&Meeting], p: Palette) -> El {
                             .items_start()
                             .gap(Space::X8)
                             .px(Space::X14)
-                            .py(Space::X10)
+                            .py(row_height(2.0 * Space::X10) / 2.0)
                             .child(dot(Space::X6, p.ok).mt(Space::X6).a11y_hidden())
                             .child(
                                 col()
@@ -715,7 +715,7 @@ fn decisions_list(meetings: &[&Meeting], p: Palette) -> El {
                             ),
                     )
                     .key(format!("project-decision-{i}"))
-                    .radius(Radius::CARD)
+                    .radius(corner(Radius::CARD))
                     .hover(p.chip)
                     .on_press(move |s: &mut State, tx: &mut Tx| s.select(&mid, tx)),
                 ),
@@ -738,7 +738,7 @@ fn decisions_list(meetings: &[&Meeting], p: Palette) -> El {
                             .items_start()
                             .gap(Space::X8)
                             .px(Space::X14)
-                            .py(Space::X10)
+                            .py(row_height(2.0 * Space::X10) / 2.0)
                             .child(dot(Space::X6, p.open).mt(Space::X6).a11y_hidden())
                             .child(
                                 col()
@@ -750,7 +750,7 @@ fn decisions_list(meetings: &[&Meeting], p: Palette) -> El {
                             ),
                     )
                     .key(format!("project-open-{i}"))
-                    .radius(Radius::CARD)
+                    .radius(corner(Radius::CARD))
                     .hover(p.chip)
                     .on_press(move |s: &mut State, tx: &mut Tx| s.select(&mid, tx)),
                 ),
@@ -825,7 +825,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
     )
     .key("project-breadcrumb-back")
     .label("Back to Projects")
-    .radius(Radius::ROW)
+    .radius(corner(Radius::ROW))
     .hover(p.chip)
     .on_press(State::open_projects);
 

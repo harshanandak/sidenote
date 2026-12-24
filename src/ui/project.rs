@@ -291,7 +291,7 @@ fn chip_with(
             .h(20.0)
             .px(6.0)
             .py(0.0)
-            .radius(6.0)
+            .radius(crate::ui::kit::tokens::corner(6.0))
             .fill(p.chip)
             .hover(p.sel)
             .focus_ring(2.0, 1.0, p.accent)
@@ -354,7 +354,11 @@ fn chip_with(
         .key(format!("project-{id}"))
         .min_w(0.0)
         .max_w(420.0)
-        .radius(if quiet { 6.0 } else { 12.0 })
+        .radius(crate::ui::kit::tokens::corner(if quiet {
+            6.0
+        } else {
+            12.0
+        }))
         .child(menu.shrink());
     if guessed {
         wrap = wrap
@@ -428,7 +432,7 @@ pub fn form(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
         .build(k)
         .key("project-input")
         .border(1.0, p.accent) // focus ring
-        .radius(8.0)
+        .radius(crate::ui::kit::tokens::corner(8.0))
         .fill(p.card)
         .grow(1.0)
         .min_w(0.0);

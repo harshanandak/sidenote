@@ -2,7 +2,7 @@
 #[cfg(test)]
 use super::note_frame::title_style;
 use super::*;
-use crate::ui::kit::tokens::{Radius, Space};
+use crate::ui::kit::tokens::{Radius, Space, corner, row_height};
 use crate::ui::roles::{CONTROL, META, READ};
 use crate::ui::{icons, kit::motion, notes_status, rows, tasks, widgets};
 use rune::KeyEvent;
@@ -252,7 +252,7 @@ fn view_switch(s: &State, k: &Kit, m: &Meeting, p: Palette) -> El {
                         .h(24.0)
                         .px(12.0)
                         .center()
-                        .radius(7.0)
+                        .radius(corner(7.0))
                         .token_motion(k.motion.control)
                         .hover(p.button_hover)
                         .on_press(move |s: &mut State| {
@@ -372,7 +372,7 @@ pub(super) fn status_chip(
         );
     let mut kit = k.clone();
     kit.c.surface_raised = p.raised;
-    kit.radius.md = 10.0;
+    kit.radius.md = corner(10.0);
     Some(
         Popover::new("meeting-status-popover")
             .label("Transcript status")
@@ -507,7 +507,7 @@ fn point(s: &State, pt: &Point, origin: String, timed: bool, p: Palette) -> El {
         .gap(POINT_GAP)
         .py(if reply { 1.0 } else { 2.0 })
         .pl(if reply { MARKER + POINT_GAP } else { 0.0 })
-        .radius(6.0)
+        .radius(corner(6.0))
         .items_start()
         // Pointing at the line, or keyboard focus on its time, tints the row and shows the time.
         .hover(p.chip)
@@ -525,7 +525,7 @@ fn point(s: &State, pt: &Point, origin: String, timed: bool, p: Palette) -> El {
             .px(6.0)
             .py(2.0)
             .mt(1.0)
-            .radius(5.0)
+            .radius(corner(5.0))
             .fill(p.sel)
             .hover(p.chip)
             .focus_ring(2.0, 1.0, p.accent)
@@ -562,7 +562,7 @@ fn partial_point(pt: &core::notes::partial::Point, origin: String, p: Palette) -
         .gap(POINT_GAP)
         .py(if reply { Space::X1 } else { Space::X2 })
         .pl(if reply { MARKER + POINT_GAP } else { Space::X0 })
-        .radius(Radius::SEGMENT_COMPACT_ITEM)
+        .radius(corner(Radius::SEGMENT_COMPACT_ITEM))
         .items_start()
         .child(bullet(&pt.kind, &origin, p))
         .child(body.grow(1.0).min_w(Space::X0))
@@ -883,7 +883,7 @@ fn narrative(
                             .shrink()
                             .help_when_truncated(name)
                             .px(6.0)
-                            .radius(6.0)
+                            .radius(corner(6.0))
                             .fill(p.chip)
                             .key(format!("meeting-next-step-owner-{}", task.index))
                         }))
@@ -981,7 +981,7 @@ fn rail_label(name: &str, count: Option<usize>, open: Option<bool>, p: Palette) 
             .w_full()
             .h(Space::X32)
             .px(Space::X8)
-            .radius(Radius::ROW)
+            .radius(corner(Radius::ROW))
             .items_center()
             .gap(Space::X8)
             .child(name_role.line(name, name_ink))
@@ -1009,7 +1009,7 @@ fn rail_label(name: &str, count: Option<usize>, open: Option<bool>, p: Palette) 
 fn rail_disclosure(label: El, name: &str, open: bool, p: Palette, toggle: fn(&mut State)) -> El {
     widgets::menu_trigger(pressable(label).label(name), open, p, toggle)
         .w_full()
-        .radius(Radius::ROW)
+        .radius(corner(Radius::ROW))
         .hover(p.chip)
         .focus_ring(Space::X2, Space::X1, p.accent)
 }
@@ -1033,9 +1033,9 @@ fn rail_more_row(count: usize, key: &'static str, p: Palette) -> El {
     pressable(
         row()
             .w_full()
-            .h(Space::X32)
+            .h(row_height(Space::X32))
             .px(Space::X8)
-            .radius(Radius::ROW)
+            .radius(corner(Radius::ROW))
             .items_center()
             .child(META.line(label.clone(), p.faint)),
     )
@@ -1093,9 +1093,9 @@ fn other_rail_task(s: &State, t: &TaskItem, p: Palette) -> El {
     pressable(
         row()
             .w_full()
-            .h(Space::X32)
+            .h(row_height(Space::X32))
             .px(Space::X8)
-            .radius(Radius::ROW)
+            .radius(corner(Radius::ROW))
             .items_center()
             .gap(Space::X8)
             .child(tick_btn)

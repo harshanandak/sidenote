@@ -29,6 +29,7 @@ use sidenote::hex_engine::{
     VocabularyEntry, sample_status,
 };
 use sidenote::hex_install::{Installation, State as InstallState};
+use sidenote_recorder::detection::OfferId;
 use std::{
     collections::{HashMap, HashSet},
     panic::{AssertUnwindSafe, catch_unwind},
@@ -203,6 +204,8 @@ pub enum Msg {
     WatcherStopped,
     NativeLive(NativeLive),
     StopStatus(Instant, StatusSample),
+    /// Hex's status, read for one call offer.
+    CallOffer(OfferId, Result<EngineState, HexError>),
     SettingsStatus(StatusSample),
     Caps(String, Result<Capabilities, HexError>),
     Data {
@@ -220,6 +223,15 @@ pub enum Msg {
 /// Why a built-in start cannot run, without naming a missing piece: the
 /// precise detail stays in Settings, Recording and Audio.
 pub(super) const NATIVE_UNAVAILABLE: &str = "Built-in recorder is unavailable. The sidenote-asr worker or a GGUF model may be missing: see Settings, Meetings, Recording and Audio.";
+
+/// Whether Hex is sure not to ask about calls itself: it is not running, or its
+/// Meetings are off. Any other answer counts as no, so nobody is asked twice.
+fn leaves_calls_to_sidenote(status: &Result<EngineState, HexError>) -> bool {
+    match status {
+        Ok(state) => state.labs.state("meetings") == Some(false),
+        Err(error) => matches!(error, HexError::HexNotRunning),
+    }
+}
 
 fn plain(e: &HexError) -> &'static str {
     match e {
@@ -1065,6 +1077,10 @@ impl State {
             }
             Msg::NativeLive(live) => self.apply_native_live(live),
             Msg::StopStatus(deadline, r) => self.hex_stop_status(deadline, r),
+            Msg::CallOffer(id, status) => {
+                let enabling = self.hex.busy_keys.contains("meetings.enabled");
+                self.hex_answered_offer(id, !enabling && leaves_calls_to_sidenote(&status));
+            }
             Msg::SettingsStatus(result) => {
                 self.hex.settings_status_pending = false;
                 self.hex.settings_status_at = Some(Instant::now());
@@ -1338,6 +1354,7 @@ impl State {
         self.maybe_auto_enable_meetings();
         // Decided after the auto enable could start; a backoff failure stays on the card.
         let show_meetings_setup = !self.hex.meetings_setup_checked
+            && !self.call_detection.started_one
             && !setup::meetings_auto_pending(self)
             && !self.hex.meetings_auto_retry_at.is_some_and(|at| now < at)
             && self
@@ -1897,21 +1914,10 @@ impl State {
         (!command.retired).then_some(command.sequence)
     }
 
-    /// Whether the Hex app may itself ask to record a call. An answer that is
-    /// missing, late or unclear counts as yes, so nobody is asked twice.
-    pub(super) fn hex_may_offer_calls(&self) -> bool {
-        if self.hex_needs_install() || self.hex.stopped() {
-            return false;
-        }
-        let Some(state) = self.hex.state() else {
-            return true;
-        };
-        let setting = self.hex.setting("meetings.enabled");
-        let switch = state
-            .labs
-            .state("meetings")
-            .or_else(|| setting?.value.as_bool());
-        switch != Some(false)
+    /// Reads Hex's status once for the call offer `id`. Only that offer sees the
+    /// answer: an observed status can turn on Hex's Meetings and open its page.
+    pub(super) fn hex_ask_about_offer(&self, id: OfferId) -> bool {
+        self.hex_spawn(move |engine| Msg::CallOffer(id, engine.status_for_command()))
     }
 
     pub(in crate::ui) fn hex_start_refused(&mut self) -> bool {

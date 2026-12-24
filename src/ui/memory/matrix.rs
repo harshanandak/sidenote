@@ -1,6 +1,6 @@
 use super::ledger::{Fact, PANE_AT, PANE_W, fact_row};
 use super::*;
-use crate::ui::kit::tokens::{Radius, Space};
+use crate::ui::kit::tokens::{Radius, Space, corner, row_height};
 use chrono::NaiveDate;
 use std::collections::HashMap;
 
@@ -642,7 +642,7 @@ fn cell_el(
     let kind = data.columns[col_index];
     let cell = line.cells[col_index];
     if cell.total() == 0 {
-        return el().w(cell_w).h(CELL_H).radius(Radius::ROW);
+        return el().w(cell_w).h(CELL_H).radius(corner(Radius::ROW));
     }
     let mut content = row()
         .w_full()
@@ -666,7 +666,7 @@ fn cell_el(
         .checked(is_selected)
         .w(cell_w)
         .h(CELL_H)
-        .radius(Radius::ROW)
+        .radius(corner(Radius::ROW))
         .fill(cell_fill(cell, data.max_waiting, p))
         .on_press(move |s: &mut State| {
             if wide {
@@ -756,7 +756,7 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
                 .w(Space::X16)
                 .h(Space::X16)
                 .center()
-                .radius(Space::X4)
+                .radius(corner(Space::X4))
                 .fill(fill)
                 .border(Space::X1, border)
                 .children(selected.then(|| roles::META.bold().line("\u{2713}", p.button_ink)));
@@ -786,7 +786,7 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
             );
         let mut line = row()
             .w_full()
-            .h(ROW_H)
+            .h(row_height(ROW_H))
             .px(Space::X8)
             .gap(Space::X6)
             .items_center()
@@ -876,7 +876,7 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
             .mt(Space::X8)
             .px(Space::X12)
             .py(Space::X8)
-            .radius(Radius::ROW)
+            .radius(corner(Radius::ROW))
             .fill(p.chip)
             .items_center()
             .child(roles::SMALL.wrap(summary, p.ink).grow(1.0).min_w(Space::X0))

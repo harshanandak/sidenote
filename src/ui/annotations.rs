@@ -19,7 +19,7 @@ use super::{
         state::{empty_state, error_state, loading_state},
     },
 };
-use crate::ui::kit::tokens::{Radius, Size, Space};
+use crate::ui::kit::tokens::{Radius, Size, Space, corner, row_height};
 use rune::{Color, El, Image, ImageCache, Key, Span, TextEdit, col, el, row, text};
 use rune_kit::{Kit, Menu, MenuItem, Placement, TextArea};
 use sidenote::{
@@ -543,7 +543,7 @@ fn thumbnail(s: &State, folder: &std::path::Path, key: String, p: Palette) -> El
     let mut view = el()
         .w(72.0)
         .h(44.0)
-        .radius(4.0)
+        .radius(corner(4.0))
         .fill(p.chip)
         .key(key)
         .role("img")
@@ -1068,7 +1068,7 @@ impl State {
                 return row()
                     .key(key)
                     .w_full()
-                    .min_h(Size::NAV)
+                    .min_h(row_height(Size::NAV))
                     .gap(Space::X8)
                     .items_center()
                     .px(Space::X10)
@@ -1097,12 +1097,12 @@ impl State {
         pressable(
             row()
                 .w_full()
-                .min_h(Size::NAV)
+                .min_h(row_height(Size::NAV))
                 .gap(Space::X8)
                 .items_center()
                 .px(Space::X10)
                 .mx(-Space::X10)
-                .radius(Radius::ROW)
+                .radius(corner(Radius::ROW))
                 .child(
                     super::icons::draw(&super::icons::ANNOTATIONS, super::icons::INLINE, p.soft)
                         .a11y_hidden(),
@@ -1614,7 +1614,7 @@ fn callout(c: &Capture, n: usize, mark: &Mark, p: Palette) -> El {
     content
         .key(format!("annotation-callout-{n}"))
         .padding(12.0)
-        .radius(8.0)
+        .radius(corner(8.0))
         .border(1.0, p.line)
         .fill(p.card)
 }
@@ -1782,7 +1782,7 @@ fn frame_image(
         .w(width)
         .h(height)
         .pixels(image.pixels())
-        .clip_rounded(style.radius)
+        .clip_rounded(corner(style.radius))
         .role("img")
         .label(format!(
             "{}: {}",
@@ -1803,7 +1803,7 @@ fn frame_image(
         col().child(canvas).child(
             el().absolute(-inset, -inset)
                 .size(width + 2.0 * inset, height + 2.0 * inset)
-                .radius(style.radius + inset)
+                .radius(corner(style.radius) + inset)
                 .border(filmstrip::RING_WIDTH, p.ink),
         )
     } else {
@@ -2558,7 +2558,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, _narrow: bool, layer: &mut Vec<El>) 
                             .w_full()
                             .gap(12.0)
                             .px(16.0)
-                            .py(12.0)
+                            .py(row_height(24.0) / 2.0)
                             .items_center()
                             .child(thumbnail(
                                 s,
@@ -2578,7 +2578,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, _narrow: bool, layer: &mut Vec<El>) 
                     )
                     .key(row_key)
                     .label(format!("{}: {}", c.app(), c.title()))
-                    .radius(9.0)
+                    .radius(corner(9.0))
                     .hover(p.chip)
                     .press_on_return()
                     .on_press(move |s: &mut State| {

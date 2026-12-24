@@ -520,7 +520,9 @@ fn rail_item(place: Place, icon: El, p: Palette) -> El {
         .key(place.key)
         .label(place.help.clone())
         .help(place.help)
-        .radius(crate::ui::kit::tokens::Radius::NAV)
+        .radius(crate::ui::kit::tokens::corner(
+            crate::ui::kit::tokens::Radius::NAV,
+        ))
         .fill(bg)
         .hover(hover)
         .on_press(place.press)
@@ -742,14 +744,14 @@ fn search_field(p: Palette) -> El {
                 roles::META
                     .line("Ctrl K", p.faint)
                     .px(6.0)
-                    .radius(5.0)
+                    .radius(crate::ui::kit::tokens::corner(5.0))
                     .border(1.0, p.line),
             ),
     )
     .key("nav-search")
     .label("Search (/ or Ctrl+K)")
     .help("Search (/ or Ctrl+K)")
-    .radius(ROW_RADIUS)
+    .radius(crate::ui::kit::tokens::corner(ROW_RADIUS))
     .fill(p.chip)
     .hover(p.chip)
     // Inset so the sidebar edge does not clip it.
@@ -1442,7 +1444,7 @@ fn profile(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>
         pressable(trigger)
             .key("profile-button")
             .label("Profile and settings")
-            .radius(ROW_RADIUS)
+            .radius(crate::ui::kit::tokens::corner(ROW_RADIUS))
             .hover(p.chip),
         s.nav.profile_menu,
         p,
@@ -4325,5 +4327,30 @@ mod tests {
                 "dark={dark}: drawer {drawer:?}"
             );
         }
+    }
+
+    #[test]
+    fn sidebar_corners_follow_the_setting_and_row_height_stays() {
+        use crate::ui::kit::tokens::set_shape_prefs;
+        use sidenote::core::{DEFAULT_CORNERS, MAX_CORNERS, MIN_CORNERS, RowHeight};
+
+        let mut rt = new_meeting_runtime(1334.0, false);
+        for (corners, choice, radius) in [
+            (MIN_CORNERS, RowHeight::Compact, 0.0),
+            (DEFAULT_CORNERS, RowHeight::Normal, ROW_RADIUS),
+            (MAX_CORNERS, RowHeight::Roomy, 2.0 * ROW_RADIUS),
+        ] {
+            rt.update(|s, _| {
+                s.corners = corners;
+                s.row_height = choice;
+            });
+            settle(&mut rt);
+            for key in ["nav-search", "nav-meetings", "profile-button"] {
+                let item = el(&rt, key);
+                assert_eq!(item.radius, radius, "{key} at {corners}");
+                assert_eq!(item.rect[3], ROW_H, "{key} at {choice:?}");
+            }
+        }
+        set_shape_prefs(DEFAULT_CORNERS, RowHeight::Normal);
     }
 }

@@ -453,7 +453,7 @@
 
   "src/core/speech_sessions.rs": "61acd03987a7ada59244f50877470d96c4859d4989a125abc983051c6afff6a8",
 
-  "src/core/store_io.rs": "998a979ac324ad0c602346c29a2b166372cc4b6c9e5cbdcc8ac7d27a680d2da4",
+  "src/core/store_io.rs": "8c0d9bbb670c1fb95dff220bdae12c58ac52e3c5d6eb263e11879822a254e6e1",
 
   "src/core/summary_edits.rs": "6df7641cfe3f2ff44bdc97a8b4be19904f6c7be9e864b387cb26d8f104ff6062",
 
@@ -638,6 +638,8 @@
   "src/ui/idle_cpu/measurement.rs": "9868a1714818bc830c16ff2a1a74cfdf3d8604be59844c1ea428fa1b6e59b6e0",
 
   "src/ui/import.rs": "533ddaa7c3ef42fa5ebe90a5f63335fa0ef914311e9ab1578ba2383e55dca112",
+
+  "src/ui/kit/tokens.rs": "249af005d0ea90cd1589f1ea24706fa3565ead9e3cf996b30b4f8c6d3f6dd4d7",
 
   "src/ui/live.rs": "f748e5df92ca508e827f0a1f8ae30f3f4e32d1e54b647d8592fa753e605768ea",
 

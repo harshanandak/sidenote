@@ -986,7 +986,7 @@ pub fn notice(s: &State, p: Palette) -> Option<El> {
                     .items_center()
                     .px(16.0)
                     .py(8.0)
-                    .radius(8.0)
+                    .radius(crate::ui::kit::tokens::corner(8.0))
                     .fill(p.card)
                     .border(1.0, p.line)
                     .shadow(4.0, 16.0, p.shadow)

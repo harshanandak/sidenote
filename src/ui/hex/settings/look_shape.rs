@@ -2,20 +2,23 @@ use super::{El, Kit, Palette, State, appearance, col, roles, row};
 use crate::ui::cards::panel;
 use crate::ui::icons;
 use crate::ui::kit::{
+    list_row::{ListRowState, ListRowVariant, list_row},
     segmented::{SegmentedVariant, segment, segment_label, segmented_track},
     switch::switch,
-    tokens::{Elevation, Space},
+    tokens::{Elevation, Radius, Space, corner},
 };
 use crate::ui::theme::{PAGE_TITLE, title_font_family};
 use crate::ui::widgets::{ButtonRole, button};
 use rune::{TextStyle, el, text};
 use sidenote::core::{
-    AppFont, IconLines, MAX_LINE_HEIGHT_TENTHS, MAX_SIDEBAR_WIDTH, MAX_TEXT_SIZE_TENTHS,
-    MIN_LINE_HEIGHT_TENTHS, MIN_SIDEBAR_WIDTH, MIN_TEXT_SIZE_TENTHS, MovementMode, TitleFont,
+    AppFont, IconLines, MAX_CORNERS, MAX_LINE_HEIGHT_TENTHS, MAX_SIDEBAR_WIDTH,
+    MAX_TEXT_SIZE_TENTHS, MIN_LINE_HEIGHT_TENTHS, MIN_SIDEBAR_WIDTH, MIN_TEXT_SIZE_TENTHS,
+    MovementMode, RowHeight, TitleFont,
 };
 
 const TEXT_SIZE_STEP_TENTHS: u16 = 5;
 const LINE_HEIGHT_STEP_TENTHS: u16 = 1;
+const CORNERS_STEP: u16 = 2;
 const SIDEBAR_WIDTH_STEP: u16 = 4;
 const APP_FONTS: [(AppFont, &str, &str); 2] = [
     (AppFont::Figtree, "look-app-font-figtree", "Figtree"),
@@ -26,6 +29,12 @@ const TITLE_FONTS: [(TitleFont, &str, &str); 3] = [
     (TitleFont::Fraunces, "look-title-font-fraunces", "Fraunces"),
     (TitleFont::Figtree, "look-title-font-figtree", "Figtree"),
     (TitleFont::Inter, "look-title-font-inter", "Inter"),
+];
+
+const ROW_HEIGHTS: [(RowHeight, &str, &str); 3] = [
+    (RowHeight::Compact, "look-row-height-compact", "Compact"),
+    (RowHeight::Normal, "look-row-height-normal", "Normal"),
+    (RowHeight::Roomy, "look-row-height-roomy", "Roomy"),
 ];
 
 const ICON_LINES: [(IconLines, &str, &str); 3] = [
@@ -87,7 +96,7 @@ fn preview_card(s: &State, p: Palette) -> El {
         .items_center()
         .px(Space::X12)
         .py(Space::X6)
-        .radius(Space::X8)
+        .radius(corner(Radius::ROW))
         .fill(p.button_fill)
         .child(generate_label);
     let share_btn = row()
@@ -95,7 +104,7 @@ fn preview_card(s: &State, p: Palette) -> El {
         .items_center()
         .px(Space::X12)
         .py(Space::X6)
-        .radius(Space::X8)
+        .radius(corner(Radius::ROW))
         .fill(p.chip)
         .border(Elevation::RING_SPREAD, p.line)
         .child(
@@ -109,7 +118,7 @@ fn preview_card(s: &State, p: Palette) -> El {
         .gap(Space::X6)
         .px(Space::X10)
         .py(Space::X6)
-        .radius(Space::X8)
+        .radius(corner(Radius::ROW))
         .fill(p.chip)
         .child(icons::draw_weight(
             icons::HOME,
@@ -122,6 +131,16 @@ fn preview_card(s: &State, p: Palette) -> El {
                 .font(roles::SMALL.style())
                 .color(p.soft),
         );
+    let sample_row = list_row(
+        [
+            roles::NAME.line("Vendor pilot review", p.ink).grow(1.0),
+            roles::META.line("Today", p.faint),
+        ],
+        ListRowVariant::Regular,
+        ListRowState::Selected,
+        p,
+    )
+    .key("look-sample-list-row");
     let mut card = panel(p)
         .key("look-sample-card")
         .w_full()
@@ -142,6 +161,7 @@ fn preview_card(s: &State, p: Palette) -> El {
                 .color(p.soft)
                 .wrap(),
         )
+        .child(sample_row)
         .child(
             row()
                 .w_full()
@@ -282,6 +302,22 @@ fn pick_title_font(s: &mut State, font: TitleFont) {
     appearance::set_look_shape(s, look);
 }
 
+fn pick_row_height(s: &mut State, height: RowHeight) {
+    let mut look = appearance::look_shape(s);
+    look.row_height = height;
+    appearance::set_look_shape(s, look);
+}
+
+fn step_corners(s: &mut State, grow: bool) {
+    let mut look = appearance::look_shape(s);
+    look.corners = if grow {
+        (look.corners + CORNERS_STEP).min(MAX_CORNERS)
+    } else {
+        look.corners.saturating_sub(CORNERS_STEP)
+    };
+    appearance::set_look_shape(s, look);
+}
+
 fn pick_icon_lines(s: &mut State, lines: IconLines) {
     let mut look = appearance::look_shape(s);
     look.icon_lines = lines;
@@ -409,6 +445,35 @@ pub(super) fn tab(s: &State, _k: &Kit, p: Palette, _system_dark: bool) -> El {
         "Shape",
         vec![
             setting_row(
+                "look-row-corners",
+                "Corners",
+                None,
+                stepper(
+                    "corners",
+                    look.corners.to_string(),
+                    p,
+                    |s| step_corners(s, false),
+                    |s| step_corners(s, true),
+                ),
+                false,
+                p,
+            ),
+            setting_row(
+                "look-row-row-height",
+                "Row height",
+                None,
+                choice_buttons(
+                    "look-row-height-group",
+                    "Row height",
+                    &ROW_HEIGHTS,
+                    look.row_height,
+                    p,
+                    pick_row_height,
+                ),
+                true,
+                p,
+            ),
+            setting_row(
                 "look-row-sidebar-width",
                 "Sidebar width",
                 None,
@@ -419,7 +484,7 @@ pub(super) fn tab(s: &State, _k: &Kit, p: Palette, _system_dark: bool) -> El {
                     |s| step_sidebar_width(s, false),
                     |s| step_sidebar_width(s, true),
                 ),
-                false,
+                true,
                 p,
             ),
             setting_row(
@@ -500,7 +565,7 @@ mod tests {
     use super::*;
     use crate::ui::{page_palette, theme};
     use rune::{Cx, Env, Runtime, text::TextSystem};
-    use sidenote::core::UiPrefs;
+    use sidenote::core::{MIN_CORNERS, UiPrefs};
 
     fn test_state() -> (tempfile::TempDir, State) {
         let dir = tempfile::tempdir().unwrap();
@@ -559,6 +624,8 @@ mod tests {
             rune::Family::Named("Fraunces")
         ));
         assert!(s.shadows_enabled);
+        assert_eq!(s.corners, sidenote::core::DEFAULT_CORNERS);
+        assert_eq!(s.row_height, RowHeight::Normal);
         assert_eq!(s.sidebar_width, sidenote::core::DEFAULT_SIDEBAR_WIDTH);
         assert_ne!(page_palette(&s, false).shadow, rune::Color::TRANSPARENT);
         assert_eq!(s.movement_mode, MovementMode::System);
@@ -573,6 +640,8 @@ mod tests {
         pick_title_font(&mut s, TitleFont::Figtree);
         step_text_size(&mut s, true);
         step_line_height(&mut s, true);
+        step_corners(&mut s, true);
+        pick_row_height(&mut s, RowHeight::Roomy);
         step_sidebar_width(&mut s, true);
         pick_icon_lines(&mut s, IconLines::Bold);
         toggle_shadows(&mut s);
@@ -582,6 +651,8 @@ mod tests {
         assert_eq!(s.title_font, TitleFont::Figtree);
         assert_eq!(s.text_size_tenths, 140);
         assert_eq!(s.line_height_tenths, 17);
+        assert_eq!(s.corners, 14);
+        assert_eq!(s.row_height, RowHeight::Roomy);
         assert_eq!(s.sidebar_width, 208);
         assert_eq!(s.icon_lines, IconLines::Bold);
         assert!(!s.shadows_enabled);
@@ -589,6 +660,10 @@ mod tests {
         assert_eq!(page_palette(&s, false).shadow, rune::Color::TRANSPARENT);
         assert!(s.movement_mode.is_reduced(false));
         assert_eq!(roles::text_prefs(), (AppFont::Inter, 140, 17));
+        assert_eq!(
+            crate::ui::kit::tokens::shape_prefs(),
+            (14, RowHeight::Roomy)
+        );
         assert_eq!(theme::active_title_font(), TitleFont::Figtree);
         assert_eq!(icons::active_icon_weight(), icons::IconWeight::Bold);
 
@@ -597,6 +672,8 @@ mod tests {
         assert_eq!(reloaded.title_font, TitleFont::Figtree);
         assert_eq!(reloaded.text_size_tenths, 140);
         assert_eq!(reloaded.line_height_tenths, 17);
+        assert_eq!(reloaded.corners, 14);
+        assert_eq!(reloaded.row_height, RowHeight::Roomy);
         assert_eq!(reloaded.sidebar_width, 208);
         assert_eq!(reloaded.icon_lines, IconLines::Bold);
         assert!(!reloaded.shadows_enabled);
@@ -612,6 +689,8 @@ mod tests {
         assert_eq!(s.title_font, TitleFont::Figtree);
         assert_eq!(s.text_size_tenths, 140);
         assert_eq!(s.line_height_tenths, 17);
+        assert_eq!(s.corners, 14);
+        assert_eq!(s.row_height, RowHeight::Roomy);
         assert_eq!(s.sidebar_width, 208);
         assert_eq!(s.icon_lines, IconLines::Bold);
         assert!(!s.shadows_enabled);
@@ -630,6 +709,8 @@ mod tests {
             |look: &mut appearance::LookShape| look.text_size_tenths = MAX_TEXT_SIZE_TENTHS,
             |look: &mut appearance::LookShape| look.line_height_tenths = MAX_LINE_HEIGHT_TENTHS,
             |look: &mut appearance::LookShape| look.icon_lines = IconLines::Bold,
+            |look: &mut appearance::LookShape| look.corners = MAX_CORNERS,
+            |look: &mut appearance::LookShape| look.row_height = RowHeight::Roomy,
         ] {
             let mut look = start;
             change(&mut look);
@@ -671,22 +752,28 @@ mod tests {
         let (_dir, mut s) = test_state();
         s.text_size_tenths = MAX_TEXT_SIZE_TENTHS;
         s.line_height_tenths = MAX_LINE_HEIGHT_TENTHS;
+        s.corners = MAX_CORNERS;
         s.sidebar_width = MAX_SIDEBAR_WIDTH;
         step_text_size(&mut s, true);
         step_line_height(&mut s, true);
+        step_corners(&mut s, true);
         step_sidebar_width(&mut s, true);
         assert_eq!(s.text_size_tenths, MAX_TEXT_SIZE_TENTHS);
         assert_eq!(s.line_height_tenths, MAX_LINE_HEIGHT_TENTHS);
+        assert_eq!(s.corners, MAX_CORNERS);
         assert_eq!(s.sidebar_width, MAX_SIDEBAR_WIDTH);
 
         s.text_size_tenths = MIN_TEXT_SIZE_TENTHS;
         s.line_height_tenths = MIN_LINE_HEIGHT_TENTHS;
+        s.corners = MIN_CORNERS;
         s.sidebar_width = MIN_SIDEBAR_WIDTH;
         step_text_size(&mut s, false);
         step_line_height(&mut s, false);
+        step_corners(&mut s, false);
         step_sidebar_width(&mut s, false);
         assert_eq!(s.text_size_tenths, MIN_TEXT_SIZE_TENTHS);
         assert_eq!(s.line_height_tenths, MIN_LINE_HEIGHT_TENTHS);
+        assert_eq!(s.corners, MIN_CORNERS);
         assert_eq!(s.sidebar_width, MIN_SIDEBAR_WIDTH);
     }
 
@@ -748,10 +835,13 @@ mod tests {
             );
             for key in [
                 "look-sample-card",
+                "look-sample-list-row",
                 "look-row-app-font",
                 "look-row-title-font",
                 "look-row-text-size",
                 "look-row-line-height",
+                "look-row-corners",
+                "look-row-row-height",
                 "look-row-sidebar-width",
                 "look-row-icon-lines",
                 "look-row-shadows",
@@ -771,5 +861,80 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn preview_card_and_list_row_follow_corners_and_row_height() {
+        use crate::ui::kit::{
+            avatar::avatar,
+            button::{ButtonVariant, button},
+            nav_item::{NavItemState, ROW_H as NAV_ROW_H, nav_item},
+            switch::switch,
+            tokens::{Radius, Size, set_shape_prefs},
+        };
+        use sidenote::core::DEFAULT_CORNERS;
+
+        fn view(st: &State, _: &mut Cx<State>) -> El {
+            let dark = st.theme_mode.is_dark(false);
+            let p = page_palette(st, dark);
+            set_shape_prefs(st.corners, st.row_height);
+            col()
+                .child(preview_card(st, p))
+                .child(avatar("AL", p).key("probe-avatar"))
+                .child(switch(true, p).key("probe-switch"))
+                .child(button("Save", ButtonVariant::Neutral, p).key("probe-button"))
+                .child(nav_item("Home", None, None, NavItemState::Rest, false, p).key("probe-nav"))
+        }
+
+        for dark in [false, true] {
+            for (corners, row_height, card_r, row_h) in [
+                (MIN_CORNERS, RowHeight::Compact, 0.0, Size::ROW - 4.0),
+                (DEFAULT_CORNERS, RowHeight::Normal, Radius::CARD, Size::ROW),
+                (MAX_CORNERS, RowHeight::Roomy, 24.0, Size::ROW + 6.0),
+            ] {
+                let (_dir, mut s) = test_state();
+                let mut look = appearance::look_shape(&s);
+                look.corners = corners;
+                look.row_height = row_height;
+                appearance::set_look_shape(&mut s, look);
+                assert!(!s.theme_choice_save_failed);
+                assert_eq!((s.corners, s.row_height), (corners, row_height));
+                s.theme_mode = if dark {
+                    sidenote::core::ThemeMode::Dark
+                } else {
+                    sidenote::core::ThemeMode::Light
+                };
+                let mut rt =
+                    Runtime::with_text(s, view, (1280.0, 900.0), Env::default(), text_system());
+                rt.frame(0.0);
+                let els = rt.elements();
+                let find = |k: &str| els.iter().find(|e| e.key.as_deref() == Some(k)).expect(k);
+                assert_eq!(find("look-sample-card").radius, card_r, "dark={dark}");
+                assert_eq!(find("look-sample-list-row").rect[3], row_h, "dark={dark}");
+                assert_eq!(find("probe-avatar").radius, Radius::PILL, "dark={dark}");
+                assert_eq!(find("probe-switch").radius, Radius::SWITCH, "dark={dark}");
+                assert_eq!(find("probe-button").radius, Radius::BUTTON, "dark={dark}");
+                assert_eq!(find("probe-nav").rect[3], NAV_ROW_H, "dark={dark}");
+            }
+        }
+        set_shape_prefs(DEFAULT_CORNERS, RowHeight::Normal);
+    }
+
+    #[test]
+    fn largest_text_size_fits_inside_compact_row() {
+        use crate::ui::kit::tokens::Size;
+        use crate::ui::kit::tokens::row_height;
+        use crate::ui::kit::tokens::set_shape_prefs;
+        use sidenote::core::DEFAULT_CORNERS;
+
+        set_shape_prefs(DEFAULT_CORNERS, RowHeight::Compact);
+        let scaled = roles::apply_text_prefs_to_style(
+            roles::NAME.base_style(),
+            AppFont::Figtree,
+            MAX_TEXT_SIZE_TENTHS,
+            sidenote::core::DEFAULT_LINE_HEIGHT_TENTHS,
+        );
+        assert!(scaled.line_height <= row_height(Size::ROW));
+        set_shape_prefs(DEFAULT_CORNERS, RowHeight::Normal);
     }
 }

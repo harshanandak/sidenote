@@ -821,9 +821,7 @@ impl State {
     }
 
     fn live_close_after(&mut self, wait: Duration) -> bool {
-        self.live_close_after_with(wait, |text, path| {
-            feed_io::preserve_notes(None, text, path).is_ok()
-        })
+        self.live_close_after_with(wait, write_recovery)
     }
 
     /// Saves the typed notes and waits up to `wait` for the write to finish.
@@ -850,6 +848,21 @@ impl State {
         wait: Duration,
         write_recovery: impl FnOnce(&str, &Path) -> bool + Send + 'static,
     ) -> bool {
+        let safe = self.live_try_close(wait, write_recovery);
+        if !safe {
+            self.go_home();
+            self.live_open = true;
+        }
+        safe
+    }
+
+    /// Like [`Self::live_close`], but notes that could not be saved are not
+    /// brought on screen.
+    fn live_try_close(
+        &mut self,
+        wait: Duration,
+        write_recovery: impl FnOnce(&str, &Path) -> bool + Send + 'static,
+    ) -> bool {
         self.live_flush_and_wait(wait);
         let wake = self.waker.clone();
         let safe = self.live.as_mut().is_none_or(|live| {
@@ -862,14 +875,9 @@ impl State {
             }
             safe
         });
-        if safe {
-            // Pending-part cleanup takes the same write lock a stalled save may hold.
-            if self.live_writer.is_none() {
-                self.parts_drop_unstarted(true);
-            }
-        } else {
-            self.go_home();
-            self.live_open = true;
+        // Pending-part cleanup takes the same write lock a stalled save may hold.
+        if safe && self.live_writer.is_none() {
+            self.parts_drop_unstarted(true);
         }
         safe
     }
@@ -1036,9 +1044,15 @@ impl State {
 
     /// Starts a live page with empty notes and, while a recording runs, the reader thread.
     fn live_begin(&mut self, phase: Phase, known: HashSet<String>) -> bool {
-        if !self.live_close() {
-            return false;
+        let closed = self.live_close();
+        if closed {
+            self.live_replace(phase, known);
         }
+        closed
+    }
+
+    /// Puts a new live meeting in place of the last one, which was closed.
+    fn live_replace(&mut self, phase: Phase, known: HashSet<String>) {
         let live = Live::new(phase, known);
         self.live_notes = TextEdit::new("");
         if let Some(waker) = self.waker.clone() {
@@ -1052,7 +1066,6 @@ impl State {
                 .spawn(move || feed_loop(&feed, &cancel, &watching, &waker, feed_io::read_rolling));
         }
         self.live = Some(live);
-        true
     }
 
     #[cfg(test)]
@@ -1075,8 +1088,14 @@ impl State {
 
     /// The New meeting button: start a recording and show the live page.
     pub fn new_meeting(&mut self) {
+        self.start_meeting(true);
+    }
+
+    /// Starts a recording like New meeting. Without `show`, the open page and
+    /// everything typed there stay as they are.
+    pub(super) fn start_meeting(&mut self, show: bool) {
         if !self.updates.applying && self.hex.connection.begin_action() {
-            self.new_meeting_continue();
+            self.start_meeting_continue(show);
         }
     }
 
@@ -1198,9 +1217,15 @@ impl State {
     }
 
     pub(super) fn new_meeting_continue(&mut self) {
+        self.start_meeting_continue(true);
+    }
+
+    fn start_meeting_continue(&mut self, show: bool) {
         if self.pending_recording_start() {
             self.hex.connection.finish_action();
-            self.open_live();
+            if show {
+                self.open_live();
+            }
             return;
         }
         if self.hex_start_refused() {
@@ -1215,13 +1240,22 @@ impl State {
             self.hex.connection.finish_action();
             return;
         }
-        if !self.live_begin(Phase::Starting, self.known_ids()) {
+        let (known, live_open) = (self.known_ids(), self.live_open);
+        let closed = if show {
+            self.live_close()
+        } else {
+            self.live_try_close(CLOSE_WAIT, write_recovery)
+        };
+        if !closed {
             self.hex.error = Some("Save these notes before starting another meeting.");
             self.hex.connection.finish_action();
             return;
         }
-        self.go_home();
-        self.live_open = true;
+        self.live_replace(Phase::Starting, known);
+        if show {
+            self.go_home();
+        }
+        self.live_open = show || live_open;
         self.probe_annotation_recording();
         match sidenote::core::meeting_parts::Meeting::pending(
             &sidenote::core::state_dir(),
@@ -1243,7 +1277,9 @@ impl State {
             }
         }
         self.hex_record_start();
-        self.nav_done();
+        if show {
+            self.nav_done();
+        }
     }
 
     /// Back to the live page: from the top-right pill, or the sidebar's status line.
@@ -1584,6 +1620,11 @@ impl State {
 }
 
 // ---- the live transcript and the notes -------------------------------------------------------
+
+/// Keeps notes that could not be saved in a file of their own.
+fn write_recovery(text: &str, path: &Path) -> bool {
+    feed_io::preserve_notes(None, text, path).is_ok()
+}
 
 /// Reads while the page is shown or a stopped meeting still needs a summary outcome.
 fn feed_loop(
@@ -2502,7 +2543,7 @@ fn notes_view(s: &State, k: &Kit, p: Palette, narrow: bool, more: Option<El>) ->
                 .on_focus_within_change(notes_focus_changed)
                 .w_full()
                 .padding(16.0)
-                .radius(10.0)
+                .radius(crate::ui::kit::tokens::corner(10.0))
                 .border(1.0, p.warn)
                 .fill(p.warnbg)
                 .gap(12.0)
@@ -3858,6 +3899,26 @@ mod writer_tests {
             assert_eq!(state.live_notes.text, "The latest draft");
             assert!(state.live_writer.is_none());
         }
+    }
+
+    #[test]
+    fn a_quiet_close_that_fails_keeps_the_notes_and_the_page() {
+        let (root, mut state) = close_fixture();
+        std::fs::write(root.path().join("unsaved-notes"), "blocked").unwrap();
+        let (tx, rx) = mpsc::channel();
+        drop(rx);
+        state.live_writer = Some(NoteWriter {
+            tx,
+            stopped: Arc::new(AtomicBool::new(false)),
+        });
+        state.selected = Some("synthetic".into());
+        state.question = TextEdit::new("A synthetic question");
+        assert!(!state.live_try_close(Duration::ZERO, write_recovery));
+        assert!(state.live.as_ref().unwrap().close_failed);
+        assert_eq!(state.live_notes.text, "The latest draft");
+        assert_eq!(state.selected.as_deref(), Some("synthetic"));
+        assert_eq!(state.question.text, "A synthetic question");
+        assert!(!state.live_open);
     }
 
     #[test]

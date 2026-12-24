@@ -1173,7 +1173,7 @@ fn header(s: &State, k: &Kit, r: &DailyCheck, narrow: bool, p: Palette, layer: &
                 .w_full()
                 .px(12.0)
                 .py(8.0)
-                .radius(10.0)
+                .radius(crate::ui::kit::tokens::corner(10.0))
                 .fill(p.side)
                 .child(fact("Ran", ran, p))
                 .child(fact("Model", r.runner.clone(), p))
@@ -1185,7 +1185,7 @@ fn header(s: &State, k: &Kit, r: &DailyCheck, narrow: bool, p: Palette, layer: &
             roles::SMALL.medium().wrap("The KB snapshot is stale. The refresh failed, so this check used the last saved copy. Its date is not today's verification.", p.warn)
             .px(12.0)
             .py(8.0)
-            .radius(10.0)
+            .radius(crate::ui::kit::tokens::corner(10.0))
             .fill(p.warnbg),
         );
     }
@@ -1290,7 +1290,7 @@ fn brief(s: &State, k: &Kit, r: &DailyCheck, p: Palette) -> El {
                     .px(6.0)
                     .py(3.0)
                     .mt(2.0)
-                    .radius(6.0)
+                    .radius(crate::ui::kit::tokens::corner(6.0))
                     .hover(p.chip)
                     .on_press(move |s: &mut State| s.open_finding(&key)),
             );
@@ -1443,7 +1443,7 @@ fn finding_row(s: &State, r: &DailyCheck, i: usize, lay: Lay, p: Palette) -> El 
         .label(format!("Open the finding: {}", f.title))
         .w_full()
         .px(8.0)
-        .radius(6.0)
+        .radius(crate::ui::kit::tokens::corner(6.0))
         .hover(p.chip)
         .on_press(move |s: &mut State| s.open_finding(&open_key));
     if selected {
@@ -1534,7 +1534,7 @@ fn project_menu(s: &State, k: &Kit, r: &DailyCheck, p: Palette, layer: &mut Vec<
     .label(format!("Project filter: {shown}"))
     .px(10.0)
     .py(5.0)
-    .radius(8.0)
+    .radius(crate::ui::kit::tokens::corner(8.0))
     .border(1.0, p.line)
     .fill(p.card)
     .hover(p.chip)
@@ -1749,7 +1749,7 @@ fn changed_section(s: &State, r: &DailyCheck, p: Palette) -> El {
             .mt(8.0)
             .px(12.0)
             .py(10.0)
-            .radius(10.0)
+            .radius(crate::ui::kit::tokens::corner(10.0))
             .fill(p.side);
         list = list.child(roles::META.wrap(note, p.soft));
         if ids.is_empty() {
@@ -1825,7 +1825,7 @@ fn claim_column(
         .gap(6.0)
         .px(12.0)
         .py(10.0)
-        .radius(10.0)
+        .radius(crate::ui::kit::tokens::corner(10.0))
         .fill(p.card)
         .border(1.0, p.line)
         .child(spaced_caps(title, p));
@@ -1909,7 +1909,7 @@ fn story_section(s: &State, k: &Kit, r: &DailyCheck, narrow: bool, p: Palette) -
             a.project
         ))
         .w_full()
-        .radius(6.0)
+        .radius(crate::ui::kit::tokens::corner(6.0))
         .hover(p.chip)
         .on_press(move |s: &mut State| {
             if !s.check.story_open.remove(&project) {
@@ -1978,7 +1978,7 @@ fn history_section(s: &State, narrow: bool, p: Palette) -> El {
             .gap(2.0)
             .px(if narrow { 4.0 } else { 8.0 })
             .py(8.0)
-            .radius(10.0)
+            .radius(crate::ui::kit::tokens::corner(10.0))
             .items_center()
             .child(roles::META.medium().wrap(name.clone(), p.faint));
         match d.counts {
@@ -2209,7 +2209,7 @@ pub fn source_row(s: &State, e: &str, key: String, p: Palette) -> El {
             .min_w(0.0)
             .px(4.0)
             .py(1.0)
-            .radius(5.0)
+            .radius(crate::ui::kit::tokens::corner(5.0))
             .hover(p.chip)
             .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                 s.open_check_citation(&target, origin.clone(), tx)
@@ -2321,7 +2321,7 @@ fn snooze_pick_row(s: &State, k: &Kit, p: Palette) -> El {
                 p.line
             },
         )
-        .radius(8.0)
+        .radius(crate::ui::kit::tokens::corner(8.0))
         .fill(p.card)
         .grow(1.0)
         .min_w(0.0);
@@ -2490,7 +2490,7 @@ fn finding_panel(
             .gap(6.0)
             .px(12.0)
             .py(10.0)
-            .radius(10.0)
+            .radius(crate::ui::kit::tokens::corner(10.0))
             .fill(if applied { p.okbg } else { p.side })
             .child(spaced_caps(
                 if applied {
@@ -2547,7 +2547,7 @@ fn finding_panel(
                 .wrap(line, ink)
                 .px(12.0)
                 .py(8.0)
-                .radius(10.0)
+                .radius(crate::ui::kit::tokens::corner(10.0))
                 .fill(bg),
         );
     }

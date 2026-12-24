@@ -3,7 +3,7 @@ use super::{
     col, draw_marks, drop_place_restore, el, frame_image, pressable, remember_opener, roles, row,
     step_details, theme, time,
 };
-use crate::ui::kit::tokens::{Radius, Space};
+use crate::ui::kit::tokens::{Radius, Space, corner};
 use rune::{Key, KeyEvent, Mods, SurfaceFit, Tx};
 use rune_kit::{ScrollBar, ScrollBarStyle, SegmentedControl};
 use sidenote::core::UiPrefs;
@@ -168,7 +168,7 @@ pub(super) fn view(s: &State, c: &Capture, width: f32, p: Palette) -> El {
         let selected = index == i;
         let mut shot = el()
             .size(thumb_width, thumb_height)
-            .clip_rounded(THUMB_RADIUS)
+            .clip_rounded(corner(THUMB_RADIUS))
             .fill(p.card);
         if s.annotations.selected.as_ref() == Some(&c.folder)
             && let Some(Ok(image)) = s.annotations.images.get(i)
@@ -189,12 +189,12 @@ pub(super) fn view(s: &State, c: &Capture, width: f32, p: Palette) -> El {
             let inset = RING_WIDTH + RING_OFFSET;
             el().absolute(-inset, -inset)
                 .size(thumb_width + 2.0 * inset, thumb_height + 2.0 * inset)
-                .radius(THUMB_RADIUS + inset)
+                .radius(corner(THUMB_RADIUS) + inset)
                 .border(RING_WIDTH, p.ink)
         } else {
             el().absolute(0.0, 0.0)
                 .size(thumb_width, thumb_height)
-                .radius(THUMB_RADIUS)
+                .radius(corner(THUMB_RADIUS))
                 .border(1.0, p.line)
         };
         let thumbnail = col().child(shot).child(ring);

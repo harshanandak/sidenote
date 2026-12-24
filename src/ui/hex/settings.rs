@@ -1614,7 +1614,7 @@ fn settings_list(s: &State, k: &Kit, p: Palette, width: f32, docked: bool) -> El
                     roles::META
                         .line("/", p.faint)
                         .px(6.0)
-                        .radius(5.0)
+                        .radius(crate::ui::kit::tokens::corner(5.0))
                         .border(1.0, p.line),
                 )
                 .placeholder("Search settings")
@@ -1630,7 +1630,7 @@ fn settings_list(s: &State, k: &Kit, p: Palette, width: f32, docked: bool) -> El
                 .build(k)
                 .key("hex-filter")
                 .w_full()
-                .radius(8.0)
+                .radius(crate::ui::kit::tokens::corner(8.0))
                 .fill(p.chip)
                 .outline(if s.hex.filter.focused { 1.0 } else { 0.0 }, -1.0, p.faint)
                 .mt(4.0)
@@ -1659,7 +1659,7 @@ fn settings_list(s: &State, k: &Kit, p: Palette, width: f32, docked: bool) -> El
                         .child(roles::META.wrap(path, p.soft)),
                 )
                 .key(format!("find-setting-{}", dest.key))
-                .radius(6.0)
+                .radius(crate::ui::kit::tokens::corner(6.0))
                 .hover(p.chip)
                 .focus_ring(1.0, 0.0, p.line)
                 .on_press(move |s: &mut State| jump(s, dest.clone())),
@@ -1745,7 +1745,7 @@ pub(in crate::ui) fn tab_bar(s: &State, p: Palette, page: Page, selected: usize)
                     .h(TAB_H)
                     .px(10.0)
                     .items_center()
-                    .radius(7.0)
+                    .radius(crate::ui::kit::tokens::corner(7.0))
                     .fill(if selected { p.sel } else { Color::TRANSPARENT })
                     .hover(p.chip)
                     .focus_ring(1.0, 0.0, p.line)
@@ -2694,7 +2694,7 @@ fn vocabulary(s: &State, k: &Kit, p: Palette) -> El {
             "Hex and Sidenote spell these right in transcripts and summaries.",
             crate::ui::widgets::action("Edit terms", p)
                 .px(10.0)
-                .radius(7.0)
+                .radius(crate::ui::kit::tokens::corner(7.0))
                 .key("vocabulary-edit")
                 .on_press(|s: &mut State| {
                     if !s.hex.open_groups.remove("vocabulary-edit") {
