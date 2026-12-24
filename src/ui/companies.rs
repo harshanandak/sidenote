@@ -2176,10 +2176,16 @@ mod tests {
         assert!(shows(&rt, "Could not read companies"));
         tap(&mut rt, "company-read-retry");
         assert!(shows(&rt, "Reading companies..."));
+        fs::remove_file(&state_root).unwrap();
+        fs::create_dir(&state_root).unwrap();
         rt.update(|s, _| {
             s.apply_event(Event::Edited(edit_worker::Completion::Company(Ok(
                 Box::default(),
             ))));
+            let options = s.refresh_options();
+            with_current_hub_result(s, &state_root, options, |s, result| {
+                assert!(s.apply_hub_result(result));
+            });
         });
         rt.settle_all();
         rt.frame(0.0);
@@ -2454,6 +2460,14 @@ mod tests {
         let companies = Companies::load(&catalog).unwrap();
         refresh_catalog(&mut rt, Some(companies));
         drain(&mut rt);
+        rt.update(|s, _| {
+            let options = s.refresh_options();
+            with_current_hub_result(s, &catalog, options, |s, result| {
+                assert!(s.apply_hub_result(result));
+            });
+        });
+        rt.settle_all();
+        rt.frame(0.0);
         assert!(rt.find("company-read-retry").is_none());
         assert!(!shows(&rt, "Could not read companies"));
         assert!(!shows(&rt, "Company error"));
