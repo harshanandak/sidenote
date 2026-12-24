@@ -2,7 +2,7 @@ use super::{
     Clip, Kind,
     bundle::{self, BUNDLE, VIDEO, require, validate_id},
 };
-use crate::core::{self, file_reads};
+use crate::core::{self, file_reads, store_io};
 use std::{
     fs, io,
     path::{Component, Path, PathBuf},
@@ -130,6 +130,60 @@ pub(super) fn flush(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn metadata_temp(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix)
+        .and_then(|rest| rest.strip_suffix(".tmp"))
+        .is_some_and(|id| {
+            id.len() == 32
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+        })
+}
+
+const ATTACH_LOCK: &str = "attach.lock";
+const TURNS: [&str; 2] = ["attach.lock.turn1.lock", "attach.lock.turn2.lock"];
+
+fn discard_files(slot: &Path, pending: &Path, folder: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for dir in [slot, pending, folder] {
+        match fs::symlink_metadata(dir) {
+            Err(e) if dir != slot && e.kind() == io::ErrorKind::NotFound => break,
+            Err(e) => return Err(e),
+            Ok(m) => require(m.is_dir() && !crate::platform::linked(&m))?,
+        }
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let name = name.to_str().ok_or(io::ErrorKind::InvalidData)?;
+            if dir == slot {
+                if name == "pending" {
+                    continue;
+                }
+                require(name == ATTACH_LOCK || TURNS.contains(&name))?;
+            } else if dir == pending {
+                if name == BUNDLE {
+                    continue;
+                }
+                require(name == "destination.json" || metadata_temp(name, ".destination.json."))?;
+            } else {
+                require(
+                    name == VIDEO
+                        || name == "annotation.json"
+                        || metadata_temp(name, ".annotation.json."),
+                )?;
+            }
+            if name == ATTACH_LOCK {
+                require(file_reads::regular(&entry.metadata()?))?;
+            } else {
+                file_reads::checked_metadata(&entry.path())?;
+                files.push(entry.path());
+            }
+        }
+    }
+    Ok(files)
+}
+
 impl Store {
     /// Include any additional configured shares and live import roots.
     pub fn open(state: &Path, shares: &[PathBuf]) -> io::Result<Self> {
@@ -208,33 +262,12 @@ impl Store {
         directory(&slot)?;
         let pending = slot.join("pending");
         let folder = pending.join(BUNDLE);
-        for (dir, allowed) in [
-            (&slot, &["pending"][..]),
-            (&pending, &[BUNDLE, "destination.json"][..]),
-            (&folder, &[VIDEO, "annotation.json"][..]),
-        ] {
-            let entries = match fs::symlink_metadata(dir) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => break,
-                Err(e) => return Err(e),
-                Ok(m) => {
-                    require(m.is_dir() && !crate::platform::linked(&m))?;
-                    fs::read_dir(dir)?
-                }
-            };
-            for entry in entries {
-                let entry = entry?;
-                let name = entry.file_name();
-                require(name.to_str().is_some_and(|s| allowed.contains(&s)))?;
-                if name != "pending" && name != BUNDLE {
-                    file_reads::checked_metadata(&entry.path())?;
-                }
-            }
+        let lock = slot.join(ATTACH_LOCK);
+        if !lock.try_exists()? {
+            discard_files(&slot, &pending, &folder)?;
         }
-        for path in [
-            folder.join(VIDEO),
-            folder.join("annotation.json"),
-            pending.join("destination.json"),
-        ] {
+        let guard = store_io::try_lock(&lock)?;
+        for path in discard_files(&slot, &pending, &folder)? {
             if let Err(e) = fs::remove_file(path)
                 && e.kind() != io::ErrorKind::NotFound
             {
@@ -248,6 +281,8 @@ impl Store {
                 return Err(e);
             }
         }
+        drop(guard);
+        fs::remove_file(lock)?;
         fs::remove_dir(slot)?;
         flush(&self.root)
     }
@@ -402,6 +437,67 @@ mod tests {
         fs::remove_dir(slot.join("pending")).unwrap();
         store.discard("sn-example").unwrap();
         assert!(!slot.exists());
+    }
+
+    #[test]
+    fn discard_after_failed_attach_and_interrupted_cleanup() {
+        use crate::screen::{Destination, Event};
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::under(tmp.path(), &tmp.path().join("state"), &[]).unwrap();
+        let video = store.stage("sn-example").unwrap();
+        let clip = bundle::fixture(video.parent().unwrap());
+        fs::write(&video, []).unwrap();
+        assert!(matches!(
+            store.attach(Destination::NewNote, clip, 1, Kind::Display, |_| true),
+            Event::Fault { .. }
+        ));
+        let slot = store.slot("sn-example").unwrap();
+        assert!(slot.join(ATTACH_LOCK).exists());
+        for turn in TURNS {
+            fs::write(slot.join(turn), []).unwrap();
+        }
+        store.discard("sn-example").unwrap();
+        assert!(!slot.exists());
+        private_dir(&slot).unwrap();
+        fs::write(slot.join(ATTACH_LOCK), []).unwrap();
+        store.discard("sn-example").unwrap();
+        assert!(!slot.exists());
+    }
+
+    #[test]
+    fn discard_checks_temp_names_and_respects_attach_lock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::under(tmp.path(), &tmp.path().join("state"), &[]).unwrap();
+        let slot = store.slot("sn-example").unwrap();
+        let pending = slot.join("pending");
+        let folder = pending.join(BUNDLE);
+        let lock = slot.join(ATTACH_LOCK);
+        let hex = "0123456789abcdef0123456789abcdef";
+        for (dir, stem) in [(&pending, "destination.json"), (&folder, "annotation.json")] {
+            let video = store.stage("sn-example").unwrap();
+            bundle::fixture(&folder);
+            let temp = dir.join(format!(".{stem}.{hex}.tmp"));
+            fs::write(&temp, b"partial").unwrap();
+            for unknown in [
+                dir.join(format!(".{stem}.{hex}0.tmp")),
+                dir.join(format!(".{stem}.{}.tmp", hex.to_uppercase())),
+                slot.join("attach.lock.turn3.lock"),
+                slot.join(format!(".{stem}.{hex}.tmp")),
+            ] {
+                fs::write(&unknown, b"keep").unwrap();
+                assert!(store.discard("sn-example").is_err());
+                assert!(!lock.exists());
+                assert_eq!(fs::read(&unknown).unwrap(), b"keep");
+                assert!(video.exists() && temp.exists());
+                fs::remove_file(unknown).unwrap();
+            }
+            let held = store_io::lock(&lock).unwrap();
+            assert!(store.discard("sn-example").is_err());
+            assert!(video.exists() && temp.exists());
+            drop(held);
+            store.discard("sn-example").unwrap();
+            assert!(!slot.exists());
+        }
     }
 
     #[cfg(unix)]
