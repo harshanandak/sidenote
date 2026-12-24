@@ -724,8 +724,13 @@ impl State {
                 .iter()
                 .any(|c| c.data.id == reference.capture_id)
             && self.linked_meeting_id(&reference.capture_id).is_some();
+        if linked_ready {
+            self.annotations.pending_step = None;
+            self.show_annotation_step(&reference);
+            return;
+        }
         self.annotations.pending_step = Some(reference);
-        if linked_ready || self.annotations.open {
+        if self.annotations.open {
             self.resolve_annotation_step();
         } else {
             self.open_annotations();
@@ -768,6 +773,24 @@ impl State {
         if !self.annotations.open {
             self.annotations.status.clear();
         }
+    }
+
+    /// The selected capture's frames as listed, to notice when its loaded images are out of date.
+    pub(super) fn selected_frame_files(&self) -> Option<Vec<(u64, Option<String>)>> {
+        let selected = self.annotations.selected.as_ref()?;
+        let capture = self
+            .annotations
+            .captures
+            .iter()
+            .find(|c| &c.folder == selected)?;
+        Some(
+            capture
+                .data
+                .keyframes
+                .iter()
+                .map(|frame| (frame.index, frame.file.clone()))
+                .collect(),
+        )
     }
 
     pub(super) fn merge_captures(
@@ -878,9 +901,12 @@ impl State {
             return;
         }
         self.annotations.pending_step = None;
-        if !self.annotations.open {
-            return;
+        if self.annotations.open {
+            self.show_annotation_step(&reference);
         }
+    }
+
+    fn show_annotation_step(&mut self, reference: &AnnotationRef) {
         let Some(index) = self
             .annotations
             .captures
@@ -898,13 +924,11 @@ impl State {
             .unwrap_or(0);
         if let Some(meeting_id) = self.linked_meeting_id(&reference.capture_id) {
             let meeting_id = meeting_id.to_owned();
-            self.annotations.open = false;
+            self.reset_navigation();
             self.selected = Some(meeting_id);
-            self.select_annotation(index);
-            self.annotations.filmstrip_step = step_index;
+            self.load_saved();
             self.meeting_tab = super::meeting::Tab::Steps;
             self.nav_done();
-            return;
         }
         self.select_annotation(index);
         self.annotations.filmstrip_step = step_index;
@@ -5099,6 +5123,27 @@ mod tests {
         assert!(!s.annotations.open);
         assert_eq!(s.meeting_tab, super::super::meeting::Tab::Steps);
         assert_eq!(s.annotations.filmstrip_step, 1);
+
+        let meeting_id = s.meetings[0].id.clone();
+        s.go_home();
+        s.memory_open = true;
+        s.annotations.filmstrip = false;
+        s.open_annotation_step(AnnotationRef {
+            capture_id: linked.data.id.clone(),
+            keyframe_index: 2,
+            mark_number: 0,
+        });
+        assert!(!s.memory_open);
+        assert!(s.view == super::super::tasks::View::Meetings);
+        assert_eq!(s.selected.as_ref(), Some(&meeting_id));
+        assert_eq!(s.meeting_tab, super::super::meeting::Tab::Steps);
+        assert_eq!(
+            s.annotations
+                .pending_jump
+                .as_ref()
+                .map(|(_, to)| to.as_str()),
+            Some("annotation-frame-2")
+        );
 
         s.open_annotation_step(AnnotationRef {
             capture_id: unlinked.data.id.clone(),
