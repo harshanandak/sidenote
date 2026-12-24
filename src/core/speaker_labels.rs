@@ -192,7 +192,8 @@ impl Labels {
             (diar && same(k)) || (!diar && !speakers::hex_id(k) && (new.contains_key(k) || emp))
         };
         let legacy = |k: &String| {
-            !speakers::hex_id(k) && new.contains_key(k) && !self.people.contains_key(k)
+            let number = speakers::hex_id(k) || speakers::is_number_label(k);
+            !number && new.contains_key(k) && !self.people.contains_key(k)
         };
         self.names.retain(|k, _| ok(k, old.is_empty()) || legacy(k));
         self.people.retain(|k, _| ok(k, false));
@@ -204,7 +205,12 @@ impl Labels {
         }
     }
     /// Keeps whole-speaker names and matching cluster `person_id` links; drops line overrides.
-    pub(crate) fn without_lines(dir: &Path, n: Option<&Strs>) -> io::Result<Option<Vec<u8>>> {
+    /// A speaker for whom `kept` is false loses both.
+    pub(crate) fn without_lines(
+        dir: &Path,
+        n: Option<&Strs>,
+        kept: impl Fn(&str) -> bool,
+    ) -> io::Result<Option<Vec<u8>>> {
         let mut l = Self::read(dir)?;
         l.check_legacy_tokens(|| {
             load_pair(dir)
@@ -219,6 +225,8 @@ impl Labels {
         let f = |(r, c): Strs| cluster_fps(&r, &c);
         let old = old.or_else(|| load_pair(dir).map(f)).unwrap_or_default();
         l.reconcile(&old, &new, false);
+        l.names.retain(|k, _| kept(k));
+        l.people.retain(|k, _| kept(k));
         l.words_fingerprint = n.map(|(r, _)| Words::of(r).hex());
         l.diarization_fingerprint = n.map(|(r, _)| Diarization::of(r).hex());
         l.cluster_fingerprints = new;
@@ -995,6 +1003,24 @@ mod tests {
     }
 
     #[test]
+    fn a_name_on_a_number_goes_when_another_voice_gets_that_number() {
+        let pair = |at: &str| {
+            let line = |who: &str| format!("[00:00:{at}.000] {who} (English): Hello\n");
+            (line("s1"), line("Speaker_1"))
+        };
+        let (raw, recorded) = pair("02");
+        let mut labels = Labels {
+            names: Fps::from([("Speaker 1".into(), "Priya".into())]),
+            cluster_fingerprints: cluster_fps(&raw, &recorded),
+            ..Labels::default()
+        };
+        labels.sync(&raw, &recorded);
+        assert_eq!(labels.names["Speaker 1"], "Priya");
+        let (raw, recorded) = pair("07");
+        labels.sync(&raw, &recorded);
+        assert!(labels.names.is_empty());
+    }
+    #[test]
     fn legacy_recorded_override_survives_an_unrelated_edit_and_reload() {
         let raw = "[00:00:01] s1 (English): One\n[00:00:02] s1 (English): Two\n[00:00:03] s2 (English): Three";
         let mut f = Fixture::with_transcript(raw);
@@ -1028,7 +1054,7 @@ mod tests {
         );
         assert!(!labels.names.contains_key("jo smith"));
         let pair = load_pair(&folder).unwrap();
-        let bytes = Labels::without_lines(&folder, Some(&pair))
+        let bytes = Labels::without_lines(&folder, Some(&pair), |_| true)
             .unwrap()
             .unwrap();
         fs::write(folder.join(FILE), bytes).unwrap();
@@ -1052,7 +1078,7 @@ mod tests {
         assert_rollback_refuses_rename(&mut f);
         let folder = f.meeting.folder.clone();
         let pair = (raw.to_owned(), raw.to_owned());
-        let bytes = Labels::without_lines(&folder, Some(&pair))
+        let bytes = Labels::without_lines(&folder, Some(&pair), |_| true)
             .unwrap()
             .unwrap();
         fs::write(folder.join(FILE), bytes).unwrap();
@@ -1076,7 +1102,7 @@ mod tests {
                 .unwrap_err();
             assert!(err.contains("ambiguous legacy"));
             assert_eq!(
-                Labels::without_lines(&f.meeting.folder, None)
+                Labels::without_lines(&f.meeting.folder, None, |_| true)
                     .unwrap_err()
                     .kind(),
                 io::ErrorKind::InvalidData
@@ -1103,7 +1129,7 @@ mod tests {
         assert_ne!(expected["jo_smith"], cluster_fps(old, old)["jo smith"]);
         let mut synced = Labels::read(folder).unwrap();
         synced.sync(&next, &next);
-        let bytes = Labels::without_lines(folder, Some(&(next.clone(), next.clone())))
+        let bytes = Labels::without_lines(folder, Some(&(next.clone(), next.clone())), |_| true)
             .unwrap()
             .unwrap();
         let regenerated: Labels = serde_json::from_slice(&bytes).unwrap();
@@ -1688,10 +1714,13 @@ mod tests {
             Some("person-meera")
         );
 
-        let kept =
-            Labels::without_lines(&f.meeting.folder, Some(&(swapped.into(), swapped.into())))
-                .unwrap()
-                .unwrap();
+        let kept = Labels::without_lines(
+            &f.meeting.folder,
+            Some(&(swapped.into(), swapped.into())),
+            |_| true,
+        )
+        .unwrap()
+        .unwrap();
         let parsed: Labels = serde_json::from_slice(&kept).unwrap();
         assert_eq!(parsed.people.get("s1"), None);
         assert_eq!(parsed.people.get("s2"), None);
@@ -1706,6 +1735,7 @@ mod tests {
         let kept_same = Labels::without_lines(
             &f.meeting.folder,
             Some(&(same_clusters.into(), same_clusters.into())),
+            |_| true,
         )
         .unwrap()
         .unwrap();
@@ -2048,9 +2078,13 @@ mod tests {
             rendered,
             "[00:00:02.000] Ana_Silva (English): First\n[00:01:05.000] Ben_Lin (English): Second\n"
         );
-        let kept = Labels::without_lines(&f.meeting.folder, Some(&(raw.into(), prepared.into())))
-            .unwrap()
-            .unwrap();
+        let kept = Labels::without_lines(
+            &f.meeting.folder,
+            Some(&(raw.into(), prepared.into())),
+            |_| true,
+        )
+        .unwrap()
+        .unwrap();
         let parsed: Labels = serde_json::from_slice(&kept).unwrap();
         assert_eq!(
             parsed.people.get("Ana").map(String::as_str),
@@ -2597,9 +2631,10 @@ mod tests {
             r#"{"schema":1,"names":{"Them":"Asha"}}"#,
         )
         .unwrap();
-        let kept = Labels::without_lines(&f.meeting.folder, Some(&(new.into(), new.into())))
-            .unwrap()
-            .expect("the schema 1 name is kept");
+        let kept =
+            Labels::without_lines(&f.meeting.folder, Some(&(new.into(), new.into())), |_| true)
+                .unwrap()
+                .expect("the schema 1 name is kept");
         let parsed: Labels = serde_json::from_slice(&kept).unwrap();
         assert_eq!(parsed.names.get("Them").map(String::as_str), Some("Asha"));
         assert!(parsed.people.is_empty());
