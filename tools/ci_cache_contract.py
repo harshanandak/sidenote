@@ -4,6 +4,7 @@ import argparse
 from copy import deepcopy
 from pathlib import Path
 import re
+import tomllib
 
 import yaml
 
@@ -69,6 +70,33 @@ METADATA_WARMUP_COMMANDS = [
     "cargo clippy --workspace --locked --all-targets --features asr-runtime -- -D warnings",
     "cargo clippy --workspace --locked --all-targets --features dev,asr-runtime -- -D warnings",
 ]
+TOOLCHAIN_FILES = [
+    ".github/workflows/ci.yml",
+    ".github/workflows/release.yml",
+    ".github/workflows/render.yml",
+    "CONTRIBUTING.md",
+    "README.md",
+    "build.ps1",
+    "docs/linux-desktop.md",
+    "docs/linux-server.md",
+    "src/ui/kit/gallery/README.md",
+    "tests/linux_package.py",
+    "tools/check.py",
+    "tools/linux_test_env.sh",
+    "tools/local-build-tests.ps1",
+    "tools/pack_linux.py",
+    "tools/pack_release.ps1",
+    "tools/perf/README.md",
+    "tools/release_ci.ps1",
+    "tools/release_gate.ps1",
+    "tools/release_pack.ps1",
+    "tools/release_update_proof.ps1",
+    "tools/workflows/pr-preflight.mjs",
+    "tools/workflows/rust-check.mjs",
+]
+TOOLCHAIN_NAME = re.compile(
+    r"""(?:RUSTUP_TOOLCHAIN[ \t]*[:=]|\btoolchain:|--toolchain[ ]|toolchain[ ]install[ ]|toolchains/"""
+    r"""|cargo[ ]\+|\.ps1[ ]\+|'\+(?=\S+-x86_64)|`(?=[\w.]+-x86_64)|'\^(?=\S+-x86_64))[ \t]*["']?([\w.\\]+)""")
 SETUP_CACHE_INPUTS = {
     "msys2/setup-msys2": ("cache", "${{ " + MAIN_PUSH + " }}"),
     "oven-sh/setup-bun": ("no-cache", "${{ !(" + MAIN_PUSH + ") }}"),
@@ -259,6 +287,24 @@ def check_asr_selection(jobs):
             "gate: WINDOWS_ASR_MSVC must use the asr output")
 
 
+def rust_channel():
+    return tomllib.loads(Path("rust-toolchain.toml").read_text(encoding="utf-8"))["toolchain"]["channel"]
+
+
+def check_toolchain_names(path, text):
+    version = rust_channel().partition("-")[0]
+    require(re.fullmatch(r"\d+\.\d+\.\d+", version), "rust-toolchain.toml must name an exact Rust version")
+    names = [name.replace("\\", "") for name in TOOLCHAIN_NAME.findall(text)]
+    require(names, f"{path}: expected a Rust toolchain name")
+    for name in names:
+        require(name == version, f"{path}: Rust toolchain {name} differs from {version} in rust-toolchain.toml")
+
+
+def check_toolchain_files():
+    for path in TOOLCHAIN_FILES:
+        check_toolchain_names(path, Path(path).read_text(encoding="utf-8"))
+
+
 def cargo_signature(job):
     rust = next(step for step in action_steps(job, "dtolnay/rust-toolchain") if step.get("id") == "rust")
     settings = rust.get("with", {})
@@ -274,7 +320,7 @@ def check_cargo_producers(jobs):
             producers.setdefault(key, []).append(job_id)
     windows = jobs[WINDOWS_WRITER_JOB]
     require(windows.get("runs-on") == "windows-latest"
-            and cargo_signature(windows) == ("x86_64-pc-windows-gnu", "stable-x86_64-pc-windows-gnu", "x86_64-pc-windows-gnu"),
+            and cargo_signature(windows) == ("x86_64-pc-windows-gnu", rust_channel(), "x86_64-pc-windows-gnu"),
             f"{WINDOWS_WRITER_JOB}: cache key has no compatible cache-writer producer")
     for job_id in sorted(CARGO_JOBS):
         job = jobs[job_id]
@@ -473,7 +519,7 @@ def self_test(workflow):
     def writer_toolchain_mismatch(document):
         rust = next(step for step in action_steps(document["jobs"][WINDOWS_WRITER_JOB], "dtolnay/rust-toolchain")
                     if step.get("id") == "rust")
-        rust["with"]["toolchain"] = "stable-x86_64-pc-windows-msvc"
+        rust["with"]["toolchain"] = rust_channel().replace("-gnu", "-msvc")
 
     def windows_save_before_tests(document):
         job = document["jobs"][WINDOWS_WRITER_JOB]
@@ -650,6 +696,17 @@ def self_test(workflow):
                 settings["key"] = "-".join(dimensions[:index] + dimensions[index + 1:])
 
             rejects(missing_key_dimension, "cache key must include")
+
+    for path in TOOLCHAIN_FILES:
+        text = Path(path).read_text(encoding="utf-8")
+        for match in TOOLCHAIN_NAME.finditer(text):
+            for other in ("stable", "1.0.0"):
+                try:
+                    check_toolchain_names(path, text[:match.start(1)] + other + text[match.end(1):])
+                except ValueError as error:
+                    require(f"toolchain {other} differs from" in str(error), f"{path}: unexpected error: {error}")
+                else:
+                    raise ValueError(f"{path}: contract accepted Rust toolchain {other}")
     print("CI cache contract fixtures passed")
 
 
@@ -660,6 +717,7 @@ def main():
     args = parser.parse_args()
     try:
         workflow = yaml.load(args.workflow.read_text(encoding="utf-8"), Loader=WorkflowLoader)
+        check_toolchain_files()
         if args.self_test:
             self_test(workflow)
         else:

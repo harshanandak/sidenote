@@ -107,7 +107,7 @@ class CargoArgs {
     if (-not $channelSetup) { throw 'Expected the release gate channel setup.' }
     $calls = [regex]::Matches($gate, "(?m)^Gate 'clippy(?:-asr)?' \{ (& tools/local_build.ps1 .+) \}\r?$")
     if ($calls.Count -ne 2) { throw 'Expected both Clippy gate calls.' }
-    $prefix = @('+stable-x86_64-pc-windows-gnu', 'clippy', '--locked', '--all-targets')
+    $prefix = @('+1.101.0-x86_64-pc-windows-gnu', 'clippy', '--locked', '--all-targets')
     $suffix = @('--', '-D', 'warnings')
     $cases = @(foreach ($channel in 'stable', 'dev') {
         $clippy = @('-j', '1')

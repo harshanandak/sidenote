@@ -56,7 +56,7 @@ def main():
 
     cargo_env = None
     if sys.platform == "linux" and not args.fast and not args.list:
-        cargo_env = dict(os.environ, RUSTUP_TOOLCHAIN="stable",
+        cargo_env = dict(os.environ, RUSTUP_TOOLCHAIN="1.101.0",
                          CARGO_BUILD_TARGET="x86_64-unknown-linux-gnu")
 
     for command in commands:

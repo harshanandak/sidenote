@@ -188,7 +188,7 @@ jobs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
       cpu-runtime-artifact-id: ${{ steps.upload-cpu-runtime.outputs.artifact-id }}
     env:
-      RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-gnu
+      RUSTUP_TOOLCHAIN: 1.101.0-x86_64-pc-windows-gnu
       RELEASE_TAG: ${{ needs.latest-select.outputs.tag || inputs.tag }}
       RELEASE_CHANNEL: ${{ inputs.channel }}
       RELEASE_SHA: ${{ needs.latest-select.outputs.sha || github.sha }}
@@ -222,7 +222,7 @@ jobs:
       - &rust
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
         with:
-          toolchain: stable-x86_64-pc-windows-gnu
+          toolchain: 1.101.0-x86_64-pc-windows-gnu
       - &msys2
         uses: msys2/setup-msys2@40677d36a502eb2cf0fb808cc9dec31bf6152638 # v2.28.0
         id: msys2
@@ -254,7 +254,7 @@ jobs:
       - &asr-msvc-toolchain
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
         with:
-          toolchain: stable
+          toolchain: 1.101.0
           targets: x86_64-pc-windows-msvc
       - &asr-vulkan-sdk
         name: Install the Vulkan SDK
@@ -275,7 +275,7 @@ jobs:
         name: Build and bundle sidenote-asr.exe beside sidenote.exe
         shell: pwsh
         env:
-          RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-msvc
+          RUSTUP_TOOLCHAIN: 1.101.0-x86_64-pc-windows-msvc
         run: |
           Push-Location crates/sidenote-asr
           try {
@@ -338,7 +338,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 60
     env:
-      RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-gnu
+      RUSTUP_TOOLCHAIN: 1.101.0-x86_64-pc-windows-gnu
       RELEASE_TAG: ${{ inputs.tag }}
       RELEASE_CHANNEL: ${{ inputs.channel }}
     steps:
@@ -396,7 +396,7 @@ jobs:
     outputs:
       artifact-id: ${{ steps.prove.outputs.artifact-id }}
     env:
-      RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-gnu
+      RUSTUP_TOOLCHAIN: 1.101.0-x86_64-pc-windows-gnu
       RELEASE_SHA: ${{ needs.latest-select.outputs.sha || github.sha }}
       RELEASE_TAG: ${{ inputs.prove_published && inputs.tag || needs.package.outputs.tag }}
       ARTIFACT_ID: ${{ needs.package.outputs.artifact-id }}

@@ -139,7 +139,7 @@ function main() {
 
   const script = `set -euo pipefail
 trap 'rm -f -- ${quote(`${job}.bundle`)} ${quote(`${job}.sh`)} ${quote(`${job}.test.log`)}' EXIT
-export PATH=${quote(`${home}/.cargo/bin`)}:$PATH RUSTUP_TOOLCHAIN=stable CARGO_BUILD_TARGET=x86_64-unknown-linux-gnu CARGO_BUILD_JOBS=2
+export PATH=${quote(`${home}/.cargo/bin`)}:$PATH RUSTUP_TOOLCHAIN=1.101.0 CARGO_BUILD_TARGET=x86_64-unknown-linux-gnu CARGO_BUILD_JOBS=2
 exec 9>${quote(lock)}
 flock -n 9 || { echo 'waiting for another build to release the box lock'; flock 9; }
 ${bundle ? `git -C ${quote(repo)} fetch -q ${quote(`${job}.bundle`)} ${ref}` : ''}

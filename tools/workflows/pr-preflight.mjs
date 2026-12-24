@@ -51,7 +51,7 @@ if (values['skip-remote']) {
 }
 
 const cargoEnv = process.platform === 'linux'
-  ? { ...process.env, RUSTUP_TOOLCHAIN: 'stable', CARGO_BUILD_TARGET: 'x86_64-unknown-linux-gnu' }
+  ? { ...process.env, RUSTUP_TOOLCHAIN: '1.101.0', CARGO_BUILD_TARGET: 'x86_64-unknown-linux-gnu' }
   : undefined;
 
 step('cargo', ['fmt', '--all', '--', '--check'], cargoEnv ? { env: cargoEnv } : undefined);

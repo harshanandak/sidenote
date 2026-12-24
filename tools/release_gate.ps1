@@ -202,14 +202,14 @@ Gate 'pipeline-tests' { python tools/pipeline-tests.py }
 Gate 'linux-boundaries' { python tools/prove_linux_boundaries.py . --self-test }
 Gate 'pipeline-install-dryrun' { python tools/pipeline-install-dryrun.py }
 Gate 'build-arguments' { powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/local-build-tests.ps1 }
-Gate 'fmt' { & tools/local_build.ps1 +stable-x86_64-pc-windows-gnu fmt --check }
-Gate 'clippy' { & tools/local_build.ps1 +stable-x86_64-pc-windows-gnu clippy --locked --all-targets -j 1 @channelArgs '--' -D warnings }
-Gate 'clippy-asr' { & tools/local_build.ps1 +stable-x86_64-pc-windows-gnu clippy --locked --all-targets --features $asrFeatures -j 1 '--' -D warnings }
-Gate 'test' { & tools/local_build.ps1 +stable-x86_64-pc-windows-gnu test --locked --no-fail-fast -j 1 --quiet @channelArgs }
-Gate 'test-asr' { & tools/local_build.ps1 +stable-x86_64-pc-windows-gnu test --locked --no-fail-fast -j 1 --quiet --features $asrFeatures }
-Gate 'public-cpu-audio' { & tools/local_build.ps1 +stable-x86_64-pc-windows-gnu test --locked -p sidenote --features $asrFeatures --test public_cpu_audio '--' --ignored --nocapture }
+Gate 'fmt' { & tools/local_build.ps1 +1.101.0-x86_64-pc-windows-gnu fmt --check }
+Gate 'clippy' { & tools/local_build.ps1 +1.101.0-x86_64-pc-windows-gnu clippy --locked --all-targets -j 1 @channelArgs '--' -D warnings }
+Gate 'clippy-asr' { & tools/local_build.ps1 +1.101.0-x86_64-pc-windows-gnu clippy --locked --all-targets --features $asrFeatures -j 1 '--' -D warnings }
+Gate 'test' { & tools/local_build.ps1 +1.101.0-x86_64-pc-windows-gnu test --locked --no-fail-fast -j 1 --quiet @channelArgs }
+Gate 'test-asr' { & tools/local_build.ps1 +1.101.0-x86_64-pc-windows-gnu test --locked --no-fail-fast -j 1 --quiet --features $asrFeatures }
+Gate 'public-cpu-audio' { & tools/local_build.ps1 +1.101.0-x86_64-pc-windows-gnu test --locked -p sidenote --features $asrFeatures --test public_cpu_audio '--' --ignored --nocapture }
 (Get-Item (Join-Path $root 'src\main.rs')).LastWriteTime = Get-Date
-Gate 'build-locked' { & tools/local_build.ps1 +stable-x86_64-pc-windows-gnu build --locked -j 1 @channelArgs }
+Gate 'build-locked' { & tools/local_build.ps1 +1.101.0-x86_64-pc-windows-gnu build --locked -j 1 @channelArgs }
 Gate 'mcp-smoke' {
     $exe = Join-Path $env:CARGO_TARGET_DIR 'x86_64-pc-windows-gnu\debug\sidenote.exe'
     if (-not (Test-Path $exe)) { $exe = Join-Path $env:CARGO_TARGET_DIR 'debug\sidenote.exe' }
@@ -218,7 +218,7 @@ Gate 'mcp-smoke' {
     python tools/mcp-smoke.py @smokeArgs
 }
 if ($Channel -eq 'stable') {
-    Gate 'stable-boundary' { & tools/local_build.ps1 +stable-x86_64-pc-windows-gnu test --locked --test channel_boundary }
+    Gate 'stable-boundary' { & tools/local_build.ps1 +1.101.0-x86_64-pc-windows-gnu test --locked --test channel_boundary }
 }
 Gate 'settings-render' { python tools/render_settings_build.py --channel $env:SIDENOTE_RELEASE_CHANNEL --output $settingsRender }
 Gate 'settings-reachability' { python tools/settings-reachability.py $settingsRender --channel $env:SIDENOTE_RELEASE_CHANNEL }

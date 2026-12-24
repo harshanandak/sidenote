@@ -54,7 +54,7 @@ Windows may show a "Windows protected your PC" prompt because the build is unsig
 git clone https://github.com/harshanandak/sidenote.git
 cd sidenote
 ./build.ps1    # Windows, PowerShell, with a MinGW GNU toolchain on PATH
-RUSTUP_TOOLCHAIN=stable cargo build --no-default-features --features desktop --target x86_64-unknown-linux-gnu --bin sidenote    # Linux
+RUSTUP_TOOLCHAIN=1.101.0 cargo build --no-default-features --features desktop --target x86_64-unknown-linux-gnu --bin sidenote    # Linux
 ```
 
 Prerequisites, how to run it against empty test folders, and the checks to run before
