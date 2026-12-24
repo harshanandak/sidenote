@@ -660,7 +660,7 @@ fn assert_company_page(rt: &Runtime<State>, context: &str) {
 
 #[test]
 fn ask_placeholder_and_label_follow_every_page_and_real_scope() {
-    crate::test_paths::isolate();
+    let _scoped = crate::test_paths::scoped();
     let id = "1800000000000-4";
     let meeting = sidenote::core::meetings_dir().join(id);
     std::fs::create_dir_all(&meeting).unwrap();
