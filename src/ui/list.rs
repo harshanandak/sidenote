@@ -4313,23 +4313,23 @@ mod tests {
         }
     }
 
-    /// The drawn height and corner radius of one note row.
+    /// The drawn height and corner radius of one note row. The list's own box around the row and
+    /// its day has the same key, so this takes the innermost one.
     fn note_row_shape(rt: &rune::Runtime<State>, id: &str) -> (f32, f32) {
         let elements = rt.elements();
-        let find = |key: String| {
-            elements
-                .iter()
-                .find(|e| e.key.as_deref() == Some(key.as_str()))
-                .unwrap_or_else(|| panic!("missing {key}"))
-        };
-        let outer = find(format!("meeting-row-{id}"));
-        let prefix = format!("{}/", outer.path);
+        let key = format!("meeting-row-{id}");
+        let holder = elements
+            .iter()
+            .filter(|e| e.key.as_deref() == Some(key.as_str()))
+            .max_by_key(|e| e.path.len())
+            .unwrap_or_else(|| panic!("missing {key}"));
+        let prefix = format!("{}/", holder.path);
         let line = elements
             .iter()
             .filter(|e| e.path.starts_with(&prefix))
             .min_by_key(|e| e.path.len())
             .unwrap();
-        (outer.rect[3], line.radius)
+        (line.rect[3], line.radius)
     }
 
     #[test]
