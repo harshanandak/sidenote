@@ -1158,3 +1158,38 @@ restart_test!(a_part_left_open_by_a_killed_app_closes_and_makes_notes, {
     assert_eq!(state.hex.error, None);
     assert_eq!(state.live.as_ref().unwrap().phase, Phase::Making);
 });
+
+restart_test!(
+    hex_record_start_saves_current_process_id_on_pending_session,
+    {
+        let (_api, mut state) = restart_fixture();
+        crate::ui::updates::settings_fixture(&mut state);
+        state.listener_probed(
+            Some(sidenote::updates::ListenerStatus {
+                ready: true,
+                ..Default::default()
+            }),
+            None,
+        );
+        native_idle(&mut state);
+        let (_recording, meeting_id) = state.test_pending_start();
+        assert_eq!(saved(&meeting_id).pending_start_pid, None);
+
+        state.hex_record_start();
+
+        let expected = Some(std::process::id());
+        assert_eq!(
+            state
+                .live
+                .as_ref()
+                .unwrap()
+                .session
+                .as_ref()
+                .unwrap()
+                .pending_start_pid,
+            expected
+        );
+        assert_eq!(saved(&meeting_id).pending_start_pid, expected);
+        Fixture::finish(&mut state);
+    }
+);

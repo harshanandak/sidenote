@@ -2401,6 +2401,16 @@ impl State {
             self.hex.connection.finish_action();
             return;
         }
+        if let Some(live) = self.live.as_mut()
+            && let Some(meeting) = live.session.as_mut()
+            && let Some(pending_ms) = meeting.pending_start_ms
+        {
+            let _ = meeting.record_pending_start_pid(
+                &sidenote::core::state_dir(),
+                pending_ms,
+                std::process::id(),
+            );
+        }
         self.hex.retry_start = None;
         self.hex.start_failure = None;
         self.hex.start_observation = Some(StartObservation {
