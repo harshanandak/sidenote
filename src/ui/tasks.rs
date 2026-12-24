@@ -2418,9 +2418,8 @@ fn duplicate_title_details(s: &State, view: &TaskView) -> HashMap<RowId, String>
                 ]
             })
             .collect();
-        let varies: [bool; 4] = std::array::from_fn(|column| {
-            facts.iter().any(|fact| fact[column] != facts[0][column])
-        });
+        let varies: [bool; 4] =
+            std::array::from_fn(|column| facts.iter().any(|fact| fact[column] != facts[0][column]));
         let mut seen: HashMap<String, usize> = HashMap::new();
         for (task, own) in tasks.iter().zip(&facts) {
             let mut parts: Vec<&str> = Vec::new();
