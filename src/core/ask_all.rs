@@ -724,6 +724,8 @@ pub fn spawn_with_options(
 }
 
 #[cfg(test)]
+mod evidence_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::{fs, time::Instant};
