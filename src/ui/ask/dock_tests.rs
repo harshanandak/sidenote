@@ -1637,7 +1637,7 @@ fn at_menu_lists_projects_people_teams_with_kinds_and_disambiguates_same_names()
     );
     assert_eq!(
         element(&rt, "ask-scope-token").label.as_deref(),
-        Some("Ask scope: Atlas")
+        Some("Ask scope: Atlas \u{b7} 222222")
     );
 
     click(&mut rt, "ask-options");

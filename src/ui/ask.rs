@@ -1708,6 +1708,16 @@ fn scoped_display_name(s: &State, scope: &AskScope) -> String {
     }
 }
 
+fn scoped_choice_name(s: &State, scope: &AskScope) -> String {
+    ask_scope_entries(s)
+        .into_iter()
+        .find(|entry| entry.scope == *scope)
+        .map_or_else(
+            || scoped_display_name(s, scope),
+            |entry| entry.display_name(),
+        )
+}
+
 fn at_menu_row(
     idx: usize,
     entry: &AtScopeEntry,
@@ -2022,7 +2032,7 @@ fn scope_choices(s: &State, p: Palette, menu: &mut AskMenu) {
             );
         }
         if let Some(scope) = scoped {
-            let name = scoped_display_name(s, scope);
+            let name = scoped_choice_name(s, scope);
             let kind = match scope {
                 AskScope::Project(_) => Some("Project"),
                 AskScope::Person(_) => Some("Person"),
@@ -2665,7 +2675,7 @@ const TOKEN_CHROME: f32 = Space::X8 + Space::X4 + Space::X20 + Space::X4;
 
 fn scope_token(s: &State, p: Palette, max_width: f32) -> Option<El> {
     let scope = if let Some(scoped) = s.active_scoped_ask() {
-        scoped_display_name(s, scoped)
+        scoped_choice_name(s, scoped)
     } else {
         scope_label(scope_token_all(s)?).to_owned()
     };
