@@ -474,8 +474,8 @@ fn empty_failed_start_relaunch_cleans_up_empty_and_keeps_saved_notes() {
 }
 
 #[test]
-fn empty_failed_start_retry_starts_new_recording() {
-    if isolated_api_test("start_resolution::empty_failed_start_retry_starts_new_recording") {
+fn empty_failed_start_retry_reuses_same_recording() {
+    if isolated_api_test("start_resolution::empty_failed_start_retry_reuses_same_recording") {
         return;
     }
     let (_api, mut state, _) = Fixture::start_idle();
@@ -486,7 +486,11 @@ fn empty_failed_start_retry_starts_new_recording() {
     crate::ui::hex::retry_failed_start(&mut state);
     sidenote::recorder::set_native_ready_for_tests(None);
 
-    assert!(meeting_parts::read(&root, &id).unwrap().is_none());
+    assert!(
+        meeting_parts::read(&root, &id)
+            .unwrap()
+            .is_some_and(|meeting| meeting.pending_start_ms.is_some())
+    );
     assert!(state.live_open);
     assert!(state.live.as_ref().is_some_and(|live| {
         live.phase == Phase::Starting
@@ -494,7 +498,7 @@ fn empty_failed_start_retry_starts_new_recording() {
             && live
                 .session
                 .as_ref()
-                .is_some_and(|meeting| meeting.id != id && meeting.pending_start_ms.is_some())
+                .is_some_and(|meeting| meeting.id == id && meeting.pending_start_ms.is_some())
     }));
 }
 

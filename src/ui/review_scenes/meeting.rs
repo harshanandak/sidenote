@@ -274,9 +274,8 @@ mod tests {
             .expect("meeting-people-toggle");
         assert_eq!(people_toggle.label.as_deref(), Some("People"));
         assert_eq!(people_toggle.expanded, Some(false));
-        rt.update(|s, _| {
-            s.meetings[0].summary.people.clear();
-        });
+        let mut people = Vec::new();
+        rt.update(|s, _| people = std::mem::take(&mut s.meetings[0].summary.people));
         rt.settle_all();
         rt.frame(0.0);
         assert!(rt.find("meeting-tasks-column").is_none());
@@ -304,6 +303,15 @@ mod tests {
                     waits_on: None,
                 });
         });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("sec-open-questions"))
+        );
+        assert!(rt.find("meeting-tasks-column").is_none());
+        rt.update(|s, _| s.meetings[0].summary.people = people);
         rt.settle_all();
         rt.frame(0.0);
         assert!(rt.find("meeting-tasks-column").is_some());

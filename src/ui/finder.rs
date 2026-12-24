@@ -67,7 +67,7 @@ fn entries(s: &State, query: &str) -> Vec<Entry> {
     if hex::start_blocked(s).is_none() {
         actions.push(Entry {
             section: "Actions",
-            title: "New meeting".into(),
+            title: "New note".into(),
             detail: "Start recording".into(),
             hit: None,
             target: Target::NewMeeting,
@@ -86,7 +86,12 @@ fn entries(s: &State, query: &str) -> Vec<Entry> {
             target: Target::Ask,
         });
     }
-    actions.retain(|e| !typed || contains(&e.title, &q) || contains(&e.detail, &q));
+    actions.retain(|e| {
+        !typed
+            || contains(&e.title, &q)
+            || contains(&e.detail, &q)
+            || (matches!(&e.target, Target::NewMeeting) && contains("meeting", &q))
+    });
 
     let page = |title: &str, detail: &str, target: Target| Entry {
         section: "Pages",
@@ -568,6 +573,29 @@ pub fn overlay(s: &State, k: &Kit, p: Palette, narrow: bool) -> Option<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_note_action_matches_note_meeting_and_record() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        crate::ui::hex::notes_stop_tests::set_listener_ready(&mut state, true);
+        struct NativeReady;
+        impl Drop for NativeReady {
+            fn drop(&mut self) {
+                sidenote::recorder::set_native_ready_for_tests(None);
+            }
+        }
+        sidenote::recorder::set_native_ready_for_tests(Some(true));
+        let _native_ready = NativeReady;
+        for query in ["note", "meeting", "record"] {
+            let matches: Vec<_> = entries(&state, query)
+                .into_iter()
+                .filter(|entry| matches!(&entry.target, Target::NewMeeting))
+                .collect();
+            assert_eq!(matches.len(), 1, "{query}");
+            assert_eq!(matches[0].title, "New note");
+        }
+    }
 
     #[test]
     fn legacy_company_is_available_in_picker_and_finder_before_migration() {
