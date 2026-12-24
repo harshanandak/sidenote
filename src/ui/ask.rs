@@ -29,6 +29,8 @@ use std::{cell::Cell, rc::Rc, sync::LazyLock};
 #[cfg(test)]
 mod dock_tests;
 #[cfg(test)]
+mod isolated_process_tests;
+#[cfg(test)]
 mod scroll_tests;
 
 static STAMP: LazyLock<Regex> =
