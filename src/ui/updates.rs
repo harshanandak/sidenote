@@ -2039,6 +2039,7 @@ pub(super) mod install_tests {
 
     #[test]
     fn persisted_summary_states_yield_to_the_worker_lifetime() {
+        let _scoped = crate::test_paths::scoped();
         let mut rt = ready_card();
         let dir = rt.state.store.root.join("local/notes-jobs");
         std::fs::create_dir_all(&dir).unwrap();
@@ -2068,6 +2069,7 @@ pub(super) mod install_tests {
 
     #[test]
     fn failed_start_and_retained_meeting_page_allow_install_when_safe() {
+        let _scoped = crate::test_paths::scoped();
         let mut rt = ready_card();
         rt.state.live = Some(Live::scene(LivePhase::Starting, None));
         assert_install(

@@ -21,6 +21,7 @@ enum Mode {
     Normal,
     CutPut,
     Partial,
+    FailedRanges,
     Replay,
     Lost(u64),
     Idle,
@@ -379,6 +380,9 @@ impl Server {
         }
         let (piece, metadata) = self.sessions[session].as_ref().unwrap();
         let mut readings = ranges(session, piece, metadata);
+        if matches!(mode, Mode::FailedRanges) {
+            readings.remove(1);
+        }
         if self.uploads.iter().filter(|(_, id)| id == piece).count() > 1 {
             readings[0]["text"] = "later reading".into();
         }
@@ -394,6 +398,13 @@ impl Server {
                     "failed",
                     &readings[2..],
                     json!([{"piece":piece,"code":"ASR_UNAVAILABLE","retryable":false}]),
+                ),
+                Mode::FailedRanges => (
+                    "done",
+                    readings.as_slice(),
+                    json!([{"piece":piece,"code":"LID_UNCERTAIN","retryable":false,
+                        "track":metadata.track.as_str(),"start_sample":metadata.start_sample+16000,
+                        "end_sample":metadata.start_sample+32000}]),
                 ),
                 _ => {
                     readings.push(readings[0].clone());
@@ -439,7 +450,9 @@ impl Server {
             }
             Mode::Malformed => "id: broken\n\n:".to_owned() + &" ".repeat(4200),
             Mode::Lost(2) => frame(2, "host.status", &json!({})),
-            Mode::Lost(_) | Mode::Empty | Mode::Failed | Mode::Stall => return false,
+            Mode::Lost(_) | Mode::Empty | Mode::Failed | Mode::FailedRanges | Mode::Stall => {
+                return false;
+            }
             _ => unreachable!(),
         };
         let terminal = matches!(mode, Mode::Normal) || matches!(mode, Mode::Replay) && cursor == 1;
@@ -530,6 +543,45 @@ fn speech_host_stages_missing_range_after_replacement_fails() {
     fixture.run(Mode::Normal).unwrap();
     assert_eq!(fixture.server.uploads.len(), 2);
     assert_eq!(fixture.server.retired, 2);
+}
+
+#[test]
+fn speech_host_done_with_failed_ranges_stages_the_uncovered_span() {
+    let mut fixture = Fixture::finished();
+    fixture.run(Mode::FailedRanges).unwrap();
+    let revision = fixture.revision();
+    assert_eq!(
+        revision.provenance["missing_ranges"],
+        json!([{"track":"microphone","start_sample":16000,"end_sample":32000,"origin_sample":16000}])
+    );
+    assert_eq!(
+        revision
+            .evidence
+            .values()
+            .map(|v| v["text"].as_str().unwrap())
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from(["first", "third"])
+    );
+}
+
+#[test]
+fn speech_host_done_with_failed_ranges_fills_the_gap_here() {
+    let mut fixture = Fixture::finished();
+    let mut calls = Vec::new();
+    fixture
+        .run_with(Mode::FailedRanges, |piece, span| {
+            calls.push(span);
+            Ok(vec![local_reading(piece, span)])
+        })
+        .unwrap();
+    assert_eq!(calls, [(16000, 32000)]);
+    let revision = fixture.revision();
+    assert!(revision.provenance["missing_ranges"].is_null());
+    assert_eq!(revision.evidence.len(), 3);
+    let local = &revision.transcript.segments[1];
+    assert_eq!(local.text_original, "local");
+    assert_eq!(local.provider, "local");
+    assert_eq!((local.start, local.end), (2.0, 3.0));
 }
 
 #[test]
