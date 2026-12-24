@@ -1044,7 +1044,7 @@ pub(super) fn confirm_button(
         .px(Space::X10)
         .gap(Space::X6)
         .center()
-        .radius(crate::ui::kit::tokens::corner(Radius::BUTTON))
+        .radius(Radius::BUTTON)
         .child(icons::styled(label, roles::META.medium().style(), p.ink).max_lines(1))
         .child(keycap(cap, p))
         .role("button")

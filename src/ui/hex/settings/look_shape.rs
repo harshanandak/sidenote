@@ -709,6 +709,8 @@ mod tests {
             |look: &mut appearance::LookShape| look.text_size_tenths = MAX_TEXT_SIZE_TENTHS,
             |look: &mut appearance::LookShape| look.line_height_tenths = MAX_LINE_HEIGHT_TENTHS,
             |look: &mut appearance::LookShape| look.icon_lines = IconLines::Bold,
+            |look: &mut appearance::LookShape| look.corners = MAX_CORNERS,
+            |look: &mut appearance::LookShape| look.row_height = RowHeight::Roomy,
         ] {
             let mut look = start;
             change(&mut look);
@@ -865,6 +867,7 @@ mod tests {
     fn preview_card_and_list_row_follow_corners_and_row_height() {
         use crate::ui::kit::{
             avatar::avatar,
+            button::{ButtonVariant, button},
             nav_item::{NavItemState, ROW_H as NAV_ROW_H, nav_item},
             switch::switch,
             tokens::{Radius, Size, set_shape_prefs},
@@ -879,6 +882,7 @@ mod tests {
                 .child(preview_card(st, p))
                 .child(avatar("AL", p).key("probe-avatar"))
                 .child(switch(true, p).key("probe-switch"))
+                .child(button("Save", ButtonVariant::Neutral, p).key("probe-button"))
                 .child(nav_item("Home", None, None, NavItemState::Rest, false, p).key("probe-nav"))
         }
 
@@ -907,6 +911,7 @@ mod tests {
                 assert_eq!(find("look-sample-list-row").rect[3], row_h, "dark={dark}");
                 assert_eq!(find("probe-avatar").radius, Radius::PILL, "dark={dark}");
                 assert_eq!(find("probe-switch").radius, Radius::SWITCH, "dark={dark}");
+                assert_eq!(find("probe-button").radius, Radius::BUTTON, "dark={dark}");
                 assert_eq!(find("probe-nav").rect[3], NAV_ROW_H, "dark={dark}");
             }
         }

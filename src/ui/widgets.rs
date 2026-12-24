@@ -85,7 +85,7 @@ pub(super) fn group_button(key: &'static str, label: String, grouped: bool, p: P
                 .px(Space::X10)
                 .gap(Space::X6)
                 .items_center()
-                .radius(crate::ui::kit::tokens::corner(Radius::BUTTON))
+                .radius(Radius::BUTTON)
                 .child(icons::draw(
                     &icons::CHEVRONS_UP_DOWN,
                     icons::INLINE,
