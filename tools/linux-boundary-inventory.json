@@ -229,7 +229,7 @@
 
   "src/core/meeting_router/inputs.rs": "6f1194e5c7826481304cd3934f5ceb6d576c7949242d421154198f3fe8ad35bd",
 
-  "src/core/meeting_router/jobs.rs": "7bf15b3414ae6b435526a936c510cf08bfc0651fef9971425512d25797cbb259",
+  "src/core/meeting_router/jobs.rs": "85e8002112adb00f69531704c757b9bcb88f81c79cdcf82e55f5bd6878c5b561",
 
   "src/core/meeting_router/jobs/handoff.rs": "72363e9e8d36f378a511d61bef70771c893c8ac2a19e07d104ee0af551924eec",
 
@@ -305,7 +305,7 @@
 
   "src/core/notes/partial.rs": "6b9a7a2e36a0f581dd34f422aa76d53cc1898299b8f3637a43b8d130e057f38f",
 
-  "src/core/notes/queue.rs": "e4621a2adf51216ed2afe9734f0e1a0cbd7ca90a2564e3edcdcdc1535466dd19",
+  "src/core/notes/queue.rs": "2666d1ba0da8ea38d255b08520de11036108097fa355a7616f8d45745995dc57",
 
   "src/core/notes/source.rs": "9d8254ca385ca626605954802ef193781b6d0c2f31193b997d828ae99a8c3a84",
 
@@ -375,7 +375,7 @@
 
   "src/core/recognition/sources.rs": "62c6592b6d7b2ad3212f7b624acf9a1520d7e36225c3cb9a119d40d275d2d5c9",
 
-  "src/core/recording_guard.rs": "607b74858ce8f38c8845c47b7bb03ec0db4edb3d01486596fb80b2c30770e235",
+  "src/core/recording_guard.rs": "8a0b8d1d9cffdc6a0a1343d3b67af4f4551e880b06960266afdffd9469e2d69e",
 
   "src/core/recording_source.rs": "ea2ffff73a7a2c0b703940fe09307bde30d9d5adcbcb5ca0419b01d16ae58a2c",
 
