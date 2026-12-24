@@ -571,6 +571,8 @@ fn thread_tail(s: &State, k: &Kit, id: &str, p: Palette, citations: u64) -> Vec<
                     )),
             );
         } else {
+            let key = s.msg_key(s.saved.messages.len());
+            let origin = key.clone();
             out.push(
                 Markdown::new(link_citations(&run.text, &s.meetings))
                     .style(
@@ -580,7 +582,13 @@ fn thread_tail(s: &State, k: &Kit, id: &str, p: Palette, citations: u64) -> Vec<
                             .link(p.ink)
                             .body_font(roles::READ.style()),
                     )
+                    .on_link_tx(move |s: &mut State, url, tx| {
+                        if let Some(target) = url.strip_prefix("cite:") {
+                            s.open_citation(target, origin.clone(), tx);
+                        }
+                    })
                     .build(k)
+                    .key(key)
                     .px(8.0)
                     .pt(4.0)
                     .pb(14.0)
@@ -3321,6 +3329,10 @@ fn overlay_at(
         ))
         .on_edit(|s: &mut State| &mut s.question)
         .on_change(|s: &mut State, tx| {
+            if at_menu_open(s) {
+                s.ask_scroll.at_index.set(0);
+                tx.scroll_into_view_in("ask-at-scroll-area", "ask-at-0");
+            }
             if slash_menu_open(s) {
                 s.ask_scroll.slash_index.set(0);
                 tx.scroll_into_view_in("ask-slash-scroll-area", "ask-slash-0");
@@ -3352,6 +3364,9 @@ fn overlay_at(
                     if action == InputMenuAction::Pick {
                         let selected = s.ask_scroll.at_index.get().min(matches.len() - 1);
                         pick_at_scope(s, matches[selected].scope.clone(), tx);
+                    } else if matches!(e.key, Key::Up | Key::Down) {
+                        let selected = s.ask_scroll.at_index.get();
+                        tx.scroll_into_view_in("ask-at-scroll-area", format!("ask-at-{selected}"));
                     }
                     return true;
                 }

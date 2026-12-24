@@ -1667,6 +1667,115 @@ fn at_menu_lists_projects_people_teams_with_kinds_and_disambiguates_same_names()
 }
 
 #[test]
+fn at_selection_scrolls_with_arrows_and_filter() {
+    let mut rt = home((900.0, 240.0));
+    rt.update(|s, _| {
+        seed_scope_catalog(s);
+        let teams = &mut std::sync::Arc::make_mut(&mut s.graph).teams;
+        let team = teams["team-ops-1"].clone();
+        for i in 2..10 {
+            teams.insert(format!("team-ops-{i}"), team.clone());
+        }
+    });
+    settle(&mut rt);
+    focus_question(&mut rt);
+    press(&mut rt, Key::Text("@".into()));
+    let last = super::at_matches(&rt.state).len() - 1;
+    let visible = |rt: &Runtime<State>, key: &str| {
+        let area = element(rt, "ask-at-scroll-area").rect;
+        let row = element(rt, key);
+        assert!(row.item_selected);
+        assert!(row.rect[1] >= area[1] - 0.5);
+        assert!(row.rect[1] + row.rect[3] <= area[1] + area[3] + 0.5);
+    };
+    let initial = element(&rt, "ask-at-0").rect[1];
+    for _ in 0..last {
+        press(&mut rt, Key::Down);
+    }
+    visible(&rt, &format!("ask-at-{last}"));
+    assert!(element(&rt, "ask-at-0").rect[1] < initial - 1.0);
+    for _ in 0..last {
+        press(&mut rt, Key::Up);
+    }
+    visible(&rt, "ask-at-0");
+    for _ in 0..last {
+        press(&mut rt, Key::Down);
+    }
+    press(&mut rt, Key::Text("a".into()));
+    visible(&rt, "ask-at-0");
+}
+
+#[test]
+fn citation_in_a_running_scoped_answer_opens_its_meeting() {
+    if isolated_process::run(
+        "SIDENOTE_ASK_SCOPED_CITATION_TEST",
+        "ui::ask::dock_tests::citation_in_a_running_scoped_answer_opens_its_meeting",
+        |_| {},
+    ) {
+        return;
+    }
+    use meetings_domain::chat::{ChatRole, MessageStatus};
+    use sidenote::core::ask_scope::AskScope;
+    use sidenote::core::chat_store::{AppendOptions, ChatScope, ChatStore, MessageProvenance};
+
+    const CITED: &str = "1800000000013-1";
+    write_at_scope_meeting(CITED);
+    let mut rt = home((1280.0, 900.0));
+    let project = "proj-atlas-111111";
+    let scope = AskScope::Project(project.into());
+    let store = ChatStore::new_deferred_index(rt.state.store.root.clone());
+    let thread_id = store
+        .create_thread(ChatScope::Project(project.into()), None, false)
+        .unwrap()
+        .id;
+    store
+        .append_message(
+            &thread_id,
+            ChatRole::User,
+            "What was agreed?".into(),
+            MessageStatus::Complete,
+            MessageProvenance::default(),
+            Vec::new(),
+            AppendOptions::default(),
+        )
+        .unwrap();
+    let (_running, rx) = std::sync::mpsc::channel();
+    rt.update(|s, _| {
+        seed_scope_catalog(s);
+        s.ask_settings
+            .scoped_threads
+            .insert(format!("scope-{}", scope.hash()), thread_id.clone());
+        s.set_ask_target(scope);
+        s.chats.running = Some(crate::ui::chats::ChatRun {
+            thread_id,
+            generation: 7,
+            reply_msg_id: "running-reply".into(),
+            visibility: *sidenote::core::meeting_delete::read_visibility(),
+            cancel: sidenote::core::ask::Cancel::new(),
+            rx,
+            text: format!("The budget was agreed [[{CITED}]]"),
+            runner: "Codex".into(),
+            requested_model: None,
+            endpoint_local: None,
+            reported_model: None,
+            effort: None,
+            handoff_from_msg_id: None,
+            context_meeting_ids: Vec::new(),
+            context_capped: false,
+            started: std::time::Instant::now(),
+        });
+    });
+    settle(&mut rt);
+    let answer = rt.state.msg_key(1);
+    assert!(rt.find(&answer).is_some());
+
+    click(&mut rt, &format!("cite:{CITED}"));
+    assert_eq!(rt.state.selected.as_deref(), Some(CITED));
+    assert_eq!(rt.state.back.as_deref(), Some(answer.as_str()));
+    isolated_process::acknowledge_pass();
+}
+
+#[test]
 fn scoped_ask_errors_fail_closed_and_keep_typed_question() {
     use sidenote::core::ask_scope::{AskScope, ScopeError};
 
