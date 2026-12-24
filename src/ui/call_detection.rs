@@ -363,7 +363,8 @@ impl State {
         }
     }
 
-    /// Records the offered call through New meeting, with all of its checks.
+    /// Records the offered call like New meeting, with all of its checks, but
+    /// leaves the open page alone. A New meeting that is waiting to start goes first.
     pub(super) fn accept_call_offer(&mut self, id: OfferId) {
         self.tell_scanner_of_recorder();
         self.call_detection.prompt = self.next_call_prompt();
@@ -383,10 +384,11 @@ impl State {
             || self.pending_recording_start()
             || self.hex_start_unresolved(None)
             || self.hex_stop_pending()
+            || self.hex.new_meeting_after_generate
             || self.hex_recording();
         if !blocked {
             self.call_detection.started_one = true;
-            self.new_meeting();
+            self.start_meeting(false);
         }
         let sequence = self.hex_start_sequence().filter(|_| !blocked);
         let calls = &mut self.call_detection;

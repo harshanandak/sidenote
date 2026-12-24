@@ -2012,6 +2012,94 @@ fn a_status_read_after_an_accepted_offer_never_opens_the_hex_page() {
     finish_call_start(&mut state);
 }
 
+/// Opens a page other than Home with an unfinished question, or with an
+/// annotation note being written.
+fn work_elsewhere(state: &mut State, annotation: bool) {
+    if annotation {
+        let mut other = State::new();
+        crate::ui::annotations::scene(&mut other, "annotation-drafting");
+        std::mem::swap(&mut state.annotations, &mut other.annotations);
+        assert!(state.annotations.open && state.annotations.working());
+    } else {
+        state.selected = Some("synthetic".into());
+    }
+    state.question = crate::ui::TextEdit::new("A synthetic question");
+    state.drawer_open.set(true);
+}
+
+fn assert_work_kept(state: &State, annotation: bool) {
+    assert_eq!(state.annotations.open, annotation);
+    assert_eq!(state.annotations.working(), annotation);
+    assert_eq!(state.selected.is_some(), !annotation);
+    assert_eq!(state.question.text, "A synthetic question");
+    assert!(state.drawer_open.get());
+    assert!(!state.live_open);
+}
+
+#[test]
+fn an_accepted_offer_records_without_changing_the_page() {
+    let _scoped = crate::test_paths::scoped();
+    for annotation in [false, true] {
+        let (mut state, _client) = setup([], false);
+        let rig = CallRig::new(&mut state);
+        let id = rig.offer(&mut state);
+        let stub = start_recording_stub();
+        state.hex.native_recorder = Some(stub.clone());
+        work_elsewhere(&mut state, annotation);
+        accept_call(&mut state, id);
+        assert_eq!(offer_state(&state), Some(PromptState::Pending));
+        assert_work_kept(&state, annotation);
+        finish_call_start(&mut state);
+        assert_work_kept(&state, annotation);
+        assert_eq!(state.call_detection.recording, Some(native_id()));
+        assert_eq!(stub.starts.lock().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn new_meeting_shows_the_live_page_while_an_offers_start_waits() {
+    let _scoped = crate::test_paths::scoped();
+    let (mut state, _client) = setup([], false);
+    let rig = CallRig::new(&mut state);
+    let id = rig.offer(&mut state);
+    let stub = start_recording_stub();
+    state.hex.native_recorder = Some(stub.clone());
+    work_elsewhere(&mut state, false);
+    accept_call(&mut state, id);
+    assert!(!state.on_live());
+    state.new_meeting();
+    assert!(state.on_live());
+    assert!(!state.drawer_open.get());
+    finish_call_start(&mut state);
+    assert!(state.on_live());
+    assert_eq!(state.call_detection.recording, Some(native_id()));
+    assert_eq!(stub.starts.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_waiting_new_meeting_goes_before_an_offer_and_shows_the_live_page() {
+    let _scoped = crate::test_paths::scoped();
+    let (mut state, _client) = setup([], false);
+    let rig = CallRig::new(&mut state);
+    let id = rig.offer(&mut state);
+    let stub = start_recording_stub();
+    state.hex.native_recorder = Some(stub.clone());
+    work_elsewhere(&mut state, false);
+    state.hex.new_meeting_after_generate = true;
+    accept_call(&mut state, id);
+    assert_eq!(offer_state(&state), Some(PromptState::Failed));
+    assert!(state.hex.start_command.is_none());
+    assert_work_kept(&state, false);
+
+    sidenote::recorder::set_native_ready_for_tests(Some(true));
+    state.live_sync();
+    sidenote::recorder::set_native_ready_for_tests(None);
+    assert!(!state.hex.new_meeting_after_generate);
+    assert!(state.on_live());
+    finish_call_start(&mut state);
+    assert_eq!(stub.starts.lock().unwrap().len(), 1);
+}
+
 #[test]
 fn turning_offers_off_with_one_open_never_waits_for_a_stuck_scan() {
     let (mut state, _client) = setup([], false);
