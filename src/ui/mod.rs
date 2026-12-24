@@ -11,6 +11,7 @@ mod ask;
 mod ask_settings;
 #[cfg(test)]
 mod ask_switch_tests;
+mod call_detection;
 mod cards;
 mod chats;
 mod check;
@@ -577,6 +578,7 @@ pub struct State {
     /// The Hex page, shown in place of the home list.
     pub hex_open: bool,
     pub hex: hex::HexState,
+    call_detection: call_detection::CallDetection,
     recording_timing: recording_timing::Last,
     pub connection: mcp_connect::Connection,
     import: import::Import,
@@ -1107,6 +1109,7 @@ impl State {
             memory: memory::MemState::default(),
             hex_open: false,
             hex: hex::HexState::default(),
+            call_detection: call_detection::CallDetection::default(),
             recording_timing: recording_timing::Last::default(),
             connection: mcp_connect::Connection::default(),
             import: import::Import::default(),
@@ -3559,6 +3562,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed |= s.hex_connection_tick(tx);
+    changed |= s.call_detection_tick(tx);
     s.annotation_capture_tick(tx);
     changed |= s.discard_no_speech(tx);
     changed |= s.warn_silent_microphone(tx);

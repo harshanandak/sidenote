@@ -375,6 +375,13 @@ pub struct Config {
     /// Hex hides its floating recording pill once Sidenote records; the owner may turn it back on.
     #[serde(default)]
     pub hex_recording_indicator_hidden: bool,
+    /// Looks for calls and offers to record them. Never copied from Hex.
+    #[serde(default)]
+    pub offer_to_record_calls: bool,
+    /// Asks to stop a recording begun from such an offer once its call seems
+    /// over. Nothing to ask about while offers are off.
+    #[serde(default = "ask_to_stop_default")]
+    pub ask_to_stop_when_call_ends: bool,
     #[serde(default)]
     pub knowledge_base: KnowledgeBase,
     #[serde(default)]
@@ -395,6 +402,10 @@ fn meeting_icon_default() -> bool {
     true
 }
 
+fn ask_to_stop_default() -> bool {
+    true
+}
+
 fn default_ask_when_unsure() -> bool {
     true
 }
@@ -409,6 +420,8 @@ impl Default for Config {
             meeting_icon_in_captures: false,
             meeting_icon_enabled: meeting_icon_default(),
             hex_recording_indicator_hidden: false,
+            offer_to_record_calls: false,
+            ask_to_stop_when_call_ends: ask_to_stop_default(),
             knowledge_base: KnowledgeBase::default(),
             team_domains: Vec::new(),
             ask_when_unsure: default_ask_when_unsure(),
@@ -1145,6 +1158,25 @@ mod tests {
         );
         let legacy: Config = serde_json::from_str(r#"{"version":1,"features":{}}"#).unwrap();
         assert!(!legacy.hex_recording_indicator_hidden);
+    }
+
+    #[test]
+    fn call_preferences_default_for_old_files_and_round_trip() {
+        let old: Config = serde_json::from_str(r#"{"version":1,"features":{}}"#).unwrap();
+        assert!(!old.offer_to_record_calls);
+        assert!(old.ask_to_stop_when_call_ends);
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let mut config = Config::load_in(root).unwrap();
+        assert!(!config.offer_to_record_calls);
+        assert!(config.ask_to_stop_when_call_ends);
+        config.offer_to_record_calls = true;
+        config.ask_to_stop_when_call_ends = false;
+        config.save(root).unwrap();
+        let saved = Config::load_in(root).unwrap();
+        assert!(saved.offer_to_record_calls);
+        assert!(!saved.ask_to_stop_when_call_ends);
     }
 
     #[test]
