@@ -120,6 +120,14 @@ upstream = [
 ]
 
 [[files]]
+local = "crates/sidenote-recorder/src/detection/end.rs"
+upstream = [
+  "src/meeting/detection.rs@26e54a836bad1398b825bccd436b67eb573004b5",
+  "src/meeting/watcher.rs@26e54a836bad1398b825bccd436b67eb573004b5",
+  "src/meeting/watcher/call_end.rs@26e54a836bad1398b825bccd436b67eb573004b5",
+]
+
+[[files]]
 local = "crates/sidenote-recorder/src/chunk_level.rs"
 upstream = ["src/meeting/chunk_level.rs@220f9d4fbff3b10371851949fc669e64920e4824"]
 
