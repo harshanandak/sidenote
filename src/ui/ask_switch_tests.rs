@@ -139,13 +139,21 @@ fn ask_option_menu_keyboard_selects_and_escape_closes() {
     rt.frame(0.2);
     rt.key(Key::Down.into());
     rt.frame(0.2);
-    let focused = rt.elements().into_iter().find(|e| e.focused).unwrap();
+    let focused = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.focused && !e.exiting)
+        .unwrap();
     assert_eq!(focused.label.as_deref(), Some("All notes"));
     rt.key(Key::Enter.into());
     rt.frame(0.2);
     assert!(rt.find("ask-options-menu").is_none());
     assert!(rt.state.ask_settings.saved_all);
-    let focused = rt.elements().into_iter().find(|e| e.focused).unwrap();
+    let focused = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.focused && !e.exiting)
+        .unwrap();
     assert_eq!(focused.label.as_deref(), Some(mark_label.as_str()));
 
     rt.key(Key::Text(" ".into()).into());
@@ -154,7 +162,11 @@ fn ask_option_menu_keyboard_selects_and_escape_closes() {
     rt.key(Key::Escape.into());
     rt.frame(0.2);
     assert!(rt.find("ask-options-menu").is_none());
-    let focused = rt.elements().into_iter().find(|e| e.focused).unwrap();
+    let focused = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.focused && !e.exiting)
+        .unwrap();
     assert_eq!(focused.label.as_deref(), Some(mark_label.as_str()));
 }
 
@@ -2321,9 +2333,10 @@ fn ask_follows_the_open_meeting_and_only_shows_a_prompt_in_an_empty_editor() {
                 .elements()
                 .into_iter()
                 .find(|e| {
-                    e.key
-                        .as_deref()
-                        .is_some_and(|k| k.starts_with("ask-options-prompt-"))
+                    !e.exiting
+                        && e.key
+                            .as_deref()
+                            .is_some_and(|k| k.starts_with("ask-options-prompt-"))
                 })
                 .and_then(|e| e.label)
                 .expect("first prompt in menu");
@@ -4652,9 +4665,10 @@ fn ask_card_quick_chip_press_sends_and_keeps_focus() {
             .elements()
             .into_iter()
             .find(|e| {
-                e.key
-                    .as_deref()
-                    .is_some_and(|k| k.starts_with("ask-options-prompt-"))
+                !e.exiting
+                    && e.key
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with("ask-options-prompt-"))
             })
             .expect("first prompt in menu");
         let key = first.key.clone().unwrap();
@@ -4696,7 +4710,7 @@ fn ask_card_more_menu_lists_the_rest_scope_and_all_prompts() {
             let got = rt
                 .elements()
                 .into_iter()
-                .filter(|e| e.role.starts_with("menuitem"))
+                .filter(|e| !e.exiting && e.role.starts_with("menuitem"))
                 .filter_map(|e| e.label)
                 .collect::<Vec<_>>()
                 .join("|");
