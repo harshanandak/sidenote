@@ -877,6 +877,16 @@ jobs:
           $delay = ($sections | Select-Object -Skip 1) -join "`n"
           if ($static -match 'vulkan-1\.dll') { throw "sidenote-asr.exe imports vulkan-1.dll at load time instead of delay-loading it" }
           if ($delay -notmatch 'vulkan-1\.dll') { throw "sidenote-asr.exe does not delay-load vulkan-1.dll" }
+      - name: Test sidenote-asr for MSVC
+        working-directory: source/crates/sidenote-asr
+        shell: pwsh
+        run: |
+          cargo test --release --locked --target x86_64-pc-windows-msvc | Tee-Object -Variable output
+          if ($LASTEXITCODE -ne 0) { throw "sidenote-asr tests failed with exit code $LASTEXITCODE" }
+          $source = Get-ChildItem src -Recurse -Filter *.rs | Get-Content
+          $expected = @($source -match '^\s*#\[test\]').Count - @($source -match '^\s*#\[ignore\b').Count
+          $passed = ($output | Select-String '^test result: ok\. (\d+) passed' | ForEach-Object { [int]$_.Matches[0].Groups[1].Value } | Measure-Object -Sum).Sum
+          if ($expected -lt 1 -or $passed -lt $expected) { throw "sidenote-asr ran $passed tests; its source has $expected" }
       - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         if: >-
           success() && github.event_name == 'push' &&
