@@ -46,7 +46,7 @@ struct Entry {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::ui) struct Undo {
+pub struct Undo {
     capture_id: String,
     previous: Option<String>,
 }
