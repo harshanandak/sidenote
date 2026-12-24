@@ -78,6 +78,8 @@ struct Job {
 #[derive(Default)]
 pub struct Models {
     store: ModelStore,
+    /// Where the recorder looks for the voice model. Other models can live elsewhere.
+    voice_store: ModelStore,
     languages: Vec<String>,
     installed: HashSet<&'static str>,
     /// Catalog GGUF ids available read-only in Hex's models folder; removing one never touches Hex's folder.
@@ -108,6 +110,13 @@ fn hex_gguf_speech_models() -> HashSet<&'static str> {
         .collect()
 }
 impl Models {
+    fn store_of(&self, id: &str) -> &ModelStore {
+        if id == VOICE_MODEL_ID {
+            &self.voice_store
+        } else {
+            &self.store
+        }
+    }
     pub fn has_local_files(&self, id: &str) -> bool {
         self.installed.contains(id) || self.partial.contains(id)
     }
@@ -149,29 +158,39 @@ impl Models {
                 Some(format!("Could not read meeting languages: {e}")),
             ),
         };
-        let model_root = if cfg!(all(windows, feature = "asr-runtime"))
-            && !config.pipeline.model_state_dir.as_os_str().is_empty()
-        {
-            config.pipeline.model_state_dir.clone()
+        let configured = &config.pipeline.model_state_dir;
+        let voice_root: &Path = if configured.as_os_str().is_empty() {
+            root
         } else {
-            root.to_owned()
+            configured
         };
-        let store = ModelStore::new(model_root);
+        let model_root = if cfg!(all(windows, feature = "asr-runtime")) {
+            voice_root
+        } else {
+            root
+        };
+        let store = ModelStore::new(model_root.to_owned());
+        let voice_store = ModelStore::new(voice_root.to_owned());
+        let (speech_in, voice_in) = (&store, &voice_store);
         let held = || {
             let voice = model_catalog::model(VOICE_MODEL_ID).ok();
-            model_catalog::catalog().iter().chain(voice)
+            let speech = model_catalog::catalog().iter().map(move |m| (m, speech_in));
+            speech.chain(voice.map(move |m| (m, voice_in)))
         };
         let installed: HashSet<_> = held()
-            .filter(|m| store.installed_paths(m.id).ok().flatten().is_some())
-            .map(|m| m.id)
+            .filter(|(m, store)| store.installed_paths(m.id).ok().flatten().is_some())
+            .map(|(m, _)| m.id)
             .collect();
         let partial = held()
-            .filter(|m| !installed.contains(m.id) && store.stored_bytes(m.id).unwrap_or(0) > 0)
-            .map(|m| m.id)
+            .filter(|(m, store)| {
+                !installed.contains(m.id) && store.stored_bytes(m.id).unwrap_or(0) > 0
+            })
+            .map(|(m, _)| m.id)
             .collect();
         let hex_gguf = hex_gguf_speech_models();
         Self {
             store,
+            voice_store,
             languages,
             installed,
             hex_gguf,
@@ -206,7 +225,7 @@ impl Models {
                     }
                 }
                 self.progress.remove(id);
-                let store = &self.store;
+                let store = self.store_of(id).clone();
                 if store.installed_paths(id).ok().flatten().is_some() {
                     self.installed.insert(id);
                 } else {
@@ -242,7 +261,7 @@ impl Models {
     ) {
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = cancel.clone();
-        let store = self.store.clone();
+        let store = self.store_of(id).clone();
         #[cfg(test)]
         let install_fixture = self.install_fixture.clone();
         self.errors.remove(id);
@@ -1160,6 +1179,7 @@ pub fn scene(s: &mut State, name: &str) {
     s.hex.section = hex::Section::MeetingModels;
     s.models = Models {
         store: ModelStore::new(s.store.root.clone()),
+        voice_store: ModelStore::new(s.store.root.clone()),
         languages: vec!["en".into(), "hi".into()],
         scene: true,
         installed: HashSet::new(),

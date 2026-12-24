@@ -16,10 +16,16 @@ struct Screen {
 }
 
 fn page(root: &Path, on: bool, width: f32) -> Screen {
+    page_with_models_in(root, Path::new(""), on, width)
+}
+
+/// `folder` is the `pipeline.model_state_dir` setting.
+fn page_with_models_in(root: &Path, folder: &Path, on: bool, width: f32) -> Screen {
     crate::test_paths::isolate();
     let mut state = State::new();
     state.config = sidenote::core::Config::default();
     state.config.label_speakers = on;
+    state.config.pipeline.model_state_dir = folder.to_path_buf();
     state.store.root = root.to_path_buf();
     state.models = Models::load(root, &state.config);
     let (tx, installs) = mpsc::channel();
@@ -221,6 +227,33 @@ fn a_downloaded_voice_model_can_be_removed_with_the_switch_off() {
     assert!(!root.path().join("models").join(ID).exists());
     assert!(!page.has("voice-model-row"));
     assert!(page.rt.state.models.errors.is_empty());
+}
+
+/// The recorder looks in `pipeline.model_state_dir`, or in the state folder when that is empty.
+#[test]
+fn the_voice_model_is_read_and_removed_where_the_recorder_looks() {
+    for configured in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let (folder, used, unused) = if configured {
+            (other.path(), other.path(), root.path())
+        } else {
+            (Path::new(""), root.path(), other.path())
+        };
+        put_model(unused, false);
+        let page = page_with_models_in(root.path(), folder, true, 1334.0);
+        assert!(page.says(MISSING), "configured: {configured}");
+
+        put_model(used, false);
+        let mut page = page_with_models_in(root.path(), folder, true, 1334.0);
+        assert!(page.says("Downloaded. Uses 28 MB on this PC."));
+        page.tap(&format!("model-remove-{ID}"));
+        page.finish();
+        assert!(!used.join("models").join(ID).exists());
+        assert!(unused.join("models").join(ID).exists());
+        assert!(page.says(MISSING));
+        assert!(page.rt.state.models.errors.is_empty());
+    }
 }
 
 #[test]
