@@ -2,7 +2,10 @@ use super::{
     LiveLine, ManifestStamp, ROLLING_FILE, ROLLING_MAX_BYTES, Read, SpeakerNames, Stamp,
     manifest_file_stamp, parse_raw_line,
 };
-use crate::core::{meeting_router::inputs::Snapshot, speakers};
+use crate::core::{
+    meeting_router::inputs::{Snapshot, retry_changed},
+    speakers,
+};
 use serde_json::Value;
 use std::{
     io,
@@ -37,8 +40,12 @@ impl RollingReader {
     }
 
     pub fn read(&self, folder: &Path) -> io::Result<Candidate> {
+        retry_changed(|| self.read_once(folder))
+    }
+
+    fn read_once(&self, folder: &Path) -> io::Result<Candidate> {
         let path = folder.join(ROLLING_FILE);
-        let (meta, revision) = match Snapshot::open_file(&path) {
+        let (meta, revision) = match Snapshot::open_file_live(&path) {
             Ok(file) => (file.metadata()?, Snapshot::stamp(&file)?),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return Ok(Candidate {
@@ -54,7 +61,7 @@ impl RollingReader {
         let manifest = speakers::manifest(folder).ok();
         let names = SpeakerNames::from_manifest(manifest.as_ref().unwrap_or(&Value::Null), true);
         let same_mapping = accepted.is_some_and(|c| c.names.same_labels(&names));
-        let (bytes, current) = Snapshot::read_stamped(&path, ROLLING_MAX_BYTES)?;
+        let (bytes, current) = Snapshot::read_file_live(&path, ROLLING_MAX_BYTES)?;
         if current != revision {
             return Err(io::ErrorKind::WouldBlock.into());
         }
@@ -159,7 +166,7 @@ fn parse_suffix(incomplete: &mut Vec<u8>, suffix: &[u8], rows: &mut Vec<LiveLine
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::meeting_router::inputs::FIXED_FILE_STAMP;
+    use crate::core::meeting_router::inputs::{AFTER_FILE_READ, FIXED_FILE_STAMP};
     use std::{fs, io::Write as _};
 
     fn lines(candidate: &Candidate) -> &[LiveLine] {
@@ -210,6 +217,35 @@ mod tests {
                 .collect();
             assert_eq!(text, ["late", "first", "\u{e9}"]);
         }
+    }
+
+    #[test]
+    fn a_line_added_during_a_read_is_delivered_whole_and_once() {
+        fn add(path: &Path, text: &[u8]) {
+            let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+            file.write_all(text).unwrap();
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path();
+        let path = folder.join(ROLLING_FILE);
+        fs::write(&path, b"{\"text\":\"first\"}\n").unwrap();
+        let mut reader = RollingReader::default();
+        reader.commit(reader.read(folder).unwrap().cursor);
+        AFTER_FILE_READ.set(Some(|path| {
+            add(path, b"{\"text\":\"second\"}\n{\"text\":\"th");
+        }));
+        let during = reader.read(folder).unwrap();
+        assert!(AFTER_FILE_READ.take().is_none());
+        let texts = |candidate: &Candidate| -> Vec<String> {
+            let rows = lines(candidate).iter();
+            rows.map(|line| line.text.to_string()).collect()
+        };
+        assert_eq!(texts(&during), ["first", "second"]);
+        reader.commit(during.cursor);
+        add(&path, b"ird\"}\n");
+        let after = reader.read(folder).unwrap();
+        assert_eq!(texts(&after), ["first", "second", "third"]);
+        assert_eq!(after.records_parsed, 1);
     }
 
     #[test]

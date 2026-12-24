@@ -1,5 +1,8 @@
 use super::{LiveLine, ROLLING_FILE, ROLLING_MAX_BYTES, SpeakerNames, parse_raw_line};
-use crate::core::{meeting_router::inputs::Snapshot, speakers};
+use crate::core::{
+    meeting_router::inputs::{Snapshot, retry_changed},
+    speakers,
+};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::Value;
 use std::{
@@ -14,8 +17,6 @@ const VERSION: u8 = 1;
 const CHECK: usize = 4;
 /// Delivered lines remembered one by one, so Hex can put a line between them without a reset.
 const RECENT: usize = 24;
-/// Tries at a file that changes during the read.
-const TRIES: usize = 5;
 
 type Tag = [u8; 6];
 type Digest = [u8; 12];
@@ -273,20 +274,12 @@ fn finished_lines(bytes: &[u8]) -> &[u8] {
 /// A file that is not there yet has no lines.
 fn read_file(folder: &Path) -> io::Result<Vec<u8>> {
     let path = folder.join(ROLLING_FILE);
-    let read = || -> io::Result<Vec<u8>> {
-        if Snapshot::open_file(&path)?.metadata()?.len() > ROLLING_MAX_BYTES {
+    let result = retry_changed(|| {
+        if Snapshot::open_file_live(&path)?.metadata()?.len() > ROLLING_MAX_BYTES {
             return Err(io::Error::new(io::ErrorKind::InvalidData, TOO_LARGE));
         }
-        Snapshot::read_file(&path, ROLLING_MAX_BYTES)
-    };
-    let mut result = read();
-    for _ in 1..TRIES {
-        if !matches!(&result, Err(error) if error.kind() == io::ErrorKind::WouldBlock) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        result = read();
-    }
+        Snapshot::read_file_live(&path, ROLLING_MAX_BYTES).map(|(bytes, _)| bytes)
+    });
     match result {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
         result => result,

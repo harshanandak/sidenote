@@ -1,4 +1,6 @@
 use super::*;
+use crate::core::meeting_router::inputs::AFTER_FILE_READ;
+use sidenote_recorder::folder::{MeetingFolder, TranscriptEntry};
 use std::{fs, io::Write as _};
 
 const WIDE: Limit = Limit {
@@ -65,6 +67,52 @@ fn a_late_line_spoken_earlier_is_delivered_once() {
     let none = read(&folder, Some(&late.next));
     assert!(none.lines.is_empty() && !none.truncated && !none.reset);
     assert_eq!(none.next, late.next);
+}
+
+#[test]
+fn a_line_added_during_a_read_is_delivered_whole_and_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("100-1");
+    append(&folder, &row(1, "first"));
+    let first = read(&folder, None);
+    AFTER_FILE_READ.set(Some(|path| {
+        let rows = row(2, "second") + &row(3, "third")[..10];
+        append(path.parent().unwrap(), &rows);
+    }));
+    let during = read(&folder, Some(&first.next));
+    assert!(AFTER_FILE_READ.take().is_none());
+    assert_eq!((texts(&during), during.reset), (vec!["second"], false));
+    append(&folder, &row(3, "third")[10..]);
+    let after = read(&folder, Some(&during.next));
+    assert_eq!((texts(&after), after.reset), (vec!["third"], false));
+}
+
+#[test]
+fn the_recorder_adds_a_line_while_a_reader_holds_the_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let track = serde_json::json!({"file": "synthetic.wav", "samples": 0, "dropped_packets": 0});
+    let manifest = serde_json::json!({
+        "schema_version": 1, "id": "100-1", "title": "Synthetic", "status": "recording",
+        "created_at_ms": 100, "system": track, "microphone": track,
+    });
+    let manifest = serde_json::from_value(manifest).unwrap();
+    let recorder = MeetingFolder::create(temp.path(), &manifest).unwrap();
+    let say = |text: &str| {
+        recorder.append_live(&TranscriptEntry {
+            source: sidenote_recorder::Source::System,
+            start_ms: 1000,
+            end_ms: 2000,
+            text: text.into(),
+        })
+    };
+    say("first").unwrap();
+    let held = Snapshot::open_file_live(&recorder.path().join(ROLLING_FILE)).unwrap();
+    let first = read(recorder.path(), None);
+    say("second").unwrap();
+    let second = read(recorder.path(), Some(&first.next));
+    drop(held);
+    assert_eq!(texts(&first), ["first"]);
+    assert_eq!((texts(&second), second.reset), (vec!["second"], false));
 }
 
 #[test]

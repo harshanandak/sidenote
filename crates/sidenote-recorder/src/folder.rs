@@ -284,6 +284,34 @@ fn rename_atomic(from: &Path, to: &Path) -> io::Result<()> {
     fs::rename(from, to)
 }
 
+#[cfg(all(test, windows))]
+thread_local! {
+    static WHILE_LIVE_BLOCKED: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Opens the live transcript to add a line. On Windows another program can briefly
+/// hold it and fail the open with a sharing (32) or lock (33) violation, so those
+/// are retried, sleeping 170 ms in total at most. Nothing is written before it opens.
+fn open_live(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.create(true).read(true).append(true);
+    #[cfg(windows)]
+    for backoff_ms in [5, 10, 15, 20, 30, 40, 50] {
+        match options.open(path) {
+            Err(error) if matches!(error.raw_os_error(), Some(32 | 33)) => {
+                #[cfg(test)]
+                if let Some(hook) = WHILE_LIVE_BLOCKED.take() {
+                    hook();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(backoff_ms));
+            }
+            result => return result,
+        }
+    }
+    options.open(path)
+}
+
 fn sync_directory(directory: &Path) -> io::Result<()> {
     #[cfg(unix)]
     fs::File::open(directory)?.sync_all()?;
@@ -376,11 +404,7 @@ impl MeetingFolder {
     /// transcript reader already reads while a meeting records.
     pub fn append_live(&self, entry: &TranscriptEntry) -> io::Result<()> {
         let _guard = self.lock_writes();
-        let mut file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .append(true)
-            .open(self.dir.join(LIVE_FILE))?;
+        let mut file = open_live(&self.dir.join(LIVE_FILE))?;
         let len = file.metadata()?.len();
         if len > 0 {
             file.seek(SeekFrom::End(-1))?;
@@ -419,6 +443,42 @@ impl MeetingFolder {
 mod tests {
     use super::*;
     use crate::Source;
+
+    #[cfg(windows)]
+    #[test]
+    fn append_live_waits_for_a_locked_file_and_writes_the_line_once() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let folder = MeetingFolder::create(
+            root.path(),
+            &manifest("1700000000000-7".into(), MeetingStatus::Recording),
+        )
+        .unwrap();
+        let path = folder.path().join(LIVE_FILE);
+        let say = |text| folder.append_live(&entry(Source::System, 0, 1_000, text));
+        let texts = || -> Vec<String> {
+            let text = fs::read_to_string(&path).unwrap();
+            let rows = text.lines().map(serde_json::from_str::<TranscriptEntry>);
+            rows.map(|row| row.unwrap().text).collect()
+        };
+        let hold = || {
+            let mut options = OpenOptions::new();
+            options.read(true).share_mode(0).open(&path).unwrap()
+        };
+        say("One.").unwrap();
+
+        let held = hold();
+        WHILE_LIVE_BLOCKED.set(Some(Box::new(move || drop(held))));
+        say("Two.").unwrap();
+        assert!(WHILE_LIVE_BLOCKED.take().is_none(), "never blocked");
+        assert_eq!(texts(), ["One.", "Two."]);
+
+        let held = hold();
+        assert_eq!(say("Lost.").unwrap_err().raw_os_error(), Some(32));
+        drop(held);
+        say("Three.").unwrap();
+        assert_eq!(texts(), ["One.", "Two.", "Three."]);
+    }
 
     #[cfg(windows)]
     #[test]
