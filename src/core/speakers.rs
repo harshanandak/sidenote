@@ -263,10 +263,15 @@ pub(super) fn resolve_saved_transcript(folder: &Path, raw: String) -> String {
 }
 
 pub(super) fn resolve_recorded(folder: &Path, raw: String) -> String {
+    resolve_part(folder, raw, true)
+}
+
+/// One part's saved text with its recorded names; `only` as in [`SpeakerNames::from_part`].
+pub(super) fn resolve_part(folder: &Path, raw: String, only: bool) -> String {
     if !raw.contains("] s") {
         return raw;
     }
-    SpeakerNames::from_manifest(&manifest(folder).unwrap_or_default(), false).render_saved(raw)
+    SpeakerNames::from_part(&manifest(folder).unwrap_or_default(), false, only).render_saved(raw)
 }
 
 #[cfg(test)]
