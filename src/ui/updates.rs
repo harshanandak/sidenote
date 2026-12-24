@@ -2113,6 +2113,7 @@ pub(super) mod install_tests {
         use sidenote::hex_engine::{Feature, Support, sample_status};
 
         let mut s = ready_card().state;
+        (s.events_tx, s.events_rx) = std::sync::mpsc::channel();
         let status = hex::notes_stop_tests::status(false);
         let caps = [(Feature::RecordStart, Support::Supported)].into();
         s.hex_apply(hex::Msg::Caps(status.version.clone(), Ok(caps)));
