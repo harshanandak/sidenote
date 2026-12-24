@@ -3061,6 +3061,7 @@ impl State {
         if let Some(affiliations) = result.affiliations
             && self.people.affiliations != affiliations
         {
+            self.memory.set_affiliations(affiliations.clone());
             self.people.affiliations = affiliations;
             self.rename_notes_filter_person();
             if self.meetings_view != list::MeetingsView::All
