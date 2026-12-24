@@ -6,7 +6,7 @@ use std::{sync::mpsc, time::Duration};
 
 const ID: &str = VOICE_MODEL_ID;
 const TOGGLE: &str = "label-speakers-toggle";
-const HELP: &str = "After a recording ends, Sidenote separates the other voices and calls them Speaker 1, Speaker 2 and so on. This happens on this PC. No voice data is saved or sent.";
+const HELP: &str = "After a recording ends, Sidenote separates the other voices and calls them Speaker 1, Speaker 2 and so on. This happens on this PC. It doesn\u{2019}t save or send a voiceprint of anyone.";
 const DAMAGED: &str = "Needed to tell speakers apart. The copy on this PC is incomplete or damaged. Download it again, 28 MB. Until then, the other side is called Them.";
 const MISSING: &str = "Needed to tell speakers apart. Not downloaded, 28 MB. Until then, the other side is called Them.";
 

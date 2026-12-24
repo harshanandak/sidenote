@@ -2347,7 +2347,7 @@ fn recording_label_speakers(s: &State, k: &Kit, p: Palette) -> El {
         s,
         "label-speakers-row",
         LABEL_SPEAKERS,
-        "After a recording ends, Sidenote separates the other voices and calls them Speaker 1, Speaker 2 and so on. This happens on this PC. No voice data is saved or sent.",
+        "After a recording ends, Sidenote separates the other voices and calls them Speaker 1, Speaker 2 and so on. This happens on this PC. It doesn\u{2019}t save or send a voiceprint of anyone.",
         Switch::new(on)
             .label(LABEL_SPEAKERS)
             .hide_label()
