@@ -576,6 +576,8 @@ pub struct HexState {
     stop: Option<stop::Completion>,
     pending_stop_receipts: Vec<stop::ReceiptWrite>,
     finishing_stops: Vec<stop::ReceiptWrite>,
+    /// When to look again at whether a stopped recording is complete. `None` waits for none.
+    finishing_check: Option<Instant>,
     notes_stop_recording: Option<u64>,
     /// New meeting was pressed while the recorder still held a paused meeting: Generate
     /// notes stops it first, and the new meeting starts once that Stop has finished.
@@ -672,6 +674,7 @@ impl Default for HexState {
             stop: None,
             pending_stop_receipts: Vec::new(),
             finishing_stops: Vec::new(),
+            finishing_check: None,
             notes_stop_recording: None,
             new_meeting_after_generate: false,
             vocab_busy: false,
@@ -1737,7 +1740,10 @@ impl State {
                 tx.wake_after(self.hex.connection.finish_recovery(now));
             }
         }
-        expired | self.hex.connection.tick(tx, now) | self.hex_stop_tick(now, tx)
+        expired
+            | self.hex.connection.tick(tx, now)
+            | self.hex_stop_tick(now, tx)
+            | self.hex_finishing_tick(now, tx)
     }
 
     /// Hex reported not running, or its last good answer expired, and no recording is
@@ -4461,13 +4467,21 @@ pub(super) mod notes_stop_tests {
         ));
     }
 
-    fn finish_stop(state: &mut State) {
-        stop_reply(state, Ok(()));
+    fn save_part(status: &str) {
         fs::write(
             core::meetings_dir().join(PART).join("manifest.json"),
-            r#"{"status":"complete","duration_ms":1000}"#,
+            format!(r#"{{"status":"{status}","duration_ms":1000}}"#),
         )
         .unwrap();
+    }
+
+    fn finish_stop(state: &mut State) {
+        finish_stop_as(state, "complete");
+    }
+
+    fn finish_stop_as(state: &mut State, status_saved: &str) {
+        stop_reply(state, Ok(()));
+        save_part(status_saved);
         let deadline = state.hex.stop.as_ref().unwrap().deadline.unwrap();
         state.hex_apply(Msg::StopStatus(
             deadline,
@@ -4569,6 +4583,124 @@ pub(super) mod notes_stop_tests {
         state.live_sync();
         assert!(matches!(work.try_recv(), Err(TryRecvError::Empty)));
         assert_eq!(notes::status(PART), Some(notes::JobState::Queued));
+    }
+
+    type Work = Box<dyn FnOnce() + Send>;
+
+    /// Generate notes was pressed and the recorder is idle again, but the recording is still
+    /// `transcribing` while its voices are told apart.
+    fn waiting_for_voices(name: &str) -> Option<(State, mpsc::Receiver<Work>)> {
+        let mut state = fixture(name)?;
+        let work = state.capture_live_work();
+        state.meeting_generate();
+        drop(work.try_recv().expect("Stop command"));
+        finish_stop_as(&mut state, "transcribing");
+        assert!(state.hex_has_finishing(PART));
+        Some((state, work))
+    }
+
+    fn leave_page_and_hide_window(state: &mut State) {
+        state.go_meetings();
+        state.live = None;
+        state.live_open = false;
+        TEST_WINDOW_SHOWN.set(Some(false));
+    }
+
+    /// The wakes one check at `at` asks for.
+    fn check_finishing(state: &mut State, at: Instant) -> String {
+        let mut tx = Tx::default();
+        state.hex_finishing_tick(at, &mut tx);
+        format!("{tx:?}")
+    }
+
+    fn assert_still_waiting(state: &mut State, work: &mpsc::Receiver<Work>) -> Instant {
+        let mut again = Tx::default();
+        again.wake_after(stop::FINISHING_RECHECK);
+        let mut at = Instant::now();
+        for _ in 0..3 {
+            assert_eq!(check_finishing(state, at), format!("{again:?}"));
+            assert!(matches!(work.try_recv(), Err(TryRecvError::Empty)));
+            at += stop::FINISHING_RECHECK;
+        }
+        at
+    }
+
+    fn assert_nothing_runs(state: &mut State, work: &mpsc::Receiver<Work>, at: Instant) {
+        for later in 1..4 {
+            let at = at + stop::FINISHING_RECHECK * later;
+            assert_eq!(check_finishing(state, at), format!("{:?}", Tx::default()));
+        }
+        assert!(state.hex.finishing_check.is_none());
+        assert!(matches!(work.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn notes_start_after_the_voices_with_the_page_left_and_the_window_hidden() {
+        let Some((mut state, work)) = waiting_for_voices(
+            "notes_start_after_the_voices_with_the_page_left_and_the_window_hidden",
+        ) else {
+            return;
+        };
+        leave_page_and_hide_window(&mut state);
+        let at = assert_still_waiting(&mut state, &work);
+        save_part("complete");
+        state.hex.finishing_check = Some(Instant::now());
+        state.hex_connection_tick(&mut Tx::default());
+        work.try_recv().expect("queued notes")();
+        assert_nothing_runs(&mut state, &work, at);
+        assert_eq!(saved_meeting().requested_parts, 1);
+        assert_eq!(notes::status(PART), Some(notes::JobState::Queued));
+    }
+
+    #[test]
+    fn notes_start_once_after_the_voices_with_the_page_open() {
+        let Some((mut state, work)) =
+            waiting_for_voices("notes_start_once_after_the_voices_with_the_page_open")
+        else {
+            return;
+        };
+        let at = assert_still_waiting(&mut state, &work);
+        state.live_sync();
+        assert!(matches!(work.try_recv(), Err(TryRecvError::Empty)));
+        save_part("complete");
+        state.live_sync();
+        work.try_recv().expect("queued notes")();
+        assert_eq!(state.live.as_ref().unwrap().phase, Phase::Making);
+        assert_nothing_runs(&mut state, &work, at);
+        state.live_sync();
+        assert!(matches!(work.try_recv(), Err(TryRecvError::Empty)));
+        assert_eq!(notes::status(PART), Some(notes::JobState::Queued));
+    }
+
+    #[test]
+    fn a_recording_that_fails_after_stop_starts_no_notes() {
+        let Some((mut state, work)) =
+            waiting_for_voices("a_recording_that_fails_after_stop_starts_no_notes")
+        else {
+            return;
+        };
+        leave_page_and_hide_window(&mut state);
+        let at = assert_still_waiting(&mut state, &work);
+        save_part("failed");
+        assert_nothing_runs(&mut state, &work, at);
+        assert_eq!(notes::status(PART), None);
+    }
+
+    #[test]
+    fn a_meeting_deleted_after_stop_starts_no_notes() {
+        let Some((mut state, work)) =
+            waiting_for_voices("a_meeting_deleted_after_stop_starts_no_notes")
+        else {
+            return;
+        };
+        leave_page_and_hide_window(&mut state);
+        let at = assert_still_waiting(&mut state, &work);
+        fs::remove_dir_all(core::meetings_dir().join(PART)).unwrap();
+        fs::remove_file(core::state_dir().join(format!("local/meeting-parts/{PART}.json")))
+            .unwrap();
+        assert_nothing_runs(&mut state, &work, at);
+        assert!(!state.hex_has_finishing(PART));
+        assert_eq!(notes::status(PART), None);
     }
 
     fn summaries_available(state: &mut State) {
