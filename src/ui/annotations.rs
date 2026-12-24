@@ -1231,6 +1231,7 @@ impl State {
             Msg::NoteLinks(reply) => self.apply_note_link_reply(reply),
             Msg::NotePictures { seq, result } => {
                 if seq < self.annotations.note_pictures_applied {
+                    self.set_note_links_loaded(false);
                     return;
                 }
                 self.annotations.note_pictures_applied = seq;

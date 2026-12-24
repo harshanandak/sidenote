@@ -271,7 +271,7 @@ fn view_switch(s: &State, k: &Kit, m: &Meeting, p: Palette) -> El {
 const ENGLISH_ONLY: &str = "English-only transcript. Hindi or Telugu parts may be missing.";
 
 fn english_only(s: &State, m: &Meeting) -> bool {
-    s.meeting_tab == Tab::Summary
+    main_tab(s, m) == Tab::Summary
         && m.has_summary()
         && m.summary_language == Some(core::notes::Language::EnglishOnly)
 }
@@ -283,7 +283,7 @@ pub(super) fn status_chip(
     p: Palette,
     layer: &mut Vec<El>,
 ) -> Option<El> {
-    if s.meeting_tab != Tab::Summary {
+    if main_tab(s, m) != Tab::Summary {
         return None;
     }
     let english = english_only(s, m);
@@ -584,7 +584,7 @@ fn decisions_first(points: &[Point]) -> Vec<(usize, &Point)> {
 
 fn empty_summary_generate_offered(s: &State, m: &Meeting) -> bool {
     if s.selected.as_deref() != Some(m.id.as_str())
-        || s.meeting_tab != Tab::Summary
+        || main_tab(s, m) != Tab::Summary
         || s.meeting_ui.tabs
         || m.device.is_some()
         || m.lines.is_empty()
@@ -2694,6 +2694,13 @@ mod tests {
         element(&rt, "meeting-empty-summary");
         let generate = element(&rt, "meeting-empty-summary-generate");
         assert_eq!(generate.label.as_deref(), Some("Generate notes"));
+        rt.update(|s, _| s.meeting_tab = Tab::Steps);
+        rt.settle_all();
+        rt.frame(0.0);
+        element(&rt, "meeting-empty-summary-generate");
+        rt.update(|s, _| s.meeting_tab = Tab::Summary);
+        rt.settle_all();
+        rt.frame(0.0);
         assert!(
             !rt.elements()
                 .iter()

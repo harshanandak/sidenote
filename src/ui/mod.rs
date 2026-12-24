@@ -1636,7 +1636,7 @@ impl State {
                     && !self.memory_open
                     && !self.hex_open
                     && self.view == tasks::View::Meetings
-                    && self.meeting_tab == meeting::Tab::Summary
+                    && meeting::main_tab(self, m) == meeting::Tab::Summary
                     && notes_status::job_running(self, m)
             })
             .map(|m| m.id.clone());
@@ -1811,11 +1811,11 @@ impl State {
             || self.on_memory()
             || self.on_hex()
             || self.on_live()
-            || self.meeting_tab != meeting::Tab::Summary
         {
             return;
         }
         if let Some(m) = self.current()
+            && meeting::main_tab(self, m) == meeting::Tab::Summary
             && m.folder.parent().is_some_and(|p| p == core::meetings_dir())
         {
             #[cfg(windows)]
