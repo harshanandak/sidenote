@@ -20,7 +20,7 @@ fn drawn(nub: Nub) -> Runtime<Nub> {
 fn shown<S: 'static>(rt: &Runtime<S>, key: &str) -> Vec<ElementInfo> {
     let elements = rt.elements().into_iter();
     elements
-        .filter(|element| element.key.as_deref() == Some(key))
+        .filter(|element| !element.exiting && element.key.as_deref() == Some(key))
         .collect()
 }
 

@@ -15,7 +15,7 @@ fn has(rt: &Runtime<Nub>, key: &str) -> bool {
     let elements = rt.elements();
     elements
         .iter()
-        .any(|element| element.key.as_deref() == Some(key))
+        .any(|element| !element.exiting && element.key.as_deref() == Some(key))
 }
 
 fn blank(_: &State, _: &mut Cx<State>) -> El {
@@ -33,7 +33,7 @@ fn nub_more_opens_a_menu_beside_the_bar() {
         assert!(!has(&rt, ASK));
         assert_eq!(element(&rt, MORE).label.as_deref(), Some("More"));
         rt.click(MORE);
-        rt.frame(0.1);
+        rt.frame(1.0);
         let row = element(&rt, ASK);
         assert_eq!(row.role, "menuitem");
         assert_eq!(row.label.as_deref(), Some("Ask live"));
