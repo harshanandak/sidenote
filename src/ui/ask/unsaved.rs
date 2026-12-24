@@ -49,12 +49,12 @@ impl State {
         })
     }
 
-    /// The kept answer of chat `id`, unless the open thread already shows it as saved.
+    /// The kept answer of chat `id`, unless the open thread already shows it as saved. One without
+    /// an id was never written.
     pub(super) fn unsaved_answer(&self, id: &str) -> Option<&Message> {
-        self.ask_settings
-            .unsaved_answers
-            .get(id)
-            .filter(|kept| !self.saved.messages.iter().any(|m| m.id == kept.id))
+        self.ask_settings.unsaved_answers.get(id).filter(|kept| {
+            kept.id.is_none() || !self.saved.messages.iter().any(|m| m.id == kept.id)
+        })
     }
 
     /// Tries the kept answer of chat `id` again. True when nothing is left to save there.

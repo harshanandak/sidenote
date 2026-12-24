@@ -231,6 +231,12 @@ fn a_kept_answer_is_never_saved_twice_and_goes_with_its_chat() {
     blocked.release();
     let kept = s.ask_settings.unsaved_answers[chat].clone();
     assert!(kept.id.is_some() && kept.at.is_some());
+    s.saved.messages.push(Message::default());
+    s.ask_settings.unsaved_answers.get_mut(chat).unwrap().id = None;
+    assert!(s.unsaved_answer(chat).is_some());
+    s.ask_settings
+        .unsaved_answers
+        .insert(chat.into(), kept.clone());
     s.store.append_message(chat, kept).unwrap();
     assert!(s.save_unsaved_answer(chat));
     assert_eq!(texts(s, chat), [QUESTION, ANSWER]);
