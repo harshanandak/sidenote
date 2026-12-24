@@ -848,12 +848,13 @@ mod tests {
             });
             picker_rt.frame(0.0);
             let items = picker_rt.elements();
-            let has_warn = items
-                .iter()
-                .any(|item| item.key.as_deref() == Some("colour-picker-contrast-warning"));
-            let has_ok = items
-                .iter()
-                .any(|item| item.key.as_deref() == Some("colour-picker-contrast-ok"));
+            let shows = |key: &str| {
+                items
+                    .iter()
+                    .any(|item| !item.exiting && item.key.as_deref() == Some(key))
+            };
+            let has_warn = shows("colour-picker-contrast-warning");
+            let has_ok = shows("colour-picker-contrast-ok");
             assert_ne!(has_warn, has_ok);
         }
         picker_rt.update(|state, _| {
@@ -863,10 +864,9 @@ mod tests {
         });
         picker_rt.frame(0.0);
         assert!(
-            picker_rt
-                .elements()
-                .iter()
-                .any(|item| item.key.as_deref() == Some("colour-picker-contrast-warning")),
+            picker_rt.elements().iter().any(|item| {
+                !item.exiting && item.key.as_deref() == Some("colour-picker-contrast-warning")
+            }),
             "the contrast line describes the saved colour, not the one being dragged"
         );
     }
@@ -893,6 +893,8 @@ mod tests {
                     [70, 90, 160]
                 ));
             });
+            rt.frame(0.0);
+            rt.settle_all();
             rt.frame(0.0);
             let shown = page_palette(&rt.state, dark);
             let other = page_palette(&rt.state, !dark);
