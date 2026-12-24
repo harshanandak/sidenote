@@ -1253,12 +1253,22 @@ impl State {
         filter_ok && view_ok && facet_ok && query_ok
     }
 
+    fn local_meeting_ids(&self) -> std::collections::HashSet<&str> {
+        self.meetings
+            .iter()
+            .filter(|m| m.device.is_none())
+            .map(|m| m.id.as_str())
+            .collect()
+    }
+
     pub(super) fn list_total_count(&self) -> usize {
+        let local_meetings = self.local_meeting_ids();
         let annotations = self
             .note_catalog
             .rows
             .iter()
             .filter(|row| self.supported_annotation_row(row).is_some())
+            .filter(|row| self.capture_meeting(row, &local_meetings).is_none())
             .count();
         self.meetings.len() + annotations
     }
@@ -1379,23 +1389,25 @@ impl State {
     /// Rebuilds the grouped list from the search box.
     pub fn refresh_list(&mut self) {
         self.list_rev += 1;
-        let local_meetings: std::collections::HashSet<&str> = self
-            .meetings
-            .iter()
-            .filter(|m| m.device.is_none())
-            .map(|m| m.id.as_str())
-            .collect();
         let today = chrono::Local::now().date_naive();
         self.list_day = Some(today);
-        let with_pictures: std::collections::HashSet<&str> = self
-            .note_catalog
-            .rows
-            .iter()
-            .filter(|row| self.supported_annotation_row(row).is_some_and(|n| n > 0))
-            .filter_map(|row| self.capture_meeting(row, &local_meetings))
-            .collect();
         let query = self.search.text.trim().to_string();
         let query_lower = query.to_lowercase();
+        let local_meetings = self.local_meeting_ids();
+        let mut with_pictures = std::collections::HashSet::new();
+        let mut picture_title_hits = std::collections::HashSet::new();
+        for row in &self.note_catalog.rows {
+            if let Some(pictures) = self.supported_annotation_row(row)
+                && let Some(id) = self.capture_meeting(row, &local_meetings)
+            {
+                if pictures > 0 {
+                    with_pictures.insert(id);
+                }
+                if !query.is_empty() && row.title.to_lowercase().contains(&query_lower) {
+                    picture_title_hits.insert(id);
+                }
+            }
+        }
         let hits: HashMap<String, SearchHit> = if query.is_empty() {
             HashMap::new()
         } else {
@@ -1411,7 +1423,11 @@ impl State {
             .filter(|(_, m)| self.matches_filter(m))
             .filter(|(_, m)| self.matches_meetings_view(m))
             .filter(|(_, m)| self.matches_notes_filter_meeting(m, &with_pictures, today))
-            .filter(|(_, m)| query.is_empty() || hits.contains_key(&m.id))
+            .filter(|(_, m)| {
+                query.is_empty()
+                    || hits.contains_key(&m.id)
+                    || (m.device.is_none() && picture_title_hits.contains(m.id.as_str()))
+            })
             .map(|(index, m)| {
                 let hit = hits.get(&m.id).cloned();
                 (
@@ -3792,9 +3808,13 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         && !tx.focused().is_some_and(|k| {
             meeting::READING_TAB_KEYS.contains(&k) || meeting::LEGACY_TAB_KEYS.contains(&k)
         })
-        && annotations::step_on_key(s, e, tx)
     {
-        return true;
+        if annotations::step_on_key(s, e, tx) {
+            return true;
+        }
+        if matches!(e.key, Key::Up | Key::Down) && s.search.text.trim().is_empty() {
+            return false;
+        }
     }
     if tasks_view {
         return tasks::on_key(s, e, tx);

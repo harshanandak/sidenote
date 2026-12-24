@@ -1209,12 +1209,15 @@ impl State {
                     return;
                 }
                 self.annotations.note_pictures_applied = seq;
+                self.set_note_links_loaded(result.is_ok());
                 match result {
                     Ok(links) => {
                         self.annotations.note_pictures = links;
                         self.annotations.note_pictures_error = None;
-                        self.mark_note_links_loaded();
                         self.clear_note_link_notice(note_links::NOTE_PICTURES_READ_ERROR);
+                        if self.annotations.status == note_links::NOTE_PICTURES_READ_ERROR {
+                            self.annotations.status.clear();
+                        }
                         self.sync_meeting_step_selection();
                         self.refresh_list();
                     }
@@ -4833,6 +4836,46 @@ mod tests {
         rt.frame(0.0);
         assert_eq!(rt.state.annotations.selected.as_ref(), Some(&second_folder));
         assert_eq!(rt.state.annotations.filmstrip_step, 1);
+    }
+
+    #[test]
+    fn arrows_past_the_first_or_last_step_stay_in_the_meeting() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = meeting_with_captures(root.path(), 1);
+        for id in ["1700000001233-500", "1700000001235-502"] {
+            let mut other = s.meetings[0].clone();
+            other.id = id.into();
+            s.meetings.push(other);
+        }
+        s.view = super::super::tasks::View::Meetings;
+        s.refresh_list();
+        s.cursor = 1;
+        s.meeting_tab = super::super::meeting::Tab::Steps;
+        s.annotations.selected = Some(s.annotations.captures[0].folder.clone());
+        let last = s.annotations.captures[0].data.keyframes.len() - 1;
+        let meeting = s.selected.clone();
+        let mut rt = rune::Runtime::with_text(
+            s,
+            super::super::view,
+            (1280.0, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.on_key = Some(super::super::on_key);
+        for (step, key) in [(0, Key::Up), (last, Key::Down)] {
+            rt.update(|s, _| s.annotations.filmstrip_step = step);
+            rt.settle_all();
+            rt.frame(0.0);
+            rt.key(rune::KeyEvent {
+                key,
+                mods: rune::Mods::default(),
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+            assert_eq!(rt.state.selected, meeting);
+            assert_eq!(rt.state.annotations.filmstrip_step, step);
+            assert_eq!(rt.state.meeting_tab, super::super::meeting::Tab::Steps);
+        }
     }
 
     #[test]

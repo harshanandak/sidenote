@@ -203,8 +203,9 @@ impl State {
         }
     }
 
-    pub(super) fn mark_note_links_loaded(&mut self) {
-        self.annotations.note_links.links_loaded = true;
+    /// False after any failed read, so the next refresh reads the links again.
+    pub(super) fn set_note_links_loaded(&mut self, loaded: bool) {
+        self.annotations.note_links.links_loaded = loaded;
     }
 
     pub(super) fn apply_note_link_reply(&mut self, reply: Reply) {
@@ -697,18 +698,21 @@ mod tests {
     fn a_failed_link_read_is_tried_again_on_the_next_refresh() {
         let (_dir, mut s) = ready_state();
         let caps = vec![capture("cap-a", 10_500)];
-        let seq = s.next_note_pictures_seq();
-        s.apply_annotations(Msg::NotePictures {
-            seq,
-            result: Err(NOTE_PICTURES_READ_ERROR.to_owned()),
-        });
-        assert_eq!(s.notice.as_deref(), Some(NOTE_PICTURES_READ_ERROR));
+        for _ in ["before the first good read", "after one"] {
+            let seq = s.next_note_pictures_seq();
+            s.apply_annotations(Msg::NotePictures {
+                seq,
+                result: Err(NOTE_PICTURES_READ_ERROR.to_owned()),
+            });
+            assert_eq!(s.notice.as_deref(), Some(NOTE_PICTURES_READ_ERROR));
 
-        s.apply_event(Event::Refreshed(refresh_result(&s, caps, false)));
-        wait_for_note_pictures(&mut s);
-        assert!(s.annotations.note_links.links_loaded);
-        assert!(s.note_pictures_status().is_none());
-        assert!(s.notice.is_none());
+            s.apply_event(Event::Refreshed(refresh_result(&s, caps.clone(), false)));
+            wait_for_note_pictures(&mut s);
+            assert!(s.annotations.note_links.links_loaded);
+            assert!(s.note_pictures_status().is_none());
+            assert!(s.notice.is_none());
+            assert!(s.annotations.status.is_empty());
+        }
     }
 
     #[test]
