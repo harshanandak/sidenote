@@ -2763,6 +2763,130 @@ mod tests {
     }
 
     #[test]
+    fn delete_questions_block_all_app_shortcuts() {
+        use crate::ui::meeting_delete;
+        use rune::{Key, KeyEvent, Mods};
+
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        struct Snapshot {
+            route: &'static str,
+            finder: bool,
+            ask_hidden: bool,
+            sidebar_open: bool,
+            sidebar_mode: core::SidebarMode,
+            search_focused: bool,
+            selected: Option<String>,
+            toast: Option<String>,
+        }
+
+        fn snapshot(s: &State) -> Snapshot {
+            Snapshot {
+                route: crate::ui::route_key(s),
+                finder: s.finder.is_some(),
+                ask_hidden: s.ask_hidden,
+                sidebar_open: s.sidebar_is_open(),
+                sidebar_mode: s.sidebar_mode,
+                search_focused: s.search.focused,
+                selected: s.selected.clone(),
+                toast: s.toast.as_ref().map(|(text, _)| text.clone()),
+            }
+        }
+
+        fn view(s: &State, _: &mut rune::Cx<State>) -> El {
+            let p = theme::palette(true);
+            let mut layer = Vec::new();
+            meeting_delete::overlay(s, p, &mut layer);
+            rune_kit::root(meeting_delete::menu_row("m", "delete-meeting", p), layer)
+        }
+
+        fn cmd(ch: char, shift: bool) -> KeyEvent {
+            KeyEvent {
+                key: Key::Command(ch),
+                mods: Mods {
+                    ctrl: true,
+                    shift,
+                    ..Default::default()
+                },
+            }
+        }
+
+        let cases: &[(&str, fn() -> KeyEvent)] = &[
+            ("Ctrl+,", || cmd(',', false)),
+            ("Ctrl+\\", || cmd('\\', false)),
+            ("Ctrl+K", || cmd('k', false)),
+            ("Ctrl+J", || cmd('j', false)),
+            ("Ctrl+N", || cmd('n', false)),
+            ("Ctrl+F", || cmd('f', false)),
+            ("Ctrl+B", || cmd('b', false)),
+            ("Ctrl+Shift+L", || cmd('l', true)),
+            ("Ctrl+Shift+C", || cmd('c', true)),
+            ("/", || KeyEvent::from(Key::Text("/".into()))),
+        ];
+
+        for (name, key) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = state_in(dir.path(), "0");
+            state.config.features.projects = true;
+            state.meetings = vec![meeting("m")];
+            state.selected = Some("m".into());
+            let mut rt = rune::Runtime::new(state, view, (1000.0, 700.0), rune::Env::default());
+            rt.on_key = Some(crate::ui::on_key);
+            rt.frame(0.0);
+            let before = snapshot(&rt.state);
+            rt.key(key());
+            rt.frame(0.0);
+            assert_ne!(
+                snapshot(&rt.state),
+                before,
+                "{name} did not act with no delete question open"
+            );
+        }
+
+        for chat in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut rt = if chat {
+                let (mut rt, _) = chats_page(dir.path());
+                rt.update(|s, _| s.config.features.projects = true);
+                rt
+            } else {
+                let mut state = state_in(dir.path(), "0");
+                state.config.features.projects = true;
+                state.meetings = vec![meeting("m")];
+                state.selected = Some("m".into());
+                rune::Runtime::new(state, view, (1000.0, 700.0), rune::Env::default())
+            };
+            rt.on_key = Some(crate::ui::on_key);
+            rt.frame(0.0);
+            if chat {
+                ask_to_delete(&mut rt);
+            } else {
+                press(&mut rt, "delete-meeting");
+            }
+            assert!(rt.state.delete_ui.asking());
+            let before = snapshot(&rt.state);
+            for (name, key) in cases {
+                rt.key(key());
+                rt.frame(0.0);
+                assert!(
+                    rt.state.delete_ui.asking(),
+                    "{name} dismissed the delete question (chat={chat})"
+                );
+                assert_eq!(
+                    snapshot(&rt.state),
+                    before,
+                    "{name} acted behind the delete question (chat={chat})"
+                );
+            }
+            rt.key(Key::Escape.into());
+            rt.frame(0.0);
+            assert!(!rt.state.delete_ui.asking());
+            rt.key(cmd('k', false));
+            rt.frame(0.0);
+            assert!(rt.state.finder.is_some());
+        }
+    }
+
+    #[test]
     fn deleting_under_a_filter_only_opens_chats_the_list_shows() {
         let dir = tempfile::tempdir().unwrap();
         let (mut rt, [pinned, first, second]) = chats_page(dir.path());
