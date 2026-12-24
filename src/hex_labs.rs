@@ -888,6 +888,8 @@ pub fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 pub(crate) const LIVE_CHAPTERS_SETTING: &str = "meetings.live_chapters";
+/// Has its own switch on the Hex page, so the Labs list leaves it out.
+const PROXY_SIGN_IN: &str = "windows-proxy-sign-in";
 
 pub fn setting_id(key: &str) -> Option<String> {
     let id = match key {
@@ -1076,7 +1078,7 @@ impl Snapshot {
     pub fn relevant(&self) -> Vec<(String, Option<&'static Lab>, Option<bool>)> {
         let mut ids: std::collections::BTreeSet<_> = REGISTRY
             .iter()
-            .filter(|lab| lab.class != Class::None)
+            .filter(|lab| lab.class != Class::None && lab.id != PROXY_SIGN_IN)
             .map(|lab| lab.id.to_owned())
             .collect();
         ids.extend(self.states.keys().filter(|id| find(id).is_none()).cloned());
@@ -1152,6 +1154,26 @@ mod tests {
         let snapshot = Snapshot::settings(&settings);
         let ids: Vec<_> = snapshot.states.keys().map(String::as_str).collect();
         assert_eq!(ids, ["new-settings-window", "signature"]);
+    }
+    #[test]
+    fn proxy_sign_in_is_never_listed_as_a_lab() {
+        let reported: Setting = serde_json::from_value(serde_json::json!({
+            "key": "labs.windows_proxy_sign_in", "kind": "bool", "value": true,
+            "writable": true, "available": true
+        }))
+        .unwrap();
+        for settings in [vec![reported], Vec::new()] {
+            let listed = Snapshot::settings(&settings).relevant();
+            assert!(listed.iter().all(|(id, ..)| id != PROXY_SIGN_IN));
+            for lab in REGISTRY.iter().filter(|lab| lab.class != Class::None) {
+                assert_eq!(
+                    listed.iter().any(|(id, ..)| id == lab.id),
+                    lab.id != PROXY_SIGN_IN,
+                    "{}",
+                    lab.id
+                );
+            }
+        }
     }
     #[test]
     fn missing_or_invalid_status_never_means_off() {
