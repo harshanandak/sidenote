@@ -647,7 +647,7 @@ pub fn person_row(
             count.to_string()
         };
         line = roster_line(
-            line.min_h(Size::ROW),
+            line.min_h(crate::ui::kit::tokens::row_height(Size::ROW)),
             identity,
             roles::TIME
                 .line(date, p.soft)
@@ -695,9 +695,13 @@ pub fn person_row(
     }
     if on_people_page {
         if s.people.detail.as_deref() == Some(&id) {
-            line = line.fill(p.sel).radius(Radius::ROW);
+            line = line
+                .fill(p.sel)
+                .radius(crate::ui::kit::tokens::corner(Radius::ROW));
         } else {
-            line = line.hover(p.chip).radius(Radius::ROW);
+            line = line
+                .hover(p.chip)
+                .radius(crate::ui::kit::tokens::corner(Radius::ROW));
         }
     }
     let mut out = col().w_full().child(line);
@@ -1040,7 +1044,7 @@ pub(super) fn confirm_button(
         .px(Space::X10)
         .gap(Space::X6)
         .center()
-        .radius(Radius::BUTTON)
+        .radius(crate::ui::kit::tokens::corner(Radius::BUTTON))
         .child(icons::styled(label, roles::META.medium().style(), p.ink).max_lines(1))
         .child(keycap(cap, p))
         .role("button")
@@ -1074,10 +1078,10 @@ fn confirm_row(s: &State, person: &Person, reason: &str, next_focus: &str, p: Pa
     row()
         .key(format!("confirm-person-{id}"))
         .w_full()
-        .min_h(CONFIRM_ROW_H)
+        .min_h(crate::ui::kit::tokens::row_height(CONFIRM_ROW_H))
         .gap(Space::X10)
         .items_center()
-        .radius(Radius::ROW)
+        .radius(crate::ui::kit::tokens::corner(Radius::ROW))
         .role("group")
         .label(format!(
             "Confirm whether {} is on our team or external",
@@ -1162,7 +1166,7 @@ fn confirm_box(s: &State, people: &[&Person], p: Palette) -> El {
         .pt(Space::X6)
         .px(Space::X14)
         .pb(Space::X8)
-        .radius(Radius::CARD)
+        .radius(crate::ui::kit::tokens::corner(Radius::CARD))
         .fill(p.card)
         .border(Elevation::RING_SPREAD, p.line)
         .child(head)

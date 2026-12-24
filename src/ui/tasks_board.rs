@@ -765,7 +765,7 @@ fn empty_column(drag: bool, p: Palette) -> El {
         .w_full()
         .px(10.0)
         .py(14.0)
-        .radius(10.0)
+        .radius(crate::ui::kit::tokens::corner(10.0))
         .border(1.0, p.line)
         .child(empty_state("Nothing here", hint, None, p).pt(0.0))
 }
@@ -880,7 +880,7 @@ pub fn board(
                     .w(width)
                     .gap(8.0)
                     .padding(COLUMN_PAD)
-                    .radius(12.0)
+                    .radius(crate::ui::kit::tokens::corner(12.0))
                     .fill(if over == Some(c) {
                         p.sel
                     } else {

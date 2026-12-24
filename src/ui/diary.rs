@@ -338,7 +338,7 @@ fn meeting_row(m: &core::Meeting, origin: String, p: Palette) -> El {
     ))
     .w_full()
     .px(8.0)
-    .radius(6.0)
+    .radius(crate::ui::kit::tokens::corner(6.0))
     .hover(p.chip)
     .on_press(move |s: &mut State, tx: &mut rune::Tx| {
         s.open_check_citation(&id, origin.clone(), tx)
@@ -448,7 +448,7 @@ fn memory_rows(d: &Day, p: Palette) -> El {
             ))
             .key(format!("diary-memory-{}-{id}", d.date))
             .label("Open this memory claim")
-            .radius(6.0)
+            .radius(crate::ui::kit::tokens::corner(6.0))
             .hover(p.chip)
             .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                 s.check.diary_selected = Some(date);
@@ -615,7 +615,7 @@ fn disclosure(key: String, words: &str, open: bool, p: Palette) -> El {
     .label(words)
     .expanded(open)
     .py(8.0)
-    .radius(6.0)
+    .radius(crate::ui::kit::tokens::corner(6.0))
     .hover(p.chip)
     .on_key({
         let toggle = toggle.clone();
@@ -740,7 +740,7 @@ fn calendar(s: &State, p: Palette) -> El {
                 ))
                 .focusable(false)
                 .checked(selected == date)
-                .radius(6.0)
+                .radius(crate::ui::kit::tokens::corner(6.0))
                 .hover(if selected == date { p.ink } else { p.chip })
                 .on_press(move |s: &mut State| s.diary_jump(date));
                 if selected == date {
@@ -1168,7 +1168,7 @@ fn source_row(
     .key(key)
     .label(display_text(title, "Review this follow-up"))
     .py(10.0)
-    .radius(6.0)
+    .radius(crate::ui::kit::tokens::corner(6.0))
     .hover(p.chip)
     .on_key({
         let route = route.clone();
@@ -1519,7 +1519,7 @@ pub fn feed(s: &State, k: &Kit, p: Palette, narrow: bool, _layer: &mut Vec<El>) 
         .label(week_label)
         .expanded(open)
         .py(12.0)
-        .radius(6.0)
+        .radius(crate::ui::kit::tokens::corner(6.0))
         .hover(p.chip)
         .on_key(|s: &mut State, event: &KeyEvent, _| {
             if event.key == Key::Enter {
