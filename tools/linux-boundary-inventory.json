@@ -121,7 +121,7 @@
 
   "src/core/companies_tests.rs": "d994933e09fe9ed7f1960f3baca857473476f5b38dbd97fe026e2d7a4fd6ff2c",
 
-  "src/core/config.rs": "76d07ac7bcc9def4bd026d9e63318e2c226a3c6ece30f2c9cd16b2e587db8402",
+  "src/core/config.rs": "0aa7a37e022f5cebd1ba8acb063a468faac93b17e7ea068a6af0cd569c92af7c",
 
   "src/core/daily_check.rs": "13e5189caef1b9b9a0f3e9f3e52219baacf9a3317026dbfedd2048ff3813a42f",
 
@@ -201,7 +201,7 @@
 
   "src/core/meeting_parts_left_out_tests.rs": "b2956c9c6c36de44cf1c67c30e6b10c2d13c2d4a1b295f8991581bec600318bd",
 
-  "src/core/meeting_parts_tests.rs": "5e1d2ddc33a415271c5abaaf2d4f12176422b3a21b1019acc5c6d852d0920632",
+  "src/core/meeting_parts_tests.rs": "6289e4532bffdeee171e74059fb094c3abec3595f946279357dc108345ff704e",
 
   "src/core/meeting_router/batches.rs": "a2a6fcc5e17ae3c4feeceb525ae8a38f1bf6291058d9ba7a6cfa990fb3bcf576",
 

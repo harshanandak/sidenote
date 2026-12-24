@@ -376,6 +376,25 @@ fn lock_with(path: &Path, shared: bool, retries: usize) -> io::Result<LockGuard>
 pub(crate) fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
     atomic_write(path, &serde_json::to_vec_pretty(value)?)
 }
+/// Saves a settings file. Once the new file is in place it counts as saved, even if the last
+/// flush failed, so memory and disk agree. The log names only the file kind.
+pub(crate) fn write_settings(
+    path: &Path,
+    value: &impl Serialize,
+    path_kind: &str,
+) -> io::Result<()> {
+    match write(path, value) {
+        Err(error) if is_written_not_durable(&error) => {
+            crate::listener::log(&format!(
+                "settings operation=write path_kind={path_kind} kind={:?} os={:?} status=written_not_durable",
+                error.kind(),
+                os_code(&error)
+            ));
+            Ok(())
+        }
+        result => result,
+    }
+}
 struct Temp {
     path: std::path::PathBuf,
     file: Option<fs::File>,
@@ -476,6 +495,32 @@ type ReplaceParentSync = Box<dyn FnOnce(&Path) -> io::Result<()>>;
 thread_local! {
     pub(super) static BINDING_PARENT_SYNC: Cell<Option<BindingParentSync>> = const { Cell::new(None) };
     pub(crate) static REPLACE_PARENT_SYNC: Cell<Option<ReplaceParentSync>> = const { Cell::new(None) };
+}
+
+/// Fails the folder flush after the next replacement on this thread, and checks that it was reached.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn with_failed_final_flush<T>(run: impl FnOnce() -> T) -> T {
+    REPLACE_PARENT_SYNC.set(Some(Box::new(|_| {
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    })));
+    let result = run();
+    assert!(REPLACE_PARENT_SYNC.take().is_none());
+    result
+}
+
+/// Runs `run` while no file can be created or replaced directly in `folder`.
+/// Returns None for root, which ignores folder permissions.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn with_read_only_folder<T>(folder: &Path, run: impl FnOnce() -> T) -> Option<T> {
+    use std::os::unix::fs::PermissionsExt;
+    if unsafe { libc::geteuid() } == 0 {
+        return None;
+    }
+    let original = fs::metadata(folder).unwrap().permissions();
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o500)).unwrap();
+    let result = run();
+    fs::set_permissions(folder, original).unwrap();
+    Some(result)
 }
 
 #[cfg(all(test, any(windows, target_os = "linux")))]
