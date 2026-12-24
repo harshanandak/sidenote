@@ -29,8 +29,10 @@ temporary workspace (`HOME`, `XDG_*`, `APPDATA`, `LOCALAPPDATA`, `--data-dir`,
   Verify tooling before running the suite with the binary this build produced:
   `target/x86_64-unknown-linux-gnu/release/sidenote --list-scenes` must print
   `settings-general` and exit. Do not substitute a `sidenote` found on `PATH`.
-  Without `rune/tooling`, `--snap`/`--tree` are not active and a release binary
-  keeps running as the ordinary desktop app.
+  Debug builds include the tooling without `rune/tooling`. A release binary built
+  without it refuses `--list-scenes`, `--snap` and `--tree` with exit code 2
+  (`missing_tooling_flag` in `src/desktop.rs`). Older binaries ignored those flags
+  and kept running as the ordinary desktop app, so keep a timeout on this check.
 - Linux full mode additionally needs `xvfb-run`, `xdotool`, and `scrot` for the
   mandatory live desktop pass.
 
@@ -42,6 +44,11 @@ xvfb-run -a -s "-screen 0 1920x1200x24" \
   python3 tools/qa-routine/run.py --mode full --deadline 10800 \
   --exe target/x86_64-unknown-linux-gnu/release/sidenote --gallery /path/to/qa-gallery
 ```
+
+After each green CI run for a push to `main`, `.github/workflows/qa-on-build.yml` runs
+`short` mode on Windows against the debug app that run built. CI keeps the app
+(`qa-build-not-a-release-<sha>`) and the gallery (`qa-gallery-<sha>`) for three days.
+Never use that app for speed measurements.
 
 The default `short` mode is the CI core pass and stops at the first failed assertion.
 `full` adds empty/populated startup, deeper navigation and workspace checks, every
