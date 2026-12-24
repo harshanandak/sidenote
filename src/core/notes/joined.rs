@@ -74,7 +74,11 @@ pub(super) fn resolve_part_speakers(
         if !queue::valid_id(id) || (!part.is_empty() && !part.ends_with('\n')) {
             return None;
         }
-        rendered.push_str(&speakers::resolve_recorded(&hex.join(id), part.into()));
+        rendered.push_str(&speakers::resolve_part(
+            &hex.join(id),
+            part.into(),
+            spans.len() == 1,
+        ));
         start = *end;
     }
     Some(rendered)
