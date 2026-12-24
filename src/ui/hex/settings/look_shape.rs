@@ -896,7 +896,9 @@ mod tests {
                 let mut look = appearance::look_shape(&s);
                 look.corners = corners;
                 look.row_height = row_height;
-                assert!(appearance::set_look_shape(&mut s, look));
+                appearance::set_look_shape(&mut s, look);
+                assert!(!s.theme_choice_save_failed);
+                assert_eq!((s.corners, s.row_height), (corners, row_height));
                 s.theme_mode = if dark {
                     sidenote::core::ThemeMode::Dark
                 } else {
