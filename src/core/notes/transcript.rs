@@ -481,6 +481,54 @@ garbage
     }
 
     #[test]
+    fn numbered_speakers_reach_the_transcript_search_and_the_prompt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path();
+        std::fs::write(folder.join("english-summary.json"), "{}").unwrap();
+        std::fs::write(
+            folder.join("transcript.ndjson"),
+            r#"{"start_ms":1000,"source":"system","speaker":"s1","text":"First fixture"}
+{"start_ms":2000,"source":"system","speaker":"s2","text":"Second fixture"}
+{"start_ms":3000,"source":"system","text":"Unsure fixture"}
+{"start_ms":4000,"source":"microphone","text":"Local fixture"}"#,
+        )
+        .unwrap();
+        let set_status = |status: &str| {
+            let manifest = serde_json::json!({"status": status, "speakers": [
+                {"id": "s1", "name": "Speaker 1", "from": "diarization"},
+                {"id": "s2", "name": "Speaker 2", "from": "diarization"}
+            ]});
+            std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
+        };
+        let shown = || {
+            let meeting = crate::core::Meeting::load(folder).unwrap();
+            let who: Vec<_> = meeting.lines.iter().map(|line| line.who.clone()).collect();
+            (meeting, who)
+        };
+        set_status("complete");
+        let raw = write(folder).unwrap();
+        assert!(raw.contains(" s1 (English):") && !raw.contains("Speaker"));
+
+        let (meeting, who) = shown();
+        assert_eq!(who, ["Speaker 1", "Speaker 2", "Them", "You"]);
+        let hit = meeting.search_hit("speaker 1").unwrap();
+        assert_eq!(hit.snippet.text, "Speaker 1");
+        let prompt = crate::core::speakers::resolve_saved_transcript(folder, raw.clone());
+        assert!(prompt.contains("] Speaker_1 (English): First fixture"));
+        assert!(prompt.contains("] Them (English): Unsure fixture"));
+
+        let labels = folder.join("speaker-labels.json");
+        std::fs::write(&labels, r#"{"schema":1,"names":{"s1":"Mira Fennick"}}"#).unwrap();
+        assert_eq!(shown().1, ["Mira Fennick", "Speaker 2", "Them", "You"]);
+        let prompt = crate::core::speakers::resolve_saved_transcript(folder, raw);
+        assert!(prompt.contains("] Mira_Fennick (English): First fixture"));
+
+        std::fs::remove_file(labels).unwrap();
+        set_status("transcribing");
+        assert_eq!(shown().1, ["Them", "Them", "Them", "You"]);
+    }
+
+    #[test]
     fn saved_multiword_speaker_displays_with_spaces_at_its_citation() {
         let folder = tempfile::tempdir().unwrap();
         let folder = folder.path();
