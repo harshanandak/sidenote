@@ -1041,7 +1041,11 @@ mod tests {
             s.memory.kind = Some(RecordType::Decision);
             s.memory.search = TextEdit::new("stale query");
             s.memory.person = Some("Priya Nair".into());
-            open_memory_to_close(s, &Target::Project("Atlas".into()));
+            let target = Target::Project {
+                name: "Atlas".into(),
+                focus: "area-move",
+            };
+            open_memory_to_close(s, &target);
             assert_eq!(s.memory.project.as_deref(), Some("Atlas"));
             assert!(s.memory.person.is_none());
             assert!(s.memory.meeting.is_none());
