@@ -759,7 +759,13 @@ impl UiPrefs {
             }
             mask |= bit;
         }
-        if mask & 11 == 0 || (mask == 2 && matches!(key, "C" | "V" | "X" | "Z" | "A" | "S" | "N")) {
+        // Taking one of these over would break it in every program.
+        let common = match mask {
+            1 => matches!(key, "F4" | "SPACE"),
+            2 => matches!(key, "C" | "V" | "X" | "Z" | "A" | "S" | "N"),
+            _ => false,
+        };
+        if mask & 11 == 0 || common {
             return None;
         }
         let vk = match key.as_bytes() {
@@ -945,6 +951,8 @@ mod tests {
             "Ctrl+Alt",
             "Win+Win+B",
             "Alt+F25",
+            "Alt+F4",
+            "Alt+Space",
             "Ctrl+C",
             "Ctrl+V",
             "Ctrl+X",
