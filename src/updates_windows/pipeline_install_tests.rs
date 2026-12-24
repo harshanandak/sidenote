@@ -508,3 +508,47 @@ fn window_start_skips_pipeline_when_listener_stopping() {
     assert_eq!(fs::read(updates.join("updates.json")).unwrap(), before);
     assert!(install_state::completion_receipt_version(updates).is_none());
 }
+
+#[test]
+fn missing_pipeline_marker_is_not_an_error() {
+    let root = tempfile::tempdir().unwrap();
+    let guard = InstallGuard::acquire(root.path()).unwrap();
+    let result = install_pending_pipeline(
+        &guard,
+        || panic!("missing marker reached the installer"),
+        || panic!("missing marker cleared status"),
+    );
+    assert_eq!(result, Ok(false));
+    let error = guard.pipeline.explain(PIPELINE_INSTALL_ERROR.into());
+    assert_eq!(error, PIPELINE_INSTALL_ERROR);
+}
+
+/// Windows refuses to read a directory (5) and to look inside an invalid folder name (123).
+#[test]
+fn unreadable_pipeline_marker_is_recorded_and_kept() {
+    let root = tempfile::tempdir().unwrap();
+    let marker = root.path().join("pipeline-install.pending");
+    fs::create_dir(&marker).unwrap();
+    let invalid = root.path().join("invalid|name");
+    for (directory, code) in [(root.path(), 5), (invalid.as_path(), 123)] {
+        let guard = InstallGuard {
+            _lock: tempfile::tempfile().unwrap(),
+            directory,
+            pipeline: Run::new("startup", Instant::now()),
+        };
+        let error = install_pending_pipeline(
+            &guard,
+            || panic!("unreadable marker reached the installer"),
+            || panic!("unreadable marker cleared status"),
+        )
+        .unwrap_err();
+        assert_eq!(error, PIPELINE_INSTALL_ERROR);
+        let expected = format!(
+            "stage=pending_read reason=diagnostic_unavailable \
+            target=updates/pipeline-pending exit=- os_error={code})"
+        );
+        let diagnostic = guard.pipeline.explain(error);
+        assert!(diagnostic.ends_with(&expected), "{diagnostic}");
+    }
+    assert!(marker.is_dir());
+}

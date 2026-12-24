@@ -681,15 +681,15 @@
 
   "src/updates_windows/activity/stage_tests.rs": "a0d7ef0507b06ba8cf66f387a18f3960e4b068e20dbc2274c143cb005f594f1e",
 
-  "src/updates_windows/auto_apply.rs": "b99e9dd4784fd99abbcf077842709442066ceae902f1f39a9d80d743b036f7cf",
+  "src/updates_windows/auto_apply.rs": "4260418bcf415c94b6d30a837a5617a0fc8e015bd4c038b06830059832cf9f58",
 
-  "src/updates_windows/auto_apply_wiring_tests.rs": "e173c1659c3d6b5fa82a44e10dd0f38c38a4dd858d06223770e3491f678d2ecc",
+  "src/updates_windows/auto_apply_wiring_tests.rs": "3213b044e7f9bc03380dab12900e16d7614400c9d431a9291408065a3395aa08",
 
   "src/updates_windows/drain_tests.rs": "1cf874522ee1a47c05191f5a7cacc89eb2e41372c9d2fee827880eba1702536a",
 
   "src/updates_windows/install_record.rs": "b2147efe6bfe2addf3dc9d1abc8ad1a5e89e3d515158bb2286974d18ba89d158",
 
-  "src/updates_windows/install_state.rs": "43ac02195b2c3785a99a0cddbb85ed00d5086cf3ef7b6695e888dd40a1d29026",
+  "src/updates_windows/install_state.rs": "92194ee0f21729eb7d6ac6fe4efbea0838bf8aab7610fb0eb7f5a8fe321e7664",
 
   "src/updates_windows/log_writer.rs": "61d31a75975292541e04c7a8b2bdc44b7fabec31f77e5ac30361642ad385b5f7",
 
