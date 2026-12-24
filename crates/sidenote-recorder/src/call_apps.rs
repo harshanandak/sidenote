@@ -40,6 +40,13 @@ impl CallApp {
     pub fn is_browser(self) -> bool {
         self.browser
     }
+
+    /// Every app Sidenote knows.
+    #[cfg(test)]
+    pub(crate) fn every() -> impl Iterator<Item = Self> {
+        APPS.iter()
+            .map(|&(id, name, browser)| Self { browser, id, name })
+    }
 }
 
 /// Each app's identifier, its name, and whether it is a browser.

@@ -20,6 +20,7 @@ pub mod call_apps;
 pub mod capture;
 mod chunk_level;
 pub mod delta;
+pub mod detection;
 pub mod downmix;
 pub mod dsp;
 pub mod echo;
