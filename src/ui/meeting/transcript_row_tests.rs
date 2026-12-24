@@ -54,16 +54,8 @@ fn isolated_row(s: &State, _: &mut Cx<State>) -> El {
     )
 }
 
-#[test]
-fn transcript_row_trees_preserve_source_order_and_metadata() {
-    if isolated_process::run(
-        "SIDENOTE_TRANSCRIPT_ROW_TEST",
-        std::thread::current().name().unwrap(),
-        |_| {},
-    ) {
-        return;
-    }
-    crate::test_paths::isolate();
+/// A finished meeting of two parts: the first 7 seconds long, the second starting with line 3.
+fn workshop() -> State {
     let skip = hex::SKIP_INSTALL_DETECT.replace(true);
     let mut state = State::new_in(None, false);
     hex::SKIP_INSTALL_DETECT.set(skip);
@@ -112,7 +104,7 @@ fn transcript_row_trees_preserve_source_order_and_metadata() {
         summary_language: None,
         notes_freshness: Default::default(),
         notes: String::new(),
-        lines: Arc::clone(&lines),
+        lines,
         started: None,
         minutes: None,
         export_path: None,
@@ -121,6 +113,21 @@ fn transcript_row_trees_preserve_source_order_and_metadata() {
     }];
     state.meeting_ui.tabs = true;
     state.highlight = Some(2);
+    state
+}
+
+#[test]
+fn transcript_row_trees_preserve_source_order_and_metadata() {
+    if isolated_process::run(
+        "SIDENOTE_TRANSCRIPT_ROW_TEST",
+        std::thread::current().name().unwrap(),
+        |_| {},
+    ) {
+        return;
+    }
+    crate::test_paths::isolate();
+    let state = workshop();
+    let lines = Arc::clone(&state.meetings[0].lines);
     let palette = theme::palette(false);
     let fonts = || TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable"));
     let size = (390.0, 820.0);
@@ -210,6 +217,85 @@ fn transcript_row_trees_preserve_source_order_and_metadata() {
             .unwrap()
             .fill,
         palette.chip
+    );
+    isolated_process::acknowledge_pass();
+}
+
+/// The transcript's rows and highlight marks, in the order they are drawn.
+fn rows_and_marks() -> Vec<String> {
+    let state = workshop();
+    let size = (390.0, 820.0);
+    state.app_w.set(size.0);
+    let fonts = TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable"));
+    let mut rt = Runtime::with_text(state, full, size, Env::default(), fonts);
+    rt.settle_all();
+    rt.frame(0.0);
+    let shown = |key: &str| {
+        ["line-", "meeting-gap-", "transcript-highlight"]
+            .iter()
+            .any(|start| key.starts_with(start))
+    };
+    let elements = rt.elements();
+    for mark in elements
+        .iter()
+        .filter(|e| e.key.as_deref() == Some("transcript-highlight"))
+    {
+        assert_eq!(mark.label.as_deref(), Some("Highlighted"));
+    }
+    elements
+        .iter()
+        .filter_map(|e| e.key.as_deref())
+        .filter(|key| shown(key))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn a_highlighted_paragraph_shows_the_mark_and_a_gap_never_does() {
+    if isolated_process::run(
+        "SIDENOTE_TRANSCRIPT_HIGHLIGHT_TEST",
+        std::thread::current().name().unwrap(),
+        |_| {},
+    ) {
+        return;
+    }
+    crate::test_paths::isolate();
+    let highlight = |part: &str, offset_ms| {
+        let highlight = core::highlights::Highlight {
+            part: part.into(),
+            offset_ms,
+        };
+        core::highlights::add(&core::state_dir(), ID, highlight).unwrap();
+    };
+    assert_eq!(
+        rows_and_marks(),
+        ["line-0", "line-2", "meeting-gap-3", "line-3"],
+        "no highlights file"
+    );
+    highlight("1800000007174-1", 500);
+    assert_eq!(
+        rows_and_marks(),
+        [
+            "line-0",
+            "line-2",
+            "meeting-gap-3",
+            "line-3",
+            "transcript-highlight"
+        ],
+        "half a second into the second part"
+    );
+    highlight(ID, 5_000);
+    assert_eq!(
+        rows_and_marks(),
+        [
+            "line-0",
+            "line-2",
+            "transcript-highlight",
+            "meeting-gap-3",
+            "line-3",
+            "transcript-highlight"
+        ],
+        "and one in the first part"
     );
     isolated_process::acknowledge_pass();
 }
