@@ -1,6 +1,6 @@
 //! The locked search-field shell. Text entry wiring stays with the screen that
 //! adopts it; this primitive owns the benchmark geometry and placeholder.
-use super::tokens::{Elevation, Radius, Size, Space};
+use super::tokens::{Elevation, Radius, Size, Space, corner};
 use crate::ui::roles;
 use crate::ui::theme::Palette;
 use rune::{El, IntoTextStr, TextStyle, row, text};
@@ -12,7 +12,7 @@ pub fn search_field(placeholder: impl IntoTextStr, leading: Option<El>, p: Palet
         .px(Space::X10)
         .gap(Space::X7)
         .items_center()
-        .radius(Radius::ROW)
+        .radius(corner(Radius::ROW))
         .fill(p.chip)
         .children(leading)
         .child(

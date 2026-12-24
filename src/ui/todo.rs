@@ -12,7 +12,7 @@ fn checkbox(task: &str, on: bool, index: usize, p: Palette) -> El {
     pressable(
         col()
             .size(18.0, 18.0)
-            .radius(5.0)
+            .radius(crate::ui::kit::tokens::corner(5.0))
             .center()
             .border(1.5, if on { p.ok } else { p.faint })
             .fill(if on { p.okbg } else { p.bg })
@@ -88,7 +88,7 @@ fn item(s: &State, id: &str, index: usize, t: &Todo, p: Palette) -> El {
         .gap(12.0)
         .py(6.0)
         .pr(6.0)
-        .radius(8.0)
+        .radius(crate::ui::kit::tokens::corner(8.0))
         .child(
             col()
                 .w(22.0)

@@ -766,7 +766,7 @@ pub(super) fn page(s: &State, width: f32, p: Palette) -> El {
                 ),
         )
         .key(format!("notebook-capture-{key}"))
-        .h(76.0)
+        .h(crate::ui::kit::tokens::row_height(76.0))
         .border(
             1.0,
             if s.annotations.notebooks.dragging.as_deref() == Some(key.as_str()) {
@@ -775,7 +775,7 @@ pub(super) fn page(s: &State, width: f32, p: Palette) -> El {
                 p.line
             },
         )
-        .radius(9.0)
+        .radius(crate::ui::kit::tokens::corner(9.0))
         .fill(p.card)
         .help("Drag to reorder. Alt+Up and Alt+Down also move this capture.")
         .on_key(move |s: &mut State, e: &rune::KeyEvent, _| {
@@ -1093,7 +1093,7 @@ fn note_page(s: &State, book: &Notebook, width: f32, p: Palette, mut page: El) -
                         .gap(8.0)
                         .padding(12.0)
                         .border(1.0, p.line)
-                        .radius(8.0)
+                        .radius(crate::ui::kit::tokens::corner(8.0))
                         .fill(p.card)
                         .key(format!("notebook-callout-{i}-{n}"))
                         .child(

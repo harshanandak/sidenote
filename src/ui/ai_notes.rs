@@ -817,7 +817,7 @@ pub(in crate::ui) fn summary_model_row(
                         .on_edit(move |s: &mut State| &mut s.ai_notes.models[index])
                         .build(k)
                         .key("notes-model-other")
-                        .radius(7.0)
+                        .radius(crate::ui::kit::tokens::corner(7.0))
                         .w(205.0),
                 )
                 .child(
@@ -967,7 +967,7 @@ pub fn section(s: &State, k: &Kit, p: Palette, part: Part) -> El {
                 .self_start()
                 .px(10.0)
                 .py(6.0)
-                .radius(6.0)
+                .radius(crate::ui::kit::tokens::corner(6.0))
                 .fill(p.chip),
         );
     }

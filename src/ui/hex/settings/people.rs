@@ -82,7 +82,7 @@ fn domain_editor(s: &State, k: &Kit, p: Palette) -> El {
                 .gap(Space::X6)
                 .px(Space::X8)
                 .py(Space::X4)
-                .radius(Radius::ROW)
+                .radius(crate::ui::kit::tokens::corner(Radius::ROW))
                 .fill(p.chip)
                 .child(roles::SMALL.line(domain.as_str(), p.ink))
                 .child(

@@ -1,6 +1,6 @@
 //! The locked tab primitive: a filled selected tab, no underline.
 use super::motion;
-use super::tokens::{Radius, Size, Space};
+use super::tokens::{Radius, Size, Space, corner};
 use crate::ui::roles;
 use crate::ui::theme::Palette;
 use rune::{Cursor, El, IntoTextStr, TextStyle, row, text};
@@ -15,12 +15,13 @@ pub fn tab(
 ) -> El {
     let label = label.into();
     let ink = if selected { p.ink } else { p.soft };
+    let radius = corner(Radius::TAB);
     let mut tab = row()
         .h(Size::CONTROL)
         .px(Space::X11)
         .gap(Space::X6)
         .items_center()
-        .radius(Radius::TAB)
+        .radius(radius)
         .role("tab")
         .focusable(true)
         .cursor(Cursor::Pointer)
@@ -33,7 +34,7 @@ pub fn tab(
         )
         .label(label);
     if selected {
-        tab = motion::selected(tab, group, Radius::TAB, p.sel);
+        tab = motion::selected(tab, group, radius, p.sel);
     } else {
         tab = tab.hover(p.chip);
     }

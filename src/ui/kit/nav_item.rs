@@ -1,5 +1,5 @@
 //! The locked sidebar navigation-item primitive.
-use super::tokens::{Radius, Space};
+use super::tokens::{Radius, Space, corner};
 use crate::ui::{roles, theme::Palette};
 use rune::{Cursor, El, row};
 
@@ -48,7 +48,7 @@ pub fn nav_item(
         .gap(ITEM_GAP)
         .items_center()
         .px(ROW_PAD)
-        .radius(ROW_RADIUS)
+        .radius(corner(ROW_RADIUS))
         .fill(if selected { p.sel } else { p.side })
         .role("button")
         .label(label.clone())

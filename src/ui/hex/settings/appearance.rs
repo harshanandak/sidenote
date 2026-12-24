@@ -12,8 +12,9 @@ use crate::ui::theme::{
 use crate::ui::widgets::{ButtonDisabled, ButtonRole, button};
 use rune::{Key, KeyEvent, Mods, el};
 use sidenote::core::{
-    AppFont, DEFAULT_LINE_HEIGHT_TENTHS, DEFAULT_SIDEBAR_WIDTH, DEFAULT_TEXT_SIZE_TENTHS,
-    DarkTheme, IconLines, LightTheme, MovementMode, ThemeMode, TitleFont,
+    AppFont, DEFAULT_CORNERS, DEFAULT_LINE_HEIGHT_TENTHS, DEFAULT_SIDEBAR_WIDTH,
+    DEFAULT_TEXT_SIZE_TENTHS, DarkTheme, IconLines, LightTheme, MovementMode, RowHeight, ThemeMode,
+    TitleFont,
     theme_file::{self, ThemeColours, ThemeFile},
 };
 use std::collections::BTreeMap;
@@ -79,6 +80,8 @@ pub(super) struct LookShape {
     pub(super) title_font: TitleFont,
     pub(super) text_size_tenths: u16,
     pub(super) line_height_tenths: u16,
+    pub(super) corners: u16,
+    pub(super) row_height: RowHeight,
     pub(super) sidebar_width: u16,
     pub(super) icon_lines: IconLines,
     pub(super) shadows_enabled: bool,
@@ -92,6 +95,8 @@ impl Default for LookShape {
             title_font: TitleFont::default(),
             text_size_tenths: DEFAULT_TEXT_SIZE_TENTHS,
             line_height_tenths: DEFAULT_LINE_HEIGHT_TENTHS,
+            corners: DEFAULT_CORNERS,
+            row_height: RowHeight::default(),
             sidebar_width: DEFAULT_SIDEBAR_WIDTH,
             icon_lines: IconLines::default(),
             shadows_enabled: true,
@@ -160,6 +165,8 @@ pub(super) fn load(s: &mut State) {
             title_font: prefs.title_font,
             text_size_tenths: prefs.text_size_tenths,
             line_height_tenths: prefs.line_height_tenths,
+            corners: prefs.corners,
+            row_height: prefs.row_height,
             sidebar_width: prefs.sidebar_width,
             icon_lines: prefs.icon_lines,
             shadows_enabled: prefs.shadows_enabled,
@@ -195,6 +202,8 @@ pub(super) fn look_shape(s: &State) -> LookShape {
         title_font: s.title_font,
         text_size_tenths: s.text_size_tenths,
         line_height_tenths: s.line_height_tenths,
+        corners: s.corners,
+        row_height: s.row_height,
         sidebar_width: s.sidebar_width,
         icon_lines: s.icon_lines,
         shadows_enabled: s.shadows_enabled,
@@ -236,6 +245,8 @@ fn apply_snapshot(s: &mut State, snap: Snapshot) {
     s.title_font = snap.look.title_font;
     s.text_size_tenths = snap.look.text_size_tenths;
     s.line_height_tenths = snap.look.line_height_tenths;
+    s.corners = snap.look.corners;
+    s.row_height = snap.look.row_height;
     s.sidebar_width = snap.look.sidebar_width;
     s.icon_lines = snap.look.icon_lines;
     s.shadows_enabled = snap.look.shadows_enabled;
@@ -246,6 +257,7 @@ fn apply_snapshot(s: &mut State, snap: Snapshot) {
         snap.look.text_size_tenths,
         snap.look.line_height_tenths,
     );
+    crate::ui::kit::tokens::set_shape_prefs(snap.look.corners, snap.look.row_height);
     crate::ui::icons::set_icon_lines(snap.look.icon_lines);
     let ui = &mut s.hex.shell.appearance;
     ui.use_my_light_theme = snap.use_my_light_theme;
@@ -292,6 +304,8 @@ fn persist_snapshot(s: &State, snap: &Snapshot) -> std::io::Result<()> {
         title_font: snap.look.title_font,
         text_size_tenths: snap.look.text_size_tenths,
         line_height_tenths: snap.look.line_height_tenths,
+        corners: snap.look.corners,
+        row_height: snap.look.row_height,
         sidebar_width: snap.look.sidebar_width,
         icon_lines: snap.look.icon_lines,
         shadows_enabled: snap.look.shadows_enabled,
@@ -1749,6 +1763,8 @@ mod tests {
             title_font: TitleFont::Figtree,
             text_size_tenths: 155,
             line_height_tenths: 18,
+            corners: 20,
+            row_height: RowHeight::Roomy,
             sidebar_width: 228,
             icon_lines: IconLines::Bold,
             shadows_enabled: false,
@@ -1763,6 +1779,8 @@ mod tests {
         assert_eq!(saved["title_font"], "figtree");
         assert_eq!(saved["text_size_tenths"], 155);
         assert_eq!(saved["line_height_tenths"], 18);
+        assert_eq!(saved["corners"], 20);
+        assert_eq!(saved["row_height"], "roomy");
         assert_eq!(saved["sidebar_width"], 228);
         assert_eq!(saved["icon_lines"], "bold");
         assert_eq!(saved["shadows_enabled"], false);
@@ -1774,6 +1792,8 @@ mod tests {
         assert_eq!(s.light_theme, LightTheme::Olive);
         assert_eq!(s.app_font, AppFont::Figtree);
         assert_eq!(s.text_size_tenths, DEFAULT_TEXT_SIZE_TENTHS);
+        assert_eq!(s.corners, DEFAULT_CORNERS);
+        assert_eq!(s.row_height, RowHeight::Normal);
         assert_eq!(s.sidebar_width, DEFAULT_SIDEBAR_WIDTH);
 
         let restored: serde_json::Value =
@@ -1781,6 +1801,8 @@ mod tests {
         assert_eq!(restored["light_theme"], "olive");
         assert_eq!(restored["app_font"], "figtree");
         assert_eq!(restored["text_size_tenths"], DEFAULT_TEXT_SIZE_TENTHS);
+        assert_eq!(restored["corners"], DEFAULT_CORNERS);
+        assert_eq!(restored["row_height"], "normal");
         assert_eq!(restored["sidebar_width"], DEFAULT_SIDEBAR_WIDTH);
         assert_eq!(restored["show_full_titles"], true);
         assert_eq!(restored["future_setting"], "kept");
@@ -1811,6 +1833,8 @@ mod tests {
         assert_eq!(s.light_theme, LightTheme::Sage);
         assert_eq!(s.app_font, AppFont::Figtree);
         assert_eq!(s.text_size_tenths, DEFAULT_TEXT_SIZE_TENTHS);
+        assert_eq!(s.corners, DEFAULT_CORNERS);
+        assert_eq!(s.row_height, RowHeight::Normal);
         assert_eq!(s.sidebar_width, DEFAULT_SIDEBAR_WIDTH);
         assert_eq!(std::fs::read(&file).unwrap(), before);
 

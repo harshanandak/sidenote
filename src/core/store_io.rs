@@ -11,12 +11,18 @@ use std::{
         Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::Instant,
 };
-use std::{fs, io, io::Write, path::Path, time::Duration};
+use std::{
+    fs, io,
+    io::Write,
+    path::Path,
+    time::{Duration, Instant},
+};
 
-const LOCK_RETRIES: usize = 4;
-const LOCK_RETRY_DELAY: Duration = Duration::from_millis(50);
+/// Longest wait for a busy lock, by the clock because short sleeps can overrun.
+const LOCK_WAIT: Duration = Duration::from_millis(200);
+/// Time between tries. A free lock stays unused until the writer whose turn it is looks again.
+const LOCK_STEP: Duration = Duration::from_millis(5);
 
 /// OS-released store lock guard that explicitly unlocks on Unix drop so forked children cannot hold it.
 #[derive(Debug)]
@@ -46,15 +52,15 @@ impl Drop for LockGuard {
 }
 
 pub(crate) fn lock(path: &Path) -> io::Result<LockGuard> {
-    lock_with(path, false, LOCK_RETRIES)
+    lock_with(path, false, true)
 }
 
 pub(crate) fn shared_lock(path: &Path) -> io::Result<LockGuard> {
-    lock_with(path, true, LOCK_RETRIES)
+    lock_with(path, true, true)
 }
 
 pub(crate) fn try_lock(path: &Path) -> io::Result<LockGuard> {
-    lock_with(path, false, 0)
+    lock_with(path, false, false)
 }
 
 #[cfg(target_os = "linux")]
@@ -94,7 +100,7 @@ pub struct LockProof {
 #[cfg(target_os = "linux")]
 impl UiLockBudget {
     /// Total wait every writer lock in one synchronous Linux UI action shares.
-    pub const TOTAL: Duration = LOCK_RETRY_DELAY.saturating_mul(LOCK_RETRIES as u32);
+    pub const TOTAL: Duration = LOCK_WAIT;
 
     pub fn begin() -> Self {
         Self(
@@ -346,32 +352,148 @@ fn open_parent(path: &Path, create: bool) -> io::Result<Parent> {
         _pins: pins,
     })
 }
+/// How a lock file is opened. A turn file marks a waiting writer and is deleted when released.
+#[derive(Clone, Copy, PartialEq)]
+enum Take {
+    Writer,
+    Reader,
+    Turn,
+    TurnIfPresent,
+}
+
 #[cfg(windows)]
-fn lock_with(path: &Path, shared: bool, retries: usize) -> io::Result<LockGuard> {
-    let _parent = checked_parent(path)?;
-    for attempt in 0..=retries {
-        match fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .share_mode(if shared { 3 } else { 0 })
-            .custom_flags(0x00200000)
-            .open(path)
-        {
-            Err(e) if matches!(e.raw_os_error(), Some(32 | 33)) && attempt < retries => {
-                std::thread::sleep(LOCK_RETRY_DELAY)
-            }
-            Ok(file) => {
-                if !super::file_reads::regular(&file.metadata()?) {
-                    return Err(invalid("Unsafe lock file"));
-                }
-                return Ok(LockGuard(file));
-            }
-            Err(e) => return Err(e),
-        }
+fn open_lock(path: &Path, take: Take) -> io::Result<LockGuard> {
+    let turn = matches!(take, Take::Turn | Take::TurnIfPresent);
+    let mut options = fs::OpenOptions::new();
+    options
+        .create(take != Take::TurnIfPresent)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .share_mode(if take == Take::Reader { 3 } else { 0 })
+        .custom_flags(if turn { 0x04200000 } else { 0x00200000 });
+    if turn {
+        options.access_mode(0xC0010000);
     }
-    unreachable!()
+    let file = options.open(path)?;
+    if !super::file_reads::regular(&file.metadata()?) {
+        return Err(invalid("Unsafe lock file"));
+    }
+    Ok(LockGuard(file))
+}
+
+fn lock_is_busy(error: &io::Error) -> bool {
+    if cfg!(windows) {
+        matches!(error.raw_os_error(), Some(32 | 33))
+    } else {
+        error.kind() == io::ErrorKind::WouldBlock
+    }
+}
+
+/// Places for waiting writers, enough for the app, the listener and the MCP process to contend.
+const TURNS: usize = 2;
+
+struct Turn {
+    #[cfg(unix)]
+    path: std::path::PathBuf,
+    _file: LockGuard,
+}
+
+/// Unlinks before unlocking, so a place exists only while someone holds it.
+#[cfg(unix)]
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// A writer's place among those waiting for `target`. It only decides order: the lock on `target`
+/// alone keeps writers apart, so a place that cannot be opened is treated as free.
+struct Line<'a> {
+    target: &'a Path,
+    ahead: usize,
+    held: Option<Turn>,
+}
+
+impl Line<'_> {
+    /// Moves to the front, or fails as busy behind a writer that came first. Each place is kept
+    /// until the next one is held, so a later writer cannot overtake.
+    fn advance(&mut self, take: Take) -> io::Result<()> {
+        while self.ahead > 0 {
+            let mut name = self.target.file_name().unwrap_or_default().to_os_string();
+            name.push(format!(".turn{}.lock", self.ahead));
+            let path = self.target.with_file_name(name);
+            match open_lock(&path, take) {
+                Ok(file) => {
+                    self.held = Some(Turn {
+                        #[cfg(unix)]
+                        path,
+                        _file: file,
+                    });
+                }
+                Err(error) if lock_is_busy(&error) => return Err(error),
+                Err(_) => {}
+            }
+            self.ahead -= 1;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+type BeforeWait = Box<dyn FnOnce()>;
+#[cfg(test)]
+thread_local! {
+    /// Runs once on this thread when a lock is busy, after it takes a place and before it sleeps.
+    static BEFORE_WAIT: std::cell::Cell<Option<BeforeWait>> = const { std::cell::Cell::new(None) };
+}
+
+/// Writers that may wait queue in turn files, so one that saves repeatedly cannot pass a waiting
+/// one. Readers and `try_lock` go straight to the lock.
+fn lock_with(path: &Path, shared: bool, waits: bool) -> io::Result<LockGuard> {
+    let parent = checked_parent(path)?;
+    let name = path.file_name().ok_or_else(|| invalid("Missing name"))?;
+    let target = parent.path.join(name);
+    let queues = !shared && waits;
+    let mut line = Line {
+        target: &target,
+        ahead: if queues { TURNS } else { 0 },
+        held: None,
+    };
+    let take = if shared { Take::Reader } else { Take::Writer };
+    let deadline = Instant::now() + LOCK_WAIT;
+    #[cfg(target_os = "linux")]
+    let shared_deadline = UI_LOCK_DEADLINE.with(|slot| slot.get());
+    #[cfg(target_os = "linux")]
+    let deadline = shared_deadline.unwrap_or(deadline);
+    #[cfg(target_os = "linux")]
+    let proof = UiLockBudget::observe(path, shared_deadline);
+    let mut turn = Take::TurnIfPresent;
+    loop {
+        let error = match line.advance(turn).and_then(|()| open_lock(&target, take)) {
+            Ok(guard) => return Ok(guard),
+            Err(error) => error,
+        };
+        if !lock_is_busy(&error) || !waits {
+            return Err(error);
+        }
+        let delay = LOCK_STEP.min(deadline.saturating_duration_since(Instant::now()));
+        #[cfg(target_os = "linux")]
+        UiLockBudget::record_delay(proof, delay);
+        if delay.is_zero() {
+            return Err(error);
+        }
+        turn = Take::Turn;
+        if queues && line.held.is_none() {
+            line.ahead = TURNS;
+            let _ = line.advance(turn);
+        }
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_WAIT.take() {
+            hook();
+        }
+        std::thread::sleep(delay);
+    }
 }
 pub(crate) fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
     atomic_write(path, &serde_json::to_vec_pretty(value)?)
@@ -856,52 +978,38 @@ fn open_parent(path: &Path, create: bool) -> io::Result<Parent> {
         _pins: pins,
     })
 }
+/// A turn unlinked between open and flock no longer holds a place, so it counts as busy.
 #[cfg(unix)]
-fn lock_with(path: &Path, shared: bool, retries: usize) -> io::Result<LockGuard> {
-    use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
-    let parent = checked_parent(path)?;
+fn open_lock(path: &Path, take: Take) -> io::Result<LockGuard> {
+    use std::os::{
+        fd::AsRawFd,
+        unix::fs::{MetadataExt, OpenOptionsExt},
+    };
     let file = fs::OpenOptions::new()
-        .create(true)
+        .create(take != Take::TurnIfPresent)
         .truncate(false)
         .read(true)
         .write(true)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(
-            parent
-                .path
-                .join(path.file_name().ok_or_else(|| invalid("Missing name"))?),
-        )?;
+        .open(path)?;
     if !file.metadata()?.is_file() {
         return Err(invalid("Unsafe lock file"));
     }
-    let mode = if shared { libc::LOCK_SH } else { libc::LOCK_EX };
-    #[cfg(target_os = "linux")]
-    let deadline = UI_LOCK_DEADLINE.with(|slot| slot.get());
-    #[cfg(target_os = "linux")]
-    let proof = UiLockBudget::observe(path, deadline);
-    for attempt in 0..=retries {
-        if unsafe { libc::flock(file.as_raw_fd(), mode | libc::LOCK_NB) } == 0 {
-            return Ok(LockGuard(file));
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::WouldBlock || attempt == retries {
-            return Err(error);
-        }
-        #[cfg(target_os = "linux")]
-        let delay = deadline.map_or(LOCK_RETRY_DELAY, |deadline| {
-            LOCK_RETRY_DELAY.min(deadline.saturating_duration_since(Instant::now()))
-        });
-        #[cfg(not(target_os = "linux"))]
-        let delay = LOCK_RETRY_DELAY;
-        #[cfg(target_os = "linux")]
-        UiLockBudget::record_delay(proof, delay);
-        if delay.is_zero() {
-            return Err(error);
-        }
-        std::thread::sleep(delay);
+    let mode = if take == Take::Reader {
+        libc::LOCK_SH
+    } else {
+        libc::LOCK_EX
+    };
+    if unsafe { libc::flock(file.as_raw_fd(), mode | libc::LOCK_NB) } != 0 {
+        return Err(io::Error::last_os_error());
     }
-    unreachable!()
+    let guard = LockGuard(file);
+    let turn = matches!(take, Take::Turn | Take::TurnIfPresent);
+    if turn && guard.metadata()?.nlink() == 0 {
+        return Err(io::Error::from_raw_os_error(libc::EWOULDBLOCK));
+    }
+    Ok(guard)
 }
 #[cfg(unix)]
 fn temporary(
@@ -1242,5 +1350,200 @@ mod retry_tests {
             .unwrap();
             assert_eq!((value, attempts), (3, 3));
         }
+    }
+}
+
+#[cfg(test)]
+mod turn_tests {
+    use super::*;
+    use std::{
+        io::{BufRead, BufReader},
+        process::{Command, Stdio},
+        sync::{Mutex, mpsc},
+        thread,
+    };
+
+    const CHILD_LOCK: &str = "SIDENOTE_TURN_CHILD_LOCK";
+
+    fn before_wait(hook: impl FnOnce() + 'static) {
+        BEFORE_WAIT.set(Some(Box::new(hook)));
+    }
+
+    /// Runs `action` and fails if this thread had to wait for a lock.
+    fn without_waiting<T>(action: impl FnOnce() -> T) -> T {
+        before_wait(|| panic!("the lock waited"));
+        let result = action();
+        assert!(BEFORE_WAIT.take().is_some());
+        result
+    }
+
+    fn files(root: &Path) -> Vec<String> {
+        fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect()
+    }
+
+    /// Every waiter stops just before its first sleep until it is told to go on, so signals alone
+    /// order the threads. The lock is free when the holder asks again: without a queue it gets the
+    /// lock at once, ahead of the last waiter.
+    #[test]
+    fn waiting_writers_go_before_a_holder_that_asks_again() {
+        for waiters in 1..=TURNS {
+            let root = tempfile::tempdir().unwrap();
+            let path = &root.path().join("writer.lock");
+            let order = &Mutex::new(Vec::new());
+            let held = lock(path).unwrap();
+            thread::scope(|scope| {
+                let mut waiting = Vec::new();
+                for waiter in 1..=waiters {
+                    let (ready, is_ready) = mpsc::channel();
+                    let (go, may_go) = mpsc::channel::<()>();
+                    let (done, is_done) = mpsc::channel();
+                    scope.spawn(move || {
+                        before_wait(move || {
+                            ready.send(()).unwrap();
+                            let _ = may_go.recv();
+                        });
+                        let guard = lock(path).unwrap();
+                        order.lock().unwrap().push(waiter);
+                        drop(guard);
+                        let _ = done.send(());
+                    });
+                    is_ready.recv().unwrap();
+                    waiting.push((go, is_done));
+                }
+                drop(held);
+                let (last_go, last_done) = waiting.pop().unwrap();
+                for (go, is_done) in waiting {
+                    go.send(()).unwrap();
+                    is_done.recv().unwrap();
+                }
+                before_wait(move || {
+                    last_go.send(()).unwrap();
+                    let _ = last_done.recv();
+                });
+                let again = lock(path).unwrap();
+                order.lock().unwrap().push(0);
+                drop(again);
+                drop(BEFORE_WAIT.take());
+            });
+            let expected: Vec<_> = (1..=waiters).chain([0]).collect();
+            assert_eq!(*order.lock().unwrap(), expected);
+            assert_eq!(files(root.path()), ["writer.lock"]);
+        }
+    }
+
+    /// Does nothing unless the test below starts it as a second process.
+    #[test]
+    fn waiting_child() {
+        let Some(path) = std::env::var_os(CHILD_LOCK) else {
+            return;
+        };
+        before_wait(|| {
+            println!("child is waiting");
+            io::stdin().read_line(&mut String::new()).unwrap();
+        });
+        drop(lock(Path::new(&path)).unwrap());
+        println!("child was served");
+    }
+
+    #[test]
+    fn a_waiting_process_goes_before_a_holder_that_asks_again() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("writer.lock");
+        let held = lock(&path).unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "core::store_io::turn_tests::waiting_child",
+                "--nocapture",
+            ])
+            .env(CHILD_LOCK, &path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        assert!(lines.any(|line| line.unwrap().contains("child is waiting")));
+        drop(held);
+        before_wait(move || {
+            input.write_all(b"go\n").unwrap();
+            assert!(lines.any(|line| line.unwrap().contains("child was served")));
+            for line in lines {
+                line.unwrap();
+            }
+        });
+        let again = lock(&path).unwrap();
+        let passed_the_child = BEFORE_WAIT.take().is_some();
+        drop(again);
+        let status = child.wait().unwrap();
+        assert!(!passed_the_child);
+        assert!(status.success());
+    }
+
+    #[test]
+    fn try_lock_and_readers_never_wait_behind_a_waiting_writer() {
+        let root = tempfile::tempdir().unwrap();
+        let path = &root.path().join("writer.lock");
+        let first = shared_lock(path).unwrap();
+        thread::scope(|scope| {
+            let (ready, is_ready) = mpsc::channel();
+            let (go, may_go) = mpsc::channel::<()>();
+            let writer = scope.spawn(move || {
+                before_wait(move || {
+                    ready.send(()).unwrap();
+                    let _ = may_go.recv();
+                });
+                lock(path).map(drop)
+            });
+            is_ready.recv().unwrap();
+            without_waiting(|| {
+                let second = shared_lock(path).unwrap();
+                assert!(lock_is_busy(&try_lock(path).unwrap_err()));
+                drop((first, second));
+                drop(try_lock(path).unwrap());
+            });
+            go.send(()).unwrap();
+            writer.join().unwrap().unwrap();
+        });
+    }
+
+    #[test]
+    fn a_writer_that_gives_up_leaves_no_place_behind() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("writer.lock");
+        let held = lock(&path).unwrap();
+        assert!(lock_is_busy(&lock(&path).unwrap_err()));
+        assert_eq!(files(root.path()), ["writer.lock"]);
+        drop(held);
+        drop(without_waiting(|| lock(&path).unwrap()));
+    }
+
+    #[test]
+    fn a_place_left_by_a_crash_is_free_and_an_unusable_one_is_ignored() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("writer.lock");
+        fs::write(root.path().join("writer.lock.turn2.lock"), []).unwrap();
+        drop(without_waiting(|| lock(&path).unwrap()));
+        assert_eq!(files(root.path()), ["writer.lock"]);
+        fs::create_dir(root.path().join("writer.lock.turn1.lock")).unwrap();
+        let held = without_waiting(|| lock(&path).unwrap());
+        assert!(lock_is_busy(&lock(&path).unwrap_err()));
+        drop(held);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_that_takes_no_new_files_still_locks() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("writer.lock");
+        drop(lock(&path).unwrap());
+        let _ = with_read_only_folder(root.path(), || {
+            let held = without_waiting(|| lock(&path).unwrap());
+            assert!(lock_is_busy(&lock(&path).unwrap_err()));
+            drop(held);
+        });
     }
 }

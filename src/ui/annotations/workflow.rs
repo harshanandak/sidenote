@@ -1414,7 +1414,7 @@ pub(super) fn note_page(s: &State, width: f32, p: Palette, mut page: El) -> El {
                 let mut text = col()
                     .gap(8.0)
                     .padding(12.0)
-                    .radius(8.0)
+                    .radius(crate::ui::kit::tokens::corner(8.0))
                     .border(1.0, p.line)
                     .fill(p.card)
                     .child(

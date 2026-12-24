@@ -242,7 +242,7 @@ fn name_input(s: &State, k: &Kit, p: Palette) -> El {
         .w_full()
         .min_w(0.0)
         .border(1.0, p.line)
-        .radius(6.0)
+        .radius(crate::ui::kit::tokens::corner(6.0))
         .fill(p.card)
         .disabled(s.areas.pending.is_some())
 }
@@ -477,7 +477,7 @@ pub fn panel(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> Option<El> 
         .gap(12.0)
         .px(16.0)
         .py(16.0)
-        .radius(8.0)
+        .radius(crate::ui::kit::tokens::corner(8.0))
         .border(1.0, p.line)
         .fill(p.card)
         .child(roles::TITLE.wrap(title(&e.action), p.ink));

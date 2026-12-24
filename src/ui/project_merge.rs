@@ -252,7 +252,7 @@ pub fn panel(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> Option<El> 
             .gap(6.0)
             .px(12.0)
             .py(12.0)
-            .radius(8.0)
+            .radius(crate::ui::kit::tokens::corner(8.0))
             .fill(p.okbg)
             .child(roles::NAME.wrap(
                 if changed {
@@ -298,7 +298,7 @@ pub fn panel(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> Option<El> 
             .gap(12.0)
             .px(14.0)
             .py(14.0)
-            .radius(8.0)
+            .radius(crate::ui::kit::tokens::corner(8.0))
             .border(1.0, p.line)
             .fill(p.card)
             .child(roles::TITLE.wrap(format!("Merge {from}"), p.ink));

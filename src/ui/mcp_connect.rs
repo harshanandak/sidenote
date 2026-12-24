@@ -141,7 +141,7 @@ fn config_details(agent: &Agent, exe: &std::path::Path, p: Palette) -> El {
                 .w_full()
                 .px(Space::X12)
                 .py(Space::X12)
-                .radius(Radius::ROW)
+                .radius(crate::ui::kit::tokens::corner(Radius::ROW))
                 .fill(p.chip)
                 .child(roles::SMALL.wrap(config.clone(), p.ink)),
         )

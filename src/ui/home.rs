@@ -497,8 +497,8 @@ fn memory_needs_row(pp: &PendingProposal, p: Palette) -> El {
         .label(accessible)
         .focus_ring(1.0, 0.0, p.accent)
         .w_full()
-        .min_h(RIGHT_ROW_H)
-        .radius(Radius::ROW)
+        .min_h(crate::ui::kit::tokens::row_height(RIGHT_ROW_H))
+        .radius(crate::ui::kit::tokens::corner(Radius::ROW))
         .items_center()
         .gap(9.0)
         .child(icons::draw(&icons::MEMORY, 16.0, p.soft).a11y_hidden());
@@ -662,9 +662,9 @@ fn right_row(spec: RightRow, on_press: impl Fn(&mut State) + 'static, p: Palette
     let mut r = super::widgets::pressable(row())
         .key(spec.key)
         .w_full()
-        .min_h(RIGHT_ROW_H)
+        .min_h(crate::ui::kit::tokens::row_height(RIGHT_ROW_H))
         .px(RIGHT_ROW_PAD_X)
-        .radius(Radius::ROW)
+        .radius(crate::ui::kit::tokens::corner(Radius::ROW))
         .gap(RIGHT_ROW_GAP)
         .items_center();
     if let Some(lead) = spec.lead {

@@ -1,6 +1,6 @@
 //! The Tasks view: every to-do from every meeting (and the ones added by hand) in one grouped
 //! list, one dense line each. A row opens a panel on the right, which also holds the add form.
-use super::kit::tokens::Size;
+use super::kit::tokens::{Size, corner, row_height};
 use super::{
     PendingScroll, State, cards,
     edit_worker::{Job, SaveError},
@@ -1875,7 +1875,7 @@ pub(super) fn cap(k: &str, p: Palette) -> El {
         .font(roles::CAPTION.style())
         .color(p.soft)
         .px(5.0)
-        .radius(4.0)
+        .radius(corner(4.0))
         .border(1.0, p.line)
         .fill(p.card)
 }
@@ -1912,7 +1912,7 @@ fn input_h(
         .build(k)
         .key(key.to_string())
         .border(1.0, if edit.focused { p.accent } else { p.line })
-        .radius(8.0)
+        .radius(corner(8.0))
         .fill(p.card)
         .min_w(0.0)
 }
@@ -2077,7 +2077,7 @@ fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         .build(k)
         .key("task-search")
         .border(1.0, if t.search.focused { p.accent } else { p.line })
-        .radius(8.0)
+        .radius(corner(8.0))
         .fill(p.card);
     let any_scope = t.person.is_some() || t.area.is_some() || t.meeting.is_some();
     row()
@@ -2505,7 +2505,7 @@ fn task_row(s: &State, t: &TaskItem, lay: RowLayout<'_>, p: Palette) -> El {
     let (mark, status_ink, status) = status_style(on, t.status, p);
     let tick = pressable(
         col()
-            .size(32.0, 36.0)
+            .size(32.0, row_height(36.0))
             .center()
             .child(super::icons::draw(mark, 16.0, status_ink).trace_name(mark.name)),
     )
@@ -2567,7 +2567,7 @@ fn task_row(s: &State, t: &TaskItem, lay: RowLayout<'_>, p: Palette) -> El {
         .label(format!("Open the task: {spoken}"))
         .w_full()
         .min_w(0.0)
-        .min_h(36.0)
+        .min_h(row_height(36.0))
         .on_press(open.clone());
     let toggle = (!t.subtasks.is_empty()).then(|| {
         let row_id = (id.clone(), index);
@@ -2628,9 +2628,9 @@ fn task_row(s: &State, t: &TaskItem, lay: RowLayout<'_>, p: Palette) -> El {
         .gap(6.0)
         .px(6.0)
         .key(format!("trow-{row_key}"))
-        .min_h(36.0)
+        .min_h(row_height(36.0))
         .py(if lay.compact { 4.0 } else { 0.0 })
-        .radius(6.0)
+        .radius(corner(6.0))
         .child(tick)
         .child(copy)
         .children(toggle)
@@ -2692,7 +2692,7 @@ fn task_row(s: &State, t: &TaskItem, lay: RowLayout<'_>, p: Palette) -> El {
             .ml(42.0)
             .mr(12.0)
             .py(5.0)
-            .radius(5.0)
+            .radius(corner(5.0))
             .hover(p.chip)
             .on_press(move |s: &mut State| {
                 s.edit_task_v2(
@@ -2738,7 +2738,7 @@ fn rename_form(k: &Kit, s: &State, p: Palette) -> El {
         .build(k)
         .key("rename-input")
         .border(1.0, p.accent) // focus ring
-        .radius(8.0)
+        .radius(corner(8.0))
         .fill(p.card)
         .grow(1.0)
         .min_w(0.0);
@@ -2792,7 +2792,7 @@ fn group_header(s: &State, k: &Kit, g: &TaskGroup, n: usize, p: Palette) -> El {
         .min_w(0.0)
         .h_full()
         .px(8.0)
-        .radius(6.0)
+        .radius(corner(6.0))
         .on_press(move |s: &mut State| {
             if !s.tasks.collapsed.remove(&key) {
                 s.tasks.collapsed.insert(key.clone());
@@ -2807,7 +2807,7 @@ fn group_header(s: &State, k: &Kit, g: &TaskGroup, n: usize, p: Palette) -> El {
                     .key(format!("tmerge-{n}"))
                     .px(6.0)
                     .py(2.0)
-                    .radius(6.0)
+                    .radius(corner(6.0))
                     .hover(p.chip)
                     .on_press(move |s: &mut State| s.start_project_merge(&merge_name)),
             );
@@ -2819,7 +2819,7 @@ fn group_header(s: &State, k: &Kit, g: &TaskGroup, n: usize, p: Palette) -> El {
                     .px(6.0)
                     .py(2.0)
                     .mr(6.0)
-                    .radius(6.0)
+                    .radius(corner(6.0))
                     .hover(p.chip)
                     .on_press(move |s: &mut State| s.start_rename(&name)),
             );
@@ -3041,7 +3041,7 @@ pub(super) fn value_button(content: El, key: &str, help: String, p: Palette) -> 
             .py(4.0)
             .gap(6.0)
             .center()
-            .radius(8.0)
+            .radius(corner(8.0))
             .fill(p.card)
             .child(content.min_w(0.0).shrink()),
     )
@@ -3494,7 +3494,7 @@ fn advanced_meta(s: &State, t: &TaskItem, p: Palette) -> El {
             .shrink()
             .key(format!("tsrc-meet-{}-{}", t.meeting_id, t.index))
             .label(format!("Open the meeting {}", m.title))
-            .radius(5.0)
+            .radius(corner(5.0))
             .hover(p.chip)
             .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_meeting(&id, tx)),
             p,
@@ -3565,7 +3565,7 @@ fn quote_card(who: &str, at: &str, content: &str, base: rune::Color, p: Palette)
         .gap(4.0)
         .px(10.0)
         .py(8.0)
-        .radius(8.0)
+        .radius(corner(8.0))
         .fill(p.chip)
         .child(quote_head(who, at, p))
         .child(quote_text(content, base, p))
@@ -3596,7 +3596,7 @@ fn source_section(s: &State, t: &TaskItem, p: Palette) -> El {
                 .gap(0.0)
                 .px(8.0)
                 .py(4.0)
-                .radius(6.0)
+                .radius(corner(6.0))
                 .child(quote_head(&l.who, &l.at, p))
                 .child(quote_text(&l.text, p.soft, p)),
         );
@@ -3610,7 +3610,7 @@ fn source_section(s: &State, t: &TaskItem, p: Palette) -> El {
                 .self_start()
                 .px(4.0)
                 .ml(-4.0)
-                .radius(5.0)
+                .radius(corner(5.0))
                 .hover(p.chip)
                 .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     s.open_meeting_at(&id, index, &stamp, tx)
@@ -3834,7 +3834,7 @@ fn advanced_section(s: &State, t: &TaskItem, p: Palette) -> El {
                 .key("pdelete")
                 .px(10.0)
                 .py(6.0)
-                .radius(8.0)
+                .radius(corner(8.0))
                 .hover(p.warnbg)
                 .on_press(move |s: &mut State| s.delete_manual(&id)),
         );
@@ -4472,7 +4472,7 @@ fn v2_controls(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>
             .checked(done)
             .w_full()
             .py(5.0)
-            .radius(5.0)
+            .radius(corner(5.0))
             .hover(p.chip)
             .on_press(move |s: &mut State| {
                 s.edit_task_v2(
@@ -4506,7 +4506,7 @@ fn v2_controls(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>
         .expanded(s.tasks.ui.subtask_add)
         .w_full()
         .py(5.0)
-        .radius(5.0)
+        .radius(corner(5.0))
         .hover(p.chip)
         .on_press(|s: &mut State| s.tasks.ui.subtask_add = !s.tasks.ui.subtask_add),
     );
@@ -7017,5 +7017,58 @@ mod tests {
 
             assert_eq!(s.tasks.board_tab, core::BoardColumn::Waiting);
         });
+    }
+
+    #[test]
+    fn task_rows_follow_corners_and_row_height() {
+        use crate::ui::kit::tokens::set_shape_prefs;
+        use sidenote::core::{DEFAULT_CORNERS, MAX_CORNERS, MIN_CORNERS, RowHeight};
+
+        let mut rt = tasks_page();
+        rt.update(|s, _| seed_manual_tasks(&mut s.tasks, &[("handmade", false)]));
+        for (corners, choice, radius, height) in [
+            (MIN_CORNERS, RowHeight::Compact, 0.0, 32.0),
+            (DEFAULT_CORNERS, RowHeight::Normal, 6.0, 36.0),
+            (MAX_CORNERS, RowHeight::Roomy, 12.0, 42.0),
+        ] {
+            rt.update(|s, _| {
+                s.corners = corners;
+                s.row_height = choice;
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+            let line = task_element(&rt, "trow-manual/handmade-0");
+            assert_eq!((line.radius, line.rect[3]), (radius, height), "{choice:?}");
+        }
+        set_shape_prefs(DEFAULT_CORNERS, RowHeight::Normal);
+    }
+
+    #[test]
+    fn the_keyboard_task_stays_in_view_on_roomy_rows() {
+        use crate::ui::kit::tokens::set_shape_prefs;
+        use sidenote::core::{DEFAULT_CORNERS, RowHeight};
+
+        let ids: Vec<String> = (0..60).map(|n| format!("t{n:02}")).collect();
+        let tasks: Vec<(&str, bool)> = ids.iter().map(|id| (id.as_str(), false)).collect();
+        let mut rt = tasks_page();
+        rt.update(|s, _| {
+            s.row_height = RowHeight::Roomy;
+            seed_manual_tasks(&mut s.tasks, &tasks);
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        rt.update(|s, tx| {
+            s.tasks.cursor = None;
+            s.move_task_cursor(-1, tx);
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        let key = format!("trow-{}", rt.state.tasks.cursor_key().unwrap());
+        let line = task_element(&rt, &key).rect;
+        let view = task_element(&rt, "tasks-scroll").rect;
+        assert_eq!(line[3], 42.0);
+        assert!(rt.scroll_offset_f64("tasks-scroll").unwrap().1 > 0.0);
+        assert!(line[1] >= view[1] - 0.5 && line[1] + line[3] <= view[1] + view[3] + 0.5);
+        set_shape_prefs(DEFAULT_CORNERS, RowHeight::Normal);
     }
 }
