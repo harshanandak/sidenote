@@ -37,8 +37,10 @@ pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
         });
     result.map_err(crate::core::store_io::written_not_durable)
 }
+/// Moves `from` to `to` without replacing it; the one folder sync covers both names.
 pub fn publish_file(from: &Path, to: &Path) -> io::Result<()> {
     fs::hard_link(from, to)?;
+    let _ = fs::remove_file(from);
     fs::File::open(to.parent().ok_or(io::ErrorKind::InvalidInput)?)?.sync_all()
 }
 pub struct Instance {
@@ -153,6 +155,22 @@ pub fn copy_file(_path: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::platform::CommandExt;
+    #[test]
+    fn publish_file_moves_the_staged_name_and_never_replaces() {
+        let root = tempfile::tempdir().unwrap();
+        let (from, to) = (root.path().join(".staged.tmp"), root.path().join("saved"));
+        std::fs::write(&from, b"first").unwrap();
+        super::publish_file(&from, &to).unwrap();
+        assert!(!from.exists());
+        assert_eq!(std::fs::read(&to).unwrap(), b"first");
+
+        std::fs::write(&from, b"second").unwrap();
+        let error = super::publish_file(&from, &to).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(from.exists());
+        assert_eq!(std::fs::read(&to).unwrap(), b"first");
+    }
+
     #[test]
     fn direct_process_limits_do_not_substitute_for_a_worker_scope() -> io::Result<()> {
         let mut child = std::process::Command::new("/bin/sleep")
