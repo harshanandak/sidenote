@@ -22,14 +22,15 @@ pub enum Event {
     },
     /// The first picture was captured.
     FirstSample,
-    /// The microphone opened or closed.
+    /// The microphone opened or closed. Shown as reported, even if it should be closed.
     Mic(bool),
     /// Recorded time in milliseconds.
     Progress(u64),
     Warning(String),
     /// Capture and microphone are both closed, or their process is dead.
     Closed,
-    /// The video file is whole and checked.
+    /// The video file is whole and checked. `Closed` must come first; before it, this
+    /// is ignored.
     Finalized(Clip),
     /// The files and their link to `note` are stored for good.
     Committed {
@@ -169,7 +170,8 @@ impl Machine {
     }
 
     /// Call when a meeting starts or ends, recording or not. A meeting that starts
-    /// takes the microphone, and the recording doesn't get it back.
+    /// takes the microphone, and the recording doesn't get it back. `mic_live` stays
+    /// true until the engine reports the microphone closed.
     pub fn meeting(&mut self, running: bool) -> Step<'_> {
         self.meeting = running;
         let mut order = None;
@@ -177,7 +179,6 @@ impl Machine {
             let take = running && self.wants_mic();
             if take {
                 self.run.mic_taken = true;
-                self.view.mic_live = false;
                 self.warn(MEETING_TOOK_MIC);
                 order = self.run.session.map(Order::ReleaseMic);
             }
@@ -319,9 +320,10 @@ impl Machine {
                 };
                 true
             }
-            Event::Mic(open) if capturing => {
-                let live = open && self.wants_mic();
-                std::mem::replace(&mut self.view.mic_live, live) != live
+            Event::Mic(open) if capturing && !self.run.closed => {
+                let changed = std::mem::replace(&mut self.view.mic_live, open) != open;
+                let release = open && !self.wants_mic();
+                return (changed, release.then_some(Order::ReleaseMic(session)));
             }
             Event::Progress(now) => match &mut self.view.state {
                 State::Recording { elapsed_ms, .. } if now > *elapsed_ms => {

@@ -400,15 +400,18 @@ fn a_meeting_takes_the_microphone_and_the_clip_goes_on() {
     let step = machine.meeting(true);
     assert!(step.changed);
     assert_eq!(step.order, Some(Order::ReleaseMic(NOW)));
-    assert!(!machine.view().mic_live);
+    assert!(machine.view().mic_live, "still open until reported closed");
     assert!(machine.view().warning.is_some());
     assert_eq!(machine.view().revision, revision);
     assert!(matches!(machine.view().state, State::Recording { .. }));
 
     assert!(!machine.meeting(true).changed);
+    assert_eq!(send(&mut machine, Event::Mic(false)), None);
+    assert!(!machine.view().mic_live);
     machine.meeting(false);
-    send(&mut machine, Event::Mic(true));
-    assert!(!machine.view().mic_live, "the microphone is not taken back");
+    let order = send(&mut machine, Event::Mic(true));
+    assert_eq!(order, Some(Order::ReleaseMic(NOW)), "not taken back");
+    assert!(machine.view().mic_live);
 
     press(&mut machine, Press::Stop).unwrap();
     send(&mut machine, Event::Closed);
@@ -421,12 +424,16 @@ fn a_meeting_takes_the_microphone_and_the_clip_goes_on() {
 }
 
 #[test]
-fn a_meeting_during_starting_keeps_the_microphone_closed() {
+fn a_microphone_that_opens_after_a_meeting_began_is_shown_and_released() {
     let mut machine = starting(note("a"), true);
     assert_eq!(machine.meeting(true).order, Some(Order::ReleaseMic(NOW)));
-    send(&mut machine, Event::FirstSample);
-    send(&mut machine, Event::Mic(true));
     assert!(!machine.view().mic_live);
+    let step = machine.event(NOW, Event::Mic(true));
+    assert!(step.changed && step.view.mic_live);
+    assert_eq!(step.order, Some(Order::ReleaseMic(NOW)));
+    let step = machine.event(NOW, Event::Mic(false));
+    assert!(step.changed && !step.view.mic_live);
+    assert_eq!(step.order, None);
 }
 
 #[test]
@@ -434,8 +441,9 @@ fn a_meeting_leaves_a_silent_recording_alone() {
     let mut machine = recording(note("a"), false);
     let step = machine.meeting(true);
     assert!(!step.changed && step.order.is_none());
-    send(&mut machine, Event::Mic(true));
-    assert!(!machine.view().mic_live, "nobody asked for the microphone");
+    let order = send(&mut machine, Event::Mic(true));
+    assert_eq!(order, Some(Order::ReleaseMic(NOW)), "nobody asked for it");
+    assert!(machine.view().mic_live);
 }
 
 #[test]
