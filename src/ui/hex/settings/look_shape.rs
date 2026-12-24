@@ -231,26 +231,34 @@ pub(super) fn choice_buttons<T: Copy + Eq + 'static>(
         .label(group_label)
 }
 
+/// Minus and plus around a value. `setting` names both buttons for screen readers and their keys.
 fn stepper(
-    value_key: &'static str,
-    minus_key: &'static str,
-    plus_key: &'static str,
+    setting: &str,
     display_value: String,
     p: Palette,
     on_minus: fn(&mut State),
     on_plus: fn(&mut State),
 ) -> El {
+    let key = |part: &str| format!("look-{}-{part}", setting.replace(' ', "-"));
     row()
         .items_center()
         .gap(Space::X8)
-        .child(button("-", minus_key, ButtonRole::Secondary, p).on_press(on_minus))
+        .child(
+            button("-", &key("minus"), ButtonRole::Secondary, p)
+                .label(format!("Decrease {setting}"))
+                .on_press(on_minus),
+        )
         .child(
             text(display_value)
-                .key(value_key)
+                .key(key("value"))
                 .font(roles::CONTROL.medium().style())
                 .color(p.ink),
         )
-        .child(button("+", plus_key, ButtonRole::Secondary, p).on_press(on_plus))
+        .child(
+            button("+", &key("plus"), ButtonRole::Secondary, p)
+                .label(format!("Increase {setting}"))
+                .on_press(on_plus),
+        )
 }
 
 fn group_card(title: &'static str, rows: Vec<El>, p: Palette) -> El {
@@ -370,9 +378,7 @@ pub(super) fn tab(s: &State, _k: &Kit, p: Palette, _system_dark: bool) -> El {
                 "Text size",
                 None,
                 stepper(
-                    "look-text-size-value",
-                    "look-text-size-minus",
-                    "look-text-size-plus",
+                    "text size",
                     format_tenths(look.text_size_tenths),
                     p,
                     |s| step_text_size(s, false),
@@ -386,9 +392,7 @@ pub(super) fn tab(s: &State, _k: &Kit, p: Palette, _system_dark: bool) -> El {
                 "Line height",
                 None,
                 stepper(
-                    "look-line-height-value",
-                    "look-line-height-minus",
-                    "look-line-height-plus",
+                    "line height",
                     format_tenths(look.line_height_tenths),
                     p,
                     |s| step_line_height(s, false),
@@ -409,9 +413,7 @@ pub(super) fn tab(s: &State, _k: &Kit, p: Palette, _system_dark: bool) -> El {
                 "Sidebar width",
                 None,
                 stepper(
-                    "look-sidebar-width-value",
-                    "look-sidebar-width-minus",
-                    "look-sidebar-width-plus",
+                    "sidebar width",
                     look.sidebar_width.to_string(),
                     p,
                     |s| step_sidebar_width(s, false),
@@ -635,6 +637,32 @@ mod tests {
             assert_ne!(theme::palette_epoch(&p), before);
             assert!(appearance::set_look_shape(&mut s, start));
             assert_eq!(theme::palette_epoch(&p), before);
+        }
+    }
+
+    #[test]
+    fn stepper_buttons_name_the_setting_they_change() {
+        let mut rt = Runtime::with_text(
+            (),
+            |_: &(), _: &mut Cx<()>| {
+                let p = theme::palette(false);
+                col().child(stepper("text size", "13.5".into(), p, |_| {}, |_| {}))
+            },
+            (240.0, 80.0),
+            Env::default(),
+            text_system(),
+        );
+        rt.frame(0.0);
+        let elements = rt.elements();
+        for (key, label) in [
+            ("look-text-size-minus", "Decrease text size"),
+            ("look-text-size-plus", "Increase text size"),
+        ] {
+            let button = elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .expect(key);
+            assert_eq!(button.label.as_deref(), Some(label));
         }
     }
 
