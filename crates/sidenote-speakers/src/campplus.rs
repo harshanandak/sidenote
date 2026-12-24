@@ -31,6 +31,9 @@ thread_local! {
 
 /// An L2-normalized speaker embedding held strictly in RAM and zeroized when
 /// dropped. Never serialized, logged, or persisted.
+///
+/// The wipe covers this value only. The feature window and the output that
+/// `tract` holds while a clip runs are freed without one.
 #[derive(Clone)]
 pub struct Embedding(Vec<f32>);
 
@@ -100,7 +103,9 @@ impl CampPlus {
         let probe_out = plan
             .run(tvec![probe_in.into()])
             .map_err(|e| format!("speaker ONNX warmup failed: {e}"))?;
-        let view = probe_out[0]
+        let view = probe_out
+            .first()
+            .ok_or("speaker ONNX model has no output")?
             .to_plain_array_view::<f32>()
             .map_err(|e| format!("speaker ONNX output was not f32: {e}"))?;
         let dim = view.len();

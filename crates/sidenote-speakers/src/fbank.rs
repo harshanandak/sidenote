@@ -332,7 +332,8 @@ impl FbankExtractor {
 
     /// Volume-invariant voiced frame ratio (frames within 17 dB of the clip's
     /// 90th-percentile frame power, above a -80 dBFS digital-silence floor),
-    /// alongside clip RMS and peak amplitude.
+    /// alongside clip RMS and peak amplitude. All three are zero for a clip
+    /// shorter than one 25 ms frame.
     pub fn signal_stats(samples: &[f32]) -> SignalStats {
         if samples.len() < FRAME_LEN {
             return SignalStats::default();
