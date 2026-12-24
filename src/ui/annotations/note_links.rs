@@ -116,16 +116,13 @@ impl State {
         });
     }
 
-    /// An open job, review or note works from the current captures; the next refresh retries.
+    /// The open Annotations page works from the current captures; the next refresh retries.
     pub(in crate::ui) fn sync_note_pictures_from_refresh(&mut self, read_failed: bool) {
         let a = &self.annotations;
         if !self.config.features.annotations
             || a.open
             || a.loading
             || a.busy
-            || a.review.is_some()
-            || a.note_open
-            || !a.editing.is_empty()
             || rune::tooling::headless_run().is_some()
         {
             return;
@@ -651,19 +648,20 @@ mod tests {
     }
 
     #[test]
-    fn refresh_waits_for_an_open_note_then_links_the_same_capture() {
+    fn refresh_waits_for_an_open_page_then_links_even_if_its_note_was_left_open() {
         let (dir, mut s) = ready_state();
         let store = NotePicturesStore::new(dir.path().to_path_buf());
         store.begin("meeting:100-1", 10_000).unwrap();
         let caps = vec![capture("cap-later", 10_100)];
 
         let seq = s.annotations.note_pictures_seq;
+        s.annotations.open = true;
         s.annotations.note_open = true;
         s.apply_event(Event::Refreshed(refresh_result(&s, caps.clone(), false)));
         assert_eq!(s.annotations.note_pictures_seq, seq);
         assert!(s.annotations.captures.is_empty());
 
-        s.annotations.note_open = false;
+        s.annotations.open = false;
         s.apply_event(Event::Refreshed(refresh_result(&s, caps, false)));
         wait_for_note_pictures(&mut s);
         assert_eq!(

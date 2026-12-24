@@ -355,6 +355,15 @@ impl Annotations {
         self.busy
     }
 
+    /// Drops what the Annotations page had open; a meeting's Steps tab never shows it.
+    fn leave_page(&mut self) {
+        self.leave_notebook();
+        self.review = None;
+        self.note_open = false;
+        self.menu_open = false;
+        self.editing.clear();
+    }
+
     fn leave_notebook(&mut self) {
         self.notebooks.selected = None;
         self.notebooks.shared = None;
@@ -849,6 +858,7 @@ impl State {
         if self.annotations.open || self.meeting_tab != super::meeting::Tab::Steps {
             return;
         }
+        self.annotations.leave_page();
         let Some(meeting_id) = self.selected.as_deref() else {
             return;
         };
@@ -933,6 +943,7 @@ impl State {
             self.selected = Some(meeting_id);
             self.load_saved();
             self.meeting_tab = super::meeting::Tab::Steps;
+            self.annotations.leave_page();
             self.nav_done();
         }
         self.select_annotation(index);
@@ -4938,6 +4949,40 @@ mod tests {
         s.selected = Some(second_id);
         s.sync_meeting_step_selection();
         assert_eq!(s.annotations.selected.as_ref(), Some(&second_cap_folder));
+    }
+
+    #[test]
+    fn steps_tab_keys_work_after_leaving_a_notebook_or_note_open() {
+        let leave_open: [fn(&mut State); 3] = [
+            |s| s.annotations.notebooks.selected = Some("book-1".into()),
+            |s| s.annotations.note_open = true,
+            |s| s.annotations.review = Some(Vec::new()),
+        ];
+        for leave in leave_open {
+            let root = tempfile::tempdir().unwrap();
+            let mut s = meeting_with_captures(root.path(), 1);
+            s.annotations.selected = Some(s.annotations.captures[0].folder.clone());
+            s.annotations.images = vec![Err("missing".into()); 2];
+            leave(&mut s);
+            s.meeting_tab = super::super::meeting::Tab::Summary;
+            s.set_meeting_tab(super::super::meeting::Tab::Steps);
+
+            let mut rt = rune::Runtime::with_text(
+                s,
+                super::super::view,
+                (1280.0, 2400.0),
+                rune::Env::default(),
+                rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+            );
+            rt.on_key = Some(super::super::on_key);
+            rt.settle_all();
+            rt.frame(0.0);
+            rt.key(rune::KeyEvent {
+                key: Key::Right,
+                mods: rune::Mods::default(),
+            });
+            assert_eq!(rt.state.annotations.filmstrip_step, 1);
+        }
     }
 
     #[test]
