@@ -82,7 +82,7 @@ impl Act {
             return None;
         }
         if matches!(self, Self::Mark | Self::StopMark) {
-            return self.mark(s);
+            return self.mark(s, meeting);
         }
         if self == Self::Highlight {
             return Some(s.highlight_now().map_err(|reason| Some(reason.into())));
@@ -111,9 +111,9 @@ impl Act {
         Some(done.then_some(()).ok_or_else(|| trouble(s, meeting)))
     }
 
-    fn mark(self, s: &mut State) -> Answer {
+    fn mark(self, s: &mut State, meeting: &str) -> Answer {
         match (self, s.mark_screen()) {
-            (Self::Mark, Some(MarkScreen::Start)) => s.start_annotation(),
+            (Self::Mark, Some(MarkScreen::Start)) => s.start_annotation_for(meeting),
             (Self::StopMark, Some(MarkScreen::Recording(_))) => s.stop_annotation(),
             _ => return None,
         }
