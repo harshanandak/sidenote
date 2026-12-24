@@ -116,11 +116,21 @@ impl PersonalNotesStore {
     }
 
     pub fn create(&self, title: &str, blocks: &[Block]) -> Result<StoredNote> {
-        self.create_with_publish(title, blocks, store_io::publish)
+        self.create_with_publish(None, title, blocks, store_io::publish)
+    }
+
+    pub(crate) fn create_with_id(
+        &self,
+        id: &PersonalNoteId,
+        title: &str,
+        blocks: &[Block],
+    ) -> Result<StoredNote> {
+        self.create_with_publish(Some(id), title, blocks, store_io::publish)
     }
 
     fn create_with_publish(
         &self,
+        reserved: Option<&PersonalNoteId>,
         title: &str,
         blocks: &[Block],
         mut publish: impl FnMut(&Path, &[u8]) -> io::Result<()>,
@@ -131,10 +141,16 @@ impl PersonalNotesStore {
         }
         let title = title.to_owned();
         for _ in 0..8 {
-            let id = random_note_id()?;
+            let id = match reserved {
+                Some(id) => id.clone(),
+                None => random_note_id(),
+            };
             let path = self.note_path(&id);
             let deleted = self.notes_dir().join(format!("{}.deleted.json", id.uuid()));
             if occupied(&path)? || occupied(&deleted)? {
+                if reserved.is_some() {
+                    return Err(StoreError::Conflict);
+                }
                 continue;
             }
             let now = now_ms();
@@ -150,7 +166,11 @@ impl PersonalNotesStore {
             let bytes = encode(&note)?;
             match publish(&path, &bytes) {
                 Ok(()) => return Ok(StoredNote { note, bytes }),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error)
+                    if error.kind() == io::ErrorKind::AlreadyExists && reserved.is_none() =>
+                {
+                    continue;
+                }
                 Err(error) => {
                     return match file_reads::read_fresh(&path, PERSONAL_NOTE_MAX_BYTES as u64) {
                         Err(read_error) if read_error.kind() == io::ErrorKind::NotFound => {
@@ -486,7 +506,7 @@ fn occupied(path: &Path) -> io::Result<bool> {
     }
 }
 
-fn random_note_id() -> Result<PersonalNoteId> {
+pub(crate) fn random_note_id() -> Result<PersonalNoteId> {
     let mut hex = device::random_id()?;
     let variant = (u8::from_str_radix(&hex[16..17], 16).unwrap_or(0) & 0x3) | 0x8;
     hex.replace_range(12..13, "4");
@@ -939,7 +959,7 @@ mod tests {
     fn create_failure_before_publish_returns_original_io_error() {
         let root = tempfile::tempdir().unwrap();
         let store = PersonalNotesStore::new(root.path());
-        let result = store.create_with_publish("note", &[text_block("start")], |_, _| {
+        let result = store.create_with_publish(None, "note", &[text_block("start")], |_, _| {
             Err(io::Error::other("fixture pre-publish failed"))
         });
 
@@ -955,11 +975,12 @@ mod tests {
     fn create_failure_after_publish_is_uncertain_and_keeps_the_note() {
         let root = tempfile::tempdir().unwrap();
         let store = PersonalNotesStore::new(root.path());
-        let result = store.create_with_publish("note", &[text_block("start")], |path, bytes| {
-            fs::create_dir_all(path.parent().unwrap())?;
-            fs::write(path, bytes)?;
-            Err(io::Error::other("fixture parent sync failed"))
-        });
+        let result =
+            store.create_with_publish(None, "note", &[text_block("start")], |path, bytes| {
+                fs::create_dir_all(path.parent().unwrap())?;
+                fs::write(path, bytes)?;
+                Err(io::Error::other("fixture parent sync failed"))
+            });
 
         assert!(matches!(result, Err(StoreError::Uncertain(_))));
         let listing = store.list().unwrap();
@@ -973,7 +994,7 @@ mod tests {
     fn create_failure_with_unreadable_path_is_uncertain_and_keeps_the_path() {
         let root = tempfile::tempdir().unwrap();
         let store = PersonalNotesStore::new(root.path());
-        let result = store.create_with_publish("note", &[text_block("start")], |path, _| {
+        let result = store.create_with_publish(None, "note", &[text_block("start")], |path, _| {
             fs::create_dir_all(path)?;
             Err(io::Error::other("fixture parent sync failed"))
         });

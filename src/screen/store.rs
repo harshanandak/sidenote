@@ -10,6 +10,7 @@ use std::{
 
 pub struct Store {
     pub(super) root: PathBuf,
+    pub(super) state: PathBuf,
 }
 
 fn directory(path: &Path) -> io::Result<()> {
@@ -70,7 +71,7 @@ fn local(_: &Path) -> io::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn publish(from: &Path, to: &Path) -> io::Result<()> {
+pub(super) fn publish(from: &Path, to: &Path) -> io::Result<()> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
     let name =
         |p: &Path| CString::new(p.as_os_str().as_bytes()).map_err(|_| io::ErrorKind::InvalidInput);
@@ -92,7 +93,7 @@ fn publish(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-fn publish(from: &Path, to: &Path) -> io::Result<()> {
+pub(super) fn publish(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
     let name = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
@@ -105,7 +106,7 @@ fn publish(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
-fn publish(_: &Path, _: &Path) -> io::Result<()> {
+pub(super) fn publish(_: &Path, _: &Path) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
@@ -119,7 +120,7 @@ pub(super) fn flush(path: &Path) -> io::Result<()> {
 
 impl Store {
     /// Include any additional configured shares and live import roots.
-    pub fn open(shares: &[PathBuf]) -> io::Result<Self> {
+    pub fn open(state: &Path, shares: &[PathBuf]) -> io::Result<Self> {
         let mut excluded = core::annotations::annotation_roots();
         excluded.extend([
             core::meetings_dir(),
@@ -128,16 +129,16 @@ impl Store {
             crate::platform::data_home().join("hex"),
         ]);
         excluded.extend_from_slice(shares);
-        Self::under(&crate::platform::local_home(), &excluded)
+        Self::under(&crate::platform::local_home(), state, &excluded)
     }
 
-    pub(super) fn under(base: &Path, excluded: &[PathBuf]) -> io::Result<Self> {
+    pub(super) fn under(base: &Path, state: &Path, excluded: &[PathBuf]) -> io::Result<Self> {
         local(base)?;
         directory(base)?;
         let root = base.join("sidenote-screen");
-        for other in excluded {
+        for other in excluded.iter().map(PathBuf::as_path).chain([state]) {
             require(other.is_absolute() && !other.components().any(|c| c == Component::ParentDir))?;
-            let mut resolved = other.clone();
+            let mut resolved = other.to_owned();
             let mut missing = vec![];
             while !resolved.try_exists()? {
                 missing.push(
@@ -167,7 +168,10 @@ impl Store {
             // SAFETY: geteuid has no preconditions.
             require(m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o077 == 0)?;
         }
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            state: state.to_owned(),
+        })
     }
 
     pub(super) fn slot(&self, id: &str) -> io::Result<PathBuf> {
@@ -194,9 +198,47 @@ impl Store {
         let slot = self.slot(id)?;
         directory(&slot)?;
         let pending = slot.join("pending");
-        directory(&pending)?;
-        require(!slot.join("saved").try_exists()?)?;
-        fs::remove_dir_all(pending)?;
+        let folder = pending.join(BUNDLE);
+        for (dir, allowed) in [
+            (&slot, &["pending"][..]),
+            (&pending, &[BUNDLE, "destination.json"][..]),
+            (&folder, &[VIDEO, "annotation.json"][..]),
+        ] {
+            let entries = match fs::symlink_metadata(dir) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => break,
+                Err(e) => return Err(e),
+                Ok(m) => {
+                    require(m.is_dir() && !crate::platform::linked(&m))?;
+                    fs::read_dir(dir)?
+                }
+            };
+            for entry in entries {
+                let entry = entry?;
+                let name = entry.file_name();
+                require(name.to_str().is_some_and(|s| allowed.contains(&s)))?;
+                if name != "pending" && name != BUNDLE {
+                    file_reads::checked_metadata(&entry.path())?;
+                }
+            }
+        }
+        for path in [
+            folder.join(VIDEO),
+            folder.join("annotation.json"),
+            pending.join("destination.json"),
+        ] {
+            if let Err(e) = fs::remove_file(path)
+                && e.kind() != io::ErrorKind::NotFound
+            {
+                return Err(e);
+            }
+        }
+        for path in [folder, pending] {
+            if let Err(e) = fs::remove_dir(path)
+                && e.kind() != io::ErrorKind::NotFound
+            {
+                return Err(e);
+            }
+        }
         fs::remove_dir(slot)?;
         flush(&self.root)
     }
@@ -284,7 +326,7 @@ mod tests {
     fn faults_preserve_one_whole_video() {
         for boundary in 0..=5 {
             let tmp = tempfile::tempdir().unwrap();
-            let store = Store::under(tmp.path(), &[]).unwrap();
+            let store = Store::under(tmp.path(), &tmp.path().join("state"), &[]).unwrap();
             let video = store.stage("sn-example").unwrap();
             let clip = bundle::fixture(video.parent().unwrap());
             assert!(store.stage("sn-example").is_err());
@@ -313,8 +355,15 @@ mod tests {
     #[test]
     fn refuses_overlap_escape_and_replacement() {
         let tmp = tempfile::tempdir().unwrap();
-        assert!(Store::under(tmp.path(), &[tmp.path().to_owned()]).is_err());
-        let store = Store::under(tmp.path(), &[]).unwrap();
+        assert!(
+            Store::under(
+                tmp.path(),
+                &tmp.path().join("state"),
+                &[tmp.path().to_owned()]
+            )
+            .is_err()
+        );
+        let store = Store::under(tmp.path(), &tmp.path().join("state"), &[]).unwrap();
         for id in ["sn-../x", "sn-A", "sn-x:y", "sn-", "other"] {
             assert!(store.stage(id).is_err());
         }
@@ -327,11 +376,30 @@ mod tests {
         store.discard("sn-example").unwrap();
         assert_eq!(fs::read_dir(&store.root).unwrap().count(), 0);
     }
+    #[test]
+    fn discard_recovers_empty_slots_and_preserves_unknown_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::under(tmp.path(), &tmp.path().join("state"), &[]).unwrap();
+        let slot = store.slot("sn-example").unwrap();
+        private_dir(&slot).unwrap();
+        store.discard("sn-example").unwrap();
+        let video = store.stage("sn-example").unwrap();
+        let unknown = video.with_file_name("unrelated");
+        fs::write(&unknown, b"keep").unwrap();
+        assert!(store.discard("sn-example").is_err());
+        assert_eq!(fs::read(&unknown).unwrap(), b"keep");
+        fs::remove_file(unknown).unwrap();
+        fs::remove_dir(video.parent().unwrap()).unwrap();
+        fs::remove_dir(slot.join("pending")).unwrap();
+        store.discard("sn-example").unwrap();
+        assert!(!slot.exists());
+    }
+
     #[cfg(unix)]
     #[test]
     fn linked_video_refused() {
         let tmp = tempfile::tempdir().unwrap();
-        let store = Store::under(tmp.path(), &[]).unwrap();
+        let store = Store::under(tmp.path(), &tmp.path().join("state"), &[]).unwrap();
         let video = store.stage("sn-example").unwrap();
         let clip = bundle::fixture(video.parent().unwrap());
         let outside = tmp.path().join("outside");

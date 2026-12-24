@@ -4,7 +4,13 @@ use super::{
     store::{Store, flush},
 };
 use crate::core::{
-    annotations::Capture, file_reads, personal_notes::store::PersonalNotesStore, store_io,
+    annotations::Capture,
+    file_reads,
+    personal_notes::{
+        PersonalNoteId,
+        store::{PersonalNotesStore, StoreError, random_note_id},
+    },
+    store_io,
 };
 use std::{fs, io, path::Path};
 
@@ -33,26 +39,53 @@ fn destination(saved: &Path) -> io::Result<Destination> {
     Ok(note)
 }
 
-/// The ordinary personal-note store, rooted inside one private capture slot.
-/// A tombstone or an unreadable record must never turn a retry into creation.
-fn resolve(saved: &Path, note: Destination, create: bool) -> io::Result<Destination> {
+/// Publish the id before the note. An interrupted temporary file cannot be
+/// mistaken for a reservation, and no note can refer to an unpublished id.
+fn reservation(saved: &Path, create: bool) -> io::Result<PersonalNoteId> {
+    let path = saved.join("note-id");
+    match file_reads::read_fresh(&path, 128) {
+        Ok(bytes) => {
+            if create {
+                flush(saved)?;
+            }
+            std::str::from_utf8(&bytes)
+                .map_err(io::Error::other)?
+                .parse()
+                .map_err(io::Error::other)
+        }
+        Err(e) if create && e.kind() == io::ErrorKind::NotFound => {
+            let id = random_note_id().map_err(io::Error::other)?;
+            let temp = saved.join(format!(".{}.tmp", id.uuid()));
+            bundle::write_new(&temp, id.to_string().as_bytes())?;
+            super::store::publish(&temp, &path)?;
+            flush(saved)?;
+            Ok(id)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn resolve(state: &Path, saved: &Path, note: Destination, create: bool) -> io::Result<Destination> {
     if note != Destination::NewNote {
         return Ok(note);
     }
-    let notes = PersonalNotesStore::new(saved);
-    let listing = notes.list().map_err(io::Error::other)?;
-    require(listing.deleted.is_empty() && listing.problems.is_empty())?;
-    let id = match listing.notes.as_slice() {
-        [only] => notes.load(&only.id).map_err(io::Error::other)?.note.id,
-        [] if create && !saved.join("attached").try_exists()? => {
+    let may_create = create
+        && match fs::symlink_metadata(saved.join("attached")) {
+            Ok(_) => false,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+            Err(e) => return Err(e),
+        };
+    let id = reservation(saved, may_create)?;
+    let notes = PersonalNotesStore::new(state);
+    match notes.load(&id) {
+        Ok(_) => {}
+        Err(StoreError::Io(e)) if may_create && e.kind() == io::ErrorKind::NotFound => {
             notes
-                .create("Untitled", &[])
-                .map_err(io::Error::other)?
-                .note
-                .id
+                .create_with_id(&id, "Untitled", &[])
+                .map_err(io::Error::other)?;
         }
-        _ => return Err(io::ErrorKind::NotFound.into()),
-    };
+        Err(e) => return Err(io::Error::other(e)),
+    }
     Ok(Destination::Note(id.to_string()))
 }
 
@@ -76,7 +109,7 @@ impl Store {
             if note != Destination::NewNote && !exists(&note) {
                 return Err(io::ErrorKind::NotFound.into());
             }
-            let actual = resolve(&saved, note, true)?;
+            let actual = resolve(&self.state, &saved, note, true)?;
             let marker = saved.join("attached");
             if !marker.try_exists()? {
                 fs::create_dir(&marker)?;
@@ -165,7 +198,8 @@ impl Store {
             if !file_reads::directory(&saved.join("attached")) {
                 continue;
             }
-            let Ok(note) = destination(&saved).and_then(|n| resolve(&saved, n, false)) else {
+            let Ok(note) = destination(&saved).and_then(|n| resolve(&self.state, &saved, n, false))
+            else {
                 continue;
             };
             if let Ok(capture) = bundle::read(&saved.join(BUNDLE), id) {
@@ -183,7 +217,7 @@ mod tests {
 
     fn setup() -> (tempfile::TempDir, Store, Clip) {
         let tmp = tempfile::tempdir().unwrap();
-        let store = Store::under(tmp.path(), &[]).unwrap();
+        let store = Store::under(tmp.path(), &tmp.path().join("state"), &[]).unwrap();
         let video = store.stage("sn-example").unwrap();
         let clip = bundle::fixture(video.parent().unwrap());
         (tmp, store, clip)
@@ -204,7 +238,7 @@ mod tests {
         drop(store);
         let mut ids = vec![];
         for _ in 0..3 {
-            let store = Store::under(tmp.path(), &[]).unwrap();
+            let store = Store::under(tmp.path(), &tmp.path().join("state"), &[]).unwrap();
 
             let Event::Committed {
                 note: Destination::Note(id),
@@ -216,8 +250,8 @@ mod tests {
             ids.push(id);
         }
         assert_eq!(ids, [ids[0].clone(), ids[0].clone(), ids[0].clone()]);
-        let store = Store::under(tmp.path(), &[]).unwrap();
-        let notes = PersonalNotesStore::new(store.root.join("sn-example/saved"));
+        let store = Store::under(tmp.path(), &tmp.path().join("state"), &[]).unwrap();
+        let notes = PersonalNotesStore::new(&store.state);
         let loaded = notes.load(&ids[0].parse().unwrap()).unwrap();
         notes.delete(&loaded).unwrap();
         assert!(matches!(
@@ -229,6 +263,93 @@ mod tests {
         ));
         assert!(notes.list().unwrap().notes.is_empty());
         store.visit_attached(|_, _| panic!("deleted")).unwrap();
+    }
+
+    #[test]
+    fn restart_at_each_note_boundary_reuses_the_ordinary_note() {
+        for made in [false, true] {
+            let (tmp, store, clip) = setup();
+            store
+                .seal(
+                    &clip,
+                    1,
+                    Kind::Window,
+                    &intent(&Destination::NewNote).unwrap(),
+                    |_| Ok(()),
+                )
+                .unwrap();
+            let saved = store.root.join("sn-example/saved");
+            let notes = PersonalNotesStore::new(&store.state);
+            let id = reservation(&saved, true).unwrap();
+            assert!(resolve(&store.state, &saved, Destination::NewNote, false).is_err());
+            assert!(notes.list().unwrap().notes.is_empty());
+            if made {
+                notes.create_with_id(&id, "Untitled", &[]).unwrap();
+                assert!(notes.create_with_id(&id, "replacement", &[]).is_err());
+            }
+            drop(store);
+            let store = Store::under(tmp.path(), &tmp.path().join("state"), &[]).unwrap();
+            for _ in 0..2 {
+                assert!(matches!(store.resume("sn-example",|_|false).unwrap(),
+                    Event::Committed{note:Destination::Note(actual),..} if actual==id.to_string()));
+            }
+            assert_eq!(notes.list().unwrap().notes.len(), 1);
+            let loaded = notes.load(&id).unwrap();
+            assert_eq!(loaded.note.title, "Untitled");
+            assert!(loaded.note.blocks.is_empty());
+            let text = std::str::from_utf8(loaded.bytes()).unwrap();
+            for marker in [
+                "sn-example",
+                "recording.mp4",
+                "sidenote-screen",
+                "hexannotation",
+            ] {
+                assert!(!text.contains(marker));
+            }
+            fs::remove_file(
+                store
+                    .state
+                    .join("local/personal-notes")
+                    .join(id.file_name()),
+            )
+            .unwrap();
+            assert!(matches!(
+                store.resume("sn-example", |_| false).unwrap(),
+                Event::Fault {
+                    kept: Kept::Playable(_),
+                    ..
+                }
+            ));
+            assert!(notes.list().unwrap().notes.is_empty());
+        }
+    }
+
+    #[test]
+    fn tombstone_before_attachment_prevents_recreation() {
+        let (_tmp, store, clip) = setup();
+        store
+            .seal(
+                &clip,
+                1,
+                Kind::Window,
+                &intent(&Destination::NewNote).unwrap(),
+                |_| Ok(()),
+            )
+            .unwrap();
+        let id = reservation(&store.root.join("sn-example/saved"), true).unwrap();
+        let notes = PersonalNotesStore::new(&store.state);
+        let loaded = notes.create_with_id(&id, "Untitled", &[]).unwrap();
+        notes.delete(&loaded).unwrap();
+        assert!(matches!(
+            store.resume("sn-example", |_| false).unwrap(),
+            Event::Fault {
+                kept: Kept::Playable(_),
+                ..
+            }
+        ));
+        let list = notes.list().unwrap();
+        assert!(list.notes.is_empty());
+        assert_eq!(list.deleted[0].id, id);
     }
 
     #[test]
@@ -290,7 +411,7 @@ mod tests {
             Event::Committed { .. }
         ));
         let mut captures = vec![];
-        Store::under(tmp.path(), &[])
+        Store::under(tmp.path(), &tmp.path().join("state"), &[])
             .unwrap()
             .visit_attached(|d, c| {
                 assert_eq!(d, note);
