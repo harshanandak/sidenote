@@ -24,6 +24,20 @@ pub struct Part {
     pub started_ms: i64,
     pub duration_ms: u64,
 }
+/// The process that first saved a pending start. It applies only to that start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingStartSaver {
+    pub start_ms: i64,
+    pub pid: u32,
+}
+impl PendingStartSaver {
+    fn current(start_ms: i64) -> Self {
+        Self {
+            start_ms,
+            pid: std::process::id(),
+        }
+    }
+}
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Meeting {
@@ -38,6 +52,8 @@ pub struct Meeting {
     pub pending_start_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_start_pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_start_saver: Option<PendingStartSaver>,
     pub requested_parts: usize,
 }
 fn valid(id: &str) -> bool {
@@ -373,6 +389,7 @@ pub fn retire_start(
     m.pending_start_ms = None;
     m.pending_start_id = None;
     m.pending_start_pid = None;
+    m.pending_start_saver = None;
     store_io::write(&record, &m)?;
     Ok(Some(m))
 }
@@ -401,6 +418,7 @@ fn discard_empty_record(
         || m.phase != Phase::Ended
     {
         m.phase = Phase::Ended;
+        m.pending_start_saver = None;
         store_io::write(record, &m)?;
     }
     Ok(())
@@ -668,6 +686,7 @@ impl Meeting {
     }
     fn save_record_locked(&self, path: &Path, resumed: Option<&str>) -> io::Result<Self> {
         let mut next = self.clone();
+        let mut same_start = None;
         if let Some(saved) = read_locked(path, &self.id)? {
             let new_recording = resumed.is_some_and(|id| saved.parts.iter().all(|p| p.id != id));
             if !new_recording && (saved.terminal_reason.is_some() || next.terminal_reason.is_some())
@@ -706,6 +725,8 @@ impl Meeting {
             {
                 next.pending_start_pid = None;
             }
+            same_start = (next.pending_start_ms == saved.pending_start_ms)
+                .then_some(saved.pending_start_saver);
             let mut parts = saved.parts;
             for part in &next.parts {
                 if let Some(old) = parts.iter_mut().find(|p| p.id == part.id) {
@@ -718,6 +739,15 @@ impl Meeting {
             next.notes_parts = next.notes_parts.max(saved.notes_parts);
             next.requested_parts = next.requested_parts.max(saved.requested_parts);
         }
+        next.pending_start_saver = match (next.pending_start_ms, same_start) {
+            (None, _) => None,
+            (Some(_), Some(saver)) => saver,
+            (Some(start_ms), None) => Some(
+                next.pending_start_saver
+                    .filter(|saver| saver.start_ms == start_ms)
+                    .unwrap_or_else(|| PendingStartSaver::current(start_ms)),
+            ),
+        };
         store_io::write(path, &next)?;
         Ok(next)
     }
@@ -760,6 +790,7 @@ impl Meeting {
         let m = Self {
             id,
             pending_start_ms: Some(started_ms),
+            pending_start_saver: Some(PendingStartSaver::current(started_ms)),
             ..Default::default()
         };
         // Publish the view before the record so a failed view write leaves no
@@ -830,6 +861,7 @@ impl Meeting {
                 pending_start_ms: None,
                 pending_start_id: None,
                 pending_start_pid: None,
+                pending_start_saver: None,
                 requested_parts: 0,
             };
             m.save(root)?;
@@ -905,6 +937,7 @@ impl Meeting {
         self.pending_start_ms = None;
         self.pending_start_id = None;
         self.pending_start_pid = None;
+        self.pending_start_saver = None;
     }
     /// Record the process that sent the Start for this exact pending attempt.
     /// Leaves other saved fields untouched and never overwrites a different start.
@@ -934,8 +967,14 @@ impl Meeting {
     }
     /// Whether `id` can belong to this meeting's pending Start.
     /// A record without a saved pid keeps the legacy time-only behavior.
+    /// Until a Start is sent, the process that saved it decides, once that process is gone.
     fn pending_start_accepts(&self, id: &str) -> bool {
-        let Some(pid) = self.pending_start_pid else {
+        let saver = self
+            .pending_start_saver
+            .filter(|saver| Some(saver.start_ms) == self.pending_start_ms)
+            .map(|saver| saver.pid)
+            .filter(|pid| *pid != std::process::id());
+        let Some(pid) = self.pending_start_pid.or(saver) else {
             return true;
         };
         if self.pending_start_id.as_deref() == Some(id) {
