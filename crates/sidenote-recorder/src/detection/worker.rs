@@ -4,13 +4,14 @@
 //! keeps only the prompts to show now. It cannot start or stop a recording, and
 //! it logs nothing: a failed scan only means that nothing is known.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use super::{CallDetector, CallEnd, EndId, OfferId, Sighting};
+use super::{CallDetector, CallEnd, CallId, EndId, OfferId, Sighting};
 use crate::RecordingId;
 use crate::call_apps::{self, CallApp};
 use crate::capture::app_sessions::AudioSessions;
@@ -27,9 +28,9 @@ const MAX_PANICS: u32 = 3;
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Prompts {
     /// Offer to record this app's call.
-    pub offer: Option<(OfferId, CallApp)>,
+    pub offer: Option<(OfferId, CallId, CallApp)>,
     /// Ask whether this app's recorded call is over.
-    pub call_over: Option<(EndId, CallApp)>,
+    pub call_over: Option<(EndId, CallId, CallApp)>,
 }
 
 /// The recording that keeps offers away.
@@ -50,18 +51,27 @@ struct State {
     paused: bool,
     locked: bool,
     /// Changes whenever a scan already under way stops being evidence about
-    /// the end of a call.
+    /// the end of any call.
     epoch: u64,
     panics: u32,
 }
 
 impl State {
     fn prompts(&self) -> Prompts {
-        let end = self.end.as_ref();
+        let question = |end: &CallEnd| {
+            let call = self.detector.call(end.app())?;
+            Some((end.open_question()?, call, end.app()))
+        };
         Prompts {
-            offer: self.detector.open_offer().map(|(app, id)| (id, app)),
-            call_over: end.and_then(|end| Some((end.open_question()?, end.app()))),
+            offer: self.detector.open_offer(),
+            call_over: self.end.as_ref().and_then(question),
         }
+    }
+
+    /// The apps whose calls may be over.
+    fn watched(&self) -> BTreeSet<CallApp> {
+        let recorded = self.end.as_ref().map(CallEnd::app);
+        self.detector.asked().chain(recorded).collect()
     }
 
     fn pace(&self) -> Duration {
@@ -91,6 +101,9 @@ impl State {
     }
 
     fn hold(&mut self, paused: bool, locked: bool) {
+        if locked != self.locked {
+            self.interrupted();
+        }
         let was_held = self.paused || self.locked;
         (self.paused, self.locked) = (paused, locked);
         let held = paused || locked;
@@ -104,6 +117,7 @@ impl State {
 
     fn interrupted(&mut self) {
         self.epoch += 1;
+        self.detector.interrupted();
         if let Some(end) = &mut self.end {
             end.interrupted();
         }
@@ -151,17 +165,20 @@ impl Shared {
     fn scan(&self, sessions: &impl AudioSessions) -> Option<Duration> {
         let (watched, epoch) = {
             let state = self.lock();
-            (state.end.as_ref().map(CallEnd::app), state.epoch)
+            (state.watched(), state.epoch)
         };
-        let found = catch_unwind(AssertUnwindSafe(|| look(sessions, watched)));
+        let found = catch_unwind(AssertUnwindSafe(|| look(sessions, &watched)));
         let panicked = found.is_err();
-        let (heard, sighting) = found.unwrap_or_default();
+        let (heard, mut sightings) = found.unwrap_or_default();
         self.update(|state, now| {
-            state.detector.observe(now, heard.as_deref());
-            if state.epoch == epoch
-                && let Some(end) = &mut state.end
-            {
-                end.observe(now, sighting);
+            let current = state.epoch == epoch;
+            if !current || state.locked {
+                sightings.clear();
+            }
+            let heard = heard.as_deref();
+            state.detector.observe(now, heard, &sightings);
+            if current && let Some(end) = &mut state.end {
+                end.observe(now, sightings.get(&end.app()).copied());
             }
             state.panics += u32::from(panicked);
             if state.panics >= MAX_PANICS {
@@ -174,17 +191,17 @@ impl Shared {
     }
 }
 
-/// The apps on the microphone, and what the `watched` app is doing. Each is
-/// `None` when unknown. Playback is read only when the watched app is off the
-/// microphone.
+/// The apps on the microphone, or `None` when unknown, and what each `watched`
+/// app is doing, without those it is unknown for. Playback is read only for a
+/// watched app that is off the microphone.
 fn look(
     sessions: &impl AudioSessions,
-    watched: Option<CallApp>,
-) -> (Option<Vec<CallApp>>, Option<Sighting>) {
+    watched: &BTreeSet<CallApp>,
+) -> (Option<Vec<CallApp>>, BTreeMap<CallApp, Sighting>) {
     let Ok(heard) = call_apps::on_microphone(sessions) else {
-        return (None, None);
+        return (None, BTreeMap::new());
     };
-    let sighting = watched.and_then(|app| {
+    let sighting = |app: CallApp| {
         if heard.contains(&app) {
             return Some(Sighting::OnMicrophone);
         }
@@ -193,8 +210,12 @@ fn look(
             Ok(false) => Some(Sighting::Absent),
             Err(_) => None,
         }
-    });
-    (Some(heard), sighting)
+    };
+    let watched = watched.iter();
+    let sightings = watched
+        .filter_map(|app| Some((*app, sighting(*app)?)))
+        .collect();
+    (Some(heard), sightings)
 }
 
 /// Looks for calls on one thread for as long as it exists. Make one only while
@@ -260,14 +281,10 @@ impl CallScanner {
         })
     }
 
-    /// The user said no to an offer.
-    pub fn decline(&self, id: OfferId) {
-        self.shared.update(|state, _| state.detector.decline(id));
-    }
-
-    /// Nobody answered an offer.
-    pub fn time_out(&self, id: OfferId) {
-        self.shared.update(|state, _| state.detector.time_out(id));
+    /// The user said no, closed the offer, or let its time run out. See
+    /// [`CallDetector::dismiss`].
+    pub fn dismiss(&self, id: OfferId) {
+        self.shared.update(|state, _| state.detector.dismiss(id));
     }
 
     /// A recording began by hand, or was already running. It is never asked
@@ -501,7 +518,7 @@ mod tests {
 
         fn offer(&self) -> OfferId {
             self.hear(&[ZOOM], &[], 5);
-            let (id, app) = self.scanner.prompts().offer.expect("an offer");
+            let (id, _, app) = self.scanner.prompts().offer.expect("an offer");
             assert_eq!(app.name(), "zoom.us");
             id
         }
@@ -535,7 +552,7 @@ mod tests {
         assert_eq!(rig.hear(&[ZOOM], &[], 1), active);
         let id = rig.offer();
         assert_eq!(rig.scan(), active);
-        rig.scanner.decline(id);
+        rig.scanner.dismiss(id);
         assert_eq!(rig.scan(), idle);
 
         let rig = Rig::new();
@@ -646,8 +663,64 @@ mod tests {
     fn a_recording_that_did_not_start_does_not_block_offers() {
         let rig = Rig::new();
         drop(rig.scanner.accept(rig.offer()));
-        rig.hear(&[], &[], 10);
+        rig.hear(&[ZOOM], &[], 10);
+        assert_eq!(rig.scanner.prompts(), Prompts::default());
+        rig.hear(&[], &[], 121);
         rig.offer();
+    }
+
+    #[test]
+    fn a_dismissed_call_is_over_only_when_its_sound_ends_too() {
+        let rig = Rig::new();
+        let first = rig.offer();
+        let call = rig.scanner.prompts().offer.map(|(_, call, _)| call);
+        rig.scanner.dismiss(first);
+        rig.hear(&[], &[ZOOM], 400);
+        rig.hear(&[ZOOM], &[], 10);
+        rig.hear(&[], &[], 120);
+        rig.hear(&[ZOOM], &[], 10);
+        assert_eq!(rig.scanner.prompts(), Prompts::default());
+        rig.hear(&[], &[], 121);
+        assert_ne!(rig.offer(), first);
+        let next = rig.scanner.prompts().offer.map(|(_, call, _)| call);
+        assert_ne!(next, call);
+    }
+
+    #[test]
+    fn unknown_playback_a_lock_and_an_interruption_keep_a_dismissed_call_quiet() {
+        let breaks: [fn(&Rig); 3] = [
+            |rig| {
+                rig.fake.sound().failing = Some(Flow::Playback);
+                rig.scan();
+                rig.fake.sound().failing = None;
+            },
+            |rig| {
+                rig.scanner.set_locked(true);
+                rig.hear(&[], &[], 200);
+                rig.scanner.set_locked(false);
+            },
+            |rig| rig.scanner.interrupted(),
+        ];
+        for break_evidence in breaks {
+            let rig = Rig::new();
+            rig.scanner.dismiss(rig.offer());
+            rig.hear(&[], &[], 120);
+            break_evidence(&rig);
+            rig.hear(&[], &[], 120);
+            rig.hear(&[ZOOM], &[], 10);
+            assert_eq!(rig.scanner.prompts(), Prompts::default());
+        }
+    }
+
+    #[test]
+    fn the_question_is_about_the_call_that_was_offered() {
+        let rig = Rig::new();
+        rig.offer();
+        let offered = rig.scanner.prompts().offer.map(|(_, call, _)| call);
+        rig.record();
+        rig.asks();
+        let ended = rig.scanner.prompts().call_over.map(|(_, call, _)| call);
+        assert_eq!(ended, offered);
     }
 
     #[test]
@@ -662,7 +735,7 @@ mod tests {
         rig.hear(&[ZOOM], &[], 10);
         assert_eq!(rig.scanner.prompts(), Prompts::default());
         rig.scanner.recording_stopped(&recording("2"));
-        rig.hear(&[], &[], 10);
+        rig.hear(&[], &[], 121);
         rig.offer();
     }
 

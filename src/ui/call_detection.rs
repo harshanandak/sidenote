@@ -6,7 +6,7 @@
 use super::{State, hex};
 use rune::{Tx, Waker};
 use sidenote_recorder::RecordingId;
-use sidenote_recorder::detection::{Accepted, CallScanner, EndId, OfferId};
+use sidenote_recorder::detection::{Accepted, CallId, CallScanner, EndId, OfferId};
 use sidenote_recorder::watcher::LiveStatus;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,12 +33,14 @@ pub(super) enum NubPrompt {
     /// Record this app's call?
     Offer {
         id: OfferId,
+        call: CallId,
         app: &'static str,
         state: PromptState,
     },
     /// Is this app's recorded call over?
     CallOver {
         id: EndId,
+        call: CallId,
         app: &'static str,
         state: PromptState,
     },
@@ -68,6 +70,11 @@ pub(super) struct CallDetection {
     starting: Option<(u64, Accepted)>,
     /// The offer on screen, and since when.
     shown: Option<(OfferId, Instant)>,
+    /// The offer Hex was asked about, and whether it may be shown.
+    hex_checked: Option<(OfferId, bool)>,
+    /// An offer started a recording in this window. From then on no status read
+    /// opens the Hex page by itself.
+    pub(super) started_one: bool,
 }
 
 impl CallDetection {
@@ -99,10 +106,12 @@ impl CallDetection {
         }
     }
 
-    /// Drops the scanner and every prompt. A recording goes on.
+    /// Drops the scanner and every prompt. A recording goes on. Dismissed calls
+    /// are forgotten, so turning offers on again may ask about one once more.
     fn turn_off(&mut self, waker: Option<&Waker>) {
         self.starting = None;
         self.shown = None;
+        self.hex_checked = None;
         self.prompt = None;
         self.recording = None;
         if let Some(scanner) = self.scanner.take() {
@@ -129,17 +138,18 @@ impl CallDetection {
         self.prompt = self.prompt.map(|prompt| prompt.with(PromptState::Failed));
     }
 
-    /// Withdraws an offer that was on screen for long enough. Returns how much
+    /// Dismisses an offer that was on screen for long enough. Returns how much
     /// longer it has.
     fn expire(&mut self, now: Instant) -> Option<Duration> {
         let (id, since) = self.shown?;
         let scanner = self.scanner.as_ref()?;
-        let open = scanner.prompts().offer.is_some_and(|(open, _)| open == id);
+        let open = scanner.prompts().offer.is_some_and(|(open, ..)| open == id);
         let left = OFFER_LASTS.saturating_sub(now.saturating_duration_since(since));
-        if open && !left.is_zero() {
+        if left.is_zero() {
+            scanner.dismiss(id);
+        } else if open {
             return Some(left);
         }
-        scanner.time_out(id);
         self.shown = None;
         None
     }
@@ -225,6 +235,7 @@ impl State {
         self.call_detection.turn_on(waker, start);
         self.tell_scanner_of_recorder();
         let expires = self.call_detection.expire(now);
+        self.check_hex_for_offer();
         self.call_detection.prompt = self.next_call_prompt();
         (self.call_detection.prompt != before, expires)
     }
@@ -265,6 +276,37 @@ impl State {
         scanner.set_paused(paused);
     }
 
+    /// Asks Hex once about each new offer, which is held back until the answer.
+    /// Without Hex there is nobody to ask.
+    fn check_hex_for_offer(&mut self) {
+        let calls = &self.call_detection;
+        let prompts = calls.scanner.as_ref().map(CallScanner::prompts);
+        let Some((id, ..)) = prompts.and_then(|prompts| prompts.offer) else {
+            return;
+        };
+        if calls.hex_checked.is_some_and(|(checked, _)| checked == id) {
+            return;
+        }
+        let without_hex = self.hex_needs_install();
+        self.call_detection.hex_checked = Some((id, without_hex));
+        if !without_hex && !self.hex_ask_about_offer(id) {
+            self.hex_answered_offer(id, false);
+        }
+    }
+
+    /// Hex answered about an offer. Unless it leaves the call to Sidenote, this
+    /// call is never offered.
+    pub(super) fn hex_answered_offer(&mut self, id: OfferId, ours: bool) {
+        let calls = &mut self.call_detection;
+        if calls.hex_checked != Some((id, false)) {
+            return;
+        }
+        calls.hex_checked = Some((id, ours));
+        if !ours && let Some(scanner) = &calls.scanner {
+            scanner.dismiss(id);
+        }
+    }
+
     /// An answer being carried out keeps its prompt. A failed one gives way to
     /// the next open prompt.
     fn next_call_prompt(&self) -> Option<NubPrompt> {
@@ -285,16 +327,18 @@ impl State {
         let question = prompts
             .call_over
             .filter(|_| self.config.ask_to_stop_when_call_ends)
-            .map(|(id, app)| NubPrompt::CallOver {
+            .map(|(id, call, app)| NubPrompt::CallOver {
                 id,
+                call,
                 app: app.name(),
                 state,
             });
         let offer = prompts
             .offer
-            .filter(|_| !self.hex_may_offer_calls())
-            .map(|(id, app)| NubPrompt::Offer {
+            .filter(|(id, ..)| calls.hex_checked == Some((*id, true)))
+            .map(|(id, call, app)| NubPrompt::Offer {
                 id,
+                call,
                 app: app.name(),
                 state,
             });
@@ -341,6 +385,7 @@ impl State {
             || self.hex_stop_pending()
             || self.hex_recording();
         if !blocked {
+            self.call_detection.started_one = true;
             self.new_meeting();
         }
         let sequence = self.hex_start_sequence().filter(|_| !blocked);
@@ -352,16 +397,17 @@ impl State {
         }
     }
 
-    /// "No", or closing the offer. A start under way goes on.
+    /// "No", or closing the offer, also when it was withdrawn just before. A
+    /// start under way goes on.
     pub(super) fn decline_call_offer(&mut self, id: OfferId) {
         let calls = &mut self.call_detection;
+        if let Some(scanner) = &calls.scanner {
+            scanner.dismiss(id);
+        }
         if let Some(prompt @ NubPrompt::Offer { id: open, .. }) = calls.prompt
             && open == id
             && !prompt.is(PromptState::Pending)
         {
-            if let Some(scanner) = &calls.scanner {
-                scanner.decline(id);
-            }
             calls.prompt = None;
         }
     }

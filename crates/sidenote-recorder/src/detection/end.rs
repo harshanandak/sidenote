@@ -55,6 +55,40 @@ enum Question {
     Answered,
 }
 
+/// How long an app has been seen off the microphone and silent, scan after
+/// scan. An unknown scan, or too long between two scans, starts it over.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Absence {
+    last_scan: Option<Instant>,
+    since: Option<Instant>,
+}
+
+impl Absence {
+    /// Takes one scan at `now`, or `None` when it says nothing about the app.
+    pub(super) fn observe(&mut self, now: Instant, scan: Option<Sighting>) {
+        if scan.is_none() || !self.is_fresh(now) {
+            *self = Self::default();
+        }
+        if let Some(sighting) = scan {
+            self.last_scan = Some(now);
+            self.since = (sighting == Sighting::Absent).then(|| self.since.unwrap_or(now));
+        }
+    }
+
+    pub(super) fn lasted(self) -> Duration {
+        self.last_scan
+            .zip(self.since)
+            .map_or(Duration::ZERO, |(last, since)| {
+                last.saturating_duration_since(since)
+            })
+    }
+
+    fn is_fresh(self, now: Instant) -> bool {
+        self.last_scan
+            .is_some_and(|last| now.saturating_duration_since(last) <= MAX_OBSERVATION_GAP)
+    }
+}
+
 /// Watches the app of one recording that began from an accepted offer.
 pub struct CallEnd {
     recording: RecordingId,
@@ -62,8 +96,7 @@ pub struct CallEnd {
     /// The app was on the microphone since the recording began.
     joined: bool,
     held: bool,
-    last_scan: Option<Instant>,
-    absent_since: Option<Instant>,
+    absence: Absence,
     question: Question,
 }
 
@@ -75,8 +108,7 @@ impl CallEnd {
             app,
             joined: false,
             held: false,
-            last_scan: None,
-            absent_since: None,
+            absence: Absence::default(),
             question: Question::Unasked,
         }
     }
@@ -106,22 +138,22 @@ impl CallEnd {
         let Some(sighting) = scan else {
             return self.interrupted();
         };
-        let withdrawn = if self.is_fresh(now) {
+        let withdrawn = if self.absence.is_fresh(now) {
             None
         } else {
             self.interrupted()
         };
-        self.last_scan = Some(now);
+        self.absence.observe(now, scan);
         self.joined |= sighting == Sighting::OnMicrophone;
         if sighting != Sighting::Absent {
             let returned = self.withdraw();
-            self.absent_since = None;
             self.question = Question::Unasked;
             return withdrawn.or(returned);
         }
-        let since = *self.absent_since.get_or_insert(now);
-        let absent = now.saturating_duration_since(since);
-        if !self.joined || absent < ABSENT_BEFORE_ASKING || self.question != Question::Unasked {
+        if !self.joined
+            || self.absence.lasted() < ABSENT_BEFORE_ASKING
+            || self.question != Question::Unasked
+        {
             return withdrawn;
         }
         let id = EndId::next();
@@ -141,8 +173,7 @@ impl CallEnd {
     /// The computer slept, an audio device changed, or a scan failed: the
     /// absence starts over. An earlier "Keep recording" still holds.
     pub fn interrupted(&mut self) -> Option<EndChange> {
-        self.last_scan = None;
-        self.absent_since = None;
+        self.absence = Absence::default();
         self.withdraw()
     }
 
@@ -159,17 +190,13 @@ impl CallEnd {
     /// most once for each question.
     #[must_use]
     pub fn confirm(&mut self, now: Instant, id: EndId, recording: &RecordingId) -> bool {
-        let current =
-            self.open_question() == Some(id) && self.recording == *recording && self.is_fresh(now);
+        let current = self.open_question() == Some(id)
+            && self.recording == *recording
+            && self.absence.is_fresh(now);
         if current {
             self.question = Question::Answered;
         }
         current
-    }
-
-    fn is_fresh(&self, now: Instant) -> bool {
-        self.last_scan
-            .is_some_and(|last| now.saturating_duration_since(last) <= MAX_OBSERVATION_GAP)
     }
 
     /// Closes an open question that nobody answered.
