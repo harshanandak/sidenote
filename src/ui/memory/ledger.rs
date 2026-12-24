@@ -16,6 +16,8 @@ const NAME_MIN_W: f32 = 64.0;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct PersonRow {
     pub(super) name: String,
+    /// Names in saved items that resolve to this person, so search still finds them.
+    saved_as: BTreeSet<String>,
     pub(super) by_kind: [usize; 6],
     pub(super) waiting: usize,
     pub(super) remembered: usize,
@@ -25,6 +27,14 @@ pub(super) struct PersonRow {
 impl PersonRow {
     pub(super) fn total(&self) -> usize {
         self.waiting + self.remembered
+    }
+
+    fn matches_search(&self, query: &str) -> bool {
+        self.name.to_lowercase().contains(query)
+            || self
+                .saved_as
+                .iter()
+                .any(|name| name.to_lowercase().contains(query))
     }
 }
 
@@ -78,19 +88,14 @@ fn bump_all(
     for name in people {
         let resolved = m.owner_name(name);
         let key = sidenote::core::people::key(&resolved);
-        if !seen.insert(key.clone()) {
-            continue;
+        let entry = rows.entry(key.clone()).or_insert_with(|| PersonRow {
+            name: resolved,
+            ..Default::default()
+        });
+        if !entry.saved_as.contains(name) {
+            entry.saved_as.insert(name.clone());
         }
-        if !rows.contains_key(&key) {
-            rows.insert(
-                key.clone(),
-                PersonRow {
-                    name: resolved,
-                    ..Default::default()
-                },
-            );
-        }
-        if let Some(entry) = rows.get_mut(&key) {
+        if seen.insert(key) {
             entry.by_kind[slot(kind)] += 1;
             if waiting {
                 entry.waiting += 1;
@@ -826,11 +831,12 @@ pub(super) fn choose_person(s: &mut State, name: Option<String>) {
 pub(super) fn person_pill(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let m = &s.memory;
     let open = m.person_menu;
-    let label = match &m.person {
+    let person = m.person.as_deref().map(|name| m.owner_name(name));
+    let label = match &person {
         Some(name) => format!("Person: {name} \u{25be}"),
         None => "Person \u{25be}".to_string(),
     };
-    let a11y = match &m.person {
+    let a11y = match &person {
         Some(name) => format!("Person filter {name}. Change person filter"),
         None => "Person filter".to_string(),
     };
@@ -876,7 +882,7 @@ pub(super) fn person_pill(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -
         let query = m.person_query.text.trim().to_lowercase();
         let mut any = false;
         for entry in people(m) {
-            if !query.is_empty() && !entry.name.to_lowercase().contains(&query) {
+            if !query.is_empty() && !entry.matches_search(&query) {
                 continue;
             }
             any = true;
@@ -1093,6 +1099,38 @@ mod tests {
         assert_eq!(ambiguous.name, "Avery");
         assert_eq!(ambiguous.remembered, 1);
         assert_eq!(ambiguous.total(), 1);
+    }
+
+    #[test]
+    fn people_search_finds_a_person_by_the_saved_alias() {
+        let config = sidenote::core::Config::default();
+        let roster = "\
+| Person | Role | Aliases |
+| --- | --- | --- |
+| Avery Reed | Lead | Quill |
+";
+        let mut memory = MemState {
+            migrated: true,
+            tab: Tab::All,
+            ..Default::default()
+        };
+        memory.records.push(record(
+            "r1".into(),
+            RecordType::Decision,
+            "note-a",
+            &["Avery Reed", "Quill"],
+        ));
+        assert_eq!(people(&memory).len(), 2);
+        memory.set_affiliations(sidenote::core::people::Affiliations::with_roster(
+            &config, roster,
+        ));
+        let everyone = people(&memory);
+        assert_eq!(everyone.len(), 1);
+        assert_eq!(everyone[0].name, "Avery Reed");
+        assert_eq!(everyone[0].total(), 1);
+        assert!(everyone[0].matches_search("quill"));
+        assert!(everyone[0].matches_search("reed"));
+        assert!(!everyone[0].matches_search("patel"));
     }
 
     #[test]

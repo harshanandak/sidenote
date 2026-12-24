@@ -444,15 +444,13 @@ pub struct Snapshot {
     mutation_generation: u64,
     projects: sidenote::core::Projects,
     teams: sidenote::core::Teams,
-    affiliations: sidenote::core::people::Affiliations,
     file: MemoryView,
     preview: Option<MigrationPreview>,
     legacy: String,
 }
 
 impl Snapshot {
-    /// Takes the app's settings: loading them here could migrate and write every store.
-    fn read(store: &MemoryStore, config: &sidenote::core::Config, full: bool) -> io::Result<Self> {
+    fn read(store: &MemoryStore, full: bool) -> io::Result<Self> {
         if full {
             store.list_pending_proposals()?;
         }
@@ -462,7 +460,6 @@ impl Snapshot {
         let teams = sidenote::core::TaskStore::new(store.root.clone())
             .load_teams()
             .unwrap_or_default();
-        let affiliations = sidenote::core::people::Affiliations::load(config);
         let file = MemoryView::read(store)?;
         let (preview, legacy) = if file.file.migration.is_some() {
             (None, String::new())
@@ -477,7 +474,6 @@ impl Snapshot {
             mutation_generation,
             projects,
             teams,
-            affiliations,
             file,
             preview,
             legacy,
@@ -531,7 +527,6 @@ impl MemState {
         self.settled = snapshot.settled;
         self.replace_projects(snapshot.projects);
         self.teams = snapshot.teams;
-        self.affiliations = snapshot.affiliations;
         self.invalidate_filter_counts();
         self.project = self.project.as_deref().map(|n| self.projects.resolve(n));
         self.person = self.person.as_deref().map(|n| self.owner_name(n));
@@ -636,6 +631,13 @@ impl MemState {
         *self.filter_count_cache.get_mut() = None;
         *self.matrix_cache.get_mut() = None;
         *self.ledger_cache.get_mut() = None;
+    }
+
+    /// Copies the roster the app already loaded, so a Memory read never waits for Git.
+    pub(super) fn set_affiliations(&mut self, affiliations: sidenote::core::people::Affiliations) {
+        self.affiliations = affiliations;
+        self.bulk_ask = None;
+        self.invalidate_filter_counts();
     }
 
     pub(super) fn owner_name(&self, name: &str) -> String {
@@ -858,11 +860,10 @@ impl State {
         let events = self.events_tx.clone();
         let waker = self.waker.clone();
         let store = self.memory_store();
-        let config = self.config.clone();
         let result = std::thread::Builder::new()
             .name("memory-refresh".into())
             .spawn(move || {
-                let result = std::panic::catch_unwind(|| Snapshot::read(&store, &config, full))
+                let result = std::panic::catch_unwind(|| Snapshot::read(&store, full))
                 .map_err(|_| "The Memory update stopped. Reopen Memory or Diary to try again.".into())
                 .and_then(|r| {
                     r.map_err(|_| {
@@ -4453,7 +4454,7 @@ mod refresh_tests {
         let store = MemoryStore::new(root.path().to_path_buf());
         std::fs::create_dir(root.path().join("memory")).unwrap();
         std::fs::write(root.path().join("memory/company.md"), "# Workshop notes\n").unwrap();
-        let loaded = Snapshot::read(&store, &sidenote::core::Config::default(), false).unwrap();
+        let loaded = Snapshot::read(&store, false).unwrap();
         assert!(loaded.legacy.contains("Workshop notes"));
         assert!(loaded.preview.as_ref().unwrap().candidates.is_empty());
         let mut state = memory_page_state(true);
@@ -5858,7 +5859,6 @@ mod refresh_tests {
             mutation_generation,
             projects: Default::default(),
             teams: Default::default(),
-            affiliations: Default::default(),
             file: Default::default(),
             preview: None,
             legacy: legacy.into(),
@@ -5967,7 +5967,6 @@ mod refresh_tests {
 | Avery Patel | Eng | Avery |
 ";
         let mut snap = migrated_snapshot();
-        snap.affiliations = sidenote::core::people::Affiliations::with_roster(&config, roster);
         let mut alias_record = synthetic_record("saved", RecordType::Decision, "note-a");
         alias_record.people = vec!["Avery R".into()];
         let mut full_record = synthetic_record("full", RecordType::Decision, "note-a");
@@ -5978,6 +5977,11 @@ mod refresh_tests {
 
         let mut state = memory_page_state(true);
         state.memory.person = Some("Avery R".into());
+        state
+            .memory
+            .set_affiliations(sidenote::core::people::Affiliations::with_roster(
+                &config, roster,
+            ));
         state.memory.apply_snapshot(snap);
 
         assert_eq!(state.memory.person.as_deref(), Some("Avery Reed"));
@@ -5998,10 +6002,26 @@ mod refresh_tests {
     }
 
     #[test]
+    fn a_roster_change_drops_an_open_bulk_question() {
+        let mut memory = MemState {
+            bulk_ask: Some(bulk::Request {
+                accept: false,
+                items: vec![],
+                label: "Avery R".into(),
+                staying: 0,
+                from_key: false,
+            }),
+            ..Default::default()
+        };
+        memory.set_affiliations(Default::default());
+        assert!(memory.bulk_ask.is_none());
+    }
+
+    #[test]
     fn reading_memory_does_not_migrate_settings() {
         let root = tempfile::tempdir().unwrap();
         let store = MemoryStore::new(root.path().to_path_buf());
-        Snapshot::read(&store, &sidenote::core::Config::default(), true).unwrap();
+        Snapshot::read(&store, true).unwrap();
         assert!(!root.path().join("config.json").exists());
     }
 
@@ -6014,7 +6034,6 @@ mod refresh_tests {
 | Avery Reed | Lead | Avery R |
 ";
         let mut snap = migrated_snapshot();
-        snap.affiliations = sidenote::core::people::Affiliations::with_roster(&config, roster);
         snap.teams.teams.push(sidenote::core::Team {
             id: "t".into(),
             name: "Team".into(),
@@ -6025,6 +6044,11 @@ mod refresh_tests {
         });
         let mut state = memory_page_state(true);
         state.memory.person = Some("Avery R".into());
+        state
+            .memory
+            .set_affiliations(sidenote::core::people::Affiliations::with_roster(
+                &config, roster,
+            ));
         state.memory.apply_snapshot(snap);
 
         assert_eq!(state.memory.person.as_deref(), Some("Avery Local"));
