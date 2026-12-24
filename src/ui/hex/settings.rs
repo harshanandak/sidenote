@@ -1309,6 +1309,14 @@ fn app_index() -> Vec<Destination> {
             false,
         ),
         entry(
+            "live-transcript-agents-row",
+            LIVE_TRANSCRIPT,
+            "live reading agent AI share MCP model provider meeting recording",
+            Page::Hex,
+            3,
+            false,
+        ),
+        entry(
             "recorder-gguf-row",
             "Speech model",
             "speech model parakeet gguf download recording built-in",
@@ -2290,6 +2298,29 @@ fn recording_no_speech(s: &State, k: &Kit, p: Palette) -> El {
             .on_toggle(move |s: &mut State| set_recorder_discard_no_speech(s, !discard))
             .build(k)
             .key("recorder-no-speech-toggle"),
+        true,
+        p,
+    )
+}
+
+const LIVE_TRANSCRIPT: &str = "Live transcript for agents";
+
+/// The one switch that lets agents on this PC read a meeting while it is recorded.
+fn recording_live_transcript(s: &State, k: &Kit, p: Palette) -> El {
+    let on = s.config.live_transcript_for_agents;
+    setting_row(
+        s,
+        "live-transcript-agents-row",
+        LIVE_TRANSCRIPT,
+        "When this is on, any agent on this PC can read any meeting while it's recording. What it reads goes to that agent's model provider.",
+        Switch::new(on)
+            .label(LIVE_TRANSCRIPT)
+            .hide_label()
+            .on_toggle(move |s: &mut State| {
+                save_recorder_config(s, |config| config.live_transcript_for_agents = !on);
+            })
+            .build(k)
+            .key("live-transcript-agents-toggle"),
         true,
         p,
     )
@@ -3416,7 +3447,8 @@ fn body(
                 col()
                     .w_full()
                     .children(recording_calls(s, k, p))
-                    .child(recording_no_speech(s, k, p)),
+                    .child(recording_no_speech(s, k, p))
+                    .child(recording_live_transcript(s, k, p)),
                 p,
             ))
             .children(has_hex_rows(s, page, tab, false).then(|| {
@@ -6904,6 +6936,73 @@ pub(in crate::ui) mod tests {
         assert_eq!(rt.state.feature_error, None);
     }
 
+    fn live_transcript_runtime(root: &std::path::Path, size: (f32, f32)) -> rune::Runtime<State> {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.config = sidenote::core::Config::default();
+        state.store.root = root.to_path_buf();
+        state.open_hex();
+        navigate(&mut state, Page::Hex, 3);
+        settings_runtime(state, size)
+    }
+
+    #[test]
+    fn live_transcript_switch_is_off_until_turned_on_and_stops_the_tool_again() {
+        let name = "ui::hex::settings::tests::live_transcript_switch_is_off_until_turned_on_and_stops_the_tool_again";
+        if isolated_process::run("SIDENOTE_LIVE_SWITCH_TEST", name, |_| {}) {
+            return;
+        }
+        crate::test_paths::isolate();
+        let root = sidenote::core::state_dir();
+        let refused = || {
+            let access = meetings_tools::Access::local_all();
+            let args = serde_json::json!({});
+            sidenote::core::agent_tools::call_with_access("live_transcript", args, &access)
+                .is_err_and(|error| error.starts_with("Live reading is off."))
+        };
+        let mut rt = live_transcript_runtime(&root, (1334.0, 900.0));
+        assert!(!rt.state.config.live_transcript_for_agents);
+        assert!(refused(), "off by default");
+        for on in [true, false] {
+            tap_key(&mut rt, "live-transcript-agents-toggle");
+            assert_eq!(rt.state.config.live_transcript_for_agents, on);
+            let saved = sidenote::core::Config::load_in(&root).unwrap();
+            assert_eq!(saved.live_transcript_for_agents, on);
+            assert_eq!(refused(), !on);
+            assert_eq!(rt.state.feature_error, None);
+            rt.settle_all();
+        }
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn live_transcript_switch_stays_off_when_the_save_fails() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("config.json")).unwrap();
+        let mut rt = live_transcript_runtime(root.path(), (1334.0, 900.0));
+        tap_key(&mut rt, "live-transcript-agents-toggle");
+        assert!(!rt.state.config.live_transcript_for_agents);
+        let failed = "Could not save recorder settings. Try again.";
+        let elements = rt.elements();
+        assert!(elements.iter().any(|e| e.text.as_deref() == Some(failed)));
+    }
+
+    #[test]
+    fn live_transcript_warning_shows_without_pointing_at_it() {
+        let warning = "When this is on, any agent on this PC can read any meeting while it's recording. What it reads goes to that agent's model provider.";
+        for width in [390.0, 1334.0] {
+            let root = tempfile::tempdir().unwrap();
+            let rt = live_transcript_runtime(root.path(), (width, 900.0));
+            let elements = rt.elements();
+            let text = elements
+                .iter()
+                .find(|e| !e.exiting && e.text.as_deref() == Some(warning))
+                .unwrap_or_else(|| panic!("no warning at {width}"));
+            assert!(text.opacity > 0.9 && text.rect[2] > 0.0 && text.rect[3] > 0.0);
+            assert!(text.rect[0] >= 0.0 && text.rect[0] + text.rect[2] <= width);
+        }
+    }
+
     #[test]
     fn microphone_options_key_by_endpoint_id_and_clear_a_stale_saved_id() {
         let devices = vec![
@@ -7431,6 +7530,7 @@ pub(in crate::ui) mod tests {
             ("recorder-microphone-row", Page::Hex, 1, "microphone"),
             ("recorder-system-audio-row", Page::Hex, 1, "system audio"),
             ("recorder-no-speech-row", Page::Hex, 3, "no speech"),
+            ("live-transcript-agents-row", Page::Hex, 3, "agent"),
             ("notes-options", Page::Meetings, 0, "summary"),
             ("summary-template", Page::Meetings, 0, "template"),
             ("feature-Daily check", Page::Meetings, 1, "daily check"),
