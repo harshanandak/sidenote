@@ -374,8 +374,21 @@ enum CitationOrigin {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ListKind {
-    Meeting,
+    Meeting { id: String },
     Annotation { catalog_id: String, pictures: u32 },
+}
+
+impl ListKind {
+    /// Whether both name the same note, whatever else changed about it.
+    fn same_note(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Meeting { id: a }, Self::Meeting { id: b })
+            | (Self::Annotation { catalog_id: a, .. }, Self::Annotation { catalog_id: b, .. }) => {
+                a == b
+            }
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -388,26 +401,36 @@ pub struct ListItem {
 impl ListItem {
     pub(super) fn row_key(&self, meetings: &[Meeting]) -> String {
         match &self.kind {
-            ListKind::Meeting => format!("meeting-{}", meetings[self.index].id),
+            ListKind::Meeting { .. } => format!("meeting-{}", meetings[self.index].id),
             ListKind::Annotation { catalog_id, .. } => format!("note-{catalog_id}"),
         }
     }
 
     pub(super) fn outer_row_key(&self, meetings: &[Meeting]) -> String {
         match &self.kind {
-            ListKind::Meeting => format!("meeting-row-{}", meetings[self.index].id),
+            ListKind::Meeting { .. } => format!("meeting-row-{}", meetings[self.index].id),
             ListKind::Annotation { catalog_id, .. } => format!("note-row-{catalog_id}"),
         }
     }
 
     pub(super) fn is_meeting(&self) -> bool {
-        matches!(self.kind, ListKind::Meeting)
+        matches!(self.kind, ListKind::Meeting { .. })
     }
 }
 
 pub struct ListGroup {
     pub date: Option<chrono::NaiveDate>,
     pub items: Vec<ListItem>,
+}
+
+/// The search and filters a list was built for.
+#[derive(Default, PartialEq, Eq)]
+struct ListQuery {
+    search: String,
+    filter: nav::Filter,
+    view: list::MeetingsView,
+    facet: list::MeetingsFacet,
+    notes: list::NotesFilter,
 }
 
 pub struct State {
@@ -471,7 +494,12 @@ pub struct State {
     /// The local day the date filter was last applied for.
     list_day: Option<chrono::NaiveDate>,
     week_stats: Cell<Option<list::KeptWeekStats>>,
+    /// What `groups` was last built for. A different query puts the cursor back at the top.
+    list_query: ListQuery,
+    /// The keyboard cursor's position in `groups`. The row there names the note it is on.
     pub cursor: usize,
+    /// The note under the cursor left the list, so no row counts as picked until the next move.
+    cursor_gone: bool,
     /// The meetings-list row under the pointer, keyed by meeting id.
     hovered_meeting: Option<String>,
     pub store: StateStore,
@@ -1036,7 +1064,9 @@ impl State {
             list_rev: 0,
             list_day: None,
             week_stats: Cell::new(None),
+            list_query: ListQuery::default(),
             cursor: 0,
+            cursor_gone: false,
             hovered_meeting: None,
             store,
             saved: Saved::default(),
@@ -1341,7 +1371,9 @@ impl State {
         };
         if let Some((_, name)) = self.notes_filter_people.iter().find(|(k, _)| k == old) {
             let owner = self.people.affiliations.owner_name(name, &self.tasks.teams);
-            self.notes_filter.person_key = Some(core::people::key(&owner));
+            let key = Some(core::people::key(&owner));
+            self.list_query.notes.person_key.clone_from(&key);
+            self.notes_filter.person_key = key;
         }
         self.rebuild_notes_filter_people();
     }
@@ -1419,13 +1451,27 @@ impl State {
         }
     }
 
-    /// Rebuilds the grouped list from the search box.
+    /// Rebuilds the grouped list from the search box. The cursor follows its note to the new
+    /// position, or goes to the top when the search or a filter changed.
     pub fn refresh_list(&mut self) {
         self.list_rev += 1;
         let today = chrono::Local::now().date_naive();
         self.list_day = Some(today);
         let query = self.search.text.trim().to_string();
         let query_lower = query.to_lowercase();
+        let list_query = ListQuery {
+            search: query.clone(),
+            filter: self.filter.clone(),
+            view: self.meetings_view,
+            facet: self.meetings_facet,
+            notes: self.notes_filter.clone(),
+        };
+        let same_query = self.list_query == list_query;
+        self.list_query = list_query;
+        let held = self
+            .row_at(self.cursor)
+            .filter(|_| same_query && self.cursor_in_use())
+            .map(|item| item.kind.clone());
         let local_meetings = self.local_meeting_ids();
         let mut with_pictures = std::collections::HashSet::new();
         let mut picture_title_hits = std::collections::HashSet::new();
@@ -1468,7 +1514,7 @@ impl State {
                     ListItem {
                         index,
                         hit,
-                        kind: ListKind::Meeting,
+                        kind: ListKind::Meeting { id: m.id.clone() },
                     },
                 )
             })
@@ -1519,7 +1565,48 @@ impl State {
         }) {
             self.notes_inspector = None;
         }
-        self.cursor = self.cursor.min(self.row_count().saturating_sub(1));
+        if !same_query {
+            self.put_cursor(0);
+        }
+        let moved = held.and_then(|kind| {
+            let position = self
+                .groups
+                .iter()
+                .flat_map(|g| &g.items)
+                .position(|item| item.kind.same_note(&kind));
+            self.cursor_gone |= position.is_none();
+            position
+        });
+        self.cursor = moved
+            .unwrap_or(self.cursor)
+            .min(self.row_count().saturating_sub(1));
+    }
+
+    /// Whether the cursor stands for a note, not just the top of a list nobody has used yet.
+    fn cursor_in_use(&self) -> bool {
+        self.cursor > 0
+            || self.keyboard
+            || !self.search.text.trim().is_empty()
+            || self.selected.is_some()
+            || self.notes_inspector.is_some()
+    }
+
+    /// Puts the cursor on the row at `position`.
+    fn put_cursor(&mut self, position: usize) {
+        self.cursor = position;
+        self.cursor_gone = false;
+    }
+
+    /// The row the keyboard acts on.
+    fn cursor_row(&self) -> Option<&ListItem> {
+        self.row_at(self.cursor).filter(|_| !self.cursor_gone)
+    }
+
+    /// Whether the row at `position` is drawn as the keyboard's row.
+    fn shows_cursor_at(&self, position: usize) -> bool {
+        (self.keyboard || !self.search.text.trim().is_empty())
+            && !self.cursor_gone
+            && self.cursor == position
     }
 
     /// Applies the date filter again once the local day has changed.
@@ -1538,7 +1625,7 @@ impl State {
             return None;
         }
         self.selected.clone().or_else(|| {
-            self.row_at(self.cursor)
+            self.cursor_row()
                 .filter(|row| self.keyboard && row.is_meeting())
                 .map(|row| self.meetings[row.index].id.clone())
         })
@@ -1602,6 +1689,7 @@ impl State {
     }
 
     fn reset_navigation(&mut self) {
+        self.cursor_gone = false;
         self.notes_return = None;
         self.notes_inspector = None;
         self.hex.setup_on_missing = false;
@@ -1740,7 +1828,7 @@ impl State {
                     .map(|position| (position, format!("note-row-{id}"), format!("note-{id}")))
             };
             if let Some((position, outer_key, focus_key)) = restored {
-                self.cursor = position;
+                self.put_cursor(position);
                 if position == original_position {
                     tx.scroll_to_instant("list-scroll", x, y);
                 } else {
@@ -1811,7 +1899,7 @@ impl State {
         self.load_saved();
         self.acknowledge_floating_draft();
         if let Some(n) = self.notes_row_position(id) {
-            self.cursor = n;
+            self.put_cursor(n);
         }
         tx.scroll_to_y("meeting-scroll", 0.0);
         if self.notice.is_none() {
@@ -1847,12 +1935,11 @@ impl State {
     }
 
     pub fn open_cursor(&mut self, tx: &mut Tx) {
-        let Some(item) = self.row_at(self.cursor).cloned() else {
+        let Some(item) = self.cursor_row().cloned() else {
             return;
         };
         match item.kind {
-            ListKind::Meeting => {
-                let id = self.meetings[item.index].id.clone();
+            ListKind::Meeting { id } => {
                 if self.selected.is_none() {
                     self.open_notes_row(&id, tx);
                 } else {
@@ -1865,9 +1952,15 @@ impl State {
         }
     }
 
+    /// Steps the cursor. When its note has left the list, down picks the row that took its place.
     pub fn move_cursor(&mut self, delta: isize, tx: &mut Tx) {
         let last = self.row_count().saturating_sub(1) as isize;
-        self.cursor = (self.cursor as isize + delta).clamp(0, last) as usize;
+        let delta = if self.cursor_gone {
+            delta.min(0)
+        } else {
+            delta
+        };
+        self.put_cursor((self.cursor as isize + delta).clamp(0, last) as usize);
         if let Some(key) = self
             .row_at(self.cursor)
             .map(|item| item.row_key(&self.meetings))
@@ -3884,7 +3977,7 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         // step through meetings, as before.
         Key::Up | Key::Down => {
             if let Some(position) = focused_row {
-                s.cursor = position;
+                s.put_cursor(position);
             }
             s.move_cursor(if e.key == Key::Up { -1 } else { 1 }, tx);
             if home {
