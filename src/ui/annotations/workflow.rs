@@ -110,6 +110,8 @@ pub(super) struct CaptureWatch {
     sent_at: Option<Instant>,
     stop_wanted: bool,
     failures: u8,
+    /// The newest start, stop or save failed, and `status` says why.
+    refused: bool,
     gave_up: Option<PathBuf>,
     #[cfg(test)]
     sent: Vec<bool>,
@@ -124,6 +126,7 @@ pub struct CaptureReply {
 impl CaptureWatch {
     fn pressed(&mut self, at_ms: i64) {
         self.generation += 1;
+        self.refused = false;
         self.press = Some(Press {
             at_ms,
             bundle: None,
@@ -132,6 +135,7 @@ impl CaptureWatch {
 
     pub(super) fn started(&mut self, ok: bool) {
         self.awaiting = ok;
+        self.refused = !ok;
         self.failures = 0;
         self.sent_at = None;
         if !ok {
@@ -497,10 +501,18 @@ impl State {
         }
     }
 
+    /// Why the newest start, stop or save failed.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(in crate::ui) fn mark_screen_refusal(&self) -> Option<&str> {
+        let refused = self.annotations.capture.refused;
+        refused.then_some(self.annotations.status.as_str())
+    }
+
     pub(in crate::ui) fn stop_annotation(&mut self) {
         let capture = &mut self.annotations.capture;
         if matches!(capture.phase, CapturePhase::Recording { .. }) {
             capture.stop_wanted = true;
+            capture.refused = false;
             if !capture.in_flight {
                 self.send_capture_request();
             }
@@ -520,7 +532,8 @@ impl State {
         }
     }
 
-    /// Asks once a second while Hex records or saves, and never otherwise.
+    /// Asks once a second while Hex records or saves, and never otherwise. The wake it asks for
+    /// also comes while the window is minimised.
     pub(in crate::ui) fn annotation_capture_tick(&mut self, tx: &mut rune::Tx) {
         if let Some(left) = self.capture_request_due(Instant::now()) {
             if left.is_zero() {
@@ -531,12 +544,13 @@ impl State {
         }
     }
 
+    /// While a meeting runs, its nub and tray menu show the capture without the window.
     fn capture_request_due(&self, now: Instant) -> Option<Duration> {
         let capture = &self.annotations.capture;
         if !capture.active()
             || capture.in_flight
             || rune::tooling::headless_run().is_some()
-            || !hex::window_shown()
+            || !(hex::window_shown() || self.live.is_some())
         {
             return None;
         }
@@ -608,6 +622,7 @@ impl State {
             }
         };
         if let Some(message) = message {
+            self.annotations.capture.refused = true;
             self.annotations.status = message.into();
             if !self.annotations.open {
                 self.annotation_start_notice = Some(message.into());
@@ -678,12 +693,19 @@ impl State {
     }
 
     pub(in crate::ui) fn start_annotation(&mut self) {
+        self.start_annotation_on(note_links::open_note_id(self));
+    }
+    /// Starts a capture whose pictures belong to `meeting`, whatever page is open.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(in crate::ui) fn start_annotation_for(&mut self, meeting: &str) {
+        self.start_annotation_on(Some(sidenote::core::note_catalog::meeting_id(meeting)));
+    }
+    fn start_annotation_on(&mut self, note_id: Option<String>) {
         if !self.can_start_annotation() || rune::tooling::headless_run().is_some() {
             return;
         }
         self.annotations.record_busy = true;
         let root = self.store.root.clone();
-        let note_id = note_links::open_note_id(self);
         let pressed_at_ms = note_links::now_ms();
         self.annotations.capture.pressed(pressed_at_ms);
         let sender = self.events_tx.clone();
@@ -1785,6 +1807,30 @@ mod capture_tests {
     }
 
     #[test]
+    fn marking_is_followed_in_a_meeting_with_the_window_hidden_and_the_nub_off() {
+        let (_dir, mut s) = started();
+        s.config.meeting_icon_enabled = false;
+        s.live = Some(crate::ui::live::Live::scene(
+            crate::ui::live::Phase::Recording,
+            None,
+        ));
+        let shown = crate::ui::hex::TEST_WINDOW_SHOWN.replace(Some(false));
+        s.annotation_capture_tick(&mut rune::Tx::default());
+        assert_eq!(s.annotation_capture_requests(), [false]);
+        assert_eq!(s.mark_screen(), Some(MarkScreen::Starting));
+
+        answer(&mut s, Ok(recording("1005-a", 42_900)));
+        assert!(shows(&s, "0:42"), "the tray offers Stop now");
+        let sent = s.annotations.capture.sent_at.unwrap();
+        assert_eq!(s.capture_request_due(sent), Some(CAPTURE_POLL));
+        s.stop_annotation();
+        assert_eq!(s.annotation_capture_requests(), [false, true]);
+        answer(&mut s, Ok(idle(&[], None)));
+        assert_eq!(s.capture_request_due(Instant::now()), None, "nothing runs");
+        crate::ui::hex::TEST_WINDOW_SHOWN.set(shown);
+    }
+
+    #[test]
     fn requests_go_one_at_a_time_and_only_while_hex_is_busy() {
         let (_dir, mut s) = ready();
         let now = Instant::now();
@@ -1806,6 +1852,17 @@ mod capture_tests {
         );
         let shown = crate::ui::hex::TEST_WINDOW_SHOWN.replace(Some(false));
         assert_eq!(s.capture_request_due(sent + CAPTURE_POLL), None);
+        s.live = Some(crate::ui::live::Live::scene(
+            crate::ui::live::Phase::Recording,
+            None,
+        ));
+        s.config.meeting_icon_enabled = true;
+        assert_eq!(
+            s.capture_request_due(sent + CAPTURE_POLL),
+            Some(Duration::ZERO),
+            "the nub still shows the time"
+        );
+        s.live = None;
         crate::ui::hex::TEST_WINDOW_SHOWN.set(shown);
 
         s.send_capture_request();
@@ -1879,6 +1936,9 @@ mod capture_tests {
         s.apply_capture_reply(reply, Instant::now());
         assert!(shows(&s, "0:07"));
         assert_eq!(s.notice.as_deref(), Some(STOP_FAILED));
+        assert_eq!(s.mark_screen_refusal(), Some(STOP_FAILED));
+        s.stop_annotation();
+        assert_eq!(s.mark_screen_refusal(), None);
     }
 
     #[test]

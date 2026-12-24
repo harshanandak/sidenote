@@ -1,6 +1,6 @@
 //! Finished meetings default to Reading, with a tabbed main column and an independent action rail.
 use super::{
-    State, ask,
+    State, ask, icons,
     kit::tokens::{Radius, Size, Space, corner},
     list::text_title,
     more, project, roles,
@@ -82,6 +82,12 @@ impl ReadingUi {
             partial: partial::Preview::default(),
             window_h: std::cell::Cell::new(800.0),
         }
+    }
+
+    /// Reads the highlights again when the saved transcript is next drawn.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(in crate::ui) fn highlights_changed(&self) {
+        self.transcript_window.replace(None);
     }
 
     pub(in crate::ui) fn refresh_summary_template(
@@ -929,6 +935,8 @@ struct TranscriptWindow {
     rows: Vec<(usize, bool)>,
     row_keys: Vec<String>,
     continuation: Vec<bool>,
+    /// Whether each paragraph was highlighted while the meeting ran.
+    marked: Vec<bool>,
     shown: usize,
     speakers: usize,
     speaker_order: HashMap<String, usize>,
@@ -939,7 +947,16 @@ struct TranscriptWindow {
 }
 
 impl TranscriptWindow {
-    fn new(prepared: Arc<paragraphs::PreparedTranscript>, m: &Meeting, filter: String) -> Self {
+    fn new(
+        prepared: Arc<paragraphs::PreparedTranscript>,
+        m: &Meeting,
+        filter: String,
+        highlights: &[u64],
+    ) -> Self {
+        let starts = prepared.lines.iter().map(|line| line.seconds);
+        let lines = core::highlights::marked(highlights, starts);
+        let holds = |para: &paragraphs::Paragraph| lines.range(para.first..=para.last).count() > 0;
+        let marked = prepared.paragraphs.iter().map(holds).collect();
         let mut rows = Vec::with_capacity(prepared.paragraphs.len());
         let mut row_keys = Vec::with_capacity(prepared.paragraphs.len());
         let mut continuation = Vec::with_capacity(prepared.paragraphs.len());
@@ -989,6 +1006,7 @@ impl TranscriptWindow {
             rows,
             row_keys,
             continuation,
+            marked,
             shown,
             speakers,
             speaker_order,
@@ -1032,7 +1050,7 @@ fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWind
             id: Cow::Borrowed(&m.id),
             routed_revision: Cow::Borrowed(&m.routed_revision),
             lines: Arc::clone(&m.lines),
-            parts,
+            parts: parts.clone(),
             original,
             filter: Cow::Borrowed(&filter),
             cited_line: s.highlight,
@@ -1043,7 +1061,13 @@ fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWind
         .as_ref()
         .is_none_or(|window| !Arc::ptr_eq(&window.prepared, &prepared))
     {
-        *cached = Some(Rc::new(TranscriptWindow::new(prepared, m, filter)));
+        let saved = match m.device {
+            None => core::highlights::read(&core::state_dir(), &m.id),
+            Some(_) => Vec::new(),
+        };
+        let highlights = core::highlights::times(&saved, &parts);
+        let window = TranscriptWindow::new(prepared, m, filter, &highlights);
+        *cached = Some(Rc::new(window));
     }
     let window = Rc::clone(cached.as_ref().unwrap());
     let mut out = if s.meeting_ui.tabs {
@@ -1119,7 +1143,20 @@ fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWind
                                     palette: p,
                                 };
                                 let [marker, line] = builder.build(para, gap, !gap, continued);
-                                marker.or(line).unwrap()
+                                let shown = marker.or(line).unwrap();
+                                if gap || !data.marked[index] {
+                                    return shown;
+                                }
+                                let mark = icons::draw(icons::HIGHLIGHT, icons::INLINE, p.warn)
+                                    .key("transcript-highlight")
+                                    .role("img")
+                                    .label("Highlighted");
+                                row()
+                                    .w_full()
+                                    .gap(Space::X8)
+                                    .items_start()
+                                    .child(shown.grow(1.0).min_w(0.0))
+                                    .child(mark)
                             },
                         )
                     },

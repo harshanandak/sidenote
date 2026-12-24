@@ -1,17 +1,21 @@
 //! The meeting nub: a small floating pill with the wave and the time, shown while SideNote
-//! records and its window is not in front. It draws and places what the capsule already knows;
-//! no recording decision is made here. Windows only for now.
+//! records and its window is not in front, and while there is a question about a call. It draws
+//! and places what the capsule already knows; no recording decision is made here. Windows only
+//! for now.
 use super::{
-    Palette, RecordingStatus, State, control_status, elapsed_text, meeting_state, roles,
-    wave_graphic,
+    RecordingStatus, State, control_status, elapsed_text,
+    meeting_state::{self, MeetingState},
 };
 use crate::ui::{
-    kit::tokens::{Radius, Size, Space},
-    theme, window,
+    annotations::MarkScreen,
+    call_detection::NubPrompt,
+    call_question, hex,
+    kit::tokens::{Size, Space},
+    window,
 };
 use rune::{
-    Align, Color, ContentSizing, Cx, Display, DisplayTarget, Drag, El, KeyPolicy, OverlayHandle,
-    OverlayInput, OverlayOptions, OverlayPlacement, OverlaySpec, ScreenEdge, Tx, a11y, row, text,
+    Align, ContentSizing, Display, DisplayTarget, Drag, KeyPolicy, OverlayHandle, OverlayInput,
+    OverlayOptions, OverlayPlacement, OverlaySpec, ScreenEdge, Tx,
 };
 use sidenote::core::{self, MovementMode};
 use std::{
@@ -21,11 +25,28 @@ use std::{
     time::Duration,
 };
 
+#[path = "nub/act.rs"]
+mod act;
+#[path = "nub/bar.rs"]
+mod bar;
+#[path = "nub/menu.rs"]
+mod menu;
+#[path = "nub/notice.rs"]
+mod notice;
+#[path = "nub/tray.rs"]
+pub(in crate::ui) mod tray;
+
+use act::{Act, Answer, current};
+
 const KEY: &str = "meeting-nub";
 const HEIGHT: f32 = Size::LIVE_PILL;
+/// The open bar's height. The overlay is always this tall, so opening never moves the pill.
+const BAR: f32 = HEIGHT + Space::X6;
 const MARGIN: f32 = Space::X12;
 const CLICK_SLOP: f32 = 4.0;
 const TICK: f64 = 0.5;
+const FAILED_FOR: f64 = 6.0;
+const DONE_FOR: f64 = 2.0;
 
 /// Where the nub rests: a screen, its left or right side, and how far down it sits (0 top, 1 bottom).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -49,6 +70,10 @@ impl Spot {
             })
     }
 
+    fn low(&self) -> bool {
+        self.height > 0.5
+    }
+
     fn save(&self, path: &Path) -> io::Result<()> {
         let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
         std::fs::create_dir_all(dir)?;
@@ -70,7 +95,7 @@ fn work(screen: &Display) -> [f32; 4] {
 
 /// Points the nub can move between its highest and lowest place.
 fn travel(screen: &Display) -> f32 {
-    (work(screen)[3] / scale(screen) - HEIGHT - 2.0 * MARGIN).max(1.0)
+    (work(screen)[3] / scale(screen) - BAR - 2.0 * MARGIN).max(1.0)
 }
 
 fn from_edge(edge: ScreenEdge, margin: f32, inset: f32) -> OverlayPlacement {
@@ -82,14 +107,25 @@ fn from_edge(edge: ScreenEdge, margin: f32, inset: f32) -> OverlayPlacement {
     }
 }
 
+/// Held by the nearer end of the screen's side, so a panel beside the bar grows inward.
 fn resting(screen: &Display, spot: &Spot) -> OverlayPlacement {
     let edge = if spot.left {
         ScreenEdge::Left
     } else {
         ScreenEdge::Right
     };
-    let inset = MARGIN + spot.height.clamp(0.0, 1.0) * travel(screen);
-    from_edge(edge, MARGIN, inset)
+    let height = spot.height.clamp(0.0, 1.0);
+    let (align, share) = if spot.low() {
+        (Align::End, 1.0 - height)
+    } else {
+        (Align::Start, height)
+    };
+    OverlayPlacement::Edge {
+        edge,
+        margin: MARGIN,
+        align,
+        inset: MARGIN + share * travel(screen),
+    }
 }
 
 /// The remembered screen, or the main one while the remembered screen is gone.
@@ -110,7 +146,7 @@ fn settle(screens: &[Display], [x, y]: [f32; 2]) -> Option<Spot> {
         .iter()
         .min_by(|a, b| distance(a).total_cmp(&distance(b)))?;
     let [left, top, w, _] = work(screen);
-    let inset = (y - top) / scale(screen) - HEIGHT / 2.0 - MARGIN;
+    let inset = (y - top) / scale(screen) - BAR / 2.0 - MARGIN;
     Some(Spot {
         left: x < left + w / 2.0,
         height: (inset / travel(screen)).clamp(0.0, 1.0),
@@ -120,10 +156,72 @@ fn settle(screens: &[Display], [x, y]: [f32; 2]) -> Option<Spot> {
 
 #[derive(Clone, Debug, PartialEq)]
 struct Face {
+    /// The meeting every button here acts on.
+    meeting: Option<String>,
     status: RecordingStatus,
     time: String,
     movement: MovementMode,
     in_captures: bool,
+    /// The recorder hears nothing from the microphone.
+    silent: bool,
+    busy: bool,
+    stopping: bool,
+    /// Why the recording cannot be paused, resumed or stopped right now.
+    off: Option<&'static str>,
+    error: Option<&'static str>,
+    /// Hex's screen recording; `None` when Hex cannot make one.
+    mark: Option<MarkScreen>,
+    mark_error: Option<String>,
+    /// The question about a call. It comes before everything else the nub shows.
+    question: Option<NubPrompt>,
+    /// No meeting runs, so the nub shows the question alone.
+    alone: bool,
+}
+
+impl Face {
+    /// The nub without a meeting.
+    fn alone(s: &State) -> Self {
+        Self {
+            meeting: None,
+            status: RecordingStatus::Paused,
+            time: String::new(),
+            movement: s.movement_mode,
+            in_captures: s.config.meeting_icon_in_captures,
+            silent: false,
+            busy: false,
+            stopping: false,
+            off: None,
+            error: None,
+            mark: None,
+            mark_error: None,
+            question: None,
+            alone: true,
+        }
+    }
+
+    /// The time of the screen recording under way.
+    fn marking(&self) -> Option<&str> {
+        match &self.mark {
+            Some(MarkScreen::Recording(time)) => Some(time),
+            _ => None,
+        }
+    }
+}
+
+/// Why this meeting's buttons are off, in the words the app already uses.
+fn off(s: &State, view: &meeting_state::MeetingView) -> Option<&'static str> {
+    if view.id.is_none() {
+        return Some("The recording is still starting.");
+    }
+    if view.state == MeetingState::Recording {
+        return hex::stop_blocked(s);
+    }
+    let other = meeting_state::elsewhere(s, view.id.as_deref())?;
+    matches!(
+        other.state,
+        MeetingState::Recording | MeetingState::Starting
+    )
+    .then_some("Another meeting is recording")
 }
 
 /// What the nub shows now, or `None` while it stays hidden.
@@ -131,22 +229,41 @@ fn face(s: &State, in_front: bool) -> Option<Face> {
     if in_front || !s.config.meeting_icon_enabled {
         return None;
     }
+    let question = s.call_detection.prompt;
+    let face = running(s).or_else(|| question.is_some().then(|| Face::alone(s)))?;
+    Some(Face { question, ..face })
+}
+
+/// The meeting SideNote records or holds paused now.
+fn running(s: &State) -> Option<Face> {
     let live = s.live.as_ref()?;
     let view = meeting_state::derive(s, live.session.as_ref().map(|m| m.id.as_str()));
     let shown = match view.state {
-        meeting_state::MeetingState::Recording => s.native_backend_owns(),
-        meeting_state::MeetingState::Paused => true,
+        MeetingState::Recording => s.native_backend_owns(),
+        MeetingState::Paused => true,
         _ => false,
     };
+    let stopping = s.hex_stop_pending();
+    let status = if stopping {
+        RecordingStatus::Paused
+    } else {
+        control_status(s, &view)
+    };
     shown.then(|| Face {
-        status: if s.hex_stop_pending() {
-            RecordingStatus::Paused
-        } else {
-            control_status(s, &view)
-        },
+        meeting: view.id.clone(),
+        silent: status != RecordingStatus::Paused && s.microphone_silent(),
+        status,
         time: elapsed_text(&view),
         movement: s.movement_mode,
         in_captures: s.config.meeting_icon_in_captures,
+        busy: view.busy,
+        stopping,
+        off: off(s, &view),
+        error: s.hex.error,
+        mark: s.mark_screen(),
+        mark_error: s.mark_screen_refusal().map(str::to_owned),
+        question: None,
+        alone: false,
     })
 }
 
@@ -165,6 +282,33 @@ struct Grab {
     moved: bool,
 }
 
+/// A button's press on its way through the app, until the recorder has answered it.
+struct Asked {
+    act: Act,
+    meeting: String,
+    taken: bool,
+}
+
+impl Asked {
+    fn new(act: Act, meeting: String) -> Self {
+        Self {
+            act,
+            meeting,
+            taken: false,
+        }
+    }
+}
+
+/// A short message the nub shows by itself and then drops.
+struct Said {
+    text: &'static str,
+    reason: Option<String>,
+    /// It worked, so this waits behind every other message.
+    good: bool,
+    lasts: f64,
+    until: Option<f64>,
+}
+
 struct Nub {
     face: Face,
     shown: bool,
@@ -172,6 +316,14 @@ struct Nub {
     path: PathBuf,
     grab: Option<Grab>,
     ticked: f64,
+    /// The pointer has rested on the nub, or a screen reader asked for the controls.
+    inside: bool,
+    /// More was pressed. The menu closes with the bar.
+    menu: bool,
+    asked: Option<Asked>,
+    said: Option<Said>,
+    /// The answer to the question, on its way through the app.
+    answered: Option<call_question::Answer>,
 }
 
 impl Nub {
@@ -183,14 +335,124 @@ impl Nub {
             path,
             grab: None,
             ticked: f64::NEG_INFINITY,
+            inside: false,
+            menu: false,
+            asked: None,
+            said: None,
+            answered: None,
         }
     }
 
+    /// Takes what to show. The bar never opens under a pointer that has just answered a question.
     fn turn(&mut self, face: Option<Face>) {
         self.shown = face.is_some();
-        match face {
-            Some(face) => self.face = face,
-            None => self.rest(&rune::displays()),
+        let Some(face) = face else {
+            self.inside = false;
+            self.menu = false;
+            self.said = None;
+            self.rest(&rune::displays());
+            return;
+        };
+        if face.meeting != self.face.meeting {
+            self.said = None;
+            self.menu = false;
+        }
+        if self.face.question.is_some() && face.question.is_none() {
+            self.inside = false;
+            self.menu = false;
+        }
+        self.face = face;
+        self.check_asked();
+    }
+
+    fn open(&self) -> bool {
+        self.inside && !self.face.stopping && self.face.question.is_none()
+    }
+
+    fn menu_open(&self) -> bool {
+        self.menu && self.open() && self.grab.is_none()
+    }
+
+    /// The bar's full height is in use: it is open, asks a question or times a screen recording.
+    fn tall(&self) -> bool {
+        self.open() || self.face.question.is_some() || self.face.marking().is_some()
+    }
+
+    fn waiting(&self) -> bool {
+        self.face.busy || self.asked.as_ref().is_some_and(|asked| !asked.taken)
+    }
+
+    /// Notices an accepted press that the recorder refused later.
+    fn check_asked(&mut self) {
+        let taken = self.asked.as_ref().filter(|asked| asked.taken);
+        let Some(result) = taken.and_then(|asked| asked.act.outcome(&self.face)) else {
+            return;
+        };
+        let Some(asked) = self.asked.take() else {
+            return;
+        };
+        let same = self.face.meeting.as_ref() == Some(&asked.meeting);
+        if let Err(reason) = result
+            && same
+        {
+            self.fail(asked.act, Some(reason));
+        }
+    }
+
+    fn fail(&mut self, act: Act, reason: Option<String>) {
+        self.said = Some(Said {
+            text: act.failed(self.face.marking().is_some()),
+            reason,
+            good: false,
+            lasts: FAILED_FOR,
+            until: None,
+        });
+    }
+
+    /// Takes the app's answer to a press.
+    fn hear(&mut self, act: Act, answer: Answer) {
+        match (answer, &mut self.asked) {
+            (Some(Ok(())), _) if act == Act::Highlight => {
+                self.asked = None;
+                self.said = Some(Said {
+                    text: "Highlighted",
+                    reason: None,
+                    good: true,
+                    lasts: DONE_FOR,
+                    until: None,
+                });
+            }
+            (Some(Ok(())), Some(asked)) => asked.taken = true,
+            (Some(Err(reason)), _) => {
+                self.asked = None;
+                self.fail(act, reason);
+            }
+            _ => self.asked = None,
+        }
+    }
+
+    /// Drops a message whose time is up; otherwise says how long it has left. A question hides
+    /// the message, so its time starts over after that.
+    fn expire(&mut self, clock: f64) -> Option<f64> {
+        let said = self.said.as_mut()?;
+        if self.face.question.is_some() {
+            said.until = None;
+            return None;
+        }
+        let left = *said.until.get_or_insert(clock + said.lasts) - clock;
+        if left <= 0.0 {
+            self.said = None;
+            return None;
+        }
+        Some(left)
+    }
+
+    /// The gap between the overlay's top and the top of the pill or bar drawn in it.
+    fn strip(&self) -> f32 {
+        if self.tall() {
+            0.0
+        } else {
+            (BAR - HEIGHT) / 2.0
         }
     }
 
@@ -205,6 +467,7 @@ impl Nub {
     /// Follows the pointer once it leaves the press point; from then on this is not a click.
     /// Returns the middle of the moved pill in desktop pixels.
     fn pull(&mut self, pointer: Option<(i32, i32)>) -> Option<[f32; 2]> {
+        let strip = self.strip();
         let grab = self.grab.as_mut()?;
         let ((x, y), screen) = (pointer?, grab.screen.as_ref()?);
         let (dx, dy) = (x - grab.start.0, y - grab.start.1);
@@ -213,12 +476,12 @@ impl Nub {
             return None;
         }
         let left = x as f32 - grab.grip[0] * scale(screen);
-        let top = y as f32 - grab.grip[1] * scale(screen);
+        let top = y as f32 - (grab.grip[1] + strip) * scale(screen);
         let [x, y, ..] = work(screen).map(|side| side / scale(screen));
         let (margin, inset) = (left / scale(screen) - x, top / scale(screen) - y);
         place(None, from_edge(ScreenEdge::Left, margin, inset));
         let half = scale(screen) / 2.0;
-        Some([left + grab.width * half, top + HEIGHT * half])
+        Some([left + grab.width * half, top + BAR * half])
     }
 
     /// Ends a press. A drag settles on the nearest side and is remembered; true means a click.
@@ -255,7 +518,8 @@ fn drag(nub: &mut Nub, d: &mut Drag, _: &mut Tx) {
         }
         rune::Phase::Up if d.cancelled() => nub.rest(&rune::displays()),
         rune::Phase::Up => {
-            if nub.release(&rune::displays(), d.screen_point()) {
+            let click = nub.release(&rune::displays(), d.screen_point());
+            if click && !nub.open() && nub.face.question.is_none() {
                 open_note();
             }
         }
@@ -264,7 +528,15 @@ fn drag(nub: &mut Nub, d: &mut Drag, _: &mut Tx) {
 
 /// Wakes the app while the shown time runs, so it moves on while the main window draws nothing.
 fn tick(nub: &mut Nub, clock: f64, tx: &mut Tx) -> bool {
-    if nub.shown && nub.face.status != RecordingStatus::Paused {
+    let said = nub.said.is_some();
+    if let Some(left) = nub.expire(clock) {
+        tx.wake_after(Duration::from_secs_f64(left));
+    }
+    let marking = matches!(
+        nub.face.mark,
+        Some(MarkScreen::Starting | MarkScreen::Recording(_) | MarkScreen::Finishing)
+    );
+    if nub.shown && (marking || nub.face.status != RecordingStatus::Paused) {
         if clock - nub.ticked >= TICK {
             nub.ticked = clock;
             if let Some(app) = window::handle() {
@@ -274,66 +546,14 @@ fn tick(nub: &mut Nub, clock: f64, tx: &mut Tx) -> bool {
         let left = (TICK - (clock - nub.ticked)).clamp(0.0, TICK);
         tx.wake_after(Duration::from_secs_f64(left));
     }
-    false
-}
-
-fn shade(hex: &str) -> Color {
-    rune::hex(hex).unwrap_or(Color::BLACK)
-}
-
-fn view(nub: &Nub, cx: &mut Cx<Nub>) -> El {
-    let face = &nub.face;
-    let reduced = face.movement.is_reduced(cx.is_reduced_motion());
-    if face.movement != MovementMode::System {
-        cx.reduced_motion(reduced);
-    }
-    let p = Palette {
-        ink: shade("#fcfbf8"),
-        soft: shade("#bcb9b0"),
-        ..theme::palette(true)
-    };
-    let ink = match face.status {
-        RecordingStatus::Unknown => p.warn,
-        RecordingStatus::Paused => p.soft,
-        _ => p.ink,
-    };
-    let time = text(face.time.clone())
-        .key("meeting-nub-time")
-        .font(roles::NAME.style().features("'tnum' 1"))
-        .color(ink)
-        .a11y_hidden()
-        .inert();
-    let pill = row()
-        .key(KEY)
-        .h(HEIGHT)
-        .items_center()
-        .gap(Space::X4)
-        .pr(Space::X12)
-        .radius(Radius::LIVE_PILL)
-        .fill(shade("#1e1e1c"))
-        .border(Space::X1, shade("#3d3d39"))
-        .role("button")
-        .label(format!("{}, {}", face.status.label(), face.time))
-        .a11y_actions(&[a11y::Action::Click])
-        .on_drag(drag)
-        .child(wave_graphic(p, face.status, reduced))
-        .child(time);
-    row()
-        .on_a11y_action(|_: &mut Nub, key, action, _| {
-            let open = key == KEY && action == a11y::Action::Click;
-            if open {
-                open_note();
-            }
-            open
-        })
-        .child(pill)
+    said && nub.said.is_none()
 }
 
 /// An overlay that never takes the keyboard and is left out of screen captures unless asked for.
 fn spec(nub: &Nub) -> OverlaySpec<Nub> {
     let screens = rune::displays();
     let screen = home(&screens, &nub.spot);
-    OverlaySpec::new(KEY, (HEIGHT, HEIGHT), view)
+    OverlaySpec::new(KEY, (BAR, BAR), bar::view)
         .interactive(true)
         .options(OverlayOptions {
             placement: screen.map(|screen| resting(screen, &nub.spot)),
@@ -357,10 +577,73 @@ fn show_note(s: &mut State, tx: &mut Tx) {
     s.toggle_ask_hidden(tx);
 }
 
+/// Opens the live note with Ask set to this meeting, whatever it was set to. Asks nothing.
+fn show_ask(s: &mut State, tx: &mut Tx) {
+    show_note(s, tx);
+    s.set_ask_scope(false);
+}
+
+/// Ask live, for the meeting its row was drawn for.
+fn ask_live(nub: &mut Nub) {
+    nub.menu = false;
+    let (Some(meeting), Some(app)) = (nub.face.meeting.clone(), window::handle()) else {
+        return;
+    };
+    app.update(move |s: &mut State, tx: &mut Tx| {
+        if current(s) == Some(meeting.as_str()) {
+            show_ask(s, tx);
+            app.open();
+        }
+    });
+}
+
 fn open_note() {
     if let Some(app) = window::handle() {
         app.update(show_note);
         app.open();
+    }
+}
+
+/// Sends a button's press to the app, for the meeting the button was drawn for.
+fn press(nub: &mut Nub, act: Act) {
+    let Some(meeting) = nub.face.meeting.clone() else {
+        return;
+    };
+    nub.said = None;
+    nub.menu = false;
+    nub.asked = Some(Asked::new(act, meeting.clone()));
+    if let Some(app) = window::handle() {
+        app.update(move |s: &mut State, _: &mut Tx| send(s, act, &meeting));
+    }
+}
+
+/// Sends an answer to the app, for the question its button was drawn for.
+fn answer(nub: &mut Nub, answer: call_question::Answer) {
+    nub.answered = Some(answer);
+    if let Some(app) = window::handle() {
+        app.update(move |s: &mut State, _: &mut Tx| {
+            answer.give(s);
+            if let Some(nub) = made() {
+                nub.update(|nub, _| nub.answered = None);
+            }
+        });
+    }
+}
+
+/// Runs `act` in the app and gives the nub its answer. A hidden nub keeps no message for later;
+/// the app's notice says it instead.
+fn send(s: &mut State, act: Act, meeting: &str) {
+    let answer = act.perform(s, meeting);
+    let shown = SEEN.with_borrow(Option::is_some);
+    notice::hear(s, act, meeting, &answer, shown);
+    if let Some(nub) = made() {
+        nub.update(move |nub, _| {
+            if nub.shown {
+                nub.hear(act, answer);
+            } else {
+                nub.asked = None;
+            }
+        });
     }
 }
 
@@ -398,13 +681,22 @@ fn make(face: Face) -> Option<OverlayHandle<Nub>> {
 }
 
 /// Brings the nub in line with the app. Runs on every app poll and stops early when nothing changed.
-pub(in crate::ui) fn sync(s: &State, in_front: bool) {
+/// Returns whether the app has something new to draw.
+pub(in crate::ui) fn sync(s: &mut State, in_front: bool) -> bool {
+    let told = follow(s, in_front);
+    let on_nub = SEEN.with_borrow(|face| face.as_ref().is_some_and(|face| face.question.is_some()));
+    let moved = std::mem::replace(&mut s.call_question.on_nub, on_nub) != on_nub;
+    told || moved
+}
+
+fn follow(s: &mut State, in_front: bool) -> bool {
     let next = face(s, in_front);
+    let told = notice::follow(s, next.is_some());
     if SEEN.with_borrow(|last| *last == next) {
-        return;
+        return told;
     }
     let Some(nub) = made().or_else(|| make(next.clone()?)) else {
-        return;
+        return told;
     };
     let last = SEEN.replace(next.clone());
     if let Some(face) = &next {
@@ -417,6 +709,14 @@ pub(in crate::ui) fn sync(s: &State, in_front: bool) {
         (true, false) => nub.hide(),
         _ => {}
     }
+    if let Some(id) = call_question::unseen(s).filter(|_| shown) {
+        nub.after_presented(move |_, outcome, _| {
+            if let Some(app) = window::handle().filter(|_| outcome.is_presented()) {
+                app.update(move |s: &mut State, _: &mut Tx| call_question::seen(s, id));
+            }
+        });
+    }
+    told
 }
 
 /// Keeps the nub on a screen when one is added, removed, resized or rescaled.
@@ -427,422 +727,5 @@ pub(in crate::ui) fn displays_changed() {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ui::live::{Live, Phase};
-    use rune::{ElementInfo, Env, Runtime};
-    use sidenote::core::meeting_parts::{Meeting, Part, Phase as SavedPhase};
-    use sidenote_recorder::{
-        Availability, BackendKind, Levels, RecorderBackend, RecorderError, RecorderStatus,
-        RecordingId, StartRequest, StopReport,
-    };
-    use std::sync::Arc;
-
-    const PART: &str = "1765262400000-7";
-    const STARTED_MS: u64 = 1_765_262_400_000;
-
-    struct Recorder {
-        paused: bool,
-    }
-
-    impl RecorderBackend for Recorder {
-        fn kind(&self) -> BackendKind {
-            BackendKind::Native
-        }
-
-        fn availability(&self) -> Availability {
-            Availability::Ready
-        }
-
-        fn start(&self, _: &StartRequest) -> Result<RecordingId, RecorderError> {
-            Err(RecorderError::Busy)
-        }
-
-        fn stop(&self, _: &RecordingId) -> Result<StopReport, RecorderError> {
-            Err(RecorderError::NotRecording)
-        }
-
-        fn is_paused(&self, _: &RecordingId) -> bool {
-            self.paused
-        }
-
-        fn status(&self) -> Result<RecorderStatus, RecorderError> {
-            Ok(RecorderStatus::Recording {
-                id: RecordingId::new(PART).unwrap(),
-                started_at_ms: STARTED_MS,
-            })
-        }
-
-        fn levels(&self) -> Result<Option<Levels>, RecorderError> {
-            Ok(None)
-        }
-    }
-
-    fn recording(paused: bool) -> State {
-        crate::test_paths::isolate();
-        let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
-        let mut s = State::new();
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
-        let mut live = Live::scene(Phase::Recording, None);
-        live.session = Some(Meeting {
-            id: "nub-meeting".into(),
-            phase: SavedPhase::Recording,
-            parts: vec![Part {
-                id: PART.into(),
-                started_ms: STARTED_MS as i64,
-                duration_ms: 754_000,
-            }],
-            ..Default::default()
-        });
-        s.live = Some(live);
-        s.hex.native_recorder = Some(Arc::new(Recorder { paused }));
-        s.hex.native_live = None;
-        s.config.meeting_icon_enabled = true;
-        s.config.meeting_icon_in_captures = false;
-        s
-    }
-
-    fn sample(status: RecordingStatus) -> Face {
-        Face {
-            status,
-            time: "12:34".into(),
-            movement: MovementMode::System,
-            in_captures: false,
-        }
-    }
-
-    fn nub(status: RecordingStatus) -> (Nub, tempfile::TempDir) {
-        let dir = tempfile::tempdir().unwrap();
-        let nub = Nub::new(sample(status), dir.path().join("local/meeting-nub.json"));
-        (nub, dir)
-    }
-
-    fn screen(name: &str, x: i32, size: (u32, u32), scale: f64) -> Display {
-        Display {
-            id: None,
-            name: Some(name.into()),
-            position: (x, 0),
-            size,
-            scale,
-            primary: x == 0,
-        }
-    }
-
-    fn element<S: 'static>(rt: &Runtime<S>, key: &str) -> ElementInfo {
-        rt.elements()
-            .into_iter()
-            .find(|element| element.key.as_deref() == Some(key))
-            .unwrap_or_else(|| panic!("{key} is missing"))
-    }
-
-    fn grab(nub: &mut Nub, screens: &[Display], start: (i32, i32)) {
-        nub.grab = Some(Grab {
-            screen: home(screens, &nub.spot).cloned(),
-            start,
-            grip: [20.0, 16.0],
-            width: 84.0,
-            moved: false,
-        });
-    }
-
-    #[test]
-    fn nub_shows_only_while_sidenote_records_out_of_sight() {
-        let mut s = recording(false);
-        assert_eq!(face(&s, false).unwrap().status, RecordingStatus::Recording);
-        assert_eq!(face(&s, true), None, "the window is in front");
-        s.config.meeting_icon_enabled = false;
-        assert_eq!(face(&s, false), None, "the setting is off");
-
-        let mut s = recording(true);
-        assert_eq!(face(&s, false).unwrap().status, RecordingStatus::Paused);
-        assert_eq!(face(&s, true), None);
-        s.hex.native_recorder = None;
-        let live = s.live.as_mut().unwrap();
-        live.phase = Phase::Paused;
-        live.session.as_mut().unwrap().phase = SavedPhase::Ended;
-        assert_eq!(face(&s, false), None, "the meeting ended");
-        s.live = None;
-        assert_eq!(face(&s, false), None);
-    }
-
-    #[test]
-    fn nub_hides_for_a_recording_sidenote_does_not_make() {
-        let mut s = recording(false);
-        s.hex.native_recorder = None;
-        assert_eq!(face(&s, false), None);
-    }
-
-    #[test]
-    fn nub_window_in_front_needs_our_unminimised_window() {
-        let ours = std::process::id();
-        assert!(window_in_front(true, ours));
-        assert!(!window_in_front(false, ours), "minimised");
-        assert!(!window_in_front(true, ours.wrapping_add(1)), "behind");
-        assert!(!window_in_front(true, 0), "nothing in front");
-    }
-
-    #[test]
-    fn nub_matches_the_in_app_capsule() {
-        fn capsule(s: &State, _: &mut Cx<State>) -> El {
-            super::super::parts_control(s, theme::palette(true)).unwrap_or_else(row)
-        }
-        for paused in [false, true] {
-            let s = recording(paused);
-            let shown = face(&s, false).unwrap();
-            let (meeting, _) = super::super::meeting_views(&s);
-            assert_eq!(shown.status, control_status(&s, &meeting));
-            let mut capsule = Runtime::new(s, capsule, (600.0, 80.0), Env::new(true, 1.0));
-            capsule.frame(0.0);
-            let time = element(&capsule, "recording-pill-time").text;
-            assert!(time.is_some());
-            assert_eq!(Some(shown.time.clone()), time, "paused={paused}");
-
-            let (mut nub, _dir) = nub(shown.status);
-            nub.face = shown;
-            let mut rt = Runtime::new(nub, view, (120.0, 32.0), Env::new(true, 1.0));
-            rt.frame(0.0);
-            assert_eq!(element(&rt, "meeting-nub-time").text, time);
-            let waving = rt
-                .elements()
-                .iter()
-                .any(|element| element.key.as_deref() == Some("recording-pill-wave-motion"));
-            assert_eq!(waving, !paused);
-        }
-    }
-
-    #[test]
-    fn nub_pill_looks_the_same_in_every_theme_and_scale() {
-        let p = theme::palette(true);
-        for (status, ink) in [
-            (RecordingStatus::Recording, shade("#fcfbf8")),
-            (RecordingStatus::Paused, shade("#bcb9b0")),
-            (RecordingStatus::Unknown, p.warn),
-        ] {
-            for dark in [false, true] {
-                for scale in [1.0, 1.5] {
-                    let context = format!("{status:?} dark={dark} scale={scale}");
-                    let (nub, _dir) = nub(status);
-                    let env = Env::new(dark, scale);
-                    let mut rt = Runtime::new(nub, view, (240.0, 32.0), env);
-                    rt.frame(0.0);
-                    let pill = element(&rt, KEY);
-                    assert_eq!(pill.rect[3], 32.0, "{context}");
-                    assert_eq!(pill.radius, 16.0, "{context}");
-                    assert_eq!(pill.fill, shade("#1e1e1c"), "{context}");
-                    assert_eq!(pill.border_color, Some(shade("#3d3d39")), "{context}");
-                    let time = element(&rt, "meeting-nub-time");
-                    assert_eq!(time.text.as_deref(), Some("12:34"), "{context}");
-                    assert_eq!(time.text_color, Some(ink), "{context}");
-                    let end = time.rect[0] + time.rect[2];
-                    assert!(end < pill.rect[0] + pill.rect[2], "{context}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn nub_is_a_button_named_by_its_state_and_time() {
-        for (status, label) in [
-            (RecordingStatus::Recording, "Recording, 12:34"),
-            (RecordingStatus::Paused, "Paused, 12:34"),
-        ] {
-            let (nub, _dir) = nub(status);
-            let mut rt = Runtime::new(nub, view, (240.0, 32.0), Env::new(true, 1.0));
-            rt.frame(0.0);
-            let pill = element(&rt, KEY);
-            assert_eq!(pill.role, "button");
-            assert_eq!(pill.label.as_deref(), Some(label));
-            assert!(rt.accessibility_action(KEY, a11y::Action::Click, None));
-        }
-    }
-
-    #[test]
-    fn nub_wave_is_still_with_reduced_motion() {
-        let moves = |system: bool, movement: MovementMode| {
-            let (mut nub, _dir) = nub(RecordingStatus::Recording);
-            nub.face.movement = movement;
-            let mut rt = Runtime::new(nub, view, (240.0, 32.0), Env::new(true, 1.0));
-            rt.set_system_reduced_motion(system);
-            rt.frame(0.0);
-            rt.frame(0.1);
-            rt.elements()
-                .iter()
-                .any(|element| element.key.as_deref() == Some("recording-pill-wave-1"))
-        };
-        assert!(moves(false, MovementMode::System));
-        assert!(!moves(true, MovementMode::System));
-        assert!(!moves(false, MovementMode::Off));
-    }
-
-    #[test]
-    fn nub_overlay_takes_no_keys_and_stays_out_of_captures_by_default() {
-        let (mut nub, _dir) = nub(RecordingStatus::Recording);
-        let options = spec(&nub).options;
-        assert_eq!(options.keys, KeyPolicy::None);
-        assert!(options.exclude_from_capture);
-        nub.face.in_captures = true;
-        assert!(!spec(&nub).options.exclude_from_capture);
-        assert!(!sidenote::core::Config::default().meeting_icon_in_captures);
-    }
-
-    #[test]
-    fn nub_wakes_the_app_only_while_the_time_runs() {
-        for (status, shown, wakes) in [
-            (RecordingStatus::Recording, true, true),
-            (RecordingStatus::Paused, true, false),
-            (RecordingStatus::Recording, false, false),
-        ] {
-            let (mut nub, _dir) = nub(status);
-            nub.shown = shown;
-            let mut rt = Runtime::new(nub, view, (240.0, 32.0), Env::new(true, 1.0));
-            rt.update(|nub, tx| {
-                tick(nub, 10.0, tx);
-                tick(nub, 10.2, tx);
-            });
-            assert_eq!(rt.state.ticked == 10.0, wakes, "{status:?} shown={shown}");
-        }
-    }
-
-    #[test]
-    fn nub_snaps_to_the_nearest_side_and_remembers_it() {
-        let screens = [
-            screen("A", 0, (1920, 1040), 1.0),
-            screen("B", 1920, (2880, 1620), 1.5),
-        ];
-        for (middle, name, left) in [
-            ([300.0, 520.0], "A", true),
-            ([1500.0, 520.0], "A", false),
-            ([2100.0, 810.0], "B", true),
-            ([4700.0, 810.0], "B", false),
-        ] {
-            let spot = settle(&screens, middle).unwrap();
-            assert_eq!(spot.screen.as_deref(), Some(name));
-            assert_eq!(spot.left, left, "{middle:?}");
-            assert!((spot.height - 0.5).abs() < 0.001, "{spot:?}");
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("local/meeting-nub.json");
-            spot.save(&path).unwrap();
-            assert_eq!(Spot::load(&path), spot);
-        }
-        assert_eq!(settle(&screens, [300.0, -90.0]).unwrap().height, 0.0);
-        assert_eq!(settle(&screens, [300.0, 5000.0]).unwrap().height, 1.0);
-        assert_eq!(settle(&[], [0.0, 0.0]), None);
-    }
-
-    fn inset(screen: &Display, spot: &Spot) -> f32 {
-        let OverlayPlacement::Edge { margin, inset, .. } = resting(screen, spot) else {
-            panic!("the nub rests on an edge");
-        };
-        assert_eq!(margin, MARGIN);
-        inset
-    }
-
-    #[test]
-    fn nub_returns_fully_on_screen_after_the_screens_change() {
-        let spot = Spot {
-            left: true,
-            height: 1.0,
-            screen: Some("B".into()),
-        };
-        let both = [
-            screen("A", 0, (1920, 1040), 1.0),
-            screen("B", 1920, (2880, 1620), 1.5),
-        ];
-        assert_eq!(home(&both, &spot), Some(&both[1]));
-        assert_eq!(home(&both[..1], &spot), Some(&both[0]), "B was removed");
-        assert_eq!(home(&[], &spot), None);
-        for size in [(1920, 1040), (1280, 680), (800, 560)] {
-            for scale in [1.0, 1.5] {
-                let changed = screen("B", 1920, size, scale);
-                let bottom = inset(&changed, &spot) + HEIGHT;
-                assert!(bottom <= size.1 as f32 / scale as f32, "{size:?} {scale}");
-            }
-        }
-    }
-
-    #[test]
-    fn nub_starts_right_and_centred_without_a_usable_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("meeting-nub.json");
-        let spot = Spot::load(&path);
-        assert!(!spot.left);
-        assert_eq!((spot.height, spot.screen.as_ref()), (0.5, None));
-        for damaged in [
-            "",
-            "{\"left\":tr",
-            "{\"left\":true,\"height\":7,\"screen\":null}",
-        ] {
-            std::fs::write(&path, damaged).unwrap();
-            assert_eq!(Spot::load(&path), spot, "{damaged}");
-        }
-    }
-
-    #[test]
-    fn nub_drag_moves_it_and_a_press_in_place_is_a_click() {
-        let screens = [screen("A", 0, (1920, 1040), 1.0)];
-        let (mut nub, _dir) = nub(RecordingStatus::Recording);
-        let before = nub.spot.clone();
-
-        grab(&mut nub, &screens, (1850, 520));
-        nub.pull(Some((1852, 521)));
-        assert!(nub.release(&screens, Some((1852, 521))), "a click");
-        assert_eq!(nub.spot, before);
-
-        grab(&mut nub, &screens, (1850, 520));
-        nub.pull(Some((200, 300)));
-        assert!(!nub.release(&screens, Some((200, 300))), "a drag");
-        assert!(nub.spot.left);
-        assert_eq!(Spot::load(&nub.path), nub.spot);
-
-        grab(&mut nub, &screens, (50, 300));
-        nub.pull(Some((900, 300)));
-        assert!(
-            !nub.release(&screens, Some((50, 300))),
-            "back where it began"
-        );
-
-        let settled = nub.spot.clone();
-        grab(&mut nub, &screens, (50, 300));
-        nub.pull(Some((1800, 900)));
-        nub.rest(&screens);
-        assert!(!nub.release(&screens, Some((1800, 900))), "cancelled");
-        assert_eq!(nub.spot, settled);
-    }
-
-    #[test]
-    fn nub_can_be_pressed_on_the_wave_and_the_time() {
-        let (nub, _dir) = nub(RecordingStatus::Recording);
-        let mut rt = Runtime::new(nub, view, (240.0, 32.0), Env::new(true, 1.0));
-        rt.frame(0.0);
-        let time = element(&rt, "meeting-nub-time").rect;
-        for x in [16.0, time[0] + time[2] / 2.0] {
-            rt.pointer_down(x, 16.0);
-            rt.frame(0.0);
-            assert!(rt.state.grab.is_some(), "pressed at {x}");
-            rt.pointer_up(x, 16.0);
-            rt.frame(0.0);
-            assert!(rt.state.grab.is_none(), "let go at {x}");
-        }
-    }
-
-    #[test]
-    fn nub_click_opens_the_live_note_with_the_ask_bar_ready() {
-        fn blank(_: &State, _: &mut Cx<State>) -> El {
-            row()
-        }
-        for hidden in [false, true] {
-            let mut s = recording(false);
-            s.ask_hidden = hidden;
-            assert!(!s.on_live());
-            let mut rt = Runtime::new(s, blank, (600.0, 80.0), Env::new(true, 1.0));
-            rt.update(show_note);
-            assert!(rt.state.on_live());
-            assert!(!rt.state.ask_hidden);
-            assert!(rt.state.question.focused);
-            rt.state.live = None;
-            rt.state.live_open = false;
-            rt.update(show_note);
-            assert!(!rt.state.on_live(), "no meeting to open");
-        }
-    }
-}
+#[path = "nub/tests.rs"]
+mod tests;

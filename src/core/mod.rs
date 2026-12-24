@@ -25,6 +25,7 @@ pub mod graph_version;
 pub mod growing_wav;
 #[cfg(any(windows, test))]
 pub(crate) mod hex_pin;
+pub mod highlights;
 pub mod home_rows;
 pub(crate) mod idle_pass;
 pub mod import;

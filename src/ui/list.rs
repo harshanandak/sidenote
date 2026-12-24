@@ -468,7 +468,7 @@ fn home_row(
         }
     });
     let hovered = s.hovered_meeting.as_deref() == Some(m.id.as_str());
-    let keyboard = (s.keyboard || !s.search.text.trim().is_empty()) && s.cursor == position;
+    let keyboard = s.shows_cursor_at(position);
     let selected = wide && s.notes_inspector.as_deref() == Some(m.id.as_str());
     let ring = if selected {
         p.sel
@@ -535,7 +535,9 @@ fn home_row(
         .min_w(0.0)
         .on_press(move |s: &mut State, tx: &mut rune::Tx| {
             if wide {
-                s.cursor = position;
+                if let Some(position) = s.notes_row_position(&id) {
+                    s.put_cursor(position);
+                }
                 s.notes_inspector = Some(id.clone());
                 if !tx.by_keys() {
                     tx.blur();
@@ -691,7 +693,7 @@ fn annotation_row(
         .at
         .map(|t| t.format("%H:%M").to_string())
         .unwrap_or_default();
-    let keyboard = (s.keyboard || !s.search.text.trim().is_empty()) && s.cursor == position;
+    let keyboard = s.shows_cursor_at(position);
     let count = picture_count(*pictures, p);
     let text_col = col()
         .grow(1.0)
@@ -864,7 +866,7 @@ fn meetings_version(s: &State, narrow: bool, p: Palette) -> (u64, u64, u64) {
         for item in &group.items {
             hash.value(item.index as u64);
             match &item.kind {
-                ListKind::Meeting => {
+                ListKind::Meeting { .. } => {
                     hash.value(1);
                     if let Some(m) = s.meetings.get(item.index) {
                         hash.text(&m.id);
@@ -1014,7 +1016,7 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                             el().w(DAY_COL_W)
                         };
                         let body = match item.kind {
-                            ListKind::Meeting => {
+                            ListKind::Meeting { .. } => {
                                 let mut scratch = Vec::new();
                                 home_row(
                                     s,
@@ -3299,6 +3301,227 @@ mod tests {
         assert!(rt.state.selected.is_some());
         chord(&mut rt, 'c', true);
         assert_eq!(copied(&rt).as_deref(), Some("Copied summary"));
+    }
+
+    /// The notes list with its own clipboard, so a test sees exactly what Ctrl+Shift+C copied.
+    fn list_with_clipboard(
+        state: State,
+    ) -> (rune::Runtime<State>, rune::clipboard::MemoryClipboard) {
+        let clipboard = rune::clipboard::memory();
+        let mut rt = render_home(state, 830.0);
+        rt.use_clipboard(&clipboard);
+        settle(&mut rt);
+        (rt, clipboard)
+    }
+
+    fn cursor_key(rt: &rune::Runtime<State>) -> String {
+        let row = rt.state.row_at(rt.state.cursor).unwrap();
+        row.row_key(&rt.state.meetings)
+    }
+
+    /// Replaces the meetings before the list is rebuilt, as a background refresh does.
+    fn replace_meetings(rt: &mut rune::Runtime<State>, meetings: Vec<Meeting>) {
+        rt.update(|s, _| {
+            s.meetings = meetings;
+            s.refresh_list();
+        });
+        settle(rt);
+    }
+
+    #[test]
+    fn row_added_above_keeps_the_cursor_on_its_note() {
+        crate::test_paths::isolate();
+        let (mut rt, clipboard) = list_with_clipboard(home_state(trio_meetings()));
+        key(&mut rt, Key::Down);
+        assert_eq!(cursor_key(&rt), "meeting-1793955600000-2");
+
+        let mut meetings = trio_meetings();
+        meetings.insert(0, synthetic_meeting("1793955600000-4", "Invented new call"));
+        replace_meetings(&mut rt, meetings);
+        assert_eq!(rt.state.cursor, 2);
+        assert_eq!(cursor_key(&rt), "meeting-1793955600000-2");
+        assert!(rt.state.shows_cursor_at(2));
+
+        chord(&mut rt, 'c', true);
+        assert!(
+            clipboard
+                .text()
+                .is_some_and(|text| text.contains("Invented clover review"))
+        );
+        key(&mut rt, Key::Enter);
+        settle(&mut rt);
+        assert_eq!(rt.state.selected.as_deref(), Some("1793955600000-2"));
+    }
+
+    #[test]
+    fn row_added_above_an_unused_list_leaves_the_cursor_at_the_top() {
+        crate::test_paths::isolate();
+        let mut rt = render_home(home_state(trio_meetings()), 830.0);
+        settle(&mut rt);
+        let mut meetings = trio_meetings();
+        meetings.insert(0, synthetic_meeting("1793955600000-4", "Invented new call"));
+        replace_meetings(&mut rt, meetings);
+        assert_eq!(rt.state.cursor, 0);
+        assert_eq!(cursor_key(&rt), "meeting-1793955600000-4");
+    }
+
+    #[test]
+    fn row_removed_under_the_cursor_acts_on_nothing_until_the_next_move() {
+        crate::test_paths::isolate();
+        let (mut rt, clipboard) = list_with_clipboard(home_state(trio_meetings()));
+        key(&mut rt, Key::Down);
+        let mut meetings = trio_meetings();
+        meetings.remove(1);
+        for _ in 0..2 {
+            replace_meetings(&mut rt, meetings.clone());
+            assert!((0..2).all(|n| !rt.state.shows_cursor_at(n)));
+            chord(&mut rt, 'c', true);
+            assert!(clipboard.text().is_none());
+            assert!(rt.state.toast.is_none());
+            key(&mut rt, Key::Enter);
+            settle(&mut rt);
+            assert!(rt.state.selected.is_none());
+        }
+
+        key(&mut rt, Key::Down);
+        settle(&mut rt);
+        assert_eq!(cursor_key(&rt), "meeting-1793955600000-3");
+        assert!(rt.state.shows_cursor_at(1));
+        chord(&mut rt, 'c', true);
+        assert!(
+            clipboard
+                .text()
+                .is_some_and(|text| text.contains("Invented juniper retro"))
+        );
+    }
+
+    #[test]
+    fn row_capture_and_notebook_beside_a_meeting_keep_their_own_cursor() {
+        crate::test_paths::isolate();
+        for (position, prefix) in ["note-capture:", "meeting-m-1", "note-notebook:"]
+            .into_iter()
+            .enumerate()
+        {
+            let (mut rt, clipboard) = list_with_clipboard(mixed_state());
+            key(&mut rt, Key::Down);
+            key(&mut rt, Key::Up);
+            for _ in 0..position {
+                key(&mut rt, Key::Down);
+            }
+            let picked = cursor_key(&rt);
+            assert!(picked.starts_with(prefix), "{picked}");
+
+            let mut meetings = rt.state.meetings.clone();
+            let mut newest = synthetic_meeting("m-2", "Delta meeting");
+            newest.started = meetings[0]
+                .started
+                .map(|at| at + chrono::TimeDelta::hours(2));
+            meetings.insert(0, newest);
+            replace_meetings(&mut rt, meetings);
+            assert_eq!(rt.state.cursor, position + 1);
+            assert_eq!(cursor_key(&rt), picked);
+
+            chord(&mut rt, 'c', true);
+            let copied = clipboard.text();
+            assert_eq!(copied.is_some(), position == 1, "{picked}");
+            assert!(copied.is_none_or(|text| text.contains("Alpha meeting")));
+
+            key(&mut rt, Key::Enter);
+            settle(&mut rt);
+            let annotations = &rt.state.annotations;
+            assert_eq!(annotations.selected_capture().is_some(), position == 0);
+            assert_eq!(annotations.selected_notebook().is_some(), position == 2);
+            let open = (position == 1).then_some("m-1");
+            assert_eq!(rt.state.selected.as_deref(), open);
+        }
+    }
+
+    #[test]
+    fn row_capture_removed_above_a_meeting_does_not_copy_the_meeting() {
+        crate::test_paths::isolate();
+        let (mut rt, clipboard) = list_with_clipboard(mixed_state());
+        key(&mut rt, Key::Down);
+        key(&mut rt, Key::Up);
+        assert_eq!(cursor_key(&rt), "note-capture:cap-1");
+        rt.update(|s, _| {
+            s.note_catalog.rows.retain(|r| r.id != "capture:cap-1");
+            s.refresh_list();
+        });
+        settle(&mut rt);
+        assert_eq!(cursor_key(&rt), "meeting-m-1");
+        chord(&mut rt, 'c', true);
+        assert!(clipboard.text().is_none());
+    }
+
+    #[test]
+    fn filter_and_search_changes_put_the_cursor_at_the_top() {
+        crate::test_paths::isolate();
+        let mut state = home_state(trio_meetings());
+        state.config.features.projects = true;
+        for meeting in trio_meetings() {
+            state
+                .nav
+                .meeting_project
+                .insert(meeting.id, "Invented Atlas".into());
+        }
+        let mut rt = render_home(state, 1334.0);
+        settle(&mut rt);
+        let changes: [fn(&mut rune::Runtime<State>); 3] = [
+            |rt| tap(rt, "meetings-view-mine"),
+            |rt| {
+                rt.update(|s, _| {
+                    s.search = TextEdit::new("Invented");
+                    s.on_search_changed();
+                });
+            },
+            |rt| rt.update(|s, _| s.set_filter(Filter::Project("Invented Atlas".into()))),
+        ];
+        for change in changes {
+            rt.update(|s, tx| {
+                s.keyboard = true;
+                s.move_cursor(2, tx);
+            });
+            assert_eq!(rt.state.cursor, 2);
+            change(&mut rt);
+            settle(&mut rt);
+            assert_eq!(rt.state.row_count(), 3);
+            assert_eq!(rt.state.cursor, 0);
+        }
+    }
+
+    #[test]
+    fn filter_person_renamed_by_a_refresh_keeps_the_cursor() {
+        use crate::ui::refresh::{RelayRead, RelayResult};
+
+        crate::test_paths::isolate();
+        let mut meetings = trio_meetings();
+        for meeting in &mut meetings {
+            meeting.summary.people = vec!["Ada".into()];
+        }
+        let mut state = home_state(meetings);
+        state.rebuild_notes_filter_people();
+        state.notes_filter.person_key = Some(core::people::key("Ada"));
+        state.refresh_list();
+        let mut rt = render_home(state, 830.0);
+        settle(&mut rt);
+        key(&mut rt, Key::Down);
+        let affiliations = core::people::Affiliations::with_roster(
+            &rt.state.config,
+            "| Person | Role | Aliases |\n| --- | --- | --- |\n| Ada Lovelace | Designer | Ada |\n",
+        );
+        let _pin = crate::ui::pin_mutation_generation();
+        rt.update(|s, _| {
+            assert!(s.apply_relay_result(RelayResult {
+                generation: crate::ui::mutation_generation(),
+                options: s.refresh_options(),
+                read: RelayRead::default(),
+                affiliations: Some(affiliations),
+            }));
+        });
+        let renamed = core::people::key("Ada Lovelace");
+        assert_eq!(rt.state.notes_filter.person_key, Some(renamed));
+        assert_eq!(rt.state.row_count(), 3);
+        assert_eq!(cursor_key(&rt), "meeting-1793955600000-2");
     }
 
     #[test]

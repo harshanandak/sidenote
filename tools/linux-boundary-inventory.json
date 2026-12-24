@@ -159,6 +159,8 @@
 
   "src/core/hex_pin/tests.rs": "0229c9497aad6d96e6af055950787da2f8512de16579626fc6d66f69f6fdb921",
 
+  "src/core/highlights.rs": "536e11d0bf034acbe057ea69d7380f9e445161711b9bc121769f49a6b581b5b9",
+
   "src/core/import/hex_folder.rs": "80c8681b51095a9f6af97b09c73e3e29e737e9ac61c358e6a78201771c3ff351",
 
   "src/core/import/hex_folder/tests.rs": "c06bd0ca62641477237e539ad31b62735c5868f85c3c7598cec7603d003c1de7",
@@ -417,7 +419,7 @@
 
   "src/core/relay_preview/test_driver.rs": "a25c75c4f3d8898ff5956378ca96817bc9258898172f681f5afe42974e576215",
 
-  "src/core/retranscribe.rs": "4e35b8015e301f5d46a77069bc85a1904af10b6f379fdb8b3f0d50b8b1dcab1b",
+  "src/core/retranscribe.rs": "0bdaa2a547646747829371102ea6df6a72795c5a5eedf0a6899b45ce6b68c6af",
 
   "src/core/retranscribe_tests.rs": "e7dba7387b961096b5cbcbce0f3260032983b1b1ebb1e64871c2576cc13509b8",
 
