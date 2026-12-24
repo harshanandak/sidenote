@@ -1,6 +1,6 @@
 use super::*;
 use serde::Serialize;
-use std::fs;
+use std::{fs, io};
 
 #[test]
 fn decisions_group_normalized_text_keep_first_source_and_each_distinct_meeting() {
@@ -546,6 +546,77 @@ fn removing_a_company_writes_a_removal_marker() {
     assert_eq!(loaded.companies.get(&north.id), Some(&None));
     assert!(!loaded.catalog.records.contains_key(&north.id));
     assert!(loaded.catalog.records.contains_key(&lumen.id));
+}
+
+#[test]
+fn stale_edit_after_removal_writes_nothing_and_leaves_the_company_gone() {
+    let f = Fixture::new();
+    let north = f.company("Northwind");
+    let mut normal = north.clone();
+    normal.notes = Some("Current edit".into());
+    Companies::save_company(&f.0, normal).unwrap();
+    Companies::save(&f.0, |file| {
+        file.catalog.records.remove(&north.id);
+        Ok(())
+    })
+    .unwrap();
+    let before_error = file_tree(&f.0);
+
+    let mut stale = north.clone();
+    stale.notes = Some("Stale edit".into());
+    for result in [
+        Companies::save_company(&f.0, stale.clone()),
+        Companies::edit_company(&f.0, stale),
+    ] {
+        let error = result.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert_eq!(
+            error.to_string(),
+            "This company was removed. Your typed text is still here."
+        );
+    }
+    assert_eq!(file_tree(&f.0), before_error);
+    let fresh = Companies::load(&f.0).unwrap();
+    assert!(!fresh.catalog.records.contains_key(&north.id));
+    assert_eq!(fresh.companies.get(&north.id), Some(&None));
+}
+
+#[test]
+fn edit_company_rejects_an_id_that_never_existed() {
+    let f = Fixture::new();
+    let error = Companies::edit_company(
+        &f.0,
+        Company {
+            id: "missing".into(),
+            name: "Northwind".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    assert_eq!(
+        error.to_string(),
+        "This company was removed. Your typed text is still here."
+    );
+}
+
+#[test]
+fn edit_of_merged_company_follows_the_redirect_to_the_survivor() {
+    let f = Fixture::new();
+    let north = f.company("Northwind");
+    let lumen = f.company("Lumen");
+    Companies::merge(&f.0, &north.id, &lumen.id).unwrap();
+    let merged = Companies::load(&f.0).unwrap();
+    let mut edit = merged.catalog.records[&lumen.id].clone();
+    edit.id = north.id.clone();
+    edit.notes = Some("Edited after merge".into());
+
+    let saved = Companies::save_company(&f.0, edit).unwrap();
+    assert!(!saved.catalog.records.contains_key(&north.id));
+    assert_eq!(
+        saved.catalog.records[&lumen.id].notes.as_deref(),
+        Some("Edited after merge")
+    );
 }
 
 #[test]
@@ -1274,7 +1345,7 @@ fn write_peer_company_journal(
     name: &str,
 ) -> (Fixture, std::path::PathBuf, std::path::PathBuf) {
     let peer_root = Fixture::new();
-    Companies::save_company(
+    Companies::create_company(
         &peer_root.0,
         Company {
             id: id.into(),
@@ -1348,14 +1419,25 @@ fn damaged_peer_journal_blocks_saves_and_migrations_until_restored() {
     let store = crate::core::TaskStore::new(f.0.clone());
 
     fs::write(&path, b"{damaged").unwrap();
-    let error = Companies::save_company(&f.0, local()).unwrap_err();
+    let error = Companies::create_company(&f.0, local()).unwrap_err();
     assert!(error.to_string().contains("Unreadable synced state"));
+    let stale_peer = Company {
+        id: "peer-1".into(),
+        name: "Quarry Works".into(),
+        ..Default::default()
+    };
+    let error = Companies::save_company(&f.0, stale_peer).unwrap_err();
+    assert!(error.to_string().contains("Unreadable synced state"));
+    assert_ne!(
+        error.to_string(),
+        "This company was removed. Your typed text is still here."
+    );
     let error = store.migrate_legacy_all().unwrap_err();
     assert!(error.to_string().contains("could not be read completely"));
     assert!(store.orgs_snapshot().unwrap().orgs.is_empty());
 
     fs::copy(&backup, &path).unwrap();
-    let saved = Companies::save_company(&f.0, local()).unwrap();
+    let saved = Companies::create_company(&f.0, local()).unwrap();
     assert!(saved.catalog.records.contains_key("peer-1"));
     assert!(saved.catalog.records.contains_key("local-1"));
     store.migrate_legacy_all().unwrap();

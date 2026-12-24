@@ -148,7 +148,7 @@ fn legacy_companies_edits_cannot_touch_or_tombstone_organizations() -> io::Resul
         org.instructions = "Use INR for quotes.".into();
     })?;
 
-    Companies::save_company(
+    Companies::create_company(
         root.path(),
         Company {
             id: "legacy-1".into(),
@@ -336,6 +336,77 @@ fn concurrent_offline_merge_cycle_resolves_deterministically_and_reports_conflic
     assert!(resolved.merge_conflicts.is_empty());
     assert_eq!(resolved.resolve_org_id("org-b"), ("org-a".into(), false));
     assert_eq!(resolved.resolve_org_id("org-a"), ("org-a".into(), false));
+    Ok(())
+}
+
+#[test]
+fn edit_org_after_removal_writes_nothing_and_leaves_the_company_gone() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    write_device(root.path(), &device(1))?;
+    let store = TaskStore::new(root.path().to_path_buf());
+    store.update_org("gone", |o| o.name = "Gone Co".into())?;
+    super::super::sync_state::update::<Store>(root.path(), ORGS_STORE, |state| {
+        state.remove("org:gone");
+    })?;
+    let before = super::super::sync_state::load::<Store>(root.path(), ORGS_STORE)?;
+    let journals = journal_count(root.path(), &device(1));
+
+    let err = store
+        .edit_org("gone", |o| o.name = "Stale Co".into())
+        .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    assert_eq!(
+        super::super::validation_message(&err),
+        Some("This company was removed. Your typed text is still here.")
+    );
+    assert_eq!(
+        super::super::sync_state::load::<Store>(root.path(), ORGS_STORE)?,
+        before
+    );
+    assert!(!store.orgs_snapshot()?.orgs.contains_key("gone"));
+    assert_eq!(journal_count(root.path(), &device(1)), journals);
+    Ok(())
+}
+
+#[test]
+fn edit_org_follows_a_merge_redirect_to_the_survivor() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    write_device(root.path(), &device(1))?;
+    let store = TaskStore::new(root.path().to_path_buf());
+    store.update_org("gone", |o| o.name = "Gone Co".into())?;
+    store.update_org("keep", |o| o.name = "Keep Co".into())?;
+    store.merge_orgs("gone", "keep")?;
+
+    store.edit_org("gone", |o| o.notes = "Edited after merge".into())?;
+    let snap = store.orgs_snapshot()?;
+    assert_eq!(snap.resolve_org_id("gone").0, "keep");
+    assert_eq!(snap.orgs["keep"].data.notes, "Edited after merge");
+    Ok(())
+}
+
+#[test]
+fn damaged_org_reads_do_not_look_like_a_removed_company() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    write_device(root.path(), &device(1))?;
+    let store = TaskStore::new(root.path().to_path_buf());
+    store.update_org("good", |o| o.name = "Good Co".into())?;
+    let peer_dir = root
+        .path()
+        .join("state")
+        .join(device(2))
+        .join(blake3::hash(ORGS_STORE.as_bytes()).to_hex().as_str());
+    fs::create_dir_all(&peer_dir)?;
+    fs::write(peer_dir.join("corrupt.json"), b"{")?;
+
+    let err = store
+        .edit_org("good", |o| o.notes = "Must not save".into())
+        .unwrap_err();
+    assert!(err.to_string().contains("Unreadable synced state"));
+    assert_ne!(
+        super::super::validation_message(&err),
+        Some("This company was removed. Your typed text is still here.")
+    );
+    assert_eq!(store.orgs_snapshot()?.orgs["good"].data.notes, "");
     Ok(())
 }
 

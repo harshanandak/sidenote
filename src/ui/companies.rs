@@ -18,7 +18,10 @@ use rune_kit::{Kit, TextInput};
 use sidenote::core::{
     self,
     companies::{Companies, Company, LinkIntent},
-    orgs::{OrgKind, OrgOp, OrgOpKind, Organization, OrgsSnapshot, normalize_domain},
+    orgs::{
+        OrgKind, OrgOp, OrgOpKind, Organization, OrgsSnapshot, REMOVED_COMPANY_MESSAGE,
+        normalize_domain,
+    },
 };
 use std::{io, path::Path};
 
@@ -672,10 +675,15 @@ impl State {
         }
         self.companies.saving_org = true;
         self.org_job(move |ts| {
-            ts.update_org(&id, move |o| {
+            let write = move |o: &mut Organization| {
                 (o.name, o.domains, o.aliases) = (org.name, org.domains, org.aliases);
                 (o.notes, o.instructions, o.kind) = (org.notes, org.instructions, org.kind);
-            })
+            };
+            if creating {
+                ts.update_org(&id, write)
+            } else {
+                ts.edit_org(&id, write)
+            }
             .map(drop)
         });
     }
@@ -1265,10 +1273,20 @@ pub(super) fn company_notice(s: &State, p: Palette) -> Option<El> {
             .key("company-notice"),
         )
     } else {
-        s.companies
-            .notice
-            .as_deref()
-            .map(|message| error_state("Company error", message, None, p).key("company-notice"))
+        s.companies.notice.as_deref().map(|message| {
+            let create = (message == REMOVED_COMPANY_MESSAGE).then(|| {
+                button("Create as new", "company-create-as-new", p)
+                    .button_disabled(s.edit_busy)
+                    .on_press(|s: &mut State| {
+                        s.companies.selected = None;
+                        s.companies.edit_org = None;
+                        s.companies.new_company_id = None;
+                        s.companies.notice = None;
+                        s.companies.editing = true;
+                    })
+            });
+            error_state("Company error", message, create, p).key("company-notice")
+        })
     }
 }
 
@@ -2229,7 +2247,7 @@ mod tests {
     fn partially_migrated_store_resumes_and_late_legacy_companies_are_migrated() {
         let root = tempfile::tempdir().unwrap();
         for (id, name) in [("c-000", "Cedar"), ("c-001", "Lumen")] {
-            Companies::save_company(
+            Companies::create_company(
                 root.path(),
                 Company {
                     id: id.into(),
@@ -2250,7 +2268,7 @@ mod tests {
         assert!(rt.state.orgs.orgs.contains_key("c-001"));
         assert_eq!(store.migrate_legacy_orgs().unwrap().migrated_orgs, 0);
 
-        Companies::save_company(
+        Companies::create_company(
             root.path(),
             Company {
                 id: "c-late".into(),
@@ -2272,7 +2290,7 @@ mod tests {
     #[test]
     fn migration_finishes_when_entries_exist_but_the_marker_is_missing() {
         let root = tempfile::tempdir().unwrap();
-        Companies::save_company(
+        Companies::create_company(
             root.path(),
             Company {
                 id: "c-000".into(),
@@ -2696,6 +2714,66 @@ mod tests {
     }
 
     #[test]
+    fn save_after_company_is_removed_keeps_the_open_form_and_writes_nothing() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let store = core::TaskStore::new(root.path().to_path_buf());
+        store
+            .update_org("cedar", |o| o.name = "Cedar".into())
+            .unwrap();
+        let mut rt = directory(root.path());
+        rt.update(|s, _| {
+            s.orgs = store.orgs_snapshot().unwrap();
+            s.companies.open = true;
+            s.companies.selected = Some("cedar".into());
+            s.edit_company();
+            s.companies.name = TextEdit::new("Cedar Renamed");
+            s.companies.notes = TextEdit::new("Typed notes");
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        store.update_org("cedar", |o| o.archived = true).unwrap();
+
+        tap(&mut rt, "company-save");
+        drain(&mut rt);
+        assert!(rt.state.companies.editing);
+        assert_eq!(rt.state.companies.name.text, "Cedar Renamed");
+        assert_eq!(rt.state.companies.notes.text, "Typed notes");
+        assert_eq!(
+            rt.state.companies.notice.as_deref(),
+            Some("This company was removed. Your typed text is still here.")
+        );
+        assert!(shows(
+            &rt,
+            "This company was removed. Your typed text is still here."
+        ));
+        let saved = store.orgs_snapshot().unwrap();
+        assert!(saved.orgs["cedar"].data.archived);
+        assert_eq!(saved.orgs["cedar"].data.name, "Cedar");
+        assert_eq!(saved.orgs["cedar"].data.notes, "");
+
+        tap(&mut rt, "company-create-as-new");
+        assert!(rt.state.companies.editing);
+        assert_eq!(rt.state.companies.selected, None);
+        assert_eq!(rt.state.companies.edit_org, None);
+        assert_eq!(rt.state.companies.notice, None);
+        assert_eq!(rt.state.companies.name.text, "Cedar Renamed");
+        assert_eq!(rt.state.companies.notes.text, "Typed notes");
+        tap(&mut rt, "company-save");
+        drain(&mut rt);
+        let orgs = store.orgs_snapshot().unwrap();
+        assert!(orgs.orgs["cedar"].data.archived);
+        assert_eq!(orgs.orgs["cedar"].data.name, "Cedar");
+        let created: Vec<_> = orgs
+            .orgs
+            .values()
+            .filter(|org| org.data.name == "Cedar Renamed")
+            .collect();
+        assert_eq!(created.len(), 1);
+        assert_eq!(created[0].data.notes, "Typed notes");
+    }
+
+    #[test]
     fn unreadable_org_registers_do_not_hide_readable_companies() {
         let root = tempfile::tempdir().unwrap();
         let mut rt = directory(root.path());
@@ -2963,7 +3041,7 @@ mod tests {
     fn first_open_and_reuse_of_removed_legacy_alias() {
         let root = tempfile::tempdir().unwrap();
         let mut rt = directory(root.path());
-        Companies::save_company(
+        Companies::create_company(
             root.path(),
             Company {
                 id: "c-001".into(),
@@ -3592,7 +3670,7 @@ mod tests {
         if own_state.is_dir() {
             copy_tree(&own_state, &peer_root.path().join("state"));
         }
-        Companies::save_company(
+        Companies::create_company(
             peer_root.path(),
             Company {
                 id: id.into(),
@@ -3739,7 +3817,7 @@ mod tests {
         store
             .update_org("healthy-org", |o| o.name = "Healthy Org".into())
             .unwrap();
-        Companies::save_company(
+        Companies::create_company(
             root.path(),
             Company {
                 id: "healthy-co".into(),

@@ -1,5 +1,5 @@
 //! Explicit company identities and person links, published together in one journal transaction.
-use super::{Meeting, TaskItem, Teams, UiPrefs, people, store_io, sync_state};
+use super::{Meeting, TaskItem, Teams, UiPrefs, orgs, people, store_io, sync_state};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -246,6 +246,13 @@ pub enum LinkIntent {
     Assign(String),
 }
 
+#[derive(Clone, Copy)]
+enum CompanyWrite {
+    Create,
+    Edit,
+    Automatic,
+}
+
 impl Companies {
     fn overlay_entries(&mut self) {
         for (id, company) in &self.companies {
@@ -457,7 +464,23 @@ impl Companies {
             Ok(())
         })
     }
-    pub fn save_company(root: &Path, mut company: Company) -> io::Result<Self> {
+    pub fn create_company(root: &Path, company: Company) -> io::Result<Self> {
+        Self::write_company(root, company, CompanyWrite::Create)
+    }
+    pub fn edit_company(root: &Path, company: Company) -> io::Result<Self> {
+        if company.id.is_empty() {
+            return Err(store_io::invalid("Choose an existing company."));
+        }
+        Self::write_company(root, company, CompanyWrite::Edit)
+    }
+    pub fn save_company(root: &Path, company: Company) -> io::Result<Self> {
+        if company.id.is_empty() {
+            Self::create_company(root, company)
+        } else {
+            Self::write_company(root, company, CompanyWrite::Automatic)
+        }
+    }
+    fn write_company(root: &Path, mut company: Company, mode: CompanyWrite) -> io::Result<Self> {
         company.name = company
             .name
             .split_whitespace()
@@ -470,6 +493,32 @@ impl Companies {
             company.id = sync_state::new_id(root)?;
         }
         Self::change(root, "Edit company", move |file| {
+            let create = match mode {
+                CompanyWrite::Create => true,
+                CompanyWrite::Edit => false,
+                CompanyWrite::Automatic => {
+                    !file.catalog.records.contains_key(&company.id)
+                        && !file.companies.contains_key(&company.id)
+                        && !file.merges.contains_key(&company.id)
+                }
+            };
+            if create {
+                if file.catalog.records.contains_key(&company.id)
+                    || file.companies.contains_key(&company.id)
+                    || file.merges.contains_key(&company.id)
+                {
+                    return Err(store_io::invalid("That company already exists."));
+                }
+            } else if !file.catalog.records.contains_key(&company.id) {
+                let resolved = file.follow_merges(&company.id).map(str::to_owned);
+                let Some(resolved) = resolved else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        store_io::UserMessage(orgs::REMOVED_COMPANY_MESSAGE.into()),
+                    ));
+                };
+                company.id = resolved;
+            }
             if file.catalog.records.values().any(|c| {
                 c.id != company.id
                     && std::iter::once(&company.name)
