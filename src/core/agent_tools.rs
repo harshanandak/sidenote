@@ -1,6 +1,6 @@
 //! Transport-independent local agent operations. No runners, Hex control, or UI calls.
 use super::knowledge_index::{
-    Kind, Source,
+    Kind, KnowledgeIndex, Row, Source,
     catalog::{Built, Roots, View, recorder, with_fresh},
 };
 use super::{memory::*, *};
@@ -11,7 +11,7 @@ use meetings_tools::{
 };
 use serde_json::{Value, json};
 use std::cell::Cell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
@@ -258,6 +258,13 @@ impl Catalog {
                     people.push((key, name.clone(), vec![m.id.clone()]));
                 }
             }
+            let speakers = m
+                .lines
+                .iter()
+                .map(|line| line.who.as_str())
+                .filter(|who| !who.is_empty())
+                .collect::<BTreeSet<_>>()
+                .into_iter();
             sources.push(
                 IndexRow {
                     kind: Kind::Meeting,
@@ -271,6 +278,7 @@ impl Catalog {
                     fields: std::iter::once(("title", m.title.clone()))
                         .chain(m.summary.texts().map(|text| ("summary", text.to_owned())))
                         .chain([("notes", notes), ("transcript", m.transcript_raw.clone())])
+                        .chain(speakers.map(|who| ("transcript", who.to_owned())))
                         .collect(),
                 }
                 .source(),
@@ -388,10 +396,23 @@ impl Catalog {
         }
         let projects =
             serde_json::to_string(&self.projects).map_err(|_| "Could not serialize projects")?;
+        let mut search_project_names = project_names(&self.projects, &self.all_tasks);
+        search_project_names.extend(self.meetings.iter().filter_map(|m| self.project(m)));
+        search_project_names.sort();
+        search_project_names.dedup();
+        let project_names = serde_json::to_string(&search_project_names)
+            .map_err(|_| "Could not serialize projects")?;
+        let ticks: BTreeMap<_, _> = self.ticks.iter().collect();
+        let meeting_ticks =
+            serde_json::to_string(&ticks).map_err(|_| "Could not serialize task ticks")?;
         Ok(Built {
             sources,
             warnings,
-            meta: vec![("projects".into(), projects)],
+            meta: vec![
+                ("projects".into(), projects),
+                ("project_names".into(), project_names),
+                ("meeting_ticks".into(), meeting_ticks),
+            ],
         })
     }
 }
@@ -1287,9 +1308,298 @@ fn card_data(
     Ok(data)
 }
 
+const INDEX_READ_ERROR: &str = "Could not read the knowledge index. Retry.";
+
+struct IndexedMeeting {
+    row: Row,
+    payload: Value,
+    changed: Change,
+    participants: Vec<String>,
+}
+
+fn indexed_meeting(row: Row) -> Result<IndexedMeeting, String> {
+    let payload: Value =
+        serde_json::from_str(&row.payload).map_err(|_| INDEX_READ_ERROR.to_owned())?;
+    let changed: Change = serde_json::from_value(
+        payload
+            .get("changed")
+            .ok_or_else(|| INDEX_READ_ERROR.to_owned())?
+            .clone(),
+    )
+    .map_err(|_| INDEX_READ_ERROR.to_owned())?;
+    let participants: Vec<String> = serde_json::from_value(
+        payload
+            .get("participants")
+            .ok_or_else(|| INDEX_READ_ERROR.to_owned())?
+            .clone(),
+    )
+    .map_err(|_| INDEX_READ_ERROR.to_owned())?;
+    Ok(IndexedMeeting {
+        row,
+        payload,
+        changed,
+        participants,
+    })
+}
+
+fn indexed_meetings(index: &KnowledgeIndex) -> Result<Vec<IndexedMeeting>, String> {
+    index
+        .list(Kind::Meeting)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(indexed_meeting)
+        .collect()
+}
+
+fn required_meta<T: serde::de::DeserializeOwned>(
+    index: &KnowledgeIndex,
+    key: &str,
+) -> Result<T, String> {
+    let value = index
+        .meta(key)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| INDEX_READ_ERROR.to_owned())?;
+    serde_json::from_str(&value).map_err(|_| INDEX_READ_ERROR.to_owned())
+}
+
+fn payload_str<'a>(payload: &'a Value, key: &str) -> Result<&'a str, String> {
+    payload
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| INDEX_READ_ERROR.to_owned())
+}
+
+fn live_overrides_changed() -> Result<StoreChange, String> {
+    Ok(store_changed("task-overrides.json")?
+        .max(store_changed("projects.json")?)
+        .max(store_changed("teams.json")?))
+}
+
+fn search_rows_indexed(
+    a: &meetings_tools::Search,
+    access: &Access,
+    view: View<'_>,
+    since: Option<DateTime<FixedOffset>>,
+    start_time: DateTime<chrono::Utc>,
+) -> Result<BackendResponse, String> {
+    let index = view.index;
+    let query = a.query.trim();
+    let kinds: BTreeSet<&str> = a
+        .kinds
+        .as_ref()
+        .map(|kinds| kinds.iter().map(String::as_str).collect())
+        .unwrap_or_else(|| {
+            ["meeting", "person", "organization", "project", "task"]
+                .into_iter()
+                .collect()
+        });
+    let config = Config::load_in(&state_dir())
+        .map_err(|e| format!("Could not read feature settings: {e}"))?;
+    let people_on = config.features.enabled(Feature::People);
+    let projects_on = config.features.enabled(Feature::Projects);
+    let tasks_on = config.features.enabled(Feature::Tasks);
+    let people_requested = people_on && kinds.contains("person");
+    let projects_requested = projects_on && kinds.contains("project");
+    let meetings = if people_requested || projects_requested {
+        indexed_meetings(index)?
+    } else {
+        Vec::new()
+    };
+    let mut rows: Vec<(String, Value)> = Vec::new();
+    let mut newest = None;
+    if kinds.contains("meeting") {
+        let found = if query.is_empty() {
+            index.list(Kind::Meeting).map_err(|e| e.to_string())?
+        } else {
+            index
+                .search_filtered(query, &[Kind::Meeting], access.allows_transcripts())
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .map(|hit| hit.row)
+                .collect()
+        };
+        for row in found {
+            let meeting = indexed_meeting(row)?;
+            let date = meeting
+                .payload
+                .get("metadata")
+                .and_then(|metadata| metadata.get("date"))
+                .ok_or_else(|| INDEX_READ_ERROR.to_owned())?
+                .clone();
+            let changed = meeting.changed;
+            if !changed_after(changed, since) {
+                continue;
+            }
+            newest = newest.max(changed);
+            rows.push((
+                format!("meeting:{}", meeting.row.key),
+                json!({"id": format!("meeting:{}", meeting.row.key), "kind": "meeting",
+                    "title": meeting.row.title, "date": date,
+                    "uri": format!("meeting://{}", meeting.row.key)}),
+            ));
+        }
+    }
+    if people_requested {
+        let mut names = BTreeSet::new();
+        for meeting in &meetings {
+            for person in &meeting.participants {
+                if !person.trim().is_empty() {
+                    names.insert(person.trim().to_owned());
+                }
+            }
+        }
+        if let Ok(companies) = companies::Companies::load(&state_dir()) {
+            let participants: BTreeSet<_> = names.iter().map(|name| people::key(name)).collect();
+            names.extend(
+                companies
+                    .catalog
+                    .people
+                    .into_keys()
+                    .filter(|key| !key.trim().is_empty() && !participants.contains(key)),
+            );
+        }
+        for name in names {
+            if super::search::match_ranges(&name, query).is_empty() {
+                continue;
+            }
+            let changed = meetings
+                .iter()
+                .filter(|m| m.participants.iter().any(|p| p.trim() == name))
+                .filter_map(|m| m.changed)
+                .max();
+            let key = people::key(&name);
+            if !changed_after(changed, since) {
+                continue;
+            }
+            newest = newest.max(changed);
+            rows.push((
+                format!("person:{key}"),
+                json!({"id": format!("person:{key}"), "kind": "person", "title": name,
+                    "uri": format!("person://{key}")}),
+            ));
+        }
+    }
+    if people_on
+        && kinds.contains("organization")
+        && let Ok(_companies) = companies::Companies::load(&state_dir())
+        && let Ok(orgs) = orgs::OrgsSnapshot::load_lenient(&state_dir())
+    {
+        let changed = store_changed(orgs::ORGS_STORE)?.time();
+        for (id, record) in &orgs.orgs {
+            let (canonical, conflict) = orgs.resolve_org_id(id);
+            if conflict || canonical != *id {
+                continue;
+            }
+            let company = &record.data;
+            let text = std::iter::once(company.name.clone())
+                .chain(orgs.effective_domains(id))
+                .chain(orgs.effective_aliases(id))
+                .chain(std::iter::once(company.notes.clone()))
+                .collect::<Vec<_>>()
+                .join("\n");
+            if super::search::match_ranges(&text, query).is_empty() {
+                continue;
+            }
+            if !changed_after(changed, since) {
+                continue;
+            }
+            newest = newest.max(changed);
+            rows.push((
+                format!("organization:{id}"),
+                json!({"id": format!("organization:{id}"), "kind": "organization",
+                        "title": company.name, "uri": format!("organization://{id}")}),
+            ));
+        }
+    }
+    if projects_requested {
+        let names: Vec<String> = required_meta(index, "x:project_names")?;
+        let meeting_changed = meetings.iter().filter_map(|m| m.changed).max();
+        let changed = live_overrides_changed()?
+            .max(StoreChange::Folder(meeting_changed))
+            .time();
+        for name in names {
+            if super::search::match_ranges(&name, query).is_empty() {
+                continue;
+            }
+            if !changed_after(changed, since) {
+                continue;
+            }
+            newest = newest.max(changed);
+            rows.push((
+                format!("project:{name}"),
+                json!({"id": format!("project:{name}"), "kind": "project", "title": name,
+                    "uri": format!("project://{name}")}),
+            ));
+        }
+    }
+    if tasks_on && kinds.contains("task") {
+        let ticks: HashMap<String, Change> = required_meta(index, "x:meeting_ticks")?;
+        let overrides = live_overrides_changed()?;
+        for hit in index
+            .search(query, &[Kind::Task])
+            .map_err(|e| e.to_string())?
+        {
+            let payload: Value =
+                serde_json::from_str(&hit.row.payload).map_err(|_| INDEX_READ_ERROR.to_owned())?;
+            let title = payload_str(&payload, "title")?;
+            let task = payload_str(&payload, "task")?;
+            let description = payload_str(&payload, "description")?;
+            let text = format!("{title}\n{task}\n{description}");
+            if super::search::match_ranges(&text, query).is_empty() {
+                continue;
+            }
+            let meeting_id = payload_str(&payload, "meeting_id")?;
+            let meeting_changed = match index
+                .get(Kind::Meeting, meeting_id)
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .next()
+            {
+                Some(row) => indexed_meeting(row)?.changed,
+                None => None,
+            };
+            let tick = ticks.get(meeting_id).copied().flatten();
+            let changed = overrides
+                .max(StoreChange::Folder(meeting_changed.max(tick)))
+                .time();
+            if !changed_after(changed, since) {
+                continue;
+            }
+            newest = newest.max(changed);
+            let id = payload_str(&payload, "id")?;
+            rows.push((
+                format!("task:{id}"),
+                json!({"id": format!("task:{id}"), "kind": "task", "title": title,
+                    "meeting_id": meeting_id, "uri": format!("task://{id}")}),
+            ));
+        }
+    }
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    rows.dedup_by(|a, b| a.0 == b.0);
+    Ok(BackendResponse::Rows {
+        rows,
+        warnings: view.warnings,
+        next_since: next_since(newest, since, start_time),
+    })
+}
+
 fn search_rows(a: &meetings_tools::Search, access: &Access) -> ToolResult<BackendResponse> {
     let start_time = chrono::Utc::now();
     let since = meetings_tools::since_time(a.since.as_deref())?;
+    if matches!(access.scope, ToolScope::AllMeetings) {
+        return Ok(indexed(|view| {
+            search_rows_indexed(a, access, view, since, start_time)
+        })?);
+    }
+    search_rows_catalog(a, access, since, start_time)
+}
+
+fn search_rows_catalog(
+    a: &meetings_tools::Search,
+    access: &Access,
+    since: Option<DateTime<FixedOffset>>,
+    start_time: DateTime<chrono::Utc>,
+) -> ToolResult<BackendResponse> {
     let catalog = Catalog::load()?;
     let authorized = authorize(access, &catalog)?;
     let warnings = catalog.warnings.clone();
@@ -1462,6 +1772,51 @@ fn search_rows(a: &meetings_tools::Search, access: &Access) -> ToolResult<Backen
 
 fn fetch_data(a: &meetings_tools::Fetch, access: &Access) -> ToolResult<BackendResponse> {
     let (kind, id) = entity_id(&a.id).unwrap_or(("meeting", &a.id));
+    if kind == "meeting" && matches!(access.scope, ToolScope::AllMeetings) {
+        return Ok(indexed(|view| {
+            let index = view.index;
+            let row = index
+                .get(Kind::Meeting, id)
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .next()
+                .ok_or(
+                    "Meeting not found. Use search_meetings or list_meetings to obtain an id.",
+                )?;
+            let payload: Value =
+                serde_json::from_str(&row.payload).map_err(|_| INDEX_READ_ERROR.to_owned())?;
+            let summary: Summary = serde_json::from_value(
+                payload
+                    .get("summary")
+                    .ok_or_else(|| INDEX_READ_ERROR.to_owned())?
+                    .clone(),
+            )
+            .map_err(|_| INDEX_READ_ERROR.to_owned())?;
+            let text = |field: &str| -> Result<String, String> {
+                Ok(index
+                    .field(Kind::Meeting, &row.key, &row.recorder, field)
+                    .map_err(|e| e.to_string())?
+                    .unwrap_or_default())
+            };
+            let summary_text = summary.texts().collect::<Vec<_>>().join("\n");
+            let text = if access.allows_transcripts() {
+                format!(
+                    "{}\n{}\n{}\n{}",
+                    row.title,
+                    summary_text,
+                    text("notes")?,
+                    text("transcript")?
+                )
+            } else {
+                format!("{}\n{}\n{}", row.title, summary_text, text("notes")?)
+            };
+            Ok(BackendResponse::Data {
+                data: json!({"id": format!("meeting:{}", row.key), "kind": "meeting",
+                    "title": row.title, "uri": format!("meeting://{}", row.key), "text": text}),
+                warnings: view.warnings,
+            })
+        })?);
+    }
     let catalog = Catalog::load()?;
     let authorized = authorize(access, &catalog)?;
     let warnings = catalog.warnings.clone();
