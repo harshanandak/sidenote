@@ -429,6 +429,8 @@ pub struct State {
     pub(in crate::ui) title_font: core::TitleFont,
     pub(in crate::ui) text_size_tenths: u16,
     pub(in crate::ui) line_height_tenths: u16,
+    pub(in crate::ui) corners: u16,
+    pub(in crate::ui) row_height: core::RowHeight,
     pub(in crate::ui) sidebar_width: u16,
     pub(in crate::ui) icon_lines: core::IconLines,
     pub(in crate::ui) shadows_enabled: bool,
@@ -985,6 +987,8 @@ impl State {
             title_font: prefs.title_font,
             text_size_tenths: prefs.text_size_tenths,
             line_height_tenths: prefs.line_height_tenths,
+            corners: prefs.corners,
+            row_height: prefs.row_height,
             sidebar_width: prefs.sidebar_width,
             icon_lines: prefs.icon_lines,
             shadows_enabled: prefs.shadows_enabled,
@@ -3989,6 +3993,7 @@ fn sidebar_palette_for_state(s: &State, dark: bool, p: theme::Palette) -> theme:
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     theme::set_title_font(s.title_font);
     roles::set_text_prefs(s.app_font, s.text_size_tenths, s.line_height_tenths);
+    kit::tokens::set_shape_prefs(s.corners, s.row_height);
     icons::set_icon_lines(s.icon_lines);
     let system_dark = cx.system_dark();
     let dark = s.theme_mode.is_dark(system_dark);

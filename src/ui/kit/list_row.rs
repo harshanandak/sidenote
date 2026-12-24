@@ -1,5 +1,5 @@
 //! The locked list-row primitive.
-use super::tokens::{Radius, Size, Space};
+use super::tokens::{Radius, Size, Space, corner, row_height};
 use crate::ui::theme::Palette;
 use rune::{El, row};
 
@@ -33,10 +33,13 @@ pub(crate) fn shell(variant: ListRowVariant) -> El {
         .w_full()
         .gap(Space::X12)
         .px(Space::X10)
-        .radius(Radius::ROW);
+        .radius(corner(Radius::ROW));
     match variant {
-        ListRowVariant::Regular => shell.min_h(Size::ROW).items_center(),
-        ListRowVariant::Tall => shell.min_h(Size::ROW_TALL).py(Space::X8).items_start(),
+        ListRowVariant::Regular => shell.min_h(row_height(Size::ROW)).items_center(),
+        ListRowVariant::Tall => shell
+            .min_h(row_height(Size::ROW_TALL))
+            .py(Space::X8)
+            .items_start(),
     }
 }
 

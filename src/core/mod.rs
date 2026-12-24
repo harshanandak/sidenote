@@ -114,11 +114,11 @@ pub use runners::{AskProgress, Runner, last_used_runner, list_runners};
 pub use search::*;
 pub use tasks::*;
 pub use ui_prefs::{
-    AppFont, DEFAULT_LINE_HEIGHT_TENTHS, DEFAULT_SIDEBAR_WIDTH, DEFAULT_TEXT_SIZE_TENTHS,
-    DarkTheme, IconLines, LightTheme, MAX_LINE_HEIGHT_TENTHS, MAX_SIDEBAR_WIDTH,
-    MAX_TEXT_SIZE_TENTHS, MIN_LINE_HEIGHT_TENTHS, MIN_SIDEBAR_WIDTH, MIN_TEXT_SIZE_TENTHS,
-    MemoryLayout, MovementMode, SidebarMode, TasksLayout, ThemeMode, ThemePreset, TitleFont,
-    UiPrefs,
+    AppFont, DEFAULT_CORNERS, DEFAULT_LINE_HEIGHT_TENTHS, DEFAULT_SIDEBAR_WIDTH,
+    DEFAULT_TEXT_SIZE_TENTHS, DarkTheme, IconLines, LightTheme, MAX_CORNERS,
+    MAX_LINE_HEIGHT_TENTHS, MAX_SIDEBAR_WIDTH, MAX_TEXT_SIZE_TENTHS, MIN_CORNERS,
+    MIN_LINE_HEIGHT_TENTHS, MIN_SIDEBAR_WIDTH, MIN_TEXT_SIZE_TENTHS, MemoryLayout, MovementMode,
+    RowHeight, SidebarMode, TasksLayout, ThemeMode, ThemePreset, TitleFont, UiPrefs,
 };
 
 pub mod model_catalog;

@@ -1,5 +1,5 @@
 //! The locked settings-row primitive.
-use super::tokens::{Size, Space};
+use super::tokens::{Size, Space, row_height};
 use rune::{El, row};
 
 pub fn settings_row(copy: El, control: Option<El>) -> El {
@@ -15,7 +15,7 @@ pub(crate) fn shell() -> El {
         .gap(Space::X20)
         .px(Space::X16)
         .py(Space::X9)
-        .min_h(Size::SETTINGS_ROW)
+        .min_h(row_height(Size::SETTINGS_ROW))
 }
 
 #[cfg(test)]

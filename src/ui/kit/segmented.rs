@@ -1,7 +1,7 @@
 //! The locked segmented-control primitive: the `.seg` track and segment, plus the
 //! compact `.k-seg` pair from the same benchmark sheet.
 use super::motion;
-use super::tokens::{Elevation, Radius, Size, Space};
+use super::tokens::{Elevation, Radius, Size, Space, corner};
 use crate::ui::roles;
 use crate::ui::theme::Palette;
 use rune::{Cursor, El, IntoTextStr, TextStyle, row, text};
@@ -64,7 +64,7 @@ pub fn segmented_track(
         .h(look.height)
         .padding(Space::X2)
         .gap(look.track_gap)
-        .radius(look.track_radius)
+        .radius(corner(look.track_radius))
         .fill(p.chip)
         .children(segments)
 }
@@ -81,12 +81,13 @@ pub fn segment(
     p: Palette,
 ) -> El {
     let look = look(variant);
+    let item_radius = corner(look.item_radius);
     let mut segment = row()
         .h(look.item_height)
         .px(look.item_px)
         .gap(Space::X6)
         .items_center()
-        .radius(look.item_radius)
+        .radius(item_radius)
         .role("radio")
         .focusable(true)
         .cursor(Cursor::Pointer)
@@ -96,7 +97,7 @@ pub fn segment(
     }
     if selected {
         let fill = (look.selected_fill)(p);
-        segment = motion::selected_with(segment, group, look.item_radius, fill, |pill| {
+        segment = motion::selected_with(segment, group, item_radius, fill, |pill| {
             pill.box_shadow(Elevation::drop(p.shadow))
         });
     }

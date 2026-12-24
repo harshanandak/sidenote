@@ -1,5 +1,5 @@
 //! The locked push-button primitive.
-use super::tokens::{Elevation, Motion, Radius, Size, Space};
+use super::tokens::{Elevation, Motion, Radius, Size, Space, corner};
 use crate::ui::{icons, roles, theme::Palette};
 use rune::{Color, Cursor, El, el, row};
 use rune_kit::State as ControlState;
@@ -98,12 +98,13 @@ pub(crate) fn button_with_state(
 ) -> El {
     let label = label.into();
     let paint = paint(variant, p);
+    let radius = corner(Radius::BUTTON);
     let base = row()
         .h(Size::CONTROL)
         .px(Space::X12)
         .gap(Space::X6)
         .center()
-        .radius(Radius::BUTTON)
+        .radius(radius)
         .child(
             icons::styled(label.clone(), roles::CONTROL.medium().style(), paint.ink).max_lines(1),
         )
@@ -111,7 +112,7 @@ pub(crate) fn button_with_state(
         .label(label)
         .focusable(true)
         .cursor(Cursor::Pointer);
-    stateful_shell(base, state, &paint, Radius::BUTTON, p)
+    stateful_shell(base, state, &paint, radius, p)
 }
 
 #[cfg(test)]

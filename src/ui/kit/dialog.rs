@@ -2,7 +2,7 @@
 use super::{
     motion,
     sheet::{SheetVariant, sheet},
-    tokens::{Elevation, Radius, Size, Space},
+    tokens::{Elevation, Radius, Size, Space, corner},
 };
 use crate::ui::{State, theme::Palette};
 use rune::{El, TextEdit, Tx, col};
@@ -66,6 +66,6 @@ pub fn dialog_field(
             Elevation::RING_SPREAD,
             if edit.focused { p.accent } else { p.field_line },
         )
-        .radius(Radius::ROW)
+        .radius(corner(Radius::ROW))
         .fill(p.bg)
 }

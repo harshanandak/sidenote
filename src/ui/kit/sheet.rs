@@ -1,5 +1,5 @@
 //! The locked sheet primitive: a bottom sheet and its centred dialog form.
-use super::tokens::{Elevation, Radius, Size, Space};
+use super::tokens::{Elevation, Radius, Size, Space, corner};
 use crate::ui::theme::Palette;
 use rune::{El, col};
 
@@ -16,8 +16,8 @@ pub fn sheet(children: impl IntoIterator<Item = El>, variant: SheetVariant, p: P
                 .w_full()
                 .pt(Space::X8)
                 .px(Space::X18)
-                .radius(Radius::SHEET)
-                .clip_rounded(Radius::SHEET)
+                .radius(corner(Radius::SHEET))
+                .clip_rounded(corner(Radius::SHEET))
                 .fill(p.raised);
             for shadow in Elevation::float_up(p.line, p.shadow) {
                 sheet = sheet.box_shadow(shadow);
@@ -30,8 +30,8 @@ pub fn sheet(children: impl IntoIterator<Item = El>, variant: SheetVariant, p: P
                 .pt(Space::X18)
                 .px(Space::X18)
                 .pb(Space::X14)
-                .radius(Radius::SHEET)
-                .clip_rounded(Radius::SHEET)
+                .radius(corner(Radius::SHEET))
+                .clip_rounded(corner(Radius::SHEET))
                 .fill(p.raised);
             for shadow in Elevation::float(p.line, p.shadow) {
                 dialog = dialog.box_shadow(shadow);
