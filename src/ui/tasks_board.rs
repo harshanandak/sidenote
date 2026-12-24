@@ -1380,4 +1380,66 @@ mod tests {
         assert_eq!(first.len(), 2_000);
         assert_eq!(first[1999].1, 9_995);
     }
+
+    #[test]
+    fn switches_follow_the_corners_setting() {
+        for (corners, want) in [(0u16, 0.0f32), (12, 9.0), (24, 18.0)] {
+            crate::ui::kit::tokens::set_shape_prefs(corners, core::RowHeight::Normal);
+            let expected = crate::ui::kit::tokens::corner(Radius::SEGMENTED);
+            assert_eq!(expected, want, "corners={corners}");
+            let mut s = State::new();
+            s.tasks.done = core::DoneFilter::All;
+            s.tasks.who = core::Who::Everyone;
+            s.tasks.items = vec![TaskItem {
+                meeting_id: "synthetic".into(),
+                meeting_title: "Test meeting".into(),
+                meeting_date: None,
+                meeting_rank: 0,
+                index: 0,
+                task: "Task 0".into(),
+                stable_id: "task-0".into(),
+                title: "Task 0".into(),
+                description: String::new(),
+                status: Default::default(),
+                waiting_on: None,
+                waiting_label: None,
+                subtasks: Vec::new(),
+                team: String::new(),
+                owner: None,
+                due: None,
+                due_date: Some(s.tasks.today),
+                due_default: false,
+                stamp: None,
+                project: core::UNSORTED.into(),
+                area_id: None,
+                mine: None,
+                done: false,
+                edited: false,
+                manual: false,
+            }];
+            s.tasks.items_changed();
+            let mut rt = rune::Runtime::new(
+                s,
+                |s, _| {
+                    let p = crate::ui::theme::palette(false);
+                    let k = crate::ui::theme::kit(&p);
+                    let mut layer = Vec::new();
+                    let board_el = board(s, &k, p, None, &mut layer).expect("board tabs");
+                    col().child(layout_toggle(s, &k, p)).child(board_el)
+                },
+                (400.0, 240.0),
+                rune::Env::new(false, 1.0),
+            );
+            rt.frame(0.0);
+            let elements = rt.elements();
+            for key in ["tasks-layout", "tasks-board-tabs"] {
+                let el = elements
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some(key))
+                    .unwrap_or_else(|| panic!("missing {key} at corners={corners}"));
+                assert_eq!(el.radius, expected, "{key} at corners={corners}");
+            }
+        }
+        crate::ui::kit::tokens::set_shape_prefs(core::DEFAULT_CORNERS, core::RowHeight::Normal);
+    }
 }

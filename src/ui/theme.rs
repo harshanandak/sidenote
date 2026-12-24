@@ -1474,6 +1474,10 @@ pub fn kit(p: &Palette) -> Kit {
         let look = rune_kit::SwitchLook::flat(&kit);
         kit.metrics.switch_look = Some(look);
     }
+    kit.metrics.segmented = Some(rune_kit::SegmentedMetrics {
+        radius: super::kit::tokens::corner(super::kit::tokens::Radius::SEGMENTED),
+        ..rune_kit::SegmentedMetrics::kit(&kit)
+    });
     kit.ty.ui = super::roles::CONTROL.style();
     kit.ty.small = super::roles::META.style();
     kit

@@ -1227,6 +1227,82 @@ pub(in crate::ui) fn start_meeting_block(s: &State) -> Option<(&str, bool)> {
         .map(|reason| (reason, false))
 }
 
+#[cfg(any(windows, test))]
+#[derive(Debug, PartialEq, Eq)]
+enum Shortcut {
+    Start,
+    Stop,
+    Refuse,
+}
+
+#[cfg(any(windows, test))]
+fn shortcut_action(phase: Option<super::live::Phase>, owned: bool, blocked: bool) -> Shortcut {
+    use super::live::Phase;
+    match phase {
+        Some(Phase::Recording | Phase::Paused) if owned => Shortcut::Stop,
+        Some(Phase::Recording | Phase::Paused | Phase::Starting) => Shortcut::Refuse,
+        _ if blocked => Shortcut::Refuse,
+        _ => Shortcut::Start,
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn meeting_shortcut(s: &mut State, tx: &mut rune::Tx) {
+    use super::live::Phase;
+    let live = s.live.as_ref().filter(|l| {
+        l.session
+            .as_ref()
+            .is_none_or(|m| m.phase != core::meeting_parts::Phase::Ended)
+    });
+    let phase = live.map(|l| l.phase);
+    let matches_part = || {
+        s.native_active_recording_id().is_some_and(|id| {
+            live.and_then(|l| l.session.as_ref())
+                .and_then(|m| m.parts.last())
+                .is_some_and(|part| part.id == id)
+        })
+    };
+    let owned = match phase {
+        Some(Phase::Recording) => super::recording_end::owns_recording(s) && matches_part(),
+        Some(Phase::Paused) => {
+            super::live::paused_live_id(s).is_some()
+                && (!s.native_recording_active() || (s.native_paused() && matches_part()))
+        }
+        _ => false,
+    };
+    let reason = start_meeting_block(s).map(|(reason, _)| reason.to_owned());
+    match shortcut_action(phase, owned, reason.is_some()) {
+        Shortcut::Stop => s.shortcut_stop(tx),
+        Shortcut::Refuse => s.show_toast_for(
+            reason.unwrap_or_else(|| "Finish the current meeting first.".into()),
+            std::time::Duration::from_secs(4),
+            tx,
+        ),
+        Shortcut::Start => {
+            s.updates.listener_open.set(None);
+            s.start_meeting(false);
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn shortcut_respects_phase_and_ownership() {
+    use super::live::Phase::*;
+    for phase in [None, Some(Making)] {
+        assert_eq!(shortcut_action(phase, false, false), Shortcut::Start);
+        assert_eq!(shortcut_action(phase, false, true), Shortcut::Refuse);
+    }
+    for phase in [Recording, Paused] {
+        assert_eq!(shortcut_action(Some(phase), true, true), Shortcut::Stop);
+        assert_eq!(shortcut_action(Some(phase), false, false), Shortcut::Refuse);
+    }
+    assert_eq!(
+        shortcut_action(Some(Starting), true, false),
+        Shortcut::Refuse
+    );
+}
+
 /// Ctrl+N: the New meeting button's press, or a toast with the reason it is unavailable.
 pub(super) fn start_meeting_key(s: &mut State, tx: &mut rune::Tx) {
     match start_meeting_block(s).map(|(reason, _)| reason.to_owned()) {

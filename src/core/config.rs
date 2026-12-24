@@ -1,7 +1,13 @@
 //! Device-local user choices. Only state/** is synchronized.
 use super::{CHANNEL, Channel, StateStore, TaskStore, memory::MemoryStore, state_dir, store_io};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, io, path::Path, sync::Mutex, time::Instant};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::Instant,
+};
 
 fn operation<T>(result: io::Result<T>, operation: &str, path_kind: &str) -> io::Result<T> {
     let log_busy = if path_kind == "relay_profile" {
@@ -391,9 +397,15 @@ pub struct Config {
     /// Agents on this PC may read a meeting while it is being recorded.
     #[serde(default)]
     pub live_transcript_for_agents: bool,
-    /// Tell the other voices apart and number them after a recording ends.
+    /// Tell the remote voices of a finished recording apart, when the voice model is installed.
     #[serde(default)]
     pub label_speakers: bool,
+    /// Limit built-in recorder automatic language detection to these BCP 47 codes; empty means unrestricted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_languages: Vec<String>,
+    /// SideNote's own word list for the built-in recorder; empty means none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vocabulary: Vec<String>,
     #[serde(default)]
     pub pipeline: super::meeting_router::RoutingConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -402,6 +414,61 @@ pub struct Config {
     extra: BTreeMap<String, serde_json::Value>,
     #[serde(skip)]
     baseline: Option<serde_json::Value>,
+}
+
+/// Most languages the built-in recorder's automatic detection may be limited to.
+pub const MAX_ALLOWED_LANGUAGES: usize = 16;
+
+/// Most vocabulary entries kept for the built-in recorder.
+pub const MAX_VOCABULARY_ENTRIES: usize = 1_000;
+
+/// Most characters kept in one vocabulary entry.
+pub const MAX_VOCABULARY_CHARS: usize = 200;
+
+/// Keeps at most [`MAX_VOCABULARY_ENTRIES`] trimmed entries of up to [`MAX_VOCABULARY_CHARS`]
+/// characters, dropping control characters, blanks, and case-insensitive repeats while
+/// keeping the first spelling and original order.
+fn normalize_vocabulary(terms: &[String]) -> Vec<String> {
+    let mut kept = Vec::new();
+    let mut seen = BTreeSet::new();
+    for raw in terms {
+        if kept.len() == MAX_VOCABULARY_ENTRIES {
+            break;
+        }
+        let cleaned: String = raw.chars().filter(|ch| !ch.is_control()).collect();
+        let entry: String = cleaned.trim().chars().take(MAX_VOCABULARY_CHARS).collect();
+        let entry = entry.trim().to_owned();
+        if entry.is_empty() {
+            continue;
+        }
+        if seen.insert(entry.to_lowercase()) {
+            kept.push(entry);
+        }
+    }
+    kept
+}
+
+/// Keeps at most [`MAX_ALLOWED_LANGUAGES`] valid BCP 47 primary subtags (2 or 3 ASCII letters),
+/// lowercased and deduplicated, ignoring anything else.
+fn normalize_allowed_languages(codes: &[String]) -> Vec<String> {
+    let mut kept = Vec::new();
+    for raw in codes {
+        if kept.len() == MAX_ALLOWED_LANGUAGES {
+            break;
+        }
+        let primary = raw
+            .trim()
+            .split(['-', '_'])
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let valid = (2..=3).contains(&primary.len())
+            && primary.bytes().all(|byte| byte.is_ascii_lowercase());
+        if valid && !kept.contains(&primary) {
+            kept.push(primary);
+        }
+    }
+    kept
 }
 
 fn meeting_icon_default() -> bool {
@@ -433,6 +500,8 @@ impl Default for Config {
             ask_when_unsure: default_ask_when_unsure(),
             live_transcript_for_agents: false,
             label_speakers: false,
+            allowed_languages: Vec::new(),
+            vocabulary: Vec::new(),
             pipeline: super::meeting_router::RoutingConfig::default(),
             notes: None,
             baseline: None,
@@ -538,9 +607,42 @@ impl Config {
         }
     }
 
+    /// Languages the built-in recorder may choose from when detecting automatically, read from
+    /// disk each time. A missing, unreadable, or empty setting means unrestricted.
+    pub fn allowed_languages(root: &Path) -> Vec<String> {
+        match Self::read_config(root) {
+            Ok(Some(config)) => normalize_allowed_languages(&config.allowed_languages),
+            Ok(None) | Err(_) => Vec::new(),
+        }
+    }
+
+    /// SideNote's own word list for the built-in recorder, read from disk each time.
+    /// A missing, unreadable, or empty setting means none.
+    pub fn vocabulary(root: &Path) -> Vec<String> {
+        match Self::read_config(root) {
+            Ok(Some(config)) => normalize_vocabulary(&config.vocabulary),
+            Ok(None) | Err(_) => Vec::new(),
+        }
+    }
+
     /// Reads the saved setting from disk each time. A missing or unreadable file means off.
     pub fn live_transcript_allowed(root: &Path) -> bool {
         matches!(Self::read_config(root), Ok(Some(config)) if config.live_transcript_for_agents)
+    }
+
+    /// The state folder whose voice model labels speakers, or `None` when the setting is off:
+    /// `pipeline.model_state_dir`, or `root` when that is empty. Reads the saved settings from
+    /// disk each time. A missing or unreadable file means off.
+    pub fn speaker_model_state(root: &Path) -> Option<PathBuf> {
+        let config = Self::read_config(root).ok()??;
+        let configured = config.pipeline.model_state_dir;
+        config.label_speakers.then(|| {
+            if configured.as_os_str().is_empty() {
+                root.to_owned()
+            } else {
+                configured
+            }
+        })
     }
 
     fn decode(bytes: &[u8]) -> serde_json::Result<Self> {
@@ -1219,6 +1321,35 @@ mod tests {
     }
 
     #[test]
+    fn label_speakers_defaults_off_and_is_read_from_disk() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        assert_eq!(Config::speaker_model_state(root), None);
+        let path = root.join("config.json");
+        std::fs::write(&path, r#"{"version":1,"features":{}}"#).unwrap();
+        assert_eq!(Config::speaker_model_state(root), None);
+        for on in [true, false, true] {
+            let mut config = Config::load_in(root).unwrap();
+            assert_eq!(config.label_speakers, !on);
+            config.label_speakers = on;
+            config.save(root).unwrap();
+            assert_eq!(
+                Config::speaker_model_state(root),
+                on.then(|| root.to_owned())
+            );
+        }
+        for unreadable in [
+            r#"{"version":1,"features":{},"label_speakers":"true"}"#,
+            r#"{"version":2,"features":{},"label_speakers":true}"#,
+            r#"{"version":1,"features":{},"label_speakers":true"#,
+            "",
+        ] {
+            std::fs::write(&path, unreadable).unwrap();
+            assert_eq!(Config::speaker_model_state(root), None);
+        }
+    }
+
+    #[test]
     fn published_config_reads_ignore_writer_lock_but_saves_are_busy() {
         let root = tempfile::tempdir().unwrap();
         let initial = Config {
@@ -1751,5 +1882,82 @@ mod tests {
         let config = Config::load_in(root.path()).unwrap();
         assert!(config.team_domains.is_empty());
         assert!(config.ask_when_unsure);
+        assert!(config.allowed_languages.is_empty());
+    }
+
+    #[test]
+    fn allowed_languages_defaults_empty_ignores_bad_and_caps_at_limit() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(Config::allowed_languages(root.path()).is_empty());
+        let path = root.path().join("config.json");
+        std::fs::write(&path, r#"{"version":1,"features":{}}"#).unwrap();
+        assert!(Config::allowed_languages(root.path()).is_empty());
+        let mut config = Config::load_in(root.path()).unwrap();
+        config.allowed_languages = vec![
+            "EN-us".into(),
+            "".into(),
+            "e1".into(),
+            "toolong".into(),
+            "a".into(),
+            "hi_IN".into(),
+            "en".into(),
+            "te".into(),
+        ];
+        config.save(root.path()).unwrap();
+        assert_eq!(
+            Config::allowed_languages(root.path()),
+            vec!["en", "hi", "te"]
+        );
+        let many: Vec<String> = (b'a'..=b't')
+            .map(|letter| format!("e{}", letter as char))
+            .collect();
+        assert_eq!(
+            normalize_allowed_languages(&many).len(),
+            MAX_ALLOWED_LANGUAGES
+        );
+        std::fs::write(
+            &path,
+            r#"{"version":1,"features":{},"allowed_languages":"en"}"#,
+        )
+        .unwrap();
+        assert!(Config::allowed_languages(root.path()).is_empty());
+    }
+
+    #[test]
+    fn vocabulary_defaults_empty_cleans_preserves_order_and_caps() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(Config::vocabulary(root.path()).is_empty());
+        let path = root.path().join("config.json");
+        std::fs::write(&path, r#"{"version":1,"features":{}}"#).unwrap();
+        assert!(Config::vocabulary(root.path()).is_empty());
+        let mut config = Config::load_in(root.path()).unwrap();
+        config.vocabulary = vec![
+            "  SideNote  ".into(),
+            "".into(),
+            "\x07\n".into(),
+            "sidenote".into(),
+            "Atlas\x00Db".into(),
+            "  Meera ".into(),
+            "ATLASDB".into(),
+        ];
+        config.save(root.path()).unwrap();
+        assert_eq!(
+            Config::vocabulary(root.path()),
+            vec!["SideNote", "AtlasDb", "Meera"]
+        );
+        let long = "a".repeat(MAX_VOCABULARY_CHARS + 50);
+        assert_eq!(
+            normalize_vocabulary(&[long])[0].chars().count(),
+            MAX_VOCABULARY_CHARS
+        );
+        let many: Vec<String> = (0..MAX_VOCABULARY_ENTRIES + 25)
+            .map(|i| format!("term-{i}"))
+            .collect();
+        let capped = normalize_vocabulary(&many);
+        assert_eq!(capped.len(), MAX_VOCABULARY_ENTRIES);
+        assert_eq!(capped[0], "term-0");
+        assert_eq!(capped[MAX_VOCABULARY_ENTRIES - 1], "term-999");
+        std::fs::write(&path, r#"{"version":1,"features":{},"vocabulary":"oops"}"#).unwrap();
+        assert!(Config::vocabulary(root.path()).is_empty());
     }
 }

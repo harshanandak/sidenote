@@ -367,6 +367,26 @@ class InventoryContract(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "annotation source witnesses missing or ignored"):
                         verify_shards(shards, job)
 
+    def test_every_filter_must_run_a_test(self):
+        key = ["sidenote", "lib", "sidenote", "dev"]
+        names = ["core::a::tests::one", "core::b::tests::two"]
+        for tail, ignored, dead in (
+            (["core::a::", "core::b::tests::two"], [], None),
+            (["--skip=core::gone", "core::a::"], [], None),
+            (["core::a::", "core::gone::"], [], "core::gone::"),
+            (["core::a::", "core::b::"], names[1:], "core::b::"),
+            (["--exact", *names], [], None),
+            (["--exact", names[0], "core::b::tests::"], [], "core::b::tests::"),
+        ):
+            with self.subTest(tail=tail, ignored=ignored):
+                report = dict(command="no_asr", args=["--features", "dev", "--", *tail], status=0,
+                              expected=[key], suites=[suite(key, names, ignored)])
+                if dead is None:
+                    verify([report], {"no_asr": "dev"})
+                else:
+                    with self.assertRaisesRegex(ValueError, f"run no test: {dead}$"):
+                        verify([report], {"no_asr": "dev"})
+
     def test_windows_filter_change_with_consistent_outcomes(self):
         name = "core::meeting_evidence::speech_host_tests::speech_host_without_runtime_does_not_consume_a_local_attempt"
         args = ["--locked", "--features", "dev", "-p", "sidenote", "--lib", "--", name]
@@ -377,9 +397,58 @@ class InventoryContract(unittest.TestCase):
         for replacement, selected in (("unit::other", ["unit::other"]), (name + "_typo", [])):
             with self.subTest(selected=selected):
                 report.update(args=[*args[:-1], replacement], suites=[suite(key, selected)])
-                verify([report], commands)
+                if selected:
+                    verify([report], commands)
+                else:
+                    with self.assertRaisesRegex(ValueError, "run no test"):
+                        verify([report], commands)
                 with self.assertRaisesRegex(ValueError, "arguments differ"):
                     verify_shard_arguments(report, "windows")
+
+    def test_windows_coverage(self):
+        check = MODULE["verify_windows_coverage"]
+        key = ["sidenote", "lib", "sidenote", "dev"]
+        target = "sidenote/lib/sidenote"
+        compiled = ["a::shared", "a::on_windows", "a::on_linux", "a::left_out"]
+        windows = dict(command="dev_lib", suites=[
+            dict(suite(key, ["a::shared", "a::on_windows"]), compiled=compiled)])
+        linux = dict(command="dev", suites=[suite([*key[:3], "asr-runtime"], ["a::shared", "a::on_linux"])])
+        listed_out = {target: {"a::left_out": "needs a model"}}
+        self.assertEqual(check([windows], [linux], listed_out, full_run=True), 1)
+
+        with self.assertRaisesRegex(ValueError, f"no CI job runs:\n  {target} a::left_out$"):
+            check([windows], [linux], {}, full_run=True)
+        with self.assertRaisesRegex(ValueError, f"no CI job runs:\n  {target} a::on_linux$"):
+            check([windows], [], listed_out, full_run=True)
+        for pattern in ("a::", "a::left_", "a::*"):
+            with self.subTest(pattern=pattern), self.assertRaisesRegex(ValueError, "no CI job runs"):
+                check([windows], [linux], {target: {pattern: "needs a model"}}, full_run=True)
+        with self.assertRaisesRegex(ValueError, "no CI job runs"):
+            check([windows], [linux], {"sidenote/bin/sidenote": listed_out[target]}, full_run=True)
+        with self.assertRaisesRegex(ValueError, "has no reason"):
+            check([windows], [linux], {target: {"a::left_out": " "}}, full_run=True)
+
+        for stale in ("a::on_windows", "a::on_linux", "a::deleted"):
+            for full_run in (True, False):
+                with self.subTest(stale=stale, full_run=full_run), \
+                        self.assertRaisesRegex(ValueError, f"not needed:\n  {target} {stale}$"):
+                    check([windows], [linux], {target: {**listed_out[target], stale: "old"}}, full_run=full_run)
+        elsewhere = {**listed_out, "sidenote/test/other": {"b::ignored": "needs a model"}}
+        check([windows], [linux], elsewhere)
+        with self.assertRaisesRegex(ValueError, "not needed"):
+            check([windows], [linux], elsewhere, full_run=True)
+
+        ignored = dict(command="dev_lib", suites=[
+            dict(suite(key, compiled[:2] + ["a::left_out"], ["a::left_out"]), compiled=compiled)])
+        check([ignored], [linux], listed_out, full_run=True)
+        with self.assertRaisesRegex(ValueError, "no CI job runs"):
+            check([ignored], [linux], {}, full_run=True)
+        for broken in (compiled[:1], None):
+            row = suite(key, ["a::shared", "a::on_windows"])
+            if broken is not None:
+                row["compiled"] = broken
+            with self.assertRaisesRegex(ValueError, "incomplete compiled test list"):
+                check([dict(command="dev_lib", suites=[row])], [linux], listed_out)
 
     def test_linux_shards_complete(self):
         verify_shards(shard_reports("linux"), "linux")
@@ -401,7 +470,8 @@ class InventoryContract(unittest.TestCase):
         report = dict(command="desktop", args=args, status=0, expected=[key], suites=[suite(key, [name])])
         verify_shard_arguments(report, "linux")
         report.update(args=[*args[:args.index("--") + 1], name + "_typo"], suites=[suite(key, [])])
-        verify([report], {"desktop": ""})
+        with self.assertRaisesRegex(ValueError, "run no test"):
+            verify([report], {"desktop": ""})
         with self.assertRaisesRegex(ValueError, "arguments differ"):
             verify_shard_arguments(report, "linux")
 

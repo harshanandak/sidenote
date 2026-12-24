@@ -29,11 +29,11 @@
 
   "crates/sidenote-recorder/src/protocol.rs": "042d7dc17e74c81f2cc8d338f87a3362b9df36f9e8be3686da873fedbc974579",
 
-  "crates/sidenote-recorder/src/session.rs": "2e46db09eab34d5623b87767d9966e22db2706f77a17a90d2bdb2e67f96bd03a",
+  "crates/sidenote-recorder/src/session.rs": "8d335b2fb20bac899452c96746ecd2c7adb463ac5f44f13e9ed7bee0e701d7e2",
 
   "crates/sidenote-recorder/src/session/retranscribe.rs": "a47764f35d29d729c24b442a0afb09359399f213c39392578502eb2841ac5d5d",
 
-  "crates/sidenote-recorder/src/session/speakers.rs": "340f1a505e7db9a49a70c31ea829cecbdc2c2a60ae90867715a4bbc9c1f1b79a",
+  "crates/sidenote-recorder/src/session/speakers.rs": "1b1730f9d183d9f00783a3018555710a33f168961fd9707f58d4952f9b378f9a",
 
   "crates/sidenote-recorder/src/speaker_client.rs": "6f15132dffe764ef8f7795a623641e3cfcbc96020163519e94ce6199bd1d8165",
 
@@ -419,7 +419,7 @@
 
   "src/core/relay_preview/test_driver.rs": "a25c75c4f3d8898ff5956378ca96817bc9258898172f681f5afe42974e576215",
 
-  "src/core/retranscribe.rs": "4e35b8015e301f5d46a77069bc85a1904af10b6f379fdb8b3f0d50b8b1dcab1b",
+  "src/core/retranscribe.rs": "0bdaa2a547646747829371102ea6df6a72795c5a5eedf0a6899b45ce6b68c6af",
 
   "src/core/retranscribe_tests.rs": "e7dba7387b961096b5cbcbce0f3260032983b1b1ebb1e64871c2576cc13509b8",
 
@@ -477,7 +477,7 @@
 
   "src/core/tls12.rs": "e74799a8719a6f4ed8c5384c5af365c07e6dcfebed052a9721c49b6c9c69d6fc",
 
-  "src/core/ui_prefs.rs": "948645c4435e90d6104b930becc4f3b99501d3b5facb05fec4c833e2f8e657db",
+  "src/core/ui_prefs.rs": "7bde49813a2653c03fadedd542573d0d1f74f682fa5d6da610c031b4dc794746",
 
   "src/core/workspace_trust.rs": "6381f180da3bd419ddc93d5fe539f8537b205850b39fd426e9ce403cfe2f4def",
 
@@ -541,9 +541,11 @@
 
   "src/platform/windows/job_process.rs": "ebd7b1e2b7c307999510b4f31bb07a57c42ca6c9992b3d976e94af079148f249",
 
+  "src/platform/windows/meeting_shortcut.rs": "042d7dc17e74c81f2cc8d338f87a3362b9df36f9e8be3686da873fedbc974579",
+
   "src/platform/windows/update_processes.rs": "1d0788b311d32fc0a43e58fa0a38f1ce4220686777e0e4be419a82163c16abde",
 
-  "src/recorder.rs": "a7c3986c44c7a2761f10398fdf00a96f832f83dd8634694b9d3962aee682ea37",
+  "src/recorder.rs": "0860d736e2cf82c8f840f829d16f121df9fdf5c3522b87ab69a3f552a901396d",
 
   "src/recorder/hex_backend.rs": "239893ac0c1dd0e00325ea605ee219be0ca8cdfc5ec97b526fe4d922116a4804",
 

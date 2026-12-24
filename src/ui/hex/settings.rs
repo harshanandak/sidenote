@@ -588,11 +588,8 @@ pub(crate) fn setting_row(
             .child(row_control(s, control));
     }
     let title = roles::NAME.wrap(name, p.ink);
-    crate::ui::cards::row_shell()
+    super::plain_row_shell()
         .key(key)
-        .flex_wrap()
-        .px(16.0)
-        .py(11.0)
         .fill(group_highlight(s, key, p))
         .child(crate::ui::cards::copy(title, help, p))
         .child(control)
@@ -6938,7 +6935,7 @@ pub(in crate::ui) mod tests {
     #[test]
     fn call_questions_are_off_until_turned_on_and_save() {
         let root = tempfile::tempdir().unwrap();
-        crate::test_paths::isolate();
+        let _scoped = crate::test_paths::scoped();
         let mut state = State::new();
         state.config = sidenote::core::Config::default();
         state.store.root = root.path().to_path_buf();
