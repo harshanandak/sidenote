@@ -24,6 +24,7 @@ on:
       - tools/pack_release.ps1
       - tools/test_pack_release_asr.py
       - crates/sidenote-asr/**
+      - crates/sidenote-speakers/**
       - src/main.rs
       - src/install_hooks_tests.rs
       - src/updates.rs

@@ -826,7 +826,7 @@ jobs:
             !source/crates/sidenote-asr/target/${{ env.CARGO_BUILD_TARGET }}/release/incremental
             source/crates/sidenote-asr/target/release/*
             !source/crates/sidenote-asr/target/release/incremental
-          key: ${{ env.CARGO_CACHE_SCHEMA }}-${{ runner.os }}-${{ runner.arch }}-windows-latest-${{ env.CARGO_BUILD_TARGET }}-${{ steps.rust.outputs.cachekey }}-${{ env.VULKAN_SDK_VERSION }}-${{ hashFiles('source/crates/sidenote-asr/Cargo.lock', 'source/crates/sidenote-asr/Cargo.toml', 'source/crates/sidenote-recorder/Cargo.toml', 'source/.cargo/config.toml') }}
+          key: ${{ env.CARGO_CACHE_SCHEMA }}-${{ runner.os }}-${{ runner.arch }}-windows-latest-${{ env.CARGO_BUILD_TARGET }}-${{ steps.rust.outputs.cachekey }}-${{ env.VULKAN_SDK_VERSION }}-${{ hashFiles('source/crates/sidenote-asr/Cargo.lock', 'source/crates/sidenote-asr/Cargo.toml', 'source/crates/sidenote-recorder/Cargo.toml', 'source/crates/sidenote-speakers/Cargo.toml', 'source/.cargo/config.toml') }}
           restore-keys: ${{ env.CARGO_CACHE_SCHEMA }}-${{ runner.os }}-${{ runner.arch }}-windows-latest-${{ env.CARGO_BUILD_TARGET }}-${{ steps.rust.outputs.cachekey }}-${{ env.VULKAN_SDK_VERSION }}-
       - name: Build sidenote-asr for MSVC
         working-directory: source/crates/sidenote-asr

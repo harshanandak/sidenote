@@ -53,7 +53,7 @@ RUST_KEPT_FILES = frozenset({
     "tools/pipeline-tests.py",
     "tools/pipeline-install-dryrun.py",
 })
-ASR_PREFIXES = ("crates/sidenote-asr/", "crates/sidenote-recorder/", ".cargo/")
+ASR_PREFIXES = ("crates/sidenote-asr/", "crates/sidenote-recorder/", "crates/sidenote-speakers/", ".cargo/")
 TOOLS_ONLY_WORKFLOW_FILES = {".github/workflows/render.yml"}
 TOOLS_ONLY_WORKFLOW_DIRS = (".github/actions/pinned-ffmpeg/",)
 
@@ -218,7 +218,7 @@ def self_test():
         check_full(root_manifest)
         assert not root_manifest["asr"], root_manifest
     for path in ("crates/sidenote-asr/src/main.rs", "crates/sidenote-recorder/src/main.rs",
-                 ".cargo/config.toml"):
+                 "crates/sidenote-speakers/src/diarize.rs", ".cargo/config.toml"):
         result = classify({path}, "pull_request", main_pr)
         check_full(result)
         assert result["asr"], result

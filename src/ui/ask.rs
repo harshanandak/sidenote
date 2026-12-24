@@ -22,7 +22,8 @@ use rune::{
 use rune_kit::{Kit, Markdown, MarkdownStyle, TextInput};
 use rune_motion::tokens::{SNAP, pair};
 use sidenote::core::{
-    self, Meeting, Message, ask::SUGGESTIONS, ask_all, ask_options::Thinking, runners::discovery,
+    self, Meeting, Message, ask::SUGGESTIONS, ask_all, ask_options::Thinking, ask_scope::AskScope,
+    runners::discovery,
 };
 use std::{cell::Cell, rc::Rc, sync::LazyLock};
 
@@ -531,19 +532,71 @@ pub(super) fn raised(e: El, p: Palette) -> El {
         .shadow(8.0, 28.0, p.shadow)
 }
 
+fn ask_pending(s: &State, id: &str) -> bool {
+    match s.active_scoped_thread_id() {
+        Some(tid) => s.chats.running.as_ref().is_some_and(|r| r.thread_id == tid),
+        None if s.active_scoped_ask().is_some() => false,
+        None => s.asks.contains_key(id),
+    }
+}
+
 /// What follows the saved messages in a thread: the running reply (or its
 /// progress placeholder), the unanswered notice, an error card and the
 /// endpoint details, each when present.
 fn thread_tail(s: &State, k: &Kit, id: &str, p: Palette, citations: u64) -> Vec<El> {
     let mut out = Vec::new();
+    let pending = ask_pending(s, id);
     if let Some(run) = s.asks.get(id) {
         out.push(if run.text.is_empty() {
             progress(run, s, p)
         } else {
             streaming_message(s, k, p, run, citations)
         });
+    } else if pending
+        && let Some(tid) = s.active_scoped_thread_id()
+        && let Some(run) = s.chats.running.as_ref().filter(|r| r.thread_id == tid)
+    {
+        if run.text.is_empty() {
+            out.push(
+                row()
+                    .key("ask-progress")
+                    .w_full()
+                    .px(8.0)
+                    .pt(4.0)
+                    .pb(14.0)
+                    .child(loading_state(
+                        &elapsed(run.started.elapsed().as_secs()),
+                        s,
+                        p,
+                    )),
+            );
+        } else {
+            let key = s.msg_key(s.saved.messages.len());
+            let origin = key.clone();
+            out.push(
+                Markdown::new(link_citations(&run.text, &s.meetings))
+                    .style(
+                        MarkdownStyle::from_kit(k)
+                            .text(p.ink)
+                            .muted(p.soft)
+                            .link(p.ink)
+                            .body_font(roles::READ.style()),
+                    )
+                    .on_link_tx(move |s: &mut State, url, tx| {
+                        if let Some(target) = url.strip_prefix("cite:") {
+                            s.open_citation(target, origin.clone(), tx);
+                        }
+                    })
+                    .build(k)
+                    .key(key)
+                    .px(8.0)
+                    .pt(4.0)
+                    .pb(14.0)
+                    .role("status"),
+            );
+        }
     }
-    let unanswered = !s.asks.contains_key(id)
+    let unanswered = !pending
         && !s.ask_errors.contains_key(id)
         && s.saved.messages.last().is_some_and(|m| m.role == "user");
     if unanswered {
@@ -573,11 +626,12 @@ fn thread_tail(s: &State, k: &Kit, id: &str, p: Palette, citations: u64) -> Vec<
 /// stays exact, which estimated virtual row heights miss at this Rune pin.
 fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
     let run = s.asks.get(id);
+    let pending = ask_pending(s, id);
     let error = s.ask_errors.get(id);
-    if s.saved.messages.is_empty() && run.is_none() && error.is_none() {
+    if s.saved.messages.is_empty() && !pending && error.is_none() {
         return None;
     }
-    let hidden = s.thread_hidden && run.is_none();
+    let hidden = s.thread_hidden && !pending;
     if !hidden {
         super::response_time::visible_operation(
             run.map_or(s.ask_frame_response_time, |r| r.response_time),
@@ -587,16 +641,18 @@ fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
         quiet_button(if hidden { "Show" } else { "Hide" }, "ask-toggle", p)
             .on_press(|s: &mut State| s.thread_hidden = !s.thread_hidden),
     );
-    if run.is_none() {
+    if !pending {
         actions = actions.child(
             quiet_button("Clear", "ask-clear", p).on_press(|s: &mut State| s.clear_thread()),
         );
     }
     let asked = s.saved.messages.iter().filter(|m| m.role == "user").count();
-    let about = if s.ask_meeting_id().is_some() || s.ask_current_live() {
-        "this meeting"
+    let about = if let Some(scope) = s.active_scoped_ask() {
+        scoped_display_name(s, scope)
+    } else if s.ask_meeting_id().is_some() || s.ask_current_live() {
+        "this meeting".into()
     } else {
-        "all your meetings"
+        "all your meetings".into()
     };
     let title = if s.ask_current_live() {
         "Asked about this meeting".into()
@@ -653,10 +709,10 @@ fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
     };
     let saved_count = s.saved.messages.len();
     let messages = if saved_count > 32 {
-        let unanswered = run.is_none()
+        let unanswered = !pending
             && error.is_none()
             && s.saved.messages.last().is_some_and(|m| m.role == "user");
-        let has_tail = run.is_some()
+        let has_tail = pending
             || error.is_some()
             || unanswered
             || s.ask_settings.connection.labels.contains_key(id);
@@ -1547,6 +1603,284 @@ fn mount_slash_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) {
     ));
 }
 
+fn at_query(edit: &rune::TextEdit) -> Option<(usize, usize, &str)> {
+    let (start_sel, end_sel) = edit.range();
+    if start_sel != end_sel {
+        return None;
+    }
+    let before = &edit.text[..end_sel];
+    let start = before
+        .char_indices()
+        .rev()
+        .find(|(_, c)| c.is_whitespace())
+        .map_or(0, |(index, c)| index + c.len_utf8());
+    let query = before[start..end_sel].strip_prefix('@')?;
+    Some((start, end_sel, query))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AtScopeEntry {
+    scope: AskScope,
+    name: String,
+    kind: Option<&'static str>,
+    disambig: Option<String>,
+}
+
+impl AtScopeEntry {
+    fn id(&self) -> Option<&str> {
+        match &self.scope {
+            AskScope::Project(id) | AskScope::Person(id) | AskScope::Team(id) => Some(id.as_str()),
+            _ => None,
+        }
+    }
+
+    fn display_name(&self) -> String {
+        match &self.disambig {
+            Some(hint) => format!("{} \u{b7} {hint}", self.name),
+            None => self.name.clone(),
+        }
+    }
+
+    fn a11y_label(&self) -> String {
+        match self.kind {
+            Some(kind) => format!("{}, {kind}", self.display_name()),
+            None => self.name.clone(),
+        }
+    }
+
+    fn icon(&self) -> &'static rune::Icon {
+        match &self.scope {
+            AskScope::AllMeetings => &icons::MEMORY,
+            AskScope::Meeting(_) => &icons::MEETINGS,
+            AskScope::Project(_) => &icons::FOLDER,
+            AskScope::Person(_) => &icons::USER,
+            AskScope::Team(_) => &icons::PEOPLE,
+            _ => &icons::MEMORY,
+        }
+    }
+}
+
+fn short_id_hint(id: &str) -> String {
+    let clean: String = id.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    let tail: String = clean
+        .chars()
+        .rev()
+        .take(6)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    if tail.is_empty() {
+        id.chars().take(6).collect()
+    } else {
+        tail
+    }
+}
+
+fn scoped_display_name(s: &State, scope: &AskScope) -> String {
+    let ws = meetings_domain::PERSONAL_WORKSPACE_ID;
+    match scope {
+        AskScope::Project(id) => super::projects_page::project_entries(s)
+            .into_iter()
+            .find(|p| p.id == *id)
+            .map(|p| p.name)
+            .unwrap_or_else(|| "Deleted project".into()),
+        AskScope::Person(id) => s
+            .graph
+            .people
+            .get(id)
+            .filter(|r| r.workspace_id == ws && !r.data.hidden)
+            .map(|_| {
+                s.graph
+                    .person_names
+                    .get(id)
+                    .map(|r| r.data.display_name.trim())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or("Unnamed person")
+                    .to_owned()
+            })
+            .unwrap_or_else(|| "Deleted person".into()),
+        AskScope::Team(id) => s
+            .graph
+            .teams
+            .get(id)
+            .filter(|r| r.workspace_id == ws && !r.data.archived)
+            .map(|r| r.data.name.trim())
+            .filter(|n| !n.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| "Deleted team".into()),
+        AskScope::AllMeetings => "All notes".into(),
+        AskScope::Meeting(_) => "This meeting".into(),
+        AskScope::Organization(id) => id.clone(),
+        AskScope::None => "No scope".into(),
+    }
+}
+
+fn scoped_choice_name(s: &State, scope: &AskScope) -> String {
+    ask_scope_entries(s)
+        .into_iter()
+        .find(|entry| entry.scope == *scope)
+        .map_or_else(
+            || scoped_display_name(s, scope),
+            |entry| entry.display_name(),
+        )
+}
+
+fn at_menu_row(
+    idx: usize,
+    entry: &AtScopeEntry,
+    active: bool,
+    p: Palette,
+    on_press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    let role = if active {
+        roles::COMPACT_SECTION
+    } else {
+        roles::COMPACT_SECTION.regular()
+    };
+    let name = entry.display_name();
+    let mut content = row()
+        .w_full()
+        .items_center()
+        .gap(Space::X10)
+        .child(icons::draw(entry.icon(), icons::ROW, p.soft).a11y_hidden())
+        .child(
+            role.line(name, p.ink)
+                .grow(1.0)
+                .min_w(Space::X0)
+                .a11y_hidden(),
+        );
+    if let Some(kind) = entry.kind {
+        content = content.child(roles::META.line(kind, p.faint).shrink().a11y_hidden());
+    }
+    pressable(content)
+        .key(format!("ask-at-{idx}"))
+        .role("option")
+        .label(entry.a11y_label())
+        .checked(active)
+        .focus_selected(active)
+        .h(DOCK_BUTTON)
+        .px(Space::X10)
+        .radius(crate::ui::kit::tokens::Radius::MENU_ITEM)
+        .fill(if active { p.chip } else { p.raised })
+        .hover(p.chip)
+        .preserve_focus_on_press(true)
+        .focusable(false)
+        .on_press(on_press)
+}
+
+fn at_matches(s: &State) -> Vec<AtScopeEntry> {
+    let Some((_, _, query)) = at_query(&s.question) else {
+        return Vec::new();
+    };
+    let needle = query.trim().to_ascii_lowercase();
+    ask_scope_entries(s)
+        .into_iter()
+        .filter(|entry| {
+            needle.is_empty()
+                || entry.name.to_ascii_lowercase().contains(&needle)
+                || entry.display_name().to_ascii_lowercase().contains(&needle)
+                || entry
+                    .kind
+                    .is_some_and(|k| k.to_ascii_lowercase().contains(&needle))
+        })
+        .collect()
+}
+
+fn at_menu_open(s: &State) -> bool {
+    s.question.focused
+        && at_query(&s.question).is_some()
+        && !s.ask_scroll.at_dismissed.get()
+        && slash_query(&s.question.text).is_none()
+        && !s.companies.open
+        && !no_agent(s, s.asks.contains_key(&s.ask_key()))
+        && !s.runner_open
+        && !s.ask_settings.scope_open
+}
+
+fn remove_at_query(s: &mut State) {
+    let Some((mut start, caret)) = at_query(&s.question).map(|(start, caret, _)| (start, caret))
+    else {
+        return;
+    };
+    let mut end = s.question.text[caret..]
+        .char_indices()
+        .find(|(_, c)| c.is_whitespace())
+        .map_or(s.question.text.len(), |(index, _)| caret + index);
+    if end == s.question.text.len() && start > 0 {
+        start -= s.question.text[..start]
+            .chars()
+            .next_back()
+            .filter(|c| c.is_whitespace())
+            .map_or(0, |c| c.len_utf8());
+    } else {
+        end += s.question.text[end..]
+            .chars()
+            .next()
+            .filter(|c| c.is_whitespace())
+            .map_or(0, |c| c.len_utf8());
+    }
+    s.question.set_selection(start, end);
+    s.question.insert("");
+}
+
+fn pick_at_scope(s: &mut State, scope: AskScope, tx: &mut Tx) {
+    remove_at_query(s);
+    s.set_ask_target(scope);
+    s.ask_scroll.at_index.set(0);
+    s.ask_scroll.at_dismissed.set(false);
+    keep_question_focus(s, tx);
+}
+
+fn mount_at_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) {
+    if at_query(&s.question).is_none() {
+        s.ask_scroll.at_dismissed.set(false);
+        s.ask_scroll.at_index.set(0);
+        return;
+    }
+    if !at_menu_open(s) {
+        return;
+    }
+    let matches = at_matches(s);
+    let selected = if matches.is_empty() {
+        0
+    } else {
+        s.ask_scroll.at_index.get().min(matches.len() - 1)
+    };
+    s.ask_scroll.at_index.set(selected);
+    let mut rows = col().padding(Space::X6).items_stretch();
+    if matches.is_empty() {
+        rows = rows.child(
+            roles::META
+                .line("No matching scopes", p.faint)
+                .key("ask-at-empty")
+                .role("status")
+                .px(Space::X10)
+                .py(Space::X6),
+        );
+    } else {
+        for (idx, entry) in matches.iter().enumerate() {
+            let scope = entry.scope.clone();
+            rows = rows.child(at_menu_row(
+                idx,
+                entry,
+                idx == selected,
+                p,
+                move |s: &mut State, tx: &mut Tx| pick_at_scope(s, scope.clone(), tx),
+            ));
+        }
+    }
+    layer.push(input_menu_surface(
+        "ask-at-menu",
+        "Ask scopes",
+        "ask-at-scroll-area",
+        rows,
+        input_menu_width(s),
+        k,
+        p,
+    ));
+}
+
 fn prompt_choices(s: &State, p: Palette, menu: &mut AskMenu) {
     for prompt in prompt_list(s) {
         menu.item(
@@ -1565,9 +1899,138 @@ fn prompt_choices(s: &State, p: Palette, menu: &mut AskMenu) {
     );
 }
 
+fn scope_label(all: bool) -> &'static str {
+    if all { "All notes" } else { "This meeting" }
+}
+
+fn current_scope_all(s: &State) -> bool {
+    !(s.ask_current_live() || s.ask_meeting_id().is_some())
+}
+
+fn ask_scope_entries(s: &State) -> Vec<AtScopeEntry> {
+    let mut entries = Vec::new();
+    if s.selected.is_some() || s.live_scope_available() {
+        entries.push(AtScopeEntry {
+            scope: AskScope::Meeting(
+                s.selected
+                    .clone()
+                    .unwrap_or_else(|| s.ask_settings.live_chat.clone()),
+            ),
+            name: "This meeting".into(),
+            kind: None,
+            disambig: None,
+        });
+    }
+    for project in super::projects_page::project_entries(s) {
+        entries.push(AtScopeEntry {
+            scope: AskScope::Project(project.id),
+            name: project.name,
+            kind: Some("Project"),
+            disambig: None,
+        });
+    }
+    let ws = meetings_domain::PERSONAL_WORKSPACE_ID;
+    let mut people: Vec<(String, String)> = s
+        .graph
+        .people
+        .iter()
+        .filter(|(id, r)| {
+            r.workspace_id == ws
+                && !r.data.hidden
+                && s.graph.resolve_person_id(id) == ((*id).clone(), false)
+        })
+        .map(|(id, _)| {
+            let name = s
+                .graph
+                .person_names
+                .get(id)
+                .map(|r| r.data.display_name.trim())
+                .filter(|n| !n.is_empty())
+                .unwrap_or("Unnamed person")
+                .to_owned();
+            (id.clone(), name)
+        })
+        .collect();
+    people.sort_by(|a, b| {
+        a.1.to_ascii_lowercase()
+            .cmp(&b.1.to_ascii_lowercase())
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    for (id, name) in people {
+        entries.push(AtScopeEntry {
+            scope: AskScope::Person(id),
+            name,
+            kind: Some("Person"),
+            disambig: None,
+        });
+    }
+    let mut teams: Vec<(String, String)> = s
+        .graph
+        .teams
+        .iter()
+        .filter(|(_, r)| r.workspace_id == ws && !r.data.archived)
+        .map(|(id, r)| (id.clone(), r.data.name.clone()))
+        .collect();
+    teams.sort_by(|a, b| {
+        a.1.to_ascii_lowercase()
+            .cmp(&b.1.to_ascii_lowercase())
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    for (id, name) in teams {
+        entries.push(AtScopeEntry {
+            scope: AskScope::Team(id),
+            name,
+            kind: Some("Team"),
+            disambig: None,
+        });
+    }
+    entries.push(AtScopeEntry {
+        scope: AskScope::AllMeetings,
+        name: "All notes".into(),
+        kind: None,
+        disambig: None,
+    });
+    let mut counts: std::collections::HashMap<(Option<&'static str>, String), usize> =
+        std::collections::HashMap::new();
+    for entry in &entries {
+        if entry.kind.is_some() {
+            *counts
+                .entry((entry.kind, entry.name.to_ascii_lowercase()))
+                .or_insert(0) += 1;
+        }
+    }
+    for entry in &mut entries {
+        if entry.kind.is_some()
+            && counts
+                .get(&(entry.kind, entry.name.to_ascii_lowercase()))
+                .copied()
+                .unwrap_or(0)
+                > 1
+            && let Some(id) = entry.id()
+        {
+            entry.disambig = Some(short_id_hint(id));
+        }
+    }
+    entries
+}
+
+fn page_scope_all(s: &State) -> bool {
+    !(s.selected.is_some() || s.live_scope_available())
+}
+
+fn scope_token_all(s: &State) -> Option<bool> {
+    if s.active_scoped_ask().is_some() {
+        return None;
+    }
+    let page = page_scope_all(s);
+    let current = current_scope_all(s);
+    (!s.companies.open && current != page).then_some(current)
+}
+
 fn scope_choices(s: &State, p: Palette, menu: &mut AskMenu) {
     if !s.companies.open {
-        let this = s.ask_current_live() || s.ask_meeting_id().is_some();
+        let scoped = s.active_scoped_ask();
+        let this = scoped.is_none() && (s.ask_current_live() || s.ask_meeting_id().is_some());
         if s.selected.is_some() || s.live_scope_available() {
             menu.item(
                 ask_menu_checked(ask_menu_row("This meeting", p, None), p, this)
@@ -1576,11 +2039,30 @@ fn scope_choices(s: &State, p: Palette, menu: &mut AskMenu) {
                     .on_press(|s: &mut State| s.set_ask_scope(false)),
             );
         }
+        if let Some(scope) = scoped {
+            let name = scoped_choice_name(s, scope);
+            let kind = match scope {
+                AskScope::Project(_) => Some("Project"),
+                AskScope::Person(_) => Some("Person"),
+                AskScope::Team(_) => Some("Team"),
+                _ => None,
+            };
+            menu.item(
+                ask_menu_checked(ask_menu_row(name, p, kind), p, true)
+                    .key("ask-options-scoped")
+                    .h(DOCK_BUTTON)
+                    .on_press(|s: &mut State| s.ask_settings.scope_open = false),
+            );
+        }
         menu.item(
-            ask_menu_checked(ask_menu_row("All notes", p, None), p, !this)
-                .key("ask-options-all-meetings")
-                .h(DOCK_BUTTON)
-                .on_press(|s: &mut State| s.set_ask_scope(true)),
+            ask_menu_checked(
+                ask_menu_row("All notes", p, None),
+                p,
+                scoped.is_none() && !this,
+            )
+            .key("ask-options-all-meetings")
+            .h(DOCK_BUTTON)
+            .on_press(|s: &mut State| s.set_ask_scope(true)),
         );
     } else {
         menu.item(
@@ -2195,13 +2677,69 @@ pub(super) const DOCK_BUTTON: f32 = 32.0;
 const CAPSULE_GAP: f32 = Space::X12;
 pub(super) const FADE_CLEAR: f32 = 190.0;
 
+const TOKEN_H: f32 = Space::X20 + Space::X4;
+const TOKEN_CLOSE: f32 = Space::X20;
+const TOKEN_CHROME: f32 = Space::X8 + Space::X4 + Space::X20 + Space::X4;
+
+fn scope_token(s: &State, p: Palette, max_width: f32) -> Option<El> {
+    let scope = if let Some(scoped) = s.active_scoped_ask() {
+        scoped_choice_name(s, scoped)
+    } else {
+        scope_label(scope_token_all(s)?).to_owned()
+    };
+    let label = format!("@{scope}");
+    let close_label = format!("Remove {scope} scope");
+    let text_width = (max_width - TOKEN_CHROME).max(Space::X32);
+    let close = pressable(
+        row()
+            .size(TOKEN_CLOSE, TOKEN_CLOSE)
+            .center()
+            .child(icons::draw(&icons::X, icons::INLINE, p.soft).a11y_hidden()),
+    )
+    .key("ask-scope-token-clear")
+    .role("button")
+    .label(close_label.clone())
+    .help(close_label)
+    .radius(TOKEN_CLOSE / 2.0)
+    .hover(p.chip)
+    .preserve_focus_on_press(true)
+    .focusable(false)
+    .on_press(|s: &mut State, tx: &mut Tx| {
+        s.set_ask_scope(page_scope_all(s));
+        keep_question_focus(s, tx);
+    });
+    Some(
+        row()
+            .key("ask-scope-token")
+            .role("group")
+            .label(format!("Ask scope: {scope}"))
+            .h(TOKEN_H)
+            .max_w(max_width)
+            .shrink()
+            .pl(Space::X8)
+            .pr(Space::X4)
+            .gap(Space::X4)
+            .items_center()
+            .radius(crate::ui::kit::tokens::Radius::CARD)
+            .fill(p.sel)
+            .child(
+                roles::NAV
+                    .medium()
+                    .line(label, p.ink)
+                    .max_w(text_width)
+                    .a11y_hidden(),
+            )
+            .child(close),
+    )
+}
+
 fn scope_text(s: &State) -> String {
     if s.companies.open {
         "This company".into()
-    } else if s.ask_current_live() || s.ask_meeting_id().is_some() {
-        "This meeting".into()
+    } else if let Some(scope) = s.active_scoped_ask() {
+        scoped_display_name(s, scope)
     } else {
-        "All notes".into()
+        scope_label(current_scope_all(s)).into()
     }
 }
 
@@ -2217,6 +2755,8 @@ fn ask_context_label(s: &State) -> String {
             .filter(|name| !name.is_empty())
             .map(|name| format!("Ask about {name}"))
             .unwrap_or_else(|| "Ask about this company".into())
+    } else if let Some(scope) = s.active_scoped_ask() {
+        format!("Ask about {}", scoped_display_name(s, scope))
     } else if s.ask_current_live() || s.ask_meeting_id().is_some() {
         "Ask about this meeting".into()
     } else if s.on_memory() {
@@ -2237,7 +2777,7 @@ pub(super) fn thread_shown(s: &State) -> bool {
         return false;
     }
     let id = s.ask_key();
-    !s.saved.messages.is_empty() || s.asks.contains_key(&id) || s.ask_errors.contains_key(&id)
+    !s.saved.messages.is_empty() || ask_pending(s, &id) || s.ask_errors.contains_key(&id)
 }
 
 #[derive(Default)]
@@ -2246,6 +2786,8 @@ pub(super) struct DockScroll {
     shown: Option<&'static str>,
     slash_index: Cell<usize>,
     slash_dismissed: Cell<bool>,
+    at_index: Cell<usize>,
+    at_dismissed: Cell<bool>,
 }
 
 fn dock_scroll_key(s: &State, key: &'static str) -> &'static str {
@@ -2553,7 +3095,7 @@ fn overlay_at(
         return hidden_bar(s, p, lead, gutter, bottom_inset);
     }
     let id = s.ask_key();
-    let pending = s.asks.contains_key(&id);
+    let pending = ask_pending(s, &id);
     let pane_width = s.app_w.get() - super::nav::width(s);
     let compact = pane_width < 600.0;
     let page = s.page();
@@ -2700,6 +3242,17 @@ fn overlay_at(
     } else {
         0.0
     };
+    let lead_room = if lead.is_some() {
+        lead_width + gap
+    } else {
+        0.0
+    };
+    let input_room = ask_width.min(pane_width - 2.0 * gutter)
+        - left
+        - right
+        - lead_room
+        - mic_room
+        - 2.0 * (gap + DOCK_BUTTON);
     let motion = motion_policy(s);
     let field = row()
         .key("ask-field")
@@ -2733,6 +3286,7 @@ fn overlay_at(
     };
     mount_ask_menus(s, k, p, layer);
     mount_slash_menu(s, k, p, layer);
+    mount_at_menu(s, k, p, layer);
     if no_agent {
         let field = field.children(lead);
         let field = if super::ai_notes::setup_visible(s) && !s.ai_notes.ask_setup_open {
@@ -2763,6 +3317,7 @@ fn overlay_at(
         return place(s, stack.child(dock), bottom_inset);
     }
     let ask_label = ask_context_label(s);
+    let token_width = (input_room.max(0.0) / 3.0).min(ORDINARY_ASK_WIDTH / 4.0);
     let input = TextInput::new(&s.question)
         .plain()
         .placeholder(format!("\u{2009}{ask_label}"))
@@ -2774,6 +3329,10 @@ fn overlay_at(
         ))
         .on_edit(|s: &mut State| &mut s.question)
         .on_change(|s: &mut State, tx| {
+            if at_menu_open(s) {
+                s.ask_scroll.at_index.set(0);
+                tx.scroll_into_view_in("ask-at-scroll-area", "ask-at-0");
+            }
             if slash_menu_open(s) {
                 s.ask_scroll.slash_index.set(0);
                 tx.scroll_into_view_in("ask-slash-scroll-area", "ask-slash-0");
@@ -2784,6 +3343,34 @@ fn overlay_at(
             submit(s, &q, tx);
         })
         .on_key(|s: &mut State, e: &KeyEvent, tx: &mut Tx| {
+            if e.key == Key::Backspace
+                && e.mods == rune::Mods::default()
+                && (s.active_scoped_ask().is_some() || scope_token_all(s).is_some())
+                && s.question.range() == (0, 0)
+            {
+                s.set_ask_scope(page_scope_all(s));
+                return true;
+            }
+            if at_menu_open(s) {
+                let matches = at_matches(s);
+                if let Some(action) = input_menu_key(
+                    e,
+                    &s.ask_scroll.at_index,
+                    matches.len(),
+                    !matches.is_empty(),
+                    true,
+                    &s.ask_scroll.at_dismissed,
+                ) {
+                    if action == InputMenuAction::Pick {
+                        let selected = s.ask_scroll.at_index.get().min(matches.len() - 1);
+                        pick_at_scope(s, matches[selected].scope.clone(), tx);
+                    } else if matches!(e.key, Key::Up | Key::Down) {
+                        let selected = s.ask_scroll.at_index.get();
+                        tx.scroll_into_view_in("ask-at-scroll-area", format!("ask-at-{selected}"));
+                    }
+                    return true;
+                }
+            }
             if slash_menu_open(s) {
                 let matches = slash_matches(s);
                 let total = if matches.is_empty() {
@@ -2831,11 +3418,12 @@ fn overlay_at(
                 tx.blur();
             }
             true
-        })
-        .build(k)
-        .key("ask-input")
-        .grow(1.0)
-        .min_w(editor_min);
+        });
+    let input = match scope_token(s, p, token_width) {
+        Some(token) => input.leading(token),
+        None => input,
+    };
+    let input = input.build(k).key("ask-input").grow(1.0).min_w(editor_min);
     let stack = stack.children(s.runner_error.as_ref().map(|error| {
         roles::META
             .wrap(format!("Could not load Ask models. {error}"), p.warn)
