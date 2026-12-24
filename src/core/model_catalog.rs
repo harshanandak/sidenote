@@ -1,5 +1,8 @@
 //! Meeting-only model files. This module never invokes Hex or loads model code.
-use super::{model_catalog_data::MODELS, state_dir, store_io};
+use super::{
+    model_catalog_data::{MODELS, VOICE_MODEL},
+    state_dir, store_io,
+};
 pub mod speech_packs;
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
@@ -24,6 +27,8 @@ pub enum Runtime {
     SherpaOnnx,
     /// GGUF models run by the built-in recorder's `sidenote-asr` worker (transcribe.cpp, ADR 0011 D3).
     TranscribeCpp,
+    /// ONNX models run in pure Rust (tract), never by a speech engine.
+    Tract,
 }
 impl Runtime {
     pub fn name(self) -> &'static str {
@@ -31,6 +36,7 @@ impl Runtime {
             Self::Hex => "hex",
             Self::SherpaOnnx => "sherpa-onnx",
             Self::TranscribeCpp => "transcribe-cpp",
+            Self::Tract => "tract",
         }
     }
 }
@@ -121,12 +127,15 @@ impl Model {
         }
     }
 }
+/// The models people choose between for speech. The voice model is not one of them.
 pub fn catalog() -> &'static [Model] {
     MODELS
 }
+/// Any model Sidenote can hold, including the voice model that [`catalog`] leaves out.
 pub fn model(id: &str) -> io::Result<&'static Model> {
     catalog()
         .iter()
+        .chain(std::iter::once(&VOICE_MODEL))
         .find(|m| m.id == id)
         .ok_or_else(|| store_io::invalid("Unknown model id"))
 }
@@ -286,13 +295,32 @@ impl ModelStore {
         &self,
         id: &str,
         cancel: &AtomicBool,
-        mut progress: impl FnMut(Progress),
+        progress: impl FnMut(Progress),
     ) -> io::Result<()> {
         let check = &|| check_cancel(cancel);
         let m = model(id)?;
         if m.runtime == Runtime::Hex {
             return Err(store_io::invalid("Hex manages this model"));
         }
+        // No proxy from the environment: an HTTPS_PROXY with a user and password would be sent
+        // as Proxy-Authorization, possibly over plain HTTP. Nothing secret leaves this request.
+        let mut source = HttpPieceSource {
+            agent: new_download_agent(),
+            model: m,
+            url: "",
+            check,
+        };
+        self.install_from(m, &mut source, cancel, progress)
+    }
+
+    fn install_from(
+        &self,
+        m: &Model,
+        source: &mut dyn PieceSource,
+        cancel: &AtomicBool,
+        mut progress: impl FnMut(Progress),
+    ) -> io::Result<()> {
+        let check = &|| check_cancel(cancel);
         reject_link(&self.root)?;
         let _lock = self.lock(m)?;
         let dir = self.dir(m);
@@ -303,13 +331,6 @@ impl ModelStore {
         if receipt.exists() {
             fs::remove_file(&receipt)?;
         }
-        // No proxy from the environment: an HTTPS_PROXY with a user and password would be sent
-        // as Proxy-Authorization, possibly over plain HTTP. Nothing secret leaves this request.
-        let mut source = HttpPieceSource {
-            agent: new_download_agent(),
-            url: "",
-            check,
-        };
         let mut completed = 0;
         for f in m.files {
             check()?;
@@ -329,9 +350,9 @@ impl ModelStore {
                 fs::remove_file(&part)?;
                 offset = 0;
             }
-            source.url = f.url;
+            source.select(f.url);
             offset = download_pieces(
-                &mut source,
+                source,
                 &part,
                 f.bytes,
                 offset,
@@ -393,6 +414,8 @@ struct PieceResponse {
 /// tests substitute a scripted fake so the retry cap and range handling
 /// can be exercised without a server.
 trait PieceSource {
+    /// Names the file the next pieces belong to.
+    fn select(&mut self, _url: &'static str) {}
     fn fetch(&mut self, offset: u64, range_end: u64) -> io::Result<PieceResponse>;
     /// Drops pooled connections after a failure (a fresh agent).
     fn reset(&mut self);
@@ -400,13 +423,25 @@ trait PieceSource {
 
 struct HttpPieceSource<'a> {
     agent: ureq::Agent,
+    model: &'a Model,
     url: &'a str,
     check: &'a (dyn Fn() -> io::Result<()> + 'a),
 }
 
 impl PieceSource for HttpPieceSource<'_> {
+    fn select(&mut self, url: &'static str) {
+        self.url = url;
+    }
+
     fn fetch(&mut self, offset: u64, range_end: u64) -> io::Result<PieceResponse> {
-        let response = request(&self.agent, self.url, offset, Some(range_end), self.check)?;
+        let response = request(
+            &self.agent,
+            self.model,
+            self.url,
+            offset,
+            Some(range_end),
+            self.check,
+        )?;
         let status = response.status().as_u16();
         let content_range = response
             .headers()
@@ -673,10 +708,7 @@ fn allowed(url: &url::Url) -> bool {
     if model("silero-vad").is_ok_and(|m| m.files[0].url == url.as_str()) {
         return true;
     }
-    url.scheme() == "https"
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.port_or_known_default() == Some(443)
+    plain_https(url)
         && matches!(
             url.host_str(),
             Some(
@@ -690,19 +722,69 @@ fn allowed(url: &url::Url) -> bool {
             )
         )
 }
+/// HTTPS on its own port, with no user or password in the address.
+fn plain_https(url: &url::Url) -> bool {
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port_or_known_default() == Some(443)
+}
+/// Whether a download of `m` may ask `url`, `hop` redirects after its catalogue address.
+/// GitHub serves only the voice model: its pinned address, then one release-asset redirect.
+fn allowed_for(m: &Model, hop: usize, url: &url::Url) -> bool {
+    if m.id != VOICE_MODEL.id {
+        return allowed(url);
+    }
+    plain_https(url)
+        && match hop {
+            0 => m.files.iter().any(|f| f.url == url.as_str()),
+            1 => {
+                url.host_str() == Some("release-assets.githubusercontent.com")
+                    && url.path().starts_with("/github-production-release-asset/")
+            }
+            _ => false,
+        }
+}
+enum Reply<T> {
+    Redirect(Option<String>),
+    Done(T),
+}
+/// Asks `source` through `send` and follows its redirects while [`allowed_for`] accepts each
+/// address. Errors never name an address: a redirect's query is signed.
+fn follow<T>(
+    m: &Model,
+    source: &str,
+    check: &dyn Fn() -> io::Result<()>,
+    mut send: impl FnMut(&url::Url) -> io::Result<Reply<T>>,
+) -> io::Result<T> {
+    let mut url = url::Url::parse(source).map_err(|_| store_io::invalid("Invalid model URL"))?;
+    for hop in 0..8 {
+        check()?;
+        if !allowed_for(m, hop, &url) {
+            return Err(store_io::invalid("Model download host is not allowed"));
+        }
+        match send(&url)? {
+            Reply::Done(response) => return Ok(response),
+            Reply::Redirect(location) => {
+                let location =
+                    location.ok_or_else(|| store_io::invalid("Missing download redirect"))?;
+                url = url
+                    .join(&location)
+                    .map_err(|_| store_io::invalid("Invalid download redirect"))?;
+            }
+        }
+    }
+    Err(store_io::invalid("Too many download redirects"))
+}
 fn request(
     agent: &ureq::Agent,
+    m: &Model,
     source: &str,
     offset: u64,
     end: Option<u64>,
     check: &dyn Fn() -> io::Result<()>,
 ) -> io::Result<ureq::http::Response<ureq::Body>> {
-    let mut url = url::Url::parse(source).map_err(|_| store_io::invalid("Invalid model URL"))?;
-    for _ in 0..8 {
-        check()?;
-        if !allowed(&url) {
-            return Err(store_io::invalid("Model download host is not allowed"));
-        }
+    follow(m, source, check, |url| {
         let mut req = agent
             .get(url.as_str())
             .header("Accept-Encoding", "identity");
@@ -719,19 +801,14 @@ fn request(
             io::Error::other("Could not download model. Check your connection and retry.")
         })?;
         if matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
-            let location = response
-                .headers()
-                .get("location")
-                .and_then(|v| v.to_str().ok())
-                .ok_or_else(|| store_io::invalid("Missing download redirect"))?;
-            url = url
-                .join(location)
-                .map_err(|_| store_io::invalid("Invalid download redirect"))?;
+            let location = response.headers().get("location");
+            Ok(Reply::Redirect(
+                location.and_then(|v| v.to_str().ok()).map(str::to_owned),
+            ))
         } else {
-            return Ok(response);
+            Ok(Reply::Done(response))
         }
-    }
-    Err(store_io::invalid("Too many download redirects"))
+    })
 }
 
 /// Device-local language choices, separate from the pipeline configuration lane.
@@ -796,6 +873,171 @@ mod integrity_tests {
             assert!(!allowed(&url::Url::parse(value).unwrap()));
         }
     }
+    const ASSET: &str = "https://release-assets.githubusercontent.com/github-production-release-asset/1/2?sig=signed";
+
+    /// Follows `redirects` in order, then succeeds. Returns the addresses asked.
+    fn walk(m: &Model, source: &str, redirects: &[&str]) -> (io::Result<()>, Vec<String>) {
+        let mut asked = Vec::new();
+        let mut redirects = redirects.iter();
+        let result = follow(m, source, &|| Ok(()), |url| {
+            asked.push(url.to_string());
+            Ok(match redirects.next() {
+                Some(next) => Reply::Redirect(Some((*next).to_owned())),
+                None => Reply::Done(()),
+            })
+        });
+        (result, asked)
+    }
+
+    #[test]
+    fn the_voice_model_follows_only_its_pinned_github_release() {
+        let pin = VOICE_MODEL.files[0].url;
+        let (result, asked) = walk(&VOICE_MODEL, pin, &[ASSET]);
+        result.unwrap();
+        assert_eq!(asked, [pin, ASSET]);
+
+        for refused in [
+            "https://objects.githubusercontent.com/github-production-release-asset/1/2?sig=signed",
+            "https://release-assets.githubusercontent.com.example.invalid/github-production-release-asset/1?sig=signed",
+            "https://release-assets.githubusercontent.com/other/1/2?sig=signed",
+            "https://release-assets.githubusercontent.com/github-production-release-asset/../other?sig=signed",
+            "http://release-assets.githubusercontent.com/github-production-release-asset/1/2?sig=signed",
+            "https://release-assets.githubusercontent.com:444/github-production-release-asset/1/2?sig=signed",
+            "https://user@release-assets.githubusercontent.com/github-production-release-asset/1/2?sig=signed",
+            "https://user:pass@release-assets.githubusercontent.com/github-production-release-asset/1/2?sig=signed",
+            "https://huggingface.co/model?sig=signed",
+            pin,
+        ] {
+            let (result, asked) = walk(&VOICE_MODEL, pin, &[refused]);
+            let error = result.unwrap_err().to_string();
+            assert_eq!(error, "Model download host is not allowed", "{refused}");
+            assert_eq!(asked, [pin], "{refused}");
+        }
+        let (result, asked) = walk(&VOICE_MODEL, pin, &[ASSET, ASSET]);
+        assert!(result.is_err());
+        assert_eq!(asked, [pin, ASSET]);
+
+        for start in [
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/other.onnx",
+            "https://huggingface.co/model",
+            ASSET,
+        ] {
+            let (result, asked) = walk(&VOICE_MODEL, start, &[]);
+            assert!(result.is_err() && asked.is_empty(), "{start}");
+        }
+    }
+
+    #[test]
+    fn no_other_model_may_download_from_github() {
+        let pin = VOICE_MODEL.files[0].url;
+        for m in catalog() {
+            let (result, asked) = walk(m, pin, &[]);
+            assert!(result.is_err() && asked.is_empty(), "{}", m.id);
+            for file in m.files {
+                let (result, asked) = walk(m, file.url, &[ASSET]);
+                assert!(result.is_err(), "{}", m.id);
+                assert_eq!(asked, [file.url], "{}", m.id);
+            }
+        }
+    }
+
+    #[test]
+    fn the_voice_model_is_found_by_id_and_in_no_list() {
+        let m = model(VOICE_MODEL.id).unwrap();
+        assert_eq!((m.role, m.runtime), (Role::Diarization, Runtime::Tract));
+        assert_eq!(m.bytes(), 28_281_165);
+        assert_eq!(m.size_tier(), SizeTier::OptIn);
+        assert!(m.languages.is_empty());
+        assert!(!CPU_LANGUAGE_PACKS.contains(&m.id));
+        assert!(
+            catalog()
+                .iter()
+                .all(|other| other.id != m.id && other.runtime != Runtime::Tract)
+        );
+    }
+
+    /// Serves `body` by range and can cancel the install while it answers.
+    struct Served<'a> {
+        body: &'static [u8],
+        offsets: Vec<u64>,
+        cancel: Option<&'a AtomicBool>,
+    }
+    impl PieceSource for Served<'_> {
+        fn fetch(&mut self, offset: u64, range_end: u64) -> io::Result<PieceResponse> {
+            self.offsets.push(offset);
+            if let Some(cancel) = self.cancel {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            let piece = &self.body[offset as usize..=range_end as usize];
+            Ok(PieceResponse {
+                status: 206,
+                content_range: format!("bytes {offset}-{range_end}/{}", self.body.len()),
+                content_length: Some(piece.len() as u64),
+                reader: Box::new(piece),
+            })
+        }
+        fn reset(&mut self) {}
+    }
+
+    /// The voice model's entry with a three-byte file in place of the real one.
+    fn small_voice_model() -> Model {
+        const FILES: &[ModelFile] = &[FILE];
+        Model {
+            files: FILES,
+            ..VOICE_MODEL
+        }
+    }
+
+    #[test]
+    fn a_cancelled_voice_model_download_resumes_where_it_stopped() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(root.path().into());
+        let m = small_voice_model();
+        let dir = store.dir(&m);
+        let (part, file) = (dir.join("synthetic.bin.part"), dir.join(FILE.name));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&part, b"a").unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let mut source = Served {
+            body: b"abc",
+            offsets: Vec::new(),
+            cancel: Some(&cancel),
+        };
+        let error = store
+            .install_from(&m, &mut source, &cancel, |_| {})
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(fs::read(&part).unwrap(), b"a");
+        assert!(!file.exists() && !dir.join("installed.json").exists());
+
+        cancel.store(false, Ordering::Relaxed);
+        source.cancel = None;
+        store
+            .install_from(&m, &mut source, &cancel, |_| {})
+            .unwrap();
+        assert_eq!(source.offsets, [1, 1]);
+        assert_eq!(fs::read(&file).unwrap(), b"abc");
+        assert!(!part.exists() && dir.join("installed.json").is_file());
+    }
+
+    #[test]
+    fn a_voice_model_download_with_the_wrong_hash_is_deleted() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(root.path().into());
+        let m = small_voice_model();
+        let mut source = Served {
+            body: b"abd",
+            offsets: Vec::new(),
+            cancel: None,
+        };
+        let error = store
+            .install_from(&m, &mut source, &AtomicBool::new(false), |_| {})
+            .unwrap_err();
+        assert!(error.to_string().contains("Checksum"), "{error}");
+        assert_eq!(fs::read_dir(store.dir(&m)).unwrap().count(), 0);
+    }
+
     /// Growing pieces (hex 97e0a979f, #3746): fast pieces double up to the
     /// cap, slow ones hold, and ranges cap at the file's last byte.
     #[test]
