@@ -153,8 +153,8 @@ pipeline script. See [sync.md](sync.md) for peer layout and journal ownership.
 ## Tools
 
 Every tool has an input JSON Schema, an outputSchema, a human title, and explicit
-annotations. All tools are idempotent, non-destructive, and closed-world. Eight tools
-are read-only. `propose_memory` is the sole write tool.
+annotations. All tools are idempotent, non-destructive, and closed-world. Every tool in
+this table except `propose_memory` is read-only.
 
 | Tool | Arguments | Use and result |
 | --- | --- | --- |
@@ -166,6 +166,7 @@ are read-only. `propose_memory` is the sole write tool.
 | `list_projects` | Optional `limit`, `cursor` | Current names after aliases, including projects from peer meetings without to-dos. |
 | `list_teams` | Optional `limit`, `cursor` | Defined team names, members and owner aliases, paged by name. Available when Tasks is on. |
 | `get_daily_check` | `date`, optional `offset`, `limit` | Reads an existing merged report for `YYYY-MM-DD`. `data.report` is a byte page of JSON text. Does not generate a report. |
+| `live_transcript` | Optional `meeting_id`, `cursor`, `last_seconds` | New transcript lines of the meeting being recorded. Off until the owner turns it on; see [Live transcript](#live-transcript). |
 | `propose_memory` | `text`, `reason`, optional `source_meeting_id` | Queues a reviewable addition. Returns proposal id/status. Does not approve, edit or remove records. |
 
 Successful results have `data`, `warnings`, `notes`, and `truncated`. JSON is returned
@@ -221,6 +222,29 @@ five results. `resources/templates/list` advertises `meeting://{id}`;
 Use `get_meeting(parts=["transcript"])` for the transcript rather than putting every
 transcript in search results. Optional MCP prompts are omitted; the server's
 `instructions` describe the search, read, cite and propose workflow.
+
+## Live transcript
+
+`live_transcript` reads the meeting being recorded on this PC. It is refused until
+`live_transcript_for_agents` is `true` in `config.json`. While it is on, any agent on this
+PC may read any meeting being recorded, and what it reads goes to that agent's model
+provider. The setting is read from disk on every call, so turning it off stops the next
+call, even one with a valid cursor. A missing or unreadable setting means off.
+
+Call it without a cursor, then pass `nextCursor` back to get only the lines written since.
+`last_seconds` picks where the first call starts and is ignored with a cursor. An answer
+holds at most 50 lines and 20 KiB; `truncated` means more lines are ready now. Lines come
+in the order they were written, so one can be from earlier in the meeting. `reset` means the
+lines start again: the file was replaced, cut or rewritten, or the cursor is from another
+meeting. A cursor holds no transcript text, name or path.
+
+`state` is `recording`, `paused` or `ended`. A pause made inside the built-in recorder is
+not saved to disk, so it reads as `recording`. An ended meeting returns no lines; read it
+with `transcript_slice` when it is finished.
+
+Hidden, deleted and out-of-scope meetings give the same answer as a missing one. The
+network MCP server and the sync hub never list this tool and refuse it for every grant.
+On Linux, a device role that reads through the hub cannot use it.
 
 ## Merged state and concurrency
 
