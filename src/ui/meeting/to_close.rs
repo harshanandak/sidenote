@@ -34,7 +34,7 @@ impl Target {
         match self {
             Self::Meeting(_) => "meeting-view",
             Self::Person(_) => "people-panel-close",
-            Self::Project { focus, .. } => *focus,
+            Self::Project { focus, .. } => focus,
         }
     }
 }
