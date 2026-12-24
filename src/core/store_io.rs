@@ -11,12 +11,18 @@ use std::{
         Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::Instant,
 };
-use std::{fs, io, io::Write, path::Path, time::Duration};
+use std::{
+    fs, io,
+    io::Write,
+    path::Path,
+    time::{Duration, Instant},
+};
 
-const LOCK_RETRIES: usize = 4;
-const LOCK_RETRY_DELAY: Duration = Duration::from_millis(50);
+/// Longest wait for a busy lock, by the clock because short sleeps can overrun.
+const LOCK_WAIT: Duration = Duration::from_millis(200);
+/// Time between tries. A free lock stays unused until the writer whose turn it is looks again.
+const LOCK_STEP: Duration = Duration::from_millis(5);
 
 /// OS-released store lock guard that explicitly unlocks on Unix drop so forked children cannot hold it.
 #[derive(Debug)]
@@ -46,15 +52,15 @@ impl Drop for LockGuard {
 }
 
 pub(crate) fn lock(path: &Path) -> io::Result<LockGuard> {
-    lock_with(path, false, LOCK_RETRIES)
+    lock_with(path, false, true)
 }
 
 pub(crate) fn shared_lock(path: &Path) -> io::Result<LockGuard> {
-    lock_with(path, true, LOCK_RETRIES)
+    lock_with(path, true, true)
 }
 
 pub(crate) fn try_lock(path: &Path) -> io::Result<LockGuard> {
-    lock_with(path, false, 0)
+    lock_with(path, false, false)
 }
 
 #[cfg(target_os = "linux")]
@@ -94,7 +100,7 @@ pub struct LockProof {
 #[cfg(target_os = "linux")]
 impl UiLockBudget {
     /// Total wait every writer lock in one synchronous Linux UI action shares.
-    pub const TOTAL: Duration = LOCK_RETRY_DELAY.saturating_mul(LOCK_RETRIES as u32);
+    pub const TOTAL: Duration = LOCK_WAIT;
 
     pub fn begin() -> Self {
         Self(
@@ -444,48 +450,43 @@ thread_local! {
 
 /// Writers that may wait queue in turn files, so one that saves repeatedly cannot pass a waiting
 /// one. Readers and `try_lock` go straight to the lock.
-fn lock_with(path: &Path, shared: bool, retries: usize) -> io::Result<LockGuard> {
+fn lock_with(path: &Path, shared: bool, waits: bool) -> io::Result<LockGuard> {
     let parent = checked_parent(path)?;
     let name = path.file_name().ok_or_else(|| invalid("Missing name"))?;
     let target = parent.path.join(name);
-    let queues = !shared && retries > 0;
+    let queues = !shared && waits;
     let mut line = Line {
         target: &target,
         ahead: if queues { TURNS } else { 0 },
         held: None,
     };
     let take = if shared { Take::Reader } else { Take::Writer };
+    let deadline = Instant::now() + LOCK_WAIT;
     #[cfg(target_os = "linux")]
-    let deadline = UI_LOCK_DEADLINE.with(|slot| slot.get());
+    let shared_deadline = UI_LOCK_DEADLINE.with(|slot| slot.get());
     #[cfg(target_os = "linux")]
-    let proof = UiLockBudget::observe(path, deadline);
-    for attempt in 0..=retries {
-        let turn = if attempt == 0 {
-            Take::TurnIfPresent
-        } else {
-            Take::Turn
-        };
+    let deadline = shared_deadline.unwrap_or(deadline);
+    #[cfg(target_os = "linux")]
+    let proof = UiLockBudget::observe(path, shared_deadline);
+    let mut turn = Take::TurnIfPresent;
+    loop {
         let error = match line.advance(turn).and_then(|()| open_lock(&target, take)) {
             Ok(guard) => return Ok(guard),
             Err(error) => error,
         };
-        if !lock_is_busy(&error) || attempt == retries {
+        if !lock_is_busy(&error) || !waits {
             return Err(error);
         }
-        #[cfg(target_os = "linux")]
-        let delay = deadline.map_or(LOCK_RETRY_DELAY, |deadline| {
-            LOCK_RETRY_DELAY.min(deadline.saturating_duration_since(Instant::now()))
-        });
-        #[cfg(not(target_os = "linux"))]
-        let delay = LOCK_RETRY_DELAY;
+        let delay = LOCK_STEP.min(deadline.saturating_duration_since(Instant::now()));
         #[cfg(target_os = "linux")]
         UiLockBudget::record_delay(proof, delay);
         if delay.is_zero() {
             return Err(error);
         }
+        turn = Take::Turn;
         if queues && line.held.is_none() {
             line.ahead = TURNS;
-            let _ = line.advance(Take::Turn);
+            let _ = line.advance(turn);
         }
         #[cfg(test)]
         if let Some(hook) = BEFORE_WAIT.take() {
@@ -493,7 +494,6 @@ fn lock_with(path: &Path, shared: bool, retries: usize) -> io::Result<LockGuard>
         }
         std::thread::sleep(delay);
     }
-    unreachable!()
 }
 pub(crate) fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
     atomic_write(path, &serde_json::to_vec_pretty(value)?)
