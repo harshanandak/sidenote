@@ -33,12 +33,12 @@ fn pending(root: &Path, channel: Channel) -> Option<VelopackAsset> {
     })
 }
 
-fn attempt(
+fn attempt<T>(
     root: &Path,
     intent: ApplyIntent,
     expected: Target,
-    prepare: impl FnOnce() -> Result<(), String>,
-    spawn: impl FnOnce(()) -> Result<(), String>,
+    prepare: impl FnOnce() -> Result<T, String>,
+    spawn: impl FnOnce(T) -> Result<(), String>,
 ) -> Result<ApplyOutcome, String> {
     with_pending_target(
         root,
@@ -190,4 +190,84 @@ fn skipped_window_apply_returns_without_paint_or_exit() {
     .unwrap();
     assert_eq!(outcome, Skipped);
     exit_after_handoff(outcome, || panic!("skipped apply exited"));
+}
+
+#[test]
+fn failed_launch_releases_the_recording_handoff_gate() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let key = Target::new(PACKAGE, "stable", TARGET);
+    let gate = crate::recorder::HandoffGate::new();
+    ready(root, Stable, TARGET);
+
+    let result = attempt(
+        root,
+        Automatic,
+        key,
+        || committed_recording_guard(&gate, || false, || Ok(())),
+        |_guard| Err("spawn failed".into()),
+    );
+
+    assert_eq!(result, Err("spawn failed".into()));
+    assert!(gate.handoff_guard(|| false).is_some());
+}
+
+#[test]
+fn skipped_automatic_handoff_releases_the_recording_handoff_gate() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let key = Target::new(PACKAGE, "stable", TARGET);
+    let gate = crate::recorder::HandoffGate::new();
+    let journal = root.join(JOURNAL);
+    ready(root, Stable, TARGET);
+
+    let result = attempt(
+        root,
+        Automatic,
+        key,
+        || {
+            fs::create_dir(&journal).unwrap();
+            committed_recording_guard(&gate, || false, || Ok(()))
+        },
+        |_guard| panic!("skipped handoff launched"),
+    );
+
+    assert_eq!(result, Ok(Skipped));
+    assert!(gate.handoff_guard(|| false).is_some());
+}
+
+#[test]
+fn refused_final_recording_check_releases_the_recording_handoff_gate() {
+    let gate = crate::recorder::HandoffGate::new();
+
+    assert!(matches!(
+        committed_recording_guard(&gate, || false, || Err(RECORDING_BUSY.into())),
+        Err(error) if error == RECORDING_STARTED
+    ));
+    assert!(gate.handoff_guard(|| false).is_some());
+}
+
+#[test]
+fn automatic_native_recording_refusal_stays_quiet_and_keeps_attempt() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let key = Target::new(PACKAGE, "stable", TARGET);
+    ready(root, Stable, TARGET);
+    let result = attempt(
+        root,
+        Automatic,
+        key,
+        || recording_idle_with(true, Err(HexError::HexNotRunning), || Ok(false)),
+        |()| panic!("capturing native recorder reached launch"),
+    )
+    .map(|_| ());
+    assert_eq!(result, Err(RECORDING_BUSY.into()));
+    assert_eq!(deferred_when_busy(Automatic, result), Ok(()));
+    assert_eq!(
+        deferred_when_busy(Automatic, Err(RECORDING_STARTED.into())),
+        Ok(())
+    );
+    assert!(!root.join(JOURNAL).exists());
+    assert!(!root.join("auto-apply-fallback.json").exists());
+    startup(root, false, Stable, TARGET, HandedOff);
 }
