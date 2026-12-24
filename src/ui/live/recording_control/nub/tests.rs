@@ -22,6 +22,8 @@ struct Recorder {
     paused: AtomicBool,
     stopped: AtomicBool,
     refuses: bool,
+    /// The recording a Start makes, and when it began.
+    starts: Option<(String, u64)>,
 }
 
 impl Recorder {
@@ -44,7 +46,9 @@ impl RecorderBackend for Recorder {
     }
 
     fn start(&self, _: &StartRequest) -> Result<RecordingId, RecorderError> {
-        Err(RecorderError::Busy)
+        let (id, _) = self.starts.as_ref().ok_or(RecorderError::Busy)?;
+        self.set(&self.stopped, false)?;
+        Ok(RecordingId::new(id.clone()).unwrap())
     }
 
     fn stop(&self, id: &RecordingId) -> Result<StopReport, RecorderError> {
@@ -72,9 +76,11 @@ impl RecorderBackend for Recorder {
         if self.stopped.load(Ordering::SeqCst) {
             return Ok(RecorderStatus::Idle);
         }
+        let made = self.starts.as_ref();
+        let (id, started_at_ms) = made.map_or((PART, STARTED_MS), |(id, at)| (id, *at));
         Ok(RecorderStatus::Recording {
-            id: RecordingId::new(PART).unwrap(),
-            started_at_ms: STARTED_MS,
+            id: RecordingId::new(id).unwrap(),
+            started_at_ms,
         })
     }
 
@@ -480,6 +486,8 @@ fn nub_click_opens_the_live_note_with_the_ask_bar_ready() {
     }
 }
 
+#[path = "highlight_tests.rs"]
+mod highlighting;
 #[path = "message_tests.rs"]
 mod messages;
 #[path = "bar_tests.rs"]

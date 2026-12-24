@@ -38,7 +38,8 @@ pub(super) fn palette() -> Palette {
 
 /// The one message beside the time, first match wins. Questions about a call will go first.
 fn message(nub: &Nub, p: Palette) -> Option<(&'static str, Color)> {
-    if let Some(said) = &nub.said {
+    let good = nub.said.as_ref().filter(|said| said.good);
+    if let (Some(said), None) = (&nub.said, good) {
         return Some((said.text, p.warn));
     }
     if nub.face.stopping {
@@ -47,7 +48,11 @@ fn message(nub: &Nub, p: Palette) -> Option<(&'static str, Color)> {
     if nub.face.silent {
         return Some((SILENT, p.warn));
     }
-    (nub.face.mark == Some(MarkScreen::Finishing)).then_some((SAVING, p.soft))
+    match nub.face.mark {
+        Some(MarkScreen::Finishing) => Some((SAVING, p.soft)),
+        Some(MarkScreen::Recording(_)) => None,
+        _ => good.map(|said| (said.text, p.ink)),
+    }
 }
 
 fn shape(height: f32, radius: f32) -> El {
@@ -173,7 +178,15 @@ fn marking_bar(nub: &Nub, p: Palette, reduced: bool, screen_time: &str) -> El {
 fn bar(nub: &Nub, p: Palette) -> El {
     let stop = glyph(&icons::STOP, icons::INLINE);
     let stop = act_button(nub, Act::Stop, "meeting-nub-stop", "Stop", stop);
-    let mut parts = vec![lead(nub, p), divider()];
+    let bookmark = glyph(icons::HIGHLIGHT, icons::INLINE);
+    let highlight = act_button(
+        nub,
+        Act::Highlight,
+        "meeting-nub-highlight",
+        "Highlight this moment",
+        bookmark,
+    );
+    let mut parts = vec![lead(nub, p), divider(), highlight];
     parts.extend(mark_button(nub));
     parts.push(divider());
     parts.push(stop);
@@ -229,18 +242,19 @@ fn panel(nub: &Nub, p: Palette) -> Option<El> {
         return None;
     }
     let (words, ink) = match (&nub.said, nub.face.off) {
-        (Some(said), _) => {
+        (Some(said), _) if !said.good => {
             let reason = said.reason.as_deref().unwrap_or("Try again.");
             (format!("{}. {reason}", said.text), p.warn)
         }
-        (None, _) if nub.face.silent => (
+        _ if nub.face.silent => (
             format!("{SILENT}. Check that it is connected and not muted."),
             p.warn,
         ),
-        (None, reason) => {
+        (good, reason) => {
             let saving = nub.face.mark == Some(MarkScreen::Finishing);
             let saving = saving.then_some("Saving the pictures\u{2026}");
-            (reason.or(saving)?.to_owned(), p.soft)
+            let good = good.as_ref().map(|said| said.text);
+            (reason.or(saving).or(good)?.to_owned(), p.soft)
         }
     };
     Some(

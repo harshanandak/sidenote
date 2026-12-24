@@ -19,6 +19,7 @@ pub(super) enum Act {
     Stop,
     Mark,
     StopMark,
+    Highlight,
 }
 
 /// The meeting the app records or holds paused now.
@@ -46,6 +47,7 @@ impl Act {
             Self::Mark => "Couldn\u{2019}t mark the screen",
             Self::StopMark if face.marking().is_some() => "Couldn\u{2019}t stop marking",
             Self::StopMark => "Couldn\u{2019}t save the pictures",
+            Self::Highlight => "Couldn\u{2019}t save the highlight",
         }
     }
 
@@ -81,6 +83,9 @@ impl Act {
         }
         if matches!(self, Self::Mark | Self::StopMark) {
             return self.mark(s);
+        }
+        if self == Self::Highlight {
+            return Some(s.highlight_now().map_err(|reason| Some(reason.into())));
         }
         let before = meeting_state::derive(s, Some(meeting)).state;
         match self {

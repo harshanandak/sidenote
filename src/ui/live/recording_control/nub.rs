@@ -38,6 +38,7 @@ const MARGIN: f32 = Space::X12;
 const CLICK_SLOP: f32 = 4.0;
 const TICK: f64 = 0.5;
 const FAILED_FOR: f64 = 6.0;
+const DONE_FOR: f64 = 2.0;
 
 /// Where the nub rests: a screen, its left or right side, and how far down it sits (0 top, 1 bottom).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -251,6 +252,8 @@ struct Asked {
 struct Said {
     text: &'static str,
     reason: Option<String>,
+    /// It worked, so this waits behind every other message.
+    good: bool,
     lasts: f64,
     until: Option<f64>,
 }
@@ -332,6 +335,7 @@ impl Nub {
         self.said = Some(Said {
             text: act.failed(&self.face),
             reason,
+            good: false,
             lasts: FAILED_FOR,
             until: None,
         });
@@ -340,6 +344,16 @@ impl Nub {
     /// Takes the app's answer to a press.
     fn hear(&mut self, act: Act, answer: Answer) {
         match (answer, &mut self.asked) {
+            (Some(Ok(())), _) if act == Act::Highlight => {
+                self.asked = None;
+                self.said = Some(Said {
+                    text: "Highlighted",
+                    reason: None,
+                    good: true,
+                    lasts: DONE_FOR,
+                    until: None,
+                });
+            }
             (Some(Ok(())), Some(asked)) => asked.taken = true,
             (Some(Err(reason)), _) => {
                 self.asked = None;

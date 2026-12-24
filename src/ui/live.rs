@@ -345,6 +345,7 @@ static NEXT_RECORDING_ID: AtomicU64 = AtomicU64::new(1);
 
 pub struct Live {
     pub(super) session: Option<sidenote::core::meeting_parts::Meeting>,
+    highlights: recording_control::highlights::Known,
     // Set only by Hex's accepted Stop reply for this live session.
     pub(super) generate_after_pause: bool,
     pause_save_pending: bool,
@@ -582,6 +583,7 @@ impl Live {
             source_seen: false,
             began: Instant::now(),
             session: None,
+            highlights: Default::default(),
             generate_after_pause: false,
             pause_save_pending: false,
             notes_visible_at_external_stop: false,
@@ -1992,9 +1994,10 @@ enum TranscriptBody {
 
 fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
     let look = super::theme::palette_epoch(&p);
+    let highlights = live.highlight_times();
     memo(
         "live-tx-rows",
-        (live.recording_id, feed.version, look),
+        (live.recording_id, feed.version, look, &highlights),
         || {
             let time_role = roles::Role {
                 lh: 21.0,
@@ -2007,10 +2010,12 @@ fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
                 ..roles::NAME.bold()
             };
             let mut occurrences = HashMap::<_, usize>::new();
+            let marked = recording_control::highlights::lines(&highlights, &feed.lines);
             col()
                 .w_full()
                 .pb(8.0)
-                .children(feed.lines.iter().map(|line| {
+                .children(feed.lines.iter().enumerate().map(|(at, line)| {
+                    let marked = marked.contains(&at);
                     let gap = line.text == "Recording resumed";
                     // The feed exposes seconds and speaker. Distinguish repeated rows within that slot.
                     let occurrence = occurrences
@@ -2025,7 +2030,7 @@ fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
                         line.speaker
                             .as_deref()
                             .unwrap_or(if line.you { "You" } else { "Others" });
-                    memo(id, (row_context, &line.text, speaker), || {
+                    memo(id, (row_context, &line.text, speaker, marked), || {
                         if gap {
                             return row()
                                 .w_full()
@@ -2060,6 +2065,7 @@ fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
                                     .min_w(0.0)
                                     .key("live-transcript-words"),
                             )
+                            .children(marked.then(|| recording_control::highlights::mark(p)))
                     })
                 }))
         },
