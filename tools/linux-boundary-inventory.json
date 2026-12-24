@@ -33,6 +33,8 @@
 
   "crates/sidenote-recorder/src/watcher.rs": "cd6c0cf6883658b0c355600b5ba161faffa893a5acb8b7676287772ded2d51e7",
 
+  "crates/sidenote-speakers/src/wav.rs": "87c00b0356399bfdae821cd1fc3a1bef85ead79cfa0dea7ebfa61cc7051d15e2",
+
   "crates/sidenote-sync/examples/linux_notes_root.rs": "f50e25e4160f6a61f728d69313148dc66d55d4a9339e9b3fb4979e5e28a08e89",
 
   "crates/sidenote-sync/examples/linux_platform_proof.rs": "4cc2244a6e9f9a65938f01f4c9ba4bec0392a9332d4d714f57f680079515422d",

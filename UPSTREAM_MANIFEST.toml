@@ -235,9 +235,21 @@ upstream = ["src/meeting/runtime.rs", "src/meeting/watcher.rs"]
 ported = ["12157b471d555c0759861efa61a71453dfcd537d"]
 
 [[files]]
+local = "crates/sidenote-speakers/src/cache.rs"
+upstream = ["src/meeting/speakers/voiceprints/cache.rs@26e54a836bad1398b825bccd436b67eb573004b5"]
+
+[[files]]
 local = "crates/sidenote-speakers/src/campplus.rs"
 upstream = ["src/meeting/speakers/campplus.rs@26e54a836bad1398b825bccd436b67eb573004b5"]
 
 [[files]]
 local = "crates/sidenote-speakers/src/fbank.rs"
 upstream = ["src/meeting/speakers/fbank.rs@26e54a836bad1398b825bccd436b67eb573004b5"]
+
+[[files]]
+local = "crates/sidenote-speakers/src/testing.rs"
+upstream = ["src/meeting/speakers/diarize/tests.rs@26e54a836bad1398b825bccd436b67eb573004b5"]
+
+[[files]]
+local = "crates/sidenote-speakers/src/wav.rs"
+upstream = ["src/meeting/speakers/voiceprints/wav.rs@26e54a836bad1398b825bccd436b67eb573004b5"]
