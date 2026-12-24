@@ -509,7 +509,8 @@ pub(crate) fn row_icon(key: &str) -> &'static rune::Icon {
                 &icons::PHONE_CALL
             }
         }
-        "meetings.auto_start" => &icons::PHONE_CALL,
+        "meetings.auto_start" | "offer-calls-row" => &icons::PHONE_CALL,
+        "call-end-row" => &icons::CIRCLE_STOP,
         "meetings.record_my_microphone" => &icons::MIC,
         "languages-row" | "meeting-language-mode" => &icons::LANGUAGES,
         "vocabulary-row" => &icons::SPELLING,
@@ -1295,6 +1296,22 @@ fn app_index() -> Vec<Destination> {
             false,
         ),
         entry(
+            "offer-calls-row",
+            "Offer to record calls",
+            "call detection ask teams zoom meet microphone background record",
+            Page::Hex,
+            3,
+            false,
+        ),
+        entry(
+            "call-end-row",
+            "Ask to stop when the call ends",
+            "call ended over stop question recording",
+            Page::Hex,
+            3,
+            false,
+        ),
+        entry(
             "recorder-gguf-row",
             "Speech model",
             "speech model parakeet gguf download recording built-in",
@@ -1340,6 +1357,9 @@ fn searchable_hex_key(st: &Setting) -> bool {
     let (page, tab, _) = location(st);
     page != Page::Hex || tab > 0 || offers_proxy_sign_in(st)
 }
+/// Whether this app can tell that a call is on.
+const LOOKS_FOR_CALLS: bool = cfg!(any(windows, test));
+
 fn index(s: &State) -> Vec<Destination> {
     index_for_channel(s, CHANNEL)
 }
@@ -1393,7 +1413,13 @@ fn index_for_channel(s: &State, channel: Channel) -> Vec<Destination> {
             }
             _ => None,
         };
-        (dest.page != Page::People || s.config.features.people)
+        let calls = match dest.key.as_str() {
+            "offer-calls-row" => LOOKS_FOR_CALLS,
+            "call-end-row" => LOOKS_FOR_CALLS && s.config.offer_to_record_calls,
+            _ => true,
+        };
+        calls
+            && (dest.page != Page::People || s.config.features.people)
             && tab_visible(s, dest.page, dest.tab)
             && required.is_none_or(|feature| s.config.features.enabled(feature))
             && (dest.key != "speech-model-anuvani-lid-int8"
@@ -2272,6 +2298,50 @@ fn recording_no_speech(s: &State, k: &Kit, p: Palette) -> El {
     )
 }
 
+/// The two questions about calls. Only the Windows app can look for calls.
+fn recording_calls(s: &State, k: &Kit, p: Palette) -> Option<El> {
+    if !LOOKS_FOR_CALLS {
+        return None;
+    }
+    let offer = s.config.offer_to_record_calls;
+    let ask = s.config.ask_to_stop_when_call_ends;
+    let offers = setting_row(
+        s,
+        "offer-calls-row",
+        "Offer to record calls",
+        "While Sidenote is open, it checks in the background whether a call app or browser is using the microphone, and asks if you want to record. Nothing records until you press Record.",
+        Switch::new(offer)
+            .label("Offer to record calls")
+            .hide_label()
+            .on_toggle(move |s: &mut State| {
+                save_recorder_config(s, |config| config.offer_to_record_calls = !offer);
+            })
+            .build(k)
+            .key("offer-calls-toggle"),
+        true,
+        p,
+    );
+    let ends = offer.then(|| {
+        setting_row(
+            s,
+            "call-end-row",
+            "Ask to stop when the call ends",
+            "For recordings you started from an offer. If you don't answer, the recording goes on.",
+            Switch::new(ask)
+                .label("Ask to stop when the call ends")
+                .hide_label()
+                .on_toggle(move |s: &mut State| {
+                    save_recorder_config(s, |config| config.ask_to_stop_when_call_ends = !ask);
+                })
+                .build(k)
+                .key("call-end-toggle"),
+            true,
+            p,
+        )
+    });
+    Some(col().w_full().child(offers).children(ends))
+}
+
 fn recording_engine_status(s: &State, p: Palette) -> El {
     let note = match sidenote::recorder::native_availability() {
         sidenote_recorder::Availability::Ready => "Built-in recorder is ready.".to_owned(),
@@ -2384,19 +2454,27 @@ fn hex_import_card(p: Palette) -> Option<El> {
 }
 
 fn save_labs(s: &mut State, edit: impl FnOnce(&mut sidenote::core::meeting_watch::Labs)) {
+    if !save_config(s, |config| edit(&mut config.labs)) {
+        s.feature_error = Some("Could not save Labs settings. Try again.".into());
+    }
+}
+fn save_recorder_config(s: &mut State, edit: impl FnOnce(&mut sidenote::core::Config)) {
+    if !save_config(s, edit) {
+        recorder_save_failed(s);
+    }
+}
+fn save_config(s: &mut State, edit: impl FnOnce(&mut sidenote::core::Config)) -> bool {
     let result = sidenote::core::Config::load_in(&s.store.root).and_then(|mut config| {
-        edit(&mut config.labs);
+        edit(&mut config);
         config.save(&s.store.root)?;
         Ok(config)
     });
-    match result {
-        Ok(config) => {
-            s.config = config;
-            s.feature_error = None;
-            s.hex.shell.saved = Some(Instant::now() + Duration::from_secs(2));
-        }
-        Err(_) => s.feature_error = Some("Could not save Labs settings. Try again.".into()),
-    }
+    let Ok(config) = result else {
+        return false;
+    };
+    s.config = config;
+    recorder_saved(s);
+    true
 }
 fn labs(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let minutes = s.config.labs.silence_minutes.minutes();
@@ -3338,7 +3416,10 @@ fn body(
             .w_full()
             .child(settings_card(
                 "Meeting recording",
-                recording_no_speech(s, k, p),
+                col()
+                    .w_full()
+                    .children(recording_calls(s, k, p))
+                    .child(recording_no_speech(s, k, p)),
                 p,
             ))
             .children(has_hex_rows(s, page, tab, false).then(|| {
@@ -4055,6 +4136,8 @@ pub(in crate::ui) mod tests {
             ("recorder-microphone-row", "microphone", 1),
             ("recorder-system-audio-row", "system audio", 1),
             ("recorder-no-speech-row", "no speech", 3),
+            ("offer-calls-row", "teams", 3),
+            ("call-end-row", "call ended", 3),
             ("recorder-gguf-row", "speech model", 0),
             ("recorder-native-note", "readiness", 0),
         ] {
@@ -6780,6 +6863,47 @@ pub(in crate::ui) mod tests {
         tap_key(&mut rt, "recorder-no-speech-toggle");
         assert!(!rt.state.hex.recorder_discard_no_speech);
         assert!(!UiPrefs::load(root.path()).recorder_discard_no_speech);
+        assert_eq!(rt.state.feature_error, None);
+    }
+
+    #[test]
+    fn call_questions_are_off_until_turned_on_and_save() {
+        let root = tempfile::tempdir().unwrap();
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.config = sidenote::core::Config::default();
+        state.store.root = root.path().to_path_buf();
+        state.open_hex();
+        navigate(&mut state, Page::Hex, 3);
+        let listed = |s: &State, key: &str| index(s).iter().any(|entry| entry.key == key);
+        let saved = || {
+            let config = sidenote::core::Config::load_in(root.path()).unwrap();
+            (
+                config.offer_to_record_calls,
+                config.ask_to_stop_when_call_ends,
+            )
+        };
+        let mut rt = settings_runtime(state, (1334.0, 900.0));
+        assert!(rt.find("offer-calls-row").is_some());
+        assert!(!rt.state.config.offer_to_record_calls, "off by default");
+        assert!(listed(&rt.state, "offer-calls-row"));
+        assert!(rt.find("call-end-row").is_none());
+        assert!(!listed(&rt.state, "call-end-row"));
+
+        tap_key(&mut rt, "offer-calls-toggle");
+        assert_eq!(saved(), (true, true));
+        assert!(rt.state.config.offer_to_record_calls);
+        rt.settle_all();
+        rt.frame(0.4);
+        assert!(listed(&rt.state, "call-end-row"));
+        tap_key(&mut rt, "call-end-toggle");
+        assert_eq!(saved(), (true, false));
+
+        tap_key(&mut rt, "offer-calls-toggle");
+        assert_eq!(saved(), (false, false));
+        rt.settle_all();
+        rt.frame(0.8);
+        assert!(rt.find("call-end-row").is_none());
         assert_eq!(rt.state.feature_error, None);
     }
 
