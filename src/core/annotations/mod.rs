@@ -42,6 +42,10 @@ pub struct Scrawl {
     pub marks: Vec<Mark>,
     #[serde(deserialize_with = "null_default")]
     pub keyframes: Vec<Keyframe>,
+    /// The recording's file name in the capture folder. Never written back, so an approved copy
+    /// cannot name a video it does not hold.
+    #[serde(skip_serializing, deserialize_with = "lenient_text")]
+    pub video: Option<String>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -356,6 +360,22 @@ impl Capture {
             .filter(|w| w.t1 >= start && w.t0 <= end && w.t1 <= end && w.t1 >= w.t0)
             .collect()
     }
+    /// Where the capture's video should be. Only a plain `.mp4` name inside the capture folder
+    /// counts; anything else is treated as no video. Does not touch the disk.
+    pub fn video_path(&self) -> Option<PathBuf> {
+        let name = self.data.video.as_deref()?;
+        let relative = Path::new(name);
+        let mut parts = relative.components();
+        let plain = matches!(
+            (parts.next(), parts.next()),
+            (Some(Component::Normal(_)), None)
+        ) && !name.contains(['/', '\\', ':'])
+            && !name.chars().any(char::is_control);
+        let mp4 = relative
+            .extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case("mp4"));
+        (plain && mp4).then(|| self.folder.join(relative))
+    }
     /// Only PNGs below the frame directories may reach the image decoder.
     pub fn frame_path(&self, frame: &Keyframe) -> io::Result<PathBuf> {
         let file = frame
@@ -383,6 +403,10 @@ impl Capture {
         }
         Ok(path)
     }
+}
+/// Whether a video is a regular file reached without links. Reads its metadata only.
+pub fn check_video(path: &Path) -> io::Result<()> {
+    file_reads::checked_metadata(path).map(drop)
 }
 #[derive(Default)]
 pub struct Scan {

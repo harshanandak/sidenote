@@ -59,6 +59,7 @@ pub struct Summary {
     pub schema: u32,
     pub title: String,
     pub kind: String,
+    /// A loaded [`Meeting`] leaves out number labels such as "Speaker 1"; the saved file keeps them.
     pub people: Vec<String>,
     pub context: Vec<String>,
     pub topics: Vec<Topic>,
@@ -618,8 +619,11 @@ impl Meeting {
         let (summary, summary_raw) = match summary_bytes.as_deref() {
             Some(bytes) => {
                 let raw = std::str::from_utf8(bytes).map_err(|e| InvalidSummary(e.into()))?;
-                let summary: Summary =
+                let mut summary: Summary =
                     serde_json::from_str(raw).map_err(|e| InvalidSummary(e.into()))?;
+                summary
+                    .people
+                    .retain(|name| !super::speakers::is_number_label(name));
                 (summary, raw.to_owned())
             }
             None => (Summary::default(), String::new()),

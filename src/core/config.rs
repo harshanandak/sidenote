@@ -476,7 +476,11 @@ impl Config {
                 }
                 if !read_only {
                     operation(
-                        store_io::write(&root.join("config.json"), &migrated),
+                        store_io::write_settings(
+                            &root.join("config.json"),
+                            &migrated,
+                            "config.json",
+                        ),
                         "migration_write",
                         "config.json",
                     )?;
@@ -612,7 +616,7 @@ impl Config {
         let mut saved: Self = serde_json::from_value(latest.clone())?;
         saved.overlay_profile(root)?;
         saved.baseline = Some(serde_json::to_value(&saved)?);
-        store_io::write(&path, &latest)?;
+        store_io::write_settings(&path, &latest, "config.json")?;
         *self = saved;
         Ok(())
     }
@@ -770,7 +774,7 @@ impl Config {
             notes.your_name = original;
         }
         config.notes = Some(notes);
-        store_io::write(&path, &config)
+        store_io::write_settings(&path, &config, "config.json")
     }
 }
 
@@ -1581,6 +1585,62 @@ mod tests {
         assert!(config.save(root.path()).is_err());
         assert!(config.features.tasks);
         assert_eq!(config.baseline, baseline);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn config_save_counts_as_saved_once_the_new_file_is_in_place() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let mut config = load_fixture(root).unwrap();
+        config.features.tasks = !config.features.tasks;
+        config.save(root).unwrap();
+        let saved = config.features.tasks;
+
+        config.features.tasks = !saved;
+        let baseline = config.baseline.clone();
+        let before = std::fs::read(root.join("config.json")).unwrap();
+        if let Some(result) = store_io::with_read_only_folder(root, || config.save(root)) {
+            assert!(!store_io::is_written_not_durable(&result.unwrap_err()));
+            assert_eq!(config.features.tasks, !saved);
+            assert_eq!(config.baseline, baseline);
+            assert_eq!(std::fs::read(root.join("config.json")).unwrap(), before);
+        }
+
+        store_io::with_failed_final_flush(|| config.save(root)).unwrap();
+        let disk = Config::load_existing(root).unwrap();
+        assert_eq!(disk.features.tasks, !saved);
+        assert_eq!(config.baseline, disk.baseline);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn config_migration_counts_as_saved_once_the_new_file_is_in_place() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        store_io::write(&root.join("config.json"), &Config::default()).unwrap();
+        let config = store_io::with_failed_final_flush(|| load_fixture(root)).unwrap();
+        let disk = Config::load_existing(root).unwrap();
+        assert_eq!(config.baseline, disk.baseline);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn notes_save_counts_as_saved_once_the_new_file_is_in_place() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let baseline = load_fixture(root).unwrap().notes.unwrap();
+        let mut edited = baseline.clone();
+        edited.model = "synthetic-model".into();
+        let save = || Config::save_notes(root, &baseline, &edited);
+        let model = || Config::load_existing(root).unwrap().notes.unwrap().model;
+
+        if let Some(result) = store_io::with_read_only_folder(root, save) {
+            assert!(!store_io::is_written_not_durable(&result.unwrap_err()));
+            assert_eq!(model(), baseline.model);
+        }
+        store_io::with_failed_final_flush(save).unwrap();
+        assert_eq!(model(), "synthetic-model");
     }
 
     #[test]

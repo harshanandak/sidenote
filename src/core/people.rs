@@ -1,5 +1,5 @@
 //! Display-time roster from meeting names, owner identity and explicit team evidence.
-use super::{Config, Meeting, TaskItem, Teams, UiPrefs};
+use super::{Config, Meeting, TaskItem, Teams, UiPrefs, speakers::is_number_label};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -321,7 +321,11 @@ impl Affiliations {
         names
     }
 
+    /// The person `name` stands for. A number label stands for nobody, even as an alias.
     pub fn owner_name(&self, name: &str, teams: &Teams) -> String {
+        if is_number_label(name) {
+            return name.to_owned();
+        }
         teams.owner_name_with_fallback(name, |owner| self.kb_owner(owner))
     }
 
@@ -736,6 +740,7 @@ fn named(name: &str) -> bool {
     !k.is_empty()
         && !matches!(k.as_str(), "you" | "me" | "them" | "unknown")
         && !k.starts_with("speaker ")
+        && !is_number_label(&k)
         && !k.starts_with("them-")
 }
 fn names(m: &Meeting, teams: &Teams, affiliations: &Affiliations) -> BTreeSet<String> {
@@ -925,6 +930,52 @@ mod tests {
             .unwrap(),
         );
         result
+    }
+
+    #[test]
+    fn number_labels_are_never_people_or_task_owners() {
+        let base = meetings().remove(0);
+        let labels = ["Speaker 1", "Speaker_1", "speaker 12"];
+        let mut people = labels.to_vec();
+        people.extend(["Mira Fennick", "Sam Speaker"]);
+        let meeting = meeting_with_people(&base, "numbered-1", &people);
+        let mut overrides = super::super::Overrides::default();
+        for owner in labels.iter().chain(&["Mira Fennick"]) {
+            let task = serde_json::json!({"id": owner, "task": "Send it", "owner": owner});
+            overrides.manual.push(serde_json::from_value(task).unwrap());
+        }
+        let tasks = super::super::build_tasks(
+            &[],
+            &Default::default(),
+            &Default::default(),
+            &overrides,
+            &Default::default(),
+        );
+        let teams = Teams {
+            teams: vec![Team {
+                id: "core".into(),
+                name: "Core".into(),
+                members: vec!["Mira Fennick".into()],
+                aliases: BTreeMap::from([("Speaker 1".into(), "Mira Fennick".into())]),
+            }],
+        };
+        let prefs = UiPrefs {
+            people_existing_meetings: Some(Default::default()),
+            people_since_ms: Some(0),
+            ..Default::default()
+        };
+        let evidence = affiliations();
+        let roster =
+            roster_with_domains(&[meeting], &teams, &tasks, &prefs, &evidence, &[], |_| {
+                Vec::new()
+            });
+        let shown: Vec<_> = roster.iter().map(|p| (p.name.as_str(), p.open)).collect();
+        assert_eq!(shown, [("Mira Fennick", 1), ("Sam Speaker", 0)]);
+        for label in labels {
+            assert!(!named(label), "{label}");
+            assert_eq!(evidence.owner_name(label, &teams), label);
+            assert!(!evidence.is_self(label, &teams), "{label}");
+        }
     }
 
     #[test]

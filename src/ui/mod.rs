@@ -1189,6 +1189,9 @@ impl State {
     /// What the Ask thread is stored under: the open meeting, or `core::ALL_KEY` on the home
     /// page, where Ask covers every meeting.
     pub fn ask_key(&self) -> String {
+        if let Some(key) = self.active_scoped_key() {
+            return key;
+        }
         if self.ask_current_live() {
             return self.ask_settings.live_chat.clone();
         }
@@ -1210,6 +1213,13 @@ impl State {
     }
 
     fn load_saved(&mut self) {
+        if let Some(scope) = self.active_scoped_ask().cloned() {
+            let (key, saved) = self.load_scoped_ask_saved(&scope);
+            self.saved = saved;
+            self.ask_settings.loaded_scope = key;
+            self.show_latest_question();
+            return;
+        }
         let scope = self.ask_key();
         self.saved = match self.store.load(&scope) {
             Ok(saved) if self.selected.as_ref() == Some(&scope) => {
@@ -2133,6 +2143,10 @@ impl State {
 
     /// Cancel a running Ask. Its worker can save any streamed text when it reports the stop.
     pub fn stop_ask(&mut self) {
+        if let Some(scope) = self.active_scoped_ask().cloned() {
+            self.stop_scoped_ask(&scope);
+            return;
+        }
         if let Some(run) = self.asks.get(&self.ask_key()) {
             response_time::superseded(run.response_time);
             run.cancel.stop();
@@ -2322,6 +2336,10 @@ impl State {
     }
 
     fn send_question(&mut self, text: &str, retained_id: Option<&str>) {
+        if let Some(scope) = self.active_scoped_ask().cloned() {
+            self.send_scoped_ask(scope, text, retained_id);
+            return;
+        }
         let submitted = Instant::now();
         let text = text.trim();
         let id = self.ask_key();
@@ -2564,6 +2582,10 @@ impl State {
     }
 
     pub fn clear_thread(&mut self) {
+        if let Some(scope) = self.active_scoped_ask().cloned() {
+            self.clear_scoped_ask_thread(&scope);
+            return;
+        }
         let id = self.ask_key();
         self.ask_settings.connection.labels.remove(&id);
         self.ask_settings.connection.metrics.remove(&id);

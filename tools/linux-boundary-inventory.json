@@ -35,6 +35,10 @@
 
   "crates/sidenote-recorder/src/watcher.rs": "cd6c0cf6883658b0c355600b5ba161faffa893a5acb8b7676287772ded2d51e7",
 
+  "crates/sidenote-speakers/src/call_tests.rs": "a93a562f17b1c1d16b99c35a04d97a2db13d763f62f66cd9c805dd46a1cb8e74",
+
+  "crates/sidenote-speakers/src/wav.rs": "87c00b0356399bfdae821cd1fc3a1bef85ead79cfa0dea7ebfa61cc7051d15e2",
+
   "crates/sidenote-sync/examples/linux_notes_root.rs": "f50e25e4160f6a61f728d69313148dc66d55d4a9339e9b3fb4979e5e28a08e89",
 
   "crates/sidenote-sync/examples/linux_platform_proof.rs": "4cc2244a6e9f9a65938f01f4c9ba4bec0392a9332d4d714f57f680079515422d",
@@ -69,7 +73,7 @@
 
   "src/core/agent_instructions.rs": "0597eb6e93a4bdf1094ea399e328ff0a597d76948ac391330b1cc3c88298dc38",
 
-  "src/core/agent_tools.rs": "bea036ad3dd44469dc6d0a30747337766fa2fecdb0370583696d5132396ddf7c",
+  "src/core/agent_tools.rs": "5703f3e01147e50cdd038f2af0042db9061d4487134122a45a941910ad2bf574",
 
   "src/core/annotations/generation.rs": "a867ef5c9f6882e625abb9f08a7f54a8acd02afecd9dd90e0bd27ae5e1e9216f",
 
@@ -123,7 +127,7 @@
 
   "src/core/companies_tests.rs": "d994933e09fe9ed7f1960f3baca857473476f5b38dbd97fe026e2d7a4fd6ff2c",
 
-  "src/core/config.rs": "76d07ac7bcc9def4bd026d9e63318e2c226a3c6ece30f2c9cd16b2e587db8402",
+  "src/core/config.rs": "0aa7a37e022f5cebd1ba8acb063a468faac93b17e7ea068a6af0cd569c92af7c",
 
   "src/core/daily_check.rs": "13e5189caef1b9b9a0f3e9f3e52219baacf9a3317026dbfedd2048ff3813a42f",
 
@@ -203,7 +207,7 @@
 
   "src/core/meeting_parts_left_out_tests.rs": "b2956c9c6c36de44cf1c67c30e6b10c2d13c2d4a1b295f8991581bec600318bd",
 
-  "src/core/meeting_parts_tests.rs": "5e1d2ddc33a415271c5abaaf2d4f12176422b3a21b1019acc5c6d852d0920632",
+  "src/core/meeting_parts_tests.rs": "6289e4532bffdeee171e74059fb094c3abec3595f946279357dc108345ff704e",
 
   "src/core/meeting_router/batches.rs": "a2a6fcc5e17ae3c4feeceb525ae8a38f1bf6291058d9ba7a6cfa990fb3bcf576",
 
@@ -285,7 +289,7 @@
 
   "src/core/memory_migration.rs": "b916a59b0a5a39b7d92ee6264c49f1e764bf0d069dfd91b5efca60b5de4957a3",
 
-  "src/core/model_catalog.rs": "8d816babeb07734ca5a2b3ac1c66d8e6afe05f81712ea1badb12f2e0e04bb9d9",
+  "src/core/model_catalog.rs": "c2b4c014b885803d7fad342a0b7c20eb4a146e9c04d4a75fe30d63c5539991bc",
 
   "src/core/note_pictures.rs": "35ef97ab4932de16a6990dafd2da469f243e0d092cf9e809cdc2f1e58ca4d28c",
 
@@ -517,7 +521,7 @@
 
   "src/platform/desktop_lock.rs": "5a31d2bef20498745dc008cb9df92b50c14f10583c32101f4d2d068967d05e6a",
 
-  "src/platform/unix.rs": "a728104e90b549bee8053ac006986bc39e233477a0a1d8b7194af82c38211fd3",
+  "src/platform/unix.rs": "1cf2e8614389ad0f5013300b8bea3f3930112a09ffb4866f76b94c0870ce9e90",
 
   "src/platform/user_runner.rs": "4b8c58b928f7731f10f4540f22f8356ccf3b220703978276b6bb5a9bc1b850b4",
 
@@ -568,6 +572,8 @@
   "src/ui/annotations/note_links.rs": "fbd7ab6dbe69cf2934bcc4f128af06b148fd4f710bbc437e927d3ba2a8d76d89",
 
   "src/ui/annotations/notebooks.rs": "8046080829c56289bf770a2d4b94d203cb8bc5f96f9a3610a3ccbf5df2a6b8dd",
+
+  "src/ui/annotations/video.rs": "6b11c25e7d8f7c01fac99659c48a442be9375ec18fb4977c99cc3d0aa8f177f0",
 
   "src/ui/annotations/workflow.rs": "40e85972b88452c5ef265b22bcc6f370486695ca0d4453e63c18b23d96faac20",
 

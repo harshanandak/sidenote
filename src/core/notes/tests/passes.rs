@@ -285,6 +285,86 @@ fn joined_notes_resolve_speakers_without_part_spans() {
 }
 
 #[test]
+fn a_pinned_reading_drops_numbers_only_when_parts_can_share_them() {
+    use crate::core::{
+        meeting_parts::{self, Part, Phase},
+        meetings, restore_test_scoped_paths, set_test_scoped_paths,
+    };
+    let second = "1793947600000-456";
+    let cases: [(&[&str], &[&str]); 2] = [
+        (
+            &[ID, second],
+            &["Them", "Mira Fennick", "Them", "Rowan Clarke"],
+        ),
+        (&[ID], &["Speaker 1", "Mira Fennick"]),
+    ];
+    for (parts, expected) in cases {
+        let temp = Temp::new();
+        let root = &temp.0;
+        let hex = root.join("meetings");
+        for (part, name) in [(ID, "Mira Fennick"), (second, "Rowan Clarke")] {
+            let manifest = serde_json::json!({"status":"complete","speakers":[
+                {"id":"s1","name":"Speaker 1","from":"diarization"},
+                {"id":"s2","name":name,"from":"call_app"}]});
+            store_io::write(&hex.join(part).join("manifest.json"), &manifest).unwrap();
+        }
+        let text = |labels: &[&str]| -> String {
+            let line = |(i, label): (usize, &&str)| {
+                let label = label.replace(' ', "_");
+                format!("[00:00:0{i}.000] {label} (English): Synthetic line {i}\n")
+            };
+            labels.iter().enumerate().map(line).collect()
+        };
+        let raw = text(&["s1", "s2", "s1", "s2"][..expected.len()]);
+        let part_bytes = text(&["s1", "s2"]).len();
+        let part_ends: Vec<_> = (1..=parts.len()).map(|n| n * part_bytes).collect();
+        let revisions: Vec<_> = parts.iter().map(|id| (id, "synthetic")).collect();
+        let reading = serde_json::json!({"text":raw,"reasons":[],"parts":revisions,
+            "part_ends":part_ends})
+        .to_string();
+        let pin = blake3::hash(reading.as_bytes()).to_hex().to_string();
+        let stored = root.join(format!("local/joined-transcripts/{ID}/{pin}.json"));
+        store_io::atomic_write(&stored, reading.as_bytes()).unwrap();
+        let job = serde_json::json!({"state":"queued","attempts":0,"model":"","instructions":"",
+            "updated_at":0,"message":"","transcript_revision":pin});
+        store_io::write(&queue::job_path(root, ID), &job).unwrap();
+        let part = |id: &&str| Part {
+            id: (*id).into(),
+            started_ms: 0,
+            duration_ms: 4000,
+        };
+        let session = Meeting {
+            id: ID.into(),
+            parts: parts.iter().map(part).collect(),
+            phase: Phase::Ended,
+            requested_parts: parts.len(),
+            ..Default::default()
+        };
+        let record = root.join(format!("local/meeting-parts/{ID}.json"));
+        store_io::write(&record, &session).unwrap();
+        let folder = meeting_parts::inputs(root).join(ID);
+        let complete = serde_json::json!({"status":"complete"});
+        store_io::write(&folder.join("manifest.json"), &complete).unwrap();
+        store_io::write(&folder.join("english-summary.json"), &serde_json::json!({})).unwrap();
+        store_io::atomic_write(&folder.join("english-transcript.md"), raw.as_bytes()).unwrap();
+
+        let (revision, _, recorded) = session.pinned_speakers(root, &hex, &raw).unwrap();
+        assert_eq!(revision, pin);
+        assert_eq!(recorded, text(expected));
+        let prompt = super::super::resolve_for_prompt(root, &hex, ID, &folder, None, raw.clone());
+        assert_eq!(prompt, text(expected));
+
+        let scoped = (Some(root.clone()), Some(hex.clone()), None);
+        let previous = set_test_scoped_paths(scoped);
+        let (views, _) = meetings::scan_catalog(root, &hex, &root.join("peers"));
+        restore_test_scoped_paths(previous);
+        let view = views.iter().find(|m| m.id == ID).unwrap();
+        let who: Vec<_> = view.lines.iter().map(|line| line.who.as_str()).collect();
+        assert_eq!(who, expected);
+    }
+}
+
+#[test]
 fn joined_meeting_is_routed_when_one_part_has_hindi_or_telugu_text() {
     let (root, first, _) = setup();
     release(&root.0, &first, "te", false);

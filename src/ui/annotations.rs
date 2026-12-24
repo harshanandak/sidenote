@@ -7,6 +7,7 @@ pub(super) use move_note::{
     meeting_menu_row as move_note_meeting_row, on_key as move_note_key,
     overlay as move_note_overlay,
 };
+mod video;
 mod workflow;
 use super::{
     Event, State,
@@ -361,6 +362,7 @@ pub struct Annotations {
     clean_scan_roots: Option<Vec<PathBuf>>,
     hex_folders_known: bool,
     pub(super) move_note: move_note::Ui,
+    videos: video::Ui,
 }
 impl Annotations {
     pub(super) fn with_view(mut self, view: usize) -> Self {
@@ -454,6 +456,7 @@ pub enum Msg {
         result: Result<sidenote::core::note_pictures::NotePictures, String>,
     },
     MoveNote(Option<u64>, move_note::Reply),
+    Video(video::Reply),
 }
 
 fn images(capture: &Capture, wake: rune::Waker, wait: bool) -> Vec<Result<Image, String>> {
@@ -1390,6 +1393,7 @@ impl State {
             }
             Msg::Images { .. } => {}
             Msg::NoteLinks(reply) => self.apply_note_link_reply(reply),
+            Msg::Video(reply) => self.apply_video_reply(reply),
             Msg::MoveNote(picker, reply) => self.apply_move_note_reply(picker, reply),
             Msg::NotePictures { seq, result } => {
                 if seq < self.annotations.note_pictures_applied {
@@ -2125,7 +2129,7 @@ pub(in crate::ui) fn steps_view(
             .child(hex::settings::panel(p).child(transcript_view(c, p).padding(18.0)))
     } else {
         let steps = c.data.keyframes.len();
-        let mut body = col().w_full().gap(STEP_GAP);
+        let mut body = col().w_full().gap(STEP_GAP).children(video::rows(s, p));
         if show_typed_notes && let Some(note) = typed_note_section(c, p) {
             body = body.child(note);
         }
@@ -3730,7 +3734,7 @@ mod tests {
         s
     }
 
-    fn click_press(rt: &mut rune::Runtime<State>, key: &str) {
+    pub(super) fn click_press(rt: &mut rune::Runtime<State>, key: &str) {
         let (x, y) = rt.find(key).unwrap();
         rt.pointer_move(x, y);
         rt.pointer_down(x, y);
@@ -4897,7 +4901,7 @@ mod tests {
         assert!(load_note(&state_root, &fresh).unwrap().is_none());
     }
 
-    fn meeting_with_captures(root: &std::path::Path, count: usize) -> State {
+    pub(super) fn meeting_with_captures(root: &std::path::Path, count: usize) -> State {
         let mut s = step_action_state(root, true);
         let id = "1700000001234-501".to_owned();
         let folder = root.join(&id);

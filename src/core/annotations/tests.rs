@@ -562,6 +562,97 @@ fn hexannotation_package_reads_marks_frames_and_millisecond_times() {
 }
 
 #[test]
+fn hexannotation_video_accepts_only_a_plain_mp4_name_and_never_hides_the_capture() {
+    let temp = Temp::new();
+    let read = |name: &str, field: &str| {
+        let folder = temp.hex_bundle(
+            name,
+            &format!(r#"{{"formatVersion":1,"annotation":{{"id":"{name}"{field}}}}}"#),
+        );
+        read_capture(&folder).unwrap()
+    };
+    for (i, name) in ["recording.mp4", "video.mp4", "Clip 2.MP4"]
+        .iter()
+        .enumerate()
+    {
+        let c = read(&format!("good-{i}"), &format!(r#","video":"{name}""#));
+        assert_eq!(c.video_path(), Some(c.folder.join(name)));
+        assert_eq!(
+            check_video(&c.video_path().unwrap()).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+    }
+    assert_eq!(read("absent", "").video_path(), None);
+    for (i, value) in [
+        r#"null"#,
+        r#"7"#,
+        r#"{"file":"recording.mp4"}"#,
+        r#"" ""#,
+        r#""..""#,
+        r#"".mp4""#,
+        r#""../recording.mp4""#,
+        r#""..\\recording.mp4""#,
+        r#""./recording.mp4""#,
+        r#""frames/recording.mp4""#,
+        r#""frames\\recording.mp4""#,
+        r#""recording.mp4/""#,
+        r#""/recording.mp4""#,
+        r#""C:/recording.mp4""#,
+        r#""C:recording.mp4""#,
+        r#""\\\\host\\share\\recording.mp4""#,
+        r#""recording.mp4:other.mp4""#,
+        r#""recording\u0000.mp4""#,
+        r#""recording.exe""#,
+        r#""recording""#,
+    ]
+    .iter()
+    .enumerate()
+    {
+        let c = read(&format!("bad-{i}"), &format!(r#","video":{value}"#));
+        assert_eq!(c.video_path(), None, "{value}");
+    }
+}
+
+#[test]
+fn hexannotation_video_check_reads_metadata_only_and_refuses_a_folder() {
+    let temp = Temp::new();
+    let folder = temp.hex_bundle(
+        "checked",
+        r#"{"formatVersion":1,"annotation":{"video":"recording.mp4"}}"#,
+    );
+    let capture = read_capture(&folder).unwrap();
+    let written = serde_json::to_string(&capture.data).unwrap();
+    assert!(!written.contains("recording.mp4"));
+    let video = capture.video_path().unwrap();
+    fs::write(&video, "must not read").unwrap();
+    {
+        let _locked = deny_media_read(&video);
+        check_video(&video).unwrap();
+    }
+    fs::remove_file(&video).unwrap();
+    fs::create_dir(&video).unwrap();
+    assert_eq!(
+        check_video(&video).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_video_link_that_leaves_the_folder_is_refused() {
+    let temp = Temp::new();
+    let folder = temp.hex_bundle("linked", r#"{"formatVersion":1,"annotation":{}}"#);
+    let outside = temp.0.join("outside.mp4");
+    fs::write(&outside, "synthetic").unwrap();
+    let video = folder.join("recording.mp4");
+    std::os::unix::fs::symlink(&outside, &video).unwrap();
+    assert_eq!(
+        check_video(&video).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+}
+
+#[test]
 fn hexannotation_without_manifest_is_skipped() {
     let temp = Temp::new();
     fs::create_dir(temp.0.join("partial.hexannotation")).unwrap();
