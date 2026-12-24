@@ -242,7 +242,7 @@ fn pending_jump_marker(s: &State) -> Option<El> {
 }
 
 fn copy_ready_mount(s: &State) -> Option<El> {
-    let (nonce, _) = s.annotations.copy_ready?;
+    let nonce = s.annotations.copy_ready.as_ref()?.0;
     Some(
         el().absolute(0.0, 0.0)
             .key(format!("annotation-copy-ready-{nonce}"))
@@ -5013,12 +5013,11 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut s = meeting_with_captures(root.path(), 1);
         s.meeting_tab = super::super::meeting::Tab::Steps;
-        s.annotations.filmstrip = true;
-        s.annotations.filmstrip_step = 0;
+        s.annotations.selected = Some(s.annotations.captures[0].folder.clone());
         let mut rt = rune::Runtime::with_text(
             s,
             super::super::view,
-            (1280.0, 900.0),
+            (1280.0, 2400.0),
             rune::Env::default(),
             rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
@@ -5026,7 +5025,10 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
 
-        assert!(press(&mut rt, Key::Right));
+        rt.key(rune::KeyEvent {
+            key: Key::Right,
+            mods: rune::Mods::default(),
+        });
         rt.settle_all();
         rt.frame(0.0);
         assert_eq!(rt.state.annotations.filmstrip_step, 1);
@@ -5041,7 +5043,11 @@ mod tests {
         assert_eq!(rt.state.annotations.filmstrip_step, 1);
         assert!(rt.presented("annotation-filmstrip-view").is_some());
 
-        assert!(press(&mut rt, Key::Left));
+        rt.key(rune::KeyEvent {
+            key: Key::Left,
+            mods: rune::Mods::default(),
+        });
+        rt.frame(0.0);
         assert_eq!(rt.state.annotations.filmstrip_step, 0);
     }
 
@@ -5054,7 +5060,7 @@ mod tests {
             let mut rt = rune::Runtime::with_text(
                 s,
                 super::super::view,
-                (1280.0, 900.0),
+                (1280.0, 2400.0),
                 rune::Env::default(),
                 rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
             );
@@ -5099,7 +5105,7 @@ mod tests {
         let mut rt = rune::Runtime::with_text(
             s,
             super::super::view,
-            (1280.0, 900.0),
+            (1280.0, 2400.0),
             rune::Env::default(),
             rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
@@ -5109,7 +5115,7 @@ mod tests {
         assert!(
             rt.elements().iter().any(|el| {
                 !el.exiting
-                    && el.role.as_deref() == Some("status")
+                    && el.role == "status"
                     && el.text.as_deref() == Some("Memory proposal queued.")
             }),
             "embedded Steps view must show step action status"

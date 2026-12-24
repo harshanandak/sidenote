@@ -116,41 +116,39 @@ impl State {
         });
     }
 
+    /// An open job, review or note works from the current captures; the next refresh retries.
     pub(in crate::ui) fn sync_note_pictures_from_refresh(&mut self, read_failed: bool) {
+        let a = &self.annotations;
         if !self.config.features.annotations
-            || self.annotations.open
-            || self.annotations.loading
+            || a.open
+            || a.loading
+            || a.busy
+            || a.review.is_some()
+            || a.note_open
+            || !a.editing.is_empty()
             || rune::tooling::headless_run().is_some()
         {
             return;
         }
-        let source_captures = self.note_catalog_sources.captures();
-        let signature: Vec<(std::path::PathBuf, String, i64)> = source_captures
+        let source = self.note_catalog_sources.captures();
+        let signature: Vec<_> = source
             .iter()
             .map(|c| (c.folder.clone(), c.data.id.clone(), c.data.created_at_ms))
             .collect();
-        let need_load = !self.annotations.note_links.links_loaded;
-        let captures_changed =
-            self.annotations.note_links.last_checked.as_deref() != Some(signature.as_slice());
-        if !need_load && !captures_changed {
+        let need_load = !a.note_links.links_loaded;
+        let changed = a.note_links.last_checked.as_ref() != Some(&signature);
+        if !need_load && !changed {
             return;
         }
-        let disturb_active = self.annotations.busy
-            || self.annotations.review.is_some()
-            || self.annotations.note_open
-            || !self.annotations.editing.is_empty();
-        if !disturb_active {
-            let incoming = source_captures.to_vec();
-            self.merge_captures(incoming, &[], read_failed);
-        }
-        let try_arrive = !read_failed
-            && !self.annotations.captures.is_empty()
+        let captures = source.to_vec();
+        self.merge_captures(captures.clone(), &[], false);
+        let do_arrive = changed
+            && !read_failed
+            && !captures.is_empty()
             && !self.annotations.note_links.wait_blocked;
-        let do_arrive = try_arrive && (captures_changed || need_load);
         if !read_failed {
             self.annotations.note_links.last_checked = Some(signature);
         }
-        self.annotations.note_links.links_loaded = true;
         if !need_load && !do_arrive {
             return;
         }
@@ -158,11 +156,6 @@ impl State {
         let root = self.store.root.clone();
         let sender = self.events_tx.clone();
         let wake = self.waker.clone();
-        let captures = if do_arrive {
-            self.annotations.captures.clone()
-        } else {
-            Vec::new()
-        };
         std::thread::spawn(move || {
             let store = NotePicturesStore::new(root);
             let mut reply = None;
@@ -220,6 +213,7 @@ impl State {
             }
             Reply::Ambiguous => {
                 self.annotations.status = AMBIGUOUS_STATUS.into();
+                self.clear_note_link_notice(AMBIGUOUS_STATUS);
                 self.note_link_notice(AMBIGUOUS_STATUS);
             }
             Reply::Error => {
@@ -644,6 +638,53 @@ mod tests {
         s.notice = None;
         s.apply_event(Event::Refreshed(refresh_result(&s, caps, false)));
         assert_eq!(s.annotations.note_pictures_seq, seq_after);
+        assert!(s.notice.is_none());
+
+        store.begin("meeting:1700000001234-503", 20_000).unwrap();
+        let later = vec![capture("two-c", 20_100), capture("two-d", 20_200)];
+        s.apply_event(Event::Refreshed(refresh_result(&s, later, false)));
+        wait_for_note_pictures(&mut s);
+        assert_eq!(s.notice.as_deref(), Some(AMBIGUOUS_STATUS));
+    }
+
+    #[test]
+    fn refresh_waits_for_an_open_note_then_links_the_same_capture() {
+        let (dir, mut s) = ready_state();
+        let store = NotePicturesStore::new(dir.path().to_path_buf());
+        store.begin("meeting:100-1", 10_000).unwrap();
+        let caps = vec![capture("cap-later", 10_100)];
+
+        let seq = s.annotations.note_pictures_seq;
+        s.annotations.note_open = true;
+        s.apply_event(Event::Refreshed(refresh_result(&s, caps.clone(), false)));
+        assert_eq!(s.annotations.note_pictures_seq, seq);
+        assert!(s.annotations.captures.is_empty());
+
+        s.annotations.note_open = false;
+        s.apply_event(Event::Refreshed(refresh_result(&s, caps, false)));
+        wait_for_note_pictures(&mut s);
+        assert_eq!(
+            store.note_of("cap-later").unwrap().as_deref(),
+            Some("meeting:100-1")
+        );
+        assert_eq!(s.annotations.captures.len(), 1);
+    }
+
+    #[test]
+    fn a_failed_link_read_is_tried_again_on_the_next_refresh() {
+        let (_dir, mut s) = ready_state();
+        let caps = vec![capture("cap-a", 10_500)];
+        let seq = s.next_note_pictures_seq();
+        s.apply_annotations(Msg::NotePictures {
+            seq,
+            result: Err(NOTE_PICTURES_READ_ERROR.to_owned()),
+        });
+        assert_eq!(s.notice.as_deref(), Some(NOTE_PICTURES_READ_ERROR));
+
+        s.apply_event(Event::Refreshed(refresh_result(&s, caps, false)));
+        wait_for_note_pictures(&mut s);
+        assert!(s.annotations.note_links.links_loaded);
+        assert!(s.note_pictures_status().is_none());
         assert!(s.notice.is_none());
     }
 
