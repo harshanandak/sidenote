@@ -1,7 +1,12 @@
 //! Capture review, explicit approval and locally saved annotation notes.
 mod filmstrip;
+pub(super) mod move_note;
 mod note_links;
 pub(super) mod notebooks;
+pub(super) use move_note::{
+    meeting_menu_row as move_note_meeting_row, on_key as move_note_key,
+    overlay as move_note_overlay,
+};
 mod workflow;
 use super::{
     Event, State,
@@ -41,6 +46,7 @@ use std::{
     rc::Rc,
     sync::Arc,
 };
+pub(super) use workflow::MarkScreen;
 pub(super) use workflow::agents_section;
 pub(super) use workflow::new_button;
 use workflow::*;
@@ -347,12 +353,14 @@ pub struct Annotations {
     jump_nonce: u64,
     pending_jump: Option<(u64, String)>,
     note_links: note_links::Ui,
+    capture: CaptureWatch,
     pub(super) note_pictures: sidenote::core::note_pictures::NotePictures,
     note_pictures_error: Option<String>,
     note_pictures_seq: u64,
     note_pictures_applied: u64,
     clean_scan_roots: Option<Vec<PathBuf>>,
     hex_folders_known: bool,
+    pub(super) move_note: move_note::Ui,
 }
 impl Annotations {
     pub(super) fn with_view(mut self, view: usize) -> Self {
@@ -417,6 +425,7 @@ pub enum Msg {
         fingerprint: Option<String>,
     },
     Recording(Result<(), String>),
+    CaptureStatus(CaptureReply),
     Progress {
         id: u64,
         progress: Progress,
@@ -444,6 +453,7 @@ pub enum Msg {
         seq: u64,
         result: Result<sidenote::core::note_pictures::NotePictures, String>,
     },
+    MoveNote(Option<u64>, move_note::Reply),
 }
 
 fn images(capture: &Capture, wake: rune::Waker, wait: bool) -> Vec<Result<Image, String>> {
@@ -1380,6 +1390,7 @@ impl State {
             }
             Msg::Images { .. } => {}
             Msg::NoteLinks(reply) => self.apply_note_link_reply(reply),
+            Msg::MoveNote(picker, reply) => self.apply_move_note_reply(picker, reply),
             Msg::NotePictures { seq, result } => {
                 if seq < self.annotations.note_pictures_applied {
                     self.set_note_links_loaded(false);
@@ -1407,8 +1418,10 @@ impl State {
                     }
                 }
             }
+            Msg::CaptureStatus(reply) => self.apply_capture_reply(reply, std::time::Instant::now()),
             Msg::Recording(result) => {
                 self.annotations.record_busy = false;
+                self.annotations.capture.started(result.is_ok());
                 self.annotations.status = match result {
                     Ok(()) => "Recording in Hex. Stop it in Hex, then refresh Annotations.".into(),
                     Err(e) => e,
@@ -1499,6 +1512,9 @@ impl State {
 }
 
 pub fn on_key(s: &mut State, e: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
+    if move_note::on_key(s, e, tx) {
+        return true;
+    }
     if e.key == Key::Escape {
         if s.annotations.notebooks.picker.take().is_some() {
             return true;
@@ -1794,6 +1810,7 @@ fn capture_menu(s: &State, c: &Capture, p: Palette, layer: &mut Vec<El>) -> El {
     let write_key = media::capture_key(c);
     let note_key = write_key.clone();
     let picker_key = write_key.clone();
+    let move_capture = c.clone();
     let transcript_key = write_key.clone();
     let trigger = super::widgets::icon_button(
         &super::icons::MORE,
@@ -1830,6 +1847,12 @@ fn capture_menu(s: &State, c: &Capture, p: Palette, layer: &mut Vec<El>) -> El {
             remember_capture_opener(s, &picker_key, "annotation-actions-button");
             s.annotations.menu_open = false;
             s.choose_notebook_for_capture();
+        }),
+    )
+    .item(
+        MenuItem::new("Move to another note").on_select(move |s: &mut State| {
+            s.annotations.menu_open = false;
+            s.open_move_note_picker(&move_capture, "annotation-actions-button");
         }),
     )
     .item(MenuItem::new("Files").on_select(move |s: &mut State| {
