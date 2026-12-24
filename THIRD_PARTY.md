@@ -44,7 +44,7 @@ SOFTWARE.
 ## Locked Cargo inventory
 
 Checked against `Cargo.lock` and the cached package manifests, including optional,
-build, development and other-platform packages. This lists all 528 dependency
+build, development and other-platform packages. This lists all 565 dependency
 package versions, excluding workspace packages, not just the Windows runtime subset. No incompatible licence
 was identified in their declared expressions. For OR expressions, use MIT,
 Apache-2.0 or another compatible permissive option; in particular r-efi does not
@@ -77,6 +77,7 @@ below are an inference from those terms and the package declarations.
 | android_system_properties | 0.1.6 | MIT OR Apache-2.0 | Compatible permissive option |
 | anstyle | 1.0.15 | MIT OR Apache-2.0 | Compatible permissive option |
 | anyhow | 1.0.104 | MIT OR Apache-2.0 | Compatible permissive option |
+| anymap3 | 1.1.0 | BlueOak-1.0.0 OR MIT OR Apache-2.0 | Compatible permissive option |
 | arbitrary | 1.5.0 | MIT OR Apache-2.0 | Compatible permissive option |
 | arrayvec | 0.7.8 | MIT OR Apache-2.0 | Compatible permissive option |
 | as-raw-xcb-connection | 1.0.1 | MIT OR Apache-2.0 | Compatible permissive option |
@@ -95,7 +96,9 @@ below are an inference from those terms and the package declarations.
 | base64 | 0.22.1 | MIT OR Apache-2.0 | Compatible permissive option |
 | base64 | 0.23.1 | MIT OR Apache-2.0 | Compatible permissive option |
 | base64ct | 1.8.3 | Apache-2.0 OR MIT | Compatible permissive option |
+| bit-set | 0.11.1 | Apache-2.0 OR MIT | Compatible permissive option |
 | bit-set | 0.8.0 | Apache-2.0 OR MIT | Compatible permissive option |
+| bit-vec | 0.10.2 | Apache-2.0 OR MIT | Compatible permissive option |
 | bit-vec | 0.8.0 | Apache-2.0 OR MIT | Compatible permissive option |
 | bitflags | 2.13.2 | MIT OR Apache-2.0 | Compatible permissive option |
 | blake2 | 0.11.0 | MIT OR Apache-2.0 | Compatible permissive option |
@@ -105,11 +108,13 @@ below are an inference from those terms and the package declarations.
 | block2 | 0.6.2 | MIT | Compatible permissive option |
 | borrow-or-share | 0.2.4 | MIT-0 | Compatible permissive option |
 | borsh | 1.8.1 | MIT OR Apache-2.0 | Compatible permissive option |
+| borsh-derive | 1.8.1 | Apache-2.0 | Compatible permissive option |
 | brotli-decompressor | 5.0.3 | BSD-3-Clause/MIT | Compatible permissive option |
 | bumpalo | 3.20.3 | MIT OR Apache-2.0 | Compatible permissive option |
 | bytecount | 0.6.9 | Apache-2.0/MIT | Compatible permissive option |
 | bytemuck | 1.25.2 | Zlib OR Apache-2.0 OR MIT | Compatible permissive option |
 | bytemuck_derive | 1.12.1 | Zlib OR Apache-2.0 OR MIT | Compatible permissive option |
+| byteorder | 1.5.1 | Unlicense OR MIT | Compatible permissive option |
 | byteorder-lite | 0.1.0 | Unlicense OR MIT | Compatible permissive option |
 | bytes | 1.12.1 | MIT | Compatible permissive option |
 | cc | 1.11.0 | MIT OR Apache-2.0 | Compatible permissive option |
@@ -141,6 +146,7 @@ below are an inference from those terms and the package declarations.
 | cpufeatures | 0.2.17 | MIT OR Apache-2.0 | Compatible permissive option |
 | cpufeatures | 0.3.1 | MIT OR Apache-2.0 | Compatible permissive option |
 | crc32fast | 1.5.4 | MIT OR Apache-2.0 | Compatible permissive option |
+| crunchy | 0.2.4 | MIT | Compatible permissive option |
 | crypto-bigint | 0.7.11 | Apache-2.0 OR MIT | Compatible permissive option |
 | crypto-common | 0.1.7 | MIT OR Apache-2.0 | Compatible permissive option |
 | crypto-common | 0.2.2 | MIT OR Apache-2.0 | Compatible permissive option |
@@ -151,6 +157,7 @@ below are an inference from those terms and the package declarations.
 | data-encoding | 2.11.1 | MIT | Compatible permissive option |
 | der | 0.8.3 | Apache-2.0 OR MIT | Compatible permissive option |
 | derivative | 2.2.0 | MIT/Apache-2.0 | Compatible permissive option |
+| derive-new | 0.7.0 | MIT | Compatible permissive option |
 | derive_arbitrary | 1.5.0 | MIT OR Apache-2.0 | Compatible permissive option |
 | digest | 0.10.7 | MIT OR Apache-2.0 | Compatible permissive option |
 | digest | 0.11.3 | MIT OR Apache-2.0 | Compatible permissive option |
@@ -158,7 +165,9 @@ below are an inference from those terms and the package declarations.
 | displaydoc | 0.2.7 | MIT OR Apache-2.0 | Compatible permissive option |
 | dlib | 0.5.3 | MIT | Compatible permissive option |
 | downcast-rs | 1.2.1 | MIT/Apache-2.0 | Compatible permissive option |
+| downcast-rs | 2.0.2 | MIT OR Apache-2.0 | Compatible permissive option |
 | dyn-clone | 1.0.20 | MIT OR Apache-2.0 | Compatible permissive option |
+| dyn-hash | 1.0.0 | MIT OR Apache-2.0 | Compatible permissive option |
 | ecdsa | 0.17.0 | Apache-2.0 OR MIT | Compatible permissive option |
 | ed25519 | 3.0.0 | Apache-2.0 OR MIT | Compatible permissive option |
 | ed25519-dalek | 3.0.0 | BSD-3-Clause | Compatible permissive option |
@@ -168,6 +177,7 @@ below are an inference from those terms and the package declarations.
 | embedded-io | 0.4.0 | MIT OR Apache-2.0 | Compatible permissive option |
 | embedded-io | 0.6.1 | MIT OR Apache-2.0 | Compatible permissive option |
 | equivalent | 1.0.3 | Apache-2.0 OR MIT | Compatible permissive option |
+| erased-serde | 0.4.12 | MIT OR Apache-2.0 | Compatible permissive option |
 | errno | 0.3.14 | MIT OR Apache-2.0 | Compatible permissive option |
 | fallible-iterator | 0.3.0 | MIT/Apache-2.0 | Compatible permissive option |
 | fallible-streaming-iterator | 0.1.9 | MIT/Apache-2.0 | Compatible permissive option |
@@ -176,6 +186,7 @@ below are an inference from those terms and the package declarations.
 | fdeflate | 0.3.7 | MIT OR Apache-2.0 | Compatible permissive option |
 | ff | 0.14.0 | MIT/Apache-2.0 | Compatible permissive option |
 | fiat-crypto | 0.3.0 | MIT OR Apache-2.0 OR BSD-1-Clause | Compatible permissive option |
+| filetime | 0.2.30 | MIT/Apache-2.0 | Compatible permissive option |
 | find-msvc-tools | 0.1.15 | MIT OR Apache-2.0 | Compatible permissive option |
 | flate2 | 1.1.10 | MIT OR Apache-2.0 | Compatible permissive option |
 | fluent-uri | 0.4.1 | MIT | Compatible permissive option |
@@ -201,6 +212,7 @@ below are an inference from those terms and the package declarations.
 | getrandom | 0.4.3 | MIT OR Apache-2.0 | Compatible permissive option |
 | glob | 0.3.4 | MIT OR Apache-2.0 | Compatible permissive option |
 | group | 0.14.0 | MIT/Apache-2.0 | Compatible permissive option |
+| half | 2.7.1 | MIT OR Apache-2.0 | Compatible permissive option |
 | harfrust | 0.12.0 | MIT | Compatible permissive option |
 | hashbrown | 0.16.1 | MIT OR Apache-2.0 | Compatible permissive option |
 | hashbrown | 0.17.1 | MIT OR Apache-2.0 | Compatible permissive option |
@@ -242,6 +254,7 @@ below are an inference from those terms and the package declarations.
 | inotify-sys | 0.1.8 | ISC | Compatible permissive option |
 | inout | 0.1.4 | MIT OR Apache-2.0 | Compatible permissive option |
 | inout | 0.2.6 | MIT OR Apache-2.0 | Compatible permissive option |
+| inventory | 0.3.27 | MIT OR Apache-2.0 | Compatible permissive option |
 | itertools | 0.15.0 | MIT OR Apache-2.0 | Compatible permissive option |
 | itoa | 1.0.18 | MIT OR Apache-2.0 | Compatible permissive option |
 | jiff | 1.1.1 | Unlicense OR MIT | Compatible permissive option |
@@ -261,25 +274,33 @@ below are an inference from those terms and the package declarations.
 | leb128 | 0.2.7 | MIT OR Apache-2.0 | Compatible permissive option |
 | libc | 0.2.191 | MIT OR Apache-2.0 | Compatible permissive option |
 | libloading | 0.8.9 | ISC | Compatible permissive option |
+| libm | 0.2.16 | MIT | Compatible permissive option |
 | libsqlite3-sys | 0.39.1 | MIT | Compatible permissive option |
 | linux-raw-sys | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Compatible permissive option |
 | litemap | 0.8.3 | Unicode-3.0 | Compatible permissive option |
 | lock_api | 0.4.14 | MIT OR Apache-2.0 | Compatible permissive option |
 | log | 0.4.35 | MIT OR Apache-2.0 | Compatible permissive option |
 | mach2 | 0.6.0 | BSD-2-Clause OR MIT OR Apache-2.0 | Compatible permissive option |
+| maplit | 1.0.2 | MIT/Apache-2.0 | Compatible permissive option |
 | matchit | 0.8.4 | MIT AND BSD-3-Clause | Compatible, retain both notices |
 | matrixmultiply | 0.3.11 | MIT/Apache-2.0 | Compatible permissive option |
 | memchr | 2.8.3 | Unlicense OR MIT | Compatible permissive option |
+| memmap2 | 0.9.12 | MIT OR Apache-2.0 | Compatible permissive option |
+| metrics | 0.24.6 | MIT | Compatible permissive option |
 | mime | 0.3.18 | MIT OR Apache-2.0 | Compatible permissive option |
+| minijinja | 3.1.0 | Apache-2.0 | Compatible permissive option |
 | miniz_oxide | 0.8.9 | MIT OR Zlib OR Apache-2.0 | Compatible permissive option |
 | miniz_oxide | 0.9.1 | MIT OR Zlib OR Apache-2.0 | Compatible permissive option |
 | mio | 1.2.4 | MIT | Compatible permissive option |
 | moxcms | 0.8.1 | BSD-3-Clause OR Apache-2.0 | Compatible permissive option |
 | native-tls | 0.2.18 | MIT OR Apache-2.0 | Compatible permissive option |
 | ndarray | 0.16.1 | MIT OR Apache-2.0 | Compatible permissive option |
+| ndarray | 0.17.2 | MIT OR Apache-2.0 | Compatible permissive option |
 | ndk | 0.9.0 | MIT OR Apache-2.0 | Compatible permissive option |
 | ndk-context | 0.1.1 | MIT OR Apache-2.0 | Compatible permissive option |
 | ndk-sys | 0.6.0+11769913 | MIT OR Apache-2.0 | Compatible permissive option |
+| nom | 8.0.0 | MIT | Compatible permissive option |
+| nom-language | 0.1.0 | MIT | Compatible permissive option |
 | normpath | 1.5.2 | MIT OR Apache-2.0 | Compatible permissive option |
 | notify | 9.0.0 | CC0-1.0 | Compatible permissive option |
 | notify-types | 2.3.1 | MIT OR Apache-2.0 | Compatible permissive option |
@@ -344,6 +365,8 @@ below are an inference from those terms and the package declarations.
 | proc-macro2 | 1.0.107 | MIT OR Apache-2.0 | Compatible permissive option |
 | procwatch | 0.1.0 | MIT | Compatible permissive option |
 | proptest | 1.12.0 | MIT OR Apache-2.0 | Compatible permissive option |
+| prost | 0.14.6 | Apache-2.0 | Compatible permissive option |
+| prost-derive | 0.14.6 | Apache-2.0 | Compatible permissive option |
 | pulldown-cmark | 0.13.6 | MIT | Compatible permissive option |
 | pxfm | 0.1.30 | BSD-3-Clause OR Apache-2.0 | Compatible permissive option |
 | quick-xml | 0.41.0 | MIT | Compatible permissive option |
@@ -358,7 +381,9 @@ below are an inference from those terms and the package declarations.
 | rand_core | 0.6.4 | MIT OR Apache-2.0 | Compatible permissive option |
 | rand_core | 0.9.5 | MIT OR Apache-2.0 | Compatible permissive option |
 | rand_core | 0.10.1 | MIT OR Apache-2.0 | Compatible permissive option |
+| rand_distr | 0.6.0 | MIT OR Apache-2.0 | Compatible permissive option |
 | rand_xorshift | 0.5.0 | MIT OR Apache-2.0 | Compatible permissive option |
+| rapidhash | 4.5.1 | MIT OR Apache-2.0 | Compatible permissive option |
 | raw-window-handle | 0.6.2 | MIT OR Apache-2.0 OR Zlib | Compatible permissive option |
 | rawpointer | 0.2.1 | MIT/Apache-2.0 | Compatible permissive option |
 | read-fonts | 0.41.0 | MIT OR Apache-2.0 | Compatible permissive option |
@@ -452,6 +477,7 @@ below are an inference from those terms and the package declarations.
 | sse-stream | 0.2.6 | MIT OR Apache-2.0 | Compatible permissive option |
 | stable_deref_trait | 1.2.1 | MIT OR Apache-2.0 | Compatible permissive option |
 | strength_reduce | 0.2.4 | MIT OR Apache-2.0 | Compatible permissive option |
+| string-interner | 0.20.0 | MIT/Apache-2.0 | Compatible permissive option |
 | subtle | 2.6.1 | BSD-3-Clause | Compatible permissive option |
 | syn | 1.0.109 | MIT OR Apache-2.0 | Compatible permissive option |
 | syn | 2.0.119 | MIT OR Apache-2.0 | Compatible permissive option |
@@ -459,6 +485,7 @@ below are an inference from those terms and the package declarations.
 | sync_wrapper | 1.0.2 | Apache-2.0 | Compatible permissive option |
 | synstructure | 0.14.0 | MIT | Compatible permissive option |
 | taffy | 0.15.1 | MIT | Compatible permissive option |
+| tar | 0.4.47 | MIT OR Apache-2.0 | Compatible permissive option |
 | tear-pbt | 0.1.0 | MIT OR Apache-2.0 | Compatible permissive option |
 | tear-pbt-core | 0.1.0 | MIT OR Apache-2.0 | Compatible permissive option |
 | tear-pbt-macros | 0.1.0 | MIT OR Apache-2.0 | Compatible permissive option |
@@ -484,8 +511,17 @@ below are an inference from those terms and the package declarations.
 | tracing | 0.1.44 | MIT | Compatible permissive option |
 | tracing-attributes | 0.1.31 | MIT | Compatible permissive option |
 | tracing-core | 0.1.36 | MIT | Compatible permissive option |
+| tract-core | 0.23.11 | MIT OR Apache-2.0 | Compatible permissive option |
+| tract-data | 0.23.11 | MIT OR Apache-2.0 | Compatible permissive option |
+| tract-extra | 0.23.11 | MIT OR Apache-2.0 | Compatible permissive option |
+| tract-hir | 0.23.11 | MIT OR Apache-2.0 | Compatible permissive option |
+| tract-linalg | 0.23.11 | MIT OR Apache-2.0 | Compatible permissive option |
+| tract-nnef | 0.23.11 | MIT OR Apache-2.0 | Compatible permissive option |
+| tract-onnx | 0.23.11 | MIT OR Apache-2.0 | Compatible permissive option |
+| tract-onnx-opl | 0.23.11 | MIT OR Apache-2.0 | Compatible permissive option |
 | transpose | 0.2.3 | MIT OR Apache-2.0 | Compatible permissive option |
 | tungstenite | 0.28.0 | MIT OR Apache-2.0 | Compatible permissive option |
+| typeid | 1.0.3 | MIT OR Apache-2.0 | Compatible permissive option |
 | typenum | 1.20.1 | MIT OR Apache-2.0 | Compatible permissive option |
 | unarray | 0.1.4 | MIT OR Apache-2.0 | Compatible permissive option |
 | unicase | 2.10.0 | MIT OR Apache-2.0 | Compatible permissive option |
@@ -571,6 +607,7 @@ below are an inference from those terms and the package declarations.
 | writeable | 0.6.4 | Unicode-3.0 | Compatible permissive option |
 | x11rb | 0.13.2 | MIT OR Apache-2.0 | Compatible permissive option |
 | x11rb-protocol | 0.13.2 | MIT OR Apache-2.0 | Compatible permissive option |
+| xattr | 1.7.0 | MIT OR Apache-2.0 | Compatible permissive option |
 | xkbcommon-dl | 0.4.2 | MIT | Compatible permissive option |
 | xkeysym | 0.2.1 | MIT OR Apache-2.0 OR Zlib | Compatible permissive option |
 | xml | 0.8.20 | MIT | Compatible permissive option |

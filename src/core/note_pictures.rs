@@ -195,9 +195,19 @@ impl NotePicturesStore {
     }
 
     pub fn cancel(&self) -> io::Result<bool> {
+        self.cancel_if(|_| true)
+    }
+
+    /// Cancels the pending press only if it is still the one made at `pressed_at_ms`, so a
+    /// newer press from another window stays.
+    pub fn cancel_pressed_at(&self, pressed_at_ms: i64) -> io::Result<bool> {
+        self.cancel_if(|press| press.pressed_at_ms == pressed_at_ms)
+    }
+
+    fn cancel_if(&self, matches: impl FnOnce(&Waiting) -> bool) -> io::Result<bool> {
         let _lock = store_io::lock(&self.lock_path())?;
         let mut data = self.load_fresh()?;
-        if data.waiting.take().is_none() {
+        if data.waiting.take_if(|press| matches(press)).is_none() {
             return Ok(false);
         }
         self.save(&data)?;

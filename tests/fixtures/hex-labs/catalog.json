@@ -71,7 +71,7 @@
   },
   {
     "id": "unload-idle",
-    "name": "Unload model when idle",
+    "name": "Free memory when idle",
     "setting": "labs.unload_idle"
   },
   {
@@ -136,7 +136,7 @@
   },
   {
     "id": "sided-modifier-chords",
-    "name": "Sided modifier chords",
+    "name": "Left and right keys",
     "setting": "labs.sided_modifier_chords"
   },
   {
@@ -146,12 +146,12 @@
   },
   {
     "id": "double-tap-modifiers",
-    "name": "Double-tap on a lone modifier",
+    "name": "Double-tap Option, Command, or Globe",
     "setting": "labs.double_tap_modifiers"
   },
   {
     "id": "benchmark-details",
-    "name": "Benchmark details",
+    "name": "Model test details",
     "setting": "labs.benchmark_details"
   },
   {
@@ -211,7 +211,7 @@
   },
   {
     "id": "section-key",
-    "name": "Section key alone",
+    "name": "§ key alone",
     "setting": "labs.section_key_alone"
   },
   {
@@ -271,7 +271,7 @@
   },
   {
     "id": "gnome-meeting-capsules",
-    "name": "Floating meeting capsules on GNOME",
+    "name": "Call recording controls on GNOME",
     "setting": "labs.gnome_meeting_capsules"
   },
   {
@@ -296,7 +296,7 @@
   },
   {
     "id": "annotate-replay",
-    "name": "Annotate 15 s replay",
+    "name": "Annotate last 15 seconds",
     "setting": "labs.annotate_replay"
   },
   {
@@ -368,5 +368,230 @@
     "id": "annotate",
     "name": "Annotate",
     "setting": "capture.enabled"
+  },
+  {
+    "id": "faster-live-text",
+    "name": "Faster live text",
+    "setting": "labs.faster_live_text"
+  },
+  {
+    "id": "model-switch-shortcut",
+    "name": "Model switch shortcut",
+    "setting": "labs.model_switch_shortcut"
+  },
+  {
+    "id": "keep-microphone-open",
+    "name": "Keep mic open after dictating",
+    "setting": "labs.keep_microphone_open"
+  },
+  {
+    "id": "tech-words",
+    "name": "Tech terms",
+    "setting": "labs.tech_words"
+  },
+  {
+    "id": "italian-cleanup",
+    "name": "Clean up Italian",
+    "setting": "labs.italian_cleanup"
+  },
+  {
+    "id": "history-stats-strip",
+    "name": "Stats on History",
+    "setting": "labs.history_stats_strip"
+  },
+  {
+    "id": "k-quant-models",
+    "name": "Smaller model files",
+    "setting": "labs.k_quant_models"
+  },
+  {
+    "id": "screen-recording",
+    "name": "Screen recording",
+    "setting": "labs.screen_recording"
+  },
+  {
+    "id": "voice-prompt",
+    "name": "Rewrite by voice",
+    "setting": "labs.voice_prompt"
+  },
+  {
+    "id": "copy-capture-zip",
+    "name": "Copy a capture as one file",
+    "setting": "labs.copy_capture_zip"
+  },
+  {
+    "id": "yolo-mode",
+    "name": "YOLO mode",
+    "setting": "labs.yolo_mode"
+  },
+  {
+    "id": "copy-dictation-audio",
+    "name": "Copy dictation audio",
+    "setting": "labs.copy_dictation_audio"
+  },
+  {
+    "id": "stop-phrase",
+    "name": "Stop phrase",
+    "setting": "labs.stop_phrase"
+  },
+  {
+    "id": "hold-through-keys",
+    "name": "Hold through other keys",
+    "setting": "labs.hold_through_keys"
+  },
+  {
+    "id": "modes-editor",
+    "name": "Modes editor",
+    "setting": "labs.modes_editor"
+  },
+  {
+    "id": "skip-short-rewrites",
+    "name": "Paste short dictations fast",
+    "setting": "labs.skip_short_rewrites"
+  },
+  {
+    "id": "drop-transcribe",
+    "name": "Transcribe dropped audio",
+    "setting": "labs.drop_transcribe"
+  },
+  {
+    "id": "vocabulary-files",
+    "name": "Vocabulary files",
+    "setting": "labs.vocabulary_files"
+  },
+  {
+    "id": "annotate-agent-tools",
+    "name": "Agent tools for captures",
+    "setting": "labs.annotate_agent_tools"
+  },
+  {
+    "id": "annotate-agent-install",
+    "name": "Install agent skill from Annotate",
+    "setting": "labs.annotate_agent_install"
+  },
+  {
+    "id": "annotate-last-session",
+    "name": "Suggest the last session",
+    "setting": "labs.annotate_last_session"
+  },
+  {
+    "id": "annotate-repeat-send",
+    "name": "Repeat the last send",
+    "setting": "labs.annotate_repeat_send"
+  },
+  {
+    "id": "signature",
+    "name": "Signature",
+    "setting": "labs.signature"
+  },
+  {
+    "id": "dictation-style",
+    "name": "Dictation style",
+    "setting": "labs.dictation_style"
+  },
+  {
+    "id": "stop-any-call-recording",
+    "name": "Stop every call recording when the call ends",
+    "setting": "labs.stop_any_call_recording"
+  },
+  {
+    "id": "clipboard-phrase",
+    "name": "Clipboard phrase",
+    "setting": "labs.clipboard_phrase"
+  },
+  {
+    "id": "meeting-audio-source",
+    "name": "Choose meeting audio",
+    "setting": "labs.meeting_audio_source"
+  },
+  {
+    "id": "meeting-api-status",
+    "name": "Meeting status in the API",
+    "setting": "labs.meeting_api_status"
+  },
+  {
+    "id": "meeting-shortcut",
+    "name": "Meeting shortcut",
+    "setting": "labs.meeting_shortcut"
+  },
+  {
+    "id": "classic-indicator",
+    "name": "Classic indicator",
+    "setting": "labs.classic_indicator"
+  },
+  {
+    "id": "rise-and-fall-sounds",
+    "name": "Rise and fall sounds",
+    "setting": "labs.rise_and_fall_sounds"
+  },
+  {
+    "id": "meet-app-speaker-names",
+    "name": "Google Meet speaker names",
+    "setting": "labs.meet_app_speaker_names"
+  },
+  {
+    "id": "meeting-lifecycle-events",
+    "name": "Meeting events for other apps",
+    "setting": "labs.meeting_lifecycle_events"
+  },
+  {
+    "id": "meeting-tags",
+    "name": "Meeting tags",
+    "setting": "labs.meeting_tags"
+  },
+  {
+    "id": "vocabulary-spellings",
+    "name": "Misheard as for every model",
+    "setting": "labs.vocabulary_spellings"
+  },
+  {
+    "id": "sound-alike-vocabulary",
+    "name": "Sound-alike vocabulary",
+    "setting": "labs.sound_alike_vocabulary"
+  },
+  {
+    "id": "cancel-any-mode",
+    "name": "Cancel in any mode",
+    "setting": "labs.cancel_any_mode"
+  },
+  {
+    "id": "meeting-retranscribe",
+    "name": "Transcribe meetings again",
+    "setting": "labs.meeting_retranscribe"
+  },
+  {
+    "id": "history-actions",
+    "name": "History actions",
+    "setting": "labs.history_actions"
+  },
+  {
+    "id": "speaker-diarization",
+    "name": "Speaker diarization",
+    "setting": "labs.speaker_diarization"
+  },
+  {
+    "id": "only-my-languages",
+    "name": "Only my languages",
+    "setting": "labs.only_my_languages"
+  },
+  {
+    "id": "new-settings-window",
+    "name": "New settings window",
+    "setting": "labs.new_settings_window"
+  },
+  {
+    "id": "meeting-exclude-dictation",
+    "name": "Leave dictation out of meetings",
+    "setting": "labs.meeting_exclude_dictation"
+  },
+  {
+    "id": "windows-proxy-sign-in",
+    "name": "Sign in to proxies with Windows",
+    "setting": "labs.windows_proxy_sign_in"
+  },
+  {
+    "id": "local-ocr",
+    "name": "Read text from screen",
+    "setting": "labs.local_ocr"
   }
 ]

@@ -53,6 +53,18 @@ enum Schema {
     V1,
 }
 
+/// Adding a target would take the store past `LIMIT`. A full disk is a different error.
+#[derive(Debug)]
+struct StoreFull;
+
+impl std::fmt::Display for StoreFull {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Update attempt state is full")
+    }
+}
+
+impl std::error::Error for StoreFull {}
+
 fn check_size(len: usize) -> io::Result<()> {
     if len > LIMIT {
         return Err(io::Error::new(
@@ -94,7 +106,7 @@ impl Attempts {
     fn reserve(mut self, path: &Path, target: &Target, merged: bool) -> io::Result<()> {
         if self.targets.insert(target.clone()) || merged {
             let bytes = serde_json::to_vec(&self)?;
-            check_size(bytes.len())?;
+            check_size(bytes.len()).map_err(|_| io::Error::other(StoreFull))?;
             let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
             temp.write_all(&bytes)?;
             temp.as_file().sync_all()?;
@@ -137,7 +149,12 @@ pub(super) fn handoff<T>(
         _ => false,
     };
     let version = target.version.parse().ok();
-    let report = |phase, error: &io::Error| {
+    let report = |unavailable, error: &io::Error| {
+        let phase = if error.get_ref().is_some_and(|inner| inner.is::<StoreFull>()) {
+            "handoff_attempt_store_full"
+        } else {
+            unavailable
+        };
         log_writer::event(phase, version.as_ref(), error.raw_os_error(), false);
     };
     if intent == ApplyIntent::Automatic {
@@ -175,12 +192,49 @@ mod tests {
     use super::*;
     use crate::updates::CONFIRMATION_TARGET;
     use ApplyIntent::{Automatic, Manual};
-    use std::fs;
+    use std::{
+        fs,
+        process::Command,
+        time::{Duration, Instant},
+    };
 
     const VERSION: &str = "2.0.0";
+    const LOG_ROOT: &str = "SIDENOTE_TEST_UPDATE_LOG_ROOT";
 
     fn target(version: &str) -> Target {
         Target::new("Sidenote", "stable", version)
+    }
+
+    fn filled(name: &str, len: usize) -> Vec<u8> {
+        let encode = |package: &str| {
+            serde_json::to_vec(&Attempts {
+                targets: BTreeSet::from([Target::new(package, "stable", "1.9.0")]),
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        let padding = "a".repeat(len - encode(name).len());
+        let bytes = encode(&format!("{name}{padding}"));
+        assert_eq!(bytes.len(), len);
+        bytes
+    }
+
+    fn manual(root: &Path) {
+        assert_eq!(
+            handoff(root, target(VERSION), Manual, || Ok(()), Ok),
+            Ok(ApplyOutcome::HandedOff)
+        );
+    }
+
+    fn unreserved(root: &Path) {
+        let outcome = handoff(
+            root,
+            target(VERSION),
+            Automatic,
+            || Ok(()),
+            |()| panic!("unreserved attempt launched the updater"),
+        );
+        assert_eq!(outcome, Ok(ApplyOutcome::Skipped));
     }
 
     fn skipped(root: &Path, key: Target) {
@@ -317,5 +371,115 @@ mod tests {
                 .is_err()
         );
         assert_eq!(fs::read(path).unwrap(), before);
+    }
+
+    #[test]
+    fn oversized_fallback_skips_automatic_and_allows_manual_handoff() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let fallback = root.join(FALLBACK);
+        let mut bytes = filled("fallback", LIMIT);
+        fs::write(&fallback, &bytes).unwrap();
+        assert!(Attempts::read(&fallback).is_ok());
+        bytes.push(b' ');
+        fs::write(&fallback, &bytes).unwrap();
+        skipped(root, target(VERSION));
+        assert!(!root.join(JOURNAL).exists());
+        manual(root);
+        assert!(
+            Attempts::read(&root.join(JOURNAL))
+                .unwrap()
+                .already_attempted(&target(VERSION))
+        );
+        assert_eq!(fs::read(&fallback).unwrap(), bytes);
+        skipped(root, target(VERSION));
+    }
+
+    #[test]
+    fn stores_over_the_limit_only_when_merged_keep_the_journal() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let journal = root.join(JOURNAL);
+        let fallback = root.join(FALLBACK);
+        let primary = filled("primary", LIMIT * 3 / 4);
+        let secondary = filled("fallback", LIMIT * 3 / 4);
+        fs::write(&journal, &primary).unwrap();
+        fs::write(&fallback, &secondary).unwrap();
+        unreserved(root);
+        assert_eq!(fs::read(&journal).unwrap(), primary);
+        assert_eq!(fs::read(&fallback).unwrap(), secondary);
+        manual(root);
+        assert_eq!(fs::read(&journal).unwrap(), primary);
+        let saved = Attempts::read(&fallback).unwrap();
+        assert_eq!(saved.targets.len(), 2);
+        assert!(saved.already_attempted(&target(VERSION)));
+        skipped(root, target(VERSION));
+        assert_eq!(fs::read(&journal).unwrap(), primary);
+    }
+
+    #[test]
+    fn full_store_is_logged_apart_from_an_unreadable_one() {
+        const TEST: &str = "full_store_is_logged_apart_from_an_unreadable_one";
+        const LOG: &str = "Sidenote/updates/logs/velopack.log";
+        if let Some(root) = std::env::var_os(LOG_ROOT) {
+            let root = Path::new(&root);
+            super::super::init_logging();
+            let store = |name: &str| {
+                let store = root.join(name);
+                fs::create_dir(&store).unwrap();
+                store
+            };
+            let full = store("full");
+            let bytes = filled("primary", LIMIT);
+            fs::write(full.join(JOURNAL), &bytes).unwrap();
+            unreserved(&full);
+            manual(&full);
+            skipped(&full, target(VERSION));
+            assert_eq!(fs::read(full.join(JOURNAL)).unwrap(), bytes);
+
+            let both = store("both");
+            let fallback = filled("fallback", LIMIT);
+            fs::write(both.join(JOURNAL), &bytes).unwrap();
+            fs::write(both.join(FALLBACK), &fallback).unwrap();
+            manual(&both);
+            assert_eq!(fs::read(both.join(JOURNAL)).unwrap(), bytes);
+            assert_eq!(fs::read(both.join(FALLBACK)).unwrap(), fallback);
+
+            let broken = store("broken");
+            fs::write(broken.join(JOURNAL), b"broken json").unwrap();
+            skipped(&broken, target(VERSION));
+
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !fs::read_to_string(root.join(LOG))
+                .is_ok_and(|log| log.ends_with('\n') && log.lines().count() >= 6)
+            {
+                assert!(Instant::now() < deadline, "writer did not finish");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg(format!(
+                "updates::implementation::auto_apply::tests::{TEST}"
+            ))
+            .arg("--nocapture")
+            .env(LOG_ROOT, root.path())
+            .env("LOCALAPPDATA", root.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let log = fs::read_to_string(root.path().join(LOG)).unwrap();
+        let phases: Vec<_> = log
+            .lines()
+            .map(|line| {
+                assert!(line.ends_with(" target=2.0.0 os_error=-"), "{line}");
+                line.split(' ').next().unwrap()
+            })
+            .collect();
+        let full = "phase=handoff_attempt_store_full";
+        let unreadable = "phase=handoff_attempt_state_unavailable";
+        assert_eq!(phases, [full, full, full, full, full, unreadable]);
     }
 }

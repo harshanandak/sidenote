@@ -114,6 +114,7 @@ pub struct MemState {
     ledger_cursor: usize,
     ledger_cache: RefCell<Option<ledger::CachedLedger>>,
     teams: sidenote::core::Teams,
+    affiliations: sidenote::core::people::Affiliations,
     pub filter_menu: bool,
     filters_loaded: bool,
     collapsed: Vec<RecordType>,
@@ -204,6 +205,7 @@ impl Default for MemState {
             ledger_cursor: 0,
             ledger_cache: RefCell::new(None),
             teams: sidenote::core::Teams::default(),
+            affiliations: sidenote::core::people::Affiliations::default(),
             filter_menu: false,
             filters_loaded: false,
             collapsed: vec![],
@@ -527,7 +529,7 @@ impl MemState {
         self.teams = snapshot.teams;
         self.invalidate_filter_counts();
         self.project = self.project.as_deref().map(|n| self.projects.resolve(n));
-        self.person = self.person.as_deref().map(|n| self.teams.owner_name(n));
+        self.person = self.person.as_deref().map(|n| self.owner_name(n));
         self.apply_file(snapshot.file);
         self.preview = snapshot.preview;
         self.legacy = snapshot.legacy;
@@ -631,12 +633,23 @@ impl MemState {
         *self.ledger_cache.get_mut() = None;
     }
 
+    /// Copies the roster the app already loaded, so a Memory read never waits for Git.
+    pub(super) fn set_affiliations(&mut self, affiliations: sidenote::core::people::Affiliations) {
+        self.affiliations = affiliations;
+        self.bulk_ask = None;
+        self.invalidate_filter_counts();
+    }
+
+    pub(super) fn owner_name(&self, name: &str) -> String {
+        self.affiliations.owner_name(name, &self.teams)
+    }
+
     pub(super) fn person_matches(&self, people: &[String]) -> bool {
         self.person.as_ref().is_none_or(|chosen| {
-            let key = sidenote::core::people::key(&self.teams.owner_name(chosen));
+            let key = sidenote::core::people::key(&self.owner_name(chosen));
             people
                 .iter()
-                .any(|name| sidenote::core::people::key(&self.teams.owner_name(name)) == key)
+                .any(|name| sidenote::core::people::key(&self.owner_name(name)) == key)
         })
     }
 
@@ -5942,6 +5955,106 @@ mod refresh_tests {
         assert_eq!(state.memory.person.as_deref(), Some("Alex Chen"));
         assert!(state.memory.person_matches(&["Alex".into()]));
         assert!(state.memory.person_matches(&["Alex Chen".into()]));
+    }
+
+    #[test]
+    fn selected_person_resolves_through_knowledge_base_aliases() {
+        let config = sidenote::core::Config::default();
+        let roster = "\
+| Person | Role | Aliases |
+| --- | --- | --- |
+| Avery Reed | Lead | Avery R / Avery |
+| Avery Patel | Eng | Avery |
+";
+        let mut snap = migrated_snapshot();
+        let mut alias_record = synthetic_record("saved", RecordType::Decision, "note-a");
+        alias_record.people = vec!["Avery R".into()];
+        let mut full_record = synthetic_record("full", RecordType::Decision, "note-a");
+        full_record.people = vec!["Avery Reed".into()];
+        let mut ambiguous_record = synthetic_record("ambiguous", RecordType::Decision, "note-a");
+        ambiguous_record.people = vec!["Avery".into()];
+        snap.file.file.records = vec![alias_record, full_record, ambiguous_record];
+
+        let mut state = memory_page_state(true);
+        state.memory.person = Some("Avery R".into());
+        state
+            .memory
+            .set_affiliations(sidenote::core::people::Affiliations::with_roster(
+                &config, roster,
+            ));
+        state.memory.apply_snapshot(snap);
+
+        assert_eq!(state.memory.person.as_deref(), Some("Avery Reed"));
+        assert!(state.memory.person_matches(&["Avery R".into()]));
+        assert!(state.memory.person_matches(&["Avery Reed".into()]));
+        assert!(!state.memory.person_matches(&["Avery".into()]));
+        assert_eq!(state.memory.records[0].people, vec!["Avery R".to_string()]);
+        assert_eq!(
+            state.memory.records[1].people,
+            vec!["Avery Reed".to_string()]
+        );
+        assert_eq!(state.memory.records[2].people, vec!["Avery".to_string()]);
+
+        state.memory.person = Some("Avery R".into());
+        assert!(state.memory.person_matches(&["Avery Reed".into()]));
+        assert!(state.memory.person_matches(&["Avery R".into()]));
+        assert!(!state.memory.person_matches(&["Avery".into()]));
+    }
+
+    #[test]
+    fn a_roster_change_drops_an_open_bulk_question() {
+        let mut memory = MemState {
+            bulk_ask: Some(bulk::Request {
+                accept: false,
+                items: vec![],
+                label: "Avery R".into(),
+                staying: 0,
+                from_key: false,
+            }),
+            ..Default::default()
+        };
+        memory.set_affiliations(Default::default());
+        assert!(memory.bulk_ask.is_none());
+    }
+
+    #[test]
+    fn reading_memory_does_not_migrate_settings() {
+        let root = tempfile::tempdir().unwrap();
+        let store = MemoryStore::new(root.path().to_path_buf());
+        Snapshot::read(&store, true).unwrap();
+        assert!(!root.path().join("config.json").exists());
+    }
+
+    #[test]
+    fn local_team_alias_wins_over_knowledge_base() {
+        let config = sidenote::core::Config::default();
+        let roster = "\
+| Person | Role | Aliases |
+| --- | --- | --- |
+| Avery Reed | Lead | Avery R |
+";
+        let mut snap = migrated_snapshot();
+        snap.teams.teams.push(sidenote::core::Team {
+            id: "t".into(),
+            name: "Team".into(),
+            members: vec!["Avery Local".into()],
+            aliases: [("Avery R".to_string(), "Avery Local".to_string())]
+                .into_iter()
+                .collect(),
+        });
+        let mut state = memory_page_state(true);
+        state.memory.person = Some("Avery R".into());
+        state
+            .memory
+            .set_affiliations(sidenote::core::people::Affiliations::with_roster(
+                &config, roster,
+            ));
+        state.memory.apply_snapshot(snap);
+
+        assert_eq!(state.memory.person.as_deref(), Some("Avery Local"));
+        assert!(state.memory.person_matches(&["Avery R".into()]));
+        assert!(state.memory.person_matches(&["Avery Local".into()]));
+        assert!(!state.memory.person_matches(&["Avery Reed".into()]));
     }
 
     #[test]

@@ -145,21 +145,24 @@ impl ReadingUi {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
     Summary,
+    Steps,
     Notes,
     Transcript,
 }
 
-/// The saved page's three views, in tab order. The reading switch
-/// (`reading::view_switch`) and the legacy tab row (`tab_row`) share these labels so the
-/// Summary / Your notes / Transcript names cannot drift apart. Their element keys stay
-/// per path: the reading switch uses `segment{i}`/`meeting-transcript` while the legacy
-/// row uses `tab-summary`/`tab-notes`/`tab-transcript`
-/// (`ask_switch_tests::the_ask_bar_is_centered_at_each_meeting_reading_width` pins both).
-pub(super) const MEETING_TAB_LABELS: [&str; 3] = ["Summary", "Your notes", "Transcript"];
+/// The saved page's views. Indices 0..3 stay pinned to Summary / Your notes / Transcript for
+/// existing tests; index 3 is Steps, rendered between Summary and Your notes when present.
+pub(super) const MEETING_TAB_LABELS: [&str; 4] = ["Summary", "Your notes", "Transcript", "Steps"];
 /// Element keys for the reading switch, in the same order as [`MEETING_TAB_LABELS`].
-pub(super) const READING_TAB_KEYS: [&str; 3] = ["segment0", "segment1", "meeting-transcript"];
+pub(super) const READING_TAB_KEYS: [&str; 4] = [
+    "segment0",
+    "segment1",
+    "meeting-transcript",
+    "meeting-steps",
+];
 /// Element keys for the legacy tab row, in the same order as [`MEETING_TAB_LABELS`].
-pub(super) const LEGACY_TAB_KEYS: [&str; 3] = ["tab-summary", "tab-notes", "tab-transcript"];
+pub(super) const LEGACY_TAB_KEYS: [&str; 4] =
+    ["tab-summary", "tab-notes", "tab-transcript", "tab-steps"];
 
 /// Shared width for the Ask stack and the live page.
 pub const COLUMN: f32 = 620.0;
@@ -201,16 +204,16 @@ pub fn gutter(s: &State) -> f32 {
 
 /// The one page frame shared by the live and saved meeting pages.
 #[derive(Clone, Copy)]
-pub(super) struct MeetingFrame {
-    pub(super) wide: bool,
-    pub(super) strip: bool,
-    pub(super) phone: bool,
-    pub(super) side: f32,
-    pub(super) back_overhang: Option<f32>,
+pub(in crate::ui) struct MeetingFrame {
+    pub(in crate::ui) wide: bool,
+    pub(in crate::ui) strip: bool,
+    pub(in crate::ui) phone: bool,
+    pub(in crate::ui) side: f32,
+    pub(in crate::ui) back_overhang: Option<f32>,
 }
 
 impl MeetingFrame {
-    pub(super) fn new(s: &State) -> Self {
+    pub(in crate::ui) fn new(s: &State) -> Self {
         let wide = wide(s);
         let strip = strip(s);
         let phone = phone(s);
@@ -440,11 +443,22 @@ impl State {
     /// Picks the tab that shows in the main column.
     pub fn set_meeting_tab(&mut self, tab: Tab) {
         self.meeting_ui.status_open = false;
+        if tab == Tab::Steps
+            && self
+                .current()
+                .is_none_or(|m| self.meeting_pictures(&m.id).is_empty())
+        {
+            return;
+        }
         if tab == Tab::Notes && self.current().is_none_or(|m| m.notes.is_empty()) {
             return;
         }
         if tab == Tab::Transcript && self.current().is_none_or(|m| m.lines.is_empty()) {
             return;
+        }
+        if self.meeting_tab == Tab::Steps && tab != Tab::Steps {
+            self.cancel_annotation_note();
+            self.clear_embedded_step_state();
         }
         if self.meeting_tab == Tab::Transcript
             && tab != Tab::Transcript
@@ -461,6 +475,9 @@ impl State {
             super::Operation::default()
         };
         self.meeting_tab = tab;
+        if tab == Tab::Steps {
+            self.sync_meeting_step_selection();
+        }
         if tab == Tab::Transcript
             && let Some((id, original, key)) = &self.meeting_ui.transcript_anchor
             && self.transcript_original == *original
@@ -512,9 +529,10 @@ impl State {
     }
 }
 
-/// The tab that shows in the main column: Your notes only while there are notes.
-fn main_tab(s: &State, m: &Meeting) -> Tab {
+/// The tab that shows in the main column: Steps and Your notes only while present.
+pub(super) fn main_tab(s: &State, m: &Meeting) -> Tab {
     match s.meeting_tab {
+        Tab::Steps if !s.meeting_pictures(&m.id).is_empty() => Tab::Steps,
         Tab::Notes if !m.notes.is_empty() => Tab::Notes,
         Tab::Transcript if !m.lines.is_empty() => Tab::Transcript,
         _ => Tab::Summary,
@@ -573,6 +591,22 @@ fn tab_row(s: &State, k: &Kit, m: &Meeting, p: Palette, layer: &mut Vec<El>) -> 
             tx.blur();
         }),
     );
+    let step_count = s.meeting_pictures(&m.id).len();
+    if step_count > 0 {
+        tabs = tabs.child(
+            tab_button(
+                LEGACY_TAB_KEYS[3],
+                MEETING_TAB_LABELS[3],
+                Some(step_count),
+                tab == Tab::Steps,
+                p,
+            )
+            .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                s.set_meeting_tab(Tab::Steps);
+                tx.blur();
+            }),
+        );
+    }
     if !m.notes.is_empty() {
         tabs = tabs.child(
             tab_button(
@@ -1780,6 +1814,23 @@ fn document(
         Tab::Summary => {
             let body = summary_sections(s, m, p, body);
             body.children(super::notes_status::provenance(m, p))
+        }
+        Tab::Steps => {
+            let pictures = s.meeting_pictures(&m.id);
+            let width = (page_w(s) - 2.0 * SIDE_GUTTER).clamp(1.0, READING_COLUMN);
+            let selected = super::annotations::selected_capture_for(s, &pictures);
+            let picker = super::annotations::capture_picker(s, &pictures, p);
+            let switch = selected.map(|c| {
+                super::annotations::view_switch_for(s, &super::annotations::capture_key_of(c), p)
+            });
+            body.children(picker.map(|el| el.mt(Space::X16)))
+                .children(switch.map(|el| row().w_full().justify_end().mt(Space::X16).child(el)))
+                .children(selected.map(|c| {
+                    col()
+                        .w_full()
+                        .mt(Space::X14)
+                        .child(super::annotations::steps_view(s, c, width, p, true))
+                }))
         }
         Tab::Notes | Tab::Transcript => body
             .child(
