@@ -8,7 +8,7 @@ use super::{
     roles,
     theme::Palette,
     widgets::{
-        dot, label, link, quiet_button,
+        dot, label, link, notice_bar, quiet_button,
         state::{empty_state, error_state},
     },
 };
@@ -672,6 +672,13 @@ impl Live {
         self.session.as_ref().is_some_and(|session| {
             session.id == id || session.parts.iter().any(|part| part.id == id)
         }) || !self.known.contains(id) && self.meeting_id().as_deref() == Some(id)
+    }
+
+    #[cfg(test)]
+    pub(in crate::ui) fn with_session(session: sidenote::core::meeting_parts::Meeting) -> Self {
+        let mut live = Self::new(Phase::Recording, HashSet::new());
+        live.session = Some(session);
+        live
     }
 
     pub fn scene_pending(mut self, id: &str) -> Self {
@@ -3006,8 +3013,11 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .min_w(0.0)
         .min_h(0.0)
         .w_full()
-        .fill(p.bg)
-        .child(ask::page_scroll(s, doc, "live-scroll"));
+        .fill(p.bg);
+    if let Some(note) = &s.notice {
+        pane = pane.child(notice_bar(note, p));
+    }
+    pane = pane.child(ask::page_scroll(s, doc, "live-scroll"));
     // An external stop can arrive while the user is typing in Ask.
     if live_ask_bar_mounted(s)
         || (!stopping

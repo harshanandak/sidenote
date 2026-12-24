@@ -1,5 +1,6 @@
 //! Capture review, explicit approval and locally saved annotation notes.
 mod filmstrip;
+mod note_links;
 pub(super) mod notebooks;
 mod workflow;
 use super::{
@@ -114,6 +115,20 @@ fn remember_capture_opener(s: &State, capture_key: &str, control: &str) {
     remember_opener(s, capture_view_place(capture_key, capture_view(s)), control);
 }
 
+/// Puts the keyboard back on the control that left this place. The full page does this when its
+/// place mounts; the meeting's Steps tab has no place marker, so it asks here.
+fn focus_opener(s: &State, place: &str, tx: &mut rune::Tx) {
+    let opener = s
+        .annotations
+        .places
+        .borrow()
+        .get(place)
+        .and_then(|memory| memory.opener.clone());
+    if let Some(control) = opener {
+        tx.focus_when_shown(control, tx.focus_visible());
+    }
+}
+
 fn track_place_scroll(s: &State, viewport: El, place: String) -> El {
     let places = s.annotations.places.clone();
     viewport.chain_scroll_offset(move |at| {
@@ -224,10 +239,40 @@ fn jump_marker(nonce: u64, target: String) -> El {
                 if target.starts_with(FRAME_TARGET) && !blocks_showing(s) {
                     return;
                 }
-                tx.scroll_to_instant("annotations-pane", 0.0, 0.0);
+                let scroll_key = if s.annotations.open {
+                    "annotations-pane"
+                } else {
+                    "meeting-scroll"
+                };
+                tx.scroll_to_instant(scroll_key, 0.0, 0.0);
                 tx.scroll_key_to(target.clone(), 12.0);
             }
         })
+}
+
+fn pending_jump_marker(s: &State) -> Option<El> {
+    let (nonce, target) = s.annotations.pending_jump.clone()?;
+    jump_ready(s, &target).then(|| jump_marker(nonce, target))
+}
+
+fn copy_ready_mount(s: &State) -> Option<El> {
+    let nonce = s.annotations.copy_ready.as_ref()?.0;
+    Some(
+        el().absolute(0.0, 0.0)
+            .key(format!("annotation-copy-ready-{nonce}"))
+            .on_mount(move |s: &mut State, tx: &mut rune::Tx| s.copy_ready_picture(nonce, tx)),
+    )
+}
+
+fn status_line(s: &State, p: Palette) -> Option<El> {
+    if s.annotations.status.is_empty() {
+        return None;
+    }
+    Some(
+        roles::SMALL
+            .wrap(&s.annotations.status, p.soft)
+            .role("status"),
+    )
 }
 
 fn prune_capture_places(places: &PlaceStore, captures: &[Capture]) {
@@ -293,6 +338,11 @@ pub struct Annotations {
     places: PlaceStore,
     jump_nonce: u64,
     pending_jump: Option<(u64, String)>,
+    note_links: note_links::Ui,
+    pub(super) note_pictures: sidenote::core::note_pictures::NotePictures,
+    note_pictures_error: Option<String>,
+    note_pictures_seq: u64,
+    note_pictures_applied: u64,
 }
 impl Annotations {
     pub(super) fn with_view(mut self, view: usize) -> Self {
@@ -303,6 +353,15 @@ impl Annotations {
 
     pub(super) fn working(&self) -> bool {
         self.busy
+    }
+
+    /// Drops what the Annotations page had open; a meeting's Steps tab never shows it.
+    fn leave_page(&mut self) {
+        self.leave_notebook();
+        self.review = None;
+        self.note_open = false;
+        self.menu_open = false;
+        self.editing.clear();
     }
 
     fn leave_notebook(&mut self) {
@@ -369,6 +428,11 @@ pub enum Msg {
         folder: PathBuf,
         approved: ApprovedCapture,
         note: serde_json::Value,
+    },
+    NoteLinks(note_links::Reply),
+    NotePictures {
+        seq: u64,
+        result: Result<sidenote::core::note_pictures::NotePictures, String>,
     },
 }
 
@@ -667,12 +731,187 @@ impl State {
         if !self.config.features.annotations {
             return;
         }
-        self.annotations.pending_step = Some(reference);
-        if !self.annotations.open {
-            self.open_annotations();
-        } else {
-            self.resolve_annotation_step();
+        let linked_ready = !self.annotations.loading
+            && self
+                .annotations
+                .captures
+                .iter()
+                .any(|c| c.data.id == reference.capture_id)
+            && self.linked_meeting_id(&reference.capture_id).is_some();
+        if linked_ready {
+            self.annotations.pending_step = None;
+            self.show_annotation_step(&reference);
+            return;
         }
+        self.annotations.pending_step = Some(reference);
+        if self.annotations.open {
+            self.resolve_annotation_step();
+        } else {
+            self.open_annotations();
+        }
+    }
+
+    pub(in crate::ui) fn linked_meeting_id(&self, capture_id: &str) -> Option<&str> {
+        if self.annotations.note_pictures_error.is_some() {
+            return None;
+        }
+        let note_id = self.annotations.note_pictures.note_of(capture_id)?;
+        let sidenote::core::note_catalog::NoteRef::Meeting(meeting_id) =
+            sidenote::core::note_catalog::parse(note_id)?
+        else {
+            return None;
+        };
+        self.meetings
+            .iter()
+            .any(|m| m.id == meeting_id && m.device.is_none())
+            .then_some(meeting_id)
+    }
+
+    pub(super) fn capture_showing(&self, folder: &Path) -> bool {
+        let same_capture = self.annotations.selected.as_deref() == Some(folder);
+        if self.annotations.open {
+            return same_capture;
+        }
+        same_capture
+            && self.meeting_tab == super::meeting::Tab::Steps
+            && self
+                .selected
+                .as_deref()
+                .is_some_and(|id| self.meeting_pictures(id).iter().any(|c| c.folder == folder))
+    }
+
+    pub(in crate::ui) fn clear_embedded_step_state(&mut self) {
+        self.annotations.transcript = false;
+        self.annotations.pending_jump = None;
+        self.annotations.copy_ready = None;
+        if !self.annotations.open {
+            self.annotations.status.clear();
+        }
+    }
+
+    /// The selected capture's frames as listed, to notice when its loaded images are out of date.
+    pub(super) fn selected_frame_files(&self) -> Option<Vec<(u64, Option<String>)>> {
+        let selected = self.annotations.selected.as_ref()?;
+        let capture = self
+            .annotations
+            .captures
+            .iter()
+            .find(|c| &c.folder == selected)?;
+        Some(
+            capture
+                .data
+                .keyframes
+                .iter()
+                .map(|frame| (frame.index, frame.file.clone()))
+                .collect(),
+        )
+    }
+
+    pub(super) fn merge_captures(
+        &mut self,
+        incoming: Vec<Capture>,
+        unreadable_roots: &[PathBuf],
+        has_errors: bool,
+    ) {
+        let previous = std::mem::replace(&mut self.annotations.captures, incoming);
+        if has_errors {
+            annotations::keep_unread(
+                &mut self.annotations.captures,
+                &previous,
+                unreadable_roots,
+                true,
+            );
+        }
+        let open_capture = self
+            .annotations
+            .selected
+            .as_ref()
+            .and_then(|folder| previous.into_iter().find(|c| &c.folder == folder));
+        if let Some(open) = open_capture
+            && !self
+                .annotations
+                .captures
+                .iter()
+                .any(|c| c.folder == open.folder)
+            && !annotations::source_manifest_missing(&open.folder)
+        {
+            self.annotations.captures.push(open);
+        }
+    }
+
+    pub(in crate::ui) fn meeting_pictures(&self, meeting_id: &str) -> Vec<&Capture> {
+        if !self.config.features.annotations || self.annotations.note_pictures_error.is_some() {
+            return Vec::new();
+        }
+        let note_id = sidenote::core::note_catalog::meeting_id(meeting_id);
+        self.annotations
+            .note_pictures
+            .pictures_of(&note_id, &self.annotations.captures)
+    }
+
+    pub(super) fn next_note_pictures_seq(&mut self) -> u64 {
+        self.annotations.note_pictures_seq += 1;
+        self.annotations.note_pictures_seq
+    }
+
+    pub(in crate::ui) fn sync_meeting_step_selection(&mut self) {
+        if self.annotations.open || self.meeting_tab != super::meeting::Tab::Steps {
+            return;
+        }
+        self.annotations.leave_page();
+        let Some(meeting_id) = self.selected.as_deref() else {
+            return;
+        };
+        let pictures = self.meeting_pictures(meeting_id);
+        let Some(first_folder) = pictures.first().map(|c| c.folder.clone()) else {
+            return;
+        };
+        let already_selected = self
+            .annotations
+            .selected
+            .as_ref()
+            .is_some_and(|sel| pictures.iter().any(|c| &c.folder == sel));
+        if already_selected && !self.annotations.images.is_empty() {
+            return;
+        }
+        let target = if already_selected {
+            self.annotations.selected.clone().unwrap()
+        } else {
+            first_folder
+        };
+        let step = if already_selected {
+            self.annotations.filmstrip_step
+        } else {
+            0
+        };
+        if let Some(index) = self
+            .annotations
+            .captures
+            .iter()
+            .position(|c| c.folder == target)
+        {
+            let jump = self
+                .annotations
+                .pending_jump
+                .take()
+                .filter(|_| already_selected);
+            self.select_annotation(index);
+            self.annotations.filmstrip_step = step;
+            self.annotations.pending_jump = jump;
+        }
+    }
+
+    pub(in crate::ui) fn note_pictures_status(&self) -> Option<&str> {
+        self.annotations.note_pictures_error.as_deref()
+    }
+
+    #[cfg(test)]
+    pub(in crate::ui) fn set_note_pictures_for_test(
+        &mut self,
+        links: sidenote::core::note_pictures::NotePictures,
+    ) {
+        self.annotations.note_pictures = links;
+        self.annotations.note_pictures_error = None;
     }
 
     fn resolve_annotation_step(&mut self) {
@@ -683,9 +922,12 @@ impl State {
             return;
         }
         self.annotations.pending_step = None;
-        if !self.annotations.open {
-            return;
+        if self.annotations.open {
+            self.show_annotation_step(&reference);
         }
+    }
+
+    fn show_annotation_step(&mut self, reference: &AnnotationRef) {
         let Some(index) = self
             .annotations
             .captures
@@ -695,13 +937,23 @@ impl State {
             self.annotations.status = "This capture is no longer on this computer.".into();
             return;
         };
-        self.select_annotation(index);
-        self.annotations.filmstrip_step = self.annotations.captures[index]
+        let step_index = self.annotations.captures[index]
             .data
             .keyframes
             .iter()
             .position(|frame| frame.index == reference.keyframe_index)
             .unwrap_or(0);
+        if let Some(meeting_id) = self.linked_meeting_id(&reference.capture_id) {
+            let meeting_id = meeting_id.to_owned();
+            self.reset_navigation();
+            self.selected = Some(meeting_id);
+            self.load_saved();
+            self.meeting_tab = super::meeting::Tab::Steps;
+            self.annotations.leave_page();
+            self.nav_done();
+        }
+        self.select_annotation(index);
+        self.annotations.filmstrip_step = step_index;
         if !self.annotations.filmstrip
             && let Some(frame) = self.annotations.captures[index]
                 .data
@@ -739,48 +991,6 @@ impl State {
         if !self.annotations.loading {
             super::response_time::ready(std::mem::take(&mut self.annotations.response_time));
         }
-    }
-    pub(super) fn open_annotation_catalog_row(&mut self, catalog_id: &str) {
-        use sidenote::core::note_catalog::{NoteRef, parse};
-        if !self.config.features.annotations {
-            return;
-        }
-        match parse(catalog_id) {
-            Some(NoteRef::Capture(_) | NoteRef::CapturePath(_)) => {
-                let Some(folder) = self
-                    .note_catalog_sources
-                    .capture(catalog_id)
-                    .map(|c| c.folder.clone())
-                else {
-                    return;
-                };
-                self.enter_annotations_from_notes();
-                if let Some(index) = self
-                    .annotations
-                    .captures
-                    .iter()
-                    .position(|c| c.folder == folder)
-                {
-                    self.select_annotation(index);
-                }
-            }
-            Some(NoteRef::Notebook(id)) => {
-                self.enter_annotations_from_notes();
-                self.open_notebook(id);
-            }
-            _ => return,
-        }
-        self.nav_done();
-    }
-
-    fn enter_annotations_from_notes(&mut self) {
-        self.go_home();
-        self.annotations.open = true;
-        self.annotations.leave_notebook();
-        self.annotations.captures = self.note_catalog_sources.captures().to_vec();
-        self.load_notebooks();
-        self.load_annotation_options();
-        self.refresh_annotation_thumbnails();
     }
 
     /// Hex lists only recent captures, so a folder missing from its reply stays known.
@@ -826,10 +1036,19 @@ impl State {
             return;
         }
         self.annotations.loading = true;
+        #[cfg(test)]
+        if SKIP_REFRESH_SPAWN.get() {
+            return;
+        }
+        let seq = self.next_note_pictures_seq();
         let sender = self.events_tx.clone();
         let wake = self.waker.clone();
+        let links_root = self.store.root.clone();
         let known = self.annotations.capture_roots.clone();
         std::thread::spawn(move || {
+            let note_pictures = sidenote::core::note_pictures::NotePicturesStore::new(links_root)
+                .load()
+                .map_err(|_| note_links::NOTE_PICTURES_READ_ERROR.to_owned());
             let engine = HexEngine::new();
             let listed = engine.annotation_bundles().ok();
             let discovered = listed.is_some();
@@ -845,6 +1064,10 @@ impl State {
             let settings = engine.settings_list().unwrap_or_default();
             let (shortcut, disabled) = hex_hints(&settings);
             let can_record = hex_program().is_ok();
+            let _ = sender.send(Event::Annotations(Msg::NotePictures {
+                seq,
+                result: note_pictures,
+            }));
             let _ = sender.send(Event::Annotations(Msg::Scanned {
                 scan,
                 roots: discovered.then_some(roots),
@@ -869,14 +1092,25 @@ impl State {
         self.select_annotation(index);
     }
 
+    pub(super) fn enter_annotations_from_notes(&mut self) {
+        self.go_home();
+        self.annotations.open = true;
+        self.annotations.leave_notebook();
+        self.annotations.captures = self.note_catalog_sources.captures().to_vec();
+        self.load_notebooks();
+        self.load_annotation_options();
+        self.refresh_annotation_thumbnails();
+    }
+
     pub(super) fn select_annotation(&mut self, index: usize) {
         let Some(capture) = self.annotations.captures.get(index).cloned() else {
             return;
         };
         self.cancel_annotation_note();
-        if self.annotations.status == SOURCE_UNAVAILABLE {
+        if self.annotations.status == SOURCE_UNAVAILABLE || !self.annotations.open {
             self.annotations.status.clear();
         }
+        self.annotations.copy_ready = None;
         self.annotations.review = None;
         self.annotations.approved = None;
         self.annotations.note = None;
@@ -950,33 +1184,15 @@ impl State {
                 } else {
                     super::response_time::ready(timing);
                 }
-                let previous = std::mem::replace(&mut self.annotations.captures, scan.captures);
-                if !scan.errors.is_empty() {
-                    annotations::keep_unread(
-                        &mut self.annotations.captures,
-                        &previous,
-                        &scan.unreadable_roots,
-                        true,
-                    );
-                }
-                let open_capture = self
-                    .annotations
-                    .selected
-                    .as_ref()
-                    .and_then(|folder| previous.into_iter().find(|c| &c.folder == folder));
-                if let Some(open) = open_capture
-                    && !self
-                        .annotations
-                        .captures
-                        .iter()
-                        .any(|c| c.folder == open.folder)
-                    && !annotations::source_manifest_missing(&open.folder)
-                {
-                    self.annotations.captures.push(open);
-                }
+                self.merge_captures(
+                    scan.captures,
+                    &scan.unreadable_roots,
+                    !scan.errors.is_empty(),
+                );
                 self.annotations.errors = scan.errors;
                 if self.annotations.errors.is_empty() {
                     prune_capture_places(&self.annotations.places, &self.annotations.captures);
+                    self.check_note_link_arrival(self.annotations.captures.clone());
                 }
                 self.annotations.shortcut = shortcut;
                 self.annotations.disabled = disabled;
@@ -1001,6 +1217,7 @@ impl State {
                     self.annotations.status = SOURCE_UNAVAILABLE.into();
                 }
                 self.resolve_annotation_step();
+                self.sync_meeting_step_selection();
             }
             Msg::Images {
                 folder,
@@ -1017,6 +1234,34 @@ impl State {
                 }
             }
             Msg::Images { .. } => {}
+            Msg::NoteLinks(reply) => self.apply_note_link_reply(reply),
+            Msg::NotePictures { seq, result } => {
+                if seq < self.annotations.note_pictures_applied {
+                    self.set_note_links_loaded(false);
+                    return;
+                }
+                self.annotations.note_pictures_applied = seq;
+                self.set_note_links_loaded(result.is_ok());
+                match result {
+                    Ok(links) => {
+                        self.annotations.note_pictures = links;
+                        self.annotations.note_pictures_error = None;
+                        self.clear_note_link_notice(note_links::NOTE_PICTURES_READ_ERROR);
+                        if self.annotations.status == note_links::NOTE_PICTURES_READ_ERROR {
+                            self.annotations.status.clear();
+                        }
+                        self.sync_meeting_step_selection();
+                        self.refresh_list();
+                    }
+                    Err(error) => {
+                        self.annotations.note_pictures = Default::default();
+                        self.annotations.status = error.clone();
+                        self.note_link_notice(&error);
+                        self.annotations.note_pictures_error = Some(error);
+                        self.refresh_list();
+                    }
+                }
+            }
             Msg::Recording(result) => {
                 self.annotations.record_busy = false;
                 self.annotations.status = match result {
@@ -1081,8 +1326,7 @@ impl State {
                 result,
             } if self.annotations.copy_busy == Some(nonce) => {
                 self.annotations.copy_busy = None;
-                let showing = self.annotations.open
-                    && self.annotations.selected.as_deref() == Some(folder.as_path());
+                let showing = self.capture_showing(&folder);
                 match result {
                     Ok(image) if showing => {
                         self.annotations.copy_ready = Some((nonce, image));
@@ -1350,6 +1594,9 @@ fn frame_image(
             row
         }
     };
+    if s.annotations.selected.as_ref() != Some(&c.folder) {
+        return loading();
+    }
     let (image, [w, h]) = match s.annotations.images.get(index) {
         Some(Ok(image)) => {
             if image.error().is_some() {
@@ -1465,31 +1712,308 @@ fn capture_menu(s: &State, c: &Capture, p: Palette, layer: &mut Vec<El>) -> El {
     .build(&theme::kit(&p), layer)
 }
 
+const MAX_TYPED_NOTE_CHARS: usize = 4000;
+const MAX_REASON_CHARS: usize = 400;
+const MAX_SOURCE_CHARS: usize = 64;
+
+#[cfg(test)]
+thread_local! {
+    static SKIP_REFRESH_SPAWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn bounded_text(raw: &str, max_chars: usize) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut chars = trimmed.chars();
+    let taken: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        Some(format!("{taken}..."))
+    } else {
+        Some(taken)
+    }
+}
+
+fn one_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn capture_source(c: &Capture) -> Option<String> {
+    if let Some(name) = c
+        .data
+        .device
+        .as_ref()
+        .and_then(|d| d.name.as_deref())
+        .and_then(|n| bounded_text(n, MAX_SOURCE_CHARS))
+    {
+        return Some(one_line(&name));
+    }
+    let raw = c
+        .data
+        .source
+        .as_deref()
+        .and_then(|s| bounded_text(s, MAX_SOURCE_CHARS))?;
+    let label = match raw.to_ascii_lowercase().as_str() {
+        "iphone" => "iPhone",
+        "ipad" => "iPad",
+        "mac" | "macos" => "Mac",
+        "windows" => "Windows",
+        "linux" => "Linux",
+        "android" => "Android",
+        "web" => "Web",
+        _ => return Some(one_line(&raw)),
+    };
+    Some(label.into())
+}
+
+fn missing_transcript_message(missing: Option<&annotations::MissingTranscript>) -> String {
+    let Some(missing) = missing else {
+        return "This capture has no transcript yet.".into();
+    };
+    let base = missing
+        .reason
+        .as_deref()
+        .and_then(|reason| bounded_text(reason, MAX_REASON_CHARS))
+        .map(|s| one_line(&s))
+        .unwrap_or_else(|| "This capture has no transcript yet.".into());
+    if missing.retry == Some(true) {
+        let sep = if base.ends_with(['.', '!', '?']) {
+            ""
+        } else {
+            "."
+        };
+        format!("{base}{sep} Hex can try again.")
+    } else {
+        base
+    }
+}
+
+fn typed_note_section(c: &Capture, p: Palette) -> Option<El> {
+    let note = c
+        .data
+        .note
+        .as_deref()
+        .and_then(|text| bounded_text(text, MAX_TYPED_NOTE_CHARS))?;
+    Some(
+        col()
+            .w_full()
+            .gap(Space::X6)
+            .key("annotation-typed-note")
+            .child(roles::GROUP.wrap("Your notes", p.soft))
+            .child(
+                roles::READ
+                    .wrap(note, p.ink)
+                    .key("annotation-typed-note-body")
+                    .selectable(true),
+            ),
+    )
+}
+
 const TRANSCRIPT_CHUNK: usize = 28;
+
+fn close_capture_to_notes(s: &mut State, tx: &mut rune::Tx) {
+    s.cancel_annotation_note();
+    s.annotations.selected = None;
+    s.annotations.menu_open = false;
+    s.annotations.images.clear();
+    s.annotations.review = None;
+    s.annotations.note_open = false;
+    s.back_to_notes(tx);
+}
+
+pub(in crate::ui) fn view_switch_for(s: &State, capture_key: &str, p: Palette) -> El {
+    if s.annotations.transcript {
+        let capture_key = capture_key.to_owned();
+        super::widgets::quiet_button("Back to steps", "annotation-steps", p).on_press(
+            move |s: &mut State, tx: &mut rune::Tx| {
+                remember_opener(
+                    s,
+                    capture_view_place(&capture_key, "transcript"),
+                    "annotation-steps",
+                );
+                s.annotations.transcript = false;
+                if !s.annotations.open {
+                    focus_opener(s, &capture_view_place(&capture_key, capture_view(s)), tx);
+                }
+            },
+        )
+    } else {
+        filmstrip::view_switch(s, capture_key, p)
+    }
+}
+
+fn transcript_view(c: &Capture, p: Palette) -> El {
+    let transcript = &c.data.transcript;
+    let mut text = col()
+        .w_full()
+        .gap(16.0)
+        .key("annotation-transcript")
+        .role("region")
+        .label("Capture transcript");
+    if !transcript.words.is_empty() {
+        for (i, chunk) in transcript.words.chunks(TRANSCRIPT_CHUNK).enumerate() {
+            text = text.child(
+                col()
+                    .w_full()
+                    .gap(4.0)
+                    .key(format!("annotation-transcript-part-{i}"))
+                    .child(roles::META.wrap(time(chunk[0].t0), p.faint))
+                    .child(
+                        roles::READ
+                            .wrap(
+                                chunk
+                                    .iter()
+                                    .map(|w| w.text.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(" "),
+                                p.ink,
+                            )
+                            .key(format!("annotation-transcript-words-{i}"))
+                            .selectable(true),
+                    ),
+            );
+        }
+    } else if !transcript.text.trim().is_empty() {
+        text = text.child(roles::READ.wrap(&transcript.text, p.ink).selectable(true));
+    } else if !transcript.segments.is_empty() {
+        for segment in &transcript.segments {
+            text = text.child(roles::READ.wrap(&segment.text, p.ink).selectable(true));
+        }
+    } else {
+        text = text.child(
+            roles::SMALL
+                .wrap(
+                    missing_transcript_message(transcript.missing.as_ref()),
+                    p.soft,
+                )
+                .key("annotation-transcript-missing"),
+        );
+    }
+    text
+}
+
+pub(in crate::ui) fn step_on_key(s: &mut State, e: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
+    filmstrip::on_key(s, e, tx)
+}
+
+pub(in crate::ui) fn capture_key_of(c: &Capture) -> String {
+    media::capture_key(c)
+}
+
+pub(in crate::ui) fn selected_capture_for<'a>(
+    s: &State,
+    captures: &[&'a Capture],
+) -> Option<&'a Capture> {
+    captures
+        .iter()
+        .copied()
+        .find(|c| Some(&c.folder) == s.annotations.selected.as_ref())
+        .or_else(|| captures.first().copied())
+}
+
+pub(in crate::ui) fn capture_picker(s: &State, captures: &[&Capture], p: Palette) -> Option<El> {
+    if captures.len() <= 1 {
+        return None;
+    }
+    let active = selected_capture_for(s, captures).map(|c| &c.folder);
+    let total = captures.len();
+    let mut strip = row()
+        .key("meeting-capture-picker")
+        .w_full()
+        .flex_wrap()
+        .gap(Space::X6);
+    for (i, capture) in captures.iter().enumerate() {
+        let selected = active == Some(&capture.folder);
+        let key = media::capture_key(capture);
+        let title = bounded_text(capture.title(), MAX_SOURCE_CHARS)
+            .map(|t| one_line(&t))
+            .unwrap_or_else(|| format!("Capture {}", i + 1));
+        let label = format!("Capture {} of {total}, {title}", i + 1);
+        let chip = super::widgets::quiet_button(&title, &format!("meeting-capture-pick-{i}"), p)
+            .label(label)
+            .checked(selected)
+            .fill(if selected { p.sel } else { Color::TRANSPARENT })
+            .on_press(move |s: &mut State| {
+                s.select_annotation_key(&key);
+            });
+        strip = strip.child(chip);
+    }
+    Some(strip)
+}
+
+/// Renders the Filmstrip or Blocks steps view for the selected capture.
+pub(in crate::ui) fn steps_view(
+    s: &State,
+    c: &Capture,
+    width: f32,
+    p: Palette,
+    show_typed_notes: bool,
+) -> El {
+    const STEP_GAP: f32 = 14.0;
+    let mut body = if s.annotations.transcript {
+        col()
+            .w_full()
+            .child(hex::settings::panel(p).child(transcript_view(c, p).padding(18.0)))
+    } else {
+        let steps = c.data.keyframes.len();
+        let mut body = col().w_full().gap(STEP_GAP);
+        if show_typed_notes && let Some(note) = typed_note_section(c, p) {
+            body = body.child(note);
+        }
+        if s.annotations.filmstrip && steps > 0 {
+            body = body.child(filmstrip::view(s, c, width, p));
+        } else {
+            body = blocks(s, c, width, p, body);
+        }
+        if steps == 0 {
+            let empty = c
+                .data
+                .no_screen
+                .as_deref()
+                .and_then(|reason| bounded_text(reason, MAX_REASON_CHARS))
+                .map(|s| one_line(&s))
+                .unwrap_or_else(|| "This capture has no keyframes yet.".into());
+            body = body.child(roles::SMALL.wrap(empty, p.soft).key("annotation-no-screen"));
+        }
+        let missing: Vec<_> = c
+            .data
+            .marks
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| c.frame_for_mark(m).is_none())
+            .collect();
+        if !missing.is_empty() {
+            body = body.child(roles::GROUP.wrap("Marks without a matching frame", p.soft));
+            for (i, mark) in missing {
+                body = body.child(callout(c, i + 1, mark, p));
+            }
+        }
+        body
+    };
+    if !s.annotations.open {
+        body = body
+            .children(copy_ready_mount(s))
+            .children(status_line(s, p))
+            .children(pending_jump_marker(s));
+    }
+    body
+}
 
 fn capture_page(s: &State, c: &Capture, width: f32, p: Palette, layer: &mut Vec<El>) -> El {
     const CAPTURE_GAP: f32 = 14.0;
     let capture_key = media::capture_key(c);
-    let transcript_place = capture_view_place(&capture_key, "transcript");
-    let page = col().w_full().gap(CAPTURE_GAP).child(
-        crate::ui::widgets::action("Back to Notes", p)
-            .key("annotations-back")
-            .self_start()
-            .on_press(|s: &mut State| {
-                s.cancel_annotation_note();
-                s.annotations.selected = None;
-                s.annotations.menu_open = false;
-                s.annotations.images.clear();
-                s.annotations.review = None;
-                s.annotations.note_open = false;
-                s.go_meetings();
-            }),
-    );
-    if s.annotations.busy || s.annotations.note_open {
-        return note_page(s, width, p, page);
-    }
-    let title = text(c.title()).max_lines(2).help(c.title());
-    if s.annotations.review.is_some() {
+    if s.annotations.busy || s.annotations.note_open || s.annotations.review.is_some() {
+        let page = col().w_full().gap(CAPTURE_GAP).child(
+            crate::ui::widgets::action("Back to Notes", p)
+                .key("annotations-back")
+                .self_start()
+                .on_press(close_capture_to_notes),
+        );
+        if s.annotations.busy || s.annotations.note_open {
+            return note_page(s, width, p, page);
+        }
+        let title = text(c.title()).max_lines(2).help(c.title());
         let header = screen_header(
             title,
             Some(
@@ -1503,98 +2027,42 @@ fn capture_page(s: &State, c: &Capture, width: f32, p: Palette, layer: &mut Vec<
         );
         return review_page(s, c, width, p, page, header);
     }
-    let steps = c.data.keyframes.len();
-    let meta = roles::meta_line(&[date(c), c.app().to_owned()], p);
-    let steps_tab = super::widgets::quiet_button("Steps", "annotation-steps", p)
-        .fill(if s.annotations.transcript {
-            Color::TRANSPARENT
-        } else {
-            p.sel
-        })
-        .checked(!s.annotations.transcript)
-        .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
-            remember_opener(s, transcript_place.clone(), "annotation-steps");
-            s.annotations.transcript = false;
-        });
-    let mut tabs = row().w_full().child(steps_tab).child(el().grow(1.0));
-    if !s.annotations.transcript {
-        tabs = tabs.child(filmstrip::view_switch(s, &capture_key, p));
+    let back = crate::ui::kit::icon_button::back_button("Back to Notes", p)
+        .key("annotations-back")
+        .on_press(close_capture_to_notes);
+    let frame = super::meeting::MeetingFrame::new(s);
+    let tabs = view_switch_for(s, &capture_key, p);
+    let mut fact_parts = vec![date(c), c.app().to_owned()];
+    if let Some(source) = capture_source(c) {
+        fact_parts.push(source);
     }
-    let header = col()
-        .w_full()
-        .gap(CAPTURE_GAP)
-        .child(screen_header(
-            title,
-            Some(meta),
-            vec![capture_menu(s, c, p, layer)],
-            p,
-        ))
-        .child(tabs);
+    let header = super::meeting::note_frame::NoteFrame {
+        key_prefix: "annotation",
+        title: c.title(),
+        back,
+        title_action: capture_menu(s, c, p, layer),
+        align_action_to_top: frame.phone,
+        back_overhang: frame.back_overhang,
+        reading_rhythm: true,
+        gutter: 0.0,
+        facts: vec![roles::meta_line(&fact_parts, p)],
+        tabs,
+        sections: None,
+        status: None,
+    }
+    .build(p);
     if s.annotations.transcript {
-        let transcript = &c.data.transcript;
-        let mut text = col()
+        return col()
             .w_full()
-            .gap(16.0)
-            .key("annotation-transcript")
-            .role("region")
-            .label("Capture transcript");
-        if !transcript.words.is_empty() {
-            for (i, chunk) in transcript.words.chunks(TRANSCRIPT_CHUNK).enumerate() {
-                text = text.child(
-                    col()
-                        .w_full()
-                        .gap(4.0)
-                        .key(format!("annotation-transcript-part-{i}"))
-                        .child(roles::META.wrap(time(chunk[0].t0), p.faint))
-                        .child(
-                            roles::READ
-                                .wrap(
-                                    chunk
-                                        .iter()
-                                        .map(|w| w.text.as_str())
-                                        .collect::<Vec<_>>()
-                                        .join(" "),
-                                    p.ink,
-                                )
-                                .key(format!("annotation-transcript-words-{i}"))
-                                .selectable(true),
-                        ),
-                );
-            }
-        } else if !transcript.text.trim().is_empty() {
-            text = text.child(roles::READ.wrap(&transcript.text, p.ink).selectable(true));
-        } else if !transcript.segments.is_empty() {
-            for segment in &transcript.segments {
-                text = text.child(roles::READ.wrap(&segment.text, p.ink).selectable(true));
-            }
-        } else {
-            text = text.child(roles::SMALL.wrap("This capture has no transcript yet.", p.soft));
-        }
-        return page.child(header.child(hex::settings::panel(p).child(text.padding(18.0))));
+            .child(header)
+            .child(hex::settings::panel(p).child(transcript_view(c, p).padding(18.0)));
     }
     let mut body = col().w_full().gap(CAPTURE_GAP);
-    if s.annotations.filmstrip && steps > 0 {
-        body = body.child(filmstrip::view(s, c, width, p));
-    } else {
-        body = blocks(s, c, width, p, body);
+    if let Some(note) = typed_note_section(c, p) {
+        body = body.child(note);
     }
-    if steps == 0 {
-        body = body.child(roles::SMALL.wrap("This capture has no keyframes yet.", p.soft));
-    }
-    let missing: Vec<_> = c
-        .data
-        .marks
-        .iter()
-        .enumerate()
-        .filter(|(_, m)| c.frame_for_mark(m).is_none())
-        .collect();
-    if !missing.is_empty() {
-        body = body.child(roles::GROUP.wrap("Marks without a matching frame", p.soft));
-        for (i, mark) in missing {
-            body = body.child(callout(c, i + 1, mark, p));
-        }
-    }
-    page.child(header.child(body))
+    body = body.child(steps_view(s, c, width, p, false));
+    col().w_full().child(header).child(body)
 }
 fn blocks(s: &State, c: &Capture, width: f32, p: Palette, mut page: El) -> El {
     let side_by_side = width >= BLOCK_SIDE_BY_SIDE_MIN;
@@ -1987,35 +2455,20 @@ pub fn pane(s: &State, k: &Kit, p: Palette, _narrow: bool, layer: &mut Vec<El>) 
     } else {
         LIST_PLACE.into()
     };
-    if let Some((nonce, _)) = s.annotations.copy_ready {
-        content = content.child(
-            el().absolute(0.0, 0.0)
-                .key(format!("annotation-copy-ready-{nonce}"))
-                .on_mount(move |s: &mut State, tx: &mut rune::Tx| s.copy_ready_picture(nonce, tx)),
-        );
+    if let Some(mount) = copy_ready_mount(s) {
+        content = content.child(mount);
     }
     for error in &s.annotations.errors {
         content = content.child(error_state("Annotation problem", error, None, p));
     }
-    if !s.annotations.note_open
-        && s.annotations.review.is_none()
-        && !s.annotations.status.is_empty()
-    {
-        content = content.child(
-            roles::SMALL
-                .wrap(&s.annotations.status, p.soft)
-                .role("status"),
-        );
+    if !s.annotations.note_open && s.annotations.review.is_none() {
+        content = content.children(status_line(s, p));
     }
     content = content.child(place_marker(place.clone()));
     if !frames_loading(s) {
         content = content.child(place_restore_marker(place.clone()));
     }
-    if let Some((nonce, target)) = s.annotations.pending_jump.clone()
-        && jump_ready(s, &target)
-    {
-        content = content.child(jump_marker(nonce, target));
-    }
+    content = content.children(pending_jump_marker(s));
     let viewport = track_place_scroll(
         s,
         super::ask::page_scroll(
@@ -2244,11 +2697,10 @@ mod tests {
             rt.frame(0.0);
             assert_eq!(rt.state.annotations.filmstrip_step, expected);
         }
-        assert!(
-            rt.elements()
-                .iter()
-                .any(|el| el.text.as_deref() == Some("Back to Notes"))
-        );
+        assert!(rt.elements().iter().any(|el| {
+            el.key.as_deref() == Some("annotations-back")
+                && el.help.as_deref() == Some("Back to Notes")
+        }));
         click(&mut rt, "annotations-back");
         assert!(rt.state.page() == nav::Page::Meetings);
         assert!(rt.state.annotations.selected.is_none());
@@ -2591,7 +3043,7 @@ mod tests {
         }
         let switch = rt.presented("annotation-view").unwrap().0;
         let filmstrip = rt.presented("annotation-filmstrip-view").unwrap().0;
-        assert_eq!(filmstrip[1] - (switch[1] + switch[3]), 14.0);
+        assert_eq!(filmstrip[1] - (switch[1] + switch[3]), 16.0);
 
         rt.update(|s, _| {
             s.annotations.filmstrip = false;
@@ -3504,6 +3956,41 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_link_that_waits_for_a_scan_still_scrolls_to_its_step() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = meeting_with_captures(root.path(), 1);
+        let meeting = s.selected.clone();
+        let captures = std::mem::take(&mut s.annotations.captures);
+        s.annotations.filmstrip = false;
+        s.open_annotation_step(AnnotationRef {
+            capture_id: captures[0].data.id.clone(),
+            keyframe_index: 2,
+            mark_number: 0,
+        });
+        assert!(s.annotations.loading);
+        s.apply_annotations(Msg::Scanned {
+            scan: Scan {
+                captures,
+                ..Scan::default()
+            },
+            roots: None,
+            shortcut: None,
+            disabled: false,
+            can_record: true,
+        });
+        assert_eq!(s.selected, meeting);
+        assert_eq!(s.meeting_tab, super::super::meeting::Tab::Steps);
+        assert_eq!(s.annotations.filmstrip_step, 1);
+        assert_eq!(
+            s.annotations
+                .pending_jump
+                .as_ref()
+                .map(|(_, to)| to.as_str()),
+            Some("annotation-frame-2")
+        );
+    }
+
+    #[test]
     fn picture_source_does_not_open_after_leaving_the_page() {
         let root = tempfile::tempdir().unwrap();
         let mut s = step_action_state(root.path(), true);
@@ -3674,15 +4161,6 @@ mod tests {
         assert!(rt.state.annotations.selected.is_none());
     }
 
-    fn assert_jump_shows(rt: &rune::Runtime<State>, target: &str) {
-        let [_, pane_y, _, pane_h] = rt.presented("annotations-pane").unwrap().0;
-        let [_, y, _, _] = rt.presented(target).unwrap().0;
-        assert!(
-            y >= pane_y + 11.0 && y < pane_y + pane_h,
-            "{target} is at {y}, pane starts at {pane_y} and is {pane_h} high"
-        );
-    }
-
     #[test]
     fn annotations_keep_scroll_and_focus_across_views_and_home() {
         let root = tempfile::tempdir().unwrap();
@@ -3691,8 +4169,12 @@ mod tests {
         s.config.features.annotations = true;
         s.annotations.open = true;
         let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let base =
+        let mut base =
             annotations::scan(&fixtures.join("tests/fixtures/annotations")).captures[0].clone();
+        let words = base.data.transcript.words.clone();
+        for _ in 0..20 {
+            base.data.transcript.words.extend_from_slice(&words);
+        }
         let captures: Vec<Capture> = (0..12)
             .map(|i| {
                 let mut capture = base.clone();
@@ -3804,7 +4286,19 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         assert!(rt.state.annotations.pending_jump.is_none());
-        assert_jump_shows(&rt, "annotation-transcript-part-0");
+        let pane_rect = rt.presented("annotations-pane").unwrap().0;
+        let part_rect = rt.presented("annotation-transcript-part-0").unwrap().0;
+        let offset = rt.scroll_offset_f64("annotations-pane").unwrap().1;
+        assert!(
+            (part_rect[1] - (pane_rect[1] + 12.0)).abs() <= 1.0,
+            "part top {} vs pane top {} + 12 (offset {offset})",
+            part_rect[1],
+            pane_rect[1]
+        );
+        assert!(
+            (offset - 320.0).abs() > 1.0,
+            "jump restored remembered offset {offset}"
+        );
 
         rt.update(|s, _| {
             s.annotations.transcript = false;
@@ -3828,7 +4322,1015 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         assert!(rt.state.annotations.pending_jump.is_none());
-        let first_step = format!("annotation-frame-{}", chosen.data.keyframes[0].index);
-        assert_jump_shows(&rt, &first_step);
+        let pane_rect = rt.presented("annotations-pane").unwrap().0;
+        let frame_key = format!("annotation-frame-{}", chosen.data.keyframes[0].index);
+        let frame_rect = rt.presented(&frame_key).unwrap().0;
+        let offset = rt.scroll_offset_f64("annotations-pane").unwrap().1;
+        assert!(
+            (frame_rect[1] - (pane_rect[1] + 12.0)).abs() <= 1.0,
+            "frame top {} vs pane top {} + 12 (offset {offset})",
+            frame_rect[1],
+            pane_rect[1]
+        );
+        assert!(
+            (offset - 400.0).abs() > 1.0,
+            "jump restored remembered offset {offset}"
+        );
+    }
+
+    #[test]
+    fn capture_note_frame_has_one_header_no_tab_row_and_fits_390_and_1280() {
+        for (width, dark) in [
+            (390.0, false),
+            (390.0, true),
+            (1280.0, false),
+            (1280.0, true),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let mut s = step_action_state(root.path(), true);
+            s.theme_mode = if dark {
+                sidenote::core::ThemeMode::Dark
+            } else {
+                sidenote::core::ThemeMode::Light
+            };
+            let mut rt = rune::Runtime::with_text(
+                s,
+                super::super::view,
+                (width, 900.0),
+                rune::Env::default(),
+                rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+            );
+            rt.settle_all();
+            rt.frame(0.0);
+            let elements = rt.elements();
+            let screen_headers = elements
+                .iter()
+                .filter(|el| el.key.as_deref() == Some("screen-header"))
+                .count();
+            assert_eq!(screen_headers, 1, "width {width}, dark {dark}");
+            assert!(rt.presented("annotation-header").is_some());
+            assert!(rt.presented("annotation-steps").is_none());
+            assert!(rt.presented("annotation-view").is_some());
+            assert!(elements.iter().any(|el| {
+                el.key.as_deref() == Some("annotations-back")
+                    && el.help.as_deref() == Some("Back to Notes")
+            }));
+            for key in [
+                "annotation-header",
+                "annotation-title",
+                "annotations-back",
+                "annotation-view",
+                "annotation-filmstrip-view",
+            ] {
+                let rect = rt
+                    .presented(key)
+                    .unwrap_or_else(|| panic!("{key} missing at width {width}, dark {dark}"))
+                    .0;
+                assert!(
+                    rect[0] >= 0.0 && rect[0] + rect[2] <= width + 1.0,
+                    "{key} at {rect:?} overflows width {width}"
+                );
+                assert!(rect[2] > 0.0 && rect[3] > 0.0);
+            }
+            if width >= 1280.0 {
+                let body = rt.presented("annotation-filmstrip-view").unwrap().0;
+                assert!(body[2] <= COLUMN);
+            }
+        }
+    }
+
+    #[test]
+    fn capture_opened_from_notes_returns_to_same_row_and_step_arrows_work() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = step_action_state(root.path(), true);
+        let mut capture = s.annotations.captures[0].clone();
+        if capture.data.keyframes.len() < 2 {
+            capture.data.keyframes.resize(2, Keyframe::default());
+        }
+        let mut other = capture.clone();
+        other.folder = root.path().join("other.hexannotation");
+        other.data.id = "other".into();
+        other.data.created_at_ms = capture.data.created_at_ms + 60_000;
+        let catalog_id = sidenote::core::note_catalog::capture_id(&capture);
+        let captures = vec![other, capture];
+        s.note_catalog =
+            sidenote::core::note_catalog::catalog(&s.meetings, &captures, Ok(Vec::new()));
+        s.note_catalog_sources.seed(captures, Vec::new());
+        s.annotations.open = false;
+        s.annotations.selected = None;
+        s.refresh_list();
+        s.cursor = 1;
+        let mut rt = rune::Runtime::with_text(
+            s,
+            super::super::view,
+            (1280.0, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.on_key = Some(super::super::on_key);
+        rt.settle_all();
+        rt.frame(0.0);
+        rt.update(|s, tx| s.open_cursor(tx));
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.annotations.open);
+        assert!(rt.state.annotations.selected.is_some());
+        assert_eq!(
+            rt.state
+                .notes_return
+                .as_ref()
+                .map(|(id, cursor, _)| (id.as_str(), *cursor)),
+            Some((catalog_id.as_str(), 1))
+        );
+        rt.key(rune::KeyEvent {
+            key: Key::Right,
+            mods: rune::Mods::default(),
+        });
+        rt.frame(0.0);
+        assert_eq!(rt.state.annotations.filmstrip_step, 1);
+        rt.key(rune::KeyEvent {
+            key: Key::Left,
+            mods: rune::Mods::default(),
+        });
+        rt.frame(0.0);
+        assert_eq!(rt.state.annotations.filmstrip_step, 0);
+        rt.update(close_capture_to_notes);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.page() == nav::Page::Meetings);
+        assert!(rt.state.annotations.selected.is_none());
+        assert_eq!(rt.state.cursor, 1);
+    }
+
+    #[test]
+    fn capture_source_prefers_device_name_formats_known_sources_and_hides_empty() {
+        let mut c = Capture {
+            folder: PathBuf::from("synthetic/source"),
+            data: annotations::Scrawl::default(),
+        };
+        assert_eq!(capture_source(&c), None);
+
+        c.data.device = Some(annotations::DeviceInfo::default());
+        assert_eq!(capture_source(&c), None);
+
+        c.data.source = Some("iphone".into());
+        assert_eq!(capture_source(&c).as_deref(), Some("iPhone"));
+
+        c.data.source = Some("  custom\nfield\tdevice  ".into());
+        assert_eq!(capture_source(&c).as_deref(), Some("custom field device"));
+
+        c.data.device = Some(annotations::DeviceInfo {
+            name: Some("Test phone".into()),
+            model: Some("iPhone17,2".into()),
+            system: Some("iOS 19.0".into()),
+            app: Some("Hex".into()),
+            app_short_version: Some("1.2.3".into()),
+        });
+        assert_eq!(capture_source(&c).as_deref(), Some("Test phone"));
+
+        c.data.source = Some("x".repeat(200));
+        c.data.device = None;
+        let bounded = capture_source(&c).unwrap();
+        assert_eq!(bounded.chars().count(), MAX_SOURCE_CHARS + 3);
+        assert!(bounded.ends_with("..."));
+    }
+
+    #[test]
+    fn missing_transcript_message_handles_absent_empty_retry_and_long_reason() {
+        assert_eq!(
+            missing_transcript_message(None),
+            "This capture has no transcript yet."
+        );
+        assert_eq!(
+            missing_transcript_message(Some(&annotations::MissingTranscript {
+                reason: Some("   ".into()),
+                retry: Some(false),
+            })),
+            "This capture has no transcript yet."
+        );
+        assert_eq!(
+            missing_transcript_message(Some(&annotations::MissingTranscript {
+                reason: Some("Mic muted\nduring call".into()),
+                retry: None,
+            })),
+            "Mic muted during call"
+        );
+        assert_eq!(
+            missing_transcript_message(Some(&annotations::MissingTranscript {
+                reason: Some("Mic muted".into()),
+                retry: Some(true),
+            })),
+            "Mic muted. Hex can try again."
+        );
+        let long = "a".repeat(MAX_REASON_CHARS + 50);
+        let shown = missing_transcript_message(Some(&annotations::MissingTranscript {
+            reason: Some(long),
+            retry: Some(false),
+        }));
+        assert_eq!(shown.chars().count(), MAX_REASON_CHARS + 3);
+        assert!(shown.ends_with("..."));
+    }
+
+    #[test]
+    fn typed_note_never_reaches_approval_or_prompt() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("sample.hexannotation");
+        std::fs::create_dir_all(folder.join("frames")).unwrap();
+        std::fs::write(
+            folder.join("annotation.json"),
+            r#"{"formatVersion":1,"annotation":{"id":"sample","note":"PRIVATE-TYPED-NOTE-SENTINEL-9482","keyframes":[
+                {"index":1,"file":"frames/frame-01.png","reason":"Marked"}
+            ]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            folder.join("frames/frame-01.png"),
+            include_bytes!("../../tests/fixtures/annotations/synthetic.scrawl/frames/frame-01.png"),
+        )
+        .unwrap();
+        let capture = annotations::scan(root.path()).captures.pop().unwrap();
+        assert_eq!(
+            capture.data.note.as_deref(),
+            Some("PRIVATE-TYPED-NOTE-SENTINEL-9482")
+        );
+        let approved = media::approve(
+            &capture,
+            &[ReviewFrame {
+                index: 1,
+                included: true,
+                masks: Vec::new(),
+            }],
+            &root.path().join("state"),
+        )
+        .unwrap();
+        let approval_json = std::fs::read_to_string(approved.folder.join("approval.json")).unwrap();
+        let prompt = note::notebook_prompt(&approved, &[]);
+        assert!(!approval_json.contains("PRIVATE-TYPED-NOTE-SENTINEL-9482"));
+        assert!(!prompt.contains("PRIVATE-TYPED-NOTE-SENTINEL-9482"));
+    }
+
+    #[test]
+    fn capture_details_render_and_fit_at_390_and_1280_in_light_and_dark() {
+        for (width, dark) in [
+            (390.0, false),
+            (390.0, true),
+            (1280.0, false),
+            (1280.0, true),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let mut s = step_action_state(root.path(), true);
+            s.theme_mode = if dark {
+                sidenote::core::ThemeMode::Dark
+            } else {
+                sidenote::core::ThemeMode::Light
+            };
+            let capture = &mut s.annotations.captures[0];
+            capture.data.keyframes.clear();
+            capture.data.note = Some("Line one\nLine two".into());
+            capture.data.no_screen = Some("Camera only on iPhone".into());
+            capture.data.source = Some("iphone".into());
+            capture.data.transcript.words.clear();
+            capture.data.transcript.segments.clear();
+            capture.data.transcript.text.clear();
+            capture.data.transcript.missing = Some(annotations::MissingTranscript {
+                reason: Some("Offline while transcribing".into()),
+                retry: Some(true),
+            });
+            let mut rt = rune::Runtime::with_text(
+                s,
+                super::super::view,
+                (width, 900.0),
+                rune::Env::default(),
+                rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+            );
+            rt.settle_all();
+            rt.frame(0.0);
+            assert!(rt.presented("annotation-typed-note").is_some());
+            assert!(rt.presented("annotation-no-screen").is_some());
+            let elements = rt.elements();
+            assert!(
+                elements
+                    .iter()
+                    .any(|el| el.text.as_deref() == Some("Your notes"))
+            );
+            assert!(
+                elements
+                    .iter()
+                    .any(|el| el.text.as_deref() == Some("Line one\nLine two"))
+            );
+            assert!(
+                elements
+                    .iter()
+                    .any(|el| el.text.as_deref() == Some("Camera only on iPhone"))
+            );
+            for key in ["annotation-typed-note", "annotation-no-screen"] {
+                let rect = rt.presented(key).unwrap().0;
+                assert!(
+                    rect[0] >= 0.0 && rect[0] + rect[2] <= width + 1.0,
+                    "{key} at {rect:?} overflows width {width}"
+                );
+            }
+            rt.update(|s, _| s.annotations.transcript = true);
+            rt.settle_all();
+            rt.frame(0.0);
+            assert!(rt.presented("annotation-transcript-missing").is_some());
+            assert!(rt.elements().iter().any(|el| {
+                el.text.as_deref() == Some("Offline while transcribing. Hex can try again.")
+            }));
+        }
+    }
+
+    #[test]
+    fn capture_typed_note_absent_and_long_text_are_bounded() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = step_action_state(root.path(), true);
+        s.annotations.captures[0].data.note = None;
+        assert!(typed_note_section(&s.annotations.captures[0], theme::palette(false)).is_none());
+        s.annotations.captures[0].data.note = Some("  \n\t ".into());
+        assert!(typed_note_section(&s.annotations.captures[0], theme::palette(false)).is_none());
+        let long = "n".repeat(MAX_TYPED_NOTE_CHARS + 25);
+        assert_eq!(
+            bounded_text(&long, MAX_TYPED_NOTE_CHARS)
+                .unwrap()
+                .chars()
+                .count(),
+            MAX_TYPED_NOTE_CHARS + 3
+        );
+    }
+
+    #[test]
+    fn refresh_annotations_allows_selected_busy_job_and_blocks_unselected() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = step_action_state(root.path(), true);
+        s.annotations.loading = false;
+        s.annotations.review = None;
+        s.annotations.busy = true;
+        s.annotations.selected = Some(s.annotations.captures[0].folder.clone());
+        let prev = SKIP_REFRESH_SPAWN.replace(true);
+        s.refresh_annotations();
+        let started_when_selected = s.annotations.loading;
+        s.annotations.loading = false;
+        s.annotations.selected = None;
+        s.refresh_annotations();
+        let started_when_unselected = s.annotations.loading;
+        SKIP_REFRESH_SPAWN.set(prev);
+        assert!(started_when_selected);
+        assert!(!started_when_unselected);
+    }
+
+    #[test]
+    fn readable_frame_change_blocks_send_and_save() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("sample.hexannotation");
+        std::fs::create_dir_all(folder.join("frames")).unwrap();
+        std::fs::write(
+            folder.join("annotation.json"),
+            r#"{"formatVersion":1,"annotation":{"id":"sample","keyframes":[
+                {"index":1,"file":"frames/frame-01.png","reason":"Marked"}
+            ]}}"#,
+        )
+        .unwrap();
+        let frame_path = folder.join("frames/frame-01.png");
+        std::fs::write(
+            &frame_path,
+            include_bytes!("../../tests/fixtures/annotations/synthetic.scrawl/frames/frame-01.png"),
+        )
+        .unwrap();
+        let state_root = root.path().join("state");
+        let capture = annotations::scan(root.path()).captures.pop().unwrap();
+        let review = vec![ReviewFrame {
+            index: 1,
+            included: true,
+            masks: Vec::new(),
+        }];
+        let expected = media::source_fingerprint(&capture).unwrap();
+        let preview = media::prepare(&capture, &review, &state_root).unwrap();
+
+        std::fs::write(
+            &frame_path,
+            include_bytes!("../../tests/fixtures/annotations/synthetic.scrawl/frames/frame-02.png"),
+        )
+        .unwrap();
+        let send_err = ensure_review_source_unchanged(&capture, Some(&expected)).unwrap_err();
+        assert!(send_err.contains("Capture changed since review"));
+        let save_err = media::approve_preview(&capture, preview, &review).unwrap_err();
+        assert!(save_err.to_string().contains("Review changed"));
+
+        let fresh = annotations::scan(root.path()).captures.pop().unwrap();
+        let approved = media::approve(&fresh, &review, &state_root).unwrap();
+        let saved = note::synthetic_note(&approved);
+        note::save(&approved.folder, &saved).unwrap();
+        media::publish_latest(&state_root, &approved).unwrap();
+        std::fs::write(
+            &frame_path,
+            include_bytes!("../../tests/fixtures/annotations/synthetic.scrawl/frames/frame-01.png"),
+        )
+        .unwrap();
+        assert!(load_note(&state_root, &fresh).unwrap().is_none());
+    }
+
+    fn meeting_with_captures(root: &std::path::Path, count: usize) -> State {
+        let mut s = step_action_state(root, true);
+        let id = "1700000001234-501".to_owned();
+        let folder = root.join(&id);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("manifest.json"),
+            r#"{"title":"Pilot review","status":"complete","created_at_ms":1700000001234,"duration_ms":60000}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            folder.join("english-summary.json"),
+            r#"{"title":"Pilot review","topics":[]}"#,
+        )
+        .unwrap();
+        let meeting = sidenote::core::Meeting::load(&folder).unwrap();
+        s.meetings = vec![meeting];
+        s.selected = Some(id.clone());
+        s.annotations.open = false;
+        let base = s.annotations.captures[0].clone();
+        let mut captures = Vec::new();
+        for idx in 0..count {
+            let mut c = base.clone();
+            c.folder = root.join(format!("cap-{idx}.hexannotation"));
+            c.data.id = format!("cap-{idx}");
+            c.data.created_at_ms = 1000 + (idx as i64) * 100;
+            if c.data.keyframes.len() < 2 {
+                c.data.keyframes.resize(2, Keyframe::default());
+            }
+            c.data.keyframes[0].index = 1;
+            c.data.keyframes[1].index = 2;
+            c.data.note = Some(format!("Note for capture {idx}"));
+            captures.push(c);
+        }
+        s.annotations.captures = captures;
+        let links_store =
+            sidenote::core::note_pictures::NotePicturesStore::new(s.store.root.clone());
+        let note_id = sidenote::core::note_catalog::meeting_id(&id);
+        for c in &s.annotations.captures {
+            links_store.link(&c.data.id, &note_id).unwrap();
+        }
+        s.set_note_pictures_for_test(links_store.load().unwrap());
+        s
+    }
+
+    #[test]
+    fn meeting_steps_tab_appears_without_moving_reader_and_hosts_both_views() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = meeting_with_captures(root.path(), 1);
+        s.set_note_pictures_for_test(sidenote::core::note_pictures::NotePictures::default());
+        s.meeting_tab = super::super::meeting::Tab::Summary;
+        let mut rt = rune::Runtime::with_text(
+            s,
+            super::super::view,
+            (1280.0, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.on_key = Some(super::super::on_key);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.presented("meeting-steps").is_none());
+
+        rt.update(|s, _| {
+            let store = sidenote::core::note_pictures::NotePicturesStore::new(s.store.root.clone());
+            s.set_note_pictures_for_test(store.load().unwrap());
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(rt.state.meeting_tab, super::super::meeting::Tab::Summary);
+        assert!(rt.presented("meeting-steps").is_some());
+
+        rt.update(|s, _| s.set_meeting_tab(super::super::meeting::Tab::Steps));
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.presented("meeting-header").is_some());
+        assert!(rt.presented("annotation-header").is_none());
+        let headers = rt
+            .elements()
+            .into_iter()
+            .filter(|el| el.key.as_deref() == Some("screen-header"))
+            .count();
+        assert_eq!(headers, 1);
+        assert!(rt.presented("annotation-filmstrip-view").is_some());
+
+        rt.update(|s, _| s.annotations.filmstrip = false);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.presented("annotation-filmstrip-view").is_none());
+        assert!(rt.presented("annotation-frame-1").is_some());
+    }
+
+    #[test]
+    fn meeting_steps_two_captures_switch_without_duplicate_keys_and_guard_arrows() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = meeting_with_captures(root.path(), 2);
+        let first_folder = s.annotations.captures[0].folder.clone();
+        let second_folder = s.annotations.captures[1].folder.clone();
+        s.annotations.selected = Some(first_folder.clone());
+        s.meeting_tab = super::super::meeting::Tab::Steps;
+        let mut rt = rune::Runtime::with_text(
+            s,
+            super::super::view,
+            (1280.0, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.on_key = Some(super::super::on_key);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.presented("meeting-capture-picker").is_some());
+        assert!(rt.presented("meeting-capture-pick-0").is_some());
+        assert!(rt.presented("meeting-capture-pick-1").is_some());
+        let elements = rt.elements();
+        let mut seen = std::collections::HashSet::new();
+        for el in &elements {
+            if el.key.is_some() {
+                assert!(
+                    seen.insert(el.path.clone()),
+                    "duplicate element key: {}",
+                    el.path
+                );
+            }
+        }
+        assert!(
+            elements
+                .iter()
+                .any(|el| el.text.as_deref() == Some("Note for capture 0"))
+        );
+        assert!(
+            !elements
+                .iter()
+                .any(|el| el.text.as_deref() == Some("Note for capture 1"))
+        );
+
+        let second_key = media::capture_key(&rt.state.annotations.captures[1]);
+        rt.update(|s, _| s.select_annotation_key(&second_key));
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(rt.state.annotations.selected.as_ref(), Some(&second_folder));
+        let elements = rt.elements();
+        assert!(
+            !elements
+                .iter()
+                .any(|el| el.text.as_deref() == Some("Note for capture 0"))
+        );
+        assert!(
+            elements
+                .iter()
+                .any(|el| el.text.as_deref() == Some("Note for capture 1"))
+        );
+
+        rt.key(rune::KeyEvent {
+            key: Key::Right,
+            mods: rune::Mods::default(),
+        });
+        rt.frame(0.0);
+        assert_eq!(rt.state.annotations.filmstrip_step, 1);
+
+        rt.update(|s, _| s.set_meeting_tab(super::super::meeting::Tab::Summary));
+        rt.frame(0.0);
+        rt.key(rune::KeyEvent {
+            key: Key::Left,
+            mods: rune::Mods::default(),
+        });
+        rt.frame(0.0);
+        assert_eq!(rt.state.annotations.filmstrip_step, 1);
+
+        rt.update(|s, _| s.set_meeting_tab(super::super::meeting::Tab::Steps));
+        rt.frame(0.0);
+        assert_eq!(rt.state.annotations.selected.as_ref(), Some(&second_folder));
+        assert_eq!(rt.state.annotations.filmstrip_step, 1);
+    }
+
+    #[test]
+    fn arrows_past_the_first_or_last_step_stay_in_the_meeting() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = meeting_with_captures(root.path(), 1);
+        for id in ["1700000001233-500", "1700000001235-502"] {
+            let mut other = s.meetings[0].clone();
+            other.id = id.into();
+            s.meetings.push(other);
+        }
+        s.view = super::super::tasks::View::Meetings;
+        s.refresh_list();
+        s.cursor = 1;
+        s.meeting_tab = super::super::meeting::Tab::Steps;
+        s.annotations.selected = Some(s.annotations.captures[0].folder.clone());
+        let last = s.annotations.captures[0].data.keyframes.len() - 1;
+        let meeting = s.selected.clone();
+        let mut rt = rune::Runtime::with_text(
+            s,
+            super::super::view,
+            (1280.0, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.on_key = Some(super::super::on_key);
+        for (step, key) in [(0, Key::Up), (last, Key::Down)] {
+            rt.update(|s, _| s.annotations.filmstrip_step = step);
+            rt.settle_all();
+            rt.frame(0.0);
+            rt.key(rune::KeyEvent {
+                key,
+                mods: rune::Mods::default(),
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+            assert_eq!(rt.state.selected, meeting);
+            assert_eq!(rt.state.annotations.filmstrip_step, step);
+            assert_eq!(rt.state.meeting_tab, super::super::meeting::Tab::Steps);
+        }
+    }
+
+    #[test]
+    fn opening_steps_and_switching_meetings_selects_meeting_capture() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = meeting_with_captures(root.path(), 1);
+        let first_meeting_cap = s.annotations.captures[0].folder.clone();
+        let second_id = "1700000001234-502".to_owned();
+        let second_folder = root.path().join(&second_id);
+        std::fs::create_dir_all(&second_folder).unwrap();
+        std::fs::write(
+            second_folder.join("manifest.json"),
+            r#"{"title":"Second review","status":"complete","created_at_ms":1700000001235,"duration_ms":60000}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            second_folder.join("english-summary.json"),
+            r#"{"title":"Second review","topics":[]}"#,
+        )
+        .unwrap();
+        s.meetings
+            .push(sidenote::core::Meeting::load(&second_folder).unwrap());
+        let mut second_cap = s.annotations.captures[0].clone();
+        second_cap.folder = root.path().join("cap-second.hexannotation");
+        second_cap.data.id = "cap-second".into();
+        let second_cap_folder = second_cap.folder.clone();
+        s.annotations.captures.push(second_cap);
+        let mut unrelated = s.annotations.captures[0].clone();
+        unrelated.folder = root.path().join("cap-unrelated.hexannotation");
+        unrelated.data.id = "cap-unrelated".into();
+        let unrelated_folder = unrelated.folder.clone();
+        s.annotations.captures.push(unrelated);
+        let links_store =
+            sidenote::core::note_pictures::NotePicturesStore::new(s.store.root.clone());
+        links_store
+            .link(
+                "cap-second",
+                &sidenote::core::note_catalog::meeting_id(&second_id),
+            )
+            .unwrap();
+        s.set_note_pictures_for_test(links_store.load().unwrap());
+
+        s.annotations.selected = Some(unrelated_folder);
+        s.meeting_tab = super::super::meeting::Tab::Summary;
+        s.set_meeting_tab(super::super::meeting::Tab::Steps);
+        assert_eq!(s.annotations.selected.as_ref(), Some(&first_meeting_cap));
+
+        s.selected = Some(second_id);
+        s.sync_meeting_step_selection();
+        assert_eq!(s.annotations.selected.as_ref(), Some(&second_cap_folder));
+    }
+
+    #[test]
+    fn steps_tab_keys_work_after_leaving_a_notebook_or_note_open() {
+        let leave_open: [fn(&mut State); 3] = [
+            |s| s.annotations.notebooks.selected = Some("book-1".into()),
+            |s| s.annotations.note_open = true,
+            |s| s.annotations.review = Some(Vec::new()),
+        ];
+        for leave in leave_open {
+            let root = tempfile::tempdir().unwrap();
+            let mut s = meeting_with_captures(root.path(), 1);
+            s.annotations.selected = Some(s.annotations.captures[0].folder.clone());
+            s.annotations.images = vec![Err("missing".into()); 2];
+            leave(&mut s);
+            s.meeting_tab = super::super::meeting::Tab::Summary;
+            s.set_meeting_tab(super::super::meeting::Tab::Steps);
+
+            let mut rt = rune::Runtime::with_text(
+                s,
+                super::super::view,
+                (1280.0, 2400.0),
+                rune::Env::default(),
+                rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+            );
+            rt.on_key = Some(super::super::on_key);
+            rt.settle_all();
+            rt.frame(0.0);
+            rt.key(rune::KeyEvent {
+                key: Key::Right,
+                mods: rune::Mods::default(),
+            });
+            rt.frame(0.0);
+            assert_eq!(rt.state.annotations.filmstrip_step, 1);
+        }
+    }
+
+    #[test]
+    fn note_pictures_arrival_shows_tab_and_ignores_stale_reply() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = meeting_with_captures(root.path(), 1);
+        let store = sidenote::core::note_pictures::NotePicturesStore::new(s.store.root.clone());
+        let loaded = store.load().unwrap();
+        s.set_note_pictures_for_test(sidenote::core::note_pictures::NotePictures::default());
+        s.meeting_tab = super::super::meeting::Tab::Summary;
+        s.apply_annotations(Msg::NotePictures {
+            seq: 2,
+            result: Ok(loaded),
+        });
+        assert_eq!(s.meeting_tab, super::super::meeting::Tab::Summary);
+        assert!(!s.meeting_pictures(&s.meetings[0].id).is_empty());
+
+        s.apply_annotations(Msg::NotePictures {
+            seq: 1,
+            result: Ok(sidenote::core::note_pictures::NotePictures::default()),
+        });
+        assert!(!s.meeting_pictures(&s.meetings[0].id).is_empty());
+    }
+
+    #[test]
+    fn meeting_steps_fit_at_390_and_1280_in_light_and_dark() {
+        for (width, dark) in [
+            (390.0, false),
+            (390.0, true),
+            (1280.0, false),
+            (1280.0, true),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let mut s = meeting_with_captures(root.path(), 1);
+            s.meeting_tab = super::super::meeting::Tab::Steps;
+            s.theme_mode = if dark {
+                sidenote::core::ThemeMode::Dark
+            } else {
+                sidenote::core::ThemeMode::Light
+            };
+            let mut rt = rune::Runtime::with_text(
+                s,
+                super::super::view,
+                (width, 900.0),
+                rune::Env::default(),
+                rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+            );
+            rt.settle_all();
+            rt.frame(0.0);
+            let rect = rt.presented("meeting-steps-view").unwrap().0;
+            assert!(
+                rect[0] >= 0.0 && rect[0] + rect[2] <= width + 1.0,
+                "meeting-steps-view at {rect:?} overflows width {width}"
+            );
+        }
+    }
+
+    #[test]
+    fn unreadable_note_pictures_hides_steps_and_keeps_store_file() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = meeting_with_captures(root.path(), 1);
+        let store_path =
+            sidenote::core::note_pictures::NotePicturesStore::new(s.store.root.clone()).path();
+        assert!(store_path.exists());
+        s.apply_annotations(Msg::NotePictures {
+            seq: 1,
+            result: Err("Could not read note picture links.".into()),
+        });
+        assert!(s.meeting_pictures(&s.meetings[0].id).is_empty());
+        assert_eq!(s.annotations.status, "Could not read note picture links.");
+        assert!(s.note_pictures_status().is_some());
+        assert!(store_path.exists());
+    }
+
+    #[test]
+    fn turning_pictures_off_hides_the_meeting_steps_tab() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = meeting_with_captures(root.path(), 1);
+        s.meeting_tab = super::super::meeting::Tab::Steps;
+        let mut rt = rune::Runtime::with_text(
+            s,
+            super::super::view,
+            (1280.0, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        for shown in [true, false, true] {
+            rt.update(|s, _| s.config.features.annotations = shown);
+            rt.settle_all();
+            rt.frame(0.0);
+            assert_eq!(rt.presented("meeting-steps").is_some(), shown);
+            assert_eq!(rt.presented("meeting-steps-view").is_some(), shown);
+        }
+    }
+
+    #[test]
+    fn linked_capture_opens_meeting_on_steps_and_lists_once_in_notes() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = meeting_with_captures(root.path(), 1);
+        let linked = s.annotations.captures[0].clone();
+        let mut unlinked = linked.clone();
+        unlinked.data.id = "unlinked-cap".into();
+        s.annotations.captures.push(unlinked.clone());
+        s.note_catalog = sidenote::core::note_catalog::catalog(
+            &s.meetings,
+            &s.annotations.captures,
+            Ok(Vec::new()),
+        );
+        s.refresh_list();
+        let listed_ids: Vec<String> = s
+            .groups
+            .iter()
+            .flat_map(|g| &g.items)
+            .filter_map(|item| match &item.kind {
+                super::super::ListKind::Annotation { catalog_id, .. } => Some(catalog_id.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(!listed_ids.contains(&sidenote::core::note_catalog::capture_id(&linked)));
+        assert!(listed_ids.contains(&sidenote::core::note_catalog::capture_id(&unlinked)));
+
+        s.open_annotation_step(AnnotationRef {
+            capture_id: linked.data.id.clone(),
+            keyframe_index: 2,
+            mark_number: 0,
+        });
+        assert!(!s.annotations.open);
+        assert_eq!(s.meeting_tab, super::super::meeting::Tab::Steps);
+        assert_eq!(s.annotations.filmstrip_step, 1);
+
+        let meeting_id = s.meetings[0].id.clone();
+        s.go_home();
+        s.memory_open = true;
+        s.annotations.filmstrip = false;
+        s.open_annotation_step(AnnotationRef {
+            capture_id: linked.data.id.clone(),
+            keyframe_index: 2,
+            mark_number: 0,
+        });
+        assert!(!s.memory_open);
+        assert!(s.view == super::super::tasks::View::Meetings);
+        assert_eq!(s.selected.as_ref(), Some(&meeting_id));
+        assert_eq!(s.meeting_tab, super::super::meeting::Tab::Steps);
+        assert_eq!(
+            s.annotations
+                .pending_jump
+                .as_ref()
+                .map(|(_, to)| to.as_str()),
+            Some("annotation-frame-2")
+        );
+
+        s.open_annotation_step(AnnotationRef {
+            capture_id: unlinked.data.id.clone(),
+            keyframe_index: 2,
+            mark_number: 0,
+        });
+        assert!(s.annotations.open);
+    }
+
+    fn embedded_fixture_state(root: &std::path::Path) -> State {
+        let mut s = step_action_state(root, true);
+        let id = "1700000001234-504".to_owned();
+        let folder = root.join(&id);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("manifest.json"),
+            r#"{"title":"Fixture review","status":"complete","created_at_ms":1700000001234,"duration_ms":60000}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            folder.join("english-summary.json"),
+            r#"{"title":"Fixture review","topics":[]}"#,
+        )
+        .unwrap();
+        let meeting = sidenote::core::Meeting::load(&folder).unwrap();
+        s.meetings = vec![meeting];
+        s.selected = Some(id.clone());
+        let links_store =
+            sidenote::core::note_pictures::NotePicturesStore::new(s.store.root.clone());
+        links_store
+            .link(
+                &s.annotations.captures[0].data.id,
+                &sidenote::core::note_catalog::meeting_id(&id),
+            )
+            .unwrap();
+        s.set_note_pictures_for_test(links_store.load().unwrap());
+        s.annotations.open = false;
+        s.meeting_tab = super::super::meeting::Tab::Steps;
+        s
+    }
+
+    #[test]
+    fn embedded_step_time_opens_transcript_and_back_keeps_step_and_arrows() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = meeting_with_captures(root.path(), 1);
+        s.meeting_tab = super::super::meeting::Tab::Steps;
+        s.annotations.selected = Some(s.annotations.captures[0].folder.clone());
+        let mut rt = rune::Runtime::with_text(
+            s,
+            super::super::view,
+            (1280.0, 2400.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.on_key = Some(super::super::on_key);
+        rt.settle_all();
+        rt.frame(0.0);
+
+        rt.key(rune::KeyEvent {
+            key: Key::Right,
+            mods: rune::Mods::default(),
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(rt.state.annotations.filmstrip_step, 1);
+
+        click_press(&mut rt, "annotation-step-time-2");
+        assert!(rt.state.annotations.transcript);
+        assert!(rt.presented("annotation-transcript").is_some());
+        assert!(rt.presented("annotation-steps").is_some());
+
+        click_press(&mut rt, "annotation-steps");
+        assert!(!rt.state.annotations.transcript);
+        assert_eq!(rt.state.annotations.filmstrip_step, 1);
+        assert!(rt.presented("annotation-filmstrip-view").is_some());
+
+        rt.key(rune::KeyEvent {
+            key: Key::Left,
+            mods: rune::Mods::default(),
+        });
+        rt.frame(0.0);
+        assert_eq!(rt.state.annotations.filmstrip_step, 0);
+    }
+
+    #[test]
+    fn embedded_copy_picture_reaches_clipboard_and_skips_after_leaving_tab() {
+        for leave_tab in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let s = embedded_fixture_state(root.path());
+            let clipboard = rune::clipboard::memory();
+            let mut rt = rune::Runtime::with_text(
+                s,
+                super::super::view,
+                (1280.0, 2400.0),
+                rune::Env::default(),
+                rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+            );
+            rt.use_clipboard(&clipboard);
+            rt.settle_all();
+            rt.frame(0.0);
+
+            click_press(&mut rt, "annotation-step-1-copy");
+            assert!(rt.state.annotations.copy_busy.is_some());
+            let event = loop {
+                let event = rt.state.events_rx.recv().unwrap();
+                if matches!(event, Event::Annotations(Msg::StepPicture { .. })) {
+                    break event;
+                }
+            };
+            if leave_tab {
+                rt.update(|s, _| s.set_meeting_tab(super::super::meeting::Tab::Summary));
+            }
+            rt.update(|s, _| s.apply_event(event));
+            for _ in 0..20 {
+                rt.settle_all();
+                rt.frame(0.05);
+                if clipboard
+                    .content()
+                    .is_some_and(|content| content.image().is_some())
+                {
+                    break;
+                }
+            }
+            let has_image = clipboard
+                .content()
+                .is_some_and(|content| content.image().is_some());
+            assert_eq!(has_image, !leave_tab);
+        }
+    }
+
+    #[test]
+    fn embedded_step_status_text_shows_and_clears_on_leave() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = meeting_with_captures(root.path(), 1);
+        s.meeting_tab = super::super::meeting::Tab::Steps;
+        let mut rt = rune::Runtime::with_text(
+            s,
+            super::super::view,
+            (1280.0, 2400.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.update(|s, _| s.annotations.status = "Memory proposal queued.".into());
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(
+            rt.elements().iter().any(|el| {
+                !el.exiting
+                    && el.role == "status"
+                    && el.text.as_deref() == Some("Memory proposal queued.")
+            }),
+            "embedded Steps view must show step action status"
+        );
+
+        rt.update(|s, _| s.set_meeting_tab(super::super::meeting::Tab::Summary));
+        assert!(rt.state.annotations.status.is_empty());
     }
 }
