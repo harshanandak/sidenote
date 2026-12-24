@@ -262,7 +262,11 @@ fn the_voice_model_is_in_no_speech_model_list() {
     assert!(!model_catalog::PROVISIONAL_DEFAULT_IDS.contains(&ID));
     assert!(!model_catalog::CPU_LANGUAGE_PACKS.contains(&ID));
     crate::test_paths::isolate();
-    for advanced_list in [false, true] {
+    let lists: [fn(&State, &mut rune::Cx<State>) -> El; 2] = [
+        |s, _| view(s, crate::ui::theme::palette(false), rune::el()),
+        |s, _| advanced(s, crate::ui::theme::palette(false)),
+    ];
+    for list in lists {
         let mut state = State::new();
         state.config = sidenote::core::Config::default();
         state.config.features.indic_engine = true;
@@ -271,19 +275,7 @@ fn the_voice_model_is_in_no_speech_model_list() {
         state.models.installed.insert(ID);
         state.models.errors.insert(ID, "Connection failed".into());
         assert!(!state.models.any_gguf_installed());
-        let mut rt = rune::Runtime::new(
-            state,
-            move |s, _| {
-                let p = crate::ui::theme::palette(false);
-                if advanced_list {
-                    advanced(s, p)
-                } else {
-                    view(s, p, rune::el())
-                }
-            },
-            (1200.0, 1000.0),
-            rune::Env::default(),
-        );
+        let mut rt = rune::Runtime::new(state, list, (1200.0, 1000.0), rune::Env::default());
         rt.frame(0.0);
         let elements = rt.elements();
         assert!(
