@@ -18,7 +18,9 @@ use rune_kit::{Kit, TextInput};
 use sidenote::core::{
     self,
     companies::{Companies, Company, LinkIntent},
-    orgs::{OrgKind, OrgOp, OrgOpKind, Organization, OrgsSnapshot, normalize_domain},
+    orgs::{
+        COMPANY_CHANGED, OrgKind, OrgOp, OrgOpKind, Organization, OrgsSnapshot, normalize_domain,
+    },
 };
 use std::{io, path::Path};
 
@@ -615,10 +617,7 @@ impl State {
     fn save_org(&mut self) {
         self.resolve_selected_org();
         if self.companies.edit_org != self.companies.selected {
-            self.companies.notice = Some(
-                "This company changed while you were editing. Reopen the editor, then try saving again."
-                    .into(),
-            );
+            self.companies.notice = Some(COMPANY_CHANGED.into());
             return;
         }
         let typed = self.companies.domains.text.clone();
@@ -2693,6 +2692,32 @@ mod tests {
         let orgs = store.orgs_snapshot().unwrap();
         assert_eq!(orgs.orgs["keep"].data.name, "Keep Renamed");
         assert_eq!(orgs.orgs["gone"].data.name, "Gone");
+    }
+
+    #[test]
+    fn save_that_loses_to_an_unseen_merge_keeps_the_form_and_its_text() {
+        let root = tempfile::tempdir().unwrap();
+        let store = core::TaskStore::new(root.path().to_path_buf());
+        for (id, name) in [("gone", "Gone"), ("keep", "Keep")] {
+            store.update_org(id, |o| o.name = name.into()).unwrap();
+        }
+        let mut rt = directory(root.path());
+        rt.update(|s, _| {
+            s.orgs = store.orgs_snapshot().unwrap();
+            s.companies.open = true;
+            s.companies.selected = Some("gone".into());
+            s.edit_company();
+            s.companies.notes = TextEdit::new("Typed notes");
+        });
+        store.merge_orgs("gone", "keep").unwrap();
+        rt.update(|s, _| s.save_org());
+        drain(&mut rt);
+        assert!(rt.state.companies.editing);
+        assert_eq!(rt.state.companies.notes.text, "Typed notes");
+        assert_eq!(rt.state.companies.notice.as_deref(), Some(COMPANY_CHANGED));
+        let saved = store.orgs_snapshot().unwrap();
+        assert_eq!(saved.orgs["gone"].data.notes, "");
+        assert_eq!(saved.orgs["keep"].data.notes, "");
     }
 
     #[test]

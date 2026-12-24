@@ -456,6 +456,26 @@ fn phone_transcript_stacks_speaker_and_time_above_text() {
 }
 
 #[test]
+fn saved_transcript_words_follow_the_line_height_setting() {
+    if isolated() {
+        return;
+    }
+    for (size, usual, tallest) in [((1320.0, 820.0), 21.0, 26.0), ((390.0, 780.0), 20.0, 25.0)] {
+        let mut rt = page(vec![line(Some(12), "Guide", "Print the map.")], size, false);
+        assert_eq!(element(&rt, "transcript-words").rect[3], usual, "{size:?}");
+        rt.update(|s, _| s.line_height_tenths = core::MAX_LINE_HEIGHT_TENTHS);
+        rt.frame(0.0);
+        settle(&mut rt);
+        assert_eq!(
+            element(&rt, "transcript-words").rect[3],
+            tallest,
+            "{size:?}"
+        );
+    }
+    isolated_process::acknowledge_pass();
+}
+
+#[test]
 fn source_jump_still_targets_the_grouped_transcript_paragraph() {
     if isolated() {
         return;

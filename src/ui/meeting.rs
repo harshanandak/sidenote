@@ -773,9 +773,11 @@ fn turn_avatar(who: &str, ink: rune::Color, p: Palette) -> El {
 }
 
 fn reading_time_style() -> rune::TextStyle {
-    rune::TextStyle::new(TURN_TIME_SIZE, 400.0)
-        .lh(roles::NAME.lh)
-        .features("'tnum' 1")
+    roles::text_style(
+        rune::TextStyle::new(TURN_TIME_SIZE, 400.0)
+            .lh(roles::NAME.lh)
+            .features("'tnum' 1"),
+    )
 }
 
 struct TurnDisplay {
@@ -820,8 +822,12 @@ fn reading_transcript_row(
     } else {
         roles::COMPACT_READ.lh
     };
+    let role = roles::Role {
+        lh,
+        ..roles::COMPACT_READ
+    };
     let body = text(words)
-        .font(roles::COMPACT_READ.style().lh(lh))
+        .font(role.style())
         .color(p.body)
         .wrap_anywhere()
         .selectable(true)
@@ -1268,9 +1274,12 @@ impl<'a> TranscriptRowBuilder<'a> {
             .into_iter()
             .map(|r| Span::new(r.start, r.end).weight(600.0).bg(p.hit, 1.5))
             .collect();
-        let body = roles::SMALL
+        let role = roles::Role {
+            lh: 22.0,
+            ..roles::SMALL
+        };
+        let body = role
             .wrap(&para.text, p.ink)
-            .font(roles::SMALL.style().lh(22.0))
             .spans(spans)
             .selectable(true)
             .w_full()

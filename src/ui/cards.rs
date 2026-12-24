@@ -29,8 +29,12 @@ pub fn settings_copy(name: &str, p: Palette) -> El {
 }
 
 pub fn settings_title(name: &str, p: Palette) -> El {
+    let role = roles::Role {
+        lh: 19.0,
+        ..roles::NAV
+    };
     rune::text(name)
-        .font(roles::NAV.style().lh(19.0))
+        .font(role.style())
         .color(p.ink)
         .wrap()
         .min_w(0.0)

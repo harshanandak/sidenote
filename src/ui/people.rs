@@ -880,7 +880,9 @@ fn confirm_tab(label: &str, count: usize, selected: bool, p: Palette) -> El {
     }
     out = out.child(
         rune::text(label)
-            .font(TextStyle::new(12.5, 500.0).lh(Size::CONTROL))
+            .font(roles::control_style(
+                TextStyle::new(12.5, 500.0).lh(Size::CONTROL),
+            ))
             .color(ink),
     );
     out = if selected {
@@ -890,7 +892,7 @@ fn confirm_tab(label: &str, count: usize, selected: bool, p: Palette) -> El {
     };
     out.child(
         rune::text(count.to_string())
-            .font(TextStyle::new(11.5, 400.0).lh(16.0))
+            .font(roles::control_style(TextStyle::new(11.5, 400.0).lh(16.0)))
             .color(p.faint),
     )
     .label(label)
