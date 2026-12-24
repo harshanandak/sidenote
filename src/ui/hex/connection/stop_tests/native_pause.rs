@@ -298,6 +298,10 @@ fn start_and_pause(
 ) -> meeting_parts::Meeting {
     begin_native(rt, fake);
     assert_eq!(rt.state.live.as_ref().unwrap().phase, Phase::Recording);
+    assert_eq!(
+        rt.state.install_blocker(),
+        Some("Stop the recording before installing.")
+    );
     tap(rt, "meeting-pause");
     assert_eq!(fake.pauses(), 1);
     assert_eq!(fake.resumes(), 0);
