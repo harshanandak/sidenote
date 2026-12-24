@@ -10,6 +10,7 @@ use std::{
     time::Instant,
 };
 
+use super::speakers::Labels;
 use super::{CaptureProgress, TranscriptionOutcome, TranscriptionProgress, lock};
 use crate::Source;
 use crate::backend::{Levels, RecorderError, RecordingId, StopReport};
@@ -174,6 +175,8 @@ pub(super) struct PendingFinish {
     pub(super) levels: Arc<LevelShared>,
     pub(super) base: MeetingManifest,
     pub(super) coalesced: Vec<TranscriptEntry>,
+    /// The voice numbers, or what is still needed to look for them.
+    pub(super) labels: Labels,
     pub(super) capture_error: Option<String>,
     pub(super) transcription_error: Option<String>,
     pub(super) has_audio: bool,
