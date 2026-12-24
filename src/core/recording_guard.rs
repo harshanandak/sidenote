@@ -3,7 +3,7 @@ use super::{recording_source::revision, store_io};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, BufRead, Read},
     path::{Path, PathBuf},
@@ -459,6 +459,22 @@ pub(super) fn receipt_unreadable(root: &Path, id: &str) -> bool {
             .is_err_and(|error| !super::meeting_delete::busy(&error))
 }
 
+/// Whether this meeting's own receipt holds malformed JSON, logged once per run.
+/// Failures to reach the file are not damage, so callers still propagate them.
+pub(super) fn receipt_damaged(root: &Path, id: &str) -> bool {
+    static LOGGED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+    if !valid_id(id) {
+        return false;
+    }
+    let path = state_path(root, id);
+    let damaged = store_io::read::<State>(&path)
+        .is_err_and(|error| error.get_ref().is_some_and(|e| e.is::<serde_json::Error>()));
+    if damaged && LOGGED.lock().unwrap().insert(path) {
+        crate::listener::log("recording guard receipt is damaged; skipped that meeting");
+    }
+    damaged
+}
+
 /// UI status reads only the listener's receipt; missing or unreadable means unclassified.
 pub fn receipt(root: &Path, id: &str) -> Eligibility {
     if !valid_id(id) {
@@ -628,7 +644,10 @@ pub fn short_recordings(root: &Path, meetings: &Path) -> io::Result<Vec<ShortRec
         }
         let folder = entry.path();
         let path = state_path(root, &id);
-        let state: State = store_io::read(&path)?;
+        let state: State = match store_io::read(&path) {
+            Err(_) if receipt_damaged(root, &id) => continue,
+            state => state?,
+        };
         if state.kept {
             continue;
         }
@@ -1030,6 +1049,53 @@ mod tests {
         let state: State = store_io::read(&state_path(&root, ID)).unwrap();
         assert!(state.short);
         assert_eq!(state.input_revision.as_deref(), Some("later"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn short_list_skips_only_the_meeting_with_a_damaged_receipt() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let meetings = root.join("meetings");
+        let ids = ["1793946600001-1", "1793946600002-1", "1793946600003-1"];
+        for id in ids {
+            let folder = meetings.join(id);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(
+                folder.join("manifest.json"),
+                r#"{"status":"complete","duration_ms":2000}"#,
+            )
+            .unwrap();
+            fs::write(folder.join("transcript.ndjson"), r#"{"text":"synthetic"}"#).unwrap();
+        }
+        let guard = state_path(root, ids[1]);
+        fs::create_dir_all(guard.parent().unwrap()).unwrap();
+        for damage in [&b"{broken"[..], b"", b"[]x"] {
+            fs::write(&guard, damage).unwrap();
+            let listed: Vec<_> = short_recordings(root, &meetings)
+                .unwrap()
+                .into_iter()
+                .map(|r| r.id)
+                .collect();
+            assert_eq!(listed, [ids[2], ids[0]]);
+            assert_eq!(fs::read(&guard).unwrap(), damage);
+        }
+        assert!(eligibility(root, &meetings, ids[1]).is_err());
+    }
+
+    #[test]
+    fn short_list_still_reports_store_wide_failures() {
+        let root = fixture();
+        let meetings = root.join("meetings");
+        write(&root, serde_json::json!(2000), "synthetic");
+        assert!(short_recordings(&root, &root.join("absent")).is_err());
+        let suppression = root.join("local/deleted-meeting-ids.json");
+        fs::create_dir_all(suppression.parent().unwrap()).unwrap();
+        fs::write(&suppression, b"{broken").unwrap();
+        assert!(short_recordings(&root, &meetings).is_err());
+        fs::remove_file(suppression).unwrap();
+        fs::create_dir_all(state_path(&root, ID).with_extension("lock")).unwrap();
+        assert!(short_recordings(&root, &meetings).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 
