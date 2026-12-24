@@ -25,6 +25,8 @@ pub fn next_read_seq() -> u64 {
 }
 
 pub const ORGS_STORE: &str = "organizations.json";
+pub const COMPANY_CHANGED: &str =
+    "This company changed while you were editing. Reopen the editor, then try saving again.";
 const ORG_PREFIX: &str = "org:";
 const MERGE_PREFIX: &str = "org_merge:";
 const OP_PREFIX: &str = "org_op:";
@@ -369,6 +371,7 @@ impl TaskStore {
     pub fn orgs_snapshot(&self) -> io::Result<Arc<OrgsSnapshot>> {
         OrgsSnapshot::load(&self.root)
     }
+    /// Refuses to change a company that was merged into another one, where the edit would be hidden.
     pub fn update_org(
         &self,
         org_id: &str,
@@ -388,6 +391,11 @@ impl TaskStore {
             change(&mut reg.data);
             normalize_org(&mut reg.data)?;
             if !(existed && reg.data == before) {
+                let merges = OrgsSnapshot {
+                    merges: read_prefix(state, MERGE_PREFIX, &mut Vec::new()),
+                    ..Default::default()
+                };
+                ensure(merges.resolve_org_id(org_id).0 == org_id, COMPANY_CHANGED)?;
                 state.insert(key.clone(), stamped(&reg, &now())?);
             }
             Ok(())
