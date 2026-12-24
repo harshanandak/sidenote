@@ -46,7 +46,8 @@ Scoped session grants default to proposals-only (`tasks:propose`) with a 1-hour 
 `meetings:read`, `transcripts:read` and `tasks:propose`. Unknown capabilities, missing
 expiry, elapsed expiry, and revoked tokens fail closed on both discovery and invocation. `meetings:read` allows meeting-only tools
 (`list_meetings`, `search_meetings`, `get_meeting` without `tasks` or `transcript` parts,
-and `meeting://` resources). Without `transcripts:read`, `transcript_slice` and
+and `meeting://` resources). No grant allows `live_transcript`: it is
+never listed or served over the network or by the hub. Without `transcripts:read`, `transcript_slice` and
 `get_meeting` transcript parts are denied, `fetch` is denied on `meetings:read`, and
 `search_meetings` excludes transcript and task bodies. `tasks:propose` queues pending
 proposals via `propose_task` without mutating live tasks, exposing catalog warnings or
