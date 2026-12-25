@@ -233,7 +233,7 @@ pub(super) fn seed(n: usize, bytes: usize) {
         )
         .unwrap();
         let line =
-            "[00:00:01] Speaker (English): Synthetic planning and review for the next interval.\n";
+            "[00:00:01] Narrator (English): Synthetic planning and review for the next interval.\n";
         let size = if i == 0 {
             bytes * 10
         } else {
@@ -312,9 +312,29 @@ fn tenwh_probe_c9() {
                 .id
                 .clone(),
         );
-        measure("C9", &format!("suggestions-{n}"), || {
-            s.refresh_speaker_suggestions()
-        });
+        let m = s.current().unwrap();
+        let path = m.folder.join("english-transcript.md");
+        let original = fs::read_to_string(&path).unwrap();
+        for hits in [1, 5, 10] {
+            let mut raw = original.clone();
+            for i in 1..hits {
+                raw = raw.replacen("[00:00:01] Narrator", &format!("[00:00:{i:02}] Speaker"), 1);
+            }
+            fs::write(&path, raw).unwrap();
+            s.meetings = core::scan().0;
+            assert_eq!(
+                s.current()
+                    .unwrap()
+                    .lines
+                    .iter()
+                    .filter(|l| l.who == "Speaker")
+                    .count(),
+                hits
+            );
+            measure("C9", &format!("suggestions-{n}-turns-{hits}"), || {
+                s.refresh_speaker_suggestions()
+            });
+        }
     }
 }
 
@@ -367,8 +387,22 @@ fn tenwh_probe_freeze() {
         "list-raw",
         "finder",
         "list",
+        "select-5-turns",
     ] {
         let mut actions = Samples::default();
+        let meetings = if case == "select-5-turns" {
+            let path = meetings
+                .iter()
+                .find(|m| m.id == id)
+                .unwrap()
+                .folder
+                .join("english-transcript.md");
+            let raw = fs::read_to_string(&path).unwrap();
+            fs::write(&path, raw.replacen("Narrator", "Speaker", 4)).unwrap();
+            core::scan().0
+        } else {
+            meetings.clone()
+        };
         let mut views = Samples::default();
         for _ in 0..5 {
             let mut s = meetings_state(0);
@@ -396,7 +430,7 @@ fn tenwh_probe_freeze() {
             });
             actions.time(|| match case {
                 "refresh" => s.apply_event(event.unwrap()),
-                "select" => s.select(&id, &mut rune::Tx::default()),
+                "select" | "select-5-turns" => s.select(&id, &mut rune::Tx::default()),
                 "home" => s.go_home(),
                 "meetings" => s.go_meetings(),
                 "companies" => s.open_company(None),
