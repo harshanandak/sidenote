@@ -439,7 +439,12 @@ impl Run {
                 self.discarded = true;
                 self.tell(Event::Discarded);
             }
-            Reply::Fault(reason) if open && reason == wire::NO_CAPTURE => {
+            Reply::Fault(reason)
+                if open
+                    && !self.sampled
+                    && !self.faulted
+                    && matches!(reason.as_str(), wire::NO_CAPTURE | wire::SOURCE_GONE) =>
+            {
                 self.fault(reason);
                 self.ask(pipe, &Request::Stop);
             }
@@ -490,7 +495,7 @@ impl Run {
     fn fault(&mut self, reason: String) {
         self.faulted = true;
         let kept = if self.sampled {
-            Kept::Recovery(self.session.0.to_string())
+            Kept::Recovery(recovery_id(self.session))
         } else {
             Kept::Nothing
         };
@@ -500,6 +505,10 @@ impl Run {
     fn tell(&self, event: Event) {
         let _ = self.out.send(event);
     }
+}
+
+fn recovery_id(session: Session) -> String {
+    format!("sn-session-{}", session.0)
 }
 
 /// `None` if the list breaks a rule: too long, a repeated id, or a display without bounds.
