@@ -348,7 +348,8 @@ fn turning_on_summaries_lands_on_the_agent_list() {
     );
 }
 
-/// The key and name of every row drawn inside `tab`.
+/// The key and name of every row drawn inside `tab`. Keys nested in a row, such as
+/// `look-row-height-normal`, are its choices and not rows.
 fn drawn_rows(rt: &rune::Runtime<State>, tab: &str, prefix: &str) -> Vec<(String, String)> {
     let inside = format!("{}/", shown(rt, tab).unwrap().path);
     let elements = rt.elements();
@@ -360,7 +361,6 @@ fn drawn_rows(rt: &rune::Runtime<State>, tab: &str, prefix: &str) -> Vec<(String
         .collect();
     keyed
         .iter()
-        // `look-row-height-normal` is a choice inside a row, not a row.
         .filter(|(_, path)| {
             !keyed
                 .iter()
@@ -393,7 +393,6 @@ fn search_finds_and_reveals_every_row_on_the_colours_and_text_and_shape_tabs() {
                 rt.update(|s, _| {
                     navigate(s, Page::General, 0);
                     s.hex.filter = TextEdit::new(&name);
-                    // Left open, this picker would cover other rows.
                     s.hex.shell.appearance.selected_token = Some(ColourToken::Bg);
                     let dest = results(s)
                         .into_iter()

@@ -1648,7 +1648,6 @@ fn jump(s: &mut State, dest: Destination) {
         }
     }
     if (dest.page, dest.tab) == (Page::Appearance, 1) {
-        // An open picker can cover the row this leads to.
         colours::close_picker(s);
     }
     if dest.key == "spoken-languages" {

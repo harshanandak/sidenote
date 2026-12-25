@@ -77,6 +77,7 @@ pub(super) fn row_key(token: ColourToken) -> String {
     format!("colour-row-{}", token.id())
 }
 
+/// Also used when search opens a row, because an open picker can cover it.
 pub(super) fn close_picker(s: &mut State) {
     let ui = &mut s.hex.shell.appearance;
     ui.token_error = false;
