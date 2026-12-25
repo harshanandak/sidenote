@@ -163,14 +163,22 @@ impl StatusDetail {
                 next_try_ms: None,
                 ..
             }
-        ) && (self.message == super::queue::UNAVAILABLE_TRANSCRIPT
-            || self.recording_reason().is_some())
+        ) && self.recording_reason().is_some()
     }
     pub fn recording_reason(&self) -> Option<&'static str> {
-        use super::queue::{ABANDONED, INTERRUPTED, MISSING_AUDIO, MISSING_TEXT, SHORT};
-        [SHORT, INTERRUPTED, ABANDONED, MISSING_TEXT, MISSING_AUDIO]
-            .into_iter()
-            .find(|reason| *reason == self.message)
+        use super::queue::{
+            ABANDONED, INTERRUPTED, MISSING_AUDIO, MISSING_TEXT, SHORT, UNAVAILABLE_TRANSCRIPT,
+        };
+        [
+            SHORT,
+            INTERRUPTED,
+            ABANDONED,
+            MISSING_TEXT,
+            MISSING_AUDIO,
+            UNAVAILABLE_TRANSCRIPT,
+        ]
+        .into_iter()
+        .find(|reason| *reason == self.message)
     }
     pub fn retry_request(&self) -> Request {
         self.request.unwrap_or(Request::TryAgain)

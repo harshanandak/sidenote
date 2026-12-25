@@ -438,14 +438,13 @@ fn verify_capture(
     Ok(capture)
 }
 
-pub(super) const UNAVAILABLE_TRANSCRIPT: &str =
-    "No usable transcript is available for this summary.";
+pub const UNAVAILABLE_TRANSCRIPT: &str = "There is no usable transcript for this meeting. If its audio was kept, transcribe it again, then press Try again.";
 
-pub(super) const INTERRUPTED: &str = "The recording was interrupted.";
-pub(super) const SHORT: &str =
-    "Too short for notes. Choose Keep in Short recordings to process it.";
-pub(super) const CHECK_RECOVERY: &str = "waiting for recording recovery";
-pub(super) const ABANDONED: &str = "The recording stopped before transcription finished.";
+pub const INTERRUPTED: &str =
+    "The recording was interrupted, and Sidenote could not use its transcript.";
+pub const SHORT: &str = "Too short for notes. Choose Keep in Short recordings to process it.";
+pub const CHECK_RECOVERY: &str = "waiting for recording recovery";
+pub const ABANDONED: &str = "The recording stopped before transcription finished. Restart Sidenote to finish it, then press Try again.";
 
 fn recorder_busy(folder: &Path) -> bool {
     let path = folder.join("active.lock");
@@ -1644,9 +1643,6 @@ fn process(
     };
     let mut transcript = super::resolve_for_prompt(root, hex, id, &folder, routed.as_ref(), raw);
     if !resume_sorting && !has_transcript_text(&transcript) {
-        if matches!(job.request, Some(Request::MakeNotes | Request::TryAgain)) {
-            return unavailable_transcript(root, id, job, UNAVAILABLE_TRANSCRIPT);
-        }
         return write(root, id, job, JobState::Empty, "empty transcript");
     }
     let minutes = duration
