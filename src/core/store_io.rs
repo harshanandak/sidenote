@@ -69,11 +69,11 @@ thread_local! {
     static UI_LOCK_DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
-/// Armed by UI tests to observe the shared writer-lock budget structurally:
-/// while armed, each lock records the budget it observed instead of the test
-/// asserting wall time. Per thread, so another thread's locks are not recorded.
 #[cfg(target_os = "linux")]
 thread_local! {
+    /// Armed by UI tests to observe the shared writer-lock budget structurally:
+    /// while armed, each lock records the budget it observed instead of the test
+    /// asserting wall time. Per thread, so another thread's locks are not recorded.
     static UI_LOCK_PROOF_ARMED: Cell<bool> = const { Cell::new(false) };
 }
 /// Process-wide so a helper thread can release the first lock as soon as the
