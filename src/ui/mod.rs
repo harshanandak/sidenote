@@ -35,6 +35,13 @@ mod isolated_process;
 pub(crate) mod kit;
 mod list;
 mod live;
+#[cfg(all(
+    windows,
+    feature = "desktop",
+    feature = "pill-pixels",
+    debug_assertions
+))]
+pub(crate) use live::nub::desktop_pixels::paused_pill;
 mod mcp_connect;
 mod meeting;
 mod meeting_delete;

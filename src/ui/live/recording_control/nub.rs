@@ -598,9 +598,40 @@ fn tick(nub: &mut Nub, clock: f64, tx: &mut Tx) -> bool {
 
 /// An overlay that never takes the keyboard and is left out of screen captures unless asked for.
 fn spec(nub: &Nub) -> OverlaySpec<Nub> {
+    configured(nub, BAR, ContentSizing::Fit).release_gpu_when_hidden()
+}
+
+#[cfg(all(
+    windows,
+    feature = "desktop",
+    feature = "pill-pixels",
+    debug_assertions
+))]
+#[path = "nub/desktop_pixels.rs"]
+pub(in crate::ui) mod desktop_pixels;
+
+fn configured(nub: &Nub, width: f32, sizing: ContentSizing) -> OverlaySpec<Nub> {
     let screens = rune::displays();
     let screen = home(&screens, &nub.spot);
-    OverlaySpec::new(KEY, (BAR, BAR), bar::view)
+    #[cfg(all(
+        windows,
+        feature = "desktop",
+        feature = "pill-pixels",
+        debug_assertions
+    ))]
+    let draw = if std::env::var("SIDENOTE_PILL_CASE").as_deref() == Ok("redraw") {
+        desktop_pixels::draw
+    } else {
+        bar::view
+    };
+    #[cfg(not(all(
+        windows,
+        feature = "desktop",
+        feature = "pill-pixels",
+        debug_assertions
+    )))]
+    let draw = bar::view;
+    OverlaySpec::new(KEY, (width, BAR), draw)
         .interactive(true)
         .options(OverlayOptions {
             placement: screen.map(|screen| resting(screen, &nub.spot)),
@@ -610,9 +641,8 @@ fn spec(nub: &Nub) -> OverlaySpec<Nub> {
             input: OverlayInput::All,
             ..OverlayOptions::default()
         })
-        .sizing(ContentSizing::Fit)
+        .sizing(sizing)
         .poll(tick)
-        .release_gpu_when_hidden()
 }
 
 fn show_note(s: &mut State, tx: &mut Tx) {
