@@ -2704,17 +2704,21 @@ impl State {
         let command = RecordCommand::Stop(recording);
         let failure = Msg::RecordDispatchFailed(command);
         let mut guard = super::edit_worker::CompletionGuard::new(self, Event::Hex, failure);
-        if self.live_work(move || {
-            let completion = command.run(|| {
-                let stopped = backend.stop(&native_id);
-                let no_speech = stopped.as_ref().is_ok_and(|report| report.no_speech);
-                let (status, result) = map_native_stop(stopped);
-                let mut reply = StopReply::boxed(pressed, status);
-                reply.no_speech = no_speech;
-                Msg::Done(Action::Stop(recording, reply), result)
-            });
-            guard.finish(completion);
-        }) {
+        if std::thread::Builder::new()
+            .name("native-stop".into())
+            .spawn(move || {
+                let completion = command.run(|| {
+                    let stopped = backend.stop(&native_id);
+                    let no_speech = stopped.as_ref().is_ok_and(|report| report.no_speech);
+                    let (status, result) = map_native_stop(stopped);
+                    let mut reply = StopReply::boxed(pressed, status);
+                    reply.no_speech = no_speech;
+                    Msg::Done(Action::Stop(recording, reply), result)
+                });
+                guard.finish(completion);
+            })
+            .is_ok()
+        {
             self.hex.notes_stop_recording = generate_notes.then_some(recording);
         }
     }

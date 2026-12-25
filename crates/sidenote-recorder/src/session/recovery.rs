@@ -43,9 +43,7 @@ fn candidate(dir: &Path) -> Option<MeetingManifest> {
         || pid.parse::<u32>().ok()? == 0
         || m.system.file != "system.wav"
         || m.microphone.file != "microphone.wav"
-        || m.extra
-            .get(ATTEMPTS)
-            .is_some_and(|n| !matches!(n.as_u64(), Some(0 | 1)))
+        || m.extra.get(ATTEMPTS).is_some_and(|n| n.as_u64().is_none())
     {
         return None;
     }
@@ -90,8 +88,61 @@ fn finish(folder: &MeetingFolder, mut m: MeetingManifest, factory: Factory) -> i
         .get(ATTEMPTS)
         .and_then(|v| v.as_u64())
         .unwrap_or_default();
-    m.extra.insert(ATTEMPTS.into(), (attempts + 1).into());
-    folder.write_manifest(&m)?;
+    for n in 0..2 {
+        clean_scratch(&dir.join(format!(".sidenote-recovery-{n}")));
+    }
+    let result = if attempts >= 2 {
+        Err(io::Error::other("recovery attempts exhausted"))
+    } else {
+        m.extra.insert(ATTEMPTS.into(), (attempts + 1).into());
+        folder.write_manifest(&m)?;
+        attempt(folder, &mut m, factory, attempts)
+    };
+    if result.is_err() && attempts >= 1 {
+        m.status = MeetingStatus::Interrupted;
+        m.error = Some("Automatic transcription failed. Try transcribing again.".into());
+        folder.write_manifest(&m)?;
+    }
+    result
+}
+
+fn clean_scratch(path: &Path) {
+    let child = path.join("retranscribe");
+    if !path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    if child.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        for name in [
+            "manifest.json",
+            "manifest.json.tmp",
+            "active.lock",
+            "transcript.rolling.ndjson",
+            "transcription-backlog.tmp",
+        ] {
+            let _ = fs::remove_file(child.join(name));
+        }
+        let _ = fs::remove_dir(child);
+    }
+    let _ = fs::remove_dir(path);
+}
+
+fn attempt(
+    folder: &MeetingFolder,
+    m: &mut MeetingManifest,
+    factory: Factory,
+    attempts: u64,
+) -> io::Result<()> {
+    let dir = folder.path();
+    match dir.join("transcript.ndjson").symlink_metadata() {
+        Ok(meta) if !meta.is_file() => return Err(io::ErrorKind::InvalidData.into()),
+        Ok(meta) if meta.len() > 0 => {
+            m.status = MeetingStatus::Complete;
+            m.error = None;
+            return folder.write_manifest(m);
+        }
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
     let mut samples = 0;
     for track in [&mut m.system, &mut m.microphone] {
         let path = dir.join(&track.file);
@@ -112,7 +163,7 @@ fn finish(folder: &MeetingFolder, mut m: MeetingManifest, factory: Factory) -> i
     m.duration_ms = Some(duration);
     m.ended_at_ms = Some(m.created_at_ms.saturating_add(duration));
     m.status = MeetingStatus::Transcribing;
-    folder.write_manifest(&m)?;
+    folder.write_manifest(m)?;
     let scratch = dir.join(format!(".sidenote-recovery-{attempts}"));
     fs::create_dir(&scratch)?;
     let result = retranscribe::retranscribe(
@@ -123,15 +174,8 @@ fn finish(folder: &MeetingFolder, mut m: MeetingManifest, factory: Factory) -> i
         &Arc::default(),
         |_, _| {},
     );
-    let _ = fs::remove_dir_all(scratch);
-    let pass = result.map_err(|error| {
-        if attempts == 1 {
-            m.status = MeetingStatus::Interrupted;
-            m.error = Some("Automatic transcription failed. Try transcribing again.".into());
-            let _ = folder.write_manifest(&m);
-        }
-        io::Error::other(error)
-    })?;
+    clean_scratch(&scratch);
+    let pass = result.map_err(io::Error::other)?;
     folder.finalize_transcript(&pass.entries)?;
     if !pass.warnings.is_empty() {
         m.extra.insert(
@@ -141,5 +185,5 @@ fn finish(folder: &MeetingFolder, mut m: MeetingManifest, factory: Factory) -> i
     }
     m.status = MeetingStatus::Complete;
     m.error = None;
-    folder.write_manifest(&m)
+    folder.write_manifest(m)
 }
