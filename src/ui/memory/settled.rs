@@ -125,12 +125,13 @@ fn rows(s: &State, history: Vec<&settle::Row>, p: Palette) -> El {
         };
         let action = row.undo_target.clone();
         let redo = row.undone;
+        let eid = &entry.id;
         card = card.child(
             cards::row_shell()
                 .key(origin)
                 .items_start()
                 .child(
-                    cards::icon_tile(change_icon(change.icon), p).key(format!("settle-icon-{i}")),
+                    cards::icon_tile(change_icon(change.icon), p).key(format!("settle-icon-{eid}")),
                 )
                 .child(
                     col()
@@ -142,12 +143,12 @@ fn rows(s: &State, history: Vec<&settle::Row>, p: Palette) -> El {
                             roles::SMALL
                                 .wrap(sentence(&change.text), p.soft)
                                 .max_lines(1)
-                                .key(format!("settle-change-{i}"))
+                                .key(format!("settle-change-{eid}"))
                                 .help(&entry.reason),
                         )
                         .child(
                             pressable(roles::META.line(source, p.faint))
-                                .key(format!("settle-source-{i}"))
+                                .key(format!("settle-source-{eid}"))
                                 .self_start()
                                 .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                                     s.open_check_citation(&target, from.clone(), tx)
@@ -157,7 +158,7 @@ fn rows(s: &State, history: Vec<&settle::Row>, p: Palette) -> El {
                 .child(
                     button(
                         if redo { "Redo" } else { "Undo" },
-                        format!("settle-undo-{i}"),
+                        format!("settle-undo-{eid}"),
                         false,
                         p,
                     )
