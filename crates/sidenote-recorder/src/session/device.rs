@@ -151,3 +151,26 @@ impl AudioSource for Device {
         std::mem::take(&mut self.pending)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_wait_is_not_an_open_stream_reply() {
+        let (requests, _rx) = mpsc::channel();
+        let (_tx, replies) = mpsc::channel();
+        let mut device = Device {
+            outstanding: None,
+            open: true,
+            requests: Some(requests),
+            replies,
+            stop: Arc::default(),
+            source: Source::System,
+            warning: None,
+            pending: Vec::new(),
+        };
+        assert_eq!(device.recv(POLL_INTERVAL), SourceEvent::Timeout);
+        assert!(!device.stream_open());
+    }
+}
