@@ -167,12 +167,32 @@ pub fn retranscribe(
     folder: &Path,
     scratch: &Path,
     hint: LanguageHint,
+    make_transcriber: TranscriberFactory,
+    cancel: &Arc<AtomicBool>,
+    progress: impl FnMut(u64, u64),
+) -> Result<Retranscribed, RetranscribeError> {
+    selected(
+        folder,
+        scratch,
+        hint,
+        make_transcriber,
+        cancel,
+        progress,
+        |_| true,
+    )
+}
+
+pub(super) fn selected(
+    folder: &Path,
+    scratch: &Path,
+    hint: LanguageHint,
     mut make_transcriber: TranscriberFactory,
     cancel: &Arc<AtomicBool>,
     mut progress: impl FnMut(u64, u64),
+    include: impl Fn(&str) -> bool,
 ) -> Result<Retranscribed, RetranscribeError> {
     let mut tracks = Vec::new();
-    for track in TRACKS {
+    for track in TRACKS.into_iter().filter(|(_, name)| include(name)) {
         tracks.extend(SavedTrack::open(folder, track, cancel)?);
     }
     let total_ms: u64 = tracks.iter().map(|track| track.total_ms).sum();
