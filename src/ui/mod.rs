@@ -61,6 +61,7 @@ mod response_times;
 mod review_scenes;
 mod roles;
 mod rows;
+mod screen_recording;
 mod sync_scene;
 mod tasks;
 mod teams;
@@ -609,6 +610,7 @@ pub struct State {
     /// The Hex page, shown in place of the home list.
     pub hex_open: bool,
     pub hex: hex::HexState,
+    screen_recording: screen_recording::Slot,
     call_detection: call_detection::CallDetection,
     call_question: call_question::Place,
     recording_timing: recording_timing::Last,
@@ -1145,6 +1147,7 @@ impl State {
             memory: memory::MemState::default(),
             hex_open: false,
             hex: hex::HexState::default(),
+            screen_recording: screen_recording::Slot::default(),
             call_detection: call_detection::CallDetection::default(),
             call_question: call_question::Place::default(),
             recording_timing: recording_timing::Last::default(),
@@ -1622,14 +1625,18 @@ impl State {
         stale
     }
 
-    /// The note Ctrl+Shift+C copies: the open one, or the list row under the keyboard cursor.
-    fn copy_target(&self) -> Option<String> {
+    /// The note Ctrl+Shift+C copies: the open one, the focused row, or the list row under the
+    /// keyboard cursor.
+    fn copy_target(&self, focused: Option<&str>) -> Option<String> {
         if self.page() != nav::Page::Meetings || self.on_live() {
             return None;
         }
         self.selected.clone().or_else(|| {
-            self.notes_cursor_row()
-                .filter(|row| self.keyboard && row.is_meeting())
+            let row = self
+                .focused_row_position(focused)
+                .and_then(|position| self.row_at(position))
+                .or_else(|| self.notes_cursor_row().filter(|_| self.keyboard));
+            row.filter(|row| row.is_meeting())
                 .map(|row| self.meetings[row.index].id.clone())
         })
     }
@@ -1813,6 +1820,17 @@ impl State {
     fn note_row_position(&self, catalog_id: &str) -> Option<usize> {
         self.groups.iter().flat_map(|g| &g.items).position(|item| {
             matches!(&item.kind, ListKind::Annotation { catalog_id: id, .. } if id == catalog_id)
+        })
+    }
+
+    fn focused_row_position(&self, focused: Option<&str>) -> Option<usize> {
+        focused.and_then(|key| {
+            key.strip_prefix("meeting-")
+                .and_then(|id| self.notes_row_position(id))
+                .or_else(|| {
+                    key.strip_prefix("note-")
+                        .and_then(|id| self.note_row_position(id))
+                })
         })
     }
 
@@ -3662,6 +3680,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     changed |= s.memory_close_tick(tx);
     changed |= s.hex_connection_tick(tx);
     changed |= s.call_detection_tick(tx);
+    changed |= s.poll_screen_recording();
     #[cfg(windows)]
     if window::meeting_icon::poll(s) {
         changed = true;
@@ -3818,14 +3837,7 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         && s.selected.is_none()
         && s.page() == nav::Page::Meetings
     {
-        tx.focused().and_then(|key| {
-            key.strip_prefix("meeting-")
-                .and_then(|id| s.notes_row_position(id))
-                .or_else(|| {
-                    key.strip_prefix("note-")
-                        .and_then(|id| s.note_row_position(id))
-                })
-        })
+        s.focused_row_position(tx.focused())
     } else {
         None
     };
@@ -3844,6 +3856,27 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     } else {
         tx.focused().is_some() && focused_row.is_none()
     };
+    let app_shortcut = e.is_command(',')
+        || e.is_command('\\')
+        || e.is_command('k')
+        || e.is_command('j')
+        || (e.is_command('n') && !e.mods.shift && !e.mods.alt)
+        || (e.is_command('c') && e.mods.shift && !e.mods.alt)
+        || (s.finder.is_none() && !typing && slash)
+        || e.is_command('f')
+        || e.is_command('b')
+        || (e.is_command('l') && e.mods.shift && !e.mods.alt);
+    let plain_page_key = s.finder.is_none()
+        && !typing
+        && ((e.key == Key::Tab && e.mods.ctrl)
+            || (!(e.mods.cmd || e.mods.ctrl || e.mods.alt || e.mods.logo)
+                && matches!(
+                    &e.key,
+                    Key::Text(t) if matches!(t.as_str(), "t" | "T" | "j" | "J" | "k" | "K" | "x" | "X")
+                )));
+    if s.delete_ui.asking() && (app_shortcut || plain_page_key) {
+        return true;
+    }
     // Ctrl+K opens the palette from any page, and again closes it. While it is open it owns
     // Up, Down, Enter, Tab and Escape, even if a click took the focus from its box.
     if e.is_command(',') {
@@ -3867,7 +3900,7 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if s.finder.is_some() {
         return finder::key(s, e, tx);
     }
-    if e.is_command('n') && !e.mods.shift && !e.mods.alt && !s.delete_ui.asking() {
+    if e.is_command('n') && !e.mods.shift && !e.mods.alt {
         if !tx.key_repeat() {
             nav::start_meeting_key(s, tx);
         }
@@ -3876,7 +3909,7 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if e.is_command('c')
         && e.mods.shift
         && !e.mods.alt
-        && let Some(id) = s.copy_target()
+        && let Some(id) = s.copy_target(tx.focused())
     {
         if !tx.key_repeat() {
             s.copy_part_of(&id, more::Part::Notes, tx);

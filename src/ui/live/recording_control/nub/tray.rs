@@ -20,19 +20,30 @@ const ACTS: [(&str, Act); 6] = [
 
 /// The menu for this meeting. Each row carries the meeting it was made for.
 pub(super) fn items(face: &Face) -> Vec<TrayItem> {
+    let mut items = Vec::new();
+    if let Some(sign) = &face.screen
+        && sign.active()
+    {
+        let label = if sign.saving {
+            "Saving screen recording\u{2026}"
+        } else {
+            "Stop screen recording"
+        };
+        items.push(TrayItem::action(format!("screen:{}", sign.id()), label).enabled(!sign.saving));
+    }
     let Some(meeting) = &face.meeting else {
-        return Vec::new();
+        return items;
     };
     let row = |id: &str, label: &str| TrayItem::action(format!("{id}:{meeting}"), label);
     let ready = face.off.is_none() && !face.busy && !face.stopping;
-    let mut items = vec![
+    items.extend([
         if face.status == RecordingStatus::Paused {
             row("resume", "Resume").enabled(ready)
         } else {
             row("pause", "Pause").enabled(ready)
         },
         row("highlight", "Highlight this moment").enabled(ready),
-    ];
+    ]);
     let marking = face.marking().is_some();
     if marking {
         items.push(row("stop-marking", "Stop marking the screen"));
@@ -45,7 +56,18 @@ pub(super) fn items(face: &Face) -> Vec<TrayItem> {
         row(ASK, "Ask live"),
     ]);
     if !marking {
-        items.extend([TrayItem::Separator, row("stop", "Stop").enabled(ready)]);
+        items.extend([
+            TrayItem::Separator,
+            row(
+                "stop",
+                if face.screen.is_some() {
+                    "Stop meeting"
+                } else {
+                    "Stop"
+                },
+            )
+            .enabled(ready),
+        ]);
     }
     items
 }
@@ -55,6 +77,10 @@ pub(super) fn picked(s: &mut State, id: &str, tx: &mut Tx) {
     let Some((name, meeting)) = id.split_once(':') else {
         return;
     };
+    if name == "screen" {
+        s.stop_screen(meeting);
+        return;
+    }
     if matches!(name, NOTE | ASK) && current(s) == Some(meeting) {
         let show = if name == ASK { show_ask } else { show_note };
         show(s, tx);
@@ -75,12 +101,27 @@ pub(super) fn picked(s: &mut State, id: &str, tx: &mut Tx) {
     }
 }
 
+pub(super) fn menu(s: &State) -> Option<Vec<TrayItem>> {
+    let screen = s.screen_recording.sign().filter(|sign| sign.active());
+    let face = running(s).or_else(|| screen.is_some().then(|| Face::alone(s)))?;
+    Some(items(&Face { screen, ..face }))
+}
+
 fn make(menu: Vec<TrayItem>) -> Option<Tray> {
     let small = TrayIcon::from_png(include_bytes!("../../../../../assets/icon/png/16.png"));
     let large = TrayIcon::from_png(include_bytes!("../../../../../assets/icon/png/32.png"));
     let icon = small.ok()?.with_representation(large.ok()?);
     let spec = TraySpec::new("sidenote-meeting", "SideNote", icon)
-        .tooltip("SideNote meeting")
+        .tooltip(
+            if menu
+                .iter()
+                .any(|row| matches!(row, TrayItem::Action { id, .. } if id.starts_with("screen:")))
+            {
+                "SideNote recording"
+            } else {
+                "SideNote meeting"
+            },
+        )
         .menu(menu)
         .menu_on_primary_click(true);
     let event = |event: TrayEvent| {
@@ -97,7 +138,7 @@ thread_local! {
 
 /// Shows, updates or removes the icon. Runs on every app poll and stops early when nothing changed.
 pub(in crate::ui) fn sync(s: &State) {
-    let next = running(s).map(|face| items(&face));
+    let next = menu(s);
     TRAY.with_borrow_mut(|tray| match (next, tray.as_mut()) {
         (None, _) => *tray = None,
         (Some(next), Some((last, icon))) => {

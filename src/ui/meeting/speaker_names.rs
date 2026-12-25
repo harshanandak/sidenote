@@ -109,6 +109,11 @@ fn unnamed(who: &str) -> bool {
     matches!(who, "Them" | "Speaker")
 }
 
+/// Whether `who` stands in for a name nobody has given yet, so it is never offered as one.
+fn placeholder(who: &str) -> bool {
+    unnamed(who) || core::is_number_label(who)
+}
+
 pub(super) fn hint<'a>(s: &'a State, m: &Meeting) -> Option<&'a Hint> {
     let data = &s.meeting_ui.suggestions;
     let h = data.hint.as_ref()?;
@@ -222,7 +227,12 @@ impl State {
             {
                 continue;
             }
-            let Some(name) = self.graph.person_names.get(&id) else {
+            let Some(name) = self
+                .graph
+                .person_names
+                .get(&id)
+                .filter(|name| !placeholder(&name.data.display_name))
+            else {
                 continue;
             };
             ranked.push((
@@ -270,7 +280,7 @@ impl State {
             .map(|raw| self.ranked_for(&self.meeting_ui.suggestions.rows, raw))
             .unwrap_or_default();
         let you = shown == "You";
-        let mut edit = TextEdit::new(if you || shown == "Them" { "" } else { shown });
+        let mut edit = TextEdit::new(if you || placeholder(shown) { "" } else { shown });
         edit.focused = true;
         self.meeting_ui.naming = Some(Naming {
             meeting: m.id.clone(),
@@ -385,6 +395,7 @@ fn suggestions(naming: &Naming, p: Palette) -> Option<El> {
         .others
         .iter()
         .filter(|name| naming.here || !matches!(name.as_str(), "You" | "Them"))
+        .filter(|name| !core::is_number_label(name))
         .take(MAX_SUGGESTED)
         .map(|name| {
             let pick = name.clone();
@@ -430,7 +441,10 @@ fn people(s: &State, n: &Naming, p: Palette) -> Vec<El> {
         .map(|(id, name, hint)| pick(id.clone(), name.clone(), hint, p))
         .collect();
     let typed = n.edit.text.trim().to_owned();
-    if n.target.as_ref().is_none_or(|t| t.raw_speaker.is_none()) || typed.is_empty() {
+    if n.target.as_ref().is_none_or(|t| t.raw_speaker.is_none())
+        || typed.is_empty()
+        || placeholder(&typed)
+    {
         return rows;
     }
     let q = typed.to_lowercase();
@@ -458,6 +472,9 @@ fn people(s: &State, n: &Naming, p: Palette) -> Vec<El> {
             continue;
         }
         let name = &r.data.display_name;
+        if placeholder(name) {
+            continue;
+        }
         let lower = name.to_lowercase();
         let same = lower == q || aliases.get(id) == Some(&true);
         exact |= same;

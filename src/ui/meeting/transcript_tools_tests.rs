@@ -2,6 +2,7 @@
 use super::*;
 use crate::ui::{hex, isolated_process, theme, view};
 use rune::{Env, Runtime, text::TextSystem};
+use sidenote::core::graph::{PersonCore, PersonName, key};
 use sidenote::core::retranscribe::{Language, NoLanguages};
 
 const ID: &str = "1800000000244-1";
@@ -31,16 +32,20 @@ fn isolated() -> bool {
     false
 }
 
+const MANIFEST: &str =
+    r#"{"status":"complete","created_at_ms":1800000000244,"duration_ms":180000}"#;
+
 fn page(audio: bool) -> Runtime<State> {
+    page_of([MANIFEST, TRANSCRIPT, READABLE], audio)
+}
+
+/// A meeting with these files: its manifest, its rows and its readable transcript.
+fn page_of([manifest, rows, readable]: [&str; 3], audio: bool) -> Runtime<State> {
     let folder = core::meetings_dir().join(ID);
     std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(
-        folder.join("manifest.json"),
-        r#"{"status":"complete","created_at_ms":1800000000244,"duration_ms":180000}"#,
-    )
-    .unwrap();
-    std::fs::write(folder.join("transcript.ndjson"), TRANSCRIPT).unwrap();
-    std::fs::write(folder.join("english-transcript.md"), READABLE).unwrap();
+    std::fs::write(folder.join("manifest.json"), manifest).unwrap();
+    std::fs::write(folder.join("transcript.ndjson"), rows).unwrap();
+    std::fs::write(folder.join("english-transcript.md"), readable).unwrap();
     std::fs::write(folder.join("english-summary.json"), "{}").unwrap();
     core::recording_guard::keep_in(&core::state_dir(), ID).unwrap();
     if audio {
@@ -199,6 +204,125 @@ fn a_speaker_is_named_everywhere_here_and_back_again() {
         let saved = std::fs::read_to_string(core::meetings_dir().join(ID).join(file));
         assert_eq!(saved.unwrap(), kept, "naming leaves {file} alone");
     }
+    isolated_process::acknowledge_pass();
+}
+
+/// Two voices that voice separation numbered, and one line it was not sure of.
+fn numbered_page() -> Runtime<State> {
+    page_of(
+        [
+            r#"{"status":"complete","created_at_ms":1800000000244,"duration_ms":180000,"speakers":[
+                {"id":"s1","name":"Speaker 1","from":"diarization"},
+                {"id":"s2","name":"Speaker 2","from":"diarization"}]}"#,
+            concat!(
+                r#"{"source":"system","start_ms":1000,"end_ms":2000,"text":"Print the map.","speaker":"s1"}"#,
+                "\n",
+                r#"{"source":"system","start_ms":60000,"end_ms":61000,"text":"Add the route.","speaker":"s2"}"#,
+                "\n",
+                r#"{"source":"system","start_ms":120000,"end_ms":121000,"text":"Check the labels.","speaker":"s1"}"#,
+                "\n",
+                r#"{"source":"system","start_ms":150000,"end_ms":151000,"text":"Bring a spare."}"#,
+                "\n",
+            ),
+            "\
+[00:00:01.000] s1 (English): Print the map.
+[00:01:00.000] s2 (English): Add the route.
+[00:02:00.000] s1 (English): Check the labels.
+[00:02:30.000] Them (English): Bring a spare.
+",
+        ],
+        false,
+    )
+}
+
+/// The dialog's box, and the names it offers to press.
+fn offered(rt: &Runtime<State>) -> (String, Vec<String>) {
+    let naming = rt.state.meeting_ui.naming.as_ref().unwrap();
+    let mut keys: Vec<_> = rt
+        .elements()
+        .iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| e.key.clone())
+        .map(|key| key.to_string())
+        .filter(|key| {
+            ["speaker-pick-", "speaker-person-", "speaker-create"]
+                .iter()
+                .any(|start| key.starts_with(start))
+        })
+        .collect();
+    keys.dedup();
+    (naming.edit.text.to_string(), keys)
+}
+
+#[test]
+fn numbered_voices_show_as_two_people_with_their_own_colours() {
+    if isolated() {
+        return;
+    }
+    let mut rt = numbered_page();
+    assert_eq!(
+        speakers(&mut rt),
+        ["Speaker 1", "Speaker 2", "Speaker 1", "Them"]
+    );
+    let elements = rt.elements();
+    let ink = |row: &str| {
+        let name = elements.iter().find(|e| {
+            !e.exiting
+                && e.key.as_deref() == Some("transcript-speaker")
+                && e.path.split('/').any(|part| part == row)
+        });
+        name.unwrap_or_else(|| panic!("no name in {row}"))
+            .text_color
+            .unwrap()
+    };
+    let [one, two, again, them] = ["line-0", "line-1", "line-2", "line-3"].map(ink);
+    assert_eq!(one, again);
+    assert_ne!(one, two);
+    assert!(![one, two].contains(&them));
+    isolated_process::acknowledge_pass();
+}
+
+#[test]
+fn a_numbered_voice_is_never_offered_or_filled_in_as_a_name() {
+    if isolated() {
+        return;
+    }
+    std::fs::create_dir_all(core::state_dir()).unwrap();
+    let device = r#"{"id":"11111111111111111111111111111111","name":"fixture"}"#;
+    std::fs::write(core::state_dir().join("device.json"), device).unwrap();
+    let mut rt = numbered_page();
+    rt.update(|s, _| {
+        let store = &s.tasks.store;
+        for (id, name) in [("p-real", "Mira Fennick"), ("p-number", "Speaker 2")] {
+            store
+                .update_graph(key::<PersonCore>(&[id]).unwrap(), |_| {})
+                .unwrap();
+            store
+                .update_graph(key::<PersonName>(&[id]).unwrap(), |n| {
+                    n.display_name = name.into();
+                })
+                .unwrap();
+        }
+        s.graph = store.graph_snapshot().unwrap();
+    });
+    for row in ["line-0", "line-1"] {
+        tap(&mut rt, &format!("{row}/transcript-speaker"));
+        assert!(rt.find("speaker-name").is_some());
+        assert_eq!(offered(&rt), (String::new(), Vec::new()));
+        tap(&mut rt, "speaker-here");
+        assert_eq!(offered(&rt).1, ["speaker-pick-Them"]);
+        tap(&mut rt, "speaker-cancel");
+    }
+    name(&mut rt, "line-0", "Speaker 2");
+    assert_eq!(offered(&rt).1, Vec::<String>::new());
+    tap(&mut rt, "speaker-cancel");
+    name(&mut rt, "line-0", "e");
+    assert_eq!(offered(&rt).1, ["speaker-person-p-real", "speaker-create"]);
+    tap(&mut rt, "speaker-person-p-real");
+    assert_eq!(
+        speakers(&mut rt),
+        ["Mira Fennick", "Speaker 2", "Mira Fennick", "Them"]
+    );
     isolated_process::acknowledge_pass();
 }
 
