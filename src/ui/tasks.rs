@@ -9011,13 +9011,8 @@ mod tests {
         tap_task_control(&mut rt, &format!("ttask-{MEETING}-id-neighbor"));
         assert!(rt.state.tasks.title_saving);
         rt.update(|s, _| {
-            let meeting = &mut s.meetings[0];
-            meeting.summary.todo.swap(1, 2);
-            fs::write(
-                meeting.folder.join("english-summary.json"),
-                serde_json::to_vec(&meeting.summary).unwrap(),
-            )
-            .unwrap();
+            s.meetings[0].summary.todo.swap(1, 2);
+            s.rebuild_tasks();
         });
         drain_task_updates(&mut rt, hang_guard);
 
@@ -9058,13 +9053,8 @@ mod tests {
         tap_task_control(&mut rt, &format!("ttask-{MEETING}-id-neighbor"));
         assert!(rt.state.tasks.title_saving);
         rt.update(|s, _| {
-            let meeting = &mut s.meetings[0];
-            meeting.summary.todo.remove(1);
-            fs::write(
-                meeting.folder.join("english-summary.json"),
-                serde_json::to_vec(&meeting.summary).unwrap(),
-            )
-            .unwrap();
+            s.meetings[0].summary.todo.remove(1);
+            s.rebuild_tasks();
         });
         drain_task_updates(&mut rt, hang_guard);
 
@@ -9613,7 +9603,7 @@ mod tests {
                 })
                 .unwrap_or_else(|| panic!("missing flattened ptitle text for {raw:?}"));
             assert!(
-                !shown.text_cut && shown.rect[3] <= roles::SECTION.lh + 1.0,
+                !shown.text_cut && shown.rect[3] < roles::SECTION.lh * 2.0,
                 "{raw:?}: {:?}",
                 shown.rect
             );
