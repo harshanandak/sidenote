@@ -970,6 +970,10 @@ impl State {
             let meeting_id = meeting_id.to_owned();
             self.reset_navigation();
             self.selected = Some(meeting_id);
+            self.switch_question_draft(
+                super::ask_settings::QuestionOwner::Shared,
+                self.question_owner(),
+            );
             self.load_saved();
             self.meeting_tab = super::meeting::Tab::Steps;
             self.annotations.leave_page();

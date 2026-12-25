@@ -390,6 +390,10 @@ fn back(s: &mut State) {
             nav::Page::People if s.config.features.people => s.view = tasks::View::People,
             _ => {}
         }
+        s.switch_question_draft(
+            crate::ui::ask_settings::QuestionOwner::Shared,
+            s.question_owner(),
+        );
         s.refresh_list();
     }
 }

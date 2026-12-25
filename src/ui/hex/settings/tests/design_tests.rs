@@ -285,6 +285,26 @@ fn back_retraces_every_link_in_turn() {
 }
 
 #[test]
+fn ask_settings_keep_the_meeting_and_shared_questions_apart() {
+    crate::test_paths::isolate();
+    let mut state = State::new();
+    state.go_home();
+    state.question = rune::TextEdit::new("Shared question");
+    state.select("synthetic", &mut rune::Tx::default());
+    assert!(state.question.text.is_empty());
+    state.question = rune::TextEdit::new("Meeting question");
+
+    state.open_connection_settings();
+    assert!(state.on_hex());
+    assert_eq!(state.question.text, "Shared question");
+    back(&mut state);
+    assert_eq!(state.selected.as_deref(), Some("synthetic"));
+    assert_eq!(state.question.text, "Meeting question");
+    state.go_home();
+    assert_eq!(state.question.text, "Shared question");
+}
+
+#[test]
 fn choosing_a_page_in_the_list_forgets_the_link() {
     let mut rt = open_page(Page::Hex, 0, (1280.0, 900.0));
     rt.update(|_, tx| follow_link(tx, Page::Helpers, 0));
