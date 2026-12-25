@@ -34,6 +34,10 @@ fn nub_more_opens_a_menu_beside_the_bar() {
         assert_eq!(element(&rt, MORE).label.as_deref(), Some("More"));
         rt.click(MORE);
         rt.frame(1.0);
+        assert_eq!(
+            element(&rt, "meeting-nub-capture").label.as_deref(),
+            Some("Show in screenshots and recordings")
+        );
         let row = element(&rt, ASK);
         assert_eq!(row.role, "menuitem");
         assert_eq!(row.label.as_deref(), Some("Ask live"));

@@ -374,7 +374,8 @@ pub struct Config {
     pub features: Features,
     #[serde(default)]
     pub labs: super::meeting_watch::Labs,
-    #[serde(default)]
+    /// Legacy files wrote false even when the user never chose a preference.
+    #[serde(rename = "floating_pill_in_captures", default = "meeting_icon_default")]
     pub meeting_icon_in_captures: bool,
     #[serde(default = "meeting_icon_default")]
     pub meeting_icon_enabled: bool,
@@ -490,7 +491,7 @@ impl Default for Config {
             engine_settings: super::engine_settings::EngineSettings::default(),
             features: Features::default(),
             labs: super::meeting_watch::Labs::default(),
-            meeting_icon_in_captures: false,
+            meeting_icon_in_captures: true,
             meeting_icon_enabled: meeting_icon_default(),
             hex_recording_indicator_hidden: false,
             offer_to_record_calls: false,
@@ -664,7 +665,7 @@ impl Config {
                 .map_or((false, false), |config| {
                     (config.meeting_icon_enabled, config.meeting_icon_in_captures)
                 }),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (meeting_icon_default(), false),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (meeting_icon_default(), true),
             Err(_) => (false, false),
         }
     }
@@ -1242,18 +1243,18 @@ mod tests {
     fn meeting_icon_visibility_defaults_on_and_saves_under_the_writer_lock() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
-        assert_eq!(Config::meeting_icon_settings(root), (true, false));
+        assert_eq!(Config::meeting_icon_settings(root), (true, true));
         let path = root.join("config.json");
         std::fs::write(&path, br#"{"version":1,"features":{},"notes":{}}"#).unwrap();
-        assert_eq!(Config::meeting_icon_settings(root), (true, false));
+        assert_eq!(Config::meeting_icon_settings(root), (true, true));
         Config::toggle_meeting_icon(root).unwrap();
-        assert_eq!(Config::meeting_icon_settings(root), (false, false));
+        assert_eq!(Config::meeting_icon_settings(root), (false, true));
         let writer = lock(root).unwrap();
         assert!(Config::toggle_meeting_icon(root).is_err());
-        assert_eq!(Config::meeting_icon_settings(root), (false, false));
+        assert_eq!(Config::meeting_icon_settings(root), (false, true));
         drop(writer);
         Config::toggle_meeting_icon(root).unwrap();
-        assert_eq!(Config::meeting_icon_settings(root), (true, false));
+        assert_eq!(Config::meeting_icon_settings(root), (true, true));
         std::fs::write(path, b"invalid").unwrap();
         assert_eq!(Config::meeting_icon_settings(root), (false, false));
     }

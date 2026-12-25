@@ -43,7 +43,7 @@ fn item(
         .min_w(Space::X0)
         .a11y_hidden()
         .inert()
-        .child(roles::NAV.medium().line(label, p.ink))
+        .child(roles::NAV.medium().wrap(label, p.ink))
         .children(more.map(|more| roles::META.wrap(more, p.soft)));
     let item = row()
         .key(key)
@@ -78,6 +78,12 @@ pub(super) fn menu(nub: &Nub, p: Palette) -> Option<El> {
         let label = "Share live with an agent";
         item("meeting-nub-share", label, Some(more), &icons::COPY, p).on_press(share_live)
     });
+    let (label, icon) = if nub.face.in_captures {
+        ("Hide from screenshots and recordings", &*icons::EYE_OFF)
+    } else {
+        ("Show in screenshots and recordings", &*icons::EYE)
+    };
+    let capture = item("meeting-nub-capture", label, None, icon, p).on_press(super::toggle_capture);
     Some(
         col()
             .key("meeting-nub-menu")
@@ -91,6 +97,7 @@ pub(super) fn menu(nub: &Nub, p: Palette) -> Option<El> {
             .label("More")
             .transition(Transition::none())
             .child(ask)
-            .children(share),
+            .children(share)
+            .child(capture),
     )
 }

@@ -596,7 +596,7 @@ fn tick(nub: &mut Nub, clock: f64, tx: &mut Tx) -> bool {
     said && nub.said.is_none()
 }
 
-/// An overlay that never takes the keyboard and is left out of screen captures unless asked for.
+/// An overlay that never takes the keyboard and follows the saved capture preference.
 fn spec(nub: &Nub) -> OverlaySpec<Nub> {
     let screens = rune::displays();
     let screen = home(&screens, &nub.spot);
@@ -628,6 +628,21 @@ fn show_note(s: &mut State, tx: &mut Tx) {
 fn show_ask(s: &mut State, tx: &mut Tx) {
     show_note(s, tx);
     s.set_ask_scope(false);
+}
+
+fn toggle_capture(nub: &mut Nub) {
+    nub.menu = false;
+    if let Some(app) = window::handle() {
+        app.update(|s: &mut State, _: &mut Tx| {
+            match core::Config::toggle_meeting_icon_capture(&s.store.root) {
+                Ok(config) => s.config = config,
+                Err(_) => {
+                    s.feature_error =
+                        Some("Could not save the floating pill setting. Try again.".into())
+                }
+            }
+        });
+    }
 }
 
 /// Ask live, for the meeting its row was drawn for.

@@ -336,14 +336,24 @@ fn nub_wave_is_still_with_reduced_motion() {
 }
 
 #[test]
-fn nub_overlay_takes_no_keys_and_stays_out_of_captures_by_default() {
+fn nub_overlay_takes_no_keys_and_follows_capture_preferences() {
+    let _scoped = crate::test_paths::scoped();
+    let mut s = recording(false);
+    let mut legacy = serde_json::to_value(sidenote::core::Config::default()).unwrap();
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("floating_pill_in_captures");
+    legacy["meeting_icon_in_captures"] = serde_json::json!(false);
+    s.config = serde_json::from_value(legacy).unwrap();
     let (mut nub, _dir) = nub(RecordingStatus::Recording);
+    nub.turn(face(&s, false));
     let options = spec(&nub).options;
     assert_eq!(options.keys, KeyPolicy::None);
-    assert!(options.exclude_from_capture);
-    nub.face.in_captures = true;
-    assert!(!spec(&nub).options.exclude_from_capture);
-    assert!(!sidenote::core::Config::default().meeting_icon_in_captures);
+    assert!(!options.exclude_from_capture);
+    s.config.meeting_icon_in_captures = false;
+    nub.turn(face(&s, false));
+    assert!(spec(&nub).options.exclude_from_capture);
 }
 
 #[test]

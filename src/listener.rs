@@ -1229,7 +1229,7 @@ mod pipeline_tests {
         assert!(state.starts_with(crate::test_home()));
         fs::create_dir_all(&state).unwrap();
         let path = state.join("config.json");
-        let config = br#"{"version":1,"features":{},"meeting_icon_enabled":true,"meeting_icon_in_captures":true}"#;
+        let config = br#"{"version":1,"features":{},"meeting_icon_enabled":true,"floating_pill_in_captures":true}"#;
         fs::write(&path, config).unwrap();
         assert_eq!(
             crate::core::Config::meeting_icon_settings(&state),

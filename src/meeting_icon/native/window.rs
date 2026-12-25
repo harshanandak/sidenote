@@ -1557,17 +1557,17 @@ fn meeting_icon_capture_affinity_round_trips_through_config() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
     let mut defaults = core::Config::default();
-    assert!(!defaults.meeting_icon_in_captures);
+    assert!(defaults.meeting_icon_in_captures);
     defaults.notes = Some(core::notes::NotesSettings::default());
     let mut config = serde_json::to_value(defaults).unwrap();
     config
         .as_object_mut()
         .unwrap()
-        .remove("meeting_icon_in_captures");
+        .remove("floating_pill_in_captures");
     store_io::write(&root.join("config.json"), &config).unwrap();
 
     let affinity = || capture_affinity(core::Config::meeting_icon_capture_allowed(root));
-    assert_eq!(affinity(), WDA_EXCLUDEFROMCAPTURE);
+    assert_eq!(affinity(), WDA_NONE);
     let mut config = core::Config::load_in(root).unwrap();
     config.meeting_icon_in_captures = true;
     config.save(root).unwrap();
@@ -1586,6 +1586,7 @@ fn meeting_icon_capture_affinity_updates_live_windows() {
     let mut defaults = core::Config::default();
     defaults.notes = Some(core::notes::NotesSettings::default());
     let config_path = root.join("config.json");
+    defaults.meeting_icon_in_captures = false;
     store_io::write(&config_path, &defaults).unwrap();
     let mut config = core::Config::load_in(root).unwrap();
     let mut save = |visible| {
@@ -1715,7 +1716,7 @@ fn meeting_icon_capture_affinity_updates_live_windows() {
     store_io::write(&config_path, &config).unwrap();
     wait_for(card, WDA_NONE);
     std::fs::remove_file(config_path).unwrap();
-    wait_for(card, WDA_EXCLUDEFROMCAPTURE);
+    wait_for(card, WDA_NONE);
 }
 
 fn sample_recording(view: &View, now: Instant, level: Option<f32>) -> io::Result<Surface> {
@@ -1898,7 +1899,7 @@ fn fading_icon_schedules_no_ticks_while_hidden_or_retiring() {
 fn only_replay_can_show_or_open_a_non_recording_frame() {
     let root = tempfile::tempdir().unwrap();
     let mut config = serde_json::to_value(core::Config::default()).unwrap();
-    config["meeting_icon_in_captures"] = serde_json::json!(true);
+    config["floating_pill_in_captures"] = serde_json::json!(true);
     store_io::write(&root.path().join("config.json"), &config).unwrap();
     for replay in [false, true] {
         let window =
@@ -1943,7 +1944,7 @@ fn only_replay_can_show_or_open_a_non_recording_frame() {
 fn writing_notice_repositions_the_card_when_the_stop_fade_ends() {
     let root = tempfile::tempdir().unwrap();
     let mut config = serde_json::to_value(core::Config::default()).unwrap();
-    config["meeting_icon_in_captures"] = serde_json::json!(true);
+    config["floating_pill_in_captures"] = serde_json::json!(true);
     store_io::write(&root.path().join("config.json"), &config).unwrap();
     let window =
         NativeWindow::new(false, root.path().to_owned(), Arc::new(Control::new())).unwrap();
