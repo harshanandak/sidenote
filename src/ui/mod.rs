@@ -439,7 +439,6 @@ enum MeetingOrigin {
     Day {
         diary: bool,
         key: String,
-        expanded: bool,
     },
     Project {
         id: String,
@@ -1884,11 +1883,7 @@ impl State {
         if let Some(MeetingReturn { origin, offset }) = self.meeting_return.take() {
             let scroll = origin.scroll();
             match origin {
-                MeetingOrigin::Day {
-                    diary,
-                    key,
-                    expanded,
-                } => {
+                MeetingOrigin::Day { diary, key } => {
                     self.go_home();
                     if diary {
                         if !self.config.features.daily_check || !self.config.features.memory {
@@ -1907,7 +1902,6 @@ impl State {
                         self.go_meetings();
                         return;
                     }
-                    self.brief_expanded = expanded;
                     if offset.is_none() || !key.starts_with("diary-") {
                         self.pending_thread = Some(PendingScroll {
                             key,

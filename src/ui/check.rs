@@ -567,7 +567,6 @@ impl State {
         }
         let from_memory = self.memory_open;
         let diary = self.check_open;
-        let expanded = self.brief_expanded;
         self.select(id, tx);
         if let Some(stamp) = stamp {
             self.jump(stamp, origin.clone(), tx);
@@ -577,14 +576,7 @@ impl State {
             self.memory_back = true;
         } else {
             self.back = None;
-            self.remember_meeting_origin(
-                super::MeetingOrigin::Day {
-                    diary,
-                    key: origin,
-                    expanded,
-                },
-                tx,
-            );
+            self.remember_meeting_origin(super::MeetingOrigin::Day { diary, key: origin }, tx);
         }
     }
 
