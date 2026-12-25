@@ -61,11 +61,12 @@ fn summary_message(job: &Job, selected: Option<Helper>) -> String {
         JobState::NoHelper => "Choose Claude Code in Settings, then press Write summary. Your transcript is saved.".into(),
         JobState::NeedsClick => "Generate notes when you are ready. Your transcript is saved.".into(),
         JobState::Queued if job.waiting_for_transcript() => "Waiting for the transcript before writing the summary.".into(),
-        JobState::Queued => "Waiting for another summary to finish.".into(),
+        JobState::Queued => "Summary queued.".into(),
         JobState::Running => running_message(job.updated_at),
         JobState::HelperUnavailableOnLinux => core::notes::LINUX_HELPER_UNAVAILABLE.into(),
         JobState::HelperMissing => format!("{name} was not found on this PC. Install {name}, then choose it in Settings. Your transcript is saved."),
         JobState::InputBlocked => "Restore the original notes receipt, prepared transcript, or recording state files and give Sidenote read access. Your saved notes are kept.".into(),
+        JobState::BackendError { .. } if job.transcript_unavailable() => "No usable transcript is available. Restore the transcript, then press Try again.".into(),
         JobState::BackendError { next_try_ms, .. } => {
             let command = match helper { Some(Helper::Claude) => "claude", Some(Helper::Codex) => "codex", Some(Helper::OpenCode) => "opencode", None => "your agent" };
             let retry = next_try_ms.and_then(chrono::DateTime::from_timestamp_millis).map(|t| format!(" Sidenote tries again at {}.", t.with_timezone(&chrono::Local).format("%H:%M"))).unwrap_or_else(|| " Press Try again when you are ready.".into());
@@ -1150,6 +1151,18 @@ mod tests {
         job.state = JobState::HelperAuth { exit: Some(1) };
         assert!(!can_use_codex(&job, &[(Helper::Codex, true)]));
     }
+    #[test]
+    fn unavailable_transcript_offers_retry_without_sign_in_advice() {
+        let _scoped = crate::test_paths::scoped();
+        let job: Job = serde_json::from_str(r#"{"state":"backend_error","request":"make_notes","message":"No usable transcript is available for this summary."}"#).unwrap();
+        assert!(can_retry(&job.state));
+        assert_eq!(job.retry_request(), Request::MakeNotes);
+        let copy = message(&job, None);
+        assert!(copy.contains("No usable transcript"));
+        assert!(copy.contains("Try again"));
+        assert!(!copy.contains("sign in"));
+    }
+
     #[test]
     fn the_running_card_names_no_engine_and_no_timer() {
         let started = 1_800_000_000_000;

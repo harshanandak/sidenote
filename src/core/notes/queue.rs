@@ -379,13 +379,15 @@ pub(super) fn visible_state(
     state: JobState,
     transcript_wait: bool,
 ) -> JobState {
+    let state = if state == JobState::Running && !job_owned(root, id).unwrap_or(false) {
+        JobState::Queued
+    } else {
+        state
+    };
     // Project the refusal from the admitted files without rewriting the receipt.
     let refused = match current_binding(root, id, revision) {
         Err(error) => error.kind() == io::ErrorKind::InvalidData,
-        Ok(Some((folder, saved)))
-            if state == JobState::Queued
-                || (state == JobState::Running && !job_owned(root, id).unwrap_or(false)) =>
-        {
+        Ok(Some((folder, saved))) if state == JobState::Queued => {
             (transcript_wait && core::recording_guard::receipt_unreadable(root, id))
                 || verify_capture(&folder, &saved, revision).is_err_and(|error| {
                     !core::meeting_delete::busy(&error)
@@ -429,13 +431,21 @@ fn verify_capture(
     Ok(capture)
 }
 
+pub(super) const UNAVAILABLE_TRANSCRIPT: &str =
+    "No usable transcript is available for this summary.";
+
+enum ClaimInput {
+    Ready(Input),
+    Unavailable,
+}
+
 fn job_input(
     root: &Path,
     meetings: &Path,
     id: &str,
     job: &Job,
     publish: bool,
-) -> io::Result<Option<Input>> {
+) -> io::Result<Option<ClaimInput>> {
     let receipt = job.input_revision.as_deref();
     let source = core::meeting_parts::source(root, meetings, id);
     let meetings = source.as_path();
@@ -462,7 +472,9 @@ fn job_input(
             match (retained_capture(&folder, &m, job), receipt) {
                 (Ok(Some(capture)), Some(revision)) => {
                     return match capture.eligible(root, id, revision, publish) {
-                        Ok(true) => Ok(Some(Input::Original(Some(Box::new(capture))))),
+                        Ok(true) => Ok(Some(ClaimInput::Ready(Input::Original(Some(Box::new(
+                            capture,
+                        )))))),
                         Ok(false) => Ok(None),
                         Err(error)
                             if job.state == JobState::InputBlocked
@@ -491,19 +503,30 @@ fn job_input(
     }
     use core::recording_guard::Eligibility;
     let folder = meetings.join(id);
-    match core::recording_guard::eligibility(root, meetings, id)? {
-        Eligibility::Eligible => Ok(Some(Input::Original(None))),
+    let input = match core::recording_guard::eligibility(root, meetings, id)? {
+        Eligibility::Eligible => Some(Input::Original(None)),
         Eligibility::Unknown if complete(&folder) => {
             if let Some(pin) = job.transcript_revision.as_deref()
                 && core::meeting_router::jobs::notes_enabled(root)?
                 && let Some(selection) = transcript::pinned(root, id, pin)
             {
-                return Ok(Some(Input::Pinned(Box::new(selection))));
+                Some(Input::Pinned(Box::new(selection)))
+            } else {
+                saved_redo(&folder, job)
             }
-            Ok(saved_redo(&folder, job))
         }
-        _ => Ok(None),
-    }
+        _ => None,
+    };
+    Ok(match input {
+        Some(input) => Some(ClaimInput::Ready(input)),
+        None if matches!(job.state, JobState::Queued | JobState::Running)
+            && matches!(job.request, Some(Request::MakeNotes | Request::TryAgain))
+            && !job.sorting_pending =>
+        {
+            Some(ClaimInput::Unavailable)
+        }
+        None => None,
+    })
 }
 #[cfg(all(test, windows))]
 thread_local! {
@@ -1150,6 +1173,19 @@ fn consent(settings: &NotesSettings, manual: bool, end: Option<i64>) -> Option<J
     None
 }
 
+fn unavailable_transcript(root: &Path, id: &str, job: &mut Job) -> io::Result<()> {
+    write(
+        root,
+        id,
+        job,
+        JobState::BackendError {
+            next_try_ms: None,
+            exit: None,
+        },
+        UNAVAILABLE_TRANSCRIPT,
+    )
+}
+
 fn process(
     root: &Path,
     hex: &Path,
@@ -1449,6 +1485,9 @@ fn process(
     };
     let mut transcript = super::resolve_for_prompt(root, hex, id, &folder, routed.as_ref(), raw);
     if !resume_sorting && !has_transcript_text(&transcript) {
+        if matches!(job.request, Some(Request::MakeNotes | Request::TryAgain)) {
+            return unavailable_transcript(root, id, job);
+        }
         return write(root, id, job, JobState::Empty, "empty transcript");
     }
     let minutes = duration
@@ -2041,7 +2080,11 @@ pub(super) fn drain_locked(
         }
         // Keep the input read under the claims so processing cannot fall back to the capture.
         let mut input = match job_input(root, meetings, &id, &job, true) {
-            Ok(Some(input)) => input,
+            Ok(Some(ClaimInput::Ready(input))) => input,
+            Ok(Some(ClaimInput::Unavailable)) => {
+                unavailable_transcript(root, &id, &mut job)?;
+                continue;
+            }
             Ok(None) => {
                 deferred.insert(id);
                 continue;
@@ -2802,6 +2845,74 @@ mod damaged_guard_tests {
         }
         (temp, root, meetings, settings)
     }
+    #[test]
+    fn restart_rechecks_manual_jobs_once_and_leaves_clicks_alone() {
+        let (_temp, root, meetings, settings) = fixture();
+        let [ready, missing, click] = IDS;
+        for id in IDS {
+            let mut job = read(&root, id).unwrap().unwrap();
+            assert_eq!(job.attempts, 0);
+            job.request = Some(Request::MakeNotes);
+            if id == click {
+                job.state = JobState::NeedsClick;
+            }
+            store_io::write(&job_path(&root, id), &job).unwrap();
+        }
+        let untouched = fs::read(job_path(&root, click)).unwrap();
+        let transcript = meetings.join(missing).join("transcript.ndjson");
+        fs::write(&transcript, b"").unwrap();
+        let start = || {
+            start_worker_in(&root, &meetings, now(), || {
+                drain_fake_summary(&root, &meetings, &settings)
+            })
+        };
+        let worker = store_io::lock(&jobs(&root).join("worker.lock")).unwrap();
+        start().unwrap();
+        assert_eq!(read(&root, ready).unwrap().unwrap().attempts, 0);
+        drop(worker);
+        start().unwrap();
+        start().unwrap();
+        let finished = read(&root, ready).unwrap().unwrap();
+        assert!(matches!(finished.state, JobState::Done { .. }));
+        assert_eq!(finished.attempts, 1);
+        assert_eq!(fs::read(job_path(&root, click)).unwrap(), untouched);
+        let detail = super::super::status_records(&root, [missing]);
+        assert!(detail[missing].transcript_unavailable());
+        assert_eq!(read(&root, missing).unwrap().unwrap().attempts, 0);
+        assert!(matches!(
+            enqueue_request(
+                &root,
+                &meetings,
+                missing,
+                Some(detail[missing].retry_request()),
+                &settings,
+                false
+            )
+            .unwrap(),
+            Admission::Queued(_)
+        ));
+        assert_eq!(
+            read(&root, missing).unwrap().unwrap().state,
+            JobState::Queued
+        );
+        start().unwrap();
+        assert!(super::super::status_records(&root, [missing])[missing].transcript_unavailable());
+    }
+
+    #[test]
+    fn running_receipt_requires_a_live_claim() {
+        let (_temp, root, _, _) = fixture();
+        let id = IDS[0];
+        let mut job = read(&root, id).unwrap().unwrap();
+        write(&root, id, &mut job, JobState::Running, "running").unwrap();
+        let visible = || super::super::status_records(&root, [id])[id].state.clone();
+        assert_eq!(visible(), JobState::Queued);
+        let claim = try_job_claim(&root, id).unwrap();
+        assert_eq!(visible(), JobState::Running);
+        drop(claim);
+        assert_eq!(visible(), JobState::Queued);
+    }
+
     fn guard(root: &Path, id: &str) -> PathBuf {
         root.join(format!("local/recording-guard/{id}.json"))
     }

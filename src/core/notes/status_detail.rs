@@ -137,8 +137,8 @@ pub struct TranslationStatus {
 pub struct StatusDetail {
     #[serde(flatten)]
     pub state: JobState,
-    #[serde(default, rename = "message", deserialize_with = "read_transcript_wait")]
-    pub transcript_wait: bool,
+    #[serde(default)]
+    pub message: String,
     #[serde(default)]
     pub generation: Option<super::Generation>,
     #[serde(default)]
@@ -155,20 +155,23 @@ pub struct StatusDetail {
     pub translation: Option<TranslationStatus>,
 }
 
-fn read_transcript_wait<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<bool, D::Error> {
-    Ok(String::deserialize(deserializer)? == super::queue::WAITING_FOR_TRANSCRIPT)
-}
-
 impl StatusDetail {
+    pub fn transcript_unavailable(&self) -> bool {
+        matches!(
+            self.state,
+            JobState::BackendError {
+                next_try_ms: None,
+                ..
+            }
+        ) && self.message == super::queue::UNAVAILABLE_TRANSCRIPT
+    }
     pub fn retry_request(&self) -> Request {
         self.request.unwrap_or(Request::TryAgain)
     }
     pub fn queued() -> Self {
         Self {
             state: JobState::Queued,
-            transcript_wait: false,
+            message: String::new(),
             generation: None,
             helper: None,
             updated_at: 0,
@@ -179,7 +182,7 @@ impl StatusDetail {
         }
     }
     pub fn waiting_for_transcript(&self) -> bool {
-        self.state == JobState::Queued && self.transcript_wait
+        self.state == JobState::Queued && self.message == super::queue::WAITING_FOR_TRANSCRIPT
     }
     pub fn routing_message(&self) -> String {
         if self.transcript_revision.is_some() {
