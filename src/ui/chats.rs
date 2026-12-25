@@ -234,6 +234,9 @@ fn scope_display(s: &State, scope: &ChatScope) -> String {
 
 const PENDING_REPLY_WARNING: &str = "Save the pending reply above before sending another message.";
 const SEND_FAILED: &str = "Could not send the message. Try again.";
+const PIN_FAILED: &str = "Could not pin the chat. Try again.";
+const UNPIN_FAILED: &str = "Could not unpin the chat. Try again.";
+const RENAME_FAILED: &str = "Could not rename the chat. Try again.";
 
 fn chat_error(error: &std::io::Error, plain: &str) -> String {
     super::project::save_notice_for("chats", error, plain)
@@ -490,6 +493,9 @@ impl State {
         };
         match chat_store(self).set_pinned(&meta.id, !meta.pinned) {
             Ok(updated) => {
+                if matches!(self.chats.error.as_deref(), Some(PIN_FAILED | UNPIN_FAILED)) {
+                    self.chats.error = None;
+                }
                 if let Some(active) = &mut self.chats.active {
                     active.meta = updated;
                     let snapshot = active.clone();
@@ -500,9 +506,9 @@ impl State {
             }
             Err(error) => {
                 let plain = if meta.pinned {
-                    "Could not unpin the chat. Try again."
+                    UNPIN_FAILED
                 } else {
-                    "Could not pin the chat. Try again."
+                    PIN_FAILED
                 };
                 self.chats.error = Some(chat_error(&error, plain));
             }
@@ -530,6 +536,9 @@ impl State {
         match chat_store(self).rename_thread(&id, &title) {
             Ok(updated) => {
                 self.chats.renaming = false;
+                if self.chats.error.as_deref() == Some(RENAME_FAILED) {
+                    self.chats.error = None;
+                }
                 if let Some(active) = &mut self.chats.active {
                     active.meta = updated;
                     let snapshot = active.clone();
@@ -538,8 +547,7 @@ impl State {
                 self.request_refresh();
             }
             Err(error) => {
-                self.chats.error =
-                    Some(chat_error(&error, "Could not rename the chat. Try again."));
+                self.chats.error = Some(chat_error(&error, RENAME_FAILED));
             }
         }
     }
@@ -4428,5 +4436,107 @@ mod tests {
         );
         assert!(state.chats.running.is_none());
         assert_eq!(state.chats.composer.text, "Still there?");
+    }
+
+    fn chat_bucket_lock(root: &std::path::Path, thread_id: &str) -> std::path::PathBuf {
+        let bucket = core::chat_store::bucket_store(thread_id);
+        root.join("local/locks")
+            .join(format!("{}.lock", blake3::hash(bucket.as_bytes()).to_hex()))
+    }
+
+    #[test]
+    fn pin_and_unpin_clear_their_error_when_retry_succeeds() {
+        let _scoped = crate::test_paths::scoped();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "4");
+        state.start_new_chat(ChatScope::AllMeetings);
+        let id = open_id(&state).unwrap();
+        let lock = chat_bucket_lock(dir.path(), &id);
+        let _ = std::fs::remove_file(&lock);
+        std::fs::create_dir_all(&lock).unwrap();
+
+        state.toggle_active_chat_pin();
+        assert_eq!(state.chats.error.as_deref(), Some(PIN_FAILED));
+        assert!(!state.chats.active.as_ref().unwrap().meta.pinned);
+
+        std::fs::remove_dir(&lock).unwrap();
+        state.toggle_active_chat_pin();
+        assert_eq!(state.chats.error, None);
+        assert!(state.chats.active.as_ref().unwrap().meta.pinned);
+
+        let _ = std::fs::remove_file(&lock);
+        std::fs::create_dir_all(&lock).unwrap();
+        state.toggle_active_chat_pin();
+        assert_eq!(state.chats.error.as_deref(), Some(UNPIN_FAILED));
+        assert!(state.chats.active.as_ref().unwrap().meta.pinned);
+
+        std::fs::remove_dir(&lock).unwrap();
+        state.toggle_active_chat_pin();
+        assert_eq!(state.chats.error, None);
+        assert!(!state.chats.active.as_ref().unwrap().meta.pinned);
+    }
+
+    #[test]
+    fn rename_clears_its_error_when_retry_succeeds() {
+        let _scoped = crate::test_paths::scoped();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "4");
+        state.start_new_chat(ChatScope::AllMeetings);
+        let id = open_id(&state).unwrap();
+        let lock = chat_bucket_lock(dir.path(), &id);
+        let _ = std::fs::remove_file(&lock);
+        std::fs::create_dir_all(&lock).unwrap();
+
+        state.start_rename_active_chat();
+        state.chats.rename_input = TextEdit::new("Harbor notes");
+        state.submit_rename_active_chat();
+        assert_eq!(state.chats.error.as_deref(), Some(RENAME_FAILED));
+        assert!(state.chats.renaming);
+
+        std::fs::remove_dir(&lock).unwrap();
+        state.submit_rename_active_chat();
+        assert_eq!(state.chats.error, None);
+        assert!(!state.chats.renaming);
+        assert_eq!(
+            state.chats.active.as_ref().unwrap().meta.title,
+            "Harbor notes"
+        );
+    }
+
+    #[test]
+    fn pending_reply_warning_survives_successful_pin_and_rename() {
+        let _scoped = crate::test_paths::scoped();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "4");
+        state.start_new_chat(ChatScope::AllMeetings);
+        let id = open_id(&state).unwrap();
+        state.chats.unsaved_replies.push(ChatMessageRecord {
+            thread_id: id,
+            msg_id: "pending-1".into(),
+            role: ChatRole::Assistant,
+            text: "Pending answer".into(),
+            status: MessageStatus::Complete,
+            provenance: MessageProvenance::default(),
+            citations: Vec::new(),
+            created_at: "2026-01-01T00:00:00Z".into(),
+            device_id: String::new(),
+            legacy_order: None,
+        });
+        state.chats.composer.text = "Follow up".into();
+        state.send_chat_message();
+        assert_eq!(state.chats.error.as_deref(), Some(PENDING_REPLY_WARNING));
+
+        state.toggle_active_chat_pin();
+        assert!(state.chats.active.as_ref().unwrap().meta.pinned);
+        assert_eq!(state.chats.error.as_deref(), Some(PENDING_REPLY_WARNING));
+
+        state.start_rename_active_chat();
+        state.chats.rename_input = TextEdit::new("Cedar check-in");
+        state.submit_rename_active_chat();
+        assert_eq!(
+            state.chats.active.as_ref().unwrap().meta.title,
+            "Cedar check-in"
+        );
+        assert_eq!(state.chats.error.as_deref(), Some(PENDING_REPLY_WARNING));
     }
 }
