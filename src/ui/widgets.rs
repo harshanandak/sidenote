@@ -4,12 +4,10 @@ mod pane;
 pub(super) mod state;
 pub(super) use page::{
     home_page_shell, home_screen_header, page_shell, reading_screen_header,
-    reading_screen_header_gutter, screen_header, screen_header_gutter, shell_is_wide,
-    wide_page_shell, wide_page_shell_with_outset,
+    reading_screen_header_gutter, screen_header, screen_header_gutter, wide_page_shell,
+    wide_page_shell_with_outset,
 };
-pub(super) use pane::{
-    ASK_HEIGHT, ORDINARY_ASK_WIDTH, PANE_WIDTH, pane_edge, pane_layout, pane_open,
-};
+pub(super) use pane::{ASK_HEIGHT, ORDINARY_ASK_WIDTH, pane_edge, pane_layout, pane_open};
 #[cfg(test)]
 pub use pane::{PaneLayout, PaneRect};
 
@@ -187,7 +185,7 @@ pub trait ButtonDisabled {
 impl ButtonDisabled for El {
     fn button_disabled(self, disabled: bool) -> Self {
         if disabled {
-            self.disabled(true).dim(0.5).inert()
+            super::kit::button::disabled_look(self)
         } else {
             self
         }

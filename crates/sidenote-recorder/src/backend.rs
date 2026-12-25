@@ -107,6 +107,11 @@ pub struct StopReport {
     /// The meeting completed cleanly and nobody spoke in it, so it holds nothing
     /// worth keeping. False whenever the backend cannot be sure.
     pub no_speech: bool,
+    /// Capture ended with an error even though Stop saved the manifest.
+    pub capture_interrupted: bool,
+    /// Capture timed out or a source did not close, so a device may still be in use.
+    /// Only ever set with `capture_interrupted`.
+    pub capture_unclosed: bool,
 }
 
 /// Why a backend call failed.
@@ -159,6 +164,18 @@ pub trait RecorderBackend: Send + Sync {
     }
     /// Whether capture for `id` is paused. The default is `false`.
     fn is_paused(&self, _id: &RecordingId) -> bool {
+        false
+    }
+    /// Successful track time in milliseconds and whether saving has failed.
+    fn saving_progress(&self, _id: &RecordingId) -> Option<(u64, bool)> {
+        None
+    }
+    /// Every remaining source is waiting to reconnect.
+    fn capture_reconnecting(&self, _id: &RecordingId) -> bool {
+        false
+    }
+    /// All capture sources ended before the caller requested Stop.
+    fn capture_ended(&self, _id: &RecordingId) -> bool {
         false
     }
     /// The current state.

@@ -4556,7 +4556,7 @@ mod recording_control;
 #[cfg(test)]
 pub(super) use meeting_state::recording_elapsed_secs;
 #[cfg(test)]
-pub(super) use meeting_state::{Control, MeetingState, controls, derive};
+pub(super) use meeting_state::{Control, MeetingState, controls, derive, saved_elapsed_ms};
 pub(super) use parts_scene::scene as parts_scene;
 pub(super) fn paused_live_id(s: &State) -> Option<String> {
     State::paused_live_id(s)

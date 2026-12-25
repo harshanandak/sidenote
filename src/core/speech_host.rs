@@ -222,6 +222,10 @@ impl Host {
         }
         let host: Reply = serde_json::from_slice(&body).ok()?;
         (host.api == 1 && host.role == "server").then_some(match host.asr.state {
+            Asr::Ready if host.asr.language_detection_model == Some(false) => {
+                Status::NoLanguageModel
+            }
+            Asr::Ready if host.asr.loaded => Status::Loaded,
             Asr::Ready => Status::Ready,
             Asr::NeedsDownload | Asr::Unavailable => Status::Unavailable,
         })
@@ -246,6 +250,11 @@ struct AsrReply {
     languages: Vec<String>,
     #[serde(default)]
     models: serde_json::Value,
+    #[serde(default)]
+    loaded: bool,
+    /// Whether the host can tell languages apart. Older hosts do not say.
+    #[serde(default)]
+    language_detection_model: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -294,6 +303,10 @@ pub enum Status {
     #[default]
     Checking,
     Ready,
+    /// Ready, and the host has loaded its speech runtime.
+    Loaded,
+    /// Ready, but only for apps with one meeting language.
+    NoLanguageModel,
     Rejected,
     Unavailable,
     Amber,

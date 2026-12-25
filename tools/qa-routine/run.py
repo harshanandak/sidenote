@@ -2166,7 +2166,6 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
                 [
                     {"t": 0.2, "type": "tap", "key": "nav-meetings"},
                     {"t": 0.5, "type": "tap", "key": result_key},
-                    {"t": 0.8, "type": "tap", "key": "notes-inspector-open"},
                     {"t": 1.1, "type": "tap", "key": "segment1"},
                     {"t": 1.4, "type": "mark", "name": "end"},
                 ],
@@ -2559,7 +2558,8 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
                         {"t": 0.6, "type": "tap", "key": "project-tab-meetings"},
                         {"t": 0.9, "type": "tap", "key": "project-toggle-link-meetings"},
                         {"t": 1.3, "type": "tap", "key": f"project-link-meeting-{FIXTURE_MEETING_ID}"},
-                        {"t": 2.2, "type": "mark", "name": "end"},
+                        {"t": 1.8, "type": "tap", "key": "project-toggle-link-meetings"},
+                        {"t": 2.4, "type": "mark", "name": "end"},
                     ],
                     (f"project-meeting-{FIXTURE_MEETING_ID}",),
                     ("Design sync",),
@@ -2677,7 +2677,6 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
             open_detail = [
                 {"t": 0.2, "type": "tap", "key": "nav-meetings"},
                 {"t": 0.5, "type": "tap", "key": f"meeting-{detail_meeting}"},
-                {"t": 0.9, "type": "tap", "key": "notes-inspector-open"},
             ]
             dynamic_step(
                 "09_meeting_summary",
@@ -2719,7 +2718,6 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
                     [
                         {"t": 0.2, "type": "tap", "key": "nav-meetings"},
                         {"t": 0.5, "type": "tap", "key": result_key},
-                        {"t": 0.8, "type": "tap", "key": "notes-inspector-open"},
                         {"t": 1.1, "type": "tap", "key": "segment1"},
                         {"t": 1.4, "type": "tap", "key": "personal-open"},
                         {"t": 1.8, "type": "tap", "key": "personal-input"},
@@ -2738,7 +2736,6 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
                     [
                         {"t": 0.2, "type": "tap", "key": "nav-meetings"},
                         {"t": 0.5, "type": "tap", "key": result_key},
-                        {"t": 0.8, "type": "tap", "key": "notes-inspector-open"},
                         {"t": 1.6, "type": "mark", "name": "end"},
                     ],
                     ("personal-open",),
@@ -3061,7 +3058,7 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
                         {"t": 0.9, "type": "tap", "key": "project-detail-ask"},
                         {"t": 1.7, "type": "mark", "name": "end"},
                     ],
-                    ("chats-conversation", "chat-composer"),
+                    ("project-workspace", "ask-overlay"),
                     (PROJECT_NAME,),
                 )
 

@@ -980,7 +980,7 @@ impl TaskFilter {
         }
     }
     /// Mine / Everyone and the search words; the Open / Done choice is applied separately.
-    pub(super) fn passes_rest(&self, t: &TaskItem) -> bool {
+    pub fn passes_rest(&self, t: &TaskItem) -> bool {
         let who = match self.who {
             Who::Everyone => true,
             Who::Mine => t.mine == Some(true) || (self.include_unassigned && t.mine.is_none()),
@@ -1469,6 +1469,7 @@ mod due_tests {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            interrupted: false,
             notes_freshness: Default::default(),
             notes: String::new(),
             lines: Default::default(),
