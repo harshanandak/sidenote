@@ -185,14 +185,15 @@ fn section(key: &str, title: &str, action: Option<El>, p: Palette) -> El {
 }
 
 /// The one row every Home list uses: an optional mark, a name, a detail that takes the room
-/// left over, and a fact at the right edge. The detail starts from zero width, so a long one never
-/// cuts the name.
+/// left over, and a fact at the right edge. The detail starts from `detail_min`, so a long one cuts
+/// the name only to keep that much of itself.
 struct HomeRow {
     key: String,
     label: Option<String>,
     lead: Option<El>,
     name: Option<El>,
     detail: Option<(String, Color)>,
+    detail_min: f32,
     meta: Option<El>,
 }
 
@@ -214,7 +215,7 @@ impl HomeRow {
             .focus_ring(1.0, 0.0, p.accent)
             .children(self.lead)
             .children(self.name)
-            .child(detail.w(0.0).min_w(0.0).grow(1.0))
+            .child(detail.w(0.0).min_w(self.detail_min).grow(1.0))
             .children(self.meta);
         match self.label {
             Some(label) => r.label(label),
@@ -316,6 +317,7 @@ fn today_section(meetings: &[Meeting], now: DateTime<Local>, p: Palette) -> Opti
                 row_name(&m.title, p)
             }),
             detail: (!past && !people.is_empty()).then_some((people, p.soft)),
+            detail_min: 0.0,
             meta: (past && m.has_summary())
                 .then(|| fixed(roles::CONTROL, "Notes ready", p.link.unwrap_or(p.ink))),
         }
@@ -357,6 +359,7 @@ fn task_row(index: usize, task: &TaskItem, projects: bool, today: NaiveDate, p: 
         name: Some(row_name(&task.title, p)),
         detail: (projects && !project.is_empty() && project != UNSORTED)
             .then(|| (project.to_string(), p.soft)),
+        detail_min: 0.0,
         meta,
     }
     .el(p)
@@ -440,6 +443,7 @@ fn memory_needs_row(pp: &PendingProposal, p: Palette) -> El {
         lead: Some(icons::draw(&icons::MEMORY, 16.0, p.soft).a11y_hidden()),
         name: what.map(|what| row_name(what, p)),
         detail: Some((question, if what.is_some() { p.soft } else { p.body })),
+        detail_min: 0.0,
         meta: None,
     }
     .el(p)
@@ -723,6 +727,7 @@ fn active_projects(
             lead: Some(super::widgets::dot(8.0, dot).mx(4.0).a11y_hidden()),
             name: Some(row_name(e.name, p)),
             detail: Some((detail, p.soft)),
+            detail_min: 0.0,
             meta: None,
         }
         .el(p)
@@ -803,8 +808,9 @@ fn team_row(key_id: &str, team: &str, task: &TaskItem, today: NaiveDate, p: Pale
         key: format!("home-team-{key_id}"),
         label: Some(label),
         lead: Some(icons::draw(&icons::PEOPLE, 16.0, p.soft).a11y_hidden()),
-        name: Some(row_name(team, p).max_w(88.0)),
+        name: Some(row_name(team, p)),
         detail: Some((task.title.trim().to_string(), p.soft)),
+        detail_min: 100.0,
         meta,
     }
     .el(p)
@@ -858,6 +864,7 @@ fn memory_section(s: &State, today: NaiveDate, p: Palette) -> Option<El> {
             lead: None,
             name: None,
             detail: Some((text.to_string(), p.body)),
+            detail_min: 0.0,
             meta: None,
         }
         .el(p)
@@ -2891,6 +2898,7 @@ mod tests {
             return;
         }
         const TITLE: &str = "Send the contract";
+        const TEAM: &str = "Customer Success";
         const LONG: &str = "as soon as the client's legal team has signed off the revised data processing terms and sent them back to us";
         let mut s = State::new();
         let mut task = open_task("sync", TITLE, "", "Operations", None);
@@ -2906,7 +2914,7 @@ mod tests {
                     .max_w(660.0)
                     .px(16.0)
                     .child(task_row(0, task, false, TODAY, p))
-                    .child(team_row("ops", "Operations", task, TODAY, p))
+                    .child(team_row("ops", TEAM, task, TODAY, p))
             },
             (480.0, 800.0),
             rune::Env::default(),
@@ -2920,6 +2928,8 @@ mod tests {
                 let warnings = rt.overflow_warnings();
                 assert!(warnings.is_empty(), "{width}: {warnings:?}");
                 let elements = rt.elements();
+                let team = elements.iter().find(|e| e.text.as_deref() == Some(TEAM));
+                assert!(!team.unwrap().text_cut, "team name at {width}");
                 for (key, action) in [
                     ("home-task-0", "Open Tasks"),
                     ("home-team-ops", "Open Teams"),
