@@ -2889,6 +2889,11 @@ mod tests {
             ),
         ] {
             std::fs::write(jobs.join(format!("{id}.json")), record).unwrap();
+            let _claim = (expected == "Writing notes").then(|| {
+                let claim = std::fs::File::create(jobs.join(format!("{id}.lock"))).unwrap();
+                claim.lock().unwrap();
+                claim
+            });
             refresh(&mut rt);
             if facts_chip {
                 shown(&rt, "meeting-notes-state-text", expected);

@@ -582,7 +582,7 @@ fn home_row(
         let tasks_only = matches!(job.request, Some(Request::SortAgain | Request::RedoTasks));
         match job.state {
             _ if tasks_only || job.waiting_for_transcript() => super::notes_status::list_label(job),
-            JobState::Queued | JobState::Running => Some("Writing the summary now."),
+            JobState::Running => Some("Writing the summary now."),
             JobState::BackendError {
                 next_try_ms: None, ..
             } => Some("Summary failed."),
@@ -1835,14 +1835,23 @@ mod tests {
     }
 
     #[test]
-    fn writing_summary_rows_read_writing_the_summary_now() {
-        for raw in [r#"{"state":"running"}"#, r#"{"state":"queued"}"#] {
+    fn writing_the_summary_now_shows_only_on_running_rows() {
+        for (raw, expected) in [
+            (r#"{"state":"running"}"#, "Writing the summary now."),
+            (r#"{"state":"queued"}"#, "Summary queued"),
+            (
+                r#"{"state":"queued","message":"waiting for recording recovery"}"#,
+                "Waiting for the transcript",
+            ),
+        ] {
             let rt = summary_job_home(raw);
             let elements = rt.elements();
-            assert!(
+            assert!(elements.iter().any(|e| e.text.as_deref() == Some(expected)));
+            assert_eq!(
                 elements
                     .iter()
-                    .any(|e| e.text.as_deref() == Some("Writing the summary now."))
+                    .any(|e| e.text.as_deref() == Some("Writing the summary now.")),
+                raw.contains("running")
             );
             assert!(
                 !elements
