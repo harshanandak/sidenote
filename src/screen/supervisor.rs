@@ -87,11 +87,16 @@ fn end_with_timeout<T>(
 struct Worker {
     handle: std::os::windows::io::OwnedHandle,
     job: ProcessJob,
+    ended: bool,
 }
 
 #[cfg(windows)]
 impl Process for Worker {
     fn end(&mut self) {
+        if self.ended {
+            return;
+        }
+        self.ended = true;
         end_with_timeout(
             || self.job.terminate(),
             || JobProcess::wait_handle(&self.handle, 0),
@@ -128,7 +133,11 @@ fn start(mut command: Command) -> io::Result<Link> {
     Ok(Link {
         input: Box::new(input),
         output: Box::new(output),
-        process: Box::new(Worker { handle, job }),
+        process: Box::new(Worker {
+            handle,
+            job,
+            ended: false,
+        }),
     })
 }
 
@@ -248,9 +257,11 @@ impl Supervisor {
 
 fn urgent_key(input: &Input) -> Option<u8> {
     match input {
-        Input::Ask(Request::Stop) => Some(0),
-        Input::Ask(Request::Discard) => Some(1),
-        Input::Quit => Some(2),
+        Input::Ask(Request::Begin { .. }) => Some(0),
+        Input::Ask(Request::ReleaseMic) => Some(1),
+        Input::Ask(Request::Stop) => Some(2),
+        Input::Ask(Request::Discard) => Some(3),
+        Input::Quit => Some(4),
         _ => None,
     }
 }
@@ -310,6 +321,11 @@ impl InboxTx {
             return Err(());
         }
         if let Some(key) = urgent_key(&input) {
+            if matches!(input, Input::Quit) {
+                state
+                    .urgent
+                    .retain(|item| !matches!(item, Input::Ask(Request::Begin { .. })));
+            }
             if !state
                 .urgent
                 .iter()

@@ -589,6 +589,63 @@ fn inbox_coalesces_progress_and_prioritizes_stop_and_quit() {
 }
 
 #[test]
+fn begin_followed_by_stop_or_discard_preserves_cancellation() {
+    let begin = || {
+        Input::Ask(Request::Begin {
+            source: 1,
+            mic: false,
+        })
+    };
+    let (tx, rx) = inbox_channel();
+    tx.try_send(begin()).unwrap();
+    tx.try_send(Input::Ask(Request::Stop)).unwrap();
+    tx.try_send(Input::Ask(Request::Discard)).unwrap();
+    assert!(matches!(rx.recv(), Some(Input::Ask(Request::Begin { .. }))));
+    assert!(matches!(rx.recv(), Some(Input::Ask(Request::Stop))));
+    assert!(matches!(rx.recv(), Some(Input::Ask(Request::Discard))));
+
+    tx.try_send(begin()).unwrap();
+    tx.try_send(Input::Quit).unwrap();
+    assert!(matches!(rx.recv(), Some(Input::Quit)));
+
+    for (session, discard) in [(21, false), (22, true)] {
+        let mut h = harness(session, fast_limits());
+        reach_choosing(&mut h);
+        assert!(
+            h.sup
+                .order(&Order::Begin(Session(session), selection(Kind::Display)))
+        );
+        if discard {
+            assert!(h.sup.order(&Order::Discard(Session(session))));
+        } else {
+            assert!(h.sup.order(&Order::Stop(Session(session))));
+        }
+        assert!(matches!(
+            h.requests.next_message::<Request>().unwrap(),
+            Some(Request::Begin { .. })
+        ));
+        let expected = if discard {
+            Request::Discard
+        } else {
+            Request::Stop
+        };
+        assert_eq!(
+            h.requests.next_message::<Request>().unwrap(),
+            Some(expected)
+        );
+        h.replies.send(&Reply::Closed).unwrap();
+        assert_eq!(next_event(&mut h.sup), Event::Closed);
+        if discard {
+            h.replies.send(&Reply::Discarded).unwrap();
+            assert_eq!(next_event(&mut h.sup), Event::Discarded);
+        }
+        drop(h.replies);
+        h.reply_tx.take();
+        wait_ended(&h.ended);
+    }
+}
+
+#[test]
 fn events_coalesce_progress_and_preserve_critical_events_when_full() {
     let events = EventQueue::default();
     for ms in 1..=500 {
