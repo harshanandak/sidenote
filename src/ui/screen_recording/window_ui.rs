@@ -91,7 +91,16 @@ pub(in crate::ui) fn overlay(s: &State, p: Palette, layer: &mut Vec<El>) {
     let mic = slot.mic && mic_block.is_none();
     let mut body = vec![
         roles::SECTION.wrap("Record the screen", p.ink),
-        widgets::scroll(rows, "screen-sources").h(Size::ROW * 4.0),
+        col()
+            .key("screen-sources")
+            .w_full()
+            .min_h(0.0)
+            .min_w(0.0)
+            .max_h(Size::ROW * 4.0)
+            .scroll(rune::ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(rows),
     ];
     if let Some(reason) = mic_block {
         body.push(roles::READ.wrap(reason, p.soft));
