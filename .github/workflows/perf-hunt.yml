@@ -51,7 +51,7 @@ jobs:
           def replace(s, old, new):
               assert s.count(old) == 1, old
               return s.replace(old, new)
-          test = "cargo test --locked --release -p sidenote --lib --features dev".split()
+          test = "cargo test --locked --release --config profile.release.package.sidenote.debug-assertions=true -p sidenote --lib --features dev".split()
           src.write_text(replace(original, "if defer_restart(directory, args) {", "if false && defer_restart(directory, args) {"))
           red = sp.run(test+["restart_repair_admission_and_keep","--","--nocapture"], stdout=sp.PIPE, text=True, stderr=sp.STDOUT, errors="replace")
           print(red.stdout[-2400:], flush=True)
