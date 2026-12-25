@@ -598,9 +598,21 @@ fn tick(nub: &mut Nub, clock: f64, tx: &mut Tx) -> bool {
 
 /// An overlay that never takes the keyboard and is left out of screen captures unless asked for.
 fn spec(nub: &Nub) -> OverlaySpec<Nub> {
+    configured(nub, BAR, ContentSizing::Fit).release_gpu_when_hidden()
+}
+
+#[cfg(all(test, windows))]
+#[path = "nub/desktop_pixels.rs"]
+mod desktop_pixels;
+
+fn configured(nub: &Nub, width: f32, sizing: ContentSizing) -> OverlaySpec<Nub> {
     let screens = rune::displays();
     let screen = home(&screens, &nub.spot);
-    OverlaySpec::new(KEY, (BAR, BAR), bar::view)
+    #[cfg(all(test, windows))]
+    let draw = desktop_pixels::draw;
+    #[cfg(not(all(test, windows)))]
+    let draw = bar::view;
+    OverlaySpec::new(KEY, (width, BAR), draw)
         .interactive(true)
         .options(OverlayOptions {
             placement: screen.map(|screen| resting(screen, &nub.spot)),
@@ -610,9 +622,8 @@ fn spec(nub: &Nub) -> OverlaySpec<Nub> {
             input: OverlayInput::All,
             ..OverlayOptions::default()
         })
-        .sizing(ContentSizing::Fit)
+        .sizing(sizing)
         .poll(tick)
-        .release_gpu_when_hidden()
 }
 
 fn show_note(s: &mut State, tx: &mut Tx) {
