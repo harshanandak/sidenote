@@ -161,11 +161,12 @@ impl State {
         let Some(m) = self.meeting_by_id(id) else {
             return;
         };
-        match subtitles::write(
+        let result = subtitles::write(
             &self.store.root,
             &transcript(m, self.transcript_original),
             format,
-        ) {
+        );
+        match result {
             Ok(Some((path, skipped))) => {
                 let _ = platform::reveal_file(&path);
                 let name = match format {
