@@ -3833,14 +3833,7 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         && s.selected.is_none()
         && s.page() == nav::Page::Meetings
     {
-        tx.focused().and_then(|key| {
-            key.strip_prefix("meeting-")
-                .and_then(|id| s.notes_row_position(id))
-                .or_else(|| {
-                    key.strip_prefix("note-")
-                        .and_then(|id| s.note_row_position(id))
-                })
-        })
+        s.focused_row_position(tx.focused())
     } else {
         None
     };

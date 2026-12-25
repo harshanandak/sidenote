@@ -105,14 +105,7 @@ pub fn menu_items(s: &State, m: &Meeting, menu: El, p: Palette) -> El {
             .on_press(|s: &mut State| {
                 s.more_menu = None;
                 s.open_hex();
-                s.hex.section = crate::ui::hex::Section::PromptLibrary;
-                if let Some(index) = core::prompt_library::catalog()
-                    .iter()
-                    .position(|entry| entry.id == "meeting-summary")
-                {
-                    crate::ui::prompt_library::select(s, index);
-                }
-                crate::ui::scene_scroll(s, "agent-instructions");
+                crate::ui::prompt_library::show(s, "meeting-summary");
             }),
     )
     .children(super::transcribe_again::menu_rows(s, m, p))
