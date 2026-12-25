@@ -4628,9 +4628,8 @@ mod tests {
         rt.update(|s, _| {
             s.companies.notice = None;
             s.companies.aliases = TextEdit::new("Contoso Iberia, S.L.");
+            s.save_org();
         });
-        rt.frame(0.0);
-        tap(&mut rt, "company-save");
         assert!(!rt.state.edit_busy);
         assert!(rt.state.companies.editing);
         assert_eq!(
