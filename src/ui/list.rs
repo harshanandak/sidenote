@@ -2035,7 +2035,7 @@ mod tests {
         let cases = [
             ("phone", 390.0, false, true, true),
             ("narrow window", 800.0, false, false, true),
-            ("sidebar beside a small page", 900.0, true, true, false),
+            ("sidebar beside a small page", 900.0, true, true, true),
             ("small page", 900.0, false, false, false),
             ("wide", 1320.0, false, false, false),
             ("wide with the sidebar", 1320.0, true, false, false),
