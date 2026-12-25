@@ -11,6 +11,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -61,7 +62,9 @@ def main() -> int:
             if theme == "dark":
                 cmd += ["--tree", str(out / f"{scene}-dark.json")]
             print("+", " ".join(cmd), flush=True)
-            result = subprocess.run(cmd, cwd=ROOT)
+            with tempfile.TemporaryDirectory(prefix="sidenote-snap-") as state:
+                cmd[1:1] = ["--data-dir", state]
+                result = subprocess.run(cmd, cwd=ROOT)
             if result.returncode:
                 print(f"snap-set: {args.exe} failed for {scene} ({theme}) "
                       f"with exit code {result.returncode}", file=sys.stderr)

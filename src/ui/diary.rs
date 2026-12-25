@@ -114,7 +114,13 @@ fn days(s: &State) -> Vec<NaiveDate> {
     if f.daily_check {
         dates.extend(s.check.dates.iter().copied());
     }
-    dates.into_iter().rev().collect()
+    if dates.last().is_some_and(|date| *date > s.check.today) {
+        dates.insert(s.check.today);
+    }
+    let mut timeline: Vec<_> = dates.into_iter().rev().collect();
+    let future = timeline.partition_point(|date| *date > s.check.today);
+    timeline.rotate_left(future);
+    timeline
 }
 
 /// What one day holds. Only the days on screen are gathered.
@@ -1553,6 +1559,22 @@ fn rail_key(_s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn future_recording_does_not_lead_the_diary() {
+        let _scoped = crate::test_paths::scoped();
+        let mut s = State::new();
+        let future = chrono::Local::now() + Duration::days(2);
+        s.check.today = future.date_naive().pred_opt().unwrap();
+        s.check.diary_selected = None;
+        s.meetings = vec![crate::ui::perf_meeting(
+            "1800002000000-2".into(),
+            "Practice meeting".into(),
+            future,
+            Default::default(),
+        )];
+        assert_eq!(days(&s).first(), Some(&s.check.today));
+    }
 
     #[test]
     fn diary_conflicts_only() {

@@ -4674,7 +4674,7 @@ fn toast_bottom(s: &State, cx: &mut Cx<State>) -> f32 {
 /// Scenes that tick or edit tasks write files, so they run only against the isolated state
 /// folder the render script sets.
 fn isolated() -> bool {
-    sidenote::env_var("SIDENOTE_STATE_DIR").is_some()
+    core::scene_isolated() || sidenote::env_var("SIDENOTE_STATE_DIR").is_some()
 }
 
 /// The sidebar open or folded, whatever the window's width would have chosen.

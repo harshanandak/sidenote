@@ -7,6 +7,7 @@ struct Paths {
     meetings: Option<PathBuf>,
     peers: Option<PathBuf>,
     read_only: bool,
+    scene: bool,
 }
 static PATHS: OnceLock<Paths> = OnceLock::new();
 thread_local! {static READ_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };}
@@ -55,11 +56,15 @@ pub fn is_proof_path(path: &std::path::Path, name: &str) -> bool {
     let Ok(temp) = std::env::temp_dir().canonicalize() else {
         return false;
     };
+    resolved_path(path).is_some_and(|resolved| resolved.starts_with(temp.join(name)))
+}
+
+fn resolved_path(path: &std::path::Path) -> Option<PathBuf> {
     if path
         .components()
         .any(|c| c == std::path::Component::ParentDir)
     {
-        return false;
+        return None;
     }
     let mut missing = Vec::new();
     let mut ancestor = path;
@@ -69,18 +74,22 @@ pub fn is_proof_path(path: &std::path::Path, name: &str) -> bool {
                 for part in missing.into_iter().rev() {
                     resolved.push(part);
                 }
-                return resolved.starts_with(temp.join(name));
+                return Some(resolved);
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let (Some(part), Some(parent)) = (ancestor.file_name(), ancestor.parent()) else {
-                    return false;
+                    return None;
                 };
                 missing.push(part);
                 ancestor = parent;
             }
-            Err(_) => return false,
+            Err(_) => return None,
         }
     }
+}
+
+pub fn scene_isolated() -> bool {
+    PATHS.get().is_some_and(|paths| paths.scene)
 }
 
 pub fn configure_paths(args: &[OsString]) -> Result<(), String> {
@@ -94,7 +103,10 @@ pub fn configure_paths(args: &[OsString]) -> Result<(), String> {
 /// relative root would never match them.
 fn parse_paths(args: &[OsString], env: impl Fn(&str) -> Option<OsString>) -> Result<Paths, String> {
     let env_path = |name: &str| env(name).filter(|s| !s.is_empty()).map(PathBuf::from);
-    let mut paths = Paths::default();
+    let mut paths = Paths {
+        scene: args.iter().any(|arg| arg == "--scene"),
+        ..Default::default()
+    };
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let slot = match arg.to_str() {
@@ -112,6 +124,22 @@ fn parse_paths(args: &[OsString], env: impl Fn(&str) -> Option<OsString>) -> Res
             .filter(|a| !a.is_empty() && !a.to_string_lossy().starts_with("--"))
             .ok_or("Folder flags require a path argument")?;
         *slot = Some(PathBuf::from(value));
+    }
+    if paths.scene {
+        let error = "Scenes require an isolated --data-dir outside the normal Sidenote folders";
+        let root = paths.data.as_ref().ok_or(error)?;
+        let resolved =
+            resolved_path(&std::path::absolute(root).map_err(|_| error)?).ok_or(error)?;
+        for name in ["sidenote", "hex-meetings"] {
+            let normal = crate::platform::data_home().join(name);
+            if resolved.starts_with(resolved_path(&normal).ok_or(error)?) {
+                return Err(error.into());
+            }
+        }
+        paths
+            .meetings
+            .get_or_insert_with(|| root.join("hex/meetings"));
+        paths.peers.get_or_insert_with(|| root.join("peers"));
     }
     if paths.data.is_none() {
         paths.data = env_path("SIDENOTE_DATA_DIR").or_else(|| env_path("SIDENOTE_STATE_DIR"));
@@ -225,6 +253,25 @@ mod tests {
                 .map(|(_, v)| OsString::from(v))
         })
         .unwrap()
+    }
+
+    #[test]
+    fn scenes_require_explicit_isolated_data_before_startup() {
+        let args = [OsString::from("--scene"), OsString::from("live")];
+        for inherited in [None, Some(OsString::from("inherited"))] {
+            let result = parse_paths(&args, |_| inherited.clone());
+            assert!(matches!(result, Err(message) if message.contains("--data-dir")));
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut args = args.to_vec();
+        args.extend([OsString::from("--data-dir"), root.path().into()]);
+        let paths = parse_paths(&args, |_| None).unwrap();
+        assert_eq!(paths.data.as_deref(), Some(root.path()));
+        assert_eq!(paths.meetings, Some(root.path().join("hex/meetings")));
+        args[3] = crate::platform::data_home()
+            .join("sidenote")
+            .into_os_string();
+        assert!(parse_paths(&args, |_| None).is_err());
     }
 
     #[test]
