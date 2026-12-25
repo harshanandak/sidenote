@@ -1,6 +1,14 @@
 //! Keep device calls off the thread that owns the WAV writers.
 use super::*;
+use crate::capture::FINAL_READ_LIMIT;
 use crate::warning::TrackWarning;
+
+/// How long a stop waits for a device that does not answer.
+const STOP_WAIT: Duration = Duration::from_secs(1);
+/// Both devices may use a [`STOP_WAIT`] for an earlier wait, then one for the final
+/// read. With this longer final read for system audio alone, that stays under the
+/// 5 s capture join timeout.
+const SYSTEM_FINAL_WAIT: Duration = FINAL_READ_LIMIT.saturating_add(Duration::from_millis(500));
 
 struct Reply {
     event: SourceEvent,
@@ -92,12 +100,20 @@ impl AudioSource for Device {
             return SourceEvent::Ended;
         };
         if self.outstanding.is_none() {
+            if self.final_read && timeout.is_zero() {
+                return SourceEvent::Timeout;
+            }
             if requests.send(timeout).is_err() {
                 return SourceEvent::Failed("capture source panicked".into());
             }
             self.final_read = timeout.is_zero();
         }
         let sent = *self.outstanding.get_or_insert_with(Instant::now);
+        let limit = if self.final_read && self.source == Source::System {
+            SYSTEM_FINAL_WAIT
+        } else {
+            STOP_WAIT
+        };
         let mut stopping = None;
         loop {
             match self.replies.recv_timeout(POLL_INTERVAL) {
@@ -119,8 +135,7 @@ impl AudioSource for Device {
                             SourceEvent::Timeout
                         };
                     }
-                    if stopping.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(1)
-                    {
+                    if stopping.get_or_insert_with(Instant::now).elapsed() >= limit {
                         self.stop();
                         return SourceEvent::Failed("capture source timed out".into());
                     }
@@ -171,18 +186,45 @@ mod tests {
         assert!(!device.stream_open());
     }
 
+    fn packet(arrival_us: u64) -> Packet {
+        Packet {
+            source: Source::System,
+            samples: vec![0.2; 160],
+            sample_rate: 16_000,
+            pts_us: None,
+            arrival_us,
+            resumed: false,
+        }
+    }
+
+    #[test]
+    fn a_slow_final_system_read_keeps_its_audio() {
+        struct SlowFinalRead;
+        impl AudioSource for SlowFinalRead {
+            fn source(&self) -> Source {
+                Source::System
+            }
+            fn recv(&mut self, _timeout: Duration) -> SourceEvent {
+                thread::sleep(Duration::from_millis(1_200));
+                SourceEvent::Packet(packet(1))
+            }
+            fn stop(&mut self) {}
+        }
+        let stop = Arc::new(AtomicBool::new(true));
+        let mut workers = Vec::new();
+        let progress = Arc::new(CaptureProgress::new());
+        let source = Box::new(SlowFinalRead);
+        let mut device = isolate(Some(source), &stop, &mut workers, &progress).unwrap();
+        assert_eq!(device.recv(Duration::ZERO), SourceEvent::Packet(packet(1)));
+        assert!(device.final_read_done());
+        drop(device);
+        for worker in workers {
+            worker.join().unwrap();
+        }
+    }
+
     #[test]
     fn stop_during_a_wait_still_makes_the_final_read_in_order() {
-        fn packet(arrival_us: u64) -> Packet {
-            Packet {
-                source: Source::System,
-                samples: vec![0.2; 160],
-                sample_rate: 16_000,
-                pts_us: None,
-                arrival_us,
-                resumed: false,
-            }
-        }
         struct Held {
             release: Receiver<()>,
         }
@@ -217,6 +259,8 @@ mod tests {
         assert_eq!(device.recv(Duration::ZERO), SourceEvent::Packet(packet(2)));
         assert!(device.final_read_done());
         assert_eq!(device.drain_pending(), vec![packet(3)]);
+        assert_eq!(device.recv(Duration::ZERO), SourceEvent::Timeout);
+        assert!(device.drain_pending().is_empty());
         drop(device);
         for worker in workers {
             worker.join().unwrap();
