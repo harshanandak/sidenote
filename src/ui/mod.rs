@@ -1851,6 +1851,9 @@ impl State {
     }
 
     fn remember_meeting_origin(&mut self, origin: MeetingOrigin, tx: &mut Tx) {
+        if self.selected.is_none() {
+            return;
+        }
         let scroll = origin.scroll();
         self.meeting_return = Some(MeetingReturn {
             origin,

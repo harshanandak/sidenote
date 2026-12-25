@@ -1991,6 +1991,7 @@ fn close_capture_to_notes(s: &mut State, tx: &mut rune::Tx) {
     s.annotations.images.clear();
     s.annotations.review = None;
     s.annotations.note_open = false;
+    s.meeting_return = None;
     s.back_to_notes(tx);
 }
 
