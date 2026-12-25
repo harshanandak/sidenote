@@ -158,7 +158,11 @@ pub struct ChatMessageRecord {
 pub struct AppendOptions {
     pub msg_id: Option<String>,
     pub lock_local: bool,
+    /// The scope the caller prepared for. The append is refused if the chat now has another one.
+    pub expected_scope: Option<ChatScope>,
 }
+
+pub const SCOPE_CHANGED: &str = "The scope of this chat was changed in another window or on another device. Check it, then send again.";
 
 #[derive(Serialize, Deserialize)]
 /// Complete hydrated chat thread with sorted messages.
@@ -489,7 +493,11 @@ impl ChatStore {
             return Err(invalid("Invalid chat thread id"));
         }
         validate_message_text(&text)?;
-        let AppendOptions { msg_id, lock_local } = options;
+        let AppendOptions {
+            msg_id,
+            lock_local,
+            expected_scope,
+        } = options;
         let msg_id = match msg_id {
             Some(id) => {
                 if !valid_id(&id) {
@@ -522,6 +530,9 @@ impl ChatStore {
             let mut reg = meta_or_legacy_seed(bucket, &meta_key, legacy_seed.as_ref())?;
             if reg.data.deleted {
                 return Err(invalid("Chat thread was deleted"));
+            }
+            if expected_scope.is_some_and(|scope| scope != reg.data.scope) {
+                return Err(invalid(SCOPE_CHANGED));
             }
             let record = match bucket.get(&msg_key) {
                 Some(raw) => {
@@ -1720,6 +1731,7 @@ mod tests {
                 AppendOptions {
                     msg_id: Some("retry-after-lock".into()),
                     lock_local: true,
+                    ..Default::default()
                 },
             )
         };
@@ -1769,7 +1781,7 @@ mod tests {
                             Vec::new(),
                             AppendOptions {
                                 msg_id: Some(msg_id.clone()),
-                                lock_local: false,
+                                ..Default::default()
                             },
                         ) {
                             Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
@@ -1849,8 +1861,8 @@ mod tests {
                 MessageProvenance::default(),
                 Vec::new(),
                 AppendOptions {
-                    msg_id: None,
                     lock_local: true,
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -1872,6 +1884,7 @@ mod tests {
                 AppendOptions {
                     msg_id: Some("oversize".into()),
                     lock_local: true,
+                    ..Default::default()
                 },
             )
             .unwrap_err();
@@ -1882,6 +1895,44 @@ mod tests {
     }
 
     #[test]
+    fn a_question_prepared_for_another_scope_is_not_saved() {
+        let (_dir, store) = test_store();
+        let chat = store
+            .create_thread(ChatScope::AllMeetings, None, false)
+            .unwrap();
+        let scope = ChatScope::Meeting("1-1".into());
+        store
+            .fork_on_scope_change(&chat.id, scope.clone(), None)
+            .unwrap();
+        let ask = |expected: ChatScope| {
+            store.append_message(
+                &chat.id,
+                ChatRole::User,
+                "What was decided?".into(),
+                MessageStatus::Complete,
+                MessageProvenance::default(),
+                Vec::new(),
+                AppendOptions {
+                    lock_local: true,
+                    expected_scope: Some(expected),
+                    ..Default::default()
+                },
+            )
+        };
+
+        let error = ask(ChatScope::AllMeetings).unwrap_err();
+        assert_eq!(error.to_string(), SCOPE_CHANGED);
+        let kept = store.load_thread(&chat.id).unwrap().unwrap();
+        assert!(kept.messages.is_empty());
+        assert!(!kept.meta.local_locked);
+        assert_eq!(kept.meta.title, "New chat");
+
+        ask(scope).unwrap();
+        let saved = store.load_thread(&chat.id).unwrap().unwrap();
+        assert_eq!(saved.messages.len(), 1);
+    }
+
+    #[test]
     fn caller_id_retry_is_idempotent_and_conflicting_content_errors() {
         let (_dir, store) = test_store();
         let thread = store
@@ -1889,7 +1940,7 @@ mod tests {
             .unwrap();
         let options = || AppendOptions {
             msg_id: Some("reply-1".into()),
-            lock_local: false,
+            ..Default::default()
         };
         let first = store
             .append_message(

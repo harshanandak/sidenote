@@ -234,8 +234,6 @@ fn scope_display(s: &State, scope: &ChatScope) -> String {
 
 const PENDING_REPLY_WARNING: &str = "Save the pending reply above before sending another message.";
 
-const SCOPE_CHANGED_WARNING: &str = "The scope of this chat was changed in another window or on another device. Check it, then send again.";
-
 /// History for one Ask: everything up to and including the question this Send saved, so a
 /// clock-skewed message from another device cannot become the final turn.
 fn history_through_question(
@@ -770,8 +768,9 @@ impl State {
                 MessageProvenance::default(),
                 Vec::new(),
                 AppendOptions {
-                    msg_id: None,
                     lock_local: plan.local_target,
+                    expected_scope: Some(thread.meta.scope.clone()),
+                    ..Default::default()
                 },
             ) {
                 Ok(record) => record,
@@ -1068,15 +1067,6 @@ impl State {
             return;
         }
         self.chats.error = None;
-        if let Some(active) = &self.chats.active
-            && let Ok(Some(stored)) = chat_store(self).load_thread(&active.meta.id)
-            && stored.meta.scope != active.meta.scope
-        {
-            self.upsert_chat_summary(&stored);
-            self.chats.active = Some(stored);
-            self.chats.error = Some(SCOPE_CHANGED_WARNING.into());
-            return;
-        }
         let target_scope = self
             .chats
             .active
@@ -1120,13 +1110,20 @@ impl State {
             MessageProvenance::default(),
             Vec::new(),
             AppendOptions {
-                msg_id: None,
                 lock_local: plan.local_target,
+                expected_scope: Some(thread.meta.scope.clone()),
+                ..Default::default()
             },
         ) {
             Ok(record) => record,
             Err(error) => {
                 self.chats.error = Some(error.to_string());
+                if let Ok(Some(stored)) = store.load_thread(&thread.meta.id)
+                    && stored.meta.scope != thread.meta.scope
+                {
+                    self.upsert_chat_summary(&stored);
+                    self.chats.active = Some(stored);
+                }
                 return;
             }
         };
@@ -1276,7 +1273,7 @@ impl State {
                         Vec::new(),
                         AppendOptions {
                             msg_id: Some(run.reply_msg_id.clone()),
-                            lock_local: false,
+                            ..Default::default()
                         },
                     ) {
                         Ok(record) => {
@@ -1369,7 +1366,7 @@ impl State {
             record.citations,
             AppendOptions {
                 msg_id: Some(record.msg_id.clone()),
-                lock_local: false,
+                ..Default::default()
             },
         ) {
             Ok(saved) => {
@@ -2066,7 +2063,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
 mod tests {
     use super::*;
     use crate::ui::nav::Page;
-    use sidenote::core::StateStore;
+    use sidenote::core::{StateStore, chat_store::SCOPE_CHANGED};
 
     #[cfg(test)]
     thread_local! {
@@ -2846,7 +2843,7 @@ mod tests {
                 Vec::new(),
                 AppendOptions {
                     msg_id: Some("reply-id".into()),
-                    lock_local: false,
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -3606,7 +3603,7 @@ mod tests {
                     Vec::new(),
                     AppendOptions {
                         msg_id: Some(id.into()),
-                        lock_local: false,
+                        ..Default::default()
                     },
                 )
                 .unwrap();
@@ -3700,8 +3697,9 @@ mod tests {
     fn the_scope_picker_says_whether_a_new_chat_starts() {
         const IN_PLACE: &str = "Choose which notes this chat can use.";
         const NEW_CHAT: &str = "Changing the scope starts a new chat, so notes don't mix.";
+        type Setup = fn(&mut State, &str);
         let _scoped = crate::test_paths::scoped();
-        let setups: [(fn(&mut State, &str), bool); 4] = [
+        let setups: [(Setup, bool); 4] = [
             (|_, _| {}, true),
             (|state, id| state.chats.running = Some(answering(id)), false),
             (
@@ -3805,7 +3803,7 @@ mod tests {
         state.send_chat_message();
         assert!(state.chats.running.is_none());
         assert!(chat_run_captures().is_empty());
-        assert_eq!(state.chats.error.as_deref(), Some(SCOPE_CHANGED_WARNING));
+        assert_eq!(state.chats.error.as_deref(), Some(SCOPE_CHANGED));
         assert_eq!(state.chats.composer.text, "What was decided?");
         assert_eq!(state.chats.active.as_ref().unwrap().meta.scope, scope);
         let stored = store.load_thread(&id).unwrap().unwrap();
