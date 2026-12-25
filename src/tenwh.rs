@@ -8,6 +8,8 @@ pub(crate) fn allocated_bytes() -> u64 {
 }
 
 fn note(size: usize) {
+    #[cfg(tenwh_r2)]
+    sidenote::core::file_reads::r2::count(1, size as u64);
     LOCAL.with(|v| v.set(v.get() + size as u64));
     BYTES.fetch_add(size as u64, Ordering::Relaxed);
 }

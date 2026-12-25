@@ -633,7 +633,12 @@ pub fn short_recordings(root: &Path, meetings: &Path) -> io::Result<Vec<ShortRec
         None
     };
     let mut recordings = Vec::new();
-    for entry in fs::read_dir(meetings)? {
+    for entry in ({
+        #[cfg(tenwh_r2)]
+        crate::core::file_reads::r2::count(4, 1);
+        fs::read_dir
+    })(meetings)?
+    {
         let entry = entry?;
         let id = entry.file_name().to_string_lossy().into_owned();
         if !valid_id(&id) {

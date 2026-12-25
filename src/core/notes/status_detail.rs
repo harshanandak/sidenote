@@ -61,7 +61,12 @@ pub fn status_records<'a>(
         return result;
     }
     let mut available = BTreeMap::new();
-    if let Ok(entries) = fs::read_dir(&directory) {
+    if let Ok(entries) = ({
+        #[cfg(tenwh_r2)]
+        crate::core::file_reads::r2::count(4, 1);
+        fs::read_dir
+    })(&directory)
+    {
         for entry in entries.take(file_reads::ENTRIES_MAX).flatten() {
             let name = entry.file_name();
             let Some((id, extension)) = name.to_str().and_then(|name| name.rsplit_once('.')) else {
@@ -79,7 +84,11 @@ pub fn status_records<'a>(
     }
     for id in &ids {
         if !available.contains_key(*id)
-            && let Ok(meta) = fs::symlink_metadata(directory.join(format!("{id}.json")))
+            && let Ok(meta) = ({
+                #[cfg(tenwh_r2)]
+                crate::core::file_reads::r2::count(3, 1);
+                fs::symlink_metadata
+            })(directory.join(format!("{id}.json")))
             && file_reads::regular(&meta)
         {
             available.insert((*id).to_owned(), stamp(&meta));
@@ -113,8 +122,12 @@ pub fn status_records<'a>(
             let path = directory.join(format!("{id}.json"));
             if before.1.is_some()
                 && let Some(job) = &job
-                && fs::symlink_metadata(path)
-                    .is_ok_and(|meta| file_reads::regular(&meta) && stamp(&meta) == *before)
+                && ({
+                    #[cfg(tenwh_r2)]
+                    crate::core::file_reads::r2::count(3, 1);
+                    fs::symlink_metadata
+                })(path)
+                .is_ok_and(|meta| file_reads::regular(&meta) && stamp(&meta) == *before)
             {
                 cache.jobs.insert(id.to_owned(), (*before, job.clone()));
             }

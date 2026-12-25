@@ -344,3 +344,35 @@ mod tests {
         assert!(!load(f.root.path(), ID).unwrap().unwrap().changed);
     }
 }
+
+#[cfg(tenwh_r2)]
+pub fn seed_r2(state: &Path, folder: &Path, id: &str) {
+    let live = folder.join("transcript.ndjson");
+    let rev = revision(&fs::read(&live).unwrap());
+    let rec = Record {
+        version: 1,
+        revision: rev.clone(),
+        key: format!(
+            "{}:{}",
+            file(&live).unwrap(),
+            file(&folder.join("hex-original/transcript.ndjson")).unwrap()
+        ),
+        manifest_key: file(&folder.join("manifest.json")).unwrap(),
+        checked_at_ms: 1700000000000,
+        candidate: None,
+        changed: false,
+    };
+    let target = path(state, id);
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    fs::write(target, serde_json::to_vec(&rec).unwrap()).unwrap();
+    fs::write(folder.join(&meeting_job::contract().lock_file), b"").unwrap();
+    let (bytes, stamp) =
+        Snapshot::read_stamped(&folder.join("english-transcript.md"), file_reads::STORE_MAX)
+            .unwrap();
+    super::freshness::record(state, folder, id, &bytes, &rev, stamp);
+    assert!(
+        state
+            .join(format!("local/notes-receipts-v1/{id}.json"))
+            .is_file()
+    );
+}

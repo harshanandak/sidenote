@@ -21,6 +21,8 @@ mod prompt;
 pub mod queue;
 mod schema;
 pub(crate) mod source;
+#[cfg(tenwh_r2)]
+pub use source::seed_r2;
 mod status_detail;
 mod transcript;
 pub(crate) use transcript::{capture_transcript_override, valid_external_row};

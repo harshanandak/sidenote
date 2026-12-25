@@ -70,6 +70,8 @@ pub(crate) fn retry_changed<T>(mut read: impl FnMut() -> io::Result<T>) -> io::R
     read()
 }
 fn stamp(file: &fs::File, directory: bool) -> io::Result<String> {
+    #[cfg(tenwh_r2)]
+    crate::core::file_reads::r2::count(3, 1);
     let m = file.metadata()?;
     #[cfg(unix)]
     if !directory && m.nlink() != 1 {
@@ -180,11 +182,17 @@ impl Directory {
                 if matches!(component, Component::Prefix(_)) {
                     continue;
                 }
+                #[cfg(tenwh_r2)]
+                crate::core::file_reads::r2::count(2, 1);
+                #[cfg(tenwh_r2)]
+                crate::core::file_reads::r2::count(5, 1);
                 let file = fs::OpenOptions::new()
                     .read(true)
                     .share_mode(3)
                     .custom_flags(0x02200000)
                     .open(&current)?;
+                #[cfg(tenwh_r2)]
+                crate::core::file_reads::r2::count(3, 1);
                 let m = file.metadata()?;
                 if !m.is_dir() || m.file_attributes() & 0x400 != 0 {
                     return Err(invalid());
@@ -248,6 +256,10 @@ impl Directory {
             let mut parent = self.path.clone();
             for component in &parts[..parts.len() - 1] {
                 parent.push(component.as_os_str());
+                #[cfg(tenwh_r2)]
+                crate::core::file_reads::r2::count(2, 1);
+                #[cfg(tenwh_r2)]
+                crate::core::file_reads::r2::count(5, 1);
                 let f = fs::OpenOptions::new()
                     .read(true)
                     .share_mode(3)
@@ -258,6 +270,8 @@ impl Directory {
                 }
                 self._pins.push(f);
             }
+            #[cfg(tenwh_r2)]
+            crate::core::file_reads::r2::count(2, 1);
             fs::OpenOptions::new()
                 .read(true)
                 .share_mode(match sharing {
@@ -271,6 +285,8 @@ impl Directory {
             Err(e) if !required && e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
             Ok(f) => {
+                #[cfg(tenwh_r2)]
+                crate::core::file_reads::r2::count(3, 1);
                 let m = f.metadata()?;
                 #[cfg(windows)]
                 if m.file_attributes() & 0x400 != 0 {
@@ -357,9 +373,13 @@ impl MeetingScan {
         let enumeration = path;
         let mut names = Vec::new();
         let mut metadata = std::collections::BTreeMap::new();
+        #[cfg(tenwh_r2)]
+        crate::core::file_reads::r2::count(4, 1);
         for entry in fs::read_dir(enumeration)? {
             let entry = entry?;
             let name = entry.file_name();
+            #[cfg(tenwh_r2)]
+            crate::core::file_reads::r2::count(3, 1);
             if let Ok(meta) = entry.metadata() {
                 metadata.insert(name.clone(), meta);
             }
@@ -581,6 +601,8 @@ impl Snapshot {
     ) -> io::Result<(Vec<u8>, fs::File, String)> {
         let mut read = crate::core::idle_pass::Span::begin("file_reads");
         let mut file = open()?;
+        #[cfg(tenwh_r2)]
+        crate::core::file_reads::r2::count(3, 1);
         if file.metadata()?.len() > cap {
             return Err(invalid());
         }
@@ -687,6 +709,8 @@ impl Snapshot {
         let Some(file) = self.directory.file(name)? else {
             return Ok(None);
         };
+        #[cfg(tenwh_r2)]
+        crate::core::file_reads::r2::count(3, 1);
         if file.metadata()?.len() > cap {
             return Err(invalid());
         }
@@ -729,6 +753,8 @@ impl Snapshot {
                 let Some(file) = directory.file(name)? else {
                     return Ok(false);
                 };
+                #[cfg(tenwh_r2)]
+                crate::core::file_reads::r2::count(3, 1);
                 if file.metadata()?.len() > cap {
                     return Err(invalid());
                 }

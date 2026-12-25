@@ -21,6 +21,8 @@ pub fn discard_final(root: &Path, folder: &Path, id: &str) {
         return;
     }
     let draft = path(root, id);
+    #[cfg(tenwh_r2)]
+    crate::core::file_reads::r2::count(3, 1);
     if !draft.try_exists().unwrap_or(true) {
         return;
     }
@@ -36,6 +38,8 @@ pub(crate) fn read(root: &Path, folder: &Path, id: &str) -> io::Result<String> {
         return Err(store_io::invalid("Invalid meeting id"));
     }
     let path = path(root, id);
+    #[cfg(tenwh_r2)]
+    crate::core::file_reads::r2::count(3, 1);
     if folder.join("english-summary.json").is_file() {
         // A locked preview must not hide the final; the next scan retries cleanup.
         discard_final(root, folder, id);

@@ -596,6 +596,8 @@ impl Meeting {
             .ok_or("Missing meeting id")?
             .to_string_lossy()
             .into_owned();
+        #[cfg(tenwh_r2)]
+        let r2_2 = super::file_reads::r2::section(2);
         let summary_bytes = match super::file_reads::read(
             &folder.join("english-summary.json"),
             super::file_reads::SUMMARY_MAX,
@@ -634,6 +636,10 @@ impl Meeting {
         } else {
             String::new()
         };
+        #[cfg(tenwh_r2)]
+        drop(r2_2);
+        #[cfg(tenwh_r2)]
+        let r2_3 = super::file_reads::r2::section(3);
         let manifest: Manifest =
             match super::file_reads::text(&folder.join("manifest.json"), 1024 * 1024) {
                 Ok(raw) => serde_json::from_str(&raw)?,
@@ -685,6 +691,10 @@ impl Meeting {
             manifest.title_source.as_deref(),
             &summary_title,
         );
+        #[cfg(tenwh_r2)]
+        drop(r2_3);
+        #[cfg(tenwh_r2)]
+        let r2_4 = super::file_reads::r2::section(4);
         let transcript_raw = match super::file_reads::text(
             &folder.join("english-transcript.md"),
             super::live::ROLLING_MAX_BYTES,
@@ -693,6 +703,10 @@ impl Meeting {
             Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
             Err(e) => return Err(e.into()),
         };
+        #[cfg(tenwh_r2)]
+        drop(r2_4);
+        #[cfg(tenwh_r2)]
+        let r2_5 = super::file_reads::r2::section(5);
         let local_state =
             (notes_state.is_none() && folder.parent() == Some(&meetings_dir())).then(state_dir);
         let notes_freshness = super::notes::freshness::observe(
@@ -701,6 +715,10 @@ impl Meeting {
             &id,
             &transcript_raw,
         );
+        #[cfg(tenwh_r2)]
+        drop(r2_5);
+        #[cfg(tenwh_r2)]
+        let r2_6 = super::file_reads::r2::section(6);
         let names = super::speakers::SpeakerNames::from_rows(
             manifest.speakers.as_array().map(Vec::as_slice),
             manifest.status.as_deref() == Some("complete"),
@@ -716,6 +734,10 @@ impl Meeting {
         } else {
             labels.render(transcript_raw)
         };
+        #[cfg(tenwh_r2)]
+        drop(r2_6);
+        #[cfg(tenwh_r2)]
+        let r2_7 = super::file_reads::r2::section(7);
         let lines = parse_transcript(&transcript_raw);
         let routed: Option<super::meeting_router::Transcript> = if folder
             .parent()
@@ -725,6 +747,8 @@ impl Meeting {
                 .join("local/transcripts")
                 .join(&id)
                 .join("transcript.segments.v1.json");
+            #[cfg(tenwh_r2)]
+            crate::core::file_reads::r2::count(3, 1);
             fs::metadata(&path)
                 .ok()
                 .filter(|m| m.len() <= 24 * 1024 * 1024)
@@ -738,6 +762,8 @@ impl Meeting {
             labels.apply_routed(&mut transcript);
             transcript
         });
+        #[cfg(tenwh_r2)]
+        drop(r2_7);
         let routed_revision = routed.as_ref().map(|r| r.revision()).unwrap_or_default();
         let mut minutes = manifest
             .duration_ms
@@ -1476,9 +1502,13 @@ fn load_scan_folder(
     track_skipped: bool,
 ) -> (Option<Meeting>, Option<String>, usize) {
     let id = folder.file_name().unwrap_or_default().to_string_lossy();
+    #[cfg(tenwh_r2)]
+    let r2_1 = super::file_reads::r2::section(1);
     if super::recording_guard::hidden(state, folder, &id) {
         return (None, None, 0);
     }
+    #[cfg(tenwh_r2)]
+    drop(r2_1);
     let saved = match saved_meeting(folder) {
         Ok(saved) => saved,
         Err(_) => {
@@ -1637,6 +1667,8 @@ fn scan_pending(
 }
 
 pub(super) fn saved_meeting(folder: &Path) -> io::Result<bool> {
+    #[cfg(tenwh_r2)]
+    crate::core::file_reads::r2::count(3, 1);
     if folder.join("english-summary.json").try_exists()? {
         return Ok(true);
     }

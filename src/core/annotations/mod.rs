@@ -526,13 +526,22 @@ fn bundle_size(folder: &Path, max: u64) -> io::Result<u64> {
         if depth > 32 {
             return Err(invalid("Bundle is nested too deeply"));
         }
-        for entry in fs::read_dir(folder)? {
+        for entry in ({
+            #[cfg(tenwh_r2)]
+            crate::core::file_reads::r2::count(4, 1);
+            fs::read_dir
+        })(folder)?
+        {
             let entry = entry?;
             entries += 1;
             if entries > 100_000 {
                 return Err(invalid("Bundle has too many files"));
             }
-            let meta = fs::symlink_metadata(entry.path())?;
+            let meta = ({
+                #[cfg(tenwh_r2)]
+                crate::core::file_reads::r2::count(3, 1);
+                fs::symlink_metadata
+            })(entry.path())?;
             if crate::platform::linked(&meta) {
                 return Err(invalid("Bundle contains a linked file or folder"));
             }
@@ -639,7 +648,12 @@ fn read_capture_within(folder: &Path, max: u64) -> io::Result<Capture> {
 }
 pub fn scan(folder: &Path) -> Scan {
     let mut scan = Scan::default();
-    let entries = match fs::read_dir(folder) {
+    let entries = match ({
+        #[cfg(tenwh_r2)]
+        crate::core::file_reads::r2::count(4, 1);
+        fs::read_dir
+    })(folder)
+    {
         Ok(entries) => entries,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return scan,
         Err(_) => {

@@ -158,14 +158,24 @@ pub fn regular(meta: &fs::Metadata) -> bool {
     meta.is_file() && !crate::platform::linked(meta)
 }
 pub fn directory(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !crate::platform::linked(&m))
+    ({
+        #[cfg(tenwh_r2)]
+        crate::core::file_reads::r2::count(3, 1);
+        fs::symlink_metadata
+    })(path)
+    .is_ok_and(|m| m.is_dir() && !crate::platform::linked(&m))
 }
 pub fn checked_metadata(path: &Path) -> io::Result<fs::Metadata> {
     for parent in path.ancestors().skip(1) {
         if reparse_checked(parent) {
             continue;
         }
-        match fs::symlink_metadata(parent) {
+        match ({
+            #[cfg(tenwh_r2)]
+            crate::core::file_reads::r2::count(3, 1);
+            fs::symlink_metadata
+        })(parent)
+        {
             Ok(m) if crate::platform::linked(&m) => {
                 return Err(super::store_io::linked_path_with_kind(
                     io::ErrorKind::PermissionDenied,
@@ -175,7 +185,11 @@ pub fn checked_metadata(path: &Path) -> io::Result<fs::Metadata> {
             Err(_) => {}
         }
     }
-    let m = fs::symlink_metadata(path)?;
+    let m = ({
+        #[cfg(tenwh_r2)]
+        crate::core::file_reads::r2::count(3, 1);
+        fs::symlink_metadata
+    })(path)?;
     if !regular(&m) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -288,7 +302,12 @@ pub fn entries(path: &Path) -> io::Result<Vec<Arc<fs::DirEntry>>> {
         return Ok(cached);
     }
     let result = (|| {
-        match fs::symlink_metadata(path) {
+        match ({
+            #[cfg(tenwh_r2)]
+            crate::core::file_reads::r2::count(3, 1);
+            fs::symlink_metadata
+        })(path)
+        {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
             Err(e) => return Err(e),
             Ok(m) if !m.is_dir() || crate::platform::linked(&m) => {
@@ -298,7 +317,12 @@ pub fn entries(path: &Path) -> io::Result<Vec<Arc<fs::DirEntry>>> {
         }
         let mut out = Vec::new();
         let mut missing = HashSet::new();
-        let mut listing = fs::read_dir(path)?.enumerate();
+        let mut listing = ({
+            #[cfg(tenwh_r2)]
+            crate::core::file_reads::r2::count(4, 1);
+            fs::read_dir
+        })(path)?
+        .enumerate();
         while let Some((n, e)) = listing.next() {
             if n >= ENTRIES_MAX {
                 return Err(io::Error::new(
@@ -307,11 +331,21 @@ pub fn entries(path: &Path) -> io::Result<Vec<Arc<fs::DirEntry>>> {
                 ));
             }
             let entry = e?;
-            let m = match fs::symlink_metadata(entry.path()) {
+            let m = match ({
+                #[cfg(tenwh_r2)]
+                crate::core::file_reads::r2::count(3, 1);
+                fs::symlink_metadata
+            })(entry.path())
+            {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
                     if missing.insert(entry.file_name()) {
                         out.clear();
-                        listing = fs::read_dir(path)?.enumerate();
+                        listing = ({
+                            #[cfg(tenwh_r2)]
+                            crate::core::file_reads::r2::count(4, 1);
+                            fs::read_dir
+                        })(path)?
+                        .enumerate();
                     }
                     continue;
                 }
@@ -348,4 +382,37 @@ pub fn dir_iter(path: &Path) -> io::Result<impl Iterator<Item = io::Result<Arc<f
 
 pub(crate) fn nofollow(path: &Path) -> io::Result<fs::File> {
     super::meeting_router::inputs::Snapshot::open_file(path)
+}
+
+#[cfg(tenwh_r2)]
+pub mod r2 {
+    use std::{
+        cell::Cell,
+        sync::atomic::{AtomicU64, Ordering::Relaxed},
+        time::Instant,
+    };
+    // Total, then per-worker sections. Fields are elapsed ns, bytes, opens, stats, listings, ancestor opens.
+    static ROWS: [[AtomicU64; 6]; 9] = [const { [const { AtomicU64::new(0) }; 6] }; 9];
+    thread_local! { static PART: Cell<usize> = const {Cell::new(0)}; }
+    pub fn count(field: usize, n: u64) {
+        ROWS[0][field].fetch_add(n, Relaxed);
+        PART.with(|p| {
+            if p.get() != 0 {
+                ROWS[p.get()][field].fetch_add(n, Relaxed);
+            }
+        });
+    }
+    pub fn row(i: usize) -> [u64; 6] {
+        std::array::from_fn(|j| ROWS[i][j].load(Relaxed))
+    }
+    pub struct Section(usize, Instant);
+    pub fn section(i: usize) -> Section {
+        Section(PART.with(|p| p.replace(i)), Instant::now())
+    }
+    impl Drop for Section {
+        fn drop(&mut self) {
+            let i = PART.with(|p| p.replace(self.0));
+            ROWS[i][0].fetch_add(self.1.elapsed().as_nanos() as u64, Relaxed);
+        }
+    }
 }

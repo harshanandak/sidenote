@@ -37,52 +37,46 @@ jobs:
       - name: Add GNU tools to PATH
         shell: pwsh
         run: '"${{ steps.msys2.outputs.msys2-location }}/mingw64/bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append'
-      - name: Compare pinned fixes on this runner
+      - name: Measure startup reads on three fresh fixtures
         shell: python
+        env:
+          RUSTFLAGS: '-C link-self-contained=yes -C target-feature=+crt-static --cfg tenwh_r2 --check-cfg=cfg(tenwh_r2)'
         run: |
-          import json, os, subprocess as sp, tempfile, shutil
+          import json, os, subprocess as sp, tempfile, statistics, shutil
+          from collections import defaultdict
           from pathlib import Path
-          fixes = ["ef769ab2365ff06c33539f8dc0e35190a65d8137", "b28b607d4519ab8c77b556e287e163297f500b4a", "5366e563584a3e84343501ffad41937201dc70b1"]
-          def run(exe, test, phase, repeat, paths=0):
+          out=sp.check_output("cargo test --release --no-run --config profile.release.package.sidenote.debug-assertions=true --locked --bin sidenote --features dev --message-format=json-render-diagnostics".split())
+          artifacts=[json.loads(line) for line in out.splitlines() if line.startswith(b"{")]
+          exe=next(a["executable"] for a in artifacts if a["reason"]=="compiler-artifact" and a["profile"]["test"] and a["target"]["name"]=="sidenote" and a["executable"])
+          for dll in ("libgcc_s_seh-1.dll","libwinpthread-1.dll","libstdc++-6.dll"):
+              src=shutil.which(dll)
+              if src:
+                  shutil.copy2(src,Path(exe).parent/dll)
+          samples=defaultdict(list)
+          for repeat in range(3):
               with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
-                  root = Path(temp)
-                  env = dict(os.environ, TENWH_PHASE=phase)
-                  for key, folder in [("SIDENOTE_DATA_DIR","state"),("SIDENOTE_HEX_DIR","meetings"),("SIDENOTE_PEERS_DIR","peers"),("HOME","home"),("USERPROFILE","home"),("LOCALAPPDATA","local"),("APPDATA","roaming")]:
-                      (root/folder).mkdir(exist_ok=True)
-                      env[key] = str(root/folder)
-                  if paths:
-                      dirs = [root/f"p{i}" for i in range(paths)]
-                      for d in dirs:
-                          d.mkdir()
-                          for name in ("codex","opencode","claude","gemini","opencode2"):
-                              (d/(name+".exe")).write_bytes(b"synthetic")
-                      env["PATH"] = os.pathsep.join(map(str,dirs))
-                  probe = test.startswith("C")
-                  args = ["tenwh_probe_"+test.lower(),"--ignored"] if probe else [test]
-                  result = sp.run([exe,*args,"--nocapture","--test-threads=1"],env=env,stdout=sp.PIPE,stderr=sp.STDOUT,encoding="utf8",errors="replace",timeout=100)
-                  lines = [line.split("TENWH ",1)[1] for line in result.stdout.splitlines() if "TENWH "+test+" " in line]
-                  if result.returncode or "test result: ok. 1 passed" not in result.stdout or (probe and not lines):
+                  env=dict(os.environ)
+                  for key, folder in [("SIDENOTE_DATA_DIR","state"),("SIDENOTE_HEX_DIR","meetings"),("SIDENOTE_PEERS_DIR","peers"),("SIDENOTE_CAPTURES_DIR","captures"),("HOME","home"),("USERPROFILE","home"),("LOCALAPPDATA","local"),("APPDATA","roaming")]:
+                      path=Path(temp)/folder
+                      path.mkdir(exist_ok=True)
+                      env[key]=str(path)
+                  result=sp.run([exe,"tenwh_probe_r2","--ignored","--nocapture","--test-threads=1"],env=env,stdout=sp.PIPE,stderr=sp.STDOUT,encoding="utf8",errors="replace",timeout=480)
+                  if result.returncode or "test result: ok. 1 passed" not in result.stdout:
                       print(result.stdout[-4000:])
-                      raise RuntimeError((phase, test, result.returncode))
-                  print(phase, repeat, test, "passed", flush=True)
-                  for line in lines:
-                      print(f"TENWH {phase} repeat={repeat} {line}",flush=True)
-          for phase in ("before","after"):
-              if phase=="after":
-                  for sha in fixes:
-                      sp.run(["git","-c","user.name=Perf hunt","-c","user.email=perf@users.noreply.github.com","merge","--no-edit","--no-ff",sha],check=True)
-              out=sp.check_output("cargo test --release --no-run --config profile.release.package.sidenote.debug-assertions=true --locked --lib --bin sidenote --features dev --message-format=json-render-diagnostics".split())
-              artifacts=[json.loads(line) for line in out.splitlines() if line.startswith(b"{")]
-              binaries={a["target"]["kind"][0]:Path(a["executable"]) for a in artifacts if a["reason"]=="compiler-artifact" and a["profile"]["test"] and a["target"]["name"]=="sidenote" and a["executable"]}
-              for dll in ("libgcc_s_seh-1.dll","libwinpthread-1.dll","libstdc++-6.dll"):
-                  src=shutil.which(dll)
-                  if src:
-                      shutil.copy2(src,binaries["bin"].parent/dll)
-              if phase=="after":
-                  for test in ("refresh_tracks_disk_changes","turns_reuse_parsed_rows","only_the_state_root_log_is_ignored","streaming_ranges_and_snippets_match_byte_map"):
-                      run(binaries["lib"],test,phase,0)
-              for repeat in range(1,4):
-                  for test in ("C2","C4","C9"):
-                      run(binaries["lib" if test=="C4" else "bin"],test,phase,repeat)
-                  for paths in (30,60):
-                      run(binaries["bin"],"C10",phase,repeat,paths)
+                      raise RuntimeError((repeat,result.returncode))
+                  seen=set()
+                  for line in result.stdout.splitlines():
+                      if "R2_SAMPLE " not in line:
+                          continue
+                      part=line.split("R2_SAMPLE ",1)[1].split()
+                      run,key=part[:2]
+                      assert (run,key) not in seen and len(part)==8
+                      seen.add((run,key))
+                      samples[("first_" if run=="0" else "")+key].append(list(map(int,part[2:])))
+                  assert len(seen)==4*22,seen
+                  print("Measured fixture",repeat+1,flush=True)
+          for key,rows in samples.items():
+              n=len(rows)
+              assert n==(3 if key.startswith("first_") else 9)
+              t,b,o,s,d,a=map(statistics.median,zip(*rows))
+              print(f"TENWH R2 {key} n={n} p50_ms={t/1e6:.4f} max_ms={max(r[0] for r in rows)/1e6:.4f} alloc_mb={b/1e6:.4f} opens={o} stats={s} dirs={d} ancestors={a}")

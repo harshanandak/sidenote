@@ -329,7 +329,13 @@ fn open_parent(path: &Path, create: bool) -> io::Result<Parent> {
     let parent = std::path::absolute(path.parent().ok_or_else(|| invalid("Missing parent"))?)?;
     let mut pins = Vec::new();
     for p in parent.ancestors().collect::<Vec<_>>().into_iter().rev() {
-        if create && let Err(e) = fs::symlink_metadata(p) {
+        if create
+            && let Err(e) = ({
+                #[cfg(tenwh_r2)]
+                crate::core::file_reads::r2::count(3, 1);
+                fs::symlink_metadata
+            })(p)
+        {
             if e.kind() != io::ErrorKind::NotFound {
                 return Err(e);
             }
@@ -647,7 +653,13 @@ pub(crate) fn with_read_only_folder<T>(folder: &Path, run: impl FnOnce() -> T) -
     if unsafe { libc::geteuid() } == 0 {
         return None;
     }
-    let original = fs::metadata(folder).unwrap().permissions();
+    let original = ({
+        #[cfg(tenwh_r2)]
+        crate::core::file_reads::r2::count(3, 1);
+        fs::metadata
+    })(folder)
+    .unwrap()
+    .permissions();
     fs::set_permissions(folder, fs::Permissions::from_mode(0o500)).unwrap();
     let result = run();
     fs::set_permissions(folder, original).unwrap();
@@ -896,7 +908,12 @@ pub(super) fn reject_reparse(path: &Path) -> io::Result<()> {
         if super::file_reads::reparse_checked(part) {
             continue;
         }
-        match fs::symlink_metadata(part) {
+        match ({
+            #[cfg(tenwh_r2)]
+            crate::core::file_reads::r2::count(3, 1);
+            fs::symlink_metadata
+        })(part)
+        {
             Ok(meta) if crate::platform::linked(&meta) => {
                 return Err(linked_path());
             }
@@ -1407,10 +1424,14 @@ mod turn_tests {
     }
 
     fn files(root: &Path) -> Vec<String> {
-        fs::read_dir(root)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect()
+        ({
+            #[cfg(tenwh_r2)]
+            crate::core::file_reads::r2::count(4, 1);
+            fs::read_dir
+        })(root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect()
     }
 
     /// Every waiter stops just before its first sleep until it is told to go on, so signals alone

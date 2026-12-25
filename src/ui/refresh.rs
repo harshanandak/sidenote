@@ -555,6 +555,8 @@ impl Data {
     }
 
     fn read_in(options: Options, capture_roots: &[PathBuf]) -> Self {
+        #[cfg(all(test, tenwh_r2))]
+        let mut timer_r2 = round_two::Timer::new();
         let scope = core::file_reads::Scope::begin();
         let device = core::DeviceSettings::load();
         let shared = device.as_ref().ok().and_then(|d| {
@@ -572,15 +574,27 @@ impl Data {
                 })
         });
         let device_error = device.is_err();
+        #[cfg(all(test, tenwh_r2))]
+        timer_r2.mark("device");
         let (meetings, mut errors) = core::scan();
+        #[cfg(all(test, tenwh_r2))]
+        timer_r2.mark("scan");
         let note_catalog_read = Some(read_note_catalog_sources(&core::state_dir(), capture_roots));
+        #[cfg(all(test, tenwh_r2))]
+        timer_r2.mark("captures");
         let short_recordings = loaded(core::recording_guard::short_recordings(
             &core::state_dir(),
             &core::meetings_dir(),
         ));
         let shared = shared.map(|seen| seen || meetings.iter().any(|m| m.device.is_some()));
+        #[cfg(all(test, tenwh_r2))]
+        timer_r2.mark("short");
         let notes_jobs = super::notes_status::read(&core::state_dir(), &meetings);
+        #[cfg(all(test, tenwh_r2))]
+        timer_r2.mark("notes_jobs");
         let pipeline = core::load_pipeline(&meetings);
+        #[cfg(all(test, tenwh_r2))]
+        timer_r2.mark("pipeline");
         let store = core::TaskStore::default();
         let saved_store = core::StateStore::default();
         let companies_read_seq = core::orgs::next_read_seq();
@@ -598,6 +612,8 @@ impl Data {
             .chain(orgs.iter().flat_map(|o| o.orgs.keys()))
             .map(|id| core::company_ask_key(id))
             .collect();
+        #[cfg(all(test, tenwh_r2))]
+        timer_r2.mark("people_orgs");
         let saved = meetings
             .iter()
             .map(|m| m.id.as_str())
@@ -605,10 +621,18 @@ impl Data {
             .chain(company_threads.iter().map(String::as_str))
             .filter_map(|id| loaded(saved_store.load(id)).map(|s| (id.to_string(), s)))
             .collect();
+        #[cfg(all(test, tenwh_r2))]
+        timer_r2.mark("saved");
         let profile = loaded(core::relay_preview::profile(&store.root));
+        #[cfg(all(test, tenwh_r2))]
+        timer_r2.mark("profile");
         let projects = loaded(store.load_projects());
+        #[cfg(all(test, tenwh_r2))]
+        timer_r2.mark("projects");
         let overrides = loaded(store.load_overrides());
         let cutoff = loaded(store.load_settings()).map(|s| s.cutoff());
+        #[cfg(all(test, tenwh_r2))]
+        timer_r2.mark("overrides_settings");
         let check = options
             .check
             .then(|| check::CheckState::read_refresh(options.check_date))
@@ -621,6 +645,8 @@ impl Data {
                 }
             });
 
+        #[cfg(all(test, tenwh_r2))]
+        timer_r2.mark("check");
         let reads = scope.stats();
         if device_error {
             errors.push("Device settings could not be read. Refresh will retry.".into());
@@ -655,6 +681,8 @@ impl Data {
             profile,
             check,
         };
+        #[cfg(all(test, tenwh_r2))]
+        timer_r2.mark("recent_finalize");
         drop(scope);
         for meeting in &data.meetings {
             if meeting.has_summary()
@@ -666,6 +694,8 @@ impl Data {
                 core::notes::draft::discard_final(&core::state_dir(), &meeting.folder, &meeting.id);
             }
         }
+        #[cfg(all(test, tenwh_r2))]
+        timer_r2.mark("cleanup");
         data
     }
 }
@@ -2946,3 +2976,6 @@ fn tenwh_probe_c3() {
         });
     }
 }
+
+#[cfg(all(test, tenwh_r2))]
+mod round_two;
