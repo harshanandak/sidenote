@@ -4,7 +4,7 @@
 //! validates only that field and a stored value that is already wrong never blocks another edit.
 //! Status lines say where a value came from and whether it is valid. They never print a value
 //! the status did not come from, so nothing a script import rejected can appear here.
-use super::{DRAWER_AT, Page, group_highlight, navigate, panel, row_field_kit};
+use super::{DRAWER_AT, Page, follow_link, group_title, highlight, panel, row_field_kit};
 use crate::ui::{
     State, ai_notes,
     cards::{settings_copy, settings_row},
@@ -13,7 +13,7 @@ use crate::ui::{
     theme::Palette,
     widgets::{ButtonDisabled, action, row_action},
 };
-use rune::{El, TextEdit, col, row};
+use rune::{El, TextEdit, Tx, col, row};
 use rune_kit::{Kit, Switch, TextArea, TextInput};
 use sidenote::core::{
     Config,
@@ -626,7 +626,7 @@ fn step_row(
         .key(format!("{key}-switch"));
     settings_row(true)
         .key(key)
-        .fill(group_highlight(s, key, p))
+        .fill(highlight(s, key, p))
         .child(copy)
         .child(switch)
 }
@@ -641,10 +641,10 @@ fn steps_card(s: &State, k: &Kit, p: Palette, statuses: &BTreeMap<String, FieldS
     }
     col()
         .w_full()
-        .gap(8.0)
-        .mt(18.0)
+        .gap(Space::X6)
+        .mt(Space::X16)
         .key("engine-steps")
-        .child(roles::GROUP.wrap("Optional steps", p.soft))
+        .child(group_title("Optional steps", p))
         .child(panel(p).child(rows))
 }
 /// The one-time import of script settings is not wired to anything yet.
@@ -657,14 +657,14 @@ fn import_row(s: &State, p: Palette) -> El {
     let button = row_action("Import", "engine-import-button", p).button_disabled(true);
     let line = settings_row(true)
         .key(key)
-        .fill(group_highlight(s, key, p))
+        .fill(highlight(s, key, p))
         .child(copy)
         .child(button);
     col()
         .w_full()
-        .gap(8.0)
-        .mt(18.0)
-        .child(roles::GROUP.wrap("Script settings", p.soft))
+        .gap(Space::X6)
+        .mt(Space::X16)
+        .child(group_title("Script settings", p))
         .child(panel(p).child(line))
 }
 fn prompt_row(
@@ -716,7 +716,7 @@ fn prompt_row(
         );
     let top = settings_row(true)
         .key(key)
-        .fill(group_highlight(s, key, p))
+        .fill(highlight(s, key, p))
         .child(copy);
     let edit = col().w_full().gap(Space::X10).px(Space::X16).pb(Space::X14);
     col()
@@ -741,10 +741,10 @@ fn prompts_card(s: &State, k: &Kit, p: Palette, statuses: &BTreeMap<String, Fiel
     }
     col()
         .w_full()
-        .gap(8.0)
-        .mt(18.0)
+        .gap(Space::X6)
+        .mt(Space::X16)
         .key("engine-prompts")
-        .child(roles::GROUP.wrap("Prompts", p.soft))
+        .child(group_title("Prompts", p))
         .child(panel(p).child(rows))
 }
 fn error_is_save_failure(engine: &Engine) -> bool {
@@ -799,7 +799,7 @@ fn field_row(
     };
     settings_row(true)
         .key(key)
-        .fill(group_highlight(s, key, p))
+        .fill(highlight(s, key, p))
         .child(copy)
         .child(input)
 }
@@ -830,10 +830,10 @@ fn group(
     );
     col()
         .w_full()
-        .gap(8.0)
-        .mt(18.0)
+        .gap(Space::X6)
+        .mt(Space::X16)
         .key(key)
-        .child(roles::GROUP.wrap(title, p.soft))
+        .child(group_title(title, p))
         .child(panel(p).child(rows.child(footer)))
 }
 
@@ -863,12 +863,12 @@ fn notes_writer(s: &State, p: Palette, statuses: &BTreeMap<String, FieldStatus>)
         )
         .child(
             row_action("Change writer", "engine-notes-writer-change", p)
-                .on_press(|s: &mut State| navigate(s, Page::Helpers, 0)),
+                .on_press(|_: &mut State, tx: &mut Tx| follow_link(tx, Page::Helpers, 0)),
         );
     let key = "engine-notes-writer";
     let line = settings_row(true)
         .key(key)
-        .fill(group_highlight(s, key, p))
+        .fill(highlight(s, key, p))
         .child(copy)
         .child(control);
     panel(p).child(line)
@@ -888,10 +888,10 @@ fn notes(
     });
     col()
         .w_full()
-        .gap(8.0)
-        .mt(18.0)
+        .gap(Space::X6)
+        .mt(Space::X16)
         .key("engine-notes")
-        .child(roles::GROUP.wrap("Notes", p.soft))
+        .child(group_title("Notes", p))
         .child(notes_writer(s, p, st))
         .children(model)
 }
@@ -1436,7 +1436,7 @@ mod tests {
             let mut s = State::new();
             scene_config(&mut s.config);
             s.open_hex();
-            navigate(&mut s, Page::Hex, 0);
+            super::super::navigate(&mut s, Page::Hex, 0);
             s.ai_notes.settings = Some(sidenote::core::notes::NotesSettings {
                 helper: Some(sidenote::core::notes::Helper::Claude),
                 model: "claude-sonnet-5-5".into(),
