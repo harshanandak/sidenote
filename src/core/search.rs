@@ -22,32 +22,66 @@ pub struct SearchHit {
 }
 /// Case-insensitive matching with ranges in the original UTF-8 string.
 pub fn match_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
-    let query = super::knowledge_index::fold(query.trim());
-    if query.is_empty() {
+    scan_ranges(text, query, false)
+}
+
+// Only the last query-length source offsets are needed, even when one
+// source character expands to several lowercase characters.
+fn scan_ranges(text: &str, query: &str, snippet: bool) -> Vec<Range<usize>> {
+    let needle: Vec<_> = super::knowledge_index::fold(query.trim()).chars().collect();
+    let n = needle.len();
+    if n == 0 {
         return Vec::new();
     }
-    let mut folded = String::new();
-    let mut originals = Vec::new();
-    for (at, ch) in text.char_indices() {
-        for lower in ch.to_lowercase() {
-            folded.push(if lower == '\u{3c2}' { '\u{3c3}' } else { lower });
-            originals.extend(std::iter::repeat_n(
-                at..at + ch.len_utf8(),
-                lower.len_utf8(),
-            ));
+    let mut prefix = vec![0; n];
+    let mut matched = 0;
+    for i in 1..n {
+        while matched > 0 && needle[matched] != needle[i] {
+            matched = prefix[matched - 1];
         }
+        matched += usize::from(needle[matched] == needle[i]);
+        prefix[i] = matched;
     }
+    matched = 0;
+    let mut starts = vec![0; n];
+    let mut next = 0;
     let mut ranges = Vec::new();
-    for (at, found) in folded.match_indices(&query) {
-        let range = originals[at].start..originals[at + found.len() - 1].end;
-        if ranges.last() != Some(&range) {
-            ranges.push(range);
+    let mut limit = text.len();
+    for (at, ch) in text.char_indices() {
+        if at >= limit {
+            break;
+        }
+        for lower in ch.to_lowercase() {
+            let c = if lower == '\u{3c2}' { '\u{3c3}' } else { lower };
+            starts[next] = at;
+            next = (next + 1) % n;
+            while matched > 0 && needle[matched] != c {
+                matched = prefix[matched - 1];
+            }
+            matched += usize::from(needle[matched] == c);
+            if matched == n {
+                matched = 0;
+                let end = at + ch.len_utf8();
+                let range = starts[next]..end;
+                if snippet && ranges.is_empty() {
+                    limit = snippet_end(text, end);
+                }
+                if ranges.last() != Some(&range) {
+                    ranges.push(range);
+                }
+            }
         }
     }
     ranges
 }
+fn snippet_end(text: &str, end: usize) -> usize {
+    text[end..]
+        .char_indices()
+        .nth(85)
+        .map_or(text.len(), |(i, _)| end + i)
+}
 pub fn make_snippet(text: &str, query: &str) -> Snippet {
-    snippet_with_ranges(text, match_ranges(text, query))
+    snippet_with_ranges(text, scan_ranges(text, query, true))
 }
 fn snippet_with_ranges(text: &str, ranges: Vec<Range<usize>>) -> Snippet {
     let Some(first) = ranges.first() else {
@@ -61,10 +95,7 @@ fn snippet_with_ranges(text: &str, ranges: Vec<Range<usize>>) -> Snippet {
         .rev()
         .nth(34)
         .map_or(0, |(i, _)| i);
-    let end = text[first.end..]
-        .char_indices()
-        .nth(85)
-        .map_or(text.len(), |(i, _)| first.end + i);
+    let end = snippet_end(text, first.end);
     let prefix = if start > 0 { "..." } else { "" };
     let snippet = format!(
         "{prefix}{}{}",
@@ -303,3 +334,61 @@ mod grouped;
 pub use grouped::*;
 #[cfg(test)]
 mod grouped_tests;
+
+#[test]
+fn streaming_ranges_and_snippets_match_byte_map() {
+    fn reference(text: &str, query: &str) -> Vec<Range<usize>> {
+        let query = super::knowledge_index::fold(query.trim());
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let mut folded = String::new();
+        let mut originals = Vec::new();
+        for (at, ch) in text.char_indices() {
+            for lower in ch.to_lowercase() {
+                folded.push(if lower == '\u{3c2}' { '\u{3c3}' } else { lower });
+                originals.extend(std::iter::repeat_n(
+                    at..at + ch.len_utf8(),
+                    lower.len_utf8(),
+                ));
+            }
+        }
+        let mut ranges = Vec::new();
+        for (at, found) in folded.match_indices(&query) {
+            let range = originals[at].start..originals[at + found.len() - 1].end;
+            if ranges.last() != Some(&range) {
+                ranges.push(range);
+            }
+        }
+        ranges
+    }
+
+    for text in [
+        "\u{130}\u{130}i\u{307} \u{3c3}\u{3a3}\u{3c2} \u{1f600}".repeat(60),
+        "aaaabababaaaa".repeat(80),
+        "x".repeat(500) + "]",
+    ] {
+        for query in [
+            "\u{130}",
+            "i",
+            "\u{307}",
+            "i\u{307}",
+            "\u{3c3}",
+            "\u{3a3}\u{3c2}",
+            "\u{1f600}",
+            "aa",
+            "aaba",
+            "abab",
+            "]",
+            "  ",
+            "missing",
+        ] {
+            let expected = reference(&text, query);
+            assert_eq!(match_ranges(&text, query), expected);
+            assert_eq!(
+                make_snippet(&text, query),
+                snippet_with_ranges(&text, expected)
+            );
+        }
+    }
+}

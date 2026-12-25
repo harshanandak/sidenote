@@ -205,8 +205,10 @@ fn entries(s: &State, query: &str) -> Vec<Entry> {
         }
     }
     if typed {
-        for hit in core::search(&s.meetings, query.trim())
-            .into_iter()
+        for hit in s
+            .meetings
+            .iter()
+            .filter_map(|m| m.search_hit(query.trim()))
             .take(MEETING_ROWS)
         {
             if let Some(m) = s.meetings.iter().find(|m| m.id == hit.meeting_id) {
