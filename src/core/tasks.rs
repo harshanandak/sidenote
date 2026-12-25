@@ -24,6 +24,16 @@ pub const UNSORTED: &str = "Unsorted";
 const RESERVED_PROJECT_NAME: &str =
     "Unsorted is used for work without a project. Choose another name.";
 
+/// Whether `name` normalises to the reserved `Unsorted` placeholder.
+pub fn is_reserved_project_name(name: &str) -> bool {
+    super::project_merge::normalized_name(name) == super::project_merge::normalized_name(UNSORTED)
+}
+
+/// Whether two project names refer to the same real project, never matching `UNSORTED`.
+pub fn is_project(a: &str, b: &str) -> bool {
+    a != UNSORTED && b != UNSORTED && a.eq_ignore_ascii_case(b)
+}
+
 static WRITES: Mutex<()> = Mutex::new(());
 
 fn read_json<T: Default + DeserializeOwned>(path: &Path) -> io::Result<T> {
@@ -146,6 +156,9 @@ pub struct Projects {
 impl Projects {
     /// The name a project now goes by, after following its aliases.
     pub fn resolve(&self, name: &str) -> String {
+        if name.trim() == UNSORTED {
+            return UNSORTED.to_string();
+        }
         let matches = self.matches(name);
         if matches.len() == 1 {
             matches[0].clone()
@@ -157,6 +170,9 @@ impl Projects {
         let mut name = name.trim();
         let mut seen = Vec::new();
         loop {
+            if name == UNSORTED {
+                return UNSORTED.to_string();
+            }
             if let Some(start) = seen.iter().position(|n| *n == name) {
                 // Only cycle members vote, so an old alias leading into a peer cycle agrees.
                 return seen[start..].iter().min().unwrap_or(&name).to_string();
@@ -170,18 +186,24 @@ impl Projects {
         }
     }
     pub fn matches(&self, name: &str) -> Vec<String> {
+        if name.trim() == UNSORTED {
+            return Vec::new();
+        }
         let key = super::project_merge::normalized_name(name);
         let mut matches = BTreeSet::new();
         for known in self.projects.iter().chain(self.aliases.keys()) {
             if super::project_merge::normalized_name(known) == key {
-                matches.insert(self.resolve_exact(known));
+                let resolved = self.resolve_exact(known);
+                if resolved != UNSORTED {
+                    matches.insert(resolved);
+                }
             }
         }
         matches.into_iter().collect()
     }
     /// An explicit choice of an exact displayed name disambiguates a normalized collision.
     pub fn choose_existing(&self, name: &str) -> Option<String> {
-        if self.is_area_alias(name) {
+        if name.trim() == UNSORTED || self.is_area_alias(name) {
             return None;
         }
         if self.projects.iter().any(|p| self.resolve_exact(p) == name) {
@@ -213,7 +235,7 @@ impl Projects {
         self.add(new);
     }
     fn add(&mut self, name: &str) {
-        if !name.is_empty() && name != UNSORTED && self.matches(name).is_empty() {
+        if !name.is_empty() && !is_reserved_project_name(name) && self.matches(name).is_empty() {
             self.projects.push(name.to_string());
         }
     }
@@ -486,7 +508,7 @@ impl TaskStore {
     }
     /// Adds a project name to the list the pipeline reads.
     pub fn add_project(&self, name: &str) -> io::Result<Projects> {
-        if name.trim() == UNSORTED {
+        if is_reserved_project_name(name) {
             return Err(super::store_io::invalid(RESERVED_PROJECT_NAME));
         }
         super::sync_state::update_checked(&self.root, "projects.json", |p: &mut Projects| {
@@ -505,7 +527,7 @@ impl TaskStore {
     }
     /// Renames a project by writing an alias `old -> new`. Naming an existing project merges.
     pub fn rename_project(&self, old: &str, new: &str) -> io::Result<Projects> {
-        if new.trim() == UNSORTED {
+        if is_reserved_project_name(new) {
             return Err(super::store_io::invalid(RESERVED_PROJECT_NAME));
         }
         super::sync_state::update_checked(&self.root, "projects.json", |p: &mut Projects| {
@@ -1646,11 +1668,18 @@ mod catalog_tests {
     }
 
     #[test]
-    fn add_project_refuses_unsorted_without_writing_and_keeps_lowercase_working() {
+    fn add_project_refuses_unsorted_and_lookalikes_without_writing() {
         let dir = tempfile::tempdir().unwrap();
         let store = store_with_device(dir.path());
 
-        for candidate in ["Unsorted", "  Unsorted  "] {
+        for candidate in [
+            "Unsorted",
+            "  Unsorted  ",
+            "unsorted",
+            "UNSORTED",
+            "Unsorted!",
+            "Unsorteds",
+        ] {
             let error = store.add_project(candidate).unwrap_err();
             assert_eq!(
                 crate::core::validation_message(&error),
@@ -1661,18 +1690,25 @@ mod catalog_tests {
         assert!(!dir.path().join("state").exists());
         assert!(store.load_projects().unwrap().projects.is_empty());
 
-        let saved = store.add_project("unsorted").unwrap();
-        assert_eq!(project_names(&saved, &[]), ["unsorted"]);
-        assert_eq!(store.load_projects().unwrap().projects, ["unsorted"]);
+        let saved = store.add_project("Apollo").unwrap();
+        assert_eq!(project_names(&saved, &[]), ["Apollo"]);
+        let saved = store.add_project("Unsorted notes").unwrap();
+        assert_eq!(project_names(&saved, &[]), ["Apollo", "Unsorted notes"]);
     }
 
     #[test]
-    fn rename_project_refuses_unsorted_without_writing_and_keeps_lowercase_working() {
+    fn rename_project_refuses_unsorted_and_lookalikes_without_writing() {
         let dir = tempfile::tempdir().unwrap();
         let store = store_with_device(dir.path());
         store.add_project("Apollo").unwrap();
 
-        for candidate in ["Unsorted", "  Unsorted  "] {
+        for candidate in [
+            "Unsorted",
+            "  Unsorted  ",
+            "unsorted",
+            "UNSORTED",
+            "Unsorted!",
+        ] {
             let error = store.rename_project("Apollo", candidate).unwrap_err();
             assert_eq!(
                 crate::core::validation_message(&error),
@@ -1683,8 +1719,17 @@ mod catalog_tests {
         assert_eq!(project_names(&unchanged, &[]), ["Apollo"]);
         assert!(unchanged.aliases.is_empty());
 
-        let renamed = store.rename_project("Apollo", "unsorted").unwrap();
-        assert_eq!(project_names(&renamed, &[]), ["unsorted"]);
+        let legacy_dir = tempfile::tempdir().unwrap();
+        let legacy_store = store_with_device(legacy_dir.path());
+        std::fs::write(
+            legacy_dir.path().join("projects.json"),
+            br#"{"projects":["unsorted"]}"#,
+        )
+        .unwrap();
+        let renamed = legacy_store.rename_project("unsorted", "Ops").unwrap();
+        assert_eq!(project_names(&renamed, &[]), ["Ops"]);
+        assert_eq!(renamed.resolve(UNSORTED), UNSORTED);
+        assert_eq!(renamed.resolve("unsorted"), "Ops");
     }
 
     #[test]
@@ -1701,5 +1746,208 @@ mod catalog_tests {
         let catalog = loaded.area_catalog().unwrap();
         assert!(catalog.problems.is_empty());
         assert_eq!(project_names(&loaded, &[]), ["Apollo"]);
+    }
+
+    fn sample_meeting(id: &str, title: &str, todos: &[&str]) -> Meeting {
+        Meeting {
+            folder: Default::default(),
+            device: None,
+            source_device_id: None,
+            id: id.into(),
+            title: title.into(),
+            diary_title: title.into(),
+            summary: super::super::Summary {
+                title: title.into(),
+                todo: todos
+                    .iter()
+                    .enumerate()
+                    .map(|(i, text)| super::super::Todo {
+                        id: format!("{id}-t{i}"),
+                        task: (*text).into(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+            summary_raw: String::new(),
+            draft_raw: String::new(),
+            transcript_raw: String::new(),
+            routed: None,
+            routed_revision: String::new(),
+            summary_language: None,
+            interrupted: false,
+            notes_freshness: Default::default(),
+            notes: String::new(),
+            lines: Default::default(),
+            started: None,
+            minutes: None,
+            export_path: None,
+            tags: Vec::new(),
+            search: String::new(),
+        }
+    }
+
+    #[test]
+    fn unsorted_placeholder_never_resolves_to_lookalike_project_or_alias() {
+        let cases = [
+            (r#"{"projects":["unsorted"]}"#, "unsorted", "unsorted"),
+            (r#"{"projects":["UNSORTED"]}"#, "UNSORTED", "UNSORTED"),
+            (r#"{"projects":["Unsorted!"]}"#, "Unsorted!", "Unsorted!"),
+            (
+                r#"{"projects":["unsorted","Ops"],"aliases":{"unsorted":"Ops"}}"#,
+                "unsorted",
+                "Ops",
+            ),
+        ];
+        for (raw, saved_name, expected_name) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let store = store_with_device(dir.path());
+            std::fs::write(dir.path().join("projects.json"), raw).unwrap();
+            let loaded = store.load_projects().unwrap();
+            let catalog = loaded.area_catalog().unwrap();
+
+            assert_eq!(loaded.resolve(UNSORTED), UNSORTED);
+            assert_eq!(loaded.resolve("  Unsorted  "), UNSORTED);
+            assert!(loaded.matches(UNSORTED).is_empty());
+            assert_eq!(loaded.choose_existing(UNSORTED), None);
+            assert!(catalog.project(&loaded, UNSORTED).is_none());
+            assert_eq!(project_names(&loaded, &[]), [expected_name]);
+            assert_eq!(loaded.resolve(saved_name), expected_name);
+
+            let free = sample_meeting(
+                "1800000000001-1",
+                "Lantern sync",
+                &["Draft notes", "Send recap"],
+            );
+            let assigned = sample_meeting("1800000000002-2", "Harbor review", &["Check dates"]);
+            let mut overrides = Overrides {
+                manual: vec![
+                    ManualTask {
+                        id: "m-free".into(),
+                        task: "Unassigned manual".into(),
+                        ..Default::default()
+                    },
+                    ManualTask {
+                        id: "m-explicit".into(),
+                        task: "Explicit manual".into(),
+                        project: Some(saved_name.into()),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            };
+            overrides
+                .tasks
+                .entry(assigned.id.clone())
+                .or_default()
+                .insert(
+                    "0".into(),
+                    TaskOverride {
+                        project: Some(saved_name.into()),
+                        assignment: Some(super::super::areas::ProjectChoice {
+                            project: saved_name.into(),
+                            revision: "rev-1".into(),
+                        }),
+                        task: Some("Check dates".into()),
+                        ..Default::default()
+                    },
+                );
+
+            let meetings = vec![free.clone(), assigned.clone()];
+            let tasks = build_tasks(
+                &meetings,
+                &Pipeline::default(),
+                &loaded,
+                &overrides,
+                &HashMap::new(),
+            );
+            assert_eq!(
+                tasks
+                    .iter()
+                    .find(|t| t.stable_id == "m-free")
+                    .unwrap()
+                    .project,
+                UNSORTED
+            );
+            assert_eq!(
+                tasks
+                    .iter()
+                    .find(|t| t.stable_id == "m-explicit")
+                    .unwrap()
+                    .project,
+                expected_name
+            );
+            assert!(
+                tasks
+                    .iter()
+                    .filter(|t| t.meeting_id == free.id)
+                    .all(|t| t.project == UNSORTED && t.area_id.is_none())
+            );
+            assert_eq!(
+                tasks
+                    .iter()
+                    .find(|t| t.meeting_id == assigned.id)
+                    .unwrap()
+                    .project,
+                expected_name
+            );
+
+            let free_tasks = build_tasks(
+                std::slice::from_ref(&free),
+                &Pipeline::default(),
+                &loaded,
+                &Overrides::default(),
+                &HashMap::new(),
+            );
+            let activity = super::super::areas::activity(
+                &loaded,
+                std::slice::from_ref(&free),
+                &Pipeline::default(),
+                &free_tasks,
+                &BTreeSet::new(),
+                chrono::Utc::now(),
+            )
+            .unwrap();
+            assert!(activity.projects.is_empty());
+            assert!(activity.meetings.is_empty());
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_with_device(dir.path());
+        std::fs::write(
+            dir.path().join("projects.json"),
+            br#"{"projects":["Ops"],"aliases":{"Unsorted":"Ops"}}"#,
+        )
+        .unwrap();
+        let legacy = store.load_projects().unwrap();
+        assert_eq!(legacy.resolve(UNSORTED), UNSORTED);
+        assert!(legacy.matches(UNSORTED).is_empty());
+        assert_eq!(legacy.choose_existing(UNSORTED), None);
+        assert!(
+            legacy
+                .area_catalog()
+                .unwrap()
+                .project(&legacy, UNSORTED)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn ordinary_projects_still_match_ignoring_case_and_punctuation() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_with_device(dir.path());
+        store.add_project("Apollo Launch").unwrap();
+        store.add_project("Harbor-Ops").unwrap();
+        let saved = store.rename_project("Harbor-Ops", "Cedar Bay").unwrap();
+
+        assert_eq!(saved.matches("apollo launch"), ["Apollo Launch"]);
+        assert_eq!(saved.matches("APOLLO, LAUNCH!"), ["Apollo Launch"]);
+        assert_eq!(saved.resolve("apollo-launch!"), "Apollo Launch");
+        assert_eq!(
+            saved.choose_existing("APOLLO LAUNCH").as_deref(),
+            Some("Apollo Launch")
+        );
+        assert_eq!(saved.matches("harbor ops!"), ["Cedar Bay"]);
+        assert_eq!(saved.resolve("HARBOR OPS"), "Cedar Bay");
     }
 }
