@@ -215,6 +215,7 @@ pub(super) fn finish_later(
         id: pending.id.clone(),
         duration_ms: Some(pending.duration_ms),
         capture_interrupted: false,
+        capture_unclosed: false,
         no_speech: pending.no_speech,
     };
     let saved = pending
@@ -384,6 +385,7 @@ mod tests {
                 base,
                 coalesced: coalesce_transcript(entries),
                 capture_error: None,
+                capture_unclosed: false,
                 transcription_error: None,
                 has_audio: true,
                 interrupted_by_drop: false,

@@ -77,6 +77,8 @@ struct CaptureOutcome {
     system: TrackManifest,
     microphone: TrackManifest,
     error: Option<String>,
+    /// The capture thread timed out or a source did not close.
+    unclosed: bool,
     dropped_chunks: u64,
     envelope: EchoEnvelope,
 }
@@ -92,8 +94,17 @@ impl CaptureOutcome {
             system,
             microphone,
             error: Some(message.to_owned()),
+            unclosed: false,
             dropped_chunks: 0,
             envelope: EchoEnvelope::default(),
+        }
+    }
+
+    /// The [`Self::abandoned`] outcome of a capture thread that is still running.
+    fn timed_out(message: &str, tracks: (TrackManifest, TrackManifest)) -> Self {
+        Self {
+            unclosed: true,
+            ..Self::abandoned(message, tracks)
         }
     }
 }
@@ -149,6 +160,8 @@ pub(super) struct CaptureProgress {
     mic_request: AtomicBool,
     system_request: AtomicBool,
     quiet_reply: AtomicBool,
+    /// The clock's highest value through quiet system audio. It stays 0 until audio
+    /// is saved and is never lowered, so the clock cannot go backwards.
     quiet_ms: std::sync::atomic::AtomicU64,
     restart: std::sync::atomic::AtomicUsize,
     stalled: AtomicBool,
@@ -220,13 +233,11 @@ impl SavingWatch {
             return;
         }
         self.microphone(progress, now, samples.0 != self.previous.0);
-        if quiet && samples == self.previous {
+        if quiet && samples == self.previous && samples != (0, 0) {
             let elapsed = progress
                 .displayed_ms()
                 .saturating_add(delta.as_millis() as u64);
             progress.quiet_ms.store(elapsed, Ordering::Release);
-        } else if samples != self.previous {
-            progress.quiet_ms.store(0, Ordering::Release);
         }
         if samples != self.previous || quiet {
             if now.duration_since(*self.healthy.get_or_insert(now)) >= Duration::from_secs(60) {
@@ -518,18 +529,18 @@ impl Drop for CaptureProgressGuard {
 }
 
 /// Joins the capture thread by phase: polling and source teardown are each
-/// bounded by `timeout`, with at least five seconds for final disk flushes.
+/// bounded by `timeout`, with at least thirty seconds for final disk flushes.
 fn join_capture(
     handle: JoinHandle<()>,
     progress: &CaptureProgress,
     timeout: Duration,
 ) -> CaptureOutcome {
     if !progress.wait_past_capturing(timeout) {
-        return CaptureOutcome::abandoned("capture thread timed out", progress.snapshot_tracks());
+        return CaptureOutcome::timed_out("capture thread timed out", progress.snapshot_tracks());
     }
     if !progress.wait_past_finalizing(timeout) {
         progress.report("finalize", "timeout", "both", "unsafe");
-        return CaptureOutcome::abandoned(
+        return CaptureOutcome::timed_out(
             "track finalization timed out",
             progress.snapshot_tracks(),
         );
@@ -559,10 +570,11 @@ fn join_capture(
         match finalized {
             Some(mut outcome) => {
                 note_error(&mut outcome.error, "capture thread timed out".to_owned());
+                outcome.unclosed = true;
                 outcome
             }
             None => {
-                CaptureOutcome::abandoned("capture thread timed out", progress.snapshot_tracks())
+                CaptureOutcome::timed_out("capture thread timed out", progress.snapshot_tracks())
             }
         }
     }
@@ -616,6 +628,7 @@ impl NativeRecorder {
             coalesced,
             mut labels,
             capture_error,
+            capture_unclosed,
             transcription_error,
             has_audio,
             interrupted_by_drop,
@@ -638,6 +651,7 @@ impl NativeRecorder {
                 coalesced,
                 labels,
                 capture_error,
+                capture_unclosed,
                 transcription_error,
                 has_audio,
                 interrupted_by_drop,
@@ -719,6 +733,7 @@ impl NativeRecorder {
             id: id.clone(),
             duration_ms: Some(duration_ms),
             capture_interrupted: capture_error.is_some(),
+            capture_unclosed,
             no_speech: no_speech && manifest.status == MeetingStatus::Complete,
         })
     }
@@ -751,7 +766,7 @@ impl NativeRecorder {
         stop.store(true, Ordering::Release);
         let capture_outcome = match capture {
             Some(handle) => join_capture(handle, &capture_progress, self.join_timeout),
-            None => CaptureOutcome::abandoned(
+            None => CaptureOutcome::timed_out(
                 "capture thread timed out",
                 capture_progress.snapshot_tracks(),
             ),
@@ -760,6 +775,7 @@ impl NativeRecorder {
             system,
             microphone,
             error: capture_error,
+            unclosed: capture_unclosed,
             dropped_chunks,
             envelope,
         } = capture_outcome;
@@ -879,6 +895,7 @@ impl NativeRecorder {
             coalesced,
             labels,
             capture_error,
+            capture_unclosed,
             transcription_error,
             has_audio,
             interrupted_by_drop,
@@ -1828,6 +1845,7 @@ fn run_capture(sources: SourcePair, context: CaptureContext) {
         system: system_manifest,
         microphone: microphone_manifest,
         error: capture_error,
+        unclosed: false,
         dropped_chunks,
         envelope,
     };
@@ -3170,18 +3188,57 @@ mod tests {
         let progress = CaptureProgress::new();
         let start = Instant::now();
         let mut watch = SavingWatch::default();
+        lock(&progress.state).system.samples = u64::from(ASR_SAMPLE_RATE);
         for second in 0..=60 {
             progress.quiet_reply.store(true, Ordering::Release);
             watch.tick(&progress, start + Duration::from_secs(second), false);
             assert!(!progress.reconnecting.load(Ordering::Acquire));
             assert!(!progress.system_request.load(Ordering::Acquire));
         }
-        assert_eq!(progress.displayed_ms(), 60000);
+        assert_eq!(progress.displayed_ms(), 61000);
         assert_eq!(progress.restart.load(Ordering::Acquire), 0);
         watch.tick(&progress, start + Duration::from_secs(65), false);
         assert!(progress.reconnecting.load(Ordering::Acquire));
         assert!(progress.system_request.load(Ordering::Acquire));
-        assert_eq!(progress.displayed_ms(), 60000);
+        assert_eq!(progress.displayed_ms(), 61000);
+    }
+
+    #[test]
+    fn quiet_start_keeps_the_clock_at_zero_and_it_never_goes_back() {
+        let progress = CaptureProgress::new();
+        let start = Instant::now();
+        let mut watch = SavingWatch::default();
+        let mut shown = 0;
+        let mut tick = |second, samples: u64, quiet| {
+            lock(&progress.state).system.samples = samples;
+            progress.quiet_reply.store(quiet, Ordering::Release);
+            watch.tick(&progress, start + Duration::from_secs(second), false);
+            let now = progress.displayed_ms();
+            assert!(now >= shown, "{shown} ms fell to {now} ms at {second} s");
+            shown = now;
+            now
+        };
+        let rate = u64::from(ASR_SAMPLE_RATE);
+        for second in 0..=30 {
+            assert_eq!(tick(second, 0, true), 0);
+        }
+        assert_eq!(tick(31, rate / 20, false), 50);
+        for second in 32..=41 {
+            tick(second, rate / 20, true);
+        }
+        assert_eq!(tick(42, rate * 9, false), 10_050);
+        assert_eq!(tick(43, rate * 11, false), 11_000);
+        assert!(!progress.reconnecting.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn a_source_left_open_is_reported_even_after_another_error() {
+        let progress = CaptureProgress::new();
+        let tracks = progress.snapshot_tracks();
+        progress.store_finalized(CaptureOutcome::abandoned("device failed", tracks), true);
+        let outcome = join_capture(thread::spawn(|| {}), &progress, Duration::ZERO);
+        assert_eq!(outcome.error.as_deref(), Some("device failed"));
+        assert!(outcome.unclosed);
     }
 
     #[test]
@@ -4777,6 +4834,7 @@ mod tests {
             recorder.capture_ended(&id)
         });
         let report = recorder.stop(&id).unwrap();
+        assert!(report.capture_interrupted && !report.capture_unclosed);
         assert_eq!(report.duration_ms, Some(100));
         assert_eq!(
             read_manifest(&root.path().join(id.as_str())).duration_ms,
@@ -5894,6 +5952,7 @@ mod tests {
             coalesced: Vec::new(),
             labels: Labels::Ordinary,
             capture_error: None,
+            capture_unclosed: false,
             transcription_error: None,
             has_audio: true,
             interrupted_by_drop: false,
@@ -7020,9 +7079,10 @@ mod tests {
         let id = recorder.start(&StartRequest::default()).unwrap();
         let folder = root.path().join(id.as_str());
         wait_until("every sample to be delivered", || gate.reached());
-        recorder.stop(&id).unwrap();
+        let report = recorder.stop(&id).unwrap();
         let manifest = read_manifest(&folder);
         gate.open();
+        assert!(report.capture_interrupted && report.capture_unclosed);
         assert_eq!(
             manifest.status,
             MeetingStatus::Interrupted,
@@ -7051,9 +7111,10 @@ mod tests {
         let id = recorder.start(&StartRequest::default()).unwrap();
         let folder = root.path().join(id.as_str());
         wait_until("capture source teardown to begin", || drop_gate.reached());
-        recorder.stop(&id).unwrap();
+        let report = recorder.stop(&id).unwrap();
         let manifest = read_manifest(&folder);
         drop_gate.open();
+        assert!(report.capture_interrupted && report.capture_unclosed);
         assert_eq!(
             manifest.status,
             MeetingStatus::Interrupted,
@@ -7123,6 +7184,7 @@ mod tests {
                         ..TrackManifest::default()
                     },
                     error: None,
+                    unclosed: false,
                     dropped_chunks: 0,
                     envelope: EchoEnvelope::default(),
                 },

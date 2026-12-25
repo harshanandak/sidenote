@@ -77,6 +77,7 @@ impl sidenote_recorder::RecorderBackend for PausedBackend {
             id: id.clone(),
             duration_ms: Some(60_000),
             capture_interrupted: false,
+            capture_unclosed: false,
             no_speech: self.no_speech,
         })
     }

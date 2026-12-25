@@ -101,6 +101,7 @@ mod tests {
                 id: id.clone(),
                 duration_ms: Some(754_000),
                 capture_interrupted: false,
+                capture_unclosed: false,
                 no_speech: false,
             })
         }

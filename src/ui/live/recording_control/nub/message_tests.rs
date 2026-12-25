@@ -39,7 +39,7 @@ fn failed_saving_keeps_the_saved_time_and_warns_on_the_pill() {
     nub.turn(Some(look));
     assert_eq!(
         message(&drawn(nub)).as_deref(),
-        Some("Audio not saved. Stop and restart.")
+        Some("Audio not saving. Stop and restart.")
     );
 }
 

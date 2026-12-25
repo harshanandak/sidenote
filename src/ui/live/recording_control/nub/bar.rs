@@ -51,7 +51,7 @@ fn message(nub: &Nub, p: Palette) -> Option<(&'static str, Color)> {
         return Some(("Stopping\u{2026}", p.soft));
     }
     if nub.face.saving_failed {
-        return Some(("Audio not saved. Stop and restart.", p.warn));
+        return Some(("Audio not saving. Stop and restart.", p.warn));
     }
     if nub.face.silent {
         return Some((SILENT, p.warn));

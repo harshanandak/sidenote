@@ -86,6 +86,7 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
                     recording,
                     Box::new(StopReply {
                         capture_interrupted: false,
+                        capture_unclosed: false,
                         no_speech: false,
                         started,
                         finished,
@@ -188,6 +189,7 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
                 recording,
                 Box::new(StopReply {
                     capture_interrupted: false,
+                    capture_unclosed: false,
                     no_speech: false,
                     started,
                     finished,

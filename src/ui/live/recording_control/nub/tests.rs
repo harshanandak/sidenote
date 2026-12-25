@@ -94,6 +94,7 @@ impl RecorderBackend for Recorder {
             id: id.clone(),
             duration_ms: Some(self.saving.map_or(754_000, |(ms, _)| ms)),
             capture_interrupted: false,
+            capture_unclosed: false,
             no_speech: false,
         })
     }
@@ -556,6 +557,8 @@ mod blocked_stop {
     };
     use std::sync::mpsc;
 
+    const CUT_SHORT: &str = "The recording was cut short. Audio saved up to that point is kept. If the microphone stays on, restart SideNote.";
+
     struct Silent;
 
     impl Transcriber for Silent {
@@ -574,9 +577,16 @@ mod blocked_stop {
         }
     }
 
+    #[derive(Clone, Copy, PartialEq)]
+    enum Fault {
+        BlockedClose,
+        BlockedCapture,
+        FailedDevice,
+    }
+
     struct Held {
         audio: FixtureSource,
-        close: bool,
+        fault: Fault,
         arrived: mpsc::Sender<()>,
         release: mpsc::Receiver<()>,
     }
@@ -594,8 +604,13 @@ mod blocked_stop {
         }
         fn recv(&mut self, timeout: Duration) -> SourceEvent {
             let event = self.audio.recv(timeout);
-            if !self.close && event == SourceEvent::Ended {
-                self.wait();
+            match self.fault {
+                Fault::BlockedCapture if event == SourceEvent::Ended => self.wait(),
+                Fault::FailedDevice if event == SourceEvent::Ended => {
+                    let _ = self.arrived.send(());
+                    return SourceEvent::Failed("device unplugged".into());
+                }
+                _ => {}
             }
             event
         }
@@ -606,19 +621,19 @@ mod blocked_stop {
 
     impl Drop for Held {
         fn drop(&mut self) {
-            if self.close {
+            if self.fault == Fault::BlockedClose {
                 self.wait();
             }
         }
     }
 
-    fn exercise(close: bool) {
+    fn exercise(fault: Fault, notice: &str) {
         let mut s = recording(false);
         let (arrived, waiting) = mpsc::channel();
         let (release, held) = mpsc::channel();
         let mut mic = Some(Held {
             audio: FixtureSource::new(Source::Microphone, 16_000, &vec![0.2; 32_000], 1600),
-            close,
+            fault,
             arrived,
             release: held,
         });
@@ -645,7 +660,7 @@ mod blocked_stop {
             let event = s.events_rx.recv_timeout(Duration::from_secs(20)).unwrap();
             s.apply_event(event);
         }
-        release.send(()).unwrap();
+        let _ = release.send(());
         assert_eq!(recorder.status().unwrap(), RecorderStatus::Idle);
         assert!(!s.hex_stop_pending());
         assert!(
@@ -653,11 +668,7 @@ mod blocked_stop {
                 .as_ref()
                 .is_none_or(|live| live.phase != Phase::Recording)
         );
-        assert!(
-            s.notice
-                .as_deref()
-                .is_some_and(|text| text.contains("Check the saved audio"))
-        );
+        assert_eq!(s.notice.as_deref(), Some(notice));
         let manifest: serde_json::Value =
             serde_json::from_slice(&std::fs::read(folder.join("manifest.json")).unwrap()).unwrap();
         assert_eq!(manifest["status"], "interrupted");
@@ -673,13 +684,89 @@ mod blocked_stop {
     #[test]
     fn stop_with_blocked_close_keeps_audio_and_warns() {
         let _scoped = crate::test_paths::scoped();
-        exercise(true);
+        exercise(Fault::BlockedClose, CUT_SHORT);
     }
 
     #[test]
     fn stop_with_blocked_capture_keeps_audio_and_warns() {
         let _scoped = crate::test_paths::scoped();
-        exercise(false);
+        exercise(Fault::BlockedCapture, CUT_SHORT);
+    }
+
+    #[test]
+    fn stop_after_a_device_error_says_audio_may_be_missing() {
+        let _scoped = crate::test_paths::scoped();
+        exercise(
+            Fault::FailedDevice,
+            "Part of the recording may be missing. The saved audio is kept.",
+        );
+    }
+
+    fn stop_log() -> Vec<String> {
+        std::fs::read_to_string(core::log_path())
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| line.split_once("recorder stop "))
+            .map(|(_, event)| event.to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn generate_notes_with_nothing_recording_is_not_a_stop() {
+        let _scoped = crate::test_paths::scoped();
+        let mut s = recording(false);
+        s.hex.native_recorder = None;
+        let live = s.live.as_mut().unwrap();
+        live.phase = Phase::Paused;
+        live.session.as_mut().unwrap().phase = SavedPhase::Paused;
+        s.updates.applying = true;
+        s.meeting_generate_for("nub-meeting");
+        assert_eq!(
+            s.notice.as_deref(),
+            Some("Wait for the update to finish, then try again.")
+        );
+        assert_eq!(stop_log(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn generate_notes_while_recording_keeps_the_stop_wording() {
+        let _scoped = crate::test_paths::scoped();
+        let mut s = recording(false);
+        s.updates.applying = true;
+        s.meeting_generate_for("nub-meeting");
+        assert_eq!(
+            s.notice.as_deref(),
+            Some("Wait for the update to finish before stopping.")
+        );
+        let refused = [
+            "source=Page received",
+            "source=Page refused reason=updating",
+        ];
+        assert_eq!(stop_log(), refused);
+    }
+
+    #[test]
+    fn generate_notes_during_another_meetings_stop_is_not_a_stop() {
+        let _scoped = crate::test_paths::scoped();
+        let mut s = recording(false);
+        let (release, held) = mpsc::channel();
+        s.hex.native_recorder = Some(Arc::new(Recorder {
+            held_stop: Some(held.into()),
+            ..Default::default()
+        }));
+        s.meeting_generate_for("nub-meeting");
+        assert!(s.hex_stop_pending());
+        let refusals = || {
+            let log = stop_log();
+            log.iter().filter(|line| line.contains("refused")).count()
+        };
+        s.meeting_generate_for("1765262400000-904");
+        assert_eq!(s.notice.as_deref(), Some(crate::ui::hex::WAIT_FOR_STOP));
+        assert_eq!(refusals(), 0);
+        s.meeting_generate_for("nub-meeting");
+        assert_eq!(s.notice.as_deref(), Some("Stopping recording…"));
+        assert_eq!(refusals(), 1);
+        release.send(()).unwrap();
     }
 
     #[test]

@@ -143,6 +143,8 @@ pub struct StopReply {
     /// The recorder finished the meeting and nobody spoke in it.
     no_speech: bool,
     capture_interrupted: bool,
+    /// Capture timed out or a source did not close, so the microphone may still be on.
+    capture_unclosed: bool,
 }
 
 impl StopReply {
@@ -153,6 +155,7 @@ impl StopReply {
             sample,
             no_speech: false,
             capture_interrupted: false,
+            capture_unclosed: false,
         })
     }
 }
@@ -1638,7 +1641,12 @@ impl State {
                             if reply.capture_interrupted {
                                 self.release_native_recorder();
                                 self.hex_complete_stop(recording);
-                                self.notice = Some("Recording interrupted. Check the saved audio. If the microphone stays on, restart SideNote.".into());
+                                self.notice = Some(if reply.capture_unclosed {
+                                    "The recording was cut short. Audio saved up to that point is kept. If the microphone stays on, restart SideNote.".into()
+                                } else {
+                                    "Part of the recording may be missing. The saved audio is kept."
+                                        .into()
+                                });
                             } else {
                                 self.hex_check_stop();
                                 self.release_native_recorder();
@@ -2799,6 +2807,7 @@ impl State {
                     let interrupted = stopped
                         .as_ref()
                         .is_ok_and(|report| report.capture_interrupted);
+                    let unclosed = stopped.as_ref().is_ok_and(|report| report.capture_unclosed);
                     if interrupted {
                         source.trace("capture-interrupted");
                     } else if stopped.is_err() {
@@ -2809,6 +2818,7 @@ impl State {
                     let mut reply = StopReply::boxed(pressed, status);
                     reply.no_speech = no_speech;
                     reply.capture_interrupted = interrupted;
+                    reply.capture_unclosed = unclosed;
                     Msg::Done(Action::Stop(recording, reply), result)
                 });
                 sidenote::listener::log(&format!(
@@ -5150,6 +5160,7 @@ pub(super) mod notes_stop_tests {
             id,
             duration_ms: Some(1000),
             capture_interrupted: false,
+            capture_unclosed: false,
             no_speech: false,
         };
         let (sample, result) = map_native_stop(Ok(report));

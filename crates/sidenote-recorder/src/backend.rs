@@ -109,6 +109,9 @@ pub struct StopReport {
     pub no_speech: bool,
     /// Capture ended with an error even though Stop saved the manifest.
     pub capture_interrupted: bool,
+    /// Capture timed out or a source did not close, so a device may still be in use.
+    /// Only ever set with `capture_interrupted`.
+    pub capture_unclosed: bool,
 }
 
 /// Why a backend call failed.
