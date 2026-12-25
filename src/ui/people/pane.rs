@@ -650,14 +650,27 @@ pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &
     let layout = pane_layout(width, s.app_h.get(), narrow, body.is_some());
     let covering = layout.list.is_none();
     s.people.covering.set(covering);
-    let list_w = layout.list.map_or(width, |list| list.width);
+    let held = pane_layout(width, s.app_h.get(), narrow, true)
+        .list
+        .map(|list| {
+            let left = ((width - Size::PAGE_MAX) / 2.0).max(0.0);
+            list.width - left - 2.0 * Size::PAGE_GUTTER
+        });
     let mut hidden_menus = Vec::new();
     let list_layer = if covering {
         &mut hidden_menus
     } else {
         &mut *layer
     };
-    let list = list(s, k, p, list_w, &people, card_edit, list_layer);
+    let list = list(
+        s,
+        k,
+        p,
+        (width, held, body.is_some()),
+        &people,
+        card_edit,
+        list_layer,
+    );
     let list = if covering {
         // Keep the list's scroll and focus targets mounted beneath the covering detail.
         list.opacity(0.0).inert().a11y_hidden()

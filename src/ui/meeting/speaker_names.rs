@@ -186,7 +186,8 @@ impl State {
         )
         .ok()?;
         let lines = core::parse_transcript(&text);
-        let bound = speaker_labels::bound_speakers(&m.folder);
+        let view = speaker_labels::SuggestionView::new(m, text)?;
+        let bound = view.bound();
         first_unbound(rows, &bound).find_map(|raw| {
             let (index, second) = lines
                 .iter()
@@ -196,12 +197,8 @@ impl State {
                     let line = m.lines.get(index)?;
                     let second = line.seconds?;
                     (unnamed(&line.who)
-                        && speaker_labels::person_id(&m.folder, Some(second), Some(raw), &line.who)
-                            .is_none()
-                        && speaker_labels::line_target(m, index)?
-                            .raw_speaker
-                            .as_deref()
-                            == Some(raw))
+                        && view.person(second, raw, &line.who).is_none()
+                        && view.target(index)?.raw_speaker.as_deref() == Some(raw))
                     .then_some((index, second))
                 })?;
             let (_, name, _) = self.ranked_for(rows, raw).into_iter().next()?;

@@ -181,6 +181,7 @@ pub fn section(s: &State, p: Palette) -> El {
         .filter(|a| a.client.visible(cfg!(target_os = "linux")))
         .collect();
     agents.sort_by_key(|a| a.status == Status::NotInstalled);
+    let missing = agents.iter().any(|a| a.status == Status::NotInstalled);
     for agent in agents {
         let client = agent.client;
         if agent.status == Status::NotInstalled && !s.connection.show_all {
@@ -354,7 +355,7 @@ pub fn section(s: &State, p: Palette) -> El {
                     .gap(Space::X8)
                     .child(add_all)
                     .child(recheck)
-                    .child(show_more),
+                    .children(missing.then_some(show_more)),
             )
             .child(roles::META.wrap(
                 "Add to all installed adds Claude Code and Codex through their own commands. Other apps need a paste.",
@@ -581,6 +582,31 @@ mod tests {
                 "footer help escapes the card padding at {width}"
             );
         }
+    }
+    #[test]
+    fn show_all_is_offered_only_when_it_reveals_an_app() {
+        if sidenote::core::CHANNEL == sidenote::core::Channel::Stable {
+            return;
+        }
+        let mut rt = connected_runtime(1320.0);
+        let hidden = Client::ALL[4].name();
+        let listed = |rt: &rune::Runtime<State>| {
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some(hidden))
+        };
+        assert!(rt.find("connect-more").is_some() && !listed(&rt));
+        rt.update(|s, _| s.connection.show_all = true);
+        rt.frame(0.1);
+        assert!(rt.find("connect-more").is_some() && listed(&rt));
+        rt.update(|s, _| {
+            for agent in &mut s.connection.agents {
+                agent.status = Status::Added;
+            }
+        });
+        rt.settle_all();
+        rt.frame(0.1);
+        assert!(rt.find("connect-more").is_none() && listed(&rt));
     }
     #[test]
     fn an_added_app_shows_its_status_once_without_a_disabled_button() {
