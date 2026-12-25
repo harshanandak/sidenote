@@ -689,9 +689,6 @@ fn press(nub: &mut Nub, act: Act) {
     nub.asked = Some(Asked::new(act, meeting.clone()));
     if let Some(app) = window::handle() {
         app.update(move |s: &mut State, _: &mut Tx| send(s, act, &meeting));
-    } else if act == Act::Stop {
-        crate::ui::hex::StopSource::Pill.reject("refused reason=no-window");
-        nub.fail(act, None);
     }
 }
 
