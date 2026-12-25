@@ -33,13 +33,27 @@ pub(super) fn isolate(
     audio: Option<Box<dyn AudioSource>>,
     stop: &Arc<AtomicBool>,
     workers: &mut Vec<JoinHandle<()>>,
+    progress: &Arc<CaptureProgress>,
 ) -> Option<Box<dyn AudioSource>> {
     let mut audio = audio?;
     let source = audio.source();
     let (requests, rx) = mpsc::channel::<Duration>();
     let (tx, replies) = mpsc::channel();
+    let progress = Arc::downgrade(progress);
     workers.push(thread::spawn(move || {
         while let Ok(timeout) = rx.recv() {
+            if let Some(progress) = progress.upgrade()
+                && !timeout.is_zero()
+            {
+                let request = match source {
+                    Source::Microphone => &progress.mic_request,
+                    Source::System => &progress.system_request,
+                };
+                if request.swap(false, Ordering::AcqRel) && !progress.failed.load(Ordering::Acquire)
+                {
+                    audio.restart_capture();
+                }
+            }
             let event = audio.recv(timeout);
             let pending = if timeout.is_zero()
                 && !matches!(event, SourceEvent::Ended | SourceEvent::Failed(_))
@@ -198,7 +212,9 @@ mod tests {
         }
         let stop = Arc::new(AtomicBool::new(true));
         let mut workers = Vec::new();
-        let mut device = isolate(Some(Box::new(SlowFinalRead)), &stop, &mut workers).unwrap();
+        let progress = Arc::new(CaptureProgress::new());
+        let source = Box::new(SlowFinalRead);
+        let mut device = isolate(Some(source), &stop, &mut workers, &progress).unwrap();
         assert_eq!(device.recv(Duration::ZERO), SourceEvent::Packet(packet(1)));
         assert!(device.final_read_done());
         drop(device);
@@ -232,7 +248,8 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let mut workers = Vec::new();
         let source = Box::new(Held { release: held });
-        let mut device = isolate(Some(source), &stop, &mut workers).unwrap();
+        let progress = Arc::new(CaptureProgress::new());
+        let mut device = isolate(Some(source), &stop, &mut workers, &progress).unwrap();
         assert_eq!(device.recv(POLL_INTERVAL), SourceEvent::Timeout);
         stop.store(true, Ordering::Release);
         release.send(()).unwrap();
