@@ -46,6 +46,8 @@ struct Server {
     snapshots: usize,
     replayed: bool,
     raw_keys: BTreeSet<String>,
+    /// What the fake host says about its language model. An older host says nothing.
+    language_model: Option<bool>,
 }
 
 struct Fixture {
@@ -336,6 +338,9 @@ impl Server {
             if matches!(mode, Mode::Unready) {
                 status["asr"]["state"] = "unavailable".into();
             }
+            if let Some(installed) = self.language_model {
+                status["asr"]["language_detection_model"] = installed.into();
+            }
             reply(socket, 200, status);
             return false;
         }
@@ -619,6 +624,33 @@ fn speech_host_off_and_unready_send_no_audio() {
         fixture.run(mode).unwrap();
         assert_eq!(fixture.server.connections, connections);
         assert!(!fixture.data.join("local/speech-uploads").exists());
+    }
+}
+
+#[test]
+fn speech_host_without_a_language_model_gets_only_one_language_meetings() {
+    for (languages, language_model, sent) in [
+        (&["en", "hi"][..], Some(false), false),
+        (&["en", "hi"][..], Some(true), true),
+        (&["en", "hi"][..], None, true),
+        (&["hi"][..], Some(false), true),
+    ] {
+        let mut fixture = Fixture::new(true, 3);
+        let languages: Vec<_> = languages.iter().map(|&l| l.to_owned()).collect();
+        model_catalog::save_meeting_languages(&fixture.data, &languages).unwrap();
+        fixture.server.language_model = language_model;
+        fixture.capture(false);
+        fixture.run(Mode::Normal).unwrap();
+        let case = format!("{languages:?} {language_model:?}");
+        assert_eq!(fixture.server.uploads.len(), usize::from(sent), "{case}");
+        assert_eq!(
+            fixture.data.join("local/speech-uploads").exists(),
+            sent,
+            "{case}"
+        );
+        if !sent {
+            assert_eq!(fixture.server.connections, 1, "{case}: only the check");
+        }
     }
 }
 

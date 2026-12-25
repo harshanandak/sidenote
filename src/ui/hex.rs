@@ -116,12 +116,35 @@ pub enum Action {
     Remove,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(in crate::ui) enum StopSource {
+    Pill,
+    Page,
+    #[cfg(windows)]
+    Shortcut,
+    Automatic,
+}
+
+impl StopSource {
+    pub(in crate::ui) fn trace(self, event: &'static str) {
+        sidenote::listener::log(&format!("recorder stop source={self:?} {event}"));
+    }
+
+    pub(in crate::ui) fn reject(self, reason: &'static str) {
+        self.trace("received");
+        self.trace(reason);
+    }
+}
+
 pub struct StopReply {
     started: Instant,
     finished: Instant,
     sample: Option<StatusSample>,
     /// The recorder finished the meeting and nobody spoke in it.
     no_speech: bool,
+    capture_interrupted: bool,
+    /// Capture timed out or a source did not close, so the microphone may still be on.
+    capture_unclosed: bool,
 }
 
 impl StopReply {
@@ -131,6 +154,8 @@ impl StopReply {
             finished: Instant::now(),
             sample,
             no_speech: false,
+            capture_interrupted: false,
+            capture_unclosed: false,
         })
     }
 }
@@ -326,6 +351,8 @@ pub(crate) struct NativeLive {
     pub(super) started_at_ms: Option<u64>,
     pub(super) paused: bool,
     reconnecting: bool,
+    pub(super) saved_ms: Option<u64>,
+    pub(super) saving_failed: bool,
     pub(super) levels: Option<sidenote_recorder::Levels>,
     pub(super) saw_active: bool,
     pub(super) paused_total: Duration,
@@ -355,6 +382,9 @@ impl NativeLive {
 
     /// Captured milliseconds, excluding backend-paused stretches.
     fn elapsed_ms(&self) -> Option<u64> {
+        if self.saved_ms.is_some() {
+            return self.saved_ms;
+        }
         let started_ms = self.started_ms()?;
         let now_ms = i64::try_from(
             SystemTime::now()
@@ -411,11 +441,18 @@ fn fold_native_live(
     status_hint: Option<sidenote_recorder::watcher::LiveStatus>,
 ) -> Option<NativeLive> {
     let mut status = backend.status().ok()?;
+    let saving = match &status {
+        sidenote_recorder::RecorderStatus::Recording { id, .. } => backend.saving_progress(id),
+        _ => None,
+    };
+
     if let sidenote_recorder::RecorderStatus::Recording { id, .. } = &status
         && backend.capture_ended(id)
     {
         status = sidenote_recorder::RecorderStatus::Finishing(id.clone());
     }
+    let saving_failed = matches!(&status, sidenote_recorder::RecorderStatus::Recording { .. })
+        && saving.is_some_and(|(_, failed)| failed);
     let mut live = status_hint
         .or_else(|| previous.map(|previous| previous.live.clone()))
         .unwrap_or_default();
@@ -450,6 +487,13 @@ fn fold_native_live(
         started_at_ms,
         paused,
         reconnecting,
+        saved_ms: saving.map(|(ms, _)| ms).or_else(|| match &status {
+            sidenote_recorder::RecorderStatus::Finishing(id) => previous
+                .filter(|last| last.recording_id.as_deref() == Some(id.as_str()))
+                .and_then(|last| last.saved_ms),
+            _ => None,
+        }),
+        saving_failed,
         levels,
         saw_active,
         paused_total,
@@ -472,6 +516,8 @@ fn native_levels_changed(a: &NativeLive, b: &NativeLive) -> bool {
     step(a.levels) != step(b.levels)
         || a.paused != b.paused
         || a.reconnecting != b.reconnecting
+        || a.saving_failed != b.saving_failed
+        || a.saved_ms.map(|ms| ms / 1000) != b.saved_ms.map(|ms| ms / 1000)
         || a.live != b.live
 }
 
@@ -1552,6 +1598,8 @@ impl State {
                 if !self.hex_stop_command_finished(*recording, reply.started, reply.finished) {
                     return;
                 }
+                self.notice
+                    .take_if(|notice| notice == "Stopping recording…");
                 (
                     reply.sample.take(),
                     self.hex.notes_stop_recording.take() == Some(*recording),
@@ -1575,7 +1623,7 @@ impl State {
                 match r {
                     Ok(()) => {
                         self.hex.error = None;
-                        if let Action::Stop(recording, _) = action {
+                        if let Action::Stop(recording, reply) = action {
                             let discard = notes_requested
                                 && no_speech
                                 && self.request_no_speech_discard(recording);
@@ -1590,8 +1638,19 @@ impl State {
                             {
                                 live.generate_after_pause = true;
                             }
-                            self.hex_check_stop();
-                            self.release_native_recorder();
+                            if reply.capture_interrupted {
+                                self.release_native_recorder();
+                                self.hex_complete_stop(recording);
+                                self.notice = Some(if reply.capture_unclosed {
+                                    "The recording was cut short. Audio saved up to that point is kept. If the microphone stays on, restart Sidenote.".into()
+                                } else {
+                                    "Part of the recording may be missing. The saved audio is kept."
+                                        .into()
+                                });
+                            } else {
+                                self.hex_check_stop();
+                                self.release_native_recorder();
+                            }
                         } else {
                             self.hex_spawn(|e| Msg::ObservedStatus(sample_status(|| e.status())));
                         }
@@ -2169,10 +2228,14 @@ impl State {
         let idle_after_active = matches!(live.live, sidenote_recorder::watcher::LiveStatus::Idle)
             && (live.saw_active || previous_active);
         const RETRYING: &str = "Audio capture interrupted. Trying to reconnect.";
-        if live.reconnecting {
+        const FAILED: &str = "Audio is not being saved. Stop and start a new recording.";
+        if live.saving_failed {
+            self.notice = Some(FAILED.into());
+        } else if live.reconnecting {
             self.notice = Some(RETRYING.into());
         } else {
-            self.notice.take_if(|notice| notice == RETRYING);
+            self.notice
+                .take_if(|notice| notice == RETRYING || notice == FAILED);
         }
         let ended = live.recording_id.clone().filter(|id| {
             matches!(
@@ -2185,7 +2248,7 @@ impl State {
         self.hex.native_live = Some(live);
         if let Some(id) = ended {
             sidenote::listener::log_process("built-in recorder: capture ended before Stop");
-            self.hex_submit_stop_native(Some(id), false);
+            self.hex_submit_stop_native(Some(id), false, StopSource::Automatic);
             self.notice = Some("Recording stopped unexpectedly. Check the saved audio.".into());
         }
         if idle_after_active {
@@ -2571,6 +2634,25 @@ impl State {
     }
 
     pub(super) fn hex_submit_scoped_stop(&mut self, part: String, generate_notes: bool) {
+        self.hex_scoped_stop_from(part, generate_notes, StopSource::Page);
+    }
+
+    pub(in crate::ui) fn hex_scoped_stop_from(
+        &mut self,
+        part: String,
+        generate_notes: bool,
+        source: StopSource,
+    ) {
+        if self.hex.native_recorder.is_some() {
+            if recording_id(self).is_some_and(|shown| shown != part) {
+                source.reject("refused reason=changed");
+                self.hex.error =
+                    Some("The recording changed before Stop was pressed. Stop was not sent.");
+                return;
+            }
+            self.hex_submit_stop_native(Some(part), generate_notes, source);
+            return;
+        }
         self.hex_submit_stop_with(
             recording_id(self),
             Some(part),
@@ -2587,15 +2669,11 @@ impl State {
         stop: impl FnOnce(&HexEngine, &str, &Capabilities) -> RecordStopResult + Send + 'static,
     ) {
         if self.hex.native_recorder.is_some() {
-            if target_part
-                .as_deref()
-                .is_some_and(|part| self.native_active_recording_id().as_deref() != Some(part))
-            {
-                self.hex.error =
-                    Some("The recording changed before Stop was pressed. Stop was not sent.");
-                return;
-            }
-            self.hex_submit_stop_native(displayed_id, generate_notes);
+            self.hex_submit_stop_native(
+                target_part.or(displayed_id),
+                generate_notes,
+                StopSource::Page,
+            );
             return;
         }
         if self.hex_stop_pending() {
@@ -2663,8 +2741,17 @@ impl State {
     /// Built-in stop: the same live tail as Hex stop, over the chosen backend.
     /// Scoped per-part and observed stops have no native equivalent yet, so a
     /// native pause is a plain stop of the active recording.
-    fn hex_submit_stop_native(&mut self, displayed_id: Option<String>, generate_notes: bool) {
+    fn hex_submit_stop_native(
+        &mut self,
+        displayed_id: Option<String>,
+        generate_notes: bool,
+        source: StopSource,
+    ) {
+        source.trace("received");
+        let pressed = Instant::now();
         if self.hex_stop_pending() {
+            source.trace("refused reason=pending");
+            self.notice = Some("Stopping recording…".into());
             return;
         }
         let backend = self.recorder_backend();
@@ -2673,6 +2760,7 @@ impl State {
             | Ok(sidenote_recorder::RecorderStatus::Starting(id))
             | Ok(sidenote_recorder::RecorderStatus::Finishing(id)) => id.as_str().to_owned(),
             _ => {
+                source.trace("refused reason=inactive");
                 self.hex.error = Some("No built-in recording is active.");
                 return;
             }
@@ -2681,16 +2769,20 @@ impl State {
             .as_deref()
             .is_some_and(|displayed| displayed != expected_id)
         {
+            source.trace("refused reason=changed");
             self.hex.error =
                 Some("The recording changed before Stop was pressed. Stop was not sent.");
             return;
         }
         let Some(native_id) = sidenote_recorder::RecordingId::new(expected_id.clone()) else {
+            source.trace("refused reason=inactive");
             self.hex.error = Some("No built-in recording is active.");
             return;
         };
-        let pressed = Instant::now();
         let pressed_at = chrono::Utc::now().timestamp_millis();
+        if let Some(snapshot) = self.native_poll().filter(|live| live.saved_ms.is_some()) {
+            self.hex.native_live = Some(snapshot);
+        }
         self.live_flush();
         self.hex.record_busy = true;
         self.hex.error = None;
@@ -2710,18 +2802,36 @@ impl State {
             .name("native-stop".into())
             .spawn(move || {
                 let completion = command.run(|| {
+                    source.trace("sent");
                     let stopped = backend.stop(&native_id);
+                    let interrupted = stopped
+                        .as_ref()
+                        .is_ok_and(|report| report.capture_interrupted);
+                    let unclosed = stopped.as_ref().is_ok_and(|report| report.capture_unclosed);
+                    if interrupted {
+                        source.trace("capture-interrupted");
+                    } else if stopped.is_err() {
+                        source.trace("refused reason=backend");
+                    }
                     let no_speech = stopped.as_ref().is_ok_and(|report| report.no_speech);
                     let (status, result) = map_native_stop(stopped);
                     let mut reply = StopReply::boxed(pressed, status);
                     reply.no_speech = no_speech;
+                    reply.capture_interrupted = interrupted;
+                    reply.capture_unclosed = unclosed;
                     Msg::Done(Action::Stop(recording, reply), result)
                 });
+                sidenote::listener::log(&format!(
+                    "recorder stop source={source:?} finished elapsed_ms={}",
+                    pressed.elapsed().as_millis()
+                ));
                 guard.finish(completion);
             })
             .is_ok()
         {
             self.hex.notes_stop_recording = generate_notes.then_some(recording);
+        } else {
+            source.trace("refused reason=dispatch");
         }
     }
 
@@ -5054,6 +5164,8 @@ pub(super) mod notes_stop_tests {
         let report = sidenote_recorder::StopReport {
             id,
             duration_ms: Some(1000),
+            capture_interrupted: false,
+            capture_unclosed: false,
             no_speech: false,
         };
         let (sample, result) = map_native_stop(Ok(report));

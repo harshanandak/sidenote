@@ -1543,6 +1543,7 @@ fn person_pane_to_close_unseen_wording_opens_memory_without_writing() {
     tap(&mut rt, "person-to-close-accept-other");
     assert!(rt.state.on_memory());
     assert_eq!(rt.state.memory.cursor.as_deref(), Some("other"));
+    ui::memory::wait_for_workers(&mut rt);
     assert_eq!(
         store.load().unwrap().proposals[0].status,
         core::memory::ProposalStatus::Pending
@@ -1570,10 +1571,6 @@ fn person_pane_shows_failed_memory_export_until_one_works() {
     let _ = std::fs::remove_file(&export);
     std::fs::create_dir_all(&export).unwrap();
     tap(&mut rt, "person-to-close-accept-p1");
-    assert_eq!(
-        store.load().unwrap().proposals[0].status,
-        core::memory::ProposalStatus::Accepted
-    );
     assert!(
         rt.state
             .notice
@@ -1586,20 +1583,27 @@ fn person_pane_shows_failed_memory_export_until_one_works() {
 
     ui::memory::wait_for_workers(&mut rt);
     settle(&mut rt);
+    assert_eq!(
+        store.load().unwrap().proposals[0].status,
+        core::memory::ProposalStatus::Accepted
+    );
     rt.update(|s, _| {
         s.memory.notice = None;
         s.memory.comment_for = Some("another-suggestion".into());
     });
     std::fs::remove_dir(&export).unwrap();
     tap(&mut rt, "person-to-close-accept-p2");
-    assert_eq!(
-        store.load().unwrap().proposals[1].status,
-        core::memory::ProposalStatus::Accepted
-    );
     assert!(export.is_file());
     assert_eq!(rt.state.notice, None);
     assert_eq!(rt.state.memory.notice, None);
     assert_eq!(count_visible(&rt, "person-to-close-notice"), 0);
+
+    ui::memory::wait_for_workers(&mut rt);
+    settle(&mut rt);
+    assert_eq!(
+        store.load().unwrap().proposals[1].status,
+        core::memory::ProposalStatus::Accepted
+    );
 }
 
 #[test]

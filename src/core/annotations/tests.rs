@@ -408,16 +408,12 @@ fn only_local_frame_pngs_can_reach_the_image_decoder() {
     }
 }
 
-#[test]
-fn oversized_bundle_is_skipped_before_manifest_or_video_is_read() {
-    let temp = Temp::new();
-    let folder = temp.hex_bundle("large", "invalid JSON proves the size check runs first");
-    let video = folder.join("recording.mp4");
-    let mut f = File::create(&video).unwrap();
-    // Sparse allocation makes this a metadata-only 2 GB test, not a 2 GB fixture.
+fn make_sparse_over_limit(video: &Path) {
+    let mut f = File::create(video).unwrap();
     #[cfg(windows)]
     use std::os::windows::io::AsRawHandle;
     #[cfg(windows)]
+    // SAFETY: f is an open file handle valid for FSCTL_SET_SPARSE.
     unsafe {
         let mut returned = 0;
         assert_ne!(
@@ -438,7 +434,75 @@ fn oversized_bundle_is_skipped_before_manifest_or_video_is_read() {
     use std::io::{Seek, Write};
     f.rewind().unwrap();
     f.write_all(b"private media").unwrap();
-    drop(f);
+}
+
+fn create_private_dir(path: &Path) {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path).unwrap();
+}
+
+fn write_own_screen_bundle(
+    own_root: &Path,
+    slot_id: &str,
+    stage: &str,
+    leaf: &str,
+    manifest_id: &str,
+    with_frame: bool,
+) -> PathBuf {
+    if !own_root.exists() {
+        if let Some(parent) = own_root.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        create_private_dir(own_root);
+    }
+    let slot = own_root.join(slot_id);
+    if !slot.exists() {
+        create_private_dir(&slot);
+    }
+    let parent = slot.join(stage);
+    if !parent.exists() {
+        create_private_dir(&parent);
+    }
+    let bundle = parent.join(leaf);
+    create_private_dir(&bundle);
+    let keyframes = if with_frame {
+        fs::create_dir(bundle.join("frames")).unwrap();
+        fs::copy(
+            fixture().join("frames/frame-01.png"),
+            bundle.join("frames/frame-01.png"),
+        )
+        .unwrap();
+        r#"[{"index":1,"t":1000,"file":"frames/frame-01.png","reason":"mark"}]"#
+    } else {
+        "[]"
+    };
+    let manifest = format!(
+        r#"{{"formatVersion":1,"annotation":{{"id":"{manifest_id}","createdAtMs":10,"durationMs":1000,"target":{{"mode":"display"}},"video":"recording.mp4","marks":[],"keyframes":{keyframes},"comments":[]}}}}"#
+    );
+    fs::write(bundle.join("annotation.json"), manifest).unwrap();
+    make_sparse_over_limit(&bundle.join("recording.mp4"));
+    bundle
+}
+
+struct OwnSlotGuard(PathBuf);
+impl Drop for OwnSlotGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn oversized_bundle_is_skipped_before_manifest_or_video_is_read() {
+    let temp = Temp::new();
+    let folder = temp.hex_bundle("large", "invalid JSON proves the size check runs first");
+    let video = folder.join("recording.mp4");
+    make_sparse_over_limit(&video);
     let _locked = deny_media_read(&video);
     let error = read_capture(&folder).unwrap_err();
     assert!(error.to_string().contains("exceeds 2 GB"));
@@ -450,6 +514,199 @@ fn oversized_bundle_is_skipped_before_manifest_or_video_is_read() {
     fs::write(folder.join("annotation.json"), manifest).unwrap();
     assert!(read_capture(&folder).is_err());
     assert_eq!(read_own_capture(&folder).unwrap().data.id, "sn-long");
+}
+
+#[test]
+fn own_screen_bundle_over_limit_is_allowed_only_from_validated_store_path() {
+    let temp = Temp::new();
+    let own_root = temp.0.join("sidenote-screen");
+    let external = temp.hex_bundle(
+        "external",
+        r#"{"formatVersion":1,"annotation":{"id":"sn-external","createdAtMs":1,"durationMs":1000,"target":{"mode":"display"},"video":"recording.mp4","marks":[],"keyframes":[],"comments":[]}}"#,
+    );
+    make_sparse_over_limit(&external.join("recording.mp4"));
+    assert!(
+        read_capture_for_root(&external, Some(&own_root))
+            .unwrap_err()
+            .to_string()
+            .contains("exceeds 2 GB")
+    );
+    assert!(
+        read_capture_for_source(&external)
+            .unwrap_err()
+            .to_string()
+            .contains("exceeds 2 GB")
+    );
+
+    let valid = write_own_screen_bundle(
+        &own_root,
+        "sn-valid",
+        "saved",
+        "clip.hexannotation",
+        "sn-valid",
+        true,
+    );
+    assert!(
+        read_capture(&valid)
+            .unwrap_err()
+            .to_string()
+            .contains("exceeds 2 GB")
+    );
+    let capture = read_capture_for_root(&valid, Some(&own_root)).unwrap();
+    assert_eq!(capture.data.id, "sn-valid");
+    assert!(media::source_fingerprint(&capture).is_ok());
+
+    let state = temp.0.join("state");
+    fs::create_dir_all(&state).unwrap();
+    let approved = media::approve(
+        &capture,
+        &[media::ReviewFrame {
+            index: 1,
+            included: true,
+            masks: Vec::new(),
+        }],
+        &state,
+    )
+    .unwrap();
+    let saved_note = note::synthetic_note(&approved);
+    note::save(&approved.folder, &saved_note).unwrap();
+    media::publish_latest(&state, &approved).unwrap();
+    let (_loaded_approved, loaded_note) = notebook::load_capture_note(&state, &capture)
+        .unwrap()
+        .unwrap();
+    assert_eq!(loaded_note, saved_note);
+
+    let traversal = own_root
+        .join("sn-valid")
+        .join("saved")
+        .join("..")
+        .join("saved")
+        .join("clip.hexannotation");
+    assert!(read_capture_for_root(&traversal, Some(&own_root)).is_err());
+
+    let wrong_id_slot = write_own_screen_bundle(
+        &own_root,
+        "other-slot",
+        "saved",
+        "clip.hexannotation",
+        "other-slot",
+        false,
+    );
+    assert!(read_capture_for_root(&wrong_id_slot, Some(&own_root)).is_err());
+
+    let upper_id_slot = write_own_screen_bundle(
+        &own_root,
+        "sn-Upper",
+        "saved",
+        "clip.hexannotation",
+        "sn-Upper",
+        false,
+    );
+    assert!(read_capture_for_root(&upper_id_slot, Some(&own_root)).is_err());
+
+    let empty_id_slot = write_own_screen_bundle(
+        &own_root,
+        "sn-",
+        "saved",
+        "clip.hexannotation",
+        "sn-",
+        false,
+    );
+    assert!(read_capture_for_root(&empty_id_slot, Some(&own_root)).is_err());
+
+    let pending = write_own_screen_bundle(
+        &own_root,
+        "sn-pending",
+        "pending",
+        "clip.hexannotation",
+        "sn-pending",
+        false,
+    );
+    assert!(read_capture_for_root(&pending, Some(&own_root)).is_err());
+
+    let wrong_leaf = write_own_screen_bundle(
+        &own_root,
+        "sn-leaf",
+        "saved",
+        "other.hexannotation",
+        "sn-leaf",
+        false,
+    );
+    assert!(read_capture_for_root(&wrong_leaf, Some(&own_root)).is_err());
+
+    let mismatched_id = write_own_screen_bundle(
+        &own_root,
+        "sn-match",
+        "saved",
+        "clip.hexannotation",
+        "sn-spoofed",
+        false,
+    );
+    assert!(read_capture_for_root(&mismatched_id, Some(&own_root)).is_err());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let linked_bundle = own_root.join("sn-link/saved/clip.hexannotation");
+        create_private_dir(&own_root.join("sn-link"));
+        create_private_dir(&own_root.join("sn-link/saved"));
+        std::os::unix::fs::symlink(&external, &linked_bundle).unwrap();
+        assert!(read_capture_for_root(&linked_bundle, Some(&own_root)).is_err());
+
+        let linked_video_bundle = write_own_screen_bundle(
+            &own_root,
+            "sn-link-video",
+            "saved",
+            "clip.hexannotation",
+            "sn-link-video",
+            false,
+        );
+        let outside_video = temp.0.join("outside.mp4");
+        fs::rename(linked_video_bundle.join("recording.mp4"), &outside_video).unwrap();
+        std::os::unix::fs::symlink(&outside_video, linked_video_bundle.join("recording.mp4"))
+            .unwrap();
+        assert!(read_capture_for_root(&linked_video_bundle, Some(&own_root)).is_err());
+
+        let shared_slot = write_own_screen_bundle(
+            &own_root,
+            "sn-shared",
+            "saved",
+            "clip.hexannotation",
+            "sn-shared",
+            false,
+        );
+        fs::set_permissions(
+            own_root.join("sn-shared"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        assert!(read_capture_for_root(&shared_slot, Some(&own_root)).is_err());
+    }
+
+    static NEXT_SLOT: AtomicUsize = AtomicUsize::new(0);
+    let slot_id = format!(
+        "sn-reader-{}-{}",
+        std::process::id(),
+        NEXT_SLOT.fetch_add(1, Ordering::Relaxed)
+    );
+    let live_root = crate::platform::local_home().join("sidenote-screen");
+    let _guard = OwnSlotGuard(live_root.join(&slot_id));
+    let live_bundle = write_own_screen_bundle(
+        &live_root,
+        &slot_id,
+        "saved",
+        "clip.hexannotation",
+        &slot_id,
+        false,
+    );
+    assert_eq!(
+        read_capture_for_source(&live_bundle).unwrap().data.id,
+        slot_id
+    );
+    let saved_scan = scan(live_bundle.parent().unwrap());
+    assert_eq!(saved_scan.captures.len(), 1);
+    assert_eq!(saved_scan.captures[0].data.id, slot_id);
+    assert!(saved_scan.errors.is_empty());
 }
 
 #[test]

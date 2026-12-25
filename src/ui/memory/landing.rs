@@ -28,7 +28,7 @@ pub(super) fn count(s: &State, p: Palette, counts: &layout::FilterCounts) -> El 
     } else {
         parts.join(" \u{b7} ")
     };
-    roles::SMALL.line(text, p.soft).key("memory-count")
+    roles::SMALL.wrap(text, p.soft).key("memory-count")
 }
 
 pub(super) fn search(s: &State, k: &Kit, p: Palette) -> El {
