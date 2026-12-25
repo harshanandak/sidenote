@@ -275,6 +275,19 @@ installs it, and does not ship the weights.
 
 License: https://www.apache.org/licenses/LICENSE-2.0
 
+## Hex Cleanup Tagger v3.1
+
+Hex Cleanup Tagger v3.1 (`jhu-clsp/ettin-encoder-32m` 15-state Span-CRF, INT8
+ONNX export) published by Anomaly Innovations / Hex at
+https://github.com/anomalyco/hex/releases/tag/model-cleanup-tagger-3, licensed
+under the Apache License 2.0. Sidenote downloads `HexCleanupTagger-3-onnx.zip`
+(26,975,342 bytes, SHA-256
+`e8e468e3e36b45a0c62f6aab136a49ecb0de451e43690f02bffe5303140c42ce`) only on
+explicit user opt-in (off by default) and does not ship the weights in this
+repository.
+
+License: https://www.apache.org/licenses/LICENSE-2.0
+
 ## Compiled Rust components
 
 Sidenote's binaries link the Rust crates locked in the workspace `Cargo.lock`
