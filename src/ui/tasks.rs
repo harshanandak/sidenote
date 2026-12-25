@@ -1493,7 +1493,18 @@ impl State {
             return !self.tasks.edit_failed;
         };
         let (id, index) = (t.meeting_id.clone(), t.index);
-        let text = self.tasks.inputs.title.text.trim().to_string();
+        let raw = self.tasks.inputs.title.text.as_str();
+        let edited_breaks = self.tasks.edit_title != raw && has_line_break(raw);
+        let text = if self.tasks.edit_title == raw {
+            self.tasks.edit_title.clone()
+        } else if edited_breaks {
+            flat(raw)
+        } else {
+            raw.trim().to_string()
+        };
+        if edited_breaks && !text.is_empty() {
+            self.tasks.inputs.title = TextEdit::new(&text);
+        }
         let description = self.tasks.inputs.description.text.clone();
         let title_changed = text != self.tasks.edit_title;
         let description_changed = description != self.tasks.edit_description;
@@ -3759,6 +3770,10 @@ fn source_section(s: &State, t: &TaskItem, p: Palette) -> El {
     panel
 }
 
+fn has_line_break(s: &str) -> bool {
+    s.contains(['\n', '\r', '\u{2028}', '\u{2029}'])
+}
+
 fn task_panel(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>) -> (El, El) {
     let tasks = &s.tasks;
     let title = if tasks.ui.title_edit {
@@ -3768,6 +3783,13 @@ fn task_panel(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>)
             .on_input_key(panel_key)
             .placeholder("At most 6 words. Start with what to do.", p.faint)
             .on_edit(|s: &mut State| &mut s.tasks.inputs.title)
+            .on_input_paste(|s: &mut State, content, _| {
+                if !has_line_break(content.text()) {
+                    return false;
+                }
+                s.tasks.inputs.title.paste(&flat(content.text()));
+                true
+            })
             .on_submit(|s: &mut State, _| {
                 s.commit_title();
             })
@@ -5082,6 +5104,113 @@ mod tests {
             assert_eq!(saved.len(), 1, "{:?}", rt.state.tasks.ui.error);
             assert_eq!(saved[0].task, "Call the supplier");
         }
+    }
+
+    #[test]
+    fn pasted_lines_keep_their_words_apart_when_editing_a_task_title() {
+        let _scoped = crate::test_paths::scoped();
+        for newline in ["\n", "\r\n"] {
+            let root = tempfile::tempdir().unwrap();
+            let (mut rt, hang_guard) = stored_tasks_page(root.path());
+            tap_task_control(&mut rt, &format!("ttask-{MEETING}-id-first"));
+            tap_task_control(&mut rt, "ptitle");
+            rt.update(|s, _| {
+                s.tasks.inputs.title.anchor = 0;
+                s.tasks.inputs.title.focus = s.tasks.inputs.title.text.len();
+            });
+            rt.frame(0.0);
+
+            rt.paste(["Call", "the", "supplier"].join(newline));
+            rt.frame(0.0);
+            assert_eq!(rt.state.tasks.inputs.title.text, "Call the supplier");
+
+            rt.key(Key::Enter.into());
+            rt.frame(0.2);
+            drain_task_updates(&mut rt, hang_guard);
+
+            assert_eq!(rt.state.tasks.inputs.title.text, "Call the supplier");
+            assert!(!rt.state.tasks.ui.title_edit);
+            let reloaded = TaskStore::new(root.path().to_path_buf())
+                .load_overrides()
+                .unwrap();
+            let saved = reloaded
+                .match_task(MEETING, "first", "Collect samples", 0)
+                .unwrap();
+            assert_eq!(saved.title.as_deref(), Some("Call the supplier"));
+        }
+    }
+
+    #[test]
+    fn task_title_save_flattens_edited_line_breaks_and_leaves_untouched_ones() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = stored_tasks_page(root.path());
+        tap_task_control(&mut rt, &format!("ttask-{MEETING}-id-first"));
+        tap_task_control(&mut rt, "ptitle");
+        rt.update(|s, _| {
+            s.tasks.inputs.title.anchor = 0;
+            s.tasks.inputs.title.focus = s.tasks.inputs.title.text.len();
+        });
+        rt.frame(0.0);
+
+        let shift_enter = KeyEvent {
+            key: Key::Enter,
+            mods: rune::Mods {
+                shift: true,
+                ..rune::Mods::default()
+            },
+        };
+        rt.key(Key::Text("Call".into()).into());
+        rt.key(shift_enter.clone());
+        rt.key(Key::Text("the".into()).into());
+        rt.key(shift_enter);
+        rt.key(Key::Text("supplier".into()).into());
+        rt.frame(0.0);
+        assert_eq!(rt.state.tasks.inputs.title.text, "Call\nthe\nsupplier");
+
+        rt.key(Key::Enter.into());
+        rt.frame(0.2);
+        drain_task_updates(&mut rt, hang_guard);
+
+        assert_eq!(rt.state.tasks.inputs.title.text, "Call the supplier");
+        assert!(!rt.state.tasks.ui.title_edit);
+        let reloaded = TaskStore::new(root.path().to_path_buf())
+            .load_overrides()
+            .unwrap();
+        let saved = reloaded
+            .match_task(MEETING, "first", "Collect samples", 0)
+            .unwrap();
+        assert_eq!(saved.title.as_deref(), Some("Call the supplier"));
+
+        let legacy_root = tempfile::tempdir().unwrap();
+        let folder = legacy_root.path().join(MEETING);
+        fs::create_dir(&folder).unwrap();
+        fs::write(
+            folder.join("english-summary.json"),
+            r#"{"title":"Synthetic meeting","todo":[{"id":"first","task":"Keep\nlegacy\nbreaks"}]}"#,
+        )
+        .unwrap();
+        let legacy_guard = Instant::now() + TASK_UPDATE_HANG_GUARD;
+        let mut legacy_rt = tasks_page();
+        drain_task_updates(&mut legacy_rt, legacy_guard);
+        legacy_rt.update(|s, _| {
+            s.store = core::StateStore::new(legacy_root.path().into());
+            s.tasks.store = TaskStore::new(legacy_root.path().into());
+            s.meetings = vec![Meeting::load(&folder).unwrap()];
+            s.tasks.done = DoneFilter::All;
+            s.rebuild_tasks();
+        });
+        drain_task_updates(&mut legacy_rt, legacy_guard);
+        tap_task_control(&mut legacy_rt, &format!("ttask-{MEETING}-id-first"));
+        legacy_rt.update(|s, _| assert!(s.close_panel()));
+        drain_task_updates(&mut legacy_rt, legacy_guard);
+        assert!(
+            TaskStore::new(legacy_root.path().to_path_buf())
+                .load_overrides()
+                .unwrap()
+                .tasks
+                .is_empty()
+        );
     }
 
     #[test]
