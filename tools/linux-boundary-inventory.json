@@ -551,6 +551,12 @@
 
   "src/response_time.rs": "ffc77eeb615ada46bf5d738cbce5ff86e6cfdeb46b48b31f033fcd1f11a2b311",
 
+  "src/screen/attach.rs": "7ba52c5a032d7411e9bc90ef131573947bb7b33b4cfbc9c9e179103f553b5154",
+
+  "src/screen/bundle.rs": "597944334181af93c527463800258da4cce9d146798fafe65eefabd021220c2d",
+
+  "src/screen/store.rs": "d5973be15a0c7dee9a12809d5dc3e1b8ff8129ae0112fcf9f5a1986241a81de4",
+
   "src/service.rs": "6c47d3dd9fe4ac4fddf2585b1ad00bd80b711b9bbf6c14fce61919c646dc6537",
 
   "src/service/schedule.rs": "3d71c5fc66305bce8c8ceec5a54ecdd996d2c30c61413434df121b0b463db2e0",

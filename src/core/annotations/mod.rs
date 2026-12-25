@@ -515,7 +515,7 @@ fn same_root(a: &Path, b: &Path) -> bool {
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
-fn bundle_size(folder: &Path) -> io::Result<u64> {
+fn bundle_size(folder: &Path, max: u64) -> io::Result<u64> {
     if !file_reads::directory(folder) {
         return Err(invalid("Bundle is not a regular folder"));
     }
@@ -540,7 +540,7 @@ fn bundle_size(folder: &Path) -> io::Result<u64> {
                 pending.push((entry.path(), depth + 1));
             } else if meta.is_file() {
                 size = size.saturating_add(meta.len());
-                if size > BUNDLE_MAX_BYTES {
+                if size > max {
                     return Err(invalid("Bundle exceeds 2 GB and was skipped"));
                 }
             }
@@ -618,7 +618,16 @@ fn read_manifest(folder: &Path) -> io::Result<(std::sync::Arc<[u8]>, Scrawl)> {
     Ok((bytes, normalize_mark_boxes(data, &crop_meta)))
 }
 pub fn read_capture(folder: &Path) -> io::Result<Capture> {
-    bundle_size(folder)?;
+    read_capture_within(folder, BUNDLE_MAX_BYTES)
+}
+
+/// A recording made on this PC. It can be longer than an import may be.
+pub(crate) fn read_own_capture(folder: &Path) -> io::Result<Capture> {
+    read_capture_within(folder, u64::MAX)
+}
+
+fn read_capture_within(folder: &Path, max: u64) -> io::Result<Capture> {
+    bundle_size(folder, max)?;
     let (_, mut data) = read_manifest(folder)?;
     // Sort the frames, never the marks: mark numbers are their stable capture order.
     data.keyframes

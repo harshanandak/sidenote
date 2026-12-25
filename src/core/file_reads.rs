@@ -346,7 +346,6 @@ pub fn dir_iter(path: &Path) -> io::Result<impl Iterator<Item = io::Result<Arc<f
     Ok(entries(path)?.into_iter().map(Ok))
 }
 
-#[cfg(not(windows))]
 pub(crate) fn nofollow(path: &Path) -> io::Result<fs::File> {
     super::meeting_router::inputs::Snapshot::open_file(path)
 }
