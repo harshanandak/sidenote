@@ -11,7 +11,7 @@ use super::{
         tokens::{Radius, Size, Space},
     },
     nav::Filter,
-    roles,
+    project, roles,
     theme::{self, Palette},
     widgets::{dot, pressable, screen_header, wide_page_shell},
 };
@@ -225,7 +225,7 @@ impl State {
                 self.open_project_detail(Some(target_id));
             }
             Err(error) => {
-                self.notice = Some(error.to_string());
+                self.notice = Some(project::save_notice(&error, project::CREATE_FAILED));
             }
         }
     }
@@ -632,6 +632,51 @@ mod tests {
         state.submit_new_project_in_directory();
         assert!(state.notice.is_none());
         assert_eq!(action_notices(&state, p).len(), 1);
+    }
+
+    #[test]
+    fn a_blocked_store_shows_a_plain_message_and_keeps_the_typed_name() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let mut state = project::tests::state_with_store(root.path());
+        let lock = project::tests::block_projects(root.path());
+        state.start_new_project_in_directory();
+        state.projects_page.new_name.text = "Launch Q1".into();
+
+        state.submit_new_project_in_directory();
+
+        let notice = state.notice.clone().unwrap();
+        assert_eq!(notice, "Could not create the project. Try again.");
+        assert!(!notice.contains("os error"));
+        assert!(state.projects_page.creating);
+        assert_eq!(state.projects_page.new_name.text, "Launch Q1");
+        let saved = state.tasks.store.load_projects().unwrap();
+        assert!(saved.matches("Launch Q1").is_empty());
+
+        std::fs::remove_dir(lock).unwrap();
+        state.submit_new_project_in_directory();
+        assert!(state.notice.is_none());
+        assert!(!state.projects_page.creating);
+        let saved = state.tasks.store.load_projects().unwrap();
+        assert_eq!(saved.matches("Launch Q1"), ["Launch Q1"]);
+    }
+
+    #[test]
+    fn a_refused_name_keeps_its_own_message() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let mut state = project::tests::state_with_store(root.path());
+        project::tests::reserve_for_area(&state, "Operations");
+        state.start_new_project_in_directory();
+        state.projects_page.new_name.text = "Operations".into();
+
+        state.submit_new_project_in_directory();
+
+        assert_eq!(
+            state.notice.as_deref(),
+            Some("This name belongs to an area. Choose a project inside it.")
+        );
+        assert_eq!(state.projects_page.new_name.text, "Operations");
     }
 
     #[test]

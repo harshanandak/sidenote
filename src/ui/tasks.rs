@@ -1133,7 +1133,8 @@ impl State {
             let revision = match core::areas::new_assignment_revision(&self.tasks.store.root) {
                 Ok(revision) => revision,
                 Err(e) => {
-                    self.tasks.notice = Some(e.to_string());
+                    super::project::log_save_error(&e);
+                    self.tasks.notice = Some(SAVE_FAILED.into());
                     return;
                 }
             };

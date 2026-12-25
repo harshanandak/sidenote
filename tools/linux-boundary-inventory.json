@@ -565,9 +565,9 @@
 
   "src/screen/store.rs": "d5973be15a0c7dee9a12809d5dc3e1b8ff8129ae0112fcf9f5a1986241a81de4",
 
-"src/screen/store/orphans.rs": "ee42e96a19706a8ed7f2cb9f2569c6e07f9d695a73f2dd6c41df1c26d40e68a6",
+  "src/screen/store/orphans.rs": "ee42e96a19706a8ed7f2cb9f2569c6e07f9d695a73f2dd6c41df1c26d40e68a6",
 
-"src/screen/supervisor.rs": "f99270ed2ee5fef94fa19031999c48fab95c03dfca9db61ea84e21740bcca512",
+  "src/screen/supervisor.rs": "f99270ed2ee5fef94fa19031999c48fab95c03dfca9db61ea84e21740bcca512",
 
   "src/service.rs": "6c47d3dd9fe4ac4fddf2585b1ad00bd80b711b9bbf6c14fce61919c646dc6537",
 
@@ -706,6 +706,8 @@
   "src/ui/notes_status.rs": "3197486a1ee1faf45d31ea788a2c8440e276d6dd99869b3bc3d17bae0f8a07d1",
 
   "src/ui/perf.rs": "d5036a8910a53f2f6250ca647986c893395c5a2ab4732775471cdc3068fe0258",
+
+  "src/ui/project.rs": "5c9cceca40f7949108176aa55d819da835864be17caa72b3a25ffbf64cb7bfa5",
 
   "src/ui/project_merge.rs": "042d7dc17e74c81f2cc8d338f87a3362b9df36f9e8be3686da873fedbc974579",
 
