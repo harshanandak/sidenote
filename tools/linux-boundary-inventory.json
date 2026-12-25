@@ -29,7 +29,9 @@
 
   "crates/sidenote-recorder/src/protocol.rs": "042d7dc17e74c81f2cc8d338f87a3362b9df36f9e8be3686da873fedbc974579",
 
-  "crates/sidenote-recorder/src/session.rs": "50dd77031963fc88121ba1e1a909c2163c388538a2fac008d77d35c5436c51b5",
+  "crates/sidenote-recorder/src/session.rs": "3cd9bf9d806b22ffb2ecd77bcfd3e63ac6e127221eb51da63739724719e79f00",
+
+  "crates/sidenote-recorder/src/session/device.rs": "1a833bd36b07a0ea2ab86708a92b5734ac0b6d824af1c8f8f3837d41343b44f9",
 
   "crates/sidenote-recorder/src/session/recovery.rs": "57d6f43dc639a1533420561476155b67af2e81eaccfce67b353a19299af60a8e",
 
@@ -627,7 +629,7 @@
 
   "src/ui/final_refresh_proofs.rs": "eb798e7068ea13c8c508caed91421c542d36fafcefb54731651cc9c0a98684d5",
 
-  "src/ui/hex.rs": "8868882fd876ef897e42a04f0b498033798c9d4e345de7b7a9a27957e52262b4",
+  "src/ui/hex.rs": "02e287092f87be2834f8d665dc9a50966f603108fe5026157aaa73da5ac0541a",
 
   "src/ui/hex/connection/stop.rs": "5ff96c89bd447501c0eeebc23e2375c694b4fbcf83122b0a604237fdef3cee97",
 
