@@ -5,7 +5,7 @@
 //! import/export. Adapted to `std` + `serde` without Hex's globals, `regex`
 //! dependency, or Teams four-column CSV dialect.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -251,18 +251,22 @@ pub fn apply_corrections(text: &str, entries: &[VocabularyEntry]) -> String {
     }
     candidates.sort_by_key(|&(s, e, r)| (std::cmp::Reverse(e - s), s, r));
 
-    let mut selected: Vec<(usize, usize, usize)> = Vec::new();
-    for c in candidates {
-        if !selected.iter().any(|e| c.0 < e.1 && e.0 < c.1) {
-            selected.push(c);
+    let mut selected: BTreeMap<usize, (usize, Option<&str>)> = BTreeMap::new();
+    for (s, e, rule) in candidates {
+        let overlaps = selected
+            .range(..=s)
+            .next_back()
+            .is_some_and(|(_, &(end, _))| end > s)
+            || selected.range(s..e).next().is_some();
+        if !overlaps {
+            selected.insert(s, (e, rules[rule].1.as_deref()));
         }
     }
-    selected.sort_by_key(|c| c.0);
 
     let (mut output, mut cursor) = (String::with_capacity(text.len()), 0);
-    for (start, end, rule) in selected {
+    for (start, (end, replacement)) in selected {
         output.push_str(&text[cursor..start]);
-        output.push_str(rules[rule].1.as_deref().unwrap_or(&text[start..end]));
+        output.push_str(replacement.unwrap_or(&text[start..end]));
         cursor = end;
     }
     output.push_str(&text[cursor..]);
