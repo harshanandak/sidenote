@@ -50,11 +50,19 @@ pub struct NativeRecorder {
     /// `join_timeout` so a slow transcriber never costs the captured audio.
     pub(super) transcription_join_timeout: Duration,
     pub(super) capture_clock: Option<CaptureClock>,
+    pub(super) diagnostic: fn(&str),
     pub(super) speaker_pass: Option<ChoosePass>,
     pub(super) speaker_runs: SpeakerRuns,
 }
 
 impl NativeRecorder {
+    /// Receives content-free recording failure diagnostics.
+    #[must_use]
+    pub fn with_diagnostic(mut self, diagnostic: fn(&str)) -> Self {
+        self.diagnostic = diagnostic;
+        self
+    }
+
     /// A recorder whose transcriber is built by the caller, once per meeting:
     /// `transcriber` is handed to the first recording's worker thread, so a
     /// second recording on this recorder preserves its audio while
@@ -139,6 +147,7 @@ impl NativeRecorder {
             join_timeout: DEFAULT_JOIN_TIMEOUT,
             transcription_join_timeout: DEFAULT_JOIN_TIMEOUT,
             capture_clock: None,
+            diagnostic: |_| {},
             speaker_pass: None,
             speaker_runs: SpeakerRuns::default(),
         }
@@ -399,6 +408,16 @@ impl RecorderBackend for NativeRecorder {
             }
             _ => false,
         }
+    }
+
+    fn capture_reconnecting(&self, id: &RecordingId) -> bool {
+        matches!(&*lock(&self.state), State::Recording { active }
+            if active.id == *id && active.capture_progress.reconnecting.load(Ordering::Acquire))
+    }
+
+    fn capture_ended(&self, id: &RecordingId) -> bool {
+        matches!(&*lock(&self.state), State::Recording { active }
+            if active.id == *id && lock(&active.capture_progress.state).stage != super::CaptureStage::Capturing)
     }
 
     fn status(&self) -> Result<RecorderStatus, RecorderError> {
