@@ -1,6 +1,7 @@
 use super::*;
 use crate::screen::{Destination, Selection};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 
 struct ChannelReader {
     rx: Receiver<Vec<u8>>,
@@ -241,6 +242,23 @@ fn closed_pipe_before_sample_reports_lost_and_ends_child() {
     wait_ended(&h.ended);
 }
 
+fn assert_recovery_fault(event: Event, expected_reason: &str, session: u64) -> String {
+    let Event::Fault {
+        reason,
+        kept: Kept::Recovery(id),
+    } = event
+    else {
+        panic!("expected fault with recovery id, got {event:?}");
+    };
+    assert_eq!(reason, expected_reason);
+    assert!(crate::screen::bundle::validate_id(&id).is_ok(), "{id}");
+    assert!(
+        id.ends_with(&format!("-{session}")),
+        "expected session suffix -{session} in {id}"
+    );
+    id
+}
+
 #[test]
 fn hang_after_first_sample_times_out_with_recovery() {
     let mut h = harness(3, fast_limits());
@@ -258,13 +276,7 @@ fn hang_after_first_sample_times_out_with_recovery() {
     );
     h.replies.send(&Reply::FirstSample).unwrap();
     assert_eq!(next_event(&mut h.sup), Event::FirstSample);
-    assert_eq!(
-        next_event(&mut h.sup),
-        Event::Fault {
-            reason: SILENT.into(),
-            kept: Kept::Recovery("sn-session-3".into()),
-        }
-    );
+    assert_recovery_fault(next_event(&mut h.sup), SILENT, 3);
     assert_eq!(next_event(&mut h.sup), Event::Closed);
     wait_ended(&h.ended);
 }
@@ -288,13 +300,7 @@ fn hang_on_stop_kills_child_and_reports_closed() {
         h.requests.next_message::<Request>().unwrap(),
         Some(Request::Stop)
     );
-    assert_eq!(
-        next_event(&mut h.sup),
-        Event::Fault {
-            reason: SILENT.into(),
-            kept: Kept::Recovery("sn-session-4".into()),
-        }
-    );
+    assert_recovery_fault(next_event(&mut h.sup), SILENT, 4);
     assert_eq!(next_event(&mut h.sup), Event::Closed);
     wait_ended(&h.ended);
 }
@@ -331,13 +337,7 @@ fn bad_late_and_repeated_messages_end_child() {
     h.replies.send(&Reply::FirstSample).unwrap();
     assert_eq!(next_event(&mut h.sup), Event::FirstSample);
     h.replies.send(&Reply::FirstSample).unwrap();
-    assert_eq!(
-        next_event(&mut h.sup),
-        Event::Fault {
-            reason: CONFUSED.into(),
-            kept: Kept::Recovery("sn-session-6".into()),
-        }
-    );
+    assert_recovery_fault(next_event(&mut h.sup), CONFUSED, 6);
     assert_eq!(next_event(&mut h.sup), Event::Closed);
     wait_ended(&h.ended);
 }
@@ -430,27 +430,47 @@ fn source_gone_after_first_sample_is_confused_with_valid_recovery_id() {
     h.replies
         .send(&Reply::Fault(wire::SOURCE_GONE.into()))
         .unwrap();
-    let event = next_event(&mut h.sup);
-    let Event::Fault {
-        reason,
-        kept: Kept::Recovery(id),
-    } = event
-    else {
-        panic!("expected fault with recovery id, got {event:?}");
-    };
-    assert_eq!(reason, CONFUSED);
-    assert_eq!(id, "sn-session-14");
-    assert!(crate::screen::bundle::validate_id(&id).is_ok());
+    assert_recovery_fault(next_event(&mut h.sup), CONFUSED, 14);
     assert_eq!(next_event(&mut h.sup), Event::Closed);
     wait_ended(&h.ended);
 }
 
 #[test]
-fn recovery_ids_satisfy_bundle_contract() {
+fn recovery_ids_satisfy_bundle_contract_and_stay_unique_across_restarts() {
     for session in [0, 1, 42, u64::MAX] {
         let id = recovery_id(Session(session));
         assert!(crate::screen::bundle::validate_id(&id).is_ok(), "{id}");
     }
+    let first = recovery_id_with(1_700_000_000_000, 1234, 1, Session(1));
+    let second = recovery_id_with(1_700_000_000_000, 1234, 2, Session(1));
+    assert_ne!(first, second);
+    assert!(crate::screen::bundle::validate_id(&first).is_ok());
+    assert!(crate::screen::bundle::validate_id(&second).is_ok());
+    let worst = recovery_id_with(u128::MAX, u32::MAX, u64::MAX, Session(u64::MAX));
+    assert!(
+        crate::screen::bundle::validate_id(&worst).is_ok(),
+        "{worst}"
+    );
+
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let mut h = harness(1, fast_limits());
+        reach_choosing(&mut h);
+        assert!(
+            h.sup
+                .order(&Order::Begin(Session(1), selection(Kind::Display)))
+        );
+        assert!(matches!(
+            h.requests.next_message::<Request>().unwrap(),
+            Some(Request::Begin { .. })
+        ));
+        h.replies.send(&Reply::FirstSample).unwrap();
+        assert_eq!(next_event(&mut h.sup), Event::FirstSample);
+        ids.push(assert_recovery_fault(next_event(&mut h.sup), SILENT, 1));
+        assert_eq!(next_event(&mut h.sup), Event::Closed);
+        wait_ended(&h.ended);
+    }
+    assert_ne!(ids[0], ids[1]);
 }
 
 #[test]
@@ -508,13 +528,7 @@ fn discard_and_area_and_foreign_session_rules() {
     assert_eq!(next_event(&mut h.sup), Event::Closed);
     drop(h.replies);
     h.reply_tx.take();
-    assert_eq!(
-        next_event(&mut h.sup),
-        Event::Fault {
-            reason: LEFT.into(),
-            kept: Kept::Recovery("sn-session-11".into()),
-        }
-    );
+    assert_recovery_fault(next_event(&mut h.sup), LEFT, 11);
     wait_ended(&h.ended);
 }
 
@@ -541,12 +555,136 @@ fn closed_after_sample_without_finalize_reports_unfinished() {
     assert_eq!(next_event(&mut h.sup), Event::Closed);
     drop(h.replies);
     h.reply_tx.take();
-    assert_eq!(
-        next_event(&mut h.sup),
-        Event::Fault {
-            reason: UNFINISHED.into(),
-            kept: Kept::Recovery("sn-session-12".into()),
-        }
-    );
+    assert_recovery_fault(next_event(&mut h.sup), UNFINISHED, 12);
     wait_ended(&h.ended);
+}
+
+#[test]
+fn inbox_coalesces_progress_and_prioritizes_stop_and_quit() {
+    let (tx, rx) = inbox_channel();
+    tx.send(Input::Said(Reply::FirstSample)).unwrap();
+    for ms in 1..=500 {
+        tx.send(Input::Said(Reply::Progress(ms))).unwrap();
+    }
+    tx.send(Input::Said(Reply::Closed)).unwrap();
+    assert!(matches!(rx.recv(), Some(Input::Said(Reply::FirstSample))));
+    assert!(matches!(rx.recv(), Some(Input::Said(Reply::Progress(500)))));
+    assert!(matches!(rx.recv(), Some(Input::Said(Reply::Closed))));
+
+    for _ in 0..MAX_COMMANDS {
+        tx.try_send(Input::Said(Reply::Mic(true))).unwrap();
+    }
+    assert!(tx.try_send(Input::Said(Reply::Mic(false))).is_err());
+    tx.send(Input::Said(Reply::Progress(777))).unwrap();
+    tx.send(Input::Said(Reply::Progress(888))).unwrap();
+    tx.try_send(Input::Ask(Request::Stop)).unwrap();
+    tx.try_send(Input::Ask(Request::Stop)).unwrap();
+    tx.try_send(Input::Quit).unwrap();
+    assert!(matches!(rx.recv(), Some(Input::Ask(Request::Stop))));
+    assert!(matches!(rx.recv(), Some(Input::Quit)));
+    for _ in 0..MAX_COMMANDS {
+        assert!(matches!(rx.recv(), Some(Input::Said(Reply::Mic(true)))));
+    }
+    assert!(matches!(rx.recv(), Some(Input::Said(Reply::Progress(888)))));
+}
+
+#[test]
+fn events_coalesce_progress_and_preserve_critical_events_when_full() {
+    let events = EventQueue::default();
+    for ms in 1..=500 {
+        events.send(Event::Progress(ms));
+    }
+    assert_eq!(events.0.lock().unwrap().len(), 1);
+    assert_eq!(events.try_recv(), Some(Event::Progress(500)));
+    assert_eq!(events.try_recv(), None);
+
+    for _ in 0..MAX_EVENTS {
+        events.send(Event::Mic(true));
+    }
+    events.send(Event::Mic(false));
+    events.send(Event::Fault {
+        reason: LOST.into(),
+        kept: Kept::Nothing,
+    });
+    events.send(Event::Closed);
+    assert_eq!(events.0.lock().unwrap().len(), MAX_EVENTS);
+
+    let mut drained = Vec::new();
+    while let Some(event) = events.try_recv() {
+        drained.push(event);
+    }
+    assert_eq!(
+        drained.iter().rev().take(2).collect::<Vec<_>>(),
+        vec![
+            &Event::Closed,
+            &Event::Fault {
+                reason: LOST.into(),
+                kept: Kept::Nothing,
+            }
+        ]
+    );
+}
+
+#[test]
+fn end_with_timeout_returns_without_blocking_forever() {
+    let start = Instant::now();
+    let mut polls = 0;
+    let exited = end_with_timeout(
+        || Err(io::Error::new(io::ErrorKind::PermissionDenied, "denied")),
+        || {
+            polls += 1;
+            Ok(None)
+        },
+        Duration::from_millis(50),
+    );
+    assert!(!exited);
+    assert!(polls >= 2);
+    assert!(start.elapsed() < Duration::from_secs(1));
+
+    let mut remaining = 2;
+    let exited = end_with_timeout(
+        || Ok(()),
+        || {
+            if remaining == 0 {
+                Ok(Some(()))
+            } else {
+                remaining -= 1;
+                Ok(None)
+            }
+        },
+        Duration::from_secs(1),
+    );
+    assert!(exited);
+    assert_eq!(remaining, 0);
+
+    let fast = Instant::now();
+    let exited = end_with_timeout(
+        || Err(io::Error::new(io::ErrorKind::NotFound, "gone")),
+        || Ok(Some(())),
+        Duration::from_secs(1),
+    );
+    assert!(exited);
+    assert!(fast.elapsed() < Duration::from_millis(200));
+}
+
+#[cfg(windows)]
+#[test]
+fn dropping_process_job_terminates_spawned_child() {
+    let ping =
+        PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()))
+            .join("System32")
+            .join("PING.EXE");
+    let mut command = Command::new(ping);
+    command
+        .args(["-n", "30", "127.0.0.1"])
+        .envs(std::env::vars_os());
+    let job = ProcessJob::new().unwrap();
+    let JobProcess { handle, input } = job.spawn_output(&command, None).unwrap();
+    assert!(JobProcess::wait_handle(&handle, 0).unwrap().is_none());
+    drop(input);
+    drop(job);
+    assert!(
+        JobProcess::wait_handle(&handle, 2000).unwrap().is_some(),
+        "dropping ProcessJob must terminate the spawned child"
+    );
 }
