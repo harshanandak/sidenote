@@ -182,8 +182,6 @@ fn find_candidates(
                 && !orig[e..].chars().next().is_some_and(is_word_char)
         }) {
             out.push((s, e, rule));
-            from = f_end;
-            continue;
         }
         from = f_start
             + folded.text[f_start..]
@@ -194,7 +192,16 @@ fn find_candidates(
 }
 
 fn is_word_char(ch: char) -> bool {
-    is_space_delimited_script(ch) && (ch.is_alphanumeric() || ch == '_')
+    is_space_delimited_script(ch)
+        && (ch.is_alphanumeric()
+            || ch == '_'
+            || matches!(
+                ch as u32,
+                0x0300..=0x036F | 0x0591..=0x05BD | 0x064B..=0x065F | 0x0900..=0x0903
+                | 0x093A..=0x094F | 0x0951..=0x0957 | 0x0962..=0x0963 | 0x0C00..=0x0C04
+                | 0x0C3E..=0x0C56 | 0x0C62..=0x0C63 | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF
+                | 0x20D0..=0x20FF | 0xFE20..=0xFE2F
+            ))
 }
 
 /// Returns `false` for scripts without word spaces (Thai, Lao, Tibetan, Myanmar,
@@ -271,11 +278,30 @@ pub fn apply_corrections(text: &str, entries: &[VocabularyEntry]) -> String {
     output
 }
 
-/// Formats `entries` as RFC-4180 `term,sounds_like` CSV with semicolon-separated aliases.
+fn split_sounds_like(field: &str) -> Vec<String> {
+    let (mut out, mut cur, mut chars) = (Vec::new(), String::new(), field.chars());
+    while let Some(ch) = chars.next() {
+        match (ch, (ch == '\\').then(|| chars.next()).flatten()) {
+            ('\\', Some(c @ ('\\' | ';'))) => cur.push(c),
+            ('\\', Some(other)) => cur.extend(['\\', other]),
+            (';', _) => out.push(std::mem::take(&mut cur)),
+            _ => cur.push(ch),
+        }
+    }
+    out.push(cur);
+    out
+}
+
+/// Formats `entries` as RFC-4180 `term,sounds_like` CSV with `\`-escaped `;` aliases.
 pub fn to_csv(entries: &[VocabularyEntry]) -> String {
     let mut csv = String::from("term,sounds_like\n");
     for entry in entries {
-        let joined = entry.sounds_like.join(";");
+        let joined = entry
+            .sounds_like
+            .iter()
+            .map(|s| s.replace('\\', "\\\\").replace(';', "\\;"))
+            .collect::<Vec<_>>()
+            .join(";");
         for (i, val) in [entry.term.as_str(), joined.as_str()]
             .into_iter()
             .enumerate()
@@ -296,7 +322,7 @@ pub fn to_csv(entries: &[VocabularyEntry]) -> String {
     csv
 }
 
-/// Parses RFC-4180 `term,sounds_like` CSV (semicolon-separated aliases), skipping
+/// Parses RFC-4180 `term,sounds_like` CSV (`\`-escaped `;` aliases), skipping
 /// an optional UTF-8 BOM, blank rows, and a leading header row, then normalizes.
 pub fn from_csv(csv: &str) -> Vec<VocabularyEntry> {
     let text = csv.strip_prefix('\u{feff}').unwrap_or(csv);
@@ -318,7 +344,7 @@ pub fn from_csv(csv: &str) -> Vec<VocabularyEntry> {
         }
         let sounds_like = fields
             .get(1)
-            .map(|f| f.split(';').map(str::to_owned).collect())
+            .map(|f| split_sounds_like(f))
             .unwrap_or_default();
         entries.push(VocabularyEntry {
             term: first.to_owned(),
@@ -515,12 +541,36 @@ mod tests {
             apply_corrections("İSTANBUL café cafe 这个ishu很重要", &entries),
             "Istanbul café café 这个Issue很重要"
         );
-        // 'i' must not match inside the expansion of 'İ' ("i\u{0307}").
         let i_entry = vec![entry("Eye", &["i"])];
         assert_eq!(
             apply_corrections("İsland and i.", &i_entry),
             "İsland and Eye."
         );
+    }
+
+    #[test]
+    fn corrections_treat_combining_marks_as_word_chars() {
+        let entries = vec![entry("Coffee", &["cafe"])];
+        assert_eq!(
+            apply_corrections("cafe\u{0301}teria and cafe.", &entries),
+            "cafe\u{0301}teria and Coffee."
+        );
+    }
+
+    #[test]
+    fn corrections_discover_overlapping_candidates_after_protected_match() {
+        let entries = vec![entry("keep a", &[]), entry("X", &["a a"])];
+        assert_eq!(apply_corrections("keep a a a", &entries), "keep a X");
+    }
+
+    #[test]
+    fn csv_round_trips_semicolons_and_backslashes_in_aliases() {
+        let entries = vec![
+            entry("Acme", &["ack; me", "a\\b", "end\\", "x\\;y"]),
+            entry("Quoted", &["a, \"b\"; c\\d"]),
+        ];
+        let csv = to_csv(&entries);
+        assert_eq!(from_csv(&csv), entries);
     }
 
     #[test]
