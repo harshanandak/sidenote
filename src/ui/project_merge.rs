@@ -29,6 +29,13 @@ impl Pending {
             Self::Undo => "Undoing...",
         }
     }
+    fn failed_message(self) -> &'static str {
+        match self {
+            Self::Preview => "Could not preview the project merge. Try again.",
+            Self::Merge => "Could not merge the projects. Try again.",
+            Self::Undo => "Could not undo the project merge. Try again.",
+        }
+    }
 }
 enum Job {
     Preview(String, String),
@@ -120,7 +127,10 @@ impl State {
                     .map_err(|_| {
                         "Could not finish the project operation. Reload before trying again.".into()
                     })
-                    .and_then(|result| result.map_err(|e| e.to_string()));
+                    .and_then(|result| {
+                        result
+                            .map_err(|e| super::project::save_notice(&e, pending.failed_message()))
+                    });
                 let _ = events.send(super::Event::ProjectMerge {
                     generation,
                     worker: std::thread::current().id(),
@@ -132,7 +142,10 @@ impl State {
             })
         {
             self.project_merge.pending = None;
-            self.project_merge.error = Some(error.to_string());
+            self.project_merge.error = Some(super::project::save_notice(
+                &error,
+                pending.failed_message(),
+            ));
         }
     }
     pub fn project_merge_finished(&mut self, generation: u64, result: Result<Completion, String>) {
@@ -479,5 +492,59 @@ fn wait_for_merge(s: &mut State) {
             assert_ne!(*worker, std::thread::current().id());
         }
         s.apply_event(event);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::project::tests::{assert_logged, block_projects, state_with_store};
+
+    #[test]
+    fn a_blocked_store_shows_a_plain_message_when_merging_projects() {
+        crate::test_paths::isolate();
+        let root = tempfile::tempdir().unwrap();
+        let mut state = state_with_store(root.path());
+        state.start_project_merge("Cedar Grove");
+        state.project_merge.preview = Some(MergePreview {
+            from: "Cedar Grove".into(),
+            into: "Harbor Watch".into(),
+            meetings: Vec::new(),
+            tasks: Vec::new(),
+            memory: Vec::new(),
+            fingerprint: String::new(),
+        });
+        block_projects(root.path());
+
+        state.confirm_project_merge();
+        wait_for_merge(&mut state);
+
+        assert_eq!(
+            state.project_merge.error.as_deref(),
+            Some("Could not merge the projects. Try again.")
+        );
+        assert!(state.project_merge.preview.is_none());
+        assert_logged(
+            "projects save io_error kind=",
+            &["Cedar Grove", "Harbor Watch"],
+        );
+    }
+
+    #[test]
+    fn a_refusal_from_project_merge_keeps_its_own_message() {
+        crate::test_paths::isolate();
+        let root = tempfile::tempdir().unwrap();
+        let mut state = state_with_store(root.path());
+        state.tasks.projects = state.tasks.store.add_project("Cedar Grove").unwrap();
+        state.start_project_merge("Cedar Grove");
+
+        state.preview_project_merge("Cedar Grove");
+        wait_for_merge(&mut state);
+
+        assert_eq!(
+            state.project_merge.error.as_deref(),
+            Some("Choose two different existing projects")
+        );
+        assert!(state.project_merge.preview.is_none());
     }
 }
