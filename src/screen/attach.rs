@@ -40,22 +40,9 @@ pub(super) fn destination(saved: &Path) -> io::Result<Destination> {
     Ok(note)
 }
 
-fn described(folder: &Path, id: &str) -> io::Result<(Destination, Capture)> {
-    Ok((
-        destination(folder)?,
-        bundle::read(&folder.join(BUNDLE), id)?,
-    ))
-}
-
-fn whole(id: &str, capture: &Capture) -> Clip {
-    Clip {
-        capture_id: id.to_owned(),
-        video: capture.folder.join(bundle::VIDEO),
-        duration_ms: capture.data.duration_ms,
-        pictures: vec![],
-        marks: vec![],
-        comments: vec![],
-    }
+fn described(folder: &Path, id: &str) -> io::Result<(Destination, Capture, Clip)> {
+    let (capture, clip) = bundle::read_clip(&folder.join(BUNDLE), id)?;
+    Ok((destination(folder)?, capture, clip))
 }
 
 /// Publish the id before the note. An interrupted temporary file cannot be
@@ -177,8 +164,8 @@ impl Store {
     /// Read the durable choice and finished video after a restart, even if
     /// the app stopped before the attachment marker was flushed.
     pub fn published(&self, id: &str) -> io::Result<(Destination, Clip)> {
-        let (note, capture) = described(&self.slot(id)?.join("saved"), id)?;
-        Ok((note, whole(id, &capture)))
+        let (note, _, clip) = described(&self.slot(id)?.join("saved"), id)?;
+        Ok((note, clip))
     }
 
     /// Resume an attachment using its stored timestamp and destination. A recording that was
@@ -191,19 +178,13 @@ impl Store {
         } else {
             slot.join("pending")
         };
-        let (note, capture) = described(&folder, id)?;
+        let (note, capture, clip) = described(&folder, id)?;
         let kind = match capture.data.target.mode.as_deref() {
             Some("window") => Kind::Window,
             Some("display") => Kind::Display,
             _ => return Err(io::ErrorKind::Unsupported.into()),
         };
-        Ok(self.attach(
-            note,
-            whole(id, &capture),
-            capture.data.created_at_ms,
-            kind,
-            exists,
-        ))
+        Ok(self.attach(note, clip, capture.data.created_at_ms, kind, exists))
     }
 
     /// Visit only attached captures. Keep this projection in the note view,

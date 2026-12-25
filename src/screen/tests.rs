@@ -591,3 +591,55 @@ fn revision_follows_choices_and_actions_but_not_time() {
     };
     assert_eq!(elapsed_ms, 2_000);
 }
+
+#[test]
+fn bundle_round_trips_annotations_and_rejects_traversal() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join(bundle::BUNDLE);
+    std::fs::create_dir(&folder).unwrap();
+    let mut clip = bundle::fixture(&folder);
+    let png = folder.join("key-1.png");
+    let audio = folder.join("note-1.wav");
+    bundle::write_new(&png, b"\x89PNG\r\n\x1a\nframe").unwrap();
+    bundle::write_new(&audio, b"RIFFvoice").unwrap();
+    clip.pictures = vec![Picture { at_ms: 4_000, png }];
+    clip.marks = vec![
+        Mark {
+            id: MarkId(10),
+            start_ms: 4_000,
+            end_ms: 5_000,
+            shape: Shape::Ink(vec![[0.1, 0.1], [0.2, 0.3]]),
+            picture: Some(0),
+        },
+        Mark {
+            id: MarkId(11),
+            start_ms: 6_000,
+            end_ms: 7_000,
+            shape: Shape::Highlight([0.2, 0.2, 0.8, 0.6]),
+            picture: Some(0),
+        },
+        Mark {
+            id: MarkId(12),
+            start_ms: 8_000,
+            end_ms: 8_500,
+            shape: Shape::Pin([0.5, 0.5]),
+            picture: None,
+        },
+    ];
+    clip.comments = vec![Comment {
+        mark: MarkId(11),
+        start_ms: 6_200,
+        end_ms: 6_900,
+        audio,
+    }];
+    bundle::finish(&folder, &clip, 1_800_000_000_000, Kind::Window).unwrap();
+    let (_, loaded) = bundle::read_clip(&folder, &clip.capture_id).unwrap();
+    assert_eq!(loaded, clip);
+
+    let manifest = folder.join("annotation.json");
+    let mut bad: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    bad["annotation"]["keyframes"][0]["file"] = "../escape.png".into();
+    std::fs::write(&manifest, bad.to_string()).unwrap();
+    assert!(bundle::read_clip(&folder, &clip.capture_id).is_err());
+}

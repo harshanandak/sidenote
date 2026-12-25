@@ -553,11 +553,13 @@
 
   "src/screen/attach.rs": "7ba52c5a032d7411e9bc90ef131573947bb7b33b4cfbc9c9e179103f553b5154",
 
-  "src/screen/bundle.rs": "597944334181af93c527463800258da4cce9d146798fafe65eefabd021220c2d",
+  "src/screen/bundle.rs": "a83fd1bf2ca140895dc3301f8d3dd4d6ac0f5dd2ce56e612342c511d153fbd2e",
 
   "src/screen/store.rs": "d5973be15a0c7dee9a12809d5dc3e1b8ff8129ae0112fcf9f5a1986241a81de4",
 
   "src/screen/store/orphans.rs": "ee42e96a19706a8ed7f2cb9f2569c6e07f9d695a73f2dd6c41df1c26d40e68a6",
+
+  "src/screen/tests.rs": "e531b62f5d947a6edb7b024299c6e5f3b0697c66051306180025488746a45d81",
 
   "src/service.rs": "6c47d3dd9fe4ac4fddf2585b1ad00bd80b711b9bbf6c14fce61919c646dc6537",
 

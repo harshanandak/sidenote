@@ -222,18 +222,23 @@ fn video_row(s: &State, c: &Capture, path: PathBuf, named: bool, p: Palette) -> 
     let found = s.annotations.videos.files.get(&path).copied();
     let ready = found == Some(VideoFile::Ready);
     let length = time(c.data.duration_ms as f64 / 1000.0);
+    let summary = match c.data.marks.len() {
+        0 => length,
+        1 => format!("{length} · 1 mark"),
+        n => format!("{length} · {n} marks"),
+    };
     let words = match found {
         Some(VideoFile::Missing) => MISSING_TEXT.to_owned(),
         Some(VideoFile::Refused) => REFUSED_TEXT.to_owned(),
-        Some(VideoFile::Ready) | None => format!("Screen recording · {length}"),
+        Some(VideoFile::Ready) | None => format!("Screen recording · {summary}"),
     };
     let title = named
         .then(|| bounded_text(c.title(), MAX_SOURCE_CHARS))
         .flatten()
         .map(|title| one_line(&title));
     let label = match &title {
-        Some(title) => format!("Open the screen recording of {title}, {length}"),
-        None => format!("Open the screen recording, {length}"),
+        Some(title) => format!("Open the screen recording of {title}, {summary}"),
+        None => format!("Open the screen recording, {summary}"),
     };
     let (ink, icon_ink) = if ready {
         (p.ink, p.soft)
@@ -501,6 +506,24 @@ mod tests {
         answer(&mut rt);
         assert_eq!(count(&rt, ROW_TEXT), 1);
         assert!(is_button(&rt, &row_key(&rt, 0)));
+    }
+
+    #[test]
+    fn video_row_shows_mark_count_when_marks_exist() {
+        use sidenote::core::annotations::Mark;
+        for (mark_count, expected) in [
+            (1, "Screen recording · 2:14 · 1 mark"),
+            (3, "Screen recording · 2:14 · 3 marks"),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let mut s = state(root.path(), &[Some(NAME)]);
+            s.annotations.captures[0].data.marks =
+                (0..mark_count).map(|_| Mark::default()).collect();
+            let mut rt = runtime(s, 1280.0);
+            answer(&mut rt);
+            assert_eq!(count(&rt, expected), 1);
+            assert!(is_button(&rt, &row_key(&rt, 0)));
+        }
     }
 
     #[test]
