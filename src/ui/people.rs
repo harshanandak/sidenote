@@ -1719,6 +1719,7 @@ mod tests {
             let mut data = crate::ui::refresh::Data::read(options);
             data.companies = companies;
             data.meetings = s.meetings.clone();
+            data.profile = None;
             s.apply_event(Event::Refreshed(crate::ui::refresh::Result {
                 generation: crate::ui::mutation_generation(),
                 options,
@@ -2182,7 +2183,6 @@ mod tests {
 
         std::fs::remove_file(&state_root).unwrap();
         std::fs::create_dir(&state_root).unwrap();
-        rt.state.people.prefs.save(&state_root).unwrap();
         tap(&mut rt, "company-read-retry");
         assert!(shows(&rt, "Reading companies..."));
         assert!(shows(&rt, "Could not read companies"));
