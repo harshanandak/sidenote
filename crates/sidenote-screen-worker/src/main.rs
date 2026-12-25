@@ -2,18 +2,32 @@
 //! over private pipes and always ends it. Started any other way, it exits.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+use sidenote_screen::windows::targets::{Catalog, DisplayInfo, WindowInfo};
 use sidenote_screen_worker::{
-    Bounds, Incoming, MAX_SOURCES, Outgoing, Reply, Request, Source, VERSION, refused,
+    Bounds, Incoming, LIST_FAILED, MAX_SOURCES, NO_CAPTURE, Outgoing, Reply, Request, SOURCE_GONE,
+    Source, VERSION, refused,
 };
 use std::io::{self, IsTerminal, Read, Write};
 use std::process::ExitCode;
 
-use sidenote_screen_worker::{LIST_FAILED, NO_CAPTURE};
 const _: () = assert!(sidenote_screen::MAX_TARGETS <= MAX_SOURCES);
 
-fn list(app: u32) -> Result<Vec<Source>, String> {
-    let targets = sidenote_screen::list(app)?;
-    Ok(targets
+fn snapshot() -> Result<(Vec<DisplayInfo>, Vec<WindowInfo>), String> {
+    #[cfg(windows)]
+    {
+        Ok((
+            sidenote_screen::windows::targets::enumerate_displays()?,
+            sidenote_screen::windows::targets::enumerate_windows()?,
+        ))
+    }
+    #[cfg(not(windows))]
+    {
+        Err(sidenote_screen::NOT_HERE.into())
+    }
+}
+
+fn to_sources(targets: Vec<sidenote_screen::Target>) -> Vec<Source> {
+    targets
         .into_iter()
         .map(|target| Source {
             id: target.id,
@@ -26,7 +40,7 @@ fn list(app: u32) -> Result<Vec<Source>, String> {
                 h: b.h,
             }),
         })
-        .collect())
+        .collect()
 }
 
 fn main() -> ExitCode {
@@ -34,18 +48,18 @@ fn main() -> ExitCode {
     if std::env::args_os().len() > 1 || input.is_terminal() || output.is_terminal() {
         return ExitCode::from(2);
     }
-    match serve(input.lock(), output.lock(), list) {
+    match serve(input.lock(), output.lock(), snapshot) {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::FAILURE,
     }
 }
 
 /// One session from Hello to the end. Any message out of place is an error, and so ends
-/// the process. `look` lists the sources, given the app's process id.
+/// the process. `look` captures the current displays and windows.
 fn serve(
     input: impl Read,
     output: impl Write,
-    look: impl Fn(u32) -> Result<Vec<Source>, String>,
+    mut look: impl FnMut() -> Result<(Vec<DisplayInfo>, Vec<WindowInfo>), String>,
 ) -> io::Result<()> {
     let mut input = Incoming::new(input, None);
     let app = match input.next_message()? {
@@ -60,21 +74,26 @@ fn serve(
         None => return Ok(()),
         _ => return Err(refused("expected List")),
     }
-    let sources = match look(app) {
-        Ok(sources) => sources,
+    let catalog = match look() {
+        Ok((displays, windows)) => Catalog::from_snapshots(displays, windows, app),
         Err(_) => return output.send(&Reply::Fault(LIST_FAILED.into())),
     };
-    let ids: Vec<u64> = sources.iter().map(|source| source.id).collect();
+    let sources = to_sources(catalog.targets());
     output.send(&Reply::Sources {
         sources,
         mic_block: None,
     })?;
-    match input.next_message()? {
-        Some(Request::Begin { source, .. }) if ids.contains(&source) => {}
+    let source = match input.next_message()? {
+        Some(Request::Begin { source, .. }) => source,
         None => return Ok(()),
         _ => return Err(refused("expected Begin")),
-    }
-    output.send(&Reply::Fault(NO_CAPTURE.into()))?;
+    };
+    let valid = catalog.identity(source).is_some()
+        && look()
+            .and_then(|(displays, windows)| catalog.validate(source, &displays, &windows))
+            .is_ok();
+    let diagnostic = if valid { NO_CAPTURE } else { SOURCE_GONE };
+    output.send(&Reply::Fault(diagnostic.into()))?;
     let mut released = false;
     loop {
         match input.next_message()? {
@@ -96,6 +115,7 @@ fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::VecDeque;
 
     const HELLO: Request = Request::Hello {
         version: VERSION,
@@ -106,7 +126,35 @@ mod tests {
         mic: false,
     };
 
-    fn sources() -> Vec<Source> {
+    type Snapshot = Result<(Vec<DisplayInfo>, Vec<WindowInfo>), String>;
+
+    fn display(handle: isize, device: &str, bounds: sidenote_screen::Bounds) -> DisplayInfo {
+        DisplayInfo {
+            handle,
+            device: device.into(),
+            bounds,
+            primary: true,
+        }
+    }
+
+    fn window(hwnd: isize, pid: u32, title: &str) -> WindowInfo {
+        WindowInfo {
+            hwnd,
+            pid,
+            title: title.into(),
+            visible: true,
+            cloaked: false,
+            tool_window: false,
+            app_window: false,
+            has_owner: false,
+        }
+    }
+
+    fn initial_windows() -> Vec<WindowInfo> {
+        vec![window(10, 42, "SideNote"), window(20, 300, "Editor")]
+    }
+
+    fn expected_sources() -> Vec<Source> {
         vec![Source {
             id: 1,
             window: true,
@@ -116,20 +164,32 @@ mod tests {
     }
 
     /// Whether the session ended without an error, and what was answered.
-    fn talk(requests: &[Request]) -> (bool, Vec<Reply>) {
+    fn talk_with(requests: &[Request], snapshots: Vec<Snapshot>) -> (bool, Vec<Reply>) {
+        let mut queue = VecDeque::from(snapshots);
         let (mut asked, mut answered) = (Vec::new(), Vec::new());
         let mut out = Outgoing::new(&mut asked, 7);
         for request in requests {
             out.send(request).unwrap();
         }
-        let clean = serve(asked.as_slice(), &mut answered, |app| {
-            assert_eq!(app, 42);
-            Ok(sources())
+        let clean = serve(asked.as_slice(), &mut answered, || {
+            queue
+                .pop_front()
+                .unwrap_or_else(|| Ok((Vec::new(), initial_windows())))
         })
         .is_ok();
         let mut input = Incoming::new(answered.as_slice(), Some(7));
         let replies = std::iter::from_fn(|| input.next_message().unwrap()).collect();
         (clean, replies)
+    }
+
+    fn talk(requests: &[Request]) -> (bool, Vec<Reply>) {
+        talk_with(
+            requests,
+            vec![
+                Ok((Vec::new(), initial_windows())),
+                Ok((Vec::new(), initial_windows())),
+            ],
+        )
     }
 
     #[test]
@@ -141,7 +201,7 @@ mod tests {
             [
                 Reply::Ready { version: VERSION },
                 Reply::Sources {
-                    sources: sources(),
+                    sources: expected_sources(),
                     mic_block: None,
                 },
                 Reply::Fault(NO_CAPTURE.into()),
@@ -163,6 +223,72 @@ mod tests {
     }
 
     #[test]
+    fn begin_rejects_vanished_unknown_reused_changed_and_failed_sources_safely() {
+        let unknown = Request::Begin {
+            source: 99,
+            mic: false,
+        };
+        let (clean, replies) = talk_with(
+            &[HELLO, Request::List, unknown, Request::Stop],
+            vec![Ok((Vec::new(), initial_windows()))],
+        );
+        assert!(clean);
+        assert_eq!(
+            replies[2..],
+            [Reply::Fault(SOURCE_GONE.into()), Reply::Closed]
+        );
+
+        let secret = "Private Secret Title";
+        let reused = window(20, 404, secret);
+        let changed_display = display(
+            1,
+            r"\\.\DISPLAY1",
+            sidenote_screen::Bounds {
+                x: 0,
+                y: 0,
+                w: 1920,
+                h: 1080,
+            },
+        );
+        let moved_display = display(
+            1,
+            r"\\.\DISPLAY1",
+            sidenote_screen::Bounds {
+                x: 100,
+                y: 0,
+                w: 2560,
+                h: 1440,
+            },
+        );
+        for (first, second) in [
+            (
+                Ok((Vec::new(), initial_windows())),
+                Ok((Vec::new(), Vec::new())),
+            ),
+            (
+                Ok((Vec::new(), initial_windows())),
+                Ok((Vec::new(), vec![reused])),
+            ),
+            (
+                Ok((vec![changed_display], Vec::new())),
+                Ok((vec![moved_display], Vec::new())),
+            ),
+            (Ok((Vec::new(), initial_windows())), Err(secret.into())),
+        ] {
+            let (clean, replies) = talk_with(
+                &[HELLO, Request::List, BEGIN, Request::Stop],
+                vec![first, second],
+            );
+            assert!(clean);
+            assert_eq!(
+                replies[2..],
+                [Reply::Fault(SOURCE_GONE.into()), Reply::Closed]
+            );
+            assert!(!format!("{:?}", replies[2]).contains(secret));
+        }
+    }
+
+    #[test]
     fn a_closed_pipe_ends_the_session_at_any_point() {
         let all = [HELLO, Request::List, BEGIN, Request::ReleaseMic];
         for count in 0..=all.len() {
@@ -176,10 +302,6 @@ mod tests {
             version: VERSION + 1,
             app: 42,
         };
-        let unknown = Request::Begin {
-            source: 2,
-            mic: false,
-        };
         let release = Request::ReleaseMic;
         for requests in [
             vec![Request::List],
@@ -188,7 +310,6 @@ mod tests {
             vec![HELLO, BEGIN],
             vec![HELLO, Request::List, Request::List],
             vec![HELLO, Request::List, Request::Stop],
-            vec![HELLO, Request::List, unknown],
             vec![HELLO, Request::List, BEGIN, BEGIN],
             vec![HELLO, Request::List, BEGIN, release.clone(), release],
         ] {
