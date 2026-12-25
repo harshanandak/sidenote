@@ -68,7 +68,9 @@ pub fn cache(
         let id = &meeting.id;
         let value = if let Some(name) = projects.meeting_projects.get(id) {
             MeetingProject {
-                name: (name != UNSORTED).then(|| projects.resolve(name)),
+                name: (name != UNSORTED)
+                    .then(|| projects.resolve(name))
+                    .filter(|resolved| !resolved.is_empty() && resolved != UNSORTED),
                 confirmed: true,
             }
         } else {
@@ -88,14 +90,13 @@ pub fn cache(
             let name = core::dominant_project(candidates.iter()).or_else(|| {
                 file.and_then(|f| f.meeting_project.as_deref())
                     .map(|n| projects.resolve(n))
-                    .filter(|n| !n.is_empty() && n != UNSORTED)
+                    .filter(|n| !n.is_empty() && !core::is_reserved_project_name(n))
             });
-            MeetingProject {
-                confirmed: name
-                    .as_ref()
-                    .is_some_and(|n| confirmed.get(n) == Some(&true)),
-                name,
-            }
+            let confirmed = name
+                .as_ref()
+                .is_some_and(|n| confirmed.get(n) == Some(&true));
+            let name = name.filter(|n| confirmed || !core::is_reserved_project_name(n));
+            MeetingProject { confirmed, name }
         };
         out.insert(id.clone(), value);
     }
@@ -111,7 +112,23 @@ impl State {
             .map(|t| &t.project)
             .or(file.meeting_project.as_ref())
             .map(|name| self.tasks.projects.resolve(name))
-            .filter(|name| !name.is_empty() && name != UNSORTED)
+            .filter(|name| !name.is_empty() && !core::is_reserved_project_name(name))
+    }
+
+    fn accept_suggested_project(&mut self, id: &str, name: &str, new_project: bool) {
+        self.project_menu = None;
+        clear_matching_notice(&mut self.notice, &mut self.suggestion_notice);
+        let prior = self.tasks.notice.take();
+        if new_project {
+            self.create_meeting_project(id, name);
+        } else {
+            self.set_meeting_project(id, name);
+        }
+        let failed = std::mem::replace(&mut self.tasks.notice, prior);
+        if failed.is_some() {
+            self.suggestion_notice.clone_from(&failed);
+            self.notice = failed;
+        }
     }
 
     /// The dominant suggestion or user choice. A text-bound override wins over the model.
@@ -367,13 +384,7 @@ fn chip_with(
         if quiet && let Some(name) = mp.name.as_ref().filter(|_| !mp.confirmed) {
             let (id, name) = (id.to_string(), name.clone());
             menu = menu.item(MenuItem::new("Use suggested project").on_select(
-                move |s: &mut State| {
-                    if new_project {
-                        s.create_meeting_project(&id, &name);
-                    } else {
-                        s.set_meeting_project(&id, &name);
-                    }
-                },
+                move |s: &mut State| s.accept_suggested_project(&id, &name, new_project),
             ));
         }
         for n in &s.tasks.names {
@@ -446,13 +457,7 @@ fn chip_with(
         .px(8.0)
         .radius(999.0)
         .hover(p.chip)
-        .on_press(move |s: &mut State| {
-            if new_project {
-                s.create_meeting_project(&id, &name);
-            } else {
-                s.set_meeting_project(&id, &name);
-            }
-        });
+        .on_press(move |s: &mut State| s.accept_suggested_project(&id, &name, new_project));
         let dismiss = pressable(roles::meta("Dismiss", p))
             .key(format!("project-dismiss-{dismiss_id}"))
             .label("Dismiss this project suggestion")
@@ -967,6 +972,192 @@ pub(super) mod tests {
             let entry = entries.iter().find(|e| e.name == saved_name).unwrap();
             assert_eq!(entry.meetings, 0);
             assert_eq!(entry.open_tasks, 0);
+        }
+    }
+
+    #[test]
+    fn suggested_reserved_unsorted_counts_as_no_suggestion() {
+        let _scoped = crate::test_paths::scoped();
+        let meetings = vec![meeting_with_todos(
+            MEETING,
+            "Harbor review",
+            &["Draft spec"],
+        )];
+        let overrides = core::Overrides::default();
+        let projects = core::Projects::default();
+
+        for candidate in [
+            "unsorted",
+            "Unsorted",
+            "UNSORTED",
+            "Unsorted!",
+            "  unsorted  ",
+            "Unsorteds",
+        ] {
+            let mut pipeline = core::Pipeline::default();
+            pipeline.insert(
+                MEETING.into(),
+                core::TasksFile {
+                    meeting_project: Some(candidate.into()),
+                    tasks: Vec::new(),
+                },
+            );
+            let tasks = core::build_tasks(
+                &meetings,
+                &pipeline,
+                &projects,
+                &overrides,
+                &Default::default(),
+            );
+            let cached = cache(&projects, &pipeline, &overrides, &tasks, &meetings);
+            let mp = cached.get(MEETING).expect("meeting entry");
+            assert_eq!(mp.name, None, "reserved suggestion {candidate} should drop");
+            assert!(!mp.confirmed);
+        }
+
+        let legacy_projects = core::Projects {
+            projects: vec!["unsorted".into()],
+            ..Default::default()
+        };
+        let mut legacy_pipeline = core::Pipeline::default();
+        legacy_pipeline.insert(
+            MEETING.into(),
+            core::TasksFile {
+                meeting_project: Some("unsorted".into()),
+                tasks: vec![core::TaskTag {
+                    i: 0,
+                    project: "unsorted".into(),
+                    new: false,
+                    mine: None,
+                }],
+            },
+        );
+        let legacy_tasks = core::build_tasks(
+            &meetings,
+            &legacy_pipeline,
+            &legacy_projects,
+            &overrides,
+            &Default::default(),
+        );
+        let legacy_cached = cache(
+            &legacy_projects,
+            &legacy_pipeline,
+            &overrides,
+            &legacy_tasks,
+            &meetings,
+        );
+        assert_eq!(legacy_cached[MEETING].name, None);
+        assert!(!legacy_cached[MEETING].confirmed);
+
+        let mut control_pipeline = core::Pipeline::default();
+        control_pipeline.insert(
+            MEETING.into(),
+            core::TasksFile {
+                meeting_project: Some("Zephyr".into()),
+                tasks: Vec::new(),
+            },
+        );
+        let control_cached = cache(&projects, &control_pipeline, &overrides, &[], &meetings);
+        assert_eq!(control_cached[MEETING].name.as_deref(), Some("Zephyr"));
+        assert!(!control_cached[MEETING].confirmed);
+    }
+
+    #[test]
+    fn failed_suggestion_accept_closes_menu_and_shows_reason_on_meeting_page() {
+        let _scoped = crate::test_paths::scoped();
+        for (suggested, expected, block_store) in [
+            ("Operations", AREA_NAME_REFUSED, false),
+            ("Zephyr", CREATE_FAILED, true),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let device = serde_json::json!({"id": "4".repeat(32), "name": "dev-4"});
+            std::fs::write(root.path().join("device.json"), device.to_string()).unwrap();
+            let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+            let mut s = State::new_in(
+                Some(core::StateStore::new(root.path().to_path_buf())),
+                false,
+            );
+            crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
+            crate::ui::area_scene::wait(&mut s);
+            s.hex_open = false;
+            s.config.features.projects = true;
+            s.meeting_ui.tabs = false;
+            s.tasks.notice = None;
+            s.meetings = vec![meeting_with_todos(
+                MEETING,
+                "Harbor review",
+                &["Draft spec"],
+            )];
+            s.tasks.pipeline.insert(
+                MEETING.into(),
+                core::TasksFile {
+                    meeting_project: Some(suggested.into()),
+                    tasks: Vec::new(),
+                },
+            );
+            s.rebuild_tasks();
+            crate::ui::area_scene::wait(&mut s);
+            let lock = block_store.then(|| block_projects(root.path()));
+            if lock.is_none() {
+                reserve_for_area(&s, suggested);
+            }
+
+            let mut rt =
+                rune::Runtime::new(s, crate::ui::view, (1320.0, 900.0), rune::Env::default());
+            rt.update(|s, tx| s.select(MEETING, tx));
+            rt.settle_all();
+            rt.frame(0.0);
+
+            let (x, y) = rt
+                .find(&format!("meeting-project-{MEETING}"))
+                .expect("meeting project chip");
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.settle_all();
+            rt.frame(0.0);
+
+            let rect = rt
+                .elements()
+                .into_iter()
+                .find(|e| {
+                    !e.exiting
+                        && (e.label.as_deref() == Some("Use suggested project")
+                            || e.text.as_deref() == Some("Use suggested project"))
+                })
+                .expect("Use suggested project menu item")
+                .rect;
+            let (mx, my) = (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+            rt.pointer_move(mx, my);
+            rt.pointer_down(mx, my);
+            rt.pointer_up(mx, my);
+            rt.settle_all();
+            rt.frame(0.0);
+
+            assert_eq!(rt.state.project_menu, None);
+            assert_eq!(rt.state.notice.as_deref(), Some(expected));
+            assert_eq!(rt.state.tasks.notice, None);
+            assert!(rt.find("meeting-reading-notice").is_some());
+            assert!(
+                rt.elements()
+                    .into_iter()
+                    .any(|e| !e.exiting && e.text.as_deref() == Some(expected))
+            );
+
+            if let Some(lock) = lock {
+                std::fs::remove_dir(lock).unwrap();
+                rt.update(|s, _| s.accept_suggested_project(MEETING, suggested, true));
+                assert_eq!(rt.state.notice, None);
+                assert_eq!(rt.state.tasks.notice, None);
+                assert!(rt.state.tasks.names.iter().any(|name| name == suggested));
+
+                let unrelated = "Summary is already running.";
+                rt.update(|s, _| {
+                    s.notice = Some(unrelated.into());
+                    s.accept_suggested_project(MEETING, suggested, false);
+                });
+                assert_eq!(rt.state.notice.as_deref(), Some(unrelated));
+            }
         }
     }
 

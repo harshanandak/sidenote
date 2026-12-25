@@ -739,6 +739,7 @@ impl TaskStore {
                 &self.root,
                 "projects.json",
                 |p: &mut Projects| {
+                    p.repair_unsorted_project();
                     if serde_json::to_value(&*p)? != serde_json::to_value(&original)? {
                         return Err(invalid("Items changed. Review a fresh preview."));
                     }
@@ -898,6 +899,7 @@ impl TaskStore {
             &self.root,
             "projects.json",
             |p: &mut Projects| {
+                p.repair_unsorted_project();
                 if serde_json::to_value(&*p)? != serde_json::to_value(&original)? {
                     return Err(invalid("Items changed before Undo. Reload and try again."));
                 }
