@@ -81,17 +81,12 @@ fn check_note(state_root: &Path, undo_ids: &BTreeSet<String>, id: &str) -> Avail
         return Availability::Unknown;
     }
     let local = state_root.join("local");
-    let local_exists = match check_optional_dir(&local) {
-        Ok(exists) => exists,
-        Err(_) => return Availability::Unknown,
-    };
-    let _lock = if local_exists {
-        let Ok(guard) = store_io::try_lock(&local.join("personal-notes.lock")) else {
-            return Availability::Unknown;
-        };
-        Some(guard)
-    } else {
-        None
+    match check_optional_dir(&local) {
+        Ok(true) => {}
+        Ok(false) | Err(_) => return Availability::Unknown,
+    }
+    let Ok(_lock) = store_io::try_lock(&local.join("personal-notes.lock")) else {
+        return Availability::Unknown;
     };
     let Ok(listing) = PersonalNotesStore::new(state_root).list() else {
         return Availability::Unknown;
@@ -100,12 +95,8 @@ fn check_note(state_root: &Path, undo_ids: &BTreeSet<String>, id: &str) -> Avail
         Availability::Live
     } else if listing.deleted.iter().any(|note| note.id == note_id) {
         Availability::Restorable
-    } else if !listing.problems.is_empty()
-        || (!local_exists && check_optional_dir(&local).ok() != Some(false))
-    {
-        Availability::Unknown
     } else {
-        Availability::Gone
+        Availability::Unknown
     }
 }
 
@@ -190,8 +181,32 @@ fn check_meeting(state_root: &Path, ctx: &SweepContext, id: &str) -> Availabilit
     if in_trash {
         return Availability::Restorable;
     }
+    if fs::read_dir(&ctx.meetings_root).is_err() {
+        return Availability::Unknown;
+    }
+    let mut source_folder_present = false;
+    match fs::symlink_metadata(ctx.meetings_root.join(id)) {
+        Ok(m) if m.is_dir() && !crate::platform::linked(&m) => source_folder_present = true,
+        Ok(_) => return Availability::Unknown,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => return Availability::Unknown,
+    }
+    let mut parts_present = false;
+    if local_exists {
+        let parts_dir = local.join("meeting-parts");
+        match check_optional_dir(&parts_dir) {
+            Ok(true) => match fs::symlink_metadata(parts_dir.join(format!("{id}.json"))) {
+                Ok(m) if file_reads::regular(&m) => parts_present = true,
+                Ok(_) => return Availability::Unknown,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => return Availability::Unknown,
+            },
+            Ok(false) => {}
+            Err(_) => return Availability::Unknown,
+        }
+    }
     if suppressed_tx.is_some() {
-        return if suppressed_purged {
+        return if suppressed_purged && !parts_present {
             Availability::Gone
         } else {
             Availability::Unknown
@@ -200,36 +215,17 @@ fn check_meeting(state_root: &Path, ctx: &SweepContext, id: &str) -> Availabilit
     if any_purged {
         return Availability::Unknown;
     }
-    if fs::read_dir(&ctx.meetings_root).is_err() {
-        return Availability::Unknown;
+    if source_folder_present || parts_present {
+        Availability::Live
+    } else {
+        Availability::Unknown
     }
-    match fs::symlink_metadata(ctx.meetings_root.join(id)) {
-        Ok(m) if m.is_dir() && !crate::platform::linked(&m) => return Availability::Live,
-        Ok(_) => return Availability::Unknown,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(_) => return Availability::Unknown,
-    }
-    if local_exists {
-        let parts_dir = local.join("meeting-parts");
-        match check_optional_dir(&parts_dir) {
-            Ok(true) => match fs::symlink_metadata(parts_dir.join(format!("{id}.json"))) {
-                Ok(m) if file_reads::regular(&m) => return Availability::Live,
-                Ok(_) => return Availability::Unknown,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(_) => return Availability::Unknown,
-            },
-            Ok(false) => {}
-            Err(_) => return Availability::Unknown,
-        }
-    } else if check_optional_dir(&local).ok() != Some(false) {
-        return Availability::Unknown;
-    }
-    Availability::Gone
 }
 
 /// Checks whether a recording destination still exists, can be restored, is permanently gone,
-/// or cannot be safely determined. Fails closed with `Availability::Unknown` whenever metadata
-/// is missing, invalid, inconsistent, or unreadable.
+/// or cannot be safely determined. Returns `Availability::Gone` only with verified proof of a
+/// permanent delete; missing destinations, unattached `NewNote` captures, and unreadable or
+/// inconsistent metadata all fail closed with `Availability::Unknown`.
 pub fn check_availability(
     state_root: &Path,
     ctx: &SweepContext,
@@ -242,7 +238,7 @@ pub fn check_availability(
             if ctx.recording_active {
                 Availability::Live
             } else {
-                Availability::Gone
+                Availability::Unknown
             }
         }
     };
@@ -355,6 +351,22 @@ mod tests {
             fs::write(dir.join("manifest.json"), b"{}").unwrap();
         }
 
+        fn purge_meeting(&self, id: &str) -> String {
+            self.create_meeting(id);
+            let storage = meeting_delete::Storage::new(&self.meetings, &self.store.state).unwrap();
+            let tx = storage
+                .delete(
+                    id,
+                    format!("purged-{id}"),
+                    0,
+                    |_| Ok(Eligibility::Ready),
+                    |_| Ok(()),
+                )
+                .unwrap();
+            assert!(storage.purge(&tx, RETENTION_MS).unwrap());
+            tx
+        }
+
         fn stage_capture(&self, id: &str, dest: Destination, attached: bool) {
             let video = self.store.stage(id).unwrap();
             let mut clip = bundle::fixture(video.parent().unwrap());
@@ -376,8 +388,18 @@ mod tests {
     }
 
     #[test]
-    fn note_availability_covers_live_trash_undo_corrupt_invalid_and_gone() {
+    fn note_availability_covers_live_trash_undo_corrupt_invalid_and_missing_unknown() {
         let env = Env::new();
+        assert_eq!(
+            check_availability(
+                &env.store.state,
+                &env.ctx(),
+                &Destination::Note(GONE_NOTE_ID.into())
+            )
+            .unwrap(),
+            Availability::Unknown
+        );
+
         let notes = PersonalNotesStore::new(&env.store.state);
         let live = notes.create("live", &[]).unwrap();
         let trashed = notes.create("trashed", &[]).unwrap();
@@ -421,7 +443,7 @@ mod tests {
                 &Destination::Note(GONE_NOTE_ID.into())
             )
             .unwrap(),
-            Availability::Gone
+            Availability::Unknown
         );
         assert_eq!(
             check_availability(
@@ -487,11 +509,10 @@ mod tests {
     }
 
     #[test]
-    fn meeting_availability_covers_live_recycled_restored_purged_undo_and_gone() {
+    fn meeting_availability_covers_live_recycled_restored_purged_undo_and_missing_unknown() {
         let env = Env::new();
         env.create_meeting("100-1");
         env.create_meeting("100-2");
-        env.create_meeting("100-3");
         let storage = meeting_delete::Storage::new(&env.meetings, &env.store.state).unwrap();
 
         let tx_recycled = storage
@@ -503,16 +524,7 @@ mod tests {
                 |_| Ok(()),
             )
             .unwrap();
-        let tx_purged = storage
-            .delete(
-                "100-3",
-                "purged".into(),
-                0,
-                |_| Ok(Eligibility::Ready),
-                |_| Ok(()),
-            )
-            .unwrap();
-        assert!(storage.purge(&tx_purged, RETENTION_MS).unwrap());
+        env.purge_meeting("100-3");
 
         let parts_dir = env.store.state.join("local/meeting-parts");
         fs::create_dir_all(&parts_dir).unwrap();
@@ -574,13 +586,27 @@ mod tests {
                 &Destination::Meeting("999-1".into())
             )
             .unwrap(),
-            Availability::Gone
+            Availability::Unknown
         );
         assert_eq!(
             check_availability(
                 &env.store.state,
                 &ctx,
                 &Destination::Meeting("../escape".into())
+            )
+            .unwrap(),
+            Availability::Unknown
+        );
+
+        let empty_meetings = env._tmp.path().join("other-empty-meetings");
+        fs::create_dir_all(&empty_meetings).unwrap();
+        let mut relocated = env.ctx();
+        relocated.meetings_root = empty_meetings;
+        assert_eq!(
+            check_availability(
+                &env.store.state,
+                &relocated,
+                &Destination::Meeting("100-1".into())
             )
             .unwrap(),
             Availability::Unknown
@@ -601,18 +627,17 @@ mod tests {
     #[test]
     fn meeting_availability_fails_closed_on_malformed_delete_metadata() {
         let env = Env::new();
-        env.create_meeting("100-1");
-        let storage = meeting_delete::Storage::new(&env.meetings, &env.store.state).unwrap();
-        let tx = storage
-            .delete(
-                "100-1",
-                "broken".into(),
-                0,
-                |_| Ok(Eligibility::Ready),
-                |_| Ok(()),
-            )
-            .unwrap();
+        let tx = env.purge_meeting("100-1");
         let ctx = env.ctx();
+        assert_eq!(
+            check_availability(
+                &env.store.state,
+                &ctx,
+                &Destination::Meeting("100-1".into())
+            )
+            .unwrap(),
+            Availability::Gone
+        );
 
         let receipt = env
             .store
@@ -626,7 +651,7 @@ mod tests {
             check_availability(
                 &env.store.state,
                 &ctx,
-                &Destination::Meeting("999-1".into())
+                &Destination::Meeting("100-1".into())
             )
             .unwrap(),
             Availability::Unknown
@@ -639,7 +664,7 @@ mod tests {
             check_availability(
                 &env.store.state,
                 &ctx,
-                &Destination::Meeting("999-1".into())
+                &Destination::Meeting("100-1".into())
             )
             .unwrap(),
             Availability::Unknown
@@ -653,17 +678,17 @@ mod tests {
             check_availability(
                 &env.store.state,
                 &ctx,
-                &Destination::Meeting("999-1".into())
+                &Destination::Meeting("100-1".into())
             )
             .unwrap(),
             Availability::Unknown
         );
-        fs::write(&suppression, br#"{"999-1":"missing-tx"}"#).unwrap();
+        fs::write(&suppression, br#"{"100-1":"missing-tx"}"#).unwrap();
         assert_eq!(
             check_availability(
                 &env.store.state,
                 &ctx,
-                &Destination::Meeting("999-1".into())
+                &Destination::Meeting("100-1".into())
             )
             .unwrap(),
             Availability::Unknown
@@ -674,7 +699,7 @@ mod tests {
             check_availability(
                 &env.store.state,
                 &ctx,
-                &Destination::Meeting("999-1".into())
+                &Destination::Meeting("100-1".into())
             )
             .unwrap(),
             Availability::Gone
@@ -682,13 +707,18 @@ mod tests {
     }
 
     #[test]
-    fn new_note_availability_respects_active_recording() {
+    fn new_note_availability_never_reports_gone_even_when_idle() {
         let env = Env::new();
+        env.stage_unreserved_new_note("sn-crash-new-note");
         let mut ctx = env.ctx();
         assert_eq!(
             check_availability(&env.store.state, &ctx, &Destination::NewNote).unwrap(),
-            Availability::Gone
+            Availability::Unknown
         );
+        let report = env.store.sweep_orphans(&ctx).unwrap();
+        assert!(report.deleted.is_empty());
+        assert!(env.store.published("sn-crash-new-note").is_ok());
+
         ctx.recording_active = true;
         assert_eq!(
             check_availability(&env.store.state, &ctx, &Destination::NewNote).unwrap(),
@@ -697,7 +727,7 @@ mod tests {
     }
 
     #[test]
-    fn sweep_orphans_deletes_only_gone_captures_and_recovers_interrupted_deletes() {
+    fn sweep_orphans_deletes_only_permanently_purged_captures_and_recovers_interrupted_deletes() {
         let env = Env::new();
         let notes = PersonalNotesStore::new(&env.store.state);
         let live_note = notes.create("live", &[]).unwrap();
@@ -715,6 +745,9 @@ mod tests {
                 |_| Ok(()),
             )
             .unwrap();
+        env.purge_meeting("100-3");
+        env.purge_meeting("100-4");
+        env.purge_meeting("100-5");
 
         let undo_id = "personal:22222222-2222-4222-8222-222222222222".to_owned();
         env.stage_capture(
@@ -729,6 +762,11 @@ mod tests {
         );
         env.stage_capture("sn-undo-note", Destination::Note(undo_id.clone()), true);
         env.stage_capture(
+            "sn-missing-note",
+            Destination::Note(GONE_NOTE_ID.into()),
+            false,
+        );
+        env.stage_capture(
             "sn-live-meeting",
             Destination::Meeting("100-1".into()),
             true,
@@ -739,26 +777,30 @@ mod tests {
             true,
         );
         env.stage_capture(
-            "sn-gone-note",
-            Destination::Note(GONE_NOTE_ID.into()),
-            false,
-        );
-        env.stage_capture(
-            "sn-gone-meeting",
+            "sn-missing-meeting",
             Destination::Meeting("999-1".into()),
             true,
         );
-        env.stage_unreserved_new_note("sn-new-note");
-        env.stage_capture("sn-locked-gone", Destination::Meeting("999-2".into()), true);
-        let held =
-            store_io::lock(&env.store.root.join("sn-locked-gone").join(ATTACH_LOCK)).unwrap();
-
         env.stage_capture(
-            "sn-interrupted-gone",
-            Destination::Meeting("999-3".into()),
+            "sn-purged-meeting",
+            Destination::Meeting("100-3".into()),
             true,
         );
-        let gone_slot = env.store.root.join("sn-interrupted-gone");
+        env.stage_unreserved_new_note("sn-new-note");
+        env.stage_capture(
+            "sn-locked-purged",
+            Destination::Meeting("100-4".into()),
+            true,
+        );
+        let held =
+            store_io::lock(&env.store.root.join("sn-locked-purged").join(ATTACH_LOCK)).unwrap();
+
+        env.stage_capture(
+            "sn-interrupted-purged",
+            Destination::Meeting("100-5".into()),
+            true,
+        );
+        let gone_slot = env.store.root.join("sn-interrupted-purged");
         fs::rename(gone_slot.join("saved"), gone_slot.join("deleting")).unwrap();
         let interrupted_bytes = deleting_bytes(&gone_slot);
         assert!(interrupted_bytes > 0);
@@ -784,9 +826,8 @@ mod tests {
         let report = env.store.sweep_orphans(&ctx).unwrap();
 
         for id in [
-            "sn-gone-note",
-            "sn-gone-meeting",
-            "sn-interrupted-gone",
+            "sn-purged-meeting",
+            "sn-interrupted-purged",
             "sn-leftover-lock",
         ] {
             assert!(report.deleted.iter().any(|d| d == id), "missing {id}");
@@ -799,8 +840,10 @@ mod tests {
             "sn-live-note",
             "sn-trashed-note",
             "sn-undo-note",
+            "sn-missing-note",
             "sn-live-meeting",
             "sn-recycled-meeting",
+            "sn-missing-meeting",
             "sn-new-note",
         ] {
             assert!(env.store.published(kept).is_ok(), "{kept} should remain");
@@ -817,11 +860,16 @@ mod tests {
 
         drop(held);
         ctx.recording_active = false;
+        let empty_meetings = env._tmp.path().join("empty-meetings");
+        fs::create_dir_all(&empty_meetings).unwrap();
+        ctx.meetings_root = empty_meetings;
         let second = env.store.sweep_orphans(&ctx).unwrap();
-        for id in ["sn-new-note", "sn-locked-gone"] {
-            assert!(second.deleted.iter().any(|d| d == id), "missing {id}");
-            assert!(!env.store.root.join(id).exists(), "{id} should be removed");
-        }
+        assert_eq!(second.deleted, vec!["sn-locked-purged"]);
+        assert!(!env.store.root.join("sn-locked-purged").exists());
+        assert!(env.store.published("sn-live-meeting").is_ok());
+        assert!(env.store.published("sn-missing-meeting").is_ok());
+        assert!(env.store.published("sn-missing-note").is_ok());
+        assert!(env.store.published("sn-new-note").is_ok());
         assert_eq!(second.skipped, 1);
     }
 
@@ -847,26 +895,23 @@ mod tests {
     #[test]
     fn availability_and_sweep_fail_closed_when_mutation_locks_are_held() {
         let env = Env::new();
-        let local = env.store.state.join("local");
-        fs::create_dir_all(&local).unwrap();
+        let notes = PersonalNotesStore::new(&env.store.state);
+        let live_note = notes.create("live", &[]).unwrap();
+        env.purge_meeting("100-6");
         env.stage_capture(
-            "sn-gone-note",
-            Destination::Note(GONE_NOTE_ID.into()),
-            false,
-        );
-        env.stage_capture(
-            "sn-gone-meeting",
-            Destination::Meeting("999-1".into()),
+            "sn-purged-meeting",
+            Destination::Meeting("100-6".into()),
             true,
         );
 
+        let local = env.store.state.join("local");
         let note_lock = store_io::lock(&local.join("personal-notes.lock")).unwrap();
         let meeting_lock = store_io::lock(&local.join("deleted-meetings.lock")).unwrap();
         assert_eq!(
             check_availability(
                 &env.store.state,
                 &env.ctx(),
-                &Destination::Note(GONE_NOTE_ID.into())
+                &Destination::Note(live_note.note.id.to_string())
             )
             .unwrap(),
             Availability::Unknown
@@ -875,22 +920,29 @@ mod tests {
             check_availability(
                 &env.store.state,
                 &env.ctx(),
-                &Destination::Meeting("999-1".into())
+                &Destination::Meeting("100-6".into())
             )
             .unwrap(),
             Availability::Unknown
         );
         let held_report = env.store.sweep_orphans(&env.ctx()).unwrap();
         assert!(held_report.deleted.is_empty());
-        assert!(env.store.published("sn-gone-note").is_ok());
-        assert!(env.store.published("sn-gone-meeting").is_ok());
+        assert!(env.store.published("sn-purged-meeting").is_ok());
 
         drop(note_lock);
         drop(meeting_lock);
+        assert_eq!(
+            check_availability(
+                &env.store.state,
+                &env.ctx(),
+                &Destination::Note(live_note.note.id.to_string())
+            )
+            .unwrap(),
+            Availability::Live
+        );
         let cleared = env.store.sweep_orphans(&env.ctx()).unwrap();
-        assert_eq!(cleared.deleted.len(), 2);
-        assert!(!env.store.root.join("sn-gone-note").exists());
-        assert!(!env.store.root.join("sn-gone-meeting").exists());
+        assert_eq!(cleared.deleted, vec!["sn-purged-meeting"]);
+        assert!(!env.store.root.join("sn-purged-meeting").exists());
     }
 
     #[test]
@@ -965,5 +1017,58 @@ mod tests {
         let report = env.store.sweep_orphans(&env.ctx()).unwrap();
         assert_eq!(report.deleted, vec!["sn-restored-then-purged"]);
         assert!(!env.store.root.join("sn-restored-then-purged").exists());
+    }
+
+    #[test]
+    fn purged_meeting_ignores_source_folder_but_fails_closed_on_leftover_parts() {
+        let env = Env::new();
+        env.purge_meeting("100-7");
+        let source_dir = env.meetings.join("100-7");
+        assert!(source_dir.is_dir());
+        assert_eq!(
+            check_availability(
+                &env.store.state,
+                &env.ctx(),
+                &Destination::Meeting("100-7".into())
+            )
+            .unwrap(),
+            Availability::Gone
+        );
+
+        fs::remove_dir_all(&source_dir).unwrap();
+        assert!(!source_dir.exists());
+        assert_eq!(
+            check_availability(
+                &env.store.state,
+                &env.ctx(),
+                &Destination::Meeting("100-7".into())
+            )
+            .unwrap(),
+            Availability::Gone
+        );
+
+        let parts_dir = env.store.state.join("local/meeting-parts");
+        fs::create_dir_all(&parts_dir).unwrap();
+        let leftover = parts_dir.join("100-7.json");
+        fs::write(&leftover, b"{}").unwrap();
+        assert_eq!(
+            check_availability(
+                &env.store.state,
+                &env.ctx(),
+                &Destination::Meeting("100-7".into())
+            )
+            .unwrap(),
+            Availability::Unknown
+        );
+        fs::remove_file(&leftover).unwrap();
+        assert_eq!(
+            check_availability(
+                &env.store.state,
+                &env.ctx(),
+                &Destination::Meeting("100-7".into())
+            )
+            .unwrap(),
+            Availability::Gone
+        );
     }
 }
