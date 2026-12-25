@@ -35,6 +35,15 @@ pub(super) fn save_notice_for(context: &str, error: &std::io::Error, plain: &str
     plain.into()
 }
 
+/// Clears `slot` only when it still holds the message `owned` recorded.
+pub(super) fn clear_matching_notice(slot: &mut Option<String>, owned: &mut Option<String>) {
+    if let Some(message) = owned.take()
+        && slot.as_deref() == Some(message.as_str())
+    {
+        *slot = None;
+    }
+}
+
 /// What the chip shows.
 #[derive(Clone)]
 pub struct MeetingProject {
@@ -201,10 +210,14 @@ impl State {
             Ok(p) => {
                 self.tasks.names = core::project_names(&p, &self.tasks.all);
                 self.tasks.projects = p;
-                self.project_form = None;
+                self.close_project_form();
                 self.set_meeting_project(id, name);
             }
-            Err(e) => self.tasks.notice = Some(save_notice(&e, CREATE_FAILED)),
+            Err(e) => {
+                let message = save_notice(&e, CREATE_FAILED);
+                self.project_form_notice = Some(message.clone());
+                self.tasks.notice = Some(message);
+            }
         }
     }
 
@@ -213,6 +226,7 @@ impl State {
             return;
         }
         self.project_menu = None;
+        self.project_form_notice = None;
         self.tasks.notice = None;
         let mut e = TextEdit::new("");
         e.focused = true;
@@ -223,7 +237,7 @@ impl State {
     /// Closes the form and drops the message it showed, so it can't turn up on another page.
     pub(super) fn close_project_form(&mut self) {
         if self.project_form.take().is_some() {
-            self.tasks.notice = None;
+            clear_matching_notice(&mut self.tasks.notice, &mut self.project_form_notice);
         }
     }
 
@@ -236,7 +250,7 @@ impl State {
             self.create_meeting_project(&id, &name);
             return;
         }
-        self.project_form = None;
+        self.close_project_form();
         self.set_meeting_project(&id, &name);
     }
 }
@@ -505,7 +519,7 @@ pub fn form(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
         let (id, name) = (id.to_string(), name.clone());
         choices = choices.child(super::widgets::action(name.clone(), p).on_press(
             move |s: &mut State| {
-                s.project_form = None;
+                s.close_project_form();
                 s.set_meeting_project(&id, &name);
             },
         ));
@@ -989,5 +1003,117 @@ pub(super) mod tests {
             rt.update(|s, _| s.project_input.undo());
             assert_eq!(rt.state.project_input.text, "Old name");
         }
+    }
+
+    #[test]
+    fn opening_tasks_from_meeting_page_closes_project_form_and_drops_only_its_own_refusal() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let device = serde_json::json!({"id": "4".repeat(32), "name": "dev-4"});
+        std::fs::write(root.path().join("device.json"), device.to_string()).unwrap();
+        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut s = State::new_in(
+            Some(core::StateStore::new(root.path().to_path_buf())),
+            false,
+        );
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
+        crate::ui::area_scene::wait(&mut s);
+        s.hex_open = false;
+        s.config.features.projects = true;
+        s.config.features.tasks = true;
+        s.meeting_ui.tabs = false;
+        s.sidebar_sized.set(true);
+        s.sidebar_open.set(true);
+        s.meetings = vec![meeting_with_todos(
+            MEETING,
+            "Harbor review",
+            &["Draft spec"],
+        )];
+        s.rebuild_tasks();
+        crate::ui::area_scene::wait(&mut s);
+
+        let mut rt = rune::Runtime::new(s, crate::ui::view, (1320.0, 900.0), rune::Env::default());
+        rt.update(|s, tx| s.select(MEETING, tx));
+        rt.settle_all();
+        rt.frame(0.0);
+
+        let tap = |rt: &mut rune::Runtime<State>, key: &str| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("Missing {key}"));
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+        let tap_new_project = |rt: &mut rune::Runtime<State>| {
+            tap(rt, &format!("meeting-project-{MEETING}"));
+            let rect = rt
+                .elements()
+                .into_iter()
+                .find(|e| {
+                    !e.exiting
+                        && (e.label.as_deref() == Some("New project...")
+                            || e.text.as_deref() == Some("New project..."))
+                })
+                .expect("Missing New project... menu item")
+                .rect;
+            let (x, y) = (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+        let shows = |rt: &rune::Runtime<State>, text: &str| {
+            rt.elements()
+                .into_iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some(text))
+        };
+        let expected = "Unsorted is used for work without a project. Choose another name.";
+
+        tap_new_project(&mut rt);
+        assert_eq!(rt.state.project_form.as_deref(), Some(MEETING));
+        tap(&mut rt, "project-input");
+        rt.paste("Unsorted");
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(rt.state.project_input.text, "Unsorted");
+        tap(&mut rt, "project-create");
+        assert_eq!(rt.state.tasks.notice.as_deref(), Some(expected));
+        assert!(shows(&rt, expected));
+
+        tap(&mut rt, "view-tasks");
+        rt.update(|s, _| crate::ui::area_scene::wait(s));
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(rt.state.view, crate::ui::tasks::View::Tasks);
+        assert_eq!(rt.state.project_form, None);
+        assert_eq!(rt.state.tasks.notice, None);
+        assert!(!shows(&rt, expected));
+        assert!(rt.find("tasks-notice-dismiss").is_none());
+
+        rt.update(|s, tx| s.select(MEETING, tx));
+        rt.settle_all();
+        rt.frame(0.0);
+        tap_new_project(&mut rt);
+        tap(&mut rt, "project-input");
+        rt.paste("Unsorted");
+        rt.settle_all();
+        rt.frame(0.0);
+        tap(&mut rt, "project-create");
+        assert_eq!(rt.state.tasks.notice.as_deref(), Some(expected));
+        let other = "Task already exists. Opening it.";
+        rt.update(|s, _| s.tasks.notice = Some(other.into()));
+        rt.settle_all();
+        rt.frame(0.0);
+
+        tap(&mut rt, "view-tasks");
+        rt.update(|s, _| crate::ui::area_scene::wait(s));
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(rt.state.view, crate::ui::tasks::View::Tasks);
+        assert_eq!(rt.state.project_form, None);
+        assert_eq!(rt.state.tasks.notice.as_deref(), Some(other));
+        assert!(shows(&rt, other));
     }
 }
