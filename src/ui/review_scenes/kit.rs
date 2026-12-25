@@ -18,6 +18,8 @@ use crate::ui::kit::switch::switch;
 use crate::ui::kit::tabs::{tab, tabs_row};
 use crate::ui::kit::toast::toast;
 use crate::ui::kit::tokens::Space;
+#[cfg(windows)]
+use crate::ui::live;
 use crate::ui::{State, cards, hex, icons, nav, roles, theme, theme::Palette, widgets};
 use rune::{Cx, El, col, el, row};
 use std::cell::Cell;
@@ -42,6 +44,10 @@ pub(in crate::ui) enum Gallery {
     SearchField,
     AskPill,
     LivePill,
+    #[cfg(windows)]
+    Nub {
+        open: bool,
+    },
 }
 
 thread_local! {
@@ -77,7 +83,7 @@ pub(in crate::ui) fn gallery_for(_: &State) -> Option<Gallery> {
     GALLERY.with(|selected| selected.get())
 }
 
-fn scene(s: &mut State, gallery: Gallery) {
+pub(super) fn scene(s: &mut State, gallery: Gallery) {
     s.row_sheet = true;
     select(gallery);
 }
@@ -175,6 +181,14 @@ pub(in crate::ui) fn render(gallery: Gallery, s: &State, cx: &mut Cx<State>, p: 
         Gallery::SearchField => search_field_gallery(p),
         Gallery::AskPill => ask_pill_gallery(p),
         Gallery::LivePill => live_pill_gallery(p),
+        #[cfg(windows)]
+        Gallery::Nub { open } => row()
+            .w_full()
+            .h_full()
+            .items_start()
+            .padding(Space::X16)
+            .fill(p.bg)
+            .children(live::nub::scene(s, open, cx.is_reduced_motion())),
     }
 }
 

@@ -14,7 +14,7 @@ use crate::ui::{
     window,
 };
 use rune::{
-    Align, ContentSizing, Display, DisplayTarget, Drag, KeyPolicy, OverlayHandle, OverlayInput,
+    Align, ContentSizing, Display, DisplayTarget, Drag, El, KeyPolicy, OverlayHandle, OverlayInput,
     OverlayOptions, OverlayPlacement, OverlaySpec, ScreenEdge, Tx,
 };
 use sidenote::core::{self, MovementMode};
@@ -756,6 +756,15 @@ fn place(screen: Option<&Display>, placement: OverlayPlacement) {
         }
         nub.set_placement(Some(placement));
     }
+}
+
+/// The nub as `s` would show it, drawn in the main window for a render scene. It is inert because
+/// its handlers expect the overlay's own state.
+pub(in crate::ui) fn scene(s: &State, open: bool, reduced: bool) -> Option<El> {
+    let path = core::state_dir().join("local/meeting-nub.json");
+    let mut nub = Nub::new(face(s, false)?, path);
+    nub.inside = open;
+    Some(bar::layout(&nub, reduced).inert())
 }
 
 /// Makes the overlay, the first time there is something to show.

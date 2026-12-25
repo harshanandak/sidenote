@@ -411,6 +411,24 @@ pub(super) fn view(nub: &Nub, cx: &mut Cx<Nub>) -> El {
     if movement != MovementMode::System {
         cx.reduced_motion(reduced);
     }
+    layout(nub, reduced)
+        .hover_delays(OPEN_AFTER, CLOSE_AFTER)
+        .on_hover_change(|nub: &mut Nub, inside, _: &mut Tx| {
+            nub.inside = inside;
+            nub.menu &= inside;
+        })
+        .on_a11y_action(|nub: &mut Nub, key, action, _| {
+            let click = key == KEY && action == a11y::Action::Click;
+            let open = click && nub.face.question.is_none();
+            if open {
+                open_note();
+            }
+            open
+        })
+}
+
+/// Everything the overlay draws, without its own pointer handling.
+pub(super) fn layout(nub: &Nub, reduced: bool) -> El {
     let p = palette();
     let mut parts = Vec::new();
     if let Some(sign) = &nub.face.screen {
@@ -437,23 +455,9 @@ pub(super) fn view(nub: &Nub, cx: &mut Cx<Nub>) -> El {
         parts.reverse();
     }
     let whole = col().gap(Space::X8).children(parts);
-    let whole = if nub.spot.left {
+    if nub.spot.left {
         whole.items_start()
     } else {
         whole.items_end()
-    };
-    whole
-        .hover_delays(OPEN_AFTER, CLOSE_AFTER)
-        .on_hover_change(|nub: &mut Nub, inside, _: &mut Tx| {
-            nub.inside = inside;
-            nub.menu &= inside;
-        })
-        .on_a11y_action(|nub: &mut Nub, key, action, _| {
-            let click = key == KEY && action == a11y::Action::Click;
-            let open = click && nub.face.question.is_none();
-            if open {
-                open_note();
-            }
-            open
-        })
+    }
 }
