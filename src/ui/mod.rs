@@ -3155,9 +3155,13 @@ impl State {
                     }
                 }
                 if was_preview.is_some() || content_changed {
+                    let _snapshot = perf::part(perf::Source::Snapshot);
                     self.capture_launch_snapshot();
                 }
-                self.refresh_speaker_suggestions();
+                {
+                    let _speakers = perf::part(perf::Source::Speakers);
+                    self.refresh_speaker_suggestions();
+                }
                 observe_refreshed(RefreshedStage::Snapshot);
             }
             Event::ChatProgress {
@@ -3474,6 +3478,7 @@ impl RefreshedStage {
 
 fn observe_refreshed(part: RefreshedStage) {
     let at = Instant::now();
+    perf::stage(part, at);
     if matches!(part, RefreshedStage::PreviewCleared) {
         startup::preview_cleared(at);
     } else {
@@ -3578,6 +3583,7 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
     if !s.edit_busy {
         if let Some(snapshot) = s.scan_tx.as_ref().and_then(|h| h.take()) {
             changed |= snapshot.data.is_some();
+            let _part = perf::part(perf::Source::Refreshed);
             s.apply_event(Event::Refreshed(snapshot));
             recording_timing::observe_ui(s);
         }
@@ -3591,6 +3597,7 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
             changed |= s.apply_hub_result(hub);
         }
         if s.scan_tx.as_ref().is_some_and(|h| h.take_recognition()) {
+            let _speakers = perf::part(perf::Source::Speakers);
             s.refresh_speaker_suggestions();
             changed = true;
         }
@@ -3605,6 +3612,7 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
         }
         match s.events_rx.try_recv() {
             Ok(event) => {
+                let part = perf::event(&event);
                 changed |= match event {
                     Event::Hex(hex::Msg::ObservedStatus(sample)) => s.hex_observed_event(sample),
                     Event::Hex(hex::Msg::Installation(installation, error)) => {
@@ -3615,6 +3623,7 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
                         true
                     }
                 };
+                drop(part);
                 recording_timing::observe_ui(s);
                 events += 1;
             }
@@ -3629,6 +3638,7 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
                         || s.areas.pending.is_some()) =>
             {
                 if let Ok(event) = s.events_rx.recv_timeout(Duration::from_secs(600)) {
+                    let _part = perf::event(&event);
                     apply(s, event, tx);
                     recording_timing::observe_ui(s);
                     changed = true;
@@ -4272,6 +4282,7 @@ fn sidebar_palette_for_state(s: &State, dark: bool, p: theme::Palette) -> theme:
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    let _view = perf::part(perf::Source::View);
     theme::set_title_font(s.title_font);
     roles::set_text_prefs(s.app_font, s.text_size_tenths, s.line_height_tenths);
     kit::tokens::set_shape_prefs(s.corners, s.row_height);

@@ -29,7 +29,7 @@
 
   "crates/sidenote-recorder/src/protocol.rs": "042d7dc17e74c81f2cc8d338f87a3362b9df36f9e8be3686da873fedbc974579",
 
-  "crates/sidenote-recorder/src/session.rs": "9414f44b644712b66c0c7aa9a975c60b399862a012442cd7f57ef9a731a8468a",
+  "crates/sidenote-recorder/src/session.rs": "f07a1ccd4d1c13dffd005b205b7761ba369326ba6da129d7e2001759c1391634",
 
   "crates/sidenote-recorder/src/session/device.rs": "1a833bd36b07a0ea2ab86708a92b5734ac0b6d824af1c8f8f3837d41343b44f9",
 
@@ -41,7 +41,7 @@
 
   "crates/sidenote-recorder/src/speaker_client.rs": "6f15132dffe764ef8f7795a623641e3cfcbc96020163519e94ce6199bd1d8165",
 
-  "crates/sidenote-recorder/src/track.rs": "859b1e4b55eb3dc60eb8875daf0c3321da57f8686502b127906d37f6cac42ba4",
+  "crates/sidenote-recorder/src/track.rs": "5c2ad1d184db83571ff900b15fae10ad6f4f614722e082eab944f3ee41002e61",
 
   "crates/sidenote-recorder/src/watcher.rs": "cd6c0cf6883658b0c355600b5ba161faffa893a5acb8b7676287772ded2d51e7",
 
@@ -545,7 +545,7 @@
 
   "src/platform/user_runner.rs": "4b8c58b928f7731f10f4540f22f8356ccf3b220703978276b6bb5a9bc1b850b4",
 
-  "src/platform/windows.rs": "e6294fc509fc098663d2f7d07ca75deb80455aaf2aadabf22e698d39b168f3a5",
+  "src/platform/windows.rs": "63b16d280bb459fa5fddf3b9414ced3005cda4dbeebf3842d1b03aa9a6da479f",
 
   "src/platform/windows/job_process.rs": "ebd7b1e2b7c307999510b4f31bb07a57c42ca6c9992b3d976e94af079148f249",
 
@@ -565,9 +565,9 @@
 
   "src/screen/store.rs": "d5973be15a0c7dee9a12809d5dc3e1b8ff8129ae0112fcf9f5a1986241a81de4",
 
-"src/screen/store/orphans.rs": "ee42e96a19706a8ed7f2cb9f2569c6e07f9d695a73f2dd6c41df1c26d40e68a6",
+  "src/screen/store/orphans.rs": "ee42e96a19706a8ed7f2cb9f2569c6e07f9d695a73f2dd6c41df1c26d40e68a6",
 
-"src/screen/supervisor.rs": "f99270ed2ee5fef94fa19031999c48fab95c03dfca9db61ea84e21740bcca512",
+  "src/screen/supervisor.rs": "594c4f21964352c6c0d7a26fe6fd80a3114b3c4e1a9cc1d8c92e35ebef3b1a04",
 
   "src/service.rs": "6c47d3dd9fe4ac4fddf2585b1ad00bd80b711b9bbf6c14fce61919c646dc6537",
 
@@ -677,6 +677,8 @@
 
   "src/ui/live/recording_control/nub.rs": "b1d90ddecd0067b6cf27a9b88d03909a9d5f2f105e0a60d757e197bd5734625a",
 
+  "src/ui/live/recording_control/nub/tests.rs": "80f5c00d6a88c3ef1f9e35895e964e739b880b5397260b0bb16454c83d2feff9",
+
   "src/ui/mcp_connect.rs": "32d6578dcff6bc56acab4ee26112c89174dca7c5f38f3ab89460a4142928f6a9",
 
   "src/ui/meeting/reading.rs": "16f71c653c03abf204ff1c6fcd2542df561b78d595c917e36c20f1acbb7b2470",
@@ -707,6 +709,8 @@
 
   "src/ui/perf.rs": "d5036a8910a53f2f6250ca647986c893395c5a2ab4732775471cdc3068fe0258",
 
+  "src/ui/project.rs": "5c9cceca40f7949108176aa55d819da835864be17caa72b3a25ffbf64cb7bfa5",
+
   "src/ui/project_merge.rs": "042d7dc17e74c81f2cc8d338f87a3362b9df36f9e8be3686da873fedbc974579",
 
   "src/ui/recording_end.rs": "d43e0db72073ea4ccae7ed8f86c891e85dcc9b9441375e81738bd8de7d6980f0",
@@ -733,7 +737,7 @@
 
   "src/updates_windows/activity.rs": "558fec6f2c9661b0591bf45c0d3ba0aef40c5d988c2c2498637605766a1cdd8e",
 
-  "src/updates_windows/activity/stage_tests.rs": "a0d7ef0507b06ba8cf66f387a18f3960e4b068e20dbc2274c143cb005f594f1e",
+  "src/updates_windows/activity/stage_tests.rs": "a8190ea8cef94865076e094ad06505ebb506e7e8d2a7b23d217ee939b6fde63d",
 
   "src/updates_windows/auto_apply.rs": "4260418bcf415c94b6d30a837a5617a0fc8e015bd4c038b06830059832cf9f58",
 
@@ -751,7 +755,7 @@
 
   "src/updates_windows/pipeline_diagnostic.rs": "fff922d17c29e143ab7743e68145cd04707341aaca99940eec1bde6e83e4a3ca",
 
-  "src/updates_windows/pipeline_install_tests.rs": "9212be14f67cbe526d48f6f7984c359f1ab1fde3c44fcc5f405a1535c5268e96",
+  "src/updates_windows/pipeline_install_tests.rs": "15b7490a18f461c398e3513ed3a5d330d8467f4cd221f9adf41b7c1892bf0e54",
 
   "src/updates_windows/reconcile_tests.rs": "5aa509b7841e62e3897997229f001c1173e3988690235f69204b067ac1d397c9",
 

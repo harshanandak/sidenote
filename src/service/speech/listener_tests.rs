@@ -154,6 +154,7 @@ fn exercise_server(native: bool) {
         native_piece(address, auth, root.path());
         return;
     }
+    language_model_is_reported(address, auth, root.path(), &host);
     let (session, piece, metadata, wav) = exercise_sessions(address, auth, root.path(), binary);
     drop(server);
     fs::remove_file(root.path().join("local/speech/endpoint.json")).unwrap();
@@ -216,6 +217,68 @@ fn exercise_server(native: bool) {
     assert!(sidenote::mcp::access::authenticate(root.path(), &mcp).is_ok());
     drop(server);
     assert!(TcpStream::connect(address).is_err());
+}
+
+/// Released apps read the reply with these fields and hash `models` into their upload folder.
+#[derive(serde::Deserialize)]
+struct ReleasedReply {
+    api: u32,
+    role: String,
+    asr: ReleasedAsr,
+    #[serde(default)]
+    speech_jobs: bool,
+    #[serde(default)]
+    session_retirement: bool,
+}
+#[derive(serde::Deserialize)]
+struct ReleasedAsr {
+    state: String,
+    #[serde(default)]
+    languages: Vec<String>,
+    #[serde(default)]
+    models: serde_json::Value,
+}
+
+/// Readiness checks the receipt and the sizes, so an empty file of the right length will do.
+fn language_model_is_reported(
+    address: &str,
+    auth: &str,
+    root: &std::path::Path,
+    before: &serde_json::Value,
+) {
+    assert_eq!(before["asr"]["language_detection_model"], false);
+    let model = sidenote::core::model_catalog::model("anuvani-lid-int8").unwrap();
+    let dir = root.join("models").join(model.id);
+    fs::create_dir_all(&dir).unwrap();
+    for file in model.files {
+        fs::File::create(dir.join(file.name))
+            .unwrap()
+            .set_len(file.bytes)
+            .unwrap();
+    }
+    let receipt: Vec<_> = model
+        .files
+        .iter()
+        .map(|f| (f.name, f.sha256, f.bytes))
+        .collect();
+    fs::write(
+        dir.join("installed.json"),
+        serde_json::to_vec(&receipt).unwrap(),
+    )
+    .unwrap();
+    let (status, response) = request(address, address, auth);
+    assert_eq!(status, 200);
+    let body = response.split_once("\r\n\r\n").unwrap().1;
+    let after: serde_json::Value = serde_json::from_str(body).unwrap();
+    let mut expected = before["asr"].clone();
+    expected["language_detection_model"] = true.into();
+    assert_eq!(after["asr"], expected, "nothing else in the reply changes");
+    let released: ReleasedReply = serde_json::from_str(body).unwrap();
+    assert_eq!((released.api, released.role.as_str()), (1, "server"));
+    assert!(released.speech_jobs && released.session_retirement);
+    assert_eq!(released.asr.state, before["asr"]["state"]);
+    assert!(released.asr.languages.is_empty());
+    assert_eq!(released.asr.models, before["asr"]["models"]);
 }
 
 fn exercise_sessions(

@@ -533,7 +533,13 @@ impl State {
                     .and_then(|m| m.parts.last())
                     .is_some_and(|part| Some(&part.id) == active_id.as_ref())
             {
-                self.hex_record_stop(active_id);
+                if let Some(part) = active_id.as_ref()
+                    && self.hex.native_recorder.is_some()
+                {
+                    self.hex_scoped_stop_from(part.clone(), false, hex::StopSource::Automatic);
+                } else {
+                    self.hex_record_stop(active_id);
+                }
             }
         }
     }
@@ -1420,9 +1426,28 @@ impl State {
     /// active recorder: a paused or ended meeting's already finished parts are
     /// enough for the notes input, and notes jobs are keyed by meeting id.
     pub(in crate::ui) fn meeting_generate_for(&mut self, rendered_id: &str) {
-        if self.hex_stop_pending() || self.updates.applying {
-            return;
-        }
+        self.meeting_generate_from(rendered_id, hex::StopSource::Page);
+    }
+
+    /// The part of `meeting` the recorder is recording now.
+    fn recorded_part(&self, meeting: &Meeting) -> Option<String> {
+        hex::recording_id(self)
+            .filter(|id| !id.is_empty())
+            .filter(|_| self.hex_recording() || self.native_recording_active())
+            .filter(|active| {
+                meeting.pending_start_id.as_ref() == Some(active)
+                    || meeting.parts.iter().any(|part| part.id == *active)
+            })
+    }
+
+    /// Serves both Stop and Generate notes. Only a meeting that is being recorded has
+    /// something to stop, so only then is a refusal worded as a Stop. A refused press of
+    /// the pill or shortcut is always logged, in case the app wrongly thinks it is paused.
+    pub(in crate::ui) fn meeting_generate_from(
+        &mut self,
+        rendered_id: &str,
+        source: hex::StopSource,
+    ) {
         let root = core::state_dir();
         let live_session = self
             .live
@@ -1430,15 +1455,36 @@ impl State {
             .and_then(|live| live.session.as_ref())
             .filter(|session| session.id == rendered_id)
             .cloned();
-        let meeting = match live_session {
-            Some(meeting) => Some(meeting),
-            None => match meeting_parts::read(&root, rendered_id) {
-                Ok(parts) => parts,
-                Err(_) => {
-                    self.hex.error = Some("This meeting is no longer available.");
-                    return;
+        let found = match live_session {
+            Some(meeting) => Ok(Some(meeting)),
+            None => meeting_parts::read(&root, rendered_id),
+        };
+        let recording = matches!(&found, Ok(Some(meeting))
+            if meeting.phase == SavedPhase::Recording || self.recorded_part(meeting).is_some());
+        let stop_pressed = recording || !matches!(source, hex::StopSource::Page);
+        let pending = self.hex_stop_pending();
+        if pending || self.updates.applying {
+            if stop_pressed {
+                source.reject(if pending {
+                    "refused reason=pending"
+                } else {
+                    "refused reason=updating"
+                });
+            }
+            let notice = match (pending, recording) {
+                (true, true) => "Stopping recording…",
+                (false, true) => "Wait for the update to finish before stopping.",
+                (true, false) if !self.updates.applying => {
+                    "Another recording is still stopping. Try again when it finishes."
                 }
-            },
+                (_, false) => "Wait for the update to finish, then try again.",
+            };
+            self.notice = Some(notice.into());
+            return;
+        }
+        let Ok(meeting) = found else {
+            self.hex.error = Some("This meeting is no longer available.");
+            return;
         };
         let Some(meeting) = meeting else {
             if let Some(saved) = self.meetings.iter().find(|m| m.id == rendered_id) {
@@ -1451,18 +1497,18 @@ impl State {
             return;
         };
         if meeting.pending_start_ms.is_some() || meeting.parts.is_empty() {
+            if stop_pressed {
+                source.reject("refused reason=parts-pending");
+            }
             self.hex.notes_error = Some((rendered_id.into(), WAIT_FOR_PARTS));
             return;
         }
-        if let Some(active) = hex::recording_id(self).filter(|id| !id.is_empty())
-            && (self.hex_recording() || self.native_recording_active())
-            && (meeting.pending_start_id.as_deref() == Some(active.as_str())
-                || meeting.parts.iter().any(|part| part.id == active))
-        {
-            self.hex_submit_scoped_stop(active, true);
+        if let Some(active) = self.recorded_part(&meeting) {
+            self.hex_scoped_stop_from(active, true, source);
             return;
         }
         if meeting.phase == SavedPhase::Recording {
+            source.reject("refused reason=changed");
             self.hex.notes_error = Some((
                 rendered_id.into(),
                 "Pause the meeting before generating notes.",

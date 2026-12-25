@@ -114,6 +114,9 @@ pub(super) fn runtime_library() -> io::Result<PathBuf> {
 }
 /// Lazy: probing verifies the pinned file but never loads the runtime.
 /// Loading happens only when IndicConformer or Anuvani LID actually runs.
+///
+/// `language_detection_model` is separate from `models`, which released apps hash into their
+/// upload folder. An unreadable model counts as missing, so a one-language host stays up.
 pub(super) fn runtime_probe() -> io::Result<serde_json::Value> {
     let library = runtime_library()?;
     #[cfg(feature = "asr-runtime")]
@@ -152,8 +155,11 @@ pub(super) fn runtime_probe() -> io::Result<serde_json::Value> {
             }
         }
     }
+    let language_detection_model = store
+        .installed_paths("anuvani-lid-int8")
+        .is_ok_and(|paths| paths.is_some());
     Ok(
-        json!({"state":state,"reason":reason,"loaded":loaded,"runtime_version":version,"languages":languages,"models":models}),
+        json!({"state":state,"reason":reason,"loaded":loaded,"runtime_version":version,"languages":languages,"models":models,"language_detection_model":language_detection_model}),
     )
 }
 pub(super) fn bind() -> io::Result<(tokio::net::TcpListener, Router)> {
