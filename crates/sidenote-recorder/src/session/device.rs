@@ -10,7 +10,7 @@ struct Reply {
 
 struct Device {
     outstanding: Option<Instant>,
-    requests: Option<mpsc::Sender<Duration>>,
+    requests: Option<mpsc::Sender<Option<Duration>>>,
     replies: Receiver<Reply>,
     stop: Arc<AtomicBool>,
     source: Source,
@@ -25,12 +25,12 @@ pub(super) fn isolate(
 ) -> Option<Box<dyn AudioSource>> {
     let mut audio = audio?;
     let source = audio.source();
-    let (requests, rx) = mpsc::channel::<Duration>();
+    let (requests, rx) = mpsc::channel::<Option<Duration>>();
     let (tx, replies) = mpsc::channel();
     workers.push(thread::spawn(move || {
         while let Ok(timeout) = rx.recv() {
-            let event = audio.recv(timeout);
-            let pending = if timeout.is_zero()
+            let event = timeout.map_or(SourceEvent::Timeout, |wait| audio.recv(wait));
+            let pending = if timeout.unwrap_or_default().is_zero()
                 && !matches!(event, SourceEvent::Ended | SourceEvent::Failed(_))
             {
                 audio.drain_pending()
@@ -71,7 +71,7 @@ impl AudioSource for Device {
             return SourceEvent::Ended;
         };
         let mut needs_drain = timeout.is_zero() && self.outstanding.is_some();
-        if self.outstanding.is_none() && requests.send(timeout).is_err() {
+        if self.outstanding.is_none() && requests.send(Some(timeout)).is_err() {
             return SourceEvent::Failed("capture source panicked".into());
         }
         let sent = *self.outstanding.get_or_insert_with(Instant::now);
@@ -86,20 +86,13 @@ impl AudioSource for Device {
                             self.pending.push(packet);
                         }
                         needs_drain = false;
-                        if requests.send(Duration::ZERO).is_err() {
+                        if requests.send(None).is_err() {
                             return SourceEvent::Failed("capture source panicked".into());
                         }
                         continue;
                     }
                     self.outstanding = None;
                     self.warning = reply.warning;
-                    if !self.pending.is_empty()
-                        && let SourceEvent::Packet(packet) = reply.event
-                    {
-                        self.pending.push(packet);
-                        self.pending.extend(reply.pending);
-                        return SourceEvent::Timeout;
-                    }
                     self.pending.extend(reply.pending);
                     return reply.event;
                 }
