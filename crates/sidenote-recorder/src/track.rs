@@ -211,7 +211,15 @@ impl TrackWriter {
         if let Some(gap) = gap {
             self.manifest.gaps.push(gap);
         }
+        let interval = u64::from(self.sample_rate).max(1) * 3;
+        let previous = self.manifest.samples / interval;
         self.manifest.samples += missing + packet.samples.len() as u64;
+        if self.manifest.samples / interval != previous
+            && let Err(error) = writer.flush().map_err(wav_io_error)
+        {
+            self.failed = true;
+            return Err(error);
+        }
         self.manifest.first_pts_us = first_pts_us;
         if packet.pts_us.is_some() {
             self.manifest.last_pts_us = packet.pts_us;
@@ -268,6 +276,9 @@ mod tests {
             writer.push(&packet).unwrap();
         }
         assert_eq!(fixture.recv(Duration::ZERO), SourceEvent::Ended);
+        let checkpoint = hound::WavReader::open(directory.path().join("system.wav")).unwrap();
+        assert_eq!(checkpoint.duration(), 83_200);
+        drop(checkpoint);
         assert_eq!(writer.manifest().samples, 83_200);
         assert_eq!(writer.manifest().gaps.len(), 1);
         assert_eq!(writer.manifest().gaps[0].start_ms, 200);

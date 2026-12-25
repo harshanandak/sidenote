@@ -130,7 +130,7 @@ pub(in crate::ui) fn reading_screen_header_gutter(
 }
 
 pub(in crate::ui) fn home_screen_header(title: El, meta: El, p: Palette) -> El {
-    header(title, Some(meta), Vec::new(), [2.0, 8.0, 16.0], 0.0, p)
+    header(title, Some(meta), Vec::new(), [4.0, 8.0, 28.0], 0.0, p)
 }
 
 fn header(

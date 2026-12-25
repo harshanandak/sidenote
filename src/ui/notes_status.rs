@@ -1161,6 +1161,14 @@ mod tests {
         assert!(copy.contains("No usable transcript"));
         assert!(copy.contains("Try again"));
         assert!(!copy.contains("sign in"));
+        for reason in [
+            core::notes::queue::MISSING_TEXT,
+            core::notes::queue::MISSING_AUDIO,
+        ] {
+            let job: Job = serde_json::from_value(serde_json::json!({"state":"backend_error","request":"make_notes","message":reason})).unwrap();
+            assert!(can_retry(&job.state));
+            assert_eq!(message(&job, None), reason);
+        }
     }
 
     #[test]

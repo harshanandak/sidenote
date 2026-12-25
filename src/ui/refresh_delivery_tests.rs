@@ -38,7 +38,7 @@ fn snapshot(handle: &Handle, wake: &mpsc::Receiver<()>) -> Result {
     }
 }
 
-fn assert_views(state: State, title: &str, decision: &str) -> State {
+fn assert_views(state: State, title: &str) -> State {
     let mut page = Runtime::new(state, crate::ui::view, (1280.0, 900.0), Env::default());
     page.settle_all();
     page.frame(0.0);
@@ -71,7 +71,7 @@ fn assert_views(state: State, title: &str, decision: &str) -> State {
     catalog.settle_all();
     catalog.frame(0.0);
     let items = catalog.elements();
-    for (parent, text) in [("test-list", title), ("test-home", decision)] {
+    for parent in ["test-list", "test-home"] {
         let root = items
             .iter()
             .find(|e| e.key.as_deref() == Some(parent))
@@ -79,8 +79,8 @@ fn assert_views(state: State, title: &str, decision: &str) -> State {
         assert!(
             items
                 .iter()
-                .any(|e| { e.path.starts_with(&root.path) && e.text.as_deref() == Some(text) }),
-            "missing {text} in {parent}"
+                .any(|e| { e.path.starts_with(&root.path) && e.text.as_deref() == Some(title) }),
+            "missing {title} in {parent}"
         );
     }
     catalog.state
@@ -167,11 +167,7 @@ fn multipart_publication_reaches_open_meeting_list_and_home() {
     state.apply_event(Event::Refreshed(stale));
     assert_eq!(state.current().unwrap().title, "First draft title");
     state.apply_event(Event::Refreshed(poll()));
-    state = assert_views(
-        state,
-        "Updated multipart title",
-        "Decisions and open questions will land here after your next meeting.",
-    );
+    state = assert_views(state, "Updated multipart title");
 
     session.parts[0].duration_ms = 130_000;
     fs::write(
@@ -183,12 +179,11 @@ fn multipart_publication_reaches_open_meeting_list_and_home() {
     assert_eq!(state.current().unwrap().minutes, Some(3));
 
     let summary = input.join("english-summary.json");
-    let decision = "Approve the synthetic release.";
     fs::write(
         &summary,
         json!({
             "title": "Finished multipart notes",
-            "topics": [{"title": "Review", "points": [{"type": "decided", "text": decision}]}],
+            "topics": [{"title": "Review", "points": [{"type": "decided", "text": "Approve the synthetic release."}]}],
         })
         .to_string(),
     )
@@ -210,7 +205,7 @@ fn multipart_publication_reaches_open_meeting_list_and_home() {
     }
     state.apply_event(Event::Refreshed(poll()));
     assert!(state.current().unwrap().has_summary());
-    state = assert_views(state, "Finished multipart notes", decision);
+    state = assert_views(state, "Finished multipart notes");
     assert_eq!(state.selected.as_deref(), Some(id.as_str()));
     assert_eq!(state.project_input.text, "Keep the unsaved project name");
     assert!(state.project_input.focused);

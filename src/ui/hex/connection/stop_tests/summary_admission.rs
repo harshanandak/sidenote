@@ -94,6 +94,7 @@ fn old_catalog_acknowledgement_cannot_change_a_durable_replacement() {
     assert!(matches!(admission(&replacement), Admission::Queued(_)));
     assert_ne!(admission(&old), admission(&replacement));
     set_job_state("running");
+    let claim = hold_job_claim();
     let current = notes::status_record(&core::state_dir(), ID).unwrap();
     let generation = current.generation.clone();
     state.ai_notes.jobs.insert(ID.into(), current);
@@ -107,6 +108,7 @@ fn old_catalog_acknowledgement_cannot_change_a_durable_replacement() {
     other.apply_event(replacement);
     assert_eq!(other.ai_notes.jobs[ID].generation, generation);
     assert_eq!(other.ai_notes.jobs[ID].state, JobState::Running);
+    drop(claim);
 }
 
 #[test]

@@ -218,6 +218,7 @@ pub struct DeferredInit {
 pub enum Event {
     DeferredInit(Box<DeferredInit>),
     StoresRecovered(StoreRecovery),
+    RecordingsRecovered,
     CloudModels(Result<Vec<String>, String>),
     RelayPair {
         generation: u64,
@@ -376,7 +377,7 @@ enum CitationOrigin {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ListKind {
-    Meeting { id: String },
+    Meeting { id: String, pictures: u32 },
     Annotation { catalog_id: String, pictures: u32 },
 }
 
@@ -384,7 +385,7 @@ impl ListKind {
     /// Whether both name the same note, whatever else changed about it.
     fn same_note(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Meeting { id: a }, Self::Meeting { id: b })
+            (Self::Meeting { id: a, .. }, Self::Meeting { id: b, .. })
             | (Self::Annotation { catalog_id: a, .. }, Self::Annotation { catalog_id: b, .. }) => {
                 a == b
             }
@@ -495,7 +496,6 @@ pub struct State {
     list_rev: u64,
     /// The local day the date filter was last applied for.
     list_day: Option<chrono::NaiveDate>,
-    week_stats: Cell<Option<list::KeptWeekStats>>,
     /// What `groups` was last built for. A different query puts the cursor back at the top.
     list_query: ListQuery,
     /// The keyboard cursor's position in `groups`. The row there names the note it is on.
@@ -565,8 +565,7 @@ pub struct State {
     pub drawer_open: Cell<bool>,
     /// What the home list shows, and the per-meeting lookups the sidebar's counts need.
     pub filter: nav::Filter,
-    /// The meetings list's own All / With tasks / With decisions view.
-    pub notes_inspector: Option<String>,
+    /// The Notes page's own All / Mine / With others view.
     pub meetings_view: list::MeetingsView,
     pub meetings_facet: list::MeetingsFacet,
     pub notes_filter: list::NotesFilter,
@@ -595,8 +594,6 @@ pub struct State {
     pub project_merge: project_merge::MergeUi,
     /// Meetings, or every task.
     pub view: tasks::View,
-    /// Whether the Home Daily brief card shows every collected item.
-    pub brief_expanded: bool,
     /// The Daily check page, shown in place of the home list.
     pub check_open: bool,
     /// The open meeting came from a citation on the Daily check page; Back returns there.
@@ -670,6 +667,7 @@ fn stub_meetings(snapshot: &core::launch_snapshot::Snapshot) -> Vec<Meeting> {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            interrupted: false,
             notes_freshness: Default::default(),
             notes: String::new(),
             lines: Default::default(),
@@ -1067,7 +1065,6 @@ impl State {
             groups: Vec::new(),
             list_rev: 0,
             list_day: None,
-            week_stats: Cell::new(None),
             list_query: ListQuery::default(),
             cursor: 0,
             cursor_gone: false,
@@ -1115,7 +1112,6 @@ impl State {
             sidebar_sized: Cell::new(false),
             drawer_open: Cell::new(false),
             filter: nav::Filter::All,
-            notes_inspector: None,
             meetings_view: list::MeetingsView::default(),
             meetings_facet: list::MeetingsFacet::default(),
             notes_filter: list::NotesFilter::default(),
@@ -1138,7 +1134,6 @@ impl State {
             project_input: TextEdit::new(""),
             project_merge: project_merge::MergeUi::default(),
             view: tasks::View::Home,
-            brief_expanded: false,
             check_open: false,
             check_back: false,
             check: check::CheckState::default(),
@@ -1396,12 +1391,10 @@ impl State {
     fn matches_notes_filter_meeting(
         &self,
         meeting: &Meeting,
-        with_pictures: &std::collections::HashSet<&str>,
+        pictures: u32,
         today: chrono::NaiveDate,
     ) -> bool {
-        if self.notes_filter.with_pictures
-            && (meeting.device.is_some() || !with_pictures.contains(meeting.id.as_str()))
-        {
+        if self.notes_filter.with_pictures && pictures == 0 {
             return false;
         }
         if let Some(target_key) = self.notes_filter.person_key.as_deref() {
@@ -1479,15 +1472,13 @@ impl State {
             .filter(|_| same_query && self.cursor_in_use())
             .map(|item| item.kind.clone());
         let local_meetings = self.local_meeting_ids();
-        let mut with_pictures = std::collections::HashSet::new();
+        let mut meeting_pictures: HashMap<&str, u32> = HashMap::new();
         let mut picture_title_hits = std::collections::HashSet::new();
         for row in &self.note_catalog.rows {
             if let Some(pictures) = self.supported_annotation_row(row)
                 && let Some(id) = self.capture_meeting(row, &local_meetings)
             {
-                if pictures > 0 {
-                    with_pictures.insert(id);
-                }
+                *meeting_pictures.entry(id).or_default() += pictures;
                 if !query.is_empty() && row.title.to_lowercase().contains(&query_lower) {
                     picture_title_hits.insert(id);
                 }
@@ -1507,20 +1498,30 @@ impl State {
             .enumerate()
             .filter(|(_, m)| self.matches_filter(m))
             .filter(|(_, m)| self.matches_meetings_view(m))
-            .filter(|(_, m)| self.matches_notes_filter_meeting(m, &with_pictures, today))
-            .filter(|(_, m)| {
+            .map(|(index, m)| {
+                let pictures = match m.device {
+                    None => meeting_pictures.get(m.id.as_str()).copied().unwrap_or(0),
+                    Some(_) => 0,
+                };
+                (index, m, pictures)
+            })
+            .filter(|(_, m, pictures)| self.matches_notes_filter_meeting(m, *pictures, today))
+            .filter(|(_, m, _)| {
                 query.is_empty()
                     || hits.contains_key(&m.id)
                     || (m.device.is_none() && picture_title_hits.contains(m.id.as_str()))
             })
-            .map(|(index, m)| {
+            .map(|(index, m, pictures)| {
                 let hit = hits.get(&m.id).cloned();
                 (
                     m.started,
                     ListItem {
                         index,
                         hit,
-                        kind: ListKind::Meeting { id: m.id.clone() },
+                        kind: ListKind::Meeting {
+                            id: m.id.clone(),
+                            pictures,
+                        },
                     },
                 )
             })
@@ -1562,15 +1563,6 @@ impl State {
             }
         }
         self.groups = grouped;
-        if self.notes_inspector.as_ref().is_some_and(|id| {
-            !self
-                .groups
-                .iter()
-                .flat_map(|g| &g.items)
-                .any(|item| item.is_meeting() && &self.meetings[item.index].id == id)
-        }) {
-            self.notes_inspector = None;
-        }
         if !same_query {
             self.put_cursor(0);
         }
@@ -1594,7 +1586,6 @@ impl State {
             || self.keyboard
             || !self.search.text.trim().is_empty()
             || self.selected.is_some()
-            || self.notes_inspector.is_some()
     }
 
     /// Puts the cursor on the row at `position`.
@@ -1701,7 +1692,6 @@ impl State {
     fn reset_navigation(&mut self) {
         self.cursor_gone = false;
         self.notes_return = None;
-        self.notes_inspector = None;
         self.hex.setup_on_missing = false;
         self.leave_delete_view();
         self.updates.listener_open.set(None);
@@ -1716,9 +1706,9 @@ impl State {
         }
         self.cancel_annotation_note();
         self.annotations.open = false;
+        self.leave_project_ask();
         self.hub.open = None;
         self.view = tasks::View::Meetings;
-        self.brief_expanded = false;
         self.check_open = false;
         self.check_back = false;
         self.memory_open = false;
@@ -1870,9 +1860,9 @@ impl State {
         response_time::superseded(std::mem::take(&mut self.tasks_response_time));
         self.companies.open = false;
         self.annotations.open = false;
+        self.leave_project_ask();
         self.hub.open = None;
         self.view = tasks::View::Meetings;
-        self.brief_expanded = false;
         self.check_open = false;
         self.check_back = false;
         self.memory_open = false;
@@ -1884,7 +1874,6 @@ impl State {
             response_time::superseded(timing.defer());
             return;
         }
-        self.notes_inspector = None;
         self.notes_return = None;
         self.selected = Some(id.to_string());
         self.clear_embedded_step_state();
@@ -1960,7 +1949,7 @@ impl State {
             return;
         };
         match item.kind {
-            ListKind::Meeting { id } => {
+            ListKind::Meeting { id, .. } => {
                 if self.selected.is_none() {
                     self.open_notes_row(&id, tx);
                 } else {
@@ -2818,6 +2807,10 @@ impl State {
         match event {
             Event::DeferredInit(init) => self.apply_deferred_init(*init),
             Event::StoresRecovered(recovery) => self.stores_recovered(recovery),
+            Event::RecordingsRecovered => {
+                self.live_sync();
+                self.request_refresh();
+            }
             Event::CloudModels(result) => {
                 self.ask_settings.connection.catalogue_busy = false;
                 match result {
@@ -3007,7 +3000,6 @@ impl State {
                 observe_refreshed(RefreshedStage::Catalog);
                 if content_changed {
                     let previous = std::mem::replace(&mut self.meetings, meetings);
-                    self.brief_expanded = false;
                     self.rebuild_nav();
                     observe_refreshed(RefreshedStage::Replace);
                     // An open meeting that has gone away returns to the home list.
@@ -4033,7 +4025,6 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
             s.open_cursor(tx);
             true
         }
-        Key::Escape if home && s.notes_inspector.take().is_some() => true,
         Key::Escape if searching => {
             s.search = TextEdit::new("");
             s.on_search_changed();
@@ -4214,6 +4205,7 @@ fn page_header(
     }
     header
         .child(tools)
+        .children(updates::listener_wait_notice(s, p).filter(|_| !drawer))
         .child(rune::el().grow(1.0))
         // The returning New control must not cover the pill while it moves to make room.
         .children(pill.map(El::instant_changes))
@@ -4448,7 +4440,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .children(over.is_some().then(|| header_space(s)))
         .children((!on_hex).then(|| page_actions(s, p)).flatten())
         .children(screen_recording::bar(s, p))
-        .children(updates::listener_wait_notice(s, p))
         .children(updates::recorder_gap_notice(s, p))
         .children(call_question::bar(s, p));
     if let Some(bar) = hex::error_bar(s, p) {
@@ -5134,6 +5125,7 @@ fn perf_meeting(
         routed: None,
         routed_revision: String::new(),
         summary_language: None,
+        interrupted: false,
         notes_freshness: Default::default(),
         notes: String::new(),
         lines: Default::default(),
@@ -7313,9 +7305,8 @@ mod launch_snapshot_tests {
             .filter_map(|e| e.text.as_deref().map(str::to_string))
             .collect();
         assert!(
-            texts.iter().any(|t| t == "40")
-                && texts.iter().any(|t| t.contains("meetings since yesterday")),
-            "snapshot counts must render on the first frame, texts: {texts:?}"
+            texts.iter().any(|t| t == "Preview meeting 0"),
+            "snapshot meetings must render on the first frame, texts: {texts:?}"
         );
         rt.state.go_meetings();
         rt.settle_all();

@@ -481,6 +481,107 @@ fn person_history() {
     isolated_process::acknowledge_pass();
 }
 
+/// Compares right edges, because the Edit button grows leftwards when it turns into Close.
+#[test]
+fn opening_and_closing_the_team_pane_moves_nothing_on_the_page() {
+    for width in [1536.0, 1320.0] {
+        let mut rt = fixture(width, 900.0);
+        tap(&mut rt, "people-teams");
+        settle(&mut rt);
+        let place = |rt: &Runtime<State>| {
+            [
+                "team-edit-0",
+                "people-teams",
+                "people-new",
+                "settings-tabs",
+                "people-search",
+                "people-grouping",
+            ]
+            .map(|key| {
+                let [x, y, w, _] = rt
+                    .presented(key)
+                    .unwrap_or_else(|| panic!("missing {key} at {width}"))
+                    .0;
+                [(x + w).round(), y.round()]
+            })
+        };
+        let before = place(&rt);
+        let press = |rt: &mut Runtime<State>, key: &str, step: &str| {
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            for frame in 0..30 {
+                rt.frame(if frame == 0 { 0.0 } else { 1.0 / 30.0 });
+                assert_eq!(place(rt), before, "{step} frame {frame} at {width}");
+            }
+        };
+        press(&mut rt, "team-edit-0", "opening");
+        settle(&mut rt);
+        assert_eq!(place(&rt), before, "open at {width}");
+        let panel = rt.presented("people-panel").unwrap().0;
+        for rect in before {
+            assert!(rect[0] <= panel[0], "{rect:?} under {panel:?}");
+        }
+        press(&mut rt, "people-panel-close", "closing");
+        settle(&mut rt);
+        assert!(rt.presented("people-panel").is_none());
+        assert_eq!(place(&rt), before, "closed at {width}");
+    }
+}
+
+/// The pane opens beside the list from an 820 px window, and with the sidebar open from 780 px of
+/// page. Below that it covers the list.
+#[test]
+fn the_people_header_keeps_its_place_at_medium_widths() {
+    for (page_w, sidebar, beside) in [
+        (819.0, false, false),
+        (820.0, false, true),
+        (1070.0, false, true),
+        (779.0, true, false),
+        (780.0, true, true),
+        (900.0, true, true),
+    ] {
+        let mut rt = fixture(1320.0, 900.0);
+        rt.state.sidebar_open.set(sidebar);
+        let nav_w = ui::nav::width(&rt.state);
+        rt.set_viewport((page_w + nav_w, 900.0), 1.0);
+        settle(&mut rt);
+        assert_eq!(rt.state.app_w.get() - ui::nav::width(&rt.state), page_w);
+        tap(&mut rt, "people-teams");
+        settle(&mut rt);
+        let place = |rt: &Runtime<State>| {
+            [
+                "people-title",
+                "people-teams",
+                "people-new",
+                "settings-tab-0",
+            ]
+            .map(|key| {
+                let [x, y, ..] = rt
+                    .presented(key)
+                    .unwrap_or_else(|| panic!("missing {key} at {page_w}"))
+                    .0;
+                [x.round(), y.round()]
+            })
+        };
+        let before = place(&rt);
+        tap(&mut rt, "team-edit-0");
+        settle(&mut rt);
+        let panel = rt.presented("people-panel").unwrap().0;
+        assert_eq!(rt.state.people.covering.get(), !beside, "at {page_w}");
+        if beside {
+            assert_eq!(place(&rt), before, "open at {page_w}");
+            let new = rt.presented("people-new").unwrap().0;
+            assert!(new[0] + new[2] <= panel[0], "{new:?} under {panel:?}");
+        }
+        tap(&mut rt, "people-panel-close");
+        settle(&mut rt);
+        assert!(rt.presented("people-panel").is_none());
+        assert_eq!(place(&rt), before, "closed at {page_w}");
+    }
+}
+
 #[test]
 fn team_editor_advanced_toggle_keeps_name_focus_and_text() {
     let mut rt = fixture(1320.0, 900.0);

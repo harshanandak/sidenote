@@ -167,8 +167,8 @@ impl StatusDetail {
             || self.recording_reason().is_some())
     }
     pub fn recording_reason(&self) -> Option<&'static str> {
-        use super::queue::{ABANDONED, INTERRUPTED, SHORT};
-        [SHORT, INTERRUPTED, ABANDONED]
+        use super::queue::{ABANDONED, INTERRUPTED, MISSING_AUDIO, MISSING_TEXT, SHORT};
+        [SHORT, INTERRUPTED, ABANDONED, MISSING_TEXT, MISSING_AUDIO]
             .into_iter()
             .find(|reason| *reason == self.message)
     }

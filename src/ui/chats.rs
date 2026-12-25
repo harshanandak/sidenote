@@ -1,8 +1,11 @@
 //! Persistent multi-turn Chats workspace with global, project and meeting scopes (Slice 5c).
 use super::{
-    Event, State, cards, icons,
+    Event, State,
+    ask::DOCK_BUTTON,
+    cards, icons,
     kit::{
         Kit,
+        ask_pill::{ask_pill, ask_pill_field},
         button::{ButtonVariant, button},
         dialog::dialog_field,
         empty_state::empty_state,
@@ -13,7 +16,9 @@ use super::{
     refresh::{ChatSummary, ChatsIndex},
     roles,
     theme::{self, Palette},
-    widgets::{dot, pressable, screen_header, wide_page_shell},
+    widgets::{
+        ButtonRole, ORDINARY_ASK_WIDTH, dot, icon_button, pressable, screen_header, wide_page_shell,
+    },
 };
 use meetings_domain::{
     PERSONAL_WORKSPACE_ID,
@@ -468,16 +473,6 @@ impl State {
                 self.request_refresh();
             }
             Err(error) => self.chats.error = Some(error.to_string()),
-        }
-    }
-
-    pub fn start_project_chat(&mut self, project_id: &str) {
-        self.project_workspace.action_error = None;
-        self.start_new_chat(ChatScope::Project(project_id.to_string()));
-        if self.hub.open != Some(super::nav::HubPage::Chats)
-            && let Some(err) = self.chats.error.clone()
-        {
-            self.project_workspace.action_error = Some(format!("Could not start chat: {err}"));
         }
     }
 
@@ -1460,6 +1455,14 @@ fn history_list(s: &State, p: Palette) -> El {
     list
 }
 
+/// The date comes first so a long title cannot cut it off.
+fn meeting_choice(m: &core::Meeting) -> String {
+    match m.started {
+        Some(at) => format!("Meeting {}: {}", at.format("%-d %b %Y, %H:%M"), m.title),
+        None => format!("Meeting: {}", m.title),
+    }
+}
+
 fn scope_picker_panel(s: &State, k: &Kit, p: Palette) -> El {
     let query = s.chats.scope_filter.text.trim().to_lowercase();
     let projects: Vec<_> = project_entries(s)
@@ -1512,8 +1515,11 @@ fn scope_picker_panel(s: &State, k: &Kit, p: Palette) -> El {
         panel = panel.child(row().w_full().flex_wrap().gap(Space::X6).children(
             meetings.into_iter().take(24).map(|m| {
                 let mid = m.id.clone();
-                button(format!("Meeting: {}", m.title), ButtonVariant::Ghost, p)
+                button(meeting_choice(m), ButtonVariant::Ghost, p)
                     .key(format!("chat-scope-meeting-{}", m.id))
+                    .shrink()
+                    .justify_start()
+                    .clip_rounded(Radius::BUTTON)
                     .on_press(move |s: &mut State| {
                         s.fork_active_chat_scope(ChatScope::Meeting(mid.clone()))
                     })
@@ -1878,7 +1884,7 @@ fn conversation_pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El 
     body
 }
 
-/// Fixed composer below the chats scroll viewport; mirrors wide_page_shell width and gutters.
+/// The shared Ask bar below the chats scroll viewport, writing to the open chat.
 fn composer_dock(s: &State, k: &Kit, p: Palette, narrow: bool) -> Option<El> {
     let active = s.chats.active.as_ref()?;
     let streaming_here = s
@@ -1886,55 +1892,63 @@ fn composer_dock(s: &State, k: &Kit, p: Palette, narrow: bool) -> Option<El> {
         .running
         .as_ref()
         .is_some_and(|run| run.thread_id == active.meta.id);
-    let action_btn = if streaming_here {
-        button("Stop", ButtonVariant::Danger, p)
-            .key("chat-stop-button")
-            .on_press(State::stop_chat_stream)
+    let action = if streaming_here {
+        icon_button(
+            &icons::STOP,
+            "Stop",
+            "chat-stop-button",
+            ButtonRole::Primary,
+            quiet(p),
+        )
+        .on_press(State::stop_chat_stream)
     } else {
-        button("Send", ButtonVariant::Primary, p)
-            .key("chat-send-button")
-            .on_press(State::send_chat_message)
-    };
-
-    let composer = cards::panel(p)
+        let ready = !s.chats.composer.text.trim().is_empty();
+        icon_button(
+            &icons::ARROW_UP,
+            "Send (Enter)",
+            "chat-send-button",
+            ButtonRole::Primary,
+            if ready { p } else { quiet(p) },
+        )
+        .on_press(State::send_chat_message)
+    }
+    .size(DOCK_BUTTON, DOCK_BUTTON)
+    .radius(DOCK_BUTTON / 2.0)
+    .preserve_focus_on_press(true);
+    let input = ask_pill_field(
+        &s.chats.composer,
+        ("chat-composer-input", "Ask a question in this chat"),
+        DOCK_BUTTON,
+        |s| &mut s.chats.composer,
+        |s, _tx: &mut Tx| s.send_chat_message(),
+        k,
+    );
+    let composer = ask_pill([input, action], s.chats.composer.focused, p)
         .key("chat-composer")
-        .w_full()
-        .px(Space::X14)
-        .py(Space::X12)
-        .gap(Space::X8)
-        .child(
-            row()
-                .w_full()
-                .items_center()
-                .gap(Space::X8)
-                .child(
-                    dialog_field(
-                        &s.chats.composer,
-                        ("chat-composer-input", "Ask a question in this chat..."),
-                        |s| &mut s.chats.composer,
-                        |s, _tx: &mut Tx| s.send_chat_message(),
-                        k,
-                        p,
-                    )
-                    .grow(Space::X1),
-                )
-                .child(action_btn),
-        );
+        .max_w(ORDINARY_ASK_WIDTH)
+        .on_press(|_: &mut State, tx: &mut Tx| tx.focus("chat-composer-input", false));
 
     Some(
         col()
             .w_full()
             .items_center()
-            .py(Space::X12)
+            .px(if narrow { 16.0 } else { Size::PAGE_GUTTER })
+            .pt(Space::X10)
+            .pb(Space::X14)
             .fill(p.bg)
-            .child(
-                col()
-                    .w_full()
-                    .max_w(Size::PAGE_MAX)
-                    .px(if narrow { 16.0 } else { Size::PAGE_GUTTER })
-                    .child(composer.w_full()),
-            ),
+            .child(composer),
     )
+}
+
+/// The Ask bar's own button colours while there is nothing to send.
+fn quiet(p: Palette) -> Palette {
+    Palette {
+        button_fill: p.chip,
+        button_ink: p.ink,
+        button_primary_hover: p.button_hover,
+        button_primary_pressed: p.button_pressed,
+        ..p
+    }
 }
 
 /// Renders the full-page Persistent Chats workspace.
@@ -2078,6 +2092,55 @@ mod tests {
                 left_end <= right_start,
                 "{left_key} ends at {left_end} past {right_key} starting at {right_start} for {context}"
             );
+        }
+    }
+
+    #[test]
+    fn scope_list_tells_meetings_with_one_name_apart() {
+        use chrono::TimeZone as _;
+        let _scoped = crate::test_paths::scoped();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "0");
+        for (id, day) in [("a", 3), ("b", 10)] {
+            let mut m = meeting(id);
+            m.started = chrono::Local
+                .with_ymd_and_hms(2026, 12, day, 14, 30, 0)
+                .single();
+            state.meetings.push(m);
+        }
+        state.start_new_chat(ChatScope::AllMeetings);
+        state.chats.scope_picker = true;
+        let mut rt = rune::Runtime::new(
+            state,
+            crate::ui::view,
+            (1000.0, 700.0),
+            rune::Env::default(),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        let elements = rt.elements();
+        for (key, label) in [
+            (
+                "chat-scope-meeting-a",
+                "Meeting 3 Dec 2026, 14:30: Launch review",
+            ),
+            (
+                "chat-scope-meeting-b",
+                "Meeting 10 Dec 2026, 14:30: Launch review",
+            ),
+        ] {
+            let choice = elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"));
+            assert_eq!(choice.label.as_deref(), Some(label));
+        }
+        rt.set_viewport((360.0, 700.0), 1.0);
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        for key in ["chat-scope-meeting-a", "chat-scope-meeting-b"] {
+            assert_buttons_fit(&rt.elements(), &[key], 360.0, "scope list at 360");
         }
     }
 
@@ -2321,6 +2384,11 @@ mod tests {
             assert!(composer.rect[1] + composer.rect[3] <= size.1);
             assert!(rt.find("chat-composer-input").is_some());
             assert!(rt.find("chat-send-button").is_some());
+            let gutter = if narrow { 16.0 } else { Size::PAGE_GUTTER };
+            let room = pane.rect[2] - 2.0 * gutter;
+            assert_eq!(composer.rect[2], ORDINARY_ASK_WIDTH.min(room));
+            assert_eq!(composer.rect[3], Size::ASK);
+            assert!(rt.find("ask-mic").is_none());
         }
     }
 
@@ -2352,7 +2420,7 @@ mod tests {
         state.toggle_active_chat_pin();
         assert!(state.chats.active.as_ref().unwrap().meta.pinned);
 
-        state.start_project_chat("proj-alpha");
+        state.start_new_chat(ChatScope::Project("proj-alpha".into()));
         let second_id = state.chats.active.as_ref().unwrap().meta.id.clone();
         assert_ne!(first_id, second_id);
         assert_eq!(
@@ -2406,6 +2474,7 @@ mod tests {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            interrupted: false,
             notes_freshness: Default::default(),
             notes: "Launch notes".into(),
             lines: Default::default(),
@@ -2473,6 +2542,7 @@ mod tests {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            interrupted: false,
             notes_freshness: Default::default(),
             notes: "Launch notes".into(),
             lines: Default::default(),
@@ -2634,6 +2704,7 @@ mod tests {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            interrupted: false,
             notes_freshness: Default::default(),
             notes: "Launch notes".into(),
             lines: Default::default(),
@@ -2786,6 +2857,7 @@ mod tests {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            interrupted: false,
             notes_freshness: Default::default(),
             notes: String::new(),
             lines: Default::default(),

@@ -475,6 +475,16 @@ enum ClaimInput {
     Wait(&'static str),
 }
 
+/// What a requested job says when its interrupted recording cannot be summarised yet.
+/// A claimed folder may still gain its words. A busy file is checked once more, so the job always settles.
+fn interrupted_without_input(folder: &Path, job: &Job, error: &io::Error) -> ClaimInput {
+    if recorder_busy(folder) || (transient_io(error) && job.message != CHECK_RECOVERY) {
+        ClaimInput::Wait(CHECK_RECOVERY)
+    } else {
+        ClaimInput::Unavailable(interruption_error(error).unwrap_or(INTERRUPTED))
+    }
+}
+
 fn job_input(
     root: &Path,
     meetings: &Path,
@@ -542,7 +552,19 @@ fn job_input(
     let manual = matches!(job.state, JobState::Queued | JobState::Running)
         && matches!(job.request, Some(Request::MakeNotes | Request::TryAgain))
         && !job.sorting_pending;
-    let recording = if manual { manifest(&folder).ok() } else { None };
+    let recording = if job.request.is_some() {
+        manifest(&folder).ok()
+    } else {
+        None
+    };
+    if let Some(m) = recording.as_ref().filter(|m| m["status"] == "interrupted") {
+        return Ok(Some(
+            match requested_input(root, id, &folder, m, job.request) {
+                Err(error) if manual => interrupted_without_input(&folder, job, &error),
+                _ => ClaimInput::Ready(Input::Original(None)),
+            },
+        ));
+    }
     let eligibility = core::recording_guard::eligibility(root, meetings, id)?;
     let input = match eligibility {
         Eligibility::Eligible => Some(Input::Original(None)),
@@ -563,7 +585,6 @@ fn job_input(
         None if manual => {
             let recording = recording.unwrap_or_default();
             Some(match recording["status"].as_str() {
-                Some("interrupted") => ClaimInput::Unavailable(INTERRUPTED),
                 _ if recorder_busy(&folder) => ClaimInput::Wait(CHECK_RECOVERY),
                 _ if core::meeting_router::jobs::notes_enabled(root)?
                     && core::meeting_router::jobs::waiting(root, id) =>
@@ -821,6 +842,81 @@ pub(super) fn manifest(folder: &Path) -> io::Result<serde_json::Value> {
     serde_json::from_slice(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes))
         .map_err(io::Error::from)
 }
+pub const MISSING_TEXT: &str =
+    "There is no transcript to summarise yet. Transcribe this meeting again, then generate notes.";
+pub const MISSING_AUDIO: &str = "No audio was saved, so notes can't be made.";
+
+pub fn interruption_error(error: &io::Error) -> Option<&'static str> {
+    let message = store_io::message(error)?;
+    [MISSING_TEXT, MISSING_AUDIO]
+        .into_iter()
+        .find(|m| *m == message)
+}
+
+pub fn notes_input(
+    folder: &Path,
+    m: &serde_json::Value,
+    requested: bool,
+) -> io::Result<Option<Vec<u8>>> {
+    match m["status"].as_str() {
+        Some("complete") => return Ok(None),
+        Some("interrupted") if requested => {}
+        _ => return Err(store_io::invalid("Meeting is not complete")),
+    }
+    let bytes = match core::meeting_router::inputs::Snapshot::read_file(
+        &folder.join("transcript.ndjson"),
+        file_reads::STORE_MAX,
+    ) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e),
+    };
+    let mut found = false;
+    for line in bytes
+        .strip_prefix(b"\xEF\xBB\xBF")
+        .unwrap_or(&bytes)
+        .split(|b| *b == b'\n')
+        .filter(|line| !line.iter().all(u8::is_ascii_whitespace))
+    {
+        let row = serde_json::from_slice::<serde_json::Value>(line).ok();
+        let Some(text) = row.as_ref().and_then(|v| v["text"].as_str()) else {
+            found = false;
+            break;
+        };
+        found |= !text.trim().is_empty();
+    }
+    if found {
+        return Ok(Some(bytes));
+    }
+    let audio = ["system.wav", "microphone.wav"].iter().any(|name| {
+        file_reads::checked_metadata(&folder.join(name))
+            .is_ok_and(|meta| meta.is_file() && meta.len() > 44)
+    });
+    Err(store_io::invalid(if audio {
+        MISSING_TEXT
+    } else {
+        MISSING_AUDIO
+    }))
+}
+
+fn requested_input(
+    root: &Path,
+    id: &str,
+    folder: &Path,
+    m: &serde_json::Value,
+    mode: Option<Request>,
+) -> io::Result<Option<Vec<u8>>> {
+    let requested = mode.is_some()
+        && (m["status"] != "interrupted"
+            || core::meeting_parts::read(root, id)?
+                .is_none_or(|meeting| meeting.parts.len() == 1 && !meeting.ended_in_hex()));
+    notes_input(folder, m, requested)
+}
+
+pub(crate) fn interrupted(folder: &Path) -> bool {
+    manifest(folder).is_ok_and(|m| m["status"] == "interrupted")
+}
+
 fn complete(folder: &Path) -> bool {
     manifest(folder).is_ok_and(|m| m["status"] == "complete")
 }
@@ -1049,9 +1145,8 @@ fn enqueue_with_override(
     };
     let folder = meetings.join(id);
     store_io::reject_reparse(&folder)?;
-    if !complete(&folder) {
-        return Err(store_io::invalid("Meeting is not complete"));
-    }
+    let m = manifest(&folder)?;
+    requested_input(root, id, &folder, &m, mode)?;
     let sorting = matches!(mode, Some(Request::SortAgain | Request::RedoTasks));
     let changed = (mode.is_none() || core::meeting_parts::read(root, id)?.is_some())
         && (previous
@@ -1306,7 +1401,7 @@ fn process(
         Some(input) => serde_json::from_slice(&input.manifest)?,
         None => manifest(&folder)?,
     };
-    if m["status"] != "complete" {
+    let Ok(interrupted) = requested_input(root, id, &folder, &m, job.request) else {
         return write(
             root,
             id,
@@ -1314,6 +1409,10 @@ fn process(
             JobState::NeedsClick,
             "meeting is not complete",
         );
+    };
+    let use_final = interrupted.is_some();
+    if let (Some(bytes), Some(original)) = (interrupted, &original) {
+        *original.bytes.borrow_mut() = Some(bytes.into());
     }
     let sort_only =
         job.sorting_pending || matches!(job.request, Some(Request::SortAgain | Request::RedoTasks));
@@ -1335,8 +1434,9 @@ fn process(
     let started = m["created_at_ms"]
         .as_i64()
         .or_else(|| id.split('-').next()?.parse().ok());
-    let duration = m["duration_ms"]
-        .as_f64()
+    let duration = core::interrupted_audio_ms(&m)
+        .map(|ms| ms as f64)
+        .or_else(|| m["duration_ms"].as_f64())
         .filter(|d| d.is_finite() && *d >= 0.0);
     let end = m["ended_at_ms"].as_i64().or_else(|| {
         started
@@ -1435,6 +1535,7 @@ fn process(
             )?;
             (reading.map(transcript::joined_selection), None)
         }
+        Input::Original(None) if use_final => (None, None),
         Input::Original(None) => {
             let original = original.as_ref().ok_or(io::ErrorKind::InvalidInput)?;
             (
@@ -2992,28 +3093,109 @@ mod damaged_guard_tests {
     }
 
     #[test]
-    fn interrupted_with_or_without_text_and_short_have_specific_reasons() {
+    fn interrupted_text_makes_notes_while_missing_text_and_short_have_specific_reasons() {
         let (_temp, root, meetings, settings) = fixture();
+        let [saved, empty, short] = IDS;
         for id in IDS {
             make_due(&root, id);
-            let folder = meetings.join(id);
-            if id != IDS[2] {
-                fs::write(folder.join("manifest.json"), r#"{"status":"interrupted"}"#).unwrap();
-            }
-            if id == IDS[2] {
-                fs::write(folder.join("transcript.ndjson"), r#"{"text":"brief"}"#).unwrap();
-            }
         }
-        fs::write(meetings.join(IDS[1]).join("transcript.ndjson"), b"").unwrap();
+        for id in [saved, empty] {
+            fs::write(
+                meetings.join(id).join("manifest.json"),
+                r#"{"status":"interrupted"}"#,
+            )
+            .unwrap();
+        }
+        fs::write(meetings.join(empty).join("transcript.ndjson"), b"").unwrap();
+        fs::write(
+            meetings.join(short).join("transcript.ndjson"),
+            r#"{"text":"brief"}"#,
+        )
+        .unwrap();
         drain_fake_summary(&root, &meetings, &settings).unwrap();
+        let finished = read(&root, saved).unwrap().unwrap();
+        assert!(matches!(finished.state, JobState::Done { .. }));
+        assert_eq!(finished.attempts, 1);
         let details = super::super::status_records(&root, IDS);
-        for id in IDS {
-            assert_eq!(
-                details[id].recording_reason(),
-                Some(if id == IDS[2] { SHORT } else { INTERRUPTED })
-            );
+        for (id, reason) in [(empty, MISSING_AUDIO), (short, SHORT)] {
+            assert!(details[id].transcript_unavailable());
+            assert_eq!(details[id].recording_reason(), Some(reason));
             assert_eq!(read(&root, id).unwrap().unwrap().attempts, 0);
         }
+    }
+
+    #[test]
+    fn interrupted_recording_with_audio_makes_notes_once_it_has_words() {
+        let (_temp, root, meetings, settings) = fixture();
+        let [ready, silent, _] = IDS;
+        let words = fs::read(meetings.join(silent).join("transcript.ndjson")).unwrap();
+        for id in [ready, silent] {
+            let folder = meetings.join(id);
+            fs::write(
+                folder.join("manifest.json"),
+                r#"{"status":"interrupted","duration_ms":300000,"system":{"samples":320000,"sample_rate":16000}}"#,
+            )
+            .unwrap();
+            fs::write(folder.join("system.wav"), [0u8; 64]).unwrap();
+            make_due(&root, id);
+        }
+        let transcript = meetings.join(silent).join("transcript.ndjson");
+        fs::write(&transcript, b"").unwrap();
+        let drain = || drain_fake_summary(&root, &meetings, &settings).unwrap();
+        drain();
+        let finished = read(&root, ready).unwrap().unwrap();
+        assert!(matches!(finished.state, JobState::Done { .. }));
+        assert_eq!(finished.attempts, 1);
+        assert!(meetings.join(ready).join("english-summary.json").is_file());
+        assert!(interrupted(&meetings.join(ready)));
+
+        let settled = fs::read(job_path(&root, silent)).unwrap();
+        let details = super::super::status_records(&root, [silent]);
+        let detail = &details[silent];
+        assert!(detail.transcript_unavailable());
+        assert_eq!(detail.recording_reason(), Some(MISSING_TEXT));
+        drain();
+        assert_eq!(fs::read(job_path(&root, silent)).unwrap(), settled);
+
+        fs::write(&transcript, words).unwrap();
+        assert!(matches!(
+            enqueue_request(
+                &root,
+                &meetings,
+                silent,
+                Some(detail.retry_request()),
+                &settings,
+                false
+            )
+            .unwrap(),
+            Admission::Queued(_)
+        ));
+        drain();
+        let retried = read(&root, silent).unwrap().unwrap();
+        assert!(matches!(retried.state, JobState::Done { .. }));
+        assert_eq!(retried.attempts, 1);
+    }
+
+    #[test]
+    fn interrupted_recording_without_words_waits_while_its_folder_is_claimed() {
+        let (_temp, root, meetings, settings) = fixture();
+        let id = IDS[0];
+        let folder = meetings.join(id);
+        fs::write(folder.join("manifest.json"), r#"{"status":"interrupted"}"#).unwrap();
+        fs::write(folder.join("transcript.ndjson"), b"").unwrap();
+        let lock = fs::File::create(folder.join("active.lock")).unwrap();
+        lock.try_lock().unwrap();
+        for _ in 0..2 {
+            make_due(&root, id);
+            drain_fake_summary(&root, &meetings, &settings).unwrap();
+            assert!(read(&root, id).unwrap().unwrap().waiting_for_transcript());
+        }
+        drop(lock);
+        make_due(&root, id);
+        drain_fake_summary(&root, &meetings, &settings).unwrap();
+        let job = read(&root, id).unwrap().unwrap();
+        assert_eq!(job.message, MISSING_AUDIO);
+        assert_eq!(job.attempts, 0);
     }
 
     #[test]

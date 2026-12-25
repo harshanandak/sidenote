@@ -200,6 +200,14 @@ fn generate_meeting_with_override(
             && let Some(meeting) = crate::core::meeting_parts::read(&crate::core::state_dir(), id)?
         {
             for part in meeting.parts.iter().take(meeting.requested_parts) {
+                if meeting.parts.len() == 1
+                    && !meeting.ended_in_hex()
+                    && crate::core::notes::queue::interrupted(
+                        &crate::core::meeting_parts::inputs(&crate::core::state_dir()).join(id),
+                    )
+                {
+                    continue;
+                }
                 crate::core::meeting_router::jobs::enqueue_automatic(&part.id)
                     .map_err(io::Error::other)?;
             }
