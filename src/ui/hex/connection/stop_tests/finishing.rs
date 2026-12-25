@@ -497,3 +497,275 @@ fn detached_stop(name: &str, intent: NotesIntent) {
     );
     api.assert_stops(1);
 }
+
+#[test]
+fn finishing_interval_grows_from_two_seconds_to_one_minute() {
+    assert_eq!(
+        stop::finishing_interval(Duration::ZERO),
+        stop::FINISHING_RECHECK
+    );
+    assert_eq!(
+        stop::finishing_interval(Duration::from_secs(9)),
+        stop::FINISHING_RECHECK
+    );
+    assert_eq!(
+        stop::finishing_interval(Duration::from_secs(10)),
+        Duration::from_secs(5)
+    );
+    assert_eq!(
+        stop::finishing_interval(Duration::from_secs(59)),
+        Duration::from_secs(5)
+    );
+    assert_eq!(
+        stop::finishing_interval(Duration::from_secs(60)),
+        Duration::from_secs(15)
+    );
+    assert_eq!(
+        stop::finishing_interval(Duration::from_secs(299)),
+        Duration::from_secs(15)
+    );
+    assert_eq!(
+        stop::finishing_interval(Duration::from_secs(300)),
+        Duration::from_secs(30)
+    );
+    assert_eq!(
+        stop::finishing_interval(Duration::from_secs(899)),
+        Duration::from_secs(30)
+    );
+    assert_eq!(
+        stop::finishing_interval(Duration::from_secs(900)),
+        stop::FINISHING_RECHECK_MAX
+    );
+    assert_eq!(
+        stop::finishing_interval(Duration::from_secs(3600)),
+        stop::FINISHING_RECHECK_MAX
+    );
+}
+
+#[test]
+fn finishing_limit_grows_with_short_and_three_hour_recordings() {
+    assert_eq!(stop::finishing_limit(None), Duration::from_secs(600));
+    assert_eq!(stop::finishing_limit(Some(0)), Duration::from_secs(600));
+    assert_eq!(
+        stop::finishing_limit(Some(30_000)),
+        Duration::from_secs(600 + 30 * 6)
+    );
+    assert_eq!(
+        stop::finishing_limit(Some(10_800_000)),
+        Duration::from_secs(600 + 10_800 * 6)
+    );
+    assert_eq!(
+        stop::finishing_limit(Some(u64::MAX)),
+        Duration::from_secs(600 + 24 * 60 * 60 * 6)
+    );
+}
+
+fn start_finishing(
+    api: &Fixture,
+    state: &mut State,
+    id: &'static str,
+    generate: bool,
+) -> std::path::PathBuf {
+    let input = core::meetings_dir().join(id);
+    std::fs::create_dir_all(&input).unwrap();
+    std::fs::write(input.join("manifest.json"), r#"{"status":"recording"}"#).unwrap();
+    {
+        let mut data = api.data.lock().unwrap();
+        data.id = Some(id);
+        data.meeting_state = Some("recording");
+        data.stop_state = Some("transcribing");
+    }
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(state)));
+    if generate {
+        state.meeting_generate();
+    } else {
+        state.meeting_pause();
+    }
+    Fixture::finish(state);
+    std::fs::write(
+        input.join("manifest.json"),
+        r#"{"status":"transcribing","duration_ms":0}"#,
+    )
+    .unwrap();
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(state)));
+    assert!(!state.hex_stop_pending() && state.hex_has_finishing(id));
+    input
+}
+
+#[test]
+fn sleep_jump_does_not_end_finishing_check_early() {
+    if isolated_api_test("finishing::sleep_jump_does_not_end_finishing_check_early") {
+        return;
+    }
+    let (api, mut state, _) = Fixture::start();
+    let id = "100-1";
+    start_finishing(&api, &mut state, id, false);
+    let mut at = Instant::now();
+    state.hex.finishing_check = Some(at);
+    let mut tx = Tx::default();
+    state.hex_finishing_tick(at, &mut tx);
+    assert!(!state.hex_finishing_failed(id));
+    assert!(state.hex.finishing_check.is_some());
+    at += Duration::from_secs(3600);
+    state.hex_finishing_tick(at, &mut Tx::default());
+    assert!(!state.hex_finishing_failed(id));
+    assert!(state.hex_finishing_transcript(id));
+    assert!(state.hex.finishing_check.is_some());
+}
+
+#[test]
+fn final_state_and_deleted_meeting_stop_finishing_check() {
+    if isolated_api_test("finishing::final_state_and_deleted_meeting_stop_finishing_check") {
+        return;
+    }
+    let (api, mut state, _) = Fixture::start();
+    let id = "100-1";
+    let input = start_finishing(&api, &mut state, id, false);
+    std::fs::write(input.join("manifest.json"), r#"{"status":"failed"}"#).unwrap();
+    let at = Instant::now();
+    state.hex.finishing_check = Some(at);
+    state.hex_finishing_tick(at, &mut Tx::default());
+    assert!(state.hex.finishing_check.is_none());
+    assert!(!state.hex_finishing_failed(id));
+
+    let root = core::state_dir();
+    std::fs::remove_dir_all(meeting_parts::inputs(&root).join(id)).unwrap();
+    state.hex_finish_stops();
+    assert!(!state.hex_has_finishing(id));
+    assert!(state.hex.finishing_check.is_none());
+}
+
+#[test]
+fn limit_marks_failed_keeps_transcript_and_starts_notes_once_after_repair() {
+    if isolated_api_test(
+        "finishing::limit_marks_failed_keeps_transcript_and_starts_notes_once_after_repair",
+    ) {
+        return;
+    }
+    let (api, mut state, _) = Fixture::start();
+    let root = core::state_dir();
+    std::fs::write(
+        root.join("config.json"),
+        r#"{"version":1,"features":{"indic_engine":false},"notes":{"engine":"app","auto":false}}"#,
+    )
+    .unwrap();
+    let id = "100-1";
+    let input = start_finishing(&api, &mut state, id, true);
+    let transcript =
+        r#"{"start_ms":0,"end_ms":1000,"text":"Synthetic kept transcript","source":"microphone"}"#;
+    std::fs::write(input.join("transcript.ndjson"), transcript).unwrap();
+    let work = state.capture_live_work();
+    let mut at = Instant::now();
+    state.hex.finishing_check = Some(at);
+    for step in 0..10 {
+        state.hex_finishing_tick(at, &mut Tx::default());
+        assert!(
+            !state.hex_finishing_failed(id),
+            "must not time out before 600s active watch (step {step})"
+        );
+        assert!(state.hex.finishing_check.is_some());
+        assert!(work.try_recv().is_err());
+        at += Duration::from_secs(60);
+    }
+    state.hex_finishing_tick(at, &mut Tx::default());
+    assert!(state.hex_finishing_failed(id));
+    assert!(!state.hex_finishing_transcript(id));
+    assert!(state.hex.finishing_check.is_none());
+    assert!(work.try_recv().is_err());
+    assert_eq!(
+        std::fs::read_to_string(input.join("transcript.ndjson")).unwrap(),
+        transcript
+    );
+
+    std::fs::write(
+        input.join("manifest.json"),
+        r#"{"status":"complete","duration_ms":1000}"#,
+    )
+    .unwrap();
+    state.hex_finish_stops();
+    work.try_recv().expect("one notes run after repair")();
+    assert_eq!(notes::status(id), Some(notes::JobState::Queued));
+    assert!(!state.hex_finishing_failed(id));
+    assert!(!state.hex_has_finishing(id));
+
+    state.hex_finish_stops();
+    assert!(work.try_recv().is_err());
+}
+
+#[test]
+fn pause_intent_never_starts_notes_after_limit_and_repair() {
+    if isolated_api_test("finishing::pause_intent_never_starts_notes_after_limit_and_repair") {
+        return;
+    }
+    let (api, mut state, _) = Fixture::start();
+    let root = core::state_dir();
+    let id = "100-1";
+    let input = start_finishing(&api, &mut state, id, false);
+    std::fs::write(
+        input.join("transcript.ndjson"),
+        r#"{"start_ms":0,"end_ms":1000,"text":"Synthetic pause transcript","source":"microphone"}"#,
+    )
+    .unwrap();
+    let work = state.capture_live_work();
+    let mut at = Instant::now();
+    state.hex.finishing_check = Some(at);
+    for _ in 0..=10 {
+        state.hex_finishing_tick(at, &mut Tx::default());
+        at += Duration::from_secs(60);
+    }
+    assert!(state.hex_finishing_failed(id));
+    assert!(state.hex.finishing_check.is_none());
+    assert!(work.try_recv().is_err());
+
+    std::fs::write(
+        input.join("manifest.json"),
+        r#"{"status":"complete","duration_ms":1000}"#,
+    )
+    .unwrap();
+    state.hex_finish_stops();
+    assert_eq!(
+        meeting_parts::read(&root, id).unwrap().unwrap().phase,
+        meeting_parts::Phase::Paused
+    );
+    assert_eq!(notes::status(id), None);
+    assert!(work.try_recv().is_err());
+}
+
+#[test]
+fn two_recordings_watch_and_time_out_independently() {
+    if isolated_api_test("finishing::two_recordings_watch_and_time_out_independently") {
+        return;
+    }
+    let (api, mut state, _) = Fixture::start();
+    let first = "100-1";
+    let second = "200-2";
+    start_finishing(&api, &mut state, first, false);
+    let mut at = Instant::now();
+    state.hex.finishing_check = Some(at);
+    for _ in 0..10 {
+        state.hex_finishing_tick(at, &mut Tx::default());
+        assert!(!state.hex_finishing_failed(first));
+        at += Duration::from_secs(60);
+    }
+    let second_input = start_finishing(&api, &mut state, second, false);
+    state.hex.finishing_check = Some(at);
+    state.hex_finishing_tick(at, &mut Tx::default());
+    assert!(state.hex_finishing_failed(first));
+    assert!(!state.hex_finishing_failed(second));
+    assert!(state.hex_finishing_transcript(second));
+    assert!(state.hex.finishing_check.is_some());
+
+    std::fs::write(
+        second_input.join("manifest.json"),
+        r#"{"status":"complete","duration_ms":1000}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        second_input.join("transcript.ndjson"),
+        r#"{"start_ms":0,"end_ms":1000,"text":"Synthetic second","source":"microphone"}"#,
+    )
+    .unwrap();
+    state.hex_finish_stops();
+    assert!(!state.hex_has_finishing(second));
+    assert!(state.hex_finishing_failed(first));
+}

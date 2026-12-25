@@ -625,6 +625,8 @@
 
   "src/ui/hex/connection/stop_tests/external_end.rs": "0fc2f3501c1174899ae276f30afd2302f70e0cdf1f7f85941c18053ececaf253",
 
+  "src/ui/hex/connection/stop_tests/finishing.rs": "208959eb5518268e9e6284167db38ee4e657f65f9d57c5a5634556bb7c7cf52d",
+
   "src/ui/hex/connection/stop_tests/readiness.rs": "b4e3fd7bbbf4a56b7340a9bf93496afc6ae74c1cd73db5bcc4ed651b403835d6",
 
   "src/ui/hex/connection/stop_tests/restart.rs": "f2bd7ee0d5b137ef6c2a75f6d3c2b8091742949287d202b8ef0fbb6d6faad63d",
