@@ -1671,6 +1671,11 @@ fn jump(s: &mut State, dest: Destination) {
     super::super::scene_scroll(s, &dest.key);
 }
 
+fn open_search_result(s: &mut State, tx: &mut Tx, dest: Destination) {
+    jump(s, dest);
+    tx.blur();
+}
+
 pub fn sidebar(s: &State, k: &Kit, p: Palette) -> El {
     if !nav_docked(s) {
         return col().key("settings-sidebar").w(0.0).h_full();
@@ -1757,9 +1762,9 @@ fn settings_list(s: &State, k: &Kit, p: Palette, width: f32, docked: bool) -> El
                 .height(30.0)
                 .plain()
                 .on_edit(|s: &mut State| &mut s.hex.filter)
-                .on_submit(|s: &mut State, _| {
+                .on_submit(|s: &mut State, tx: &mut Tx| {
                     if let Some(dest) = results(s).into_iter().next() {
-                        jump(s, dest);
+                        open_search_result(s, tx, dest);
                     }
                 })
                 .build(k)
@@ -1797,7 +1802,9 @@ fn settings_list(s: &State, k: &Kit, p: Palette, width: f32, docked: bool) -> El
                 .radius(crate::ui::kit::tokens::corner(6.0))
                 .hover(p.chip)
                 .focus_ring(1.0, 0.0, p.line)
-                .on_press(move |s: &mut State| jump(s, dest.clone())),
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    open_search_result(s, tx, dest.clone());
+                }),
             );
         }
     } else {
@@ -6175,6 +6182,175 @@ pub(in crate::ui) mod tests {
         assert_eq!(rt.state.theme_mode, ThemeMode::Light);
         assert!(!rt.state.hex.shell.theme_mode_save_failed);
         assert_eq!(UiPrefs::load(root.path()).theme_mode, ThemeMode::Light);
+        isolated_process::acknowledge_pass();
+    }
+
+    fn appearance_undo_shortcut(shift: bool) -> rune::KeyEvent {
+        rune::KeyEvent {
+            key: rune::Key::Command('z'),
+            mods: rune::Mods {
+                cmd: true,
+                ctrl: !cfg!(target_os = "macos"),
+                logo: cfg!(target_os = "macos"),
+                shift,
+                ..rune::Mods::default()
+            },
+        }
+    }
+
+    #[test]
+    fn appearance_undo_shortcut_reverses_two_changes_and_ignores_shift() {
+        if run_appearance_test("appearance_undo_shortcut_reverses_two_changes_and_ignores_shift") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = appearance_runtime(root.path(), (1280.0, 1200.0));
+        rt.set_system_dark(false);
+        rt.on_key = Some(crate::ui::on_key);
+        settle_appearance(&mut rt);
+        tap_appearance(&mut rt, "settings-tab-2");
+        assert_eq!(active(&rt.state), (Page::Appearance, 2));
+
+        let initial = rt.state.corners;
+        tap_appearance(&mut rt, "look-corners-plus");
+        let after_first = rt.state.corners;
+        assert!(after_first > initial);
+        tap_appearance(&mut rt, "look-corners-plus");
+        let after_second = rt.state.corners;
+        assert!(after_second > after_first);
+
+        rt.key(appearance_undo_shortcut(true));
+        settle_appearance(&mut rt);
+        assert_eq!(rt.state.corners, after_second);
+
+        rt.key(appearance_undo_shortcut(false));
+        settle_appearance(&mut rt);
+        assert_eq!(rt.state.corners, after_first);
+
+        rt.key(appearance_undo_shortcut(false));
+        settle_appearance(&mut rt);
+        assert_eq!(rt.state.corners, initial);
+
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn appearance_undo_shortcut_belongs_to_focused_text_field() {
+        if run_appearance_test("appearance_undo_shortcut_belongs_to_focused_text_field") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = appearance_runtime(root.path(), (1280.0, 1200.0));
+        rt.set_system_dark(false);
+        rt.on_key = Some(crate::ui::on_key);
+        settle_appearance(&mut rt);
+
+        let before_theme = rt.state.light_theme;
+        tap_appearance(&mut rt, "theme-light-sage");
+        assert_eq!(rt.state.light_theme, sidenote::core::LightTheme::Sage);
+        assert_ne!(rt.state.light_theme, before_theme);
+
+        tap_appearance(&mut rt, "hex-filter");
+        assert!(rt.state.hex.filter.focused);
+        rt.key(rune::KeyEvent::from(rune::Key::Text("abc".into())));
+        settle_appearance(&mut rt);
+        assert_eq!(rt.state.hex.filter.text, "abc");
+
+        rt.key(appearance_undo_shortcut(false));
+        settle_appearance(&mut rt);
+        assert_eq!(rt.state.hex.filter.text, "");
+        assert_eq!(rt.state.light_theme, sidenote::core::LightTheme::Sage);
+
+        rt.key(appearance_undo_shortcut(false));
+        settle_appearance(&mut rt);
+        assert_eq!(rt.state.light_theme, sidenote::core::LightTheme::Sage);
+
+        tap_appearance(&mut rt, "my-theme-accent-input");
+        rt.key(rune::KeyEvent::from(rune::Key::Text("1".into())));
+        settle_appearance(&mut rt);
+        rt.key(appearance_undo_shortcut(false));
+        settle_appearance(&mut rt);
+        assert_eq!(rt.state.light_theme, sidenote::core::LightTheme::Sage);
+
+        rt.key(appearance_undo_shortcut(false));
+        settle_appearance(&mut rt);
+        assert_eq!(rt.state.light_theme, sidenote::core::LightTheme::Sage);
+
+        rt.update(|_, tx| tx.blur());
+        settle_appearance(&mut rt);
+        rt.key(appearance_undo_shortcut(false));
+        settle_appearance(&mut rt);
+        assert_eq!(rt.state.light_theme, before_theme);
+
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn clicking_settings_search_result_clears_focus_like_enter_and_allows_undo() {
+        if run_appearance_test(
+            "clicking_settings_search_result_clears_focus_like_enter_and_allows_undo",
+        ) {
+            return;
+        }
+        let focused_path = |rt: &rune::Runtime<State>| {
+            rt.elements()
+                .into_iter()
+                .find(|item| item.focused)
+                .map(|item| item.path)
+        };
+        let open_and_search = |root: &std::path::Path| {
+            let mut rt = appearance_runtime(root, (1280.0, 1200.0));
+            rt.set_system_dark(false);
+            rt.on_key = Some(crate::ui::on_key);
+            settle_appearance(&mut rt);
+            tap_appearance(&mut rt, "my-theme-accent-input");
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Command('a'),
+                mods: rune::Mods {
+                    cmd: true,
+                    ctrl: !cfg!(target_os = "macos"),
+                    logo: cfg!(target_os = "macos"),
+                    ..rune::Mods::default()
+                },
+            });
+            rt.key(rune::KeyEvent::from(rune::Key::Text("#ff0000".into())));
+            settle_appearance(&mut rt);
+            tap_appearance(&mut rt, "my-theme-accent-apply");
+            assert_eq!(rt.state.light_theme_accent, Some([0xff, 0x00, 0x00]));
+            tap_appearance(&mut rt, "hex-filter");
+            assert!(rt.state.hex.filter.focused);
+            rt.key(rune::KeyEvent::from(rune::Key::Text("links".into())));
+            settle_appearance(&mut rt);
+            assert!(rt.find("find-setting-colour-row-link").is_some());
+            rt
+        };
+
+        let click_root = tempfile::tempdir().unwrap();
+        let mut click_rt = open_and_search(click_root.path());
+        tap_appearance(&mut click_rt, "find-setting-colour-row-link");
+        assert_eq!(active(&click_rt.state), (Page::Appearance, 1));
+        assert!(!click_rt.state.hex.filter.focused);
+        assert_eq!(click_rt.state.hex.filter.text, "");
+
+        let enter_root = tempfile::tempdir().unwrap();
+        let mut enter_rt = open_and_search(enter_root.path());
+        enter_rt.key(rune::KeyEvent::from(rune::Key::Enter));
+        settle_appearance(&mut enter_rt);
+        assert_eq!(active(&enter_rt.state), (Page::Appearance, 1));
+        assert!(!enter_rt.state.hex.filter.focused);
+        assert_eq!(enter_rt.state.hex.filter.text, "");
+
+        assert_eq!(focused_path(&click_rt), None);
+        assert_eq!(focused_path(&click_rt), focused_path(&enter_rt));
+
+        click_rt.key(appearance_undo_shortcut(false));
+        settle_appearance(&mut click_rt);
+        assert_eq!(click_rt.state.light_theme_accent, None);
+
+        enter_rt.key(appearance_undo_shortcut(false));
+        settle_appearance(&mut enter_rt);
+        assert_eq!(enter_rt.state.light_theme_accent, None);
+
         isolated_process::acknowledge_pass();
     }
 

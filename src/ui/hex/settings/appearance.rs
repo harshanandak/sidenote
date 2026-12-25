@@ -379,10 +379,7 @@ fn commit_change(s: &mut State, next: Snapshot) -> bool {
 }
 
 pub(super) fn on_key(s: &mut State, e: &KeyEvent, tx: &Tx) -> bool {
-    let is_undo = matches!(&e.key, Key::Text(t) if t.eq_ignore_ascii_case("z"))
-        && e.mods.ctrl
-        && !e.mods.shift
-        && !e.mods.alt;
+    let is_undo = e.is_command('z') && !e.mods.shift && !e.mods.alt;
     if !is_undo || text_field_focused(s, tx.focused()) {
         return false;
     }
