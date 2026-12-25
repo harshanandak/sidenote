@@ -10,6 +10,18 @@ use sidenote::{
 const WAIT: Duration = Duration::from_secs(30);
 /// How often a stopped recording that is not complete yet is looked at again.
 pub(in crate::ui::hex) const FINISHING_RECHECK: Duration = Duration::from_secs(2);
+/// Longest pause between checks of a stopped recording that is not complete yet.
+pub(in crate::ui::hex) const FINISHING_RECHECK_MAX: Duration = Duration::from_secs(60);
+/// Active-watch floor: covers handshake (30 s), model load (120 s), transcribe
+/// floor (60 s), detect floor (30 s), speaker pass (42 s), and save waits (1.5 s)
+/// with more than 2x headroom.
+const FINISHING_LIMIT_FLOOR: Duration = Duration::from_secs(600);
+/// Active-watch seconds added per second of recorded part audio, matching the
+/// recorder's per-chunk transcribe budget (`asr_client.rs`, 6 s/s).
+const FINISHING_SECS_PER_AUDIO_SEC: u64 = 6;
+/// Upper bound on manifest duration used for the watch limit, so a corrupt
+/// duration cannot keep polling alive indefinitely.
+const FINISHING_MAX_AUDIO_SECS: u64 = 24 * 60 * 60;
 pub(in crate::ui) const FINISHING: &str = "Finishing the transcript\u{2026}";
 pub(in crate::ui) const FINISHING_FAILED: &str =
     "The recorder stopped before the transcript finished.";
@@ -37,11 +49,21 @@ enum Receipt {
     Acknowledged(ReceiptWrite),
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct FinishingWatch {
+    watched: Duration,
+    last_tick: Option<Instant>,
+    next_check: Option<Instant>,
+    stopped: bool,
+    timed_out: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ReceiptWrite {
     pub(super) record: Record,
     started: Instant,
     resolve_generation: bool,
+    watch: FinishingWatch,
 }
 
 fn saved_generation(root: &std::path::Path, aggregate: &str, part: &str) -> std::io::Result<u64> {
@@ -108,6 +130,7 @@ pub(in crate::ui) fn scene_finishing(s: &mut State, id: &str) {
         },
         started: now,
         resolve_generation: false,
+        watch: FinishingWatch::default(),
     });
     if let Some(Ok(status)) = &mut s.hex.status {
         status.recording = None;
@@ -213,6 +236,7 @@ impl State {
                 record,
                 started: stop.started,
                 resolve_generation,
+                watch: FinishingWatch::default(),
             }));
         }
     }
@@ -332,15 +356,19 @@ impl State {
     }
 
     pub(in crate::ui) fn hex_finishing_failed(&self, id: &str) -> bool {
-        (self.hex_has_finishing(id)
-            || self
-                .hex
-                .notes_error
-                .as_ref()
-                .is_some_and(|(meeting, error)| {
-                    meeting == id && *error == crate::ui::live::PART_FINISHING_WAIT
-                }))
-            && self.hex.connection.stopped()
+        self.hex
+            .finishing_stops
+            .iter()
+            .any(|write| write.record.stop.aggregate_id == id && write.watch.timed_out)
+            || ((self.hex_has_finishing(id)
+                || self
+                    .hex
+                    .notes_error
+                    .as_ref()
+                    .is_some_and(|(meeting, error)| {
+                        meeting == id && *error == crate::ui::live::PART_FINISHING_WAIT
+                    }))
+                && self.hex.connection.stopped())
     }
 
     #[cfg(test)]
@@ -589,38 +617,131 @@ impl State {
             return false;
         }
         let stops = self.hex.finishing_stops.len();
-        let unfinished = self
+        let root = core::state_dir();
+        let mut changed = false;
+        for write in &mut self.hex.finishing_stops {
+            if write.watch.stopped || write.watch.next_check.is_some_and(|at| now < at) {
+                continue;
+            }
+            match part_state(&write.record.stop.part_id) {
+                PartState::Unfinished(manifest_duration_ms) => {
+                    let duration_ms = manifest_duration_ms.or_else(|| {
+                        core::meeting_parts::read(&root, &write.record.stop.aggregate_id)
+                            .ok()
+                            .flatten()
+                            .and_then(|meeting| {
+                                meeting
+                                    .parts
+                                    .iter()
+                                    .find(|part| part.id == write.record.stop.part_id)
+                                    .map(|part| part.duration_ms)
+                            })
+                    });
+                    let delta = write
+                        .watch
+                        .last_tick
+                        .map_or(Duration::ZERO, |prev| now.saturating_duration_since(prev))
+                        .min(FINISHING_RECHECK_MAX);
+                    write.watch.watched = write.watch.watched.saturating_add(delta);
+                    write.watch.last_tick = Some(now);
+                    if write.watch.watched >= finishing_limit(duration_ms) {
+                        write.watch.stopped = true;
+                        write.watch.timed_out = true;
+                        write.watch.next_check = None;
+                        changed = true;
+                    } else {
+                        let interval = finishing_interval(write.watch.watched);
+                        write.watch.next_check = Some(now + interval);
+                    }
+                }
+                PartState::Final | PartState::Missing => {
+                    write.watch.stopped = true;
+                    write.watch.next_check = None;
+                }
+            }
+        }
+        self.hex_finish_stops();
+        let next = self
             .hex
             .finishing_stops
             .iter()
-            .any(|write| part_unfinished(&write.record.stop.part_id));
-        self.hex_finish_stops();
-        self.hex.finishing_check = unfinished.then(|| now + FINISHING_RECHECK);
-        if unfinished {
-            tx.wake_after(FINISHING_RECHECK);
+            .filter(|write| !write.watch.stopped)
+            .filter_map(|write| write.watch.next_check)
+            .min();
+        self.hex.finishing_check = next;
+        if let Some(next) = next {
+            tx.wake_after(next.saturating_duration_since(now));
+        } else if changed {
+            self.hex.error.take_if(|error| *error == FINISHING);
         }
-        self.hex.finishing_stops.len() != stops
+        changed || self.hex.finishing_stops.len() != stops
     }
 }
 
-/// Whether the recorder still has to complete this recording. A manifest that cannot be read
-/// just now counts, because the recorder may be replacing it.
-fn part_unfinished(id: &str) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PartState {
+    Unfinished(Option<u64>),
+    Final,
+    Missing,
+}
+
+/// How long to wait before the next check after `watched` active time.
+/// Stays at 2 s for the first 10 s so ordinary recordings feel immediate.
+pub(super) fn finishing_interval(watched: Duration) -> Duration {
+    let secs = watched.as_secs();
+    if secs < 10 {
+        FINISHING_RECHECK
+    } else if secs < 60 {
+        Duration::from_secs(5)
+    } else if secs < 5 * 60 {
+        Duration::from_secs(15)
+    } else if secs < 15 * 60 {
+        Duration::from_secs(30)
+    } else {
+        FINISHING_RECHECK_MAX
+    }
+}
+
+/// Generous active-watch limit derived from the recorder's own budgets.
+pub(super) fn finishing_limit(duration_ms: Option<u64>) -> Duration {
+    let audio_secs = duration_ms
+        .unwrap_or(0)
+        .div_ceil(1_000)
+        .min(FINISHING_MAX_AUDIO_SECS);
+    FINISHING_LIMIT_FLOOR.saturating_add(Duration::from_secs(
+        audio_secs.saturating_mul(FINISHING_SECS_PER_AUDIO_SEC),
+    ))
+}
+
+/// Whether the recorder still has to complete this recording, plus its saved
+/// duration when present. A manifest that cannot be read just now counts as
+/// unfinished, because the recorder may be replacing it.
+fn part_state(id: &str) -> PartState {
     let manifest = core::meetings_dir().join(id).join("manifest.json");
     match core::file_reads::read(&manifest, 1024 * 1024) {
-        Ok(raw) => serde_json::from_slice::<core::Manifest>(&raw).is_ok_and(|manifest| {
-            matches!(
-                manifest.status.as_deref(),
+        Ok(raw) => serde_json::from_slice::<core::Manifest>(&raw).map_or(PartState::Final, |m| {
+            if matches!(
+                m.status.as_deref(),
                 Some("starting" | "recording" | "transcribing")
-            )
+            ) {
+                let duration_ms = m
+                    .duration_ms
+                    .filter(|d| d.is_finite() && *d >= 0.0)
+                    .map(|d| d.min(u64::MAX as f64) as u64);
+                PartState::Unfinished(duration_ms)
+            } else {
+                PartState::Final
+            }
         }),
-        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => PartState::Missing,
+        Err(_) => PartState::Unfinished(None),
     }
 }
 
 fn sync_finishing(finishing: &mut [ReceiptWrite], write: &ReceiptWrite) {
     let started = write.started;
     if let Some(current) = finishing.iter_mut().find(|item| item.started == started) {
-        *current = write.clone();
+        current.record = write.record.clone();
+        current.resolve_generation = write.resolve_generation;
     }
 }
