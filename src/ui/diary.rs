@@ -328,7 +328,7 @@ fn meeting_row(m: &core::Meeting, origin: String, p: Palette) -> El {
         .map(|n| format!("{n} min"))
         .unwrap_or_default();
     let id = m.id.clone();
-    let title = saved_text(&m.diary_title, "Untitled meeting");
+    let title = saved_line(&m.diary_title, "Untitled meeting");
     pressable(
         row()
             .w_full()
@@ -422,7 +422,7 @@ fn task_rows(tasks: &[&TaskItem], with_owner: bool, date: NaiveDate, p: Palette)
                         ),
                         if t.done { p.soft } else { p.ink },
                     ))
-                    .child(roles::META.wrap(saved_text(&facts.join(roles::DOT), ""), p.faint)),
+                    .child(roles::META.wrap(saved_line(&facts.join(roles::DOT), ""), p.faint)),
             ))
             .key(format!(
                 "diary-task-{}-{}-{with_owner}",
@@ -527,7 +527,7 @@ fn entry(s: &State, _k: &Kit, d: &Day, _newest_check: bool, p: Palette) -> El {
         .w_full()
         .gap(12.0)
         .child(day_head(d, s.check.today, p, s.app_w.get() < 600.0));
-    let line = display_text(&summary(s, d), "");
+    let line = flat(&display_text(&summary(s, d), ""));
     if !line.is_empty() {
         let (short, more) = short_summary(&line);
         let key = part_key(d.date, Part::Summary);
@@ -2238,6 +2238,118 @@ mod tests {
                 }),
                 "internal id leaked: {forbidden}"
             );
+        }
+    }
+
+    #[test]
+    fn diary_flattens_meeting_titles_and_day_summary_line_breaks() {
+        let _scoped = crate::test_paths::scoped();
+        let now = Local::now();
+        let today = now.date_naive();
+        let day_key = format!("diary-{today}");
+        for (id, raw_title, raw_summary) in [
+            (
+                "lf",
+                "Supplier\ncatch up",
+                "Call\nthe\nsupplier about lamps",
+            ),
+            (
+                "crlf",
+                "Supplier\r\ncatch up",
+                "Call\r\nthe\r\nsupplier about lamps",
+            ),
+        ] {
+            let mut state = State::new();
+            state.go_home();
+            state.config.features.tasks = true;
+            state.config.features.daily_check = true;
+            state.config.features.memory = true;
+            state.check_open = true;
+            state.check.report_open = false;
+            state.check.shown = PAGE;
+            state.check.today = today;
+            state.check.diary_selected = None;
+            state.app_w.set(1320.0);
+            let meeting_id = format!("synthetic-meeting-{id}");
+            let mut meeting = crate::ui::perf_meeting(
+                meeting_id.clone(),
+                raw_title.into(),
+                now,
+                core::Summary {
+                    title: raw_title.into(),
+                    context: vec![raw_summary.into()],
+                    ..Default::default()
+                },
+            );
+            meeting.diary_title = raw_title.into();
+            state.meetings = vec![meeting];
+            let mut rt = rune::Runtime::with_text(
+                state,
+                crate::ui::view,
+                (1320.0, 900.0),
+                rune::Env::default(),
+                rune::text::TextSystem::new(
+                    crate::ui::theme::fonts(),
+                    (crate::ui::theme::SANS, "Inter Variable"),
+                ),
+            );
+            rt.frame(0.0);
+            rt.settle_all();
+            rt.frame(0.0);
+            let elements = rt.elements();
+            let row_key = format!("diary-meeting-{meeting_id}");
+            let row = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(row_key.as_str()))
+                .unwrap_or_else(|| panic!("missing {row_key}"));
+            assert_eq!(
+                row.label.as_deref(),
+                Some("Open the meeting: Supplier catch up"),
+                "{id}"
+            );
+            let shown_title = elements
+                .iter()
+                .find(|e| {
+                    !e.exiting
+                        && e.path.starts_with(&row.path)
+                        && e.text.as_deref() == Some("Supplier catch up")
+                })
+                .unwrap_or_else(|| panic!("missing flattened title for {id}"));
+            assert!(
+                shown_title.rect[3] <= roles::NAME.lh + 1.0,
+                "{id}: {:?}",
+                shown_title.rect
+            );
+            let day_el = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(day_key.as_str()))
+                .unwrap_or_else(|| panic!("missing {day_key}"));
+            let shown_summary = elements
+                .iter()
+                .find(|e| {
+                    !e.exiting
+                        && e.path.starts_with(&day_el.path)
+                        && e.text.as_deref() == Some("Call the supplier about lamps.")
+                })
+                .unwrap_or_else(|| panic!("missing flattened day summary for {id}"));
+            assert!(
+                shown_summary.rect[3] <= roles::READ.lh + 1.0,
+                "{id}: {:?}",
+                shown_summary.rect
+            );
+            assert!(
+                !elements.iter().any(|e| {
+                    !e.exiting
+                        && e.path.starts_with(&day_el.path)
+                        && (e.text.as_deref().is_some_and(|t| t.contains(['\n', '\r']))
+                            || e.label.as_deref().is_some_and(|l| l.contains(['\n', '\r'])))
+                }),
+                "{id}: raw line break remained in diary day"
+            );
+            let saved = &rt.state.meetings[0];
+            assert_eq!(saved.title, raw_title);
+            assert_eq!(saved.diary_title, raw_title);
+            assert_eq!(saved.summary.context, vec![raw_summary.to_string()]);
         }
     }
 }
