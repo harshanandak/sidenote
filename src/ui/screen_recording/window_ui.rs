@@ -94,8 +94,8 @@ pub(in crate::ui) fn overlay(s: &State, p: Palette, layer: &mut Vec<El>) {
         col()
             .key("screen-sources")
             .w_full()
-            .min_h(0.0)
-            .min_w(0.0)
+            .min_h(Space::X0)
+            .min_w(Space::X0)
             .max_h(Size::ROW * 4.0)
             .scroll(rune::ScrollSpec {
                 stick_bottom: false,
