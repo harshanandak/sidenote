@@ -3042,6 +3042,8 @@ mod tests {
         });
         assert!(!rt.state.annotation_record_busy());
         rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
         assert!(rt.find("notice-dismiss").is_some());
         let [_, strip, _, height] = super::super::widgets::notice_bounds(&rt);
         let page = rt.presented("list-scroll").unwrap().0[1];

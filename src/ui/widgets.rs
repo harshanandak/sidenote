@@ -912,13 +912,19 @@ mod tests {
         let rect = |rt: &Runtime<usize>, key: &str| rt.presented(key).expect(key).0;
         let near = |a: f32, b: f32| (a - b).abs() < 0.1;
 
+        let settle = |rt: &mut Runtime<usize>| {
+            rt.frame(0.0);
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+
         let mut rt = Runtime::new(0, view, (480.0, 400.0), Env::default());
-        rt.frame(0.0);
+        settle(&mut rt);
         assert!(rt.find(PAGE_NOTICES).is_none());
         assert_eq!(rect(&rt, "page")[1], 0.0);
 
         rt.update(|count, _| *count = 1);
-        rt.frame(0.0);
+        settle(&mut rt);
         let [_, y, _, h] = notice_bounds(&rt);
         assert_eq!(y, 0.0);
         assert!(near(rect(&rt, "page")[1] - (y + h), 12.0));
@@ -930,7 +936,7 @@ mod tests {
         assert_eq!(strips.fill, Color::TRANSPARENT);
 
         rt.update(|count, _| *count = 2);
-        rt.frame(0.0);
+        settle(&mut rt);
         let [_, y, _, h] = notice_bounds(&rt);
         let [_, second, _, second_h] = rect(&rt, "status");
         assert!(near(second, y + h));
