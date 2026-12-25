@@ -2893,6 +2893,32 @@ mod tests {
     }
 
     #[test]
+    fn recovery_leaves_partial_sample_outside_declared_audio() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = abandoned(root.path());
+        let wav = folder.path().join("microphone.wav");
+        let mut bytes = fs::read(&wav).unwrap();
+        bytes.push(123);
+        fs::write(&wav, &bytes).unwrap();
+        recover_fixture(root.path());
+        assert_eq!(read_manifest(folder.path()).status, MeetingStatus::Complete);
+        assert_eq!(wav_samples(&wav), (bytes.len() as u64 - 45) / 2);
+        assert_eq!(&fs::read(wav).unwrap()[44..], &bytes[44..]);
+    }
+
+    #[test]
+    fn recovery_transcribes_with_incomplete_sibling_header() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = abandoned(root.path());
+        let wav = folder.path().join("system.wav");
+        fs::write(&wav, b"RIFF").unwrap();
+        recover_fixture(root.path());
+        assert_eq!(read_manifest(folder.path()).status, MeetingStatus::Complete);
+        assert_eq!(fs::read(wav).unwrap(), b"RIFF");
+        assert!(folder.path().join("transcript.ndjson").exists());
+    }
+
+    #[test]
     fn abandoned_writer_recovers_only_saved_samples_after_unlock() {
         let root = tempfile::tempdir().unwrap();
         let folder = abandoned(root.path());

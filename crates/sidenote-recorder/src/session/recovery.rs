@@ -69,14 +69,13 @@ fn inspect(path: &Path) -> io::Result<Option<u32>> {
         other => other?,
     };
     let mut header = [0; 44];
-    file.read_exact(&mut header)?;
-    let len = file.metadata()?.len();
+    let len = file.metadata()?.len() & !1;
     if len < 44 {
-        return Err(io::ErrorKind::InvalidData.into());
+        return Ok(None);
     }
+    file.read_exact(&mut header)?;
     if &header[..4] != b"RIFF"
         || &header[8..40] != b"WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\x3e\0\0\0\x7d\0\0\x02\0\x10\0data"
-        || !len.is_multiple_of(2)
         || len - 8 > u64::from(u32::MAX)
     {
         return Err(io::ErrorKind::InvalidData.into());

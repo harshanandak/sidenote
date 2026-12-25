@@ -93,6 +93,9 @@ impl SavedTrack {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(failed(error.to_string())),
         };
+        if file.metadata().is_ok_and(|meta| meta.len() < 44) {
+            return Ok(None);
+        }
         let reader = hound::WavReader::new(io::BufReader::new(file))
             .map_err(|error| failed(error.to_string()))?;
         let spec = reader.spec();
