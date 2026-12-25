@@ -10,7 +10,7 @@ pub fn split_title(task: &str) -> (&str, &str) {
         .char_indices()
         .find_map(|(i, _)| {
             let tail = &text[i..];
-            [
+            let stop = [
                 " so that ",
                 " because ",
                 " to ensure ",
@@ -20,28 +20,32 @@ pub fn split_title(task: &str) -> (&str, &str) {
                 ", ",
                 " and ",
             ]
-            .iter()
-            .any(|stop| {
+            .into_iter()
+            .find(|stop| {
                 tail.get(..stop.len())
                     .is_some_and(|prefix| prefix.eq_ignore_ascii_case(stop))
-            })
-            .then_some(i)
-            .filter(|i| !text[..*i].trim().is_empty())
+            })?;
+            if (stop == ":" && is_clock_colon(text, i)) || inside_link(text, i) {
+                return None;
+            }
+            (!text[..i].trim().is_empty()).then_some(i)
         })
         .unwrap_or(text.len());
     let mut end = 0;
+    let mut hit_char_limit = false;
     for (n, word) in text[..clause].split_whitespace().enumerate() {
         let start = text[end..clause].find(word).unwrap() + end;
         let next = start + word.len();
-        if n == 6 || text[..next].chars().count() > 45 {
+        if n == 6 {
+            break;
+        }
+        if text[..next].chars().count() > 45 {
+            hit_char_limit = true;
             break;
         }
         end = next;
     }
-    // A long first word still gets a bounded, UTF-8-safe title.
-    if end == 0 {
-        end = text.char_indices().nth(45).map_or(text.len(), |(i, _)| i);
-    }
+    let whole_words = end;
     // A budget cut can leave only part of a prepositional phrase. Prefer its start
     // unless the next word opens a new phrase, leaving the selected one complete.
     if end < clause {
@@ -66,14 +70,80 @@ pub fn split_title(task: &str) -> (&str, &str) {
             }
         }
     }
-    let mut title = text[..end].trim_end_matches([' ', ',', ':', ';', '.']);
+    let mut title = trim_ending(&text[..end]);
+    if title.split_whitespace().count() <= 1 {
+        title = trim_ending(&text[..whole_words]);
+    }
+    if hit_char_limit && title.split_whitespace().count() <= 1 {
+        let limit = text[..clause]
+            .char_indices()
+            .nth(45)
+            .map_or(clause, |(i, _)| i);
+        let bounded = text[..limit].trim_end_matches([' ', ',', ':', ';', '.']);
+        title = if bounded.is_empty() {
+            text[..limit].trim_end()
+        } else {
+            bounded
+        };
+    }
+    if title.is_empty() {
+        title = &text[..whole_words];
+    }
+    (title, task)
+}
+
+fn trim_ending(text: &str) -> &str {
+    let mut title = text.trim_end_matches([' ', ',', ':', ';', '.']);
     while let Some(last) = title.split_whitespace().next_back() {
         if !cannot_end(last) {
             break;
         }
         title = title[..title.len() - last.len()].trim_end();
     }
-    (title, task)
+    title
+}
+
+fn is_clock_colon(text: &str, index: usize) -> bool {
+    let bytes = text.as_bytes();
+    index > 0
+        && bytes[index - 1].is_ascii_digit()
+        && bytes.get(index + 1).is_some_and(u8::is_ascii_digit)
+}
+
+fn inside_link(text: &str, index: usize) -> bool {
+    let token_start = text[..index]
+        .char_indices()
+        .rev()
+        .find(|(_, ch)| ch.is_whitespace())
+        .map_or(0, |(i, ch)| i + ch.len_utf8());
+    let token_end = text[index..]
+        .find(char::is_whitespace)
+        .map_or(text.len(), |i| index + i);
+    let token = &text[token_start..token_end];
+    let trimmed_start = token.trim_start_matches(['(', '[', '<', '"', '\'']);
+    let link_start = token_start + (token.len() - trimmed_start.len());
+    let candidate = trimmed_start.trim_end_matches(['.', ',', ':', ';']);
+    let link_end = link_start + candidate.len();
+    (link_start..link_end).contains(&index) && is_link(candidate)
+}
+
+fn is_link(candidate: &str) -> bool {
+    let bytes = candidate.as_bytes();
+    if let Some(pos) = candidate.find("://") {
+        let scheme = &bytes[..pos];
+        return pos + 3 < bytes.len()
+            && scheme.first().is_some_and(u8::is_ascii_alphabetic)
+            && scheme
+                .iter()
+                .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'));
+    }
+    let has_prefix = |p: &[u8]| {
+        bytes
+            .get(..p.len())
+            .is_some_and(|s| s.eq_ignore_ascii_case(p))
+    };
+    (has_prefix(b"www.") && bytes.get(4).is_some_and(u8::is_ascii_alphanumeric))
+        || (has_prefix(b"mailto:") && bytes.len() > 7)
 }
 
 fn preposition(word: &str) -> bool {
@@ -214,5 +284,109 @@ mod tests {
         assert_eq!(split_title(&long).0.chars().count(), 45);
         let unicode = "\u{130}nclude the caf\u{e9} report: share the revised production details with the operations team";
         assert_eq!(split_title(unicode).0, "\u{130}nclude the caf\u{e9} report");
+    }
+
+    #[test]
+    fn keeps_clock_times_whole() {
+        for (task, expected) in [
+            ("Meet at 10:30 with the vendor team", "Meet at 10:30"),
+            (
+                "Meet at 10:30: confirm the vendor schedule with operations",
+                "Meet at 10:30",
+            ),
+            (
+                "Call at 9:05:30 with the regional operations team",
+                "Call at 9:05:30",
+            ),
+        ] {
+            assert_eq!(split_title(task), (expected, task));
+        }
+    }
+
+    #[test]
+    fn keeps_links_whole_in_middle_and_at_end() {
+        let mid_short = "Read https://docs.example.com/a(1),b;c before Friday";
+        assert_eq!(
+            split_title(mid_short),
+            ("Read https://docs.example.com/a(1),b;c", mid_short)
+        );
+        let mid_long = "Read https://docs.example.com/projects/alpha-plan/overview before Friday";
+        assert_eq!(
+            split_title(mid_long),
+            ("Read https://docs.example.com/projects/alpha-", mid_long)
+        );
+        let end_long = "Send https://docs.example.com/projects/alpha-plan/overview/summary-2026";
+        assert_eq!(
+            split_title(end_long),
+            ("Send https://docs.example.com/projects/alpha-", end_long)
+        );
+        let end_paren = "Send https://docs.example.com/projects/alpha-plan/overview (long link)";
+        assert_eq!(
+            split_title(end_paren),
+            ("Send https://docs.example.com/projects/alpha-", end_paren)
+        );
+        let after_link_colon =
+            "Check https://docs.example.com/plan: confirm the budget before Friday";
+        assert_eq!(
+            split_title(after_link_colon),
+            ("Check https://docs.example.com/plan", after_link_colon)
+        );
+    }
+
+    #[test]
+    fn keeps_whole_words_when_a_phrase_cut_would_leave_one_word() {
+        for (task, expected) in [
+            (
+                "Meet with the design team tomorrow morning",
+                "Meet with the design team tomorrow",
+            ),
+            (
+                "Submit to the regional operations leadership committee",
+                "Submit to the regional operations leadership",
+            ),
+        ] {
+            assert_eq!(split_title(task), (expected, task));
+        }
+    }
+
+    #[test]
+    fn a_task_with_text_always_has_a_title() {
+        for (task, expected) in [
+            ("One to one", "One to one"),
+            ("One to one: agree the March plan with Sam", "One to one"),
+            ("1:1 with Sam", "1:1 with Sam"),
+            ("1:1 with Sam to agree the March plan", "1:1 with Sam"),
+            ("10:30 call with the vendor team about prices", "10:30 call"),
+            ("42", "42"),
+            ("the: a", "the"),
+        ] {
+            assert_eq!(split_title(task).0, expected, "{task:?}");
+        }
+    }
+
+    #[test]
+    fn keeps_more_when_budget_would_leave_one_word() {
+        let long_word = format!("Send {}", "a".repeat(160));
+        let expected_ascii = format!("Send {}", "a".repeat(40));
+        assert_eq!(
+            split_title(&long_word),
+            (expected_ascii.as_str(), long_word.as_str())
+        );
+        assert_eq!(expected_ascii.chars().count(), 45);
+
+        let utf8_word = format!("Send {}", "\u{754c}".repeat(60));
+        let expected_utf8 = format!("Send {}", "\u{754c}".repeat(40));
+        assert_eq!(
+            split_title(&utf8_word),
+            (expected_utf8.as_str(), utf8_word.as_str())
+        );
+        assert_eq!(expected_utf8.chars().count(), 45);
+
+        let dangling_long = format!("Check the {}", "a".repeat(160));
+        let expected_dangling = format!("Check the {}", "a".repeat(35));
+        assert_eq!(
+            split_title(&dangling_long),
+            (expected_dangling.as_str(), dangling_long.as_str())
+        );
     }
 }
