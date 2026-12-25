@@ -1235,6 +1235,29 @@ restart_test!(locked_part_and_failed_recovery_preserve_live_words, {
     assert_eq!(m["status"], "interrupted");
 });
 
+restart_test!(
+    live_words_replace_a_missing_transcript_but_not_an_empty_one,
+    {
+        let _scoped = crate::test_paths::scoped();
+        let (_api, mut state) = restart_fixture();
+        let folder = killed_part();
+        let path = folder.join("manifest.json");
+        let mut m: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        m["status"] = json!("interrupted");
+        m["sidenote_recovery_attempts"] = json!(2);
+        fs::write(&path, m.to_string()).unwrap();
+        let transcript = folder.join("transcript.ndjson");
+        fs::write(&transcript, "").unwrap();
+        state.live_sync();
+        assert_eq!(fs::read_to_string(&transcript).unwrap(), "");
+        fs::remove_file(&transcript).unwrap();
+        state.hex.repair_deferred = true;
+        state.live_sync();
+        let words = fs::read_to_string(&transcript).unwrap();
+        assert!(words.contains("Invented words"));
+    }
+);
+
 restart_test!(a_part_left_open_by_a_killed_app_closes_and_makes_notes, {
     use sidenote_recorder::folder::MeetingManifest;
     let (_api, mut state) = restart_fixture();
