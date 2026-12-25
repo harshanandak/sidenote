@@ -604,6 +604,7 @@ impl State {
         self.companies.expanded_decisions.clear();
         self.companies.editing = false;
         self.companies.merging = false;
+        self.companies.merge_into = None;
         self.question = TextEdit::default();
         self.load_saved();
         self.nav_done();
@@ -1070,9 +1071,47 @@ pub(super) fn person_editor(s: &State, k: &Kit, p: Palette, notice: Option<El>) 
     cards::panel(p).my(Space::X6).child(form)
 }
 fn merge_dialog(s: &State, p: Palette) -> El {
-    let mut out=col().key("company-merge-dialog").role("dialog").label("Merge companies").w_full().padding(Space::X16).gap(Space::X10)
-        .child(roles::SECTION.wrap("Merge companies",p.ink))
-        .child(roles::SMALL.wrap("Choose the company to keep. People move with it. Names, domains and notes are kept. You can undo this merge.",p.soft));
+    let from_org = s
+        .companies
+        .selected
+        .as_deref()
+        .and_then(|id| s.orgs.orgs.get(id))
+        .filter(|r| !r.data.archived);
+    let into_org = s
+        .companies
+        .merge_into
+        .as_deref()
+        .filter(|id| Some(*id) != s.companies.selected.as_deref())
+        .and_then(|id| s.orgs.orgs.get(id))
+        .filter(|r| !r.data.archived);
+    let heading = from_org.map_or_else(
+        || "Merge companies".to_string(),
+        |from| format!("Merge {}", from.data.name),
+    );
+    let prompt = match (from_org, into_org) {
+        (Some(from), Some(into)) => format!(
+            "Merge {} into {}. People move with it. Names, domains and notes are kept. You can undo this merge.",
+            from.data.name, into.data.name
+        ),
+        (Some(from), None) => format!(
+            "Choose the company to keep for {}. People move with it. Names, domains and notes are kept. You can undo this merge.",
+            from.data.name
+        ),
+        (None, _) => "This company is no longer available.".to_string(),
+    };
+    let confirm_label = match (from_org, into_org) {
+        (Some(from), Some(into)) => format!("Merge {} into {}", from.data.name, into.data.name),
+        _ => "Merge into selected company".to_string(),
+    };
+    let mut out = col()
+        .key("company-merge-dialog")
+        .role("dialog")
+        .label("Merge companies")
+        .w_full()
+        .padding(Space::X16)
+        .gap(Space::X10)
+        .child(roles::SECTION.wrap(heading, p.ink))
+        .child(roles::SMALL.wrap(prompt, p.soft));
     let mut targets = row().w_full().flex_wrap().gap(Space::X6);
     let others: Vec<_> = live_orgs(&s.orgs)
         .into_iter()
@@ -1101,16 +1140,26 @@ fn merge_dialog(s: &State, p: Palette) -> El {
             .pt(Space::X4)
             .gap(Space::X8)
             .child(
-                kit_button("Merge into selected company", ButtonVariant::Primary, p)
+                kit_button(confirm_label, ButtonVariant::Primary, p)
                     .key("company-merge-confirm")
-                    .button_disabled(s.company_edit_blocked() || s.companies.merge_into.is_none())
+                    .button_disabled(
+                        s.company_edit_blocked() || from_org.is_none() || into_org.is_none(),
+                    )
                     .on_press(|s: &mut State| {
-                        if let (Some(from), Some(into)) =
+                        let (Some(from), Some(into)) =
                             (s.companies.selected.clone(), s.companies.merge_into.clone())
-                            && from != into
-                        {
-                            s.org_job(move |ts| ts.merge_orgs(&from, &into).map(drop));
+                        else {
+                            return;
+                        };
+                        if from == into {
+                            return;
                         }
+                        let live = |id: &str| s.orgs.orgs.get(id).is_some_and(|r| !r.data.archived);
+                        if !live(&from) || !live(&into) {
+                            s.companies.notice = Some(COMPANY_CHANGED.into());
+                            return;
+                        }
+                        s.org_job(move |ts| ts.merge_orgs(&from, &into).map(drop));
                     }),
             )
             .child(
@@ -2586,6 +2635,32 @@ mod tests {
         assert!(rt.find("company-merge-target-keep").is_none());
         assert!(rt.find("company-merge-target-gone").is_none());
         assert!(rt.find("company-merge-target-other").is_some());
+    }
+
+    #[test]
+    fn merge_dialog_names_both_companies_and_clears_target_on_switch() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let store = core::TaskStore::new(root.path().into());
+        store
+            .update_org("alpha", |o| o.name = "Alpha".into())
+            .unwrap();
+        store
+            .update_org("beta", |o| o.name = "Beta".into())
+            .unwrap();
+        let mut rt = directory(root.path());
+        rt.update(|s, _| {
+            s.orgs = store.orgs_snapshot().unwrap();
+            s.companies.open = true;
+            s.companies.selected = Some("alpha".into());
+            s.companies.merging = true;
+            s.companies.merge_into = Some("beta".into());
+        });
+        rt.frame(0.0);
+        assert!(shows(&rt, "Merge Alpha"));
+        assert!(shows(&rt, "Merge Alpha into Beta"));
+        rt.update(|s, _| s.show_company(Some("beta".into())));
+        rt.update(|s, _| assert!(s.companies.merge_into.is_none()));
     }
 
     fn worker_directory(root: &Path) -> Runtime<State> {
