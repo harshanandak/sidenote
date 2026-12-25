@@ -13,6 +13,7 @@ use super::{
         state::empty_state,
     },
 };
+use crate::ui::kit::line_input::LineInput;
 use rune::{Align, El, Key, Side, Span, TextEdit, TextStyle, col, el, row, text};
 use rune_kit::{Kit, TextInput};
 use sidenote::core::{
@@ -130,7 +131,7 @@ fn search_box(s: &State, k: &Kit, p: Palette) -> El {
         .plain()
         .placeholder("Search notes")
         .label("Search notes")
-        .on_edit(|s: &mut State| &mut s.search)
+        .on_line_edit(|s: &mut State| &mut s.search)
         .on_change(|s: &mut State, _| s.on_search_changed())
         .on_key(search_key)
         .height(Size::ICON_BUTTON)
@@ -340,7 +341,7 @@ fn row_avatar(name: &str, overlap: bool, ring: rune::Color, p: Palette) -> El {
 }
 
 /// Saved text on one line: line breaks and runs of spaces become single spaces.
-fn flat(s: &str) -> String {
+pub(super) fn flat(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -2258,6 +2259,30 @@ mod tests {
             );
         }
         assert!(texts.contains(&"from Pixel 9"));
+    }
+
+    #[test]
+    fn pasted_lines_find_the_note_with_those_words() {
+        crate::test_paths::isolate();
+        for newline in ["\n", "\r\n"] {
+            let mut meetings = solo_meeting();
+            meetings.push(synthetic_meeting("1793955600000-2", "Design sync"));
+            let mut rt = render_home(home_state(meetings), 1334.0);
+            settle(&mut rt);
+            assert_eq!(rt.state.row_count(), 2);
+            rt.update(|s, _| s.search.focused = true);
+            rt.frame(0.0);
+
+            rt.paste(["Design", "sync"].join(newline));
+            settle(&mut rt);
+
+            assert_eq!(rt.state.search.text, "Design sync");
+            assert_eq!(rt.state.row_count(), 1);
+            assert_eq!(
+                rt.state.row_at(0).unwrap().row_key(&rt.state.meetings),
+                "meeting-1793955600000-2"
+            );
+        }
     }
 
     #[test]

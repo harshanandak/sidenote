@@ -1,4 +1,5 @@
 use super::{Event, State, hex, roles, theme::Palette, widgets::pressable};
+use crate::ui::kit::line_input::LineInput;
 use rune::{El, col, row};
 use rune_kit::{Kit, TextInput};
 use sidenote::core::model_catalog::{self, ModelStore, Phase, Progress, Role, Runtime, SizeTier};
@@ -727,7 +728,7 @@ fn language_column(s: &State, k: &Kit, p: Palette) -> El {
             .placeholder("Search languages")
             .label("Search languages")
             .height(34.0)
-            .on_edit(|s: &mut State| &mut s.hex.shell.language_query)
+            .on_line_edit(|s: &mut State| &mut s.hex.shell.language_query)
             .build(k)
             .key("language-search")
             .w_full(),
@@ -808,7 +809,7 @@ fn catalog_view(s: &State, p: Palette, routing: El, advanced: bool) -> El {
                             .placeholder("Search speech models")
                             .label("Search speech models")
                             .height(34.0)
-                            .on_edit(|s: &mut State| &mut s.hex.shell.model_query)
+                            .on_line_edit(|s: &mut State| &mut s.hex.shell.model_query)
                             .build(&k)
                             .key("model-search")
                             .grow(1.0)

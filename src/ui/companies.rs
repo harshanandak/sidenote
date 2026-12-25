@@ -13,6 +13,7 @@ use super::{
         state::{empty_state, error_state, loading_state},
     },
 };
+use crate::ui::kit::line_input::LineInput;
 use rune::{El, TextEdit, col, row};
 use rune_kit::{Kit, TextInput};
 use sidenote::core::{
@@ -821,7 +822,7 @@ fn editor(s: &State, k: &Kit, p: Palette) -> El {
                     .plain()
                     .label("Company name")
                     .placeholder("Company name")
-                    .on_edit(|s: &mut State| &mut s.companies.name)
+                    .on_line_edit(|s: &mut State| &mut s.companies.name)
                     .disabled(s.edit_busy)
                     .height(Size::ROW)
                     .build(k)
@@ -835,7 +836,7 @@ fn editor(s: &State, k: &Kit, p: Palette) -> El {
                     .plain()
                     .label("Company domains")
                     .placeholder("example.com, example.co.uk")
-                    .on_edit(|s: &mut State| &mut s.companies.domains)
+                    .on_list_edit(|s: &mut State| &mut s.companies.domains)
                     .disabled(s.edit_busy)
                     .height(Size::ROW)
                     .build(k)
@@ -855,7 +856,7 @@ fn editor(s: &State, k: &Kit, p: Palette) -> El {
                     .plain()
                     .label("Instructions (optional)")
                     .placeholder("How Ask should work with this company")
-                    .on_edit(|s: &mut State| &mut s.companies.instructions)
+                    .on_line_edit(|s: &mut State| &mut s.companies.instructions)
                     .disabled(s.edit_busy)
                     .height(Size::ROW)
                     .build(k)
@@ -868,7 +869,7 @@ fn editor(s: &State, k: &Kit, p: Palette) -> El {
                     .plain()
                     .label("Notes (optional)")
                     .placeholder("Notes (optional)")
-                    .on_edit(|s: &mut State| &mut s.companies.notes)
+                    .on_line_edit(|s: &mut State| &mut s.companies.notes)
                     .disabled(s.edit_busy)
                     .height(Size::ROW)
                     .build(k)
@@ -882,7 +883,7 @@ fn editor(s: &State, k: &Kit, p: Palette) -> El {
                     .plain()
                     .label("Company aliases")
                     .placeholder("Other names")
-                    .on_edit(|s: &mut State| &mut s.companies.aliases)
+                    .on_list_edit(|s: &mut State| &mut s.companies.aliases)
                     .disabled(s.edit_busy)
                     .height(Size::ROW)
                     .build(k)
@@ -4153,5 +4154,84 @@ mod tests {
                 .records
                 .contains_key("damaged-co")
         );
+    }
+
+    #[test]
+    fn pasted_company_domains_and_aliases_save_as_separate_entries() {
+        for newline in ["\n", "\r\n"] {
+            let root = tempfile::tempdir().unwrap();
+            let mut rt = directory(root.path());
+            tap(&mut rt, "company-add");
+            rt.update(|s, _| s.companies.name = TextEdit::new("Northwind Labs"));
+            rt.frame(0.0);
+
+            tap(&mut rt, "company-domain");
+            assert!(rt.state.companies.domains.focused);
+            rt.paste(["northwind.example", "contoso.example"].join(newline));
+            rt.settle_all();
+            rt.frame(0.0);
+            assert_eq!(
+                rt.state.companies.domains.text,
+                "northwind.example, contoso.example"
+            );
+
+            tap(&mut rt, "company-aliases");
+            assert!(rt.state.companies.aliases.focused);
+            rt.paste(["Northwind", "NW Trading", "NWT"].join(newline));
+            rt.settle_all();
+            rt.frame(0.0);
+            assert_eq!(
+                rt.state.companies.aliases.text,
+                "Northwind, NW Trading, NWT"
+            );
+
+            tap(&mut rt, "company-save");
+            drain(&mut rt);
+
+            let id = rt.state.companies.new_company_id.clone().unwrap();
+            let org = &rt.state.orgs.orgs[&id].data;
+            assert_eq!(org.domains, vec!["northwind.example", "contoso.example"]);
+            assert_eq!(org.aliases, vec!["Northwind", "NW Trading", "NWT"]);
+            assert!(rt.state.companies.domain_error.is_none());
+
+            let on_disk = core::TaskStore::new(root.path().to_path_buf())
+                .orgs_snapshot()
+                .unwrap();
+            assert_eq!(
+                on_disk.orgs[&id].data.domains,
+                vec!["northwind.example", "contoso.example"]
+            );
+            assert_eq!(
+                on_disk.orgs[&id].data.aliases,
+                vec!["Northwind", "NW Trading", "NWT"]
+            );
+        }
+    }
+
+    #[test]
+    fn single_pasted_company_domain_and_alias_save_as_before() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory(root.path());
+        tap(&mut rt, "company-add");
+        rt.update(|s, _| s.companies.name = TextEdit::new("Fabrikam Labs"));
+        rt.frame(0.0);
+
+        tap(&mut rt, "company-domain");
+        rt.paste("fabrikam.example");
+        rt.settle_all();
+        rt.frame(0.0);
+
+        tap(&mut rt, "company-aliases");
+        rt.paste("Fabrikam Trading");
+        rt.settle_all();
+        rt.frame(0.0);
+
+        tap(&mut rt, "company-save");
+        drain(&mut rt);
+
+        let id = rt.state.companies.new_company_id.clone().unwrap();
+        let org = &rt.state.orgs.orgs[&id].data;
+        assert_eq!(org.domains, vec!["fabrikam.example"]);
+        assert_eq!(org.aliases, vec!["Fabrikam Trading"]);
     }
 }

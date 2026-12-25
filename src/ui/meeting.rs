@@ -12,6 +12,7 @@ use super::{
         quiet_button, screen_header, scroll, spaced_caps,
     },
 };
+use crate::ui::kit::line_input::LineInput;
 use rune::{El, GrowthSpec, Key, Span, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Kit, TextInput};
 use sidenote::core::{self, Meeting, Point};
@@ -1420,7 +1421,7 @@ fn transcript_panel(
         .placeholder("Search the transcript")
         .label("Search the transcript")
         .height(Size::CONTROL)
-        .on_edit(|s: &mut State| &mut s.transcript_filter)
+        .on_line_edit(|s: &mut State| &mut s.transcript_filter)
         .on_key(transcript_key)
         .build(k)
         .key("transcript-filter")
