@@ -36,7 +36,7 @@ impl Term {
             return None;
         }
         let edits = buffer.distance(&self.letters, word, self.limit);
-        (edits <= self.limit).then_some((2, edits))
+        (edits <= self.limit).then_some((3, edits))
     }
 }
 
@@ -170,12 +170,11 @@ impl Matcher {
 pub(super) fn ranked<'a>(
     query: &str,
     meetings: impl Iterator<Item = &'a Meeting>,
-    prefixes: Vec<SearchHit>,
+    mut hits: Vec<Ranked>,
 ) -> impl Iterator<Item = SearchHit> {
-    let mut hits: Vec<Ranked> = prefixes.into_iter().map(|hit| ((1, 0, 0), hit)).collect();
     if let Some(mut matcher) = Matcher::new(query) {
         hits.extend(meetings.filter_map(|m| matcher.find(m, true)));
-        hits.sort_by_key(|h| h.0);
     }
+    hits.sort_by_key(|h| h.0);
     hits.into_iter().map(|(_, hit)| hit)
 }

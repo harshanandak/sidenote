@@ -504,6 +504,25 @@ fn highlights_use_original_offsets_for_reordered_unicode_words() {
 }
 
 #[test]
+fn partial_words_rank_between_whole_words_and_typos() {
+    let meetings = Arc::new(vec![
+        meeting("typo", "plam", "", "", "", ""),
+        meeting("middle", "airplane", "", "", "", ""),
+        meeting("prefix", "planning", "", "", "", ""),
+        meeting("whole", "plan", "", "", "", ""),
+    ]);
+    let index = SearchIndex::from_meetings(Arc::clone(&meetings), VERSION);
+    for hits in [search(&meetings, "plan"), index.query("plan").collect()] {
+        assert_eq!(
+            hits.iter()
+                .map(|h| h.meeting_id.as_str())
+                .collect::<Vec<_>>(),
+            ["whole", "prefix", "middle", "typo"]
+        );
+    }
+}
+
+#[test]
 fn exact_words_precede_prefixes_and_typos() {
     let meetings = Arc::new(vec![
         meeting("typo", "plam budget", "", "", "", ""),

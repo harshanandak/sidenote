@@ -127,13 +127,16 @@ impl SearchText {
         self.text.contains(query)
     }
 
-    fn prefix_only(&self, query: &str) -> bool {
-        let Some((_, last)) = forgiving::words(query).last() else {
-            return false;
-        };
-        query.ends_with(last)
-            && self.vocabulary().any(|word| word.starts_with(last))
-            && !self.vocabulary().any(|word| word == last)
+    fn partial_tier(&self, query: &str) -> Option<u8> {
+        let (_, last) = forgiving::words(query).last()?;
+        if !query.ends_with(last) || self.vocabulary().any(|word| word == last) {
+            return None;
+        }
+        Some(if self.vocabulary().any(|word| word.starts_with(last)) {
+            1
+        } else {
+            2
+        })
     }
 }
 
@@ -203,11 +206,11 @@ pub fn search(meetings: &[Meeting], query: &str) -> Vec<SearchHit> {
     let q = query.trim().to_lowercase();
     let mut hits = Vec::new();
     let mut misses = Vec::new();
-    let mut prefixes = Vec::new();
+    let mut partials = Vec::new();
     for meeting in meetings {
         if let Some(hit) = meeting.exact_hit(&q, true) {
-            if meeting.search.prefix_only(&q) {
-                prefixes.push(hit);
+            if let Some(tier) = meeting.search.partial_tier(&q) {
+                partials.push(((tier, 0, 0), hit));
             } else {
                 hits.push(hit);
             }
@@ -215,7 +218,7 @@ pub fn search(meetings: &[Meeting], query: &str) -> Vec<SearchHit> {
             misses.push(meeting);
         }
     }
-    hits.extend(forgiving::ranked(&q, misses.into_iter(), prefixes));
+    hits.extend(forgiving::ranked(&q, misses.into_iter(), partials));
     hits
 }
 
@@ -313,7 +316,7 @@ impl SearchIndex {
         SearchQuery {
             index: self,
             misses: Vec::new(),
-            prefixes: Vec::new(),
+            partials: Vec::new(),
             fallback: None,
             documents: 0..self.documents.len(),
             query,
@@ -326,7 +329,7 @@ impl SearchIndex {
 pub struct SearchQuery<'a> {
     index: &'a SearchIndex,
     misses: Vec<usize>,
-    prefixes: Vec<SearchHit>,
+    partials: Vec<forgiving::Ranked>,
     fallback: Option<std::vec::IntoIter<SearchHit>>,
     documents: Range<usize>,
     query: &'a str,
@@ -388,8 +391,8 @@ impl Iterator for SearchQuery<'_> {
                 source,
                 snippet,
             };
-            if meeting.search.prefix_only(&self.lowercase) {
-                self.prefixes.push(hit);
+            if let Some(tier) = meeting.search.partial_tier(&self.lowercase) {
+                self.partials.push(((tier, 0, 0), hit));
                 None
             } else {
                 Some(hit)
@@ -401,7 +404,7 @@ impl Iterator for SearchQuery<'_> {
         let mut hits = forgiving::ranked(
             &self.lowercase,
             self.misses.drain(..).map(|i| &self.index.catalog[i]),
-            std::mem::take(&mut self.prefixes),
+            std::mem::take(&mut self.partials),
         )
         .collect::<Vec<_>>()
         .into_iter();
