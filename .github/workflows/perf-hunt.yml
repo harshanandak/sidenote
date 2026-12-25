@@ -11,7 +11,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -22,41 +22,50 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
         with:
           toolchain: 1.101.0
-      - run: cargo +1.101.0 build --release --locked --target x86_64-unknown-linux-gnu --features rune/frame-profile,rune/tooling --bin sidenote
-      - run: cp target/x86_64-unknown-linux-gnu/release/sidenote sidenote-perf
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: sidenote-perf
-          path: sidenote-perf
-          if-no-files-found: error
-          retention-days: 7
-  measure:
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [perf, sweep-0, sweep-1, sweep-2]
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: sidenote-perf
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb libxkbcommon-x11-0 libwayland-client0 libx11-xcb1 mesa-vulkan-drivers libgl1-mesa-dri
-          chmod +x sidenote-perf
-      - shell: bash
+      - name: Compile both test targets once
         run: |
-          set -o pipefail
-          xvfb-run -a python3 tools/perf/hunt.py ./sidenote-perf ${{ matrix.part }} | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always()
-        with:
-          name: frames-${{ matrix.part }}
-          path: frames/
-          if-no-files-found: warn
-          retention-days: 7
+          cargo +1.101.0 test --release --no-run --locked --lib --bin sidenote --features dev --target x86_64-unknown-linux-gnu --message-format=json-render-diagnostics > artifacts.jsonl
+          for kind in lib bin; do
+            jq -r --arg kind "$kind" 'select(.reason=="compiler-artifact" and .profile.test and .target.name=="sidenote" and .target.kind[0]==$kind) | .executable' artifacts.jsonl > "$kind.path"
+            test "$(wc -l < "$kind.path")" -eq 1
+            test -x "$(cat "$kind.path")"
+          done
+      - name: Repeat isolated probes serially
+        env:
+          SIDENOTE_TEST_FIXTURES_OFFLINE: '1'
+        shell: bash
+        run: |
+          umask 077
+          failed=0
+          for repeat in 1 2 3; do
+            for id in C2 C3 C4 C5 C7 C9 C10 C11 FREEZE; do
+              kind=bin
+              case "$id" in C4|C5|C7) kind=lib ;; esac
+              root=$(mktemp -d)
+              mkdir -p "$root"/{state,meetings,peers,cache,data,xdg-state,public-test-key,home}
+              export TMPDIR="$root" SIDENOTE_DATA_DIR="$root/state" SIDENOTE_HEX_DIR="$root/meetings"
+              export SIDENOTE_PEERS_DIR="$root/peers" XDG_DATA_HOME="$root/data" XDG_CACHE_HOME="$root/cache"
+              export XDG_STATE_HOME="$root/xdg-state" CREDENTIALS_DIRECTORY="$root/public-test-key"
+              unset DISPLAY WAYLAND_DISPLAY XDG_CONFIG_HOME
+              python3 -I -c 'import os; from pathlib import Path; (Path(os.environ["CREDENTIALS_DIRECTORY"]) / "sidenote-key").write_bytes(bytes(range(32)))'
+              probe_path="$PATH"
+              if [[ "$id" == C10 ]]; then
+                mkdir "$root"/path{1..30}
+                probe_path=$(printf '%s:' "$root"/path{1..30})
+                probe_path=${probe_path%:}
+              fi
+              echo "Repeat $repeat $id"
+              if ! timeout 100s env HOME="$root/home" PATH="$probe_path" "$(cat "$kind.path")" "tenwh_probe_${id,,}" --ignored --nocapture --test-threads=1 > "$root/log" 2>&1; then
+                failed=1
+                tail -40 "$root/log"
+              fi
+              if ! grep -q 'test result: ok. 1 passed' "$root/log" || ! grep -q "TENWH $id " "$root/log"; then
+                failed=1
+                echo "::error::Missing or failed probe $id repeat $repeat"
+              fi
+              sed -n 's/^.*TENWH /TENWH /p' "$root/log" | tee "$root/lines"
+              sed "s/^/repeat=$repeat /;s/$/  /" "$root/lines" >> "$GITHUB_STEP_SUMMARY"
+              unset TMPDIR
+            done
+          done
+          exit "$failed"

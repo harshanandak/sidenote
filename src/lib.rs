@@ -81,3 +81,7 @@ pub fn env_var(name: &str) -> Option<std::ffi::OsString> {
             std::env::var_os(format!("HEX_MEETINGS_{suffix}")).filter(|value| !value.is_empty())
         })
 }
+
+#[cfg(test)]
+#[path = "tenwh.rs"]
+mod bench_alloc;

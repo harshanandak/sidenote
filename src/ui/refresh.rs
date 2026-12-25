@@ -2923,3 +2923,26 @@ mod note_catalog_tests {
         ));
     }
 }
+
+#[cfg(test)]
+#[test]
+#[ignore]
+fn tenwh_probe_c3() {
+    crate::test_paths::isolate();
+    for n in [100, 2000] {
+        super::commit_bench_tests::seed(n, 4000);
+        let read = || Data::read(Options::default());
+        let data = read();
+        assert_eq!(data.meetings.len(), n);
+        crate::bench_alloc::measure("C3", &format!("read-{n}"), read);
+        crate::bench_alloc::measure("C3", &format!("index-{n}"), || {
+            index_catalog(&data.meetings, 1, false)
+        });
+        let store = core::StateStore::default();
+        crate::bench_alloc::measure("C3", &format!("saved-{n}"), || {
+            for m in &data.meetings {
+                std::hint::black_box(store.load(&m.id).unwrap());
+            }
+        });
+    }
+}

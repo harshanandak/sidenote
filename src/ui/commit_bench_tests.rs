@@ -218,3 +218,210 @@ fn commit_cost_long_views() {
 
     isolated_process::acknowledge_pass();
 }
+
+use crate::bench_alloc::{Samples, measure};
+use sidenote::core;
+use std::fs;
+
+pub(super) fn seed(n: usize, bytes: usize) {
+    for i in 0..n {
+        let dir = core::meetings_dir().join(format!("{}-1", 1700000000000u64 + i as u64));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("manifest.json"),
+            r#"{"status":"complete","created_at_ms":1700000000000,"title":"Synthetic"}"#,
+        )
+        .unwrap();
+        let line =
+            "[00:00:01] Speaker (English): Synthetic planning and review for the next interval.\n";
+        let size = if i == 0 {
+            bytes * 10
+        } else {
+            bytes - bytes * 9 / (n - 1)
+        };
+        let mut raw = line.repeat(size / line.len());
+        raw.push_str(if i % 5 == 0 {
+            "[00:01:00] Speaker (English): xyz\n"
+        } else {
+            "[00:01:00] Speaker (English): z\n"
+        });
+        fs::write(dir.join("english-transcript.md"), raw).unwrap();
+    }
+}
+
+#[test]
+#[ignore]
+fn tenwh_probe_c2() {
+    for (n, bytes) in [(80, 56250), (100, 50000), (2000, 4000)] {
+        let mut s = meetings_state(n);
+        seed(n, bytes);
+        s.meetings = core::scan().0;
+        assert_eq!(s.meetings.len(), n);
+        s.open_finder();
+        for (q, count) in [("z", n), ("]", n), ("xyz", n / 5), ("zzzzzzzz", 0)] {
+            assert_eq!(core::search(&s.meetings, q).len(), count);
+            measure("C2", &format!("core-{n}-{q}"), || {
+                core::search(&s.meetings, q)
+            });
+            s.finder_query.text = q.into();
+            measure("C2", &format!("finder-{n}-{q}"), || s.finder_changed());
+            s.search.text = q.into();
+            measure("C2", &format!("list-{n}-{q}"), || s.refresh_list());
+        }
+    }
+}
+
+fn recognition(meetings: &[Meeting]) {
+    use core::recognition::{ActionBand, DecisionKind, RecognitionCache, ScoredSuggestion};
+    let mut cache = RecognitionCache::default();
+    for m in meetings {
+        cache.meetings.insert(
+            m.id.clone(),
+            vec![ScoredSuggestion {
+                decision: DecisionKind::SpeakerTurn,
+                target_speaker: Some("Speaker".into()),
+                candidate_key: "synthetic".into(),
+                candidate_person_id: None,
+                candidate_name: None,
+                candidate_email: None,
+                candidate_org: None,
+                score: 80,
+                band: ActionBand::Suggest,
+                sources: vec![],
+                evidence: vec![],
+            }],
+        );
+    }
+    cache.save_if_changed(&core::state_dir()).unwrap();
+}
+
+#[test]
+#[ignore]
+fn tenwh_probe_c9() {
+    for n in [100, 2000] {
+        let mut s = meetings_state(n);
+        seed(n, 50000.min(5000000 / n));
+        s.meetings = core::scan().0;
+        assert_eq!(s.meetings.len(), n);
+        recognition(&s.meetings);
+        s.selected = Some(
+            s.meetings
+                .iter()
+                .max_by_key(|m| m.transcript_raw.len())
+                .unwrap()
+                .id
+                .clone(),
+        );
+        measure("C9", &format!("suggestions-{n}"), || {
+            s.refresh_speaker_suggestions()
+        });
+    }
+}
+
+#[test]
+#[ignore]
+fn tenwh_probe_c10() {
+    for n in [100, 2000] {
+        let mut times = Samples::default();
+        for _ in 0..5 {
+            let mut s = meetings_state(n);
+            times.time(|| s.open_hex());
+        }
+        times.report("C10", &format!("open-settings-path30-linux-{n}"));
+    }
+}
+
+#[test]
+#[ignore]
+fn tenwh_probe_freeze() {
+    use super::{Event, refresh};
+    crate::test_paths::isolate();
+    seed(100, 50000);
+    let meetings = core::scan().0;
+    assert_eq!(meetings.len(), 100);
+    recognition(&meetings);
+    let id = meetings
+        .iter()
+        .max_by_key(|m| m.transcript_raw.len())
+        .unwrap()
+        .id
+        .clone();
+    for case in [
+        "refresh",
+        "select",
+        "home",
+        "meetings",
+        "companies",
+        "annotations",
+        "tasks",
+        "people",
+        "team",
+        "projects",
+        "project",
+        "chats",
+        "memory",
+        "check",
+        "settings",
+        "ask",
+        "finder-raw",
+        "list-raw",
+        "finder",
+        "list",
+    ] {
+        let mut actions = Samples::default();
+        let mut views = Samples::default();
+        for _ in 0..5 {
+            let mut s = meetings_state(0);
+            s.meetings = meetings.clone();
+            s.refresh_list();
+            if case == "meetings" {
+                s.go_home();
+            }
+            if case.starts_with("finder") {
+                s.open_finder();
+                s.finder_query.text = if case.ends_with("raw") { "]" } else { "z" }.into();
+            }
+            if case.starts_with("list") {
+                s.search.text = if case.ends_with("raw") { "]" } else { "z" }.into();
+            }
+            let event = (case == "refresh").then(|| {
+                let options = s.refresh_options();
+                let data = Box::new(refresh::Data::read(options));
+                s.meetings.clear();
+                Event::Refreshed(refresh::Result {
+                    options,
+                    generation: super::mutation_generation(),
+                    data: Some(data),
+                })
+            });
+            actions.time(|| match case {
+                "refresh" => s.apply_event(event.unwrap()),
+                "select" => s.select(&id, &mut rune::Tx::default()),
+                "home" => s.go_home(),
+                "meetings" => s.go_meetings(),
+                "companies" => s.open_company(None),
+                "annotations" => s.open_annotations(),
+                "tasks" => s.set_view(super::tasks::View::Tasks),
+                "people" => s.open_people(),
+                "team" => s.open_team_detail(None),
+                "projects" => s.open_projects(),
+                "project" => s.open_project_detail(None),
+                "chats" => s.open_chats(None),
+                "memory" => s.open_memory(),
+                "check" => s.open_check(),
+                "settings" => s.open_hex(),
+                "ask" => s.focus_ask(""),
+                "finder" | "finder-raw" => s.finder_changed(),
+                "list" | "list-raw" => s.refresh_list(),
+                _ => unreachable!(),
+            });
+            assert_eq!(s.meetings.len(), 100);
+            let mut rt = Runtime::new(s, super::view, (WIDTH, HEIGHT), Env::default());
+            views.time(|| {
+                rt.frame(0.0);
+            });
+        }
+        actions.report("FREEZE", case);
+        views.report("FREEZE", &format!("{case}-view"));
+    }
+}

@@ -7998,3 +7998,24 @@ pub(in crate::ui) mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[test]
+#[ignore]
+fn tenwh_probe_c11() {
+    for n in [100, 2000] {
+        let root = tempfile::tempdir().unwrap();
+        for i in 0..n {
+            std::fs::create_dir(root.path().join(i.to_string())).unwrap();
+        }
+        crate::bench_alloc::measure("C11", &format!("absent-{n}"), || {
+            assert!(!hex_meetings_exist_in(root.path()))
+        });
+        for i in 0..n {
+            std::fs::write(root.path().join(i.to_string()).join("manifest.json"), "{}").unwrap();
+        }
+        crate::bench_alloc::measure("C11", &format!("present-{n}"), || {
+            assert!(hex_meetings_exist_in(root.path()))
+        });
+    }
+}

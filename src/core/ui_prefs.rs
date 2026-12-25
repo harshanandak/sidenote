@@ -2232,3 +2232,31 @@ mod tests {
         assert_eq!(saved["people_sides"]["avery"], "our_team");
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+#[ignore]
+fn tenwh_probe_c7() {
+    let mut cold = crate::bench_alloc::Samples::default();
+    let mut warm = crate::bench_alloc::Samples::default();
+    for _ in 0..5 {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("local/relay");
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = super::relay_preview::Settings {
+            enabled: true,
+            address: "ws://127.0.0.1:1".into(),
+            ..Default::default()
+        };
+        store_io::write(&dir.join("settings.json"), &settings).unwrap();
+        cold.time(|| UiPrefs::load(root.path()));
+        warm.time(|| UiPrefs::load(root.path()));
+        assert!(
+            !super::relay_preview::Settings::load(root.path())
+                .unwrap()
+                .enabled
+        );
+    }
+    cold.report("C7", "linux-relay-disabled-cold");
+    warm.report("C7", "linux-relay-disabled-repeat");
+}

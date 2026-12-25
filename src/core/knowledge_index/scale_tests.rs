@@ -130,3 +130,45 @@ fn synthetic_scale_100_meetings() {
 fn synthetic_scale_1000_meetings() {
     run(1000);
 }
+
+#[test]
+#[ignore]
+fn tenwh_probe_c4() {
+    for n in [100, 2000] {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = catalog::Roots {
+            state: dir.path().join("state"),
+            meetings: dir.path().join("meetings"),
+            peers: dir.path().join("peers"),
+            generation: None,
+        };
+        for p in [&roots.state, &roots.meetings, &roots.peers] {
+            std::fs::create_dir_all(p).unwrap();
+        }
+        for i in 0..n {
+            std::fs::create_dir(roots.meetings.join(i.to_string())).unwrap();
+        }
+        let read = || {
+            catalog::with_fresh(
+                &roots,
+                || {
+                    Ok(catalog::Built {
+                        sources: corpus(n),
+                        warnings: vec![],
+                        meta: vec![],
+                    })
+                },
+                |v| Ok(v.refreshed),
+            )
+            .unwrap()
+        };
+        assert!(read());
+        crate::bench_alloc::measure("C4", &format!("unchanged-{n}"), || assert!(!read()));
+        let mut samples = crate::bench_alloc::Samples::default();
+        for i in 1..=5 {
+            std::fs::write(roots.state.join("sidenote.log"), "entry\n".repeat(i)).unwrap();
+            assert!(samples.time(read));
+        }
+        samples.report("C4", &format!("log-rebuild-{n}"));
+    }
+}

@@ -1371,6 +1371,40 @@ pub fn run_cli() -> i32 {
 mod reliability_tests {
     use super::*;
 
+    #[test]
+    #[ignore]
+    fn tenwh_probe_c5() {
+        let root = tempfile::tempdir().unwrap();
+        let kb = KbSnapshot {
+            revision: "a".repeat(40),
+            captured_at: String::new(),
+            path: root.path().into(),
+            stale: false,
+        };
+        for n in [100, 2000] {
+            for (case, len) in [("fits", 40), ("overflow", 1050000 / n)] {
+                let raw = json!({"title":"x".repeat(len)}).to_string();
+                let meetings: Vec<_> = (0..n)
+                    .map(|i| {
+                        prompt_meeting(root.path(), &format!("{}-1", 1700000000000usize + i), &raw)
+                    })
+                    .collect();
+                crate::bench_alloc::measure("C5", &format!("{case}-{n}"), || {
+                    let (text, counts) = report_prompt(
+                        NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+                        &kb,
+                        &[],
+                        &meetings,
+                        "",
+                        &[],
+                    )
+                    .unwrap();
+                    assert_eq!(counts.meetings_cut > 0, case == "overflow");
+                    text
+                });
+            }
+        }
+    }
     fn prompt_meeting(root: &Path, id: &str, summary_raw: &str) -> Meeting {
         Meeting {
             folder: root.join(id),
