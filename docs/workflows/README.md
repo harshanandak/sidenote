@@ -2,6 +2,16 @@
 
 Run these from the repository root. They need Node 18.3 or newer.
 
+## Check changed files while editing
+
+Run `node tools/workflows/quick-check.mjs` from the root after fetching
+`origin/main`. It scans Linux boundaries while up to four rustfmt processes
+check Rust files changed since the merge base, including staged, unstaged
+and untracked files. It reads the working copy, so stage any fixes yourself.
+Add `--fix` to format those files and recheck boundaries after writes.
+Requires Git, Python and rustup with rustfmt installed. Keep running the
+full preflight before pushing.
+
 ## Check Rust on Linux
 
 ```sh
