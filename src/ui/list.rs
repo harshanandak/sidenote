@@ -382,7 +382,7 @@ fn row_project(s: &State, id: &str, p: Palette) -> Option<El> {
             .gap(8.0)
             .min_w(0.0)
             .child(el().size(8.0, 8.0).radius(4.0).fill(dot_color))
-            .child(row_line(name, ROW_FACT, p.soft)),
+            .child(row_line(&name, ROW_FACT, p.soft).label(name)),
     )
 }
 
@@ -557,7 +557,7 @@ fn home_row(
     p: Palette,
     layer: &mut Vec<El>,
 ) -> El {
-    use crate::ui::kit::tokens::{Size, Space, row_height};
+    use crate::ui::kit::tokens::Space;
     let m = &s.meetings[item.index];
     let notes_job = super::notes_status::job(s, m)
         .filter(|j| j.state != JobState::NoHelper || !super::ai_notes::setup_visible(s));
@@ -723,17 +723,10 @@ fn home_row(
     } else {
         top = top.children(action);
     }
-    let mut floating = None;
     if let Some(columns) = columns {
         top = top.children(columns);
-        let inset = (row_height(Size::ROW) - Size::ICON_BUTTON) / 2.0;
-        floating = Some(
-            more.fill(ring)
-                .pin(None, Some(inset), Some(Space::X6), None),
-        );
-    } else {
-        top = top.child(more);
     }
+    top = top.child(more);
     let hover_id = m.id.clone();
     let mut r = row_card(top)
         .hover_group()
@@ -749,7 +742,6 @@ fn home_row(
     if let Some(button) = below {
         r = r.child(row().w_full().pl(TIME_COL_W + Space::X12).child(button));
     }
-    r = r.children(floating);
     if keyboard {
         r = r.fill(p.chip);
     } else if hovered {
@@ -3924,6 +3916,12 @@ mod tests {
     #[test]
     fn home_last_row_scrolls_clear_of_ask() {
         crate::test_paths::isolate();
+        for width in [390.0, 1280.0, 1440.0, 1650.0] {
+            assert_last_row_geometry(width);
+        }
+    }
+
+    fn assert_last_row_geometry(width: f32) {
         let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
         state.go_meetings(); // Startup moved from Meetings to Home; exercise the Meetings list here.
@@ -3939,11 +3937,23 @@ mod tests {
             .collect();
         state.refresh_list();
         let last = state.groups.last().unwrap().items.last().unwrap().index;
-        let last_key = format!("meeting-{}", state.meetings[last].id);
+        let id = &state.meetings[last].id;
+        let last_key = format!("meeting-{id}");
+        let row_key = format!("meeting-row-{id}");
+        let more_key = format!("more-row-{id}-button");
+        let project = "Invented lighthouse research and navigation workshop";
+        state.config.features.projects = true;
+        state.areas.meeting_projects.insert(
+            id.clone(),
+            super::super::project::MeetingProject {
+                name: Some(project.into()),
+                confirmed: true,
+            },
+        );
         let mut rt = rune::Runtime::new(
             state,
             super::super::view,
-            (390.0, 900.0),
+            (width, 900.0),
             rune::Env::default(),
         );
         rt.frame(0.0);
@@ -3962,6 +3972,20 @@ mod tests {
         let [_, list_top, _, list_height] = rect("list-scroll");
         let [_, ask_top, _, _] = rect("ask-overlay");
         let [_, last_top, _, last_height] = rect(&last_key);
+        let [_, row_top, _, row_height] = rect(&row_key);
+        assert!(
+            row_top >= list_top && row_top + row_height <= ask_top + 1.0,
+            "row at {width}"
+        );
+        let name = elements
+            .iter()
+            .find(|e| e.text.as_deref() == Some(project))
+            .expect("project name")
+            .rect;
+        assert!(
+            name[2] > 0.0 && name[0] + name[2] <= rect(&more_key)[0],
+            "project at {width}"
+        );
         assert!(
             (list_top + list_height - (pane_top + pane_height)).abs() <= 1.0,
             "list-scroll extends to the bottom behind the floating Ask bar"
