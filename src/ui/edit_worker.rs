@@ -733,8 +733,14 @@ impl State {
                         && !self.orgs.orgs.contains_key(&self.orgs.resolve_org_id(id).0)
                         && !self.companies.data.catalog.records.contains_key(id)
                     {
+                        let id = id.clone();
+                        let from = self.question_owner();
+                        self.drop_question_draft(&super::ask_settings::QuestionOwner::Company(id));
                         self.companies.selected = self.companies.merge_into.clone();
-                        self.question = Default::default();
+                        if self.companies.open {
+                            self.question = Default::default();
+                            self.switch_question_draft(from, self.question_owner());
+                        }
                         self.load_saved();
                     }
                     self.companies.editing = false;

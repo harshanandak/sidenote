@@ -1727,6 +1727,7 @@ impl State {
     }
 
     fn reset_navigation(&mut self) {
+        let from = self.question_owner();
         self.cursor_gone = false;
         self.notes_return = None;
         self.hex.setup_on_missing = false;
@@ -1739,7 +1740,6 @@ impl State {
         let company_open = self.companies.open;
         self.companies.open = false;
         if company_open {
-            self.question = TextEdit::default();
             self.load_saved();
         }
         self.cancel_annotation_note();
@@ -1763,10 +1763,10 @@ impl State {
             self.ask_settings.saved_all = false;
             self.meeting_tab = meeting::Tab::Summary;
             self.highlight = None;
-            self.question = TextEdit::new("");
             ask::close_model_picker(self);
             self.load_saved();
         }
+        self.switch_question_draft(from, ask_settings::QuestionOwner::Shared);
     }
 
     pub(crate) fn sync_partial_summary(&mut self) -> bool {
@@ -1958,6 +1958,7 @@ impl State {
         if self.launch_preview.is_some() {
             return;
         }
+        let from = self.question_owner();
         self.hex.setup_on_missing = false;
         self.leave_delete_view();
         let timing = Operation::new(TimedAction::Meeting);
@@ -1975,6 +1976,7 @@ impl State {
         self.live_open = false;
         self.keyboard = false;
         if self.selected.as_deref() == Some(id) {
+            self.switch_question_draft(from, self.question_owner());
             response_time::superseded(timing.defer());
             return;
         }
@@ -2003,7 +2005,7 @@ impl State {
         self.highlight = None;
         self.back = None;
         self.citation_returns.clear();
-        self.question = TextEdit::new("");
+        self.switch_question_draft(from, self.question_owner());
         self.notice = None;
         ask::close_model_picker(self);
         self.project_menu = None;
@@ -2678,7 +2680,7 @@ impl State {
         if self.ask_switch_toast.as_deref() == Some(id.as_str()) {
             self.ask_switch_toast = None;
         }
-        self.question = TextEdit::new("");
+        self.clear_question_draft();
         self.ask_errors.remove(&id);
         self.ask_settings.retry_questions.remove(&id);
         if self.ask_settings.details_open.as_deref() == Some(id.as_str()) {
@@ -3096,12 +3098,27 @@ impl State {
                     let previous = std::mem::replace(&mut self.meetings, meetings);
                     self.rebuild_nav();
                     observe_refreshed(RefreshedStage::Replace);
+                    if !self.ask_settings.question_drafts.is_empty() {
+                        let visible: HashSet<&str> =
+                            self.meetings.iter().map(|m| m.id.as_str()).collect();
+                        self.ask_settings
+                            .question_drafts
+                            .retain(|owner, _| match owner {
+                                ask_settings::QuestionOwner::Meeting(id) => {
+                                    visible.contains(id.as_str())
+                                }
+                                _ => true,
+                            });
+                    }
                     // An open meeting that has gone away returns to the home list.
                     if self.selected.is_some() && self.current().is_none() {
+                        let from = self.question_owner();
                         ask::close_model_picker(self);
                         self.meeting_return = None;
                         self.selected = None;
                         self.saved = Saved::default();
+                        self.question.text.clear();
+                        self.switch_question_draft(from, self.question_owner());
                     }
                     if self.meeting_tab == meeting::Tab::Notes
                         && self.current().is_some_and(|m| m.notes.is_empty())

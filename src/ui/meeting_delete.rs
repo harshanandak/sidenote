@@ -729,14 +729,18 @@ impl State {
         self.tasks.items_changed();
         for id in hidden.iter().flatten() {
             self.drop_unsaved_answer(id);
+            self.drop_question_draft(&super::ask_settings::QuestionOwner::Meeting(id.clone()));
         }
         if self.selected.is_some() && self.current().is_none() {
+            let from = self.question_owner();
+            self.question.text.clear();
             if current {
                 self.reset_navigation();
             } else {
                 self.meeting_return = None;
                 self.selected = None;
                 self.saved = Default::default();
+                self.switch_question_draft(from, self.question_owner());
             }
         }
         self.update_after_recycle();
