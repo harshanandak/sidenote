@@ -2962,11 +2962,34 @@ mod tests {
     }
 
     #[test]
+    fn recovery_preserves_unusable_audio() {
+        for len in [74, 100] {
+            let root = tempfile::tempdir().unwrap();
+            let folder = abandoned(root.path());
+            let path = folder.path().join("microphone.wav");
+            let mut audio = fs::read(&path).unwrap();
+            audio.truncate(len);
+            if len == 100 {
+                audio[0] = 0;
+            }
+            fs::write(&path, &audio).unwrap();
+            recover_fixture(root.path());
+            assert_eq!(
+                read_manifest(folder.path()).status,
+                MeetingStatus::Interrupted
+            );
+            assert_eq!(fs::read(path).unwrap(), audio);
+        }
+    }
+
+    #[test]
     fn recovery_keeps_transcript_awaiting_labels() {
         let root = tempfile::tempdir().unwrap();
         let folder = abandoned(root.path());
         let mut m = read_manifest(folder.path());
         m.status = MeetingStatus::Transcribing;
+        m.extra
+            .insert("sidenote_recovery_attempts".into(), 2.into());
         folder.write_manifest(&m).unwrap();
         let path = folder.path().join("transcript.ndjson");
         let line = r#"{"text":"synthetic"}"#;
@@ -3035,7 +3058,7 @@ mod tests {
     }
 
     #[test]
-    fn recovery_skips_terminal_and_float_and_bounds_failed_attempts() {
+    fn recovery_skips_terminal_and_interrupts_float_and_bounds_failed_attempts() {
         let root = tempfile::tempdir().unwrap();
         let folder = abandoned(root.path());
         let dir = folder.path();
@@ -3063,7 +3086,9 @@ mod tests {
         .finalize()
         .unwrap();
         recover_fixture(root.path());
-        assert!(!dir.join("active.lock").exists());
+        assert_eq!(read_manifest(dir).status, MeetingStatus::Interrupted);
+        assert!(MeetingFolder::claim(dir.to_owned()).is_ok());
+        folder.write_manifest(&m).unwrap();
         fs::remove_file(path).unwrap();
         for _ in 0..3 {
             recovery::recover(
@@ -6487,6 +6512,37 @@ mod tests {
         mic.open();
         system.open();
         recorder.stop(&id).unwrap();
+    }
+
+    #[test]
+    fn blocked_mic_allows_system_audio_until_both_stall() {
+        let root = tempfile::tempdir().unwrap();
+        let mic = EndGate::new();
+        let system = EndGate::new();
+        let audio = speech_audio();
+        let held = |source, samples: &[f32], gate: &Arc<EndGate>| -> Option<Box<dyn AudioSource>> {
+            Some(Box::new(HeldEndSource {
+                inner: FixtureSource::new(source, ASR_SAMPLE_RATE, samples, 1600),
+                gate: Arc::clone(gate),
+            }))
+        };
+        let recorder = fixture_recorder(
+            root.path(),
+            held(Source::Microphone, &audio[..1600], &mic),
+            held(Source::System, &audio[..32000], &system),
+        );
+        let id = recorder.start(&StartRequest::default()).unwrap();
+        wait_until("both polls blocked", || mic.reached() && system.reached());
+        wait_until("both devices reconnecting", || {
+            recorder.capture_reconnecting(&id)
+        });
+        mic.open();
+        system.open();
+        recorder.stop(&id).unwrap();
+        assert_eq!(
+            wav_samples(&root.path().join(id.as_str()).join("system.wav")),
+            32000
+        );
     }
 
     #[test]

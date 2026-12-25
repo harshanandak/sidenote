@@ -54,11 +54,7 @@ fn candidate(dir: &Path) -> Option<MeetingManifest> {
             _ => return None,
         }
     }
-    let mic = inspect(&dir.join("microphone.wav"))
-        .ok()?
-        .unwrap_or_default();
-    let system = inspect(&dir.join("system.wav")).ok()?.unwrap_or_default();
-    (mic.max(system) >= 32).then_some(m)
+    Some(m)
 }
 
 fn inspect(path: &Path) -> io::Result<Option<u32>> {
@@ -90,6 +86,32 @@ fn finish(folder: &MeetingFolder, mut m: MeetingManifest, factory: Factory) -> i
         .unwrap_or_default();
     for n in 0..2 {
         clean_scratch(&dir.join(format!(".sidenote-recovery-{n}")));
+    }
+    match dir.join("transcript.ndjson").symlink_metadata() {
+        Ok(meta) if !meta.is_file() => return Err(io::ErrorKind::InvalidData.into()),
+        Ok(meta) if meta.len() > 0 => {
+            m.status = MeetingStatus::Complete;
+            m.error = None;
+            return folder.write_manifest(&m);
+        }
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut bytes = 0;
+    for track in [&m.microphone, &m.system] {
+        match inspect(&dir.join(&track.file)) {
+            Ok(size) => bytes = bytes.max(size.unwrap_or_default()),
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                bytes = 0;
+                break;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    if bytes < 32 {
+        m.status = MeetingStatus::Interrupted;
+        m.error = Some("Recording has too little audio or an unsupported WAV format.".into());
+        return folder.write_manifest(&m);
     }
     let result = if attempts >= 2 {
         Err(io::Error::other("recovery attempts exhausted"))
@@ -133,16 +155,6 @@ fn attempt(
     attempts: u64,
 ) -> io::Result<()> {
     let dir = folder.path();
-    match dir.join("transcript.ndjson").symlink_metadata() {
-        Ok(meta) if !meta.is_file() => return Err(io::ErrorKind::InvalidData.into()),
-        Ok(meta) if meta.len() > 0 => {
-            m.status = MeetingStatus::Complete;
-            m.error = None;
-            return folder.write_manifest(m);
-        }
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-        _ => {}
-    }
     let mut samples = 0;
     for track in [&mut m.system, &mut m.microphone] {
         let path = dir.join(&track.file);
