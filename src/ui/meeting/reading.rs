@@ -2451,7 +2451,6 @@ mod tests {
                 for id in [&short, &long] {
                     press_visible(&mut rt, &format!("meeting-{id}"));
                     if wide {
-                        press_visible(&mut rt, "notes-inspector-open");
                         rt.update(|s, _| s.meeting_ui.side_panel_open = true);
                         settle_reading(&mut rt);
                     }
@@ -2547,13 +2546,11 @@ mod tests {
         }
         let mut rt = header_list(HEADER_VIEWPORTS[0], false, &[&empty, &mixed], None);
         press_visible(&mut rt, &format!("meeting-{empty}"));
-        press_visible(&mut rt, "notes-inspector-open");
         section_absent(&rt, "meeting-notes-state-text");
         section_absent(&rt, "meeting-next-steps");
         element(&rt, "meeting-empty-summary");
         press_visible(&mut rt, "meeting-back");
         press_visible(&mut rt, &format!("meeting-{mixed}"));
-        press_visible(&mut rt, "notes-inspector-open");
         press_visible(&mut rt, "meeting-side-panel-toggle");
         section_absent(&rt, "meeting-next-step-0");
         section_absent(&rt, "meeting-task-0");
@@ -2591,7 +2588,6 @@ mod tests {
             s.people.prefs.people_sides.clear();
         });
         press_visible(&mut rt, &format!("meeting-{id}"));
-        press_visible(&mut rt, "notes-inspector-open");
         press_visible(&mut rt, "meeting-side-panel-toggle");
         let inside = |rt: &Runtime<State>, key: &str| -> Vec<String> {
             let root = element(rt, key).path;
@@ -2694,7 +2690,6 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         press_visible(&mut rt, &format!("meeting-{title_only}"));
-        press_visible(&mut rt, "notes-inspector-open");
         section_absent(&rt, "meeting-notes-state-text");
         section_absent(&rt, "meeting-next-steps");
         section_absent(&rt, "sec-open-questions");
@@ -2722,13 +2717,11 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         press_visible(&mut rt, &format!("meeting-{title_only}"));
-        press_visible(&mut rt, "notes-inspector-open");
         let choose = element(&rt, "meeting-empty-summary-choose-tool");
         assert_eq!(choose.label.as_deref(), Some("Choose an AI tool"));
         press_visible(&mut rt, "meeting-back");
         let open = |rt: &mut Runtime<State>, id: &str| {
             press_visible(rt, &format!("meeting-{id}"));
-            press_visible(rt, "notes-inspector-open");
             section_absent(rt, "meeting-notes-state-text");
         };
         open(&mut rt, &questions_only);
@@ -3381,7 +3374,6 @@ mod tests {
             for open in [true, false] {
                 assert_eq!(rt.state.sidebar_is_open(), open);
                 press_visible(&mut rt, &format!("meeting-{id}"));
-                press_visible(&mut rt, "notes-inspector-open");
                 rt.update(|s, _| s.meeting_ui.side_panel_open = true);
                 settle_reading(&mut rt);
                 for tab in ["segment0", "meeting-transcript"] {
@@ -3642,9 +3634,6 @@ mod tests {
                 for dark in [false, true] {
                     let mut rt = header_list(size, dark, &ids, Some(id));
                     press_visible(&mut rt, &format!("meeting-{id}"));
-                    if size.0 == 1334.0 {
-                        press_visible(&mut rt, "notes-inspector-open");
-                    }
                     for (tab, shown) in [
                         ("segment0", stamp == Some("english_only")),
                         ("meeting-transcript", false),
@@ -3736,7 +3725,6 @@ mod tests {
                 let mut rt = header_list(size, dark, &[&id], None);
                 press_visible(&mut rt, &format!("meeting-{id}"));
                 if wide {
-                    press_visible(&mut rt, "notes-inspector-open");
                     if !dark {
                         press_visible(&mut rt, "meeting-side-panel-toggle");
                     }
@@ -4388,11 +4376,9 @@ mod tests {
         .unwrap();
         let mut rt = header_list(HEADER_VIEWPORTS[0], false, &[&missing, &paused], None);
         press_visible(&mut rt, &format!("meeting-{missing}"));
-        press_visible(&mut rt, "notes-inspector-open");
         section_absent(&rt, "meeting-notes-state-text");
         press_visible(&mut rt, "meeting-back");
         press_visible(&mut rt, &format!("meeting-{paused}"));
-        press_visible(&mut rt, "notes-inspector-open");
         assert_eq!(
             element(&rt, "meeting-notes-state-text").text.as_deref(),
             Some("Paused")
@@ -4500,7 +4486,6 @@ mod tests {
         write_summary(MAP_TASK);
         let mut rt = header_list(HEADER_VIEWPORTS[0], false, &[&id], None);
         press_visible(&mut rt, &format!("meeting-{id}"));
-        press_visible(&mut rt, "notes-inspector-open");
         press_visible(&mut rt, "meeting-side-panel-toggle");
         rt.update(|s, _| await_next_steps(s));
         let replacement = "Book the room";
@@ -4624,7 +4609,6 @@ mod tests {
         let id = next_step_fixture(901, false);
         let mut rt = header_list(HEADER_VIEWPORTS[0], false, &[&id], None);
         press_visible(&mut rt, &format!("meeting-{id}"));
-        press_visible(&mut rt, "notes-inspector-open");
         press_visible(&mut rt, "meeting-side-panel-toggle");
         for (full, title) in [(true, MAP_TASK), (false, "Send the maps")] {
             rt.update(|s, _| s.tasks.show_full_titles = full);
@@ -5597,7 +5581,6 @@ mod tests {
         });
         settle_reading(&mut rt);
         press_visible(&mut rt, &format!("meeting-{ready}"));
-        press_visible(&mut rt, "notes-inspector-open");
         element(&rt, "meeting-date");
         section_absent(&rt, "meeting-duration");
         section_absent(&rt, "meeting-people");
@@ -5700,7 +5683,6 @@ mod tests {
         rt.update(|s, _| s.meeting_ui.custom = true);
 
         press_visible(&mut rt, &format!("meeting-{overridden}"));
-        press_visible(&mut rt, "notes-inspector-open");
         press_visible(&mut rt, &format!("more-meeting-{overridden}-button"));
         assert!(
             text_under(&rt, "meeting-menu-summary-template")
@@ -5712,7 +5694,6 @@ mod tests {
 
         press_visible(&mut rt, "meeting-back");
         press_visible(&mut rt, &format!("meeting-{plain}"));
-        press_visible(&mut rt, "notes-inspector-open");
         press_visible(&mut rt, &format!("more-meeting-{plain}-button"));
         assert!(
             text_under(&rt, "meeting-menu-summary-template")
@@ -5724,7 +5705,6 @@ mod tests {
 
         press_visible(&mut rt, "meeting-back");
         press_visible(&mut rt, &format!("meeting-{unknown}"));
-        press_visible(&mut rt, "notes-inspector-open");
         press_visible(&mut rt, &format!("more-meeting-{unknown}-button"));
         assert!(
             text_under(&rt, "meeting-menu-summary-template")
@@ -5796,13 +5776,11 @@ mod tests {
             None,
         );
         press_visible(&mut rt, &format!("meeting-{without_people}"));
-        press_visible(&mut rt, "notes-inspector-open");
         section_absent(&rt, "meeting-people-card");
         section_absent(&rt, "meeting-people-toggle");
 
         press_visible(&mut rt, "meeting-back");
         press_visible(&mut rt, &format!("meeting-{with_people}"));
-        press_visible(&mut rt, "notes-inspector-open");
         press_visible(&mut rt, "meeting-side-panel-toggle");
         let toggle = element(&rt, "meeting-people-toggle");
         assert_eq!(toggle.label.as_deref(), Some("People"));
@@ -5909,7 +5887,6 @@ mod tests {
         );
         rt.update(|s, _| s.tasks.today = chrono::NaiveDate::from_ymd_opt(2026, 11, 27).unwrap());
         press_visible(&mut rt, &format!("meeting-{questions_only}"));
-        press_visible(&mut rt, "notes-inspector-open");
         section_absent(&rt, "meeting-side-panel-toggle");
         section_absent(&rt, "meeting-rail-scroll");
         section_absent(&rt, "meeting-tasks-column");
@@ -5918,7 +5895,6 @@ mod tests {
 
         press_visible(&mut rt, "meeting-back");
         press_visible(&mut rt, &format!("meeting-{grouped}"));
-        press_visible(&mut rt, "notes-inspector-open");
         press_visible(&mut rt, "meeting-side-panel-toggle");
         section_absent(&rt, "meeting-questions-card");
         element(&rt, "sec-open-questions");
@@ -6061,7 +6037,6 @@ mod tests {
 
         let mut rt = header_list((1280.0, 820.0), false, &[&first, &second], None);
         press_visible(&mut rt, &format!("meeting-{first}"));
-        press_visible(&mut rt, "notes-inspector-open");
 
         let toggle = element(&rt, "meeting-side-panel-toggle");
         assert_eq!(toggle.label.as_deref(), Some("Show the side panel"));
@@ -6090,7 +6065,6 @@ mod tests {
         drop(rt);
         let mut reloaded = header_list((1280.0, 820.0), false, &[&first, &second], None);
         press_visible(&mut reloaded, &format!("meeting-{second}"));
-        press_visible(&mut reloaded, "notes-inspector-open");
         assert_eq!(
             element(&reloaded, "meeting-side-panel-toggle")
                 .label
@@ -6134,9 +6108,6 @@ mod tests {
             for dark in [false, true] {
                 let mut rt = header_list((width, 820.0), dark, &[&id], None);
                 press_visible(&mut rt, &format!("meeting-{id}"));
-                if width > 390.0 {
-                    press_visible(&mut rt, "notes-inspector-open");
-                }
                 element(&rt, "meeting-title");
                 section_absent(&rt, "meeting-mark-screen");
                 rt.update(|s, _| {
@@ -6171,7 +6142,6 @@ mod tests {
         }
         let mut rt = header_list((1280.0, 820.0), false, &[&id], None);
         press_visible(&mut rt, &format!("meeting-{id}"));
-        press_visible(&mut rt, "notes-inspector-open");
         rt.update(|s, _| {
             s.config.features.annotations = false;
             s.hex.status = Some(Ok(crate::ui::ask_switch_tests::hex_engine_recording()));
@@ -6268,7 +6238,6 @@ mod tests {
         .unwrap();
         let mut rt = header_list(HEADER_VIEWPORTS[0], false, &[&id], None);
         press_visible(&mut rt, &format!("meeting-{id}"));
-        press_visible(&mut rt, "notes-inspector-open");
         press_visible(&mut rt, "meeting-side-panel-toggle");
         press_visible(&mut rt, "meeting-everyone-toggle");
         element(&rt, "meeting-task-0-toggle");
@@ -6309,7 +6278,6 @@ mod tests {
         .unwrap();
         let mut rt = header_list(HEADER_VIEWPORTS[0], false, &[&id], None);
         press_visible(&mut rt, &format!("meeting-{id}"));
-        press_visible(&mut rt, "notes-inspector-open");
         press_visible(&mut rt, "meeting-side-panel-toggle");
         section_focus(&mut rt, "meeting-task-0");
         section_key(&mut rt, Key::Text(" ".into()));

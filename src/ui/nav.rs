@@ -397,6 +397,11 @@ impl State {
         if self.hub.project_id != id {
             self.project_workspace.show_all_pictures = false;
         }
+        self.project_workspace.close_link_picker();
+        if let Some(id) = &id {
+            let id = super::project_workspace::follow_project_redirects(self, id).to_owned();
+            self.set_ask_target(core::ask_scope::AskScope::Project(id));
+        }
         self.sidebar_mode = core::SidebarMode::Projects;
         self.hub.project_id = id;
         self.hub.open = Some(HubPage::ProjectDetail);
@@ -938,12 +943,19 @@ fn workspace_switcher_section(s: &State, p: Palette) -> El {
                     .on_press(move |s: &mut State| s.open_project_detail(Some(id.clone()))),
                 );
             }
-            let all_label = format!("All projects ({total})");
+            let (all_count, all_label) = if total > 0 {
+                (
+                    Some(roles::META.line(total.to_string(), p.faint).a11y_hidden()),
+                    format!("All projects {total}"),
+                )
+            } else {
+                (None, "All projects".to_string())
+            };
             rows.push(
                 nav_item(
-                    all_label,
+                    "All projects",
                     Some(icons::draw(&icons::FOLDER, ICON_SLOT, p.faint).a11y_hidden()),
-                    None,
+                    all_count,
                     if page == Page::Projects {
                         NavItemState::Selected
                     } else {
@@ -953,6 +965,7 @@ fn workspace_switcher_section(s: &State, p: Palette) -> El {
                     p,
                 )
                 .key("nav-all-projects")
+                .label(all_label)
                 .on_press(State::open_projects),
             );
             pad_rows(&mut rows);
@@ -3176,9 +3189,6 @@ mod tests {
                 assert!(!rt.state.narrow.get() || !rt.state.sidebar_is_open());
                 settle(&mut rt);
                 tap(&mut rt, &format!("meeting-{INVENTED_MEETING_ID}"));
-                if width == 1334.0 {
-                    tap(&mut rt, "notes-inspector-open");
-                }
                 assert_eq!(rt.state.selected.as_deref(), Some(INVENTED_MEETING_ID));
                 assert!(rt.state.page() == Page::Meetings);
                 ensure_open(&mut rt);
@@ -3931,6 +3941,26 @@ mod tests {
                 );
             }
             assert_eq!(all.rect[3], ROW_H, "len={len}");
+
+            if len == 0 {
+                assert_eq!(all.label.as_deref(), Some("All projects"));
+                assert_eq!(row_texts(&rt, "nav-all-projects"), ["All projects"]);
+                continue;
+            }
+            assert_eq!(all.label, Some(format!("All projects {len}")));
+            let count = len.to_string();
+            assert_eq!(
+                row_texts(&rt, "nav-all-projects"),
+                ["All projects", count.as_str()]
+            );
+            let prefix = format!("{}/", all.path);
+            let number = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.path.starts_with(&prefix) && e.text.as_deref() == Some(count.as_str()))
+                .unwrap();
+            let right = number.rect[0] + number.rect[2];
+            assert!((right - (all.rect[0] + all.rect[2] - ROW_PAD)).abs() <= 0.5);
         }
     }
 

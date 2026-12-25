@@ -1,8 +1,11 @@
 //! Persistent multi-turn Chats workspace with global, project and meeting scopes (Slice 5c).
 use super::{
-    Event, State, cards, icons,
+    Event, State,
+    ask::DOCK_BUTTON,
+    cards, icons,
     kit::{
         Kit,
+        ask_pill::ask_pill,
         button::{ButtonVariant, button},
         dialog::dialog_field,
         empty_state::empty_state,
@@ -13,13 +16,16 @@ use super::{
     refresh::{ChatSummary, ChatsIndex},
     roles,
     theme::{self, Palette},
-    widgets::{dot, pressable, screen_header, wide_page_shell},
+    widgets::{
+        ButtonRole, ORDINARY_ASK_WIDTH, dot, icon_button, pressable, screen_header, wide_page_shell,
+    },
 };
 use meetings_domain::{
     PERSONAL_WORKSPACE_ID,
     chat::{ChatRole, MessageStatus},
 };
 use rune::{El, TextEdit, Tx, col, row, text};
+use rune_kit::TextInput;
 use sidenote::core::{
     self, AskProgress,
     ask::Cancel,
@@ -468,16 +474,6 @@ impl State {
                 self.request_refresh();
             }
             Err(error) => self.chats.error = Some(error.to_string()),
-        }
-    }
-
-    pub fn start_project_chat(&mut self, project_id: &str) {
-        self.project_workspace.action_error = None;
-        self.start_new_chat(ChatScope::Project(project_id.to_string()));
-        if self.hub.open != Some(super::nav::HubPage::Chats)
-            && let Some(err) = self.chats.error.clone()
-        {
-            self.project_workspace.action_error = Some(format!("Could not start chat: {err}"));
         }
     }
 
@@ -1878,7 +1874,7 @@ fn conversation_pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El 
     body
 }
 
-/// Fixed composer below the chats scroll viewport; mirrors wide_page_shell width and gutters.
+/// The shared Ask bar below the chats scroll viewport, writing to the open chat.
 fn composer_dock(s: &State, k: &Kit, p: Palette, narrow: bool) -> Option<El> {
     let active = s.chats.active.as_ref()?;
     let streaming_here = s
@@ -1886,55 +1882,69 @@ fn composer_dock(s: &State, k: &Kit, p: Palette, narrow: bool) -> Option<El> {
         .running
         .as_ref()
         .is_some_and(|run| run.thread_id == active.meta.id);
-    let action_btn = if streaming_here {
-        button("Stop", ButtonVariant::Danger, p)
-            .key("chat-stop-button")
-            .on_press(State::stop_chat_stream)
+    let action = if streaming_here {
+        icon_button(
+            &icons::STOP,
+            "Stop",
+            "chat-stop-button",
+            ButtonRole::Primary,
+            quiet(p),
+        )
+        .on_press(State::stop_chat_stream)
     } else {
-        button("Send", ButtonVariant::Primary, p)
-            .key("chat-send-button")
-            .on_press(State::send_chat_message)
-    };
-
-    let composer = cards::panel(p)
+        let ready = !s.chats.composer.text.trim().is_empty();
+        icon_button(
+            &icons::ARROW_UP,
+            "Send (Enter)",
+            "chat-send-button",
+            ButtonRole::Primary,
+            if ready { p } else { quiet(p) },
+        )
+        .on_press(State::send_chat_message)
+    }
+    .size(DOCK_BUTTON, DOCK_BUTTON)
+    .radius(DOCK_BUTTON / 2.0)
+    .preserve_focus_on_press(true);
+    let input = TextInput::new(&s.chats.composer)
+        .plain()
+        .placeholder("Ask a question in this chat")
+        .label("Ask a question in this chat")
+        .height(DOCK_BUTTON)
+        .text_style(roles::control_style(
+            rune::TextStyle::new(13.5, 400.0).lh(20.0),
+        ))
+        .on_edit(|s: &mut State| &mut s.chats.composer)
+        .on_submit(|s: &mut State, _tx: &mut Tx| s.send_chat_message())
+        .build(k)
+        .key("chat-composer-input")
+        .grow(1.0)
+        .min_w(Space::X0);
+    let composer = ask_pill([input, action], s.chats.composer.focused, p)
         .key("chat-composer")
-        .w_full()
-        .px(Space::X14)
-        .py(Space::X12)
-        .gap(Space::X8)
-        .child(
-            row()
-                .w_full()
-                .items_center()
-                .gap(Space::X8)
-                .child(
-                    dialog_field(
-                        &s.chats.composer,
-                        ("chat-composer-input", "Ask a question in this chat..."),
-                        |s| &mut s.chats.composer,
-                        |s, _tx: &mut Tx| s.send_chat_message(),
-                        k,
-                        p,
-                    )
-                    .grow(Space::X1),
-                )
-                .child(action_btn),
-        );
+        .max_w(ORDINARY_ASK_WIDTH)
+        .on_press(|_: &mut State, tx: &mut Tx| tx.focus("chat-composer-input", false));
 
     Some(
         col()
             .w_full()
             .items_center()
-            .py(Space::X12)
+            .px(if narrow { 16.0 } else { Size::PAGE_GUTTER })
+            .pt(Space::X10)
+            .pb(Space::X14)
             .fill(p.bg)
-            .child(
-                col()
-                    .w_full()
-                    .max_w(Size::PAGE_MAX)
-                    .px(if narrow { 16.0 } else { Size::PAGE_GUTTER })
-                    .child(composer.w_full()),
-            ),
+            .child(composer),
     )
+}
+
+/// The Ask bar's own button colours while there is nothing to send.
+fn quiet(p: Palette) -> Palette {
+    Palette {
+        button_fill: p.chip,
+        button_ink: p.ink,
+        button_primary_hover: p.button_hover,
+        button_primary_pressed: p.button_pressed,
+        ..p
+    }
 }
 
 /// Renders the full-page Persistent Chats workspace.
@@ -2321,6 +2331,11 @@ mod tests {
             assert!(composer.rect[1] + composer.rect[3] <= size.1);
             assert!(rt.find("chat-composer-input").is_some());
             assert!(rt.find("chat-send-button").is_some());
+            let gutter = if narrow { 16.0 } else { Size::PAGE_GUTTER };
+            let room = pane.rect[2] - 2.0 * gutter;
+            assert_eq!(composer.rect[2], ORDINARY_ASK_WIDTH.min(room));
+            assert_eq!(composer.rect[3], Size::ASK);
+            assert!(rt.find("ask-mic").is_none());
         }
     }
 
@@ -2352,7 +2367,7 @@ mod tests {
         state.toggle_active_chat_pin();
         assert!(state.chats.active.as_ref().unwrap().meta.pinned);
 
-        state.start_project_chat("proj-alpha");
+        state.start_new_chat(ChatScope::Project("proj-alpha".into()));
         let second_id = state.chats.active.as_ref().unwrap().meta.id.clone();
         assert_ne!(first_id, second_id);
         assert_eq!(

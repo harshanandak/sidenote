@@ -1282,7 +1282,6 @@ pub fn setup_visible(s: &State) -> bool {
         && !s.on_check()
         && !s.on_live()
         && (s.on_hex() || s.filter == super::nav::Filter::All)
-        && (s.on_hex() || s.search.text.trim().is_empty())
         && s.ai_notes.settings.as_ref().is_some_and(|settings| {
             summary_agent(settings).is_none() && !uses_summary_script(settings)
         })

@@ -210,6 +210,22 @@ impl State {
             core::ask_scope::AskScope::Organization(_) | core::ask_scope::AskScope::None => {}
         }
     }
+    /// A project page sets Ask to its project. Leaving the page puts Ask back.
+    pub(super) fn leave_project_ask(&mut self) {
+        if self.hub.open != Some(super::nav::HubPage::ProjectDetail)
+            || !matches!(
+                self.ask_settings.scoped,
+                Some(core::ask_scope::AskScope::Project(_))
+            )
+        {
+            return;
+        }
+        self.ask_settings.scoped = None;
+        self.ask_settings.scope_open = false;
+        self.ask_settings.warm_signature.clear();
+        self.question = rune::TextEdit::default();
+        self.load_saved();
+    }
     pub fn ask_live_meeting(&self) -> bool {
         self.hex_recording()
             || self.ask_settings.recording
