@@ -4903,7 +4903,6 @@ mod tests {
             let expected_rows = if split_fallback { 2 } else { 1 };
             assert_eq!(rt.state.row_count(), expected_rows, "notes page {query:?}");
             assert!(rt.find("meeting-1793955600000-1").is_some(), "{query:?}");
-            // The Notes page lists by date, not by rank, so look rows up by meeting.
             let hit_for = |id: &str| {
                 (0..rt.state.row_count())
                     .filter_map(|n| rt.state.row_at(n)?.hit.as_ref())
