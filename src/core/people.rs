@@ -637,21 +637,23 @@ impl Affiliations {
 }
 
 /// Validates and normalizes a team email domain, refusing invalid strings and freemail domains.
-pub fn normalize_team_domain(raw: &str) -> Result<String, &'static str> {
+pub fn normalize_team_domain(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err("Enter a domain like example.com.");
+        return Err("Enter a domain like example.com.".to_owned());
     }
     let domain = super::orgs::normalize_domain(trimmed)
-        .map_err(|_| "Enter a valid domain like example.com.")?;
+        .map_err(|_| "Enter a valid domain like example.com.".to_owned())?;
     if super::recognition::denylists::is_freemail_domain(&domain) {
-        return Err("Personal email domains can't be added as a team domain.");
+        return Err(format!(
+            "\"{trimmed}\" is a personal email domain and can't be added as a team domain"
+        ));
     }
     Ok(domain)
 }
 
 /// Adds a normalized team domain if it is valid, non-personal, and not already listed.
-pub fn add_team_domain(domains: &mut Vec<String>, raw: &str) -> Result<bool, &'static str> {
+pub fn add_team_domain(domains: &mut Vec<String>, raw: &str) -> Result<bool, String> {
     let domain = normalize_team_domain(raw)?;
     if domains.iter().any(|existing| existing == &domain) {
         return Ok(false);
@@ -2109,8 +2111,20 @@ mod tests {
         assert!(add_team_domain(&mut domains, "not a domain").is_err());
         assert!(add_team_domain(&mut domains, "https://northwind.example").is_err());
         assert!(add_team_domain(&mut domains, "alice@northwind.example").is_err());
-        assert!(add_team_domain(&mut domains, "gmail.com").is_err());
-        assert!(add_team_domain(&mut domains, "OUTLOOK.COM").is_err());
+        assert_eq!(
+            add_team_domain(&mut domains, "gmail.com"),
+            Err(
+                "\"gmail.com\" is a personal email domain and can't be added as a team domain"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            add_team_domain(&mut domains, "OUTLOOK.COM"),
+            Err(
+                "\"OUTLOOK.COM\" is a personal email domain and can't be added as a team domain"
+                    .to_owned()
+            )
+        );
         assert_eq!(domains, vec!["northwind.example"]);
 
         assert!(remove_team_domain(&mut domains, "NORTHWIND.EXAMPLE"));
