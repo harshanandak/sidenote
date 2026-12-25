@@ -2379,6 +2379,21 @@ mod tests {
         }
         assert_eq!(rt.state.transcript_jump.text, stamp);
         goto_key(rt, rune::Key::Enter);
+        goto_land(rt);
+    }
+
+    /// Lets a closing notice leave, then centres the line again as `poll` does after a jump.
+    fn goto_land(rt: &mut Runtime<State>) {
+        for _ in 0..3 {
+            rt.frame(0.2);
+        }
+        rt.update(|s, tx| {
+            if let Some(pending) = s.pending_scroll.take() {
+                s.scroll_to_centered_target(pending.key, tx);
+            }
+        });
+        rt.settle_all();
+        rt.frame(0.0);
     }
 
     fn goto_scroll_y(rt: &Runtime<State>) -> f32 {
