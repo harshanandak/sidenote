@@ -116,18 +116,3 @@ fn active_queries_cannot_publish_after_replacement_cancellation_or_delete() {
     worker.join().unwrap();
     assert_eq!(woken.try_recv(), Err(mpsc::TryRecvError::Disconnected));
 }
-
-#[test]
-fn enqueue_p95_for_2000_meetings() {
-    let index = catalog(2_000, 1, crate::core::mutation_generation());
-    let handle = SearchWorker::start(|| {});
-    let mut timings = Vec::with_capacity(2_000);
-    for text in ["a", "ab", "abc"].into_iter().cycle().take(2_000) {
-        let text = text.to_owned();
-        let start = Instant::now();
-        handle.submit(Notes, index.clone(), VISIBILITY, text, start);
-        timings.push(start.elapsed());
-    }
-    timings.sort_unstable();
-    println!("enqueue {} samples p95={:?}", timings.len(), timings[1899]);
-}

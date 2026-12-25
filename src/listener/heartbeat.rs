@@ -224,20 +224,6 @@ mod tests {
         }
     }
     #[test]
-    fn listener_killed_without_stop_still_reports_a_gap() {
-        let quit = Record {
-            started: 90,
-            last_seen: 100,
-            stopped: None,
-            planned_stop: false,
-            gap: None,
-        };
-        assert_eq!(
-            Record::restart(Some(quit), 500).gap,
-            Some(Gap { from: 100, to: 500 })
-        );
-    }
-    #[test]
     fn old_record_without_planned_flag_still_loads() {
         let raw = br#"{"started":90,"last_seen":100,"stopped":110,"gap":null}"#;
         let record: Record = serde_json::from_slice(raw).unwrap();

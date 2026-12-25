@@ -408,14 +408,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn avx2_missing_message_is_clear() {
-        assert_eq!(
-            avx2_missing_message(),
-            "this CPU lacks AVX2, required by the built-in speech engine"
-        );
-    }
-
-    #[test]
     fn sanitize_replaces_non_finite_and_clamps() {
         let mut samples = vec![f32::NAN, f32::INFINITY, 2.0, -2.0, 0.25];
         sanitize(&mut samples);

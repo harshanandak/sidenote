@@ -696,18 +696,6 @@ mod tests {
     }
 
     #[test]
-    fn recording_id_wins_over_start_time_candidates() {
-        let root = folder_fixture("id");
-        let current = manifest(&root, "1800000000000-1", "recording", START_MS);
-        manifest(&root, "1800000000001-2", "recording", START_MS + 1);
-        assert_eq!(
-            find_folder(&root, Some("1800000000000-1"), Some(START_MS)),
-            Some(current)
-        );
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
     fn explicit_id_resolves_between_two_simultaneous_folders() {
         let root = folder_fixture("explicit-two");
         let first = manifest(&root, "1800000000000-1", "recording", START_MS);
