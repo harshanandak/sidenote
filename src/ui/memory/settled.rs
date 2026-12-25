@@ -44,13 +44,6 @@ impl State {
         if self.memory.settle_busy {
             return;
         }
-        if !self.memory.settled.iter().any(|row| row.undo_target == id) {
-            self.memory.errors.insert(
-                "settle".into(),
-                "This change is no longer available.".into(),
-            );
-            return;
-        }
         self.memory.settle_busy = true;
         if self.memory.settle_toast_action.is_some() {
             self.toast = None;

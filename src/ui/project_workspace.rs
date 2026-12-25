@@ -216,6 +216,12 @@ impl State {
                 Some("That meeting is no longer available.".into());
             return;
         }
+        if linked_project_name(self, &pending.meeting_id)
+            .is_none_or(|current| current != pending.from_project)
+        {
+            self.request_link_meeting(&pending.meeting_id, &pending.to_project);
+            return;
+        }
         self.project_workspace.action_error = None;
         self.set_meeting_project(&pending.meeting_id, &pending.to_project);
     }
@@ -1340,6 +1346,25 @@ mod tests {
             .expect("should ask before replacing another project");
         assert_eq!(pending.from_project, "Beta");
         assert_eq!(pending.to_project, "Apollo");
+        assert_eq!(
+            state
+                .tasks
+                .projects
+                .meeting_projects
+                .get("m1")
+                .map(String::as_str),
+            Some("Beta")
+        );
+
+        state
+            .project_workspace
+            .pending_relink
+            .as_mut()
+            .unwrap()
+            .from_project = "Moved since".into();
+        state.confirm_relink_meeting();
+        let asked_again = state.project_workspace.pending_relink.as_ref().unwrap();
+        assert_eq!(asked_again.from_project, "Beta");
         assert_eq!(
             state
                 .tasks
