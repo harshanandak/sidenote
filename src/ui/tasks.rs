@@ -5858,6 +5858,9 @@ mod tests {
         let locks = root.join("local/locks");
         fs::create_dir_all(&locks).unwrap();
         let lock = locks.join(format!("{}.lock", blake3::hash(file.as_bytes()).to_hex()));
+        if lock.is_file() {
+            fs::remove_file(&lock).unwrap();
+        }
         fs::create_dir(&lock).unwrap();
         lock
     }
