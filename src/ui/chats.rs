@@ -234,6 +234,8 @@ fn scope_display(s: &State, scope: &ChatScope) -> String {
 
 const PENDING_REPLY_WARNING: &str = "Save the pending reply above before sending another message.";
 
+const SCOPE_CHANGED_WARNING: &str = "The scope of this chat was changed in another window or on another device. Check it, then send again.";
+
 /// History for one Ask: everything up to and including the question this Send saved, so a
 /// clock-skewed message from another device cannot become the final turn.
 fn history_through_question(
@@ -559,6 +561,17 @@ impl State {
         }
     }
 
+    /// Whether this session holds a question or reply for the chat that the store may not show.
+    fn chat_has_pending_work(&self, id: &str) -> bool {
+        self.chats
+            .running
+            .as_ref()
+            .is_some_and(|r| r.thread_id == id)
+            || self.chats.unsaved_replies.iter().any(|r| r.thread_id == id)
+            || self.chats.thread_errors.contains_key(id)
+    }
+
+    /// Changes the scope of an empty chat in place. Any other chat starts a separate one.
     pub fn fork_active_chat_scope(&mut self, scope: ChatScope) {
         self.chats.scope_picker = false;
         let Some(active) = &self.chats.active else {
@@ -569,13 +582,23 @@ impl State {
             return;
         }
         let id = active.meta.id.clone();
-        match chat_store(self).fork_on_scope_change(&id, scope, None) {
+        let store = chat_store(self);
+        let result = if !active.messages.is_empty() || self.chat_has_pending_work(&id) {
+            store.fork_thread(&id, scope, None)
+        } else {
+            store.fork_on_scope_change(&id, scope, None)
+        };
+        match result {
             Ok(forked) => {
                 let full = ChatThreadFull {
                     meta: forked.clone(),
                     messages: Vec::new(),
                 };
                 self.upsert_chat_summary(&full);
+                if forked.id == id {
+                    self.ask_settings.scoped_threads.retain(|_, tid| *tid != id);
+                    self.chats.active = Some(full);
+                }
                 self.open_chats(Some(forked.id));
                 self.request_refresh();
             }
@@ -1035,6 +1058,15 @@ impl State {
             return;
         }
         self.chats.error = None;
+        if let Some(active) = &self.chats.active
+            && let Ok(Some(stored)) = chat_store(self).load_thread(&active.meta.id)
+            && stored.meta.scope != active.meta.scope
+        {
+            self.upsert_chat_summary(&stored);
+            self.chats.active = Some(stored);
+            self.chats.error = Some(SCOPE_CHANGED_WARNING.into());
+            return;
+        }
         let target_scope = self
             .chats
             .active
@@ -1480,10 +1512,20 @@ fn scope_picker_panel(s: &State, k: &Kit, p: Palette) -> El {
         .px(Space::X14)
         .py(Space::X12)
         .gap(Space::X8)
-        .child(roles::META.line(
-            "Changing scope starts a fresh isolated thread so unrelated notes never leak.",
-            p.faint,
-        ))
+        .child(
+            roles::META.line(
+                if s.chats
+                    .active
+                    .as_ref()
+                    .is_some_and(|t| t.messages.is_empty())
+                {
+                    "Choose which notes this chat can use."
+                } else {
+                    "Changing scope starts a fresh isolated thread so unrelated notes never leak."
+                },
+                p.faint,
+            ),
+        )
         .child(dialog_field(
             &s.chats.scope_filter,
             ("chat-scope-search", "Filter projects or meetings..."),
@@ -2428,6 +2470,8 @@ mod tests {
             ChatScope::Project("proj-alpha".into())
         );
 
+        add_question(dir.path(), &second_id);
+        state.sync_active_chat(Some(second_id.clone()));
         state.fork_active_chat_scope(ChatScope::Meeting("1-1".into()));
         let third_id = state.chats.active.as_ref().unwrap().meta.id.clone();
         assert_ne!(second_id, third_id);
@@ -3582,6 +3626,137 @@ mod tests {
         assert!(history.iter().all(|m| !m.text.contains("parent secret")));
         state.stop_chat_stream();
         state.chats.running = None;
+    }
+
+    fn add_question(dir: &std::path::Path, thread_id: &str) {
+        ChatStore::new(dir.to_path_buf())
+            .append_message(
+                thread_id,
+                ChatRole::User,
+                "When do we launch?".into(),
+                MessageStatus::Complete,
+                MessageProvenance::default(),
+                Vec::new(),
+                AppendOptions::default(),
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn changing_the_scope_of_an_empty_chat_keeps_one_chat_and_the_typed_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "3");
+        let store = ChatStore::new(dir.path().to_path_buf());
+        state.start_new_chat(ChatScope::Person("person-1".into()));
+        let id = open_id(&state).unwrap();
+        state.chats.composer.text = "half a question".into();
+        assert_eq!(state.ask_settings.scoped_threads.len(), 1);
+        state.chats.filter = ChatFilter::Projects;
+
+        for (scope, label, remembered) in [
+            (ChatScope::Project("proj-alpha".into()), "Project", true),
+            (ChatScope::Meeting("1-1".into()), "Meeting", false),
+            (ChatScope::AllMeetings, "All notes", false),
+        ] {
+            state.chats.scope_picker = true;
+            state.fork_active_chat_scope(scope.clone());
+            assert_eq!(state.chats.error, None);
+            assert!(!state.chats.scope_picker);
+            let active = state.chats.active.as_ref().unwrap();
+            assert_eq!(active.meta.id, id);
+            assert_eq!(active.meta.scope, scope);
+            assert_eq!(state.hub.chat_id.as_deref(), Some(id.as_str()));
+            assert_eq!(state.chats.composer.text, "half a question");
+            assert_eq!(state.chats_index.threads.len(), 1);
+            assert_eq!(state.chats_index.threads[0].id, id);
+            assert_eq!(state.chats_index.threads[0].scope, label);
+            assert!(!state.filter_hides_active_chat());
+            let key = format!("scope-{}", to_ask_scope(&scope).hash());
+            let threads = &state.ask_settings.scoped_threads;
+            assert_eq!(threads.len(), usize::from(remembered));
+            assert_eq!(threads.contains_key(&key), remembered);
+            let listed = store.list_threads().unwrap();
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].scope, scope);
+        }
+
+        add_question(dir.path(), &id);
+        state.fork_active_chat_scope(ChatScope::Meeting("1-1".into()));
+        assert_ne!(open_id(&state).unwrap(), id);
+        assert_eq!(state.chats_index.threads.len(), 2);
+        let first = store.load_thread(&id).unwrap().unwrap();
+        assert_eq!(first.meta.scope, ChatScope::AllMeetings);
+        assert_eq!(
+            state.chats.drafts.get(&id).map(String::as_str),
+            Some("half a question")
+        );
+    }
+
+    #[test]
+    fn a_chat_with_a_running_unsaved_or_failed_reply_is_not_empty() {
+        let setups: [fn(&mut State, &str); 3] = [
+            |state, id| state.chats.running = Some(answering(id)),
+            |state, id| {
+                let mut reply = rec(
+                    "unsaved-reply",
+                    ChatRole::Assistant,
+                    "unsaved answer",
+                    "2026-01-01T00:00:00Z",
+                );
+                reply.thread_id = id.into();
+                state.chats.unsaved_replies.push(reply);
+            },
+            |state, id| {
+                state
+                    .chats
+                    .thread_errors
+                    .insert(id.into(), "No answer".into());
+            },
+        ];
+        for setup in setups {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = state_in(dir.path(), "3");
+            state.start_new_chat(ChatScope::AllMeetings);
+            let id = open_id(&state).unwrap();
+            setup(&mut state, &id);
+            state.fork_active_chat_scope(ChatScope::Meeting("1-1".into()));
+            assert_ne!(open_id(&state).unwrap(), id);
+            let kept = ChatStore::new(dir.path().to_path_buf())
+                .load_thread(&id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(kept.meta.scope, ChatScope::AllMeetings);
+        }
+    }
+
+    #[test]
+    fn a_question_is_not_sent_with_a_scope_that_was_changed_elsewhere() {
+        clear_chat_run_captures();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "3");
+        state.meetings = vec![meeting("1700000000002-1")];
+        install_fixture_runners(&mut state);
+        state.ask_settings.pick = Some(("Codex".into(), Some("gpt-6.1-terra".into())));
+        state.start_new_chat(ChatScope::AllMeetings);
+        let id = open_id(&state).unwrap();
+        let store = ChatStore::new(dir.path().to_path_buf());
+        let scope = ChatScope::Meeting("1700000000002-1".into());
+        store
+            .fork_on_scope_change(&id, scope.clone(), None)
+            .unwrap();
+
+        state.chats.composer.text = "What was decided?".into();
+        state.send_chat_message();
+        assert!(state.chats.running.is_none());
+        assert!(chat_run_captures().is_empty());
+        assert_eq!(state.chats.error.as_deref(), Some(SCOPE_CHANGED_WARNING));
+        assert_eq!(state.chats.composer.text, "What was decided?");
+        assert_eq!(state.chats.active.as_ref().unwrap().meta.scope, scope);
+        let stored = store.load_thread(&id).unwrap().unwrap();
+        assert!(stored.messages.is_empty());
+
+        send_and_finish(&mut state, "What was decided?", "Friday");
+        assert_eq!(open_id(&state).unwrap(), id);
     }
 
     #[test]
