@@ -196,7 +196,7 @@ pub(super) fn project_of(
                 projects
                     .projects
                     .iter()
-                    .any(|known| projects.resolve(known).eq_ignore_ascii_case(p))
+                    .any(|known| super::is_project(&projects.resolve(known), p))
             })
     })
 }
