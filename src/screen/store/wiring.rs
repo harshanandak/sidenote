@@ -184,18 +184,19 @@ fn check_meeting(state_root: &Path, ctx: &SweepContext, id: &str) -> Availabilit
     if fs::read_dir(&ctx.meetings_root).is_err() {
         return Availability::Unknown;
     }
-    let mut on_disk = false;
+    let mut source_folder_present = false;
     match fs::symlink_metadata(ctx.meetings_root.join(id)) {
-        Ok(m) if m.is_dir() && !crate::platform::linked(&m) => on_disk = true,
+        Ok(m) if m.is_dir() && !crate::platform::linked(&m) => source_folder_present = true,
         Ok(_) => return Availability::Unknown,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(_) => return Availability::Unknown,
     }
+    let mut parts_present = false;
     if local_exists {
         let parts_dir = local.join("meeting-parts");
         match check_optional_dir(&parts_dir) {
             Ok(true) => match fs::symlink_metadata(parts_dir.join(format!("{id}.json"))) {
-                Ok(m) if file_reads::regular(&m) => on_disk = true,
+                Ok(m) if file_reads::regular(&m) => parts_present = true,
                 Ok(_) => return Availability::Unknown,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(_) => return Availability::Unknown,
@@ -205,7 +206,7 @@ fn check_meeting(state_root: &Path, ctx: &SweepContext, id: &str) -> Availabilit
         }
     }
     if suppressed_tx.is_some() {
-        return if suppressed_purged && !on_disk {
+        return if suppressed_purged && !parts_present {
             Availability::Gone
         } else {
             Availability::Unknown
@@ -214,7 +215,7 @@ fn check_meeting(state_root: &Path, ctx: &SweepContext, id: &str) -> Availabilit
     if any_purged {
         return Availability::Unknown;
     }
-    if on_disk {
+    if source_folder_present || parts_present {
         Availability::Live
     } else {
         Availability::Unknown
@@ -1016,5 +1017,58 @@ mod tests {
         let report = env.store.sweep_orphans(&env.ctx()).unwrap();
         assert_eq!(report.deleted, vec!["sn-restored-then-purged"]);
         assert!(!env.store.root.join("sn-restored-then-purged").exists());
+    }
+
+    #[test]
+    fn purged_meeting_ignores_source_folder_but_fails_closed_on_leftover_parts() {
+        let env = Env::new();
+        env.purge_meeting("100-7");
+        let source_dir = env.meetings.join("100-7");
+        assert!(source_dir.is_dir());
+        assert_eq!(
+            check_availability(
+                &env.store.state,
+                &env.ctx(),
+                &Destination::Meeting("100-7".into())
+            )
+            .unwrap(),
+            Availability::Gone
+        );
+
+        fs::remove_dir_all(&source_dir).unwrap();
+        assert!(!source_dir.exists());
+        assert_eq!(
+            check_availability(
+                &env.store.state,
+                &env.ctx(),
+                &Destination::Meeting("100-7".into())
+            )
+            .unwrap(),
+            Availability::Gone
+        );
+
+        let parts_dir = env.store.state.join("local/meeting-parts");
+        fs::create_dir_all(&parts_dir).unwrap();
+        let leftover = parts_dir.join("100-7.json");
+        fs::write(&leftover, b"{}").unwrap();
+        assert_eq!(
+            check_availability(
+                &env.store.state,
+                &env.ctx(),
+                &Destination::Meeting("100-7".into())
+            )
+            .unwrap(),
+            Availability::Unknown
+        );
+        fs::remove_file(&leftover).unwrap();
+        assert_eq!(
+            check_availability(
+                &env.store.state,
+                &env.ctx(),
+                &Destination::Meeting("100-7".into())
+            )
+            .unwrap(),
+            Availability::Gone
+        );
     }
 }
