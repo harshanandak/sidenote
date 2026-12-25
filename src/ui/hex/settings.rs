@@ -3506,7 +3506,27 @@ fn body(
                     .children(recording_calls(s, k, p))
                     .child(recording_no_speech(s, k, p))
                     .child(recording_label_speakers(s, k, p))
-                    .child(recording_live_transcript(s, k, p)),
+                    .child(recording_live_transcript(s, k, p))
+                    .child({
+                        let label = "Show the floating pill in screenshots and recordings";
+                        let visible = s.config.meeting_icon_in_captures;
+                        setting_row(
+                            s,
+                            "meeting-icon-capture-row",
+                            label,
+                            "Turn this off to keep the pill out of screen captures.",
+                            Switch::new(visible)
+                                .label(label)
+                                .hide_label()
+                                .on_toggle(move |s: &mut State| {
+                                    save_recorder_config(s, |config| config.meeting_icon_in_captures = !visible)
+                                })
+                                .build(k)
+                                .key("meeting-icon-capture-toggle"),
+                            true,
+                            p,
+                        )
+                    }),
                 p,
             ))
             .children(has_hex_rows(s, page, tab, false).then(|| {
@@ -5105,20 +5125,20 @@ pub(in crate::ui) mod tests {
         assert_eq!(retired, 10);
     }
     #[test]
-    fn saved_overlay_preferences_have_no_settings_controls() {
-        crate::test_paths::isolate();
+    fn recording_settings_toggle_pill_capture_visibility() {
+        let _scoped = crate::test_paths::scoped();
         let mut s = State::new();
-        s.config.meeting_icon_enabled = true;
-        s.config.meeting_icon_in_captures = true;
         s.open_hex();
-        navigate(&mut s, Page::General, 0);
-        let rt = settings_runtime(s, (1280.0, 900.0));
+        navigate(&mut s, Page::Hex, 3);
+        let mut rt = settings_runtime(s, (1280.0, 900.0));
         assert!(rt.find("meeting-icon-visibility-toggle").is_none());
-        assert!(rt.find("meeting-icon-capture-toggle").is_none());
+        assert!(rt.state.config.meeting_icon_in_captures);
+        tap_key(&mut rt, "meeting-icon-capture-toggle");
+        assert!(!rt.state.config.meeting_icon_in_captures);
         assert!(
-            index(&rt.state)
-                .iter()
-                .all(|entry| !entry.key.starts_with("meeting-icon-"))
+            !sidenote::core::Config::load_in(&rt.state.store.root)
+                .unwrap()
+                .meeting_icon_in_captures
         );
     }
 
