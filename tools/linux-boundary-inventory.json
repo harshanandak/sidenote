@@ -205,7 +205,7 @@
 
   "src/core/meeting_completion.rs": "1abebb6138c1baa913773bdeef40be79929e01f1929bb26f8a2c98813e0b33ec",
 
-  "src/core/meeting_delete.rs": "d18685f154771a37898a435c91fd5ba2cb8239fa9dc7d28a95f4e9ae9fed7de2",
+  "src/core/meeting_delete.rs": "f2bcfbac7b83fdd477f9f963840387566415853371ade7533f3e8fb63e0bca75",
 
   "src/core/meeting_evidence.rs": "8e85ec655d793e4e035f9c1b72c9e10f1410838c76283148337f30ef59c76206",
 
@@ -685,7 +685,7 @@
 
   "src/ui/meeting_delete.rs": "109de807c9a12346896b05a26a102f9aa01bdf316e9d6d095d6224e666932dc9",
 
-  "src/ui/meeting_delete/paused_tests.rs": "da355e271e656cd7bab6fa9004c0c4bc52e232c8198a55c46ce13bb2fa4974a5",
+  "src/ui/meeting_delete/paused_tests.rs": "c9e0ac9078575c8a4adb40ebca90749b13139c0d30fd6c8e33795a7c18951a10",
 
   "src/ui/memory.rs": "b35f228ea146ec4174e11c63e24de5ca55275aa8203bc839c0df4fb0e720e106",
 

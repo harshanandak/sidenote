@@ -210,7 +210,17 @@ fn clock_views(
     {
         return (view, None);
     }
-    meeting_views(s)
+    let (mut shown, elsewhere) = meeting_views(s);
+    if matches!(
+        shown.state,
+        meeting_state::MeetingState::Paused | meeting_state::MeetingState::Ended
+    ) && !elsewhere
+        .as_ref()
+        .is_some_and(|other| other.state == meeting_state::MeetingState::Generating)
+    {
+        shown.elapsed = None;
+    }
+    (shown, elsewhere)
 }
 
 fn meeting_views(
@@ -482,9 +492,16 @@ fn resume_capsule(
                 if let Some(live) = s.live.as_mut() {
                     live.generate_refused = None;
                 }
-                s.meeting_resume_for(Some(rendered_id.as_str()));
+                if live_clock(s).is_some_and(|clock| clock.id.as_ref() == Some(&rendered_id)) {
+                    s.live_meeting_resume(&rendered_id);
+                } else {
+                    s.meeting_resume_for(Some(rendered_id.as_str()));
+                }
             })
     };
+    if view.elapsed.is_none() {
+        return pill::logo_only(resume, p);
+    }
     let tap = match open_live_timer(s, view) {
         pill::TimeTap::KeepFocus if can_resume => pill::TimeTap::Resume(id),
         other => other,
@@ -662,7 +679,7 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
                     if s.on_live() && !foreign_stop {
                         shown_capsule = Some(start_capsule(p));
                     }
-                } else {
+                } else if shown.elapsed.is_some() {
                     shown_capsule = Some(held_capsule(s, p, &shown));
                 }
             }
@@ -1082,6 +1099,25 @@ mod tests {
     use rune::{Env, Runtime, text::TextSystem};
 
     #[test]
+    fn saved_pause_is_resumable_without_an_ask_clock() {
+        let _scoped = crate::test_paths::scoped();
+        let mut s = State::new();
+        let root = core::state_dir();
+        let mut m = meeting_parts::Meeting::begin(&root, "100-1", 100).unwrap();
+        m.pause(&root).unwrap();
+        m.parts[0].duration_ms = 910_000;
+        m.save(&root).unwrap();
+        s.selected = Some(m.id.clone());
+        let page = meeting_views(&s).0;
+        assert_eq!(elapsed_text(&page), "15:10");
+        assert!(
+            meeting_state::controls(&page, None).contains(&meeting_state::Control::Resume(m.id))
+        );
+        assert!(live_clock(&s).is_none());
+        assert_eq!(clock_views(&s).0.elapsed, None);
+    }
+
+    #[test]
     fn live_clock_ignores_a_previous_selection() {
         let _scope = crate::test_paths::scoped();
         let mut s = State::new();
@@ -1095,6 +1131,10 @@ mod tests {
         s.live_open = true;
         s.selected = Some("200-2".into());
         let (view, _) = clock_views(&s);
+        let page = meeting_state::derive(&s, Some(&m.id));
+        let pill = live_clock(&s).unwrap();
+        assert_eq!((&view.id, view.elapsed), (&pill.id, pill.elapsed));
+        assert_eq!((&view.id, view.elapsed), (&page.id, page.elapsed));
         assert_eq!(view.id, Some(m.id));
         assert_eq!(view.elapsed.unwrap().as_secs(), 1251);
     }

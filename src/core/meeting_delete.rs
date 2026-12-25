@@ -281,6 +281,38 @@ impl Storage {
         })
     }
 
+    /// End only the pause that was offered, under the same claims as recycling.
+    pub fn end_paused(
+        &self,
+        id: &str,
+        parts: &[Part],
+    ) -> io::Result<super::meeting_parts::Meeting> {
+        use super::meeting_parts::{Meeting, Phase};
+        let selected = self.selection(id)?;
+        let _claims = self.claims(&selected.ids)?;
+        let record = self
+            .state
+            .join("local/meeting-parts")
+            .join(format!("{id}.json"));
+        let _lock = MeetingClaim::try_lock(&record.with_extension("lock"))?;
+        let mut saved: Meeting = read(&record)?;
+        if saved.id != id
+            || saved.phase != Phase::Paused
+            || saved.pending_start_ms.is_some()
+            || saved.parts != parts
+            || saved
+                .parts
+                .iter()
+                .any(|part| !selected.physical.contains(&part.id))
+            || read_suppression(&self.state)?.contains_key(id)
+        {
+            return Err(invalid());
+        }
+        saved.phase = Phase::Ended;
+        store_io::write(&record, &saved)?;
+        Ok(saved)
+    }
+
     pub fn inventory(&self, id: &str) -> io::Result<Inventory> {
         self.inventory_selected(id, self.selection(id)?)
             .map_err(|failure| failure.source)
@@ -300,10 +332,12 @@ impl Storage {
         };
         if multipart {
             let aggregate = PathBuf::from("local/meeting-inputs").join(id);
-            let _: serde_json::Map<String, serde_json::Value> =
-                read(&self.state.join(&aggregate).join("manifest.json"))
-                    .staged(AggregateManifest)?;
-            self.member(aggregate, true, &mut inventory.members)
+            let manifest = self.state.join(&aggregate).join("manifest.json");
+            if metadata(&manifest).staged(AggregateManifest)?.is_some() {
+                let _: serde_json::Map<String, serde_json::Value> =
+                    read(&manifest).staged(AggregateManifest)?;
+            }
+            self.member(aggregate, false, &mut inventory.members)
                 .staged(MemberInspection)?;
             self.member(
                 PathBuf::from("local/meeting-parts").join(format!("{id}.json")),
@@ -313,7 +347,7 @@ impl Storage {
             .staged(MemberInspection)?;
         }
         for part in physical {
-            self.physical(&part, &mut inventory)?;
+            self.physical(&part, multipart, &mut inventory)?;
         }
         for id in &inventory.ids {
             self.state_members(id, &mut inventory.members)
@@ -322,10 +356,16 @@ impl Storage {
         Ok(inventory)
     }
 
-    fn physical(&self, id: &str, inventory: &mut Inventory) -> DeleteIo<()> {
+    fn physical(&self, id: &str, multipart: bool, inventory: &mut Inventory) -> DeleteIo<()> {
         let root = self.meetings.join(id);
-        let _: serde_json::Map<String, serde_json::Value> =
-            read(&root.join("manifest.json")).staged(DeleteStage::PhysicalManifest)?;
+        let stage = DeleteStage::PhysicalManifest;
+        if multipart && metadata(&root).staged(stage)?.is_none() {
+            return Ok(());
+        }
+        let manifest = root.join("manifest.json");
+        if !multipart || metadata(&manifest).staged(stage)?.is_some() {
+            let _: serde_json::Map<String, serde_json::Value> = read(&manifest).staged(stage)?;
+        }
         self.fingerprint_hex(Path::new(id), &mut inventory.hex_inputs)
             .map(|_| ())
             .staged(DeleteStage::HexFingerprint)
@@ -352,6 +392,11 @@ impl Storage {
             }
         } else {
             let mut file = open_hex_file(&path)?;
+            match file.try_lock_shared() {
+                Ok(()) => {}
+                Err(fs::TryLockError::WouldBlock) => return Err(io::ErrorKind::WouldBlock.into()),
+                Err(fs::TryLockError::Error(error)) => return Err(error),
+            }
             bytes = io::copy(&mut file, &mut hash)?;
             if bytes != m.len() {
                 return Err(invalid());
@@ -1471,6 +1516,45 @@ impl Storage {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn missing_part_can_be_recycled_but_locked_audio_cannot() {
+        use super::{Eligibility, Storage, fs};
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let meetings = dir.path().join("meetings");
+        fs::create_dir_all(meetings.join("200-2")).unwrap();
+        let neighbour = meetings.join("200-2/audio.wav");
+        fs::write(&neighbour, b"other").unwrap();
+        let mut m = crate::core::meeting_parts::Meeting::begin(&state, "100-1", 100).unwrap();
+        m.pause(&state).unwrap();
+        m.write_view(&state).unwrap();
+        let storage = Storage::new(&meetings, &state).unwrap();
+        let delete = || {
+            storage.delete(
+                &m.id,
+                String::new(),
+                0,
+                |_| Ok(Eligibility::Ready),
+                |_| Ok(()),
+            )
+        };
+        let folder = meetings.join(&m.parts[0].id);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("manifest.json"), b"{}").unwrap();
+        let locked = fs::File::create(folder.join("audio.wav")).unwrap();
+        locked.lock().unwrap();
+        assert!(delete().is_err());
+        drop(locked);
+        fs::remove_dir_all(folder).unwrap();
+        delete().unwrap();
+        assert_eq!(fs::read(neighbour).unwrap(), b"other");
+        assert!(
+            crate::core::meeting_parts::read(&state, &m.id)
+                .unwrap()
+                .is_none()
+        );
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn processing_lock_releases_with_an_inherited_descriptor() {
