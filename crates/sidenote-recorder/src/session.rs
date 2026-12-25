@@ -2907,6 +2907,29 @@ mod tests {
     }
 
     #[test]
+    fn recovery_interrupts_unusable_audio_without_changing_it() {
+        for length in [0, 74, 128] {
+            let root = tempfile::tempdir().unwrap();
+            let folder = abandoned(root.path());
+            let dir = folder.path();
+            let wav = dir.join("microphone.wav");
+            let mut bytes = fs::read(&wav).unwrap();
+            bytes.truncate(length);
+            if length == 128 {
+                bytes[0] = 0;
+            }
+            fs::write(&wav, &bytes).unwrap();
+            let held = MeetingFolder::claim(dir.to_owned()).unwrap();
+            recover_fixture(root.path());
+            assert_eq!(read_manifest(dir).status, MeetingStatus::Recording);
+            drop(held);
+            recover_fixture(root.path());
+            assert_eq!(read_manifest(dir).status, MeetingStatus::Interrupted);
+            assert_eq!(fs::read(wav).unwrap(), bytes);
+        }
+    }
+
+    #[test]
     fn recovery_interrupts_exhausted_transcription() {
         let root = tempfile::tempdir().unwrap();
         let folder = abandoned(root.path());

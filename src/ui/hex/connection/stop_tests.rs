@@ -268,7 +268,9 @@ fn busy_candidate_is_retried_quietly_and_not_remembered() {
     use sidenote::core::{self, meeting_parts};
     let (_api, mut state, _) = Fixture::start_idle();
     let root = core::state_dir();
-    let busy = meeting_parts::Meeting::begin(&root, "100-1", 100).unwrap();
+    let now = chrono::Utc::now().timestamp_millis();
+    let mut busy = meeting_parts::Meeting::begin(&root, "100-1", now).unwrap();
+    busy.pause(&root).unwrap();
     let busy_hex = core::meetings_dir().join("100-1");
     std::fs::create_dir_all(&busy_hex).unwrap();
     std::fs::write(
@@ -306,8 +308,10 @@ fn unrestorable_candidate_is_skipped_once_and_good_one_restores() {
     let (_api, mut state, _) = Fixture::start_idle();
     let root = core::state_dir();
     let hex = core::meetings_dir();
-    let good = meeting_parts::Meeting::begin(&root, "200-2", 100).unwrap();
-    let bad = meeting_parts::Meeting::begin(&root, "100-1", 200).unwrap();
+    let now = chrono::Utc::now().timestamp_millis();
+    let mut good = meeting_parts::Meeting::begin(&root, "200-2", now).unwrap();
+    good.pause(&root).unwrap();
+    let bad = meeting_parts::Meeting::begin(&root, "100-1", now + 1).unwrap();
     let good_hex = hex.join("200-2");
     std::fs::create_dir_all(&good_hex).unwrap();
     std::fs::write(

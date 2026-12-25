@@ -1313,8 +1313,20 @@ impl Meeting {
         let active = match file_reads::checked_metadata(&lock) {
             Ok(_) => {
                 let file = std::fs::File::options().read(true).write(true).open(lock)?;
-                file.try_lock().map_err(io::Error::from)?;
-                Some(file)
+                match file.try_lock() {
+                    Ok(()) => Some(file),
+                    Err(std::fs::TryLockError::WouldBlock) => {
+                        let manifest = super::speakers::manifest(&folder)?;
+                        if matches!(
+                            manifest["status"].as_str(),
+                            Some("starting" | "recording" | "transcribing")
+                        ) {
+                            return Ok(false);
+                        }
+                        return Err(io::ErrorKind::WouldBlock.into());
+                    }
+                    Err(std::fs::TryLockError::Error(e)) => return Err(e),
+                }
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e),
@@ -1324,7 +1336,17 @@ impl Meeting {
         };
         match manifest["status"].as_str() {
             Some("interrupted" | "failed") => {}
-            Some("complete") if active.is_some() => {}
+            Some("complete") if self.phase == Phase::Recording => {}
+            Some("complete") if self.phase == Phase::Paused => {
+                let duration = manifest["duration_ms"].as_u64().unwrap_or(last.duration_ms);
+                let end = last.started_ms.saturating_add_unsigned(duration);
+                if chrono::DateTime::from_timestamp_millis(end).is_none_or(|at| {
+                    at.with_timezone(&chrono::Local).date_naive()
+                        >= chrono::Local::now().date_naive()
+                }) {
+                    return Ok(false);
+                }
+            }
             Some("starting" | "recording" | "transcribing") if active.is_some() => {
                 return Err(io::ErrorKind::WouldBlock.into());
             }

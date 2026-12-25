@@ -1389,7 +1389,7 @@ impl State {
         }
         super::recording_end::close_lost_parts(self);
         self.parts_sync();
-        if self.live.is_none() && !self.hex.parts_restore_checked {
+        if self.live.is_none() && !self.hex.parts_restore_checked && !self.hex_can_adopt_live() {
             return;
         }
         let recording = self.hex_recording() || self.native_recording_active();

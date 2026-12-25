@@ -66,9 +66,6 @@ fn restore_candidates(root: &Path) -> std::io::Result<(Vec<Meeting>, bool, bool)
             candidates.push(fresh);
         }
     }
-    if retry {
-        candidates.clear();
-    }
     Ok((candidates, cleanup_failed, retry))
 }
 
@@ -1733,6 +1730,108 @@ mod left_out_tests {
         std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
         let row = r#"{"start_ms":0,"end_ms":1000,"text":"Synthetic words","source":"microphone"}"#;
         std::fs::write(folder.join("transcript.ndjson"), format!("{row}\n")).unwrap();
+    }
+
+    fn recorder_lock(id: &str) -> std::fs::File {
+        std::fs::File::create(core::meetings_dir().join(id).join("active.lock")).unwrap()
+    }
+
+    #[test]
+    fn unfinished_part_does_not_hide_another_pause() {
+        let _scoped = crate::test_paths::scoped();
+        let root = core::state_dir();
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut paused = Meeting::begin(&root, FIRST, now).unwrap();
+        paused.pause(&root).unwrap();
+        Meeting::begin(&root, SECOND, now).unwrap();
+        write_part(FIRST, "complete", None);
+        write_part(SECOND, "transcribing", None);
+        drop(recorder_lock(SECOND));
+        let (all, _, retry) = restore_candidates(&root).unwrap();
+        assert!(retry);
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].id, paused.id);
+    }
+
+    #[test]
+    fn held_recorder_restores_and_recovers_on_growth() {
+        let _scoped = crate::test_paths::scoped();
+        let root = core::state_dir();
+        let hex = core::meetings_dir();
+        let (_temp, source, id, mut state, base) = recovery_fixture();
+        let folder = hex.join(&id);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::copy(source.join("manifest.json"), folder.join("manifest.json")).unwrap();
+        let meeting = Meeting::begin(&root, &id, 1_765_262_401_000).unwrap();
+        let held = recorder_lock(&id);
+        held.lock().unwrap();
+        let wav = folder.join("system.wav");
+        std::fs::write(&wav, [0; 44]).unwrap();
+        let (mut candidates, _, retry) = restore_candidates(&root).unwrap();
+        assert!(!retry);
+        let mut restored = candidates.pop().unwrap().restore_view(&root, &hex).unwrap();
+        assert_eq!(restored.phase, SavedPhase::Paused);
+        assert_eq!(sample_recovery(&mut state, &hex, base, 1), None);
+        std::fs::write(&wav, [0; 48]).unwrap();
+        let part = sample_recovery(&mut state, &hex, base, 2).unwrap();
+        assert!(restored.recover_recording(&root, &hex, &part).unwrap());
+        assert_eq!(restored.id, meeting.id);
+        assert_eq!(restored.phase, SavedPhase::Recording);
+    }
+
+    #[test]
+    fn complete_part_keeps_only_todays_pause_despite_lock_file() {
+        let _scoped = crate::test_paths::scoped();
+        let root = core::state_dir();
+        let mut today =
+            Meeting::begin(&root, FIRST, chrono::Utc::now().timestamp_millis()).unwrap();
+        today.pause(&root).unwrap();
+        let mut old = Meeting::begin(&root, SECOND, 1_765_262_402_000).unwrap();
+        old.pause(&root).unwrap();
+        for id in [FIRST, SECOND] {
+            write_part(id, "complete", None);
+            drop(recorder_lock(id));
+        }
+        let (all, _, _) = restore_candidates(&root).unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].id, today.id);
+        assert_eq!(all[0].phase, SavedPhase::Paused);
+        assert_eq!(
+            meeting_parts::read(&root, &old.id).unwrap().unwrap().phase,
+            SavedPhase::Ended
+        );
+    }
+
+    #[test]
+    fn new_note_after_finished_recording_has_its_own_session() {
+        let _scoped = crate::test_paths::scoped();
+        let root = core::state_dir();
+        let mut state = State::new();
+        let old = Meeting::begin(&root, FIRST, 1_765_262_401_000).unwrap();
+        write_part(FIRST, "complete", None);
+        let folder = meeting_parts::inputs(&root).join(&old.id);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("notes.md"), "Previous notes").unwrap();
+        state.hex.parts_restore_checked = false;
+        state.parts_sync();
+        assert!(state.live.is_none());
+        let (_, new_id) = state.test_pending_start();
+        state.live_notes = TextEdit::new("New notes");
+        state.parts_sync();
+        assert_ne!(new_id, old.id);
+        assert_eq!(
+            state.live.as_ref().unwrap().session.as_ref().unwrap().id,
+            new_id
+        );
+        assert_eq!(state.live_notes.text, "New notes");
+        assert_eq!(
+            std::fs::read_to_string(folder.join("notes.md")).unwrap(),
+            "Previous notes"
+        );
+        assert_eq!(
+            meeting_parts::read(&root, &old.id).unwrap().unwrap().phase,
+            SavedPhase::Ended
+        );
     }
 
     #[test]
