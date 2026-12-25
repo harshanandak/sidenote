@@ -41,7 +41,9 @@ pub(super) fn add_domain(s: &mut State) {
     let raw = s.hex.shell.people.domain_input.text.clone();
     let result = save_config(s, |config| {
         let mut added = false;
-        for part in raw.split(',').filter(|d| !d.trim().is_empty()) {
+        for part in raw.split(',').map(str::trim).filter(|d| !d.is_empty()) {
+            core::orgs::normalize_domain(part)
+                .map_err(|_| crate::ui::companies::invalid_domain_message(part))?;
             core::people::add_team_domain(&mut config.team_domains, part)?;
             added = true;
         }
@@ -318,7 +320,10 @@ mod tests {
         s.hex.shell.people.domain_input = TextEdit::new("not a domain");
         add_domain(&mut s);
         assert_eq!(s.config.team_domains, vec!["northwind.example"]);
-        assert!(s.hex.shell.people.error.is_some());
+        assert_eq!(
+            s.hex.shell.people.error.as_deref(),
+            Some("\"not a domain\" is not a valid domain")
+        );
 
         remove_domain(&mut s, "northwind.example");
         assert!(s.config.team_domains.is_empty());
@@ -599,7 +604,7 @@ mod tests {
             );
             assert_eq!(
                 rt.state.hex.shell.people.error.as_deref(),
-                Some("Enter a valid domain like example.com.")
+                Some("\"not a domain\" is not a valid domain")
             );
             assert!(rt.find("people-settings-error").is_some());
 

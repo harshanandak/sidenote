@@ -2691,7 +2691,12 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     } else {
         "check-scroll"
     };
-    let body = row().w_full().grow(1.0).min_h(0.0).min_w(0.0);
+    let body = row()
+        .key("check-body")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .min_w(0.0);
     let body = match panel {
         Some(panel) if overlay => body.child(panel.grow(1.0)),
         panel => body

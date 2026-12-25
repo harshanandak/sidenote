@@ -1993,6 +1993,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     let doc = page_shell(document(s, k, m, narrow, true, p, layer), None, p);
     pane.child(
         col()
+            .key("meeting-summary-body")
             .w_full()
             .grow(1.0)
             .min_w(0.0)
@@ -2105,6 +2106,49 @@ mod tests {
         assert!(
             after < before - 100.0,
             "wheel over the side gutter: summary y before={before}, after={after}"
+        );
+    }
+
+    #[test]
+    fn tabbed_meeting_notice_keeps_scroll_position() {
+        let mut rt = tabbed_meeting(1200.0, 500.0, 12);
+        let settle = |rt: &mut Runtime<State>| {
+            for _ in 0..4 {
+                rt.frame(0.2);
+            }
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+        let notice_shown = |rt: &Runtime<State>| {
+            rt.elements().iter().any(|e| {
+                !e.exiting && e.key.as_deref() == Some(super::super::widgets::PAGE_NOTICES)
+            })
+        };
+        rt.update(|_, tx| tx.scroll_to_instant("meeting-scroll", 0.0, 240.0));
+        settle(&mut rt);
+        let scrolled = rt.scroll_offset_f64("meeting-scroll").unwrap().1;
+        assert!(scrolled > 0.0, "tabbed meeting did not scroll");
+
+        rt.update(|s, _| s.notice = Some("Synthetic meeting notice.".into()));
+        settle(&mut rt);
+        assert!(notice_shown(&rt));
+        assert_eq!(
+            rt.scroll_offset_f64("meeting-scroll").unwrap().1,
+            scrolled,
+            "showing a notice reset the tabbed meeting scroll"
+        );
+
+        let (x, y) = rt.find("notice-dismiss").expect("notice-dismiss");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        assert!(rt.state.notice.is_none());
+        assert!(!notice_shown(&rt));
+        assert_eq!(
+            rt.scroll_offset_f64("meeting-scroll").unwrap().1,
+            scrolled,
+            "dismissing a notice reset the tabbed meeting scroll"
         );
     }
 
