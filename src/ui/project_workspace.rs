@@ -1871,4 +1871,140 @@ mod tests {
             assert_eq!(rt.state.active_scoped_ask(), Some(&project));
         }
     }
+
+    #[test]
+    fn project_renamed_to_unsorted_recovers_counts_tab_link_and_recreate() {
+        let _scoped = crate::test_paths::scoped();
+        let dir = tempfile::tempdir().unwrap();
+        let dev = serde_json::json!({"id": "8".repeat(32), "name": "dev-8"});
+        std::fs::write(
+            dir.path().join("device.json"),
+            serde_json::to_vec(&dev).unwrap(),
+        )
+        .unwrap();
+        let apollo_id = core::areas::project_id("Apollo");
+        let m_apollo = "1800000000001-1";
+        let m_free = "1800000000002-2";
+        let m_plain = "1800000000003-3";
+        let assign_apollo = format!("assignment:{}", core::areas::meeting_key(m_apollo));
+        let assign_plain = format!("assignment:{}", core::areas::meeting_key(m_plain));
+        std::fs::write(
+            dir.path().join("projects.json"),
+            serde_json::json!({
+                "projects": ["Apollo", "Unsorted"],
+                "aliases": { "Apollo": "Unsorted" },
+                "meeting_projects": {
+                    m_apollo: "Apollo",
+                    m_plain: "Unsorted"
+                },
+                "area-identity:Apollo": apollo_id,
+                "area-identity:Unsorted": apollo_id,
+                assign_apollo: {
+                    "project": "Apollo",
+                    "revision": "rev-m1"
+                },
+                assign_plain: {
+                    "project": "Unsorted",
+                    "revision": "rev-m3"
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut overrides = core::Overrides::default();
+        overrides.tasks.entry(m_apollo.into()).or_default().insert(
+            "0".into(),
+            core::TaskOverride {
+                project: Some("Apollo".into()),
+                assignment: Some(core::areas::ProjectChoice {
+                    project: "Apollo".into(),
+                    revision: "rev-t0".into(),
+                }),
+                task: Some("Ship checklist".into()),
+                ..Default::default()
+            },
+        );
+        std::fs::write(
+            dir.path().join("task-overrides.json"),
+            serde_json::to_vec(&overrides).unwrap(),
+        )
+        .unwrap();
+
+        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new_in(Some(StateStore::new(dir.path().to_path_buf())), false);
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
+        crate::ui::area_scene::wait(&mut state);
+        state.config.features.projects = true;
+
+        let mut first = test_meeting(m_apollo, "Harbor review");
+        first.summary.todo = vec![core::Todo {
+            id: format!("{m_apollo}-t0"),
+            task: "Ship checklist".into(),
+            ..Default::default()
+        }];
+        let mut second = test_meeting(m_free, "Lantern sync");
+        second.summary.todo = vec![core::Todo {
+            id: format!("{m_free}-t0"),
+            task: "Draft notes".into(),
+            ..Default::default()
+        }];
+        let mut third = test_meeting(m_plain, "Triage notes");
+        third.summary.todo = vec![core::Todo {
+            id: format!("{m_plain}-t0"),
+            task: "Check backlog".into(),
+            ..Default::default()
+        }];
+        state.meetings = vec![first, second, third];
+        state.tasks.projects = state.tasks.store.load_projects().unwrap();
+        state.tasks.overrides = state.tasks.store.load_overrides().unwrap();
+        state.rebuild_tasks();
+        crate::ui::area_scene::wait(&mut state);
+
+        let entries = project_entries(&state);
+        assert_eq!(entries.len(), 1);
+        let entry = &entries[0];
+        assert_eq!(entry.name, "Apollo");
+        assert_eq!(entry.id, apollo_id);
+        assert_eq!(entry.meetings, 1);
+        assert_eq!(entry.open_tasks, 1);
+        let tab_meetings = project_meetings(&state, entry);
+        assert_eq!(tab_meetings.len(), entry.meetings);
+        assert_eq!(tab_meetings[0].id, m_apollo);
+        let tab_tasks = project_tasks(&state, entry);
+        assert_eq!(tab_tasks.len(), 1);
+        assert_eq!(tab_tasks[0].task, "Ship checklist");
+
+        state.open_project_detail(Some(entry.id.clone()));
+        state.request_link_meeting(m_free, &entry.name);
+        crate::ui::area_scene::wait(&mut state);
+        assert_eq!(state.tasks.notice, None);
+        assert_eq!(state.project_workspace.action_error, None);
+
+        let after_link = project_entries(&state);
+        assert_eq!(after_link.len(), 1);
+        assert_eq!(after_link[0].meetings, 2);
+        assert_eq!(project_meetings(&state, &after_link[0]).len(), 2);
+        assert_eq!(after_link[0].open_tasks, 2);
+        assert!(
+            state
+                .tasks
+                .all
+                .iter()
+                .find(|t| t.meeting_id == m_plain)
+                .is_some_and(|t| t.project == core::UNSORTED)
+        );
+
+        state.open_projects();
+        state.start_new_project_in_directory();
+        state.projects_page.new_name.text = "Apollo".into();
+        state.submit_new_project_in_directory();
+        crate::ui::area_scene::wait(&mut state);
+        assert_eq!(state.notice, None);
+        assert!(state.page() == crate::ui::nav::Page::ProjectDetail);
+        assert_eq!(state.hub.project_id.as_deref(), Some(apollo_id.as_str()));
+        let final_entries = project_entries(&state);
+        assert_eq!(final_entries.len(), 1);
+        assert_eq!(final_entries[0].name, "Apollo");
+        assert_eq!(final_entries[0].meetings, 2);
+    }
 }

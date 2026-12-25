@@ -663,6 +663,7 @@ impl State {
                     snapshot.task_items
                 };
                 self.tasks.items_changed();
+                self.tasks.cancel_hidden_rename();
                 // This snapshot is newer than every save made here. With nothing left to save it
                 // already shows the moves, so the cards stop being drawn over it.
                 if self.edit_queue.is_idle() {
