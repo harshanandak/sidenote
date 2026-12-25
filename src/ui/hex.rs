@@ -2197,7 +2197,7 @@ impl State {
         }
         self.hex.record_busy = false;
         if let RecordCommand::Stop(recording) = command {
-            self.hex.stop = None;
+            self.clear_abandoned_pending_stop();
             self.hex.notes_stop_recording = None;
             self.hex.error = Some("Could not stop recording. Try Stop again.");
             if let Some(live) = &mut self.live {
@@ -2852,6 +2852,9 @@ impl State {
             .is_ok()
         {
             self.hex.notes_stop_recording = generate_notes.then_some(recording);
+            if generate_notes {
+                self.hex_persist_pending_stop();
+            }
         } else {
             source.trace("refused reason=dispatch");
         }

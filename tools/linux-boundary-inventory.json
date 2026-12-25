@@ -651,7 +651,7 @@
 
   "src/ui/hex/connection/stop_tests/readiness.rs": "b4e3fd7bbbf4a56b7340a9bf93496afc6ae74c1cd73db5bcc4ed651b403835d6",
 
-  "src/ui/hex/connection/stop_tests/restart.rs": "aab1c53a113b8a3a247a6d6f1106d19460b9af966e5b50fb27d0e25498c44bdc",
+  "src/ui/hex/connection/stop_tests/restart.rs": "77ea6c0f504a2240ad17279c4553a879dac34162b289d812594d2d8c51c411ba",
 
   "src/ui/hex/connection/stop_tests/summary_admission.rs": "382ec12411fe7e7a411322505e063f116b77c620fec0323187e1f665e848c733",
 
@@ -677,7 +677,7 @@
 
   "src/ui/live.rs": "f748e5df92ca508e827f0a1f8ae30f3f4e32d1e54b647d8592fa753e605768ea",
 
-  "src/ui/live/parts.rs": "9da82b48d6d5ccc73b712d4ea7c5bf4a42a00571a6209e4ea971f8aef65f3022",
+  "src/ui/live/parts.rs": "73c8d7f3dc2e7baa0e59d3a8eb71c0f62a62e15ef7efaa5ca73e99edc5300e66",
 
   "src/ui/live/recording_control/nub.rs": "b1d90ddecd0067b6cf27a9b88d03909a9d5f2f105e0a60d757e197bd5734625a",
 
