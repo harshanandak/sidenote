@@ -2466,19 +2466,22 @@ fn compact_meta(t: &TaskItem, today: NaiveDate, p: Palette) -> El {
 
 /// What tells visible rows with the same title apart, for screen readers. Unique titles are absent.
 fn duplicate_title_details(s: &State, view: &TaskView) -> HashMap<RowId, String> {
-    let rows: Vec<(&str, &TaskItem)> = view
+    let rows: Vec<(String, &TaskItem)> = view
         .rows(false, &s.tasks.collapsed)
         .into_iter()
-        .map(|row| (shown_title(s, &s.tasks.items[row]), &s.tasks.items[row]))
+        .map(|row| {
+            let task = &s.tasks.items[row];
+            (flat(shown_title(s, task)), task)
+        })
         .collect();
     let mut titles: HashMap<&str, usize> = HashMap::new();
     for (title, _) in &rows {
-        *titles.entry(*title).or_default() += 1;
+        *titles.entry(title.as_str()).or_default() += 1;
     }
     let mut same: HashMap<(&str, &str), Vec<&TaskItem>> = HashMap::new();
-    for (title, task) in rows {
-        if titles[title] > 1 {
-            same.entry((title, task.meeting_title.as_str()))
+    for (title, task) in &rows {
+        if titles[title.as_str()] > 1 {
+            same.entry((title.as_str(), task.meeting_title.as_str()))
                 .or_default()
                 .push(task);
         }
@@ -6163,6 +6166,36 @@ mod tests {
                 Some(format!("Open the task: {expected}"))
             );
         }
+    }
+
+    #[test]
+    fn names_that_differ_only_by_line_breaks_have_distinct_control_labels() {
+        let mut rt = tasks_page();
+        rt.update(|s, _| {
+            seed_manual_tasks(&mut s.tasks, &[("one", false), ("two", false)]);
+            for (item, name) in s
+                .tasks
+                .items
+                .iter_mut()
+                .zip(["Call\nthe supplier", "Call the supplier"])
+            {
+                item.task = name.into();
+                item.title = name.into();
+            }
+            s.tasks.items_changed();
+        });
+        rt.frame(0.0);
+
+        let labels = ["one", "two"].map(|id| {
+            let tick = task_element(&rt, &format!("ttick-manual/{id}-0"));
+            tick.label.unwrap()
+        });
+        assert!(
+            labels
+                .iter()
+                .all(|label| { label.starts_with("Call the supplier (") && !label.contains('\n') })
+        );
+        assert_ne!(labels[0], labels[1]);
     }
 
     #[test]
