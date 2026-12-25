@@ -2805,7 +2805,10 @@ mod tests {
             s.updates.status.phase = sidenote::updates::Phase::Preparing;
         }
 
-        fn cmd(ch: char, shift: bool) -> KeyEvent {
+        fn press_of(ch: char, shift: bool) -> KeyEvent {
+            if ch == '/' {
+                return Key::Text("/".into()).into();
+            }
             KeyEvent {
                 key: Key::Command(ch),
                 mods: Mods {
@@ -2816,20 +2819,20 @@ mod tests {
             }
         }
 
-        let cases: &[(&str, fn() -> KeyEvent)] = &[
-            ("Ctrl+,", || cmd(',', false)),
-            ("Ctrl+\\", || cmd('\\', false)),
-            ("Ctrl+K", || cmd('k', false)),
-            ("Ctrl+J", || cmd('j', false)),
-            ("Ctrl+N", || cmd('n', false)),
-            ("Ctrl+F", || cmd('f', false)),
-            ("Ctrl+B", || cmd('b', false)),
-            ("Ctrl+Shift+L", || cmd('l', true)),
-            ("Ctrl+Shift+C", || cmd('c', true)),
-            ("/", || KeyEvent::from(Key::Text("/".into()))),
+        let cases = [
+            ("Ctrl+,", ',', false),
+            ("Ctrl+\\", '\\', false),
+            ("Ctrl+K", 'k', false),
+            ("Ctrl+J", 'j', false),
+            ("Ctrl+N", 'n', false),
+            ("Ctrl+F", 'f', false),
+            ("Ctrl+B", 'b', false),
+            ("Ctrl+Shift+L", 'l', true),
+            ("Ctrl+Shift+C", 'c', true),
+            ("/", '/', false),
         ];
 
-        for (name, key) in cases {
+        for (name, ch, shift) in cases {
             let dir = tempfile::tempdir().unwrap();
             let mut state = state_in(dir.path(), "0");
             state.config.features.projects = true;
@@ -2840,7 +2843,7 @@ mod tests {
             rt.on_key = Some(crate::ui::on_key);
             rt.frame(0.0);
             let before = snapshot(&rt.state);
-            rt.key(key());
+            rt.key(press_of(ch, shift));
             rt.frame(0.0);
             assert_ne!(
                 snapshot(&rt.state),
@@ -2872,8 +2875,8 @@ mod tests {
             assert!(rt.state.delete_ui.asking());
             rt.update(|s, _| block_recording(s));
             let before = snapshot(&rt.state);
-            for (name, key) in cases {
-                rt.key(key());
+            for (name, ch, shift) in cases {
+                rt.key(press_of(ch, shift));
                 rt.frame(0.0);
                 assert!(
                     rt.state.delete_ui.asking(),
@@ -2888,7 +2891,7 @@ mod tests {
             rt.key(Key::Escape.into());
             rt.frame(0.0);
             assert!(!rt.state.delete_ui.asking());
-            rt.key(cmd('k', false));
+            rt.key(press_of('k', false));
             rt.frame(0.0);
             assert!(rt.state.finder.is_some());
         }
