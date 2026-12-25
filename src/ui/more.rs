@@ -54,8 +54,8 @@ fn transcript(m: &Meeting, original: bool) -> std::borrow::Cow<'_, Meeting> {
     selected
 }
 
-fn subtitle_rows(m: &Meeting) -> [(&'static str, Format, bool); 2] {
-    let enabled = subtitles::available(m);
+fn subtitle_rows(m: &Meeting, original: bool) -> [(&'static str, Format, bool); 2] {
+    let enabled = subtitles::available(m, original);
     [
         ("Export as SRT", Format::Srt, enabled),
         ("Export as VTT", Format::Vtt, enabled),
@@ -166,7 +166,8 @@ impl State {
             &transcript(m, self.transcript_original),
             format,
         ) {
-            Ok(Some(skipped)) => {
+            Ok(Some((path, skipped))) => {
+                let _ = platform::reveal_file(&path);
                 let name = match format {
                     Format::Srt => "SRT",
                     Format::Vtt => "VTT",
@@ -259,28 +260,24 @@ pub fn menu(s: &State, k: &Kit, m: &Meeting, scope: &str, p: Palette, layer: &mu
         let menu = if scope == "meeting" {
             super::meeting::reading::menu_items(s, m, summary, p)
                 .child(export("Export as Markdown", None))
-                .children(
-                    subtitle_rows(&transcript(m, s.transcript_original))
-                        .into_iter()
-                        .map(|(label, format, enabled)| {
-                            let id = m.id.clone();
-                            menu_row(
-                                label,
-                                p,
-                                (!enabled).then_some("No timed transcript"),
-                                None,
-                                None,
-                            )
-                            .focusable(enabled)
-                            .disabled(!enabled)
-                            .layer_opacity(if enabled { 1.0 } else { 0.5 })
-                            .on_press(
-                                move |s: &mut State, tx: &mut Tx| {
-                                    s.export_subtitles(&id, format, tx)
-                                },
-                            )
-                        }),
-                )
+                .children(subtitle_rows(m, s.transcript_original).into_iter().map(
+                    |(label, format, enabled)| {
+                        let id = m.id.clone();
+                        menu_row(
+                            label,
+                            p,
+                            (!enabled).then_some("No timed transcript"),
+                            None,
+                            None,
+                        )
+                        .focusable(enabled)
+                        .disabled(!enabled)
+                        .layer_opacity(if enabled { 1.0 } else { 0.5 })
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            s.export_subtitles(&id, format, tx)
+                        })
+                    },
+                ))
                 .child(folder)
                 .child(menu_separator(p))
                 .child(super::meeting_delete::saved_menu_row(
@@ -379,7 +376,7 @@ mod subtitle_tests {
         assert_eq!(lines.len(), 1);
         lines[0].seconds = None;
         meeting.lines = lines.clone().into();
-        for (_, format, enabled) in subtitle_rows(&meeting) {
+        for (_, format, enabled) in subtitle_rows(&meeting, false) {
             assert!(!enabled);
             assert_eq!(
                 subtitles::write(root.path(), &meeting, format).unwrap(),
@@ -390,11 +387,18 @@ mod subtitle_tests {
         assert!(!exports.exists());
         lines[0].seconds = Some(2);
         meeting.lines = lines.into();
-        for (_, format, enabled) in subtitle_rows(&meeting) {
+        for (_, format, enabled) in subtitle_rows(&meeting, false) {
             assert!(enabled);
+            let extension = match format {
+                Format::Srt => "srt",
+                Format::Vtt => "vtt",
+            };
+            let expected = exports
+                .join(export::file_name(&meeting))
+                .with_extension(extension);
             assert_eq!(
                 subtitles::write(root.path(), &meeting, format).unwrap(),
-                Some(0)
+                Some((expected, 0))
             );
         }
         for ext in ["srt", "vtt"] {

@@ -1,5 +1,5 @@
 //! Subtitle exports from meeting-relative whole seconds.
-use super::{Meeting, Path, file_name, fs, io};
+use super::{Meeting, Path, PathBuf, file_name, fs, io};
 use crate::core::Line;
 
 #[derive(Clone, Copy)]
@@ -8,7 +8,12 @@ pub enum Format {
     Vtt,
 }
 
-pub fn available(m: &Meeting) -> bool {
+pub fn available(m: &Meeting, original: bool) -> bool {
+    if original && let Some(routed) = &m.routed {
+        return routed.segments.iter().any(|s| {
+            (s.end > s.start || s.sources.len() == 1) && !s.text_original.trim().is_empty()
+        });
+    }
     m.lines
         .iter()
         .any(|l| l.seconds.is_some() && !l.text.trim().is_empty())
@@ -71,6 +76,7 @@ fn render(lines: &[Line], format: Format) -> Option<(String, usize)> {
     if cues.is_empty() {
         return None;
     }
+    cues.sort_by_key(|cue| cue.0);
     let (mut out, separator) = match format {
         Format::Srt => (String::new(), ','),
         Format::Vtt => (String::from("WEBVTT\n\n"), '.'),
@@ -110,8 +116,12 @@ fn render(lines: &[Line], format: Format) -> Option<(String, usize)> {
     Some((out, skipped))
 }
 
-/// Returns the number of untimed lines omitted, or None when no file was written.
-pub fn write(root: &Path, meeting: &Meeting, format: Format) -> io::Result<Option<usize>> {
+/// Returns the saved path and number of untimed lines omitted, or None when no file was written.
+pub fn write(
+    root: &Path,
+    meeting: &Meeting,
+    format: Format,
+) -> io::Result<Option<(PathBuf, usize)>> {
     let Some((body, skipped)) = render(&meeting.lines, format) else {
         return Ok(None);
     };
@@ -121,8 +131,9 @@ pub fn write(root: &Path, meeting: &Meeting, format: Format) -> io::Result<Optio
         Format::Srt => "srt",
         Format::Vtt => "vtt",
     };
-    fs::write(dir.join(file_name(meeting)).with_extension(extension), body)?;
-    Ok(Some(skipped))
+    let path = dir.join(file_name(meeting)).with_extension(extension);
+    fs::write(&path, body)?;
+    Ok(Some((path, skipped)))
 }
 
 #[cfg(test)]
@@ -157,6 +168,19 @@ mod tests {
         assert_eq!(
             render(&lines, Format::Vtt).unwrap().0,
             "WEBVTT\n\n01:01:01.000 --> 01:01:01.500\nJo: A --&gt; &amp; &lt;B&gt;\n\n01:01:01.500 --> 01:01:05.500\nJo: end\n\n"
+        );
+    }
+
+    #[test]
+    fn out_of_order_cues_preserve_ties() {
+        let lines = [
+            line(Some(5), "first"),
+            line(Some(2), "earlier"),
+            line(Some(5), "second"),
+        ];
+        assert_eq!(
+            render(&lines, Format::Vtt).unwrap().0,
+            "WEBVTT\n\n00:00:02.000 --> 00:00:05.000\nJo: earlier\n\n00:00:05.000 --> 00:00:05.500\nJo: first\n\n00:00:05.500 --> 00:00:09.500\nJo: second\n\n"
         );
     }
 
