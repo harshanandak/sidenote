@@ -1713,7 +1713,7 @@ fn conversation_pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El 
             .gap(Space::X8)
             .child(
                 roles::SECTION
-                    .wrap(active.meta.title.clone(), p.ink)
+                    .line(active.meta.title.clone(), p.ink)
                     .grow(Space::X1),
             )
             .child(chip(scope_text, ChipVariant::Quiet, p))
@@ -2018,6 +2018,54 @@ mod tests {
             let mut layer = Vec::new();
             message_card(s, record, *answer_actions, &k, p, &mut layer)
         })
+    }
+
+    #[test]
+    fn chat_header_actions_fit_beside_unbroken_titles() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "0");
+        state.start_new_chat(ChatScope::AllMeetings);
+        let id = open_id(&state).unwrap();
+        state.open_chats(Some(id.clone()));
+        let delete = format!("chat-delete-{id}");
+        let mut rt = rune::Runtime::new(
+            state,
+            crate::ui::view,
+            (1000.0, 700.0),
+            rune::Env::default(),
+        );
+        for title in [
+            "Delta all".to_owned(),
+            "https://example.com/docs/planning/2026/quarterly-review/follow-up-notes".to_owned(),
+            "x".repeat(300),
+        ] {
+            rt.update(|s, _| s.chats.active.as_mut().unwrap().meta.title = title.clone());
+            rt.frame(0.0);
+            rt.settle_all();
+            rt.frame(0.0);
+            let elements = rt.elements();
+            assert!(
+                elements
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some(title.as_str()))
+            );
+            for key in [
+                "chat-pin-toggle",
+                "chat-scope-toggle",
+                "chat-rename-start",
+                delete.as_str(),
+            ] {
+                let button = elements
+                    .iter()
+                    .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                    .unwrap();
+                let [x, _, width, _] = button.rect;
+                assert!(
+                    width > 0.0 && x >= 0.0 && x + width <= 1000.0,
+                    "{key} at {x} with width {width} for {title}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -2653,6 +2701,65 @@ mod tests {
     fn listed(rt: &rune::Runtime<State>) -> Vec<String> {
         let threads = &rt.state.chats_index.threads;
         threads.iter().map(|t| t.id.clone()).collect()
+    }
+
+    #[test]
+    fn delete_questions_keep_the_keyboard_until_dismissed() {
+        use crate::ui::meeting_delete;
+        use rune::{Key, KeyEvent, Mods};
+
+        fn view(s: &State, _: &mut rune::Cx<State>) -> El {
+            let p = theme::palette(true);
+            let mut layer = Vec::new();
+            meeting_delete::overlay(s, p, &mut layer);
+            rune_kit::root(meeting_delete::menu_row("m", "delete-meeting", p), layer)
+        }
+
+        let shortcut = || KeyEvent {
+            key: Key::Command('k'),
+            mods: Mods {
+                ctrl: true,
+                ..Default::default()
+            },
+        };
+        for chat in [true, false] {
+            for dismiss in [Key::Escape, Key::Enter] {
+                let dir = tempfile::tempdir().unwrap();
+                let mut rt = if chat {
+                    chats_page(dir.path()).0
+                } else {
+                    let mut state = state_in(dir.path(), "0");
+                    state.meetings = vec![meeting("m")];
+                    rune::Runtime::new(state, view, (1000.0, 700.0), rune::Env::default())
+                };
+                rt.on_key = Some(crate::ui::on_key);
+                rt.frame(0.0);
+                if chat {
+                    ask_to_delete(&mut rt);
+                } else {
+                    press(&mut rt, "delete-meeting");
+                }
+                assert!(rt.state.delete_ui.asking());
+                let before = listed(&rt);
+                rt.key(shortcut());
+                rt.frame(0.0);
+                assert!(rt.state.finder.is_none());
+                rt.update(|_, tx| assert_eq!(tx.focused(), Some("delete-cancel")));
+                rt.key(Key::Text("Gamma".into()).into());
+                rt.frame(0.0);
+                assert!(rt.state.delete_ui.asking());
+                assert!(rt.state.chats.composer.text.is_empty());
+                assert!(rt.state.search.text.is_empty());
+                rt.key(dismiss.into());
+                rt.frame(0.0);
+                assert!(!rt.state.delete_ui.asking());
+                assert_eq!(listed(&rt), before);
+                assert!(rt.state.selected.is_none());
+                rt.key(shortcut());
+                rt.frame(0.0);
+                assert!(rt.state.finder.is_some());
+            }
+        }
     }
 
     #[test]
