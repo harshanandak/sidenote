@@ -1622,14 +1622,18 @@ impl State {
         stale
     }
 
-    /// The note Ctrl+Shift+C copies: the open one, or the list row under the keyboard cursor.
-    fn copy_target(&self) -> Option<String> {
+    /// The note Ctrl+Shift+C copies: the open one, the focused row, or the list row under the
+    /// keyboard cursor.
+    fn copy_target(&self, focused: Option<&str>) -> Option<String> {
         if self.page() != nav::Page::Meetings || self.on_live() {
             return None;
         }
         self.selected.clone().or_else(|| {
-            self.notes_cursor_row()
-                .filter(|row| self.keyboard && row.is_meeting())
+            let row = self
+                .focused_row_position(focused)
+                .and_then(|position| self.row_at(position))
+                .or_else(|| self.notes_cursor_row().filter(|_| self.keyboard));
+            row.filter(|row| row.is_meeting())
                 .map(|row| self.meetings[row.index].id.clone())
         })
     }
@@ -1813,6 +1817,17 @@ impl State {
     fn note_row_position(&self, catalog_id: &str) -> Option<usize> {
         self.groups.iter().flat_map(|g| &g.items).position(|item| {
             matches!(&item.kind, ListKind::Annotation { catalog_id: id, .. } if id == catalog_id)
+        })
+    }
+
+    fn focused_row_position(&self, focused: Option<&str>) -> Option<usize> {
+        focused.and_then(|key| {
+            key.strip_prefix("meeting-")
+                .and_then(|id| self.notes_row_position(id))
+                .or_else(|| {
+                    key.strip_prefix("note-")
+                        .and_then(|id| self.note_row_position(id))
+                })
         })
     }
 
@@ -3878,7 +3893,7 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if e.is_command('c')
         && e.mods.shift
         && !e.mods.alt
-        && let Some(id) = s.copy_target()
+        && let Some(id) = s.copy_target(tx.focused())
     {
         if !tx.key_repeat() {
             s.copy_part_of(&id, more::Part::Notes, tx);
