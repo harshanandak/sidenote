@@ -83,6 +83,7 @@ struct ReturnTo {
     filter: nav::Filter,
     live: bool,
     meeting_tab: crate::ui::meeting::Tab,
+    meeting_return: Option<crate::ui::MeetingReturn>,
 }
 struct LinkedFrom {
     page: Page,
@@ -97,6 +98,7 @@ pub(super) fn remember_back(s: &mut State) {
         filter: s.filter.clone(),
         live: s.live_open,
         meeting_tab: s.meeting_tab,
+        meeting_return: s.meeting_return.take(),
     });
 }
 
@@ -380,6 +382,7 @@ fn back(s: &mut State) {
         s.selected = dest.selected;
         s.live_open = dest.live;
         s.meeting_tab = dest.meeting_tab;
+        s.meeting_return = dest.meeting_return;
         match dest.page {
             nav::Page::Tasks => s.view = tasks::View::Tasks,
             nav::Page::Memory if s.config.features.memory => s.memory_open = true,

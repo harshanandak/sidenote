@@ -2842,6 +2842,31 @@ mod tests {
     }
 
     #[test]
+    fn ask_settings_keep_where_the_meeting_was_opened_from() {
+        let _scoped = crate::test_paths::scoped();
+        use crate::ui::nav::Page;
+        let mut state = home_state(solo_meeting());
+        state.config.features.daily_check = true;
+        state.config.features.memory = true;
+        let now = chrono::Local::now();
+        state.meetings[0].started = Some(now);
+        state.go_home();
+        state.check.diary_selected = Some(now.date_naive());
+        let mut rt = render_home(state, 1320.0);
+        settle(&mut rt);
+        tap(&mut rt, "home-today-1793955600000-1");
+        rt.update(|s, _| s.open_connection_settings());
+        settle(&mut rt);
+        assert!(rt.state.on_hex());
+        tap(&mut rt, "settings-back");
+        settle(&mut rt);
+        assert_eq!(rt.state.selected.as_deref(), Some("1793955600000-1"));
+        tap(&mut rt, "meeting-back");
+        assert!(rt.state.page() == Page::Home);
+        assert!(rt.state.selected.is_none());
+    }
+
+    #[test]
     fn project_meeting_back_restores_each_tab_and_respects_disabled_projects() {
         let _scoped = crate::test_paths::scoped();
         use crate::ui::{nav::Page, project_workspace::ProjectTab};
