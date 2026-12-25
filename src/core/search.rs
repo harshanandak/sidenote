@@ -25,8 +25,8 @@ pub fn match_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
     scan_ranges(text, query, false)
 }
 
-// Only the last query-length source offsets are needed, even when one
-// source character expands to several lowercase characters.
+/// Only the last query-length source offsets are needed, even when one
+/// source character expands to several lowercase characters.
 fn scan_ranges(text: &str, query: &str, snippet: bool) -> Vec<Range<usize>> {
     let needle: Vec<_> = super::knowledge_index::fold(query.trim()).chars().collect();
     let n = needle.len();
