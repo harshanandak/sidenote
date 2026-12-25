@@ -1506,10 +1506,80 @@ impl State {
         self.flush_title(false)
     }
 
-    fn commit_due(&mut self) -> bool {
-        let Some((id, index)) = self.panel_task().map(|t| (t.meeting_id.clone(), t.index)) else {
-            return true;
+    fn panel_action_task(&mut self) -> Option<TaskItem> {
+        if let Some(task) = self.live_panel_task().cloned() {
+            return Some(task);
+        }
+        self.tasks.edit_failed = true;
+        self.tasks.notice = Some(SaveError::Moved.message().into());
+        None
+    }
+
+    fn toggle_panel_task(&mut self) {
+        let Some(task) = self.panel_action_task() else {
+            return;
         };
+        self.toggle_row(&task.meeting_id, task.index);
+    }
+
+    fn edit_panel_task_v2(&mut self, edit: core::TaskV2Edit) {
+        let Some(task) = self.panel_action_task() else {
+            return;
+        };
+        self.edit_task_v2(&task.meeting_id, task.index, edit);
+    }
+
+    fn set_panel_task_mine(&mut self, mine: bool) -> bool {
+        let Some(task) = self.panel_action_task() else {
+            return false;
+        };
+        self.set_task_mine(&task.meeting_id, task.index, mine);
+        true
+    }
+
+    fn set_panel_task_due(&mut self, due: DueChoice) -> bool {
+        let Some(task) = self.panel_action_task() else {
+            return false;
+        };
+        self.set_task_due(&task.meeting_id, task.index, due);
+        true
+    }
+
+    fn set_panel_task_project(&mut self, name: &str) -> bool {
+        let Some(task) = self.panel_action_task() else {
+            return false;
+        };
+        self.set_task_project(&task.meeting_id, task.index, name);
+        true
+    }
+
+    fn assign_panel_area(&mut self, area_id: String) {
+        let Some(task) = self.panel_action_task() else {
+            return;
+        };
+        self.assign_area(core::areas::task_key(&task), area_id);
+    }
+
+    fn reset_panel_task(&mut self) {
+        let Some(task) = self.panel_action_task() else {
+            return;
+        };
+        self.reset_task(&task.meeting_id, task.index);
+    }
+
+    fn delete_panel_manual(&mut self) {
+        let Some(task) = self.panel_action_task() else {
+            return;
+        };
+        if task.manual {
+            self.delete_manual(&task.meeting_id);
+        }
+    }
+
+    fn commit_due(&mut self) -> bool {
+        if self.tasks.panel.is_none() {
+            return true;
+        }
         let typed = self.tasks.inputs.due.text.trim().to_string();
         let lowered = typed.to_lowercase();
         if typed.is_empty() {
@@ -1524,8 +1594,11 @@ impl State {
                 Some("Try a date like 12 Nov, 2026-11-12, tomorrow or friday.".into());
             return false;
         };
+        let Some(task) = self.panel_action_task() else {
+            return false;
+        };
         self.tasks.ui.due_error = None;
-        self.set_task_due(&id, index, choice);
+        self.set_task_due(&task.meeting_id, task.index, choice);
         if self.tasks.edit_failed || self.edit_busy {
             return false;
         }
@@ -1534,35 +1607,42 @@ impl State {
     }
 
     fn commit_owner(&mut self) -> bool {
-        if let Some((id, index)) = self.panel_task().map(|t| (t.meeting_id.clone(), t.index)) {
-            let typed = self.tasks.inputs.owner.text.trim().to_string();
-            self.set_task_owner(&id, index, &typed);
-            if self.tasks.edit_failed || self.edit_busy {
-                return false;
-            }
-            self.tasks.ui.owner_edit = false;
-            self.tasks.inputs.owner = TextEdit::default();
+        if self.tasks.panel.is_none() {
+            return true;
         }
+        let Some(task) = self.panel_action_task() else {
+            return false;
+        };
+        let typed = self.tasks.inputs.owner.text.trim().to_string();
+        self.set_task_owner(&task.meeting_id, task.index, &typed);
+        if self.tasks.edit_failed || self.edit_busy {
+            return false;
+        }
+        self.tasks.ui.owner_edit = false;
+        self.tasks.inputs.owner = TextEdit::default();
         true
     }
 
     fn commit_new_project(&mut self) -> bool {
-        if let Some((id, index)) = self.panel_task().map(|t| (t.meeting_id.clone(), t.index)) {
-            let typed = self.tasks.inputs.project.text.trim().to_string();
-            if self.cached_project(&typed).is_none() {
-                self.tasks.notice =
-                    Some("Choose an existing project or click Create first.".into());
-                return false;
-            }
-            if !typed.is_empty() {
-                self.set_task_project(&id, index, &typed);
-            }
-            if self.tasks.edit_failed || self.edit_busy {
-                return false;
-            }
-            self.tasks.ui.new_project = false;
-            self.tasks.inputs.project = TextEdit::default();
+        if self.tasks.panel.is_none() {
+            return true;
         }
+        let Some(task) = self.panel_action_task() else {
+            return false;
+        };
+        let typed = self.tasks.inputs.project.text.trim().to_string();
+        if self.cached_project(&typed).is_none() {
+            self.tasks.notice = Some("Choose an existing project or click Create first.".into());
+            return false;
+        }
+        if !typed.is_empty() {
+            self.set_task_project(&task.meeting_id, task.index, &typed);
+        }
+        if self.tasks.edit_failed || self.edit_busy {
+            return false;
+        }
+        self.tasks.ui.new_project = false;
+        self.tasks.inputs.project = TextEdit::default();
         true
     }
 
@@ -3063,8 +3143,8 @@ fn caret(p: Palette) -> El {
 fn due_control(s: &State, k: &Kit, task: Option<&TaskItem>, p: Palette) -> El {
     let t = &s.tasks;
     let today = t.today;
-    let target = task.map(|x| (x.meeting_id.clone(), x.index));
-    let (pre, input_key) = if task.is_some() {
+    let is_panel = task.is_some();
+    let (pre, input_key) = if is_panel {
         ("pdue", "pdue")
     } else {
         ("add-due", "add-due")
@@ -3077,17 +3157,14 @@ fn due_control(s: &State, k: &Kit, task: Option<&TaskItem>, p: Palette) -> El {
             (None, Some(d)) => typed == Some(d),
             (None, None) => t.inputs.due.text.trim().is_empty(),
         };
-        let target = target.clone();
-        pill(name, &format!("{pre}-{key}"), on, p).on_press(move |s: &mut State| match &target {
-            Some((id, index)) => {
+        pill(name, &format!("{pre}-{key}"), on, p).on_press(move |s: &mut State| {
+            if is_panel {
                 s.tasks.ui.due_error = None;
                 let choice = date.map_or(DueChoice::Clear, DueChoice::Date);
-                s.set_task_due(id, *index, choice);
-                if !s.tasks.edit_failed && !s.edit_busy {
+                if s.set_panel_task_due(choice) && !s.tasks.edit_failed && !s.edit_busy {
                     s.tasks.inputs.due = TextEdit::default();
                 }
-            }
-            None => {
+            } else {
                 s.tasks.ui.due_error = None;
                 s.tasks.inputs.due =
                     date.map_or_else(TextEdit::default, |d| TextEdit::new(due_text(d)));
@@ -3153,7 +3230,9 @@ fn due_control(s: &State, k: &Kit, task: Option<&TaskItem>, p: Palette) -> El {
             c = c.child(
                 super::widgets::quiet_button("Use the meeting's date", "pdue-reset", p)
                     .self_start()
-                    .on_press(move |s: &mut State| s.set_task_due(&id, index, DueChoice::Reset)),
+                    .on_press(move |s: &mut State| {
+                        s.set_panel_task_due(DueChoice::Reset);
+                    }),
             );
         }
     }
@@ -3244,29 +3323,26 @@ fn owner_control(
         .min_width(210.0);
     if t.ui.owner_menu {
         menu = menu.on_close(|s: &mut State| s.tasks.ui.owner_menu = false);
-        let target = task.map(|x| (x.meeting_id.clone(), x.index));
-        let t1 = target.clone();
+        let is_panel = task.is_some();
         menu = menu.item(
             MenuItem::new("Me")
                 .checked(task.is_none_or(|x| x.mine == Some(true)))
                 .on_select(move |s: &mut State| {
                     s.tasks.ui.owner_menu = false;
-                    if let Some((id, index)) = &t1 {
-                        s.set_task_mine(id, *index, true);
-                    }
-                    if !s.tasks.edit_failed && !s.edit_busy {
+                    let ok = !is_panel || s.set_panel_task_mine(true);
+                    if ok && !s.tasks.edit_failed && !s.edit_busy {
                         s.tasks.ui.owner_edit = false;
                         s.tasks.inputs.owner = TextEdit::default();
                     }
                 }),
         );
-        if let Some((id, index)) = target {
+        if is_panel {
             menu = menu.item(
                 MenuItem::new("Not me")
                     .checked(task.is_some_and(|x| x.mine == Some(false)))
                     .on_select(move |s: &mut State| {
                         s.tasks.ui.owner_menu = false;
-                        s.set_task_mine(&id, index, false);
+                        s.set_panel_task_mine(false);
                     }),
             );
         }
@@ -3308,16 +3384,17 @@ fn project_control(
         } else {
             &matches
         } {
-            let target = task.map(|x| (x.meeting_id.clone(), x.index));
+            let is_panel = task.is_some();
             let name = name.clone();
             choices = choices.child(super::widgets::action(name.clone(), p).on_press(
                 move |s: &mut State| {
-                    if let Some((id, i)) = &target {
-                        s.set_task_project(id, *i, &name);
+                    let ok = if is_panel {
+                        s.set_panel_task_project(&name)
                     } else {
                         s.tasks.add_project = Some(name.clone());
-                    }
-                    if !s.tasks.edit_failed && !s.edit_busy {
+                        true
+                    };
+                    if ok && !s.tasks.edit_failed && !s.edit_busy {
                         s.tasks.ui.new_project = false;
                         s.tasks.inputs.project = TextEdit::default();
                     }
@@ -3325,7 +3402,7 @@ fn project_control(
             ));
         }
         if !typed.is_empty() && matches.is_empty() {
-            let target = task.map(|x| (x.meeting_id.clone(), x.index));
+            let is_panel = task.is_some();
             choices = choices.child(
                 super::widgets::button(
                     format!("Create {typed}"),
@@ -3337,12 +3414,13 @@ fn project_control(
                     match s.tasks.store.add_project(&typed) {
                         Ok(p) => {
                             s.tasks.projects = p;
-                            if let Some((id, i)) = &target {
-                                s.set_task_project(id, *i, &typed);
+                            let ok = if is_panel {
+                                s.set_panel_task_project(&typed)
                             } else {
                                 s.tasks.add_project = Some(s.tasks.projects.resolve(&typed));
-                            }
-                            if !s.tasks.edit_failed && !s.edit_busy {
+                                true
+                            };
+                            if ok && !s.tasks.edit_failed && !s.edit_busy {
                                 s.tasks.ui.new_project = false;
                                 s.tasks.inputs.project = TextEdit::default();
                             }
@@ -3413,14 +3491,14 @@ fn project_control(
         .min_width(250.0);
     if t.ui.project_menu {
         menu = menu.on_close(|s: &mut State| s.tasks.ui.project_menu = false);
-        let target = task.map(|x| (x.meeting_id.clone(), x.index));
+        let is_panel = task.is_some();
         let pick = move |name: String| {
-            let target = target.clone();
             move |s: &mut State| {
                 s.tasks.ui.project_menu = false;
-                match &target {
-                    Some((id, index)) => s.set_task_project(id, *index, &name),
-                    None => s.tasks.add_project = (name != UNSORTED).then(|| name.clone()),
+                if is_panel {
+                    s.set_panel_task_project(&name);
+                } else {
+                    s.tasks.add_project = (name != UNSORTED).then(|| name.clone());
                 }
             }
         };
@@ -3431,13 +3509,13 @@ fn project_control(
                     .on_select(pick(name.clone())),
             );
         }
-        if let Some(task) = task {
+        if task.is_some() {
             menu = menu.separator().group_label("Area-only work");
             for area in s.areas.catalog.areas.values() {
-                let (id, key) = (area.id.clone(), core::areas::task_key(task));
+                let id = area.id.clone();
                 menu = menu.item(MenuItem::new(&area.name).on_select(move |s: &mut State| {
                     s.tasks.ui.project_menu = false;
-                    s.assign_area(key.clone(), id.clone());
+                    s.assign_panel_area(id.clone());
                 }));
             }
         }
@@ -3601,9 +3679,7 @@ fn source_section(s: &State, t: &TaskItem, p: Palette) -> El {
                 .child(quote_text(&l.text, p.soft, p)),
         );
     }
-    if let (Some(stamp), false) = (t.stamp.clone(), source.lines.is_empty()) {
-        let id = t.meeting_id.clone();
-        let index = t.index;
+    if let (Some(_), false) = (t.stamp.as_ref(), source.lines.is_empty()) {
         panel = panel.child(
             pressable(roles::CONTROL.wrap("Read on in the transcript", p.ink))
                 .key(format!("tsrc-jump-{}-{}", t.meeting_id, t.index))
@@ -3613,7 +3689,11 @@ fn source_section(s: &State, t: &TaskItem, p: Palette) -> El {
                 .radius(corner(5.0))
                 .hover(p.chip)
                 .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-                    s.open_meeting_at(&id, index, &stamp, tx)
+                    if let Some(live) = s.panel_action_task()
+                        && let Some(stamp) = live.stamp.clone()
+                    {
+                        s.open_meeting_at(&live.meeting_id, live.index, &stamp, tx);
+                    }
                 }),
         );
     }
@@ -3636,7 +3716,6 @@ fn source_section(s: &State, t: &TaskItem, p: Palette) -> El {
 
 fn task_panel(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>) -> (El, El) {
     let tasks = &s.tasks;
-    let (id, index) = (t.meeting_id.clone(), t.index);
     let title = if tasks.ui.title_edit {
         let field = rune::text_input(&tasks.inputs.title, roles::SECTION.style())
             .key("ptitle")
@@ -3810,7 +3889,7 @@ fn task_panel(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>)
             !t.done,
             p,
         )
-        .on_press(move |s: &mut State| s.toggle_row(&id, index)),
+        .on_press(move |s: &mut State| s.toggle_panel_task()),
     );
     let foot = col()
         .w_full()
@@ -3828,7 +3907,6 @@ fn advanced_section(s: &State, t: &TaskItem, p: Palette) -> El {
     let mut section = col().key("task-advanced-actions").w_full().gap(8.0);
     section = section.child(source_section(s, t, p));
     if t.manual {
-        let id = t.meeting_id.clone();
         section = section.child(
             pressable(roles::SMALL.medium().wrap("Delete task", p.warn))
                 .key("pdelete")
@@ -3836,10 +3914,9 @@ fn advanced_section(s: &State, t: &TaskItem, p: Palette) -> El {
                 .py(6.0)
                 .radius(corner(8.0))
                 .hover(p.warnbg)
-                .on_press(move |s: &mut State| s.delete_manual(&id)),
+                .on_press(move |s: &mut State| s.delete_panel_manual()),
         );
     } else if t.edited {
-        let (id, index) = (t.meeting_id.clone(), t.index);
         section = section.child(
             super::widgets::button(
                 "Undo my changes",
@@ -3848,7 +3925,7 @@ fn advanced_section(s: &State, t: &TaskItem, p: Palette) -> El {
                 p,
             )
             .self_start()
-            .on_press(move |s: &mut State| s.reset_task(&id, index)),
+            .on_press(move |s: &mut State| s.reset_panel_task()),
         );
     }
     section
@@ -3968,31 +4045,32 @@ fn task_status_control(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut
             core::TaskStatus::Waiting,
             core::TaskStatus::Review,
         ] {
-            let (id, index) = (t.meeting_id.clone(), t.index);
-            let waiting = if status == core::TaskStatus::Waiting && t.status != status {
-                None
-            } else {
-                t.waiting_on.clone()
-            };
             menu = menu.item(
                 MenuItem::new(status.label())
                     .checked(!t.done && t.status == status)
                     .on_select(move |s: &mut State| {
                         s.tasks.ui.status_menu = false;
-                        s.edit_task_v2(
-                            &id,
-                            index,
-                            core::TaskV2Edit::Status(status, waiting.clone()),
-                        );
+                        if let Some(live) = s.panel_action_task() {
+                            let waiting =
+                                if status == core::TaskStatus::Waiting && live.status != status {
+                                    None
+                                } else {
+                                    live.waiting_on.clone()
+                                };
+                            s.edit_task_v2(
+                                &live.meeting_id,
+                                live.index,
+                                core::TaskV2Edit::Status(status, waiting),
+                            );
+                        }
                     }),
             );
         }
-        let (id, index) = (t.meeting_id.clone(), t.index);
         menu = menu.separator().item(
             MenuItem::new(if t.done { "Mark not done" } else { "Mark done" }).on_select(
                 move |s: &mut State| {
                     s.tasks.ui.status_menu = false;
-                    s.toggle_row(&id, index);
+                    s.toggle_panel_task();
                 },
             ),
         );
@@ -4341,8 +4419,6 @@ fn v2_controls(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>
     let mut out = col().w_full().gap(8.0);
     if t.status == core::TaskStatus::Waiting && s.tasks.ui.advanced {
         if s.tasks.ui.waiting_text {
-            let (id, index) = (t.meeting_id.clone(), t.index);
-            let submit_id = id.clone();
             out = out.child(
                 row()
                     .w_full()
@@ -4353,7 +4429,7 @@ fn v2_controls(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>
                             .placeholder("Person or event")
                             .on_edit(|s: &mut State| &mut s.tasks.waiting_input)
                             .on_key(panel_key)
-                            .on_submit(move |s: &mut State, _| s.save_waiting(&submit_id, index))
+                            .on_submit(move |s: &mut State, _| s.save_waiting())
                             .height(34.0)
                             .build(k)
                             .key("waiting-text")
@@ -4362,7 +4438,7 @@ fn v2_controls(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>
                     )
                     .child(
                         button("Save", "waiting-save", true, p)
-                            .on_press(move |s: &mut State| s.save_waiting(&id, index)),
+                            .on_press(move |s: &mut State| s.save_waiting()),
                     )
                     .child(
                         button("Back", "waiting-back", false, p).on_press(|s: &mut State| {
@@ -4402,8 +4478,7 @@ fn v2_controls(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>
                 for linked in s.tasks.all.iter().filter(|l| {
                     l.meeting_id == t.meeting_id && !l.stable_id.is_empty() && l.index != t.index
                 }) {
-                    let (id, index, target) =
-                        (t.meeting_id.clone(), t.index, linked.stable_id.clone());
+                    let target = linked.stable_id.clone();
                     menu = menu.item(
                         MenuItem::new(&linked.title)
                             .checked(
@@ -4412,17 +4487,13 @@ fn v2_controls(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>
                             )
                             .on_select(move |s: &mut State| {
                                 s.tasks.ui.waiting_menu = false;
-                                s.edit_task_v2(
-                                    &id,
-                                    index,
-                                    core::TaskV2Edit::Status(
-                                        core::TaskStatus::Waiting,
-                                        Some(core::WaitingOn {
-                                            task_id: Some(target.clone()),
-                                            text: None,
-                                        }),
-                                    ),
-                                );
+                                s.edit_panel_task_v2(core::TaskV2Edit::Status(
+                                    core::TaskStatus::Waiting,
+                                    Some(core::WaitingOn {
+                                        task_id: Some(target.clone()),
+                                        text: None,
+                                    }),
+                                ));
                             }),
                     );
                 }
@@ -4445,12 +4516,7 @@ fn v2_controls(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>
     );
     let mut list = col().key("panel-subtasks").w_full().gap(2.0);
     for sub in &t.subtasks {
-        let (id, index, key, done) = (
-            t.meeting_id.clone(),
-            t.index,
-            core::subtask_tick_key(&t.stable_id, &sub.id),
-            sub.done,
-        );
+        let (sub_id, done) = (sub.id.clone(), sub.done);
         list = list.child(
             pressable(
                 row()
@@ -4475,14 +4541,14 @@ fn v2_controls(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>
             .radius(corner(5.0))
             .hover(p.chip)
             .on_press(move |s: &mut State| {
-                s.edit_task_v2(
-                    &id,
-                    index,
-                    core::TaskV2Edit::SubtaskTick {
-                        key: key.clone(),
-                        done: !done,
-                    },
-                )
+                if let Some(task) = s.panel_action_task() {
+                    let key = core::subtask_tick_key(&task.stable_id, &sub_id);
+                    s.edit_task_v2(
+                        &task.meeting_id,
+                        task.index,
+                        core::TaskV2Edit::SubtaskTick { key, done: !done },
+                    );
+                }
             }),
         );
     }
@@ -4511,8 +4577,6 @@ fn v2_controls(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>
         .on_press(|s: &mut State| s.tasks.ui.subtask_add = !s.tasks.ui.subtask_add),
     );
     out = out.child(list);
-    let (id, index) = (t.meeting_id.clone(), t.index);
-    let submit_id = id.clone();
     if s.tasks.ui.subtask_add {
         out = out.child(
             row()
@@ -4524,7 +4588,7 @@ fn v2_controls(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>
                         .placeholder("Add a subtask")
                         .on_edit(|s: &mut State| &mut s.tasks.subtask_input)
                         .on_key(panel_key)
-                        .on_submit(move |s: &mut State, _| s.add_panel_subtask(&submit_id, index))
+                        .on_submit(move |s: &mut State, _| s.add_panel_subtask())
                         .height(34.0)
                         .build(k)
                         .key("subtask-title")
@@ -4533,7 +4597,7 @@ fn v2_controls(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>
                 )
                 .child(
                     button("Add", "subtask-add", true, p)
-                        .on_press(move |s: &mut State| s.add_panel_subtask(&id, index)),
+                        .on_press(move |s: &mut State| s.add_panel_subtask()),
                 ),
         );
     }
@@ -4643,19 +4707,22 @@ fn redo_older_control(s: &State, _k: &Kit, p: Palette, _layer: &mut Vec<El>) -> 
 }
 
 impl State {
-    fn add_panel_subtask(&mut self, id: &str, index: usize) {
+    fn add_panel_subtask(&mut self) {
         let title = self.tasks.subtask_input.text.trim().to_string();
         if !title.is_empty() {
-            self.edit_task_v2(id, index, core::TaskV2Edit::AddSubtask(title));
+            self.edit_panel_task_v2(core::TaskV2Edit::AddSubtask(title));
         }
     }
-    fn save_waiting(&mut self, id: &str, index: usize) {
+    fn save_waiting(&mut self) {
         let text = self.tasks.waiting_input.text.trim().to_string();
         if !text.is_empty() {
+            let Some(task) = self.panel_action_task() else {
+                return;
+            };
             self.tasks.ui.waiting_text = false;
             self.edit_task_v2(
-                id,
-                index,
+                &task.meeting_id,
+                task.index,
                 core::TaskV2Edit::Status(
                     core::TaskStatus::Waiting,
                     Some(core::WaitingOn {
@@ -7070,5 +7137,200 @@ mod tests {
         assert!(rt.scroll_offset_f64("tasks-scroll").unwrap().1 > 0.0);
         assert!(line[1] >= view[1] - 0.5 && line[1] + line[3] <= view[1] + view[3] + 0.5);
         set_shape_prefs(DEFAULT_CORNERS, RowHeight::Normal);
+    }
+
+    #[test]
+    fn removed_task_panel_actions_never_modify_replacement_task_and_keep_drafts() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = stored_tasks_page(root.path());
+        rt.update(|s, _| {
+            s.config.features.projects = true;
+            s.tasks.projects.projects.push("Alpha".into());
+            s.tasks.names.push("Alpha".into());
+            assert!(s.open_task(MEETING, 0));
+            s.tasks.inputs.title = TextEdit::new("Draft title");
+            s.tasks.inputs.due = TextEdit::new("2026-12-20");
+            s.tasks.inputs.owner = TextEdit::new("Jordan");
+            s.tasks.inputs.project = TextEdit::new("Alpha");
+            s.tasks.waiting_input = TextEdit::new("Waiting note");
+            s.tasks.subtask_input = TextEdit::new("Subtask note");
+            let meeting = &mut s.meetings[0];
+            let removed = meeting.summary.todo.remove(0);
+            meeting.summary.todo[0].task = removed.task;
+            fs::write(
+                meeting.folder.join("english-summary.json"),
+                serde_json::to_vec(&meeting.summary).unwrap(),
+            )
+            .unwrap();
+            s.rebuild_tasks();
+        });
+        drain_task_updates(&mut rt, hang_guard);
+
+        rt.update(|s, _| {
+            assert!(s.live_panel_task().is_none());
+            s.toggle_panel_task();
+            assert_eq!(s.tasks.notice.as_deref(), Some(SaveError::Moved.message()));
+            assert!(s.tasks.edit_failed);
+
+            s.tasks.notice = None;
+            s.tasks.edit_failed = false;
+            s.edit_panel_task_v2(core::TaskV2Edit::Status(core::TaskStatus::Review, None));
+            assert_eq!(s.tasks.notice.as_deref(), Some(SaveError::Moved.message()));
+
+            s.tasks.notice = None;
+            s.tasks.edit_failed = false;
+            assert!(!s.set_panel_task_mine(false));
+            assert!(!s.commit_owner());
+            assert_eq!(s.tasks.inputs.owner.text, "Jordan");
+
+            s.tasks.notice = None;
+            s.tasks.edit_failed = false;
+            assert!(!s.set_panel_task_due(DueChoice::Clear));
+            assert!(!s.commit_due());
+            assert_eq!(s.tasks.inputs.due.text, "2026-12-20");
+
+            s.tasks.notice = None;
+            s.tasks.edit_failed = false;
+            assert!(!s.set_panel_task_project("Alpha"));
+            assert!(!s.commit_new_project());
+            assert_eq!(s.tasks.inputs.project.text, "Alpha");
+
+            s.tasks.notice = None;
+            s.tasks.edit_failed = false;
+            s.reset_panel_task();
+            assert_eq!(s.tasks.notice.as_deref(), Some(SaveError::Moved.message()));
+
+            s.tasks.notice = None;
+            s.tasks.edit_failed = false;
+            s.delete_panel_manual();
+            assert_eq!(s.tasks.notice.as_deref(), Some(SaveError::Moved.message()));
+
+            s.tasks.notice = None;
+            s.tasks.edit_failed = false;
+            s.add_panel_subtask();
+            assert_eq!(s.tasks.subtask_input.text, "Subtask note");
+            assert_eq!(s.tasks.notice.as_deref(), Some(SaveError::Moved.message()));
+
+            s.tasks.notice = None;
+            s.tasks.edit_failed = false;
+            s.save_waiting();
+            assert_eq!(s.tasks.waiting_input.text, "Waiting note");
+            assert_eq!(s.tasks.notice.as_deref(), Some(SaveError::Moved.message()));
+            assert_eq!(s.tasks.inputs.title.text, "Draft title");
+        });
+        drain_task_updates(&mut rt, hang_guard);
+
+        assert!(rt.state.store.load(MEETING).unwrap().checked.is_empty());
+        let overrides = rt.state.tasks.store.load_overrides().unwrap();
+        assert!(!overrides.tasks.contains_key(MEETING));
+        assert_eq!(overrides.manual.len(), 1);
+    }
+
+    #[test]
+    fn moved_and_renamed_task_panel_acts_on_original_task_not_slot_replacement() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = stored_tasks_page(root.path());
+        rt.update(|s, _| {
+            s.config.features.projects = true;
+            s.tasks.projects.projects.push("Alpha".into());
+            s.tasks.names.push("Alpha".into());
+            assert!(s.open_task(MEETING, 0));
+            let meeting = &mut s.meetings[0];
+            meeting.summary.todo[0].task = "Renamed samples".into();
+            meeting.summary.todo.swap(0, 1);
+            fs::write(
+                meeting.folder.join("english-summary.json"),
+                serde_json::to_vec(&meeting.summary).unwrap(),
+            )
+            .unwrap();
+            s.rebuild_tasks();
+        });
+        drain_task_updates(&mut rt, hang_guard);
+
+        assert_eq!(rt.state.tasks.panel, Some(Panel::Task((MEETING.into(), 0))));
+        assert_eq!(rt.state.live_panel_task().unwrap().stable_id, "first");
+        assert_eq!(rt.state.live_panel_task().unwrap().index, 1);
+
+        rt.update(|s, _| {
+            assert!(s.set_panel_task_mine(false));
+        });
+        drain_task_updates(&mut rt, hang_guard);
+
+        rt.update(|s, _| {
+            s.toggle_panel_task();
+        });
+        drain_task_updates(&mut rt, hang_guard);
+
+        let overrides = rt.state.tasks.store.load_overrides().unwrap();
+        assert!(
+            overrides
+                .match_task(MEETING, "neighbor", "Label samples", 0)
+                .is_none()
+        );
+        assert_eq!(
+            overrides
+                .match_task(MEETING, "first", "Renamed samples", 1)
+                .and_then(|o| o.mine),
+            Some(false)
+        );
+        assert!(!rt.state.tasks.item(MEETING, 0).unwrap().done);
+        assert!(rt.state.tasks.item(MEETING, 1).unwrap().done);
+    }
+
+    #[test]
+    fn duplicate_words_with_distinct_stable_ids_never_retarget_panel_after_delete() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = stored_tasks_page(root.path());
+        rt.update(|s, _| {
+            let meeting = &mut s.meetings[0];
+            meeting.summary.todo[1].task = meeting.summary.todo[0].task.clone();
+            fs::write(
+                meeting.folder.join("english-summary.json"),
+                serde_json::to_vec(&meeting.summary).unwrap(),
+            )
+            .unwrap();
+            s.rebuild_tasks();
+        });
+        drain_task_updates(&mut rt, hang_guard);
+
+        rt.update(|s, _| {
+            assert!(s.open_task(MEETING, 0));
+            let meeting = &mut s.meetings[0];
+            meeting.summary.todo.remove(0);
+            fs::write(
+                meeting.folder.join("english-summary.json"),
+                serde_json::to_vec(&meeting.summary).unwrap(),
+            )
+            .unwrap();
+            s.rebuild_tasks();
+        });
+        drain_task_updates(&mut rt, hang_guard);
+
+        assert_eq!(
+            rt.state.tasks.item(MEETING, 0).unwrap().stable_id,
+            "neighbor"
+        );
+        assert!(rt.state.live_panel_task().is_none());
+        rt.update(|s, _| {
+            s.toggle_panel_task();
+            assert!(!s.set_panel_task_mine(true));
+            assert!(!s.set_panel_task_due(DueChoice::Clear));
+            s.reset_panel_task();
+        });
+        drain_task_updates(&mut rt, hang_guard);
+
+        assert!(rt.state.store.load(MEETING).unwrap().checked.is_empty());
+        assert!(
+            !rt.state
+                .tasks
+                .store
+                .load_overrides()
+                .unwrap()
+                .tasks
+                .contains_key(MEETING)
+        );
     }
 }

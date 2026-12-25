@@ -2,7 +2,9 @@
 """Cheap adoption guard: reviewed call-site inventory plus mandatory Linux boundaries."""
 import argparse
 from bisect import bisect_right
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -145,9 +147,14 @@ def test_update(root):
         text = 'fn example() {\n    Command::new("fixture");\n    let marker = 1;\n}\n// A\n'
         fixture.write_text(text, encoding="utf-8")
 
-        def run(*flags, exit_code=0):
+        def run(*flags, exit_code=0, cli=False):
             command = [sys.executable, "-I", str(Path(__file__).resolve()), str(scratch), *flags]
-            result = subprocess.run(command, capture_output=True, text=True)
+            if cli:
+                result = subprocess.run(command, capture_output=True, text=True)
+            else:
+                with redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
+                    code = entry([str(scratch), *flags])
+                result = subprocess.CompletedProcess(command, code, out.getvalue(), err.getvalue())
             assert result.returncode == exit_code, result.stdout + result.stderr
             return result
 
@@ -155,8 +162,8 @@ def test_update(root):
             run("--update")
             run()
 
-        def stale(*paths):
-            assert run(exit_code=1).stdout.strip() == "stale boundary inventory: " + ", ".join(paths)
+        def stale(*paths, cli=False):
+            assert run(exit_code=1, cli=cli).stdout.strip() == "stale boundary inventory: " + ", ".join(paths)
             acknowledge()
 
         def edit(content, *, changes_seal):
@@ -214,9 +221,9 @@ def test_update(root):
         unmatched = "fn example() {}\n"
         existing = scratch / "src/existing.rs"
         existing.write_text(unmatched, encoding="utf-8")
-        run()
+        run(cli=True)
         existing.write_text(text, encoding="utf-8")
-        stale("src/existing.rs")
+        stale("src/existing.rs", cli=True)
         existing.write_text(unmatched, encoding="utf-8")
         stale("src/existing.rs")
 
@@ -235,9 +242,9 @@ def test_update(root):
             inventory.write_text(duplicate + current[2:], encoding="utf-8")
             assert run(exit_code=1).stdout.strip() == "duplicate boundary inventory key: src/fixture.rs"
         inventory.unlink()
-        assert "FileNotFoundError" in run(exit_code=1).stderr
+        assert "FileNotFoundError" in run(exit_code=1, cli=True).stderr
         inventory.write_text("{", encoding="utf-8")
-        assert "JSONDecodeError" in run(exit_code=1).stderr
+        assert "JSONDecodeError" in run(exit_code=1, cli=True).stderr
         acknowledge()
 
         mutations = [
@@ -269,13 +276,13 @@ def test_update(root):
     print("PASS matched-line seals, stable inventory updates, and merge of unrelated edits")
 
 
-def main():
+def main(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path, nargs="?", default=Path(__file__).resolve().parents[1])
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--self-test", action="store_true")
     mode.add_argument("--update", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     root = args.root
     if args.update:
         update(root)
@@ -285,9 +292,14 @@ def main():
         test_update(root)
 
 
-if __name__ == "__main__":
+def entry(argv):
     try:
-        main()
+        main(argv)
     except AssertionError as error:
         print(error)
-        sys.exit(1)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(entry(sys.argv[1:]))
