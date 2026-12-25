@@ -9,8 +9,8 @@ use super::{
     roles,
     theme::{PAGE_TITLE, Palette, display},
     widgets::{
-        SIDE_GUTTER, hairline, label, menu_row, menu_surface, page_shell, pane_edge, pane_layout,
-        pane_open, panel_frame, panel_top, pressable, quiet_button, spaced_caps,
+        SIDE_GUTTER, hairline, label, menu_row, menu_surface, page_notices, page_shell, pane_edge,
+        pane_layout, pane_open, panel_frame, panel_top, pressable, quiet_button, spaced_caps,
         state::empty_state,
     },
 };
@@ -4198,21 +4198,19 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .min_w(0.0)
         .min_h(0.0)
         .fill(p.bg);
-    if let Some(note) = &t.notice {
-        pane = pane.child(
-            row()
-                .px(24.0)
-                .py(8.0)
-                .gap(12.0)
-                .items_center()
-                .fill(p.warnbg)
-                .child(roles::SMALL.medium().wrap(note, p.warn).grow(1.0))
-                .child(
-                    button("Dismiss", "tasks-notice-dismiss", false, p)
-                        .on_press(|s: &mut State| s.tasks.notice = None),
-                ),
-        );
-    }
+    pane = pane.children(page_notices(t.notice.as_ref().map(|note| {
+        row()
+            .px(24.0)
+            .py(8.0)
+            .gap(12.0)
+            .items_center()
+            .fill(p.warnbg)
+            .child(roles::SMALL.medium().wrap(note, p.warn).grow(1.0))
+            .child(
+                button("Dismiss", "tasks-notice-dismiss", false, p)
+                    .on_press(|s: &mut State| s.tasks.notice = None),
+            )
+    })));
     pane = pane.child(super::diary::return_link(s, p));
     let (detail, list_w, covering) = match (panel(s, k, p, split.is_none(), layer), split) {
         (Some(panel), None) => {
@@ -5010,6 +5008,32 @@ mod tests {
             );
             assert!(ask[0] + ask[2] <= column[0] + column[2], "{width}px");
         }
+    }
+
+    #[test]
+    fn a_tasks_strip_leaves_a_gap_and_no_strip_leaves_the_page_in_place() {
+        let mut rt = tasks_page();
+        let settle = |rt: &mut rune::Runtime<State>| {
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+        settle(&mut rt);
+        let top = task_element(&rt, "tasks-pane").rect[1];
+        assert_eq!(task_element(&rt, "tasks-body").rect[1], top);
+
+        rt.update(|s, _| s.tasks.notice = Some("The example was not saved.".into()));
+        settle(&mut rt);
+        let dismiss = task_element(&rt, "tasks-notice-dismiss").path;
+        let (strip, _) = dismiss.rsplit_once('/').unwrap();
+        let elements = rt.elements();
+        let [_, y, _, height] = elements.iter().find(|el| el.path == strip).unwrap().rect;
+        assert_eq!(y, top);
+        let page = task_element(&rt, "tasks-body").rect[1];
+        assert!((page - y - height - 12.0).abs() < 0.1);
+
+        rt.update(|s, _| s.tasks.notice = None);
+        settle(&mut rt);
+        assert_eq!(task_element(&rt, "tasks-body").rect[1], top);
     }
 
     #[test]
