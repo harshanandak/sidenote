@@ -756,7 +756,7 @@ impl State {
             match normalize_domain(raw) {
                 Ok(d) => domains.push(d),
                 Err(_) => {
-                    self.companies.domain_error = Some(format!("\"{raw}\" is not a valid domain"));
+                    self.companies.domain_error = Some(invalid_domain_message(raw));
                     return;
                 }
             }
@@ -842,6 +842,10 @@ impl State {
         self.companies.email = TextEdit::new(person_email(self, person).unwrap_or_default());
     }
 }
+pub(crate) fn invalid_domain_message(raw: &str) -> String {
+    format!("\"{raw}\" is not a valid domain")
+}
+
 fn button(label: &str, key: &str, p: Palette) -> El {
     super::tasks::button(label, key, false, p)
 }
@@ -4563,5 +4567,66 @@ mod tests {
                 Some("\"Inc.\" belongs to Inc. Merge them instead.")
             );
         });
+    }
+
+    #[test]
+    fn pasting_a_second_company_domain_keeps_both_separate_on_disk() {
+        for newline in ["\n", "\r\n"] {
+            let root = tempfile::tempdir().unwrap();
+            core::TaskStore::new(root.path().to_path_buf())
+                .update_org("northwind", |o| {
+                    o.name = "Northwind Labs".into();
+                    o.domains = vec!["northwind.example".into()];
+                })
+                .unwrap();
+
+            let mut rt = directory(root.path());
+            tap(&mut rt, "company-northwind");
+            assert_eq!(rt.state.companies.selected.as_deref(), Some("northwind"));
+
+            tap(&mut rt, "company-more");
+            assert!(rt.state.companies.editing);
+            assert_eq!(rt.state.companies.domains.text, "northwind.example");
+
+            let rect = rt
+                .elements()
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("company-domain"))
+                .expect("missing company-domain")
+                .rect;
+            let (x, y) = (rect[0] + rect[2] - 8.0, rect[1] + rect[3] / 2.0);
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.settle_all();
+            rt.frame(0.0);
+            rt.frame(0.25);
+            rt.settle_all();
+            rt.frame(0.0);
+
+            assert!(rt.state.companies.domains.focused);
+            let end = "northwind.example".len();
+            assert_eq!(rt.state.companies.domains.range(), (end, end));
+
+            rt.paste(format!("contoso.example{newline}"));
+            rt.settle_all();
+            rt.frame(0.0);
+            assert_eq!(
+                rt.state.companies.domains.text,
+                "northwind.example, contoso.example"
+            );
+
+            tap(&mut rt, "company-save");
+            drain(&mut rt);
+
+            let want = vec!["northwind.example", "contoso.example"];
+            assert_eq!(rt.state.orgs.orgs["northwind"].data.domains, want);
+            assert!(rt.state.companies.domain_error.is_none());
+
+            let on_disk = core::TaskStore::new(root.path().to_path_buf())
+                .orgs_snapshot()
+                .unwrap();
+            assert_eq!(on_disk.orgs["northwind"].data.domains, want);
+        }
     }
 }

@@ -241,7 +241,7 @@ impl State {
             .projects
             .meeting_projects
             .get(meeting_id)
-            .is_some_and(|name| name.eq_ignore_ascii_case(project_name));
+            .is_some_and(|name| core::is_project(name, project_name));
         if !saved {
             return;
         }
@@ -397,7 +397,7 @@ fn project_meetings<'a>(s: &'a State, entry: &ProjectEntry) -> Vec<&'a Meeting> 
             s.nav
                 .meeting_project
                 .get(&m.id)
-                .is_some_and(|n| n.eq_ignore_ascii_case(&entry.name))
+                .is_some_and(|n| core::is_project(n, &entry.name))
                 || s.areas
                     .activity
                     .meetings
@@ -412,7 +412,7 @@ fn project_tasks<'a>(s: &'a State, entry: &ProjectEntry) -> Vec<&'a TaskItem> {
     s.tasks
         .all
         .iter()
-        .filter(|t| t.project.eq_ignore_ascii_case(&entry.name))
+        .filter(|t| core::is_project(&t.project, &entry.name))
         .collect()
 }
 
@@ -437,7 +437,7 @@ fn project_pictures_section(
                 r.status == core::memory::RecordStatus::Active
                     && r.project
                         .as_deref()
-                        .is_some_and(|proj| proj.eq_ignore_ascii_case(&entry.name))
+                        .is_some_and(|proj| core::is_project(proj, &entry.name))
             })
             .collect();
         memories.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
