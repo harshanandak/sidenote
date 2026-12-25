@@ -90,7 +90,7 @@ pub struct Models {
     preference_error: Option<String>,
     scene: bool,
 }
-const LANGUAGES: &[(&str, &str)] = &[
+pub(in crate::ui) const LANGUAGES: &[(&str, &str)] = &[
     ("en", "English"),
     ("hi", "Hindi"),
     ("bn", "Bengali"),

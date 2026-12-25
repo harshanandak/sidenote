@@ -25,6 +25,7 @@ mod engine;
 mod host;
 mod look_shape;
 mod people;
+mod recorder_words;
 mod registry;
 
 pub(in crate::ui) const DRAWER_AT: f32 = 600.0;
@@ -65,6 +66,7 @@ pub struct Settings {
     speech_host: host::Form,
     appearance: appearance::AppearanceUi,
     people: people::PeopleUi,
+    recorder_words: recorder_words::RecorderWordsUi,
 }
 
 struct ReturnTo {
@@ -512,8 +514,10 @@ pub(crate) fn row_icon(key: &str) -> &'static rune::Icon {
         "meetings.auto_start" | "offer-calls-row" => &icons::PHONE_CALL,
         "call-end-row" => &icons::CIRCLE_STOP,
         "meetings.record_my_microphone" => &icons::MIC,
-        "languages-row" | "meeting-language-mode" => &icons::LANGUAGES,
-        "vocabulary-row" => &icons::SPELLING,
+        "languages-row" | "meeting-language-mode" | "recorder-allowed-languages-row" => {
+            &icons::LANGUAGES
+        }
+        "vocabulary-row" | "recorder-words-row" => &icons::SPELLING,
         "feature-Memory" => &icons::BRAIN,
         "keep-audio" => &icons::AUDIO_LINES,
         "meetings.retention" => &icons::TRASH,
@@ -1314,6 +1318,22 @@ fn app_index() -> Vec<Destination> {
             "live reading agent AI share MCP model provider meeting recording",
             Page::Hex,
             3,
+            false,
+        ),
+        entry(
+            "recorder-allowed-languages",
+            recorder_words::ALLOWED_LANGUAGES_TITLE,
+            "allowed languages automatic detection built-in recorder only my languages",
+            Page::Hex,
+            0,
+            false,
+        ),
+        entry(
+            "recorder-words",
+            recorder_words::WORDS_TITLE,
+            "words to recognise vocabulary spelling built-in recorder sidenote list",
+            Page::Hex,
+            0,
             false,
         ),
         entry(
@@ -3385,6 +3405,7 @@ fn body(
                     recording_engine_status(s, p),
                     p,
                 ))
+                .child(recorder_words::card(s, k, p))
                 .child(engine_body)
                 .children(s.config.features.indic_engine.then(|| {
                     panel(p)
@@ -4105,6 +4126,8 @@ pub fn scene(s: &mut State, name: &str) {
         if page == Page::Hex && tab == 0 {
             s.hex.open_groups.insert("languages");
             s.hex.open_groups.insert("vocabulary-edit");
+            s.hex.shell.recorder_words.allowed_open = true;
+            s.hex.shell.recorder_words.words_open = true;
         }
     }
 }
