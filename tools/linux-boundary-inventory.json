@@ -29,7 +29,9 @@
 
   "crates/sidenote-recorder/src/protocol.rs": "042d7dc17e74c81f2cc8d338f87a3362b9df36f9e8be3686da873fedbc974579",
 
-  "crates/sidenote-recorder/src/session.rs": "8d335b2fb20bac899452c96746ecd2c7adb463ac5f44f13e9ed7bee0e701d7e2",
+  "crates/sidenote-recorder/src/session.rs": "216601d694870fcce9b7942878a201be808906dd75d37ae40a9dc5b327e0f2f0",
+
+  "crates/sidenote-recorder/src/session/recovery.rs": "57d6f43dc639a1533420561476155b67af2e81eaccfce67b353a19299af60a8e",
 
   "crates/sidenote-recorder/src/session/retranscribe.rs": "a47764f35d29d729c24b442a0afb09359399f213c39392578502eb2841ac5d5d",
 
@@ -480,6 +482,8 @@
   "src/core/ui_prefs.rs": "7bde49813a2653c03fadedd542573d0d1f74f682fa5d6da610c031b4dc794746",
 
   "src/core/workspace_trust.rs": "6381f180da3bd419ddc93d5fe539f8537b205850b39fd426e9ce403cfe2f4def",
+
+  "src/desktop.rs": "ac42f2799e5792ba4f06904cfcbba7a5ea46fd7b98ce63e755799f2a6b52ce31",
 
   "src/desktop/startup.rs": "78c96cf9dd9d501ec7fdc81ef7b91f79bd9e1cbc700418717ee696f4d4bf2830",
 

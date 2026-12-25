@@ -1,0 +1,146 @@
+use super::*;
+use std::{
+    fs::{self, File},
+    io::{self, Read, Seek, SeekFrom, Write},
+    path::Path,
+};
+
+type Factory = fn() -> Result<Box<dyn Transcriber>, RecorderError>;
+const ATTEMPTS: &str = "sidenote_recovery_attempts";
+
+pub fn recover(root: &Path, factory: Factory, log: fn(&str)) {
+    let Ok(dirs) = fs::read_dir(root) else { return };
+    for entry in dirs.flatten() {
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let dir = entry.path();
+        if candidate(&dir).is_none() {
+            continue;
+        }
+        let Ok(folder) = MeetingFolder::claim(dir) else {
+            continue;
+        };
+        if let Some(manifest) = candidate(folder.path())
+            && finish(&folder, manifest, factory).is_err()
+        {
+            log("built-in recorder: unfinished meeting recovery failed");
+        }
+    }
+}
+
+fn candidate(dir: &Path) -> Option<MeetingManifest> {
+    let path = dir.join("manifest.json");
+    if !path.symlink_metadata().ok()?.is_file() {
+        return None;
+    }
+    let m: MeetingManifest = serde_json::from_reader(File::open(path).ok()?).ok()?;
+    let (time, pid) = m.id.split_once('-')?;
+    if m.schema_version != SCHEMA_VERSION
+        || !m.status.is_active()
+        || dir.file_name()?.to_str()? != m.id
+        || time != m.created_at_ms.to_string()
+        || pid.parse::<u32>().ok()? == 0
+        || m.system.file != "system.wav"
+        || m.microphone.file != "microphone.wav"
+        || m.extra
+            .get(ATTEMPTS)
+            .is_some_and(|n| !matches!(n.as_u64(), Some(0 | 1)))
+    {
+        return None;
+    }
+    for name in ["active.lock", "system.wav", "microphone.wav"] {
+        match dir.join(name).symlink_metadata() {
+            Ok(meta) if meta.is_file() => (),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            _ => return None,
+        }
+    }
+    let mic = inspect(&dir.join("microphone.wav"))
+        .ok()?
+        .unwrap_or_default();
+    let system = inspect(&dir.join("system.wav")).ok()?.unwrap_or_default();
+    (mic.max(system) >= 32).then_some(m)
+}
+
+fn inspect(path: &Path) -> io::Result<Option<u32>> {
+    let mut file = match File::open(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        other => other?,
+    };
+    let mut header = [0; 44];
+    file.read_exact(&mut header)?;
+    let len = file.metadata()?.len();
+    if len < 44 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    if &header[..4] != b"RIFF"
+        || &header[8..40] != b"WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\x3e\0\0\0\x7d\0\0\x02\0\x10\0data"
+        || !len.is_multiple_of(2)
+        || len - 8 > u64::from(u32::MAX)
+    {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(Some((len - 44) as u32))
+}
+
+fn finish(folder: &MeetingFolder, mut m: MeetingManifest, factory: Factory) -> io::Result<()> {
+    let dir = folder.path();
+    let attempts = m
+        .extra
+        .get(ATTEMPTS)
+        .and_then(|v| v.as_u64())
+        .unwrap_or_default();
+    m.extra.insert(ATTEMPTS.into(), (attempts + 1).into());
+    folder.write_manifest(&m)?;
+    let mut samples = 0;
+    for track in [&mut m.system, &mut m.microphone] {
+        let path = dir.join(&track.file);
+        let Some(bytes) = inspect(&path)? else {
+            continue;
+        };
+        let mut file = File::options().write(true).open(path)?;
+        file.seek(SeekFrom::Start(4))?;
+        file.write_all(&(bytes + 36).to_le_bytes())?;
+        file.seek(SeekFrom::Start(40))?;
+        file.write_all(&bytes.to_le_bytes())?;
+        file.sync_all()?;
+        track.samples = u64::from(bytes / 2);
+        track.sample_rate = Some(ASR_SAMPLE_RATE);
+        samples = samples.max(track.samples);
+    }
+    let duration = samples * 1000 / u64::from(ASR_SAMPLE_RATE);
+    m.duration_ms = Some(duration);
+    m.ended_at_ms = Some(m.created_at_ms.saturating_add(duration));
+    m.status = MeetingStatus::Transcribing;
+    folder.write_manifest(&m)?;
+    let scratch = dir.join(format!(".sidenote-recovery-{attempts}"));
+    fs::create_dir(&scratch)?;
+    let result = retranscribe::retranscribe(
+        dir,
+        &scratch,
+        LanguageHint::default(),
+        Box::new(factory),
+        &Arc::default(),
+        |_, _| {},
+    );
+    let _ = fs::remove_dir_all(scratch);
+    let pass = result.map_err(|error| {
+        if attempts == 1 {
+            m.status = MeetingStatus::Interrupted;
+            m.error = Some("Automatic transcription failed. Try transcribing again.".into());
+            let _ = folder.write_manifest(&m);
+        }
+        io::Error::other(error)
+    })?;
+    folder.finalize_transcript(&pass.entries)?;
+    if !pass.warnings.is_empty() {
+        m.extra.insert(
+            "transcription_warnings".into(),
+            serde_json::json!(pass.warnings),
+        );
+    }
+    m.status = MeetingStatus::Complete;
+    m.error = None;
+    folder.write_manifest(&m)
+}

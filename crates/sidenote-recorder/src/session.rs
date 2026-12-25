@@ -40,6 +40,7 @@ use crate::transcriber::{Chunk, LanguageHint, TranscribeError, Transcriber};
 mod backlog;
 mod progress;
 mod recorder;
+pub mod recovery;
 pub mod retranscribe;
 mod sources;
 mod speakers;
@@ -2807,6 +2808,92 @@ mod tests {
                 })
             }),
         )
+    }
+
+    fn abandoned(root: &Path) -> Arc<MeetingFolder> {
+        let folder = backlog_folder(root);
+        let mut m = read_manifest(folder.path());
+        m.microphone.file = "microphone.wav".into();
+        m.system.file = "system.wav".into();
+        folder.write_manifest(&m).unwrap();
+        let path = root.join("open.wav");
+        let mut writer = TrackWriter::create(&path, ASR_SAMPLE_RATE).unwrap();
+        let SourceEvent::Packet(packet) = scripted_packet(0, 32000) else {
+            unreachable!()
+        };
+        writer.push(&packet).unwrap();
+        fs::copy(path, folder.path().join("microphone.wav")).unwrap();
+        folder
+    }
+
+    fn recover_fixture(root: &Path) {
+        recovery::recover(root, || Ok(Box::new(FakeTranscriber)), |_| {});
+    }
+
+    #[test]
+    fn abandoned_writer_recovers_only_saved_samples_after_unlock() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = abandoned(root.path());
+        let dir = folder.path();
+        let wav = dir.join("microphone.wav");
+        let before = fs::read(&wav).unwrap();
+        let samples = (before.len() as u64 - 44) / 2;
+        assert!(samples > 0 && wav_samples(&wav) < samples);
+        let held = MeetingFolder::claim(dir.to_owned()).unwrap();
+        recover_fixture(root.path());
+        assert_eq!(fs::read(&wav).unwrap(), before);
+        assert_eq!(read_manifest(dir).status, MeetingStatus::Recording);
+        drop(held);
+        recover_fixture(root.path());
+        let m = read_manifest(dir);
+        assert_eq!(m.status, MeetingStatus::Complete);
+        assert_eq!(m.duration_ms, Some(samples / 16));
+        assert_eq!(wav_samples(&wav), samples);
+        assert_eq!(&fs::read(wav).unwrap()[44..], &before[44..]);
+        assert!(dir.join("transcript.ndjson").exists());
+    }
+
+    #[test]
+    fn recovery_skips_terminal_and_float_and_bounds_failed_attempts() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = abandoned(root.path());
+        let dir = folder.path();
+        let mut m = read_manifest(dir);
+        for status in [MeetingStatus::Complete, MeetingStatus::Interrupted] {
+            m.status = status;
+            folder.write_manifest(&m).unwrap();
+            recover_fixture(root.path());
+            assert_eq!(read_manifest(dir).status, status);
+            assert!(!dir.join("active.lock").exists());
+        }
+        m.status = MeetingStatus::Recording;
+        folder.write_manifest(&m).unwrap();
+        let path = dir.join("system.wav");
+        hound::WavWriter::create(
+            &path,
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: 16000,
+                bits_per_sample: 32,
+                sample_format: hound::SampleFormat::Float,
+            },
+        )
+        .unwrap()
+        .finalize()
+        .unwrap();
+        recover_fixture(root.path());
+        assert!(!dir.join("active.lock").exists());
+        fs::remove_file(path).unwrap();
+        for _ in 0..3 {
+            recovery::recover(
+                root.path(),
+                || Err(RecorderError::Other("unavailable".into())),
+                |_| {},
+            );
+        }
+        assert_eq!(read_manifest(dir).extra["sidenote_recovery_attempts"], 2);
+        recover_fixture(root.path());
+        assert_eq!(read_manifest(dir).status, MeetingStatus::Interrupted);
     }
 
     fn read_manifest(folder: &Path) -> MeetingManifest {
