@@ -10,6 +10,7 @@ use super::{
     theme::Palette,
     widgets::{ButtonDisabled, hairline, pressable},
 };
+use crate::ui::kit::line_input::LineInput;
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row};
 use rune_kit::{Kit, TextInput};
 use sidenote::core;
@@ -260,7 +261,7 @@ pub(super) fn editor(s: &State, k: &Kit, p: Palette) -> El {
                     TextInput::new(&s.tasks.team_name)
                         .plain()
                         .placeholder("Example: Design")
-                        .on_edit(|s: &mut State| &mut s.tasks.team_name)
+                        .on_line_edit(|s: &mut State| &mut s.tasks.team_name)
                         .on_key(form_key)
                         .on_submit(|s: &mut State, _| save(s))
                         .disabled(s.edit_busy)
@@ -293,7 +294,7 @@ pub(super) fn editor(s: &State, k: &Kit, p: Palette) -> El {
             .placeholder("Find a member")
             .leading_icon(&icons::SEARCH)
             .leading_icon_size(icons::INLINE)
-            .on_edit(|s: &mut State| &mut s.people.team_editor.as_mut().unwrap().member_search)
+            .on_line_edit(|s: &mut State| &mut s.people.team_editor.as_mut().unwrap().member_search)
             .on_key(form_key)
             .height(Size::CONTROL)
             .build(k)
@@ -400,7 +401,7 @@ pub(super) fn editor(s: &State, k: &Kit, p: Palette) -> El {
                 TextInput::new(&s.tasks.team_aliases)
                     .plain()
                     .placeholder("Alex C = Alex Chen")
-                    .on_edit(|s: &mut State| &mut s.tasks.team_aliases)
+                    .on_line_edit(|s: &mut State| &mut s.tasks.team_aliases)
                     .on_key(form_key)
                     .on_submit(|s: &mut State, _| save(s))
                     .disabled(s.edit_busy)

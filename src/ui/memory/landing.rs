@@ -1,5 +1,6 @@
 //! Memory search, filters, and the actions that accompany the list.
 use super::*;
+use crate::ui::kit::line_input::LineInput;
 use crate::ui::kit::tokens::{Elevation, Radius, Size, Space, corner};
 use crate::ui::widgets::ButtonDisabled;
 use crate::ui::{cards, icons};
@@ -38,7 +39,7 @@ pub(super) fn search(s: &State, k: &Kit, p: Palette) -> El {
         .leading_icon(&icons::SEARCH)
         .leading_icon_size(icons::INLINE)
         .placeholder("Search memory")
-        .on_edit(|s: &mut State| &mut s.memory.search)
+        .on_line_edit(|s: &mut State| &mut s.memory.search)
         .on_change(|s: &mut State, _| s.clear_diary_claim_scope())
         .on_key(search_key)
         .on_submit(|s: &mut State, _| {
@@ -388,7 +389,7 @@ pub(super) fn comment_editor(
                     } else {
                         "Add a note to this decision"
                     })
-                    .on_edit(|s: &mut State| &mut s.memory.comment)
+                    .on_line_edit(|s: &mut State| &mut s.memory.comment)
                     .on_change(|_: &mut State, tx| {
                         tx.focus_when_shown("memory-comment-input", tx.focus_visible())
                     })
