@@ -696,17 +696,27 @@ jobs:
             core::agent_tools:: core::ask_options:: listener::pipeline_tests:: \
             ui::ask_switch_tests::a_fallback_answer_through_the_real_ask_names_the_helper_that_answered_and_survives_reload
       - name: Check paused pill pixels on the Windows desktop
+        id: pill-desktop
         if: "!cancelled() && steps.cargo-cache.outcome == 'success' && contains(matrix.entry.parts, 'baseline-pipeline')"
         shell: bash
         timeout-minutes: 15
         run: |
           export SIDENOTE_DATA_DIR=$(cygpath -w "$RUNNER_TEMP/pill-desktop")
           failed=0
-          for mode in baseline retain fixed redraw; do
+          export SIDENOTE_PILL_IMAGES=$(cygpath -w "$RUNNER_TEMP/pill-images")
+          for mode in baseline retain fixed redraw window; do
             echo "Desktop pill $mode"
             SIDENOTE_PILL_CASE=$mode cargo test --locked -p sidenote --bin sidenote desktop_pixels::paused_pill -- --ignored --nocapture || failed=1
           done
           exit "$failed"
+      - name: Upload paused pill pictures
+        if: always() && (steps.pill-desktop.outcome == 'success' || steps.pill-desktop.outcome == 'failure' || steps.pill-desktop.outcome == 'cancelled')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: paused-pill-pixels
+          path: ${{ runner.temp }}/pill-images/*.png
+          if-no-files-found: error
+          retention-days: 3
       - name: Compile Dev test targets without ASR
         if: "!cancelled() && steps.cargo-cache.outcome == 'success' && contains(matrix.entry.parts, 'checks')"
         run: cargo check --workspace --locked --tests --features dev

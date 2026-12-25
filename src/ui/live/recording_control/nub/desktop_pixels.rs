@@ -43,21 +43,50 @@ unsafe extern "system" fn find(hwnd: HWND, data: LPARAM) -> i32 {
             && rect.right > rect.left
             && rect.bottom > rect.top
         {
-            *(data as *mut HWND) = hwnd;
-            return 0;
+            (*(data as *mut Vec<HWND>)).push(hwnd);
         }
     }
     1
 }
 
+fn visible_window(tool: bool) -> Option<HWND> {
+    let mut windows = Vec::<HWND>::new();
+    assert_ne!(
+        unsafe { EnumWindows(Some(find), std::ptr::addr_of_mut!(windows) as LPARAM) },
+        0,
+        "window enumeration failed"
+    );
+    let mut matches = windows.into_iter().filter(|&hwnd| {
+        let style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+        (style & WS_EX_TOOLWINDOW != 0) == tool
+    });
+    let first = matches.next();
+    assert!(
+        matches.next().is_none(),
+        "ambiguous visible windows (tool={tool})"
+    );
+    first
+}
+
+fn cycle_main_window() {
+    let main = visible_window(false).expect("missing visible main window");
+    let flags = SWP_NOMOVE | SWP_NOSIZE;
+    assert_ne!(
+        unsafe { SetWindowPos(main, HWND_BOTTOM, 0, 0, 0, 0, flags | SWP_NOACTIVATE) },
+        0
+    );
+    wait(80);
+    assert_ne!(
+        unsafe { SetWindowPos(main, HWND_TOP, 0, 0, 0, 0, flags) },
+        0
+    );
+}
+
 fn window_rect() -> Option<(RECT, u32)> {
-    let mut hwnd: HWND = std::ptr::null_mut();
+    let hwnd = visible_window(true)?;
     let mut r = unsafe { std::mem::zeroed::<RECT>() };
     unsafe {
-        EnumWindows(Some(find), std::ptr::addr_of_mut!(hwnd) as LPARAM);
-        if hwnd.is_null() || GetWindowRect(hwnd, &mut r) == 0 {
-            return None;
-        }
+        assert_ne!(GetWindowRect(hwnd, &mut r), 0, "cannot read overlay bounds");
         Some((r, GetDpiForWindow(hwnd)))
     }
 }
@@ -80,17 +109,14 @@ fn check(stage: &str, hover: bool) -> bool {
     let (w, h) = (r.right - r.left, r.bottom - r.top);
     println!("{stage}: {w}x{h} dpi={dpi} scale={}%", dpi * 100 / 96);
     let px = |v: i32| (v * dpi as i32 + 48) / 96;
-    if dpi == 0
+    let invalid_size = dpi == 0
         || (h - px(38)).abs() > 1
         || !(if hover {
             px(215)..=px(265)
         } else {
             px(68)..=px(110)
         })
-        .contains(&w)
-    {
-        return false;
-    }
+        .contains(&w);
     let mut pixels = Vec::new();
     unsafe {
         let screen = GetDC(std::ptr::null_mut());
@@ -120,7 +146,28 @@ fn check(stage: &str, hover: bool) -> bool {
         DeleteDC(memory);
         ReleaseDC(std::ptr::null_mut(), screen);
     }
-    if pixels.is_empty() || pixels.contains(&u32::MAX) {
+    if !pixels.is_empty() {
+        let dir = std::path::PathBuf::from(
+            std::env::var_os("SIDENOTE_PILL_IMAGES").expect("capture directory"),
+        );
+        std::fs::create_dir_all(&dir).unwrap();
+        let rgb: Vec<u8> = pixels
+            .iter()
+            .flat_map(|c| {
+                let [r, g, b, _] = c.to_le_bytes();
+                [r, g, b]
+            })
+            .collect();
+        image::save_buffer(
+            dir.join(format!("{stage}.png")),
+            &rgb,
+            w as u32,
+            h as u32,
+            image::ColorType::Rgb8,
+        )
+        .unwrap();
+    }
+    if invalid_size || pixels.is_empty() || pixels.contains(&u32::MAX) {
         return false;
     }
     let pixel = |x: i32, y: i32| pixels[(y * w + x) as usize];
@@ -176,7 +223,11 @@ fn exercise(nub: OverlayHandle<Nub>, mode: &str) -> bool {
             });
             rx.recv_timeout(Duration::from_secs(5))
                 .expect("hide completed");
-            wait(80);
+            if mode == "window" {
+                cycle_main_window();
+            } else {
+                wait(80);
+            }
             assert!(window_rect().is_none(), "round {round} did not hide");
         }
         nub.set_exclude_from_capture(false);
@@ -199,12 +250,12 @@ fn exercise(nub: OverlayHandle<Nub>, mode: &str) -> bool {
             if mode == "fixed" {
                 nub.resize((233.0, BAR));
             }
-            ok &= check("hover", true);
+            ok &= check(&format!("{mode} hover {round}"), true);
             pointer(false);
             if mode == "fixed" {
                 nub.resize((83.0, BAR));
             }
-            ok &= check("closed", false);
+            ok &= check(&format!("{mode} closed {round}"), false);
         } else {
             wait(300);
             assert!(window_rect().is_some(), "round {round} did not show");
@@ -220,12 +271,20 @@ fn paused_pill() {
     let dir = tempfile::tempdir().unwrap();
     let app = rune::App::new(rune::AppSpec::new(
         "pill pixels",
-        (100.0, 100.0),
+        if mode == "window" {
+            (640.0, 480.0)
+        } else {
+            (100.0, 100.0)
+        },
         || (),
         |_, _| rune::el(),
     ))
-    .args(Vec::new())
-    .windowless();
+    .args(Vec::new());
+    let app = if mode == "window" {
+        app
+    } else {
+        app.windowless()
+    };
     let handle = app.handle();
     let probe = handle.clone();
     let worker = thread::spawn(move || {
@@ -243,7 +302,7 @@ fn paused_pill() {
                 let options = match case.as_str() {
                     "retain" => configured(&n, BAR, ContentSizing::Fit),
                     "fixed" => configured(&n, 83.0, ContentSizing::Fixed).release_gpu_when_hidden(),
-                    "baseline" | "redraw" => spec(&n),
+                    "baseline" | "redraw" | "window" => spec(&n),
                     _ => panic!("unknown case"),
                 };
                 (options, n)
