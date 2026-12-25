@@ -150,14 +150,30 @@ fn move_to(rt: &mut Runtime<State>, name: &str) {
 }
 
 #[test]
-fn keyboard_chooses_and_returns_to_new_note() {
+fn keyboard_chooses_and_returns_to_more_actions() {
+    for with_note in [false, true] {
+        choose_and_cancel(with_note);
+    }
+}
+
+fn choose_and_cancel(with_note: bool) {
     let _scoped = crate::test_paths::scoped();
     let mut rt = frame(Some(0));
     rt.update(|s, tx| {
+        s.meetings.clear();
+        s.note_catalog.rows.clear();
+        if with_note {
+            let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tools/ui-fixtures/screens/meetings/1793955600000-1");
+            s.meetings
+                .push(sidenote::core::Meeting::load(&folder).unwrap());
+        }
+        s.refresh_list();
         s.screen_recording.install(Fake::cancelled());
-        tx.focus("notes-new", true);
+        tx.focus("meetings-title-more", true);
     });
     rt.frame(0.0);
+    assert_eq!(rt.find("meetings-empty-state").is_none(), with_note);
     key(&mut rt, Key::Enter);
     move_to(&mut rt, "screen-choose");
     key(&mut rt, Key::Text(" ".into()));
@@ -175,7 +191,8 @@ fn keyboard_chooses_and_returns_to_new_note() {
     assert!(
         rt.elements()
             .iter()
-            .any(|e| e.key.as_deref() == Some("notes-new") && e.focused)
+            .any(|e| e.key.as_deref() == Some("meetings-title-more") && e.focused),
+        "Cancel returns to the button that opened the menu"
     );
 }
 
