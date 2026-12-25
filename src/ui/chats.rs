@@ -760,7 +760,7 @@ impl State {
                     messages: Vec::new(),
                 },
                 Err(error) => {
-                    self.ask_errors.insert(key, error.to_string());
+                    self.ask_errors.insert(key, chat_error(&error, SEND_FAILED));
                     return;
                 }
             },
@@ -781,7 +781,7 @@ impl State {
                     && !thread.meta.local_locked
                     && let Err(error) = store.lock_local(&thread.meta.id)
                 {
-                    self.ask_errors.insert(key, error.to_string());
+                    self.ask_errors.insert(key, chat_error(&error, SEND_FAILED));
                     return;
                 }
                 record
@@ -801,7 +801,7 @@ impl State {
             ) {
                 Ok(record) => record,
                 Err(error) => {
-                    self.ask_errors.insert(key, error.to_string());
+                    self.ask_errors.insert(key, chat_error(&error, SEND_FAILED));
                     return;
                 }
             },
@@ -1321,7 +1321,8 @@ impl State {
                                 legacy_order: None,
                             });
                             err_msg = Some(format!(
-                                "Reply generated but could not be saved: {save_err}"
+                                "Reply generated but could not be saved. {}",
+                                chat_error(&save_err, "Try again.")
                             ));
                         }
                     }
@@ -1418,7 +1419,10 @@ impl State {
             Err(error) => {
                 self.chats.thread_errors.insert(
                     record.thread_id,
-                    format!("Still could not save reply: {error}"),
+                    format!(
+                        "Still could not save the reply. {}",
+                        chat_error(&error, "Try again.")
+                    ),
                 );
             }
         }
@@ -4139,6 +4143,25 @@ mod tests {
             std::io::Error::from_raw_os_error(32),
         );
         assert_eq!(chat_error(&busy, SEND_FAILED), SEND_FAILED);
+
+        state.chats.unsaved_replies.push(ChatMessageRecord {
+            thread_id: id.clone(),
+            msg_id: "reply-1".into(),
+            role: ChatRole::Assistant,
+            text: "Harbor chose Tuesday".into(),
+            status: MessageStatus::Complete,
+            provenance: MessageProvenance::default(),
+            citations: Vec::new(),
+            created_at: chrono::Utc::now().to_rfc3339(),
+            device_id: String::new(),
+            legacy_order: None,
+        });
+        state.retry_save_unsaved_reply("reply-1");
+        assert_eq!(
+            state.chats.thread_errors.get(&id).map(String::as_str),
+            Some("Still could not save the reply. Try again.")
+        );
+        state.chats.unsaved_replies.clear();
         crate::ui::project::tests::assert_logged("chats io_error kind=", &["Harbor"]);
 
         std::fs::remove_dir(&lock).unwrap();
