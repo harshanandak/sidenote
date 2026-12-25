@@ -260,6 +260,13 @@ impl Projects {
             return true;
         }
         let key = super::project_merge::normalized_name(trimmed);
+        if self
+            .merges
+            .iter()
+            .any(|(from, m)| m.active && super::project_merge::normalized_name(from) == key)
+        {
+            return true;
+        }
         self.other.iter().any(|(other_key, value)| {
             Self::other_project_name(other_key, value).is_some_and(|name| {
                 let resolved = self.resolve_exact(name);
@@ -273,7 +280,6 @@ impl Projects {
         direct
             .iter()
             .chain(indirect.iter())
-            .filter(|old| !self.merges.get(old.as_str()).is_some_and(|m| m.active))
             .map(|s| s.trim().to_string())
             .chain(std::iter::once(REPAIRED_UNSORTED_PROJECT.to_string()))
             .chain((2usize..).map(|n| format!("Unsorted (project {n})")))
@@ -2390,21 +2396,28 @@ mod catalog_tests {
         assert_eq!(first_device.resolve("Apollo"), "Apollo");
         assert!(first_device.area_catalog().unwrap().problems.is_empty());
 
-        for (aliases, expected) in [
+        for (from, aliases, expected) in [
             (
+                "Apollo",
                 serde_json::json!({ "Apollo": "Unsorted", "Boreal": "Unsorted" }),
                 "Boreal",
             ),
             (
+                "Apollo",
                 serde_json::json!({ "Apollo": "Unsorted" }),
                 REPAIRED_UNSORTED_PROJECT,
             ),
+            (
+                REPAIRED_UNSORTED_PROJECT,
+                serde_json::json!({ "Unsorted (project)": "Unsorted" }),
+                "Unsorted (project 2)",
+            ),
         ] {
             let mut merged: Projects = serde_json::from_value(serde_json::json!({
-                "projects": ["Apollo", "Unsorted"],
+                "projects": [from, "Unsorted"],
                 "aliases": aliases,
                 "merges": {
-                    "Apollo": {
+                    from: {
                         "id": "m-2",
                         "into": "Unsorted",
                         "active": true,
@@ -2416,12 +2429,9 @@ mod catalog_tests {
             }))
             .unwrap();
             merged.repair_unsorted_project();
-            assert_eq!(merged.merges["Apollo"].into, expected);
-            assert_eq!(
-                merged.aliases.get("Apollo").map(String::as_str),
-                Some(expected)
-            );
-            assert_eq!(merged.resolve("Apollo"), expected);
+            assert_eq!(merged.merges[from].into, expected);
+            assert_eq!(merged.aliases.get(from).map(String::as_str), Some(expected));
+            assert_eq!(merged.resolve(from), expected);
             assert_eq!(merged.resolve(expected), expected);
         }
 
