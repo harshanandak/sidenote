@@ -569,11 +569,14 @@ fn decode_suppression(bytes: io::Result<Vec<u8>>) -> io::Result<Suppression> {
     }
 }
 
-pub fn suppressed_ids(state: &Path) -> io::Result<BTreeSet<String>> {
-    let ids = read_suppression(state).inspect_err(|error| {
+pub(crate) fn suppressed_transactions(state: &Path) -> io::Result<BTreeMap<String, String>> {
+    read_suppression(state).inspect_err(|error| {
         file_reads::error(&suppression_path(state), error);
-    })?;
-    Ok(ids.into_keys().collect())
+    })
+}
+
+pub fn suppressed_ids(state: &Path) -> io::Result<BTreeSet<String>> {
+    Ok(suppressed_transactions(state)?.into_keys().collect())
 }
 
 pub struct MeetingClaim {

@@ -76,7 +76,7 @@ pub mod speech_sessions;
 #[cfg(windows)]
 pub(crate) mod tls12;
 pub use paths::{
-    TestScopedPaths, configure_paths, is_proof_path, restore_test_scoped_paths,
+    TestScopedPaths, configure_paths, is_proof_path, restore_test_scoped_paths, scene_isolated,
     set_test_scoped_paths,
 };
 pub mod agent_tools;

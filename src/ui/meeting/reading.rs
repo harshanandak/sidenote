@@ -1567,7 +1567,7 @@ fn transcript_min_height() -> f32 {
 
 fn pane_room(s: &State) -> f32 {
     rune::memo::layout_with("meeting-pane", |rect| rect[3]).unwrap_or(s.pane_h.get())
-        - measured_height("meeting-reading-notice")
+        - measured_height(widgets::PAGE_NOTICES)
 }
 
 fn transcript_yields_thread(s: &State, room: f32, minimum: f32) -> bool {
@@ -1809,9 +1809,11 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         .min_w(0.0)
         .min_h(0.0)
         .fill(p.bg);
-    if let Some(note) = &s.notice {
-        pane = pane.child(notice_bar(note, p).key("meeting-reading-notice"));
-    }
+    pane = pane.children(page_notices(
+        s.notice
+            .as_ref()
+            .map(|note| notice_bar(note, p).key("meeting-reading-notice")),
+    ));
     pane.child(columns)
 }
 
@@ -1884,6 +1886,26 @@ mod tests {
             (header, (notes[0], notes[2])),
             (Some((16.0, 608.0)), (16.0, 608.0))
         );
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn a_page_strip_leaves_a_gap_above_the_meeting() {
+        if reading_test_in_parent("a_page_strip_leaves_a_gap_above_the_meeting") {
+            return;
+        }
+        let id = header_fixture(8950, false, true, Some("routed"));
+        let mut rt = reading_page(&id, 1320.0, None);
+        assert_isolated_catalog(&rt, &[&id]);
+        let top = element(&rt, "meeting-pane").rect[1];
+        let before = element(&rt, "meeting-grid").rect[1];
+        assert_eq!(before, top);
+        rt.update(|s, _| s.notice = Some("The example was not saved.".into()));
+        settle_reading(&mut rt);
+        let [_, strip, _, height] = element(&rt, "meeting-reading-notice").rect;
+        assert_eq!(strip, top);
+        let page = element(&rt, "meeting-grid").rect[1];
+        assert!((page - strip - height - 12.0).abs() < 0.1);
         isolated_process::acknowledge_pass();
     }
 
@@ -2867,6 +2889,11 @@ mod tests {
             ),
         ] {
             std::fs::write(jobs.join(format!("{id}.json")), record).unwrap();
+            let _claim = (expected == "Writing notes").then(|| {
+                let claim = std::fs::File::create(jobs.join(format!("{id}.lock"))).unwrap();
+                claim.lock().unwrap();
+                claim
+            });
             refresh(&mut rt);
             if facts_chip {
                 shown(&rt, "meeting-notes-state-text", expected);

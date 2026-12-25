@@ -4,14 +4,17 @@ use super::kit::tokens::{Size, corner, row_height};
 use super::{
     PendingScroll, State, cards,
     edit_worker::{Job, SaveError},
-    icons, roles,
+    icons,
+    list::flat,
+    roles,
     theme::{PAGE_TITLE, Palette, display},
     widgets::{
-        SIDE_GUTTER, hairline, label, menu_row, menu_surface, page_shell, pane_edge, pane_layout,
-        pane_open, panel_frame, panel_top, pressable, quiet_button, spaced_caps,
+        SIDE_GUTTER, hairline, label, menu_row, menu_surface, page_notices, page_shell, pane_edge,
+        pane_layout, pane_open, panel_frame, panel_top, pressable, quiet_button, spaced_caps,
         state::empty_state,
     },
 };
+use crate::ui::kit::line_input::LineInput;
 use chrono::{Duration, Local, NaiveDate};
 use rune::{Align, El, Key, KeyEvent, Side, TextEdit, TextStyle, Tx, col, el, row, text};
 use rune_kit::{Kit, Menu, MenuItem, Placement, TextInput};
@@ -1958,15 +1961,16 @@ pub(super) fn cap(k: &str, p: Palette) -> El {
         .fill(p.card)
 }
 
+/// `bind` ties the field to its text: `on_line_edit` for a name or title, else `on_edit`.
 fn input(
     k: &Kit,
     edit: &TextEdit,
     key: &str,
     placeholder: &str,
-    reach: fn(&mut State) -> &mut TextEdit,
+    bind: fn(TextInput) -> TextInput,
     p: Palette,
 ) -> El {
-    input_h(k, edit, key, placeholder, reach, 34.0, p)
+    input_h(k, edit, key, placeholder, bind, 34.0, p)
 }
 
 fn input_h(
@@ -1974,14 +1978,13 @@ fn input_h(
     edit: &TextEdit,
     key: &str,
     placeholder: &str,
-    reach: fn(&mut State) -> &mut TextEdit,
+    bind: fn(TextInput) -> TextInput,
     height: f32,
     p: Palette,
 ) -> El {
-    TextInput::new(edit)
+    bind(TextInput::new(edit))
         .plain()
         .placeholder(placeholder)
-        .on_edit(reach)
         .on_submit(|s: &mut State, _| {
             s.panel_enter();
         })
@@ -2149,7 +2152,7 @@ fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         .leading_icon_size(icons::INLINE)
         .plain()
         .placeholder("Search tasks")
-        .on_edit(|s: &mut State| &mut s.tasks.search)
+        .on_line_edit(|s: &mut State| &mut s.tasks.search)
         .on_key(search_key)
         .height(28.0)
         .width(Some(180.0))
@@ -2464,19 +2467,22 @@ fn compact_meta(t: &TaskItem, today: NaiveDate, p: Palette) -> El {
 
 /// What tells visible rows with the same title apart, for screen readers. Unique titles are absent.
 fn duplicate_title_details(s: &State, view: &TaskView) -> HashMap<RowId, String> {
-    let rows: Vec<(&str, &TaskItem)> = view
+    let rows: Vec<(String, &TaskItem)> = view
         .rows(false, &s.tasks.collapsed)
         .into_iter()
-        .map(|row| (shown_title(s, &s.tasks.items[row]), &s.tasks.items[row]))
+        .map(|row| {
+            let task = &s.tasks.items[row];
+            (flat(shown_title(s, task)), task)
+        })
         .collect();
     let mut titles: HashMap<&str, usize> = HashMap::new();
     for (title, _) in &rows {
-        *titles.entry(*title).or_default() += 1;
+        *titles.entry(title.as_str()).or_default() += 1;
     }
     let mut same: HashMap<(&str, &str), Vec<&TaskItem>> = HashMap::new();
-    for (title, task) in rows {
-        if titles[title] > 1 {
-            same.entry((title, task.meeting_title.as_str()))
+    for (title, task) in &rows {
+        if titles[title.as_str()] > 1 {
+            same.entry((title.as_str(), task.meeting_title.as_str()))
                 .or_default()
                 .push(task);
         }
@@ -2566,7 +2572,8 @@ fn task_row(s: &State, t: &TaskItem, lay: RowLayout<'_>, p: Palette) -> El {
     let id = t.meeting_id.clone();
     let index = t.index;
     let row_id = (id.clone(), index);
-    let name = shown_title(s, t);
+    let flat_name = flat(shown_title(s, t));
+    let name = flat_name.as_str();
     let spoken = match lay.duplicates.get(&row_id) {
         Some(details) => format!("{name} ({details})"),
         None => name.to_owned(),
@@ -2810,7 +2817,7 @@ fn rename_form(k: &Kit, s: &State, p: Palette) -> El {
     let input = TextInput::new(&s.tasks.rename_input)
         .plain()
         .placeholder("Project name")
-        .on_edit(|s: &mut State| &mut s.tasks.rename_input)
+        .on_line_edit(|s: &mut State| &mut s.tasks.rename_input)
         .on_submit(|s: &mut State, _| s.commit_rename())
         .on_key(form_key)
         .height(34.0)
@@ -3189,7 +3196,7 @@ fn due_control(s: &State, k: &Kit, task: Option<&TaskItem>, p: Palette) -> El {
                     &t.inputs.due,
                     input_key,
                     "Or type: friday, 12 Nov",
-                    |s| &mut s.tasks.inputs.due,
+                    |i: TextInput| i.on_edit(|s: &mut State| &mut s.tasks.inputs.due),
                     p,
                 )
                 .grow(1.0),
@@ -3276,7 +3283,7 @@ fn owner_control(
                     &t.inputs.owner,
                     input_key,
                     "Who owns this?",
-                    |s| &mut s.tasks.inputs.owner,
+                    |i: TextInput| i.on_line_edit(|s: &mut State| &mut s.tasks.inputs.owner),
                     p,
                 )
                 .w_full(),
@@ -3441,7 +3448,7 @@ fn project_control(
                     &t.inputs.project,
                     input_key,
                     "New project name",
-                    |s| &mut s.tasks.inputs.project,
+                    |i: TextInput| i.on_line_edit(|s: &mut State| &mut s.tasks.inputs.project),
                     p,
                 )
                 .w_full(),
@@ -4084,7 +4091,7 @@ fn add_panel(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> (El, El) {
         &t.inputs.title,
         "add-title",
         "What needs doing?",
-        |s| &mut s.tasks.inputs.title,
+        |i: TextInput| i.on_line_edit(|s: &mut State| &mut s.tasks.inputs.title),
         40.0,
         p,
     )
@@ -4195,21 +4202,19 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .min_w(0.0)
         .min_h(0.0)
         .fill(p.bg);
-    if let Some(note) = &t.notice {
-        pane = pane.child(
-            row()
-                .px(24.0)
-                .py(8.0)
-                .gap(12.0)
-                .items_center()
-                .fill(p.warnbg)
-                .child(roles::SMALL.medium().wrap(note, p.warn).grow(1.0))
-                .child(
-                    button("Dismiss", "tasks-notice-dismiss", false, p)
-                        .on_press(|s: &mut State| s.tasks.notice = None),
-                ),
-        );
-    }
+    pane = pane.children(page_notices(t.notice.as_ref().map(|note| {
+        row()
+            .px(24.0)
+            .py(8.0)
+            .gap(12.0)
+            .items_center()
+            .fill(p.warnbg)
+            .child(roles::SMALL.medium().wrap(note, p.warn).grow(1.0))
+            .child(
+                button("Dismiss", "tasks-notice-dismiss", false, p)
+                    .on_press(|s: &mut State| s.tasks.notice = None),
+            )
+    })));
     pane = pane.child(super::diary::return_link(s, p));
     let (detail, list_w, covering) = match (panel(s, k, p, split.is_none(), layer), split) {
         (Some(panel), None) => {
@@ -4426,7 +4431,7 @@ fn v2_controls(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>
                     .child(
                         TextInput::new(&s.tasks.waiting_input)
                             .placeholder("Person or event")
-                            .on_edit(|s: &mut State| &mut s.tasks.waiting_input)
+                            .on_line_edit(|s: &mut State| &mut s.tasks.waiting_input)
                             .on_key(panel_key)
                             .on_submit(move |s: &mut State, _| s.save_waiting())
                             .height(34.0)
@@ -4585,7 +4590,7 @@ fn v2_controls(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>
                 .child(
                     TextInput::new(&s.tasks.subtask_input)
                         .placeholder("Add a subtask")
-                        .on_edit(|s: &mut State| &mut s.tasks.subtask_input)
+                        .on_line_edit(|s: &mut State| &mut s.tasks.subtask_input)
                         .on_key(panel_key)
                         .on_submit(move |s: &mut State, _| s.add_panel_subtask())
                         .height(34.0)
@@ -5007,6 +5012,59 @@ mod tests {
             );
             assert!(ask[0] + ask[2] <= column[0] + column[2], "{width}px");
         }
+    }
+
+    #[test]
+    fn pasted_lines_keep_their_words_apart_in_the_task_title() {
+        let _scoped = crate::test_paths::scoped();
+        for newline in ["\n", "\r\n"] {
+            let root = tempfile::tempdir().unwrap();
+            let mut state = super::super::project::tests::state_with_store(root.path());
+            state.hex_open = false;
+            state.config.features.tasks = true;
+            state.set_view(View::Tasks);
+            state.open_add();
+            let mut rt = rune::Runtime::new(
+                state,
+                super::super::view,
+                (1334.0, 900.0),
+                rune::Env::default(),
+            );
+            rt.frame(0.0);
+            rt.paste(["Call", "the", "supplier"].join(newline));
+            rt.frame(0.0);
+            rt.update(|s, _| s.commit_add());
+
+            let saved = &rt.state.tasks.overrides.manual;
+            assert_eq!(saved.len(), 1, "{:?}", rt.state.tasks.ui.error);
+            assert_eq!(saved[0].task, "Call the supplier");
+        }
+    }
+
+    #[test]
+    fn a_tasks_strip_leaves_a_gap_and_no_strip_leaves_the_page_in_place() {
+        let mut rt = tasks_page();
+        let settle = |rt: &mut rune::Runtime<State>| {
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+        settle(&mut rt);
+        let top = task_element(&rt, "tasks-pane").rect[1];
+        assert_eq!(task_element(&rt, "tasks-body").rect[1], top);
+
+        rt.update(|s, _| s.tasks.notice = Some("The example was not saved.".into()));
+        settle(&mut rt);
+        let dismiss = task_element(&rt, "tasks-notice-dismiss").path;
+        let (strip, _) = dismiss.rsplit_once('/').unwrap();
+        let elements = rt.elements();
+        let [_, y, _, height] = elements.iter().find(|el| el.path == strip).unwrap().rect;
+        assert_eq!(y, top);
+        let page = task_element(&rt, "tasks-body").rect[1];
+        assert!((page - y - height - 12.0).abs() < 0.1);
+
+        rt.update(|s, _| s.tasks.notice = None);
+        settle(&mut rt);
+        assert_eq!(task_element(&rt, "tasks-body").rect[1], top);
     }
 
     #[test]
@@ -6139,6 +6197,36 @@ mod tests {
     }
 
     #[test]
+    fn names_that_differ_only_by_line_breaks_have_distinct_control_labels() {
+        let mut rt = tasks_page();
+        rt.update(|s, _| {
+            seed_manual_tasks(&mut s.tasks, &[("one", false), ("two", false)]);
+            for (item, name) in s
+                .tasks
+                .items
+                .iter_mut()
+                .zip(["Call\nthe supplier", "Call the supplier"])
+            {
+                item.task = name.into();
+                item.title = name.into();
+            }
+            s.tasks.items_changed();
+        });
+        rt.frame(0.0);
+
+        let labels = ["one", "two"].map(|id| {
+            let tick = task_element(&rt, &format!("ttick-manual/{id}-0"));
+            tick.label.unwrap()
+        });
+        assert!(
+            labels
+                .iter()
+                .all(|label| { label.starts_with("Call the supplier (") && !label.contains('\n') })
+        );
+        assert_ne!(labels[0], labels[1]);
+    }
+
+    #[test]
     fn identical_manual_tasks_have_distinct_control_labels() {
         let mut rt = tasks_page();
         rt.update(|s, _| {
@@ -7225,6 +7313,80 @@ mod tests {
         assert!(rt.scroll_offset_f64("tasks-scroll").unwrap().1 > 0.0);
         assert!(line[1] >= view[1] - 0.5 && line[1] + line[3] <= view[1] + view[3] + 0.5);
         set_shape_prefs(DEFAULT_CORNERS, RowHeight::Normal);
+    }
+
+    #[test]
+    fn task_list_row_puts_saved_line_breaks_on_one_line() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.config.features.tasks = true;
+        state.set_view(View::Tasks);
+        state.tasks.layout = core::TasksLayout::List;
+        state.tasks.done = DoneFilter::All;
+        state.tasks.who = Who::Everyone;
+        let cases = [
+            ("lf", "Call\nthe\nsupplier", false),
+            ("crlf", "Call\r\nthe\r\nsupplier", true),
+        ];
+        state.tasks.overrides.manual = cases
+            .iter()
+            .map(|&(id, task, done)| ManualTask {
+                id: id.into(),
+                task: task.into(),
+                done,
+                ..ManualTask::default()
+            })
+            .collect();
+        state.tasks.items = core::build_tasks(
+            &[],
+            &state.tasks.pipeline,
+            &state.tasks.projects,
+            &state.tasks.overrides,
+            &state.tasks.checked,
+        );
+        state.tasks.items_changed();
+        let mut rt = rune::Runtime::with_text(
+            state,
+            super::super::view,
+            (1320.0, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(
+                super::super::theme::fonts(),
+                (super::super::theme::SANS, "Inter Variable"),
+            ),
+        );
+        for width in [1320.0, 360.0] {
+            rt.set_viewport((width, 900.0), 1.0);
+            rt.frame(0.0);
+            rt.settle_all();
+            rt.frame(0.0);
+            let elements = rt.elements();
+            for (id, raw, _) in cases {
+                let row = task_element(&rt, &format!("trow-manual/{id}-0"));
+                if width == 1320.0 {
+                    assert_eq!(row.rect[3], 36.0, "{id}");
+                }
+                let shown = elements
+                    .iter()
+                    .find(|e| {
+                        e.path.starts_with(&row.path)
+                            && e.text.as_deref() == Some("Call the supplier")
+                    })
+                    .unwrap_or_else(|| panic!("{id} at {width}"));
+                assert!(
+                    shown.rect[3] <= roles::NAME.lh + 1.0,
+                    "{id} at {width}: {:?}",
+                    shown.rect
+                );
+                let saved = rt
+                    .state
+                    .tasks
+                    .item(&format!("{MANUAL}/{id}"), 0)
+                    .expect("saved task");
+                assert_eq!(saved.task, raw);
+                assert_eq!(saved.title, raw);
+            }
+        }
     }
 
     #[test]
