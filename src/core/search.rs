@@ -319,15 +319,18 @@ impl SearchText {
     }
 
     fn partial_tier(&self, query: &str) -> Option<u8> {
-        let (_, last) = forgiving::words(query).last()?;
-        if !query.ends_with(last) || self.vocabulary().any(|word| word == last) {
-            return None;
-        }
-        Some(if self.vocabulary().any(|word| word.starts_with(last)) {
-            1
-        } else {
-            2
-        })
+        let tier = forgiving::words(query)
+            .map(|(_, term)| {
+                if self.vocabulary().any(|word| word == term) {
+                    0
+                } else if self.vocabulary().any(|word| word.starts_with(term)) {
+                    1
+                } else {
+                    2
+                }
+            })
+            .max()?;
+        (tier > 0).then_some(tier)
     }
 }
 

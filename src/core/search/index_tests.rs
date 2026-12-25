@@ -737,6 +737,27 @@ fn partial_words_rank_between_whole_words_and_typos() {
 }
 
 #[test]
+fn a_phrase_starting_inside_a_word_ranks_after_whole_words() {
+    let meetings = Arc::new(vec![
+        meeting("middle", "airplan budget", "", "", "", ""),
+        meeting("prefix", "plan budgets", "", "", "", ""),
+        meeting("whole", "plan budget", "", "", "", ""),
+    ]);
+    let index = SearchIndex::from_meetings(Arc::clone(&meetings), VERSION);
+    for hits in [
+        search(&meetings, "plan budget"),
+        index.query("plan budget").collect(),
+    ] {
+        assert_eq!(
+            hits.iter()
+                .map(|h| h.meeting_id.as_str())
+                .collect::<Vec<_>>(),
+            ["whole", "prefix", "middle"]
+        );
+    }
+}
+
+#[test]
 fn exact_words_precede_prefixes_and_typos() {
     let meetings = Arc::new(vec![
         meeting("typo", "plam budget", "", "", "", ""),
