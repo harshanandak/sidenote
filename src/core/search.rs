@@ -1,3 +1,4 @@
+mod forgiving;
 use super::Meeting;
 use std::ops::Range;
 use std::sync::Arc;
@@ -112,25 +113,43 @@ impl Meeting {
 
     pub fn search_hit_filtered(&self, query: &str, include_transcript: bool) -> Option<SearchHit> {
         let q = query.trim().to_lowercase();
-        if !self.search.contains(&q) {
+        self.exact_hit(&q, include_transcript).or_else(|| {
+            Some(
+                forgiving::Matcher::new(&q)?
+                    .find(self, include_transcript)?
+                    .1,
+            )
+        })
+    }
+
+    fn exact_hit(&self, q: &str, include_transcript: bool) -> Option<SearchHit> {
+        if include_transcript && !self.search.contains(q) {
             return None;
         }
         let found = self
             .search_fields()
-            .filter(|(_, source)| include_transcript || *source != SearchSource::Transcript)
-            .find(|(text, _)| text.to_lowercase().contains(&q))?;
+            .take_while(|(_, source)| include_transcript || *source != SearchSource::Transcript)
+            .find(|(text, _)| text.to_lowercase().contains(q))?;
         Some(SearchHit {
             meeting_id: self.id.clone(),
             source: found.1,
-            snippet: make_snippet(found.0, query),
+            snippet: make_snippet(found.0, q),
         })
     }
 }
 pub fn search(meetings: &[Meeting], query: &str) -> Vec<SearchHit> {
-    meetings
-        .iter()
-        .filter_map(|m| m.search_hit(query))
-        .collect()
+    let q = query.trim().to_lowercase();
+    let mut hits = Vec::new();
+    let mut misses = Vec::new();
+    for meeting in meetings {
+        if let Some(hit) = meeting.exact_hit(&q, true) {
+            hits.push(hit);
+        } else {
+            misses.push(meeting);
+        }
+    }
+    hits.extend(forgiving::ranked(&q, misses.into_iter()));
+    hits
 }
 
 /// Identifies the catalog and mutation/visibility state captured by an index.
@@ -221,11 +240,13 @@ impl SearchIndex {
         self.version
     }
 
-    /// Matches are computed as the iterator advances, in catalog order.
+    /// Matches are computed as the iterator advances, with catalog-order exact hits first.
     pub fn query<'a>(&'a self, query: &'a str) -> SearchQuery<'a> {
         let lowercase = query.trim().to_lowercase();
         SearchQuery {
             index: self,
+            misses: Vec::new(),
+            fallback: None,
             documents: 0..self.documents.len(),
             query,
             required: required_grams(&lowercase),
@@ -236,6 +257,8 @@ impl SearchIndex {
 
 pub struct SearchQuery<'a> {
     index: &'a SearchIndex,
+    misses: Vec<usize>,
+    fallback: Option<std::vec::IntoIter<SearchHit>>,
     documents: Range<usize>,
     query: &'a str,
     lowercase: String,
@@ -243,7 +266,7 @@ pub struct SearchQuery<'a> {
 }
 
 impl SearchQuery<'_> {
-    /// Returns up to `limit` hits and leaves later documents unvisited.
+    /// Stops early when enough exact hits are available.
     pub fn first_hits(&mut self, limit: usize) -> Vec<SearchHit> {
         self.take(limit).collect()
     }
@@ -253,7 +276,11 @@ impl Iterator for SearchQuery<'_> {
     type Item = SearchHit;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.documents.find_map(|document| {
+        if let Some(hits) = &mut self.fallback {
+            return hits.next();
+        }
+        let exact = self.documents.find_map(|document| {
+            self.misses.push(document);
             let meeting = &self.index.catalog[document];
             let document = &self.index.documents[document];
             let signature: &[u64] = if self.lowercase.len() < 3 {
@@ -286,12 +313,25 @@ impl Iterator for SearchQuery<'_> {
             } else {
                 make_snippet(text, self.query)
             };
+            self.misses.pop();
             Some(SearchHit {
                 meeting_id: meeting.id.clone(),
                 source,
                 snippet,
             })
-        })
+        });
+        if exact.is_some() {
+            return exact;
+        }
+        let mut hits = forgiving::ranked(
+            &self.lowercase,
+            self.misses.drain(..).map(|i| &self.index.catalog[i]),
+        )
+        .collect::<Vec<_>>()
+        .into_iter();
+        let next = hits.next();
+        self.fallback = Some(hits);
+        next
     }
 }
 

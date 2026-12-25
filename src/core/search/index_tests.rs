@@ -437,3 +437,67 @@ fn final_sigma_preserves_original_ranges() {
         assert_eq!(ranges[0], 0..body.len());
     }
 }
+
+#[test]
+fn forgiving_order_and_index_agree_after_exact_hits() {
+    let meetings = Arc::new(vec![
+        meeting("raw", "", "", "", "planning", ""),
+        meeting("notes", "", "", "planning", "", ""),
+        meeting("two", "planninx", "", "", "", ""),
+        meeting("summary", "", "planning", "", "", ""),
+        meeting("one", "planning", "", "", "", ""),
+        meeting("exact", "", "", "", "plannign", ""),
+    ]);
+    let index = SearchIndex::from_meetings(Arc::clone(&meetings), VERSION);
+    let linear = search(&meetings, "plannign");
+    assert_eq!(
+        linear
+            .iter()
+            .map(|h| h.meeting_id.as_str())
+            .collect::<Vec<_>>(),
+        ["exact", "one", "two", "summary", "notes", "raw"]
+    );
+    let indexed = index.query("plannign").collect::<Vec<_>>();
+    assert_eq!(indexed.len(), linear.len());
+    for (a, b) in indexed.iter().zip(linear) {
+        assert_eq!(a.meeting_id, b.meeting_id);
+        assert_eq!(a.source, b.source);
+        assert_eq!(a.snippet, b.snippet);
+    }
+}
+
+#[test]
+fn reordered_terms_respect_visibility_and_edit_limits() {
+    let m = meeting("m", "cat Q123 budget", "", "", "quarter", "");
+    assert!(m.search_hit("quater budegt").is_some());
+    assert!(m.search_hit_filtered("quater budegt", false).is_none());
+    assert!(m.search_hit_filtered("quater", false).is_none());
+    assert!(m.search_hit_filtered("budget Q123 cat", false).is_some());
+    for query in [
+        "budget cot",
+        "budget Q124",
+        "fudget",
+        "buxxet",
+        "zoology",
+        "budget missing",
+    ] {
+        assert!(m.search_hit(query).is_none(), "{query}");
+    }
+}
+
+#[test]
+fn highlights_use_original_offsets_for_reordered_unicode_words() {
+    for word in ["İstanbul", "हिन्दी", "తెలుగు"] {
+        let title = format!("İ {word} budget");
+        let m = meeting("m", &title, "", "", "", "");
+        let snippet = m.search_hit(&format!("budegt {word}")).unwrap().snippet;
+        assert_eq!(
+            snippet
+                .matches
+                .iter()
+                .map(|r| &snippet.text[r.clone()])
+                .collect::<Vec<_>>(),
+            [word, "budget"]
+        );
+    }
+}
