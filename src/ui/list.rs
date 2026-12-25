@@ -339,7 +339,7 @@ fn row_avatar(name: &str, overlap: bool, ring: rune::Color, p: Palette) -> El {
 }
 
 /// Saved text on one line: line breaks and runs of spaces become single spaces.
-fn flat(s: &str) -> String {
+pub(super) fn flat(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 

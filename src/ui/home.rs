@@ -1,7 +1,9 @@
 use super::kit::card;
 use super::kit::tokens::{Radius, Size, Space, corner, row_height};
 use super::{
-    State, ask, icons, roles,
+    State, ask, icons,
+    list::flat,
+    roles,
     tasks::View,
     theme::Palette,
     widgets::{home_page_shell, home_screen_header, notice_bar, pressable, state::empty_state},
@@ -330,6 +332,7 @@ fn today_section(meetings: &[Meeting], now: DateTime<Local>, p: Palette) -> Opti
 /// Only free-form due text can be arbitrarily wide. Keep its full wording on the button.
 fn task_meta(task: &TaskItem, due: Option<(String, Color)>, label: &mut String) -> Option<El> {
     let (due, ink) = due?;
+    let due = flat(&due);
     let dated = task.due_date.is_some();
     label.push_str(if dated { ", " } else { ", due " });
     label.push_str(&due);
@@ -344,7 +347,8 @@ fn task_row(index: usize, task: &TaskItem, projects: bool, today: NaiveDate, p: 
         Some((_, true)) => Some((days_late(task.due_date, today), p.warn)),
         due => due.map(|(label, _)| (label, p.faint)),
     };
-    let mut label = format!("Open Tasks: {}", task.title);
+    let title = flat(&task.title);
+    let mut label = format!("Open Tasks: {title}");
     let meta = task_meta(task, due, &mut label);
     let project = task.project.trim();
     let circle = el()
@@ -357,7 +361,7 @@ fn task_row(index: usize, task: &TaskItem, projects: bool, today: NaiveDate, p: 
         key: format!("home-task-{index}"),
         label: Some(label),
         lead: Some(circle),
-        name: Some(row_name(&task.title, p)),
+        name: Some(row_name(title, p)),
         detail: (projects && !project.is_empty() && project != UNSORTED)
             .then(|| (project.to_string(), p.soft)),
         detail_min: 0.0,
@@ -601,7 +605,7 @@ fn project_update(
         })
         .min_by_key(|t| t.due_date)
     {
-        return Some((0, task.title.trim().to_string()));
+        return Some((0, flat(&task.title)));
     }
     if s.config.features.memory
         && let Some(rec) = s
@@ -651,7 +655,7 @@ fn project_update(
         })
         .min_by_key(|t| t.due_date)
     {
-        return Some((3, task.title.trim().to_string()));
+        return Some((3, flat(&task.title)));
     }
     if let Some(meeting) = s
         .meetings
@@ -803,14 +807,15 @@ fn teams_section(s: &State, today: NaiveDate, future: &HashSet<&str>, p: Palette
 fn team_row(key_id: &str, team: &str, task: &TaskItem, today: NaiveDate, p: Palette) -> El {
     let due = short_due_label(task, today)
         .map(|(label, is_late)| (label, if is_late { p.warn } else { p.faint }));
-    let mut label = format!("Open Teams: {team}, {}", task.title.trim());
+    let title = flat(&task.title);
+    let mut label = format!("Open Teams: {team}, {title}");
     let meta = task_meta(task, due, &mut label);
     HomeRow {
         key: format!("home-team-{key_id}"),
         label: Some(label),
         lead: Some(icons::draw(&icons::PEOPLE, 16.0, p.soft).a11y_hidden()),
         name: Some(row_name(team, p)),
-        detail: Some((task.title.trim().to_string(), p.soft)),
+        detail: Some((title, p.soft)),
         detail_min: 100.0,
         meta,
     }
@@ -2921,7 +2926,12 @@ mod tests {
             rune::Env::default(),
             rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
-        for due in [LONG, "3 days late"] {
+        for (due, shown, cut) in [
+            (LONG, LONG, true),
+            ("3 days late", "3 days late", false),
+            ("by\nFriday\nnoon", "by Friday noon", false),
+            ("by\r\nFriday\r\nnoon", "by Friday noon", false),
+        ] {
             rt.update(|s, _| s.tasks.all[0].due = Some(due.into()));
             for width in [480.0, 900.0] {
                 rt.set_viewport((width, 800.0), 1.0);
@@ -2939,6 +2949,7 @@ mod tests {
                         .iter()
                         .find(|e| e.key.as_deref() == Some(key))
                         .unwrap();
+                    assert_eq!(row.rect[3], row_height(Size::ROW), "{key} at {width}");
                     let child = |value: &str| {
                         elements
                             .iter()
@@ -2948,21 +2959,50 @@ mod tests {
                             .unwrap()
                     };
                     let title = child(TITLE);
-                    let meta = child(due);
+                    let meta = child(shown);
                     assert!(title.rect[2] >= 100.0, "{key} at {width}: {:?}", title.rect);
                     assert!(title.rect[0] + title.rect[2] <= meta.rect[0] + 1.0);
                     assert!(meta.rect[0] + meta.rect[2] <= row.rect[0] + row.rect[2] + 1.0);
                     assert!(meta.rect[2] > 0.0);
-                    assert_eq!(meta.text_cut, due == LONG, "{key} at {width}");
-                    if due != LONG {
+                    assert_eq!(meta.text_cut, cut, "{key} at {width}");
+                    if !cut {
                         assert!(meta.rect[2] + 1.0 >= meta.text_size.unwrap()[0]);
                     }
                     let name = row.accessible_name.as_deref().unwrap();
-                    assert!(name.starts_with(action) && name.contains(TITLE) && name.contains(due));
+                    assert!(
+                        name.starts_with(action) && name.contains(TITLE) && name.contains(shown)
+                    );
                 }
             }
+            assert_eq!(rt.state.tasks.all[0].due.as_deref(), Some(due));
         }
-        rt.update(|s, _| s.tasks.all[0].due_date = Some(TODAY));
+        for raw_title in ["Send\nthe\ncontract", "Send\r\nthe\r\ncontract"] {
+            rt.update(|s, _| {
+                s.tasks.all[0].title = raw_title.into();
+                s.tasks.all[0].due = Some("by\nFriday\nnoon".into());
+            });
+            rt.set_viewport((480.0, 800.0), 1.0);
+            settle(&mut rt);
+            let elements = rt.elements();
+            for key in ["home-task-0", "home-team-ops"] {
+                let row = elements
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some(key))
+                    .unwrap();
+                assert_eq!(row.rect[3], row_height(Size::ROW), "{key}");
+                assert!(
+                    elements
+                        .iter()
+                        .any(|e| e.path.starts_with(&row.path) && e.text.as_deref() == Some(TITLE)),
+                    "{key}"
+                );
+            }
+            assert_eq!(rt.state.tasks.all[0].title, raw_title);
+        }
+        rt.update(|s, _| {
+            s.tasks.all[0].title = TITLE.into();
+            s.tasks.all[0].due_date = Some(TODAY);
+        });
         for width in [320.0, 480.0, 900.0] {
             rt.set_viewport((width, 800.0), 1.0);
             settle(&mut rt);
