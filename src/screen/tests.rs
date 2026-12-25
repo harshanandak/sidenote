@@ -643,3 +643,94 @@ fn bundle_round_trips_annotations_and_rejects_traversal() {
     std::fs::write(&manifest, bad.to_string()).unwrap();
     assert!(bundle::read_clip(&folder, &clip.capture_id).is_err());
 }
+
+#[test]
+fn bundle_rejects_invalid_coordinates_references_and_traversal() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join(bundle::BUNDLE);
+    std::fs::create_dir(&folder).unwrap();
+    let mut base = bundle::fixture(&folder);
+    let png = folder.join("frame-1.png");
+    let audio = folder.join("comment-1.wav");
+    bundle::write_new(&png, b"\x89PNG\r\n\x1a\nsynthetic").unwrap();
+    bundle::write_new(&audio, b"RIFFsynthetic").unwrap();
+    base.pictures = vec![Picture { at_ms: 10000, png }];
+    base.marks = vec![
+        Mark {
+            id: MarkId(1),
+            start_ms: 10000,
+            end_ms: 12000,
+            shape: Shape::Highlight([0.2, 0.3, 0.4, 0.5]),
+            picture: Some(0),
+        },
+        Mark {
+            id: MarkId(2),
+            start_ms: 15000,
+            end_ms: 17000,
+            shape: Shape::Ink(vec![[0.1, 0.2], [0.5, 0.6]]),
+            picture: Some(0),
+        },
+    ];
+    base.comments = vec![Comment {
+        mark: MarkId(2),
+        start_ms: 15500,
+        end_ms: 16500,
+        audio,
+    }];
+
+    let mut bad_nan = base.clone();
+    bad_nan.marks[0].shape = Shape::Pin([f32::NAN, 0.5]);
+    assert!(bundle::finish(&folder, &bad_nan, 1, Kind::Window).is_err());
+
+    let mut bad_range = base.clone();
+    bad_range.marks[0].shape = Shape::Highlight([0.0, 0.0, 1.5, 0.5]);
+    assert!(bundle::finish(&folder, &bad_range, 1, Kind::Window).is_err());
+
+    let mut bad_pic = base.clone();
+    bad_pic.marks[0].picture = Some(5);
+    assert!(bundle::finish(&folder, &bad_pic, 1, Kind::Window).is_err());
+
+    let mut bad_time = base.clone();
+    bad_time.marks[0].end_ms = bad_time.marks[0].start_ms - 1;
+    assert!(bundle::finish(&folder, &bad_time, 1, Kind::Window).is_err());
+
+    let mut bad_empty_ink = base.clone();
+    bad_empty_ink.marks[1].shape = Shape::Ink(vec![]);
+    assert!(bundle::finish(&folder, &bad_empty_ink, 1, Kind::Window).is_err());
+
+    let mut bad_comment = base.clone();
+    bad_comment.comments[0].mark = MarkId(99);
+    assert!(bundle::finish(&folder, &bad_comment, 1, Kind::Window).is_err());
+
+    let mut bad_traversal = base.clone();
+    bad_traversal.pictures[0].png = folder.join("../outside.png");
+    assert!(bundle::finish(&folder, &bad_traversal, 1, Kind::Window).is_err());
+
+    let mut bad_audio_traversal = base.clone();
+    bad_audio_traversal.comments[0].audio = folder.join("../outside.wav");
+    assert!(bundle::finish(&folder, &bad_audio_traversal, 1, Kind::Window).is_err());
+
+    let mut bad_ext = base;
+    let txt = folder.join("frame-1.txt");
+    bundle::write_new(&txt, b"not png").unwrap();
+    bad_ext.pictures[0].png = txt;
+    assert!(bundle::finish(&folder, &bad_ext, 1, Kind::Window).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn bundle_rejects_symlinked_media() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join(bundle::BUNDLE);
+    std::fs::create_dir(&folder).unwrap();
+    let outside = temp.path().join("outside.png");
+    bundle::write_new(&outside, b"\x89PNG\r\n\x1a\nsynthetic").unwrap();
+    let mut clip = bundle::fixture(&folder);
+    let link = folder.join("frame-1.png");
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    clip.pictures = vec![Picture {
+        at_ms: 1000,
+        png: link,
+    }];
+    assert!(bundle::finish(&folder, &clip, 1, Kind::Window).is_err());
+}
