@@ -2,6 +2,7 @@ use super::{
     Event, State,
     cards::{copy_column, icon_tile, row_shell},
     hex::settings::{card, group_highlight, row_icon},
+    list::flat,
     roles,
     theme::Palette,
     widgets::ButtonDisabled,
@@ -718,7 +719,7 @@ fn chooser(_s: &State, conflict: &Conflict, p: Palette) -> El {
         .child(roles::NAME.wrap(
             format!(
                 "{} \u{00b7} {} has {} versions",
-                conflict.title,
+                flat(&conflict.title),
                 field_name(&conflict.field),
                 conflict.choices.len()
             ),
@@ -1140,6 +1141,11 @@ mod tests {
         peers_card(s, p)
     }
 
+    fn chooser_light(s: &State, _: &mut rune::Cx<State>) -> El {
+        let p = super::super::theme::palette(false);
+        chooser(s, &s.relay_ui.conflicts[0], p)
+    }
+
     fn sample_peers_state(narrow: bool) -> State {
         let mut s = State::new_in(None, false);
         s.relay_ui.fixture = true;
@@ -1435,5 +1441,87 @@ mod tests {
         assert!(shown == format!("today, {:02}:{:02}", now.hour(), now.minute()));
         assert!(human_time_at("", now) == "Time not recorded");
         assert!(field_name("owner") == "Owner");
+    }
+
+    #[test]
+    fn conflict_chooser_heading_flattens_line_breaks() {
+        use rune::{Env, Runtime, text::TextSystem};
+        let expected = "Review Northwind quote \u{00b7} Owner has 2 versions";
+        let mut plain_h = None;
+        for raw in [
+            "Review Northwind quote",
+            "Review\nNorthwind\nquote",
+            "Review\r\nNorthwind\r\nquote",
+        ] {
+            let mut s = State::new_in(None, false);
+            s.relay_ui.conflicts = vec![Conflict {
+                domain: String::new(),
+                task_id: "northwind-1".into(),
+                title: raw.into(),
+                field: "owner".into(),
+                choices: vec![
+                    core::Choice {
+                        value: serde_json::json!("Alex Contoso"),
+                        device: "Laptop".into(),
+                        at: String::new(),
+                        source: "local".into(),
+                    },
+                    core::Choice {
+                        value: serde_json::json!("Sam Northwind"),
+                        device: "Studio PC".into(),
+                        at: String::new(),
+                        source: "remote".into(),
+                    },
+                ],
+            }];
+            let mut rt = Runtime::with_text(
+                s,
+                chooser_light,
+                (720.0, 400.0),
+                Env::new(false, 1.0),
+                TextSystem::new(
+                    super::super::theme::fonts(),
+                    (super::super::theme::SANS, "Inter Variable"),
+                ),
+            );
+            rt.settle_all();
+            rt.frame(0.0);
+            let elements = rt.elements();
+            let card = elements
+                .iter()
+                .find(|e| {
+                    !e.exiting
+                        && e.key.as_deref() == Some("relay-conflict-chooser-northwind-1-owner")
+                })
+                .expect("conflict chooser card missing");
+            let heading = elements
+                .iter()
+                .find(|e| {
+                    !e.exiting
+                        && e.path.starts_with(&card.path)
+                        && e.text.as_deref() == Some(expected)
+                })
+                .unwrap_or_else(|| panic!("missing flattened heading for {raw:?}"));
+            assert!(
+                !heading.text_cut && heading.rect[3] <= roles::NAME.lh + 1.0,
+                "{raw:?}: {:?}",
+                heading.rect
+            );
+            let base_h = *plain_h.get_or_insert(heading.rect[3]);
+            assert!(
+                (heading.rect[3] - base_h).abs() <= 0.5,
+                "{raw:?}: {} vs {base_h}",
+                heading.rect[3]
+            );
+            assert!(
+                !elements.iter().any(|e| {
+                    !e.exiting
+                        && e.path.starts_with(&card.path)
+                        && e.text.as_deref().is_some_and(|t| t.contains(['\n', '\r']))
+                }),
+                "{raw:?}: raw line break remained"
+            );
+            assert_eq!(rt.state.relay_ui.conflicts[0].title, raw);
+        }
     }
 }

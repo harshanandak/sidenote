@@ -1,11 +1,14 @@
 //! Paste for one-line fields that hold a name, title, search text or comma-separated list.
 use crate::ui::State;
-use rune::TextEdit;
+use rune::{El, TextEdit};
 use rune_kit::TextInput;
 
-/// The characters Rune drops from a one-line field.
-fn line_break(ch: char) -> bool {
-    matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+/// Line-break characters turned into separators in one-line and list fields.
+pub(crate) fn line_break(ch: char) -> bool {
+    matches!(
+        ch,
+        '\n' | '\r' | '\u{000b}' | '\u{000c}' | '\u{0085}' | '\u{2028}' | '\u{2029}'
+    )
 }
 
 /// Pasted text on one line: each run of line breaks, with the spaces around it, becomes `sep`,
@@ -147,6 +150,26 @@ impl LineInput for TextInput {
         F: Fn(&mut State) -> &mut TextEdit + Copy + 'static,
     {
         on_pasted_edit(self, reach, paste_list)
+    }
+}
+
+impl LineInput for El {
+    fn on_line_edit<F>(self, reach: F) -> Self
+    where
+        F: Fn(&mut State) -> &mut TextEdit + Copy + 'static,
+    {
+        self.on_edit(reach)
+            .on_input_paste(move |s: &mut State, content, _| {
+                paste_one_line(reach(s), content.text())
+            })
+    }
+
+    fn on_list_edit<F>(self, reach: F) -> Self
+    where
+        F: Fn(&mut State) -> &mut TextEdit + Copy + 'static,
+    {
+        self.on_edit(reach)
+            .on_input_paste(move |s: &mut State, content, _| paste_list(reach(s), content.text()))
     }
 }
 
@@ -354,6 +377,31 @@ mod tests {
         let mut plain = TextEdit::new("northwind.example");
         assert!(!paste_list(&mut plain, "contoso.example"));
         assert_eq!(plain.text, "northwind.example");
+    }
+
+    #[test]
+    fn vertical_tab_form_feed_and_next_line_act_as_breaks_in_one_line_and_list_pastes() {
+        for sep in ["\u{000b}", "\u{000c}", "\u{0085}"] {
+            assert_eq!(
+                on_one_line(&format!("Call{sep}the{sep}supplier")),
+                "Call the supplier"
+            );
+            assert_eq!(on_one_line(&format!(" the{sep}supplier")), " the supplier");
+            assert_eq!(on_one_line(&format!("Call{sep}the ")), "Call the ");
+            assert_eq!(on_one_line(sep), "");
+
+            let mut single = TextEdit::new("Call");
+            assert!(paste_one_line(&mut single, &format!(" the{sep}supplier")));
+            assert_eq!(single.text, "Call the supplier");
+
+            assert_eq!(
+                on_list_line(&format!("northwind.example{sep}contoso.example")),
+                "northwind.example, contoso.example"
+            );
+            let mut list = TextEdit::new("northwind.example");
+            assert!(paste_list(&mut list, &format!("contoso.example{sep}")));
+            assert_eq!(list.text, "northwind.example, contoso.example");
+        }
     }
 
     #[test]

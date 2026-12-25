@@ -686,6 +686,7 @@ fn card(
         .filter(|_| tasks.expanded_subtasks.contains(&me))
     {
         let (id, sub_id, done) = (id.clone(), sub.id.clone(), sub.done);
+        let title = flat(&sub.title);
         body = body.child(
             pressable(
                 row()
@@ -695,14 +696,14 @@ fn card(
                     .child(status_dot(done, 18.0, p))
                     .child(
                         roles::META
-                            .wrap(&sub.title, if done { p.faint } else { p.soft })
+                            .wrap(title.as_str(), if done { p.faint } else { p.soft })
                             .max_lines(2)
                             .grow(1.0)
                             .min_w(0.0),
                     ),
             )
             .key(format!("subtick-{id}-{index}-{sub_id}"))
-            .label(format!("Subtask: {}", sub.title))
+            .label(format!("Subtask: {title}"))
             .role("checkbox")
             .checked(done)
             .radius(5.0)
