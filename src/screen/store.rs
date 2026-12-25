@@ -1,3 +1,6 @@
+mod orphans;
+pub use orphans::{Availability, Orphan};
+
 use super::{
     Clip, Kind,
     bundle::{self, BUNDLE, VIDEO, require, validate_id},

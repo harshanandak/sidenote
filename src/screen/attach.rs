@@ -26,7 +26,7 @@ fn intent(note: &Destination) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn destination(saved: &Path) -> io::Result<Destination> {
+pub(super) fn destination(saved: &Path) -> io::Result<Destination> {
     let bytes = file_reads::read_fresh(&saved.join("destination.json"), 8192)?;
     let (kind, id): (String, String) =
         serde_json::from_slice(&bytes).map_err(|_| io::ErrorKind::InvalidData)?;
@@ -42,7 +42,7 @@ fn destination(saved: &Path) -> io::Result<Destination> {
 
 /// Publish the id before the note. An interrupted temporary file cannot be
 /// mistaken for a reservation, and no note can refer to an unpublished id.
-fn reservation(saved: &Path, create: bool) -> io::Result<PersonalNoteId> {
+pub(super) fn reservation(saved: &Path, create: bool) -> io::Result<PersonalNoteId> {
     let path = saved.join("note-id");
     match file_reads::read_fresh(&path, 128) {
         Ok(bytes) => {
@@ -200,6 +200,9 @@ impl Store {
             if !file_reads::directory(&saved.join("attached")) {
                 continue;
             }
+            let Ok(_guard) = store_io::shared_lock(&slot.join("attach.lock")) else {
+                continue;
+            };
             let Ok(note) = destination(&saved).and_then(|n| resolve(&self.state, &saved, n, false))
             else {
                 continue;
