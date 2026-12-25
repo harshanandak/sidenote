@@ -188,7 +188,7 @@ pub(super) fn entry(s: &State, id: Option<&str>, p: Palette) -> Option<El> {
             };
             (note, format!("more-meeting-{id}-button"))
         }
-        None => (Destination::NewNote, "notes-new".into()),
+        None => (Destination::NewNote, "meetings-title-more".into()),
     };
     Some(
         widgets::menu_row("Record the screen", p, None, None, None)
@@ -224,7 +224,7 @@ pub(super) fn scene(s: &mut State, ticks: usize) {
         fake.tick();
     }
     s.screen_recording.install(fake);
-    s.screen_recording.trigger = "notes-new".into();
+    s.screen_recording.trigger = "meetings-title-more".into();
 }
 
 #[cfg(test)]

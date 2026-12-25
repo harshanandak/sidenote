@@ -7,8 +7,8 @@ use super::{
     icons, roles,
     theme::{PAGE_TITLE, Palette, display},
     widgets::{
-        SIDE_GUTTER, hairline, label, menu_row, menu_surface, page_shell, pane_edge, pane_layout,
-        pane_open, panel_frame, panel_top, pressable, quiet_button, spaced_caps,
+        SIDE_GUTTER, hairline, label, menu_row, menu_surface, page_notices, page_shell, pane_edge,
+        pane_layout, pane_open, panel_frame, panel_top, pressable, quiet_button, spaced_caps,
         state::empty_state,
     },
 };
@@ -805,9 +805,6 @@ impl State {
         self.annotations.open = false;
         self.hub.open = None;
         self.view = view;
-        if view != View::Home {
-            self.brief_expanded = false;
-        }
         self.tasks.close_menus();
         if view == View::Tasks {
             self.tasks_response_time = timing.unwrap_or_default().defer();
@@ -1136,7 +1133,8 @@ impl State {
             let revision = match core::areas::new_assignment_revision(&self.tasks.store.root) {
                 Ok(revision) => revision,
                 Err(e) => {
-                    self.tasks.notice = Some(e.to_string());
+                    super::project::log_save_error(&e);
+                    self.tasks.notice = Some(SAVE_FAILED.into());
                     return;
                 }
             };
@@ -1999,24 +1997,25 @@ fn input_h(
 
 // ---- the top of the page -----------------------------------------------------------------
 
+/// Open tasks the page's filters keep, whatever the Open / Done choice says.
 /// Counts stay on one line so the header leaves room for the list.
 fn summary_line(s: &State, p: Palette) -> El {
     let t = &s.tasks;
-    let count = |b: DueBucket| {
-        t.items
-            .iter()
-            .filter(|x| {
-                !x.done && !core::is_cleared(x, t.cutoff) && core::due_bucket(x, t.today) == b
-            })
-            .count()
-    };
+    let filter = t.filter();
+    let open: Vec<_> = t
+        .items
+        .iter()
+        .filter(|x| !x.done && !core::is_cleared(x, t.cutoff) && filter.passes_rest(x))
+        .map(|x| core::due_bucket(x, t.today))
+        .collect();
+    let count = |b: DueBucket| open.iter().filter(|due| **due == b).count();
     roles::SMALL
         .line(
             format!(
                 "{} overdue \u{b7} {} due today \u{b7} {} open",
                 count(DueBucket::Overdue),
                 count(DueBucket::Today),
-                t.counts.open
+                open.len()
             ),
             p.soft,
         )
@@ -4196,21 +4195,19 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .min_w(0.0)
         .min_h(0.0)
         .fill(p.bg);
-    if let Some(note) = &t.notice {
-        pane = pane.child(
-            row()
-                .px(24.0)
-                .py(8.0)
-                .gap(12.0)
-                .items_center()
-                .fill(p.warnbg)
-                .child(roles::SMALL.medium().wrap(note, p.warn).grow(1.0))
-                .child(
-                    button("Dismiss", "tasks-notice-dismiss", false, p)
-                        .on_press(|s: &mut State| s.tasks.notice = None),
-                ),
-        );
-    }
+    pane = pane.children(page_notices(t.notice.as_ref().map(|note| {
+        row()
+            .px(24.0)
+            .py(8.0)
+            .gap(12.0)
+            .items_center()
+            .fill(p.warnbg)
+            .child(roles::SMALL.medium().wrap(note, p.warn).grow(1.0))
+            .child(
+                button("Dismiss", "tasks-notice-dismiss", false, p)
+                    .on_press(|s: &mut State| s.tasks.notice = None),
+            )
+    })));
     pane = pane.child(super::diary::return_link(s, p));
     let (detail, list_w, covering) = match (panel(s, k, p, split.is_none(), layer), split) {
         (Some(panel), None) => {
@@ -5011,6 +5008,32 @@ mod tests {
     }
 
     #[test]
+    fn a_tasks_strip_leaves_a_gap_and_no_strip_leaves_the_page_in_place() {
+        let mut rt = tasks_page();
+        let settle = |rt: &mut rune::Runtime<State>| {
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+        settle(&mut rt);
+        let top = task_element(&rt, "tasks-pane").rect[1];
+        assert_eq!(task_element(&rt, "tasks-body").rect[1], top);
+
+        rt.update(|s, _| s.tasks.notice = Some("The example was not saved.".into()));
+        settle(&mut rt);
+        let dismiss = task_element(&rt, "tasks-notice-dismiss").path;
+        let (strip, _) = dismiss.rsplit_once('/').unwrap();
+        let elements = rt.elements();
+        let [_, y, _, height] = elements.iter().find(|el| el.path == strip).unwrap().rect;
+        assert_eq!(y, top);
+        let page = task_element(&rt, "tasks-body").rect[1];
+        assert!((page - y - height - 12.0).abs() < 0.1);
+
+        rt.update(|s, _| s.tasks.notice = None);
+        settle(&mut rt);
+        assert_eq!(task_element(&rt, "tasks-body").rect[1], top);
+    }
+
+    #[test]
     fn task_detail_covers_the_board_until_its_columns_fit() {
         let mut rt = tasks_page();
         rt.update(|s, _| {
@@ -5175,6 +5198,59 @@ mod tests {
     }
 
     #[test]
+    fn tasks_totals_count_only_what_the_filters_keep() {
+        let mut rt = tasks_page();
+        rt.update(|s, _| {
+            seed_manual_tasks(
+                &mut s.tasks,
+                &[
+                    ("one", false),
+                    ("two", false),
+                    ("three", false),
+                    ("done", true),
+                ],
+            );
+            let today = s.tasks.today;
+            for item in &mut s.tasks.items {
+                let aiko = item.task.contains("one");
+                item.owner = Some(if aiko { "Aiko Tanaka" } else { "Sam Reed" }.into());
+                item.due_date = Some(if item.task.contains("three") {
+                    today
+                } else {
+                    today - Duration::days(2)
+                });
+            }
+            s.tasks.items_changed();
+        });
+        let mut shown = |person: Option<core::PersonFilter>, query: &str| {
+            rt.update(|s, _| {
+                s.tasks.person = person;
+                s.tasks.search = TextEdit::new(query);
+                s.tasks.items_changed();
+            });
+            rt.frame(0.0);
+            rt.elements()
+                .iter()
+                .find(|e| e.key.as_deref() == Some("tasks-counts"))
+                .and_then(|e| e.text.as_ref().map(|text| text.to_string()))
+                .expect("tasks-counts text")
+        };
+        let owner = |name: &str| Some(core::PersonFilter::Owner(name.into()));
+        assert_eq!(
+            shown(None, ""),
+            "2 overdue \u{b7} 1 due today \u{b7} 3 open"
+        );
+        assert_eq!(
+            shown(owner("Aiko Tanaka"), ""),
+            "1 overdue \u{b7} 0 due today \u{b7} 1 open"
+        );
+        assert_eq!(
+            shown(owner("Sam Reed"), "three"),
+            "0 overdue \u{b7} 1 due today \u{b7} 1 open"
+        );
+    }
+
+    #[test]
     fn tasks_header_places_actions_beside_the_summary() {
         let mut rt = tasks_page();
         rt.update(|s, _| seed_manual_tasks(&mut s.tasks, &[("open", false)]));
@@ -5303,6 +5379,42 @@ mod tests {
             let body = rect("No tasks yet.");
             let add = rt.presented("tasks-empty-add").unwrap().0;
             assert_eq!(add[1] - (body[1] + body[3]), 8.0);
+        }
+    }
+
+    #[test]
+    fn board_cards_show_each_owner_once() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = tasks_page();
+        rt.update(|s, _| {
+            s.tasks.layout = core::TasksLayout::Board;
+            seed_manual_tasks(&mut s.tasks, &[("first", false), ("second", false)]);
+            s.tasks.items[0].mine = Some(true);
+            s.tasks.items[1].mine = Some(false);
+            s.tasks.items[1].owner = Some("Zindle".into());
+            s.tasks.items_changed();
+        });
+        rt.set_viewport((board::WIDE_MIN, 900.0), 1.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let elements = rt.elements();
+        for (task, owner, expected) in [
+            (&rt.state.tasks.items[0], "Me", &["Me"][..]),
+            (&rt.state.tasks.items[1], "Zindle", &["Z", "Zindle"][..]),
+        ] {
+            let key = format!("trow-{}-{}", task.meeting_id, task.index);
+            let card = elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key.as_str()))
+                .unwrap();
+            let prefix = format!("{}/", card.path);
+            let inside = || elements.iter().filter(|e| e.path.starts_with(&prefix));
+            assert!(inside().any(|e| e.label.as_deref() == Some(owner)));
+            let labels: Vec<_> = inside()
+                .filter_map(|e| e.text.as_deref())
+                .filter(|text| expected.contains(text))
+                .collect();
+            assert_eq!(labels, expected);
         }
     }
 

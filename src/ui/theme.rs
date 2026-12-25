@@ -202,6 +202,8 @@ struct SurfaceTokens {
     open_status: Color,
     warning: Color,
     danger: Color,
+    /// The done colour on this surface. `None` uses the page's.
+    positive: Option<Color>,
 }
 
 struct MeaningTokens {
@@ -327,6 +329,7 @@ mod classic {
             open_status: pick(VIOLET_700, VIOLET_400),
             warning: pick(AMBER_700, AMBER_400),
             danger: pick(RED_700, RED_300),
+            positive: None,
         };
         let inset = pick(GREY_50, GREY_950);
         MeaningTokens {
@@ -424,6 +427,7 @@ fn olive(dark: bool) -> MeaningTokens {
             open_status: hex("#b49ee3"),
             warning: hex("#e8b25e"),
             danger: hex("#f4a19a"),
+            positive: Some(hex("#7f9a3c")),
         }
     };
     MeaningTokens {
@@ -794,6 +798,7 @@ fn component_sidebar_palette(sidebar: SurfaceTokens, page: Palette) -> Palette {
         danger: sidebar.danger,
         chip: sidebar.quiet_fill,
         sel: sidebar.selected_fill,
+        ok: sidebar.positive.unwrap_or(page.ok),
         ..page
     }
 }
@@ -1034,6 +1039,9 @@ fn search_readable(rgb: [u8; 3], target: u8, bg: Color, min_ratio: f32) -> Optio
     Some((dist, best))
 }
 
+/// The least contrast a small mark needs against what it sits on.
+const MIN_MARKER_CONTRAST: f32 = 3.0;
+
 pub fn nearest_readable_rgb(rgb: [u8; 3], bg: Color, min_ratio: f32) -> Option<[u8; 3]> {
     if contrast_ratio(accent_color(rgb), bg) >= min_ratio {
         return Some(rgb);
@@ -1192,6 +1200,10 @@ fn apply_colour_overrides(
         tokens.sidebar.fill = c;
         tokens.sidebar.quiet_fill = mix(c, tokens.sidebar.text.primary, 0.08);
         tokens.sidebar.border_subtle = mix(c, tokens.sidebar.text.primary, 0.12);
+        tokens.sidebar.positive = tokens.sidebar.positive.map(|marker| {
+            nearest_readable_rgb(color_to_rgb(marker), c, MIN_MARKER_CONTRAST)
+                .map_or(marker, accent_color)
+        });
     }
     if let Some(c) = color_for(ColourToken::SideInk) {
         tokens.sidebar.text.primary = c;
@@ -1206,6 +1218,7 @@ fn apply_colour_overrides(
     }
     if let Some(c) = color_for(ColourToken::Ok) {
         tokens.positive = c;
+        tokens.sidebar.positive = None;
         tokens.positive_fill = mix(tokens.page.fill, c, 0.14);
     }
     if let Some(c) = color_for(ColourToken::Warn) {
@@ -1478,8 +1491,28 @@ pub fn kit(p: &Palette) -> Kit {
         radius: super::kit::tokens::corner(super::kit::tokens::Radius::SEGMENTED),
         ..rune_kit::SegmentedMetrics::kit(&kit)
     });
+    let switch = rune_kit::SwitchMetrics {
+        track_width: 32.0,
+        track_height: 18.0,
+        knob_width: 14.0,
+        knob_height: 14.0,
+        inset: 2.0,
+    };
+    kit.metrics.switch = Some(rune_kit::BySize {
+        mini: switch,
+        small: switch,
+        regular: switch,
+        large: switch,
+        extra_large: switch,
+    });
     kit.ty.ui = super::roles::CONTROL.style();
     kit.ty.small = super::roles::META.style();
+    kit
+}
+
+/// `kit` with the label size of a menu that fits its text.
+pub fn short_menu_kit(mut kit: Kit) -> Kit {
+    kit.ty.ui_medium = super::roles::CONTROL.style();
     kit
 }
 
@@ -2788,6 +2821,29 @@ mod type_and_contrast_tests {
                     assert!(contrast >= 4.5, "dark={dark}: {contrast:.2}:1");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_light_sidebar_done_marker_is_visible_and_keeps_a_chosen_colour() {
+        let sidebar = sidebar_palette(false, palette(false));
+        let contrast = ratio(sidebar.ok, sidebar.side);
+        assert!(contrast >= 3.0, "{contrast:.2}:1");
+
+        let (light, dark) = (LightTheme::Olive, DarkTheme::default());
+        let mine = [200, 220, 120];
+        let overrides = std::collections::BTreeMap::from([(ColourToken::Ok.id().to_owned(), mine)]);
+        let page = palette_for_overrides(false, light, dark, None, &overrides);
+        let side = sidebar_palette_for_overrides(false, light, dark, None, &overrides, page);
+        assert_eq!(side.ok, accent_color(mine));
+
+        for fill in [[127, 154, 60], [255, 255, 255], [20, 24, 16]] {
+            let overrides =
+                std::collections::BTreeMap::from([(ColourToken::SideBg.id().to_owned(), fill)]);
+            let page = palette_for_overrides(false, light, dark, None, &overrides);
+            let side = sidebar_palette_for_overrides(false, light, dark, None, &overrides, page);
+            let contrast = ratio(side.ok, side.side);
+            assert!(contrast >= 3.0, "{fill:?}: {contrast:.2}:1");
         }
     }
 

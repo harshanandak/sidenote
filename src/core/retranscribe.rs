@@ -406,7 +406,10 @@ impl<'a> Target<'a> {
         };
         for part in &target.parts {
             let manifest = read_manifest(&recordings.join(part)).map_err(|_| UNREADABLE)?;
-            if manifest["status"] != "complete" {
+            if !matches!(
+                manifest["status"].as_str(),
+                Some("complete" | "interrupted")
+            ) {
                 return Err("Wait for this meeting's transcript to finish first.".into());
             }
         }
@@ -489,7 +492,7 @@ impl<'a> Target<'a> {
             )?;
         }
         if let Some(mut session) = self.session.clone() {
-            session.prepare_notes(self.state, self.recordings)?;
+            session.prepare_retranscribed(self.state, self.recordings)?;
         }
         if let Some(text) = &saved.joined {
             put_text(&self.folder.join(READABLE), Some(text))?;

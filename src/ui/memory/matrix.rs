@@ -970,6 +970,7 @@ mod tests {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            interrupted: false,
             notes_freshness: Default::default(),
             notes: String::new(),
             lines: Default::default(),
@@ -1227,7 +1228,7 @@ mod tests {
         rt.frame(0.0);
         assert_eq!(rt.state.memory.layout(), layout::EffectiveLayout::Deck);
         assert!(rt.find("mprop-p-b1").is_some());
-        assert!(rt.find("mrow-r-b").is_none());
+        assert!(rt.find("mrow-r-b").is_some());
         assert!(rt.find("memory-matrix").is_none());
     }
 
@@ -1246,8 +1247,10 @@ mod tests {
         state.memory.layout_choice = layout::LayoutChoice::Deck;
         assert_eq!(
             state.memory.shown_ids(),
-            ["p-b1", "p-b2", "p-b3", "p-a1"],
-            "a forced deck shows proposals only"
+            [
+                "p-b1", "p-b2", "p-b3", "p-a1", "r-a1", "r-a2", "r-b", "r-none", "r-story"
+            ],
+            "Kept in Cards lists saved memory after the suggestions"
         );
     }
 
