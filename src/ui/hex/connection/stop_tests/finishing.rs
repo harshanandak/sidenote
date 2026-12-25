@@ -593,6 +593,42 @@ fn start_finishing(
 }
 
 #[test]
+fn requested_stop_keeps_one_interrupted_part_and_its_audio_length() {
+    let _scoped = crate::test_paths::scoped();
+    if isolated_api_test(
+        "finishing::requested_stop_keeps_one_interrupted_part_and_its_audio_length",
+    ) {
+        return;
+    }
+    let (api, mut state, _) = Fixture::start();
+    let root = core::state_dir();
+    std::fs::write(
+        root.join("config.json"),
+        r#"{"version":1,"features":{"indic_engine":false},"notes":{"engine":"app","auto":false}}"#,
+    )
+    .unwrap();
+    let id = "100-1";
+    let input = start_finishing(&api, &mut state, id, true);
+    let work = state.capture_live_work();
+    std::fs::write(input.join("manifest.json"), r#"{"status":"interrupted","duration_ms":91000,"system":{"samples":320000,"sample_rate":16000}}"#).unwrap();
+    std::fs::write(
+        input.join("transcript.ndjson"),
+        r#"{"start_ms":0,"end_ms":1000,"text":"Saved words","source":"system"}"#,
+    )
+    .unwrap();
+    state.hex_finish_stops();
+    work.try_recv().expect("summary requested at Stop")();
+    assert_eq!(notes::status(id), Some(notes::JobState::Queued));
+    let joined = meeting_parts::inputs(&root).join(id);
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(joined.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["status"], "interrupted");
+    assert_eq!(manifest["duration_ms"], 20000);
+    assert!(core::Meeting::load_pending(&joined).unwrap().interrupted);
+    assert!(!state.hex_has_finishing(id));
+}
+
+#[test]
 fn sleep_jump_does_not_end_finishing_check_early() {
     if isolated_api_test("finishing::sleep_jump_does_not_end_finishing_check_early") {
         return;

@@ -263,11 +263,24 @@ impl Meeting {
             manifests.push(manifest);
         }
         let leave_out = policy == PartPolicy::LeaveOut;
+        let interrupted = !external
+            && manifests.len() == 1
+            && manifests[0]["status"] == "interrupted"
+            && (leave_out || policy == PartPolicy::Retranscribed);
+        let mut saved_text = if interrupted {
+            super::super::notes::queue::notes_input(
+                &hex.join(&self.parts[0].id),
+                &manifests[0],
+                true,
+            )?
+        } else {
+            None
+        };
         let mut usable = Vec::with_capacity(manifests.len());
         for (part, manifest) in self.parts.iter().zip(&manifests) {
             let ok = match manifest["status"].as_str() {
                 Some("complete") => true,
-                Some("interrupted") if policy == PartPolicy::Retranscribed => true,
+                Some("interrupted") if interrupted || policy == PartPolicy::Retranscribed => true,
                 Some("failed" | "interrupted") if leave_out => false,
                 _ => {
                     return Err(if leave_out {
@@ -311,7 +324,10 @@ impl Meeting {
             } else if external {
                 return Err(store_io::invalid("Invalid final recording duration"));
             }
-            let raw = Snapshot::read_file(&input.join("transcript.ndjson"), TRANSCRIPT_MAX)?;
+            let raw = match saved_text.take() {
+                Some(bytes) => bytes,
+                None => Snapshot::read_file(&input.join("transcript.ndjson"), TRANSCRIPT_MAX)?,
+            };
             if external {
                 let preferred =
                     super::super::notes::capture_transcript_override(&input, TRANSCRIPT_MAX)?;
@@ -358,6 +374,9 @@ impl Meeting {
         let mut manifest = serde_json::json!({"schema_version":1,"status":"complete",
             "created_at_ms":self.parts[0].started_ms,"duration_ms":self.elapsed_ms(),
             "ended_at_ms": self.parts.last().map(|p| p.started_ms.saturating_add(p.duration_ms as i64))});
+        if interrupted {
+            manifest["status"] = "interrupted".into();
+        }
         if !left_out.is_empty() {
             manifest["left_out_parts"] = left_out.iter().map(|part| part.id.as_str()).collect();
         }

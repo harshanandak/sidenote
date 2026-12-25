@@ -331,6 +331,7 @@ pub struct Meeting {
     pub routed_revision: String,
     /// The language word stamped in the summary on screen (`made_by.language_passes`), if any.
     pub summary_language: Option<super::notes::Language>,
+    pub interrupted: bool,
     pub notes_freshness: super::notes::freshness::NotesFreshness,
     /// The user's own notes from `notes.md`, typed during the meeting (or imported). Empty when none.
     pub notes: String,
@@ -597,12 +598,10 @@ impl Meeting {
     fn pending_complete(folder: &Path) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
         let raw = super::file_reads::text(&folder.join("manifest.json"), 1024 * 1024)?;
         let manifest: Manifest = serde_json::from_str(&raw)?;
-        Ok(manifest.status.as_deref() == Some("complete")
-            || (manifest.status.as_deref() == Some("interrupted")
-                && ["microphone.wav", "system.wav"].iter().any(|file| {
-                    fs::metadata(folder.join(file))
-                        .is_ok_and(|meta| meta.is_file() && meta.len() > 44)
-                })))
+        Ok(matches!(
+            manifest.status.as_deref(),
+            Some("complete" | "interrupted")
+        ))
     }
     pub fn has_summary(&self) -> bool {
         !self.summary_raw.is_empty()
@@ -799,6 +798,7 @@ impl Meeting {
             routed,
             routed_revision,
             summary_language,
+            interrupted: manifest.status.as_deref() == Some("interrupted"),
             notes_freshness,
             notes,
             lines: lines.into(),

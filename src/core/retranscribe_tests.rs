@@ -311,61 +311,89 @@ fn interrupted_audio_can_be_transcribed_without_changing_the_wav() {
     assert_eq!(f.run(&meeting, "saved words"), Ok(true));
     assert!(text(meeting.folder.join(LIVE)).contains("saved words"));
     assert_eq!(fs::read(wav).unwrap(), original);
+    assert_eq!(manifest_of(&meeting.folder)["status"], "interrupted");
+    assert_eq!(
+        Meeting::load_pending(&meeting.folder).unwrap().minutes,
+        Some(0)
+    );
 }
 
 #[test]
-fn a_new_transcript_makes_a_cut_short_recording_ready_for_notes_until_a_restore() {
+fn interrupted_notes_need_a_saved_transcript_and_a_request() {
+    use crate::core::{export, recording_source::CompletedMeeting};
+    for joined in [false, true] {
+        let f = Fixture::new();
+        let root = f.root.path();
+        let id = "100-1";
+        let part = f.part(id);
+        fs::write(part.join("manifest.json"), r#"{"status":"interrupted","duration_ms":1242079,"system":{"samples":320000,"sample_rate":16000}}"#).unwrap();
+        assert!(CompletedMeeting::capture(&f.recordings(), id).is_err());
+        let folder = if joined {
+            let mut meeting = meeting_parts::Meeting::begin(root, id, 100).unwrap();
+            let prepared = meeting
+                .prepare_notes_leaving_out(root, &f.recordings(), true)
+                .unwrap();
+            assert!(prepared.left_out.is_empty());
+            assert_eq!(manifest_of(&prepared.folder)["duration_ms"], 20_000);
+            prepared.folder
+        } else {
+            part.clone()
+        };
+        let settings = notes_settings();
+        let source = folder.parent().unwrap();
+        notes::queue::enqueue_in(root, source, id, None, &settings).unwrap();
+        assert!(!notes::queue::job_path(root, id).exists());
+        notes::queue::enqueue_request(
+            root,
+            source,
+            id,
+            Some(notes::Request::TryAgain),
+            &settings,
+            false,
+        )
+        .unwrap();
+        notes::queue::drain_fake_summary(root, &f.recordings(), &settings).unwrap();
+        let shown = Meeting::load(&folder).unwrap();
+        assert!(shown.summary_raw.contains("Synthetic"));
+        assert!(!shown.summary_raw.contains(export::INTERRUPTED));
+        assert!(export::notes_markdown(&shown).contains(export::INTERRUPTED));
+        assert!(export::export_markdown(&shown).contains(export::INTERRUPTED));
+        assert_eq!(manifest_of(&folder)["status"], "interrupted");
+        assert_eq!(manifest_of(&part)["status"], "interrupted");
+    }
+}
+
+#[test]
+fn missing_words_or_audio_and_unfinished_statuses_create_no_job() {
+    use crate::core::export;
     let f = Fixture::new();
     let meeting = f.plain();
     let folder = &meeting.folder;
-    fs::remove_file(folder.join("english-summary.json")).unwrap();
-    let before = serde_json::json!({"status": "interrupted", "duration_ms": 1_242_079,
-        "error": "The microphone stopped.", "app": "Zoom",
-        "system": {"samples": 320_000, "sample_rate": 16_000}});
-    fs::write(folder.join("manifest.json"), before.to_string()).unwrap();
-    recording_guard::keep_in(f.root.path(), &meeting.id).unwrap();
-    let refused = regenerate(&f, &meeting).unwrap_err();
-    assert!(refused.to_string().contains("not complete"), "{refused}");
-
-    let pending = Meeting::load_pending(folder).unwrap();
-    assert_eq!(f.run(&pending, "saved words"), Ok(true));
-    let after = manifest_of(folder);
-    assert_eq!(after["status"], "complete");
-    assert_eq!(after["duration_ms"], 20_000);
-    assert_eq!(after[CUT_SHORT], true);
-    assert_eq!(after["app"], "Zoom");
-    assert!(after.get("error").is_none());
-    regenerate(&f, &pending).unwrap();
-
+    assert!(!export::export_markdown(&meeting).contains(export::INTERRUPTED));
     let job = notes::queue::job_path(f.root.path(), &meeting.id);
-    fs::remove_file(job).unwrap();
-    f.restore(&pending).unwrap();
-    assert_eq!(manifest_of(folder), before);
-    f.restore(&pending).unwrap();
-    assert_eq!(manifest_of(folder), after);
-}
-
-#[test]
-fn a_failed_swap_leaves_a_recording_cut_short() {
-    let f = Fixture::new();
-    let meeting = f.plain();
-    let manifest = r#"{"status":"interrupted","error":"The microphone stopped."}"#;
-    fs::write(meeting.folder.join("manifest.json"), manifest).unwrap();
-    let recordings = f.recordings();
-    let target = Target::open(f.root.path(), &recordings, &meeting)
-        .ok()
+    for status in ["recording", "starting", "transcribing", "failed"] {
+        fs::write(
+            folder.join("manifest.json"),
+            serde_json::json!({"status":status}).to_string(),
+        )
         .unwrap();
-    let current = target.read().unwrap();
-    let mut broken = current.clone();
-    broken.parts[0].capture = finished(&manifest_of(&meeting.folder));
-    broken.parts.push(PartFiles {
-        id: "100-1/manifest.json".into(),
-        live: Some("no folder to put this in".into()),
-        ..PartFiles::default()
-    });
-    assert!(target.replace(&current, &broken, "failed").is_err());
-    let expected: Value = serde_json::from_str(manifest).unwrap();
-    assert_eq!(manifest_of(&meeting.folder), expected);
+        assert!(regenerate(&f, &meeting).is_err());
+        assert!(!job.exists());
+    }
+    fs::write(folder.join("manifest.json"), r#"{"status":"interrupted"}"#).unwrap();
+    fs::write(folder.join(LIVE), r#"{"text":"   "}"#).unwrap();
+    assert_eq!(
+        regenerate(&f, &meeting).unwrap_err().to_string(),
+        notes::queue::MISSING_TEXT
+    );
+    assert!(!job.exists());
+    fs::remove_file(folder.join("system.wav")).unwrap();
+    fs::remove_file(folder.join(LIVE)).unwrap();
+    assert_eq!(
+        regenerate(&f, &meeting).unwrap_err().to_string(),
+        notes::queue::MISSING_AUDIO
+    );
+    assert!(!job.exists());
 }
 
 #[test]

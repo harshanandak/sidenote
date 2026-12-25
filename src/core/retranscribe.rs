@@ -10,7 +10,7 @@ use super::{
 };
 use crate::recorder;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use sidenote_recorder::{
     LanguageHint,
     folder::{FinalRow, NumberedTranscript, TranscriptEntry},
@@ -45,8 +45,6 @@ thread_local! {
 const LIVE: &str = "transcript.ndjson";
 const ORIGINAL: &str = "hex-original/transcript.ndjson";
 const READABLE: &str = "english-transcript.md";
-/// Stays in the manifest once a new transcript finishes a recording that was cut short.
-const CUT_SHORT: &str = "sidenote_capture_interrupted";
 
 const SAVE_FAILED: &str =
     "Could not save the new transcript. The meeting still has the one it had.";
@@ -221,10 +219,6 @@ struct PartFiles {
     /// older Sidenote saved this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     speakers: Option<Vec<Value>>,
-    /// The manifest fields a new transcript changes on a recording that was cut short, null when
-    /// absent. `None` leaves the manifest alone.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    capture: Option<Map<String, Value>>,
 }
 
 impl PartFiles {
@@ -293,56 +287,17 @@ fn set_speakers(manifest: &mut Value, rows: &[Value]) {
     }
 }
 
-fn cut_short(manifest: &Value) -> Option<Map<String, Value>> {
-    (manifest["status"] == "interrupted" || manifest[CUT_SHORT] == true).then(|| {
-        ["status", "duration_ms", "error", CUT_SHORT]
-            .into_iter()
-            .map(|field| (field.to_owned(), manifest[field].clone()))
-            .collect()
-    })
-}
-
-/// A recording that was cut short, once all its saved audio has a new transcript. Notes need a
-/// complete meeting, and [`CUT_SHORT`] still says that the capture was not.
-fn finished(manifest: &Value) -> Option<Map<String, Value>> {
-    let mut fields = cut_short(manifest)?;
-    if let Some(duration) = super::meetings::interrupted_audio_ms(manifest) {
-        fields.insert("duration_ms".into(), duration.into());
-    }
-    fields.insert("status".into(), "complete".into());
-    fields.insert("error".into(), Value::Null);
-    fields.insert(CUT_SHORT.into(), true.into());
-    Some(fields)
-}
-
-/// Changes only the table of numbered voices and the fields of a recording that was cut short,
-/// and writes nothing when both are already as in `part`.
-fn put_manifest(folder: &Path, part: &PartFiles) -> io::Result<()> {
-    if part.speakers.is_none() && part.capture.is_none() {
-        return Ok(());
-    }
+/// Changes only the table of numbered voices, and nothing when it is already `rows`.
+fn put_speakers(folder: &Path, rows: Option<&[Value]>) -> io::Result<()> {
+    let Some(rows) = rows else { return Ok(()) };
     let mut manifest = read_manifest(folder)?;
-    let saved = manifest.clone();
-    if let Some(rows) = part.speakers.as_deref() {
-        match generated(&manifest) {
-            Some(saved) if saved == rows => {}
-            Some(_) => set_speakers(&mut manifest, rows),
-            None if rows.is_empty() => {}
-            None => return Err(store_io::invalid("The speaker table is not Sidenote's")),
-        }
+    match generated(&manifest) {
+        Some(saved) if saved == rows => return Ok(()),
+        Some(_) => {}
+        None if rows.is_empty() => return Ok(()),
+        None => return Err(store_io::invalid("The speaker table is not Sidenote's")),
     }
-    if let (Some(fields), Some(capture)) = (manifest.as_object_mut(), &part.capture) {
-        for (field, value) in capture {
-            if value.is_null() {
-                fields.remove(field);
-            } else {
-                fields.insert(field.clone(), value.clone());
-            }
-        }
-    }
-    if manifest == saved {
-        return Ok(());
-    }
+    set_speakers(&mut manifest, rows);
     let mut bytes = serde_json::to_vec_pretty(&manifest)?;
     bytes.push(b'\n');
     before_write()?;
@@ -476,7 +431,6 @@ impl<'a> Target<'a> {
             .map(|id| {
                 let folder = self.recordings.join(id);
                 let (routed, waiting) = meeting_router::jobs::reading(self.state, id)?;
-                let manifest = read_manifest(&folder)?;
                 Ok(PartFiles {
                     id: id.clone(),
                     live: read_text(&folder.join(LIVE))?,
@@ -485,8 +439,7 @@ impl<'a> Target<'a> {
                     routed,
                     source: read_text(&notes::source::path(self.state, id))?,
                     waiting,
-                    speakers: generated(&manifest),
-                    capture: cut_short(&manifest),
+                    speakers: generated(&read_manifest(&folder)?),
                 })
             })
             .collect::<io::Result<_>>()?;
@@ -525,7 +478,7 @@ impl<'a> Target<'a> {
             put_text(&folder.join(LIVE), part.live.as_deref())?;
             put_text(&folder.join(ORIGINAL), part.original.as_deref())?;
             put_text(&folder.join(READABLE), part.readable.as_deref())?;
-            put_manifest(&folder, part)?;
+            put_speakers(&folder, part.speakers.as_deref())?;
             put_text(
                 &notes::source::path(self.state, &part.id),
                 part.source.as_deref(),
@@ -700,7 +653,6 @@ fn remade(
         .iter()
         .map(serde_json::to_value)
         .collect::<Result<Vec<_>, _>>()?;
-    let capture = finished(&read_manifest(&target.recordings.join(&part.id))?);
     Ok(PartFiles {
         id: part.id.clone(),
         original: part.original.is_some().then(|| raw.clone()),
@@ -708,7 +660,6 @@ fn remade(
             .then(|| notes::render_joined_transcript(&raw)),
         live: Some(raw),
         speakers: ours.then_some(table),
-        capture,
         ..PartFiles::default()
     })
 }
