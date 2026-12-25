@@ -34,7 +34,7 @@ pub static CLEANUP_TAGGER_MODEL: Model = Model {
         sha256: "e8e468e3e36b45a0c62f6aab136a49ecb0de451e43690f02bffe5303140c42ce",
         bytes: 26_975_342,
     }],
-    licence: "MIT",
+    licence: "Apache-2.0",
     minimum_ram_mb: Some(128),
     source: "https://github.com/anomalyco/hex/releases/tag/model-cleanup-tagger-3",
     runtime_note: "Pinned to Hex's model-cleanup-tagger-3 release (CleanupTaggerV3.1). Optional on-device download, off by default; pure Rust inference via tract, never a speech or server model.",

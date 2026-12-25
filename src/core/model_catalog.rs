@@ -968,7 +968,7 @@ mod integrity_tests {
         assert_eq!(m.name, "Hex Cleanup Tagger v3.1");
         assert_eq!((m.role, m.runtime), (Role::Cleanup, Runtime::Tract));
         assert_eq!(m.languages, ["en"]);
-        assert_eq!(m.licence, "MIT");
+        assert_eq!(m.licence, "Apache-2.0");
         assert_eq!(m.minimum_ram_mb, Some(128));
         assert_eq!(m.bytes(), 26_975_342);
         assert_eq!(m.size_tier(), SizeTier::OptIn);
