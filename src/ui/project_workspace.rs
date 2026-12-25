@@ -1053,19 +1053,38 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
     .on_press(State::open_projects);
 
     let title_row = row()
+        .key("project-detail-title-row")
+        .w_full()
+        .flex_wrap()
         .items_center()
-        .gap(Space::X10)
-        .child(dot(Space::X10, dot_color).a11y_hidden())
+        .gaps(Space::X8, Space::X10)
         .child(
-            text(entry.name.clone())
-                .font(theme::display(theme::PAGE_TITLE))
-                .color(p.ink),
+            row()
+                .items_start()
+                .gap(Space::X10)
+                .shrink()
+                .max_w_full()
+                .child(
+                    dot(Space::X10, dot_color)
+                        .key("project-detail-dot")
+                        .mt(Space::X11)
+                        .a11y_hidden(),
+                )
+                .child(
+                    text(entry.name.clone())
+                        .key("project-detail-title")
+                        .font(theme::display(theme::PAGE_TITLE))
+                        .color(p.ink)
+                        .wrap()
+                        .wrap_anywhere()
+                        .shrink(),
+                ),
         )
         .children(
             entry
                 .area_name
                 .as_ref()
-                .map(|area| chip(area.clone(), ChipVariant::Quiet, p)),
+                .map(|area| chip(area.clone(), ChipVariant::Quiet, p).key("project-detail-area")),
         );
 
     let ask_id = entry.id.clone();
@@ -1119,7 +1138,8 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
         )
         .key("project-tab-decisions")
         .on_press(|s: &mut State| s.project_workspace.show_tab(ProjectTab::Decisions)),
-    ]);
+    ])
+    .key("project-tabs");
 
     let tab_body = match s.project_workspace.tab {
         ProjectTab::Overview => {
@@ -2199,6 +2219,461 @@ mod tests {
                 s.go_home();
             });
             assert_eq!(rt.state.active_scoped_ask(), Some(&project));
+        }
+    }
+
+    fn project_page_fixture(
+        dir: &std::path::Path,
+        name: &str,
+        area_name: Option<&str>,
+        (meeting_count, task_count, decision_count): (usize, usize, usize),
+        width: f32,
+        mode: core::ThemeMode,
+    ) -> rune::Runtime<State> {
+        let dev = serde_json::json!({"id": "9".repeat(32), "name": "dev-9"});
+        std::fs::write(dir.join("device.json"), serde_json::to_vec(&dev).unwrap()).unwrap();
+        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new_in(Some(StateStore::new(dir.to_path_buf())), false);
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
+        state.hex_open = false;
+        state.config.features.projects = true;
+        state.theme_mode = mode;
+
+        state.tasks.projects = state.tasks.store.add_project(name).unwrap();
+        state.tasks.names = core::project_names(&state.tasks.projects, &state.tasks.all);
+        state.areas.catalog = state.tasks.projects.area_catalog().unwrap();
+        let id = core::areas::project_id(name);
+        if let Some(area) = area_name {
+            let area_id = "area-demo".to_string();
+            state.areas.catalog.areas.insert(
+                area_id.clone(),
+                core::areas::Area {
+                    schema_version: 1,
+                    id: area_id.clone(),
+                    name: area.to_string(),
+                    aliases: Default::default(),
+                    status: core::areas::Status::Active,
+                    extra: Default::default(),
+                },
+            );
+            state.areas.catalog.projects.insert(
+                id.clone(),
+                core::areas::Project {
+                    schema_version: 1,
+                    id: id.clone(),
+                    name: name.to_string(),
+                    area_id: Some(area_id),
+                    status: core::areas::Status::Active,
+                    converted_to: None,
+                    extra: Default::default(),
+                },
+            );
+        }
+
+        let total_meetings = meeting_count.max(usize::from(decision_count > 0));
+        for i in 0..total_meetings {
+            let mid = format!("m-{i}");
+            let mut meeting = test_meeting(&mid, &format!("Sync {i}"));
+            if i == 0 {
+                for q in 0..decision_count {
+                    meeting.summary.to_settle.push(core::Unsettled {
+                        question: format!("Open item {q}"),
+                        waits_on: None,
+                    });
+                }
+            }
+            state.meetings.push(meeting);
+            state.nav.meeting_project.insert(mid, name.into());
+        }
+        state.nav.project_counts.insert(name.into(), total_meetings);
+
+        for i in 0..task_count {
+            state.tasks.all.push(TaskItem {
+                meeting_id: "m-0".into(),
+                meeting_title: "Sync 0".into(),
+                meeting_date: None,
+                meeting_rank: 0,
+                index: i,
+                task: format!("Follow up item {i}"),
+                stable_id: format!("task-{i}"),
+                title: format!("Follow up item {i}"),
+                description: String::new(),
+                status: core::TaskStatus::Todo,
+                waiting_on: None,
+                waiting_label: None,
+                subtasks: Vec::new(),
+                team: String::new(),
+                owner: None,
+                due: None,
+                due_date: None,
+                due_default: false,
+                stamp: None,
+                project: name.into(),
+                area_id: None,
+                mine: None,
+                done: false,
+                edited: false,
+                manual: false,
+            });
+        }
+
+        state.open_project_detail(Some(id));
+        let mut rt = rune::Runtime::with_text(
+            state,
+            crate::ui::view,
+            (width, 900.0),
+            rune::Env::new(mode == core::ThemeMode::Dark, 1.0),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.on_key = Some(crate::ui::on_key);
+        rt.set_tab_visits_controls(true);
+        settle(&mut rt);
+        rt.frame(0.0);
+        rt
+    }
+
+    fn rects_overlap(a: [f32; 4], b: [f32; 4]) -> bool {
+        a[0] < b[0] + b[2] - 0.5
+            && b[0] < a[0] + a[2] - 0.5
+            && a[1] < b[1] + b[3] - 0.5
+            && b[1] < a[1] + a[3] - 0.5
+    }
+
+    fn inside_horizontal(inner: [f32; 4], outer: [f32; 4]) -> bool {
+        inner[0] >= outer[0] - 0.5 && inner[0] + inner[2] <= outer[0] + outer[2] + 0.5
+    }
+
+    #[test]
+    fn long_project_titles_and_two_digit_tabs_fit_without_overflow() {
+        const NAME_40: &str = "Meadowlark onboarding and pricing review";
+        const NAME_98: &str = "Meadowlark customer onboarding and pricing review for the second half of 2026 with legal and audit";
+        const WORD_60: &str = "Meadowlarkonboardingandpricingreviewforthesecondhalfoftwenty";
+        assert_eq!(NAME_40.chars().count(), 40);
+        assert_eq!(NAME_98.chars().count(), 98);
+        assert_eq!(WORD_60.chars().count(), 60);
+
+        let _scoped = crate::test_paths::scoped();
+        let cases = [
+            ("40-char", NAME_40, Some("Operations"), (12, 11, 10)),
+            ("98-char", NAME_98, Some("Operations"), (12, 11, 10)),
+            ("60-word", WORD_60, Some("Operations"), (1, 1, 1)),
+        ];
+        for (label, name, area, counts) in cases {
+            for mode in [core::ThemeMode::Light, core::ThemeMode::Dark] {
+                for width in [360.0_f32, 390.0_f32, 1280.0_f32] {
+                    let case = format!("{label} {mode:?} {width}");
+                    let dir = tempfile::tempdir().unwrap();
+                    let mut rt = project_page_fixture(dir.path(), name, area, counts, width, mode);
+
+                    let warnings = rt.overflow_warnings();
+                    assert!(warnings.is_empty(), "{case}: {warnings:?}");
+
+                    let page = rect(&rt, "project-workspace");
+                    assert!(
+                        page[0] >= -0.5 && page[0] + page[2] <= width + 0.5,
+                        "{case}: page {page:?}"
+                    );
+
+                    let elements = rt.elements();
+                    let title = elements
+                        .iter()
+                        .find(|e| !e.exiting && e.key.as_deref() == Some("project-detail-title"))
+                        .unwrap_or_else(|| panic!("{case}: missing title"));
+                    assert_eq!(title.text.as_deref(), Some(name), "{case}");
+                    assert!(!title.text_cut, "{case}: title was cut");
+                    assert!(!title.truncate, "{case}: title truncates");
+                    assert_eq!(
+                        title
+                            .text_style
+                            .as_ref()
+                            .map(|st| (st.size, st.line_height)),
+                        Some((theme::PAGE_TITLE, 32.0)),
+                        "{case}"
+                    );
+                    assert!(
+                        inside_horizontal(title.rect, page),
+                        "{case}: title {:?} outside page {page:?}",
+                        title.rect
+                    );
+                    let must_wrap = width < 1280.0 || name.chars().count() == 98;
+                    if must_wrap {
+                        assert!(
+                            title.rect[3] >= 64.0 - 0.5,
+                            "{case}: expected multi-line title, got {:?}",
+                            title.rect
+                        );
+                    }
+
+                    let dot_rect = rect(&rt, "project-detail-dot");
+                    assert_eq!(
+                        (dot_rect[2], dot_rect[3]),
+                        (Space::X10, Space::X10),
+                        "{case}"
+                    );
+                    assert!(
+                        (dot_rect[0] - page[0]).abs() <= 0.5,
+                        "{case}: dot {dot_rect:?} vs page {page:?}"
+                    );
+                    assert!(
+                        (dot_rect[1] - (title.rect[1] + Space::X11)).abs() <= 0.5,
+                        "{case}: dot {dot_rect:?} not level with first line {:?}",
+                        title.rect
+                    );
+                    assert!(
+                        !rects_overlap(dot_rect, title.rect),
+                        "{case}: dot {dot_rect:?} overlaps title {:?}",
+                        title.rect
+                    );
+
+                    let area_rect = rect(&rt, "project-detail-area");
+                    assert_eq!(area_rect[3], Size::CHIP, "{case}");
+                    assert!(
+                        inside_horizontal(area_rect, page),
+                        "{case}: area {area_rect:?} outside page {page:?}"
+                    );
+                    assert!(
+                        !rects_overlap(area_rect, title.rect),
+                        "{case}: area {area_rect:?} overlaps title {:?}",
+                        title.rect
+                    );
+                    if title.rect[3] > 32.0 + 0.5 {
+                        assert!(
+                            area_rect[1] >= title.rect[1] + title.rect[3] - 0.5,
+                            "{case}: chip {area_rect:?} should sit below wrapped title {:?}",
+                            title.rect
+                        );
+                    }
+
+                    let title_row_rect = rect(&rt, "project-detail-title-row");
+                    for btn_key in ["project-detail-pin", "project-detail-ask"] {
+                        let btn = rect(&rt, btn_key);
+                        assert_eq!(btn[3], Size::CONTROL, "{case}: {btn_key}");
+                        assert!(
+                            inside_horizontal(btn, page),
+                            "{case}: {btn_key} {btn:?} outside page {page:?}"
+                        );
+                        assert!(
+                            btn[1] >= title_row_rect[1] + title_row_rect[3] - 0.5,
+                            "{case}: {btn_key} {btn:?} overlaps title row {title_row_rect:?}"
+                        );
+                        assert!(!rects_overlap(btn, title.rect), "{case}: {btn_key}");
+                        assert!(!rects_overlap(btn, area_rect), "{case}: {btn_key}");
+                    }
+
+                    let tab_keys = [
+                        "project-tab-overview",
+                        "project-tab-meetings",
+                        "project-tab-tasks",
+                        "project-tab-decisions",
+                    ];
+                    let tab_rects = tab_keys.map(|key| rect(&rt, key));
+                    for (key, tab_rect) in tab_keys.iter().zip(tab_rects) {
+                        assert_eq!(tab_rect[3], Size::CONTROL, "{case}: {key}");
+                        assert!(
+                            inside_horizontal(tab_rect, page),
+                            "{case}: {key} {tab_rect:?} outside page {page:?}"
+                        );
+                        assert!(
+                            tab_rect[0] + tab_rect[2] <= width + 0.5,
+                            "{case}: {key} {tab_rect:?} overflows width {width}"
+                        );
+                    }
+                    for (i, &a) in tab_rects.iter().enumerate() {
+                        for (j, &b) in tab_rects.iter().enumerate().skip(i + 1) {
+                            assert!(
+                                !rects_overlap(a, b),
+                                "{case}: tabs {i} and {j} overlap: {a:?} vs {b:?}"
+                            );
+                        }
+                    }
+                    if width == 360.0 && counts.0 >= 10 && counts.1 >= 10 && counts.2 >= 10 {
+                        assert!(
+                            tab_rects[3][1] >= tab_rects[0][1] + Size::CONTROL,
+                            "{case}: expected tabs to wrap at 360 px: {tab_rects:?}"
+                        );
+                    }
+
+                    for (key, expected_tab) in [
+                        ("project-tab-meetings", ProjectTab::Meetings),
+                        ("project-tab-tasks", ProjectTab::Tasks),
+                        ("project-tab-decisions", ProjectTab::Decisions),
+                        ("project-tab-overview", ProjectTab::Overview),
+                    ] {
+                        tap(&mut rt, key);
+                        assert_eq!(
+                            rt.state.project_workspace.tab, expected_tab,
+                            "{case}: {key}"
+                        );
+                    }
+
+                    rt.update(|_, tx| tx.focus("project-tab-overview", true));
+                    settle(&mut rt);
+                    for next_key in [
+                        "project-tab-meetings",
+                        "project-tab-tasks",
+                        "project-tab-decisions",
+                    ] {
+                        rt.key(rune::Key::Tab.into());
+                        settle(&mut rt);
+                        rt.update(|_, tx| {
+                            assert_eq!(tx.focused(), Some(next_key), "{case}: tab focus");
+                        });
+                    }
+                    rt.key(rune::Key::Text(" ".into()).into());
+                    settle(&mut rt);
+                    assert_eq!(
+                        rt.state.project_workspace.tab,
+                        ProjectTab::Decisions,
+                        "{case}: space activates focused tab"
+                    );
+
+                    tap(&mut rt, "project-detail-ask");
+                    assert!(rt.state.question.focused, "{case}: Ask button");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn short_project_title_and_one_digit_tabs_keep_exact_positions() {
+        const SHORT_NAME: &str = "Bramble";
+        let _scoped = crate::test_paths::scoped();
+        for mode in [core::ThemeMode::Light, core::ThemeMode::Dark] {
+            for width in [360.0_f32, 390.0_f32, 1280.0_f32] {
+                let case = format!("short {mode:?} {width}");
+                let dir = tempfile::tempdir().unwrap();
+                let mut rt = project_page_fixture(
+                    dir.path(),
+                    SHORT_NAME,
+                    Some("Ops"),
+                    (2, 3, 4),
+                    width,
+                    mode,
+                );
+
+                let warnings = rt.overflow_warnings();
+                assert!(warnings.is_empty(), "{case}: {warnings:?}");
+
+                let (expected_page_x, expected_page_w) = if width < 780.0 {
+                    (16.0_f32, width - 32.0)
+                } else {
+                    let pane_x = f32::from(core::DEFAULT_SIDEBAR_WIDTH) + 1.0;
+                    let pane_w = width - pane_x;
+                    let frame_x = pane_x + (pane_w - Size::PAGE_MAX) / 2.0;
+                    (
+                        frame_x + Size::PAGE_GUTTER,
+                        Size::PAGE_MAX - 2.0 * Size::PAGE_GUTTER,
+                    )
+                };
+                let page = rect(&rt, "project-workspace");
+                assert!(
+                    (page[0] - expected_page_x).abs() <= 0.5
+                        && (page[1] - 48.0).abs() <= 0.5
+                        && (page[2] - expected_page_w).abs() <= 0.5,
+                    "{case}: page {page:?} vs ({expected_page_x}, 48.0, {expected_page_w})"
+                );
+
+                let crumb = rect(&rt, "project-breadcrumb-back");
+                assert!(
+                    (crumb[1] - 48.0).abs() <= 0.5 && (crumb[3] - 16.0).abs() <= 0.5,
+                    "{case}: breadcrumb {crumb:?}"
+                );
+
+                let title_y = 78.0_f32;
+                let elements = rt.elements();
+                let title = elements
+                    .iter()
+                    .find(|e| !e.exiting && e.key.as_deref() == Some("project-detail-title"))
+                    .unwrap_or_else(|| panic!("{case}: missing title"));
+                assert_eq!(title.text.as_deref(), Some(SHORT_NAME), "{case}");
+                assert!(!title.text_cut, "{case}: short title was cut");
+                assert_eq!(
+                    title
+                        .text_style
+                        .as_ref()
+                        .map(|st| (st.size, st.line_height)),
+                    Some((theme::PAGE_TITLE, 32.0)),
+                    "{case}"
+                );
+                let dot_rect = rect(&rt, "project-detail-dot");
+                let title_rect = title.rect;
+                let area_rect = rect(&rt, "project-detail-area");
+                let pin_rect = rect(&rt, "project-detail-pin");
+                let ask_rect = rect(&rt, "project-detail-ask");
+
+                assert!(
+                    (dot_rect[0] - page[0]).abs() <= 0.5
+                        && (dot_rect[1] - (title_y + 11.0)).abs() <= 0.5
+                        && dot_rect[2] == 10.0
+                        && dot_rect[3] == 10.0,
+                    "{case}: dot {dot_rect:?}"
+                );
+                assert!(
+                    (title_rect[0] - (page[0] + 20.0)).abs() <= 0.5
+                        && (title_rect[1] - title_y).abs() <= 0.5
+                        && (title_rect[3] - 32.0).abs() <= 0.5,
+                    "{case}: title {title_rect:?}"
+                );
+                assert!(
+                    (area_rect[0] - (title_rect[0] + title_rect[2] + 10.0)).abs() <= 0.5
+                        && (area_rect[1] - (title_y + 3.0)).abs() <= 0.5
+                        && (area_rect[3] - 26.0).abs() <= 0.5,
+                    "{case}: area {area_rect:?}"
+                );
+                assert!(
+                    (pin_rect[0] - page[0]).abs() <= 0.5
+                        && (pin_rect[1] - 118.0).abs() <= 0.5
+                        && (pin_rect[3] - 28.0).abs() <= 0.5,
+                    "{case}: pin {pin_rect:?}"
+                );
+                assert!(
+                    (ask_rect[0] - (pin_rect[0] + pin_rect[2] + 8.0)).abs() <= 0.5
+                        && (ask_rect[1] - 118.0).abs() <= 0.5
+                        && (ask_rect[3] - 28.0).abs() <= 0.5,
+                    "{case}: ask {ask_rect:?}"
+                );
+
+                let tab_keys = [
+                    "project-tab-overview",
+                    "project-tab-meetings",
+                    "project-tab-tasks",
+                    "project-tab-decisions",
+                ];
+                let tab_rects = tab_keys.map(|key| rect(&rt, key));
+                assert!(
+                    (tab_rects[0][0] - page[0]).abs() <= 0.5,
+                    "{case}: first tab {:?}",
+                    tab_rects[0]
+                );
+                for (key, r) in tab_keys.iter().zip(tab_rects) {
+                    assert!(
+                        (r[1] - 174.0).abs() <= 0.5 && (r[3] - 28.0).abs() <= 0.5,
+                        "{case}: {key} {r:?}"
+                    );
+                    assert!(inside_horizontal(r, page), "{case}: {key} {r:?}");
+                }
+                for pair in tab_rects.windows(2) {
+                    assert!(
+                        (pair[1][0] - (pair[0][0] + pair[0][2]) - Space::X2).abs() <= 0.5,
+                        "{case}: tab gap {:?} -> {:?}",
+                        pair[0],
+                        pair[1]
+                    );
+                }
+
+                for (key, expected_tab) in [
+                    ("project-tab-meetings", ProjectTab::Meetings),
+                    ("project-tab-tasks", ProjectTab::Tasks),
+                    ("project-tab-decisions", ProjectTab::Decisions),
+                    ("project-tab-overview", ProjectTab::Overview),
+                ] {
+                    tap(&mut rt, key);
+                    assert_eq!(
+                        rt.state.project_workspace.tab, expected_tab,
+                        "{case}: {key}"
+                    );
+                }
+            }
         }
     }
 }
