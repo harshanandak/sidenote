@@ -534,6 +534,8 @@ mod tests {
     /// Tall enough that every control in the card can be pressed without scrolling.
     const TALL: (f32, f32) = (1280.0, 6000.0);
 
+    /// Presses a control, then lets a section it opened finish growing: its controls stay
+    /// clipped, and cannot be pressed, until then.
     fn tap(rt: &mut Runtime<State>, key: &str) {
         let Some((x, y)) = rt.find(key) else {
             panic!("missing control {key}");
@@ -542,7 +544,10 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.settle_all();
-        rt.frame(0.01);
+        rt.frame(0.0);
+        rt.frame(0.25);
+        rt.settle_all();
+        rt.frame(0.0);
     }
 
     fn rect_of(elements: &[rune::ElementInfo], key: &str) -> [f32; 4] {
