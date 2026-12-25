@@ -64,17 +64,16 @@ impl From<VocabularyEntry> for SavedEntry {
 }
 
 fn clean_text(raw: &str) -> String {
-    let cleaned: String = raw
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let joined = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-    joined
-        .chars()
-        .take(MAX_TERM_CHARS)
-        .collect::<String>()
-        .trim_end()
-        .to_string()
+    let s = raw.split(|c: char| c.is_control() || c.is_whitespace());
+    let mut out = s.filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    if let Some((end, _)) = out.char_indices().nth(MAX_TERM_CHARS) {
+        out.truncate(end);
+    }
+    out.trim_end().to_owned()
+}
+
+fn fold_str(s: &str) -> String {
+    s.chars().flat_map(char::to_lowercase).collect()
 }
 
 /// Normalizes entries in list order: strips control chars, collapses whitespace,
@@ -84,37 +83,33 @@ fn clean_text(raw: &str) -> String {
 pub fn normalize_entries(
     entries: impl IntoIterator<Item = VocabularyEntry>,
 ) -> Vec<VocabularyEntry> {
-    let mut out: Vec<VocabularyEntry> = Vec::new();
-    let mut index_by_term: HashMap<String, usize> = HashMap::new();
+    let (mut out, mut index_by_term) = (Vec::<VocabularyEntry>::new(), HashMap::new());
     for entry in entries {
         let term = clean_text(&entry.term);
         if term.is_empty() {
             continue;
         }
-        let term_key = term.to_lowercase();
-        let target = if let Some(&idx) = index_by_term.get(&term_key) {
-            &mut out[idx]
+        let term_key = fold_str(&term);
+        let idx = if let Some(&idx) = index_by_term.get(&term_key) {
+            idx
+        } else if out.len() >= MAX_ENTRIES {
+            continue;
         } else {
-            if out.len() >= MAX_ENTRIES {
-                continue;
-            }
             let idx = out.len();
             index_by_term.insert(term_key.clone(), idx);
-            out.push(VocabularyEntry {
-                term,
-                sounds_like: Vec::new(),
-            });
-            &mut out[idx]
+            out.push(VocabularyEntry::from(SavedEntry::Term(term)));
+            idx
         };
+        let target = &mut out[idx];
         for raw_spelling in entry.sounds_like {
             if target.sounds_like.len() >= MAX_SOUNDS_LIKE {
                 break;
             }
             let spelling = clean_text(&raw_spelling);
-            let key = spelling.to_lowercase();
+            let key = fold_str(&spelling);
             if !spelling.is_empty()
                 && key != term_key
-                && !target.sounds_like.iter().any(|s| s.to_lowercase() == key)
+                && !target.sounds_like.iter().any(|s| fold_str(s) == key)
             {
                 target.sounds_like.push(spelling);
             }
@@ -132,7 +127,7 @@ pub fn biased_terms(entries: &[VocabularyEntry]) -> Vec<String> {
             break;
         }
         let term = clean_text(&entry.term);
-        if !term.is_empty() && seen.insert(term.to_lowercase()) {
+        if !term.is_empty() && seen.insert(fold_str(&term)) {
             out.push(term);
         }
     }
@@ -198,9 +193,11 @@ fn is_word_char(ch: char) -> bool {
             || matches!(
                 ch as u32,
                 0x0300..=0x036F | 0x0591..=0x05BD | 0x064B..=0x065F | 0x0900..=0x0903
-                | 0x093A..=0x094F | 0x0951..=0x0957 | 0x0962..=0x0963 | 0x0C00..=0x0C04
-                | 0x0C3E..=0x0C56 | 0x0C62..=0x0C63 | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF
-                | 0x20D0..=0x20FF | 0xFE20..=0xFE2F
+                | 0x093A..=0x094F | 0x0951..=0x0957 | 0x0962..=0x0963 | 0x0981..=0x09CD
+                | 0x0A01..=0x0A75 | 0x0A81..=0x0ACD | 0x0B01..=0x0B63 | 0x0B82..=0x0BCD
+                | 0x0C00..=0x0C04 | 0x0C3E..=0x0C56 | 0x0C62..=0x0C63 | 0x0C81..=0x0CD6
+                | 0x0D00..=0x0D63 | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF
+                | 0xFE20..=0xFE2F
             ))
 }
 
@@ -224,17 +221,16 @@ pub fn apply_corrections(text: &str, entries: &[VocabularyEntry]) -> String {
     if text.is_empty() || entries.is_empty() {
         return text.to_string();
     }
-    let mut rules: Vec<(String, Option<String>)> = Vec::new();
-    let mut replacements: Vec<(String, Option<String>)> = Vec::new();
+    let (mut rules, mut replacements) = (Vec::new(), Vec::new());
     for entry in entries {
         let term = clean_text(&entry.term);
         if term.is_empty() {
             continue;
         }
-        let term_key = term.to_lowercase();
+        let term_key = fold_str(&term);
         rules.push((term_key.clone(), None));
         for raw in &entry.sounds_like {
-            let needle = clean_text(raw).to_lowercase();
+            let needle = fold_str(&clean_text(raw));
             if !needle.is_empty() && needle != term_key {
                 replacements.push((needle, Some(term.clone())));
             }
@@ -253,11 +249,7 @@ pub fn apply_corrections(text: &str, entries: &[VocabularyEntry]) -> String {
     if candidates.is_empty() {
         return text.to_string();
     }
-    candidates.sort_by(|l, r| {
-        (r.1 - r.0)
-            .cmp(&(l.1 - l.0))
-            .then((l.0, l.2).cmp(&(r.0, r.2)))
-    });
+    candidates.sort_by_key(|&(s, e, r)| (std::cmp::Reverse(e - s), s, r));
 
     let mut selected: Vec<(usize, usize, usize)> = Vec::new();
     for c in candidates {
@@ -267,8 +259,7 @@ pub fn apply_corrections(text: &str, entries: &[VocabularyEntry]) -> String {
     }
     selected.sort_by_key(|c| c.0);
 
-    let mut output = String::with_capacity(text.len());
-    let mut cursor = 0;
+    let (mut output, mut cursor) = (String::with_capacity(text.len()), 0);
     for (start, end, rule) in selected {
         output.push_str(&text[cursor..start]);
         output.push_str(rules[rule].1.as_deref().unwrap_or(&text[start..end]));
@@ -335,7 +326,14 @@ pub fn from_csv(csv: &str) -> Vec<VocabularyEntry> {
         let first = fields.first().map_or("", String::as_str).trim();
         if check_header {
             check_header = false;
-            if first.eq_ignore_ascii_case("term") || first.eq_ignore_ascii_case("term (required)") {
+            let h0 =
+                first.eq_ignore_ascii_case("term") || first.eq_ignore_ascii_case("term (required)");
+            let h1 = fields.len() == 2
+                && matches!(
+                    fields[1].trim().to_ascii_lowercase().as_str(),
+                    "sounds_like" | "sounds like" | "aliases" | "misheard_as" | "misheard as"
+                );
+            if h0 && h1 {
                 continue;
             }
         }
@@ -344,8 +342,7 @@ pub fn from_csv(csv: &str) -> Vec<VocabularyEntry> {
         }
         let sounds_like = fields
             .get(1)
-            .map(|f| split_sounds_like(f))
-            .unwrap_or_default();
+            .map_or_else(Vec::new, |f| split_sounds_like(f));
         entries.push(VocabularyEntry {
             term: first.to_owned(),
             sounds_like,
@@ -379,13 +376,12 @@ fn parse_csv_records(text: &str) -> Vec<Vec<String>> {
         match ch {
             '"' if field.is_empty() => quoted = true,
             ',' => record.push(std::mem::take(&mut field)),
-            '\r' => {
-                if chars.peek() == Some(&'\n') {
+            '\r' | '\n' => {
+                if ch == '\r' && chars.peek() == Some(&'\n') {
                     chars.next();
                 }
                 finish(&mut records, &mut record, &mut field);
             }
-            '\n' => finish(&mut records, &mut record, &mut field),
             other => field.push(other),
         }
     }
@@ -595,6 +591,34 @@ mod tests {
                 entry("Rune", &["roon", "ruin"]),
                 entry("Term", &["not a header"]),
             ]
+        );
+    }
+
+    #[test]
+    fn corrections_fold_greek_final_sigma_consistently() {
+        assert_eq!(
+            apply_corrections("ΟΣ", &[entry("Target", &["ΟΣ"])]),
+            "Target"
+        );
+        assert_eq!(
+            normalize_entries([entry("Target", &["ΟΣ", "\u{03BF}\u{03C3}"])]),
+            vec![entry("Target", &["ΟΣ"])]
+        );
+    }
+
+    #[test]
+    fn csv_keeps_term_row_when_second_column_is_not_header() {
+        assert_eq!(
+            from_csv("Term,turm\nAcme,akme\n"),
+            vec![entry("Term", &["turm"]), entry("Acme", &["akme"])]
+        );
+    }
+
+    #[test]
+    fn corrections_protect_bengali_virama_boundary() {
+        assert_eq!(
+            apply_corrections("ক\u{09CD}ত ক.", &[entry("X", &["ক"])]),
+            "ক\u{09CD}ত X."
         );
     }
 }
