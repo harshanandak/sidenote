@@ -3,7 +3,7 @@
 
   "crates/sidenote-asr/src/main.rs": "79b666b63412d090426eb7bf952ac53b94f1118ec2bd41b9b2fa82d2361ae9b4",
 
-  "crates/sidenote-recorder/src/asr_client.rs": "0cbd75d7e952db89fc95f9510bb4a3bf240e6bddd9db8201a65f5089168ecd96",
+  "crates/sidenote-recorder/src/asr_client.rs": "48a06db8530b15d76fe85df3261e5454c59c277686b60b50de307c8c12ff80d6",
 
   "crates/sidenote-recorder/src/capture/app_scope.rs": "042d7dc17e74c81f2cc8d338f87a3362b9df36f9e8be3686da873fedbc974579",
 

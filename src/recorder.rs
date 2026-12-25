@@ -532,6 +532,14 @@ fn log_worker_startup_error(error: &RecorderError) {
     ));
 }
 
+fn local_detector() -> Option<PathBuf> {
+    crate::core::meeting_router::vad::resolve_model(
+        &crate::core::model_catalog::ModelStore::default(),
+        &sidenote_recorder::hex_models::hex_models_dirs(),
+    )
+    .ok()
+}
+
 /// Builds one worker transcriber for a recording, or fails with
 /// [`RecorderError::Unavailable`] naming precisely what is missing.
 pub fn worker_transcriber() -> Result<Box<dyn Transcriber>, RecorderError> {
@@ -562,7 +570,11 @@ pub fn worker_transcriber() -> Result<Box<dyn Transcriber>, RecorderError> {
     let allowed_languages = crate::core::config::Config::allowed_languages(&state_dir);
     let vocabulary = crate::core::config::Config::vocabulary(&state_dir);
     match WorkerTranscriber::spawn(&exe, &model_path, kind, vocabulary) {
-        Ok(worker) => Ok(Box::new(worker.with_allowed_languages(allowed_languages))),
+        Ok(worker) => Ok(Box::new(
+            worker
+                .with_detector(local_detector())
+                .with_allowed_languages(allowed_languages),
+        )),
         Err(error) => {
             let error = RecorderError::Unavailable(error.to_string());
             log_worker_startup_error(&error);
@@ -587,7 +599,11 @@ pub(crate) fn saved_audio_transcriber(
         let allowed_languages = crate::core::config::Config::allowed_languages(&state_dir);
         let vocabulary = crate::core::config::Config::vocabulary(&state_dir);
         match WorkerTranscriber::spawn_cancellable(&worker, &model, kind, vocabulary, cancelled) {
-            Ok(worker) => Ok(Box::new(worker.with_allowed_languages(allowed_languages))),
+            Ok(worker) => Ok(Box::new(
+                worker
+                    .with_detector(local_detector())
+                    .with_allowed_languages(allowed_languages),
+            )),
             Err(error) => {
                 let error = RecorderError::Unavailable(error.to_string());
                 if !cancel.load(Ordering::Acquire) {
