@@ -1099,6 +1099,7 @@ impl State {
         self.tasks.grouping = core::TaskGrouping::Due;
         self.tasks.diary_filter = Some(filter);
         self.tasks.diary_label = Some(label);
+        self.tasks.cancel_hidden_rename();
     }
     pub(super) fn diary_return(&mut self) {
         if self.memory.editing {

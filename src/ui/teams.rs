@@ -764,4 +764,79 @@ mod tests {
             assert_eq!(on_disk.teams[0].aliases, want);
         }
     }
+
+    #[test]
+    fn pasting_member_name_after_equals_in_edit_team_saves_alias() {
+        crate::test_paths::isolate();
+        for newline in ["\n", "\r\n"] {
+            let root = tempfile::tempdir().unwrap();
+            let store = core::TaskStore::new(root.path().to_path_buf());
+            let existing = core::Team {
+                id: "northwind-design".into(),
+                name: "Northwind".into(),
+                members: vec!["Sam Rivera".into(), "Priya Shah".into()],
+                aliases: BTreeMap::new(),
+            };
+            let teams = core::Teams {
+                teams: vec![existing.clone()],
+            };
+            store.save_teams(&teams).unwrap();
+
+            let mut s = State::new();
+            s.config.features.people = true;
+            s.tasks.store = store;
+            s.tasks.teams = teams;
+            s.open_people();
+            open(&mut s, Some(existing));
+
+            let mut rt = rune::Runtime::with_text(
+                s,
+                crate::ui::view,
+                (1280.0, 900.0),
+                rune::Env::default(),
+                rune::text::TextSystem::new(
+                    crate::ui::theme::fonts(),
+                    (crate::ui::theme::SANS, "Inter Variable"),
+                ),
+            );
+            rt.settle_all();
+            rt.frame(0.0);
+
+            tap(&mut rt, "team-advanced");
+            tap(&mut rt, "team-aliases");
+            assert!(rt.state.tasks.team_aliases.focused);
+            rt.key(Key::Text("Sammy = ".into()).into());
+            rt.settle_all();
+            rt.frame(0.0);
+            assert_eq!(rt.state.tasks.team_aliases.text, "Sammy = ");
+
+            rt.paste(format!("Sam Rivera{newline}"));
+            rt.settle_all();
+            rt.frame(0.0);
+            assert_eq!(rt.state.tasks.team_aliases.text, "Sammy = Sam Rivera");
+
+            rt.key(Key::Text(", Pri = ".into()).into());
+            rt.paste(format!("Priya Shah{newline}"));
+            rt.settle_all();
+            rt.frame(0.0);
+            assert_eq!(
+                rt.state.tasks.team_aliases.text,
+                "Sammy = Sam Rivera, Pri = Priya Shah"
+            );
+
+            tap(&mut rt, "team-save");
+            drain(&mut rt);
+
+            let want = BTreeMap::from([
+                (String::from("Sammy"), String::from("Sam Rivera")),
+                (String::from("Pri"), String::from("Priya Shah")),
+            ]);
+            assert_eq!(rt.state.tasks.teams_notice.as_deref(), Some("Teams saved"));
+            assert_eq!(rt.state.tasks.teams.teams[0].aliases, want);
+            let on_disk = core::TaskStore::new(root.path().to_path_buf())
+                .load_teams()
+                .unwrap();
+            assert_eq!(on_disk.teams[0].aliases, want);
+        }
+    }
 }
