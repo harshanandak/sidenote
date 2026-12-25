@@ -54,6 +54,7 @@ pub struct ProjectsPageUi {
     pub filter: ProjectsFilter,
     pub creating: bool,
     pub new_name: TextEdit,
+    pub(super) create_notice: Option<String>,
 }
 
 /// Summary row built from catalog, project metadata, tasks, and meeting counts.
@@ -189,6 +190,7 @@ impl State {
         if !self.config.features.projects {
             return;
         }
+        project::clear_matching_notice(&mut self.notice, &mut self.projects_page.create_notice);
         self.projects_page.creating = true;
         let mut edit = TextEdit::new("");
         edit.focused = true;
@@ -198,6 +200,7 @@ impl State {
     pub fn cancel_new_project_in_directory(&mut self) {
         self.projects_page.creating = false;
         self.projects_page.new_name = TextEdit::new("");
+        project::clear_matching_notice(&mut self.notice, &mut self.projects_page.create_notice);
     }
 
     pub fn submit_new_project_in_directory(&mut self) {
@@ -218,6 +221,7 @@ impl State {
                     .unwrap_or_else(|| core::areas::project_id(&name));
                 self.tasks.names = core::project_names(&projects, &self.tasks.all);
                 self.tasks.projects = projects;
+                self.projects_page.create_notice = None;
                 self.notice = None;
                 self.projects_page.creating = false;
                 self.projects_page.new_name = TextEdit::new("");
@@ -225,7 +229,9 @@ impl State {
                 self.open_project_detail(Some(target_id));
             }
             Err(error) => {
-                self.notice = Some(project::save_notice(&error, project::CREATE_FAILED));
+                let message = project::save_notice(&error, project::CREATE_FAILED);
+                self.projects_page.create_notice = Some(message.clone());
+                self.notice = Some(message);
             }
         }
     }
@@ -912,5 +918,75 @@ mod tests {
             let saved = rt.state.tasks.store.load_projects().unwrap();
             assert_eq!(saved.matches("Call the supplier"), ["Call the supplier"]);
         }
+    }
+
+    #[test]
+    fn cancelling_new_project_in_directory_clears_only_its_own_refusal() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let mut state = project::tests::state_with_store(root.path());
+        let expected = "Unsorted is used for work without a project. Choose another name.";
+        state.hex_open = false;
+        state.open_projects();
+
+        let mut rt = rune::Runtime::new(
+            state,
+            crate::ui::view,
+            (1320.0, 900.0),
+            rune::Env::default(),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+
+        let tap = |rt: &mut rune::Runtime<State>, key: &str| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("Missing {key}"));
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+        let shows = |rt: &rune::Runtime<State>, text: &str| {
+            rt.elements()
+                .into_iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some(text))
+        };
+
+        tap(&mut rt, "projects-new-button");
+        tap(&mut rt, "projects-create-input");
+        rt.paste("Unsorted");
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(rt.state.projects_page.new_name.text, "Unsorted");
+        tap(&mut rt, "projects-create-submit");
+        assert_eq!(rt.state.notice.as_deref(), Some(expected));
+        assert!(shows(&rt, expected));
+
+        tap(&mut rt, "projects-create-cancel");
+        assert!(!rt.state.projects_page.creating);
+        assert_eq!(rt.state.notice, None);
+        assert!(!shows(&rt, expected));
+
+        let other = "Could not pin the project.";
+        tap(&mut rt, "projects-new-button");
+        tap(&mut rt, "projects-create-input");
+        rt.paste("Unsorted");
+        rt.settle_all();
+        rt.frame(0.0);
+        tap(&mut rt, "projects-create-submit");
+        assert_eq!(rt.state.notice.as_deref(), Some(expected));
+        rt.update(|s, _| s.notice = Some(other.into()));
+        rt.settle_all();
+        rt.frame(0.0);
+
+        tap(&mut rt, "projects-create-cancel");
+        assert!(!rt.state.projects_page.creating);
+        assert_eq!(rt.state.notice.as_deref(), Some(other));
+        assert!(shows(&rt, other));
+
+        tap(&mut rt, "projects-new-button");
+        tap(&mut rt, "projects-create-cancel");
+        assert_eq!(rt.state.notice.as_deref(), Some(other));
+        assert!(shows(&rt, other));
     }
 }
