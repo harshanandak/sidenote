@@ -2,13 +2,17 @@ use super::*;
 use rune::{Env, Key, KeyEvent, Runtime};
 
 fn frame(ticks: Option<usize>) -> Runtime<State> {
+    frame_at(ticks, (360.0, 800.0))
+}
+
+fn frame_at(ticks: Option<usize>, size: (f32, f32)) -> Runtime<State> {
     let mut state = State::new();
     state.hex_open = false;
     state.go_meetings();
     if let Some(n) = ticks {
         scene(&mut state, n);
     }
-    let mut rt = Runtime::new(state, crate::ui::view, (360.0, 800.0), Env::default());
+    let mut rt = Runtime::new(state, crate::ui::view, size, Env::default());
     rt.on_key = Some(crate::ui::on_key);
     rt.frame(0.0);
     rt
@@ -217,5 +221,75 @@ fn only_a_playable_video_can_be_attached_again() {
         rt.frame(0.0);
         assert_eq!(rt.find("screen-retry").is_some(), retry);
         assert!(has_text(&rt, "The note is unavailable."));
+    }
+}
+
+#[test]
+fn picker_sources_have_bounded_height_and_select_on_click() {
+    let _scoped = crate::test_paths::scoped();
+    let max_h = kit::tokens::Size::ROW * 4.0;
+    for size in [(1280.0, 900.0), (420.0, 640.0)] {
+        let mut rt = frame_at(Some(1), size);
+        rt.settle_all();
+        rt.frame(0.0);
+        let [_, list_y, list_w, list_h] = rt.presented("screen-sources").unwrap().0;
+        assert!(
+            list_w > 0.0 && list_h > 0.0,
+            "{size:?} list {list_w}x{list_h}"
+        );
+        assert!(
+            list_h <= max_h + 0.5,
+            "{size:?} list height {list_h} > {max_h}"
+        );
+        for key in ["screen-source-1", "screen-source-2"] {
+            let [_, row_y, row_w, row_h] = rt.presented(key).unwrap().0;
+            assert!(row_w > 0.0 && row_h > 0.0, "{size:?} {key} {row_w}x{row_h}");
+            assert!(
+                row_y >= list_y - 0.5 && row_y + row_h <= list_y + list_h + 0.5,
+                "{size:?} {key} outside screen-sources"
+            );
+        }
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("screen-record") && e.disabled)
+        );
+        rt.click("screen-source-2");
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(rt.state.screen_recording.choice, Some(SourceId(2)));
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("screen-record") && !e.disabled)
+        );
+        rt.update(|s, _| {
+            let slot = &mut s.screen_recording;
+            let mut view = slot.current().unwrap().1.clone();
+            if let Phase::Choosing { sources, .. } = &mut view.state {
+                *sources = (1..=6)
+                    .map(|i| sidenote::screen::Source {
+                        id: SourceId(i),
+                        kind: Kind::Window,
+                        label: format!("Window {i}"),
+                        bounds: None,
+                    })
+                    .collect();
+            }
+            slot.replace(Fake::new(view, []));
+        });
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let [_, _, capped_w, capped_h] = rt.presented("screen-sources").unwrap().0;
+        assert!(
+            capped_w > 0.0 && capped_h > 0.0,
+            "{size:?} capped {capped_w}x{capped_h}"
+        );
+        assert!(
+            capped_h <= max_h + 0.5,
+            "{size:?} capped height {capped_h} > {max_h}"
+        );
     }
 }
