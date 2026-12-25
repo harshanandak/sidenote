@@ -62,17 +62,12 @@ fn source_name(source: SearchSource) -> &'static str {
 }
 
 pub(super) fn snippet(hit: &SearchHit, p: Palette) -> El {
+    let (text, matches) = flat_ranges(&hit.snippet.text, &hit.snippet.matches);
     col()
         .mt(4.0)
         .gap(1.0)
         .child(roles::CAPTION.wrap(source_name(hit.source), p.faint))
-        .child(highlighted(
-            &hit.snippet.text,
-            &hit.snippet.matches,
-            roles::SMALL,
-            p.soft,
-            p.hit,
-        ))
+        .child(highlighted(&text, &matches, roles::SMALL, p.soft, p.hit))
 }
 
 /// The matching line under a row's title. A match in the title itself is already on the row.
@@ -81,10 +76,9 @@ fn row_snippet(hit: &SearchHit, p: Palette) -> Option<El> {
         return None;
     }
     let lead = format!("{}: ", source_name(hit.source));
-    let spans: Vec<Span> = hit
-        .snippet
-        .matches
-        .iter()
+    let (text, matches) = flat_ranges(&hit.snippet.text, &hit.snippet.matches);
+    let spans: Vec<Span> = matches
+        .into_iter()
         .map(|r| {
             Span::new(r.start + lead.len(), r.end + lead.len())
                 .weight(600.0)
@@ -93,7 +87,7 @@ fn row_snippet(hit: &SearchHit, p: Palette) -> Option<El> {
         .collect();
     Some(
         roles::SMALL
-            .line(format!("{lead}{}", hit.snippet.text), p.soft)
+            .line(format!("{lead}{text}"), p.soft)
             .spans(spans),
     )
 }
@@ -343,6 +337,38 @@ fn row_avatar(name: &str, overlap: bool, ring: rune::Color, p: Palette) -> El {
 /// Saved text on one line: line breaks and runs of spaces become single spaces.
 pub(super) fn flat(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn flat_ranges(
+    s: &str,
+    ranges: &[std::ops::Range<usize>],
+) -> (String, Vec<std::ops::Range<usize>>) {
+    let mut out = String::with_capacity(s.len());
+    let mut map = vec![0; s.len() + 1];
+    let mut space = false;
+    for (i, ch) in s.char_indices() {
+        let pos = if ch.is_whitespace() {
+            space |= !out.is_empty();
+            out.len()
+        } else {
+            if std::mem::take(&mut space) {
+                out.push(' ');
+            }
+            let at = out.len();
+            out.push(ch);
+            at
+        };
+        map[i..i + ch.len_utf8()].fill(pos);
+    }
+    map[s.len()] = out.len();
+    let mapped = ranges
+        .iter()
+        .filter_map(|r| {
+            let (a, b) = (map[r.start.min(s.len())], map[r.end.min(s.len())]);
+            (a < b).then_some(a..b)
+        })
+        .collect();
+    (out, mapped)
 }
 
 /// Compact avatar stack: up to 3 initial circles and "+n" for the rest.
@@ -4763,5 +4789,38 @@ mod tests {
         assert!(rt.scroll_offset_f64("list-scroll").unwrap().1 > 0.0);
         assert!(line[1] >= view[1] - 0.5 && line[1] + line[3] <= view[1] + view[3] + 0.5);
         set_shape_prefs(DEFAULT_CORNERS, RowHeight::Normal);
+    }
+
+    #[test]
+    fn search_snippet_flattens_line_breaks_and_keeps_match_ranges() {
+        for raw in ["Call\nthe\nsupplier", "Call\r\nthe\r\nsupplier"] {
+            let hit = SearchHit {
+                meeting_id: "synthetic".into(),
+                source: SearchSource::Summary,
+                snippet: core::make_snippet(raw, "supplier"),
+            };
+            let (flat_text, ranges) = flat_ranges(&hit.snippet.text, &hit.snippet.matches);
+            assert_eq!(flat_text, "Call the supplier");
+            assert_eq!(ranges.len(), 1);
+            assert_eq!(&flat_text[ranges[0].clone()], "supplier");
+            let mut rt = rune::Runtime::with_text(
+                hit,
+                |hit, _| snippet(hit, super::super::theme::palette(false)),
+                (520.0, 120.0),
+                rune::Env::default(),
+                rune::text::TextSystem::new(
+                    crate::ui::theme::fonts(),
+                    (crate::ui::theme::SANS, "Inter Variable"),
+                ),
+            );
+            rt.frame(0.0);
+            let elements = rt.elements();
+            let shown = elements
+                .iter()
+                .find(|e| e.text.as_deref() == Some("Call the supplier"))
+                .expect("flattened snippet text");
+            assert!(shown.rect[3] <= roles::SMALL.lh + 1.0, "{:?}", shown.rect);
+            assert_eq!(rt.state.snippet.text, raw);
+        }
     }
 }
