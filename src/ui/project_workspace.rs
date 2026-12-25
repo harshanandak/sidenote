@@ -53,7 +53,8 @@ pub struct ProjectWorkspaceUi {
     pub submitted_draft: Option<(String, String)>,
     pub save_error: Option<String>,
     pub action_error: Option<String>,
-    pub pending_relink: Option<PendingRelink>,
+    /// Each asks under its own row, so a new question never moves the rows above it.
+    pub pending_relinks: Vec<PendingRelink>,
     pub editing_project_id: Option<String>,
     pub description_input: TextEdit,
     pub instructions_input: TextEdit,
@@ -77,8 +78,16 @@ impl ProjectWorkspaceUi {
         self.linking_meeting = false;
         self.link_filter = TextEdit::default();
         self.link_limit = LINK_PAGE_STEP;
-        self.pending_relink = None;
+        self.pending_relinks.clear();
         self.just_linked.clear();
+    }
+
+    fn take_relink(&mut self, meeting_id: &str) -> Option<PendingRelink> {
+        let at = self
+            .pending_relinks
+            .iter()
+            .position(|pending| pending.meeting_id == meeting_id)?;
+        Some(self.pending_relinks.remove(at))
     }
 
     pub(super) fn context_save_finished(&mut self, id: u64, result: Result<(), String>) {
@@ -196,13 +205,13 @@ impl State {
     }
 
     pub fn request_link_meeting(&mut self, meeting_id: &str, project_name: &str) {
+        self.project_workspace.take_relink(meeting_id);
         let Some(title) = self
             .meetings
             .iter()
             .find(|m| m.id == meeting_id)
             .map(|m| m.title.clone())
         else {
-            self.project_workspace.pending_relink = None;
             self.project_workspace.action_error =
                 Some("That meeting is no longer available.".into());
             return;
@@ -211,7 +220,7 @@ impl State {
             && !current.eq_ignore_ascii_case(project_name)
         {
             self.project_workspace.action_error = None;
-            self.project_workspace.pending_relink = Some(PendingRelink {
+            self.project_workspace.pending_relinks.push(PendingRelink {
                 meeting_id: meeting_id.to_string(),
                 meeting_title: title,
                 from_project: current,
@@ -220,7 +229,6 @@ impl State {
             return;
         }
         self.project_workspace.action_error = None;
-        self.project_workspace.pending_relink = None;
         self.link_meeting_now(meeting_id, project_name);
     }
 
@@ -255,8 +263,8 @@ impl State {
         }
     }
 
-    pub fn confirm_relink_meeting(&mut self) {
-        let Some(pending) = self.project_workspace.pending_relink.take() else {
+    pub fn confirm_relink_meeting(&mut self, meeting_id: &str) {
+        let Some(pending) = self.project_workspace.take_relink(meeting_id) else {
             return;
         };
         if !self.meetings.iter().any(|m| m.id == pending.meeting_id) {
@@ -324,8 +332,10 @@ fn relink_confirm_panel(pending: &PendingRelink, p: Palette) -> El {
         "{} is currently linked to {}. Move it to {}?",
         pending.meeting_title, pending.from_project, pending.to_project
     );
+    let id = &pending.meeting_id;
+    let (accept, cancel) = (id.clone(), id.clone());
     cards::panel(p)
-        .key("project-relink-confirm")
+        .key(format!("project-relink-confirm-{id}"))
         .role("dialog")
         .label("Move meeting to project")
         .w_full()
@@ -340,13 +350,15 @@ fn relink_confirm_panel(pending: &PendingRelink, p: Palette) -> El {
                 .items_center()
                 .child(
                     button("Move meeting", ButtonVariant::Primary, p)
-                        .key("project-relink-confirm-accept")
-                        .on_press(State::confirm_relink_meeting),
+                        .key(format!("project-relink-accept-{id}"))
+                        .on_press(move |s: &mut State| s.confirm_relink_meeting(&accept)),
                 )
                 .child(
                     button("Cancel", ButtonVariant::Neutral, p)
-                        .key("project-relink-confirm-cancel")
-                        .on_press(|s: &mut State| s.project_workspace.pending_relink = None),
+                        .key(format!("project-relink-cancel-{id}"))
+                        .on_press(move |s: &mut State| {
+                            s.project_workspace.take_relink(&cancel);
+                        }),
                 ),
         )
 }
@@ -675,19 +687,19 @@ fn link_meetings_panel(
                     }),
                 ),
         );
-    let pending = s
+    let (in_rows, loose): (Vec<_>, Vec<_>) = s
         .project_workspace
-        .pending_relink
-        .as_ref()
-        .filter(|r| r.to_project.eq_ignore_ascii_case(&entry.name));
-    let pending_in_row = pending.filter(|r| {
-        s.project_workspace.linking_meeting
-            && all_candidates
-                .iter()
-                .take(limit)
-                .any(|m| m.id == r.meeting_id)
-    });
-    if let Some(pending) = pending.filter(|_| pending_in_row.is_none()) {
+        .pending_relinks
+        .iter()
+        .filter(|r| r.to_project.eq_ignore_ascii_case(&entry.name))
+        .partition(|r| {
+            s.project_workspace.linking_meeting
+                && all_candidates
+                    .iter()
+                    .take(limit)
+                    .any(|m| m.id == r.meeting_id)
+        });
+    for pending in loose {
         panel = panel.child(relink_confirm_panel(pending, p));
     }
     if !s.project_workspace.linking_meeting {
@@ -748,7 +760,7 @@ fn link_meetings_panel(
                         .on_press(move |s: &mut State| s.request_link_meeting(&mid, &pname))
                 }),
         );
-        if let Some(pending) = pending_in_row.filter(|r| r.meeting_id == m.id) {
+        if let Some(pending) = in_rows.iter().find(|r| r.meeting_id == m.id) {
             panel = panel.child(relink_confirm_panel(pending, p));
         }
     }
@@ -1399,8 +1411,8 @@ mod tests {
         state.request_link_meeting("m1", "Apollo");
         let pending = state
             .project_workspace
-            .pending_relink
-            .as_ref()
+            .pending_relinks
+            .first()
             .expect("should ask before replacing another project");
         assert_eq!(pending.from_project, "Beta");
         assert_eq!(pending.to_project, "Apollo");
@@ -1416,12 +1428,12 @@ mod tests {
 
         state
             .project_workspace
-            .pending_relink
-            .as_mut()
+            .pending_relinks
+            .first_mut()
             .unwrap()
             .from_project = "Moved since".into();
-        state.confirm_relink_meeting();
-        let asked_again = state.project_workspace.pending_relink.as_ref().unwrap();
+        state.confirm_relink_meeting("m1");
+        let asked_again = state.project_workspace.pending_relinks.first().unwrap();
         assert_eq!(asked_again.from_project, "Beta");
         assert_eq!(
             state
@@ -1433,8 +1445,8 @@ mod tests {
             Some("Beta")
         );
 
-        state.confirm_relink_meeting();
-        assert!(state.project_workspace.pending_relink.is_none());
+        state.confirm_relink_meeting("m1");
+        assert!(state.project_workspace.pending_relinks.is_empty());
         assert_eq!(
             state
                 .tasks
@@ -1619,16 +1631,100 @@ mod tests {
         let pressed = rect(&rt, "project-link-row-m4");
         tap(&mut rt, "project-link-meeting-m4");
         assert_eq!(rect(&rt, "project-link-row-m4"), pressed);
-        let question = rect(&rt, "project-relink-confirm");
+        let question = rect(&rt, "project-relink-confirm-m4");
         assert!(question[1] >= pressed[1] + pressed[3]);
         assert!(rect(&rt, "project-link-row-m3")[1] >= question[1] + question[3]);
 
         tap(&mut rt, "project-tab-tasks");
         assert!(!rt.state.project_workspace.linking_meeting);
-        assert!(rt.state.project_workspace.pending_relink.is_none());
+        assert!(rt.state.project_workspace.pending_relinks.is_empty());
         tap(&mut rt, "project-tab-meetings");
         assert!(rt.find("project-link-row-m3").is_none());
         assert_eq!(tab_count(&rt), "1");
+    }
+
+    #[test]
+    fn link_below_an_open_question_moves_no_row() {
+        let _scoped = crate::test_paths::scoped();
+        for needs_move in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut rt, _) = apollo_page(dir.path(), 1320.0);
+            if needs_move {
+                rt.update(|s, _| {
+                    s.tasks.projects = s.tasks.store.assign_meeting("m3", "Beta").unwrap();
+                    s.nav.meeting_project.insert("m3".into(), "Beta".into());
+                });
+            }
+            tap(&mut rt, "project-tab-meetings");
+            tap(&mut rt, "project-toggle-link-meetings");
+            tap(&mut rt, "project-link-meeting-m4");
+            let fixed = [
+                "project-link-row-m2",
+                "project-link-row-m4",
+                "project-relink-confirm-m4",
+                "project-link-row-m3",
+            ];
+            let before = fixed.map(|key| rect(&rt, key));
+            let (x, y) = rt.find("project-link-meeting-m3").unwrap();
+            for _ in 0..2 {
+                rt.pointer_move(x, y);
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+                settle(&mut rt);
+                assert_eq!(fixed.map(|key| rect(&rt, key)), before, "{needs_move}");
+            }
+            let linked = |rt: &rune::Runtime<State>| {
+                let just_linked = &rt.state.project_workspace.just_linked;
+                just_linked.iter().cloned().collect::<Vec<_>>()
+            };
+            if needs_move {
+                assert!(linked(&rt).is_empty());
+                assert_eq!(rt.state.project_workspace.pending_relinks.len(), 2);
+                tap(&mut rt, "project-relink-cancel-m4");
+                assert!(rt.find("project-relink-confirm-m4").is_none());
+                tap(&mut rt, "project-relink-accept-m3");
+            }
+            assert_eq!(linked(&rt), ["m3"]);
+            assert_eq!(tab_count(&rt), "2");
+        }
+    }
+
+    #[test]
+    fn a_project_visit_keeps_the_question_and_the_chosen_scope() {
+        let _scoped = crate::test_paths::scoped();
+        let dir = tempfile::tempdir().unwrap();
+        let (mut rt, apollo) = apollo_page(dir.path(), 1320.0);
+        let beta = core::areas::project_id("Beta");
+        let ada = AskScope::Person("Ada".into());
+        rt.update(|s, _| {
+            s.go_meetings();
+            s.set_ask_target(ada.clone());
+            s.question = TextEdit::new("What did we");
+        });
+        let shown = |rt: &rune::Runtime<State>| {
+            assert_eq!(rt.state.question.text, "What did we");
+            rt.state.active_scoped_ask().cloned()
+        };
+        for id in [&apollo, &beta] {
+            rt.update(|s, _| s.open_project_detail(Some(id.clone())));
+            settle(&mut rt);
+            assert_eq!(shown(&rt), Some(AskScope::Project(id.clone())));
+        }
+        rt.update(|s, _| s.go_meetings());
+        settle(&mut rt);
+        assert_eq!(shown(&rt), Some(ada.clone()));
+
+        let team = AskScope::Team("Design".into());
+        for (choice, kept) in [(team.clone(), Some(team)), (AskScope::AllMeetings, None)] {
+            rt.update(|s, _| {
+                s.set_ask_target(ada.clone());
+                s.open_project_detail(Some(apollo.clone()));
+                s.set_ask_target(choice);
+                s.go_home();
+            });
+            settle(&mut rt);
+            assert_eq!(shown(&rt), kept);
+        }
     }
 
     #[test]

@@ -56,6 +56,8 @@ pub struct AskSettings {
     pub(super) unsaved_answers: HashMap<String, core::Message>,
     pub saved_all: bool,
     pub scoped: Option<core::ask_scope::AskScope>,
+    /// The scope from before the open project page. Choosing another scope there clears it.
+    pub(super) before_project: Option<Option<core::ask_scope::AskScope>>,
     pub scoped_threads: HashMap<String, String>,
     pub loaded_scope: String,
     pub live_chat: String,
@@ -109,6 +111,7 @@ impl AskSettings {
             unsaved_answers: HashMap::new(),
             saved_all: false,
             scoped: None,
+            before_project: None,
             scoped_threads: HashMap::new(),
             loaded_scope: String::new(),
             live_chat: core::live_ask_key(&chrono::Local::now().timestamp_millis().to_string()),
@@ -186,6 +189,7 @@ impl State {
     }
     pub fn set_ask_scope(&mut self, all: bool) {
         self.ask_settings.scoped = None;
+        self.ask_settings.before_project = None;
         if self.selected.is_some() {
             self.ask_settings.saved_all = all;
         } else if self.live_scope_available() {
@@ -203,6 +207,7 @@ impl State {
             | core::ask_scope::AskScope::Person(_)
             | core::ask_scope::AskScope::Team(_) => {
                 self.ask_settings.scoped = Some(scope);
+                self.ask_settings.before_project = None;
                 self.ask_settings.scope_open = false;
                 self.ask_settings.warm_signature.clear();
                 self.load_saved();
@@ -210,20 +215,20 @@ impl State {
             core::ask_scope::AskScope::Organization(_) | core::ask_scope::AskScope::None => {}
         }
     }
-    /// A project page sets Ask to its project. Leaving the page puts Ask back.
+    /// A project page sets Ask to its project until the page is left.
+    pub(super) fn enter_project_ask(&mut self, id: String) {
+        let before = self.ask_settings.scoped.clone();
+        self.set_ask_target(core::ask_scope::AskScope::Project(id));
+        self.ask_settings.before_project = Some(before);
+    }
+    /// Puts back the scope from before the project page, unless another was chosen there.
     pub(super) fn leave_project_ask(&mut self) {
-        if self.hub.open != Some(super::nav::HubPage::ProjectDetail)
-            || !matches!(
-                self.ask_settings.scoped,
-                Some(core::ask_scope::AskScope::Project(_))
-            )
-        {
+        let Some(before) = self.ask_settings.before_project.take() else {
             return;
-        }
-        self.ask_settings.scoped = None;
+        };
+        self.ask_settings.scoped = before;
         self.ask_settings.scope_open = false;
         self.ask_settings.warm_signature.clear();
-        self.question = rune::TextEdit::default();
         self.load_saved();
     }
     pub fn ask_live_meeting(&self) -> bool {
@@ -273,6 +278,7 @@ impl State {
     }
     pub fn meeting_agent_transition(&mut self) {
         self.ask_settings.scoped = None;
+        self.ask_settings.before_project = None;
         self.ask_settings.live_all = false;
         self.ask_settings.scope_open = false;
         let seed = super::hex::recording_start(self)

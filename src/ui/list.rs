@@ -987,11 +987,7 @@ fn home_body(s: &State, k: &Kit, layout: RowLayout, p: Palette, layer: &mut Vec<
         .child(title_bar(s, k, layout.narrow, p, layer))
         .child(view_control(s, p))
         .children(filter_line(s, p))
-        .children(
-            (s.filter == Filter::All)
-                .then(|| super::ai_notes::setup_card(s, p))
-                .flatten(),
-        )
+        .children(super::ai_notes::setup_card(s, p))
         .children(super::project_merge::panel(s, k, p, layer))
         .children(super::area::project_tools(s, k, p, layer));
     let total = s.row_count();
@@ -2519,6 +2515,43 @@ mod tests {
         assert_eq!(rt.state.row_count(), 1);
         assert!(super::super::ai_notes::setup_visible(&rt.state));
         assert_eq!(place(&rt), before, "typing moved the page");
+    }
+
+    #[test]
+    fn many_rows_needing_setup_share_one_prompt_in_every_view() {
+        crate::test_paths::isolate();
+        for (view, filter) in [
+            (MeetingsView::All, Filter::All),
+            (MeetingsView::Mine, Filter::All),
+            (MeetingsView::All, Filter::Project("Atlas".into())),
+            (MeetingsView::Mine, Filter::Project("Atlas".into())),
+        ] {
+            let mut state = home_state(trio_meetings());
+            state.config.features.projects = true;
+            for meeting in trio_meetings() {
+                state.nav.meeting_project.insert(meeting.id, "Atlas".into());
+            }
+            state.set_filter(filter);
+            state.set_meetings_view(view);
+            state.ai_notes.settings = None;
+            let mut rt = render_home(state, 1320.0);
+            settle(&mut rt);
+            assert_eq!(rt.state.row_count(), 3);
+            let count = |rt: &rune::Runtime<State>, prefix: &str| {
+                rt.elements()
+                    .iter()
+                    .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with(prefix)))
+                    .count()
+            };
+            assert_eq!(count(&rt, "notes-list-action-"), 3, "each row needs setup");
+            assert_eq!(count(&rt, "today-ai-notes"), 0);
+
+            rt.update(|s, _| s.ai_notes.settings = Some(Default::default()));
+            settle(&mut rt);
+            assert_eq!(rt.state.row_count(), 3);
+            assert_eq!(count(&rt, "notes-list-action-"), 0);
+            assert_eq!(count(&rt, "today-ai-notes"), 1);
+        }
     }
 
     #[test]

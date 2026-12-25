@@ -400,7 +400,7 @@ impl State {
         self.project_workspace.close_link_picker();
         if let Some(id) = &id {
             let id = super::project_workspace::follow_project_redirects(self, id).to_owned();
-            self.set_ask_target(core::ask_scope::AskScope::Project(id));
+            self.enter_project_ask(id);
         }
         self.sidebar_mode = core::SidebarMode::Projects;
         self.hub.project_id = id;
