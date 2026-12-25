@@ -1166,8 +1166,7 @@ restart_test!(startup_audio_precedes_live_repair, {
     }
     let (_api, mut state) = restart_fixture();
     let folder = killed_part();
-    let running = &sidenote::recorder::RECOVERING;
-    running.store(true, std::sync::atomic::Ordering::Release);
+    let pass = sidenote::recorder::RecoveryPass::begin();
     state.live_sync();
     assert!(!folder.join("transcript.ndjson").exists());
     sidenote_recorder::session::recovery::recover(
@@ -1175,8 +1174,17 @@ restart_test!(startup_audio_precedes_live_repair, {
         || Ok(Box::new(Speech)),
         |_| {},
     );
-    running.store(false, std::sync::atomic::Ordering::Release);
-    state.live_sync();
+    let recovered = |state: &State| {
+        state
+            .events_rx
+            .try_iter()
+            .find(|event| matches!(event, crate::ui::Event::RecordingsRecovered))
+    };
+    assert!(recovered(&state).is_none());
+    drop(pass);
+    let event = recovered(&state).expect("the end of recovery wakes the app");
+    state.apply_event(event);
+    assert!(!state.hex.repair_deferred);
     assert!(
         fs::read_to_string(folder.join("transcript.ndjson"))
             .unwrap()

@@ -514,7 +514,58 @@ pub fn set_native_ready_for_tests(ready: Option<bool>) {
     TEST_NATIVE_READY.set(ready);
 }
 
-pub static RECOVERING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+struct Recovery {
+    running: bool,
+    wake: Option<Box<dyn FnOnce() + Send>>,
+}
+
+static RECOVERY: std::sync::Mutex<Recovery> = std::sync::Mutex::new(Recovery {
+    running: false,
+    wake: None,
+});
+
+fn recovery() -> std::sync::MutexGuard<'static, Recovery> {
+    RECOVERY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The startup pass over recordings a killed app left open. It ends when this is dropped.
+pub struct RecoveryPass(());
+
+impl RecoveryPass {
+    pub fn begin() -> Self {
+        recovery().running = true;
+        Self(())
+    }
+}
+
+impl Drop for RecoveryPass {
+    fn drop(&mut self) {
+        let wake = {
+            let mut recovery = recovery();
+            recovery.running = false;
+            recovery.wake.take()
+        };
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+}
+
+pub fn recovering() -> bool {
+    recovery().running
+}
+
+/// Calls `wake` once when the running pass ends, in place of any earlier one. False, without
+/// keeping it, when no pass is running.
+pub fn wake_after_recovery(wake: impl FnOnce() + Send + 'static) -> bool {
+    let mut recovery = recovery();
+    if recovery.running {
+        recovery.wake = Some(Box::new(wake));
+    }
+    recovery.running
+}
 
 /// Whether the built-in recorder can start now, and what is missing if not.
 pub fn native_availability() -> Availability {

@@ -330,6 +330,10 @@ fn interrupted_notes_need_a_saved_transcript_and_a_request() {
         assert!(CompletedMeeting::capture(&f.recordings(), id).is_err());
         let folder = if joined {
             let mut meeting = meeting_parts::Meeting::begin(root, id, 100).unwrap();
+            let (listed, errors) =
+                crate::core::scan_catalog(root, &f.recordings(), &root.join("peers"));
+            assert!(errors.is_empty(), "{errors:?}");
+            assert!(listed.iter().any(|m| m.id == id && m.interrupted));
             let prepared = meeting
                 .prepare_notes_leaving_out(root, &f.recordings(), true)
                 .unwrap();
@@ -360,6 +364,82 @@ fn interrupted_notes_need_a_saved_transcript_and_a_request() {
         assert!(export::export_markdown(&shown).contains(export::INTERRUPTED));
         assert_eq!(manifest_of(&folder)["status"], "interrupted");
         assert_eq!(manifest_of(&part)["status"], "interrupted");
+    }
+}
+
+/// A meeting of one interrupted part that was saved with `words`, or without a transcript.
+fn interrupted_session(f: &Fixture, words: Option<&str>) -> (PathBuf, Meeting) {
+    let part = f.part("100-1");
+    fs::write(
+        part.join("manifest.json"),
+        r#"{"status":"interrupted","duration_ms":20000}"#,
+    )
+    .unwrap();
+    put_text(&part.join(LIVE), words).unwrap();
+    let mut session = meeting_parts::Meeting {
+        id: "100-1".into(),
+        parts: vec![Part {
+            id: "100-1".into(),
+            started_ms: 100,
+            duration_ms: 20_000,
+        }],
+        phase: Phase::Ended,
+        ..Default::default()
+    };
+    session.save(f.root.path()).unwrap();
+    session
+        .prepare_retranscribed(f.root.path(), &f.recordings())
+        .unwrap();
+    let view = meeting_parts::inputs(f.root.path()).join("100-1");
+    (part, Meeting::load_pending(&view).unwrap())
+}
+
+#[test]
+fn an_interrupted_meeting_gets_its_empty_transcript_back() {
+    for words in [Some(""), None] {
+        let f = Fixture::new();
+        let (part, meeting) = interrupted_session(&f, words);
+        let live = || read_text(&part.join(LIVE)).unwrap();
+        assert_eq!(f.run(&meeting, "naye shabd"), Ok(true));
+        let shown = live();
+        assert!(shown.as_ref().unwrap().contains("naye shabd"));
+        assert_eq!(manifest_of(&meeting.folder)["status"], "interrupted");
+        f.restore(&meeting).unwrap();
+        assert_eq!(live().as_deref(), words);
+        assert_eq!(text(meeting.folder.join(LIVE)), "");
+        assert_eq!(manifest_of(&meeting.folder)["status"], "interrupted");
+        assert!(!swap_pending(&meeting.folder));
+        f.restore(&meeting).unwrap();
+        assert_eq!(live(), shown);
+    }
+}
+
+#[test]
+fn a_failed_save_over_an_empty_interrupted_transcript_is_undone() {
+    for words in [Some(""), None] {
+        let f = Fixture::new();
+        let (part, meeting) = interrupted_session(&f, words);
+        let recordings = f.recordings();
+        let target = Target::open(f.root.path(), &recordings, &meeting)
+            .ok()
+            .unwrap();
+        let current = target.read().unwrap();
+        let mut broken = current.clone();
+        broken.parts[0].live = Some(OLD.into());
+        broken.parts.push(PartFiles {
+            id: "100-1/manifest.json".into(),
+            live: Some("no folder to put this in".into()),
+            ..PartFiles::default()
+        });
+        assert_eq!(
+            target.replace(&current, &broken, "failed"),
+            Err("failed".into())
+        );
+        drop(target);
+        assert_eq!(read_text(&part.join(LIVE)).unwrap().as_deref(), words);
+        assert!(!swap_pending(&meeting.folder));
+        assert_eq!(f.run(&meeting, "naye shabd"), Ok(true));
+        assert!(text(part.join(LIVE)).contains("naye shabd"));
     }
 }
 

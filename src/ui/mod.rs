@@ -218,6 +218,7 @@ pub struct DeferredInit {
 pub enum Event {
     DeferredInit(Box<DeferredInit>),
     StoresRecovered(StoreRecovery),
+    RecordingsRecovered,
     CloudModels(Result<Vec<String>, String>),
     RelayPair {
         generation: u64,
@@ -2819,6 +2820,10 @@ impl State {
         match event {
             Event::DeferredInit(init) => self.apply_deferred_init(*init),
             Event::StoresRecovered(recovery) => self.stores_recovered(recovery),
+            Event::RecordingsRecovered => {
+                self.live_sync();
+                self.request_refresh();
+            }
             Event::CloudModels(result) => {
                 self.ask_settings.connection.catalogue_busy = false;
                 match result {

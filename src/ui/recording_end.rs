@@ -1,6 +1,6 @@
 //! Hooks for reconciling a Sidenote recording that ends in Hex, or with its app killed.
 
-use super::State;
+use super::{Event, State};
 use sidenote::{
     core::{self, file_reads, meeting_parts},
     hex_engine::PROTOCOL,
@@ -93,7 +93,13 @@ pub(super) fn close_lost_parts(state: &mut State) {
     if !restoring && !state.hex.repair_deferred {
         return;
     }
-    let recovering = sidenote::recorder::RECOVERING.load(std::sync::atomic::Ordering::Acquire);
+    let (events, waker) = (state.events_tx.clone(), state.waker.clone());
+    let recovering = sidenote::recorder::wake_after_recovery(move || {
+        let _ = events.send(Event::RecordingsRecovered);
+        if let Some(waker) = waker {
+            waker();
+        }
+    });
     let deferred = std::mem::replace(
         &mut state.hex.repair_deferred,
         recovering || state.native_recording_active(),
@@ -119,9 +125,7 @@ pub(super) fn close_lost_parts(state: &mut State) {
 /// Tries the repair again for one meeting, when its Generate notes is pressed. A repair that
 /// failed on a file error at startup would otherwise wait for the next restart.
 pub(super) fn close_lost_meeting_parts(state: &State, meeting: &meeting_parts::Meeting) {
-    if !state.native_recording_active()
-        && !sidenote::recorder::RECOVERING.load(std::sync::atomic::Ordering::Acquire)
-    {
+    if !state.native_recording_active() && !sidenote::recorder::recovering() {
         close_open_parts(meeting);
     }
 }

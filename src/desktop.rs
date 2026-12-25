@@ -75,14 +75,7 @@ pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
     probe::mark(probe::Stage::LocksAcquired, std::time::Instant::now);
     if !headless && !probe::active() {
         startup::start(process_started);
-        struct Recovery;
-        impl Drop for Recovery {
-            fn drop(&mut self) {
-                crate::recorder::RECOVERING.store(false, std::sync::atomic::Ordering::Release);
-            }
-        }
-        crate::recorder::RECOVERING.store(true, std::sync::atomic::Ordering::Release);
-        let pass = Recovery;
+        let pass = crate::recorder::RecoveryPass::begin();
         let _ = std::thread::Builder::new()
             .name("meeting-recovery".into())
             .spawn(move || {

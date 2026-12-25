@@ -1370,6 +1370,11 @@ fn scan_catalog_with(
                 });
                 if let Ok(Some(mut m)) = loaded {
                     m.minutes = Some(session.elapsed_ms().div_ceil(60_000));
+                    if let [part] = &session.parts[..]
+                        && !session.ended_in_hex()
+                    {
+                        m.interrupted |= super::notes::queue::interrupted(&local.join(&part.id));
+                    }
                     if show_linked_text
                         && let Ok(text) = session.view_text(local).inspect_err(|e| {
                             if e.kind() != io::ErrorKind::NotFound {

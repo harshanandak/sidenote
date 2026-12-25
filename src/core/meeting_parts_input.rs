@@ -267,7 +267,7 @@ impl Meeting {
             && manifests.len() == 1
             && manifests[0]["status"] == "interrupted"
             && (leave_out || policy == PartPolicy::Retranscribed);
-        let mut saved_text = if interrupted {
+        let mut saved_text = if interrupted && leave_out {
             super::super::notes::queue::notes_input(
                 &hex.join(&self.parts[0].id),
                 &manifests[0],
@@ -326,7 +326,11 @@ impl Meeting {
             }
             let raw = match saved_text.take() {
                 Some(bytes) => bytes,
-                None => Snapshot::read_file(&input.join("transcript.ndjson"), TRANSCRIPT_MAX)?,
+                None => match Snapshot::read_file(&input.join("transcript.ndjson"), TRANSCRIPT_MAX)
+                {
+                    Err(e) if interrupted && e.kind() == io::ErrorKind::NotFound => Vec::new(),
+                    read => read?,
+                },
             };
             if external {
                 let preferred =
