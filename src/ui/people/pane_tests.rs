@@ -530,6 +530,47 @@ fn opening_and_closing_the_team_pane_moves_nothing_on_the_page() {
     }
 }
 
+/// 780 px of page is where the pane starts opening beside the list; below that it covers the list.
+#[test]
+fn the_people_header_keeps_its_place_at_medium_widths() {
+    let nav_w = ui::nav::width(&fixture(1320.0, 900.0).state);
+    for page_w in [779.0, 780.0, 820.0, 900.0, 1070.0] {
+        let mut rt = fixture(page_w + nav_w, 900.0);
+        assert_eq!(rt.state.app_w.get() - ui::nav::width(&rt.state), page_w);
+        tap(&mut rt, "people-teams");
+        settle(&mut rt);
+        let place = |rt: &Runtime<State>| {
+            [
+                "people-title",
+                "people-teams",
+                "people-new",
+                "settings-tab-0",
+            ]
+            .map(|key| {
+                let [x, y, ..] = rt
+                    .presented(key)
+                    .unwrap_or_else(|| panic!("missing {key} at {page_w}"))
+                    .0;
+                [x.round(), y.round()]
+            })
+        };
+        let before = place(&rt);
+        tap(&mut rt, "team-edit-0");
+        settle(&mut rt);
+        let panel = rt.presented("people-panel").unwrap().0;
+        assert_eq!(rt.state.people.covering.get(), page_w < 780.0);
+        if page_w >= 780.0 {
+            assert_eq!(place(&rt), before, "open at {page_w}");
+            let new = rt.presented("people-new").unwrap().0;
+            assert!(new[0] + new[2] <= panel[0], "{new:?} under {panel:?}");
+        }
+        tap(&mut rt, "people-panel-close");
+        settle(&mut rt);
+        assert!(rt.presented("people-panel").is_none());
+        assert_eq!(place(&rt), before, "closed at {page_w}");
+    }
+}
+
 #[test]
 fn team_editor_advanced_toggle_keeps_name_focus_and_text() {
     let mut rt = fixture(1320.0, 900.0);

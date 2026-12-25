@@ -1203,19 +1203,22 @@ fn filtered_people<'a>(
         .collect()
 }
 
-/// `held` is the column's room beside an open pane, when a full column fits there. The page then
-/// keeps that room and the closed page's width, so opening or closing the pane moves nothing.
+/// `held` is the page's room beside an open pane, when the pane opens beside the list. The header
+/// always keeps to that room, so opening or closing the pane never moves its buttons. The list
+/// below keeps to it when a full column fits there, else only while the pane is open.
 fn list(
     s: &State,
     k: &Kit,
     p: Palette,
-    (width, held): (f32, Option<f32>),
+    (width, held, open): (f32, Option<f32>, bool),
     people: &[Person],
     card_edit: bool,
     layer: &mut Vec<El>,
 ) -> El {
     let tab = s.people.tab;
-    let compact = width < COLUMN + 2.0 * SIDE_GUTTER;
+    let body = held.filter(|room| open || *room >= COLUMN);
+    let compact = body.map_or(width, |room| room + 2.0 * SIDE_GUTTER) < COLUMN + 2.0 * SIDE_GUTTER;
+    let head_w = held.map_or(width, |room| room + 2.0 * SIDE_GUTTER);
     let query = s.people.search.text.to_lowercase();
     let filtered = filtered_people(s, people, tab, &query);
     let count = filtered.len();
@@ -1243,9 +1246,9 @@ fn list(
         .font(display(PAGE_TITLE).lh(32.0))
         .color(p.ink)
         .wrap();
-    let narrow = s.narrow.get() || width < HEADER_ROW_AT;
+    let narrow = s.narrow.get() || head_w < HEADER_ROW_AT;
     let new_note = super::list::new_note("people-new", p, narrow);
-    let head = if width < HEADER_ROW_AT {
+    let head = if head_w < HEADER_ROW_AT {
         let title_row = row()
             .key("people-title-row")
             .w_full()
@@ -1271,15 +1274,7 @@ fn list(
             .flex_wrap()
             .gap(Space::X12)
             .items_start()
-            .child(if width < 780.0 || held.is_some() {
-                title_stack.grow(1.0).min_w(Space::X0)
-            } else {
-                title_stack.w(COLUMN)
-            })
-            .children(
-                (width >= 780.0 && held.is_none())
-                    .then(|| rune::el().key("people-head-space").grow(1.0)),
-            )
+            .child(title_stack.grow(1.0).min_w(Space::X0))
             .child(
                 row()
                     .items_center()
@@ -1289,6 +1284,7 @@ fn list(
                     .child(new_note),
             )
     };
+    let head = head.max_w(held.unwrap_or(Size::PAGE_MAX));
     let doc = col()
         .px(Space::X10)
         .pt(22.0)
@@ -1303,7 +1299,7 @@ fn list(
             Frame { compact, card_edit },
             layer,
         ));
-    let doc = doc.max_w(held.map_or(Size::PAGE_MAX, |room| room + 2.0 * Space::X10));
+    let doc = doc.max_w(body.map_or(Size::PAGE_MAX, |room| room + 2.0 * Space::X10));
     let page = wide_page_shell_with_outset(width < 780.0, doc, p, Space::X10);
     let page = col().key("people-page").child(page);
     let page = if held.is_some() {
