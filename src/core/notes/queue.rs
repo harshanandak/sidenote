@@ -471,6 +471,7 @@ fn recovering_another(meetings: &Path) -> bool {
 enum ClaimInput {
     Ready(Input),
     Unavailable(&'static str),
+    /// Checked again later, because a failed read looks the same as a missing transcript.
     Wait,
 }
 
@@ -588,7 +589,6 @@ fn job_input(
                 Some("complete") if eligibility == Eligibility::Short => {
                     ClaimInput::Unavailable(SHORT)
                 }
-                // A failed read looks the same as a missing transcript, so check once more.
                 _ if job.message != CHECK_RECOVERY => ClaimInput::Wait,
                 Some("starting" | "recording" | "transcribing") => {
                     if recovering_another(meetings) {
