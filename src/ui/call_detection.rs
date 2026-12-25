@@ -434,6 +434,8 @@ impl State {
         let (Some(scanner), Some(recording), Some(prompt @ NubPrompt::CallOver { id: open, .. })) =
             (&calls.scanner, &calls.recording, calls.prompt)
         else {
+            super::hex::StopSource::Pill.reject("refused reason=call-changed");
+            self.notice = Some("The call changed. Stop was not sent.".into());
             return;
         };
         let part = recording.as_str().to_owned();
@@ -444,12 +446,14 @@ impl State {
             || self.native_active_recording_id().as_ref() != Some(&part)
             || !scanner.confirm_over(id, recording)
         {
+            super::hex::StopSource::Pill.reject("refused reason=call-changed");
+            self.notice = Some("The call changed. Stop was not sent.".into());
             return;
         }
         self.call_detection.prompt = Some(prompt.with(PromptState::Pending));
         self.parts_sync();
         let generate = self.notes_request_problem().is_none();
-        self.hex_submit_scoped_stop(part, generate);
+        self.hex_scoped_stop_from(part, generate, super::hex::StopSource::Pill);
         self.call_detection.prompt = self.next_call_prompt();
     }
 }

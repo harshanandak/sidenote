@@ -677,6 +677,10 @@ fn open_note() {
 /// Sends a button's press to the app, for the meeting the button was drawn for.
 fn press(nub: &mut Nub, act: Act) {
     let Some(meeting) = nub.face.meeting.clone() else {
+        if act == Act::Stop {
+            crate::ui::hex::StopSource::Pill.reject("refused reason=no-meeting");
+            nub.fail(act, None);
+        }
         return;
     };
     nub.said = None;
@@ -684,6 +688,9 @@ fn press(nub: &mut Nub, act: Act) {
     nub.asked = Some(Asked::new(act, meeting.clone()));
     if let Some(app) = window::handle() {
         app.update(move |s: &mut State, _: &mut Tx| send(s, act, &meeting));
+    } else if act == Act::Stop {
+        crate::ui::hex::StopSource::Pill.reject("refused reason=no-window");
+        nub.fail(act, None);
     }
 }
 
@@ -703,7 +710,17 @@ fn answer(nub: &mut Nub, answer: call_question::Answer) {
 /// Runs `act` in the app and gives the nub its answer. A hidden nub keeps no message for later;
 /// the app's notice says it instead.
 fn send(s: &mut State, act: Act, meeting: &str) {
-    let answer = act.perform(s, meeting);
+    send_from(s, act, meeting, crate::ui::hex::StopSource::Pill);
+}
+
+fn send_from(s: &mut State, act: Act, meeting: &str, source: crate::ui::hex::StopSource) {
+    let mut answer = act.perform_from(s, meeting, source);
+    if act == Act::Stop && answer.is_none() {
+        source.reject("refused reason=changed");
+        let message = "The meeting changed. Stop was not sent.";
+        s.notice = Some(message.into());
+        answer = Some(Err(Some(message.into())));
+    }
     let shown = SEEN.with_borrow(Option::is_some);
     notice::hear(s, act, meeting, &answer, shown);
     if let Some(nub) = made() {
