@@ -440,6 +440,7 @@ impl State {
         if result.is_err() {
             self.areas.refresh_pending = false;
             self.areas.refresh_failed = true;
+            self.areas.open_task_after_refresh = None;
             self.task_detail_response_time = None;
             super::response_time::failed(std::mem::take(&mut self.tasks_response_time));
             if self.areas.error.is_none() || self.areas.error_is_refresh {
@@ -662,6 +663,7 @@ impl State {
                     snapshot.task_items
                 };
                 self.tasks.items_changed();
+                self.tasks.cancel_hidden_rename();
                 // This snapshot is newer than every save made here. With nothing left to save it
                 // already shows the moves, so the cards stop being drawn over it.
                 if self.edit_queue.is_idle() {
@@ -691,7 +693,11 @@ impl State {
                 self.refresh_list();
                 if let Some((id, index, expected)) = self.areas.open_task_after_refresh.take() {
                     let timing = self.task_detail_response_time.take().unwrap_or_default();
-                    self.open_task_timed(&id, index, expected, timing);
+                    if self.view == super::tasks::View::Tasks {
+                        self.open_task_timed(&id, index, expected, timing);
+                    } else {
+                        super::response_time::superseded(timing.defer());
+                    }
                 }
                 if self.view == super::tasks::View::Tasks {
                     super::response_time::ready(std::mem::take(&mut self.tasks_response_time));
@@ -753,6 +759,7 @@ impl State {
             }
             Err(error) => {
                 if refresh {
+                    self.areas.open_task_after_refresh = None;
                     self.task_detail_response_time = None;
                     super::response_time::failed(std::mem::take(&mut self.tasks_response_time));
                 }
@@ -1067,10 +1074,10 @@ fn area_tasks(s: &State, area: &str, p: Palette) -> El {
                                 .w_full()
                                 .py(row_height(18.0) / 2.0)
                                 .gap(2.0)
-                                .child(
-                                    roles::SMALL
-                                        .wrap(&task.task, if task.done { p.faint } else { p.ink }),
-                                )
+                                .child(roles::SMALL.wrap(
+                                    super::list::flat(&task.task),
+                                    if task.done { p.faint } else { p.ink },
+                                ))
                                 .child(
                                     roles::META.wrap(
                                         if task.done { "Done" } else { "Open task" },

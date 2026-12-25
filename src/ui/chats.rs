@@ -233,6 +233,14 @@ fn scope_display(s: &State, scope: &ChatScope) -> String {
 }
 
 const PENDING_REPLY_WARNING: &str = "Save the pending reply above before sending another message.";
+const SEND_FAILED: &str = "Could not send the message. Try again.";
+const PIN_FAILED: &str = "Could not pin the chat. Try again.";
+const UNPIN_FAILED: &str = "Could not unpin the chat. Try again.";
+const RENAME_FAILED: &str = "Could not rename the chat. Try again.";
+
+fn chat_error(error: &std::io::Error, plain: &str) -> String {
+    super::project::save_notice_for("chats", error, plain)
+}
 
 /// History for one Ask: everything up to and including the question this Send saved, so a
 /// clock-skewed message from another device cannot become the final turn.
@@ -445,7 +453,7 @@ impl State {
                 self.hub.chat_id = None;
             }
             Err(error) => {
-                self.chats.error = Some(error.to_string());
+                self.chats.error = Some(chat_error(&error, "Could not open the chat. Try again."));
             }
         }
     }
@@ -472,7 +480,10 @@ impl State {
                 }
                 self.request_refresh();
             }
-            Err(error) => self.chats.error = Some(error.to_string()),
+            Err(error) => {
+                self.chats.error =
+                    Some(chat_error(&error, "Could not start a new chat. Try again."));
+            }
         }
     }
 
@@ -482,6 +493,9 @@ impl State {
         };
         match chat_store(self).set_pinned(&meta.id, !meta.pinned) {
             Ok(updated) => {
+                if matches!(self.chats.error.as_deref(), Some(PIN_FAILED | UNPIN_FAILED)) {
+                    self.chats.error = None;
+                }
                 if let Some(active) = &mut self.chats.active {
                     active.meta = updated;
                     let snapshot = active.clone();
@@ -490,7 +504,14 @@ impl State {
                 }
                 self.request_refresh();
             }
-            Err(error) => self.chats.error = Some(error.to_string()),
+            Err(error) => {
+                let plain = if meta.pinned {
+                    UNPIN_FAILED
+                } else {
+                    PIN_FAILED
+                };
+                self.chats.error = Some(chat_error(&error, plain));
+            }
         }
     }
 
@@ -515,6 +536,9 @@ impl State {
         match chat_store(self).rename_thread(&id, &title) {
             Ok(updated) => {
                 self.chats.renaming = false;
+                if self.chats.error.as_deref() == Some(RENAME_FAILED) {
+                    self.chats.error = None;
+                }
                 if let Some(active) = &mut self.chats.active {
                     active.meta = updated;
                     let snapshot = active.clone();
@@ -522,7 +546,9 @@ impl State {
                 }
                 self.request_refresh();
             }
-            Err(error) => self.chats.error = Some(error.to_string()),
+            Err(error) => {
+                self.chats.error = Some(chat_error(&error, RENAME_FAILED));
+            }
         }
     }
 
@@ -555,7 +581,10 @@ impl State {
                 }
                 self.request_refresh();
             }
-            Err(error) => self.chats.error = Some(error.to_string()),
+            Err(error) => {
+                self.chats.error =
+                    Some(chat_error(&error, "Could not delete the chat. Try again."));
+            }
         }
     }
 
@@ -610,7 +639,12 @@ impl State {
                 self.open_chats(Some(forked.id));
                 self.request_refresh();
             }
-            Err(error) => self.chats.error = Some(error.to_string()),
+            Err(error) => {
+                self.chats.error = Some(chat_error(
+                    &error,
+                    "Could not change the chat scope. Try again.",
+                ));
+            }
         }
     }
 
@@ -734,7 +768,7 @@ impl State {
                     messages: Vec::new(),
                 },
                 Err(error) => {
-                    self.ask_errors.insert(key, error.to_string());
+                    self.ask_errors.insert(key, chat_error(&error, SEND_FAILED));
                     return;
                 }
             },
@@ -755,7 +789,7 @@ impl State {
                     && !thread.meta.local_locked
                     && let Err(error) = store.lock_local(&thread.meta.id)
                 {
-                    self.ask_errors.insert(key, error.to_string());
+                    self.ask_errors.insert(key, chat_error(&error, SEND_FAILED));
                     return;
                 }
                 record
@@ -775,7 +809,7 @@ impl State {
             ) {
                 Ok(record) => record,
                 Err(error) => {
-                    self.ask_errors.insert(key, error.to_string());
+                    self.ask_errors.insert(key, chat_error(&error, SEND_FAILED));
                     return;
                 }
             },
@@ -840,8 +874,9 @@ impl State {
         let suppressed = match core::meeting_delete::suppressed_ids(&self.store.root) {
             Ok(ids) => ids,
             Err(error) => {
-                self.chats.error = Some(format!(
-                    "Could not verify deleted meetings ({error}). Refresh before chatting."
+                self.chats.error = Some(chat_error(
+                    &error,
+                    "Could not verify deleted meetings. Refresh before chatting.",
                 ));
                 self.request_refresh();
                 return None;
@@ -874,7 +909,7 @@ impl State {
         let reply_msg_id = match chat_store(self).new_message_id() {
             Ok(id) => id,
             Err(error) => {
-                self.chats.error = Some(error.to_string());
+                self.chats.error = Some(chat_error(&error, SEND_FAILED));
                 return None;
             }
         };
@@ -1040,7 +1075,8 @@ impl State {
         };
         if plan.local_target && !thread.meta.local_locked {
             if let Err(error) = chat_store(self).lock_local(&thread_id) {
-                self.chats.error = Some(error.to_string());
+                self.chats.error =
+                    Some(chat_error(&error, "Could not retry the answer. Try again."));
                 return;
             }
             thread.meta.local_locked = true;
@@ -1097,7 +1133,7 @@ impl State {
                     messages: Vec::new(),
                 },
                 Err(error) => {
-                    self.chats.error = Some(error.to_string());
+                    self.chats.error = Some(chat_error(&error, SEND_FAILED));
                     return;
                 }
             },
@@ -1117,7 +1153,7 @@ impl State {
         ) {
             Ok(record) => record,
             Err(error) => {
-                self.chats.error = Some(error.to_string());
+                self.chats.error = Some(chat_error(&error, SEND_FAILED));
                 if let Ok(Some(stored)) = store.load_thread(&thread.meta.id)
                     && stored.meta.scope != thread.meta.scope
                 {
@@ -1293,7 +1329,8 @@ impl State {
                                 legacy_order: None,
                             });
                             err_msg = Some(format!(
-                                "Reply generated but could not be saved: {save_err}"
+                                "Reply generated but could not be saved. {}",
+                                chat_error(&save_err, "Try again.")
                             ));
                         }
                     }
@@ -1390,7 +1427,10 @@ impl State {
             Err(error) => {
                 self.chats.thread_errors.insert(
                     record.thread_id,
-                    format!("Still could not save reply: {error}"),
+                    format!(
+                        "Still could not save the reply. {}",
+                        chat_error(&error, "Try again.")
+                    ),
                 );
             }
         }
@@ -4299,5 +4339,204 @@ mod tests {
                 .iter()
                 .any(|k| k.starts_with("chat-copy-") || k.starts_with("chat-retry-"))
         );
+    }
+
+    #[test]
+    fn a_blocked_store_shows_a_plain_message_when_renaming_or_sending_a_chat() {
+        let _scoped = crate::test_paths::scoped();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "4");
+        state.meetings = vec![meeting("1700000000010-1")];
+        let mut local = core::provider::Settings::local();
+        local.enabled = true;
+        local.base_url = "http://127.0.0.1:1/v1".into();
+        state.ask_settings.connection.settings = local;
+        state.start_new_chat(ChatScope::AllMeetings);
+        let id = open_id(&state).unwrap();
+        let bucket = core::chat_store::bucket_store(&id);
+        let lock = dir
+            .path()
+            .join("local/locks")
+            .join(format!("{}.lock", blake3::hash(bucket.as_bytes()).to_hex()));
+        let _ = std::fs::remove_file(&lock);
+        std::fs::create_dir_all(&lock).unwrap();
+
+        state.start_rename_active_chat();
+        state.chats.rename_input = TextEdit::new("Harbor sync");
+        state.submit_rename_active_chat();
+        assert_eq!(
+            state.chats.error.as_deref(),
+            Some("Could not rename the chat. Try again.")
+        );
+        assert!(state.chats.renaming);
+
+        state.chats.composer.text = "What did Harbor decide?".into();
+        state.send_chat_message();
+        assert_eq!(state.chats.error.as_deref(), Some(SEND_FAILED));
+        assert!(state.chats.running.is_none());
+        assert_eq!(state.chats.composer.text, "What did Harbor decide?");
+
+        let busy = std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            std::io::Error::from_raw_os_error(32),
+        );
+        assert_eq!(chat_error(&busy, SEND_FAILED), SEND_FAILED);
+
+        state.chats.unsaved_replies.push(ChatMessageRecord {
+            thread_id: id.clone(),
+            msg_id: "reply-1".into(),
+            role: ChatRole::Assistant,
+            text: "Harbor chose Tuesday".into(),
+            status: MessageStatus::Complete,
+            provenance: MessageProvenance::default(),
+            citations: Vec::new(),
+            created_at: chrono::Utc::now().to_rfc3339(),
+            device_id: String::new(),
+            legacy_order: None,
+        });
+        state.retry_save_unsaved_reply("reply-1");
+        assert_eq!(
+            state.chats.thread_errors.get(&id).map(String::as_str),
+            Some("Still could not save the reply. Try again.")
+        );
+        state.chats.unsaved_replies.clear();
+        crate::ui::project::tests::assert_logged("chats io_error kind=", &["Harbor"]);
+
+        std::fs::remove_dir(&lock).unwrap();
+        state.submit_rename_active_chat();
+        assert!(!state.chats.renaming);
+        assert_eq!(
+            state.chats.active.as_ref().unwrap().meta.title,
+            "Harbor sync"
+        );
+    }
+
+    #[test]
+    fn a_refusal_from_the_chat_store_keeps_its_own_message() {
+        let _scoped = crate::test_paths::scoped();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "4");
+        state.meetings = vec![meeting("1700000000011-1")];
+        let mut local = core::provider::Settings::local();
+        local.enabled = true;
+        local.base_url = "http://127.0.0.1:1/v1".into();
+        state.ask_settings.connection.settings = local;
+        state.start_new_chat(ChatScope::AllMeetings);
+        let id = open_id(&state).unwrap();
+        ChatStore::new(dir.path().to_path_buf())
+            .delete_thread(&id)
+            .unwrap();
+
+        state.chats.composer.text = "Still there?".into();
+        state.send_chat_message();
+
+        assert_eq!(
+            state.chats.error.as_deref(),
+            Some("Chat thread was deleted")
+        );
+        assert!(state.chats.running.is_none());
+        assert_eq!(state.chats.composer.text, "Still there?");
+    }
+
+    fn chat_bucket_lock(root: &std::path::Path, thread_id: &str) -> std::path::PathBuf {
+        let bucket = core::chat_store::bucket_store(thread_id);
+        root.join("local/locks")
+            .join(format!("{}.lock", blake3::hash(bucket.as_bytes()).to_hex()))
+    }
+
+    #[test]
+    fn pin_and_unpin_clear_their_error_when_retry_succeeds() {
+        let _scoped = crate::test_paths::scoped();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "4");
+        state.start_new_chat(ChatScope::AllMeetings);
+        let id = open_id(&state).unwrap();
+        let lock = chat_bucket_lock(dir.path(), &id);
+        let _ = std::fs::remove_file(&lock);
+        std::fs::create_dir_all(&lock).unwrap();
+
+        state.toggle_active_chat_pin();
+        assert_eq!(state.chats.error.as_deref(), Some(PIN_FAILED));
+        assert!(!state.chats.active.as_ref().unwrap().meta.pinned);
+
+        std::fs::remove_dir(&lock).unwrap();
+        state.toggle_active_chat_pin();
+        assert_eq!(state.chats.error, None);
+        assert!(state.chats.active.as_ref().unwrap().meta.pinned);
+
+        let _ = std::fs::remove_file(&lock);
+        std::fs::create_dir_all(&lock).unwrap();
+        state.toggle_active_chat_pin();
+        assert_eq!(state.chats.error.as_deref(), Some(UNPIN_FAILED));
+        assert!(state.chats.active.as_ref().unwrap().meta.pinned);
+
+        std::fs::remove_dir(&lock).unwrap();
+        state.toggle_active_chat_pin();
+        assert_eq!(state.chats.error, None);
+        assert!(!state.chats.active.as_ref().unwrap().meta.pinned);
+    }
+
+    #[test]
+    fn rename_clears_its_error_when_retry_succeeds() {
+        let _scoped = crate::test_paths::scoped();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "4");
+        state.start_new_chat(ChatScope::AllMeetings);
+        let id = open_id(&state).unwrap();
+        let lock = chat_bucket_lock(dir.path(), &id);
+        let _ = std::fs::remove_file(&lock);
+        std::fs::create_dir_all(&lock).unwrap();
+
+        state.start_rename_active_chat();
+        state.chats.rename_input = TextEdit::new("Harbor notes");
+        state.submit_rename_active_chat();
+        assert_eq!(state.chats.error.as_deref(), Some(RENAME_FAILED));
+        assert!(state.chats.renaming);
+
+        std::fs::remove_dir(&lock).unwrap();
+        state.submit_rename_active_chat();
+        assert_eq!(state.chats.error, None);
+        assert!(!state.chats.renaming);
+        assert_eq!(
+            state.chats.active.as_ref().unwrap().meta.title,
+            "Harbor notes"
+        );
+    }
+
+    #[test]
+    fn pending_reply_warning_survives_successful_pin_and_rename() {
+        let _scoped = crate::test_paths::scoped();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "4");
+        state.start_new_chat(ChatScope::AllMeetings);
+        let id = open_id(&state).unwrap();
+        state.chats.unsaved_replies.push(ChatMessageRecord {
+            thread_id: id,
+            msg_id: "pending-1".into(),
+            role: ChatRole::Assistant,
+            text: "Pending answer".into(),
+            status: MessageStatus::Complete,
+            provenance: MessageProvenance::default(),
+            citations: Vec::new(),
+            created_at: "2026-01-01T00:00:00Z".into(),
+            device_id: String::new(),
+            legacy_order: None,
+        });
+        state.chats.composer.text = "Follow up".into();
+        state.send_chat_message();
+        assert_eq!(state.chats.error.as_deref(), Some(PENDING_REPLY_WARNING));
+
+        state.toggle_active_chat_pin();
+        assert!(state.chats.active.as_ref().unwrap().meta.pinned);
+        assert_eq!(state.chats.error.as_deref(), Some(PENDING_REPLY_WARNING));
+
+        state.start_rename_active_chat();
+        state.chats.rename_input = TextEdit::new("Cedar check-in");
+        state.submit_rename_active_chat();
+        assert_eq!(
+            state.chats.active.as_ref().unwrap().meta.title,
+            "Cedar check-in"
+        );
+        assert_eq!(state.chats.error.as_deref(), Some(PENDING_REPLY_WARNING));
     }
 }

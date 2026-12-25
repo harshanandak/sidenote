@@ -17,7 +17,7 @@ use rune_kit::Kit;
 #[cfg(test)]
 use sidenote::core::people;
 use sidenote::core::{
-    Meeting, TaskItem, TaskStatus, UNSORTED, home_rows, is_cleared,
+    Meeting, TaskItem, TaskStatus, UNSORTED, home_rows, is_cleared, is_project,
     memory::{MemoryRecord, PendingProposal, ProposalOp, ProposalStatus, RecordStatus, RecordType},
 };
 use std::collections::HashSet;
@@ -604,7 +604,7 @@ fn project_update(
         .filter(|t| {
             t.is_overdue(today)
                 && task_in_right_column(s, t, today, future)
-                && t.project.eq_ignore_ascii_case(project_name)
+                && is_project(&t.project, project_name)
         })
         .min_by_key(|t| t.due_date)
     {
@@ -620,7 +620,7 @@ fn project_update(
                     && r.record_type == RecordType::Question
                     && r.project
                         .as_deref()
-                        .is_some_and(|proj| proj.eq_ignore_ascii_case(project_name))
+                        .is_some_and(|proj| is_project(proj, project_name))
                     && r.text.as_deref().is_some_and(|t| !t.trim().is_empty())
             })
             .max_by(|a, b| compare_memory_recency(a, b))
@@ -638,7 +638,7 @@ fn project_update(
                     && r.record_type == RecordType::Decision
                     && r.project
                         .as_deref()
-                        .is_some_and(|proj| proj.eq_ignore_ascii_case(project_name))
+                        .is_some_and(|proj| is_project(proj, project_name))
                     && r.text.as_deref().is_some_and(|t| !t.trim().is_empty())
                     && memory_record_date(&r.updated_at)
                         .is_some_and(|d| d >= yesterday && d <= today)
@@ -653,8 +653,7 @@ fn project_update(
         .all
         .iter()
         .filter(|t| {
-            task_in_right_column(s, t, today, future)
-                && t.project.eq_ignore_ascii_case(project_name)
+            task_in_right_column(s, t, today, future) && is_project(&t.project, project_name)
         })
         .min_by_key(|t| t.due_date)
     {
@@ -670,7 +669,7 @@ fn project_update(
                 && s.nav
                     .meeting_project
                     .get(&m.id)
-                    .is_some_and(|proj| proj.eq_ignore_ascii_case(project_name))
+                    .is_some_and(|proj| is_project(proj, project_name))
         })
         .max_by_key(|m| m.started)
     {

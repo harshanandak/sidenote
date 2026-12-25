@@ -8,7 +8,7 @@ use super::{
     State,
     ask::{cite_time, link_citations},
     diary,
-    list::text_title,
+    list::{flat, text_title},
     meeting::PAGE_COLUMN,
     roles,
     tasks::{button, cap, chevron, pill, prop_row, value_button},
@@ -783,7 +783,7 @@ fn meeting_title<'a>(meetings: &'a [core::Meeting], id: &str) -> &'a str {
 
 /// What Apply will change, in plain words.
 fn describe(a: &CheckAction) -> String {
-    let task = &a.expected_task;
+    let task = flat(&a.expected_task);
     let value = a.value.as_str().unwrap_or_default();
     match a.kind {
         ActionKind::SetProject => format!("Move task '{task}' to project {value}"),
@@ -2691,7 +2691,12 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     } else {
         "check-scroll"
     };
-    let body = row().w_full().grow(1.0).min_h(0.0).min_w(0.0);
+    let body = row()
+        .key("check-body")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .min_w(0.0);
     let body = match panel {
         Some(panel) if overlay => body.child(panel.grow(1.0)),
         panel => body
@@ -2802,4 +2807,58 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         _ => return false,
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn describe_flattens_line_breaks_in_task_names_without_changing_action() {
+        for raw in ["Send\nNorthwind\ncontract", "Send\r\nNorthwind\r\ncontract"] {
+            let base = |kind: ActionKind, value: serde_json::Value| CheckAction {
+                kind,
+                meeting_id: "20261110-0900".into(),
+                todo_index: 0,
+                expected_task: raw.into(),
+                value,
+            };
+            let set_project = base(ActionKind::SetProject, serde_json::json!("Northwind"));
+            assert_eq!(
+                describe(&set_project),
+                "Move task 'Send Northwind contract' to project Northwind"
+            );
+            assert_eq!(set_project.expected_task, raw);
+
+            let set_owner = base(ActionKind::SetOwner, serde_json::json!("Alex Contoso"));
+            assert_eq!(
+                describe(&set_owner),
+                "Set the owner of task 'Send Northwind contract' to Alex Contoso"
+            );
+
+            let clear_due = base(ActionKind::SetDue, serde_json::json!(""));
+            assert_eq!(
+                describe(&clear_due),
+                "Clear the due date of task 'Send Northwind contract'"
+            );
+
+            let set_due = base(ActionKind::SetDue, serde_json::json!("2026-11-12"));
+            assert_eq!(
+                describe(&set_due),
+                "Set the due date of task 'Send Northwind contract' to 12 Nov 2026"
+            );
+
+            let mark_done = base(ActionKind::MarkDone, serde_json::json!(true));
+            assert_eq!(
+                describe(&mark_done),
+                "Mark task 'Send Northwind contract' as done"
+            );
+
+            let mark_open = base(ActionKind::MarkDone, serde_json::json!(false));
+            assert_eq!(
+                describe(&mark_open),
+                "Mark task 'Send Northwind contract' as not done"
+            );
+        }
+    }
 }

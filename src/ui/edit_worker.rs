@@ -98,20 +98,52 @@ impl SaveError {
             Self::WorkerStopped => "The save stopped. Your changes are kept. Try again.",
         }
     }
+    pub fn not_saved(self) -> &'static str {
+        match self {
+            Self::Busy => "Changes are still arriving. The change was not saved. Choose it again.",
+            Self::Moved => {
+                "This task moved after the summary was updated. The change was not saved."
+            }
+            Self::Missing => "This item is no longer available. The change was not saved.",
+            Self::Access => {
+                "Could not write to the data folder. The change was not saved. Choose it again."
+            }
+            Self::Invalid => {
+                "Could not read the saved data. The change was not saved. Choose it again."
+            }
+            Self::Failed => "Could not save. The change was not saved. Choose it again.",
+            Self::WorkerStopped => "The save stopped. The change was not saved. Choose it again.",
+        }
+    }
+    pub fn notice(self, kept: bool) -> &'static str {
+        if kept {
+            self.message()
+        } else {
+            self.not_saved()
+        }
+    }
 }
 #[derive(Clone, Copy)]
 pub enum Field {
     Title,
-    Owner,
-    Due,
-    Project,
+    Owner(bool),
+    Due(bool),
+    Project(bool),
     Mine,
+}
+impl Field {
+    pub fn kept(self) -> bool {
+        matches!(
+            self,
+            Self::Title | Self::Owner(true) | Self::Due(true) | Self::Project(true)
+        )
+    }
 }
 #[derive(Clone)]
 pub enum Target {
     Tick,
     Checkbox(TickAttempt),
-    Task(String, usize, u64),
+    Task(String, usize, u64, bool),
     Memory(String, u64),
     MemoryComment(String),
 }
@@ -123,7 +155,7 @@ impl Target {
                 s.memory.editor_generation == *session && s.memory.cursor.as_ref() == Some(id)
             }
             Self::MemoryComment(id) => s.memory.comment_for.as_ref() == Some(id),
-            Self::Task(row, index, session) => {
+            Self::Task(row, index, session, _) => {
                 s.tasks.editor_generation == *session
                     && s.tasks.panel == Some(super::tasks::Panel::Task((row.clone(), *index)))
             }
@@ -252,9 +284,10 @@ impl Job {
             Self::Task {
                 row,
                 index,
+                field,
                 session,
                 ..
-            } => Target::Task(row.clone(), *index, *session),
+            } => Target::Task(row.clone(), *index, *session, field.kept()),
             Self::Memory { base, session, .. } => Target::Memory(base.id.clone(), *session),
             Self::MemoryComment { id, .. } => Target::MemoryComment(id.clone()),
         }
@@ -330,9 +363,10 @@ impl Completion {
             Self::Task {
                 row,
                 index,
+                field,
                 session,
                 ..
-            } => Target::Task(row.clone(), *index, *session),
+            } => Target::Task(row.clone(), *index, *session, field.kept()),
             Self::Memory { id, session, .. } => Target::Memory(id.clone(), *session),
             Self::MemoryComment { id, .. } => Target::MemoryComment(id.clone()),
             Self::Failed(t) => t.clone(),
@@ -458,6 +492,13 @@ impl State {
                 .map(|expansion| (replacement.name.clone(), expansion)),
             _ => None,
         };
+        self.tasks.title_saving = matches!(
+            job,
+            Job::Task {
+                field: Field::Title,
+                ..
+            }
+        );
         self.tasks.checkbox_running = job.checkbox().is_some();
         let stopped = || String::from(SaveError::WorkerStopped.message());
         let fallback = match &job {
@@ -639,6 +680,7 @@ impl State {
     pub(super) fn edit_finished(&mut self, completion: Completion) {
         self.edit_busy = false;
         self.tasks.checkbox_running = false;
+        self.tasks.title_saving = false;
         self.apply_completion(completion);
         if let Some(next) = self.edit_queue.finish() {
             self.edit_busy = true;
@@ -648,6 +690,15 @@ impl State {
     }
     fn apply_completion(&mut self, completion: Completion) {
         if !completion.target().matches(self) {
+            if matches!(
+                completion,
+                Completion::Task {
+                    field: Field::Title,
+                    ..
+                } | Completion::Failed(Target::Task(..))
+            ) {
+                self.cancel_pending_task_open();
+            }
             self.request_refresh();
             return;
         }
@@ -731,7 +782,7 @@ impl State {
                         self.tasks.subtask_input = Default::default();
                     }
                 }
-                Err(e) => self.tasks.notice = Some(e.message().into()),
+                Err(e) => self.tasks.notice = Some(e.notice(added.is_some()).into()),
             },
             Completion::Move {
                 id,
@@ -769,7 +820,8 @@ impl State {
                 if let Some(e) = error
                     && (!checkbox || e == SaveError::WorkerStopped)
                 {
-                    self.tasks.notice = Some(e.message().into());
+                    self.tasks.board_live = None;
+                    self.tasks.notice = Some(e.not_saved().into());
                 }
                 self.rebuild_tasks();
             }
@@ -788,9 +840,9 @@ impl State {
             Completion::Failed(Target::Checkbox(attempt)) => {
                 let stopped = SaveError::WorkerStopped;
                 self.finish_task_tick(attempt, None, Some(stopped));
-                self.tasks.notice = Some(stopped.message().into());
+                self.tasks.notice = Some(stopped.not_saved().into());
                 if self.view != super::tasks::View::Tasks {
-                    self.notice = Some(stopped.message().into());
+                    self.notice = Some(stopped.not_saved().into());
                 }
                 self.rebuild_tasks();
             }
@@ -832,9 +884,9 @@ impl State {
                                 .unwrap_or(&self.tasks.edit_description);
                     let input = match field {
                         Field::Title => &mut self.tasks.inputs.title,
-                        Field::Owner | Field::Mine => &mut self.tasks.inputs.owner,
-                        Field::Due => &mut self.tasks.inputs.due,
-                        Field::Project => &mut self.tasks.inputs.project,
+                        Field::Owner(_) | Field::Mine => &mut self.tasks.inputs.owner,
+                        Field::Due(_) => &mut self.tasks.inputs.due,
+                        Field::Project(_) => &mut self.tasks.inputs.project,
                     };
                     let unchanged = input.text == typed && description_unchanged;
                     if matches!(field, Field::Title) {
@@ -851,18 +903,26 @@ impl State {
                     } else if unchanged {
                         *input = Default::default();
                         match field {
-                            Field::Owner | Field::Mine => self.tasks.ui.owner_edit = false,
-                            Field::Project => self.tasks.ui.new_project = false,
+                            Field::Owner(_) | Field::Mine => self.tasks.ui.owner_edit = false,
+                            Field::Project(_) => self.tasks.ui.new_project = false,
                             _ => {}
                         }
                     }
-                    if close && unchanged {
+                    if matches!(field, Field::Title) && self.tasks.has_pending_open() {
+                        self.finish_pending_task_open(unchanged);
+                    } else if close && unchanged {
                         self.close_panel();
                     }
                 }
                 Err(e) => {
-                    self.tasks.edit_failed = true;
-                    self.tasks.notice = Some(e.message().into());
+                    let kept = field.kept();
+                    if kept {
+                        self.tasks.edit_failed = true;
+                    }
+                    self.tasks.notice = Some(e.notice(kept).into());
+                    if matches!(field, Field::Title) {
+                        self.fail_pending_task_open();
+                    }
                 }
             },
             Completion::Memory {
@@ -961,9 +1021,12 @@ impl State {
                 self.memory.errors.insert(id, msg.clone());
                 self.memory_close_note_error(msg);
             }
-            Completion::Failed(Target::Task(..)) => {
-                self.tasks.edit_failed = true;
-                self.tasks.notice = Some(SaveError::WorkerStopped.message().into());
+            Completion::Failed(Target::Task(_, _, _, kept)) => {
+                if kept {
+                    self.tasks.edit_failed = true;
+                }
+                self.tasks.notice = Some(SaveError::WorkerStopped.notice(kept).into());
+                self.fail_pending_task_open();
             }
         }
         self.request_refresh();
@@ -1170,5 +1233,45 @@ mod tests {
                 .data
                 .pinned
         );
+    }
+
+    #[test]
+    fn save_error_not_saved_messages_are_plain_and_never_say_kept() {
+        use super::SaveError;
+        let cases = [
+            (
+                SaveError::Busy,
+                "Changes are still arriving. The change was not saved. Choose it again.",
+            ),
+            (
+                SaveError::Moved,
+                "This task moved after the summary was updated. The change was not saved.",
+            ),
+            (
+                SaveError::Missing,
+                "This item is no longer available. The change was not saved.",
+            ),
+            (
+                SaveError::Access,
+                "Could not write to the data folder. The change was not saved. Choose it again.",
+            ),
+            (
+                SaveError::Invalid,
+                "Could not read the saved data. The change was not saved. Choose it again.",
+            ),
+            (
+                SaveError::Failed,
+                "Could not save. The change was not saved. Choose it again.",
+            ),
+            (
+                SaveError::WorkerStopped,
+                "The save stopped. The change was not saved. Choose it again.",
+            ),
+        ];
+        for (error, expected) in cases {
+            let text = error.not_saved();
+            assert_eq!(text, expected);
+            assert!(!text.to_ascii_lowercase().contains("kept"));
+        }
     }
 }

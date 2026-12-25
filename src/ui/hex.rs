@@ -614,6 +614,8 @@ pub struct HexState {
     indicator_checked: bool,
     #[cfg(test)]
     pub(super) indicator_test_armed: bool,
+    #[cfg(test)]
+    vocab_add_capture: Option<Sender<(String, Vec<String>)>>,
     pub settings: Vec<Setting>,
     pub vocabulary: Vec<VocabularyEntry>,
     pub models: Vec<ModelInfo>,
@@ -715,6 +717,8 @@ impl Default for HexState {
             indicator_checked: false,
             #[cfg(test)]
             indicator_test_armed: false,
+            #[cfg(test)]
+            vocab_add_capture: None,
             settings: Vec::new(),
             vocabulary: Vec::new(),
             models: Vec::new(),
@@ -2942,6 +2946,13 @@ impl State {
             .map(|w| w.trim().to_string())
             .filter(|w| !w.is_empty())
             .collect();
+        self.hex.term = TextEdit::default();
+        self.hex.sounds = TextEdit::default();
+        #[cfg(test)]
+        if let Some(capture) = &self.hex.vocab_add_capture {
+            let _ = capture.send((term, sounds));
+            return;
+        }
         self.hex.vocab_busy = true;
         self.hex.vocab_error = None;
         self.hex_spawn(move |e| {
@@ -2949,8 +2960,6 @@ impl State {
             let r = e.vocabulary_add(&term, &sounds);
             Msg::Done(Action::Add, r)
         });
-        self.hex.term = TextEdit::default();
-        self.hex.sounds = TextEdit::default();
     }
 
     fn hex_vocab_remove(&mut self, term: &str) {
@@ -3466,7 +3475,7 @@ fn vocabulary_section(s: &State, k: &Kit, p: Palette) -> El {
             .label("Sounds like")
             .height(36.0)
             .disabled(!can_add)
-            .on_line_edit(|s: &mut State| &mut s.hex.sounds)
+            .on_list_edit(|s: &mut State| &mut s.hex.sounds)
             .on_submit(|s: &mut State, _| s.hex_vocab_add())
             .build(k)
             .key("hex-sounds"),
@@ -5212,5 +5221,92 @@ mod row_height_tests {
             assert_eq!(row[3], 36.0 + 2.0 * padding, "{choice:?}");
         }
         set_shape_prefs(DEFAULT_CORNERS, RowHeight::Normal);
+    }
+}
+
+#[cfg(test)]
+mod vocab_paste_tests {
+    use super::*;
+    use rune::{Env, Runtime, text::TextSystem};
+
+    fn tap(rt: &mut Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.settle_all();
+        rt.frame(0.0);
+        rt.frame(0.25);
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    #[test]
+    fn pasted_sounds_like_entries_save_separately() {
+        let _scoped = crate::test_paths::scoped();
+        for (pasted, shown, want) in [
+            (
+                "north wind\nnorth-wind\nnorthwyn",
+                "north wind, north-wind, northwyn",
+                ["north wind", "north-wind", "northwyn"].as_slice(),
+            ),
+            (
+                "north wind\r\nnorth-wind\r\nnorthwyn",
+                "north wind, north-wind, northwyn",
+                ["north wind", "north-wind", "northwyn"].as_slice(),
+            ),
+            (
+                "fabri cam, fab cam",
+                "fabri cam, fab cam",
+                ["fabri cam", "fab cam"].as_slice(),
+            ),
+        ] {
+            let detect = SKIP_INSTALL_DETECT.replace(true);
+            let mut state = State::new();
+            SKIP_INSTALL_DETECT.set(detect);
+            let (saved_tx, saved_rx) = mpsc::channel();
+            state.open_hex();
+            settings::navigate(&mut state, settings::Page::Hex, 0);
+            state.hex.settings_status_pending = false;
+            state.hex.data_dirty = false;
+            state.hex.status = Some(Ok(notes_stop_tests::status(false)));
+            state.hex.caps = Some(Capabilities::from([(
+                Feature::VocabularyAdd,
+                Support::Supported,
+            )]));
+            state.hex.vocab_add_capture = Some(saved_tx);
+            (state.events_tx, state.events_rx) = mpsc::channel();
+
+            let mut rt = Runtime::with_text(
+                state,
+                crate::ui::view,
+                (1280.0, 6000.0),
+                Env::default(),
+                TextSystem::new(
+                    crate::ui::theme::fonts(),
+                    (crate::ui::theme::SANS, "Inter Variable"),
+                ),
+            );
+            rt.settle_all();
+            rt.frame(0.0);
+
+            tap(&mut rt, "vocabulary-edit");
+            rt.update(|s, _| s.hex.term = TextEdit::new("Northwind"));
+            rt.frame(0.0);
+
+            tap(&mut rt, "hex-sounds");
+            assert!(rt.state.hex.sounds.focused);
+            rt.paste(pasted);
+            rt.settle_all();
+            rt.frame(0.0);
+            assert_eq!(rt.state.hex.sounds.text, shown);
+
+            tap(&mut rt, "hex-vocab-add");
+            let (term, sounds) = saved_rx.try_recv().unwrap();
+            assert_eq!(term, "Northwind");
+            assert_eq!(sounds, want);
+            assert!(rt.state.hex.term.text.is_empty());
+            assert!(rt.state.hex.sounds.text.is_empty());
+        }
     }
 }

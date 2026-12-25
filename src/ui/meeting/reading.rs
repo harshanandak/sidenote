@@ -909,7 +909,7 @@ fn narrative(
                             .key(format!("meeting-next-step-owner-{}", task.index))
                         }))
                         .child(
-                            READ.wrap(tasks::shown_title(s, &task), p.body)
+                            READ.wrap(tasks::flat_title(s, &task), p.body)
                                 .wrap_anywhere()
                                 .min_w(120.0)
                                 .grow(1.0)
@@ -1075,7 +1075,7 @@ fn other_rail_task(s: &State, t: &TaskItem, p: Palette) -> El {
         (&*icons::CIRCLE, p.soft)
     };
     let verb = if t.done { "open" } else { "done" };
-    let title_str = tasks::shown_title(s, t);
+    let title_str = tasks::flat_title(s, t);
     let late = t.is_overdue(s.tasks.today);
     let meta_text = match (t.owner.as_deref(), late) {
         (Some(owner), true) => Some((format!("{owner}, late"), p.warn)),
@@ -1085,11 +1085,11 @@ fn other_rail_task(s: &State, t: &TaskItem, p: Palette) -> El {
     };
     let mut title_el = roles::COMPACT_SECTION
         .regular()
-        .line(title_str, if t.done { p.faint } else { p.body })
+        .line(title_str.as_str(), if t.done { p.faint } else { p.body })
         .grow(Space::X1)
         .min_w(Space::X0)
         .shrink()
-        .help_when_truncated(title_str)
+        .help_when_truncated(title_str.as_str())
         .key("title");
     if t.done {
         title_el = title_el.strike(0, title_str.len(), None);
@@ -1188,9 +1188,10 @@ fn rail_task(s: &State, t: &TaskItem, width: f32, p: Palette) -> El {
         }
         s.toggle_task_at(&id, &text);
     });
+    let title = tasks::flat_title(s, t);
     let task = rows::Task {
         row: rows::Row {
-            title: tasks::shown_title(s, t),
+            title: &title,
             interactive: true,
             ..rows::Row::default()
         },
@@ -1797,6 +1798,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     }
     let frame = row().w_full().min_w(0.0).justify_center();
     let columns = row()
+        .key("meeting-columns")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
