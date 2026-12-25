@@ -1440,8 +1440,9 @@ impl State {
             })
     }
 
-    /// Serves both Stop and Generate notes. Only a meeting that is being recorded
-    /// has something to stop, so only then is a refusal logged and worded as a Stop.
+    /// Serves both Stop and Generate notes. Only a meeting that is being recorded has
+    /// something to stop, so only then is a refusal worded as a Stop. A refused press of
+    /// the pill or shortcut is always logged, in case the app wrongly thinks it is paused.
     pub(in crate::ui) fn meeting_generate_from(
         &mut self,
         rendered_id: &str,
@@ -1460,19 +1461,24 @@ impl State {
         };
         let recording = matches!(&found, Ok(Some(meeting))
             if meeting.phase == SavedPhase::Recording || self.recorded_part(meeting).is_some());
-        if self.hex_stop_pending() || self.updates.applying {
-            let (reason, notice) = match (self.hex_stop_pending(), recording) {
-                (true, true) => ("refused reason=pending", "Stopping recording…"),
-                (false, true) => (
-                    "refused reason=updating",
-                    "Wait for the update to finish before stopping.",
-                ),
-                (true, false) if !self.updates.applying => ("", hex::WAIT_FOR_STOP),
-                (_, false) => ("", "Wait for the update to finish, then try again."),
-            };
-            if recording {
-                source.reject(reason);
+        let stop_pressed = recording || !matches!(source, hex::StopSource::Page);
+        let pending = self.hex_stop_pending();
+        if pending || self.updates.applying {
+            if stop_pressed {
+                source.reject(if pending {
+                    "refused reason=pending"
+                } else {
+                    "refused reason=updating"
+                });
             }
+            let notice = match (pending, recording) {
+                (true, true) => "Stopping recording…",
+                (false, true) => "Wait for the update to finish before stopping.",
+                (true, false) if !self.updates.applying => {
+                    "Another recording is still stopping. Try again when it finishes."
+                }
+                (_, false) => "Wait for the update to finish, then try again.",
+            };
             self.notice = Some(notice.into());
             return;
         }
@@ -1491,7 +1497,7 @@ impl State {
             return;
         };
         if meeting.pending_start_ms.is_some() || meeting.parts.is_empty() {
-            if recording {
+            if stop_pressed {
                 source.reject("refused reason=parts-pending");
             }
             self.hex.notes_error = Some((rendered_id.into(), WAIT_FOR_PARTS));

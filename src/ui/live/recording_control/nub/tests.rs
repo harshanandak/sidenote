@@ -557,7 +557,7 @@ mod blocked_stop {
     };
     use std::sync::mpsc;
 
-    const CUT_SHORT: &str = "The recording was cut short. Audio saved up to that point is kept. If the microphone stays on, restart SideNote.";
+    const CUT_SHORT: &str = "The recording was cut short. Audio saved up to that point is kept. If the microphone stays on, restart Sidenote.";
 
     struct Silent;
 
@@ -711,21 +711,42 @@ mod blocked_stop {
             .collect()
     }
 
-    #[test]
-    fn generate_notes_with_nothing_recording_is_not_a_stop() {
-        let _scoped = crate::test_paths::scoped();
+    fn paused_during_an_update() -> State {
         let mut s = recording(false);
         s.hex.native_recorder = None;
         let live = s.live.as_mut().unwrap();
         live.phase = Phase::Paused;
         live.session.as_mut().unwrap().phase = SavedPhase::Paused;
         s.updates.applying = true;
+        s
+    }
+
+    #[test]
+    fn generate_notes_with_nothing_recording_is_not_a_stop() {
+        let _scoped = crate::test_paths::scoped();
+        let mut s = paused_during_an_update();
         s.meeting_generate_for("nub-meeting");
         assert_eq!(
             s.notice.as_deref(),
             Some("Wait for the update to finish, then try again.")
         );
         assert_eq!(stop_log(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_refused_pill_stop_is_logged_even_when_the_meeting_looks_paused() {
+        let _scoped = crate::test_paths::scoped();
+        let mut s = paused_during_an_update();
+        s.meeting_generate_from("nub-meeting", crate::ui::hex::StopSource::Pill);
+        assert_eq!(
+            s.notice.as_deref(),
+            Some("Wait for the update to finish, then try again.")
+        );
+        let refused = [
+            "source=Pill received",
+            "source=Pill refused reason=updating",
+        ];
+        assert_eq!(stop_log(), refused);
     }
 
     #[test]
@@ -761,7 +782,10 @@ mod blocked_stop {
             log.iter().filter(|line| line.contains("refused")).count()
         };
         s.meeting_generate_for("1765262400000-904");
-        assert_eq!(s.notice.as_deref(), Some(crate::ui::hex::WAIT_FOR_STOP));
+        assert_eq!(
+            s.notice.as_deref(),
+            Some("Another recording is still stopping. Try again when it finishes.")
+        );
         assert_eq!(refusals(), 0);
         s.meeting_generate_for("nub-meeting");
         assert_eq!(s.notice.as_deref(), Some("Stopping recording…"));

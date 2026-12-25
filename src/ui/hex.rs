@@ -1642,7 +1642,7 @@ impl State {
                                 self.release_native_recorder();
                                 self.hex_complete_stop(recording);
                                 self.notice = Some(if reply.capture_unclosed {
-                                    "The recording was cut short. Audio saved up to that point is kept. If the microphone stays on, restart SideNote.".into()
+                                    "The recording was cut short. Audio saved up to that point is kept. If the microphone stays on, restart Sidenote.".into()
                                 } else {
                                     "Part of the recording may be missing. The saved audio is kept."
                                         .into()
