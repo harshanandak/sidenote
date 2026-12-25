@@ -8,9 +8,11 @@ use crate::ui::{
     theme::Palette,
     widgets::action,
 };
-use rune::{El, TextEdit, Waker, col, row};
+use rune::{Color, El, TextEdit, Waker, col, row};
 use rune_kit::{Kit, TextInput};
 use sidenote::core::speech_host::{self, Host, Monitor, Status, WorkMode};
+
+const MISSING_MODEL: &str = "Audio from meetings in more than one language stays on this device. The host needs the model anuvani-lid-int8 to tell languages apart.";
 
 #[derive(Default)]
 pub(super) struct Form {
@@ -134,17 +136,25 @@ pub(super) fn tick(s: &mut State, speech: bool) -> bool {
     false
 }
 
+fn host_status(status: Status, p: Palette) -> (&'static str, Color) {
+    match status {
+        Status::Checking => ("Checking host", p.soft),
+        Status::Ready => ("Host ready", p.soft),
+        Status::Loaded => ("Host ready, speech runtime loaded", p.soft),
+        Status::NoLanguageModel => ("Host ready, language model missing", p.warn),
+        Status::Rejected => ("Token rejected", p.danger),
+        Status::Unavailable => ("Host speech runtime unavailable", p.warn),
+        Status::Amber => ("Host missed one check", p.warn),
+        Status::Away => ("Host away", p.danger),
+    }
+}
+
 pub(super) fn card(s: &State, k: &Kit, p: Palette) -> El {
     let form = &s.hex.shell.speech_host;
-    let (status, color) = match (form.recipient.as_ref(), form.monitor.as_ref(), form.status) {
-        (None, _, _) => ("Status checks off", p.soft),
-        (Some(_), None, _) => ("Status check unavailable", p.warn),
-        (_, _, Status::Checking) => ("Checking host", p.soft),
-        (_, _, Status::Ready) => ("Speech runtime loaded", p.soft),
-        (_, _, Status::Rejected) => ("Token rejected", p.danger),
-        (_, _, Status::Unavailable) => ("Host speech runtime unavailable", p.warn),
-        (_, _, Status::Amber) => ("Host missed one check", p.warn),
-        (_, _, Status::Away) => ("Host away", p.danger),
+    let (status, color) = match (form.recipient.as_ref(), form.monitor.as_ref()) {
+        (None, _) => ("Status checks off", p.soft),
+        (Some(_), None) => ("Status check unavailable", p.warn),
+        _ => host_status(form.status, p),
     };
     let status = match &form.recipient {
         Some(recipient) => format!("{status} ({recipient})"),
@@ -200,6 +210,7 @@ pub(super) fn card(s: &State, k: &Kit, p: Palette) -> El {
     } else {
         status
     };
+    let missing_model = form.mode != WorkMode::ThisDevice && form.status == Status::NoLanguageModel;
     let url_input = TextInput::new(&form.url)
         .label("Host address")
         .placeholder("https://host.example")
@@ -214,12 +225,19 @@ pub(super) fn card(s: &State, k: &Kit, p: Palette) -> El {
     let host_row = settings_row(true)
         .key("speech-host-address-row")
         .child(
-            settings_copy("Host address", p).child(
-                roles::META
-                    .wrap(status_line, color)
-                    .role("status")
-                    .key("speech-host-status"),
-            ),
+            settings_copy("Host address", p)
+                .child(
+                    roles::META
+                        .wrap(status_line, color)
+                        .role("status")
+                        .key("speech-host-status"),
+                )
+                .children(missing_model.then(|| {
+                    roles::META
+                        .wrap(MISSING_MODEL, p.soft)
+                        .role("status")
+                        .key("speech-host-missing-model")
+                })),
         )
         .child(url_input);
     let token_input = TextInput::new(&form.token)
@@ -305,6 +323,53 @@ mod tests {
         form.save_record(&dir.path().join("host.dpapi"), false)
             .unwrap();
         assert!(form.token.text.is_empty() && form.token.focused);
+    }
+
+    #[test]
+    fn status_says_only_what_the_host_reported() {
+        let p = crate::ui::theme::palette(false);
+        for (status, text) in [
+            (Status::Ready, "Host ready"),
+            (Status::Loaded, "Host ready, speech runtime loaded"),
+            (
+                Status::NoLanguageModel,
+                "Host ready, language model missing",
+            ),
+        ] {
+            assert_eq!(host_status(status, p).0, text);
+        }
+    }
+
+    #[test]
+    fn a_missing_language_model_explains_what_stays_on_this_device() {
+        crate::test_paths::isolate();
+        for (status, mode, shown) in [
+            (Status::NoLanguageModel, WorkMode::Auto, true),
+            (Status::NoLanguageModel, WorkMode::HostOnly, true),
+            (Status::NoLanguageModel, WorkMode::ThisDevice, false),
+            (Status::Ready, WorkMode::Auto, false),
+        ] {
+            let mut s = State::new();
+            s.open_hex();
+            super::super::navigate(&mut s, super::super::Page::Hex, 0);
+            let form = &mut s.hex.shell.speech_host;
+            form.loaded = true;
+            form.recipient = Some("https://host.example".into());
+            form.status = status;
+            form.mode = mode;
+            let mut rt = super::super::tests::settings_runtime(s, (1320.0, 1600.0));
+            rt.settle_all();
+            rt.frame(0.0);
+            rt.settle_all();
+            rt.frame(0.0);
+            assert_eq!(
+                rt.elements()
+                    .iter()
+                    .any(|element| element.text.as_deref() == Some(MISSING_MODEL)),
+                shown,
+                "{status:?}"
+            );
+        }
     }
 
     #[test]
