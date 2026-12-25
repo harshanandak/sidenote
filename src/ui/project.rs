@@ -117,18 +117,17 @@ impl State {
 
     fn accept_suggested_project(&mut self, id: &str, name: &str, new_project: bool) {
         self.project_menu = None;
+        clear_matching_notice(&mut self.notice, &mut self.suggestion_notice);
         let prior = self.tasks.notice.take();
         if new_project {
             self.create_meeting_project(id, name);
         } else {
             self.set_meeting_project(id, name);
         }
-        if let Some(reason) = self.tasks.notice.take() {
-            self.tasks.notice = prior;
-            self.notice = Some(reason);
-        } else {
-            self.tasks.notice = prior;
-            self.notice = None;
+        let failed = std::mem::replace(&mut self.tasks.notice, prior);
+        if failed.is_some() {
+            self.suggestion_notice.clone_from(&failed);
+            self.notice = failed;
         }
     }
 
@@ -1098,9 +1097,8 @@ pub(super) mod tests {
             );
             s.rebuild_tasks();
             crate::ui::area_scene::wait(&mut s);
-            if block_store {
-                block_projects(root.path());
-            } else {
+            let lock = block_store.then(|| block_projects(root.path()));
+            if lock.is_none() {
                 reserve_for_area(&s, suggested);
             }
 
@@ -1145,6 +1143,21 @@ pub(super) mod tests {
                     .into_iter()
                     .any(|e| !e.exiting && e.text.as_deref() == Some(expected))
             );
+
+            if let Some(lock) = lock {
+                std::fs::remove_dir(lock).unwrap();
+                rt.update(|s, _| s.accept_suggested_project(MEETING, suggested, true));
+                assert_eq!(rt.state.notice, None);
+                assert_eq!(rt.state.tasks.notice, None);
+                assert!(rt.state.tasks.names.iter().any(|name| name == suggested));
+
+                let unrelated = "Summary is already running.";
+                rt.update(|s, _| {
+                    s.notice = Some(unrelated.into());
+                    s.accept_suggested_project(MEETING, suggested, false);
+                });
+                assert_eq!(rt.state.notice.as_deref(), Some(unrelated));
+            }
         }
     }
 
