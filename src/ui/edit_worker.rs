@@ -74,6 +74,15 @@ pub enum SaveError {
     WorkerStopped,
 }
 impl SaveError {
+    const ALL: [Self; 7] = [
+        Self::Busy,
+        Self::Moved,
+        Self::Missing,
+        Self::Access,
+        Self::Invalid,
+        Self::Failed,
+        Self::WorkerStopped,
+    ];
     pub fn from(e: &io::Error) -> Self {
         if matches!(e.raw_os_error(), Some(32 | 33)) {
             return Self::Busy;
@@ -121,6 +130,14 @@ impl SaveError {
         } else {
             self.not_saved()
         }
+    }
+    fn is_not_saved(text: &str) -> bool {
+        Self::ALL.into_iter().any(|error| error.not_saved() == text)
+    }
+    fn is_save_notice(text: &str) -> bool {
+        Self::ALL
+            .into_iter()
+            .any(|error| error.message() == text || error.not_saved() == text)
     }
 }
 #[derive(Clone, Copy)]
@@ -290,6 +307,37 @@ impl Job {
             } => Target::Task(row.clone(), *index, *session, field.kept()),
             Self::Memory { base, session, .. } => Target::Memory(base.id.clone(), *session),
             Self::MemoryComment { id, .. } => Target::MemoryComment(id.clone()),
+        }
+    }
+
+    fn fallback(&self) -> Completion {
+        let stopped = || String::from(SaveError::WorkerStopped.message());
+        match self {
+            Self::Org { .. } => Completion::Org(Err(stopped())),
+            Self::ProjectContext { id, .. } => Completion::ProjectContext {
+                id: *id,
+                result: Err(stopped()),
+            },
+            Self::Tick { id, .. } => Completion::Tick {
+                id: id.clone(),
+                result: Err(SaveError::WorkerStopped),
+            },
+            Self::ManualTick { .. } => Completion::ManualTick(Err(SaveError::WorkerStopped)),
+            Self::V2 { edit, .. } => Completion::V2 {
+                result: Err(SaveError::WorkerStopped),
+                added: if let core::TaskV2Edit::AddSubtask(title) = edit {
+                    Some(title.clone())
+                } else {
+                    None
+                },
+            },
+            Self::Move { task, tick, .. } if self.checkbox().is_none() => Completion::Move {
+                id: task.meeting_id.clone(),
+                moved: Box::default(),
+                error: Some(SaveError::WorkerStopped),
+                tick: tick.clone(),
+            },
+            _ => Completion::Failed(self.target()),
         }
     }
 }
@@ -500,15 +548,7 @@ impl State {
             }
         );
         self.tasks.checkbox_running = job.checkbox().is_some();
-        let stopped = || String::from(SaveError::WorkerStopped.message());
-        let fallback = match &job {
-            Job::Org { .. } => Completion::Org(Err(stopped())),
-            Job::ProjectContext { id, .. } => Completion::ProjectContext {
-                id: *id,
-                result: Err(stopped()),
-            },
-            _ => Completion::Failed(job.target()),
-        };
+        let fallback = job.fallback();
         let mut guard = CompletionGuard::new(self, Event::Edited, fallback);
         let _ = std::thread::Builder::new()
             .name("save-edit".into())
@@ -769,8 +809,10 @@ impl State {
                         }
                         self.rebuild_tasks();
                     }
+                    self.notice
+                        .take_if(|note| SaveError::is_not_saved(note.as_str()));
                 }
-                Err(e) => self.notice = Some(e.message().into()),
+                Err(e) => self.notice = Some(e.not_saved().into()),
             },
             Completion::V2 { result, added } => match result {
                 Ok(view) => {
@@ -781,6 +823,9 @@ impl State {
                     if added.is_some_and(|title| self.tasks.subtask_input.text.trim() == title) {
                         self.tasks.subtask_input = Default::default();
                     }
+                    self.tasks
+                        .notice
+                        .take_if(|note| SaveError::is_save_notice(note.as_str()));
                 }
                 Err(e) => self.tasks.notice = Some(e.notice(added.is_some()).into()),
             },
@@ -817,11 +862,15 @@ impl State {
                 if let Some(attempt) = tick {
                     self.finish_task_tick(attempt, newest, error);
                 }
-                if let Some(e) = error
-                    && (!checkbox || e == SaveError::WorkerStopped)
-                {
-                    self.tasks.board_live = None;
-                    self.tasks.notice = Some(e.not_saved().into());
+                if let Some(e) = error {
+                    if !checkbox || e == SaveError::WorkerStopped {
+                        self.tasks.board_live = None;
+                        self.tasks.notice = Some(e.not_saved().into());
+                    }
+                } else {
+                    self.tasks
+                        .notice
+                        .take_if(|note| SaveError::is_save_notice(note.as_str()));
                 }
                 self.rebuild_tasks();
             }
@@ -831,8 +880,10 @@ impl State {
                         self.tasks.overrides = view.value;
                         self.rebuild_tasks();
                     }
+                    self.notice
+                        .take_if(|note| SaveError::is_not_saved(note.as_str()));
                 }
-                Err(e) => self.notice = Some(e.message().into()),
+                Err(e) => self.notice = Some(e.not_saved().into()),
             },
             Completion::Failed(Target::Tick) => {
                 self.notice = Some(SaveError::WorkerStopped.message().into())
@@ -1273,5 +1324,135 @@ mod tests {
             assert_eq!(text, expected);
             assert!(!text.to_ascii_lowercase().contains("kept"));
         }
+    }
+
+    #[test]
+    fn worker_stopped_fallbacks_and_save_notice_matchers() {
+        use super::{Job, SaveError};
+        use crate::ui::State;
+        use sidenote::core::{
+            ManualTask, Overrides, StateStore, TaskGrouping, TaskStatus, TaskStore, TaskV2Edit,
+            build_tasks,
+        };
+        use std::path::PathBuf;
+
+        for error in SaveError::ALL {
+            assert!(SaveError::is_not_saved(error.not_saved()));
+            assert!(!SaveError::is_not_saved(error.message()));
+            assert!(SaveError::is_save_notice(error.not_saved()));
+            assert!(SaveError::is_save_notice(error.message()));
+        }
+        for unrelated in [
+            "Task already exists. Opening it.",
+            "Summary is already running.",
+        ] {
+            assert!(!SaveError::is_not_saved(unrelated));
+            assert!(!SaveError::is_save_notice(unrelated));
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new_in(Some(StateStore::new(root.path().to_path_buf())), false);
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
+        let store = TaskStore::new(root.path().to_path_buf());
+        let ticks = StateStore::new(root.path().to_path_buf());
+        let mut overrides = Overrides::default();
+        overrides.manual.push(ManualTask {
+            id: "handmade".into(),
+            task: "Pack samples".into(),
+            ..ManualTask::default()
+        });
+        let task = Box::new(
+            build_tasks(
+                &[],
+                &state.tasks.pipeline,
+                &state.tasks.projects,
+                &overrides,
+                &state.tasks.checked,
+            )
+            .pop()
+            .unwrap(),
+        );
+
+        let tick_fallback = Job::Tick {
+            store: ticks.clone(),
+            id: "1800000000001-1".into(),
+            task: "Collect samples".into(),
+            stable_id: "first".into(),
+            on: true,
+        }
+        .fallback();
+        state.apply_completion(tick_fallback);
+        assert_eq!(
+            state.notice.as_deref(),
+            Some(SaveError::WorkerStopped.not_saved())
+        );
+
+        state.notice = None;
+        let manual_fallback = Job::ManualTick {
+            store: store.clone(),
+            id: "handmade".into(),
+        }
+        .fallback();
+        state.apply_completion(manual_fallback);
+        assert_eq!(
+            state.notice.as_deref(),
+            Some(SaveError::WorkerStopped.not_saved())
+        );
+
+        let status_fallback = Job::V2 {
+            store: store.clone(),
+            task: task.clone(),
+            source: PathBuf::new(),
+            edit: TaskV2Edit::Status(TaskStatus::Waiting, None),
+        }
+        .fallback();
+        state.apply_completion(status_fallback);
+        assert_eq!(
+            state.tasks.notice.as_deref(),
+            Some(SaveError::WorkerStopped.not_saved())
+        );
+
+        state.tasks.notice = None;
+        let subtask_fallback = Job::V2 {
+            store: store.clone(),
+            task: task.clone(),
+            source: PathBuf::new(),
+            edit: TaskV2Edit::AddSubtask("Sort labels".into()),
+        }
+        .fallback();
+        state.apply_completion(subtask_fallback);
+        assert_eq!(
+            state.tasks.notice.as_deref(),
+            Some(SaveError::WorkerStopped.message())
+        );
+
+        state.tasks.notice = None;
+        let move_fallback = Job::Move {
+            store: store.clone(),
+            ticks,
+            task,
+            source: PathBuf::new(),
+            intent: MoveIntent::to(BoardColumn::Waiting),
+            tick: None,
+        }
+        .fallback();
+        state.apply_completion(move_fallback);
+        assert_eq!(
+            state.tasks.notice.as_deref(),
+            Some(SaveError::WorkerStopped.not_saved())
+        );
+
+        state.notice = None;
+        let grouping_fallback = Job::Grouping {
+            store,
+            by: TaskGrouping::Status,
+        }
+        .fallback();
+        state.apply_completion(grouping_fallback);
+        assert_eq!(
+            state.notice.as_deref(),
+            Some(SaveError::WorkerStopped.message())
+        );
     }
 }

@@ -308,13 +308,10 @@ mod tests {
         add_domain(&mut s);
         assert_eq!(s.hex.shell.saved, None);
         assert_eq!(s.config.team_domains, vec!["northwind.example"]);
-        assert!(
-            s.hex
-                .shell
-                .people
-                .error
-                .as_deref()
-                .is_some_and(|msg| msg.contains("Personal"))
+        assert_eq!(s.hex.shell.people.domain_input.text, "gmail.com");
+        assert_eq!(
+            s.hex.shell.people.error.as_deref(),
+            Some("\"gmail.com\" is a personal email domain and can't be added as a team domain")
         );
 
         s.hex.shell.people.domain_input = TextEdit::new("not a domain");
@@ -626,15 +623,22 @@ mod tests {
                 rt.state.hex.shell.people.domain_input.text,
                 "northwind.example, gmail.com"
             );
-            assert!(
-                rt.state
-                    .hex
-                    .shell
-                    .people
-                    .error
-                    .as_deref()
-                    .is_some_and(|msg| msg.contains("Personal"))
+            assert_eq!(rt.state.hex.shell.saved, None);
+            assert_eq!(
+                rt.state.hex.shell.people.error.as_deref(),
+                Some(
+                    "\"gmail.com\" is a personal email domain and can't be added as a team domain"
+                )
             );
+            assert!(rt.find("people-settings-error").is_some());
+            assert!(rt.elements().iter().any(|e| {
+                !e.exiting
+                    && e.key.as_deref() == Some("people-settings-error")
+                    && e.text.as_deref()
+                        == Some(
+                            "\"gmail.com\" is a personal email domain and can't be added as a team domain"
+                        )
+            }));
         }
     }
 }
