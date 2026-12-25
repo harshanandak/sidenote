@@ -22,6 +22,10 @@ pub mod supervisor;
 #[cfg(windows)]
 pub mod wasapi;
 
+/// How long a source may take over its final zero-wait read. The recorder waits
+/// a little longer than this for system audio, so a slow last check loses nothing.
+pub(crate) const FINAL_READ_LIMIT: Duration = Duration::from_secs(1);
+
 /// One block of captured audio.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Packet {
