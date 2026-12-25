@@ -149,6 +149,7 @@ fn recording_with(paused: bool, refuses: bool) -> State {
 
 fn sample(status: RecordingStatus) -> Face {
     Face {
+        screen: None,
         status,
         time: "12:34".into(),
         movement: MovementMode::System,

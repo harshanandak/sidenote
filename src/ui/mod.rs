@@ -61,6 +61,7 @@ mod response_times;
 mod review_scenes;
 mod roles;
 mod rows;
+mod screen_recording;
 mod sync_scene;
 mod tasks;
 mod teams;
@@ -609,6 +610,7 @@ pub struct State {
     /// The Hex page, shown in place of the home list.
     pub hex_open: bool,
     pub hex: hex::HexState,
+    screen_recording: screen_recording::Slot,
     call_detection: call_detection::CallDetection,
     call_question: call_question::Place,
     recording_timing: recording_timing::Last,
@@ -1145,6 +1147,7 @@ impl State {
             memory: memory::MemState::default(),
             hex_open: false,
             hex: hex::HexState::default(),
+            screen_recording: screen_recording::Slot::default(),
             call_detection: call_detection::CallDetection::default(),
             call_question: call_question::Place::default(),
             recording_timing: recording_timing::Last::default(),
@@ -3662,6 +3665,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     changed |= s.memory_close_tick(tx);
     changed |= s.hex_connection_tick(tx);
     changed |= s.call_detection_tick(tx);
+    changed |= s.poll_screen_recording();
     #[cfg(windows)]
     if window::meeting_icon::poll(s) {
         changed = true;
