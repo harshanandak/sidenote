@@ -3653,8 +3653,7 @@ mod tests {
         for status in ["complete", "interrupted"] {
             manifest["status"] = status.into();
             std::fs::write(&path, manifest.to_string()).unwrap();
-            let mut rt = header_list((1334.0, 900.0), false, &[&id], Some(&id));
-            press_visible(&mut rt, &format!("meeting-{id}"));
+            let mut rt = reading_page_at(Some(&id), (1334.0, 900.0), None);
             for tab in ["segment0", "meeting-transcript"] {
                 press_visible(&mut rt, tab);
                 assert_eq!(
