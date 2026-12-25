@@ -12,7 +12,8 @@ struct Reply {
 struct Device {
     outstanding: Option<Instant>,
     open: bool,
-    requests: Option<mpsc::Sender<Option<Duration>>>,
+    final_read: bool,
+    requests: Option<mpsc::Sender<Duration>>,
     replies: Receiver<Reply>,
     stop: Arc<AtomicBool>,
     source: Source,
@@ -27,12 +28,12 @@ pub(super) fn isolate(
 ) -> Option<Box<dyn AudioSource>> {
     let mut audio = audio?;
     let source = audio.source();
-    let (requests, rx) = mpsc::channel::<Option<Duration>>();
+    let (requests, rx) = mpsc::channel::<Duration>();
     let (tx, replies) = mpsc::channel();
     workers.push(thread::spawn(move || {
         while let Ok(timeout) = rx.recv() {
-            let event = timeout.map_or(SourceEvent::Timeout, |wait| audio.recv(wait));
-            let pending = if timeout.unwrap_or_default().is_zero()
+            let event = audio.recv(timeout);
+            let pending = if timeout.is_zero()
                 && !matches!(event, SourceEvent::Ended | SourceEvent::Failed(_))
             {
                 audio.drain_pending()
@@ -56,6 +57,7 @@ pub(super) fn isolate(
     Some(Box::new(Device {
         outstanding: None,
         open: false,
+        final_read: false,
         requests: Some(requests),
         replies,
         stop: Arc::clone(stop),
@@ -75,27 +77,17 @@ impl AudioSource for Device {
         let Some(requests) = &self.requests else {
             return SourceEvent::Ended;
         };
-        let mut needs_drain = timeout.is_zero() && self.outstanding.is_some();
-        if self.outstanding.is_none() && requests.send(Some(timeout)).is_err() {
-            return SourceEvent::Failed("capture source panicked".into());
+        if self.outstanding.is_none() {
+            if requests.send(timeout).is_err() {
+                return SourceEvent::Failed("capture source panicked".into());
+            }
+            self.final_read = timeout.is_zero();
         }
         let sent = *self.outstanding.get_or_insert_with(Instant::now);
         let mut stopping = None;
         loop {
             match self.replies.recv_timeout(POLL_INTERVAL) {
                 Ok(reply) => {
-                    if needs_drain
-                        && !matches!(reply.event, SourceEvent::Ended | SourceEvent::Failed(_))
-                    {
-                        if let SourceEvent::Packet(packet) = reply.event {
-                            self.pending.push(packet);
-                        }
-                        needs_drain = false;
-                        if requests.send(None).is_err() {
-                            return SourceEvent::Failed("capture source panicked".into());
-                        }
-                        continue;
-                    }
                     self.outstanding = None;
                     self.open = reply.open;
                     self.warning = reply.warning;
@@ -127,6 +119,10 @@ impl AudioSource for Device {
         self.open
     }
 
+    fn final_read_done(&self) -> bool {
+        self.final_read
+    }
+
     fn stop(&mut self) {
         self.requests = None;
     }
@@ -149,6 +145,7 @@ mod tests {
         let mut device = Device {
             outstanding: None,
             open: true,
+            final_read: false,
             requests: Some(requests),
             replies,
             stop: Arc::default(),
@@ -158,5 +155,56 @@ mod tests {
         };
         assert_eq!(device.recv(POLL_INTERVAL), SourceEvent::Timeout);
         assert!(!device.stream_open());
+    }
+
+    #[test]
+    fn stop_during_a_wait_still_makes_the_final_read_in_order() {
+        fn packet(arrival_us: u64) -> Packet {
+            Packet {
+                source: Source::System,
+                samples: vec![0.2; 160],
+                sample_rate: 16_000,
+                pts_us: None,
+                arrival_us,
+                resumed: false,
+            }
+        }
+        struct Held {
+            release: Receiver<()>,
+        }
+        impl AudioSource for Held {
+            fn source(&self) -> Source {
+                Source::System
+            }
+            fn recv(&mut self, timeout: Duration) -> SourceEvent {
+                if timeout.is_zero() {
+                    return SourceEvent::Packet(packet(2));
+                }
+                let _ = self.release.recv();
+                SourceEvent::Packet(packet(1))
+            }
+            fn stop(&mut self) {}
+            fn drain_pending(&mut self) -> Vec<Packet> {
+                vec![packet(3)]
+            }
+        }
+        let (release, held) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut workers = Vec::new();
+        let source = Box::new(Held { release: held });
+        let mut device = isolate(Some(source), &stop, &mut workers).unwrap();
+        assert_eq!(device.recv(POLL_INTERVAL), SourceEvent::Timeout);
+        stop.store(true, Ordering::Release);
+        release.send(()).unwrap();
+        assert_eq!(device.recv(Duration::ZERO), SourceEvent::Packet(packet(1)));
+        assert!(!device.final_read_done());
+        assert!(device.drain_pending().is_empty());
+        assert_eq!(device.recv(Duration::ZERO), SourceEvent::Packet(packet(2)));
+        assert!(device.final_read_done());
+        assert_eq!(device.drain_pending(), vec![packet(3)]);
+        drop(device);
+        for worker in workers {
+            worker.join().unwrap();
+        }
     }
 }

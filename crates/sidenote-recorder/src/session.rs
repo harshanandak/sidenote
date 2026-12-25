@@ -1603,7 +1603,14 @@ fn run_capture(sources: SourcePair, context: CaptureContext) {
         let reconnecting = pipelines.iter().all(|p| p.ended || p.interrupted.is_some())
             && pipelines.iter().any(|p| !p.ended);
         progress.reconnecting.store(reconnecting, Ordering::Release);
-        if stopping {
+        let read_out = pipelines.iter().all(|pipeline| {
+            pipeline.ended
+                || pipeline
+                    .audio
+                    .as_ref()
+                    .is_none_or(|audio| audio.final_read_done())
+        });
+        if stopping && read_out {
             break;
         }
     }
@@ -6887,6 +6894,7 @@ mod tests {
     #[test]
     fn stop_drains_extra_sparse_packets_before_finalizing_the_track() {
         struct SparseStopSource {
+            poll: Duration,
             sent_first: bool,
             extra: Vec<Packet>,
         }
@@ -6906,7 +6914,9 @@ mod tests {
                         resumed: false,
                     });
                 }
-                thread::sleep(timeout.min(Duration::from_millis(5)));
+                if !timeout.is_zero() {
+                    thread::sleep(self.poll);
+                }
                 SourceEvent::Timeout
             }
             fn stop(&mut self) {}
@@ -6914,28 +6924,31 @@ mod tests {
                 std::mem::take(&mut self.extra)
             }
         }
-        let root = tempfile::tempdir().unwrap();
-        let source = SparseStopSource {
-            sent_first: false,
-            extra: vec![Packet {
-                source: Source::Microphone,
-                samples: vec![0.2; 1_600],
-                sample_rate: ASR_SAMPLE_RATE,
-                pts_us: None,
-                arrival_us: 5_500_000,
-                resumed: false,
-            }],
-        };
-        let recorder = custom_recorder(
-            root.path(),
-            Some(Box::new(source)),
-            None,
-            Box::new(|| Ok(Box::new(FakeTranscriber) as Box<dyn Transcriber>)),
-        );
-        let id = recorder.start(&StartRequest::default()).unwrap();
-        recorder.stop(&id).unwrap();
-        let manifest = read_manifest(&root.path().join(id.as_str()));
-        assert_eq!(manifest.microphone.samples, 5_000 * 16, "{manifest:?}");
-        assert_eq!(manifest.microphone.gaps.len(), 1, "{manifest:?}");
+        for poll in [5, 200].map(Duration::from_millis) {
+            let root = tempfile::tempdir().unwrap();
+            let source = SparseStopSource {
+                poll,
+                sent_first: false,
+                extra: vec![Packet {
+                    source: Source::Microphone,
+                    samples: vec![0.2; 1_600],
+                    sample_rate: ASR_SAMPLE_RATE,
+                    pts_us: None,
+                    arrival_us: 5_500_000,
+                    resumed: false,
+                }],
+            };
+            let recorder = custom_recorder(
+                root.path(),
+                Some(Box::new(source)),
+                None,
+                Box::new(|| Ok(Box::new(FakeTranscriber) as Box<dyn Transcriber>)),
+            );
+            let id = recorder.start(&StartRequest::default()).unwrap();
+            recorder.stop(&id).unwrap();
+            let manifest = read_manifest(&root.path().join(id.as_str()));
+            assert_eq!(manifest.microphone.samples, 5_000 * 16, "{manifest:?}");
+            assert_eq!(manifest.microphone.gaps.len(), 1, "{manifest:?}");
+        }
     }
 }
