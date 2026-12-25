@@ -271,7 +271,7 @@ fn next_meeting(
     let copy = col()
         .grow(1.0)
         .min_w(0.0)
-        .child(NEXT_TITLE.line(&m.title, p.ink))
+        .child(NEXT_TITLE.line(flat(&m.title), p.ink))
         .child(roles::SMALL.line(detail, p.soft));
     pressable(row())
         .key(key)
@@ -312,14 +312,15 @@ fn today_section(meetings: &[Meeting], now: DateTime<Local>, p: Palette) -> Opti
         }
         let past = start <= now;
         let people = meeting_people(m);
+        let title = flat(&m.title);
         HomeRow {
             key,
             label: None,
             lead: Some(meeting_time(ROW_TIME, start, p.soft)),
             name: Some(if past {
-                ROW.line(&m.title, p.soft)
+                ROW.line(title, p.soft)
             } else {
-                row_name(&m.title, p)
+                row_name(title, p)
             }),
             detail: (!past && !people.is_empty()).then_some((people, p.soft)),
             detail_min: 0.0,
@@ -673,7 +674,7 @@ fn project_update(
         })
         .max_by_key(|m| m.started)
     {
-        return Some((4, meeting.title.trim().to_string()));
+        return Some((4, flat(&meeting.title)));
     }
     None
 }
@@ -4126,6 +4127,76 @@ mod tests {
         assert!(has_in("home-active-projects", "decision-later-instant"));
         assert!(!has_in("home-active-projects", "decision-earlier-instant"));
         assert!(has_in("home-active-projects", "only-bad-date-question"));
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn today_meeting_titles_flatten_line_breaks_without_changing_saved_text() {
+        let _scoped = crate::test_paths::scoped();
+        if in_parent("today_meeting_titles_flatten_line_breaks_without_changing_saved_text") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let base = meeting(
+            root.path(),
+            TODAY,
+            r#"{"title":"Base","topics":[{"title":"Plan","points":[{"type":"decided","text":"Keep one line"}]}]}"#,
+        );
+        for raw in ["Supplier\ncatch up", "Supplier\r\ncatch up"] {
+            let mut s = State::new();
+            let mut past = base.clone();
+            past.id = "past".into();
+            past.title = raw.into();
+            past.started = Some(now() - chrono::Duration::hours(2));
+            let mut next = base.clone();
+            next.id = "next".into();
+            next.title = raw.into();
+            next.started = Some(now() + chrono::Duration::minutes(25));
+            next.summary.people = vec!["Sam".into()];
+            let mut later = base.clone();
+            later.id = "later".into();
+            later.title = raw.into();
+            later.started = Some(now() + chrono::Duration::hours(2));
+            s.meetings = vec![later, next, past];
+
+            let rt = enter_overview(s);
+            let elements = rt.elements();
+            for key in ["home-today-past", "home-today-next", "home-today-later"] {
+                let row = elements
+                    .iter()
+                    .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                    .unwrap_or_else(|| panic!("missing {key} for {raw:?}"));
+                let shown = elements
+                    .iter()
+                    .find(|e| {
+                        !e.exiting
+                            && e.path.starts_with(&row.path)
+                            && e.text.as_deref() == Some("Supplier catch up")
+                    })
+                    .unwrap_or_else(|| panic!("missing flattened title in {key} for {raw:?}"));
+                assert!(
+                    !shown.text_cut && shown.rect[3] <= NEXT_TITLE.lh + 1.0,
+                    "{key} ({raw:?}): {:?}",
+                    shown.rect
+                );
+                assert!(
+                    !elements.iter().any(|e| {
+                        !e.exiting
+                            && e.path.starts_with(&row.path)
+                            && e.text.as_deref().is_some_and(|t| t.contains(['\n', '\r']))
+                    }),
+                    "{key} ({raw:?}): raw line break remained"
+                );
+                let accessible = row.accessible_name.as_deref().unwrap_or_default();
+                assert!(
+                    accessible.contains("Supplier catch up") && !accessible.contains(['\n', '\r']),
+                    "{key} ({raw:?}): {accessible:?}"
+                );
+            }
+            for saved in &rt.state.meetings {
+                assert_eq!(saved.title, raw);
+            }
+        }
         isolated_process::acknowledge_pass();
     }
 }
