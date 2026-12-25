@@ -37,46 +37,103 @@ jobs:
       - name: Add GNU tools to PATH
         shell: pwsh
         run: '"${{ steps.msys2.outputs.msys2-location }}/mingw64/bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append'
-      - name: Measure startup reads on three fresh fixtures
+      - name: Exercise restart admission and measure six synthetic desktop restarts
         shell: python
         env:
-          RUSTFLAGS: '-C link-self-contained=yes -C target-feature=+crt-static --cfg tenwh_r2 --check-cfg=cfg(tenwh_r2)'
+          RUSTFLAGS: '-C link-self-contained=yes -C target-feature=+crt-static'
         run: |
-          import json, os, subprocess as sp, tempfile, statistics, shutil
-          from collections import defaultdict
+          import os, subprocess as sp, tempfile, time, statistics, shutil, tomllib, re
           from pathlib import Path
-          out=sp.check_output("cargo test --release --no-run --config profile.release.package.sidenote.debug-assertions=true --locked --bin sidenote --features dev --message-format=json-render-diagnostics".split())
-          artifacts=[json.loads(line) for line in out.splitlines() if line.startswith(b"{")]
-          exe=next(a["executable"] for a in artifacts if a["reason"]=="compiler-artifact" and a["profile"]["test"] and a["target"]["name"]=="sidenote" and a["executable"])
+          head = "961a8258f39f41e3051d5880a72f1385e71262d8"
+          sp.run(["git", "checkout", "--detach", head], check=True)
+          src = Path("src/updates_windows.rs")
+          original = src.read_text()
+          def replace(s, old, new):
+              assert s.count(old) == 1, old
+              return s.replace(old, new)
+          test = "cargo test --locked --release -p sidenote --lib --features dev".split()
+          src.write_text(replace(original, "if defer_restart(directory, args) {", "if false && defer_restart(directory, args) {"))
+          red = sp.run(test+["restart_repair_admission_and_keep","--","--nocapture"], stdout=sp.PIPE, text=True, stderr=sp.STDOUT, errors="replace")
+          print(red.stdout[-2400:], flush=True)
+          assert red.returncode and "blocking repair" in red.stdout and "FAILED" in red.stdout
+          sp.run(["git","restore","--",str(src)],check=True)
+          sp.run(test+["updates::implementation::","--","--test-threads=1"],check=True)
+          sp.run(test+["keep_receipt_queues_once_and_retries_failed_enqueue"],check=True)
+          s = original
+          def inject(sig, body):
+              global s
+              s = replace(s, sig+" {", sig+" {\n"+body+"\n")
+          s += """
+          fn measure_mark(label: &str) {
+              let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+              fs::write(directory().join(label), now.to_string()).unwrap();
+          }
+          """
+          inject("pub fn installed() -> bool", 'if std::env::var_os("TENWH_MODE").is_some() { return true; }')
+          inject("pub fn init_logging()", """
+              if let Ok(mode) = std::env::var("TENWH_MODE") {
+                  assert!(install_state::listener_pending(&directory()) && install_state::pipeline_deferred(&directory()));
+                  if mode == "before" { after_update().unwrap(); } else { restarted(); }
+                  measure_mark("callback_done");
+              }
+          """)
+          for sig in ["fn listener_task(mode: ListenerTaskMode, deadline: Instant) -> Result<(), ListenerTaskError>", "fn recover_listener_until(deadline: Instant) -> Result<(), String>", "fn prepare_listener() -> Result<(), String>"]:
+              inject(sig,'if std::env::var_os("TENWH_MODE").is_some() { return Ok(()); }')
+          for sig in ["pub fn after_update() -> Result<(), String>", "fn reconcile_startup(guard: &InstallGuard<'_>, started: Instant) -> Result<(), String>"]:
+              inject(sig,'measure_mark("repair_start");')
+          s = replace(s, "spawn_pipeline_installer(run, |_, _| {})?", 'spawn_pipeline_installer(run, |cmd, _| { for name in pipeline_diagnostic::SETTINGS.split_ascii_whitespace() { cmd.env(name, "synthetic-install"); } })?')
+          src.write_text(s)
+          startup = Path("src/desktop/startup.rs")
+          startup.write_text(replace(startup.read_text(), "pub fn observe(stage: Stage, at: Instant) {", """pub fn observe(stage: Stage, at: Instant) {
+              if stage.0 == "window_shown" {
+                  static FIRST: std::sync::Once = std::sync::Once::new();
+                  FIRST.call_once(|| {
+                      let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+                      std::fs::write(crate::updates::directory().join("shown"), now.to_string()).unwrap();
+                  });
+              }"""))
+          sp.run("cargo build --release --locked -p sidenote --bin sidenote --features dev".split(), check=True)
+          exe = Path("target/x86_64-pc-windows-gnu/release/sidenote.exe").resolve()
           for dll in ("libgcc_s_seh-1.dll","libwinpthread-1.dll","libstdc++-6.dll"):
-              src=shutil.which(dll)
-              if src:
-                  shutil.copy2(src,Path(exe).parent/dll)
-          samples=defaultdict(list)
-          for repeat in range(3):
-              with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
-                  env=dict(os.environ)
-                  for key, folder in [("SIDENOTE_DATA_DIR","state"),("SIDENOTE_HEX_DIR","meetings"),("SIDENOTE_PEERS_DIR","peers"),("SIDENOTE_CAPTURES_DIR","captures"),("HOME","home"),("USERPROFILE","home"),("LOCALAPPDATA","local"),("APPDATA","roaming")]:
-                      path=Path(temp)/folder
+              path = shutil.which(dll)
+              if path: shutil.copy2(path,exe.parent/dll)
+          version = tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"]
+          names = re.findall(r'include_str!\("../scripts/meeting-pipeline/([^"]+)"\)',original.split("fn pipeline_members()")[1].split("fn install_pipeline_scripts")[0])
+          assert len(names)==15
+          def sample(mode):
+              with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+                  root=Path(tmp)
+                  env=dict(os.environ,TENWH_MODE=mode)
+                  for key,folder in [("SIDENOTE_DATA_DIR","state"),("SIDENOTE_HEX_DIR","meetings"),("SIDENOTE_PEERS_DIR","peers"),("SIDENOTE_CAPTURES_DIR","captures"),("HOME","home"),("USERPROFILE","home"),("LOCALAPPDATA","local"),("APPDATA","roaming"),("TEMP","temp"),("TMP","temp")]:
+                      path=root/folder
                       path.mkdir(exist_ok=True)
                       env[key]=str(path)
-                  result=sp.run([exe,"tenwh_probe_r2","--ignored","--nocapture","--test-threads=1"],env=env,stdout=sp.PIPE,stderr=sp.STDOUT,encoding="utf8",errors="replace",timeout=480)
-                  if result.returncode or "test result: ok. 1 passed" not in result.stdout:
-                      print(result.stdout[-4000:])
-                      raise RuntimeError((repeat,result.returncode))
-                  seen=set()
-                  for line in result.stdout.splitlines():
-                      if "R2_SAMPLE " not in line:
-                          continue
-                      part=line.split("R2_SAMPLE ",1)[1].split()
-                      run,key=part[:2]
-                      assert (run,key) not in seen and len(part)==8
-                      seen.add((run,key))
-                      samples[("first_" if run=="0" else "")+key].append(list(map(int,part[2:])))
-                  assert len(seen)==4*22,seen
-                  print("Measured fixture",repeat+1,flush=True)
-          for key,rows in samples.items():
-              n=len(rows)
-              assert n==(3 if key.startswith("first_") else 9)
-              t,b,o,s,d,a=map(statistics.median,zip(*rows))
-              print(f"TENWH R2 {key} n={n} p50_ms={t/1e6:.4f} max_ms={max(r[0] for r in rows)/1e6:.4f} alloc_mb={b/1e6:.4f} opens={o} stats={s} dirs={d} ancestors={a}")
+                  scripts=root/"home/.config/hex/scripts"
+                  scripts.mkdir(parents=True)
+                  for name in names: (scripts/name).write_text("SCRIPTS = Path(__file__).resolve().parent\n")
+                  d=root/"local/Sidenote/updates"
+                  d.mkdir(parents=True)
+                  (d/"update-listener.resume").write_text("resume")
+                  (d/"pipeline-install.pending").write_bytes((version+"\ndeferred").encode())
+                  t=time.time_ns()
+                  p=sp.Popen([exe],env=env,stdout=sp.DEVNULL,stderr=sp.DEVNULL)
+                  try:
+                      labels=("repair_start","callback_done","shown")
+                      for i in range(900):
+                          if all((d/k).exists() and (d/k).stat().st_size for k in labels+("install-hook.complete",)): break
+                          if p.poll() is not None: break
+                          time.sleep(.05)
+                      print(mode, "exit",p.poll(),"stages",[k for k in labels if (d/k).exists()],flush=True)
+                      assert (d/"install-hook.complete").read_text()==version and (scripts/".pipeline-current.json").is_file()
+                      assert not any((d/k).exists() for k in ["update-listener.resume","pipeline-install.pending"])
+                      return {k:round((int((d/k).read_text())-t)/1e6,3) for k in labels}
+                  finally:
+                      if p.poll() is None: p.kill()
+                      p.wait()
+          samples={"before":[],"after":[]}
+          for mode in ["before","after","after","before","before","after"]:
+              row=sample(mode)
+              samples[mode].append(row)
+              print(mode,row,flush=True)
+          for mode,rows in samples.items():
+              print(mode,"median ms",{k:statistics.median(x[k] for x in rows) for k in rows[0]})
