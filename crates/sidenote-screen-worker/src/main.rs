@@ -13,17 +13,7 @@ use std::process::ExitCode;
 const _: () = assert!(sidenote_screen::MAX_TARGETS <= MAX_SOURCES);
 
 fn snapshot() -> Result<(Vec<DisplayInfo>, Vec<WindowInfo>), String> {
-    #[cfg(windows)]
-    {
-        Ok((
-            sidenote_screen::windows::targets::enumerate_displays()?,
-            sidenote_screen::windows::targets::enumerate_windows()?,
-        ))
-    }
-    #[cfg(not(windows))]
-    {
-        Err(sidenote_screen::NOT_HERE.into())
-    }
+    sidenote_screen::windows::targets::snapshot()
 }
 
 fn to_sources(targets: Vec<sidenote_screen::Target>) -> Vec<Source> {
