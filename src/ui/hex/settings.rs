@@ -4050,6 +4050,23 @@ pub fn scene_status(s: &mut State, pending: bool) {
     s.hex.settings_status_at = Some(Instant::now());
 }
 
+/// The search results for "background". The list is open at every width.
+pub fn scene_search_background(s: &mut State) {
+    scene(s, "settings-appearance");
+    s.hex.filter = TextEdit::new("background");
+    s.hex.shell.navigation_open = true;
+}
+
+/// An Appearance row just after its search result was chosen. The highlight does not fade.
+pub fn scene_search_row(s: &mut State, key: &str) {
+    scene(s, "settings-appearance");
+    let dest = appearance_rows()
+        .find(|dest| dest.key == key)
+        .expect("the row is in Settings search");
+    jump(s, dest);
+    s.hex.shell.highlighted = Some((key.into(), highlight_now(s) + Duration::from_secs(600)));
+}
+
 /// Synthetic scenes run only with the render harness's isolated state.
 pub fn scene(s: &mut State, name: &str) {
     assert!(super::super::isolated());

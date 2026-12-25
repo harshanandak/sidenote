@@ -34,5 +34,8 @@
   ["memory-empty", "memory-empty", 900],
   ["annotations-list", "annotations-list", 900],
   ["settings-appearance", "settings-appearance", 900],
+  ["settings-search-background", "settings-search-background", 900],
+  ["settings-search-corners", "settings-search-corners", 900],
+  ["settings-search-colour", "settings-search-colour", 900],
   ["sidebar-meetings", "sidebar-meetings", 900]
 ]
