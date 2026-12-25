@@ -100,9 +100,9 @@ fn check_note(state_root: &Path, undo_ids: &BTreeSet<String>, id: &str) -> Avail
         Availability::Live
     } else if listing.deleted.iter().any(|note| note.id == note_id) {
         Availability::Restorable
-    } else if !listing.problems.is_empty() {
-        Availability::Unknown
-    } else if !local_exists && check_optional_dir(&local).ok() != Some(false) {
+    } else if !listing.problems.is_empty()
+        || (!local_exists && check_optional_dir(&local).ok() != Some(false))
+    {
         Availability::Unknown
     } else {
         Availability::Gone
