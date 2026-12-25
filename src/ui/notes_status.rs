@@ -1154,7 +1154,7 @@ mod tests {
     }
     #[test]
     fn unavailable_transcript_offers_retry_without_ai_tool_advice() {
-        use core::notes::queue::{
+        use sidenote::core::notes::queue::{
             ABANDONED, INTERRUPTED, MISSING_AUDIO, MISSING_TEXT, SHORT, UNAVAILABLE_TRANSCRIPT,
         };
         const ID: &str = "1800000000000-1";
