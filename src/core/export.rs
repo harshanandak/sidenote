@@ -1,7 +1,5 @@
-//! Markdown for one meeting: what the "..." menu copies, and what Export writes to a file.
-//!
-//! Every function reads one `Meeting` and returns plain text. Nothing here touches other
-//! meetings, and the transcript is never included: it has its own Copy button.
+//! Markdown, clipboard text and subtitle exports for a single meeting.
+pub mod subtitles;
 use super::{Meeting, Point};
 use std::{
     fs, io,

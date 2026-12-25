@@ -11,6 +11,7 @@ use super::{
 };
 use rune::{Align, El, Side, Tx, col};
 use rune_kit::Kit;
+use sidenote::core::export::subtitles::{self, Format};
 use sidenote::{
     core::{Meeting, export},
     platform,
@@ -43,6 +44,22 @@ impl Part {
             Self::Todos => "tasks",
         }
     }
+}
+
+fn transcript(m: &Meeting, original: bool) -> std::borrow::Cow<'_, Meeting> {
+    let mut selected = std::borrow::Cow::Borrowed(m);
+    if original && let Some(routed) = &m.routed {
+        selected.to_mut().lines = routed.original_lines().into();
+    }
+    selected
+}
+
+fn subtitle_rows(m: &Meeting) -> [(&'static str, Format, bool); 2] {
+    let enabled = subtitles::available(m);
+    [
+        ("Export as SRT", Format::Srt, enabled),
+        ("Export as VTT", Format::Vtt, enabled),
+    ]
 }
 
 impl State {
@@ -114,16 +131,10 @@ impl State {
     /// Puts the whole transcript on the clipboard, as plain lines.
     pub fn copy_transcript(&mut self, id: &str, tx: &mut Tx) {
         self.more_menu = None;
-        let Some(text) = self.meeting_by_id(id).map(|meeting| {
-            if self.transcript_original
-                && let Some(routed) = &meeting.routed
-            {
-                let mut original = meeting.clone();
-                original.lines = routed.original_lines().into();
-                return export::transcript_text(&original);
-            }
-            export::transcript_text(meeting)
-        }) else {
+        let Some(text) = self
+            .meeting_by_id(id)
+            .map(|m| export::transcript_text(&transcript(m, self.transcript_original)))
+        else {
             return;
         };
         if text.trim().is_empty() {
@@ -142,6 +153,32 @@ impl State {
         };
         if let Err(error) = platform::open_folder(&folder) {
             self.notice = Some(format!("Could not open the meeting folder: {error}"));
+        }
+    }
+
+    fn export_subtitles(&mut self, id: &str, format: Format, tx: &mut Tx) {
+        self.more_menu = None;
+        let Some(m) = self.meeting_by_id(id) else {
+            return;
+        };
+        match subtitles::write(
+            &self.store.root,
+            &transcript(m, self.transcript_original),
+            format,
+        ) {
+            Ok(Some(skipped)) => {
+                let name = match format {
+                    Format::Srt => "SRT",
+                    Format::Vtt => "VTT",
+                };
+                let mut message = format!("Exported as {name}");
+                if skipped > 0 {
+                    message.push_str(&format!(" · Skipped {skipped} without timestamps"));
+                }
+                self.show_toast(message, tx);
+            }
+            Ok(None) => self.show_toast("No timed transcript to export", tx),
+            Err(error) => self.notice = Some(format!("Could not export subtitles: {error}")),
         }
     }
 
@@ -222,6 +259,28 @@ pub fn menu(s: &State, k: &Kit, m: &Meeting, scope: &str, p: Palette, layer: &mu
         let menu = if scope == "meeting" {
             super::meeting::reading::menu_items(s, m, summary, p)
                 .child(export("Export as Markdown", None))
+                .children(
+                    subtitle_rows(&transcript(m, s.transcript_original))
+                        .into_iter()
+                        .map(|(label, format, enabled)| {
+                            let id = m.id.clone();
+                            menu_row(
+                                label,
+                                p,
+                                (!enabled).then_some("No timed transcript"),
+                                None,
+                                None,
+                            )
+                            .focusable(enabled)
+                            .disabled(!enabled)
+                            .layer_opacity(if enabled { 1.0 } else { 0.5 })
+                            .on_press(
+                                move |s: &mut State, tx: &mut Tx| {
+                                    s.export_subtitles(&id, format, tx)
+                                },
+                            )
+                        }),
+                )
                 .child(folder)
                 .child(menu_separator(p))
                 .child(super::meeting_delete::saved_menu_row(
@@ -299,4 +358,52 @@ pub(super) fn live_delete_menu(
         let same = s.more_menu.as_deref() == Some(key.as_str());
         s.more_menu = (!same).then(|| key.clone());
     })
+}
+
+#[cfg(test)]
+mod subtitle_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn subtitle_menu_only_writes_timed_exports_outside_the_meeting() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("1800000000000-1");
+        fs::create_dir(&folder).unwrap();
+        let summary = folder.join("english-summary.json");
+        let raw = r#"{"title":"Test"}"#;
+        fs::write(&summary, raw).unwrap();
+        let mut meeting = Meeting::load(&folder).unwrap();
+        let mut lines = sidenote::core::parse_transcript("[00:00:02] Jo (English): Hello");
+        assert_eq!(lines.len(), 1);
+        lines[0].seconds = None;
+        meeting.lines = lines.clone().into();
+        for (_, format, enabled) in subtitle_rows(&meeting) {
+            assert!(!enabled);
+            assert_eq!(
+                subtitles::write(root.path(), &meeting, format).unwrap(),
+                None
+            );
+        }
+        let exports = root.path().join("exports");
+        assert!(!exports.exists());
+        lines[0].seconds = Some(2);
+        meeting.lines = lines.into();
+        for (_, format, enabled) in subtitle_rows(&meeting) {
+            assert!(enabled);
+            assert_eq!(
+                subtitles::write(root.path(), &meeting, format).unwrap(),
+                Some(0)
+            );
+        }
+        for ext in ["srt", "vtt"] {
+            let path = exports
+                .join(export::file_name(&meeting))
+                .with_extension(ext);
+            assert!(fs::read_to_string(path).unwrap().contains("Jo: Hello"));
+        }
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
+        assert_eq!(fs::read_to_string(summary).unwrap(), raw);
+    }
 }
