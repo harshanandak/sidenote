@@ -4090,8 +4090,8 @@ mod tests {
             })
             .unwrap();
         let folder = root.path().join(id.as_str());
-        wait_until("the microphone track to be written", || {
-            wav_samples(&folder.join("microphone.wav")) > 0
+        wait_until("the whole fixture to be captured", || {
+            recorder.capture_ended(&id)
         });
         fs::create_dir(folder.join("transcript.ndjson.tmp")).unwrap();
         assert!(
@@ -4141,8 +4141,8 @@ mod tests {
             })
             .unwrap();
         let folder = root.path().join(id.as_str());
-        wait_until("the microphone track to be written", || {
-            wav_samples(&folder.join("microphone.wav")) > 0
+        wait_until("the whole fixture to be captured", || {
+            recorder.capture_ended(&id)
         });
         recorder.stop(&id).unwrap();
         let manifest = read_manifest(&folder);
@@ -4913,8 +4913,8 @@ mod tests {
             })
             .unwrap();
         let folder = root.path().join(id.as_str());
-        wait_until("the microphone track to be written", || {
-            wav_samples(&folder.join("microphone.wav")) > 0
+        wait_until("the whole fixture to be captured", || {
+            recorder.capture_ended(&id)
         });
         recorder.stop(&id).unwrap();
         let manifest = read_manifest(&folder);
@@ -4990,8 +4990,8 @@ mod tests {
             })
             .unwrap();
         let folder = root.path().join(id.as_str());
-        wait_until("the microphone track to be written", || {
-            wav_samples(&folder.join("microphone.wav")) > 0
+        wait_until("the whole fixture to be captured", || {
+            recorder.capture_ended(&id)
         });
         recorder.stop(&id).unwrap();
         let manifest = read_manifest(&folder);
@@ -5045,8 +5045,8 @@ mod tests {
             })
             .unwrap();
         let folder = root.path().join(id.as_str());
-        wait_until("the system track to be written", || {
-            wav_samples(&folder.join("system.wav")) > 0
+        wait_until("the whole fixture to be captured", || {
+            recorder.capture_ended(&id)
         });
         recorder.stop(&id).unwrap();
         let manifest = read_manifest(&folder);
@@ -5090,8 +5090,8 @@ mod tests {
             })
             .unwrap();
         let folder = root.path().join(id.as_str());
-        wait_until("the microphone track to be written", || {
-            wav_samples(&folder.join("microphone.wav")) > 0
+        wait_until("the whole fixture to be captured", || {
+            recorder.capture_ended(&id)
         });
         recorder.stop(&id).unwrap();
         let manifest = read_manifest(&folder);
@@ -5150,8 +5150,8 @@ mod tests {
             })
             .unwrap();
         let folder = root.path().join(id.as_str());
-        wait_until("the microphone track to be written", || {
-            wav_samples(&folder.join("microphone.wav")) > 0
+        wait_until("the whole fixture to be captured", || {
+            recorder.capture_ended(&id)
         });
         recorder.stop(&id).unwrap();
         let manifest = read_manifest(&folder);
@@ -5190,8 +5190,8 @@ mod tests {
             })
             .unwrap();
         let folder = root.path().join(id.as_str());
-        wait_until("the microphone track to be written", || {
-            wav_samples(&folder.join("microphone.wav")) > 0
+        wait_until("the whole fixture to be captured", || {
+            recorder.capture_ended(&id)
         });
         recorder.stop(&id).unwrap();
         let manifest = read_manifest(&folder);
@@ -5233,8 +5233,8 @@ mod tests {
             })
             .unwrap();
         let folder = root.path().join(id.as_str());
-        wait_until("the microphone track to be written", || {
-            wav_samples(&folder.join("microphone.wav")) > 0
+        wait_until("the whole fixture to be captured", || {
+            recorder.capture_ended(&id)
         });
         recorder.stop(&id).unwrap();
         let manifest = read_manifest(&folder);
@@ -5289,8 +5289,8 @@ mod tests {
             })
             .unwrap();
         let folder = root.path().join(id.as_str());
-        wait_until("the microphone track to be written", || {
-            wav_samples(&folder.join("microphone.wav")) > 0
+        wait_until("the whole fixture to be captured", || {
+            recorder.capture_ended(&id)
         });
         recorder.stop(&id).unwrap();
         let manifest = read_manifest(&folder);
@@ -5347,8 +5347,8 @@ mod tests {
             })
             .unwrap();
         let folder = root.path().join(id.as_str());
-        wait_until("the microphone track to be written", || {
-            wav_samples(&folder.join("microphone.wav")) > 0
+        wait_until("the whole fixture to be captured", || {
+            recorder.capture_ended(&id)
         });
         recorder.stop(&id).unwrap();
         let manifest = read_manifest(&folder);
@@ -5397,8 +5397,8 @@ mod tests {
             })
             .unwrap();
         let folder = root.path().join(id.as_str());
-        wait_until("the system track to be written", || {
-            wav_samples(&folder.join("system.wav")) > 0
+        wait_until("the whole fixture to be captured", || {
+            recorder.capture_ended(&id)
         });
         assert!(!recorder.stop(&id).unwrap().no_speech);
         let manifest = read_manifest(&folder);
@@ -5440,8 +5440,8 @@ mod tests {
             })
             .unwrap();
         let folder = root.path().join(id.as_str());
-        wait_until("the system track to be written", || {
-            wav_samples(&folder.join("system.wav")) > 0
+        wait_until("the whole fixture to be captured", || {
+            recorder.capture_ended(&id)
         });
         assert!(!recorder.stop(&id).unwrap().no_speech);
         let manifest = read_manifest(&folder);

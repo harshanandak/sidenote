@@ -100,10 +100,8 @@ pub(super) fn close_lost_parts(state: &mut State) {
             waker();
         }
     });
-    let deferred = std::mem::replace(
-        &mut state.hex.repair_deferred,
-        recovering || state.native_recording_active(),
-    );
+    let blocked = recovering || state.native_recording_active();
+    let deferred = std::mem::replace(&mut state.hex.repair_deferred, blocked);
     if state.hex.repair_deferred {
         return;
     }
