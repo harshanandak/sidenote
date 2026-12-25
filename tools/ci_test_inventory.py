@@ -50,7 +50,7 @@ MINIMUM_REDUCED_PARTS = {
 WINDOWS_ARGUMENT_FINGERPRINTS = {
     "boundary": "be12bb966c9890a23fa810975e01074a548a57b1ebc42f32df821171310be94e",
     "desktop": "380d4bd63f6739bef0f1a41a0234936b52ae9748d4e85e3c4516f919de1637af",
-    "dev_bin": "33bd6264bb6e139a920746c2f3c413ea7eea059cbc62e6f91894a4371fecab83",
+    "dev_bin": "248a7bcce330305717516635c1a984dca64772d46e545b730dfa3937e22cc029",
     "dev_lib": "d1e14e7fb687cad15581c0db085d4f1595823f9587995d3ba2b2a60fdd8376e5",
     "integration": "f52cee9606c57af1152f487a1a80199495295aaa23735423c2cc8ea734121eef",
     "no_asr": "4bd5a185e206eb0dea9324420902fc92e154110347bfe40e01b4c29815d6abcd",
@@ -69,7 +69,7 @@ LINUX_ARGUMENT_FINGERPRINTS = {
     "stable_ui": "939ddb811784c6178a5305961022a7e8be891a2811ba0bb3abf9ff20219ebe4c",
 }
 ARGUMENT_FINGERPRINTS = {"windows": WINDOWS_ARGUMENT_FINGERPRINTS, "linux": LINUX_ARGUMENT_FINGERPRINTS}
-DOCTESTS = {"stable": {"meetings_domain", "meetings_tools", "sidenote", "sidenote_recorder", "sidenote_speakers", "sidenote_sync"}, "dev": {"sidenote"}}
+DOCTESTS = {"stable": {"meetings_domain", "meetings_tools", "sidenote", "sidenote_recorder", "sidenote_screen", "sidenote_screen_worker", "sidenote_speakers", "sidenote_sync"}, "dev": {"sidenote"}}
 ANNOTATION_SOURCE_WITNESSES = (
     "core::annotations::tests::hexannotation_removed_before_send_is_rejected",
     "core::annotations::tests::hexannotation_removed_before_save_is_rejected",

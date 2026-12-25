@@ -149,7 +149,6 @@ fn reading_ask_focus_layer_has_prompt_and_history_actions() {
     let mut rt = home((1334.0, 900.0));
     click(&mut rt, "nav-meetings");
     click(&mut rt, &format!("meeting-{id}"));
-    click(&mut rt, "notes-inspector-open");
     rt.update(|s, _| {
         s.saved.messages.push(sidenote::core::Message {
             role: "assistant".into(),
@@ -409,7 +408,7 @@ fn ask_pill_is_640_and_centred_on_content_column_at_1320() {
     let pill = element(&rt, "ask-pill").rect;
     let col_rect = element(&rt, "home").rect;
     assert_eq!((pill[2], pill[3]), (640.0, ASK_HEIGHT));
-    assert_eq!(col_rect[2], 976.0);
+    assert_eq!(col_rect[2], 920.0);
     assert!(
         (pill[0] + pill[2] / 2.0 - (col_rect[0] + col_rect[2] / 2.0)).abs() <= 0.5,
         "Notes Ask pill {pill:?} should align with column {col_rect:?}"

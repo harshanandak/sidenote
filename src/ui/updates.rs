@@ -1047,14 +1047,15 @@ pub(super) fn listener_preparing(s: &State) -> bool {
         }
 }
 
+/// Sits in the title bar, which always has the room, so it never moves the page.
 pub(super) fn listener_wait_notice(s: &State, p: Palette) -> Option<El> {
     listener_preparing(s).then(|| {
         roles::SMALL
-            .wrap("Checking the meeting listener…", p.soft)
+            .line("Checking the meeting listener…", p.soft)
             .key("listener-startup-status")
             .role("status")
-            .px(24.0)
-            .py(6.0)
+            .shrink()
+            .min_w(0.0)
     })
 }
 

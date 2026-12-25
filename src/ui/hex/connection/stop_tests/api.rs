@@ -227,6 +227,8 @@ impl sidenote_recorder::RecorderBackend for FakeNative {
         Ok(sidenote_recorder::StopReport {
             id: id.clone(),
             duration_ms: Some(1000),
+            capture_interrupted: false,
+            capture_unclosed: false,
             no_speech: false,
         })
     }

@@ -1,7 +1,5 @@
-//! The home page: every summarised meeting in one calm column, grouped by day, with the
-//! sidebar's project and device filters narrowing it.
-mod inspector;
-
+//! The Notes page: every note in one calm column under day headings, with the view control,
+//! the Filter menu and the sidebar's project and device filters narrowing it.
 use super::{
     ListGroup, ListItem, ListKind, State,
     annotations::MarkScreen,
@@ -10,12 +8,12 @@ use super::{
     project, roles,
     theme::{PAGE_TITLE, Palette, display},
     widgets::{
-        ButtonDisabled, highlighted, icon_button, link, menu_row, menu_surface, menu_trigger,
-        notice_bar, page_shell, pressable, quiet_button, row_button, screen_header, scroll,
-        shell_is_wide, state::empty_state,
+        ButtonDisabled, highlighted, home_page_shell, icon_button, link, menu_row, menu_surface,
+        menu_trigger, notice_bar, page_notices, pressable, quiet_button, scroll,
+        state::empty_state,
     },
 };
-use rune::{Align, El, Key, Side, TextEdit, TextStyle, col, el, row, text};
+use rune::{Align, El, Key, Side, Span, TextEdit, TextStyle, col, el, row, text};
 use rune_kit::{Kit, TextInput};
 use sidenote::core::{
     self, Meeting, SearchHit, SearchSource,
@@ -76,6 +74,29 @@ pub(super) fn snippet(hit: &SearchHit, p: Palette) -> El {
         ))
 }
 
+/// The matching line under a row's title. A match in the title itself is already on the row.
+fn row_snippet(hit: &SearchHit, p: Palette) -> Option<El> {
+    if hit.source == SearchSource::Title {
+        return None;
+    }
+    let lead = format!("{}: ", source_name(hit.source));
+    let spans: Vec<Span> = hit
+        .snippet
+        .matches
+        .iter()
+        .map(|r| {
+            Span::new(r.start + lead.len(), r.end + lead.len())
+                .weight(600.0)
+                .bg(p.hit, 1.5)
+        })
+        .collect();
+    Some(
+        roles::SMALL
+            .line(format!("{lead}{}", hit.snippet.text), p.soft)
+            .spans(spans),
+    )
+}
+
 fn clear_search(s: &mut State) {
     s.search = TextEdit::new("");
     s.on_search_changed();
@@ -92,7 +113,6 @@ fn search_key(s: &mut State, e: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
             s.move_cursor(1, tx)
         }
         Key::Enter => s.open_cursor(tx),
-        Key::Escape if s.notes_inspector.take().is_some() => {}
         Key::Escape => {
             clear_search(s);
             tx.blur();
@@ -102,19 +122,30 @@ fn search_key(s: &mut State, e: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     true
 }
 
-fn search_box(s: &State, k: &Kit, height: f32, placeholder: &str, p: Palette) -> El {
+fn search_box(s: &State, k: &Kit, p: Palette) -> El {
+    use crate::ui::kit::tokens::{Radius, Size};
     TextInput::new(&s.search)
+        .leading_icon(&super::icons::SEARCH)
+        .leading_icon_size(super::icons::INLINE)
         .plain()
-        .placeholder(placeholder)
+        .placeholder("Search notes")
+        .label("Search notes")
         .on_edit(|s: &mut State| &mut s.search)
         .on_change(|s: &mut State, _| s.on_search_changed())
         .on_key(search_key)
-        .height(height)
+        .height(Size::ICON_BUTTON)
         .build(k)
         .key("search")
-        .border(1.0, if s.search.focused { p.accent } else { p.line })
-        .radius(999.0)
-        .fill(p.card)
+        .border(
+            1.0,
+            if s.search.focused {
+                p.accent
+            } else {
+                rune::Color::TRANSPARENT
+            },
+        )
+        .radius(Radius::ICON_BUTTON)
+        .fill(p.chip)
         .w_full()
         .min_w(0.0)
 }
@@ -279,8 +310,8 @@ impl State {
 }
 
 /// One round initial for a person on a meeting row: a 20px circle on the chip fill with a
-/// 2px ring matching the row fill, the first letter upcased in 10/600, labelled with the full
-/// name. Each circle after the first pulls left 5px so the row reads as a stack.
+/// 2px ring matching the row fill, the first letter upcased in 9.5/600, labelled with the full
+/// name. Each circle after the first pulls left 6px so the row reads as a stack.
 fn row_avatar(name: &str, overlap: bool, ring: rune::Color, p: Palette) -> El {
     // The first letter or digit, so leading spaces or symbols do not leave a blank circle.
     let initial: String = name
@@ -299,11 +330,11 @@ fn row_avatar(name: &str, overlap: bool, ring: rune::Color, p: Palette) -> El {
         .label(name)
         .child(
             text(initial)
-                .font(TextStyle::new(10.0, 600.0).lh(20.0))
-                .color(p.soft),
+                .font(TextStyle::new(9.5, 600.0).lh(20.0))
+                .color(p.ink),
         );
     if overlap {
-        avatar = avatar.ml(-5.0);
+        avatar = avatar.ml(-6.0);
     }
     avatar
 }
@@ -349,10 +380,10 @@ fn row_project(s: &State, id: &str, p: Palette) -> Option<El> {
     Some(
         row()
             .items_center()
-            .gap(6.0)
-            .min_w(0.0)
+            .gap(8.0)
+            .shrink()
             .child(el().size(8.0, 8.0).radius(4.0).fill(dot_color))
-            .child(roles::META.line(name, p.soft).min_w(0.0)),
+            .child(row_line(&name, ROW_FACT, p.soft).label(name)),
     )
 }
 
@@ -360,6 +391,12 @@ static PICTURE_ICON: rune::Icon = rune::Icon {
     name: "solar-gallery-picture",
     view: 24.0,
     body: r#"<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.8"><rect x="2.5" y="3.5" width="19" height="17" rx="4"/><circle cx="16" cy="8.5" r="1.7"/><path d="m3 15 3.2-2.8a2 2 0 0 1 2.7.1l4.2 4.2a2 2 0 0 0 2.6.2l.3-.2a2.4 2.4 0 0 1 3 .3l2 1.9"/></g>"#,
+};
+
+static FILTER_ICON: rune::Icon = rune::Icon {
+    name: "solar-tuning",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.8"><path d="M9.5 14C11.1569 14 12.5 15.3431 12.5 17C12.5 18.6568 11.1569 20 9.5 20C7.84315 20 6.5 18.6568 6.5 17C6.5 15.3431 7.84315 14 9.5 14Z"/><path d="M14.5 3.99998C12.8431 3.99998 11.5 5.34312 11.5 6.99998C11.5 8.65683 12.8431 9.99998 14.5 9.99998C16.1569 9.99998 17.5 8.65683 17.5 6.99998C17.5 5.34312 16.1569 3.99998 14.5 3.99998Z"/><path d="M15 16.9585L22 16.9585"/><path d="M9 6.9585L2 6.9585"/><path d="M2 16.9585L4 16.9585"/><path d="M22 6.9585L20 6.9585"/></g>"#,
 };
 
 fn picture_count_label(count: u32) -> String {
@@ -385,43 +422,127 @@ fn picture_count(count: u32, p: Palette) -> Option<El> {
     )
 }
 
-const DAY_COL_W: f32 = 76.0;
 const TIME_COL_W: f32 = 44.0;
 const PICTURE_COL_W: f32 = 40.0;
 const PEOPLE_COL_W: f32 = 64.0;
 const PROJECT_COL_W: f32 = 104.0;
-const ACTION_COL_W: f32 = 180.0;
-const MIN_TITLE_W: f32 = 180.0;
-const INLINE_META_MIN_LIST_W: f32 = 2.0 * crate::ui::kit::tokens::Size::PAGE_GUTTER
-    + DAY_COL_W
-    + crate::ui::kit::tokens::Space::X8
-    + 2.0 * crate::ui::kit::tokens::Space::X10
-    + MIN_TITLE_W
-    + ACTION_COL_W
-    + 2.0 * crate::ui::kit::tokens::Elevation::RING_SPREAD
-    + TIME_COL_W
-    + PICTURE_COL_W
-    + PEOPLE_COL_W
-    + PROJECT_COL_W
-    + crate::ui::kit::tokens::Size::ICON_BUTTON
-    + 6.0 * crate::ui::kit::tokens::Space::X12;
 
-const _: () = assert!(crate::ui::widgets::WIDE_WIDTH >= INLINE_META_MIN_LIST_W);
+/// Size, weight and line height of a row's title, and of the facts beside it.
+const ROW_TITLE: (f32, f32, f32) = (14.0, 500.0, 20.0);
+const ROW_FACT: (f32, f32, f32) = (13.0, 400.0, 20.0);
 
-/// Whether row metadata (people and project) stacks under the title.
-/// Non-wide windows use the 640px `page_shell` cap, so inline columns never fit.
-/// Wide windows keep metadata inline when the inspector is closed (`WIDE_WIDTH >=
-/// INLINE_META_MIN_LIST_W`), and stack it when `notes-split` minus `PANE_WIDTH`
-/// falls below `INLINE_META_MIN_LIST_W`.
-fn stack_row_meta(wide: bool, inspector_open: bool) -> bool {
-    if !wide {
-        return true;
+/// One line of row text that ends in an ellipsis when it does not fit.
+fn row_line(s: impl Into<String>, (size, weight, lh): (f32, f32, f32), ink: rune::Color) -> El {
+    text(s.into())
+        .font(roles::text_style(TextStyle::new(size, weight).lh(lh)))
+        .color(ink)
+        .truncate()
+        .min_w(0.0)
+}
+
+/// The heading a day sits under: the last two days by name, then this week and last week, then
+/// the month.
+fn day_heading(date: Option<chrono::NaiveDate>, today: chrono::NaiveDate) -> String {
+    use chrono::Datelike as _;
+    let Some(date) = date else {
+        return "Date unknown".into();
+    };
+    let monday = today.week(chrono::Weekday::Mon).first_day();
+    if date == today {
+        "Today".into()
+    } else if Some(date) == today.pred_opt() {
+        "Yesterday".into()
+    } else if date > today {
+        "Later".into()
+    } else if date >= monday {
+        "This week".into()
+    } else if date >= monday - chrono::Days::new(7) {
+        "Last week".into()
+    } else if date.year() == today.year() {
+        date.format("%B").to_string()
+    } else {
+        date.format("%B %Y").to_string()
     }
-    if !inspector_open {
-        return false;
+}
+
+/// When a note was made, as far as its heading does not already say: the time today and
+/// yesterday, the weekday up to last week, then the day of the month.
+fn row_when(at: Option<chrono::DateTime<chrono::Local>>, today: chrono::NaiveDate) -> String {
+    let Some(at) = at.map(|t| t.with_timezone(&chrono::Local)) else {
+        return String::new();
+    };
+    let date = at.date_naive();
+    let last_week = today.week(chrono::Weekday::Mon).first_day() - chrono::Days::new(7);
+    if date == today || Some(date) == today.pred_opt() {
+        at.format("%H:%M").to_string()
+    } else if date < today && date >= last_week {
+        at.format("%a").to_string()
+    } else {
+        at.format("%-d %b").to_string()
     }
-    rune::memo::layout_with("notes-split", |rect| rect[2])
-        .is_none_or(|split_width| split_width - super::widgets::PANE_WIDTH < INLINE_META_MIN_LIST_W)
+}
+
+/// The leading time cell, the same width on every row so the titles line up.
+fn when_cell(
+    at: Option<chrono::DateTime<chrono::Local>>,
+    today: chrono::NaiveDate,
+    p: Palette,
+) -> El {
+    let (size, weight, lh) = ROW_FACT;
+    row().w(TIME_COL_W).child(
+        text(row_when(at, today))
+            .font(roles::text_style(
+                TextStyle::new(size, weight).lh(lh).features("'tnum' 1"),
+            ))
+            .color(p.soft),
+    )
+}
+
+/// The pictures, people and project columns of a wide row.
+fn meta_columns(pictures: Option<El>, people: Option<El>, project: Option<El>) -> [El; 3] {
+    [
+        (PICTURE_COL_W, pictures),
+        (PEOPLE_COL_W, people),
+        (PROJECT_COL_W, project),
+    ]
+    .map(|(width, cell)| row().w(width).items_center().min_w(0.0).children(cell))
+}
+
+/// The same facts under the title, when the page has no room for the columns.
+fn meta_line(pictures: Option<El>, people: Option<El>, project: Option<El>) -> Option<El> {
+    use crate::ui::kit::tokens::Space;
+    let cells: Vec<El> = [pictures, people, project].into_iter().flatten().collect();
+    (!cells.is_empty()).then(|| {
+        row()
+            .items_center()
+            .gap(Space::X8)
+            .flex_wrap()
+            .children(cells)
+    })
+}
+
+/// How the page lays its rows out: below the narrow breakpoint, with room for the columns, and
+/// the day the times are written for.
+#[derive(Clone, Copy)]
+struct RowLayout {
+    narrow: bool,
+    wide: bool,
+    today: chrono::NaiveDate,
+}
+
+/// The card every row sits in, at the approved 36px for one line of text.
+fn row_card(top: El) -> El {
+    use crate::ui::kit::tokens::{Radius, Size, Space, corner, row_height};
+    col()
+        .w_full()
+        .min_h(row_height(Size::ROW))
+        .justify_center()
+        .gap(Space::X6)
+        .px(Space::X10)
+        .py(row_height(Size::ROW - Size::ICON_BUTTON) / 2.0)
+        .radius(corner(Radius::ROW))
+        .cursor(rune::Cursor::Pointer)
+        .child(top)
 }
 
 fn home_row(
@@ -429,17 +550,18 @@ fn home_row(
     k: &Kit,
     item: &ListItem,
     position: usize,
-    (narrow, wide, stack_meta): (bool, bool, bool),
+    RowLayout {
+        narrow,
+        wide,
+        today,
+    }: RowLayout,
     p: Palette,
     layer: &mut Vec<El>,
 ) -> El {
-    use crate::ui::kit::tokens::{Radius, Size, Space, corner, row_height};
+    use crate::ui::kit::tokens::Space;
     let m = &s.meetings[item.index];
-    let at = m
-        .started
-        .map(|t| t.format("%H:%M").to_string())
-        .unwrap_or_default();
-    let notes_job = super::notes_status::job(s, m);
+    let notes_job = super::notes_status::job(s, m)
+        .filter(|j| j.state != JobState::NoHelper || !super::ai_notes::setup_visible(s));
     let failed = notes_job
         .as_ref()
         .is_some_and(|j| super::notes_status::is_failure(&j.state));
@@ -469,25 +591,27 @@ fn home_row(
     });
     let hovered = s.hovered_meeting.as_deref() == Some(m.id.as_str());
     let keyboard = s.shows_cursor_at(position);
-    let selected = wide && s.notes_inspector.as_deref() == Some(m.id.as_str());
-    let ring = if selected {
-        p.sel
-    } else if keyboard {
+    let ring = if keyboard {
         p.chip
     } else if hovered {
         p.card
     } else {
         p.bg
     };
-    let mut people = row_people(m, ring, p);
-    let mut project = row_project(s, &m.id, p);
+    let pictures = match &item.kind {
+        ListKind::Meeting { pictures, .. } => picture_count(*pictures, p),
+        ListKind::Annotation { .. } => None,
+    };
+    let people = row_people(m, ring, p);
+    let project = row_project(s, &m.id, p);
     let device = m.device.as_deref().map(|d| format!("from {d}"));
 
-    let mut text_col = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(2.0)
-        .child(roles::TITLE.line(flat(&m.title), p.ink));
+    let mut text_col =
+        col()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(2.0)
+            .child(row_line(flat(&m.title), ROW_TITLE, p.ink));
     if let Some(status) = status {
         text_col = text_col.child(roles::META.wrap(
             status.to_owned(),
@@ -509,43 +633,24 @@ fn home_row(
     if let Some(device) = device {
         text_col = text_col.child(roles::META.line(device, p.soft));
     }
-    if stack_meta {
-        if people.is_some() || project.is_some() {
-            let mut meta_row = row().items_center().gap(Space::X8).flex_wrap().mt(2.0);
-            if let Some(ppl) = people {
-                meta_row = meta_row.child(ppl);
-            }
-            if let Some(pj) = project {
-                meta_row = meta_row.child(pj);
-            }
-            text_col = text_col.child(meta_row);
-        }
-        people = None;
-        project = None;
-    }
-    if let Some(hit) = &item.hit {
-        text_col = text_col.child(snippet(hit, p));
-    }
-    let id = m.id.clone();
-    let main = pressable(row().gap(Space::X12).items_center().child(text_col))
+    let columns = if wide {
+        Some(meta_columns(pictures, people, project))
+    } else {
+        text_col = text_col.children(meta_line(pictures, people, project));
+        None
+    };
+    text_col = text_col.children(item.hit.as_ref().and_then(|hit| row_snippet(hit, p)));
+    let open = {
+        let id = m.id.clone();
+        move |s: &mut State, tx: &mut rune::Tx| s.open_notes_row(&id, tx)
+    };
+    let main = pressable(row().items_center().child(text_col))
         .key(format!("meeting-{}", m.id))
         .press_on_return()
         .label(&m.title)
         .grow(1.0)
         .min_w(0.0)
-        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-            if wide {
-                if let Some(position) = s.notes_row_position(&id) {
-                    s.put_cursor(position);
-                }
-                s.notes_inspector = Some(id.clone());
-                if !tx.by_keys() {
-                    tx.blur();
-                }
-            } else {
-                s.open_notes_row(&id, tx);
-            }
-        });
+        .on_press(open.clone());
     // The row action ("Try again", "Choose an agent", "Turn on Meeting summary",
     // "Use first 4 hours"). Same key, label and press in both layouts; only its
     // placement changes.
@@ -598,54 +703,34 @@ fn home_row(
             }),
         );
     }
-    let more = super::more::menu(s, k, m, "row", p, layer);
-    let time = roles::meta(at, p);
-    // Every row is a card whose first child is the title's row, at any width and with
-    // or without an action, so the title keeps its element path (and its keyboard
-    // focus) when an action appears or the window crosses the narrow breakpoint.
-    let mut top = row().w_full().gap(Space::X12).child(main);
+    let mut more = super::more::menu(s, k, m, "row", p, layer);
+    let menu_open = s
+        .more_menu
+        .as_deref()
+        .and_then(|menu| menu.strip_prefix("more-row-"))
+        == Some(m.id.as_str());
+    if !menu_open && !keyboard {
+        more = more.group_opacity(0.0, 1.0);
+    }
+    let mut top = row()
+        .w_full()
+        .gap(Space::X12)
+        .items_center()
+        .child(when_cell(m.started, today, p))
+        .child(main);
     let mut below = None;
     if narrow {
-        // At phone width the action would squeeze the title to about 40px, so it
-        // sits under the row text, left-aligned with the title.
-        top = top
-            .items_start()
-            .child(col().items_end().child(more).child(time));
         below = action;
     } else {
-        top = top.items_center();
-        if let Some(button) = action {
-            top = top.child(button);
-        }
-        top = top.child(row().w(TIME_COL_W).justify_end().child(time));
-        if !stack_meta {
-            let picture_slot = row().w(PICTURE_COL_W).justify_start();
-            let people_slot = row().w(PEOPLE_COL_W).justify_start();
-            let people_slot = match people {
-                Some(ppl) => people_slot.child(ppl),
-                None => people_slot,
-            };
-            let project_slot = row().w(PROJECT_COL_W).justify_start().min_w(0.0);
-            let project_slot = match project {
-                Some(pj) => project_slot.child(pj),
-                None => project_slot,
-            };
-            top = top
-                .child(picture_slot)
-                .child(people_slot)
-                .child(project_slot);
-        }
-        top = top.child(more);
+        top = top.children(action);
     }
+    if let Some(columns) = columns {
+        top = top.children(columns);
+    }
+    top = top.child(more);
     let hover_id = m.id.clone();
-    let mut r = col()
-        .w_full()
-        .min_h(row_height(Size::ROW))
-        .justify_center()
-        .gap(Space::X6)
-        .px(Space::X10)
-        .py(row_height(2.0 * Space::X6) / 2.0)
-        .radius(corner(Radius::ROW))
+    let mut r = row_card(top)
+        .hover_group()
         .on_hover_change(move |s: &mut State, inside, _| {
             if inside {
                 s.hovered_meeting = Some(hover_id.clone());
@@ -653,13 +738,12 @@ fn home_row(
                 s.hovered_meeting = None;
             }
         })
-        .child(top);
+        .focusable(false)
+        .on_press(open);
     if let Some(button) = below {
-        r = r.child(row().w_full().child(button));
+        r = r.child(row().w_full().pl(TIME_COL_W + Space::X12).child(button));
     }
-    if selected {
-        r = r.fill(p.sel);
-    } else if keyboard {
+    if keyboard {
         r = r.fill(p.chip);
     } else if hovered {
         r = r.fill(p.card).shadow(1.0, 2.0, p.shadow);
@@ -675,10 +759,10 @@ fn annotation_row(
     s: &State,
     item: &ListItem,
     position: usize,
-    (narrow, stack_meta): (bool, bool),
+    RowLayout { wide, today, .. }: RowLayout,
     p: Palette,
 ) -> El {
-    use crate::ui::kit::tokens::{Radius, Size, Space, corner, row_height};
+    use crate::ui::kit::tokens::{Size, Space};
     let ListKind::Annotation {
         catalog_id,
         pictures,
@@ -689,62 +773,39 @@ fn annotation_row(
     let Some(note) = s.note_catalog.rows.get(item.index) else {
         return col();
     };
-    let at = note
-        .at
-        .map(|t| t.format("%H:%M").to_string())
-        .unwrap_or_default();
     let keyboard = s.shows_cursor_at(position);
     let count = picture_count(*pictures, p);
-    let text_col = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(Space::X2)
-        .child(roles::TITLE.line(flat(&note.title), p.ink));
-    let id = catalog_id.clone();
-    let main = pressable(row().gap(Space::X12).items_center().child(text_col))
+    let mut text_col = col().grow(1.0).min_w(0.0).gap(Space::X2).child(row_line(
+        flat(&note.title),
+        ROW_TITLE,
+        p.ink,
+    ));
+    let columns = if wide {
+        Some(meta_columns(count, None, None))
+    } else {
+        text_col = text_col.children(meta_line(count, None, None));
+        None
+    };
+    let open = {
+        let id = catalog_id.clone();
+        move |s: &mut State, tx: &mut rune::Tx| s.open_annotation_catalog_row(&id, tx)
+    };
+    let main = pressable(row().items_center().child(text_col))
         .key(format!("note-{catalog_id}"))
         .press_on_return()
         .label(&note.title)
         .grow(1.0)
         .min_w(0.0)
-        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-            s.open_annotation_catalog_row(&id, tx);
-        });
-    let time = roles::meta(at, p);
-    let mut top = row().w_full().gap(Space::X12).child(main);
-    if narrow {
-        let mut right = col().items_end().gap(Space::X2).child(time);
-        if let Some(c) = count {
-            right = right.child(c);
-        }
-        top = top.items_start().child(right);
-    } else {
-        top = top
-            .items_center()
-            .child(row().w(TIME_COL_W).justify_end().child(time));
-        if !stack_meta {
-            let mut picture_slot = row().w(PICTURE_COL_W).justify_start();
-            if let Some(c) = count {
-                picture_slot = picture_slot.child(c);
-            }
-            top = top
-                .child(picture_slot)
-                .child(el().w(PEOPLE_COL_W))
-                .child(el().w(PROJECT_COL_W))
-                .child(el().w(Size::ICON_BUTTON));
-        } else if let Some(c) = count {
-            top = top.child(c);
-        }
-    }
-    let mut r = col()
+        .on_press(open.clone());
+    let top = row()
         .w_full()
-        .min_h(row_height(Size::ROW))
-        .justify_center()
-        .gap(Space::X6)
-        .px(Space::X10)
-        .py(row_height(2.0 * Space::X6) / 2.0)
-        .radius(corner(Radius::ROW))
-        .child(top);
+        .gap(Space::X12)
+        .items_center()
+        .child(when_cell(note.at, today, p))
+        .child(main)
+        .children(columns.into_iter().flatten())
+        .children(wide.then(|| el().w(Size::ICON_BUTTON)));
+    let mut r = row_card(top).hover(p.card).focusable(false).on_press(open);
     if keyboard {
         r = r.fill(p.chip);
     }
@@ -754,107 +815,67 @@ fn annotation_row(
         .child(r)
 }
 
-/// Meetings from the current calendar week (Monday to today, local time): how many there
-/// are, their recorded minutes, and the open tasks filed against them. `today` is a
-/// parameter so tests can pin the week without depending on the clock.
-///
-/// The counts are kept until the day, the list or the tasks change, so hovering and
-/// scrolling do not walk every meeting and task again.
-fn this_week_stats(s: &State, today: chrono::NaiveDate) -> WeekStats {
-    let key = (today, s.list_rev, s.tasks.items_rev);
-    if let Some((kept, stats)) = s.week_stats.get()
-        && kept == key
-    {
-        return stats;
-    }
-    let stats = count_week(s, today);
-    s.week_stats.set(Some((key, stats)));
-    stats
-}
-
-/// Meetings, recorded minutes and open tasks.
-type WeekStats = (usize, u64, usize);
-/// [`WeekStats`] with the day, list revision and task revision they were counted at.
-pub(super) type KeptWeekStats = ((chrono::NaiveDate, u64, u64), WeekStats);
-
-fn count_week(s: &State, today: chrono::NaiveDate) -> WeekStats {
-    let week_start = today.week(chrono::Weekday::Mon).first_day();
-    let mut ids = std::collections::HashSet::new();
-    let mut minutes = 0u64;
-    for m in &s.meetings {
-        // Read the day in the current zone, the same one `today` comes from.
-        let in_week = m.started.as_ref().is_some_and(|t| {
-            let date = t.with_timezone(&chrono::Local).date_naive();
-            date >= week_start && date <= today
-        });
-        // A meeting loaded twice (two peer copies of one id) counts once.
-        if in_week && ids.insert(m.id.as_str()) {
-            minutes = minutes.saturating_add(m.minutes.unwrap_or(0));
-        }
-    }
-    let open: std::collections::HashSet<(&str, usize)> = s
-        .tasks
-        .all
-        .iter()
-        .filter(|t| !t.done && ids.contains(t.meeting_id.as_str()))
-        .map(|t| (t.meeting_id.as_str(), t.index))
-        .collect();
-    (ids.len(), minutes, open.len())
-}
-
-/// Recorded minutes as the chip prints them: hours to one decimal, `.0` dropped.
-fn week_hours(minutes: u64) -> String {
-    let hours = format!("{:.1}", minutes as f64 / 60.0);
-    format!("{} h", hours.strip_suffix(".0").unwrap_or(&hours))
-}
-
-fn week_chip(meetings: usize, minutes: u64, open: usize, p: Palette) -> El {
-    use crate::ui::kit::tokens::{Space, corner};
-    row()
-        .key("meetings-week-chip")
-        .items_center()
-        .gap(Space::X6)
-        .px(Space::X8)
-        .py(Space::X4)
-        .radius(corner(Space::X8))
-        .fill(p.card)
-        .child(roles::meta("This week \u{b7}", p))
-        .child(roles::meta(plural(meetings, "meeting", "meetings"), p).key("week-meetings"))
-        .child(roles::meta("\u{b7}", p))
-        .child(roles::meta(week_hours(minutes), p).key("week-recorded"))
-        .child(roles::meta("\u{b7}", p))
-        .child(roles::meta(plural(open, "open task", "open tasks"), p).key("week-open-tasks"))
-}
-
-/// The `i`-th row of the flattened day groups: its group, item, position in
-/// the whole list (the keyboard cursor's index) and whether it opens its day.
-fn flat_item(s: &State, i: usize) -> Option<(&ListGroup, &ListItem, usize, bool)> {
+/// The `i`-th row of the flattened day groups: its item, its position in the whole list (the
+/// keyboard cursor's index) and, on the first row under a heading, that heading.
+fn flat_item(
+    s: &State,
+    i: usize,
+    today: chrono::NaiveDate,
+) -> Option<(&ListItem, usize, Option<String>)> {
     let mut position = 0;
+    let mut above: Option<&ListGroup> = None;
     for group in &s.groups {
         if i < position + group.items.len() {
             let within = i - position;
-            return Some((group, &group.items[within], position + within, within == 0));
+            let heading = (within == 0)
+                .then(|| day_heading(group.date, today))
+                .filter(|label| above.is_none_or(|above| day_heading(above.date, today) != *label));
+            return Some((&group.items[within], i, heading));
         }
         position += group.items.len();
+        above = Some(group);
     }
     None
 }
 
-/// Row identities for [`El::virtual_rows_version`]: the day-group order, each
-/// row's meeting index, id and title, the search text the hits are cut from,
-/// the layout width class, the palette and the font epoch. Unchanged across
-/// steady and scroll-only commits, so Rune skips its per-row key calls there.
-fn meetings_version(s: &State, narrow: bool, p: Palette) -> (u64, u64, u64) {
-    use chrono::Datelike as _;
+/// The narrowing the list was built for, without the search text. A new one starts a new list, so
+/// its rows appear at once instead of gliding out of the old one.
+fn filter_version(s: &State) -> u64 {
     let mut hash = super::theme::Fnv::new();
-    hash.value(u64::from(narrow));
-    hash.text(&s.search.text);
-    hash.text(s.notes_inspector.as_deref().unwrap_or_default());
     hash.value(s.meetings_view as u64);
     hash.value(s.meetings_facet as u64);
     hash.value(s.notes_filter.date as u64);
     hash.value(u64::from(s.notes_filter.with_pictures));
     hash.text(s.notes_filter.person_key.as_deref().unwrap_or_default());
+    match &s.filter {
+        Filter::Project(name) => hash.text(name),
+        Filter::Area(id) => hash.text(id),
+        filter => hash.value(u64::from(*filter != Filter::All)),
+    }
+    hash.finish()
+}
+
+/// Row identities for [`El::virtual_rows_version`]: the day the headings are written for, the
+/// day-group order, each
+/// row's meeting index, id and title, the search text the hits are cut from,
+/// the layout width class, the palette and the font epoch. Unchanged across
+/// steady and scroll-only commits, so Rune skips its per-row key calls there.
+fn meetings_version(
+    s: &State,
+    RowLayout {
+        narrow,
+        wide,
+        today,
+    }: RowLayout,
+    p: Palette,
+) -> (u64, u64, u64) {
+    use chrono::Datelike as _;
+    let mut hash = super::theme::Fnv::new();
+    hash.value(u64::from(narrow));
+    hash.value(u64::from(wide));
+    hash.value(i64::from(today.num_days_from_ce()) as u64);
+    hash.text(&s.search.text);
+    hash.value(filter_version(s));
     for group in &s.groups {
         match group.date {
             Some(date) => {
@@ -866,8 +887,9 @@ fn meetings_version(s: &State, narrow: bool, p: Palette) -> (u64, u64, u64) {
         for item in &group.items {
             hash.value(item.index as u64);
             match &item.kind {
-                ListKind::Meeting { .. } => {
+                ListKind::Meeting { pictures, .. } => {
                     hash.value(1);
+                    hash.value(u64::from(*pictures));
                     if let Some(m) = s.meetings.get(item.index) {
                         hash.text(&m.id);
                         hash.text(&m.title);
@@ -915,146 +937,26 @@ fn row_surface(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) {
     }
 }
 
-/// The home page: saved and pending meetings, newest day first, with the Ask bar floating over
-/// it. Ask here covers all of them. The day label sits in the gutter beside
-/// its day's first row, so flattened rows keep the grouped layout while only
-/// rows in the mounted window are built.
+/// The Notes page: saved and pending notes, newest first under day headings, with the Ask bar
+/// floating over it. Ask here covers all of them. Rows are flattened, each heading riding on the
+/// first row under it, so only the rows in the mounted window are built.
 pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
     if s.filter == Filter::Short {
         return short_recordings(s, p, narrow);
     }
-    // Bare count `24`, or `shown of total` when filtered or searched (old: `24 meetings`).
-    let total = s.list_total_count();
-    let shown = s.row_count();
-    let filtered = s.filter != Filter::All
-        || s.meetings_view != MeetingsView::All
-        || s.meetings_facet != MeetingsFacet::Any
-        || s.notes_filter.is_active()
-        || !s.search.text.trim().is_empty();
-    let count = if filtered {
-        format!("{shown} of {total}")
-    } else {
-        format!("{total}")
-    };
     let today = chrono::Local::now().date_naive();
-    let wide = inspector::wide();
-    let detail = wide.then(|| inspector::view(s, p)).flatten();
-    let stack_meta = stack_row_meta(wide, detail.is_some());
-    let title = row()
-        .key("meetings-title-row")
-        .w_full()
-        .items_center()
-        .gap(8.0)
-        .child(text_title("Notes", PAGE_TITLE, p))
-        .child(roles::meta(count, p))
-        .children((wide && detail.is_none()).then(|| {
-            let (meetings, minutes, open) = this_week_stats(s, today);
-            week_chip(meetings, minutes, open, p)
-        }))
-        .child(el().grow(1.0))
-        .child(new_note_actions(s, k, p, narrow, layer))
-        .child(title_more(s, k, p, layer));
-    let doc = col()
-        .key("home")
-        .child(screen_header(title, None, Vec::new(), p))
-        .children((s.filter != Filter::All).then(|| {
-            link("Show all notes", p)
-                .key("filter-clear")
-                .self_start()
-                .mb(10.0)
-                .on_press(|s: &mut State| s.show_all_notes())
-        }))
-        .children(
-            (s.filter == Filter::All && s.search.text.trim().is_empty())
-                .then(|| super::ai_notes::setup_card(s, p))
-                .flatten(),
-        )
-        .children(super::project_merge::panel(s, k, p, layer))
-        .children(super::area::project_tools(s, k, p, layer))
-        .child(toolbar(s, k, p, layer));
-    let total = s.row_count();
-    let mut list_col = col().w_full().max_w(920.0).min_w(0.0).mt(10.0);
-    if total == 0 {
-        list_col = list_col.child(list_empty_state(s, p));
-    } else {
-        let version = (meetings_version(s, narrow, p), wide, stack_meta);
-        let kit = k.clone();
-        list_col = list_col.child(
-            col()
-                .key("meetings-rows")
-                .w_full()
-                .gap(2.0)
-                .growth(rune::GrowthSpec::default())
-                .virtual_rows(
-                    total,
-                    crate::ui::kit::tokens::row_height(crate::ui::kit::tokens::Size::ROW),
-                    move |s: &State, i| {
-                        flat_item(s, i).map_or_else(
-                            || format!("meeting-row-missing-{i}").into(),
-                            |(_, item, _, _)| item.outer_row_key(&s.meetings).into(),
-                        )
-                    },
-                    move |s: &State, i| {
-                        let Some((group, item, position, first)) = flat_item(s, i) else {
-                            return col();
-                        };
-                        let day_column = if first {
-                            let (day, date) = core::day_column(group.date, today);
-                            let key = group
-                                .date
-                                .map_or_else(|| "unknown".into(), |d| d.to_string());
-                            col()
-                                .key(format!("day-{key}"))
-                                // Wide enough for "Wednesday" at the group heading size.
-                                .w(DAY_COL_W)
-                                .pt(10.0)
-                                .child(roles::GROUP.wrap(day, p.ink))
-                                .children(
-                                    (!date.is_empty()).then(|| roles::META.line(date, p.faint)),
-                                )
-                        } else {
-                            el().w(DAY_COL_W)
-                        };
-                        let body = match item.kind {
-                            ListKind::Meeting { .. } => {
-                                let mut scratch = Vec::new();
-                                home_row(
-                                    s,
-                                    &kit,
-                                    item,
-                                    position,
-                                    (narrow, wide, stack_meta),
-                                    p,
-                                    &mut scratch,
-                                )
-                            }
-                            ListKind::Annotation { .. } => {
-                                annotation_row(s, item, position, (narrow, stack_meta), p)
-                            }
-                        };
-                        row()
-                            .w_full()
-                            .items_start()
-                            .gap(crate::ui::kit::tokens::Space::X8)
-                            .mt(if first {
-                                crate::ui::kit::tokens::Space::X6
-                            } else {
-                                crate::ui::kit::tokens::Space::X0
-                            })
-                            .child(day_column)
-                            .child(body.grow(1.0).min_w(0.0))
-                    },
-                )
-                .virtual_rows_version(version),
-        );
-        row_surface(s, k, p, layer);
-    }
-    let body = doc.child(list_col);
-    let content = if wide {
-        super::widgets::wide_page_shell(narrow, body, p)
-    } else {
-        page_shell(body, None, p)
-    }
+    let content = home_page_shell(
+        narrow,
+        |wide| {
+            let layout = RowLayout {
+                narrow,
+                wide,
+                today,
+            };
+            home_body(s, k, layout, p, layer)
+        },
+        p,
+    )
     .pt(if narrow { 8.0 } else { 20.0 })
     .pb(ask::FADE_CLEAR);
     // "meeting-pane" is the key the Ask thread measures to size itself.
@@ -1065,42 +967,138 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .min_h(0.0)
         .w_full()
         .fill(p.bg);
-    if let Some(note) = &s.notice {
-        pane = pane.child(notice_bar(note, p));
-    }
+    pane = pane.children(page_notices(
+        s.notice.as_ref().map(|note| notice_bar(note, p)),
+    ));
     let ask = ask::overlay(s, k, p, "list-scroll", layer);
-    let list = pane
-        .child(ask::page_scroll(s, content, "list-scroll"))
-        .child(ask.pin(Some(0.0), None, Some(0.0), Some(0.0)));
-    super::widgets::list_and_panel(list, detail, super::widgets::PANE_WIDTH, false, p)
-        .key("notes-split")
+    pane.child(ask::page_scroll(s, content, "list-scroll"))
+        .child(ask.pin(Some(0.0), None, Some(0.0), Some(0.0)))
 }
 
-fn new_note_actions(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
-    let Some(record) = super::screen_recording::entry(s, None, p) else {
-        return new_note("notes-new", p, narrow);
-    };
-    const MENU: &str = "notes-new-actions";
-    let open = s.more_menu.as_deref() == Some(MENU);
-    if open {
-        let start = menu_row("Start a meeting", p, None, None, None)
-            .key("notes-new-meeting")
-            .on_press(|s: &mut State, tx: &mut rune::Tx| {
-                s.more_menu = None;
-                super::nav::start_meeting_key(s, tx);
-            });
-        menu_surface(
-            k,
-            p,
-            layer,
-            col().child(start).child(record),
-            (MENU, "notes-new", Side::Bottom, Align::End, 240.0),
-            |s| s.more_menu = None,
-        );
+fn home_body(s: &State, k: &Kit, layout: RowLayout, p: Palette, layer: &mut Vec<El>) -> El {
+    let doc = col()
+        .key("home")
+        .child(title_bar(s, k, layout.narrow, p, layer))
+        .child(view_control(s, p))
+        .children(filter_line(s, p))
+        .children(super::ai_notes::setup_card(s, p))
+        .children(super::project_merge::panel(s, k, p, layer))
+        .children(super::area::project_tools(s, k, p, layer));
+    let total = s.row_count();
+    if total == 0 {
+        return doc.child(list_empty_state(s, p));
     }
-    menu_trigger(new_note_button("notes-new", p, narrow), open, p, |s| {
-        s.more_menu = (s.more_menu.as_deref() != Some(MENU)).then(|| MENU.to_owned());
-    })
+    let version = meetings_version(s, layout, p);
+    let kit = k.clone();
+    let rows = col()
+        .key("meetings-rows")
+        .w_full()
+        .growth(rune::GrowthSpec::default())
+        .virtual_rows(
+            total,
+            crate::ui::kit::tokens::row_height(crate::ui::kit::tokens::Size::ROW),
+            move |s: &State, i| {
+                s.row_at(i).map_or_else(
+                    || format!("meeting-row-missing-{i}").into(),
+                    |item| item.outer_row_key(&s.meetings).into(),
+                )
+            },
+            move |s: &State, i| {
+                let Some((item, position, heading)) = flat_item(s, i, layout.today) else {
+                    return col();
+                };
+                let body = match item.kind {
+                    ListKind::Meeting { .. } => {
+                        let mut scratch = Vec::new();
+                        home_row(s, &kit, item, position, layout, p, &mut scratch)
+                    }
+                    ListKind::Annotation { .. } => annotation_row(s, item, position, layout, p),
+                };
+                col()
+                    .w_full()
+                    .child(heading.map_or_else(el, |label| group_heading(&label, p)))
+                    .child(body)
+            },
+        )
+        .virtual_rows_version(version);
+    row_surface(s, k, p, layer);
+    doc.child(
+        col()
+            .key(format!("meetings-list-{}", filter_version(s)))
+            .mx(-crate::ui::kit::tokens::Space::X10)
+            .child(rows),
+    )
+}
+
+fn group_heading(label: &str, p: Palette) -> El {
+    use crate::ui::kit::tokens::Space;
+    col()
+        .key(format!("notes-group-{label}"))
+        .w_full()
+        .px(Space::X10)
+        .pt(Space::X16)
+        .pb(Space::X4)
+        .child(row_line(label, (12.0, 600.0, 20.0), p.soft).role("heading"))
+}
+
+/// The page name with search, Filter and More on the same line.
+fn title_bar(s: &State, k: &Kit, narrow: bool, p: Palette, layer: &mut Vec<El>) -> El {
+    use crate::ui::kit::tokens::Space;
+    let search = search_box(s, k, p);
+    let search = if narrow {
+        el().grow(1.0).min_w(0.0).child(search)
+    } else {
+        el().w(200.0).child(search)
+    };
+    col().key("screen-header").w_full().child(
+        row()
+            .key("meetings-title-row")
+            .w_full()
+            .items_center()
+            .gap(Space::X8)
+            .child(
+                text("Notes")
+                    .font(display(PAGE_TITLE).lh(32.0))
+                    .color(p.ink)
+                    .role("heading"),
+            )
+            .children((!narrow).then(|| el().grow(1.0)))
+            .child(search)
+            .child(filter_button(s, k, p, layer))
+            .child(title_more(s, k, p, layer)),
+    )
+}
+
+/// What the sidebar narrows the list to, and the way back to all of it. The project's own tools
+/// follow this line, so it names the project they act on.
+fn filter_line(s: &State, p: Palette) -> Option<El> {
+    use crate::ui::kit::tokens::Space;
+    if s.filter == Filter::All {
+        return None;
+    }
+    let project = match &s.filter {
+        Filter::Project(name) => Some(
+            roles::TITLE
+                .bold()
+                .line(name.clone(), p.ink)
+                .key("notes-filter-project"),
+        ),
+        _ => None,
+    };
+    Some(
+        row()
+            .w_full()
+            .items_center()
+            .gap(Space::X12)
+            .mt(Space::X4)
+            .mb(Space::X10)
+            .children(project)
+            .child(
+                link("Show all notes", p)
+                    .key("filter-clear")
+                    .on_press(|s: &mut State| s.show_all_notes()),
+            ),
+    )
 }
 
 pub(super) fn new_note(key: &'static str, p: Palette, narrow: bool) -> El {
@@ -1123,7 +1121,7 @@ fn new_note_button(key: &'static str, p: Palette, narrow: bool) -> El {
 pub(super) const TITLE_MENU: &str = "meetings-title-menu";
 
 /// The title row's More button. Its menu holds `Mark the screen` (when annotation recording is
-/// available), `Deleted notes`, and `Short recordings`.
+/// available), `Record the screen`, `Deleted notes`, and `Short recordings`.
 /// One row of the title menu: a named, focusable menu item that closes the menu.
 fn title_menu_row(label: &str, key: &str, p: Palette, press: impl Fn(&mut State) + 'static) -> El {
     menu_row(label, p, None, None, None)
@@ -1219,7 +1217,9 @@ fn title_more(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         },
     );
     if open {
-        let mut menu = col().children(mark_screen_row(s, p));
+        let mut menu = col()
+            .children(mark_screen_row(s, p))
+            .children(super::screen_recording::entry(s, None, p));
         // The delete gate stays, as with the old button; hidden without the capability.
         if s.delete_available() {
             menu = menu.child(title_menu_row(
@@ -1263,104 +1263,85 @@ fn title_more(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
 /// The key of the open Filter popover, so only one menu is ever open.
 const FILTER_MENU: &str = "meetings-filter";
 
-/// One toolbar row under the title: the list-local view tabs, the persistent search
-/// field, and one Filter button whose popover lists only existing project filters.
-fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
-    row()
-        .key("meetings-toolbar")
-        .w_full()
-        .gap(8.0)
-        .items_center()
-        .flex_wrap()
-        .child(view_tab(
-            s,
-            "All",
-            "meetings-view-all",
-            MeetingsView::All,
-            p,
-        ))
-        .child(view_tab(
-            s,
-            "Mine",
-            "meetings-view-mine",
-            MeetingsView::Mine,
-            p,
-        ))
-        .child(view_tab(
-            s,
+/// The All, Mine and With others control under the title.
+fn view_control(s: &State, p: Palette) -> El {
+    use crate::ui::kit::{
+        segmented::{SegmentedVariant, segment, segment_label, segmented_track},
+        tokens::Space,
+    };
+    let compact = SegmentedVariant::Compact;
+    let segments = [
+        (MeetingsView::All, "All", "meetings-view-all"),
+        (MeetingsView::Mine, "Mine", "meetings-view-mine"),
+        (
+            MeetingsView::WithOthers,
             "With others",
             "meetings-view-with-others",
-            MeetingsView::WithOthers,
+        ),
+    ]
+    .map(|(view, label, key)| {
+        let selected = s.meetings_view == view;
+        segment(
+            "meetings-view",
+            segment_label(label, selected, compact, p),
+            None,
+            selected,
+            compact,
             p,
-        ))
-        .child(facet_button(
-            s,
-            "With tasks",
-            "meetings-view-with-tasks",
-            MeetingsFacet::WithTasks,
-            p,
-        ))
-        .child(facet_button(
-            s,
-            "With decisions",
-            "meetings-view-with-decisions",
-            MeetingsFacet::WithDecisions,
-            p,
-        ))
-        .child(el().grow(1.0))
-        .child(
-            el().w(200.0)
-                .child(search_box(s, k, 28.0, "Search notes", p)),
         )
-        .child(filter_button(s, k, p, layer))
-}
-
-fn facet_button(s: &State, label: &str, key: &str, facet: MeetingsFacet, p: Palette) -> El {
-    quiet_button(label, key, p)
-        .fill(if s.meetings_facet == facet {
-            p.sel
-        } else {
-            rune::Color::TRANSPARENT
-        })
-        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-            s.meetings_facet = if s.meetings_facet == facet {
-                MeetingsFacet::Any
-            } else {
-                facet
-            };
-            s.cursor = 0;
-            s.refresh_list();
-            if !tx.by_keys() {
-                tx.blur();
-            }
-        })
-}
-
-fn view_tab(s: &State, label: &str, key: &str, view: MeetingsView, p: Palette) -> El {
-    super::widgets::quiet_button(label, key, p)
-        .fill(if s.meetings_view == view {
-            p.sel
-        } else {
-            rune::Color::TRANSPARENT
-        })
+        .key(key)
+        .label(label)
         .on_press(move |s: &mut State, tx: &mut rune::Tx| {
             s.set_meetings_view(view);
-            // A clicked tab gives focus back to the page, so the arrows and Enter drive the list.
             if !tx.by_keys() {
                 tx.blur();
             }
+        })
+    });
+    row()
+        .key("meetings-toolbar")
+        .mt(Space::X10)
+        .mb(Space::X6)
+        .child(segmented_track(segments, compact, p))
+}
+
+/// A Filter menu row that shows only the notes with tasks, or only those with decisions.
+fn facet_row(s: &State, label: &str, key: &str, facet: MeetingsFacet, p: Palette) -> El {
+    let on = s.meetings_facet == facet;
+    menu_row(label, p, None, on.then_some(&*super::icons::CHECK), None)
+        .key(key)
+        .on_press(move |s: &mut State| {
+            s.more_menu = None;
+            s.meetings_facet = if on { MeetingsFacet::Any } else { facet };
+            s.cursor = 0;
+            s.refresh_list();
         })
 }
 
 fn filter_button(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
+    use crate::ui::kit::tokens::{Radius, Size, Space};
     let open = s.more_menu.as_deref() == Some(FILTER_MENU);
-    let mut button = row_button(
-        "Filter",
-        "meetings-filter",
-        super::widgets::ButtonRole::Secondary,
-        p,
-    );
-    if s.filter != Filter::All || s.notes_filter.is_active() {
+    let mut button = pressable(
+        row()
+            .h(Size::ICON_BUTTON)
+            .px(Space::X12)
+            .gap(Space::X8)
+            .items_center()
+            .radius(Radius::ICON_BUTTON)
+            .child(rune::icon(&FILTER_ICON, super::icons::INLINE).color(p.ink))
+            .child(
+                text("Filter")
+                    .font(roles::control_style(TextStyle::new(13.0, 400.0).lh(20.0)))
+                    .color(p.ink),
+            ),
+    )
+    .key("meetings-filter")
+    .label("Filter")
+    .hover(p.chip);
+    if s.filter != Filter::All
+        || s.meetings_facet != MeetingsFacet::Any
+        || s.notes_filter.is_active()
+    {
         button = button.fill(p.sel);
     }
     let trigger = menu_trigger(button, open, p, |s| {
@@ -1400,7 +1381,22 @@ fn filter_button(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
                 s.refresh_list();
             }),
         );
-        menu = menu.child(super::widgets::menu_separator(p));
+        menu = menu
+            .child(facet_row(
+                s,
+                "With tasks",
+                "meetings-view-with-tasks",
+                MeetingsFacet::WithTasks,
+                p,
+            ))
+            .child(facet_row(
+                s,
+                "With decisions",
+                "meetings-view-with-decisions",
+                MeetingsFacet::WithDecisions,
+                p,
+            ))
+            .child(super::widgets::menu_separator(p));
         for (date, label, key) in [
             (
                 NotesDateFilter::AnyTime,
@@ -1540,9 +1536,9 @@ fn short_recordings(s: &State, p: Palette, narrow: bool) -> El {
         .min_h(0.0)
         .w_full()
         .fill(p.bg);
-    if let Some(note) = &s.notice {
-        pane = pane.child(notice_bar(note, p));
-    }
+    pane = pane.children(page_notices(
+        s.notice.as_ref().map(|note| notice_bar(note, p)),
+    ));
     pane.child(scroll(
         col().w_full().items_center().child(doc),
         "list-scroll",
@@ -1552,7 +1548,6 @@ fn short_recordings(s: &State, p: Palette, narrow: bool) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::widgets::WIDE_WIDTH;
 
     fn fixture() -> Meeting {
         Meeting::load(
@@ -1563,18 +1558,31 @@ mod tests {
     }
 
     #[test]
-    fn meetings_version_changes_with_the_width_class() {
+    fn meetings_version_changes_with_the_width_class_and_the_day() {
         let state = home_state(solo_meeting());
         let p = super::super::theme::palette(false);
+        let today = chrono::NaiveDate::from_ymd_opt(2025, 11, 26).unwrap();
+        let layout = |narrow, wide, today| RowLayout {
+            narrow,
+            wide,
+            today,
+        };
+        let version = meetings_version(&state, layout(false, true, today), p);
         assert_eq!(
-            meetings_version(&state, false, p),
-            meetings_version(&state, false, p)
+            version,
+            meetings_version(&state, layout(false, true, today), p)
         );
-        assert_ne!(
-            meetings_version(&state, false, p),
-            meetings_version(&state, true, p),
-            "resizing across the breakpoint reused the other width's rows"
-        );
+        for other in [
+            layout(true, true, today),
+            layout(false, false, today),
+            layout(false, true, today.succ_opt().unwrap()),
+        ] {
+            assert_ne!(
+                version,
+                meetings_version(&state, other, p),
+                "a new width or day reused the old rows"
+            );
+        }
     }
 
     #[test]
@@ -1636,6 +1644,7 @@ mod tests {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            interrupted: false,
             notes_freshness: Default::default(),
             notes: String::new(),
             lines: Default::default(),
@@ -1686,34 +1695,95 @@ mod tests {
     }
 
     #[test]
-    fn day_column_shows_the_day_beside_the_rows() {
+    fn day_headings_sit_above_their_rows() {
         crate::test_paths::isolate();
         let today = chrono::Local::now().date_naive();
+        for width in [390.0, 1320.0] {
+            let mut meetings = trio_meetings();
+            for (meeting, offset) in meetings.iter_mut().zip([0, 1, 900]) {
+                meeting.started = (today - chrono::Days::new(offset))
+                    .and_hms_opt(12, 0, 0)
+                    .unwrap()
+                    .and_local_timezone(chrono::Local)
+                    .single();
+            }
+            let keys: Vec<_> = meetings
+                .iter()
+                .map(|m| {
+                    let day = m.started.unwrap().date_naive();
+                    (
+                        format!("notes-group-{}", day_heading(Some(day), today)),
+                        format!("meeting-{}", m.id),
+                    )
+                })
+                .collect();
+            let mut rt = render_home(home_state(meetings), width);
+            settle(&mut rt);
+            let mut left = None;
+            let mut last_bottom = 0.0;
+            for (day, meeting) in keys {
+                let [_, day_y, _, day_h] = rt.presented(&day).unwrap().0;
+                let [x, y, _, h] = rt.presented(&meeting).unwrap().0;
+                assert!(day_y >= last_bottom, "{day} follows the day before it");
+                assert!(y >= day_y + day_h, "{day} is above its row");
+                assert_eq!(*left.get_or_insert(x), x, "the titles line up");
+                last_bottom = y + h;
+            }
+        }
+    }
+
+    #[test]
+    fn days_under_one_heading_show_it_once() {
+        crate::test_paths::isolate();
         let mut meetings = trio_meetings();
-        for (meeting, offset) in meetings.iter_mut().zip([0, 1, 3]) {
-            meeting.started = (today - chrono::Days::new(offset))
+        for (meeting, day) in meetings.iter_mut().zip([20, 10, 5]) {
+            meeting.started = chrono::NaiveDate::from_ymd_opt(2020, 1, day)
+                .unwrap()
                 .and_hms_opt(12, 0, 0)
                 .unwrap()
                 .and_local_timezone(chrono::Local)
                 .single();
         }
-        let keys: Vec<_> = meetings
+        let mut rt = render_home(home_state(meetings), 1320.0);
+        settle(&mut rt);
+        assert_eq!(rt.state.groups.len(), 3);
+        let elements = rt.elements();
+        let headings: Vec<_> = elements
             .iter()
-            .map(|m| {
-                (
-                    format!("day-{}", m.started.unwrap().date_naive()),
-                    format!("meeting-{}", m.id),
-                )
-            })
+            .filter_map(|e| e.key.as_deref())
+            .filter(|key| key.starts_with("notes-group-"))
             .collect();
-        let mut rt = render_home(home_state(meetings), 390.0);
-        rt.settle_all();
-        rt.frame(0.0);
-        for (day, meeting) in keys {
-            let (day_x, _) = rt.find(&day).unwrap();
-            let (meeting_x, _) = rt.find(&meeting).unwrap();
-            assert!(day_x < meeting_x);
+        assert_eq!(headings, ["notes-group-January 2020"]);
+        for when in ["20 Jan", "10 Jan", "5 Jan"] {
+            assert!(elements.iter().any(|e| e.text.as_deref() == Some(when)));
         }
+    }
+
+    #[test]
+    fn day_headings_and_times_split_what_they_say() {
+        let date = |y, m, d| chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        let today = date(2025, 11, 26);
+        for (day, heading, when) in [
+            (today, "Today", "09:05"),
+            (date(2025, 11, 25), "Yesterday", "09:05"),
+            (date(2025, 11, 24), "This week", "Mon"),
+            (date(2025, 11, 23), "Last week", "Sun"),
+            (date(2025, 11, 17), "Last week", "Mon"),
+            (date(2025, 11, 16), "November", "16 Nov"),
+            (date(2025, 10, 31), "October", "31 Oct"),
+            (date(2024, 12, 30), "December 2024", "30 Dec"),
+            (date(2025, 11, 27), "Later", "27 Nov"),
+        ] {
+            let at = day
+                .and_hms_opt(9, 5, 0)
+                .unwrap()
+                .and_local_timezone(chrono::Local)
+                .single();
+            assert_eq!(day_heading(Some(day), today), heading, "{day}");
+            assert_eq!(row_when(at, today), when, "{day}");
+        }
+        assert_eq!(day_heading(None, today), "Date unknown");
+        assert_eq!(row_when(None, today), "");
     }
 
     #[test]
@@ -1948,30 +2018,20 @@ mod tests {
         }
     }
 
+    /// The narrowest a row's title area may get before a title stops being readable.
+    const MIN_TITLE_W: f32 = 160.0;
+
     #[test]
     fn row_metadata_placement_follows_the_list_width() {
         let cases = [
             ("phone", 390.0, false, true, true),
-            ("900 non-wide", 900.0, false, true, false),
-            ("below wide", WIDE_WIDTH - 1.0, false, true, false),
-            ("wide closed", WIDE_WIDTH, false, false, false),
-            ("wide open", WIDE_WIDTH, true, true, false),
-            (
-                "below open threshold",
-                INLINE_META_MIN_LIST_W + crate::ui::widgets::PANE_WIDTH - 1.0,
-                true,
-                true,
-                false,
-            ),
-            (
-                "at open threshold",
-                INLINE_META_MIN_LIST_W + crate::ui::widgets::PANE_WIDTH,
-                true,
-                false,
-                false,
-            ),
+            ("narrow window", 800.0, false, false, true),
+            ("sidebar beside a small page", 900.0, true, true, true),
+            ("small page", 900.0, false, false, false),
+            ("wide", 1320.0, false, false, false),
+            ("wide with the sidebar", 1320.0, true, false, false),
         ];
-        for (name, width, open_inspector, expect_stacked, expect_action_below) in cases {
+        for (name, width, sidebar, expect_stacked, expect_action_below) in cases {
             for with_meta in [true, false] {
                 crate::test_paths::isolate();
                 let mut meeting = fixture();
@@ -1983,7 +2043,7 @@ mod tests {
                 let id = meeting.id.clone();
                 let title = meeting.title.clone();
                 let mut state = home_state(vec![meeting]);
-                state.sidebar_open.set(false);
+                state.sidebar_open.set(sidebar);
                 state.sidebar_sized.set(true);
                 state.ai_notes.found = vec![(core::notes::Helper::Claude, true)];
                 state.ai_notes.jobs.insert(
@@ -2000,11 +2060,11 @@ mod tests {
                         },
                     );
                 }
-                state.notes_inspector = open_inspector.then(|| id.clone());
 
                 let mut rt = render_home(state, width);
-                rt.settle_all();
-                rt.frame(0.0);
+                settle(&mut rt);
+                let shell = rt.presented("page-shell").unwrap().0;
+                assert_eq!(shell[2] < 780.0, expect_stacked, "{name}: {}", shell[2]);
                 let elements = rt.elements();
                 let (title_rect, action_rect) =
                     title_and_action(&elements, &title, "notes-list-action-1793955600000-1");
@@ -2042,7 +2102,7 @@ mod tests {
                         );
                     } else {
                         assert!(
-                            project_rect[0] >= title_rect[0] + title_rect[2],
+                            project_rect[0] >= main_rect[0] + main_rect[2],
                             "{name}: project sits beside title in its column"
                         );
                     }
@@ -2244,246 +2304,47 @@ mod tests {
         );
     }
 
-    /// A meeting on `date` at noon with recorded `minutes`, so the week chip can count it.
-    /// Saved (not "No summary yet"), so its row renders content like a real meeting's.
-    fn week_meeting(id: &str, date: chrono::NaiveDate, minutes: Option<u64>) -> Meeting {
-        week_meeting_at(id, date, (12, 0), minutes)
-    }
-
-    fn week_meeting_at(
-        id: &str,
-        date: chrono::NaiveDate,
-        (hour, min): (u32, u32),
-        minutes: Option<u64>,
-    ) -> Meeting {
-        let mut meeting = synthetic_meeting(id, "Invented standup");
-        meeting.summary_raw = "{}".into();
-        meeting.started = date
-            .and_hms_opt(hour, min, 0)
-            .unwrap()
-            .and_local_timezone(chrono::Local)
-            .single();
-        meeting.minutes = minutes;
-        meeting
-    }
-
-    fn week_task(meeting_id: &str, index: usize, done: bool) -> core::TaskItem {
-        core::TaskItem {
-            meeting_id: meeting_id.into(),
-            meeting_title: "Invented standup".into(),
-            meeting_date: None,
-            meeting_rank: 1,
-            index,
-            task: format!("Invented task {index}"),
-            stable_id: format!("task-{index}"),
-            title: format!("Invented task {index}"),
-            description: String::new(),
-            status: Default::default(),
-            waiting_on: None,
-            waiting_label: None,
-            subtasks: Vec::new(),
-            team: String::new(),
-            owner: None,
-            due: None,
-            due_date: None,
-            due_default: false,
-            stamp: None,
-            project: core::UNSORTED.into(),
-            area_id: None,
-            mine: None,
-            done,
-            edited: false,
-            manual: false,
+    #[test]
+    fn notes_header_uses_the_920_column_and_the_narrow_gutter() {
+        crate::test_paths::isolate();
+        for (width, sidebar, gutter, column) in [
+            (1320.0, true, 32.0, 920.0),
+            (1320.0, false, 32.0, 920.0),
+            (900.0, false, 32.0, 836.0),
+            (360.0, false, 16.0, 328.0),
+        ] {
+            let mut state = home_state(solo_meeting());
+            super::super::scene_sidebar(&mut state, sidebar);
+            let mut rt = render_home(state, width);
+            settle(&mut rt);
+            let rect = |key| rt.presented(key).unwrap().0;
+            let (frame, header, body) = (rect("page-frame"), rect("screen-header"), rect("home"));
+            assert_eq!((header[0] - frame[0], header[2]), (gutter, column));
+            assert_eq!((body[0], body[2]), (header[0], header[2]));
+            assert!(rt.find("meetings-week-chip").is_none());
         }
     }
 
-    /// Renders the wide list with fixtures built for today's date. Builds again if midnight
-    /// passed during the render, so the fixtures and the chip agree on the week.
-    fn render_this_week(build: impl Fn(chrono::NaiveDate) -> State) -> rune::Runtime<State> {
-        loop {
-            let today = chrono::Local::now().date_naive();
-            let mut rt = render_home(build(today), 1334.0);
-            rt.settle_all();
-            rt.frame(0.0);
-            if chrono::Local::now().date_naive() == today {
-                return rt;
-            }
-        }
-    }
-
-    /// Check each keyed value so swapped stats fail.
-    fn assert_stat(rt: &rune::Runtime<State>, key: &str, expected: &str) {
-        let elements = rt.elements();
-        let stat = elements
-            .iter()
-            .find(|e| e.key.as_deref() == Some(key))
-            .unwrap();
-        assert_eq!(stat.text.as_deref(), Some(expected), "{key}");
-    }
-
     #[test]
-    fn week_chip_counts_meetings_hours_and_open_tasks() {
+    fn rows_stack_just_below_the_breakpoint_at_scaled_widths() {
         crate::test_paths::isolate();
-        let rt = render_this_week(|today| {
-            let monday = today.week(chrono::Weekday::Mon).first_day();
-            let before = monday - chrono::Days::new(7);
-            let mut state = home_state(vec![
-                week_meeting("1793955600000-1", monday, Some(60)),
-                week_meeting("1793955600000-2", today, Some(30)),
-                week_meeting("1793955600000-3", before, Some(600)),
-            ]);
-            state.tasks.all = vec![
-                week_task("1793955600000-1", 0, false),
-                week_task("1793955600000-1", 1, false),
-                week_task("1793955600000-1", 2, true),
-                week_task("1793955600000-2", 0, false),
-                week_task("1793955600000-3", 0, false),
-                week_task("1793955600000-3", 1, false),
-            ];
-            state
-        });
-        let elements = rt.elements();
-        let chip = elements
-            .iter()
-            .find(|e| e.key.as_deref() == Some("meetings-week-chip"))
-            .expect("weekly stats chip");
-        let prefix = format!("{}/", chip.path);
-        let texts: Vec<_> = elements
-            .iter()
-            .filter(|e| e.path.starts_with(&prefix))
-            .filter_map(|e| e.text.as_deref())
-            .collect();
-        assert_eq!(
-            texts.join(" "),
-            "This week \u{b7} 2 meetings \u{b7} 1.5 h \u{b7} 3 open tasks"
-        );
-        assert_stat(&rt, "week-meetings", "2 meetings");
-        assert_stat(&rt, "week-recorded", "1.5 h");
-        assert_stat(&rt, "week-open-tasks", "3 open tasks");
-    }
-
-    #[test]
-    fn week_chip_excludes_other_weeks_and_done_tasks() {
-        crate::test_paths::isolate();
-        let rt = render_this_week(|today| {
-            let monday = today.week(chrono::Weekday::Mon).first_day();
-            let before = monday - chrono::Days::new(1);
-            let mut state = home_state(vec![
-                week_meeting("1793955600000-1", monday, Some(60)),
-                week_meeting("1793955600000-2", before, Some(120)),
-            ]);
-            state.tasks.all = vec![
-                week_task("1793955600000-1", 0, true),
-                week_task("1793955600000-2", 0, false),
-            ];
-            state
-        });
-        assert_stat(&rt, "week-meetings", "1 meeting");
-        assert_stat(&rt, "week-recorded", "1 h");
-        assert_stat(&rt, "week-open-tasks", "0 open tasks");
-    }
-
-    #[test]
-    fn week_stats_run_monday_to_today_and_count_a_copied_meeting_once() {
-        crate::test_paths::isolate();
-        let day = |d| chrono::NaiveDate::from_ymd_opt(2026, 11, d).unwrap();
-        // Wednesday 25 November 2026; the week starts Monday 23.
-        let today = day(25);
-        let mut state = home_state(vec![
-            week_meeting_at("1793955600000-1", day(22), (23, 30), Some(500)),
-            week_meeting_at("1793955600000-2", day(23), (0, 0), Some(60)),
-            week_meeting_at("1793955600000-2", day(23), (0, 0), Some(60)),
-            week_meeting("1793955600000-3", today, Some(30)),
-            week_meeting("1793955600000-4", day(26), Some(45)),
-            week_meeting("1793955600000-5", today, Some(u64::MAX)),
-        ]);
-        state.tasks.all = vec![
-            week_task("1793955600000-1", 0, false),
-            week_task("1793955600000-2", 0, false),
-            week_task("1793955600000-2", 0, false),
-            week_task("1793955600000-2", 1, true),
-            week_task("1793955600000-3", 0, false),
-            week_task("1793955600000-4", 0, false),
-        ];
-        assert_eq!(this_week_stats(&state, today), (3, u64::MAX, 2));
-        state.meetings.pop();
-        state.refresh_list();
-        assert_eq!(this_week_stats(&state, today), (2, 90, 2));
-    }
-
-    #[test]
-    fn week_chip_hides_below_900px() {
-        crate::test_paths::isolate();
-        let mut narrow_rt = render_home(home_state(solo_meeting()), 800.0);
-        narrow_rt.settle_all();
-        narrow_rt.frame(0.0);
-        assert!(narrow_rt.find("meetings-week-chip").is_none());
-        let wide = home_state(solo_meeting());
-        wide.sidebar_open.set(false);
-        let mut wide_rt = render_home(wide, 1200.0);
-        wide_rt.settle_all();
-        wide_rt.frame(0.0);
-        assert!(wide_rt.find("meetings-week-chip").is_some());
-    }
-
-    #[test]
-    fn week_chip_and_notes_header_use_the_shared_page_shell() {
-        crate::test_paths::isolate();
-        let state = home_state(solo_meeting());
-        state.sidebar_open.set(true);
-        let mut rt = render_home(state, 1320.0);
-        rt.settle_all();
-        rt.frame(0.0);
-        let rect = |rt: &rune::Runtime<State>, key| rt.presented(key).unwrap().0;
-        let frame = rect(&rt, "page-frame");
-        let header = rect(&rt, "screen-header");
-        assert!(rt.find("meetings-week-rail").is_none());
-        let chip = rect(&rt, "meetings-week-chip");
-        assert_eq!((header[0] - frame[0], header[2]), (32.0, 976.0));
-        assert!(chip[0] + chip[2] <= header[0] + header[2]);
-        assert!(chip[1] >= header[1] && chip[1] + chip[3] <= header[1] + header[3]);
-
-        rt.update(|s, _| s.sidebar_open.set(false));
-        rt.set_viewport((1032.0, 900.0), 1.0);
-        rt.settle_all();
-        rt.frame(0.0);
-        let frame = rect(&rt, "page-frame");
-        let body = rect(&rt, "home");
-        assert_eq!((body[0] - frame[0], body[2]), (16.0, 640.0));
-        assert!(rt.find("meetings-week-chip").is_none());
-
-        rt.set_viewport((WIDE_WIDTH, 900.0), 1.0);
-        rt.settle_all();
-        rt.frame(0.0);
-        let body = rect(&rt, "home");
-        assert_eq!(body[2], WIDE_WIDTH - 64.0);
-        assert!(rt.find("meetings-week-chip").is_some());
-
-        rt.set_viewport((360.0, 900.0), 1.0);
-        rt.settle_all();
-        rt.frame(0.0);
-        let shell = rect(&rt, "page-shell");
-        let header = rect(&rt, "screen-header");
-        assert_eq!((header[0] - shell[0], header[2]), (16.0, 328.0));
-        assert!(rt.find("meetings-week-chip").is_none());
-    }
-
-    #[test]
-    fn week_chip_hides_just_below_the_breakpoint_at_scaled_widths() {
-        crate::test_paths::isolate();
-        for (width, scale, docked) in [(1039.5, 2.0, false), (1244.8, 1.25, true)] {
-            let state = home_state(solo_meeting());
-            state.sidebar_open.set(docked);
+        for (scale, docked) in [(2.0, false), (1.25, true)] {
+            let mut state = home_state(solo_meeting());
+            super::super::scene_sidebar(&mut state, docked);
+            let sidebar = if docked {
+                super::super::nav::open_width(&state) + 1.0
+            } else {
+                0.0
+            };
+            let width = 779.2 + sidebar;
             let mut rt = render_home(state, width);
             rt.set_viewport((width, 900.0), scale);
-            rt.settle_all();
-            rt.frame(0.0);
-
-            assert!(
-                rt.find("meetings-week-chip").is_none(),
-                "window {width} at scale {scale}"
-            );
+            settle(&mut rt);
             let rect = |key| rt.presented(key).unwrap().0;
+            let context = format!("window {width} at scale {scale}");
+            assert!(rect("page-shell")[2] < 780.0, "{context}");
+            let gutter = rect("home")[0] - rect("page-frame")[0];
+            assert!((gutter - 16.0).abs() < 0.5, "{context}: {gutter}");
             assert_eq!(rect("page-frame")[3], rect("home")[3]);
         }
     }
@@ -2517,54 +2378,186 @@ mod tests {
     }
 
     #[test]
-    fn wide_note_selection_previews_then_opens() {
+    fn one_click_anywhere_on_a_row_opens_the_note() {
         crate::test_paths::isolate();
-        let mut rt = render_home(home_state(trio_meetings()), 1320.0);
-        settle(&mut rt);
-        let target = "meeting-1793955600000-2";
-        tap(&mut rt, target);
-        assert!(rt.state.selected.is_none());
-        let drawer = rt.presented("notes-inspector").unwrap().0;
-        assert_eq!(drawer[1], rt.presented("meeting-pane").unwrap().0[1]);
-        assert!(drawer[0] + drawer[2] <= 1320.5);
-        let elements = rt.elements();
-        let find = |key: &str| {
-            elements
-                .iter()
-                .find(|e| e.key.as_deref() == Some(key))
-                .unwrap()
-        };
-        assert_eq!(
-            find("notes-inspector-title").text.as_deref(),
-            Some("Invented clover review")
-        );
-        let top = find(target).path.rsplit_once('/').unwrap().0;
-        let card = top.rsplit_once('/').unwrap().0;
-        assert_eq!(
-            elements.iter().find(|e| e.path == card).unwrap().fill,
-            super::super::theme::palette(true).sel
-        );
-        tap(&mut rt, "notes-inspector-open");
-        assert_eq!(rt.state.selected.as_deref(), Some("1793955600000-2"));
-        assert!(rt.state.notes_inspector.is_none());
+        for width in [1320.0, 390.0] {
+            let mut rt = render_home(home_state(trio_meetings()), width);
+            settle(&mut rt);
+            let target = "meeting-1793955600000-2";
+            for part in ["title", "time"] {
+                let [left, top, _, height] = rt.presented(target).unwrap().0;
+                let x = if part == "title" {
+                    left + 8.0
+                } else {
+                    left - 30.0
+                };
+                press_at(&mut rt, x, top + height / 2.0);
+                assert_eq!(
+                    rt.state.selected.as_deref(),
+                    Some("1793955600000-2"),
+                    "{part} at {width}"
+                );
+                key(&mut rt, Key::Escape);
+                settle(&mut rt);
+                assert!(rt.state.selected.is_none(), "Escape goes back to the list");
+                assert!(rt.presented(target).is_some());
+            }
+        }
     }
 
     #[test]
-    fn selecting_a_preview_then_going_home_clears_the_inspector() {
+    fn a_rows_own_buttons_do_not_open_the_note() {
+        for width in [1320.0, 390.0] {
+            let id = "1793955600000-1";
+            let mut rt = render_home(turn_on_summary_state(), width);
+            settle(&mut rt);
+            tap(&mut rt, &format!("more-row-{id}-button"));
+            assert_eq!(
+                rt.state.more_menu.as_deref(),
+                Some(format!("more-row-{id}").as_str())
+            );
+            assert!(rt.state.selected.is_none());
+            key(&mut rt, Key::Escape);
+            settle(&mut rt);
+            assert!(rt.state.more_menu.is_none());
+            tap(&mut rt, &format!("notes-list-action-{id}"));
+            assert!(rt.state.selected.is_none());
+            assert!(rt.state.on_hex(), "the action opens the summary setup");
+        }
+    }
+
+    #[test]
+    fn a_plain_row_is_36_high() {
         crate::test_paths::isolate();
-        let mut rt = render_home(home_state(trio_meetings()), 1320.0);
+        let mut meetings = trio_meetings();
+        for meeting in &mut meetings {
+            meeting.summary_raw = "Invented summary".into();
+            assert!(meeting.has_summary());
+        }
+        let mut rt = render_home(home_state(meetings), 1334.0);
         settle(&mut rt);
-        tap(&mut rt, "meeting-1793955600000-2");
-        assert!(rt.presented("notes-inspector").is_some());
-        rt.update(|s, tx| s.select("1793955600000-2", tx));
+        for id in ["1793955600000-1", "1793955600000-3"] {
+            assert_eq!(note_row_shape(&rt, id).0, 36.0);
+        }
+    }
+
+    #[test]
+    fn a_meeting_row_counts_its_pictures() {
+        crate::test_paths::isolate();
+        let root = tempfile::tempdir().unwrap();
+        for width in [1320.0, 390.0] {
+            let mut state = home_state(trio_meetings());
+            state.config.features.annotations = true;
+            let capture = synthetic_capture("cap-1", "Invented sketch", 0, 2);
+            state.note_catalog = core::note_catalog::catalog(
+                &state.meetings,
+                std::slice::from_ref(&capture),
+                Ok(Vec::new()),
+            );
+            state.note_catalog_sources.seed(vec![capture], Vec::new());
+            let links = core::note_pictures::NotePicturesStore::new(root.path().to_path_buf());
+            links
+                .link("cap-1", &core::note_catalog::meeting_id("1793955600000-2"))
+                .unwrap();
+            state.set_note_pictures_for_test(links.load().unwrap());
+            state.refresh_list();
+            let mut rt = render_home(state, width);
+            settle(&mut rt);
+            let elements = rt.elements();
+            let labels = |id: &str| -> Vec<String> {
+                let key = format!("meeting-row-{id}");
+                let row = elements
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some(key.as_str()))
+                    .unwrap();
+                let prefix = format!("{}/", row.path);
+                elements
+                    .iter()
+                    .filter(|e| e.path.starts_with(&prefix))
+                    .filter_map(|e| e.label.clone())
+                    .filter(|label| label.contains("picture"))
+                    .collect()
+            };
+            assert_eq!(labels("1793955600000-2"), ["2 pictures"], "{width}");
+            assert!(labels("1793955600000-1").is_empty(), "{width}");
+        }
+    }
+
+    #[test]
+    fn the_setup_card_speaks_for_every_row_and_stays_while_typing() {
+        let mut state = turn_on_summary_state();
+        state.ai_notes.settings = Some(Default::default());
+        let mut rt = render_home(state, 1320.0);
         settle(&mut rt);
-        assert_eq!(rt.state.selected.as_deref(), Some("1793955600000-2"));
-        assert!(rt.state.notes_inspector.is_none());
-        rt.update(|s, _| s.go_home());
+        assert!(super::super::ai_notes::setup_visible(&rt.state));
+        assert!(rt.find("notes-list-action-1793955600000-1").is_none());
+        let place = |rt: &rune::Runtime<State>| {
+            ["search", "meetings-toolbar", "meetings-list"].map(|key| {
+                rt.elements()
+                    .iter()
+                    .find(|e| e.key.as_deref().is_some_and(|k| k.starts_with(key)))
+                    .unwrap_or_else(|| panic!("missing {key}"))
+                    .rect[1]
+            })
+        };
+        let before = place(&rt);
+        let title = fixture().title;
+        tap(&mut rt, "search");
+        rt.ime(rune::Ime::Commit(
+            title.split_whitespace().next().unwrap().into(),
+        ));
         settle(&mut rt);
-        assert!(rt.state.page() == super::super::nav::Page::Home);
-        assert!(rt.state.notes_inspector.is_none());
-        assert!(rt.presented("notes-inspector").is_none());
+        assert_eq!(rt.state.row_count(), 1);
+        assert!(super::super::ai_notes::setup_visible(&rt.state));
+        assert_eq!(place(&rt), before, "typing moved the page");
+    }
+
+    #[test]
+    fn many_rows_needing_setup_share_one_prompt_in_every_view() {
+        crate::test_paths::isolate();
+        for (view, filter) in [
+            (MeetingsView::All, Filter::All),
+            (MeetingsView::Mine, Filter::All),
+            (MeetingsView::All, Filter::Project("Atlas".into())),
+            (MeetingsView::Mine, Filter::Project("Atlas".into())),
+        ] {
+            let mut state = home_state(trio_meetings());
+            state.config.features.projects = true;
+            for meeting in trio_meetings() {
+                state.nav.meeting_project.insert(meeting.id, "Atlas".into());
+            }
+            state.set_filter(filter);
+            state.set_meetings_view(view);
+            state.ai_notes.settings = None;
+            let mut rt = render_home(state, 1320.0);
+            settle(&mut rt);
+            assert_eq!(rt.state.row_count(), 3);
+            let count = |rt: &rune::Runtime<State>, prefix: &str| {
+                rt.elements()
+                    .iter()
+                    .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with(prefix)))
+                    .count()
+            };
+            assert_eq!(count(&rt, "notes-list-action-"), 3, "each row needs setup");
+            assert_eq!(count(&rt, "today-ai-notes"), 0);
+
+            rt.update(|s, _| s.ai_notes.settings = Some(Default::default()));
+            settle(&mut rt);
+            assert_eq!(rt.state.row_count(), 3);
+            assert_eq!(count(&rt, "notes-list-action-"), 0);
+            assert_eq!(count(&rt, "today-ai-notes"), 1);
+        }
+    }
+
+    #[test]
+    fn a_match_in_the_title_adds_no_second_line() {
+        let p = super::super::theme::palette(false);
+        let meetings = trio_meetings();
+        let mut hit = core::search(&meetings, "blueberry").remove(0);
+        hit.source = SearchSource::Title;
+        assert!(row_snippet(&hit, p).is_none());
+        hit.source = SearchSource::Notes;
+        assert!(row_snippet(&hit, p).is_some());
     }
 
     fn focused_notes_list(target: &str) -> rune::Runtime<State> {
@@ -2604,7 +2597,6 @@ mod tests {
         key(&mut rt, Key::Enter);
         settle(&mut rt);
         assert_eq!(rt.state.selected.as_deref(), Some(id));
-        assert!(rt.state.notes_inspector.is_none());
     }
 
     #[test]
@@ -2694,59 +2686,23 @@ mod tests {
         assert_notes_focus_returns(|rt| tap(rt, "meeting-back"));
     }
 
-    #[test]
-    fn wide_row_click_returns_escape_and_enter_to_the_list() {
-        crate::test_paths::isolate();
-        let mut rt = render_home(home_state(trio_meetings()), 1320.0);
-        settle(&mut rt);
-        let target = "meeting-1793955600000-2";
-        tap(&mut rt, target);
-        assert!(rt.presented("notes-inspector").is_some());
-        key(&mut rt, Key::Escape);
-        settle(&mut rt);
-        assert!(rt.presented("notes-inspector").is_none());
-        assert!(rt.state.selected.is_none());
-        tap(&mut rt, target);
-        assert!(rt.presented("notes-inspector").is_some());
-        key(&mut rt, Key::Enter);
-        assert_eq!(rt.state.selected.as_deref(), Some("1793955600000-2"));
-        assert!(rt.state.notes_inspector.is_none());
-    }
-
-    #[test]
-    fn note_preview_dismisses_and_tracks_filtered_rows() {
-        crate::test_paths::isolate();
-        let mut rt = render_home(home_state(trio_meetings()), 1320.0);
-        settle(&mut rt);
-        let target = "meeting-1793955600000-1";
-        tap(&mut rt, target);
-        tap(&mut rt, "notes-inspector-close");
-        assert!(rt.presented("notes-inspector").is_none());
-        tap(&mut rt, target);
-        key(&mut rt, Key::Escape);
-        settle(&mut rt);
-        assert!(rt.presented("notes-inspector").is_none());
-        tap(&mut rt, target);
-        tap(&mut rt, "meetings-view-with-tasks");
-        assert!(rt.state.notes_inspector.is_none());
-        assert!(rt.presented("notes-inspector").is_none());
-    }
-
-    #[test]
-    fn phone_note_selection_opens_directly() {
-        crate::test_paths::isolate();
-        let mut rt = render_home(home_state(trio_meetings()), 390.0);
-        tap(&mut rt, "meeting-1793955600000-1");
-        assert_eq!(rt.state.selected.as_deref(), Some("1793955600000-1"));
-        assert!(rt.presented("notes-inspector").is_none());
-    }
-
     fn tap(rt: &mut rune::Runtime<State>, key: &str) {
         let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+        press_at(rt, x, y);
+    }
+
+    fn press_at(rt: &mut rune::Runtime<State>, x: f32, y: f32) {
         rt.pointer_move(x, y);
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         settle(rt);
+    }
+
+    /// Opens the Filter menu and presses one of its rows.
+    fn pick_filter(rt: &mut rune::Runtime<State>, key: &str) {
+        tap(rt, "meetings-filter");
+        tap(rt, key);
+        assert!(rt.state.more_menu.is_none());
     }
 
     fn settle(rt: &mut rune::Runtime<State>) {
@@ -2771,11 +2727,11 @@ mod tests {
     }
 
     #[test]
-    fn title_row_shows_the_inline_count_and_no_short_tab() {
+    fn title_row_names_the_page_without_a_count_or_short_tab() {
         let elements = title_snapshot(trio_meetings(), "");
         let under = under(&elements);
         assert!(under.iter().any(|e| e.text.as_deref() == Some("Notes")));
-        assert!(under.iter().any(|e| e.text.as_deref() == Some("3")));
+        assert!(under.iter().all(|e| e.text.as_deref() != Some("3")));
         assert!(
             elements
                 .iter()
@@ -2786,13 +2742,6 @@ mod tests {
                 .iter()
                 .all(|e| e.key.as_deref() != Some("filter-short-recordings"))
         );
-    }
-
-    #[test]
-    fn title_count_shows_shown_of_total_when_searched() {
-        let elements = title_snapshot(trio_meetings(), "blueberry");
-        let under = under(&elements);
-        assert!(under.iter().any(|e| e.text.as_deref() == Some("1 of 3")));
     }
 
     #[test]
@@ -2909,51 +2858,57 @@ mod tests {
     }
 
     #[test]
-    fn toolbar_holds_view_tabs_search_and_filter() {
-        let state = home_state(vec![synthetic_meeting(
-            "1793955600000-1",
-            "Invented blueberry standup",
-        )]);
-        let elements = render_home(state, 1334.0).elements();
-        let bar = elements
-            .iter()
-            .find(|e| e.key.as_deref() == Some("meetings-toolbar"))
-            .expect("toolbar row");
-        let prefix = format!("{}/", bar.path);
-        // The search field is persistent (new): it shows while empty and unfocused.
-        for key in [
-            "meetings-view-all",
-            "meetings-view-mine",
-            "meetings-view-with-others",
-            "meetings-view-with-tasks",
-            "meetings-view-with-decisions",
-            "search",
-            "meetings-filter",
-        ] {
-            assert!(
-                elements
+    fn title_row_holds_search_and_filter_above_the_view_control() {
+        for width in [1334.0, 390.0] {
+            let mut rt = render_home(home_state(solo_meeting()), width);
+            settle(&mut rt);
+            let elements = rt.elements();
+            for (bar, keys) in [
+                (
+                    "meetings-title-row",
+                    ["search", "meetings-filter", "meetings-title-more"],
+                ),
+                (
+                    "meetings-toolbar",
+                    [
+                        "meetings-view-all",
+                        "meetings-view-mine",
+                        "meetings-view-with-others",
+                    ],
+                ),
+            ] {
+                let bar = elements
                     .iter()
-                    .filter(|e| e.path.starts_with(&prefix))
-                    .any(|e| e.key.as_deref() == Some(key)),
-                "{key} is in the toolbar"
-            );
+                    .find(|e| e.key.as_deref() == Some(bar))
+                    .unwrap_or_else(|| panic!("missing {bar}"));
+                let prefix = format!("{}/", bar.path);
+                let mut right = bar.rect[0];
+                for key in keys {
+                    let control = elements
+                        .iter()
+                        .find(|e| e.path.starts_with(&prefix) && e.key.as_deref() == Some(key))
+                        .unwrap_or_else(|| panic!("{key} at {width}"));
+                    assert!(control.rect[0] >= right - 0.5, "{key} overlaps at {width}");
+                    right = control.rect[0] + control.rect[2];
+                }
+                assert!(right <= bar.rect[0] + bar.rect[2] + 0.5, "{width}");
+            }
+            for key in ["meetings-view-with-tasks", "meetings-view-with-decisions"] {
+                assert!(rt.find(key).is_none(), "{key} is in the Filter menu");
+            }
+            tap(&mut rt, "meetings-filter");
+            for key in ["meetings-view-with-tasks", "meetings-view-with-decisions"] {
+                assert!(rt.find(key).is_some(), "{key} is in the Filter menu");
+            }
         }
     }
 
     #[test]
     fn toolbar_click_leaves_the_list_keys_live() {
-        let mut state = home_state(vec![
-            synthetic_meeting("1793955600000-1", "Invented blueberry standup"),
-            synthetic_meeting("1793955600000-2", "Invented clover review"),
-        ]);
-        for meeting in &mut state.meetings {
-            meeting.summary.todo.push(core::Todo {
-                task: "Invented follow-up".into(),
-                ..Default::default()
-            });
-        }
-        let mut rt = render_home(state, 1334.0);
-        tap(&mut rt, "meetings-view-with-tasks");
+        crate::test_paths::isolate();
+        let mut rt = render_home(home_state(trio_meetings()), 1334.0);
+        tap(&mut rt, "meetings-view-mine");
+        assert!(rt.state.meetings_view == MeetingsView::Mine);
         key(&mut rt, Key::Down);
         assert_eq!(rt.state.cursor, 1);
         key(&mut rt, Key::Enter);
@@ -2975,22 +2930,34 @@ mod tests {
     }
 
     #[test]
-    fn new_note_fits_and_invokes_ctrl_n_without_a_menu() {
+    fn the_title_bar_holds_the_one_new_note_button() {
+        use super::super::nav::TITLEBAR_NEW_MEETING;
         crate::test_paths::isolate();
         for width in [1320.0, 390.0] {
             let mut rt = render_home(blocked_listener_state(), width);
             settle(&mut rt);
-            let [x, y, w, h] = rt.presented("notes-new").unwrap().0;
-            let [left, top, span, height] = rt.presented("meetings-title-row").unwrap().0;
-            assert!(w > 0.0 && h > 0.0 && x >= left && y >= top);
-            assert!(x + w <= (left + span).min(width) + 0.5 && y + h <= top + height + 0.5);
-            assert!(x + w <= rt.presented("meetings-title-more").unwrap().0[0]);
-            tap(&mut rt, "notes-new");
-            assert!(rt.state.more_menu.is_none());
-            assert!(rt.find("notes-new-actions-menu").is_none());
+            let named = |rt: &rune::Runtime<State>| {
+                rt.elements()
+                    .into_iter()
+                    .filter(|e| e.role == "button")
+                    .filter(|e| {
+                        e.label
+                            .as_deref()
+                            .is_some_and(|label| label.starts_with("New note"))
+                    })
+                    .map(|e| e.key)
+                    .collect::<Vec<_>>()
+            };
             assert_eq!(
-                rt.state.toast.as_ref().map(|(text, _)| text.as_str()),
-                Some("Checking the meeting listener")
+                named(&rt),
+                [Some(TITLEBAR_NEW_MEETING.to_string())],
+                "{width}"
+            );
+            tap(&mut rt, TITLEBAR_NEW_MEETING);
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| { e.text.as_deref() == Some("Checking the meeting listener") })
             );
             assert!(!rt.state.hex_record_busy() && !rt.state.on_live());
         }
@@ -3075,7 +3042,12 @@ mod tests {
         });
         assert!(!rt.state.annotation_record_busy());
         rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
         assert!(rt.find("notice-dismiss").is_some());
+        let [_, strip, _, height] = super::super::widgets::notice_bounds(&rt);
+        let page = rt.presented("list-scroll").unwrap().0[1];
+        assert!((page - strip - height - 12.0).abs() < 0.1);
         assert!(
             rt.elements()
                 .iter()
@@ -3094,20 +3066,10 @@ mod tests {
     }
 
     #[test]
-    fn new_note_reports_the_same_listener_block_as_ctrl_n() {
+    fn ctrl_n_on_notes_reports_the_listener_block() {
         crate::test_paths::isolate();
-        let mut state = home_state(trio_meetings());
-        crate::ui::updates::settings_fixture(&mut state);
-        state.listener_probed(
-            Some(sidenote::updates::ListenerStatus {
-                ready: false,
-                preparing: true,
-                error: None,
-            }),
-            None,
-        );
-        let mut rt = render_home(state, 1320.0);
-        tap(&mut rt, "notes-new");
+        let mut rt = render_home(blocked_listener_state(), 1320.0);
+        chord(&mut rt, 'n', false);
         assert!(rt.state.more_menu.is_none());
         assert_eq!(
             rt.state.toast.as_ref().map(|(text, _)| text.as_str()),
@@ -3117,7 +3079,8 @@ mod tests {
     }
 
     #[test]
-    fn new_note_clears_open_menus_and_reports_block() {
+    fn new_note_closes_an_open_menu_and_reports_the_block() {
+        use super::super::nav::TITLEBAR_NEW_MEETING;
         crate::test_paths::isolate();
         for (trigger, menu) in [
             ("meetings-title-more", TITLE_MENU),
@@ -3127,16 +3090,18 @@ mod tests {
             tap(&mut rt, trigger);
             assert_eq!(rt.state.more_menu.as_deref(), Some(menu));
             assert!(rt.find(&format!("{menu}-menu")).is_some());
-            tap(&mut rt, "notes-new");
-            if rt.state.toast.is_none() {
-                tap(&mut rt, "notes-new");
+            let blocked = |rt: &rune::Runtime<State>| {
+                rt.elements()
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some("Checking the meeting listener"))
+            };
+            tap(&mut rt, TITLEBAR_NEW_MEETING);
+            if !blocked(&rt) {
+                tap(&mut rt, TITLEBAR_NEW_MEETING);
             }
+            assert!(blocked(&rt));
             assert!(rt.state.more_menu.is_none());
             assert!(rt.find(&format!("{menu}-menu")).is_none());
-            assert_eq!(
-                rt.state.toast.as_ref().map(|(text, _)| text.as_str()),
-                Some("Checking the meeting listener")
-            );
             assert!(!rt.state.hex_record_busy() && !rt.state.on_live());
         }
     }
@@ -3278,26 +3243,6 @@ mod tests {
         rt.update(|s, _| s.scan_errors.clear());
         settle(&mut rt);
         assert!(shows(&rt, "No meetings yet"));
-    }
-
-    #[test]
-    fn kept_week_stats_follow_the_list_the_tasks_and_the_day() {
-        let today = chrono::Local::now().date_naive();
-        let mut state = home_state(vec![week_meeting("a", today, Some(30))]);
-        state.tasks.all = vec![week_task("a", 0, false)];
-        state.tasks.items_changed();
-        assert_eq!(this_week_stats(&state, today), (1, 30, 1));
-
-        state.meetings.push(week_meeting("b", today, Some(15)));
-        state.refresh_list();
-        assert_eq!(this_week_stats(&state, today), (2, 45, 1));
-
-        state.tasks.all[0].done = true;
-        state.tasks.items_changed();
-        assert_eq!(this_week_stats(&state, today), (2, 45, 0));
-
-        let later = today + chrono::TimeDelta::days(14);
-        assert_eq!(this_week_stats(&state, later), (0, 0, 0));
     }
 
     fn chord(rt: &mut rune::Runtime<State>, letter: char, shift: bool) {
@@ -3752,7 +3697,7 @@ mod tests {
         tap(&mut rt, "meetings-view-mine");
         assert_eq!(rt.state.row_count(), 2);
         assert!(rt.find("meeting-1793955600000-2").is_none());
-        tap(&mut rt, "meetings-view-with-tasks");
+        pick_filter(&mut rt, "meetings-view-with-tasks");
         assert_eq!(rt.state.row_count(), 1);
         assert!(rt.find("meeting-1793955600000-1").is_some());
         rt.update(|s, _| {
@@ -3761,7 +3706,7 @@ mod tests {
         });
         assert_eq!(rt.state.row_count(), 0);
         settle(&mut rt);
-        tap(&mut rt, "meetings-view-with-tasks");
+        pick_filter(&mut rt, "meetings-view-with-tasks");
         assert!(rt.state.meetings_facet == MeetingsFacet::Any);
         assert_eq!(rt.state.row_count(), 1);
         assert!(rt.find("meeting-1793955600000-3").is_some());
@@ -3770,7 +3715,7 @@ mod tests {
     #[test]
     fn with_empty_view_offers_all_and_go_meetings_resets_the_view() {
         let mut rt = render_home(home_state(solo_meeting()), 1334.0);
-        tap(&mut rt, "meetings-view-with-decisions");
+        pick_filter(&mut rt, "meetings-view-with-decisions");
         let elements = rt.elements();
         assert!(
             elements
@@ -3786,7 +3731,7 @@ mod tests {
         tap(&mut rt, "meetings-view-reset");
         assert!(rt.state.meetings_view == MeetingsView::All);
         assert_eq!(rt.state.row_count(), 1, "the button brings the row back");
-        tap(&mut rt, "meetings-view-with-decisions");
+        pick_filter(&mut rt, "meetings-view-with-decisions");
         tap(&mut rt, "meetings-view-mine");
         rt.update(|s, _| s.go_meetings());
         assert!(rt.state.meetings_facet == MeetingsFacet::Any);
@@ -3887,7 +3832,7 @@ mod tests {
             ..Default::default()
         });
         let mut rt = render_home(state, 1334.0);
-        tap(&mut rt, "meetings-view-with-tasks");
+        pick_filter(&mut rt, "meetings-view-with-tasks");
         let elements = rt.elements();
         assert!(
             elements
@@ -3924,7 +3869,7 @@ mod tests {
             }],
         });
         let mut rt = render_home(state, 1334.0);
-        tap(&mut rt, "meetings-view-with-decisions");
+        pick_filter(&mut rt, "meetings-view-with-decisions");
         let elements = rt.elements();
         assert!(
             elements
@@ -3978,6 +3923,12 @@ mod tests {
     #[test]
     fn home_last_row_scrolls_clear_of_ask() {
         crate::test_paths::isolate();
+        for width in [390.0, 1280.0, 1440.0, 1650.0] {
+            assert_last_row_geometry(width);
+        }
+    }
+
+    fn assert_last_row_geometry(width: f32) {
         let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
         state.go_meetings(); // Startup moved from Meetings to Home; exercise the Meetings list here.
@@ -3993,11 +3944,23 @@ mod tests {
             .collect();
         state.refresh_list();
         let last = state.groups.last().unwrap().items.last().unwrap().index;
-        let last_key = format!("meeting-{}", state.meetings[last].id);
+        let id = &state.meetings[last].id;
+        let last_key = format!("meeting-{id}");
+        let row_key = format!("meeting-row-{id}");
+        let more_key = format!("more-row-{id}-button");
+        let project = "Invented lighthouse research and navigation workshop";
+        state.config.features.projects = true;
+        state.areas.meeting_projects.insert(
+            id.clone(),
+            super::super::project::MeetingProject {
+                name: Some(project.into()),
+                confirmed: true,
+            },
+        );
         let mut rt = rune::Runtime::new(
             state,
             super::super::view,
-            (390.0, 900.0),
+            (width, 900.0),
             rune::Env::default(),
         );
         rt.frame(0.0);
@@ -4016,6 +3979,20 @@ mod tests {
         let [_, list_top, _, list_height] = rect("list-scroll");
         let [_, ask_top, _, _] = rect("ask-overlay");
         let [_, last_top, _, last_height] = rect(&last_key);
+        let [_, row_top, _, row_height] = rect(&row_key);
+        assert!(
+            row_top >= list_top && row_top + row_height <= ask_top + 1.0,
+            "row at {width}"
+        );
+        let name = elements
+            .iter()
+            .find(|e| e.text.as_deref() == Some(project))
+            .expect("project name")
+            .rect;
+        assert!(
+            name[2] > 0.0 && name[0] + name[2] <= rect(&more_key)[0],
+            "project at {width}"
+        );
         assert!(
             (list_top + list_height - (pane_top + pane_height)).abs() <= 1.0,
             "list-scroll extends to the bottom behind the floating Ask bar"
@@ -4352,6 +4329,45 @@ mod tests {
                 k.contains("more-row-capture:") || k.contains("notes-list-action-capture:")
             })
         }));
+    }
+
+    #[test]
+    fn meeting_and_annotation_rows_share_the_picture_column() {
+        crate::test_paths::isolate();
+        let root = tempfile::tempdir().unwrap();
+        let mut state = mixed_state();
+        for row in &mut state.note_catalog.rows {
+            if row.id.starts_with("notebook:") {
+                row.steps = Some(1);
+            }
+        }
+        let links = core::note_pictures::NotePicturesStore::new(root.path().to_path_buf());
+        links
+            .link("cap-1", &core::note_catalog::meeting_id("m-1"))
+            .unwrap();
+        state.set_note_pictures_for_test(links.load().unwrap());
+        state.refresh_list();
+        let mut rt = render_home(state, 1280.0);
+        settle(&mut rt);
+        let elements = rt.elements();
+        let left = |row: &str| {
+            let row = elements
+                .iter()
+                .find(|e| e.key.as_deref().is_some_and(|key| key.starts_with(row)))
+                .unwrap_or_else(|| panic!("missing {row}"));
+            let prefix = format!("{}/", row.path);
+            elements
+                .iter()
+                .filter(|e| e.path.starts_with(&prefix))
+                .find(|e| {
+                    e.label.as_deref().is_some_and(|label| {
+                        label.ends_with(" picture") || label.ends_with(" pictures")
+                    })
+                })
+                .expect("picture count")
+                .rect[0]
+        };
+        assert_eq!(left("meeting-row-m-1"), left("note-row-notebook:"));
     }
 
     #[test]

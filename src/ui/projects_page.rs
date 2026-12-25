@@ -11,7 +11,7 @@ use super::{
         tokens::{Radius, Size, Space},
     },
     nav::Filter,
-    roles,
+    project, roles,
     theme::{self, Palette},
     widgets::{dot, pressable, screen_header, wide_page_shell},
 };
@@ -225,7 +225,7 @@ impl State {
                 self.open_project_detail(Some(target_id));
             }
             Err(error) => {
-                self.notice = Some(error.to_string());
+                self.notice = Some(project::save_notice(&error, project::CREATE_FAILED));
             }
         }
     }
@@ -471,7 +471,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
         .key("projects-page")
         .w_full()
         .gap(Space::X16)
-        .pb(Space::X32)
+        .pb(super::ask::FADE_CLEAR)
         .child(screen_header(
             text("Projects")
                 .font(theme::display(theme::PAGE_TITLE))
@@ -489,7 +489,12 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
 
     if filtered.is_empty() {
         let cta = (!s.projects_page.creating).then(|| {
-            button("Create your first project", ButtonVariant::Primary, p)
+            let label = if all.is_empty() {
+                "Create your first project"
+            } else {
+                "New project"
+            };
+            button(label, ButtonVariant::Primary, p)
                 .key("projects-empty-create")
                 .on_press(|s: &mut State| s.start_new_project_in_directory())
         });
@@ -552,13 +557,18 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
         }
     }
 
-    let viewport = super::ask::page_scroll(s, wide_page_shell(narrow, body, p), "projects-scroll");
+    const SCROLL: &str = "projects-scroll";
+    let viewport = super::ask::page_scroll(s, wide_page_shell(narrow, body, p), SCROLL);
+    let mut layer = Vec::new();
+    let ask = super::ask::overlay(s, k, p, SCROLL, &mut layer);
     col()
         .key("projects-pane")
         .grow(Space::X1)
         .min_w(Space::X0)
         .min_h(Space::X0)
         .child(viewport)
+        .child(ask)
+        .children(layer)
 }
 
 #[cfg(test)]
@@ -622,5 +632,85 @@ mod tests {
         state.submit_new_project_in_directory();
         assert!(state.notice.is_none());
         assert_eq!(action_notices(&state, p).len(), 1);
+    }
+
+    #[test]
+    fn a_blocked_store_shows_a_plain_message_and_keeps_the_typed_name() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let mut state = project::tests::state_with_store(root.path());
+        let lock = project::tests::block_projects(root.path());
+        state.start_new_project_in_directory();
+        state.projects_page.new_name.text = "Launch Q1".into();
+
+        state.submit_new_project_in_directory();
+
+        let notice = state.notice.clone().unwrap();
+        assert_eq!(notice, "Could not create the project. Try again.");
+        assert!(!notice.contains("os error"));
+        assert!(state.projects_page.creating);
+        assert_eq!(state.projects_page.new_name.text, "Launch Q1");
+        let saved = state.tasks.store.load_projects().unwrap();
+        assert!(saved.matches("Launch Q1").is_empty());
+
+        std::fs::remove_dir(lock).unwrap();
+        state.submit_new_project_in_directory();
+        assert!(state.notice.is_none());
+        assert!(!state.projects_page.creating);
+        let saved = state.tasks.store.load_projects().unwrap();
+        assert_eq!(saved.matches("Launch Q1"), ["Launch Q1"]);
+    }
+
+    #[test]
+    fn a_refused_name_keeps_its_own_message() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let mut state = project::tests::state_with_store(root.path());
+        project::tests::reserve_for_area(&state, "Operations");
+        state.start_new_project_in_directory();
+        state.projects_page.new_name.text = "Operations".into();
+
+        state.submit_new_project_in_directory();
+
+        assert_eq!(
+            state.notice.as_deref(),
+            Some("This name belongs to an area. Choose a project inside it.")
+        );
+        assert_eq!(state.projects_page.new_name.text, "Operations");
+    }
+
+    #[test]
+    fn an_empty_filter_offers_a_new_project_not_the_first_one() {
+        let _scoped = crate::test_paths::scoped();
+        let dir = tempfile::tempdir().unwrap();
+        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new_in(Some(StateStore::new(dir.path().to_path_buf())), false);
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
+        state.hex_open = false;
+        state.config.features.projects = true;
+        state.open_projects();
+        let label = |rt: &rune::Runtime<State>| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some("projects-empty-create"))
+                .and_then(|e| e.accessible_name)
+        };
+        let mut rt = rune::Runtime::new(
+            state,
+            crate::ui::view,
+            (1320.0, 900.0),
+            rune::Env::default(),
+        );
+        rt.frame(0.0);
+        assert_eq!(label(&rt).as_deref(), Some("Create your first project"));
+
+        rt.update(|s, _| {
+            s.tasks.names = vec!["Quiet one".into()];
+            s.projects_page.filter = ProjectsFilter::Active;
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(project_entries(&rt.state).iter().all(|e| !e.active));
+        assert_eq!(label(&rt).as_deref(), Some("New project"));
     }
 }

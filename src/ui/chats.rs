@@ -1,8 +1,11 @@
 //! Persistent multi-turn Chats workspace with global, project and meeting scopes (Slice 5c).
 use super::{
-    Event, State, cards, icons,
+    Event, State,
+    ask::DOCK_BUTTON,
+    cards, icons,
     kit::{
         Kit,
+        ask_pill::{ask_pill, ask_pill_field},
         button::{ButtonVariant, button},
         dialog::dialog_field,
         empty_state::empty_state,
@@ -13,7 +16,9 @@ use super::{
     refresh::{ChatSummary, ChatsIndex},
     roles,
     theme::{self, Palette},
-    widgets::{dot, pressable, screen_header, wide_page_shell},
+    widgets::{
+        ButtonRole, ORDINARY_ASK_WIDTH, dot, icon_button, pressable, screen_header, wide_page_shell,
+    },
 };
 use meetings_domain::{
     PERSONAL_WORKSPACE_ID,
@@ -471,16 +476,6 @@ impl State {
         }
     }
 
-    pub fn start_project_chat(&mut self, project_id: &str) {
-        self.project_workspace.action_error = None;
-        self.start_new_chat(ChatScope::Project(project_id.to_string()));
-        if self.hub.open != Some(super::nav::HubPage::Chats)
-            && let Some(err) = self.chats.error.clone()
-        {
-            self.project_workspace.action_error = Some(format!("Could not start chat: {err}"));
-        }
-    }
-
     pub fn toggle_active_chat_pin(&mut self) {
         let Some(meta) = self.chats.active.as_ref().map(|t| t.meta.clone()) else {
             return;
@@ -564,6 +559,27 @@ impl State {
         }
     }
 
+    /// Whether this session holds a question or reply for the chat that the store may not show.
+    fn chat_has_pending_work(&self, id: &str) -> bool {
+        self.chats
+            .running
+            .as_ref()
+            .is_some_and(|r| r.thread_id == id)
+            || self.chats.unsaved_replies.iter().any(|r| r.thread_id == id)
+            || self.chats.thread_errors.contains_key(id)
+    }
+
+    /// Whether a new scope goes to the open chat itself instead of starting a separate chat.
+    /// The store still checks for messages that this session has not seen.
+    fn scope_changes_in_place(&self) -> bool {
+        self.chats.active.as_ref().is_some_and(|t| {
+            t.messages.is_empty()
+                && t.meta.promoted_from.is_none()
+                && !self.chat_has_pending_work(&t.meta.id)
+        })
+    }
+
+    /// Changes the scope of an empty chat in place. Any other chat starts a separate one.
     pub fn fork_active_chat_scope(&mut self, scope: ChatScope) {
         self.chats.scope_picker = false;
         let Some(active) = &self.chats.active else {
@@ -574,13 +590,23 @@ impl State {
             return;
         }
         let id = active.meta.id.clone();
-        match chat_store(self).fork_on_scope_change(&id, scope, None) {
+        let store = chat_store(self);
+        let result = if self.scope_changes_in_place() {
+            store.fork_on_scope_change(&id, scope, None)
+        } else {
+            store.fork_thread(&id, scope, None)
+        };
+        match result {
             Ok(forked) => {
                 let full = ChatThreadFull {
                     meta: forked.clone(),
                     messages: Vec::new(),
                 };
                 self.upsert_chat_summary(&full);
+                if forked.id == id {
+                    self.ask_settings.scoped_threads.retain(|_, tid| *tid != id);
+                    self.chats.active = Some(full);
+                }
                 self.open_chats(Some(forked.id));
                 self.request_refresh();
             }
@@ -742,8 +768,9 @@ impl State {
                 MessageProvenance::default(),
                 Vec::new(),
                 AppendOptions {
-                    msg_id: None,
                     lock_local: plan.local_target,
+                    expected_scope: Some(thread.meta.scope.clone()),
+                    ..Default::default()
                 },
             ) {
                 Ok(record) => record,
@@ -1083,13 +1110,20 @@ impl State {
             MessageProvenance::default(),
             Vec::new(),
             AppendOptions {
-                msg_id: None,
                 lock_local: plan.local_target,
+                expected_scope: Some(thread.meta.scope.clone()),
+                ..Default::default()
             },
         ) {
             Ok(record) => record,
             Err(error) => {
                 self.chats.error = Some(error.to_string());
+                if let Ok(Some(stored)) = store.load_thread(&thread.meta.id)
+                    && stored.meta.scope != thread.meta.scope
+                {
+                    self.upsert_chat_summary(&stored);
+                    self.chats.active = Some(stored);
+                }
                 return;
             }
         };
@@ -1239,7 +1273,7 @@ impl State {
                         Vec::new(),
                         AppendOptions {
                             msg_id: Some(run.reply_msg_id.clone()),
-                            lock_local: false,
+                            ..Default::default()
                         },
                     ) {
                         Ok(record) => {
@@ -1332,7 +1366,7 @@ impl State {
             record.citations,
             AppendOptions {
                 msg_id: Some(record.msg_id.clone()),
-                lock_local: false,
+                ..Default::default()
             },
         ) {
             Ok(saved) => {
@@ -1460,6 +1494,14 @@ fn history_list(s: &State, p: Palette) -> El {
     list
 }
 
+/// The date comes first so a long title cannot cut it off.
+fn meeting_choice(m: &core::Meeting) -> String {
+    match m.started {
+        Some(at) => format!("Meeting {}: {}", at.format("%-d %b %Y, %H:%M"), m.title),
+        None => format!("Meeting: {}", m.title),
+    }
+}
+
 fn scope_picker_panel(s: &State, k: &Kit, p: Palette) -> El {
     let query = s.chats.scope_filter.text.trim().to_lowercase();
     let projects: Vec<_> = project_entries(s)
@@ -1478,7 +1520,11 @@ fn scope_picker_panel(s: &State, k: &Kit, p: Palette) -> El {
         .py(Space::X12)
         .gap(Space::X8)
         .child(roles::META.line(
-            "Changing scope starts a fresh isolated thread so unrelated notes never leak.",
+            if s.scope_changes_in_place() {
+                "Choose which notes this chat can use."
+            } else {
+                "Changing the scope starts a new chat, so notes don't mix."
+            },
             p.faint,
         ))
         .child(dialog_field(
@@ -1512,8 +1558,11 @@ fn scope_picker_panel(s: &State, k: &Kit, p: Palette) -> El {
         panel = panel.child(row().w_full().flex_wrap().gap(Space::X6).children(
             meetings.into_iter().take(24).map(|m| {
                 let mid = m.id.clone();
-                button(format!("Meeting: {}", m.title), ButtonVariant::Ghost, p)
+                button(meeting_choice(m), ButtonVariant::Ghost, p)
                     .key(format!("chat-scope-meeting-{}", m.id))
+                    .shrink()
+                    .justify_start()
+                    .clip_rounded(Radius::BUTTON)
                     .on_press(move |s: &mut State| {
                         s.fork_active_chat_scope(ChatScope::Meeting(mid.clone()))
                     })
@@ -1878,7 +1927,7 @@ fn conversation_pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El 
     body
 }
 
-/// Fixed composer below the chats scroll viewport; mirrors wide_page_shell width and gutters.
+/// The shared Ask bar below the chats scroll viewport, writing to the open chat.
 fn composer_dock(s: &State, k: &Kit, p: Palette, narrow: bool) -> Option<El> {
     let active = s.chats.active.as_ref()?;
     let streaming_here = s
@@ -1886,55 +1935,63 @@ fn composer_dock(s: &State, k: &Kit, p: Palette, narrow: bool) -> Option<El> {
         .running
         .as_ref()
         .is_some_and(|run| run.thread_id == active.meta.id);
-    let action_btn = if streaming_here {
-        button("Stop", ButtonVariant::Danger, p)
-            .key("chat-stop-button")
-            .on_press(State::stop_chat_stream)
+    let action = if streaming_here {
+        icon_button(
+            &icons::STOP,
+            "Stop",
+            "chat-stop-button",
+            ButtonRole::Primary,
+            quiet(p),
+        )
+        .on_press(State::stop_chat_stream)
     } else {
-        button("Send", ButtonVariant::Primary, p)
-            .key("chat-send-button")
-            .on_press(State::send_chat_message)
-    };
-
-    let composer = cards::panel(p)
+        let ready = !s.chats.composer.text.trim().is_empty();
+        icon_button(
+            &icons::ARROW_UP,
+            "Send (Enter)",
+            "chat-send-button",
+            ButtonRole::Primary,
+            if ready { p } else { quiet(p) },
+        )
+        .on_press(State::send_chat_message)
+    }
+    .size(DOCK_BUTTON, DOCK_BUTTON)
+    .radius(DOCK_BUTTON / 2.0)
+    .preserve_focus_on_press(true);
+    let input = ask_pill_field(
+        &s.chats.composer,
+        ("chat-composer-input", "Ask a question in this chat"),
+        DOCK_BUTTON,
+        |s| &mut s.chats.composer,
+        |s, _tx: &mut Tx| s.send_chat_message(),
+        k,
+    );
+    let composer = ask_pill([input, action], s.chats.composer.focused, p)
         .key("chat-composer")
-        .w_full()
-        .px(Space::X14)
-        .py(Space::X12)
-        .gap(Space::X8)
-        .child(
-            row()
-                .w_full()
-                .items_center()
-                .gap(Space::X8)
-                .child(
-                    dialog_field(
-                        &s.chats.composer,
-                        ("chat-composer-input", "Ask a question in this chat..."),
-                        |s| &mut s.chats.composer,
-                        |s, _tx: &mut Tx| s.send_chat_message(),
-                        k,
-                        p,
-                    )
-                    .grow(Space::X1),
-                )
-                .child(action_btn),
-        );
+        .max_w(ORDINARY_ASK_WIDTH)
+        .on_press(|_: &mut State, tx: &mut Tx| tx.focus("chat-composer-input", false));
 
     Some(
         col()
             .w_full()
             .items_center()
-            .py(Space::X12)
+            .px(if narrow { 16.0 } else { Size::PAGE_GUTTER })
+            .pt(Space::X10)
+            .pb(Space::X14)
             .fill(p.bg)
-            .child(
-                col()
-                    .w_full()
-                    .max_w(Size::PAGE_MAX)
-                    .px(if narrow { 16.0 } else { Size::PAGE_GUTTER })
-                    .child(composer.w_full()),
-            ),
+            .child(composer),
     )
+}
+
+/// The Ask bar's own button colours while there is nothing to send.
+fn quiet(p: Palette) -> Palette {
+    Palette {
+        button_fill: p.chip,
+        button_ink: p.ink,
+        button_primary_hover: p.button_hover,
+        button_primary_pressed: p.button_pressed,
+        ..p
+    }
 }
 
 /// Renders the full-page Persistent Chats workspace.
@@ -2006,7 +2063,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
 mod tests {
     use super::*;
     use crate::ui::nav::Page;
-    use sidenote::core::StateStore;
+    use sidenote::core::{StateStore, chat_store::SCOPE_CHANGED};
 
     #[cfg(test)]
     thread_local! {
@@ -2078,6 +2135,55 @@ mod tests {
                 left_end <= right_start,
                 "{left_key} ends at {left_end} past {right_key} starting at {right_start} for {context}"
             );
+        }
+    }
+
+    #[test]
+    fn scope_list_tells_meetings_with_one_name_apart() {
+        use chrono::TimeZone as _;
+        let _scoped = crate::test_paths::scoped();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "0");
+        for (id, day) in [("a", 3), ("b", 10)] {
+            let mut m = meeting(id);
+            m.started = chrono::Local
+                .with_ymd_and_hms(2026, 12, day, 14, 30, 0)
+                .single();
+            state.meetings.push(m);
+        }
+        state.start_new_chat(ChatScope::AllMeetings);
+        state.chats.scope_picker = true;
+        let mut rt = rune::Runtime::new(
+            state,
+            crate::ui::view,
+            (1000.0, 700.0),
+            rune::Env::default(),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        let elements = rt.elements();
+        for (key, label) in [
+            (
+                "chat-scope-meeting-a",
+                "Meeting 3 Dec 2026, 14:30: Launch review",
+            ),
+            (
+                "chat-scope-meeting-b",
+                "Meeting 10 Dec 2026, 14:30: Launch review",
+            ),
+        ] {
+            let choice = elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"));
+            assert_eq!(choice.label.as_deref(), Some(label));
+        }
+        rt.set_viewport((360.0, 700.0), 1.0);
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        for key in ["chat-scope-meeting-a", "chat-scope-meeting-b"] {
+            assert_buttons_fit(&rt.elements(), &[key], 360.0, "scope list at 360");
         }
     }
 
@@ -2321,6 +2427,11 @@ mod tests {
             assert!(composer.rect[1] + composer.rect[3] <= size.1);
             assert!(rt.find("chat-composer-input").is_some());
             assert!(rt.find("chat-send-button").is_some());
+            let gutter = if narrow { 16.0 } else { Size::PAGE_GUTTER };
+            let room = pane.rect[2] - 2.0 * gutter;
+            assert_eq!(composer.rect[2], ORDINARY_ASK_WIDTH.min(room));
+            assert_eq!(composer.rect[3], Size::ASK);
+            assert!(rt.find("ask-mic").is_none());
         }
     }
 
@@ -2352,7 +2463,7 @@ mod tests {
         state.toggle_active_chat_pin();
         assert!(state.chats.active.as_ref().unwrap().meta.pinned);
 
-        state.start_project_chat("proj-alpha");
+        state.start_new_chat(ChatScope::Project("proj-alpha".into()));
         let second_id = state.chats.active.as_ref().unwrap().meta.id.clone();
         assert_ne!(first_id, second_id);
         assert_eq!(
@@ -2360,6 +2471,8 @@ mod tests {
             ChatScope::Project("proj-alpha".into())
         );
 
+        add_question(dir.path(), &second_id);
+        state.sync_active_chat(Some(second_id.clone()));
         state.fork_active_chat_scope(ChatScope::Meeting("1-1".into()));
         let third_id = state.chats.active.as_ref().unwrap().meta.id.clone();
         assert_ne!(second_id, third_id);
@@ -2406,6 +2519,7 @@ mod tests {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            interrupted: false,
             notes_freshness: Default::default(),
             notes: "Launch notes".into(),
             lines: Default::default(),
@@ -2473,6 +2587,7 @@ mod tests {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            interrupted: false,
             notes_freshness: Default::default(),
             notes: "Launch notes".into(),
             lines: Default::default(),
@@ -2634,6 +2749,7 @@ mod tests {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            interrupted: false,
             notes_freshness: Default::default(),
             notes: "Launch notes".into(),
             lines: Default::default(),
@@ -2727,7 +2843,7 @@ mod tests {
                 Vec::new(),
                 AppendOptions {
                     msg_id: Some("reply-id".into()),
-                    lock_local: false,
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -2786,6 +2902,7 @@ mod tests {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            interrupted: false,
             notes_freshness: Default::default(),
             notes: String::new(),
             lines: Default::default(),
@@ -3486,7 +3603,7 @@ mod tests {
                     Vec::new(),
                     AppendOptions {
                         msg_id: Some(id.into()),
-                        lock_local: false,
+                        ..Default::default()
                     },
                 )
                 .unwrap();
@@ -3510,6 +3627,190 @@ mod tests {
         assert!(history.iter().all(|m| !m.text.contains("parent secret")));
         state.stop_chat_stream();
         state.chats.running = None;
+    }
+
+    fn add_question(dir: &std::path::Path, thread_id: &str) {
+        ChatStore::new(dir.to_path_buf())
+            .append_message(
+                thread_id,
+                ChatRole::User,
+                "When do we launch?".into(),
+                MessageStatus::Complete,
+                MessageProvenance::default(),
+                Vec::new(),
+                AppendOptions::default(),
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn changing_the_scope_of_an_empty_chat_keeps_one_chat_and_the_typed_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "3");
+        let store = ChatStore::new(dir.path().to_path_buf());
+        state.start_new_chat(ChatScope::Person("person-1".into()));
+        let id = open_id(&state).unwrap();
+        state.chats.composer.text = "half a question".into();
+        assert_eq!(state.ask_settings.scoped_threads.len(), 1);
+        state.chats.filter = ChatFilter::Projects;
+
+        for (scope, label, remembered) in [
+            (ChatScope::Project("proj-alpha".into()), "Project", true),
+            (ChatScope::Meeting("1-1".into()), "Meeting", false),
+            (ChatScope::AllMeetings, "All notes", false),
+        ] {
+            state.chats.scope_picker = true;
+            state.fork_active_chat_scope(scope.clone());
+            assert_eq!(state.chats.error, None);
+            assert!(!state.chats.scope_picker);
+            let active = state.chats.active.as_ref().unwrap();
+            assert_eq!(active.meta.id, id);
+            assert_eq!(active.meta.scope, scope);
+            assert_eq!(state.hub.chat_id.as_deref(), Some(id.as_str()));
+            assert_eq!(state.chats.composer.text, "half a question");
+            assert_eq!(state.chats_index.threads.len(), 1);
+            assert_eq!(state.chats_index.threads[0].id, id);
+            assert_eq!(state.chats_index.threads[0].scope, label);
+            assert!(!state.filter_hides_active_chat());
+            let key = format!("scope-{}", to_ask_scope(&scope).hash());
+            let threads = &state.ask_settings.scoped_threads;
+            assert_eq!(threads.len(), usize::from(remembered));
+            assert_eq!(threads.contains_key(&key), remembered);
+            let listed = store.list_threads().unwrap();
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].scope, scope);
+        }
+
+        add_question(dir.path(), &id);
+        state.fork_active_chat_scope(ChatScope::Meeting("1-1".into()));
+        assert_ne!(open_id(&state).unwrap(), id);
+        assert_eq!(state.chats_index.threads.len(), 2);
+        let first = store.load_thread(&id).unwrap().unwrap();
+        assert_eq!(first.meta.scope, ChatScope::AllMeetings);
+        assert_eq!(
+            state.chats.drafts.get(&id).map(String::as_str),
+            Some("half a question")
+        );
+    }
+
+    #[test]
+    fn the_scope_picker_says_whether_a_new_chat_starts() {
+        const IN_PLACE: &str = "Choose which notes this chat can use.";
+        const NEW_CHAT: &str = "Changing the scope starts a new chat, so notes don't mix.";
+        type Setup = fn(&mut State, &str);
+        let _scoped = crate::test_paths::scoped();
+        let setups: [(Setup, bool); 4] = [
+            (|_, _| {}, true),
+            (|state, id| state.chats.running = Some(answering(id)), false),
+            (
+                |state, id| {
+                    state
+                        .chats
+                        .thread_errors
+                        .insert(id.into(), "No answer".into());
+                },
+                false,
+            ),
+            (
+                |state, _| {
+                    let active = state.chats.active.as_mut().unwrap();
+                    active.meta.promoted_from = Some("all".into());
+                },
+                false,
+            ),
+        ];
+        for (setup, in_place) in setups {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = state_in(dir.path(), "3");
+            state.start_new_chat(ChatScope::AllMeetings);
+            let id = open_id(&state).unwrap();
+            setup(&mut state, &id);
+            state.chats.scope_picker = true;
+            let mut rt = rune::Runtime::new(
+                state,
+                crate::ui::view,
+                (1000.0, 700.0),
+                rune::Env::default(),
+            );
+            rt.settle_all();
+            rt.frame(0.0);
+            let shows = |line: &str| {
+                rt.elements()
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some(line))
+            };
+            assert_eq!(shows(IN_PLACE), in_place);
+            assert_eq!(shows(NEW_CHAT), !in_place);
+            rt.update(|s, _| s.fork_active_chat_scope(ChatScope::Meeting("1-1".into())));
+            assert_eq!(open_id(&rt.state).unwrap() == id, in_place);
+        }
+    }
+
+    #[test]
+    fn a_chat_with_a_running_unsaved_or_failed_reply_is_not_empty() {
+        let setups: [fn(&mut State, &str); 3] = [
+            |state, id| state.chats.running = Some(answering(id)),
+            |state, id| {
+                let mut reply = rec(
+                    "unsaved-reply",
+                    ChatRole::Assistant,
+                    "unsaved answer",
+                    "2026-01-01T00:00:00Z",
+                );
+                reply.thread_id = id.into();
+                state.chats.unsaved_replies.push(reply);
+            },
+            |state, id| {
+                state
+                    .chats
+                    .thread_errors
+                    .insert(id.into(), "No answer".into());
+            },
+        ];
+        for setup in setups {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = state_in(dir.path(), "3");
+            state.start_new_chat(ChatScope::AllMeetings);
+            let id = open_id(&state).unwrap();
+            setup(&mut state, &id);
+            state.fork_active_chat_scope(ChatScope::Meeting("1-1".into()));
+            assert_ne!(open_id(&state).unwrap(), id);
+            let kept = ChatStore::new(dir.path().to_path_buf())
+                .load_thread(&id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(kept.meta.scope, ChatScope::AllMeetings);
+        }
+    }
+
+    #[test]
+    fn a_question_is_not_sent_with_a_scope_that_was_changed_elsewhere() {
+        clear_chat_run_captures();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "3");
+        state.meetings = vec![meeting("1700000000002-1")];
+        install_fixture_runners(&mut state);
+        state.ask_settings.pick = Some(("Codex".into(), Some("gpt-6.1-terra".into())));
+        state.start_new_chat(ChatScope::AllMeetings);
+        let id = open_id(&state).unwrap();
+        let store = ChatStore::new(dir.path().to_path_buf());
+        let scope = ChatScope::Meeting("1700000000002-1".into());
+        store
+            .fork_on_scope_change(&id, scope.clone(), None)
+            .unwrap();
+
+        state.chats.composer.text = "What was decided?".into();
+        state.send_chat_message();
+        assert!(state.chats.running.is_none());
+        assert!(chat_run_captures().is_empty());
+        assert_eq!(state.chats.error.as_deref(), Some(SCOPE_CHANGED));
+        assert_eq!(state.chats.composer.text, "What was decided?");
+        assert_eq!(state.chats.active.as_ref().unwrap().meta.scope, scope);
+        let stored = store.load_thread(&id).unwrap().unwrap();
+        assert!(stored.messages.is_empty());
+
+        send_and_finish(&mut state, "What was decided?", "Friday");
+        assert_eq!(open_id(&state).unwrap(), id);
     }
 
     #[test]
