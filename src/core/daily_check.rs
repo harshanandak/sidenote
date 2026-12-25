@@ -1386,6 +1386,7 @@ mod reliability_tests {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            interrupted: false,
             notes_freshness: Default::default(),
             notes: String::new(),
             lines: Default::default(),

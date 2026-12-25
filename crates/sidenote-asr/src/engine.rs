@@ -588,16 +588,14 @@ impl OfflineGgufSession {
     }
 }
 
-/// Whether one chunk of a long clip goes to the model. Without a detector
-/// every chunk runs.
+/// On missing or failed detection reuse the recorder's -60 dBFS gate per
+/// part. A single 20 ms frame above the floor preserves a quiet syllable.
 fn chunk_may_hold_speech(samples: &[f32], vad: Option<&mut SpeechDetector>) -> bool {
-    match vad {
-        Some(detector) => detector.contains_speech(samples) != Some(false),
-        None => true,
-    }
+    vad.and_then(|detector| detector.contains_speech(samples))
+        .unwrap_or_else(|| !sidenote_recorder::asr_client::silent(samples))
 }
 
-/// Whether the speech detector ran and heard no speech in `samples`, so the
+/// Whether the detector or fallback found no speech in `samples`, so the
 /// piece reaches the decoder only by its level ([`worth_decoding`]).
 /// Adapted from Hex `detector_heard_nothing` (MIT, #3502).
 fn detector_heard_nothing(samples: &[f32], vad: Option<&mut SpeechDetector>) -> bool {
@@ -1656,6 +1654,28 @@ mod tests {
                 amplitude * ((*seed >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0)
             })
             .collect()
+    }
+
+    #[test]
+    fn missing_detector_skips_silent_and_low_noise_parts() {
+        for part in [vec![0.0; 16_000], noise(1000, -68.0, &mut 7)] {
+            let unheard = detector_heard_nothing(&part, None);
+            assert!(!worth_decoding(unheard, &part, noisy_speech::PIECE));
+        }
+    }
+
+    #[test]
+    fn quiet_syllables_preserve_spoken_thanks_without_a_detector() {
+        let mut part = noise(500, -72.0, &mut 7);
+        part.extend(hum(120, -54.0));
+        part.extend(noise(100, -72.0, &mut 8));
+        part.extend(hum(160, -56.0));
+        let unheard = detector_heard_nothing(&part, None);
+        assert!(worth_decoding(unheard, &part, noisy_speech::PIECE));
+        assert_eq!(
+            sidenote_recorder::silence_phrase::drop_silence_phrase(unheard, "Thank you".into()),
+            "Thank you"
+        );
     }
 
     /// A steady mains hum at 120 Hz and `level_db` dBFS.

@@ -14,8 +14,8 @@ use super::{
     tasks::{button, cap, chevron, pill, prop_row, value_button},
     theme::Palette,
     widgets::{
-        badge, dot, hairline, heading, label, link, notice_bar, pane_edge, pane_open, panel_frame,
-        panel_top, pressable, quiet_button, spaced_caps, split_geometry,
+        badge, dot, hairline, heading, label, link, notice_bar, page_notices, pane_edge, pane_open,
+        panel_frame, panel_top, pressable, quiet_button, spaced_caps, split_geometry,
     },
 };
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate};
@@ -2688,16 +2688,20 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     if s.check.report_open {
         pane = pane.child(diary::return_link(s, p));
     }
-    if let Some(note) = c.notice.as_ref().or(s.notice.as_ref()) {
-        pane = pane.child(notice_bar(note, p));
-    }
+    let note = c.notice.as_ref().or(s.notice.as_ref());
+    pane = pane.children(page_notices(note.map(|note| notice_bar(note, p))));
     let panel = open_row.map(|(r, i)| finding_panel(s, k, r, i, overlay, p, layer));
     let ask_scroll = if overlay && panel.is_some() {
         "check-panel-scroll"
     } else {
         "check-scroll"
     };
-    let body = row().w_full().grow(1.0).min_h(0.0).min_w(0.0);
+    let body = row()
+        .key("check-body")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .min_w(0.0);
     let body = match panel {
         Some(panel) if overlay => body.child(panel.grow(1.0)),
         panel => body

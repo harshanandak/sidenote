@@ -818,6 +818,7 @@ mod tests {
         assert!(rt.state.on_memory());
         assert_eq!(rt.state.memory.tab, memory::Tab::Conflicts);
         assert_eq!(rt.state.memory.cursor.as_deref(), Some("c1"));
+        settle_workers(&mut rt);
         let loaded = store.load().unwrap();
         assert_eq!(
             loaded
@@ -853,6 +854,7 @@ mod tests {
         assert!(rt.state.on_memory());
         assert_eq!(rt.state.memory.tab, memory::Tab::Review);
         assert_eq!(rt.state.memory.cursor.as_deref(), Some("r1"));
+        settle_workers(&mut rt);
         let loaded = store.load().unwrap();
         assert_eq!(loaded.proposals.len(), 1);
         assert_eq!(loaded.proposals[0].status, ProposalStatus::Pending);
@@ -926,6 +928,7 @@ mod tests {
         press_key(&mut rt, "meeting-to-close-accept-other");
         assert!(rt.state.on_memory());
         assert_eq!(rt.state.memory.cursor.as_deref(), Some("other"));
+        settle_workers(&mut rt);
         assert!(
             store
                 .load()
@@ -968,10 +971,6 @@ mod tests {
         let _ = std::fs::remove_file(&export);
         std::fs::create_dir_all(&export).unwrap();
         press_key(&mut rt, "meeting-to-close-accept-p1");
-        assert_eq!(
-            store.load().unwrap().proposals[0].status,
-            ProposalStatus::Accepted
-        );
         assert!(
             rt.state
                 .notice
@@ -983,20 +982,26 @@ mod tests {
         assert_eq!(count_key(&rt, "meeting-reading-notice"), 1);
 
         settle_workers(&mut rt);
+        assert_eq!(
+            store.load().unwrap().proposals[0].status,
+            ProposalStatus::Accepted
+        );
         rt.update(|s, _| {
             s.memory.notice = None;
             s.memory.comment_for = Some("another-suggestion".into());
         });
         std::fs::remove_dir(&export).unwrap();
         press_key(&mut rt, "meeting-to-close-accept-p2");
-        assert_eq!(
-            store.load().unwrap().proposals[1].status,
-            ProposalStatus::Accepted
-        );
         assert!(export.is_file());
         assert_eq!(rt.state.notice, None);
         assert_eq!(rt.state.memory.notice, None);
         assert_eq!(count_key(&rt, "meeting-reading-notice"), 0);
+
+        settle_workers(&mut rt);
+        assert_eq!(
+            store.load().unwrap().proposals[1].status,
+            ProposalStatus::Accepted
+        );
     }
 
     #[test]

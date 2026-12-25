@@ -71,7 +71,9 @@ sherpa-onnx v2.0.1 `libonnxruntime.so` (see `linux-server.md`); other builds are
 Dependency licenses and model performance remain separate checks before enabling
 inference. VAD, language ID, batch receipts and the contained native Hindi/Telugu
 worker now run on Linux. The speech host accepts sessions, audio uploads and event
-streams (see `linux-server.md`); the packaged service takes them on loopback only. Existing
+streams; the packaged service takes them on loopback only. To reach it from the Windows app,
+see [private remote speech](linux-server.md#private-remote-speech-over-tailscale-https), which
+has not been tested on a real host. Existing
 catalog license labels are metadata, not a new license review.
 
 The packaged unattended worker retains its ordinary 512 MiB, one CPU and 32-task
@@ -112,7 +114,10 @@ Unprivileged user namespaces must be enabled; namespace setup failure stops star
 Credential and state semantics follow [systemd.exec](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html).
 
 Create an account reserved for Sidenote. Build the server and Linux worker with the
-locked graph. As root, run `packaging/install-linux-server.sh UID BUILD_DIRECTORY`.
+locked graph and the `server,dev` features; a build without `dev` refuses the Server role.
+Add `asr-runtime` if this host will run `sidenote-speech@.service`. As root, run `packaging/install-linux-server.sh UID BUILD_DIRECTORY`.
+It does not install the ONNX library, which the speech service needs; see
+[Install the host](linux-server.md#1-install-the-host).
 Provision `sidenote-key` using the step-2 encrypted-credential procedure into
 `/etc/credstore.encrypted/sidenote-UID`, mode 0600, and retain its protected backup.
 Never print or put key bytes in argv. No desktop keyring or plaintext fallback.

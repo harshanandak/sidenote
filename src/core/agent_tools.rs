@@ -127,7 +127,7 @@ impl Catalog {
                     self.projects
                         .projects
                         .iter()
-                        .any(|known| self.projects.resolve(known).eq_ignore_ascii_case(p))
+                        .any(|known| super::is_project(&self.projects.resolve(known), p))
                 })
         })
     }
@@ -3056,6 +3056,7 @@ mod tests {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            interrupted: false,
             notes_freshness: Default::default(),
             notes: "Typed-only caf\u{e9} notes".into(),
             lines: Default::default(),

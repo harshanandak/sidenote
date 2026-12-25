@@ -9,6 +9,7 @@ pub mod chip;
 pub mod dialog;
 pub mod empty_state;
 pub mod icon_button;
+pub mod line_input;
 pub mod list_row;
 pub mod live_pill;
 pub mod menu;

@@ -16,6 +16,7 @@ pub(super) mod settings;
 mod setup;
 #[path = "hex/connection/stop.rs"]
 pub(super) mod stop;
+use crate::ui::kit::line_input::LineInput;
 use rune::{Color, El, Key, KeyEvent, TextEdit, Tx, Waker, col, row};
 use rune_kit::{Kit, Select, SelectAppearance, Switch, TextInput};
 use serde_json::Value;
@@ -112,8 +113,28 @@ pub enum Action {
     Start,
     Stop(u64, Box<StopReply>),
     Set(String),
-    Add,
+    Add { term: String, sounds: String },
     Remove,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(in crate::ui) enum StopSource {
+    Pill,
+    Page,
+    #[cfg(windows)]
+    Shortcut,
+    Automatic,
+}
+
+impl StopSource {
+    pub(in crate::ui) fn trace(self, event: &'static str) {
+        sidenote::listener::log(&format!("recorder stop source={self:?} {event}"));
+    }
+
+    pub(in crate::ui) fn reject(self, reason: &'static str) {
+        self.trace("received");
+        self.trace(reason);
+    }
 }
 
 pub struct StopReply {
@@ -122,6 +143,9 @@ pub struct StopReply {
     sample: Option<StatusSample>,
     /// The recorder finished the meeting and nobody spoke in it.
     no_speech: bool,
+    capture_interrupted: bool,
+    /// Capture timed out or a source did not close, so the microphone may still be on.
+    capture_unclosed: bool,
 }
 
 impl StopReply {
@@ -131,6 +155,8 @@ impl StopReply {
             finished: Instant::now(),
             sample,
             no_speech: false,
+            capture_interrupted: false,
+            capture_unclosed: false,
         })
     }
 }
@@ -325,6 +351,9 @@ pub(crate) struct NativeLive {
     pub(super) recording_id: Option<String>,
     pub(super) started_at_ms: Option<u64>,
     pub(super) paused: bool,
+    reconnecting: bool,
+    pub(super) saved_ms: Option<u64>,
+    pub(super) saving_failed: bool,
     pub(super) levels: Option<sidenote_recorder::Levels>,
     pub(super) saw_active: bool,
     pub(super) paused_total: Duration,
@@ -354,6 +383,9 @@ impl NativeLive {
 
     /// Captured milliseconds, excluding backend-paused stretches.
     fn elapsed_ms(&self) -> Option<u64> {
+        if self.saved_ms.is_some() {
+            return self.saved_ms;
+        }
         let started_ms = self.started_ms()?;
         let now_ms = i64::try_from(
             SystemTime::now()
@@ -388,7 +420,7 @@ fn native_pause_accounting(
     let Some(previous) = previous.filter(|_| same) else {
         return (Duration::ZERO, paused.then_some(now));
     };
-    match (previous.paused, paused) {
+    match (previous.paused || previous.reconnecting, paused) {
         (true, true) => (previous.paused_total, previous.paused_since.or(Some(now))),
         (true, false) => (
             previous.paused_total
@@ -409,7 +441,19 @@ fn fold_native_live(
     previous: Option<&NativeLive>,
     status_hint: Option<sidenote_recorder::watcher::LiveStatus>,
 ) -> Option<NativeLive> {
-    let status = backend.status().ok()?;
+    let mut status = backend.status().ok()?;
+    let saving = match &status {
+        sidenote_recorder::RecorderStatus::Recording { id, .. } => backend.saving_progress(id),
+        _ => None,
+    };
+
+    if let sidenote_recorder::RecorderStatus::Recording { id, .. } = &status
+        && backend.capture_ended(id)
+    {
+        status = sidenote_recorder::RecorderStatus::Finishing(id.clone());
+    }
+    let saving_failed = matches!(&status, sidenote_recorder::RecorderStatus::Recording { .. })
+        && saving.is_some_and(|(_, failed)| failed);
     let mut live = status_hint
         .or_else(|| previous.map(|previous| previous.live.clone()))
         .unwrap_or_default();
@@ -424,6 +468,7 @@ fn fold_native_live(
         sidenote_recorder::RecorderStatus::Idle => (None, None),
     };
     let paused = matches!(&status, sidenote_recorder::RecorderStatus::Recording { id, .. } if backend.is_paused(id));
+    let reconnecting = matches!(&status, sidenote_recorder::RecorderStatus::Recording { id, .. } if backend.capture_reconnecting(id));
     let levels = backend.levels().ok().flatten();
     let saw_active = match &status {
         sidenote_recorder::RecorderStatus::Idle => {
@@ -431,13 +476,25 @@ fn fold_native_live(
         }
         _ => true,
     };
-    let (paused_total, paused_since) =
-        native_pause_accounting(previous, &recording_id, paused, Instant::now());
+    let (paused_total, paused_since) = native_pause_accounting(
+        previous,
+        &recording_id,
+        paused || reconnecting,
+        Instant::now(),
+    );
     Some(NativeLive {
         live,
         recording_id,
         started_at_ms,
         paused,
+        reconnecting,
+        saved_ms: saving.map(|(ms, _)| ms).or_else(|| match &status {
+            sidenote_recorder::RecorderStatus::Finishing(id) => previous
+                .filter(|last| last.recording_id.as_deref() == Some(id.as_str()))
+                .and_then(|last| last.saved_ms),
+            _ => None,
+        }),
+        saving_failed,
         levels,
         saw_active,
         paused_total,
@@ -457,7 +514,12 @@ fn native_levels_changed(a: &NativeLive, b: &NativeLive) -> bool {
             )
         })
     };
-    step(a.levels) != step(b.levels) || a.paused != b.paused || a.live != b.live
+    step(a.levels) != step(b.levels)
+        || a.paused != b.paused
+        || a.reconnecting != b.reconnecting
+        || a.saving_failed != b.saving_failed
+        || a.saved_ms.map(|ms| ms / 1000) != b.saved_ms.map(|ms| ms / 1000)
+        || a.live != b.live
 }
 
 /// The two threads behind one native watcher: the recorder poller from
@@ -493,6 +555,7 @@ impl Drop for NativeWatcher {
 // ---- state ----------------------------------------------------------------------------------
 
 pub struct HexState {
+    pub(super) repair_deferred: bool,
     pub(super) parts_restore_checked: bool,
     /// A watcher that was started has ended, so the connection tick replaces it.
     watcher_stopped: bool,
@@ -551,6 +614,8 @@ pub struct HexState {
     indicator_checked: bool,
     #[cfg(test)]
     pub(super) indicator_test_armed: bool,
+    #[cfg(test)]
+    vocab_add_capture: Option<Sender<(String, Vec<String>)>>,
     pub settings: Vec<Setting>,
     pub vocabulary: Vec<VocabularyEntry>,
     pub models: Vec<ModelInfo>,
@@ -610,6 +675,7 @@ impl Default for HexState {
             installation
         };
         Self {
+            repair_deferred: false,
             parts_restore_checked: false,
             watcher_stopped: false,
             meetings_setup_checked: false,
@@ -651,6 +717,8 @@ impl Default for HexState {
             indicator_checked: false,
             #[cfg(test)]
             indicator_test_armed: false,
+            #[cfg(test)]
+            vocab_add_capture: None,
             settings: Vec::new(),
             vocabulary: Vec::new(),
             models: Vec::new(),
@@ -1535,6 +1603,8 @@ impl State {
                 if !self.hex_stop_command_finished(*recording, reply.started, reply.finished) {
                     return;
                 }
+                self.notice
+                    .take_if(|notice| notice == "Stopping recording…");
                 (
                     reply.sample.take(),
                     self.hex.notes_stop_recording.take() == Some(*recording),
@@ -1558,7 +1628,7 @@ impl State {
                 match r {
                     Ok(()) => {
                         self.hex.error = None;
-                        if let Action::Stop(recording, _) = action {
+                        if let Action::Stop(recording, reply) = action {
                             let discard = notes_requested
                                 && no_speech
                                 && self.request_no_speech_discard(recording);
@@ -1573,8 +1643,19 @@ impl State {
                             {
                                 live.generate_after_pause = true;
                             }
-                            self.hex_check_stop();
-                            self.release_native_recorder();
+                            if reply.capture_interrupted {
+                                self.release_native_recorder();
+                                self.hex_complete_stop(recording);
+                                self.notice = Some(if reply.capture_unclosed {
+                                    "The recording was cut short. Audio saved up to that point is kept. If the microphone stays on, restart Sidenote.".into()
+                                } else {
+                                    "Part of the recording may be missing. The saved audio is kept."
+                                        .into()
+                                });
+                            } else {
+                                self.hex_check_stop();
+                                self.release_native_recorder();
+                            }
                         } else {
                             self.hex_spawn(|e| Msg::ObservedStatus(sample_status(|| e.status())));
                         }
@@ -1642,7 +1723,24 @@ impl State {
                     }
                 }
             }
-            Action::Add | Action::Remove => {
+            Action::Add { term, sounds } => {
+                self.hex.vocab_busy = false;
+                match r {
+                    Ok(()) => {
+                        if self.hex.term.text == term {
+                            self.hex.term = TextEdit::default();
+                        }
+                        if self.hex.sounds.text == sounds {
+                            self.hex.sounds = TextEdit::default();
+                        }
+                        self.hex.shell.saved = Some(Instant::now() + Duration::from_secs(2));
+                        self.hex.vocab_error = None;
+                        self.hex_spawn(|e| Msg::Vocabulary(e.vocabulary_list()));
+                    }
+                    Err(e) => self.hex.vocab_error = Some(plain(&e)),
+                }
+            }
+            Action::Remove => {
                 self.hex.vocab_busy = false;
                 match r {
                     Ok(()) => {
@@ -2143,7 +2241,7 @@ impl State {
             let (paused_total, paused_since) = native_pause_accounting(
                 Some(previous),
                 &live.recording_id.clone(),
-                live.paused,
+                live.paused || live.reconnecting,
                 Instant::now(),
             );
             live.paused_total = paused_total;
@@ -2151,7 +2249,30 @@ impl State {
         }
         let idle_after_active = matches!(live.live, sidenote_recorder::watcher::LiveStatus::Idle)
             && (live.saw_active || previous_active);
+        const RETRYING: &str = "Audio capture interrupted. Trying to reconnect.";
+        const FAILED: &str = "Audio is not being saved. Stop and start a new recording.";
+        if live.saving_failed {
+            self.notice = Some(FAILED.into());
+        } else if live.reconnecting {
+            self.notice = Some(RETRYING.into());
+        } else {
+            self.notice
+                .take_if(|notice| notice == RETRYING || notice == FAILED);
+        }
+        let ended = live.recording_id.clone().filter(|id| {
+            matches!(
+                live.live,
+                sidenote_recorder::watcher::LiveStatus::Transcribing
+            ) && !self.hex_stop_pending()
+                && sidenote_recorder::RecordingId::new(id.clone())
+                    .is_some_and(|id| self.recorder_backend().capture_ended(&id))
+        });
         self.hex.native_live = Some(live);
+        if let Some(id) = ended {
+            sidenote::listener::log_process("built-in recorder: capture ended before Stop");
+            self.hex_submit_stop_native(Some(id), false, StopSource::Automatic);
+            self.notice = Some("Recording stopped unexpectedly. Check the saved audio.".into());
+        }
         if idle_after_active {
             self.stop_native_watcher();
         }
@@ -2535,6 +2656,25 @@ impl State {
     }
 
     pub(super) fn hex_submit_scoped_stop(&mut self, part: String, generate_notes: bool) {
+        self.hex_scoped_stop_from(part, generate_notes, StopSource::Page);
+    }
+
+    pub(in crate::ui) fn hex_scoped_stop_from(
+        &mut self,
+        part: String,
+        generate_notes: bool,
+        source: StopSource,
+    ) {
+        if self.hex.native_recorder.is_some() {
+            if recording_id(self).is_some_and(|shown| shown != part) {
+                source.reject("refused reason=changed");
+                self.hex.error =
+                    Some("The recording changed before Stop was pressed. Stop was not sent.");
+                return;
+            }
+            self.hex_submit_stop_native(Some(part), generate_notes, source);
+            return;
+        }
         self.hex_submit_stop_with(
             recording_id(self),
             Some(part),
@@ -2551,15 +2691,11 @@ impl State {
         stop: impl FnOnce(&HexEngine, &str, &Capabilities) -> RecordStopResult + Send + 'static,
     ) {
         if self.hex.native_recorder.is_some() {
-            if target_part
-                .as_deref()
-                .is_some_and(|part| self.native_active_recording_id().as_deref() != Some(part))
-            {
-                self.hex.error =
-                    Some("The recording changed before Stop was pressed. Stop was not sent.");
-                return;
-            }
-            self.hex_submit_stop_native(displayed_id, generate_notes);
+            self.hex_submit_stop_native(
+                target_part.or(displayed_id),
+                generate_notes,
+                StopSource::Page,
+            );
             return;
         }
         if self.hex_stop_pending() {
@@ -2627,8 +2763,17 @@ impl State {
     /// Built-in stop: the same live tail as Hex stop, over the chosen backend.
     /// Scoped per-part and observed stops have no native equivalent yet, so a
     /// native pause is a plain stop of the active recording.
-    fn hex_submit_stop_native(&mut self, displayed_id: Option<String>, generate_notes: bool) {
+    fn hex_submit_stop_native(
+        &mut self,
+        displayed_id: Option<String>,
+        generate_notes: bool,
+        source: StopSource,
+    ) {
+        source.trace("received");
+        let pressed = Instant::now();
         if self.hex_stop_pending() {
+            source.trace("refused reason=pending");
+            self.notice = Some("Stopping recording…".into());
             return;
         }
         let backend = self.recorder_backend();
@@ -2637,6 +2782,7 @@ impl State {
             | Ok(sidenote_recorder::RecorderStatus::Starting(id))
             | Ok(sidenote_recorder::RecorderStatus::Finishing(id)) => id.as_str().to_owned(),
             _ => {
+                source.trace("refused reason=inactive");
                 self.hex.error = Some("No built-in recording is active.");
                 return;
             }
@@ -2645,16 +2791,20 @@ impl State {
             .as_deref()
             .is_some_and(|displayed| displayed != expected_id)
         {
+            source.trace("refused reason=changed");
             self.hex.error =
                 Some("The recording changed before Stop was pressed. Stop was not sent.");
             return;
         }
         let Some(native_id) = sidenote_recorder::RecordingId::new(expected_id.clone()) else {
+            source.trace("refused reason=inactive");
             self.hex.error = Some("No built-in recording is active.");
             return;
         };
-        let pressed = Instant::now();
         let pressed_at = chrono::Utc::now().timestamp_millis();
+        if let Some(snapshot) = self.native_poll().filter(|live| live.saved_ms.is_some()) {
+            self.hex.native_live = Some(snapshot);
+        }
         self.live_flush();
         self.hex.record_busy = true;
         self.hex.error = None;
@@ -2670,18 +2820,40 @@ impl State {
         let command = RecordCommand::Stop(recording);
         let failure = Msg::RecordDispatchFailed(command);
         let mut guard = super::edit_worker::CompletionGuard::new(self, Event::Hex, failure);
-        if self.live_work(move || {
-            let completion = command.run(|| {
-                let stopped = backend.stop(&native_id);
-                let no_speech = stopped.as_ref().is_ok_and(|report| report.no_speech);
-                let (status, result) = map_native_stop(stopped);
-                let mut reply = StopReply::boxed(pressed, status);
-                reply.no_speech = no_speech;
-                Msg::Done(Action::Stop(recording, reply), result)
-            });
-            guard.finish(completion);
-        }) {
+        if std::thread::Builder::new()
+            .name("native-stop".into())
+            .spawn(move || {
+                let completion = command.run(|| {
+                    source.trace("sent");
+                    let stopped = backend.stop(&native_id);
+                    let interrupted = stopped
+                        .as_ref()
+                        .is_ok_and(|report| report.capture_interrupted);
+                    let unclosed = stopped.as_ref().is_ok_and(|report| report.capture_unclosed);
+                    if interrupted {
+                        source.trace("capture-interrupted");
+                    } else if stopped.is_err() {
+                        source.trace("refused reason=backend");
+                    }
+                    let no_speech = stopped.as_ref().is_ok_and(|report| report.no_speech);
+                    let (status, result) = map_native_stop(stopped);
+                    let mut reply = StopReply::boxed(pressed, status);
+                    reply.no_speech = no_speech;
+                    reply.capture_interrupted = interrupted;
+                    reply.capture_unclosed = unclosed;
+                    Msg::Done(Action::Stop(recording, reply), result)
+                });
+                sidenote::listener::log(&format!(
+                    "recorder stop source={source:?} finished elapsed_ms={}",
+                    pressed.elapsed().as_millis()
+                ));
+                guard.finish(completion);
+            })
+            .is_ok()
+        {
             self.hex.notes_stop_recording = generate_notes.then_some(recording);
+        } else {
+            source.trace("refused reason=dispatch");
         }
     }
 
@@ -2779,27 +2951,36 @@ impl State {
     }
 
     fn hex_vocab_add(&mut self) {
-        let term = self.hex.term.text.trim().to_string();
+        let submitted_term = self.hex.term.text.clone();
+        let term = submitted_term.trim().to_string();
         if term.is_empty() || self.hex.vocab_busy || !self.hex.can(Feature::VocabularyAdd) {
             return;
         }
-        let sounds: Vec<String> = self
-            .hex
-            .sounds
-            .text
+        let submitted_sounds = self.hex.sounds.text.clone();
+        let sounds: Vec<String> = submitted_sounds
             .split(',')
             .map(|w| w.trim().to_string())
             .filter(|w| !w.is_empty())
             .collect();
-        self.hex.vocab_busy = true;
+        #[cfg(test)]
+        if let Some(capture) = &self.hex.vocab_add_capture {
+            let _ = capture.send((term, sounds));
+            self.hex.vocab_error = None;
+            self.hex.vocab_busy = true;
+            return;
+        }
         self.hex.vocab_error = None;
-        self.hex_spawn(move |e| {
+        self.hex.vocab_busy = self.hex_spawn(move |e| {
             let sounds: Vec<&str> = sounds.iter().map(String::as_str).collect();
             let r = e.vocabulary_add(&term, &sounds);
-            Msg::Done(Action::Add, r)
+            Msg::Done(
+                Action::Add {
+                    term: submitted_term,
+                    sounds: submitted_sounds,
+                },
+                r,
+            )
         });
-        self.hex.term = TextEdit::default();
-        self.hex.sounds = TextEdit::default();
     }
 
     fn hex_vocab_remove(&mut self, term: &str) {
@@ -3300,7 +3481,7 @@ fn vocabulary_section(s: &State, k: &Kit, p: Palette) -> El {
             .label("New vocabulary word")
             .height(36.0)
             .disabled(!can_add)
-            .on_edit(|s: &mut State| &mut s.hex.term)
+            .on_line_edit(|s: &mut State| &mut s.hex.term)
             .on_submit(|s: &mut State, _| s.hex_vocab_add())
             .build(k)
             .key("hex-term"),
@@ -3315,7 +3496,7 @@ fn vocabulary_section(s: &State, k: &Kit, p: Palette) -> El {
             .label("Sounds like")
             .height(36.0)
             .disabled(!can_add)
-            .on_edit(|s: &mut State| &mut s.hex.sounds)
+            .on_list_edit(|s: &mut State| &mut s.hex.sounds)
             .on_submit(|s: &mut State, _| s.hex_vocab_add())
             .build(k)
             .key("hex-sounds"),
@@ -4855,13 +5036,15 @@ pub(super) mod notes_stop_tests {
         );
     }
 
-    fn busy_notes_job() -> std::path::PathBuf {
+    fn busy_notes_job() -> (std::path::PathBuf, fs::File) {
         let dir = core::state_dir().join("local/notes-jobs");
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join(format!("{PART}.json"));
         fs::write(&path, r#"{"state":"running","attempts":1,"updated_at":0,"model":"","instructions":"default","message":""}"#).unwrap();
+        let claim = fs::File::create(dir.join(format!("{PART}.lock"))).unwrap();
+        claim.lock().unwrap();
         assert_eq!(notes::status(PART), Some(notes::JobState::Running));
-        path
+        (path, claim)
     }
 
     #[test]
@@ -4876,7 +5059,7 @@ pub(super) mod notes_stop_tests {
         let saved = core::state_dir().join(format!("local/meeting-parts/{PART}.json"));
         let original = fs::read(&saved).unwrap();
         fs::write(&saved, "{").unwrap();
-        let busy = busy_notes_job();
+        let (busy, claim) = busy_notes_job();
         finish_stop(&mut state);
         assert_eq!(state.hex.error, Some("Could not save paused meeting."));
         assert!(matches!(work.try_recv(), Err(TryRecvError::Empty)));
@@ -4887,6 +5070,7 @@ pub(super) mod notes_stop_tests {
             Some("Notes are still being written. Update them when they finish.")
         );
         assert!(matches!(work.try_recv(), Err(TryRecvError::Empty)));
+        drop(claim);
         fs::remove_file(busy).unwrap();
         drop(work);
         state.live_sync();
@@ -4905,7 +5089,7 @@ pub(super) mod notes_stop_tests {
         let Some(mut state) = fixture("refused_resume_preserves_deferred_generate") else {
             return;
         };
-        let busy = busy_notes_job();
+        let (busy, claim) = busy_notes_job();
         let work = state.capture_live_work();
         state.meeting_generate();
         drop(work.try_recv().unwrap());
@@ -4913,6 +5097,7 @@ pub(super) mod notes_stop_tests {
         assert!(state.live.as_ref().unwrap().generate_after_pause);
         state.meeting_resume();
         assert!(state.live.as_ref().unwrap().generate_after_pause);
+        drop(claim);
         fs::remove_file(busy).unwrap();
         state.live_sync();
         work.try_recv().expect("retained Generate")();
@@ -4924,7 +5109,7 @@ pub(super) mod notes_stop_tests {
         let Some(mut state) = fixture("replacing_live_session_preserves_deferred_generate") else {
             return;
         };
-        let busy = busy_notes_job();
+        let (busy, claim) = busy_notes_job();
         let work = state.capture_live_work();
         state.meeting_generate();
         drop(work.try_recv().unwrap());
@@ -4940,6 +5125,7 @@ pub(super) mod notes_stop_tests {
         state.selected = Some(other.id);
         state.meeting_generate();
         assert_ne!(state.live.as_ref().unwrap().recording_id, recording);
+        drop(claim);
         fs::remove_file(busy).unwrap();
         let work = state.capture_live_work();
         state.live_sync();
@@ -5009,6 +5195,8 @@ pub(super) mod notes_stop_tests {
         let report = sidenote_recorder::StopReport {
             id,
             duration_ms: Some(1000),
+            capture_interrupted: false,
+            capture_unclosed: false,
             no_speech: false,
         };
         let (sample, result) = map_native_stop(Ok(report));
@@ -5054,5 +5242,298 @@ mod row_height_tests {
             assert_eq!(row[3], 36.0 + 2.0 * padding, "{choice:?}");
         }
         set_shape_prefs(DEFAULT_CORNERS, RowHeight::Normal);
+    }
+}
+
+#[cfg(test)]
+mod vocab_paste_tests {
+    use super::*;
+    use rune::{Env, Runtime, text::TextSystem};
+
+    fn tap(rt: &mut Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.settle_all();
+        rt.frame(0.0);
+        rt.frame(0.25);
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    fn vocab_runtime(capture: Option<Sender<(String, Vec<String>)>>) -> Runtime<State> {
+        let detect = SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new();
+        SKIP_INSTALL_DETECT.set(detect);
+        state.open_hex();
+        settings::navigate(&mut state, settings::Page::Hex, 0);
+        state.hex.settings_status_pending = false;
+        state.hex.data_dirty = false;
+        state.hex.status = Some(Ok(notes_stop_tests::status(false)));
+        state.hex.caps = Some(Capabilities::from([
+            (Feature::VocabularyAdd, Support::Supported),
+            (Feature::VocabularyRemove, Support::Supported),
+        ]));
+        state.hex.vocab_add_capture = capture;
+        (state.events_tx, state.events_rx) = mpsc::channel();
+
+        let mut rt = Runtime::with_text(
+            state,
+            crate::ui::view,
+            (1280.0, 6000.0),
+            Env::default(),
+            TextSystem::new(
+                crate::ui::theme::fonts(),
+                (crate::ui::theme::SANS, "Inter Variable"),
+            ),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        rt
+    }
+
+    fn wait_hex_event(rt: &Runtime<State>, mut want: impl FnMut(&Msg) -> bool) -> Msg {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let event = rt.state.events_rx.recv_timeout(left).expect("hex event");
+            if let Event::Hex(msg) = event
+                && want(&msg)
+            {
+                return msg;
+            }
+        }
+    }
+
+    #[test]
+    fn pasted_sounds_like_entries_save_separately() {
+        let _scoped = crate::test_paths::scoped();
+        for (pasted, shown, want) in [
+            (
+                "north wind\nnorth-wind\nnorthwyn",
+                "north wind, north-wind, northwyn",
+                ["north wind", "north-wind", "northwyn"].as_slice(),
+            ),
+            (
+                "north wind\r\nnorth-wind\r\nnorthwyn",
+                "north wind, north-wind, northwyn",
+                ["north wind", "north-wind", "northwyn"].as_slice(),
+            ),
+            (
+                "fabri cam, fab cam",
+                "fabri cam, fab cam",
+                ["fabri cam", "fab cam"].as_slice(),
+            ),
+        ] {
+            let (saved_tx, saved_rx) = mpsc::channel();
+            let mut rt = vocab_runtime(Some(saved_tx));
+
+            tap(&mut rt, "vocabulary-edit");
+            rt.update(|s, _| s.hex.term = TextEdit::new("Northwind"));
+            rt.frame(0.0);
+
+            tap(&mut rt, "hex-sounds");
+            assert!(rt.state.hex.sounds.focused);
+            rt.paste(pasted);
+            rt.settle_all();
+            rt.frame(0.0);
+            assert_eq!(rt.state.hex.sounds.text, shown);
+
+            tap(&mut rt, "hex-vocab-add");
+            let (term, sounds) = saved_rx.try_recv().unwrap();
+            assert_eq!(term, "Northwind");
+            assert_eq!(sounds, want);
+            assert!(rt.state.hex.vocab_busy);
+            assert_eq!(rt.state.hex.term.text, "Northwind");
+            assert_eq!(rt.state.hex.sounds.text, shown);
+
+            rt.update(|s, _| {
+                s.hex_apply(Msg::Done(
+                    Action::Add {
+                        term: "Northwind".into(),
+                        sounds: shown.into(),
+                    },
+                    Ok(()),
+                ));
+            });
+            let _ = wait_hex_event(&rt, |msg| matches!(msg, Msg::Vocabulary(_)));
+            assert!(!rt.state.hex.vocab_busy);
+            assert!(rt.state.hex.term.text.is_empty());
+            assert!(rt.state.hex.sounds.text.is_empty());
+        }
+    }
+
+    #[test]
+    fn failed_vocab_add_keeps_typed_text_and_retry_clears_it() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = vocab_runtime(None);
+
+        tap(&mut rt, "vocabulary-edit");
+        rt.update(|s, _| {
+            s.hex.term = TextEdit::new("  Northwind  ");
+            s.hex.sounds = TextEdit::new("north wind, northwyn");
+        });
+        rt.frame(0.0);
+
+        tap(&mut rt, "hex-vocab-add");
+        assert!(rt.state.hex.vocab_busy);
+        assert_eq!(rt.state.hex.term.text, "  Northwind  ");
+        assert_eq!(rt.state.hex.sounds.text, "north wind, northwyn");
+
+        let failed = wait_hex_event(&rt, |msg| matches!(msg, Msg::Done(Action::Add { .. }, _)));
+        assert!(matches!(
+            &failed,
+            Msg::Done(
+                Action::Add { term, sounds },
+                Err(HexError::HexNotRunning)
+            ) if term == "  Northwind  " && sounds == "north wind, northwyn"
+        ));
+        rt.update(|s, _| s.hex_apply(failed));
+        rt.settle_all();
+        rt.frame(0.0);
+
+        assert!(!rt.state.hex.vocab_busy);
+        assert_eq!(rt.state.hex.term.text, "  Northwind  ");
+        assert_eq!(rt.state.hex.sounds.text, "north wind, northwyn");
+        assert_eq!(rt.state.hex.vocab_error, Some("Hex is not running."));
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some("Hex is not running."))
+        );
+
+        tap(&mut rt, "hex-vocab-add");
+        assert!(rt.state.hex.vocab_busy);
+        let timed_out = wait_hex_event(&rt, |msg| matches!(msg, Msg::Done(Action::Add { .. }, _)));
+        let Msg::Done(timeout_action @ Action::Add { .. }, _) = timed_out else {
+            panic!("expected vocabulary add reply");
+        };
+        rt.update(|s, _| s.hex_apply(Msg::Done(timeout_action, Err(HexError::Timeout))));
+        rt.settle_all();
+        rt.frame(0.0);
+
+        assert!(!rt.state.hex.vocab_busy);
+        assert_eq!(rt.state.hex.term.text, "  Northwind  ");
+        assert_eq!(rt.state.hex.sounds.text, "north wind, northwyn");
+        assert_eq!(
+            rt.state.hex.vocab_error,
+            Some("Hex did not answer in time.")
+        );
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some("Hex did not answer in time."))
+        );
+
+        tap(&mut rt, "hex-vocab-add");
+        assert!(rt.state.hex.vocab_busy);
+        assert_eq!(rt.state.hex.vocab_error, None);
+        let retry = wait_hex_event(&rt, |msg| matches!(msg, Msg::Done(Action::Add { .. }, _)));
+        let Msg::Done(retry_action @ Action::Add { .. }, _) = retry else {
+            panic!("expected vocabulary add reply");
+        };
+        rt.update(|s, _| s.hex_apply(Msg::Done(retry_action, Ok(()))));
+        let _ = wait_hex_event(&rt, |msg| matches!(msg, Msg::Vocabulary(_)));
+        rt.settle_all();
+        rt.frame(0.0);
+
+        assert!(!rt.state.hex.vocab_busy);
+        assert_eq!(rt.state.hex.vocab_error, None);
+        assert!(rt.state.hex.term.text.is_empty());
+        assert!(rt.state.hex.sounds.text.is_empty());
+        assert!(rt.elements().iter().all(|e| {
+            e.exiting
+                || !matches!(
+                    e.text.as_deref(),
+                    Some("Hex is not running." | "Hex did not answer in time.")
+                )
+        }));
+    }
+
+    #[test]
+    fn vocab_remove_leaves_typed_boxes_alone() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = vocab_runtime(None);
+
+        rt.update(|s, _| {
+            s.hex.vocabulary = vec![VocabularyEntry {
+                term: "Fabrikam".into(),
+                sounds_like: vec!["fabri cam".into()],
+            }];
+            s.hex.term = TextEdit::new("Northwind");
+            s.hex.sounds = TextEdit::new("north wind");
+        });
+        rt.frame(0.0);
+        tap(&mut rt, "vocabulary-edit");
+
+        tap(&mut rt, "hex-vocab-rm-0");
+        assert!(rt.state.hex.vocab_busy);
+        let removed = wait_hex_event(&rt, |msg| matches!(msg, Msg::Done(Action::Remove, _)));
+        assert!(matches!(removed, Msg::Done(Action::Remove, _)));
+        rt.update(|s, _| s.hex_apply(Msg::Done(Action::Remove, Ok(()))));
+        let _ = wait_hex_event(&rt, |msg| matches!(msg, Msg::Vocabulary(_)));
+        rt.settle_all();
+        rt.frame(0.0);
+
+        assert!(!rt.state.hex.vocab_busy);
+        assert_eq!(rt.state.hex.term.text, "Northwind");
+        assert_eq!(rt.state.hex.sounds.text, "north wind");
+
+        tap(&mut rt, "hex-vocab-rm-0");
+        assert!(rt.state.hex.vocab_busy);
+        let failed = wait_hex_event(&rt, |msg| matches!(msg, Msg::Done(Action::Remove, _)));
+        assert!(matches!(failed, Msg::Done(Action::Remove, _)));
+        rt.update(|s, _| s.hex_apply(Msg::Done(Action::Remove, Err(HexError::Timeout))));
+        rt.settle_all();
+        rt.frame(0.0);
+
+        assert!(!rt.state.hex.vocab_busy);
+        assert_eq!(rt.state.hex.term.text, "Northwind");
+        assert_eq!(rt.state.hex.sounds.text, "north wind");
+        assert_eq!(
+            rt.state.hex.vocab_error,
+            Some("Hex did not answer in time.")
+        );
+    }
+
+    #[test]
+    fn vocab_add_success_keeps_text_typed_while_add_was_running() {
+        let _scoped = crate::test_paths::scoped();
+        for (new_term, new_sounds, want_term, want_sounds) in [
+            (Some("Contoso"), Some("con toso"), "Contoso", "con toso"),
+            (Some("Contoso"), None, "Contoso", ""),
+            (None, Some("north wyn"), "", "north wyn"),
+        ] {
+            let mut rt = vocab_runtime(None);
+            tap(&mut rt, "vocabulary-edit");
+            rt.update(|s, _| {
+                s.hex.term = TextEdit::new("Northwind");
+                s.hex.sounds = TextEdit::new("north wind");
+            });
+            rt.frame(0.0);
+
+            tap(&mut rt, "hex-vocab-add");
+            assert!(rt.state.hex.vocab_busy);
+            let reply = wait_hex_event(&rt, |msg| matches!(msg, Msg::Done(Action::Add { .. }, _)));
+            let Msg::Done(action @ Action::Add { .. }, _) = reply else {
+                panic!("expected vocabulary add reply");
+            };
+
+            rt.update(|s, _| {
+                if let Some(term) = new_term {
+                    s.hex.term = TextEdit::new(term);
+                }
+                if let Some(sounds) = new_sounds {
+                    s.hex.sounds = TextEdit::new(sounds);
+                }
+                s.hex_apply(Msg::Done(action, Ok(())));
+            });
+            let _ = wait_hex_event(&rt, |msg| matches!(msg, Msg::Vocabulary(_)));
+
+            assert!(!rt.state.hex.vocab_busy);
+            assert_eq!(rt.state.hex.term.text, want_term);
+            assert_eq!(rt.state.hex.sounds.text, want_sounds);
+        }
     }
 }

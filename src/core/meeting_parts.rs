@@ -1048,7 +1048,9 @@ impl Meeting {
     ) -> impl Iterator<Item = io::Result<serde_json::Value>> + 'a {
         self.parts.iter_mut().map(move |part| {
             let m = super::speakers::manifest(&hex.join(&part.id))?;
-            if let Some(duration) = m["duration_ms"]
+            if let Some(duration) = super::meetings::interrupted_audio_ms(&m) {
+                part.duration_ms = duration;
+            } else if let Some(duration) = m["duration_ms"]
                 .as_f64()
                 .filter(|d| d.is_finite() && *d >= 0.0)
             {

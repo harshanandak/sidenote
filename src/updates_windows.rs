@@ -10,7 +10,10 @@ use std::{
     os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::Command,
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 use velopack::{
@@ -686,8 +689,15 @@ pub fn init_activity() {
     }
 }
 
+fn update_in_progress() -> io::Error {
+    io::Error::new(io::ErrorKind::WouldBlock, "An update is being installed")
+}
+
 /// Shared readers represent work. Apply needs an exclusive writer of the same file.
 pub fn activity(kind: ActivityKind) -> io::Result<Option<ActivityGuard>> {
+    if matches!(kind, ActivityKind::ListenerPipeline) && RESTART_REPAIR.load(Ordering::Acquire) {
+        return Err(update_in_progress());
+    }
     #[cfg(test)]
     if let Some(rooted) = activity::stage_tests::acquire(kind) {
         return rooted.map(Some);
@@ -696,10 +706,7 @@ pub fn activity(kind: ActivityKind) -> io::Result<Option<ActivityGuard>> {
         return Ok(None);
     }
     if listener_stopping() {
-        return Err(io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "An update is being installed",
-        ));
+        return Err(update_in_progress());
     }
     activity_at(
         &directory(),
@@ -715,10 +722,7 @@ fn activity_at(
     writer: Option<&activity::Writer>,
 ) -> io::Result<ActivityGuard> {
     if activity_draining(root) {
-        return Err(io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "An update is being installed",
-        ));
+        return Err(update_in_progress());
     }
     fs::create_dir_all(root)?;
     let path = root.join("update-activity.lock");
@@ -1441,8 +1445,13 @@ pub fn window_start(
     publish: impl Fn(Phase),
     publish_listener: impl Fn(ListenerStatus),
 ) -> Result<(), String> {
+    let resume_apply = with_restart_repair(|| prepare_window(publish_listener))?;
+    apply_at_startup(resume_apply, publish, apply_with_intent)
+}
+
+fn prepare_window(publish_listener: impl Fn(ListenerStatus)) -> Result<bool, String> {
     if !installed() {
-        return Ok(());
+        return Ok(false);
     }
     let prepared = |result| {
         publish_listener(listener_status());
@@ -1450,7 +1459,7 @@ pub fn window_start(
     };
     let directory = directory();
     let started = Instant::now();
-    let resume_apply = start_installed(
+    start_installed(
         &directory,
         started,
         |guard, started| prepared(reconcile_startup(guard, started)),
@@ -1471,9 +1480,7 @@ pub fn window_start(
                     .is_some()
         },
         report,
-    )?;
-    // Apply acquires the check lock first, so startup must release its guard.
-    apply_at_startup(resume_apply, publish, apply_with_intent)
+    )
 }
 
 /// Startup always applies as the window, automatically and with no extra restart arguments.
@@ -2126,8 +2133,53 @@ fn after_update_status(status: Status, directory: &Path) -> Status {
     };
     pipeline_status(status, directory)
 }
+static RESTART_REPAIR: AtomicBool = AtomicBool::new(false);
+
+struct RestartRepair;
+
+impl Drop for RestartRepair {
+    fn drop(&mut self) {
+        RESTART_REPAIR.store(false, Ordering::Release);
+    }
+}
+
+fn with_restart_repair(run: impl FnOnce() -> Result<bool, String>) -> Result<bool, String> {
+    let _repair = RestartRepair;
+    run()
+}
+
+fn defer_restart(directory: &Path, args: &[std::ffi::OsString]) -> bool {
+    cfg!(feature = "desktop")
+        && args.chunks(2).all(|pair| {
+            matches!(pair, [flag, path]
+                if matches!(flag.to_str(), Some("--data-dir" | "--meetings-dir" | "--peers-dir"))
+                    && !path.is_empty() && !path.to_string_lossy().starts_with("--"))
+        })
+        && install_state::listener_pending(directory)
+        && install_state::pipeline_deferred(directory)
+}
+
 pub fn restarted() {
-    let _ = after_update();
+    if !installed() {
+        return;
+    }
+    restart_with(
+        &directory(),
+        &std::env::args_os().skip(1).collect::<Vec<_>>(),
+        after_update,
+    );
+}
+
+fn restart_with(
+    directory: &Path,
+    args: &[std::ffi::OsString],
+    repair: impl FnOnce() -> Result<(), String>,
+) {
+    if defer_restart(directory, args) {
+        RESTART_REPAIR.store(true, Ordering::Release);
+    } else {
+        let _ = repair();
+    }
 }
 fn restart_listener(guard: &InstallGuard<'_>, recover: impl FnOnce() -> Result<(), String>) {
     if guard.listener_pending() {

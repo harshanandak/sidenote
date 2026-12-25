@@ -2,6 +2,7 @@
 //!
 //! The panel and thread use Rune's shared motion tokens and follow the system's reduced motion setting.
 use super::ask_settings::{AskOptionsSection, PickerGroup, local_picker, picker_groups};
+use super::kit::line_input::LineInput;
 use super::kit::tokens::{Space, corner};
 use super::{
     AskRun, State, icons,
@@ -3342,7 +3343,7 @@ fn overlay_at(
         .text_style(roles::control_style(
             rune::TextStyle::new(13.5, 400.0).lh(20.0),
         ))
-        .on_edit(|s: &mut State| &mut s.question)
+        .on_line_edit(|s: &mut State| &mut s.question)
         .on_change(|s: &mut State, tx| {
             if at_menu_open(s) {
                 s.ask_scroll.at_index.set(0);

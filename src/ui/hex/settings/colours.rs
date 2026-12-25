@@ -1,21 +1,18 @@
 use super::{
-    El, Kit, Palette, State, TextEdit, TextInput, appearance, col, colour_picker, roles, row,
-    row_field_kit,
+    El, Kit, Palette, State, Switch, TextEdit, TextInput, appearance, card, col, colour_picker,
+    highlight, roles, row, row_field_kit,
 };
-use crate::ui::cards::panel;
-use crate::ui::kit::{
-    switch::switch,
-    tokens::{Size, Space},
-};
+use crate::ui::cards;
+use crate::ui::kit::tokens::{Elevation, Radius, Size, Space, corner};
 use crate::ui::theme::{
     ColourGroup, ColourToken, MIN_READABLE_ACCENT_CONTRAST, accent_color, format_hex_accent,
     nearest_readable_rgb, palette_for, parse_hex_accent, text_contrast_ratio,
 };
 use crate::ui::widgets::{ButtonRole, button};
-use rune::{Key, Mods, el};
+use rune::{Align, Key, Mods, ScrollSpec, Side, el};
 
 const TWO_COL_AT: f32 = 560.0;
-const HEX_INPUT_W: f32 = 112.0;
+const PICKER_W: f32 = 188.0;
 
 fn editing_dark(s: &State, system_dark: bool) -> bool {
     s.hex
@@ -76,6 +73,19 @@ fn toggle_token(s: &mut State, dark: bool, token: ColourToken) {
     ui.picker_hsv = Some(colour_picker::rgb_to_hsv(rgb, 0.0));
 }
 
+pub(super) fn row_key(token: ColourToken) -> String {
+    format!("colour-row-{}", token.id())
+}
+
+/// Also used when search opens a row, because an open picker can cover it.
+pub(super) fn close_picker(s: &mut State) {
+    let ui = &mut s.hex.shell.appearance;
+    ui.token_error = false;
+    ui.picker_drag_origin = None;
+    ui.picker_hsv = None;
+    ui.selected_token = None;
+}
+
 fn apply_token_input(s: &mut State, system_dark: bool) {
     let dark = editing_dark(s, system_dark);
     let Some(token) = s.hex.shell.appearance.selected_token else {
@@ -97,7 +107,7 @@ fn base_rgb_for(s: &State, dark: bool, token: ColourToken) -> [u8; 3] {
     crate::ui::theme::token_rgb(token, base_page, base_side)
 }
 
-pub(super) fn tab(s: &State, k: &Kit, p: Palette, system_dark: bool) -> El {
+pub(super) fn tab(s: &State, k: &Kit, p: Palette, system_dark: bool, layer: &mut Vec<El>) -> El {
     let ui = &s.hex.shell.appearance;
     let dark = editing_dark(s, system_dark);
     let has_my = appearance::my_theme_active(s, dark);
@@ -172,7 +182,7 @@ pub(super) fn tab(s: &State, k: &Kit, p: Palette, system_dark: bool) -> El {
             .w_full()
             .min_w(Space::X0)
             .equal_columns(2)
-            .gap(Space::X16)
+            .gap(Space::X20)
             .child(left)
             .child(right)
     } else {
@@ -184,58 +194,68 @@ pub(super) fn tab(s: &State, k: &Kit, p: Palette, system_dark: bool) -> El {
             .child(left)
             .child(right)
     };
-    let mut save_failed = appearance::save_failed_alert(s, p);
+    if let Some(token) = ui.selected_token {
+        let row = row_key(token);
+        let picker = picker_panel(s, k, p, dark, token, system_dark).on_escape({
+            let row = row.clone();
+            move |s: &mut State, tx: &mut rune::Tx| {
+                close_picker(s);
+                tx.focus(&row, true);
+            }
+        });
+        if width >= TWO_COL_AT {
+            layer.push(picker.anchored_fit(row, Side::Right, Align::Start, Space::X10));
+        } else {
+            let edge = Some(Space::X0);
+            layer.push(
+                col()
+                    .key("colour-picker-overlay")
+                    .pin(edge, edge, edge, edge)
+                    .padding(Space::X16)
+                    .items_end()
+                    .justify_end()
+                    .child(picker.focus_return(row).modal(true, close_picker)),
+            );
+        }
+    }
     col()
         .key("sidenote-colours-tab")
         .w_full()
         .min_w(Space::X0)
         .gap(Space::X16)
         .child(header)
-        .children(save_failed.take_if(|_| ui.selected_token.is_none()))
+        .children(appearance::save_failed_alert(s, p))
         .child(grid)
-        .children(save_failed)
-        .children(
-            ui.selected_token
-                .map(|token| picker_panel(s, k, p, dark, token, system_dark)),
-        )
 }
 
 fn group_card(s: &State, p: Palette, dark: bool, group: ColourGroup) -> El {
-    let tokens = ColourToken::ALL
+    let rows = ColourToken::ALL
         .into_iter()
         .filter(|token| token.group() == group)
-        .enumerate();
-    let card = panel(p)
-        .w_full()
-        .children(tokens.map(|(idx, token)| token_row(s, p, dark, token, idx > 0)));
-    col()
-        .w_full()
-        .min_w(Space::X0)
-        .gap(Space::X6)
-        .child(
-            roles::CONTROL
-                .bold()
-                .line(group.title(), p.soft)
-                .ml(Space::X4),
-        )
-        .child(card)
+        .map(|token| token_row(s, p, dark, token));
+    card(group.title(), col().w_full().children(rows), p).mt(Space::X0)
 }
 
-fn token_row(s: &State, p: Palette, dark: bool, token: ColourToken, bordered: bool) -> El {
+fn token_row(s: &State, p: Palette, dark: bool, token: ColourToken) -> El {
     let ui = &s.hex.shell.appearance;
     let rgb = appearance::current_token_rgb(s, dark, token);
     let hex = format_hex_accent(rgb);
     let changed = appearance::token_is_changed(s, dark, token);
     let selected = ui.selected_token == Some(token);
-    let row_key = format!("colour-row-{}", token.id());
+    let row_key = row_key(token);
+    let fill = if selected {
+        p.sel
+    } else {
+        highlight(s, &row_key, p)
+    };
     let a11y_label = if changed {
         format!("{} {}, changed", token.label(), hex)
     } else {
         format!("{} {}", token.label(), hex)
     };
     let swatch = el()
-        .w(Space::X20)
-        .h(Space::X20)
+        .w(Space::X18)
+        .h(Space::X18)
         .radius(Space::X6)
         .fill(accent_color(rgb))
         .border(Space::X1, p.line)
@@ -248,7 +268,7 @@ fn token_row(s: &State, p: Palette, dark: bool, token: ColourToken, bordered: bo
             .fill(p.button_fill)
             .a11y_hidden()
     });
-    let mut item = row()
+    row()
         .key(row_key)
         .role("button")
         .label(a11y_label)
@@ -260,9 +280,10 @@ fn token_row(s: &State, p: Palette, dark: bool, token: ColourToken, bordered: bo
         .items_center()
         .justify_between()
         .gap(Space::X8)
-        .px(Space::X12)
-        .py(Space::X8)
-        .fill(if selected { p.sel } else { p.card })
+        .px(Space::X10)
+        .h(Size::TO_CLOSE_ROW)
+        .radius(corner(Radius::ROW))
+        .fill(fill)
         .on_press(move |s: &mut State| toggle_token(s, dark, token))
         .on_key(move |s, event, tx| {
             if event.key != Key::Enter || event.mods != Mods::default() {
@@ -299,11 +320,7 @@ fn token_row(s: &State, p: Palette, dark: bool, token: ColourToken, bordered: bo
                         appearance::reset_token_colour(s, dark, token);
                     })
                 })),
-        );
-    if bordered {
-        item = item.border_sides([1.0, 0.0, 0.0, 0.0], p.line);
-    }
-    item
+        )
 }
 
 /// Draws the samples in `shown`, the colours being edited, under a heading in the page's own `p`.
@@ -314,7 +331,7 @@ fn preview_card(p: Palette, shown: Palette) -> El {
             .cursor(rune::Cursor::Default)
             .a11y_hidden()
     };
-    let card = panel(shown)
+    let card = cards::panel(shown)
         .key("colours-preview")
         .w_full()
         .px(Space::X10)
@@ -341,7 +358,11 @@ fn preview_card(p: Palette, shown: Palette) -> El {
                     ButtonRole::Secondary,
                     shown,
                 )))
-                .child(sample(switch(true, shown).key("colours-preview-switch")))
+                .child(sample(
+                    Switch::new(true)
+                        .build(&crate::ui::theme::kit(&shown))
+                        .key("colours-preview-switch"),
+                ))
                 .child(sample(
                     row()
                         .key("colours-preview-tag")
@@ -412,43 +433,41 @@ fn picker_panel(
         .on_submit(move |s: &mut State, _| apply_token_input(s, system_dark))
         .build(&row_field_kit(k, p))
         .key("colour-picker-input")
-        .w(HEX_INPUT_W);
-    panel(p)
+        .grow(1.0)
+        .min_w(Space::X0);
+    col()
         .key("colour-picker")
-        .w_full()
-        .min_w(Space::X0)
-        .px(Space::X14)
-        .py(Space::X12)
+        .role("group")
+        .label(format!("{} colour", token.label()))
+        .w(PICKER_W)
+        .shrink()
+        .min_h(Space::X0)
+        .radius(corner(Radius::NOTICE))
+        .fill(p.raised)
+        .shadow(Elevation::FLOAT_Y, Elevation::FLOAT_BLUR, p.shadow)
+        .box_shadow(Elevation::ring(p.line))
         .child(
             col()
+                .key("colour-picker-scroll")
                 .w_full()
-                .min_w(Space::X0)
-                .gap(Space::X10)
-                .child(colour_picker::sv_square(hsv, p, dark, token))
-                .child(colour_picker::hue_bar(hsv, p, dark, token))
+                .shrink()
+                .min_h(Space::X0)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
                 .child(
-                    row()
+                    col()
                         .w_full()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap(Space::X12)
+                        .min_w(Space::X0)
+                        .padding(Space::X12)
+                        .gap(Space::X10)
+                        .child(colour_picker::sv_square(hsv, p, dark, token))
+                        .child(colour_picker::hue_bar(hsv, p, dark, token))
                         .child(
                             row()
+                                .w_full()
                                 .items_center()
-                                .gap(Space::X8)
-                                .child(swatch)
-                                .child(roles::CONTROL.bold().line(token.label(), p.ink))
-                                .child(
-                                    roles::SMALL
-                                        .line(token.picker_name(), p.soft)
-                                        .key("colour-picker-name"),
-                                ),
-                        )
-                        .child(
-                            row()
-                                .items_center()
-                                .gap(Space::X8)
+                                .gap(Space::X6)
                                 .child(input)
                                 .child(
                                     button(
@@ -462,30 +481,28 @@ fn picker_panel(
                                             apply_token_input(s, system_dark);
                                         },
                                     ),
-                                )
-                                .children(changed.then(|| {
-                                    button(
-                                        format!("Back to {base_hex}"),
-                                        "colour-picker-reset",
-                                        ButtonRole::Ghost,
-                                        p,
-                                    )
-                                    .on_press(
-                                        move |s: &mut State| {
-                                            appearance::reset_token_colour(s, dark, token);
-                                        },
-                                    )
-                                })),
-                        ),
-                )
-                .children(ui.token_error.then(|| {
-                    roles::SMALL
-                        .wrap("Use six hex digits, like #5B7F3A.", p.warn)
-                        .key("colour-picker-error")
-                        .role("alert")
-                }))
-                .children(low_contrast.then(|| {
-                    row()
+                                ),
+                        )
+                        .child(
+                            row()
+                                .w_full()
+                                .items_center()
+                                .gap(Space::X8)
+                                .child(swatch)
+                                .child(
+                                    roles::SMALL
+                                        .wrap(token.picker_name(), p.soft)
+                                        .key("colour-picker-name"),
+                                ),
+                        )
+                        .children(ui.token_error.then(|| {
+                            roles::SMALL
+                                .wrap("Use six hex digits, like #5B7F3A.", p.warn)
+                                .key("colour-picker-error")
+                                .role("alert")
+                        }))
+                        .children(low_contrast.then(|| {
+                            row()
                         .w_full()
                         .flex_wrap()
                         .items_center()
@@ -532,13 +549,26 @@ fn picker_panel(
                                     ),
                                 )
                         }))
-                }))
-                .children((!low_contrast).then_some(ratio).flatten().map(|r| {
-                    roles::SMALL
-                        .wrap(format!("Easy to read, {r:.1} to 1."), p.soft)
-                        .key("colour-picker-contrast-ok")
-                        .role("status")
-                })),
+                        }))
+                        .children((!low_contrast).then_some(ratio).flatten().map(|r| {
+                            roles::SMALL
+                                .wrap(format!("Easy to read, {r:.1} to 1."), p.soft)
+                                .key("colour-picker-contrast-ok")
+                                .role("status")
+                        }))
+                        .children(changed.then(|| {
+                            button(
+                                format!("Back to {base_hex}"),
+                                "colour-picker-reset",
+                                ButtonRole::Ghost,
+                                p,
+                            )
+                            .self_start()
+                            .on_press(move |s: &mut State| {
+                                appearance::reset_token_colour(s, dark, token);
+                            })
+                        })),
+                ),
         )
 }
 
@@ -549,6 +579,12 @@ mod tests {
     use crate::ui::theme::{palette_for, sidebar_palette_for};
     use rune::KeyEvent;
     use sidenote::core::{DarkTheme, LightTheme, ThemeMode, UiPrefs};
+
+    fn with_layer(s: &State, k: &Kit, p: Palette, system_dark: bool) -> El {
+        let mut layer = Vec::new();
+        let page = tab(s, k, p, system_dark, &mut layer);
+        col().w_full().h_full().child(page).children(layer)
+    }
 
     fn test_state() -> (tempfile::TempDir, State) {
         let dir = tempfile::tempdir().unwrap();
@@ -878,7 +914,7 @@ mod tests {
         fn light_app_view(s: &State, _: &mut Cx<State>) -> El {
             let p = page_palette(s, false);
             let k = crate::ui::theme::kit(&p);
-            tab(s, &k, p, false)
+            with_layer(s, &k, p, false)
         }
 
         let (_dir, s) = test_state();
@@ -919,13 +955,13 @@ mod tests {
         fn light_tab_view(s: &State, _: &mut Cx<State>) -> El {
             let p = palette_for(false, LightTheme::Olive, DarkTheme::OliveCharcoal);
             let k = crate::ui::theme::kit(&p);
-            tab(s, &k, p, false)
+            with_layer(s, &k, p, false)
         }
 
         fn dark_tab_view(s: &State, _: &mut Cx<State>) -> El {
             let p = palette_for(true, LightTheme::Olive, DarkTheme::OliveCharcoal);
             let k = crate::ui::theme::kit(&p);
-            tab(s, &k, p, true)
+            with_layer(s, &k, p, true)
         }
 
         for width in [390.0, 1280.0] {
