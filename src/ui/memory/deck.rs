@@ -581,7 +581,12 @@ fn card(s: &State, pp: &PendingProposal, next: &str, p: Palette) -> El {
                 .map(|error| roles::SMALL.wrap(error, p.warn).role("alert")),
         )
         .child(hairline(p));
-    let actions = row().w_full().flex_wrap().gap(Space::X8).items_center();
+    let actions = row()
+        .key(format!("memory-deck-actions-{}", pr.id))
+        .w_full()
+        .flex_wrap()
+        .gap(Space::X8)
+        .items_center();
     let mut actions = actions;
     for (name, action) in ACTIONS {
         let visible = match (review, name) {
@@ -636,15 +641,32 @@ fn act(s: &mut State, pp: &PendingProposal, next: &str, action: &str, tx: &mut T
     if s.block_comment_change(None) {
         return;
     }
+    let Some(current) = s
+        .memory
+        .proposals
+        .iter()
+        .find(|item| item.proposal.id == *id)
+        .cloned()
+    else {
+        if action == "s" {
+            s.memory.cancel_comment();
+            s.close_record();
+            s.memory.cursor = Some(next.to_owned());
+            tx.focus_when_shown("memory-deck-card", tx.focus_visible());
+            return;
+        }
+        s.memory.notice = Some("That proposal is no longer waiting for review.".into());
+        return;
+    };
     match action {
         "e" => {
             s.open_record(id);
             s.memory.comment_for = Some(id.clone());
-            s.memory.comment = TextEdit::new(pp.comment.as_deref().unwrap_or_default());
+            s.memory.comment = TextEdit::new(current.comment.as_deref().unwrap_or_default());
             tx.focus_when_shown("memory-comment-input", true);
             return;
         }
-        "a" if !unapplied_comment(pp) => s.proposal_accept(pp, AcceptChoice::Shown),
+        "a" if !unapplied_comment(&current) => s.proposal_accept(pp, AcceptChoice::Shown),
         "d" => s.proposal_reject(id),
         "s" => {}
         _ => return,
