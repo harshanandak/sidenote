@@ -55,12 +55,19 @@ fn restore_candidates(root: &Path) -> std::io::Result<(Vec<Meeting>, bool, bool)
             continue;
         }
         if !m.is_empty() {
-            candidates.push(m);
+            match m.retire_finished_recording(root, &core::meetings_dir()) {
+                Ok(true) => continue,
+                Ok(false) => candidates.push(m),
+                Err(_) => retry = true,
+            }
             continue;
         }
         if let Some(fresh) = cleanup_empty(root, &m.id, &mut cleanup_failed, &mut retry) {
             candidates.push(fresh);
         }
+    }
+    if retry {
+        candidates.clear();
     }
     Ok((candidates, cleanup_failed, retry))
 }
@@ -1726,6 +1733,44 @@ mod left_out_tests {
         std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
         let row = r#"{"start_ms":0,"end_ms":1000,"text":"Synthetic words","source":"microphone"}"#;
         std::fs::write(folder.join("transcript.ndjson"), format!("{row}\n")).unwrap();
+    }
+
+    #[test]
+    fn startup_waits_for_recorder_then_retires_interrupted_meeting() {
+        let _scope = crate::test_paths::scoped();
+        let root = core::state_dir();
+        let mut state = State::new();
+        let mut meeting = Meeting::begin(&root, FIRST, 1_765_262_401_000).unwrap();
+        meeting.pause(&root).unwrap();
+        meeting.resume(&root, SECOND, 1_765_608_002_000).unwrap();
+        write_part(FIRST, "interrupted", None);
+        write_part(SECOND, "interrupted", None);
+        let notes = meeting_parts::inputs(&root)
+            .join(&meeting.id)
+            .join("notes.md");
+        std::fs::create_dir_all(notes.parent().unwrap()).unwrap();
+        std::fs::write(&notes, "Synthetic notes").unwrap();
+        let held =
+            std::fs::File::create(core::meetings_dir().join(SECOND).join("active.lock")).unwrap();
+        held.lock().unwrap();
+        state.hex.parts_restore_checked = false;
+        state.parts_sync();
+        assert!(state.live.is_none());
+        assert!(!state.hex.parts_restore_checked);
+        assert_eq!(
+            meeting_parts::read(&root, &meeting.id)
+                .unwrap()
+                .unwrap()
+                .phase,
+            SavedPhase::Recording
+        );
+        drop(held);
+        state.parts_sync();
+        assert!(state.live.is_none());
+        let saved = meeting_parts::read(&root, &meeting.id).unwrap().unwrap();
+        assert_eq!(saved.phase, SavedPhase::Ended);
+        assert_eq!(saved.parts.len(), 2);
+        assert_eq!(std::fs::read_to_string(notes).unwrap(), "Synthetic notes");
     }
 
     fn state_with_paused_meeting() -> (State, Meeting) {

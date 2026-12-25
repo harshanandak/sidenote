@@ -1301,6 +1301,52 @@ impl Meeting {
         })
     }
 
+    pub fn retire_finished_recording(&self, root: &Path, hex: &Path) -> io::Result<bool> {
+        let Some(last) = self.parts.last() else {
+            return Ok(false);
+        };
+        if self.pending_start_ms.is_some() {
+            return Ok(false);
+        }
+        let folder = hex.join(&last.id);
+        let lock = folder.join("active.lock");
+        let active = match file_reads::checked_metadata(&lock) {
+            Ok(_) => {
+                let file = std::fs::File::options().read(true).write(true).open(lock)?;
+                file.try_lock().map_err(io::Error::from)?;
+                Some(file)
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        let Ok(manifest) = super::speakers::manifest(&folder) else {
+            return Ok(false);
+        };
+        match manifest["status"].as_str() {
+            Some("interrupted" | "failed") => {}
+            Some("complete") if active.is_some() => {}
+            Some("starting" | "recording" | "transcribing") if active.is_some() => {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            _ => return Ok(false),
+        }
+        let _claims = self.claim(root)?;
+        let record = path(root, &self.id)?;
+        let _lock = super::meeting_delete::MeetingClaim::lock(&record.with_extension("lock"))?;
+        let mut saved = read_locked(&record, &self.id)?.ok_or(io::ErrorKind::NotFound)?;
+        if saved.pending_start_ms.is_some()
+            || saved.parts != self.parts
+            || saved.phase != self.phase
+        {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        saved.refresh(hex)?;
+        saved.phase = Phase::Ended;
+        store_io::write(&record, &saved)?;
+        saved.write_view_claimed(root)?;
+        Ok(true)
+    }
+
     pub fn restore_view(mut self, root: &Path, hex: &Path) -> io::Result<Self> {
         let _claim = self.claim(root)?;
         let record = path(root, &self.id)?;

@@ -248,8 +248,7 @@ fn face(s: &State, in_front: bool) -> Option<Face> {
 
 /// The meeting SideNote records or holds paused now.
 fn running(s: &State) -> Option<Face> {
-    let live = s.live.as_ref()?;
-    let view = meeting_state::derive(s, live.session.as_ref().map(|m| m.id.as_str()));
+    let view = super::live_clock(s)?;
     let shown = match view.state {
         MeetingState::Recording => s.native_backend_owns(),
         MeetingState::Paused => true,

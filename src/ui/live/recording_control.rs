@@ -184,6 +184,35 @@ fn shown_meeting_id(s: &State) -> Option<String> {
     })
 }
 
+fn live_clock(s: &State) -> Option<meeting_state::MeetingView> {
+    let live = s.live.as_ref()?;
+    let view = meeting_state::derive(s, live.session.as_ref().map(|m| m.id.as_str()));
+    match view.state {
+        meeting_state::MeetingState::Recording => Some(view),
+        meeting_state::MeetingState::Paused
+            if live.stopped.is_some() || s.native_paused() || live.scene =>
+        {
+            Some(view)
+        }
+        _ => None,
+    }
+}
+
+fn clock_views(
+    s: &State,
+) -> (
+    meeting_state::MeetingView,
+    Option<meeting_state::MeetingView>,
+) {
+    if let Some(view) = live_clock(s)
+        && view.state == meeting_state::MeetingState::Paused
+        && meeting_state::elsewhere(s, view.id.as_deref()).is_none()
+    {
+        return (view, None);
+    }
+    meeting_views(s)
+}
+
 fn meeting_views(
     s: &State,
 ) -> (
@@ -590,7 +619,7 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
         icons,
         widgets::{ButtonRole, icon_button},
     };
-    let (shown, elsewhere) = meeting_views(s);
+    let (shown, elsewhere) = clock_views(s);
     let controls = meeting_state::controls(&shown, elsewhere.as_ref());
     let foreign_stop = foreign_stop_shown(s, &shown);
     let icons_only = matches!(
@@ -932,7 +961,7 @@ pub(in crate::ui) fn status(s: &State, p: Palette) -> Option<El> {
 /// The live page's one status line: the most recent activity, with the recorded
 /// time after it when known, in a slot that is one line high in every phase.
 pub(in crate::ui) fn live_status_line(s: &State, p: Palette) -> El {
-    let (shown, elsewhere) = meeting_views(s);
+    let (shown, elsewhere) = clock_views(s);
     let controls = meeting_state::controls(&shown, elsewhere.as_ref());
     let live_session = session(s);
     let elapsed = shown
@@ -1051,6 +1080,24 @@ mod tests {
     use super::*;
     use crate::ui::{Event::Hex, isolated_process, nav, theme, view};
     use rune::{Env, Runtime, text::TextSystem};
+
+    #[test]
+    fn live_clock_ignores_a_previous_selection() {
+        let _scope = crate::test_paths::scoped();
+        let mut s = State::new();
+        let root = core::state_dir();
+        let mut m = meeting_parts::Meeting::begin(&root, "100-1", 100).unwrap();
+        m.pause(&root).unwrap();
+        m.parts[0].duration_ms = 1251244;
+        let mut live = super::super::Live::scene(Phase::Paused, None);
+        live.session = Some(m.clone());
+        s.live = Some(live);
+        s.live_open = true;
+        s.selected = Some("200-2".into());
+        let (view, _) = clock_views(&s);
+        assert_eq!(view.id, Some(m.id));
+        assert_eq!(view.elapsed.unwrap().as_secs(), 1251);
+    }
 
     #[test]
     fn live_scene_recording_pill_uses_the_scene_clock() {
