@@ -1835,7 +1835,7 @@ mod tests {
     }
 
     #[test]
-    fn only_running_rows_read_writing_the_summary_now() {
+    fn writing_the_summary_now_shows_only_on_running_rows() {
         for (raw, expected) in [
             (r#"{"state":"running"}"#, "Writing the summary now."),
             (r#"{"state":"queued"}"#, "Summary queued"),
