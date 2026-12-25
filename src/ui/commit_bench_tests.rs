@@ -315,7 +315,7 @@ fn tenwh_probe_c9() {
         let m = s.current().unwrap();
         let path = m.folder.join("english-transcript.md");
         let original = fs::read_to_string(&path).unwrap();
-        for hits in [1, 5, 10] {
+        for hits in [1, 5, 10, 20] {
             let mut raw = original.clone();
             for i in 1..hits {
                 raw = raw.replacen("[00:00:01] Narrator", &format!("[00:00:{i:02}] Speaker"), 1);
@@ -347,7 +347,7 @@ fn tenwh_probe_c10() {
             let mut s = meetings_state(n);
             times.time(|| s.open_hex());
         }
-        times.report("C10", &format!("open-settings-path30-linux-{n}"));
+        times.report("C10", &format!("open-settings-path{}-windows-{n}",std::env::split_paths(&std::env::var_os("PATH").unwrap()).count()));
     }
 }
 

@@ -10,62 +10,79 @@ concurrency:
   cancel-in-progress: true
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    runs-on: windows-latest
     timeout-minutes: 90
+    env:
+      RUSTUP_TOOLCHAIN: 1.101.0-x86_64-pc-windows-gnu
+      CARGO_BUILD_TARGET: x86_64-pc-windows-gnu
+      SIDENOTE_TEST_FIXTURES_OFFLINE: '1'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        id: rust
         with:
-          toolchain: 1.101.0
-      - name: Compile both test targets once
+          toolchain: 1.101.0-x86_64-pc-windows-gnu
+          targets: x86_64-pc-windows-gnu
+          components: clippy
+      - uses: msys2/setup-msys2@40677d36a502eb2cf0fb808cc9dec31bf6152638 # v2.28.0
+        id: msys2
+        with:
+          msystem: MINGW64
+          install: mingw-w64-x86_64-toolchain
+          path-type: inherit
+          cache: false
+      - name: Add GNU tools to PATH
+        shell: pwsh
+        run: '"${{ steps.msys2.outputs.msys2-location }}/mingw64/bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append'
+      - name: Compare pinned fixes on this runner
+        shell: python
         run: |
-          cargo +1.101.0 test --release --no-run --config profile.release.package.sidenote.debug-assertions=true --locked --lib --bin sidenote --features dev --target x86_64-unknown-linux-gnu --message-format=json-render-diagnostics > artifacts.jsonl
-          for kind in lib bin; do
-            jq -r --arg kind "$kind" 'select(.reason=="compiler-artifact" and .profile.test and .target.name=="sidenote" and .target.kind[0]==$kind) | .executable' artifacts.jsonl > "$kind.path"
-            test "$(wc -l < "$kind.path")" -eq 1
-            test -x "$(cat "$kind.path")"
-          done
-      - name: Repeat isolated probes serially
-        env:
-          SIDENOTE_TEST_FIXTURES_OFFLINE: '1'
-        shell: bash
-        run: |
-          umask 077
-          failed=0
-          for repeat in 1 2 3; do
-            for id in C2 C3 C4 C5 C7 C9 C10 C11 FREEZE; do
-              kind=bin
-              case "$id" in C4|C5|C7) kind=lib ;; esac
-              root=$(mktemp -d)
-              mkdir -p "$root"/{state,meetings,peers,cache,data,xdg-state,public-test-key,home}
-              export TMPDIR="$root" SIDENOTE_DATA_DIR="$root/state" SIDENOTE_HEX_DIR="$root/meetings"
-              export SIDENOTE_PEERS_DIR="$root/peers" XDG_DATA_HOME="$root/data" XDG_CACHE_HOME="$root/cache"
-              export XDG_STATE_HOME="$root/xdg-state" CREDENTIALS_DIRECTORY="$root/public-test-key"
-              unset DISPLAY WAYLAND_DISPLAY XDG_CONFIG_HOME
-              python3 -I -c 'import os; from pathlib import Path; (Path(os.environ["CREDENTIALS_DIRECTORY"]) / "sidenote-key").write_bytes(bytes(range(32)))'
-              probe_path="$PATH"
-              if [[ "$id" == C10 ]]; then
-                mkdir "$root"/path{1..30}
-                probe_path=$(printf '%s:' "$root"/path{1..30})
-                probe_path=${probe_path%:}
-              fi
-              echo "Repeat $repeat $id"
-              if ! timeout 100s env HOME="$root/home" PATH="$probe_path" "$(cat "$kind.path")" "tenwh_probe_${id,,}" --ignored --nocapture --test-threads=1 > "$root/log" 2>&1; then
-                failed=1
-                tail -40 "$root/log"
-              fi
-              if ! grep -q 'test result: ok. 1 passed' "$root/log" || ! grep -q "TENWH $id " "$root/log"; then
-                failed=1
-                echo "::error::Missing or failed probe $id repeat $repeat"
-              fi
-              sed -n 's/^.*TENWH /TENWH /p' "$root/log" | tee "$root/lines"
-              sed "s/^/repeat=$repeat /;s/$/  /" "$root/lines" >> "$GITHUB_STEP_SUMMARY"
-              unset TMPDIR
-            done
-          done
-          exit "$failed"
+          import json, os, subprocess as sp, tempfile, shutil
+          from pathlib import Path
+          fixes = ["ef769ab2365ff06c33539f8dc0e35190a65d8137", "b28b607d4519ab8c77b556e287e163297f500b4a", "5366e563584a3e84343501ffad41937201dc70b1"]
+          def run(exe, test, phase, repeat, paths=0):
+              with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
+                  root = Path(temp)
+                  env = dict(os.environ, TENWH_PHASE=phase)
+                  for key, folder in [("SIDENOTE_DATA_DIR","state"),("SIDENOTE_HEX_DIR","meetings"),("SIDENOTE_PEERS_DIR","peers"),("HOME","home"),("USERPROFILE","home"),("LOCALAPPDATA","local"),("APPDATA","roaming")]:
+                      (root/folder).mkdir(exist_ok=True)
+                      env[key] = str(root/folder)
+                  if paths:
+                      dirs = [root/f"p{i}" for i in range(paths)]
+                      for d in dirs:
+                          d.mkdir()
+                          for name in ("codex","opencode","claude","gemini","opencode2"):
+                              (d/(name+".exe")).write_bytes(b"synthetic")
+                      env["PATH"] = os.pathsep.join(map(str,dirs))
+                  probe = test.startswith("C")
+                  args = ["tenwh_probe_"+test.lower(),"--ignored"] if probe else [test]
+                  result = sp.run([exe,*args,"--nocapture","--test-threads=1"],env=env,stdout=sp.PIPE,stderr=sp.STDOUT,encoding="utf8",errors="replace",timeout=100)
+                  lines = [line.split("TENWH ",1)[1] for line in result.stdout.splitlines() if "TENWH "+test+" " in line]
+                  if result.returncode or "test result: ok. 1 passed" not in result.stdout or (probe and not lines):
+                      print(result.stdout[-4000:])
+                      raise RuntimeError((phase, test, result.returncode))
+                  print(phase, repeat, test, "passed", flush=True)
+                  for line in lines:
+                      print(f"TENWH {phase} repeat={repeat} {line}",flush=True)
+          for phase in ("before","after"):
+              if phase=="after":
+                  for sha in fixes:
+                      sp.run(["git","-c","user.name=Perf hunt","-c","user.email=perf@users.noreply.github.com","merge","--no-edit","--no-ff",sha],check=True)
+              out=sp.check_output("cargo test --release --no-run --config profile.release.package.sidenote.debug-assertions=true --locked --lib --bin sidenote --features dev --message-format=json-render-diagnostics".split())
+              artifacts=[json.loads(line) for line in out.splitlines() if line.startswith(b"{")]
+              binaries={a["target"]["kind"][0]:Path(a["executable"]) for a in artifacts if a["reason"]=="compiler-artifact" and a["profile"]["test"] and a["target"]["name"]=="sidenote" and a["executable"]}
+              for dll in ("libgcc_s_seh-1.dll","libwinpthread-1.dll","libstdc++-6.dll"):
+                  src=shutil.which(dll)
+                  if src:
+                      shutil.copy2(src,binaries["bin"].parent/dll)
+              if phase=="after":
+                  for test in ("refresh_tracks_disk_changes","turns_reuse_parsed_rows","only_the_state_root_log_is_ignored","streaming_ranges_and_snippets_match_byte_map"):
+                      run(binaries["lib"],test,phase,0)
+              for repeat in range(1,4):
+                  for test in ("C2","C4","C9"):
+                      run(binaries["lib" if test=="C4" else "bin"],test,phase,repeat)
+                  for paths in (30,60):
+                      run(binaries["bin"],"C10",phase,repeat,paths)

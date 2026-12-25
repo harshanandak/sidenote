@@ -159,7 +159,7 @@ impl Catalog {
 
 /// Serves a read from the knowledge index, rebuilding it from a full catalog load only when the
 /// canonical folders changed since the last sync.
-fn indexed<T>(read: impl FnMut(View<'_>) -> Result<T, String>) -> Result<T, String> {
+pub(crate) fn indexed<T>(read: impl FnMut(View<'_>) -> Result<T, String>) -> Result<T, String> {
     with_fresh(&Roots::current(), || Catalog::load()?.sources(), read)
 }
 

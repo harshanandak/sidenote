@@ -135,39 +135,26 @@ fn synthetic_scale_1000_meetings() {
 #[ignore]
 fn tenwh_probe_c4() {
     for n in [100, 2000] {
-        let dir = tempfile::tempdir().unwrap();
-        let roots = catalog::Roots {
-            state: dir.path().join("state"),
-            meetings: dir.path().join("meetings"),
-            peers: dir.path().join("peers"),
-            generation: None,
-        };
-        for p in [&roots.state, &roots.meetings, &roots.peers] {
-            std::fs::create_dir_all(p).unwrap();
+        let roots=catalog::Roots::current();
+        for p in [&roots.state,&roots.meetings,&roots.peers]{std::fs::create_dir_all(p).unwrap();}
+        for i in 0..n{
+            let dir=roots.meetings.join(format!("{}-1",1700000000000u64+i as u64));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("manifest.json"),r#"{"status":"complete","created_at_ms":1700000000000,"title":"Synthetic"}"#).unwrap();
+            std::fs::write(dir.join("english-transcript.md"),LINES.join("\n")).unwrap();
+            std::fs::write(dir.join("english-summary.json"),"{}").unwrap();
         }
-        for i in 0..n {
-            std::fs::create_dir(roots.meetings.join(i.to_string())).unwrap();
-        }
-        let read = || {
-            catalog::with_fresh(
-                &roots,
-                || {
-                    Ok(catalog::Built {
-                        sources: corpus(n),
-                        warnings: vec![],
-                        meta: vec![],
-                    })
-                },
-                |v| Ok(v.refreshed),
-            )
-            .unwrap()
-        };
+        assert_eq!(crate::core::scan().0.len(),n);
+        let read=||crate::core::agent_tools::indexed(|v|Ok(v.refreshed)).unwrap();
         assert!(read());
         crate::bench_alloc::measure("C4", &format!("unchanged-{n}"), || assert!(!read()));
         let mut samples = crate::bench_alloc::Samples::default();
         for i in 1..=5 {
-            std::fs::write(roots.state.join("sidenote.log"), "entry\n".repeat(i)).unwrap();
-            assert!(samples.time(read));
+            use std::io::Write;
+            let mut log=std::fs::OpenOptions::new().create(true).append(true).open(roots.state.join("sidenote.log")).unwrap();
+            writeln!(log,"entry {i}").unwrap();
+            drop(log);
+            assert_eq!(samples.time(read),std::env::var("TENWH_PHASE").unwrap()=="before");
         }
         samples.report("C4", &format!("log-rebuild-{n}"));
     }
