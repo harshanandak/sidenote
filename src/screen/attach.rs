@@ -40,6 +40,24 @@ fn destination(saved: &Path) -> io::Result<Destination> {
     Ok(note)
 }
 
+fn described(folder: &Path, id: &str) -> io::Result<(Destination, Capture)> {
+    Ok((
+        destination(folder)?,
+        bundle::read(&folder.join(BUNDLE), id)?,
+    ))
+}
+
+fn whole(id: &str, capture: &Capture) -> Clip {
+    Clip {
+        capture_id: id.to_owned(),
+        video: capture.folder.join(bundle::VIDEO),
+        duration_ms: capture.data.duration_ms,
+        pictures: vec![],
+        marks: vec![],
+        comments: vec![],
+    }
+}
+
 /// Publish the id before the note. An interrupted temporary file cannot be
 /// mistaken for a reservation, and no note can refer to an unpublished id.
 fn reservation(saved: &Path, create: bool) -> io::Result<PersonalNoteId> {
@@ -159,32 +177,33 @@ impl Store {
     /// Read the durable choice and finished video after a restart, even if
     /// the app stopped before the attachment marker was flushed.
     pub fn published(&self, id: &str) -> io::Result<(Destination, Clip)> {
-        let saved = self.slot(id)?.join("saved");
-        let note = destination(&saved)?;
-        let capture = bundle::read(&saved.join(BUNDLE), id)?;
-        Ok((
-            note,
-            Clip {
-                capture_id: id.to_owned(),
-                video: capture.folder.join(bundle::VIDEO),
-                duration_ms: capture.data.duration_ms,
-                pictures: vec![],
-                marks: vec![],
-                comments: vec![],
-            },
-        ))
+        let (note, capture) = described(&self.slot(id)?.join("saved"), id)?;
+        Ok((note, whole(id, &capture)))
     }
 
-    /// Resume a published attachment using its stored timestamp and destination.
+    /// Resume an attachment using its stored timestamp and destination. A recording that was
+    /// fully described but not yet moved into place is moved now.
     pub fn resume(&self, id: &str, exists: impl Fn(&Destination) -> bool) -> io::Result<Event> {
-        let (note, clip) = self.published(id)?;
-        let capture = bundle::read(&self.slot(id)?.join("saved").join(BUNDLE), id)?;
+        let slot = self.slot(id)?;
+        let saved = slot.join("saved");
+        let folder = if saved.try_exists()? {
+            saved
+        } else {
+            slot.join("pending")
+        };
+        let (note, capture) = described(&folder, id)?;
         let kind = match capture.data.target.mode.as_deref() {
             Some("window") => Kind::Window,
             Some("display") => Kind::Display,
             _ => return Err(io::ErrorKind::Unsupported.into()),
         };
-        Ok(self.attach(note, clip, capture.data.created_at_ms, kind, exists))
+        Ok(self.attach(
+            note,
+            whole(id, &capture),
+            capture.data.created_at_ms,
+            kind,
+            exists,
+        ))
     }
 
     /// Visit only attached captures. Keep this projection in the note view,
@@ -309,6 +328,38 @@ mod tests {
         ));
         assert!(notes.list().unwrap().notes.is_empty());
         store.visit_attached(|_, _| panic!("deleted")).unwrap();
+    }
+
+    #[test]
+    fn restart_finishes_a_described_recording_that_was_not_moved_yet() {
+        for boundary in [3, 4] {
+            let (tmp, store, clip) = setup();
+            let choice = intent(&Destination::NewNote).unwrap();
+            assert!(
+                store
+                    .seal(&clip, 1, Kind::Window, &choice, |i| if i == boundary {
+                        Err(io::Error::other("stopped"))
+                    } else {
+                        Ok(())
+                    })
+                    .is_err()
+            );
+            drop(store);
+            let store = Store::under(tmp.path(), &tmp.path().join("state"), &[]).unwrap();
+            assert_eq!(store.recovery().unwrap(), ["sn-example"]);
+            assert!(store.published("sn-example").is_err());
+            let Event::Committed { note, clip, .. } =
+                store.resume("sn-example", |_| false).unwrap()
+            else {
+                panic!("not committed")
+            };
+            assert!(matches!(note, Destination::Note(_)));
+            assert_eq!(fs::read(clip.video).unwrap(), b"synthetic mp4");
+            assert!(store.recovery().unwrap().is_empty());
+            let mut seen = 0;
+            store.visit_attached(|_, _| seen += 1).unwrap();
+            assert_eq!(seen, 1);
+        }
     }
 
     #[test]

@@ -199,6 +199,14 @@ impl Store {
     }
 
     pub(super) fn under(base: &Path, state: &Path, excluded: &[PathBuf]) -> io::Result<Self> {
+        #[cfg(unix)]
+        if base.is_absolute() && !base.try_exists()? {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(base)?;
+        }
         local(base)?;
         directory(base)?;
         let root = base.join("sidenote-screen");
@@ -395,6 +403,16 @@ mod tests {
             assert_eq!(fs::read(result.video).unwrap(), b"synthetic mp4");
             assert!(store.discard("sn-example").is_err());
         }
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_base_folder_is_created_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("home/state");
+        let store = Store::under(&base, &tmp.path().join("app"), &[]).unwrap();
+        store.stage("sn-example").unwrap();
+        assert_eq!(base.metadata().unwrap().permissions().mode() & 0o077, 0);
     }
     #[test]
     fn refuses_overlap_escape_and_replacement() {
