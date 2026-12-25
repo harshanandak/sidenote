@@ -680,6 +680,41 @@ mod tests {
     }
 
     #[test]
+    fn unsorted_is_refused_and_keeps_the_directory_form_open() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let mut state = project::tests::state_with_store(root.path());
+        let expected = "Unsorted is used for work without a project. Choose another name.";
+        state.hex_open = false;
+        state.open_projects();
+        state.start_new_project_in_directory();
+        state.projects_page.new_name.text = "Unsorted".into();
+
+        state.submit_new_project_in_directory();
+
+        assert_eq!(state.notice.as_deref(), Some(expected));
+        assert!(state.projects_page.creating);
+        assert_eq!(state.projects_page.new_name.text, "Unsorted");
+        assert!(state.page() == Page::Projects);
+        let saved = state.tasks.store.load_projects().unwrap();
+        assert!(saved.projects.is_empty());
+
+        let mut rt = rune::Runtime::new(
+            state,
+            crate::ui::view,
+            (1320.0, 900.0),
+            rune::Env::default(),
+        );
+        rt.frame(0.0);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some(expected))
+        );
+        assert!(rt.find("projects-create-input").is_some());
+    }
+
+    #[test]
     fn an_empty_filter_offers_a_new_project_not_the_first_one() {
         let _scoped = crate::test_paths::scoped();
         let dir = tempfile::tempdir().unwrap();
@@ -712,5 +747,30 @@ mod tests {
         rt.frame(0.0);
         assert!(project_entries(&rt.state).iter().all(|e| !e.active));
         assert_eq!(label(&rt).as_deref(), Some("New project"));
+    }
+
+    #[test]
+    fn pasted_lines_keep_their_words_apart_in_a_new_project() {
+        let _scoped = crate::test_paths::scoped();
+        for newline in ["\n", "\r\n"] {
+            let root = tempfile::tempdir().unwrap();
+            let mut state = project::tests::state_with_store(root.path());
+            state.hex_open = false;
+            state.open_projects();
+            state.start_new_project_in_directory();
+            let mut rt = rune::Runtime::new(
+                state,
+                crate::ui::view,
+                (1320.0, 900.0),
+                rune::Env::default(),
+            );
+            rt.frame(0.0);
+            rt.paste(["Call", "the", "supplier"].join(newline));
+            rt.frame(0.0);
+            rt.update(|s, _| s.submit_new_project_in_directory());
+
+            let saved = rt.state.tasks.store.load_projects().unwrap();
+            assert_eq!(saved.matches("Call the supplier"), ["Call the supplier"]);
+        }
     }
 }

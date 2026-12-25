@@ -1008,14 +1008,16 @@ fn timeout_and_missing_helper_do_not_retry_automatically() {
 }
 #[test]
 fn empty_transcript_is_terminal() {
-    let root = Temp::new();
-    meeting(&root.0, "");
-    let s = settings_fixture();
-    enqueue(&root.0, &s, None);
-    let mut fake = Fake::new(vec![]);
-    drain(&root.0, &s, &mut fake);
-    assert_eq!(state(&root.0), JobState::Empty);
-    assert!(fake.calls.is_empty());
+    for request in [None, Some(Request::MakeNotes), Some(Request::TryAgain)] {
+        let root = Temp::new();
+        meeting(&root.0, "");
+        let s = settings_fixture();
+        enqueue(&root.0, &s, request);
+        let mut fake = Fake::new(vec![]);
+        drain(&root.0, &s, &mut fake);
+        assert_eq!(state(&root.0), JobState::Empty, "{request:?}");
+        assert!(fake.calls.is_empty());
+    }
 }
 #[test]
 fn privacy_failure_logs_never_include_meeting_or_helper_output() {

@@ -1,6 +1,9 @@
 //! The locked Ask pill shell and its plain text field. The picker and send wiring stay with
 //! the bar that uses it; this primitive owns the pill geometry and its focus ring.
-use super::tokens::{Elevation, Radius, Size, Space};
+use super::{
+    line_input::LineInput,
+    tokens::{Elevation, Radius, Size, Space},
+};
 use crate::ui::{State, roles, theme::Palette};
 use rune::{El, TextEdit, TextStyle, Tx, row};
 use rune_kit::{Kit, TextInput};
@@ -42,7 +45,7 @@ pub fn ask_pill_field(
         .label(label)
         .height(height)
         .text_style(roles::control_style(TextStyle::new(13.5, 400.0).lh(20.0)))
-        .on_edit(on_edit)
+        .on_line_edit(on_edit)
         .on_submit(submit)
         .build(k)
         .key(key)

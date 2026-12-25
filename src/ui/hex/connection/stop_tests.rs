@@ -2028,6 +2028,8 @@ fn stop_and_pause_reach_hex_while_notes_are_busy() {
             r#"{"state":"running","attempts":1,"updated_at":0,"model":"","instructions":"default","message":""}"#,
         )
         .unwrap();
+        let claim = std::fs::File::create(jobs.join("100-1.lock")).unwrap();
+        claim.lock().unwrap();
         assert_eq!(notes::status("100-1"), Some(notes::JobState::Running));
         control(pause, &mut state);
         finish_control(&mut state);

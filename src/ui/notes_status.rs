@@ -61,11 +61,12 @@ fn summary_message(job: &Job, selected: Option<Helper>) -> String {
         JobState::NoHelper => "Choose Claude Code in Settings, then press Write summary. Your transcript is saved.".into(),
         JobState::NeedsClick => "Generate notes when you are ready. Your transcript is saved.".into(),
         JobState::Queued if job.waiting_for_transcript() => "Waiting for the transcript before writing the summary.".into(),
-        JobState::Queued => "Waiting for another summary to finish.".into(),
+        JobState::Queued => "Summary queued.".into(),
         JobState::Running => running_message(job.updated_at),
         JobState::HelperUnavailableOnLinux => core::notes::LINUX_HELPER_UNAVAILABLE.into(),
         JobState::HelperMissing => format!("{name} was not found on this PC. Install {name}, then choose it in Settings. Your transcript is saved."),
         JobState::InputBlocked => "Restore the original notes receipt, prepared transcript, or recording state files and give Sidenote read access. Your saved notes are kept.".into(),
+        JobState::BackendError { .. } if job.transcript_unavailable() => job.recording_reason().unwrap_or_default().into(),
         JobState::BackendError { next_try_ms, .. } => {
             let command = match helper { Some(Helper::Claude) => "claude", Some(Helper::Codex) => "codex", Some(Helper::OpenCode) => "opencode", None => "your agent" };
             let retry = next_try_ms.and_then(chrono::DateTime::from_timestamp_millis).map(|t| format!(" Sidenote tries again at {}.", t.with_timezone(&chrono::Local).format("%H:%M"))).unwrap_or_else(|| " Press Try again when you are ready.".into());
@@ -608,6 +609,7 @@ fn banner_with(s: &State, id: &str, job: &Job, p: Palette, show_engine: bool) ->
                 p,
             ))
         }
+        JobState::BackendError { .. } if job.transcript_unavailable() => {}
         JobState::HelperMissing
         | JobState::BackendError { .. }
         | JobState::HelperAuth { .. }
@@ -1150,6 +1152,52 @@ mod tests {
         job.state = JobState::HelperAuth { exit: Some(1) };
         assert!(!can_use_codex(&job, &[(Helper::Codex, true)]));
     }
+    #[test]
+    fn unavailable_transcript_offers_retry_without_ai_tool_advice() {
+        use sidenote::core::notes::queue::{
+            ABANDONED, INTERRUPTED, MISSING_AUDIO, MISSING_TEXT, SHORT, UNAVAILABLE_TRANSCRIPT,
+        };
+        const ID: &str = "1800000000000-1";
+        fn view(s: &State, _: &mut rune::Cx<State>) -> El {
+            banner_for(
+                s,
+                ID,
+                &s.ai_notes.jobs[ID],
+                super::super::theme::palette(false),
+            )
+            .unwrap()
+        }
+        let _scoped = crate::test_paths::scoped();
+        for (reason, unavailable) in [
+            (ABANDONED, true),
+            (INTERRUPTED, true),
+            (MISSING_AUDIO, true),
+            (MISSING_TEXT, true),
+            (SHORT, true),
+            (UNAVAILABLE_TRANSCRIPT, true),
+            ("backend error", false),
+        ] {
+            let job: Job = serde_json::from_value(serde_json::json!({
+                "state": "backend_error", "request": "make_notes", "message": reason
+            }))
+            .unwrap();
+            assert_eq!(job.transcript_unavailable(), unavailable, "{reason}");
+            assert_eq!(job.retry_request(), Request::MakeNotes);
+            assert_eq!(message(&job, None) == reason, unavailable, "{reason}");
+            let mut state = State::new();
+            state.ai_notes.jobs.insert(ID.into(), job);
+            state.ai_notes.details.insert(ID.into());
+            let mut rt = rune::Runtime::new(state, view, (360.0, 480.0), rune::Env::default());
+            rt.frame(0.0);
+            assert!(rt.find("notes-state-retry").is_some(), "{reason}");
+            assert_eq!(
+                rt.find("notes-state-settings").is_none(),
+                unavailable,
+                "{reason}"
+            );
+        }
+    }
+
     #[test]
     fn the_running_card_names_no_engine_and_no_timer() {
         let started = 1_800_000_000_000;
