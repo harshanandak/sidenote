@@ -142,6 +142,7 @@ pub struct StopReply {
     sample: Option<StatusSample>,
     /// The recorder finished the meeting and nobody spoke in it.
     no_speech: bool,
+    capture_interrupted: bool,
 }
 
 impl StopReply {
@@ -151,6 +152,7 @@ impl StopReply {
             finished: Instant::now(),
             sample,
             no_speech: false,
+            capture_interrupted: false,
         })
     }
 }
@@ -1614,7 +1616,7 @@ impl State {
                 match r {
                     Ok(()) => {
                         self.hex.error = None;
-                        if let Action::Stop(recording, _) = action {
+                        if let Action::Stop(recording, reply) = action {
                             let discard = notes_requested
                                 && no_speech
                                 && self.request_no_speech_discard(recording);
@@ -1629,8 +1631,14 @@ impl State {
                             {
                                 live.generate_after_pause = true;
                             }
-                            self.hex_check_stop();
-                            self.release_native_recorder();
+                            if reply.capture_interrupted {
+                                self.release_native_recorder();
+                                self.hex_complete_stop(recording);
+                                self.notice = Some("Recording interrupted. Check the saved audio. If the microphone stays on, restart SideNote.".into());
+                            } else {
+                                self.hex_check_stop();
+                                self.release_native_recorder();
+                            }
                         } else {
                             self.hex_spawn(|e| Msg::ObservedStatus(sample_status(|| e.status())));
                         }
@@ -2784,10 +2792,19 @@ impl State {
                 let completion = command.run(|| {
                     source.trace("sent");
                     let stopped = backend.stop(&native_id);
+                    let interrupted = stopped
+                        .as_ref()
+                        .is_ok_and(|report| report.capture_interrupted);
+                    if interrupted {
+                        source.trace("capture-interrupted");
+                    } else if stopped.is_err() {
+                        source.trace("refused reason=backend");
+                    }
                     let no_speech = stopped.as_ref().is_ok_and(|report| report.no_speech);
                     let (status, result) = map_native_stop(stopped);
                     let mut reply = StopReply::boxed(pressed, status);
                     reply.no_speech = no_speech;
+                    reply.capture_interrupted = interrupted;
                     Msg::Done(Action::Stop(recording, reply), result)
                 });
                 sidenote::listener::log(&format!(
@@ -5128,6 +5145,7 @@ pub(super) mod notes_stop_tests {
         let report = sidenote_recorder::StopReport {
             id,
             duration_ms: Some(1000),
+            capture_interrupted: false,
             no_speech: false,
         };
         let (sample, result) = map_native_stop(Ok(report));

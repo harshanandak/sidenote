@@ -1067,6 +1067,7 @@ mod tests {
             Ok(sidenote_recorder::StopReport {
                 id: id.clone(),
                 duration_ms: Some(5),
+                capture_interrupted: false,
                 no_speech: true,
             })
         }

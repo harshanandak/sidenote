@@ -386,6 +386,7 @@ impl RecorderBackend for NativeRecorder {
                     return Ok(StopReport {
                         id: id.clone(),
                         duration_ms,
+                        capture_interrupted: false,
                         no_speech: false,
                     });
                 }

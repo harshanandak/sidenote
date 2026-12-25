@@ -214,6 +214,7 @@ pub(super) fn finish_later(
     let report = StopReport {
         id: pending.id.clone(),
         duration_ms: Some(pending.duration_ms),
+        capture_interrupted: false,
         no_speech: pending.no_speech,
     };
     let saved = pending

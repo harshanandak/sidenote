@@ -93,6 +93,7 @@ impl RecorderBackend for Recorder {
         Ok(StopReport {
             id: id.clone(),
             duration_ms: Some(self.saving.map_or(754_000, |(ms, _)| ms)),
+            capture_interrupted: false,
             no_speech: false,
         })
     }
@@ -545,3 +546,179 @@ mod questions;
 mod sharing;
 #[path = "tray_tests.rs"]
 mod tray_menu;
+
+mod blocked_stop {
+    use super::*;
+    use sidenote_recorder::{
+        Chunk, LanguageHint, Source, TranscribeError, Transcriber, Transcript,
+        capture::{AudioSource, FixtureSource, SourceEvent},
+        session::{NativeRecorder, SourcePair},
+    };
+    use std::sync::mpsc;
+
+    struct Silent;
+
+    impl Transcriber for Silent {
+        fn id(&self) -> &str {
+            "fixture"
+        }
+        fn supports(&self, _: &str) -> bool {
+            true
+        }
+        fn transcribe(
+            &mut self,
+            _: &Chunk<'_>,
+            _: &LanguageHint,
+        ) -> Result<Transcript, TranscribeError> {
+            Ok(Transcript::default())
+        }
+    }
+
+    struct Held {
+        audio: FixtureSource,
+        close: bool,
+        arrived: mpsc::Sender<()>,
+        release: mpsc::Receiver<()>,
+    }
+
+    impl Held {
+        fn wait(&self) {
+            let _ = self.arrived.send(());
+            let _ = self.release.recv_timeout(Duration::from_secs(45));
+        }
+    }
+
+    impl AudioSource for Held {
+        fn source(&self) -> Source {
+            Source::Microphone
+        }
+        fn recv(&mut self, timeout: Duration) -> SourceEvent {
+            let event = self.audio.recv(timeout);
+            if !self.close && event == SourceEvent::Ended {
+                self.wait();
+            }
+            event
+        }
+        fn stop(&mut self) {
+            self.audio.stop();
+        }
+    }
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            if self.close {
+                self.wait();
+            }
+        }
+    }
+
+    fn exercise(close: bool) {
+        let mut s = recording(false);
+        let (arrived, waiting) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let mut mic = Some(Held {
+            audio: FixtureSource::new(Source::Microphone, 16_000, &vec![0.2; 32_000], 1600),
+            close,
+            arrived,
+            release: held,
+        });
+        let recorder = Arc::new(NativeRecorder::with_factories(
+            core::meetings_dir(),
+            Box::new(|| Ok(Box::new(Silent))),
+            Box::new(move |_, _| {
+                Ok(SourcePair {
+                    microphone: mic.take().map(|m| Box::new(m) as Box<dyn AudioSource>),
+                    system: None,
+                })
+            }),
+        ));
+        let id = recorder.start(&StartRequest::default()).unwrap();
+        let folder = core::meetings_dir().join(id.as_str());
+        let meeting = s.live.as_mut().unwrap().session.as_mut().unwrap();
+        meeting.id = "1765262400000-903".into();
+        meeting.parts[0].id = id.as_str().to_owned();
+        s.hex.native_recorder = Some(recorder.clone());
+        waiting.recv_timeout(Duration::from_secs(10)).unwrap();
+        s.hex_record_stop(Some(id.as_str().to_owned()));
+        assert!(s.hex_stop_pending());
+        while s.hex_stop_pending() {
+            let event = s.events_rx.recv_timeout(Duration::from_secs(20)).unwrap();
+            s.apply_event(event);
+        }
+        release.send(()).unwrap();
+        assert_eq!(recorder.status().unwrap(), RecorderStatus::Idle);
+        assert!(!s.hex_stop_pending());
+        assert!(
+            s.live
+                .as_ref()
+                .is_none_or(|live| live.phase != Phase::Recording)
+        );
+        assert!(
+            s.notice
+                .as_deref()
+                .is_some_and(|text| text.contains("Check the saved audio"))
+        );
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(folder.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(manifest["status"], "interrupted");
+        assert_eq!(manifest["microphone"]["samples"], 32_000);
+        assert!(
+            std::fs::metadata(folder.join("microphone.wav"))
+                .unwrap()
+                .len()
+                >= 64_000
+        );
+    }
+
+    #[test]
+    fn stop_with_blocked_close_keeps_audio_and_warns() {
+        let _scoped = crate::test_paths::scoped();
+        exercise(true);
+    }
+
+    #[test]
+    fn stop_with_blocked_capture_keeps_audio_and_warns() {
+        let _scoped = crate::test_paths::scoped();
+        exercise(false);
+    }
+
+    #[test]
+    fn stop_refusals_log_only_source_and_reason() {
+        let _scoped = crate::test_paths::scoped();
+        let mut s = recording(false);
+        s.hex_record_stop(Some("private-title/path".into()));
+        assert!(s.hex.error.unwrap().contains("changed"));
+        s.hex.native_recorder = Some(Arc::new(Recorder {
+            stopped: true.into(),
+            ..Default::default()
+        }));
+        s.hex_record_stop(None);
+        assert_eq!(s.hex.error, Some("No built-in recording is active."));
+        let (release, held) = mpsc::channel();
+        s.hex.native_recorder = Some(Arc::new(Recorder {
+            held_stop: Some(held.into()),
+            ..Default::default()
+        }));
+        s.hex_record_stop(Some(PART.into()));
+        s.hex_record_stop(Some(PART.into()));
+        release.send(()).unwrap();
+        let log = std::fs::read_to_string(core::log_path()).unwrap();
+        let events: Vec<_> = log
+            .lines()
+            .filter_map(|line| line.split_once("recorder stop ").map(|(_, event)| event))
+            .collect();
+        for reason in ["changed", "inactive", "pending"] {
+            let expected = format!("source=Page refused reason={reason}");
+            assert!(
+                events
+                    .windows(2)
+                    .any(|pair| pair[0] == "source=Page received" && pair[1] == expected)
+            );
+        }
+        assert!(
+            events
+                .iter()
+                .all(|line| !line.contains(PART) && !line.contains("private-title"))
+        );
+    }
+}

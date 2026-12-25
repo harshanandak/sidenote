@@ -107,6 +107,8 @@ pub struct StopReport {
     /// The meeting completed cleanly and nobody spoke in it, so it holds nothing
     /// worth keeping. False whenever the backend cannot be sure.
     pub no_speech: bool,
+    /// Capture ended with an error even though Stop saved the manifest.
+    pub capture_interrupted: bool,
 }
 
 /// Why a backend call failed.

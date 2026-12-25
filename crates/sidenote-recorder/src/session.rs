@@ -718,6 +718,7 @@ impl NativeRecorder {
         Ok(StopReport {
             id: id.clone(),
             duration_ms: Some(duration_ms),
+            capture_interrupted: capture_error.is_some(),
             no_speech: no_speech && manifest.status == MeetingStatus::Complete,
         })
     }
