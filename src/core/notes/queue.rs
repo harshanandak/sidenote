@@ -1447,9 +1447,6 @@ fn reprepare_multipart(
             job.transcript_revision = None;
             job.routing_fallbacks.clear();
             job.translation = None;
-            if folder.join("english-summary.json").is_file() && !summary_is_blank(folder) {
-                job.replace_summary = false;
-            }
             store_io::write(&job_path(root, id), &job)
         },
     );
@@ -3518,7 +3515,7 @@ mod damaged_guard_tests {
     }
 
     #[test]
-    fn multipart_changed_input_reprepares_preserves_summary_and_bounds_retries() {
+    fn multipart_changed_input_reprepares_regenerates_and_bounds_retries() {
         let (_temp, root, meetings, settings, folder) = multipart_fixture();
         let id = IDS[0];
         fs::write(folder.join("transcript.ndjson"), b"{\"text\":\"edited\"}\n").unwrap();
@@ -3527,29 +3524,15 @@ mod damaged_guard_tests {
         assert!(matches!(finished.state, JobState::Done { .. }));
         assert_eq!(finished.attempts, 1);
 
-        let (_temp, root, meetings, settings, folder) = multipart_fixture();
-        let saved_summary = serde_json::json!({
-            "title": "Saved synthetic summary",
-            "context": ["Kept user context"],
-            "topics": [],
-            "todo": [],
-            "to_settle": []
-        })
-        .to_string();
-        fs::write(folder.join("english-summary.json"), &saved_summary).unwrap();
-        fs::write(folder.join("notes.md"), "Kept synthetic notes").unwrap();
+        let inputs = core::meeting_parts::inputs(&root);
+        regenerate_in(&root, &inputs, id, &settings).unwrap();
         fs::write(folder.join("transcript.ndjson"), b"{\"text\":\"stale\"}\n").unwrap();
         drain_fake_summary(&root, &meetings, &settings).unwrap();
-        let preserved = read(&root, id).unwrap().unwrap();
-        assert!(matches!(preserved.state, JobState::Done { .. }));
-        assert_eq!(preserved.attempts, 0);
+        let regenerated = read(&root, id).unwrap().unwrap();
+        assert!(matches!(regenerated.state, JobState::Done { .. }));
         assert_eq!(
-            fs::read_to_string(folder.join("english-summary.json")).unwrap(),
-            saved_summary
-        );
-        assert_eq!(
-            fs::read_to_string(folder.join("notes.md")).unwrap(),
-            "Kept synthetic notes"
+            regenerated.attempts, 1,
+            "an asked-for replacement still runs"
         );
 
         let (_temp, root, meetings, settings, folder) = multipart_fixture();
