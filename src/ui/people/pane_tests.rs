@@ -530,12 +530,23 @@ fn opening_and_closing_the_team_pane_moves_nothing_on_the_page() {
     }
 }
 
-/// 780 px of page is where the pane starts opening beside the list; below that it covers the list.
+/// The pane opens beside the list from an 820 px window, and with the sidebar open from 780 px of
+/// page. Below that it covers the list.
 #[test]
 fn the_people_header_keeps_its_place_at_medium_widths() {
-    let nav_w = ui::nav::width(&fixture(1320.0, 900.0).state);
-    for page_w in [779.0, 780.0, 820.0, 900.0, 1070.0] {
-        let mut rt = fixture(page_w + nav_w, 900.0);
+    for (page_w, sidebar, beside) in [
+        (819.0, false, false),
+        (820.0, false, true),
+        (1070.0, false, true),
+        (779.0, true, false),
+        (780.0, true, true),
+        (900.0, true, true),
+    ] {
+        let mut rt = fixture(1320.0, 900.0);
+        rt.state.sidebar_open.set(sidebar);
+        let nav_w = ui::nav::width(&rt.state);
+        rt.set_viewport((page_w + nav_w, 900.0), 1.0);
+        settle(&mut rt);
         assert_eq!(rt.state.app_w.get() - ui::nav::width(&rt.state), page_w);
         tap(&mut rt, "people-teams");
         settle(&mut rt);
@@ -558,8 +569,8 @@ fn the_people_header_keeps_its_place_at_medium_widths() {
         tap(&mut rt, "team-edit-0");
         settle(&mut rt);
         let panel = rt.presented("people-panel").unwrap().0;
-        assert_eq!(rt.state.people.covering.get(), page_w < 780.0);
-        if page_w >= 780.0 {
+        assert_eq!(rt.state.people.covering.get(), !beside, "at {page_w}");
+        if beside {
             assert_eq!(place(&rt), before, "open at {page_w}");
             let new = rt.presented("people-new").unwrap().0;
             assert!(new[0] + new[2] <= panel[0], "{new:?} under {panel:?}");
