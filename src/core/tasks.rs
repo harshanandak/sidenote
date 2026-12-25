@@ -21,6 +21,9 @@ use std::{
 /// Where a to-do goes when its meeting has no `tasks.json`.
 pub const UNSORTED: &str = "Unsorted";
 
+const RESERVED_PROJECT_NAME: &str =
+    "Unsorted is used for work without a project. Choose another name.";
+
 static WRITES: Mutex<()> = Mutex::new(());
 
 fn read_json<T: Default + DeserializeOwned>(path: &Path) -> io::Result<T> {
@@ -210,7 +213,7 @@ impl Projects {
         self.add(new);
     }
     fn add(&mut self, name: &str) {
-        if !name.is_empty() && self.matches(name).is_empty() {
+        if !name.is_empty() && name != UNSORTED && self.matches(name).is_empty() {
             self.projects.push(name.to_string());
         }
     }
@@ -483,6 +486,9 @@ impl TaskStore {
     }
     /// Adds a project name to the list the pipeline reads.
     pub fn add_project(&self, name: &str) -> io::Result<Projects> {
+        if name.trim() == UNSORTED {
+            return Err(super::store_io::invalid(RESERVED_PROJECT_NAME));
+        }
         super::sync_state::update_checked(&self.root, "projects.json", |p: &mut Projects| {
             if p.is_area_alias(name) {
                 return Err(super::store_io::invalid(
@@ -499,6 +505,9 @@ impl TaskStore {
     }
     /// Renames a project by writing an alias `old -> new`. Naming an existing project merges.
     pub fn rename_project(&self, old: &str, new: &str) -> io::Result<Projects> {
+        if new.trim() == UNSORTED {
+            return Err(super::store_io::invalid(RESERVED_PROJECT_NAME));
+        }
         super::sync_state::update_checked(&self.root, "projects.json", |p: &mut Projects| {
             p.retain_project_identity()?;
             if !p.matches(new).is_empty() && p.resolve(old) != p.resolve(new) {
@@ -1624,5 +1633,73 @@ mod catalog_tests {
         assert_eq!(tasks[0].task, "Healthy task");
         assert_eq!(std::fs::read(&blocked).unwrap(), b"retained");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn store_with_device(root: &Path) -> TaskStore {
+        let owner = "0123456789abcdef0123456789abcdef";
+        std::fs::write(
+            root.join("device.json"),
+            serde_json::to_vec(&serde_json::json!({"id": owner, "name": "test-device"})).unwrap(),
+        )
+        .unwrap();
+        TaskStore::new(root.to_path_buf())
+    }
+
+    #[test]
+    fn add_project_refuses_unsorted_without_writing_and_keeps_lowercase_working() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_with_device(dir.path());
+
+        for candidate in ["Unsorted", "  Unsorted  "] {
+            let error = store.add_project(candidate).unwrap_err();
+            assert_eq!(
+                crate::core::validation_message(&error),
+                Some("Unsorted is used for work without a project. Choose another name.")
+            );
+        }
+        assert!(!dir.path().join("projects.json").exists());
+        assert!(!dir.path().join("state").exists());
+        assert!(store.load_projects().unwrap().projects.is_empty());
+
+        let saved = store.add_project("unsorted").unwrap();
+        assert_eq!(project_names(&saved, &[]), ["unsorted"]);
+        assert_eq!(store.load_projects().unwrap().projects, ["unsorted"]);
+    }
+
+    #[test]
+    fn rename_project_refuses_unsorted_without_writing_and_keeps_lowercase_working() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_with_device(dir.path());
+        store.add_project("Apollo").unwrap();
+
+        for candidate in ["Unsorted", "  Unsorted  "] {
+            let error = store.rename_project("Apollo", candidate).unwrap_err();
+            assert_eq!(
+                crate::core::validation_message(&error),
+                Some("Unsorted is used for work without a project. Choose another name.")
+            );
+        }
+        let unchanged = store.load_projects().unwrap();
+        assert_eq!(project_names(&unchanged, &[]), ["Apollo"]);
+        assert!(unchanged.aliases.is_empty());
+
+        let renamed = store.rename_project("Apollo", "unsorted").unwrap();
+        assert_eq!(project_names(&renamed, &[]), ["unsorted"]);
+    }
+
+    #[test]
+    fn saved_unsorted_entry_from_older_data_loads_without_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_with_device(dir.path());
+        std::fs::write(
+            dir.path().join("projects.json"),
+            br#"{"projects":["Unsorted","Apollo"]}"#,
+        )
+        .unwrap();
+
+        let loaded = store.load_projects().unwrap();
+        let catalog = loaded.area_catalog().unwrap();
+        assert!(catalog.problems.is_empty());
+        assert_eq!(project_names(&loaded, &[]), ["Apollo"]);
     }
 }
