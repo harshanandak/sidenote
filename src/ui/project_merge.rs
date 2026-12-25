@@ -9,11 +9,20 @@ pub struct MergeUi {
     pub from: Option<String>,
     pub preview: Option<MergePreview>,
     pub error: Option<String>,
+    pub error_project: Option<String>,
     pub menu: bool,
     pub picker: bool,
     pub pending: Option<Pending>,
+    pending_project: Option<String>,
     pub generation: u64,
     pub expanded: [bool; 3],
+}
+impl MergeUi {
+    fn error_for(&self, project: &str) -> Option<&str> {
+        self.error
+            .as_deref()
+            .filter(|_| self.error_project.as_deref() == Some(project))
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pending {
@@ -52,6 +61,13 @@ pub struct Changed {
     memory: Option<sidenote::core::memory::MemoryFile>,
 }
 impl Job {
+    fn project(&self, projects: &sidenote::core::Projects) -> String {
+        match self {
+            Self::Preview(from, _) => from.clone(),
+            Self::Merge(preview) => preview.from.clone(),
+            Self::Undo(from, _) => projects.resolve(from),
+        }
+    }
     fn run(self, store: &sidenote::core::TaskStore) -> std::io::Result<Completion> {
         sidenote::core::project_merge::proof_pause(&store.root, "worker")?;
         let (projects, selected) = match self {
@@ -109,8 +125,11 @@ impl State {
         if !self.config.features.projects || self.project_merge.pending.is_some() {
             return;
         }
+        let project = job.project(&self.tasks.projects);
         self.project_merge.pending = Some(pending);
+        self.project_merge.pending_project = Some(project);
         self.project_merge.error = None;
+        self.project_merge.error_project = None;
         self.project_merge.picker = false;
         self.project_merge.menu = false;
         self.project_merge.generation += 1;
@@ -146,6 +165,7 @@ impl State {
                 &error,
                 pending.failed_message(),
             ));
+            self.project_merge.error_project = self.project_merge.pending_project.take();
         }
     }
     pub fn project_merge_finished(&mut self, generation: u64, result: Result<Completion, String>) {
@@ -153,6 +173,7 @@ impl State {
             return;
         }
         let pending = self.project_merge.pending.take();
+        let project = self.project_merge.pending_project.take();
         match result {
             Ok(Completion::Preview(preview)) => {
                 self.project_merge.preview = Some(preview);
@@ -185,6 +206,7 @@ impl State {
             }
             Err(error) => {
                 self.project_merge.error = Some(error);
+                self.project_merge.error_project = project;
                 if pending == Some(Pending::Merge) {
                     self.project_merge.preview = None;
                 }
@@ -430,7 +452,7 @@ pub fn panel(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> Option<El> 
             ),
         );
     }
-    if let Some(error) = &s.project_merge.error {
+    if let Some(error) = s.project_merge.error_for(name) {
         content = content.child(roles::SMALL.wrap(error, p.warn).role("alert"));
     }
     Some(content)
@@ -523,6 +545,10 @@ mod tests {
             state.project_merge.error.as_deref(),
             Some("Could not merge the projects. Try again.")
         );
+        assert_eq!(
+            state.project_merge.error_project.as_deref(),
+            Some("Cedar Grove")
+        );
         assert!(state.project_merge.preview.is_none());
         assert_logged(
             "projects save io_error kind=",
@@ -545,6 +571,87 @@ mod tests {
             state.project_merge.error.as_deref(),
             Some("Choose two different existing projects")
         );
+        assert_eq!(
+            state.project_merge.error_project.as_deref(),
+            Some("Cedar Grove")
+        );
         assert!(state.project_merge.preview.is_none());
+    }
+
+    #[test]
+    fn a_failed_undo_shows_its_error_only_on_its_own_project() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let mut state = state_with_store(root.path());
+        state.tasks.store.add_project("Cedar Grove").unwrap();
+        state.tasks.store.add_project("Harbor Watch").unwrap();
+        state.tasks.store.add_project("Birch Creek").unwrap();
+        let preview = state
+            .tasks
+            .store
+            .preview_merge("Cedar Grove", "Harbor Watch")
+            .unwrap();
+        state.tasks.projects = state.tasks.store.merge_projects(&preview).unwrap();
+        state.tasks.names = sidenote::core::project_names(&state.tasks.projects, &[]);
+        state.filter = Filter::Project("Harbor Watch".into());
+        let merge_id = state
+            .tasks
+            .projects
+            .merges
+            .get("Cedar Grove")
+            .unwrap()
+            .id
+            .clone();
+        let lock = root
+            .path()
+            .join("local/locks")
+            .join(format!("{}.lock", blake3::hash(b"projects.json").to_hex()));
+        let _ = std::fs::remove_file(&lock);
+        block_projects(root.path());
+
+        state.undo_project_merge("Cedar Grove", &merge_id);
+        wait_for_merge(&mut state);
+        let expected = "Could not undo the project merge. Try again.";
+        assert_eq!(state.project_merge.error.as_deref(), Some(expected));
+        assert_eq!(
+            state.project_merge.error_project.as_deref(),
+            Some("Harbor Watch")
+        );
+
+        let mut rt = rune::Runtime::new(
+            state,
+            |s: &State, _| {
+                let p = crate::ui::theme::palette(false);
+                let k = crate::ui::theme::kit(&p);
+                let mut layer = Vec::new();
+                panel(s, &k, p, &mut layer).unwrap_or_else(col)
+            },
+            (800.0, 400.0),
+            rune::Env::default(),
+        );
+        rt.frame(0.0);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some(expected))
+        );
+
+        rt.update(|s, _| s.set_filter(Filter::Project("Birch Creek".into())));
+        rt.frame(0.2);
+        assert_eq!(rt.state.filter, Filter::Project("Birch Creek".into()));
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some(expected))
+        );
+
+        rt.update(|s, _| s.set_filter(Filter::Project("Harbor Watch".into())));
+        rt.frame(0.2);
+        assert_eq!(rt.state.filter, Filter::Project("Harbor Watch".into()));
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some(expected))
+        );
     }
 }
