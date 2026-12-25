@@ -528,87 +528,52 @@ impl State {
 
 const JUMP_NOTICE: &str = "Try a time that is in the meeting, such as 14:22.";
 
-fn typed_has_nonzero_fraction(stamp: &str) -> bool {
-    stamp
-        .split_once('.')
-        .is_some_and(|(_, fraction)| fraction.bytes().any(|byte| byte != b'0'))
-}
-
-/// Resolves a typed transcript jump within `[0, end]`, where `end` is the greater
-/// of the saved meeting length (`minutes * 60`) and the latest transcript time so
-/// a time with a line is never refused. Times from `0:00` up to the first line
-/// land on the earliest timed line.
+/// The line a typed time goes to, or `None` past the end. The end is the later of the last line
+/// and the saved length, which is rounded to a whole minute, so up to 30 seconds more still
+/// counts as inside the meeting. A time before the first line goes to the first line.
 fn transcript_jump_target(m: &Meeting, typed: &str, original: bool) -> Option<usize> {
-    let target_secs = sidenote::core::seconds(typed)?;
-    let saved_end = m.minutes.unwrap_or(0).saturating_mul(60);
+    let target = sidenote::core::seconds(typed)?;
+    let saved_end = m
+        .minutes
+        .map_or(0, |minutes| minutes.saturating_mul(60).saturating_add(30));
     if original && let Some(routed) = &m.routed {
-        let target = target_secs as f64;
-        let mut first: Option<(usize, f64)> = None;
-        let mut last: Option<(usize, f64)> = None;
-        for (i, segment) in routed.segments.iter().enumerate() {
-            let start = if segment.end > segment.start {
-                Some(segment.start)
-            } else {
-                segment
-                    .sources
-                    .iter()
-                    .map(|source| source.chunk.start)
-                    .reduce(f64::min)
-            };
-            let end = (segment.end > segment.start)
-                .then_some(segment.end)
-                .into_iter()
-                .chain(segment.sources.iter().map(|source| source.chunk.end))
-                .reduce(f64::max);
-            if let Some(start) = start
-                && first.is_none_or(|(_, best)| start < best)
-            {
-                first = Some((i, start));
-            }
-            if let Some(end) = end
-                && last.is_none_or(|(_, best)| end >= best)
-            {
-                last = Some((i, end));
-            }
-        }
-        let (first_idx, first_start) = first?;
-        let (last_idx, last_end) = last?;
-        let end = (saved_end as f64).max(last_end);
-        if target > end
-            || (target_secs == saved_end
-                && (saved_end as f64) > last_end
-                && typed_has_nonzero_fraction(typed))
-        {
-            return None;
-        }
-        return routed
+        let target = target as f64;
+        let spans: Vec<(usize, f64, f64)> = routed
             .segments
             .iter()
-            .position(|segment| {
-                (segment.end > segment.start && segment.start <= target && target < segment.end)
-                    || segment
-                        .sources
-                        .iter()
-                        .any(|source| source.chunk.start <= target && target < source.chunk.end)
+            .enumerate()
+            .flat_map(|(i, segment)| {
+                let own = (segment.end > segment.start).then_some((segment.start, segment.end));
+                let sources = segment
+                    .sources
+                    .iter()
+                    .map(|source| (source.chunk.start, source.chunk.end));
+                own.into_iter()
+                    .chain(sources)
+                    .map(move |(start, end)| (i, start, end))
             })
-            .or_else(|| (target < first_start).then_some(first_idx))
-            .or_else(|| (target >= last_end).then_some(last_idx));
+            .collect();
+        let first = spans.iter().min_by(|a, b| a.1.total_cmp(&b.1))?;
+        let last = spans.iter().max_by(|a, b| a.2.total_cmp(&b.2))?;
+        if target > last.2.max(saved_end as f64) {
+            return None;
+        }
+        return spans
+            .iter()
+            .find(|span| span.1 <= target && target < span.2)
+            .or((target < first.1).then_some(first))
+            .or((target >= last.2).then_some(last))
+            .map(|span| span.0);
     }
-    let last_line = m.lines.iter().filter_map(|line| line.seconds).max()?;
-    let end = last_line.max(saved_end);
-    if target_secs > end
-        || (target_secs == end && end > last_line && typed_has_nonzero_fraction(typed))
-    {
+    let timed = || {
+        let lines = m.lines.iter().enumerate();
+        lines.filter_map(|(i, line)| Some((line.seconds?, i)))
+    };
+    let (last, _) = timed().max()?;
+    if target > last.max(saved_end) {
         return None;
     }
-    let first_line = m
-        .lines
-        .iter()
-        .enumerate()
-        .filter_map(|(i, line)| line.seconds.map(|seconds| (i, seconds)))
-        .min_by_key(|&(_, seconds)| seconds)
-        .map(|(i, _)| i)?;
-    m.target(typed).or(Some(first_line))
+    m.target(typed).or_else(|| timed().min().map(|(_, i)| i))
 }
 
 /// The tab that shows in the main column: Steps and Your notes only while present.
@@ -2457,7 +2422,7 @@ mod tests {
         let mut rt = goto_page(sample_transcript(), Some(28));
         assert_eq!(goto_scroll_y(&rt), 0.0);
 
-        for past in ["28:01", "5:00:00"] {
+        for past in ["28:31", "5:00:00"] {
             goto_submit(&mut rt, past);
             assert_eq!(rt.state.highlight, None, "past end {past}");
             assert!(goto_highlighted(&rt).is_empty(), "past end {past}");
@@ -2483,6 +2448,8 @@ mod tests {
         assert!(goto_notice_shown(&rt));
         assert_eq!(goto_scroll_y(&rt), mid_scroll);
 
+        goto_submit(&mut rt, "28:30");
+        assert_eq!(rt.state.highlight, Some(29));
         goto_submit(&mut rt, "28:00");
         assert_eq!(rt.state.highlight, Some(29));
         assert_eq!(goto_highlighted(&rt), ["line-29"]);
