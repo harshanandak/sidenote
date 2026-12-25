@@ -1011,10 +1011,7 @@ pub fn section(s: &State, k: &Kit, p: Palette, part: Part) -> El {
                 "Edit the instructions used to write meeting summaries.",
                 row_action("Edit", "summary-template-edit", p)
                     .label("Edit Meeting summary instructions")
-                    .on_press(|s: &mut State| {
-                        s.hex.section = super::hex::Section::PromptLibrary;
-                        super::scene_scroll(s, "agent-instructions");
-                    }),
+                    .on_press(|s: &mut State| super::prompt_library::show(s, "meeting-summary")),
                 false,
                 p,
             ));

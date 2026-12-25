@@ -235,7 +235,12 @@ fn question_bar(nub: &Nub, p: Palette, reduced: bool, ask: Question) -> El {
 /// Pause opens under the pointer there too and Stop is always the furthest button.
 fn bar(nub: &Nub, p: Palette) -> El {
     let stop = glyph(&icons::STOP, icons::INLINE);
-    let stop = act_button(nub, Act::Stop, "meeting-nub-stop", "Stop", stop);
+    let label = if nub.face.screen.is_some() {
+        "Stop meeting"
+    } else {
+        "Stop"
+    };
+    let stop = act_button(nub, Act::Stop, "meeting-nub-stop", label, stop);
     let bookmark = glyph(icons::HIGHLIGHT, icons::INLINE);
     let highlight = act_button(
         nub,
@@ -332,6 +337,67 @@ fn panel(nub: &Nub, p: Palette) -> Option<El> {
     )
 }
 
+fn screen_rows(nub: &Nub, p: Palette, sign: &crate::ui::screen_recording::Sign) -> Vec<El> {
+    let mut rows = Vec::new();
+    if sign.active() {
+        let dot = el()
+            .key("screen-dot")
+            .size(Space::X8, Space::X8)
+            .radius(Space::X4)
+            .fill(p.danger);
+        let time = format!("Screen {}", super::super::stamp(sign.elapsed));
+        let mut parts = vec![
+            dot,
+            text(time)
+                .key("screen-time")
+                .font(roles::NAME.style())
+                .color(p.ink),
+        ];
+        if sign.saving {
+            parts.push(roles::NAV.line(SAVING, p.soft).key("screen-saving"));
+        } else {
+            let id = sign.id();
+            let stop = button(
+                "screen-stop",
+                "Stop screen recording",
+                glyph(&icons::STOP, icons::INLINE),
+            )
+            .on_press(move |_: &mut Nub| {
+                if let Some(app) = super::window::handle() {
+                    let id = id.clone();
+                    app.update(move |s: &mut super::State, _: &mut Tx| s.stop_screen(&id));
+                }
+            });
+            parts.push(stop);
+        }
+        rows.push(
+            whole_bar(nub, Space::X12, parts)
+                .key("screen-recording")
+                .label("Screen recording")
+                .on_drag(drag)
+                .claims_drag_axis(true),
+        );
+    }
+    let failed = sign
+        .failure
+        .as_ref()
+        .map(|reason| format!("Screen recording failed. {reason}"));
+    for words in failed.into_iter().chain(sign.warning.iter().cloned()) {
+        rows.push(
+            col()
+                .w(PANEL)
+                .px(Space::X14)
+                .py(Space::X9)
+                .radius(Radius::NOTICE)
+                .fill(shade("#1e1e1c"))
+                .role("status")
+                .label(words.clone())
+                .child(roles::NAV.wrap(words, p.warn)),
+        );
+    }
+    rows
+}
+
 pub(super) fn view(nub: &Nub, cx: &mut Cx<Nub>) -> El {
     let movement = nub.face.movement;
     let reduced = movement.is_reduced(cx.is_reduced_motion());
@@ -339,20 +405,26 @@ pub(super) fn view(nub: &Nub, cx: &mut Cx<Nub>) -> El {
         cx.reduced_motion(reduced);
     }
     let p = palette();
-    let shown = if let Some(prompt) = nub.face.question {
-        question_bar(nub, p, reduced, question(prompt))
-    } else if let Some(screen_time) = nub.face.marking() {
-        marking_bar(nub, p, reduced, screen_time)
-    } else if nub.open() {
-        bar(nub, p)
-    } else {
-        resting(nub, p, reduced)
-    };
-    let shown = row()
-        .on_drag(drag)
-        .claims_drag_axis(false)
-        .child(shown.on_drag(drag).claims_drag_axis(true));
-    let mut parts = vec![row().h(BAR).items_center().child(shown)];
+    let mut parts = Vec::new();
+    if let Some(sign) = &nub.face.screen {
+        parts.extend(screen_rows(nub, p, sign));
+    }
+    if !nub.face.alone || nub.face.question.is_some() {
+        let shown = if let Some(prompt) = nub.face.question {
+            question_bar(nub, p, reduced, question(prompt))
+        } else if let Some(screen_time) = nub.face.marking() {
+            marking_bar(nub, p, reduced, screen_time)
+        } else if nub.open() || nub.face.screen.is_some() {
+            bar(nub, p)
+        } else {
+            resting(nub, p, reduced)
+        };
+        let shown = row()
+            .on_drag(drag)
+            .claims_drag_axis(false)
+            .child(shown.on_drag(drag).claims_drag_axis(true));
+        parts.push(row().h(BAR).items_center().child(shown));
+    }
     parts.extend(menu(nub, p).or_else(|| panel(nub, p)));
     if nub.spot.low() {
         parts.reverse();
