@@ -1337,8 +1337,8 @@ impl State {
         };
         let title = item.task.clone();
         let display = shown_title(self, item).to_string();
+        self.cancel_rename();
         let t = &mut self.tasks;
-        t.rename = None;
         t.close_menus();
         t.edit_item = t
             .items
@@ -1455,8 +1455,8 @@ impl State {
             .and_then(|(id, i)| self.tasks.item(id, *i))
             .map(|t| t.project.clone())
             .filter(|p| p != UNSORTED && self.tasks.grouping == TaskGrouping::Project);
+        self.cancel_rename();
         let t = &mut self.tasks;
-        t.rename = None;
         t.close_menus();
         t.search.focused = false;
         t.inputs = PanelInputs {
