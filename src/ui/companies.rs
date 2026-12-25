@@ -730,7 +730,6 @@ impl State {
             .unwrap_or_default();
         let c = &mut self.companies;
         let aliases_text = org.aliases.join(", ");
-        let has_comma = org.aliases.iter().any(|alias| alias.contains(','));
         c.pending_open = None;
         c.edit_org = id;
         c.name = TextEdit::new(org.name);
@@ -738,7 +737,7 @@ impl State {
         c.instructions = TextEdit::new(org.instructions);
         c.notes = TextEdit::new(org.notes);
         c.aliases = TextEdit::new(aliases_text.clone());
-        c.saved_aliases = has_comma.then_some((aliases_text, org.aliases));
+        c.saved_aliases = Some((aliases_text, org.aliases));
         c.kind = org.kind;
         c.domain_error = None;
         c.editing = true;
@@ -4542,7 +4541,16 @@ mod tests {
             s.save_org();
         });
         drain(&mut rt);
+        rt.update(|s, _| {
+            s.companies.selected = Some("northwind".into());
+            s.edit_company();
+            assert_eq!(s.companies.aliases.text, "Northwind Traders, Inc.");
+            s.companies.notes = TextEdit::new("Called today");
+            s.save_org();
+        });
+        drain(&mut rt);
         let on_disk = store.orgs_snapshot().unwrap();
+        assert_eq!(on_disk.orgs["northwind"].data.notes, "Called today");
         assert_eq!(
             on_disk.orgs["northwind"].data.aliases,
             vec!["Northwind Traders", "Inc."]
