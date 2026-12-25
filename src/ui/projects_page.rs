@@ -275,28 +275,44 @@ fn action_notice(
         )
 }
 
+pub(super) const PROJECT_NOTICE_KEY: &str = "project-notice";
+pub(super) const PROJECT_TASK_NOTICE_KEY: &str = "project-task-notice";
+
+/// One dismissible project-action notice on `State.notice` or `tasks.notice`.
+pub(super) struct ActionNotice<'a> {
+    pub key: &'static str,
+    pub text: &'a str,
+    pub dismiss: fn(&mut State),
+}
+
+/// Dismissible project-action notices in display order.
+pub(super) fn action_notice_items(s: &State) -> Vec<ActionNotice<'_>> {
+    let mut items = Vec::new();
+    if let Some(text) = s.notice.as_deref() {
+        items.push(ActionNotice {
+            key: PROJECT_NOTICE_KEY,
+            text,
+            dismiss: |s| s.notice = None,
+        });
+    }
+    if let Some(text) = s.tasks.notice.as_deref() {
+        items.push(ActionNotice {
+            key: PROJECT_TASK_NOTICE_KEY,
+            text,
+            dismiss: |s| s.tasks.notice = None,
+        });
+    }
+    items
+}
+
 /// Project-action errors that land on `State.notice` (create, pin) or `tasks.notice` (link,
-/// unlink). They stay visible on the Projects and Project Workspace pages until dismissed or
-/// until a retry succeeds and clears them.
+/// unlink). They stay visible on the Projects page until dismissed or until a retry succeeds
+/// and clears them.
 pub(super) fn action_notices(s: &State, p: Palette) -> Vec<El> {
-    let mut notices = Vec::new();
-    if let Some(note) = &s.notice {
-        notices.push(action_notice(
-            note,
-            "project-notice",
-            |s| s.notice = None,
-            p,
-        ));
-    }
-    if let Some(note) = &s.tasks.notice {
-        notices.push(action_notice(
-            note,
-            "project-task-notice",
-            |s| s.tasks.notice = None,
-            p,
-        ));
-    }
-    notices
+    action_notice_items(s)
+        .into_iter()
+        .map(|item| action_notice(item.text, item.key, item.dismiss, p))
+        .collect()
 }
 
 fn create_card(s: &State, k: &Kit, p: Palette) -> El {

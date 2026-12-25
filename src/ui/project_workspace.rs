@@ -11,7 +11,10 @@ use super::{
         tabs::{tab, tabs_row},
         tokens::{Radius, Size, Space, corner, row_height},
     },
-    projects_page::{ProjectEntry, project_dot_color, project_entries},
+    projects_page::{
+        ActionNotice, PROJECT_NOTICE_KEY, PROJECT_TASK_NOTICE_KEY, ProjectEntry,
+        action_notice_items, project_dot_color, project_entries,
+    },
     roles,
     tasks::View as TasksView,
     theme::{self, Palette},
@@ -25,6 +28,7 @@ const DESCRIPTION_MAX: usize = 4 * 1024;
 const INSTRUCTIONS_MAX: usize = 32 * 1024;
 const LINK_PAGE_STEP: usize = 12;
 const ACTION_ERROR_BAND: &str = "project-action-error-band";
+const ACTION_ERROR_KEY: &str = "project-action-error";
 
 /// Active tab inside the Project detail workspace.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1191,12 +1195,13 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
         ProjectTab::Decisions => decisions_list(&meetings, p),
     };
 
+    let notices = action_notice_items(s);
     let action_error = s.project_workspace.action_error.as_deref();
-    let band_height = if action_error.is_some() {
-        rune::memo::layout_with(ACTION_ERROR_BAND, |rect| rect[3]).unwrap_or_default()
-    } else {
-        0.0
-    };
+    let band_height = notice_band_height([
+        s.notice.is_some(),
+        s.tasks.notice.is_some(),
+        action_error.is_some(),
+    ]);
     let body = col()
         .key("project-workspace")
         .w_full()
@@ -1204,27 +1209,77 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
         .pb((super::ask::FADE_CLEAR - band_height).max(0.0))
         .child(breadcrumb)
         .child(screen_header(title_row, None, actions, p))
-        .children(super::projects_page::action_notices(s, p))
         .child(tabs)
         .child(tab_body);
 
-    let band = action_error.map(|error| action_error_band(error, p));
+    let band = action_error_band(&notices, action_error, p);
     with_ask_bar(s, wide_page_shell(narrow, body, p), band, k, p)
+}
+
+/// Sums the measured heights of the notices currently shown in the band, plus its top padding and
+/// stack gaps. Reading each notice key independently keeps the bottom padding exact on the first
+/// frame after one notice of several is dismissed, so the scroll offset never clamps.
+fn notice_band_height(present: [bool; 3]) -> f32 {
+    const KEYS: [&str; 3] = [
+        PROJECT_NOTICE_KEY,
+        PROJECT_TASK_NOTICE_KEY,
+        ACTION_ERROR_KEY,
+    ];
+    let mut height = 0.0;
+    let mut measured = 0usize;
+    for (key, shown) in KEYS.into_iter().zip(present) {
+        let card_height = rune::memo::layout_with(key, |rect| rect[3]);
+        if shown && let Some(h) = card_height {
+            height += h;
+            measured += 1;
+        }
+    }
+    if measured > 0 {
+        height += Space::X10 + Space::X8 * (measured - 1) as f32;
+    }
+    height
 }
 
 /// Sits between the scrolled page and the Ask bar, so it takes its room from the bottom of the
 /// view and no row moves. The page gives up the same height of its bottom padding, so the end of
 /// the scroll stays where it is too.
-fn action_error_band(error: &str, p: Palette) -> El {
-    col()
-        .key(ACTION_ERROR_BAND)
-        .w_full()
-        .items_center()
-        .px(Space::X16)
-        .pt(Space::X10)
-        .child(
+fn action_error_band(
+    notices: &[ActionNotice<'_>],
+    action_error: Option<&str>,
+    p: Palette,
+) -> Option<El> {
+    let mut items = Vec::with_capacity(notices.len() + usize::from(action_error.is_some()));
+    for item in notices {
+        items.push(
             notice_surface(NoticeVariant::Problem, p)
-                .key("project-action-error")
+                .key(item.key)
+                .max_w(ORDINARY_ASK_WIDTH)
+                .child(
+                    row()
+                        .w_full()
+                        .min_w(Space::X0)
+                        .items_center()
+                        .gap(Space::X8)
+                        .child(
+                            roles::SMALL
+                                .wrap(item.text, p.warn)
+                                .wrap_anywhere()
+                                .grow(Space::X1)
+                                .min_w(Space::X0)
+                                .role("alert"),
+                        )
+                        .child(
+                            button("Dismiss", ButtonVariant::Ghost, p)
+                                .key(format!("{}-dismiss", item.key))
+                                .on_press(item.dismiss),
+                        ),
+                ),
+        );
+    }
+    if let Some(error) = action_error {
+        items.push(
+            notice_surface(NoticeVariant::Problem, p)
+                .key(ACTION_ERROR_KEY)
                 .max_w(ORDINARY_ASK_WIDTH)
                 .child(
                     roles::SMALL
@@ -1232,7 +1287,21 @@ fn action_error_band(error: &str, p: Palette) -> El {
                         .wrap_anywhere()
                         .role("alert"),
                 ),
-        )
+        );
+    }
+    if items.is_empty() {
+        return None;
+    }
+    Some(
+        col()
+            .key(ACTION_ERROR_BAND)
+            .w_full()
+            .items_center()
+            .gap(Space::X8)
+            .px(Space::X16)
+            .pt(Space::X10)
+            .children(items),
+    )
 }
 
 fn with_ask_bar(s: &State, shell: El, band: Option<El>, k: &Kit, p: Palette) -> El {
@@ -1539,7 +1608,7 @@ mod tests {
     }
 
     /// The app on Apollo's page: `m1` is Apollo's, `m4` is Beta's, `m2` and `m3` have no project.
-    fn apollo_page(dir: &std::path::Path, width: f32) -> (rune::Runtime<State>, String) {
+    fn apollo_state(dir: &std::path::Path) -> (State, String) {
         let dev = serde_json::json!({"id": "8".repeat(32), "name": "dev-8"});
         std::fs::write(dir.join("device.json"), serde_json::to_vec(&dev).unwrap()).unwrap();
         let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
@@ -1564,8 +1633,27 @@ mod tests {
         }
         let id = core::areas::project_id("Apollo");
         state.open_project_detail(Some(id.clone()));
+        (state, id)
+    }
+
+    fn apollo_page(dir: &std::path::Path, width: f32) -> (rune::Runtime<State>, String) {
+        let (state, id) = apollo_state(dir);
         let mut rt =
             rune::Runtime::new(state, crate::ui::view, (width, 900.0), rune::Env::default());
+        rt.on_key = Some(crate::ui::on_key);
+        settle(&mut rt);
+        (rt, id)
+    }
+
+    fn apollo_page_with_text(dir: &std::path::Path, width: f32) -> (rune::Runtime<State>, String) {
+        let (state, id) = apollo_state(dir);
+        let mut rt = rune::Runtime::with_text(
+            state,
+            crate::ui::view,
+            (width, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
         rt.on_key = Some(crate::ui::on_key);
         settle(&mut rt);
         (rt, id)
@@ -1712,16 +1800,60 @@ mod tests {
         }
     }
 
+    const NOTICE_TEST_SCROLL: &str = "project-workspace-scroll";
+    const NOTICE_TEST_ROWS: [&str; 5] = [
+        "project-meeting-row-m1",
+        "project-link-meetings",
+        "project-link-row-m2",
+        "project-link-row-m4",
+        "project-link-row-m3",
+    ];
+
+    fn scroll_project_to_end(rt: &mut rune::Runtime<State>, width: f32, case: &str) {
+        rt.wheel(width / 2.0, 400.0, -5000.0);
+        settle(rt);
+        assert!(
+            rt.scroll_offset_f64(NOTICE_TEST_SCROLL).unwrap().1 > 0.0,
+            "{case}"
+        );
+    }
+
+    fn assert_rows_still(rt: &rune::Runtime<State>, before: [[f32; 4]; 5], case: &str, when: &str) {
+        for (key, was) in NOTICE_TEST_ROWS.into_iter().zip(before) {
+            let now = rect(rt, key);
+            assert!(
+                now.iter().zip(was).all(|(a, b)| (a - b).abs() <= 0.5),
+                "{case}, {when}: {key} went from {was:?} to {now:?}"
+            );
+        }
+    }
+
+    fn apollo_picker_case(
+        dir: &std::path::Path,
+        width: f32,
+        at_end: bool,
+        case: &str,
+    ) -> (rune::Runtime<State>, [[f32; 4]; 5]) {
+        let (mut rt, _) = apollo_page_with_text(dir, width);
+        tap(&mut rt, "project-tab-meetings");
+        tap(&mut rt, "project-toggle-link-meetings");
+        if at_end {
+            rt.update(|s, _| {
+                for n in 0..30 {
+                    let id = format!("extra-{n}");
+                    s.meetings.insert(0, test_meeting(&id, "Apollo Standup"));
+                    s.nav.meeting_project.insert(id, "Apollo".into());
+                }
+            });
+            settle(&mut rt);
+            scroll_project_to_end(&mut rt, width, case);
+        }
+        let before = NOTICE_TEST_ROWS.map(|key| rect(&rt, key));
+        (rt, before)
+    }
+
     #[test]
     fn an_action_error_moves_and_covers_no_row_when_it_shows_or_clears() {
-        const SCROLL: &str = "project-workspace-scroll";
-        const ROWS: [&str; 5] = [
-            "project-meeting-row-m1",
-            "project-link-meetings",
-            "project-link-row-m2",
-            "project-link-row-m4",
-            "project-link-row-m3",
-        ];
         let _scoped = crate::test_paths::scoped();
         for (width, at_end) in [
             (1280.0, false),
@@ -1731,40 +1863,12 @@ mod tests {
         ] {
             let case = format!("{width} wide, scrolled to the end: {at_end}");
             let dir = tempfile::tempdir().unwrap();
-            let (mut rt, _) = apollo_page(dir.path(), width);
-            tap(&mut rt, "project-tab-meetings");
-            tap(&mut rt, "project-toggle-link-meetings");
-            let to_end = |rt: &mut rune::Runtime<State>| {
-                rt.wheel(width / 2.0, 400.0, -5000.0);
-                settle(rt);
-                assert!(rt.scroll_offset_f64(SCROLL).unwrap().1 > 0.0, "{case}");
-            };
-            if at_end {
-                rt.update(|s, _| {
-                    for n in 0..30 {
-                        let id = format!("extra-{n}");
-                        s.meetings.insert(0, test_meeting(&id, "Apollo Standup"));
-                        s.nav.meeting_project.insert(id, "Apollo".into());
-                    }
-                });
-                settle(&mut rt);
-                to_end(&mut rt);
-            }
-            let before = ROWS.map(|key| rect(&rt, key));
-            let assert_still = |rt: &rune::Runtime<State>, when: &str| {
-                for (key, was) in ROWS.into_iter().zip(before) {
-                    let now = rect(rt, key);
-                    assert!(
-                        now.iter().zip(was).all(|(a, b)| (a - b).abs() <= 0.5),
-                        "{case}, {when}: {key} went from {was:?} to {now:?}"
-                    );
-                }
-            };
-            assert!(rt.find("project-action-error").is_none(), "{case}");
+            let (mut rt, before) = apollo_picker_case(dir.path(), width, at_end, &case);
+            assert!(rt.find(ACTION_ERROR_KEY).is_none(), "{case}");
 
             rt.update(|s, _| s.request_unlink_meeting("m4", "Apollo"));
             settle(&mut rt);
-            assert_still(&rt, "error shown");
+            assert_rows_still(&rt, before, &case, "error shown");
             let message = "That meeting is now linked to Beta, not Apollo.";
             assert!(
                 rt.elements()
@@ -1772,8 +1876,8 @@ mod tests {
                     .any(|e| e.role == "alert" && e.text.as_deref() == Some(message)),
                 "{case}"
             );
-            let error = rect(&rt, "project-action-error");
-            let page = rect(&rt, SCROLL);
+            let error = rect(&rt, ACTION_ERROR_KEY);
+            let page = rect(&rt, NOTICE_TEST_SCROLL);
             assert!(error[1] >= page[1] + page[3], "{case}");
             assert!(
                 error[1] + error[3] <= rect(&rt, "ask-pill")[1],
@@ -1783,15 +1887,242 @@ mod tests {
             let last = rect(&rt, "project-link-row-m3");
             assert!(last[1] + last[3] <= page[1] + page[3], "{case}");
             if at_end {
-                to_end(&mut rt);
-                assert_still(&rt, "scrolled again");
+                scroll_project_to_end(&mut rt, width, &case);
+                assert_rows_still(&rt, before, &case, "scrolled again");
             }
 
             tap(&mut rt, "project-link-meeting-m2");
             assert!(rt.find("project-just-linked-m2").is_some(), "{case}");
-            assert!(rt.find("project-action-error").is_none(), "{case}");
+            assert!(rt.find(ACTION_ERROR_KEY).is_none(), "{case}");
             assert!(rt.find(ACTION_ERROR_BAND).is_none(), "{case}");
-            assert_still(&rt, "error cleared");
+            assert_rows_still(&rt, before, &case, "error cleared");
+        }
+    }
+
+    #[test]
+    fn general_notices_share_the_error_band_and_move_no_row() {
+        const PROJECT_MSG: &str = "Could not create the project. Try again.";
+        const TASK_MSG: &str = "Could not save. Your changes are kept. Try again.";
+        const ACTION_MSG: &str = "That meeting is now linked to Beta, not Apollo.";
+
+        let _scoped = crate::test_paths::scoped();
+        for (width, at_end) in [
+            (1280.0, false),
+            (1280.0, true),
+            (390.0, false),
+            (390.0, true),
+        ] {
+            let case = format!("{width} wide, scrolled to the end: {at_end}");
+            let dir = tempfile::tempdir().unwrap();
+            let (mut rt, before) = apollo_picker_case(dir.path(), width, at_end, &case);
+            let assert_band = |rt: &rune::Runtime<State>,
+                               shown: &[(&str, &str, bool)],
+                               when: &str| {
+                let page = rect(rt, NOTICE_TEST_SCROLL);
+                let ask = rect(rt, "ask-pill");
+                let elements = rt.elements();
+                for &(key, msg, dismissible) in shown {
+                    let card = rect(rt, key);
+                    assert!(card[2] > 0.0 && card[3] > 0.0, "{case}, {when}: {key}");
+                    assert!(
+                        card[0] >= 0.0 && card[0] + card[2] <= width,
+                        "{case}, {when}: {key} overflows width {width}: {card:?}"
+                    );
+                    assert!(
+                        card[1] >= page[1] + page[3],
+                        "{case}, {when}: {key} sits inside the scroll area"
+                    );
+                    assert!(
+                        card[1] + card[3] <= ask[1],
+                        "{case}, {when}: {key} covers the Ask bar"
+                    );
+                    let alert = elements
+                        .iter()
+                        .find(|e| !e.exiting && e.role == "alert" && e.text.as_deref() == Some(msg))
+                        .unwrap_or_else(|| panic!("{case}, {when}: missing alert text for {key}"));
+                    assert!(
+                        alert.rect[0] >= card[0] - 0.5
+                            && alert.rect[0] + alert.rect[2] <= card[0] + card[2] + 0.5
+                            && alert.rect[1] >= card[1] - 0.5
+                            && alert.rect[1] + alert.rect[3] <= card[1] + card[3] + 0.5,
+                        "{case}, {when}: alert text escapes {key}: {:?} vs {card:?}",
+                        alert.rect
+                    );
+                    if dismissible {
+                        let dismiss_key = format!("{key}-dismiss");
+                        let dismiss = rect(rt, &dismiss_key);
+                        assert!(
+                            dismiss[0] >= card[0] - 0.5
+                                && dismiss[0] + dismiss[2] <= card[0] + card[2] + 0.5
+                                && dismiss[1] >= card[1] - 0.5
+                                && dismiss[1] + dismiss[3] <= card[1] + card[3] + 0.5,
+                            "{case}, {when}: dismiss escapes {key}: {dismiss:?} vs {card:?}"
+                        );
+                        assert!(
+                            alert.rect[0] + alert.rect[2] <= dismiss[0] + 0.5,
+                            "{case}, {when}: text overlaps Dismiss in {key}: {:?} vs {dismiss:?}",
+                            alert.rect
+                        );
+                        let btn = elements
+                            .iter()
+                            .find(|e| !e.exiting && e.key.as_deref() == Some(dismiss_key.as_str()))
+                            .unwrap_or_else(|| panic!("{case}, {when}: missing {dismiss_key}"));
+                        assert_eq!(btn.role, "button", "{case}, {when}");
+                        assert_eq!(
+                            btn.accessible_name.as_deref(),
+                            Some("Dismiss"),
+                            "{case}, {when}"
+                        );
+                    }
+                }
+                for pair in shown.windows(2) {
+                    let above = rect(rt, pair[0].0);
+                    let below = rect(rt, pair[1].0);
+                    let gap = below[1] - (above[1] + above[3]);
+                    assert!(
+                        (gap - Space::X8).abs() <= 0.5,
+                        "{case}, {when}: gap between {} and {} was {gap}",
+                        pair[0].0,
+                        pair[1].0
+                    );
+                }
+                let last = rect(rt, "project-link-row-m3");
+                assert!(
+                    last[1] + last[3] <= page[1] + page[3],
+                    "{case}, {when}: last row {last:?} is covered by band below {page:?}"
+                );
+            };
+
+            rt.update(|s, _| s.notice = Some(PROJECT_MSG.into()));
+            settle(&mut rt);
+            assert_rows_still(&rt, before, &case, "project notice shown");
+            assert_band(
+                &rt,
+                &[(PROJECT_NOTICE_KEY, PROJECT_MSG, true)],
+                "project notice shown",
+            );
+            if at_end {
+                scroll_project_to_end(&mut rt, width, &case);
+                assert_rows_still(&rt, before, &case, "project notice scrolled again");
+            }
+            tap(&mut rt, "project-notice-dismiss");
+            assert!(rt.state.notice.is_none(), "{case}");
+            assert!(rt.find(PROJECT_NOTICE_KEY).is_none(), "{case}");
+            assert!(rt.find(ACTION_ERROR_BAND).is_none(), "{case}");
+            assert_rows_still(&rt, before, &case, "project notice dismissed");
+
+            rt.update(|s, _| s.tasks.notice = Some(TASK_MSG.into()));
+            settle(&mut rt);
+            assert_rows_still(&rt, before, &case, "task notice shown");
+            assert_band(
+                &rt,
+                &[(PROJECT_TASK_NOTICE_KEY, TASK_MSG, true)],
+                "task notice shown",
+            );
+            if at_end {
+                scroll_project_to_end(&mut rt, width, &case);
+                assert_rows_still(&rt, before, &case, "task notice scrolled again");
+            }
+            tap(&mut rt, "project-task-notice-dismiss");
+            assert!(rt.state.tasks.notice.is_none(), "{case}");
+            assert!(rt.find(PROJECT_TASK_NOTICE_KEY).is_none(), "{case}");
+            assert!(rt.find(ACTION_ERROR_BAND).is_none(), "{case}");
+            assert_rows_still(&rt, before, &case, "task notice dismissed");
+
+            rt.update(|s, _| {
+                s.notice = Some(PROJECT_MSG.into());
+                s.tasks.notice = Some(TASK_MSG.into());
+            });
+            settle(&mut rt);
+            assert_rows_still(&rt, before, &case, "both general notices shown");
+            assert_band(
+                &rt,
+                &[
+                    (PROJECT_NOTICE_KEY, PROJECT_MSG, true),
+                    (PROJECT_TASK_NOTICE_KEY, TASK_MSG, true),
+                ],
+                "both general notices shown",
+            );
+            if at_end {
+                scroll_project_to_end(&mut rt, width, &case);
+                assert_rows_still(&rt, before, &case, "both general notices scrolled again");
+            }
+            tap(&mut rt, "project-notice-dismiss");
+            assert!(rt.state.notice.is_none(), "{case}");
+            assert_eq!(rt.state.tasks.notice.as_deref(), Some(TASK_MSG), "{case}");
+            assert!(rt.find(PROJECT_NOTICE_KEY).is_none(), "{case}");
+            assert_rows_still(&rt, before, &case, "first of two notices dismissed");
+            assert_band(
+                &rt,
+                &[(PROJECT_TASK_NOTICE_KEY, TASK_MSG, true)],
+                "first of two notices dismissed",
+            );
+            tap(&mut rt, "project-task-notice-dismiss");
+            assert!(rt.state.tasks.notice.is_none(), "{case}");
+            assert!(rt.find(ACTION_ERROR_BAND).is_none(), "{case}");
+            assert_rows_still(&rt, before, &case, "second of two notices dismissed");
+
+            rt.update(|s, _| {
+                s.notice = Some(PROJECT_MSG.into());
+                s.tasks.notice = Some(TASK_MSG.into());
+                s.request_unlink_meeting("m4", "Apollo");
+            });
+            settle(&mut rt);
+            assert_rows_still(&rt, before, &case, "all three notices shown");
+            assert_band(
+                &rt,
+                &[
+                    (PROJECT_NOTICE_KEY, PROJECT_MSG, true),
+                    (PROJECT_TASK_NOTICE_KEY, TASK_MSG, true),
+                    (ACTION_ERROR_KEY, ACTION_MSG, false),
+                ],
+                "all three notices shown",
+            );
+            let elements = rt.elements();
+            let look_of = |key: &str| {
+                let e = elements
+                    .iter()
+                    .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                    .unwrap_or_else(|| panic!("{case}: missing {key}"));
+                (e.fill, e.radius)
+            };
+            let action_look = look_of(ACTION_ERROR_KEY);
+            assert_eq!(look_of(PROJECT_NOTICE_KEY), action_look, "{case}");
+            assert_eq!(look_of(PROJECT_TASK_NOTICE_KEY), action_look, "{case}");
+            if at_end {
+                scroll_project_to_end(&mut rt, width, &case);
+                assert_rows_still(&rt, before, &case, "all three notices scrolled again");
+            }
+
+            tap(&mut rt, "project-task-notice-dismiss");
+            assert!(rt.state.tasks.notice.is_none(), "{case}");
+            assert_eq!(rt.state.notice.as_deref(), Some(PROJECT_MSG), "{case}");
+            assert!(rt.state.project_workspace.action_error.is_some(), "{case}");
+            assert_rows_still(&rt, before, &case, "middle of three notices dismissed");
+            assert_band(
+                &rt,
+                &[
+                    (PROJECT_NOTICE_KEY, PROJECT_MSG, true),
+                    (ACTION_ERROR_KEY, ACTION_MSG, false),
+                ],
+                "middle of three notices dismissed",
+            );
+
+            tap(&mut rt, "project-notice-dismiss");
+            assert!(rt.state.notice.is_none(), "{case}");
+            assert!(rt.state.project_workspace.action_error.is_some(), "{case}");
+            assert_rows_still(&rt, before, &case, "first of three notices dismissed");
+            assert_band(
+                &rt,
+                &[(ACTION_ERROR_KEY, ACTION_MSG, false)],
+                "first of three notices dismissed",
+            );
+
+            tap(&mut rt, "project-link-meeting-m2");
+            assert!(rt.find("project-just-linked-m2").is_some(), "{case}");
+            assert!(rt.find(ACTION_ERROR_KEY).is_none(), "{case}");
+            assert!(rt.find(ACTION_ERROR_BAND).is_none(), "{case}");
+            assert_rows_still(&rt, before, &case, "all three notices cleared");
         }
     }
 
