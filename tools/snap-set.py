@@ -61,9 +61,9 @@ def main() -> int:
                    "--size", args.size, "--snap", str(png)]
             if theme == "dark":
                 cmd += ["--tree", str(out / f"{scene}-dark.json")]
-            print("+", " ".join(cmd), flush=True)
             with tempfile.TemporaryDirectory(prefix="sidenote-snap-") as state:
                 cmd[1:1] = ["--data-dir", state]
+                print("+", " ".join(cmd), flush=True)
                 result = subprocess.run(cmd, cwd=ROOT)
             if result.returncode:
                 print(f"snap-set: {args.exe} failed for {scene} ({theme}) "

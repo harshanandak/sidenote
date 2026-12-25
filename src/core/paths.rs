@@ -128,18 +128,29 @@ fn parse_paths(args: &[OsString], env: impl Fn(&str) -> Option<OsString>) -> Res
     if paths.scene {
         let error = "Scenes require an isolated --data-dir outside the normal Sidenote folders";
         let root = paths.data.as_ref().ok_or(error)?;
-        let resolved =
-            resolved_path(&std::path::absolute(root).map_err(|_| error)?).ok_or(error)?;
-        for name in ["sidenote", "hex-meetings"] {
-            let normal = crate::platform::data_home().join(name);
-            if resolved.starts_with(resolved_path(&normal).ok_or(error)?) {
-                return Err(error.into());
-            }
-        }
         paths
             .meetings
             .get_or_insert_with(|| root.join("hex/meetings"));
         paths.peers.get_or_insert_with(|| root.join("peers"));
+        for path in [&paths.data, &paths.meetings, &paths.peers]
+            .into_iter()
+            .flatten()
+        {
+            let resolved =
+                resolved_path(&std::path::absolute(path).map_err(|_| error)?).ok_or(error)?;
+            for name in [
+                "sidenote",
+                "hex-meetings",
+                "hex/meetings",
+                "sidenote-peers",
+                "hex-meetings-peers",
+            ] {
+                let normal = crate::platform::data_home().join(name);
+                if resolved.starts_with(resolved_path(&normal).ok_or(error)?) {
+                    return Err(error.into());
+                }
+            }
+        }
     }
     if paths.data.is_none() {
         paths.data = env_path("SIDENOTE_DATA_DIR").or_else(|| env_path("SIDENOTE_STATE_DIR"));
@@ -272,6 +283,33 @@ mod tests {
             .join("sidenote")
             .into_os_string();
         assert!(parse_paths(&args, |_| None).is_err());
+    }
+
+    fn assert_scene_rejects(flag: &str, folder: &str) {
+        let root = tempfile::tempdir().unwrap();
+        let args = [
+            "--scene".into(),
+            "live".into(),
+            "--data-dir".into(),
+            root.path().into(),
+            flag.into(),
+            crate::platform::data_home().join(folder).into_os_string(),
+        ];
+        assert!(parse_paths(&args, |_| None).is_err());
+    }
+
+    #[test]
+    fn scenes_reject_normal_meetings_dir() {
+        let _scoped = crate::test_paths::scoped();
+        assert_scene_rejects("--meetings-dir", "hex/meetings");
+    }
+
+    #[test]
+    fn scenes_reject_normal_peers_dir() {
+        let _scoped = crate::test_paths::scoped();
+        for folder in ["sidenote-peers", "hex-meetings-peers"] {
+            assert_scene_rejects("--peers-dir", folder);
+        }
     }
 
     #[test]
