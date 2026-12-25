@@ -380,7 +380,7 @@ fn row_project(s: &State, id: &str, p: Palette) -> Option<El> {
         row()
             .items_center()
             .gap(8.0)
-            .min_w(0.0)
+            .shrink()
             .child(el().size(8.0, 8.0).radius(4.0).fill(dot_color))
             .child(row_line(&name, ROW_FACT, p.soft).label(name)),
     )
