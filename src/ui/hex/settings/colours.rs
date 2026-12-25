@@ -198,7 +198,6 @@ pub(super) fn tab(s: &State, k: &Kit, p: Palette, system_dark: bool, layer: &mut
             let row = format!("colour-row-{}", token.id());
             layer.push(picker.anchored_fit(row, Side::Right, Align::Start, Space::X10));
         } else {
-            // No room beside a row that fills the window, so it sits in the corner instead.
             let edge = Some(Space::X0);
             layer.push(
                 el().key("colour-picker-scrim")

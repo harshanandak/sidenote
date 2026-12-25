@@ -192,7 +192,6 @@ mod tests {
     fn a_disabled_label_stays_readable_in_every_theme() {
         use sidenote::core::{DarkTheme, LightTheme};
 
-        // What the grey filter and the one-layer fade leave of a colour over the page.
         let faded = |colour: Color, page: Color| {
             let [r, g, b] = theme::color_to_rgb(colour).map(f32::from);
             let grey = 0.2126 * r + 0.7152 * g + 0.0722 * b;

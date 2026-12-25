@@ -44,7 +44,6 @@ fn the_colour_picker_opens_inside_the_window_and_escape_closes_it() {
         rt.set_system_dark(false);
         rt.on_key = Some(crate::ui::on_key);
         tap_appearance(&mut rt, "settings-tab-1");
-        // A narrow window always opens the picker in the same corner, so two rows are enough.
         let last = ColourToken::ALL.len() - 1;
         let step = if size.0 >= DRAWER_AT { 1 } else { last };
         for token in ColourToken::ALL.into_iter().step_by(step) {
@@ -120,6 +119,32 @@ fn settings_tabs_share_one_track_that_fits_every_window() {
 }
 
 #[test]
+fn every_recorder_tab_is_reachable_with_large_text_in_a_small_window() {
+    let mut rt = open_page(Page::Hex, 0, (360.0, 844.0));
+    rt.update(|s, _| s.text_size_tenths = 175);
+    settle(&mut rt);
+    for tab in 0..4 {
+        let key = format!("settings-tab-{tab}");
+        rt.update(|_, tx| tx.focus(key.clone(), true));
+        settle(&mut rt);
+        let item = shown(&rt, &key).unwrap();
+        assert!(
+            item.visible[2] >= item.rect[2] - 1.0
+                && item.rect[0] >= 0.0
+                && item.rect[0] + item.rect[2] <= 360.0,
+            "{key} is cut off: {:?} shows {:?}",
+            item.rect,
+            item.visible
+        );
+        tap_key(&mut rt, &key);
+        settle(&mut rt);
+        assert_eq!(active(&rt.state), (Page::Hex, tab));
+    }
+    rt.update(|s, _| s.text_size_tenths = sidenote::core::DEFAULT_TEXT_SIZE_TENTHS);
+    settle(&mut rt);
+}
+
+#[test]
 fn a_short_menu_is_only_as_wide_as_its_answer() {
     let mut rt = settings_runtime(work_tasks_state(None), (1280.0, 900.0));
     rt.update(|s, _| s.tasks.layout = TasksLayout::List);
@@ -191,7 +216,6 @@ fn a_relay_error_shows_only_on_sync() {
         let mut rt = open_page(page, 0, (1280.0, 900.0));
         rt.update(|s, _| s.hex.shell.relay_error = Some(ERROR.into()));
         settle(&mut rt);
-        // Sync is not part of the stable app.
         let expected = page == Page::Sync && page.visible(CHANNEL);
         assert_eq!(says(&rt, ERROR), expected, "{}", page.name());
     }

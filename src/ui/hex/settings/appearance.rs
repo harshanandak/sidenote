@@ -931,7 +931,6 @@ fn radio_tile(tile: Tile, on_pick: impl Fn(&mut State) + Clone + 'static) -> El 
         .child(
             row()
                 .a11y_hidden()
-                // Out of the flow, so a long label keeps its place and its full width.
                 .children(tile.selected.then(|| {
                     icons::draw(&icons::CHECK, Space::X12, tile.page.ink)
                         .key(format!("{}-check", tile.key))

@@ -1816,6 +1816,7 @@ fn path(page: Page, tab: usize) -> String {
         |name| format!("{} / {name}", page.name()),
     )
 }
+/// The page's tabs in one track. It scrolls sideways when large text makes it wider than the page.
 fn tab_bar(s: &State, p: Palette, page: Page, selected: usize) -> El {
     let variant = SegmentedVariant::Regular;
     let narrow = s.app_w.get() < DRAWER_AT;
@@ -1844,12 +1845,18 @@ fn tab_bar(s: &State, p: Palette, page: Page, selected: usize) -> El {
             .on_press(move |s: &mut State| navigate(s, page, tab));
             if narrow { item.px(Space::X6) } else { item }
         });
-    segmented_track(tabs, variant, p)
+    let track = segmented_track(tabs, variant, p)
         .key("settings-tabs")
         .role("tablist")
         .label(format!("{} sections", page.name()))
-        .self_start()
+        .self_start();
+    col()
+        .key("settings-tabs-scroll")
+        .w_full()
+        .min_w(Space::X0)
         .mt(Space::X16)
+        .scroll_x()
+        .child(track)
 }
 fn has_hex_rows(s: &State, page: Page, tab: usize, folded: bool) -> bool {
     s.hex.settings.iter().any(|st| {
@@ -5630,7 +5637,6 @@ pub(in crate::ui) mod tests {
         for (index, key, label, halves) in [
             (0, "theme-mode-light", "Light", &[false][..]),
             (1, "theme-mode-dark", "Dark", &[true][..]),
-            // The system mode shows both looks, whichever one the system uses now.
             (
                 2,
                 "theme-mode-system",
