@@ -4903,22 +4903,18 @@ mod tests {
             let expected_rows = if split_fallback { 2 } else { 1 };
             assert_eq!(rt.state.row_count(), expected_rows, "notes page {query:?}");
             assert!(rt.find("meeting-1793955600000-1").is_some(), "{query:?}");
-            let hit = rt
-                .state
-                .row_at(0)
-                .and_then(|item| item.hit.as_ref())
-                .expect("notes page hit");
-            assert_eq!(hit.meeting_id, "1793955600000-1", "{query:?}");
+            // The Notes page lists by date, not by rank, so look rows up by meeting.
+            let hit_for = |id: &str| {
+                (0..rt.state.row_count())
+                    .filter_map(|n| rt.state.row_at(n)?.hit.as_ref())
+                    .find(|hit| hit.meeting_id == id)
+            };
+            let hit = hit_for("1793955600000-1").expect("notes page hit");
             let (flat_text, ranges) = flat_ranges(&hit.snippet.text, &hit.snippet.matches);
             assert_eq!(ranges.len(), 1, "{query:?}");
             assert_eq!(flat_text.get(ranges[0].clone()), Some(highlight));
             if split_fallback {
-                let second = rt
-                    .state
-                    .row_at(1)
-                    .and_then(|item| item.hit.as_ref())
-                    .expect("forgiving fallback hit");
-                assert_eq!(second.meeting_id, "1793955600000-2", "{query:?}");
+                let second = hit_for("1793955600000-2").expect("forgiving fallback hit");
                 let (second_text, second_ranges) =
                     flat_ranges(&second.snippet.text, &second.snippet.matches);
                 assert_eq!(second_ranges.len(), 1, "{query:?}");
