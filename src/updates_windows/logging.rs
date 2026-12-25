@@ -121,6 +121,9 @@ mod tests {
         }
     }
 
+    /// Only stops a hung child. A slow runner must never reach it.
+    const HANG_LIMIT: Duration = Duration::from_secs(60);
+
     struct HandoffChild(process::Child);
 
     impl Drop for HandoffChild {
@@ -151,7 +154,7 @@ mod tests {
         );
         let child = &mut guard.0;
         let ready = directory.join("handoff-ready");
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + HANG_LIMIT;
         while !ready.try_exists().unwrap() {
             assert!(
                 child.try_wait().unwrap().is_none(),
@@ -186,7 +189,7 @@ mod tests {
         }
         assert_eq!(fs::read(&active).unwrap(), b"legacy\n");
         queue.unlock().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + HANG_LIMIT;
         while child.try_wait().unwrap().is_none() {
             assert!(Instant::now() < deadline, "child hung after queue release");
             thread::sleep(Duration::from_millis(5));
