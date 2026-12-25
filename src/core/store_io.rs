@@ -738,7 +738,7 @@ pub(super) fn fingerprint(parts: impl IntoIterator<Item = impl AsRef<str>>) -> S
 }
 
 /// Publish a flushed immutable file with a write-through rename that refuses replacement.
-pub(super) fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
     publish_artifact(path, bytes, false, false).map(drop)
 }
 

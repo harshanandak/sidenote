@@ -608,3 +608,148 @@ fn one_call_from_its_offer_to_its_stop() {
     assert_eq!(parts, [part.as_str()]);
     isolated_process::acknowledge_pass();
 }
+
+fn screen_fake(ticks: usize) -> sidenote::screen::Fake {
+    let mut fake = sidenote::screen::Fake::recording();
+    for _ in 0..ticks {
+        assert!(fake.tick());
+    }
+    fake
+}
+
+fn screen_drawn(s: &State, front: bool) -> Runtime<Nub> {
+    let (mut nub, _dir) = nub(RecordingStatus::Recording);
+    nub.face = face(s, front).unwrap();
+    drawn(nub, view, Env::new(true, 1.0))
+}
+
+#[test]
+fn screen_sign_outlasts_stop_even_without_a_meeting_or_the_meeting_pill() {
+    let _scoped = crate::test_paths::scoped();
+    let mut s = recording(false);
+    s.live = None;
+    s.config.meeting_icon_enabled = false;
+    assert!(face(&s, false).is_none());
+    assert!(tray::menu(&s).is_none());
+    for ticks in [2, 4] {
+        s.screen_recording.install(screen_fake(ticks));
+        for front in [true, false] {
+            let rt = screen_drawn(&s, front);
+            only(&rt, "screen-dot");
+            only(&rt, "screen-stop");
+            let expected = if ticks == 2 {
+                "Screen 00:00"
+            } else {
+                "Screen 01:05"
+            };
+            assert_eq!(only(&rt, "screen-time").text.as_deref(), Some(expected));
+            assert_eq!(count(&rt, "meeting-nub-stop"), 0);
+        }
+    }
+    let id = format!("screen:{}", s.screen_recording.sign().unwrap().id());
+    assert_eq!(
+        tray::menu(&s).unwrap(),
+        [TrayItem::action(id.clone(), "Stop screen recording")]
+    );
+    picked(&mut s, &id, &mut Tx::default());
+    assert!(s.screen_recording.sign().unwrap().saving);
+    for ticks in [5, 6] {
+        if ticks == 6 {
+            s.screen_recording.install(screen_fake(ticks));
+        }
+        let rt = screen_drawn(&s, false);
+        only(&rt, "screen-dot");
+        only(&rt, "screen-saving");
+        assert_eq!(count(&rt, "screen-stop"), 0);
+        assert!(matches!(
+            &tray::menu(&s).unwrap()[..],
+            [TrayItem::Action { enabled: false, .. }]
+        ));
+    }
+    s.screen_recording.install(screen_fake(7));
+    assert!(face(&s, false).is_none());
+    assert!(tray::menu(&s).is_none());
+}
+
+#[test]
+fn screen_stop_survives_a_question_and_never_stops_another_recording() {
+    let _scoped = crate::test_paths::scoped();
+    let mut s = recording(false);
+    assert_eq!(tray::menu(&s), Some(items(&running(&s).unwrap())));
+    s.screen_recording.install(screen_fake(4));
+    let old = s.screen_recording.sign().unwrap().id();
+    s.screen_recording.install(screen_fake(4));
+    s.stop_screen(&old);
+    assert!(!s.screen_recording.sign().unwrap().saving);
+    let rt = screen_drawn(&s, true);
+    only(&rt, "meeting-nub-stop");
+    only(&rt, "screen-stop");
+    s.call_detection.prompt = Some(prompts()[0]);
+    let rt = screen_drawn(&s, false);
+    only(&rt, "call-question");
+    only(&rt, "screen-stop");
+    let id = format!("screen:{}", s.screen_recording.sign().unwrap().id());
+    let menu = tray::menu(&s).unwrap();
+    assert!(menu.contains(&TrayItem::action(id.clone(), "Stop screen recording")));
+    assert!(menu.contains(&TrayItem::action("stop:nub-meeting", "Stop meeting")));
+    picked(&mut s, &id, &mut Tx::default());
+    assert!(s.screen_recording.sign().unwrap().saving);
+    assert!(running(&s).is_some());
+    assert_eq!(s.call_detection.prompt, Some(prompts()[0]));
+}
+
+#[test]
+fn screen_stop_drawn_before_a_warning_still_stops() {
+    use sidenote::screen::{Fake, Screen, View};
+    let _scoped = crate::test_paths::scoped();
+    let mut s = recording(false);
+    let now = screen_fake(4).view().clone();
+    let warned = View {
+        revision: now.revision + 1,
+        warning: Some("Microphone unavailable".into()),
+        ..now.clone()
+    };
+    let stopping = View {
+        revision: now.revision + 2,
+        stopping: true,
+        ..now.clone()
+    };
+    let mut fake = Fake::new(now, [warned, stopping]);
+    s.screen_recording.install(fake.clone());
+    let sign = s.screen_recording.sign().unwrap();
+    assert!(fake.tick());
+    s.screen_recording.replace(fake);
+    assert_ne!(s.screen_recording.sign().unwrap().id(), sign.id());
+    s.stop_screen(&sign.id());
+    assert!(s.screen_recording.sign().unwrap().saving);
+}
+
+#[test]
+fn screen_failure_and_warning_are_visible_with_the_window_hidden() {
+    let _scoped = crate::test_paths::scoped();
+    use sidenote::screen::{Fake, Screen};
+    let mut s = recording(false);
+    s.live = None;
+    let mut warning = screen_fake(4).view().clone();
+    warning.warning = Some("Microphone unavailable".into());
+    s.screen_recording.install(Fake::new(warning, []));
+    let rt = screen_drawn(&s, false);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("Microphone unavailable"))
+    );
+    let mut failed = Fake::fails_starting();
+    for _ in 0..3 {
+        assert!(failed.tick());
+    }
+    s.screen_recording.install(failed);
+    let rt = screen_drawn(&s, false);
+    assert!(rt.elements().iter().any(|e| {
+        e.text
+            .as_deref()
+            .is_some_and(|t| t.contains("That window closed"))
+    }));
+    assert_eq!(count(&rt, "screen-dot"), 0);
+    assert!(tray::menu(&s).is_none());
+}

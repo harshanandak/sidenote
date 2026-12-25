@@ -751,12 +751,21 @@ const TURN_TIME_SIZE: f32 = 11.0;
 fn is_unnamed_speaker(normalized: &str) -> bool {
     normalized.is_empty()
         || matches!(normalized, "them" | "unknown" | "speaker")
-        || normalized.starts_with("speaker ")
+        || (normalized.starts_with("speaker ") && numbered_voice(normalized).is_none())
         || normalized.starts_with("them-")
 }
 
+/// The number in a label such as "speaker 2", which voice separation gives one voice.
+fn numbered_voice(normalized: &str) -> Option<usize> {
+    let number = normalized.rsplit([' ', '_']).next()?;
+    core::is_number_label(normalized)
+        .then(|| number.parse().ok())
+        .flatten()
+}
+
 /// Stable colour per person across meetings, derived from `people::key`.
-/// "You" keeps the strongest ink; unnamed speakers share a neutral colour.
+/// "You" keeps the strongest ink; unnamed speakers share a neutral colour. Numbered voices take
+/// the colours in turn, so the first six in a meeting never share one.
 fn person_color(who: &str, p: Palette) -> rune::Color {
     let normalized = core::people::key(who);
     if normalized == "you" || normalized == "me" {
@@ -764,6 +773,9 @@ fn person_color(who: &str, p: Palette) -> rune::Color {
     }
     if is_unnamed_speaker(&normalized) {
         return p.soft;
+    }
+    if let Some(number) = numbered_voice(&normalized) {
+        return p.people[number.saturating_sub(1) % p.people.len()];
     }
     let mut hash = theme::Fnv::new();
     hash.text(&normalized);

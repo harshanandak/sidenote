@@ -25,6 +25,8 @@ struct Recorder {
     /// The recording a Start makes, and when it began.
     starts: Option<(String, u64)>,
     create_part: Option<std::sync::OnceLock<(String, u64)>>,
+    /// A Stop waits here until the test lets it through.
+    held_stop: Option<std::sync::Mutex<std::sync::mpsc::Receiver<()>>>,
 }
 
 impl Recorder {
@@ -73,6 +75,9 @@ impl RecorderBackend for Recorder {
     }
 
     fn stop(&self, id: &RecordingId) -> Result<StopReport, RecorderError> {
+        if let Some(held) = &self.held_stop {
+            let _ = held.lock().unwrap().recv();
+        }
         self.set(&self.stopped, true)?;
         Ok(StopReport {
             id: id.clone(),
@@ -149,6 +154,7 @@ fn recording_with(paused: bool, refuses: bool) -> State {
 
 fn sample(status: RecordingStatus) -> Face {
     Face {
+        screen: None,
         status,
         time: "12:34".into(),
         movement: MovementMode::System,
