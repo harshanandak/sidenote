@@ -3724,10 +3724,8 @@ mod tests {
             for dark in [false, true] {
                 let mut rt = header_list(size, dark, &[&id], None);
                 press_visible(&mut rt, &format!("meeting-{id}"));
-                if wide {
-                    if !dark {
-                        press_visible(&mut rt, "meeting-side-panel-toggle");
-                    }
+                if wide && !dark {
+                    press_visible(&mut rt, "meeting-side-panel-toggle");
                 }
                 header_sections(&mut rt, wide);
                 header_wheel(&mut rt, rail, -10_000.0);
