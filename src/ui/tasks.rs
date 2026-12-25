@@ -5160,10 +5160,31 @@ mod tests {
             // Edited and Area completion events advance the pending work.
             while s.edit_busy || s.areas.refresh_pending {
                 let event = next_task_event(s, hang_guard);
+                let saved = saved_generation(&event);
                 s.apply_event(event);
+                if saved.is_some_and(|generation| generation != core::mutation_generation()) {
+                    s.tasks.overrides = s.tasks.store.load_overrides().unwrap();
+                    s.rebuild_tasks();
+                }
             }
         });
         rt.frame(0.2);
+    }
+
+    /// A save in a parallel test outdates this one's view. The app then rescans; tests have no
+    /// scanner, so `drain_task_updates` reloads instead.
+    fn saved_generation(event: &super::super::Event) -> Option<u64> {
+        use super::super::{Event, edit_worker::Completion};
+        let Event::Edited(completion) = event else {
+            return None;
+        };
+        match completion {
+            Completion::V2 { result, .. }
+            | Completion::ManualTick(result)
+            | Completion::Task { result, .. } => result.as_ref().ok().map(|view| view.generation),
+            Completion::Move { moved, .. } => moved.overrides.as_ref().map(|view| view.generation),
+            _ => None,
+        }
     }
 
     fn next_task_event(s: &State, hang_guard: Instant) -> super::super::Event {
@@ -8711,9 +8732,10 @@ mod tests {
         assert_eq!(rt.state.tasks.panel, Some(Panel::Task((MEETING.into(), 1))));
         assert_eq!(rt.state.panel_task().unwrap().stable_id, "neighbor");
         assert!(rt.state.tasks.notice.is_none());
-        let saved = TaskStore::new(root.path().to_path_buf())
+        let overrides = TaskStore::new(root.path().to_path_buf())
             .load_overrides()
-            .unwrap()
+            .unwrap();
+        let saved = overrides
             .match_task(MEETING, "first", "Collect samples", 0)
             .unwrap();
         assert_eq!(saved.title.as_deref(), Some("Gather samples"));
@@ -8733,9 +8755,10 @@ mod tests {
 
         assert_eq!(rt.state.tasks.panel, Some(Panel::Task((MEETING.into(), 1))));
         assert_eq!(rt.state.panel_task().unwrap().stable_id, "neighbor");
-        let saved = TaskStore::new(root.path().to_path_buf())
+        let overrides = TaskStore::new(root.path().to_path_buf())
             .load_overrides()
-            .unwrap()
+            .unwrap();
+        let saved = overrides
             .match_task(MEETING, "first", "Collect samples", 0)
             .unwrap();
         assert_eq!(
@@ -8758,9 +8781,10 @@ mod tests {
 
         assert_eq!(rt.state.tasks.panel, Some(Panel::Add));
         assert!(rt.find("add-title").is_some());
-        let saved = TaskStore::new(root.path().to_path_buf())
+        let overrides = TaskStore::new(root.path().to_path_buf())
             .load_overrides()
-            .unwrap()
+            .unwrap();
+        let saved = overrides
             .match_task(MEETING, "first", "Collect samples", 0)
             .unwrap();
         assert_eq!(saved.title.as_deref(), Some("Confirm Contoso order"));
@@ -8779,9 +8803,10 @@ mod tests {
         drain_task_updates(&mut rt, hang_guard);
 
         assert_eq!(rt.state.tasks.panel, Some(Panel::Add));
-        let saved = TaskStore::new(root.path().to_path_buf())
+        let overrides = TaskStore::new(root.path().to_path_buf())
             .load_overrides()
-            .unwrap()
+            .unwrap();
+        let saved = overrides
             .match_task(MEETING, "first", "Collect samples", 0)
             .unwrap();
         assert_eq!(saved.description.as_deref(), Some("Send before Friday"));
@@ -8844,9 +8869,10 @@ mod tests {
         assert_eq!(rt.state.tasks.panel, Some(Panel::Task((MEETING.into(), 0))));
         assert!(!rt.state.tasks.edit_failed);
         assert!(rt.state.tasks.notice.is_none());
-        let saved = TaskStore::new(root.path().to_path_buf())
+        let overrides = TaskStore::new(root.path().to_path_buf())
             .load_overrides()
-            .unwrap()
+            .unwrap();
+        let saved = overrides
             .match_task(MEETING, "first", "Collect samples", 0)
             .unwrap();
         assert_eq!(saved.title.as_deref(), Some("Gather samples"));
@@ -8876,9 +8902,10 @@ mod tests {
             rt.state.tasks.panel,
             Some(Panel::Task((MANUAL_ROW.into(), 0)))
         );
-        let saved = TaskStore::new(root.path().to_path_buf())
+        let overrides = TaskStore::new(root.path().to_path_buf())
             .load_overrides()
-            .unwrap()
+            .unwrap();
+        let saved = overrides
             .match_task(MEETING, "first", "Collect samples", 0)
             .unwrap();
         assert_eq!(saved.title.as_deref(), Some("Gather samples"));
@@ -8900,9 +8927,10 @@ mod tests {
         drain_task_updates(&mut rt, hang_guard);
 
         assert_eq!(rt.state.tasks.panel, Some(Panel::Add));
-        let saved = TaskStore::new(root.path().to_path_buf())
+        let overrides = TaskStore::new(root.path().to_path_buf())
             .load_overrides()
-            .unwrap()
+            .unwrap();
+        let saved = overrides
             .match_task(MEETING, "first", "Collect samples", 0)
             .unwrap();
         assert_eq!(saved.title.as_deref(), Some("Review Northwind quote"));
@@ -8924,9 +8952,10 @@ mod tests {
 
         assert!(rt.state.tasks.panel.is_none());
         assert!(rt.state.areas.open_task_after_refresh.is_none());
-        let saved = TaskStore::new(root.path().to_path_buf())
+        let overrides = TaskStore::new(root.path().to_path_buf())
             .load_overrides()
-            .unwrap()
+            .unwrap();
+        let saved = overrides
             .match_task(MEETING, "first", "Collect samples", 0)
             .unwrap();
         assert_eq!(saved.title.as_deref(), Some("Check Contoso shipment"));
@@ -8994,9 +9023,10 @@ mod tests {
 
         assert_eq!(rt.state.tasks.panel, Some(Panel::Task((MEETING.into(), 2))));
         assert_eq!(rt.state.panel_task().unwrap().stable_id, "neighbor");
-        let saved = TaskStore::new(moved_root.path().to_path_buf())
+        let overrides = TaskStore::new(moved_root.path().to_path_buf())
             .load_overrides()
-            .unwrap()
+            .unwrap();
+        let saved = overrides
             .match_task(MEETING, "first", "Collect samples", 0)
             .unwrap();
         assert_eq!(saved.title.as_deref(), Some("Gather samples"));
@@ -9042,9 +9072,10 @@ mod tests {
         assert_eq!(rt.state.panel_task().unwrap().stable_id, "first");
         assert!(!rt.state.tasks.has_pending_open());
         assert!(rt.state.areas.open_task_after_refresh.is_none());
-        let saved = TaskStore::new(gone_root.path().to_path_buf())
+        let overrides = TaskStore::new(gone_root.path().to_path_buf())
             .load_overrides()
-            .unwrap()
+            .unwrap();
+        let saved = overrides
             .match_task(MEETING, "first", "Collect samples", 0)
             .unwrap();
         assert_eq!(saved.title.as_deref(), Some("Sort samples"));
@@ -9080,9 +9111,10 @@ mod tests {
 
             assert_eq!(rt.state.tasks.inputs.title.text, "Call the supplier");
             assert!(!rt.state.tasks.ui.title_edit);
-            let saved = TaskStore::new(root.path().to_path_buf())
+            let overrides = TaskStore::new(root.path().to_path_buf())
                 .load_overrides()
-                .unwrap()
+                .unwrap();
+            let saved = overrides
                 .match_task(MEETING, "first", "Collect samples", 0)
                 .unwrap();
             assert_eq!(saved.title.as_deref(), Some("Call the supplier"));
@@ -9109,9 +9141,10 @@ mod tests {
 
             assert_eq!(rt.state.tasks.inputs.title.text, "Call the supplier");
             assert!(!rt.state.tasks.ui.title_edit);
-            let saved = TaskStore::new(root.path().to_path_buf())
+            let overrides = TaskStore::new(root.path().to_path_buf())
                 .load_overrides()
-                .unwrap()
+                .unwrap();
+            let saved = overrides
                 .match_task(MEETING, "first", "Collect samples", 0)
                 .unwrap();
             assert_eq!(saved.title.as_deref(), Some("Call the supplier"));
