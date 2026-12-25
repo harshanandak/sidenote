@@ -223,8 +223,8 @@ pub fn menu(s: &State, k: &Kit, m: &Meeting, scope: &str, p: Palette, layer: &mu
             super::meeting::reading::menu_items(s, m, summary, p)
                 .child(export("Export as Markdown", None))
                 .child(folder)
-                .child(menu_separator(p))
                 .children(super::meeting_delete::end_row(s, &m.id, p))
+                .child(menu_separator(p))
                 .child(super::meeting_delete::saved_menu_row(
                     s,
                     &m.id,
@@ -285,7 +285,11 @@ pub(super) fn live_delete_menu(
             p,
             layer,
             col()
-                .children(super::meeting_delete::end_row(s, id, p))
+                .children(
+                    super::meeting_delete::end_row(s, id, p)
+                        .into_iter()
+                        .flat_map(|end| [end, menu_separator(p)]),
+                )
                 .child(super::meeting_delete::menu_row(id, &trigger_key, p)),
             (&key, &trigger_key, Side::Bottom, Align::End, 240.0),
             |s| s.more_menu = None,

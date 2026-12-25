@@ -887,6 +887,7 @@ pub(super) fn end_row(s: &State, id: &str, p: Palette) -> Option<El> {
                     live.session = ended;
                 }
                 s.request_refresh();
+                s.notice = Some("Meeting ended. Audio and notes are kept.".into());
             }),
     )
 }
