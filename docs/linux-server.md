@@ -211,7 +211,7 @@ The unattended worker retains its ordinary 512 MiB, 32-task and one-CPU budget.
 Speech admission requires that exact unit and those finite ceilings; ordinary
 helpers retain their existing admission. The speech template copies the unattended
 template's hardening. The outer credential launcher remains at 1 GiB/64 tasks.
-The Server role selects its speech-only lifetime with `--speech-port PORT` (0 chooses an ephemeral port); the packaged speech service defaults to loopback port 6792. `--speech-host box.tail-name.ts.net` makes the host also accept requests addressed to that name, with or without `:443`. It does not open another address or add HTTPS. Issue and revoke a separate token with `--mcp-access grant NAME /absolute/token speech` and `--mcp-access revoke NAME speech`. Existing grants remain MCP-only. Speech tokens have no expiry. `GET /v1/host` reports the hash-checked runtime probe (`--runtime-library PATH`, or the adjacent library); `ready` describes that runtime only. It also reports `speech_jobs` and `session_retirement` as `true`, and the number and length of unfinished pieces. `languages` and `models` list Hindi or Telugu only when the runtime is ready and both Silero VAD and that language's model are installed. Requests have 8 slots, 32 connections, a 2-second header deadline, a 5-second handler/body deadline, a 10-second connection deadline and a 10,000,000-byte body cap. An event stream is exempt from the 10-second deadline; it closes after 60 seconds without a successful write.
+The Server role selects its speech-only lifetime with `--speech-port PORT` (0 chooses an ephemeral port); the packaged speech service defaults to loopback port 6792. `--speech-host box.tail-name.ts.net` makes the host also accept requests addressed to that name, with or without `:443`. It does not open another address or add HTTPS. Issue and revoke a separate token with `--mcp-access grant NAME /absolute/token speech` and `--mcp-access revoke NAME speech`. Existing grants remain MCP-only. Speech tokens have no expiry. `GET /v1/host` reports the hash-checked runtime probe (`--runtime-library PATH`, or the adjacent library); `ready` describes that runtime only. It also reports `speech_jobs` and `session_retirement` as `true`, and the number and length of unfinished pieces. `languages` and `models` list Hindi or Telugu only when the runtime is ready and both Silero VAD and that language's model are installed. `language_detection_model` says whether `anuvani-lid-int8` is installed. Requests have 8 slots, 32 connections, a 2-second header deadline, a 5-second handler/body deadline, a 10-second connection deadline and a 10,000,000-byte body cap. An event stream is exempt from the 10-second deadline; it closes after 60 seconds without a successful write.
 
 Speech jobs use these routes, each with the speech token:
 
@@ -301,8 +301,9 @@ curl --include http://127.0.0.1:6792/v1/host
 
 `silero-vad` is always needed. Leave out the Hindi (`hi`) or Telugu (`te`) model if you do
 not use that language. `anuvani-lid-int8` tells languages apart, so it is needed when the
-app has more than one meeting language, including English. `/v1/host` does not report
-whether it is installed. The last command should answer `401`, because it sends no token.
+app has more than one meeting language, including English. Without it, the app keeps those
+meetings on the PC and says so in Settings.
+The last command should answer `401`, because it sends no token.
 If it cannot connect, read `sudo journalctl -u "sidenote-speech@$uid.service"`.
 
 ### 3. Turn on Tailscale HTTPS
@@ -372,8 +373,9 @@ host name through, so check this first if the loopback address works and this on
 3. Open **Settings > Recording > Engine > Speech host**. Enter the `https://` address in
    **Host address** and the token in **Device token**. Windows protects the saved token
    with DPAPI.
-4. Press **Allow status checks**. The card should say **Speech runtime loaded**. This
-   means the host found the right library, not that it has transcribed anything.
+4. Press **Allow status checks**. The card should say **Host ready**. This means
+   the host found the right library, not that it has transcribed anything. If it adds that
+   the language model is missing, go back to step 2.
 5. To send audio, enter the token again, because the field clears after each save, and
    press **Allow audio uploads**.
 6. Delete the host's copy: `sudo rm -- "$token_file"`.
