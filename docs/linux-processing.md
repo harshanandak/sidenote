@@ -116,6 +116,8 @@ Credential and state semantics follow [systemd.exec](https://www.freedesktop.org
 Create an account reserved for Sidenote. Build the server and Linux worker with the
 locked graph and the `server,dev` features; a build without `dev` refuses the Server role.
 Add `asr-runtime` if this host will run `sidenote-speech@.service`. As root, run `packaging/install-linux-server.sh UID BUILD_DIRECTORY`.
+It does not install the ONNX library, which the speech service needs; see
+[Install the host](linux-server.md#1-install-the-host).
 Provision `sidenote-key` using the step-2 encrypted-credential procedure into
 `/etc/credstore.encrypted/sidenote-UID`, mode 0600, and retain its protected backup.
 Never print or put key bytes in argv. No desktop keyring or plaintext fallback.

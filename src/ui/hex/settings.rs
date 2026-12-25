@@ -1,5 +1,6 @@
 //! Settings layout and destinations. Hex keys are routed, never renamed or migrated.
 use super::*;
+use crate::ui::kit::line_input::LineInput;
 use crate::ui::{
     ai_notes, cards, icons, import,
     kit::{
@@ -1756,7 +1757,7 @@ fn settings_list(s: &State, k: &Kit, p: Palette, width: f32, docked: bool) -> El
                 .label("Search settings")
                 .height(30.0)
                 .plain()
-                .on_edit(|s: &mut State| &mut s.hex.filter)
+                .on_line_edit(|s: &mut State| &mut s.hex.filter)
                 .on_submit(|s: &mut State, _| {
                     if let Some(dest) = results(s).into_iter().next() {
                         jump(s, dest);
@@ -2749,7 +2750,7 @@ fn devices(s: &State, k: &Kit, p: Palette) -> El {
         TextInput::new(&s.hex.shell.device_name)
             .height(30.0)
             .label("This device's name")
-            .on_edit(|s: &mut State| &mut s.hex.shell.device_name)
+            .on_line_edit(|s: &mut State| &mut s.hex.shell.device_name)
             .on_submit(|s: &mut State, _| save_device_name(s))
             .build(&row_field_kit(k, p))
             .key("device-name-input")
@@ -3163,12 +3164,16 @@ fn knowledge_base(s: &State, k: &Kit, p: Palette) -> El {
                 .on_edit(move |s: &mut State| &mut s.hex.shell.kb_fields[index])
                 .build(&field_kit)
         } else {
-            TextInput::new(&s.hex.shell.kb_fields[index])
+            let input = TextInput::new(&s.hex.shell.kb_fields[index])
                 .height(30.0)
                 .label(label)
-                .placeholder(if index == 1 { "origin/main" } else { "" })
-                .on_edit(move |s: &mut State| &mut s.hex.shell.kb_fields[index])
-                .build(&field_kit)
+                .placeholder(if index == 1 { "origin/main" } else { "" });
+            let input = if index == 3 {
+                input.on_line_edit(move |s: &mut State| &mut s.hex.shell.kb_fields[index])
+            } else {
+                input.on_edit(move |s: &mut State| &mut s.hex.shell.kb_fields[index])
+            };
+            input.build(&field_kit)
         };
         body = body.child(
             col()
@@ -3915,11 +3920,11 @@ pub fn pane(
         .min_w(0.0)
         .min_h(0.0)
         .h_full()
-        .children(
+        .children(super::super::widgets::page_notices(
             (page == Page::Sync)
                 .then(|| super::super::relay::status_banner(s, p))
                 .flatten(),
-        )
+        ))
         .child(
             col().w_full().items_center().child(
                 col()

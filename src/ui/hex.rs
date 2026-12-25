@@ -16,6 +16,7 @@ pub(super) mod settings;
 mod setup;
 #[path = "hex/connection/stop.rs"]
 pub(super) mod stop;
+use crate::ui::kit::line_input::LineInput;
 use rune::{Color, El, Key, KeyEvent, TextEdit, Tx, Waker, col, row};
 use rune_kit::{Kit, Select, SelectAppearance, Switch, TextInput};
 use serde_json::Value;
@@ -3450,7 +3451,7 @@ fn vocabulary_section(s: &State, k: &Kit, p: Palette) -> El {
             .label("New vocabulary word")
             .height(36.0)
             .disabled(!can_add)
-            .on_edit(|s: &mut State| &mut s.hex.term)
+            .on_line_edit(|s: &mut State| &mut s.hex.term)
             .on_submit(|s: &mut State, _| s.hex_vocab_add())
             .build(k)
             .key("hex-term"),
@@ -3465,7 +3466,7 @@ fn vocabulary_section(s: &State, k: &Kit, p: Palette) -> El {
             .label("Sounds like")
             .height(36.0)
             .disabled(!can_add)
-            .on_edit(|s: &mut State| &mut s.hex.sounds)
+            .on_line_edit(|s: &mut State| &mut s.hex.sounds)
             .on_submit(|s: &mut State, _| s.hex_vocab_add())
             .build(k)
             .key("hex-sounds"),
@@ -5005,13 +5006,15 @@ pub(super) mod notes_stop_tests {
         );
     }
 
-    fn busy_notes_job() -> std::path::PathBuf {
+    fn busy_notes_job() -> (std::path::PathBuf, fs::File) {
         let dir = core::state_dir().join("local/notes-jobs");
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join(format!("{PART}.json"));
         fs::write(&path, r#"{"state":"running","attempts":1,"updated_at":0,"model":"","instructions":"default","message":""}"#).unwrap();
+        let claim = fs::File::create(dir.join(format!("{PART}.lock"))).unwrap();
+        claim.lock().unwrap();
         assert_eq!(notes::status(PART), Some(notes::JobState::Running));
-        path
+        (path, claim)
     }
 
     #[test]
@@ -5026,7 +5029,7 @@ pub(super) mod notes_stop_tests {
         let saved = core::state_dir().join(format!("local/meeting-parts/{PART}.json"));
         let original = fs::read(&saved).unwrap();
         fs::write(&saved, "{").unwrap();
-        let busy = busy_notes_job();
+        let (busy, claim) = busy_notes_job();
         finish_stop(&mut state);
         assert_eq!(state.hex.error, Some("Could not save paused meeting."));
         assert!(matches!(work.try_recv(), Err(TryRecvError::Empty)));
@@ -5037,6 +5040,7 @@ pub(super) mod notes_stop_tests {
             Some("Notes are still being written. Update them when they finish.")
         );
         assert!(matches!(work.try_recv(), Err(TryRecvError::Empty)));
+        drop(claim);
         fs::remove_file(busy).unwrap();
         drop(work);
         state.live_sync();
@@ -5055,7 +5059,7 @@ pub(super) mod notes_stop_tests {
         let Some(mut state) = fixture("refused_resume_preserves_deferred_generate") else {
             return;
         };
-        let busy = busy_notes_job();
+        let (busy, claim) = busy_notes_job();
         let work = state.capture_live_work();
         state.meeting_generate();
         drop(work.try_recv().unwrap());
@@ -5063,6 +5067,7 @@ pub(super) mod notes_stop_tests {
         assert!(state.live.as_ref().unwrap().generate_after_pause);
         state.meeting_resume();
         assert!(state.live.as_ref().unwrap().generate_after_pause);
+        drop(claim);
         fs::remove_file(busy).unwrap();
         state.live_sync();
         work.try_recv().expect("retained Generate")();
@@ -5074,7 +5079,7 @@ pub(super) mod notes_stop_tests {
         let Some(mut state) = fixture("replacing_live_session_preserves_deferred_generate") else {
             return;
         };
-        let busy = busy_notes_job();
+        let (busy, claim) = busy_notes_job();
         let work = state.capture_live_work();
         state.meeting_generate();
         drop(work.try_recv().unwrap());
@@ -5090,6 +5095,7 @@ pub(super) mod notes_stop_tests {
         state.selected = Some(other.id);
         state.meeting_generate();
         assert_ne!(state.live.as_ref().unwrap().recording_id, recording);
+        drop(claim);
         fs::remove_file(busy).unwrap();
         let work = state.capture_live_work();
         state.live_sync();

@@ -2,6 +2,7 @@
 //! guess (from `tasks.json`) shows as a suggestion until the owner accepts or changes it.
 //! Both write the same per-task overrides the Tasks view writes, in one file write.
 use super::{State, icons, roles, theme::Palette, widgets::pressable};
+use crate::ui::kit::line_input::LineInput;
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, row};
 use rune_kit::{Kit, Menu, MenuItem, Placement, TextInput};
 use sidenote::core::{self, TaskOverride, UNSORTED};
@@ -459,7 +460,7 @@ pub fn form(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
     let input = TextInput::new(&s.project_input)
         .plain()
         .placeholder("New project name")
-        .on_edit(|s: &mut State| &mut s.project_input)
+        .on_line_edit(|s: &mut State| &mut s.project_input)
         .on_submit(|s: &mut State, _| s.commit_project_form())
         .on_key(form_key)
         .height(34.0)
@@ -806,5 +807,40 @@ pub(super) mod tests {
         rt.frame(0.0);
         assert_eq!(rt.state.project_form, None);
         assert_eq!(rt.state.tasks.notice, None);
+    }
+
+    #[test]
+    fn pasted_lines_keep_their_words_apart_in_the_project_name() {
+        let _scoped = crate::test_paths::scoped();
+        for newline in ["\n", "\r\n"] {
+            let root = tempfile::tempdir().unwrap();
+            let mut s = state_with_store(root.path());
+            s.start_project_form(MEETING);
+            let mut rt = rune::Runtime::new(
+                s,
+                |s: &State, _: &mut rune::Cx<State>| {
+                    let p = crate::ui::theme::palette(false);
+                    let form = form(s, &crate::ui::theme::kit(&p), MEETING, p);
+                    col().w_full().children(form)
+                },
+                (480.0, 800.0),
+                rune::Env::default(),
+            );
+            rt.frame(0.0);
+            rt.paste("Old name");
+            rt.frame(0.0);
+            rt.update(|s, _| {
+                s.project_input.anchor = 0;
+                s.project_input.focus = s.project_input.text.len();
+            });
+            rt.frame(0.0);
+
+            rt.paste(["Call", "the", "supplier"].join(newline));
+            rt.frame(0.0);
+            assert_eq!(rt.state.project_input.text, "Call the supplier");
+
+            rt.update(|s, _| s.project_input.undo());
+            assert_eq!(rt.state.project_input.text, "Old name");
+        }
     }
 }

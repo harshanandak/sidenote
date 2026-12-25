@@ -13,6 +13,7 @@ use super::{
     State, cards, icons, nav, roles, tasks, teams,
     theme::{PAGE_TITLE, Palette, display},
 };
+use crate::ui::kit::line_input::LineInput;
 use crate::ui::widgets::{
     ButtonDisabled, keycap, menu_row, menu_separator, menu_surface, menu_trigger, plain_enter,
 };
@@ -1408,7 +1409,7 @@ fn section<'a>(
         .plain()
         .placeholder("Search people")
         .label("Search people")
-        .on_edit(|s: &mut State| &mut s.people.search)
+        .on_line_edit(|s: &mut State| &mut s.people.search)
         .on_key(|s: &mut State, e, tx| {
             if e.key == rune::Key::Escape {
                 s.people.search = TextEdit::default();

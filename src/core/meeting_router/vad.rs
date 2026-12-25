@@ -130,7 +130,7 @@ impl Checkpoint {
 /// Where the GGUF pack comes from: Sidenote's own verified store first, then
 /// a read-only validated copy in Hex's models folder. Anything else is
 /// unavailable; the caller keeps its baseline coverage.
-fn resolve_model(
+pub(crate) fn resolve_model(
     store: &model_catalog::ModelStore,
     hex_dirs: &[PathBuf],
 ) -> Result<PathBuf, Unavailable> {

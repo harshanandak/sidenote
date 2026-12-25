@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::kit::line_input::LineInput;
 use crate::ui::kit::tokens::{Radius, Size, Space, corner, row_height};
 use crate::ui::widgets::ButtonDisabled;
 use chrono::NaiveDate;
@@ -864,7 +865,7 @@ pub(super) fn person_pill(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -
         let search = TextInput::new(&m.person_query)
             .plain()
             .placeholder("Search people")
-            .on_edit(|next: &mut State| &mut next.memory.person_query)
+            .on_line_edit(|next: &mut State| &mut next.memory.person_query)
             .height(Size::CONTROL)
             .build(k)
             .key("memory-person-search")

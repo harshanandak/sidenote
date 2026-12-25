@@ -9,9 +9,11 @@ use super::{
     theme::{PAGE_TITLE, Palette, display},
     widgets::{
         ButtonDisabled, highlighted, home_page_shell, icon_button, link, menu_row, menu_surface,
-        menu_trigger, notice_bar, pressable, quiet_button, scroll, state::empty_state,
+        menu_trigger, notice_bar, page_notices, pressable, quiet_button, scroll,
+        state::empty_state,
     },
 };
+use crate::ui::kit::line_input::LineInput;
 use rune::{Align, El, Key, Side, Span, TextEdit, TextStyle, col, el, row, text};
 use rune_kit::{Kit, TextInput};
 use sidenote::core::{
@@ -129,7 +131,7 @@ fn search_box(s: &State, k: &Kit, p: Palette) -> El {
         .plain()
         .placeholder("Search notes")
         .label("Search notes")
-        .on_edit(|s: &mut State| &mut s.search)
+        .on_line_edit(|s: &mut State| &mut s.search)
         .on_change(|s: &mut State, _| s.on_search_changed())
         .on_key(search_key)
         .height(Size::ICON_BUTTON)
@@ -581,7 +583,7 @@ fn home_row(
         let tasks_only = matches!(job.request, Some(Request::SortAgain | Request::RedoTasks));
         match job.state {
             _ if tasks_only || job.waiting_for_transcript() => super::notes_status::list_label(job),
-            JobState::Queued | JobState::Running => Some("Writing the summary now."),
+            JobState::Running => Some("Writing the summary now."),
             JobState::BackendError {
                 next_try_ms: None, ..
             } => Some("Summary failed."),
@@ -966,9 +968,9 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .min_h(0.0)
         .w_full()
         .fill(p.bg);
-    if let Some(note) = &s.notice {
-        pane = pane.child(notice_bar(note, p));
-    }
+    pane = pane.children(page_notices(
+        s.notice.as_ref().map(|note| notice_bar(note, p)),
+    ));
     let ask = ask::overlay(s, k, p, "list-scroll", layer);
     pane.child(ask::page_scroll(s, content, "list-scroll"))
         .child(ask.pin(Some(0.0), None, Some(0.0), Some(0.0)))
@@ -1535,9 +1537,9 @@ fn short_recordings(s: &State, p: Palette, narrow: bool) -> El {
         .min_h(0.0)
         .w_full()
         .fill(p.bg);
-    if let Some(note) = &s.notice {
-        pane = pane.child(notice_bar(note, p));
-    }
+    pane = pane.children(page_notices(
+        s.notice.as_ref().map(|note| notice_bar(note, p)),
+    ));
     pane.child(scroll(
         col().w_full().items_center().child(doc),
         "list-scroll",
@@ -1834,14 +1836,23 @@ mod tests {
     }
 
     #[test]
-    fn writing_summary_rows_read_writing_the_summary_now() {
-        for raw in [r#"{"state":"running"}"#, r#"{"state":"queued"}"#] {
+    fn writing_the_summary_now_shows_only_on_running_rows() {
+        for (raw, expected) in [
+            (r#"{"state":"running"}"#, "Writing the summary now."),
+            (r#"{"state":"queued"}"#, "Summary queued"),
+            (
+                r#"{"state":"queued","message":"waiting for recording recovery"}"#,
+                "Waiting for the transcript",
+            ),
+        ] {
             let rt = summary_job_home(raw);
             let elements = rt.elements();
-            assert!(
+            assert!(elements.iter().any(|e| e.text.as_deref() == Some(expected)));
+            assert_eq!(
                 elements
                     .iter()
-                    .any(|e| e.text.as_deref() == Some("Writing the summary now."))
+                    .any(|e| e.text.as_deref() == Some("Writing the summary now.")),
+                raw.contains("running")
             );
             assert!(
                 !elements
@@ -2248,6 +2259,30 @@ mod tests {
             );
         }
         assert!(texts.contains(&"from Pixel 9"));
+    }
+
+    #[test]
+    fn pasted_lines_find_the_note_with_those_words() {
+        crate::test_paths::isolate();
+        for newline in ["\n", "\r\n"] {
+            let mut meetings = solo_meeting();
+            meetings.push(synthetic_meeting("1793955600000-2", "Design sync"));
+            let mut rt = render_home(home_state(meetings), 1334.0);
+            settle(&mut rt);
+            assert_eq!(rt.state.row_count(), 2);
+            rt.update(|s, _| s.search.focused = true);
+            rt.frame(0.0);
+
+            rt.paste(["Design", "sync"].join(newline));
+            settle(&mut rt);
+
+            assert_eq!(rt.state.search.text, "Design sync");
+            assert_eq!(rt.state.row_count(), 1);
+            assert_eq!(
+                rt.state.row_at(0).unwrap().row_key(&rt.state.meetings),
+                "meeting-1793955600000-2"
+            );
+        }
     }
 
     #[test]
@@ -3041,7 +3076,12 @@ mod tests {
         });
         assert!(!rt.state.annotation_record_busy());
         rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
         assert!(rt.find("notice-dismiss").is_some());
+        let [_, strip, _, height] = super::super::widgets::notice_bounds(&rt);
+        let page = rt.presented("list-scroll").unwrap().0[1];
+        assert!((page - strip - height - 12.0).abs() < 0.1);
         assert!(
             rt.elements()
                 .iter()
