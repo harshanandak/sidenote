@@ -575,7 +575,7 @@ fn card(
             .items_center()
             .min_w(0.0)
             .child(avatar(&name, me, 20.0, p))
-            .child(roles::META.line(name, p.soft)),
+            .children((!me).then(|| roles::META.line(name, p.soft))),
         None => row()
             .min_w(0.0)
             .child(roles::META.line("No owner", p.faint)),

@@ -107,6 +107,19 @@ fn owns_recorder_snapshot(s: &State, m: &Meeting, live: Option<&Live>) -> bool {
     live.is_some_and(|live| live.owns_observation(s))
 }
 
+pub(in crate::ui) fn saved_elapsed_ms(s: &State, m: &Meeting) -> Option<u64> {
+    let snapshot = s.native_live_snapshot()?;
+    let id = snapshot.recording_id.as_deref()?;
+    let prior = if let Some(part) = m.parts.last().filter(|part| part.id == id) {
+        m.elapsed_ms().saturating_sub(part.duration_ms)
+    } else if m.pending_start_id.as_deref() == Some(id) {
+        m.elapsed_ms()
+    } else {
+        return None;
+    };
+    Some(prior.saturating_add(snapshot.saved_ms?))
+}
+
 fn elapsed_for(
     s: &State,
     m: Option<&Meeting>,
@@ -115,6 +128,9 @@ fn elapsed_for(
 ) -> Option<Duration> {
     match (m, state) {
         (Some(m), MeetingState::Recording | MeetingState::Paused | MeetingState::Ended) => {
+            if let Some(ms) = saved_elapsed_ms(s, m) {
+                return Some(Duration::from_millis(ms));
+            }
             let seconds = live.map_or_else(
                 || m.elapsed_ms() / 1000,
                 |live| recording_elapsed_secs(live, m),

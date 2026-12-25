@@ -278,3 +278,54 @@ fn nub_stop_bypasses_a_blocked_note_writer() {
     settle_stop(&mut s);
     assert!(!s.native_recording_active());
 }
+
+#[test]
+fn ended_capture_with_saved_progress_submits_one_stop() {
+    let _scoped = crate::test_paths::scoped();
+    let mut s = recording(false);
+    let (release, held) = std::sync::mpsc::channel();
+    let recorder = Arc::new(Recorder {
+        ended: true,
+        saving: Some((60000, true)),
+        held_stop: Some(held.into()),
+        ..Default::default()
+    });
+    s.hex.native_recorder = Some(recorder.clone());
+    for _ in 0..2 {
+        let snapshot = s.native_live_snapshot().unwrap();
+        s.apply_native_live(snapshot);
+        assert!(s.hex_stop_pending());
+        assert_eq!(
+            s.notice.as_deref(),
+            Some("Recording stopped unexpectedly. Check the saved audio.")
+        );
+    }
+    release.send(()).unwrap();
+    settle_stop(&mut s);
+    assert_eq!(recorder.stops.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn finishing_retains_saved_minute_on_all_clocks() {
+    let _scoped = crate::test_paths::scoped();
+    let mut s = recording(false);
+    let (release, held) = std::sync::mpsc::channel();
+    let recorder = Arc::new(Recorder {
+        saving: Some((60000, true)),
+        held_stop: Some(held.into()),
+        ..Default::default()
+    });
+    s.hex.native_recorder = Some(recorder.clone());
+    let clocks = |s: &State| {
+        assert_eq!(face(s, false).unwrap().time, "01:00");
+        assert_eq!(crate::ui::nav::recording_clock(s).as_deref(), Some("1:00"));
+        let view = crate::ui::live::derive(s, Some("nub-meeting"));
+        assert_eq!(view.elapsed.unwrap().as_secs(), 60);
+    };
+    clocks(&s);
+    assert_eq!(Act::Stop.perform(&mut s, "nub-meeting"), Some(Ok(())));
+    recorder.finishing.store(true, Ordering::SeqCst);
+    clocks(&s);
+    release.send(()).unwrap();
+    settle_stop(&mut s);
+}
