@@ -329,6 +329,14 @@ pub struct Monitor {
 }
 
 impl Monitor {
+    /// A monitor for pictures: it has no thread and never contacts a host.
+    pub fn idle() -> Self {
+        Self {
+            _stop: mpsc::channel().0,
+            updates: mpsc::channel().1,
+        }
+    }
+
     fn start(
         interval: Duration,
         mut probe: impl FnMut() -> Option<Status> + Send + 'static,

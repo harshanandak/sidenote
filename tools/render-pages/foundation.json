@@ -27,6 +27,7 @@
   ["people-our-team", "people-our-team", 900],
   ["memory", "memory", 900],
   ["memory-panel", "memory-panel", 900],
+  ["speech-host-missing-model", "speech-host-missing-model", 7600],
   ["memory-pending", "memory-pending", 900],
   ["memory-review-view", "memory-review-view", 900],
   ["memory-all", "memory-all", 900],

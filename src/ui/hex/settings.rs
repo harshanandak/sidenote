@@ -4020,6 +4020,14 @@ pub fn scene_status(s: &mut State, pending: bool) {
     s.hex.settings_status_at = Some(Instant::now());
 }
 
+/// The Engine page with its last card, the speech host, missing the language model.
+pub fn scene_speech_host_missing_model(s: &mut State) {
+    scene(s, "settings-engine");
+    s.hex.shell.engine.unused_open = false;
+    #[cfg(windows)]
+    host::missing_model_scene(s);
+}
+
 /// Synthetic scenes run only with the render harness's isolated state.
 pub fn scene(s: &mut State, name: &str) {
     assert!(super::super::isolated());
