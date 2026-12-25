@@ -185,15 +185,16 @@ fn section(key: &str, title: &str, action: Option<El>, p: Palette) -> El {
 }
 
 /// The one row every Home list uses: an optional mark, a name, a detail that takes the room
-/// left over, and a fact at the right edge. The detail starts from zero width, so a long one never
-/// cuts the name.
+/// left over, and a fact at the right edge. The detail starts from `detail_min`, so a long one cuts
+/// the name only to keep that much of itself.
 struct HomeRow {
     key: String,
     label: Option<String>,
     lead: Option<El>,
     name: Option<El>,
     detail: Option<(String, Color)>,
-    meta: Option<(String, Color)>,
+    detail_min: f32,
+    meta: Option<El>,
 }
 
 impl HomeRow {
@@ -214,11 +215,8 @@ impl HomeRow {
             .focus_ring(1.0, 0.0, p.accent)
             .children(self.lead)
             .children(self.name)
-            .child(detail.w(0.0).min_w(0.0).grow(1.0))
-            .children(
-                self.meta
-                    .map(|(label, ink)| fixed(roles::CONTROL, label, ink)),
-            );
+            .child(detail.w(0.0).min_w(self.detail_min).grow(1.0))
+            .children(self.meta);
         match self.label {
             Some(label) => r.label(label),
             None => r,
@@ -319,8 +317,9 @@ fn today_section(meetings: &[Meeting], now: DateTime<Local>, p: Palette) -> Opti
                 row_name(&m.title, p)
             }),
             detail: (!past && !people.is_empty()).then_some((people, p.soft)),
+            detail_min: 0.0,
             meta: (past && m.has_summary())
-                .then(|| ("Notes ready".to_string(), p.link.unwrap_or(p.ink))),
+                .then(|| fixed(roles::CONTROL, "Notes ready", p.link.unwrap_or(p.ink))),
         }
         .el(p)
         .on_press(open)
@@ -328,11 +327,25 @@ fn today_section(meetings: &[Meeting], now: DateTime<Local>, p: Palette) -> Opti
     Some(section("home-today", "Today", None, p).children(rows))
 }
 
+/// Only free-form due text can be arbitrarily wide. Keep its full wording on the button.
+fn task_meta(task: &TaskItem, due: Option<(String, Color)>, label: &mut String) -> Option<El> {
+    let (due, ink) = due?;
+    let dated = task.due_date.is_some();
+    label.push_str(if dated { ", " } else { ", due " });
+    label.push_str(&due);
+    if dated {
+        return Some(fixed(roles::CONTROL, due, ink));
+    }
+    Some(roles::CONTROL.line(due, ink).max_w(112.0))
+}
+
 fn task_row(index: usize, task: &TaskItem, projects: bool, today: NaiveDate, p: Palette) -> El {
     let due = match short_due_label(task, today) {
         Some((_, true)) => Some((days_late(task.due_date, today), p.warn)),
         due => due.map(|(label, _)| (label, p.faint)),
     };
+    let mut label = format!("Open Tasks: {}", task.title);
+    let meta = task_meta(task, due, &mut label);
     let project = task.project.trim();
     let circle = el()
         .size(14.0, 14.0)
@@ -342,12 +355,13 @@ fn task_row(index: usize, task: &TaskItem, projects: bool, today: NaiveDate, p: 
         .a11y_hidden();
     HomeRow {
         key: format!("home-task-{index}"),
-        label: Some(format!("Open Tasks: {}", task.title)),
+        label: Some(label),
         lead: Some(circle),
         name: Some(row_name(&task.title, p)),
         detail: (projects && !project.is_empty() && project != UNSORTED)
             .then(|| (project.to_string(), p.soft)),
-        meta: due,
+        detail_min: 0.0,
+        meta,
     }
     .el(p)
     .on_press(open_tasks)
@@ -430,6 +444,7 @@ fn memory_needs_row(pp: &PendingProposal, p: Palette) -> El {
         lead: Some(icons::draw(&icons::MEMORY, 16.0, p.soft).a11y_hidden()),
         name: what.map(|what| row_name(what, p)),
         detail: Some((question, if what.is_some() { p.soft } else { p.body })),
+        detail_min: 0.0,
         meta: None,
     }
     .el(p)
@@ -713,6 +728,7 @@ fn active_projects(
             lead: Some(super::widgets::dot(8.0, dot).mx(4.0).a11y_hidden()),
             name: Some(row_name(e.name, p)),
             detail: Some((detail, p.soft)),
+            detail_min: 0.0,
             meta: None,
         }
         .el(p)
@@ -774,25 +790,32 @@ fn teams_section(s: &State, today: NaiveDate, future: &HashSet<&str>, p: Palette
     );
     for (team, task) in rows {
         let key_id = if team.id.is_empty() {
-            team.name.clone()
+            &team.name
         } else {
-            team.id.clone()
+            &team.id
         };
-        let meta = short_due_label(task, today)
-            .map(|(label, is_late)| (label, if is_late { p.warn } else { p.faint }));
-        let row_el = HomeRow {
-            key: format!("home-team-{key_id}"),
-            label: None,
-            lead: Some(icons::draw(&icons::PEOPLE, 16.0, p.soft).a11y_hidden()),
-            name: Some(row_name(&team.name, p)),
-            detail: Some((task.title.trim().to_string(), p.soft)),
-            meta,
-        }
-        .el(p)
-        .on_press(open_teams);
+        let row_el = team_row(key_id, &team.name, task, today, p);
         section = section.child(row_el);
     }
     Some(section)
+}
+
+fn team_row(key_id: &str, team: &str, task: &TaskItem, today: NaiveDate, p: Palette) -> El {
+    let due = short_due_label(task, today)
+        .map(|(label, is_late)| (label, if is_late { p.warn } else { p.faint }));
+    let mut label = format!("Open Teams: {team}, {}", task.title.trim());
+    let meta = task_meta(task, due, &mut label);
+    HomeRow {
+        key: format!("home-team-{key_id}"),
+        label: Some(label),
+        lead: Some(icons::draw(&icons::PEOPLE, 16.0, p.soft).a11y_hidden()),
+        name: Some(row_name(team, p)),
+        detail: Some((task.title.trim().to_string(), p.soft)),
+        detail_min: 100.0,
+        meta,
+    }
+    .el(p)
+    .on_press(open_teams)
 }
 
 fn recent_memory(s: &State, today: NaiveDate) -> Vec<&MemoryRecord> {
@@ -842,6 +865,7 @@ fn memory_section(s: &State, today: NaiveDate, p: Palette) -> Option<El> {
             lead: None,
             name: None,
             detail: Some((text.to_string(), p.body)),
+            detail_min: 0.0,
             meta: None,
         }
         .el(p)
@@ -2866,6 +2890,104 @@ mod tests {
         ));
         assert!(!shown(&rt, "One meeting left today, and nothing is late."));
         NOW_OVERRIDE.set(None);
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn home_due_text_leaves_room_for_task_titles() {
+        if in_parent("home_due_text_leaves_room_for_task_titles") {
+            return;
+        }
+        const TITLE: &str = "Send the contract";
+        const TEAM: &str = "Customer Success";
+        const LONG: &str = "as soon as the client's legal team has signed off the revised data processing terms and sent them back to us";
+        let mut s = State::new();
+        let mut task = open_task("sync", TITLE, "", "Operations", None);
+        task.due = Some(LONG.into());
+        s.tasks.all = vec![task];
+        let mut rt = rune::Runtime::with_text(
+            s,
+            |s, _| {
+                let p = theme::palette(false);
+                let task = &s.tasks.all[0];
+                col()
+                    .w_full()
+                    .max_w(660.0)
+                    .px(16.0)
+                    .child(task_row(0, task, false, TODAY, p))
+                    .child(team_row("ops", TEAM, task, TODAY, p))
+            },
+            (480.0, 800.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        for due in [LONG, "3 days late"] {
+            rt.update(|s, _| s.tasks.all[0].due = Some(due.into()));
+            for width in [480.0, 900.0] {
+                rt.set_viewport((width, 800.0), 1.0);
+                settle(&mut rt);
+                let warnings = rt.overflow_warnings();
+                assert!(warnings.is_empty(), "{width}: {warnings:?}");
+                let elements = rt.elements();
+                let team = elements.iter().find(|e| e.text.as_deref() == Some(TEAM));
+                assert!(!team.unwrap().text_cut, "team name at {width}");
+                for (key, action) in [
+                    ("home-task-0", "Open Tasks"),
+                    ("home-team-ops", "Open Teams"),
+                ] {
+                    let row = elements
+                        .iter()
+                        .find(|e| e.key.as_deref() == Some(key))
+                        .unwrap();
+                    let child = |value: &str| {
+                        elements
+                            .iter()
+                            .find(|e| {
+                                e.path.starts_with(&row.path) && e.text.as_deref() == Some(value)
+                            })
+                            .unwrap()
+                    };
+                    let title = child(TITLE);
+                    let meta = child(due);
+                    assert!(title.rect[2] >= 100.0, "{key} at {width}: {:?}", title.rect);
+                    assert!(title.rect[0] + title.rect[2] <= meta.rect[0] + 1.0);
+                    assert!(meta.rect[0] + meta.rect[2] <= row.rect[0] + row.rect[2] + 1.0);
+                    assert!(meta.rect[2] > 0.0);
+                    assert_eq!(meta.text_cut, due == LONG, "{key} at {width}");
+                    if due != LONG {
+                        assert!(meta.rect[2] + 1.0 >= meta.text_size.unwrap()[0]);
+                    }
+                    let name = row.accessible_name.as_deref().unwrap();
+                    assert!(name.starts_with(action) && name.contains(TITLE) && name.contains(due));
+                }
+            }
+        }
+        rt.update(|s, _| s.tasks.all[0].due_date = Some(TODAY));
+        for width in [320.0, 480.0, 900.0] {
+            rt.set_viewport((width, 800.0), 1.0);
+            settle(&mut rt);
+            let warnings = rt.overflow_warnings();
+            assert!(warnings.is_empty(), "{width}: {warnings:?}");
+            let elements = rt.elements();
+            for (key, name) in [
+                ("home-task-0", format!("Open Tasks: {TITLE}, Today")),
+                (
+                    "home-team-ops",
+                    format!("Open Teams: {TEAM}, {TITLE}, Today"),
+                ),
+            ] {
+                let row = elements
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some(key))
+                    .unwrap();
+                assert_eq!(row.accessible_name.as_deref(), Some(name.as_str()));
+                let meta = elements
+                    .iter()
+                    .find(|e| e.path.starts_with(&row.path) && e.text.as_deref() == Some("Today"))
+                    .unwrap();
+                assert!(!meta.text_cut, "{key} at {width}");
+            }
+        }
         isolated_process::acknowledge_pass();
     }
 
