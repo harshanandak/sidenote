@@ -238,7 +238,7 @@ fn is_company_suffix(part: &str) -> bool {
     let trimmed = part.trim();
     if trimmed.is_empty()
         || !trimmed.chars().all(|ch| {
-            ch.is_ascii_alphabetic() || ch == '.' || ch == '&' || ch.is_ascii_whitespace()
+            ch.is_ascii_alphabetic() || matches!(ch, '.' | '&' | '/') || ch.is_ascii_whitespace()
         })
     {
         return false;
@@ -258,6 +258,7 @@ fn is_company_suffix(part: &str) -> bool {
             | "lp"
             | "ltd"
             | "limited"
+            | "ltda"
             | "corp"
             | "corporation"
             | "co"
@@ -273,10 +274,23 @@ fn is_company_suffix(part: &str) -> bool {
             | "ug"
             | "se"
             | "sa"
+            | "sau"
             | "sas"
+            | "sasu"
             | "sarl"
+            | "sl"
+            | "slu"
+            | "sa de cv"
+            | "s de rl"
+            | "s de rl de cv"
+            | "srl de cv"
             | "srl"
             | "spa"
+            | "sp z oo"
+            | "sp zoo"
+            | "sro"
+            | "as"
+            | "a/s"
             | "bv"
             | "nv"
             | "ab"
@@ -304,17 +318,107 @@ fn is_company_suffix(part: &str) -> bool {
     )
 }
 
-fn parse_aliases(text: &str) -> Vec<String> {
+fn is_dotted_abbrev_token(token: &str) -> Option<usize> {
+    let body = token.strip_suffix('.')?;
+    if body.is_empty() {
+        return None;
+    }
+    let mut dots = 0;
+    for seg in body.split('.') {
+        let len = seg.chars().count();
+        if !(1..=4).contains(&len) || !seg.chars().all(char::is_alphabetic) {
+            return None;
+        }
+        dots += 1;
+    }
+    Some(dots)
+}
+
+fn is_suffix_joiner(token: &str) -> bool {
+    ["de", "y", "e", "z", "&"]
+        .iter()
+        .any(|word| token.eq_ignore_ascii_case(word))
+}
+
+fn is_dotted_suffix(part: &str) -> bool {
+    let mut tokens = part.split_whitespace();
+    let Some(first) = tokens.next() else {
+        return false;
+    };
+    let mut total_dots = 0usize;
+    let mut last_was_joiner = false;
+    for (idx, token) in std::iter::once(first).chain(tokens).enumerate() {
+        if let Some(dots) = is_dotted_abbrev_token(token) {
+            total_dots += dots;
+            last_was_joiner = false;
+        } else if is_suffix_joiner(token) && (idx > 0 || token == "&") && !last_was_joiner {
+            last_was_joiner = true;
+        } else {
+            return false;
+        }
+    }
+    total_dots >= 2 && !last_was_joiner
+}
+
+fn dotted_letters(part: &str) -> String {
+    part.chars()
+        .filter(|ch| ch.is_alphabetic())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn word_initials(text: &str) -> String {
+    text.split_whitespace()
+        .filter_map(|word| word.chars().find(|ch| ch.is_alphabetic()))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn matches_initials(part: &str, company_name: &str, parts: &[&str], index: usize) -> bool {
+    let letters = dotted_letters(part);
+    if letters.chars().count() < 2 {
+        return false;
+    }
+    let matches_text = |text: &str| {
+        let trimmed = text.trim();
+        !trimmed.is_empty()
+            && !is_company_suffix(trimmed)
+            && !is_dotted_suffix(trimmed)
+            && word_initials(trimmed) == letters
+    };
+    if matches_text(company_name) || company_name.split(',').any(&matches_text) {
+        return true;
+    }
+    parts
+        .iter()
+        .enumerate()
+        .any(|(i, other)| i != index && matches_text(other))
+}
+
+fn is_alias_suffix(part: &str, company_name: &str, parts: &[&str], index: usize) -> bool {
+    is_company_suffix(part)
+        || (is_dotted_suffix(part) && !matches_initials(part, company_name, parts, index))
+}
+
+fn parse_aliases(text: &str, company_name: &str) -> Vec<String> {
+    let parts: Vec<&str> = text
+        .split(',')
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+        .collect();
     let mut aliases: Vec<String> = Vec::new();
-    for part in text.split(',').map(str::trim).filter(|a| !a.is_empty()) {
-        if is_company_suffix(part)
+    let mut prev_bare_suffix = false;
+    for (index, &part) in parts.iter().enumerate() {
+        let suffix = is_alias_suffix(part, company_name, &parts, index);
+        if suffix
+            && !prev_bare_suffix
             && let Some(prev) = aliases.last_mut()
-            && !is_company_suffix(prev)
         {
             prev.push_str(", ");
             prev.push_str(part);
             continue;
         }
+        prev_bare_suffix = suffix;
         aliases.push(part.to_string());
     }
     aliases
@@ -765,7 +869,7 @@ impl State {
         let (name, notes, kind) = (c.name.text.clone(), c.notes.text.clone(), c.kind.clone());
         let aliases = match &c.saved_aliases {
             Some((initial, saved)) if c.aliases.text == *initial => saved.clone(),
-            _ => parse_aliases(&c.aliases.text),
+            _ => parse_aliases(&c.aliases.text, &name),
         };
         let instructions = c.instructions.text.clone();
         let selected = c.selected.clone();
@@ -4375,9 +4479,184 @@ mod tests {
                 ],
             ),
         ] {
-            let parsed = parse_aliases(input);
+            let parsed = parse_aliases(input, "");
             assert_eq!(parsed, expected, "{input}");
-            assert_eq!(parse_aliases(&parsed.join(", ")), parsed, "{input}");
+            assert_eq!(parse_aliases(&parsed.join(", "), ""), parsed, "{input}");
+        }
+    }
+
+    #[test]
+    fn company_aliases_cover_international_dotted_and_initials_rules() {
+        for (company_name, input, expected) in [
+            (
+                "Contoso",
+                "Contoso Iberia, S.L.",
+                vec!["Contoso Iberia, S.L."],
+            ),
+            (
+                "Contoso",
+                "Contoso Iberia, S.L.U., Contoso Sur, S.A.U.",
+                vec!["Contoso Iberia, S.L.U.", "Contoso Sur, S.A.U."],
+            ),
+            (
+                "Contoso",
+                "Contoso Mexico, S.A.  de  C.V., Contoso Norte, S. de R.L. de C.V.",
+                vec![
+                    "Contoso Mexico, S.A.  de  C.V.",
+                    "Contoso Norte, S. de R.L. de C.V.",
+                ],
+            ),
+            (
+                "Contoso",
+                "Contoso Poland, Sp. z o.o., Contoso Czech, s.r.o., Contoso Nord, a.s.",
+                vec![
+                    "Contoso Poland, Sp. z o.o.",
+                    "Contoso Czech, s.r.o.",
+                    "Contoso Nord, a.s.",
+                ],
+            ),
+            (
+                "Nordic",
+                "Nordic Freight, A/S, Nordic Rail, ApS, Nordic Tech, K.K., Nordic South, Ltda.",
+                vec![
+                    "Nordic Freight, A/S",
+                    "Nordic Rail, ApS",
+                    "Nordic Tech, K.K.",
+                    "Nordic South, Ltda.",
+                ],
+            ),
+            (
+                "Contoso",
+                "Contoso Andes, E.I.R.L., Contoso Labs, Xy. Z., Contoso Trade, X.Y. de Z.",
+                vec![
+                    "Contoso Andes, E.I.R.L.",
+                    "Contoso Labs, Xy. Z.",
+                    "Contoso Trade, X.Y. de Z.",
+                ],
+            ),
+            (
+                "Fabrikam",
+                "Fabrikam Iberia Trading, F.I.T.",
+                vec!["Fabrikam Iberia Trading", "F.I.T."],
+            ),
+            (
+                "Fabrikam Iberia Trading",
+                "Fabrikam Spain, F.I.T.",
+                vec!["Fabrikam Spain", "F.I.T."],
+            ),
+            (
+                "Fabrikam",
+                "Fabrikam Iberia, FIT, Northwind, West",
+                vec!["Fabrikam Iberia", "FIT", "Northwind", "West"],
+            ),
+        ] {
+            let parsed = parse_aliases(input, company_name);
+            assert_eq!(parsed, expected, "{company_name} / {input}");
+            assert_eq!(
+                parse_aliases(&parsed.join(", "), company_name),
+                parsed,
+                "{company_name} / {input}"
+            );
+        }
+    }
+
+    #[test]
+    fn international_and_unlisted_suffix_pairs_save_and_clash_checks_hold() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory(root.path());
+
+        let save_new = |rt: &mut Runtime<State>, name: &str, aliases: &str| {
+            tap(rt, "company-add");
+            rt.update(|s, _| {
+                s.companies.name = TextEdit::new(name);
+                s.companies.aliases = TextEdit::new(aliases);
+            });
+            rt.frame(0.0);
+            tap(rt, "company-save");
+            drain(rt);
+            assert!(
+                rt.state.companies.notice.is_none(),
+                "{name} / {aliases}: {:?}",
+                rt.state.companies.notice
+            );
+            rt.state.companies.new_company_id.clone().unwrap()
+        };
+
+        let mut saved = Vec::new();
+        for (name, alias) in [
+            ("Contoso Iberia", "Contoso Iberia, S.L."),
+            ("Fabrikam Iberia", "Fabrikam Iberia, S.L."),
+            ("Contoso Mexico", "Contoso Mexico, S.A. de C.V."),
+            ("Fabrikam Mexico", "Fabrikam Mexico, S.A. de C.V."),
+            ("Nordic Freight", "Nordic Freight, A/S"),
+            ("Baltic Freight", "Baltic Freight, A/S"),
+            ("Contoso Andes", "Contoso Andes, E.I.R.L."),
+            ("Fabrikam Andes", "Fabrikam Andes, E.I.R.L."),
+        ] {
+            let id = save_new(&mut rt, name, alias);
+            assert_eq!(rt.state.orgs.orgs[&id].data.aliases, vec![alias]);
+            saved.push((id, vec![alias.to_string()], alias.to_string()));
+        }
+
+        let fit_id = save_new(
+            &mut rt,
+            "Fabrikam Trading",
+            "Fabrikam Iberia Trading, F.I.T.",
+        );
+        let fit_aliases = vec!["Fabrikam Iberia Trading".to_string(), "F.I.T.".to_string()];
+        assert_eq!(rt.state.orgs.orgs[&fit_id].data.aliases, fit_aliases);
+        saved.push((
+            fit_id,
+            fit_aliases,
+            "Fabrikam Iberia Trading, F.I.T.".to_string(),
+        ));
+
+        tap(&mut rt, "company-add");
+        rt.update(|s, _| {
+            s.companies.name = TextEdit::new("Alpine");
+            s.companies.aliases = TextEdit::new("F.I.T.");
+        });
+        rt.frame(0.0);
+        tap(&mut rt, "company-save");
+        assert!(!rt.state.edit_busy);
+        assert!(rt.state.companies.editing);
+        assert_eq!(
+            rt.state.companies.notice.as_deref(),
+            Some("\"F.I.T.\" belongs to Fabrikam Trading. Merge them instead.")
+        );
+
+        rt.update(|s, _| {
+            s.companies.notice = None;
+            s.companies.aliases = TextEdit::new("Contoso Iberia, S.L.");
+        });
+        rt.frame(0.0);
+        tap(&mut rt, "company-save");
+        assert!(!rt.state.edit_busy);
+        assert!(rt.state.companies.editing);
+        assert_eq!(
+            rt.state.companies.notice.as_deref(),
+            Some("\"Contoso Iberia, S.L.\" belongs to Contoso Iberia. Merge them instead.")
+        );
+
+        rt.update(|s, _| s.companies.notice = None);
+        for (id, expected, expected_text) in &saved {
+            rt.update(|s, _| {
+                s.companies.selected = Some(id.clone());
+                s.edit_company();
+                assert_eq!(s.companies.aliases.text, *expected_text);
+                s.companies.aliases = TextEdit::new(format!("{expected_text} "));
+                s.save_org();
+            });
+            drain(&mut rt);
+            assert!(rt.state.companies.notice.is_none());
+            assert_eq!(rt.state.orgs.orgs[id].data.aliases, *expected);
+        }
+
+        let on_disk = core::TaskStore::new(root.path().to_path_buf())
+            .orgs_snapshot()
+            .unwrap();
+        for (id, expected, _) in &saved {
+            assert_eq!(on_disk.orgs[id].data.aliases, *expected);
         }
     }
 
