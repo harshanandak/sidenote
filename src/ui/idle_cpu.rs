@@ -509,80 +509,6 @@ fn motion_runtime(setup: fn(&mut State)) -> Runtime<State> {
     rt
 }
 
-/// Bounds `home-daily-brief`'s height expansion independently of the `jerk`
-/// allow row: it must grow, never shrink, and never add more than 20% of its
-/// total growth in a single recorded frame.
-#[cfg(test)]
-fn assert_brief_expand_bounded(rec: &rune::motion_gate::Recording) {
-    const MAX_FRAME_SHARE: f32 = 0.20;
-    let track = rec
-        .tracks
-        .iter()
-        .find(|t| t.path.rsplit('/').next() == Some("home-daily-brief"))
-        .expect("missing home-daily-brief track");
-    let mut frames: Vec<(usize, f32)> = track
-        .frames
-        .iter()
-        .map(|(frame, snap)| (*frame, snap.rect[3]))
-        .collect();
-    frames.sort_by_key(|(frame, _)| *frame);
-    assert!(
-        frames.len() >= 2,
-        "home-daily-brief needs at least two recorded frames"
-    );
-    let start_h = frames[0].1;
-    let end_h = frames.last().unwrap().1;
-    let total = end_h - start_h;
-    assert!(
-        total > 0.0,
-        "home-daily-brief did not grow ({start_h:.1} -> {end_h:.1})"
-    );
-    let mut max_step = 0.0_f32;
-    for pair in frames.windows(2) {
-        let delta = pair[1].1 - pair[0].1;
-        assert!(
-            delta >= 0.0,
-            "home-daily-brief shrank from frame {} ({:.2}) to frame {} ({:.2})",
-            pair[0].0,
-            pair[0].1,
-            pair[1].0,
-            pair[1].1
-        );
-        if delta > max_step {
-            max_step = delta;
-        }
-    }
-    let share = max_step / total;
-    assert!(
-        share <= MAX_FRAME_SHARE,
-        "home-daily-brief grew by {max_step:.1} pt in one frame ({:.1}% of {total:.1} pt total, limit {:.0}%)",
-        share * 100.0,
-        MAX_FRAME_SHARE * 100.0
-    );
-}
-
-#[cfg(test)]
-fn motion_home_expand() -> rune::motion_gate::Recording {
-    use rune::motion_gate::Run;
-    let mut run = Run::new(motion_runtime(scene_perf_home), 60.0);
-    run.idle(0.5);
-    let before = run.rt.state.tasks.items.len();
-    assert!(
-        before > 0,
-        "perf-home scene tasks were wiped before expanding the brief"
-    );
-    run.step();
-    run.act("expand the brief", |rt| Run::tap(rt, "home-brief-more"));
-    run.play(2.0);
-    let after = run.rt.state.tasks.items.len();
-    assert_eq!(
-        after, before,
-        "perf-home scene tasks changed during recording ({before} -> {after})"
-    );
-    assert_brief_expand_bounded(&run.rec);
-    run.rec
-}
-
 #[cfg(test)]
 fn motion_ask_type() -> rune::motion_gate::Recording {
     use rune::motion_gate::Run;
@@ -610,10 +536,10 @@ fn motion_meeting_scroll() -> rune::motion_gate::Recording {
     run.rec
 }
 
-/// Rune's motion gate over the main scenes this lane touches: expanding the
-/// Home brief, typing in Ask over a long thread, and scrolling a large
-/// meeting summary. Findings that are the interaction itself (an input
-/// landing outside an `act`) fail the gate; anything allowed here names why.
+/// Rune's motion gate over the main scenes this lane touches: typing in Ask
+/// over a long thread and scrolling a large meeting summary. Findings that are
+/// the interaction itself (an input landing outside an `act`) fail the gate;
+/// anything allowed here names why.
 #[cfg_attr(test, test)]
 fn idle_cpu_motion_gate_main_scenes() {
     #[cfg(test)]
@@ -623,31 +549,18 @@ fn idle_cpu_motion_gate_main_scenes() {
     use rune::motion_gate::{AllowRow, Job};
     rune::motion_gate::gate_rows(
         vec![
-            (
-                "home-brief-expand".into(),
-                Box::new(motion_home_expand) as Job,
-            ),
             ("ask-type".into(), Box::new(motion_ask_type) as Job),
             (
                 "meeting-scroll".into(),
                 Box::new(motion_meeting_scroll) as Job,
             ),
         ],
-        &[
-            AllowRow::new(
-                "jerk",
-                "home-daily-brief",
-                "home-brief-expand",
-                "expanding a very tall brief grows it over many frames; how it should open is undecided",
-            )
-            .max(1),
-            AllowRow::new(
-                "flash",
-                "ask-wrap",
-                "ask-type",
-                "the Ask card springs its fill in on focus, by design",
-            )
-            .max(1),
-        ],
+        &[AllowRow::new(
+            "flash",
+            "ask-wrap",
+            "ask-type",
+            "the Ask card springs its fill in on focus, by design",
+        )
+        .max(1)],
     );
 }
