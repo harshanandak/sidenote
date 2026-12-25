@@ -13,6 +13,7 @@ use super::{
     theme::Palette,
     widgets::{ButtonRole, button, hairline, keycap, pressable},
 };
+use crate::ui::kit::line_input::LineInput;
 use rune::{Align, El, Key, KeyEvent, ScrollSpec, Side, TextEdit, Tx, col, el, row};
 use rune_kit::{Kit, TextInput};
 use sidenote::core::{self, SearchHit};
@@ -469,7 +470,7 @@ pub fn overlay(s: &State, k: &Kit, p: Palette, narrow: bool) -> Option<El> {
         .placeholder("\u{2009}Search or jump to")
         .label("Search notes, pages and actions")
         .height(52.0)
-        .on_edit(|s: &mut State| &mut s.finder_query)
+        .on_line_edit(|s: &mut State| &mut s.finder_query)
         .on_change(|s: &mut State, _| s.finder_changed())
         .on_key(key)
         .build(k)

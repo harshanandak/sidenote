@@ -4,6 +4,7 @@ use super::{
     hex::settings,
     widgets::{ButtonRole, row_action},
 };
+use crate::ui::kit::line_input::LineInput;
 use rune::{El, TextEdit, col, row};
 use rune_kit::{Kit, Switch, TextInput};
 use sidenote::core::{
@@ -1273,7 +1274,7 @@ pub fn section(s: &State, k: &Kit, p: Palette, part: Part) -> El {
             .items_center()
             .child(
                 field(&a.name, "Your name")
-                    .on_edit(|s: &mut State| &mut s.ai_notes.name)
+                    .on_line_edit(|s: &mut State| &mut s.ai_notes.name)
                     .build(k)
                     .key("notes-name")
                     .grow(1.0)
