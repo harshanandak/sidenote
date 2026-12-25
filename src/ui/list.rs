@@ -2787,6 +2787,60 @@ mod tests {
     }
 
     #[test]
+    fn home_today_meeting_shows_one_back_button_and_reopens_the_same_day() {
+        let _scoped = crate::test_paths::scoped();
+        use crate::ui::nav::Page;
+        let mut state = home_state(solo_meeting());
+        state.config.features.daily_check = true;
+        state.config.features.memory = true;
+        let now = chrono::Local::now();
+        let date = now.date_naive();
+        state.meetings[0].started = Some(now);
+        state.go_home();
+        state.check.diary_selected = Some(date);
+        let mut rt = render_home(state, 1320.0);
+        settle(&mut rt);
+        for (page, row, back_label) in [
+            (Page::Home, "home-today-1793955600000-1", "Back to Home"),
+            (
+                Page::Check,
+                "diary-meeting-1793955600000-1",
+                "Back to Diary",
+            ),
+        ] {
+            rt.update(|s, _| {
+                s.go_home();
+                s.check_open = page == Page::Check;
+                s.check.diary_selected = Some(date);
+            });
+            settle(&mut rt);
+            tap(&mut rt, row);
+            assert_eq!(rt.state.selected.as_deref(), Some("1793955600000-1"));
+            assert!(rt.find("back-to-summary").is_none());
+            let visible: Vec<_> = rt.elements().into_iter().filter(|e| !e.exiting).collect();
+            let back_buttons: Vec<_> = visible
+                .iter()
+                .filter(|e| {
+                    e.label
+                        .as_deref()
+                        .is_some_and(|label| label.contains("Back to"))
+                        || e.text
+                            .as_deref()
+                            .is_some_and(|text| text.contains("Back to"))
+                })
+                .collect();
+            assert_eq!(back_buttons.len(), 1);
+            assert_eq!(back_buttons[0].key.as_deref(), Some("meeting-back"));
+            assert_eq!(back_buttons[0].label.as_deref(), Some(back_label));
+            tap(&mut rt, "meeting-back");
+            assert!(rt.state.page() == page);
+            assert!(rt.state.selected.is_none());
+            assert!(rt.find(row).is_some());
+            assert_eq!(rt.state.check.diary_selected, Some(date));
+        }
+    }
+
+    #[test]
     fn project_meeting_back_restores_each_tab_and_respects_disabled_projects() {
         let _scoped = crate::test_paths::scoped();
         use crate::ui::{nav::Page, project_workspace::ProjectTab};

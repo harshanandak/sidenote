@@ -1903,7 +1903,7 @@ impl State {
                         self.go_meetings();
                         return;
                     }
-                    if offset.is_none() || !key.starts_with("diary-") {
+                    if offset.is_none() || (diary && !key.starts_with("diary-")) {
                         self.pending_thread = Some(PendingScroll {
                             key,
                             center: false,
