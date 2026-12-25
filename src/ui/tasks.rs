@@ -5358,6 +5358,42 @@ mod tests {
     }
 
     #[test]
+    fn board_cards_show_each_owner_once() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = tasks_page();
+        rt.update(|s, _| {
+            s.tasks.layout = core::TasksLayout::Board;
+            seed_manual_tasks(&mut s.tasks, &[("first", false), ("second", false)]);
+            s.tasks.items[0].mine = Some(true);
+            s.tasks.items[1].mine = Some(false);
+            s.tasks.items[1].owner = Some("Zindle".into());
+            s.tasks.items_changed();
+        });
+        rt.set_viewport((board::WIDE_MIN, 900.0), 1.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let elements = rt.elements();
+        for (task, owner, expected) in [
+            (&rt.state.tasks.items[0], "Me", &["Me"][..]),
+            (&rt.state.tasks.items[1], "Zindle", &["Z", "Zindle"][..]),
+        ] {
+            let key = format!("trow-{}-{}", task.meeting_id, task.index);
+            let card = elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key.as_str()))
+                .unwrap();
+            let prefix = format!("{}/", card.path);
+            let inside = || elements.iter().filter(|e| e.path.starts_with(&prefix));
+            assert!(inside().any(|e| e.label.as_deref() == Some(owner)));
+            let labels: Vec<_> = inside()
+                .filter_map(|e| e.text.as_deref())
+                .filter(|text| expected.contains(text))
+                .collect();
+            assert_eq!(labels, expected);
+        }
+    }
+
+    #[test]
     fn overflowing_tasks_board_scrolls_on_both_axes() {
         let mut rt = tasks_page();
         rt.set_viewport((board::WIDE_MIN, 600.0), 1.0);
