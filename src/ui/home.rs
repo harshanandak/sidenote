@@ -6,16 +6,13 @@ use super::{
     widgets::{home_page_shell, home_screen_header, link, notice_bar, state::empty_state},
 };
 use chrono::{DateTime, Datelike, Local, NaiveDate, Timelike, Utc};
-use rune::{Color, El, col, el, row, text};
+use rune::{Color, El, col, row, text};
 use rune_kit::Kit;
 #[cfg(test)]
-use sidenote::core::Teams;
+use sidenote::core::people;
 use sidenote::core::{
-    Meeting, TaskItem, TaskStatus, UNSORTED,
-    home_rows::{self, BRIEF_ROWS, BriefItem},
-    is_cleared,
+    Meeting, TaskItem, TaskStatus, home_rows, is_cleared,
     memory::{MemoryRecord, PendingProposal, ProposalOp, ProposalStatus, RecordStatus, RecordType},
-    people,
 };
 use std::collections::HashSet;
 
@@ -31,11 +28,6 @@ fn greeting(hour: u32, owner: &str) -> String {
     }
 }
 
-#[cfg(test)]
-fn recent_meetings(meetings: &[Meeting], now: DateTime<Local>) -> impl Iterator<Item = &Meeting> {
-    home_rows::recent_meetings(meetings, now)
-}
-
 // The profile name the sidebar shows; engine_settings.owner_name is only a legacy import snapshot.
 fn your_name(s: &State) -> &str {
     s.ai_notes
@@ -47,7 +39,7 @@ fn your_name(s: &State) -> &str {
 #[cfg(test)]
 fn task_counts(s: &State, today: NaiveDate) -> (usize, usize) {
     let t = &s.tasks;
-    let (needs, _) = task_sections(
+    let (needs, _) = home_rows::task_sections(
         &t.all,
         your_name(s),
         &t.teams,
@@ -55,174 +47,18 @@ fn task_counts(s: &State, today: NaiveDate) -> (usize, usize) {
         t.cutoff,
         today,
     );
-    let late = late_tasks(&needs, today).0;
-    (needs.len(), late)
-}
-
-fn late_tasks(needs: &[&TaskItem], today: NaiveDate) -> (usize, String) {
-    let mut overdue = needs.iter().filter(|task| task.is_overdue(today));
-    let first = overdue.next().and_then(|task| task.due_date);
-    let late = usize::from(first.is_some()) + overdue.count();
-    let label = if let (1, Some(date)) = (late, first) {
-        let days = (today - date).num_days();
-        let unit = if days == 1 { "day" } else { "days" };
-        format!("1 is {days} {unit} late")
-    } else {
-        format!("{late} late")
-    };
-    (late, label)
-}
-
-const MEETING_LABELS: [&str; 2] = ["meeting since yesterday", "meetings since yesterday"];
-
-fn counted_label(count: usize, labels: [&str; 2]) -> &str {
-    labels[usize::from(count != 1)]
-}
-
-fn meetings_label(n: usize) -> String {
-    format!("{n} {}", counted_label(n, MEETING_LABELS))
-}
-
-fn tile(
-    key: &str,
-    count: usize,
-    labels: [&str; 2],
-    subline: String,
-    sub_ink: Color,
-    p: Palette,
-) -> El {
-    let label = counted_label(count, labels);
-    let separator = if subline.is_empty() { "" } else { ". " };
-    let accessible = format!("{count} {label}{separator}{subline}");
-    let detail = roles::META.line(subline, sub_ink).a11y_hidden();
-    cards::panel(p)
-        .key(key)
-        .label(accessible)
-        .px(16.0)
-        .py(12.0)
-        .gap(1.0)
-        .child(
-            row()
-                .a11y_hidden()
-                .items_end()
-                .gap(8.0)
-                .child(roles::METRIC.wrap(count.to_string(), p.ink))
-                .child(roles::SMALL.medium().wrap(label, p.ink).mb(roles::META_GAP)),
-        )
-        .child(detail)
-}
-
-const BRIEF_ITEM: roles::Role = roles::Role {
-    lh: 20.0,
-    ..roles::COMPACT_READ
-};
-const BRIEF_GROUP_LABEL: roles::Role = roles::Role {
-    lh: 20.0,
-    ..roles::META.bold()
-};
-
-fn brief_row(item: &BriefItem, marker: Color, p: Palette) -> El {
-    row()
-        .items_start()
-        .gap(8.0)
-        .child(
-            el().size(5.0, 5.0)
-                .radius(2.5)
-                .fill(marker)
-                .mt(7.0)
-                .a11y_hidden(),
-        )
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(1.0)
-                .child(BRIEF_ITEM.wrap(&item.text, p.ink).wrap_anywhere())
-                .child(roles::META.line(&item.attribution, p.faint)),
-        )
-}
-
-fn brief_group(label: &str, items: &[BriefItem], expanded: bool, marker: Color, p: Palette) -> El {
-    let limit = if expanded { items.len() } else { BRIEF_ROWS };
-    row()
-        .items_start()
-        .gap(12.0)
-        .child(BRIEF_GROUP_LABEL.wrap(label, p.faint).w(72.0))
-        .child(
-            col().grow(1.0).min_w(0.0).gap(6.0).children(
-                items
-                    .iter()
-                    .take(limit)
-                    .map(|item| brief_row(item, marker, p)),
-            ),
-        )
+    (needs.len(), needs.iter().filter(|r| r.overdue).count())
 }
 
 fn counted_phrase(count: usize, singular: &str, plural: &str) -> String {
     format!("{count} {}", if count == 1 { singular } else { plural })
 }
 
-fn brief_opener(decisions: usize, questions: usize) -> String {
-    match (decisions, questions) {
-        (0, 0) => "A quiet page since yesterday: no new decisions or open questions.".into(),
-        (_, 0) => format!(
-            "A clean sweep since yesterday: {} landed and nothing was left open.",
-            counted_phrase(decisions, "decision", "decisions")
-        ),
-        (0, _) => format!(
-            "A few threads are still open since yesterday: {} {} an answer.",
-            counted_phrase(questions, "open question", "open questions"),
-            if questions == 1 { "needs" } else { "need" }
-        ),
-        (_, _) => format!(
-            "A little momentum since yesterday: {} landed and {} {}.",
-            counted_phrase(decisions, "decision", "decisions"),
-            counted_phrase(questions, "open question", "open questions"),
-            if questions == 1 { "remains" } else { "remain" }
-        ),
-    }
-}
-
-fn open_full_brief(s: &mut State) {
-    s.open_check();
-    if let Some(date) = s.check.dates.first().copied() {
-        s.open_report(date);
-    }
-}
-
-fn toggle_brief(s: &mut State) {
-    s.brief_expanded = !s.brief_expanded;
-}
-
-fn brief_more(hidden: usize, expanded: bool, p: Palette) -> El {
-    let (label, accessible) = if expanded {
-        (
-            "Show less".to_string(),
-            "Show less. Collapse the brief".to_string(),
-        )
-    } else {
-        let label = format!("{hidden} more in the brief");
-        let accessible = format!("{label}. Show all");
-        (label, accessible)
-    };
-    link(label, p)
-        .key("home-brief-more")
-        .label(accessible)
-        .expanded(expanded)
-        .focus_ring(1.0, 0.0, p.accent)
-        .on_press(toggle_brief)
-        .ml(84.0)
-}
-
-const BRIEF_LEAD: roles::Role = roles::Role {
-    size: 14.0,
-    ..roles::COMPACT_READ.medium()
-};
 const TASK_TITLE: roles::Role = roles::Role {
     size: 13.0,
     ..roles::SMALL
 };
-const OVERVIEW_GAP: f32 = 16.0;
+const OVERVIEW_GAP: f32 = 28.0;
 const HOME_RIGHT_COL: f32 = 320.0;
 const HOME_COL_GAP: f32 = 56.0;
 const RIGHT_SECTION_GAP: f32 = 26.0;
@@ -232,7 +68,6 @@ const RIGHT_ROW_PAD_X: f32 = 10.0;
 const RIGHT_SECTION_CAP: usize = 3;
 // Home is an overview: the rest of each list sits behind a row that opens Tasks.
 const NEEDS_CAP: usize = 4;
-const WAITING_CAP: usize = 3;
 
 fn today_meeting_counts(meetings: &[Meeting], now: DateTime<Local>) -> (usize, usize) {
     let today = now.date_naive();
@@ -249,7 +84,7 @@ fn day_sentence(
     today: NaiveDate,
     meetings: (usize, usize),
     late: &[&TaskItem],
-    waiting_count: usize,
+
     tasks_enabled: bool,
     data_ready: bool,
 ) -> String {
@@ -257,7 +92,7 @@ fn day_sentence(
         return today.format("%A, %-d %B").to_string();
     }
     let meetings_part = match meetings {
-        (0, _) => "No meetings recorded today".to_string(),
+        (0, _) => "No meetings today".to_string(),
         (1, 0) => "1 meeting recorded today".to_string(),
         (total, 0) => format!("{total} meetings recorded today"),
         (_, 1) => "1 meeting left today".to_string(),
@@ -267,9 +102,8 @@ fn day_sentence(
         return format!("{meetings_part}.");
     }
     let holding_up = match late {
-        [] if waiting_count == 0 => None,
-        [] if waiting_count == 1 => Some("1 task is waiting on others.".to_string()),
-        [] => Some(format!("{waiting_count} tasks are waiting on others.")),
+        [] => None,
+
         [single] => {
             let days = single.due_date.map_or(0, |d| (today - d).num_days().max(1));
             let unit = if days == 1 { "day" } else { "days" };
@@ -288,93 +122,95 @@ fn day_sentence(
     }
 }
 
-fn overview_card(key: &str, title: &str, action: Option<El>, p: Palette) -> El {
-    cards::panel(p).key(key).px(16.0).py(14.0).gap(10.0).child(
-        row()
-            .items_center()
-            .min_h(20.0)
-            .gap(8.0)
-            .child(roles::NAV.bold().wrap(title, p.ink).grow(1.0))
-            .children(action),
+fn section(key: &str, title: &str, p: Palette) -> El {
+    col()
+        .key(key)
+        .child(roles::NAV.bold().line(title, p.ink).ml(Space::X8).mb(4.0))
+}
+
+fn notes_ready(m: &Meeting) -> bool {
+    !m.summary_raw.trim().is_empty() || !m.notes.trim().is_empty()
+}
+
+fn today_section(meetings: &[Meeting], now: DateTime<Local>, p: Palette) -> Option<El> {
+    let mut entries: Vec<_> = meetings
+        .iter()
+        .filter_map(|m| m.started.map(|start| (start, m)))
+        .filter(|(start, _)| start.date_naive() == now.date_naive())
+        .collect();
+    if entries.is_empty() {
+        return None;
+    }
+    entries.sort_by_key(|(start, _)| *start);
+    let next = entries.iter().position(|(start, _)| *start > now);
+    Some(
+        section("home-today", "Today", p).children(entries.into_iter().enumerate().map(
+            |(i, (start, m))| {
+                let key = format!("home-today-{}", m.id);
+                let id = m.id.clone();
+                let past = start <= now;
+                let raised = Some(i) == next;
+                let time = start.format("%H:%M").to_string();
+                let people = m.summary.people.join(", ");
+                let mut r = super::widgets::pressable(row())
+                    .key(key.clone())
+                    .label(format!("{time} {}", m.title))
+                    .w_full()
+                    .focus_ring(1.0, 0.0, p.accent)
+                    .items_center()
+                    .gap(RIGHT_ROW_GAP)
+                    .child(
+                        roles::CONTROL
+                            .medium()
+                            .line(time, if raised { p.accent } else { p.soft })
+                            .w(38.0),
+                    )
+                    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                        s.open_check_citation(&id, key.clone(), tx)
+                    });
+                if raised {
+                    let minutes = (start - now).num_milliseconds().max(1);
+                    let mut detail = format!(
+                        "In {}",
+                        counted_phrase(((minutes + 59999) / 60000) as usize, "minute", "minutes")
+                    );
+                    if !people.is_empty() {
+                        detail.push_str(" ? ");
+                        detail.push_str(&people);
+                    }
+                    r = r.child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .child(roles::SMALL.bold().line(&m.title, p.ink))
+                            .child(roles::CONTROL.line(detail, p.soft)),
+                    );
+                    cards::panel(p).key("home-next").child(r.px(12.0).py(12.0))
+                } else {
+                    r.min_h(super::kit::tokens::row_height(RIGHT_ROW_H))
+                        .px(Space::X8)
+                        .child(
+                            roles::SMALL
+                                .medium()
+                                .line(&m.title, if past { p.soft } else { p.ink })
+                                .grow(1.0)
+                                .min_w(0.0),
+                        )
+                        .children(
+                            (!people.is_empty())
+                                .then(|| roles::CONTROL.line(people, p.soft).shrink()),
+                        )
+                        .children(
+                            (past && notes_ready(m))
+                                .then(|| roles::CONTROL.line("Notes ready", p.soft)),
+                        )
+                }
+            },
+        )),
     )
 }
 
-fn daily_brief(
-    decided_items: &[BriefItem],
-    open_items: &[BriefItem],
-    recent_count: usize,
-    summary: Option<&str>,
-    can_read_check: bool,
-    expanded: bool,
-    p: Palette,
-) -> (El, usize, usize) {
-    let decisions = decided_items.len();
-    let questions = open_items.len();
-    let opener = summary
-        .map(home_rows::tidy)
-        .filter(|text| !text.is_empty())
-        .unwrap_or_else(|| brief_opener(decisions, questions));
-    let groups = col()
-        .gap(8.0)
-        .children(
-            (!decided_items.is_empty())
-                .then(|| brief_group("Decided", decided_items, expanded, p.ok, p)),
-        )
-        .children(
-            (!open_items.is_empty())
-                .then(|| brief_group("Still open", open_items, expanded, p.open, p)),
-        );
-    let body = if decisions + questions == 0 {
-        roles::SMALL
-            .wrap(
-                "Decisions and open questions will land here after your next meeting.",
-                p.soft,
-            )
-            .key("home-brief-empty")
-    } else {
-        groups
-    };
-    let read = can_read_check.then(|| {
-        link("Read the check", p)
-            .key("home-read-check")
-            .label("Read the full daily check")
-            .focus_ring(1.0, 0.0, p.accent)
-            .on_press(open_full_brief)
-    });
-    let hidden = decisions.saturating_sub(BRIEF_ROWS) + questions.saturating_sub(BRIEF_ROWS);
-    let brief = overview_card("home-daily-brief", "Daily brief", read, p)
-        .child(BRIEF_LEAD.wrap(opener, p.ink))
-        .child(body)
-        .children((hidden > 0).then(|| brief_more(hidden, expanded, p)))
-        .child(roles::META.wrap(format!("From {}", meetings_label(recent_count)), p.soft));
-    (brief, decisions, questions)
-}
-
-#[cfg(test)]
-fn task_sections<'a>(
-    tasks: &'a [TaskItem],
-    owner: &str,
-    teams: &Teams,
-    affiliations: &people::Affiliations,
-    cutoff: Option<NaiveDate>,
-    today: NaiveDate,
-) -> (Vec<&'a TaskItem>, Vec<&'a TaskItem>) {
-    let (needs, waiting) =
-        home_rows::task_sections(tasks, owner, teams, affiliations, cutoff, today);
-    (
-        needs.iter().map(|row| &tasks[row.index]).collect(),
-        waiting.iter().map(|row| &tasks[row.index]).collect(),
-    )
-}
-
-fn task_row(
-    task: &TaskItem,
-    waiting: bool,
-    show_owner: bool,
-    projects: bool,
-    today: NaiveDate,
-    p: Palette,
-) -> El {
+fn task_row(task: &TaskItem, today: NaiveDate, p: Palette) -> El {
     let (due, due_ink) = match task.due_date {
         Some(date) if date < today => {
             let days = (today - date).num_days();
@@ -385,40 +221,18 @@ fn task_row(
         Some(date) => (Some(date.format("%-d %b").to_string()), p.soft),
         None => (task.due.clone(), p.soft),
     };
-    let blocker = task.waiting_label.as_deref().or_else(|| {
-        task.waiting_on
-            .as_ref()
-            .and_then(|value| value.text.as_deref())
-    });
-    let project = (projects && task.project != UNSORTED).then_some(task.project.as_str());
-    let meta = [
-        task.owner.as_deref().filter(|_| show_owner),
-        project,
-        blocker.filter(|_| waiting),
-        (task.status == TaskStatus::Review).then_some("In review"),
-    ]
-    .into_iter()
-    .flatten()
-    .filter(|value| !value.trim().is_empty())
-    .collect::<Vec<_>>()
-    .join(" · ");
-    let separator = (!meta.is_empty() && due.is_some()).then(|| roles::META.wrap("·", p.faint));
-    let meta = row()
-        .gap(6.0)
-        .flex_wrap()
-        .children((!meta.is_empty()).then(|| roles::META.wrap(meta, p.faint).shrink()))
-        .children(separator)
-        .children(due.map(|label| roles::META.medium().wrap(label, due_ink).shrink()));
-    let mark = icons::draw(&icons::CIRCLE, 16.0, p.faint)
-        .mt(1.0)
-        .a11y_hidden();
-    let copy = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(1.0)
-        .child(TASK_TITLE.wrap(&task.title, p.ink).wrap_anywhere())
-        .child(meta);
-    row().items_start().py(5.0).gap(9.0).child(mark).child(copy)
+    super::widgets::pressable(row())
+        .items_center()
+        .w_full()
+        .min_h(super::kit::tokens::row_height(RIGHT_ROW_H))
+        .px(Space::X8)
+        .gap(9.0)
+        .label(format!("Open Tasks: {}", task.title))
+        .focus_ring(1.0, 0.0, p.accent)
+        .child(icons::draw(&icons::CIRCLE, 16.0, p.faint).a11y_hidden())
+        .child(TASK_TITLE.line(&task.title, p.ink).grow(1.0).min_w(0.0))
+        .children(due.map(|label| roles::META.medium().line(label, due_ink).shrink()))
+        .on_press(open_tasks)
 }
 
 fn open_tasks(s: &mut State) {
@@ -551,69 +365,32 @@ fn needs_more_row(hidden_tasks: usize, hidden_memory: usize, p: Palette) -> Opti
     Some(line)
 }
 
-fn more_row(key: &str, hidden: usize, p: Palette) -> Option<El> {
-    (hidden > 0).then(|| {
-        // Lines up with the task titles: the 16px mark and 9px gap, less the link's own padding.
-        let more = link(format!("{hidden} more"), p)
-            .key(key)
-            .focus_ring(1.0, 0.0, p.accent)
-            .on_press(open_tasks);
-        row().ml(21.0).child(more)
-    })
-}
-
-fn tasks_card(
-    s: &State,
+fn needs_section(
     needs: &[&TaskItem],
     proposals: &[PendingProposal],
-    waiting: &[&TaskItem],
     today: NaiveDate,
     p: Palette,
 ) -> El {
-    let open = if s.config.features.tasks {
-        link("Open Tasks", p)
-            .key("home-open-tasks")
-            .focus_ring(1.0, 0.0, p.accent)
-            .on_press(open_tasks)
-    } else {
-        link("Open Memory", p)
-            .key("home-open-memory")
-            .focus_ring(1.0, 0.0, p.accent)
-            .on_press(open_memory_to_close)
-    };
-    let projects = s.config.features.projects && s.areas.has_projects_snapshot();
-    let owner = people::key(
-        &s.people
-            .affiliations
-            .owner_name(your_name(s), &s.tasks.teams),
-    );
-    let render_task = |task: &TaskItem, waiting| {
-        let show_owner = waiting
-            && !home_rows::owned_by_you(task, &owner, &s.tasks.teams, &s.people.affiliations);
-        task_row(task, waiting, show_owner, projects, today, p)
-    };
     let (visible, hidden_tasks, hidden_memory) = needs_items(needs, proposals, today);
-    let empty = visible
-        .is_empty()
-        .then(|| roles::SMALL.wrap("No tasks", p.soft));
-    let (waiting, waiting_hidden) = waiting.split_at(waiting.len().min(WAITING_CAP));
-    let waiting = (!waiting.is_empty()).then(|| {
-        col()
-            .key("home-waiting")
-            .mt(4.0)
-            .child(roles::META.bold().wrap("Waiting on others", p.faint))
-            .children(waiting.iter().map(|task| render_task(task, true)))
-            .children(more_row("home-waiting-more", waiting_hidden.len(), p))
+    let empty = visible.is_empty().then(|| {
+        roles::SMALL
+            .line("Nothing right now.", p.soft)
+            .ml(Space::X8)
     });
-    let body = col()
+    section("home-needs-you", "Needs you", p)
         .children(empty)
-        .children(visible.into_iter().map(|item| match item {
-            NeedsItem::Task(task) => render_task(task, false),
-            NeedsItem::Memory(pp) => memory_needs_row(pp, p),
-        }))
+        .children(
+            visible
+                .into_iter()
+                .enumerate()
+                .map(|(index, item)| match item {
+                    NeedsItem::Task(task) => {
+                        task_row(task, today, p).key(format!("home-task-{index}"))
+                    }
+                    NeedsItem::Memory(pp) => memory_needs_row(pp, p),
+                }),
+        )
         .children(needs_more_row(hidden_tasks, hidden_memory, p))
-        .children(waiting);
-    overview_card("home-needs-you", "Needs you", Some(open), p).child(body)
 }
 
 fn project_status(s: &State) -> Option<&'static str> {
@@ -1036,11 +813,11 @@ fn memory_section(s: &State, today: NaiveDate, p: Palette) -> Option<El> {
     Some(section)
 }
 
-fn overview(brief: El, needs: Option<El>, right_sections: Vec<El>, wide: bool) -> El {
+fn overview(today: Option<El>, needs: Option<El>, right_sections: Vec<El>, wide: bool) -> El {
     let left = col()
         .key("home-left-col")
         .gap(OVERVIEW_GAP)
-        .children([Some(brief), needs].into_iter().flatten());
+        .children([today, needs].into_iter().flatten());
     if right_sections.is_empty() {
         return col().key("home-overview").w_full().child(left.w_full());
     }
@@ -1066,15 +843,8 @@ fn overview(brief: El, needs: Option<El>, right_sections: Vec<El>, wide: bool) -
     }
 }
 
-/// Fingerprints of everything the home cards derive from. There is no
-/// meetings revision counter -- meetings are replaced and mutated in place on
-/// many paths (refresh, scenes, in-place edits) -- so the inputs are hashed
-/// directly instead: meeting ids, titles, starts and the points and questions
-/// the brief renders; every rendered task field; team name resolution and the
-/// project names tasks resolve against; and the nav meeting-to-project map
-/// (order-free, as a hash map). Hashing these strings is far cheaper than the
-/// collects and row builds the memo skips, and any edit, insertion or removal
-/// changes a fingerprint however it reached the state.
+/// Hash in-place changes as well as refreshed snapshots for the Home memo.
+
 fn home_fingerprints(s: &State) -> (u64, u64, u64, u64, u64) {
     use super::theme::Fnv;
     let mut meetings = Fnv::new();
@@ -1089,17 +859,9 @@ fn home_fingerprints(s: &State) -> (u64, u64, u64, u64, u64) {
             }
             None => meetings.value(0),
         }
-        for point in meeting.points() {
-            meetings.text(&point.kind);
-            meetings.text(&point.text);
-            meetings.text(point.who.as_deref().unwrap_or_default());
-            for at in &point.at {
-                meetings.text(at);
-            }
-        }
-        for settle in &meeting.summary.to_settle {
-            meetings.text(&settle.question);
-            meetings.text(settle.waits_on.as_deref().unwrap_or_default());
+        meetings.value(u64::from(notes_ready(meeting)));
+        for name in &meeting.summary.people {
+            meetings.text(name);
         }
     }
     let affiliations_hash = s.people.affiliations.owner_map_hash();
@@ -1247,22 +1009,10 @@ fn home_fingerprints(s: &State) -> (u64, u64, u64, u64, u64) {
     )
 }
 
-fn content(
-    s: &State,
-    k: &Kit,
-    p: Palette,
-    wide: bool,
-    narrow: bool,
-    layer: &mut Vec<El>,
-    now: DateTime<Local>,
-) -> El {
+fn content(s: &State, p: Palette, wide: bool, now: DateTime<Local>) -> El {
     let today = now.date_naive();
     let owner = your_name(s);
-    let summary = s.check.day_summaries.get(&today).or_else(|| {
-        today
-            .pred_opt()
-            .and_then(|day| s.check.day_summaries.get(&day))
-    });
+
     let header = |sentence: String| {
         let hello = text(greeting(now.hour(), owner)).key("home-greeting");
         let date = roles::SMALL.wrap(sentence, p.soft).key("home-date");
@@ -1272,7 +1022,7 @@ fn content(
     let t = &s.tasks;
     let body_content = if s.launch_preview.is_some() && s.meetings.is_empty() {
         col()
-            .child(header(day_sentence(today, (0, 0), &[], 0, on, false)))
+            .child(header(day_sentence(today, (0, 0), &[], on, false)))
             .child(empty_state(
                 "Loading your notes...",
                 "Your summaries and tasks will appear here in a moment.",
@@ -1284,7 +1034,6 @@ fn content(
         && (!on || t.all.is_empty())
         && (!s.config.features.memory || s.memory.proposals.is_empty())
         && recent_memory(s, today).is_empty()
-        && summary.is_none()
         && !(s.config.features.projects
             && (s.areas.projects_unreadable
                 || (s.areas.has_projects_snapshot()
@@ -1293,7 +1042,7 @@ fn content(
                         .any(|e| e.active))))
     {
         col()
-            .child(header(day_sentence(today, (0, 0), &[], 0, on, true)))
+            .child(header(day_sentence(today, (0, 0), &[], on, true)))
             .child(empty_state(
                 "No meetings yet",
                 "Summaries and follow-ups from your meetings will appear here.",
@@ -1310,7 +1059,7 @@ fn content(
             (
                 (
                     wide,
-                    s.brief_expanded,
+                    now.minute(),
                     today,
                     owner,
                     s.people.affiliations.owner_name(owner, &s.tasks.teams),
@@ -1318,11 +1067,8 @@ fn content(
                         s.config.features.tasks,
                         s.config.features.projects,
                         s.config.features.people,
-                        s.config.features.daily_check,
                         s.config.features.memory,
                     ),
-                    summary,
-                    home_rows::recent_meetings(&s.meetings, now).count(),
                     s.tasks.items_rev,
                     s.tasks.pending_rev,
                     t.cutoff,
@@ -1336,29 +1082,13 @@ fn content(
                     project_status(s),
                     t.today,
                     s.areas.catalog_revision.as_str(),
-                    !s.check.dates.is_empty(),
                     super::theme::palette_epoch(&p),
                     rune::text::font_epoch(),
                     (meetings_today, future_count, data_ready, now.hour()),
                 ),
             ),
             || {
-                let recent: Vec<&Meeting> = home_rows::recent_meetings(&s.meetings, now).collect();
-                let can_read_check = s.config.features.daily_check
-                    && s.config.features.memory
-                    && !s.check.dates.is_empty();
-                let decided = home_rows::collect_brief_items(&recent, "decided", false);
-                let open = home_rows::collect_brief_items(&recent, "open", true);
-                let (brief, decisions, questions) = daily_brief(
-                    &decided,
-                    &open,
-                    recent.len(),
-                    summary.map(String::as_str),
-                    can_read_check,
-                    s.brief_expanded,
-                    p,
-                );
-                let (needs_rows, waiting_rows) = home_rows::task_sections(
+                let (needs_rows, _) = home_rows::task_sections(
                     &t.all,
                     owner,
                     &t.teams,
@@ -1376,33 +1106,14 @@ fn content(
                         .collect::<Vec<_>>()
                 };
                 let needs = visible_tasks(&needs_rows);
-                let waiting = visible_tasks(&waiting_rows);
+
                 let late: Vec<_> = needs
                     .iter()
                     .copied()
                     .filter(|task| task.is_overdue(today))
                     .collect();
-                let top = header(day_sentence(
-                    today,
-                    meetings_today,
-                    &late,
-                    waiting.len(),
-                    on,
-                    data_ready,
-                ));
-                let tasks = on.then(|| {
-                    let (late, subline) = late_tasks(&needs, today);
-                    tile(
-                        "home-tasks-tile",
-                        needs.len(),
-                        ["task needs you", "tasks need you"],
-                        subline,
-                        if late == 0 { p.faint } else { p.warn },
-                        p,
-                    )
-                });
-                let ds = if decisions == 1 { "" } else { "s" };
-                let qs = if questions == 1 { "" } else { "s" };
+                let top = header(day_sentence(today, meetings_today, &late, on, data_ready));
+
                 let right_sections: Vec<El> = [
                     active_projects(s, today, now, &future, p),
                     teams_section(s, today, &future, p),
@@ -1416,67 +1127,24 @@ fn content(
                 } else {
                     &[]
                 };
-                if recent.is_empty()
-                    && summary.is_none()
-                    && needs.is_empty()
-                    && waiting.is_empty()
-                    && proposals.is_empty()
-                    && right_sections.is_empty()
-                {
-                    return col().child(top).child(
-                        cards::panel(p)
-                            .key("home-quiet")
-                            .px(OVERVIEW_GAP)
-                            .py(roles::SECTION_GAP)
-                            .child(roles::SMALL.wrap("Quiet day — nothing needs you", p.soft)),
-                    );
-                }
-                let meetings = tile(
-                    "home-meetings-tile",
-                    recent.len(),
-                    MEETING_LABELS,
-                    format!("{decisions} decision{ds} · {questions} open question{qs}"),
-                    p.faint,
-                    p,
-                );
-                let tiles = if wide {
-                    col().equal_columns(1 + usize::from(tasks.is_some()))
-                } else {
-                    col()
-                };
-                let tiles = tiles.children(tasks).child(meetings);
-                col().child(top).child(
-                    col().gap(16.0).child(tiles.gap(16.0)).child(overview(
-                        brief,
-                        (on || !proposals.is_empty())
-                            .then(|| tasks_card(s, &needs, proposals, &waiting, today, p)),
-                        right_sections,
-                        wide,
-                    )),
-                )
+                col().child(top).child(overview(
+                    today_section(&s.meetings, now, p),
+                    (on || !proposals.is_empty())
+                        .then(|| needs_section(&needs, proposals, today, p)),
+                    right_sections,
+                    wide,
+                ))
             },
         )
     };
-    let body = col().pt(24.0).child(body_content);
-    if s.config.features.daily_check && s.config.features.memory {
-        body.child(
-            roles::SECTION
-                .wrap("Diary", p.ink)
-                .key("check-top")
-                .focusable(true)
-                .mt(24.0),
-        )
-        .child(super::diary::feed(s, k, p, narrow, layer))
-    } else {
-        body.pb(ask::FADE_CLEAR)
-    }
+    col().pt(24.0).child(body_content).pb(ask::FADE_CLEAR)
 }
 
 pub(super) fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
     let now = Local::now();
     #[cfg(test)]
     let now = std::env::var_os(tests::TEST_MARKER).map_or(now, |_| tests::now());
-    let body = home_page_shell(narrow, |wide| content(s, k, p, wide, narrow, layer, now), p);
+    let body = home_page_shell(narrow, |wide| content(s, p, wide, now), p);
     col()
         .key("meeting-pane")
         .grow(1.0)
@@ -1634,22 +1302,20 @@ mod tests {
                 .iter()
                 .any(|e| e.text.as_deref() == Some(text))
         };
-        assert!(shown(&rt, "Alpha decision one"), "brief point shown");
+        assert!(shown(&rt, "Workshop"));
         assert!(shown(&rt, "confirm-venue-token-one"), "task title shown");
         rt.update(|s, _| {
-            s.meetings[0].summary.topics[0].points[0].text = "Alpha decision two".into();
+            s.meetings[0].title = "Updated workshop".into();
             s.tasks.all[0].title = "confirm-venue-token-two".into();
         });
         settle(&mut rt);
-        assert!(shown(&rt, "Alpha decision two"), "edited brief point shown");
+        assert!(shown(&rt, "Updated workshop"));
         assert!(
             shown(&rt, "confirm-venue-token-two"),
             "edited task title shown"
         );
-        assert!(
-            !shown(&rt, "Alpha decision one"),
-            "stale brief point is gone"
-        );
+        assert!(!shown(&rt, "Workshop"));
+
         assert!(
             !shown(&rt, "confirm-venue-token-one"),
             "stale task title is gone"
@@ -1697,25 +1363,29 @@ mod tests {
             let header = rect("screen-header");
             let greeting = rect("home-greeting");
             let date = rect("home-date");
-            let tile = rect("home-tasks-tile");
-            let meetings = rect("home-meetings-tile");
+            let overview = rect("home-overview");
+
             assert_eq!(header[0], shell[0] + (shell[2] - column_width) / 2.0);
             assert_eq!((header[0], header[2]), (greeting[0], column_width));
             assert_eq!(greeting[2], column_width);
             assert_eq!(date[1] - (greeting[1] + greeting[3]), 2.0);
-            assert_eq!(tile[1] - (date[1] + date[3]), 16.0);
+            assert_eq!(overview[1] - (date[1] + date[3]), 16.0);
             assert_eq!(rect("page-frame")[2], frame_width);
-            if width == 360.0 {
-                assert_eq!([tile[2], meetings[2]], [column_width; 2]);
-                assert_eq!(meetings[1], tile[1] + tile[3] + 16.0);
-            } else {
-                assert_eq!(tile[1], meetings[1]);
-                assert!((meetings[0] + meetings[2] - tile[0] - column_width).abs() <= 1.0);
+            assert_eq!(overview[2], column_width);
+            for key in [
+                "home-tasks-tile",
+                "home-meetings-tile",
+                "home-daily-brief",
+                "diary-timeline",
+                "check-top",
+            ] {
+                assert!(rt.find(key).is_none(), "{key}");
             }
+
             let elements = rt.elements();
             let shown = |text| elements.iter().any(|e| e.text.as_deref() == Some(text));
             assert!(shown("1 meeting recorded today, and nothing is late."));
-            assert!(shown("From 1 meeting since yesterday"));
+            assert!(shown("Today"));
         }
         isolated_process::acknowledge_pass();
     }
@@ -1750,9 +1420,9 @@ mod tests {
     }
 
     #[test]
-    fn overview_pairs_cards_and_stacks_below_the_pane_breakpoint() {
+    fn overview_orders_sections_and_stacks_below_the_pane_breakpoint() {
         use sidenote::core::ThemeMode;
-        if in_parent("overview_pairs_cards_and_stacks_below_the_pane_breakpoint") {
+        if in_parent("overview_orders_sections_and_stacks_below_the_pane_breakpoint") {
             return;
         }
         let root = tempfile::tempdir().unwrap();
@@ -1766,7 +1436,7 @@ mod tests {
         // Edited task titles can exceed the generated title length.
         s.tasks.all[0].title = token.clone();
         let mut rt = enter_overview(s);
-        let [brief_key, needs_key] = ["home-daily-brief", "home-needs-you"];
+        let id = format!("home-today-{}", rt.state.meetings[0].id);
         let rect = |rt: &rune::Runtime<State>, key| rt.presented(key).expect(key).0;
         let sidebar = rect(&rt, "meeting-pane")[0];
         let close = |a: f32, b: f32| assert!((a - b).abs() <= 1.0, "{a} != {b}");
@@ -1782,56 +1452,33 @@ mod tests {
                 settle(&mut rt);
                 close(rect(&rt, "meeting-pane")[2], pane);
                 let overview = rect(&rt, "home-overview");
-                let brief = rect(&rt, brief_key);
-                let needs = rect(&rt, needs_key);
-                close(brief[0], overview[0]);
-                let width = pane.min(984.0) - if pane >= 780.0 { 64.0 } else { 32.0 };
-                close(overview[2], width);
-                close(brief[2], width);
-                close(needs[2], width);
-                close(needs[0], brief[0]);
-                close(needs[1], brief[1] + brief[3] + 16.0);
-                let elements = rt.elements();
-                let title = elements
-                    .iter()
-                    .find(|e| e.text.as_deref() == Some(&token))
-                    .expect("Owned task title");
-                if pane == 390.0 {
-                    assert!(title.rect[3] > 18.0, "Unbroken title should wrap");
-                }
-                for (key, card) in [(brief_key, brief), (needs_key, needs)] {
-                    let prefix = format!("/{key}/");
-                    for e in elements
+                let today = rect(&rt, "home-today");
+                let needs = rect(&rt, "home-needs-you");
+                close(today[0], overview[0]);
+                close(today[2], needs[2]);
+                close(needs[1], today[1] + today[3] + OVERVIEW_GAP);
+                close(rect(&rt, &id)[3], 36.0);
+                close(rect(&rt, "home-task-0")[3], 36.0);
+                assert!(
+                    rt.elements()
                         .iter()
-                        .filter(|e| e.text.is_some() && e.path.contains(&prefix))
-                    {
-                        assert!(
-                            e.rect[0] >= card[0]
-                                && e.rect[0] + e.rect[2] <= card[0] + card[2] + 1.0,
-                            "{:?}",
-                            e.text
-                        );
-                    }
-                }
+                        .any(|e| e.text.as_deref() == Some(token.as_str())
+                            && e.rect[0] + e.rect[2] <= needs[0] + needs[2] + 1.0)
+                );
             }
         }
-        rt.set_viewport((390.0, 550.0), 1.0);
-        settle(&mut rt);
-        rt.update(|_, tx| tx.scroll_to_bottom_instant("home-scroll"));
-        settle(&mut rt);
-        let needs = rect(&rt, needs_key);
-        assert!(needs[1] + needs[3] <= rect(&rt, "ask-overlay")[1] + 1.0);
-        rt.set_viewport((1300.0, 900.0), 1.0);
+        rt.set_viewport((1500.0, 900.0), 1.0);
         rt.update(|s, _| s.config.features.tasks = false);
         settle(&mut rt);
-        close(rect(&rt, brief_key)[2], 920.0);
-        assert!(rt.find(needs_key).is_none() && rt.find("home-open-tasks").is_none());
+        assert!(rt.find("home-needs-you").is_none());
+        assert!(rt.find("home-today").is_some());
+
         isolated_process::acknowledge_pass();
     }
 
     #[test]
-    fn waiting_is_inside_needs_and_open_tasks_uses_navigation() {
-        if in_parent("waiting_is_inside_needs_and_open_tasks_uses_navigation") {
+    fn waiting_is_excluded_from_needs_and_open_tasks_uses_navigation() {
+        if in_parent("waiting_is_excluded_from_needs_and_open_tasks_uses_navigation") {
             return;
         }
         let root = tempfile::tempdir().unwrap();
@@ -1853,16 +1500,8 @@ mod tests {
         s.refresh_areas();
         wait_for_areas(&mut s);
         let mut rt = enter_overview(s);
-        let assert_waiting = |rt: &rune::Runtime<State>| {
-            let elements = rt.elements();
-            let paths = ["home-needs-you", "home-waiting"].map(|key| {
-                let mut matching = elements.iter().filter(|e| e.key.as_deref() == Some(key));
-                let path = &matching.next().expect(key).path;
-                assert!(matching.next().is_none(), "Duplicate {key}");
-                path.clone()
-            });
-            assert!(paths[1].starts_with(&format!("{}/", paths[0])), "{paths:?}");
-        };
+        let assert_waiting = |rt: &rune::Runtime<State>| assert!(rt.find("home-waiting").is_none());
+
         let texts = |rt: &rune::Runtime<State>| {
             rt.elements()
                 .into_iter()
@@ -1871,19 +1510,19 @@ mod tests {
         };
         assert_waiting(&rt);
         let home = texts(&rt);
-        let order = [
-            "File notes",
-            "Send agenda",
-            "Waiting on others",
-            "Print agendas",
-            "Reserve room",
-        ];
+        let order = ["File notes", "Send agenda"];
         let indices = order.map(|label| home.iter().position(|text| text == label).unwrap());
         assert!(indices.windows(2).all(|pair| pair[0] < pair[1]));
-        for excluded in ["Draft notes", "Clear records"] {
+        for excluded in [
+            "Draft notes",
+            "Clear records",
+            "Reserve room",
+            "Print agendas",
+            "Waiting on others",
+        ] {
             assert!(!home.iter().any(|text| text == excluded));
         }
-        for metadata in ["2 days late", "Today", "Lee", "Sign-off"] {
+        for metadata in ["2 days late", "Today"] {
             assert!(
                 home.iter().any(|text| text.contains(metadata)),
                 "{metadata}"
@@ -1892,7 +1531,7 @@ mod tests {
         rt.update(|s, tx| {
             // A drawer left open on a phone can survive resizing to desktop.
             s.drawer_open.set(true);
-            tx.focus("home-open-tasks", true);
+            tx.focus("home-task-0", true);
         });
         settle(&mut rt);
         rt.key(rune::Key::Text(" ".into()).into());
@@ -1910,12 +1549,12 @@ mod tests {
         settle(&mut rt);
         assert_waiting(&rt);
         let waiting_only = texts(&rt);
-        assert!(waiting_only.iter().any(|text| text == "Reserve room"));
-        assert!(waiting_only.iter().any(|text| text == "No tasks"));
+        assert!(!waiting_only.iter().any(|text| text == "Reserve room"));
+        assert!(waiting_only.iter().any(|text| text == "Nothing right now."));
         rt.update(|s, _| s.tasks.all.clear());
         settle(&mut rt);
         assert!(rt.find("home-needs-you").is_some() && rt.find("home-waiting").is_none());
-        assert!(texts(&rt).iter().any(|text| text == "No tasks"));
+        assert!(texts(&rt).iter().any(|text| text == "Nothing right now."));
         isolated_process::acknowledge_pass();
     }
 
@@ -1941,8 +1580,8 @@ mod tests {
     }
 
     #[test]
-    fn needs_you_and_waiting_are_capped_and_the_rest_opens_tasks() {
-        if in_parent("needs_you_and_waiting_are_capped_and_the_rest_opens_tasks") {
+    fn needs_you_is_capped_and_the_rest_opens_tasks() {
+        if in_parent("needs_you_is_capped_and_the_rest_opens_tasks") {
             return;
         }
         let texts = |rt: &rune::Runtime<State>| {
@@ -1951,22 +1590,7 @@ mod tests {
                 .filter_map(|e| e.text)
                 .collect::<Vec<_>>()
         };
-        let rect = |rt: &rune::Runtime<State>, key| rt.presented(key).expect(key).0;
-        // Brief and Needs-you heights at a wide pane, the stacking breakpoint and a phone.
-        let heights = |rt: &mut rune::Runtime<State>| {
-            let sidebar = rect(&*rt, "meeting-pane")[0];
-            let windows = [1300.0, 780.0 + sidebar, 390.0];
-            let cards = ["home-daily-brief", "home-needs-you"];
-            let sizes = windows.map(|window| {
-                rt.set_viewport((window, 900.0), 1.0);
-                settle(rt);
-                cards.map(|key| rect(&*rt, key)[3])
-            });
-            rt.set_viewport((1300.0, 900.0), 1.0);
-            settle(rt);
-            sizes
-        };
-        let mut all = Vec::new();
+
         for (needs, waiting) in [(0, 0), (5, 3), (6, 4), (40, 40)] {
             let root = tempfile::tempdir().unwrap();
             let mut rt = crowded(root.path(), needs, waiting);
@@ -1983,11 +1607,11 @@ mod tests {
             };
             let load = format!("{needs} needs, {waiting} waiting");
             assert_eq!(rows("Own "), first("Own", needs.min(4)), "{load}: {text:?}");
-            assert_eq!(rows("Other "), first("Other", waiting.min(3)), "{load}");
-            let empty = text.iter().any(|row| row == "No tasks");
+            assert!(rows("Other ").is_empty(), "{load}");
+            let empty = text.iter().any(|row| row == "Nothing right now.");
             assert_eq!(empty, needs == 0, "{load}");
             let needs_hidden = needs.saturating_sub(4);
-            let waiting_hidden = waiting.saturating_sub(3);
+
             assert_eq!(
                 rt.find("home-needs-more").is_some(),
                 needs_hidden > 0,
@@ -2003,39 +1627,18 @@ mod tests {
                 needs_hidden > 0,
                 "{needs_label}, {load}"
             );
-            assert_eq!(
-                rt.find("home-waiting-more").is_some(),
-                waiting_hidden > 0,
-                "home-waiting-more, {load}"
-            );
-            let waiting_label = format!("{waiting_hidden} more");
-            assert_eq!(
-                text.contains(&waiting_label),
-                waiting_hidden > 0,
-                "{waiting_label}, {load}"
-            );
-            all.push(heights(&mut rt));
+            assert!(rt.find("home-waiting-more").is_none());
+
             if needs == 40 {
                 let has = |label: &str| text.iter().any(|row| row == label);
-                assert!(has("36 more tasks") && has("37 more"));
+                assert!(has("36 more tasks") && !has("37 more"));
                 click(&mut rt, "home-needs-more");
                 rt.update(|s, _| assert!(s.page() == Page::Tasks));
                 settle_areas(&mut rt);
                 click(&mut rt, "nav-home");
-                rt.update(|s, tx| {
-                    assert!(s.page() == Page::Home);
-                    tx.focus("home-waiting-more", true);
-                });
-                settle(&mut rt);
-                rt.key(rune::Key::Text(" ".into()).into());
-                settle(&mut rt);
-                rt.update(|s, _| assert!(s.page() == Page::Tasks));
             }
         }
-        // 40 tasks take no more room than 6: the cards stop growing at the cap.
-        for (just_over, crowd) in all[2].iter().flatten().zip(all[3].iter().flatten()) {
-            assert!((just_over - crowd).abs() <= 1.0, "{all:?}");
-        }
+
         isolated_process::acknowledge_pass();
     }
 
@@ -2199,13 +1802,7 @@ mod tests {
         for (width, column) in [(390.0, 358.0), (780.0, 716.0), (1500.0, 920.0)] {
             rt.set_viewport((width, 900.0), 1.0);
             settle(&mut rt);
-            let [x, y, w, h] = rt.presented("home-tasks-tile").unwrap().0;
-            let [mx, my, mw, _] = rt.presented("home-meetings-tile").unwrap().0;
-            if width < 780.0 {
-                assert_eq!((mx, my, w, mw), (x, y + h + 16.0, column, column));
-            } else {
-                assert_eq!((mx - x - w, my, w, mw), (16.0, y, (column - 16.0) / 2.0, w));
-            }
+            assert_eq!(rt.presented("home-overview").unwrap().0[2], column);
         }
         settle_areas(&mut rt);
         settle_memory(&mut rt);
@@ -2292,8 +1889,8 @@ mod tests {
     }
 
     #[test]
-    fn tiles_count_recent_meetings_and_open_tasks_that_need_you() {
-        if in_parent("tiles_count_recent_meetings_and_open_tasks_that_need_you") {
+    fn today_counts_only_today_and_open_tasks_that_need_you() {
+        if in_parent("today_counts_only_today_and_open_tasks_that_need_you") {
             return;
         }
         let root = tempfile::tempdir().unwrap();
@@ -2306,10 +1903,8 @@ mod tests {
         ]}"#;
         let meetings =
             [0, 1, 2].map(|days| meeting(root.path(), TODAY - chrono::Days::new(days), summary));
-        assert_eq!(
-            meetings_label(recent_meetings(&meetings, now()).count()),
-            "2 meetings since yesterday"
-        );
+        assert_eq!(today_meeting_counts(&meetings, now()), (1, 0));
+
         let mut tasks = sidenote::core::build_tasks(
             &meetings[..1],
             &Default::default(),
@@ -2345,8 +1940,8 @@ mod tests {
     }
 
     #[test]
-    fn quiet_home_keeps_the_diary_and_refreshes_active_projects() {
-        if in_parent("quiet_home_keeps_the_diary_and_refreshes_active_projects") {
+    fn quiet_home_omits_the_diary_and_refreshes_active_projects() {
+        if in_parent("quiet_home_omits_the_diary_and_refreshes_active_projects") {
             return;
         }
         let root = tempfile::tempdir().unwrap();
@@ -2362,9 +1957,14 @@ mod tests {
         s.refresh_areas();
         wait_for_areas(&mut s);
         let mut rt = enter_overview(s);
-        assert!(rt.find("home-quiet").is_some());
+        assert!(rt.find("home-today").is_none());
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("Nothing right now."))
+        );
         assert!(rt.find("home-active-projects").is_none());
-        assert!(rt.find("diary-timeline").is_some());
+        assert!(rt.find("diary-timeline").is_none());
         rt.update(|s, _| {
             s.tasks.names.push("Pilot".into());
             s.areas
@@ -2381,16 +1981,12 @@ mod tests {
             ));
         });
         settle(&mut rt);
-        assert!(rt.find("home-quiet").is_none());
-        let [brief, needs, projects] =
-            ["home-daily-brief", "home-needs-you", "home-active-projects"]
-                .map(|key| rt.presented(key).expect(key).0);
-        assert!((needs[2] - brief[2]).abs() <= 1.0);
-        assert_eq!(needs[0], brief[0]);
-        assert!((needs[1] - (brief[1] + brief[3] + 16.0)).abs() <= 1.0);
+        let [needs, projects] =
+            ["home-needs-you", "home-active-projects"].map(|key| rt.presented(key).unwrap().0);
         assert!((projects[2] - HOME_RIGHT_COL).abs() <= 1.0);
-        assert!((projects[0] - (brief[0] + brief[2] + HOME_COL_GAP)).abs() <= 1.0);
-        assert_eq!(projects[1], brief[1]);
+        assert!((projects[0] - (needs[0] + needs[2] + HOME_COL_GAP)).abs() <= 1.0);
+        assert_eq!(projects[1], needs[1]);
+
         rt.update(|s, _| s.config.features.daily_check = false);
         settle(&mut rt);
         assert!(rt.find("diary-timeline").is_none());
@@ -2398,520 +1994,56 @@ mod tests {
     }
 
     #[test]
-    fn empty_brief_has_a_warm_quiet_state() {
-        if in_parent("empty_brief_has_a_warm_quiet_state") {
+    fn today_replaces_brief_and_diary_and_opens_notes() {
+        let _scoped = crate::test_paths::scoped();
+        if in_parent("today_replaces_brief_and_diary_and_opens_notes") {
             return;
         }
         let root = tempfile::tempdir().unwrap();
-        let mut state = State::new();
-        state.meetings = vec![meeting(root.path(), TODAY, r#"{"title":"Quiet sync"}"#)];
-        let rt = enter_overview(state);
-        let text: Vec<_> = rt.elements().into_iter().filter_map(|el| el.text).collect();
-        let has = |row: &str| text.iter().any(|text| text == row);
-        for row in [
-            "A quiet page since yesterday: no new decisions or open questions.",
-            "Decisions and open questions will land here after your next meeting.",
-            "From 1 meeting since yesterday",
-        ] {
-            assert!(has(row), "{row}");
-        }
-        for excluded in ["Decided", "Still open"] {
-            assert!(!has(excluded), "{excluded}");
-        }
+        let mut s = State::new();
+        s.config.features.daily_check = true;
+        s.config.features.memory = true;
+        s.check.day_summaries.insert(TODAY, "Saved summary".into());
+        let past = meeting(
+            root.path(),
+            TODAY,
+            r#"{"title":"Past","topics":[{"title":"Plan","points":[{"type":"decided","text":"Old decision"}]}]}"#,
+        );
+        let mut next = past.clone();
+        next.id = "next".into();
+        next.title = "Next".into();
+        next.started = Some(now() + chrono::Duration::minutes(25));
+        next.summary.people = vec!["Sam".into(), "Ravi".into()];
+        let mut later = next.clone();
+        later.id = "later".into();
+        later.title = "Later".into();
+        later.started = Some(now() + chrono::Duration::hours(2));
+        let key = format!("home-today-{}", past.id);
+        s.meetings = vec![later, next, past];
+        let mut rt = enter_overview(s);
+        let y = |k: &str| rt.presented(k).unwrap().0[1];
+        assert!(
+            y(&key) < y("home-today-next")
+                && y("home-today-next") < y("home-today-later")
+                && y("home-today-later") < y("home-needs-you")
+        );
+        let elements = rt.elements();
+        let shown = |t: &str| elements.iter().any(|e| e.text.as_deref() == Some(t));
+        assert!(shown("Notes ready") && shown("In 25 minutes ? Sam, Ravi"));
+        assert!(!shown("Saved summary") && !shown("Old decision") && !shown("Daily brief"));
         assert_eq!(
-            brief_opener(0, 1),
-            "A few threads are still open since yesterday: 1 open question needs an answer."
-        );
-        isolated_process::acknowledge_pass();
-    }
-
-    #[test]
-    fn long_brief_is_capped_attributed_and_toggles_in_place() {
-        if in_parent("long_brief_is_capped_attributed_and_toggles_in_place") {
-            return;
-        }
-        let root = tempfile::tempdir().unwrap();
-        let mut state = State::new();
-        state.meetings = vec![meeting(
-            root.path(),
-            TODAY,
-            r#"{"title":"Vendor pilot sync","topics":[{"points":[
-                {"type":"decided","text":"Pilot price stays at the current rate until March.","who":"Ravi"},
-                {"type":"decided","text":"Two clinics start the pilot next week."},
-                {"type":"decided","text":"Courier pickups move to 09:00 from Monday."},
-                {"type":"decided","text":"The March end date stays fixed."},
-                {"type":"open","text":"Volume discount above 500 orders?"}
-            ]}],"to_settle":[
-                {"question":"Who signs the consent form at each clinic?","waits_on":"Priya"},
-                {"question":"When does the courier pilot end?"},
-                {"question":"Which courier covers rural clinics?"},
-                {"question":"What does the pilot cost?"}]}"#,
-        )];
-        let mut rt = enter_overview(state);
-        let visible_rows = [
-            "Pilot price stays at the current rate until March.",
-            "Two clinics start the pilot next week.",
-            "Volume discount above 500 orders?",
-            "Who signs the consent form at each clinic?",
-        ];
-        let hidden_rows = [
-            "Courier pickups move to 09:00 from Monday.",
-            "The March end date stays fixed.",
-            "When does the courier pilot end?",
-            "Which courier covers rural clinics?",
-            "What does the pilot cost?",
-        ];
-        let assert_brief_bounds =
-            |rt: &rune::Runtime<State>, elements: &[rune::ElementInfo], width: f32| {
-                let brief = rt.presented("home-daily-brief").unwrap().0;
-                let prefix = "/home-daily-brief/";
-                for e in elements
-                    .iter()
-                    .filter(|e| e.text.is_some() && e.path.contains(prefix))
-                {
-                    assert!(
-                        e.rect[0] >= brief[0] && e.rect[0] + e.rect[2] <= brief[0] + brief[2] + 1.0,
-                        "{:?} escapes the brief at {width}",
-                        e.text
-                    );
-                }
-            };
-        let assert_capped = |rt: &mut rune::Runtime<State>| {
-            for width in [390.0, 1300.0] {
-                rt.set_viewport((width, 900.0), 1.0);
-                settle(rt);
-                let elements = rt.elements();
-                let text: Vec<_> = elements
-                    .iter()
-                    .filter_map(|el| el.text.as_deref())
-                    .collect();
-                for row in visible_rows {
-                    assert!(text.contains(&row), "{row} at {width}");
-                }
-                for row in hidden_rows {
-                    assert!(!text.contains(&row), "{row} at {width}");
-                }
-                for row in [
-                    "Ravi · Vendor pilot sync",
-                    "Vendor pilot sync",
-                    "Waiting on Priya · Vendor pilot sync",
-                    "5 more in the brief",
-                ] {
-                    assert!(text.contains(&row), "{row} at {width}");
-                }
-                assert!(
-                    !text.contains(&"Show less"),
-                    "Show less while capped at {width}"
-                );
-                assert!(
-                    rt.accessibility_tree()
-                        .nodes
-                        .iter()
-                        .any(|(_, node)| { node.label() == Some("5 more in the brief. Show all") }),
-                    "more row label at {width}"
-                );
-                let more = elements
-                    .iter()
-                    .find(|e| e.key.as_deref() == Some("home-brief-more"))
-                    .unwrap();
-                assert_eq!(
-                    more.expanded,
-                    Some(false),
-                    "collapsed expanded state at {width}"
-                );
-                assert_brief_bounds(rt, &elements, width);
-                let decided = elements
-                    .iter()
-                    .find(|e| e.text.as_deref() == Some("Decided"))
-                    .unwrap();
-                let first = elements
-                    .iter()
-                    .find(|e| e.text.as_deref() == Some(visible_rows[0]))
-                    .unwrap();
-                assert!(
-                    first.rect[0] >= decided.rect[0] + 72.0,
-                    "brief item column at {width}"
-                );
-                assert!(
-                    (first.rect[1] - decided.rect[1]).abs() <= 1.0,
-                    "brief label baseline at {width}"
-                );
-            }
-        };
-        assert_capped(&mut rt);
-
-        // Even with a saved daily check, the more row expands in place and Read the check opens the check.
-        rt.update(|s, _| {
-            s.config.features.daily_check = true;
-            s.config.features.memory = true;
-            s.check.dates = vec![TODAY];
-        });
-        settle(&mut rt);
-        assert!(rt.find("home-read-check").is_some());
-        rt.update(|_, tx| tx.focus("home-brief-more", true));
-        settle(&mut rt);
-        rt.key(rune::Key::Text(" ".into()).into());
-        settle(&mut rt);
-        assert!(rt.state.page() == Page::Home);
-        assert!(rt.state.selected.is_none());
-        assert!(!rt.state.check_open);
-        assert!(rt.state.brief_expanded);
-        assert!(rt.find("home-read-check").is_some());
-
-        for width in [390.0, 1300.0] {
-            rt.set_viewport((width, 900.0), 1.0);
-            settle(&mut rt);
-            let elements = rt.elements();
-            let text: Vec<_> = elements
+            elements
                 .iter()
-                .filter_map(|el| el.text.as_deref())
-                .collect();
-            for row in visible_rows.into_iter().chain(hidden_rows) {
-                assert!(text.contains(&row), "expanded {row} at {width}");
-            }
-            assert!(text.contains(&"Show less"), "Show less at {width}");
-            assert!(
-                !text.contains(&"5 more in the brief"),
-                "count row while expanded at {width}"
-            );
-            assert!(
-                rt.accessibility_tree()
-                    .nodes
-                    .iter()
-                    .any(|(_, node)| { node.label() == Some("Show less. Collapse the brief") }),
-                "expanded more row label at {width}"
-            );
-            let more = elements
-                .iter()
-                .find(|e| e.key.as_deref() == Some("home-brief-more"))
-                .unwrap();
-            assert_eq!(more.expanded, Some(true), "expanded state at {width}");
-            assert_brief_bounds(&rt, &elements, width);
-        }
-
-        rt.set_viewport((1300.0, 1600.0), 1.0);
+                .filter(|e| e.key.as_deref() == Some("home-next"))
+                .count(),
+            1
+        );
+        assert_eq!(rt.presented("home-today-later").unwrap().0[3], 36.0);
+        click(&mut rt, &key);
+        assert!(rt.state.selected.is_some());
+        rt.update(|s, tx| s.go_back(tx));
         settle(&mut rt);
-        click(&mut rt, "home-brief-more");
-        assert!(!rt.state.brief_expanded);
-        assert!(rt.state.page() == Page::Home);
-        assert_capped(&mut rt);
-
-        // Navigating away via Read the check opens the saved check and resets brief_expanded.
-        click(&mut rt, "home-brief-more");
-        assert!(rt.state.brief_expanded);
-        click(&mut rt, "home-read-check");
-        assert!(rt.state.page() == Page::Check);
-        assert!(!rt.state.brief_expanded);
-        click(&mut rt, "nav-home");
-        assert!(rt.state.page() == Page::Home);
-        assert!(!rt.state.brief_expanded);
-
-        // Changing the brief's meetings via refresh resets brief_expanded; 0 hidden omits the row.
-        click(&mut rt, "home-brief-more");
-        assert!(rt.state.brief_expanded);
-        let short_root = tempfile::tempdir().unwrap();
-        let short_meeting = meeting(
-            short_root.path(),
-            TODAY,
-            r#"{"title":"Short sync","topics":[{"points":[
-                {"type":"decided","text":"Decision one."},
-                {"type":"decided","text":"Decision two."},
-                {"type":"open","text":"Question one?"},
-                {"type":"open","text":"Question two?"}
-            ]}]}"#,
-        );
-        rt.update(|s, _| {
-            let options = s.refresh_options();
-            let mut data = super::super::refresh::Data::read(options);
-            data.meetings = vec![short_meeting];
-            data.check = None;
-            s.apply_event(super::super::Event::Refreshed(
-                super::super::refresh::Result {
-                    generation: sidenote::core::mutation_generation(),
-                    options,
-                    data: Some(Box::new(data)),
-                },
-            ));
-        });
-        settle(&mut rt);
-        assert!(!rt.state.brief_expanded);
-        for width in [390.0, 1300.0] {
-            rt.set_viewport((width, 900.0), 1.0);
-            settle(&mut rt);
-            assert!(
-                rt.find("home-brief-more").is_none(),
-                "more row shown with 0 hidden at {width}"
-            );
-            let elements = rt.elements();
-            let text: Vec<_> = elements
-                .iter()
-                .filter_map(|el| el.text.as_deref())
-                .collect();
-            for row in [
-                "Decision one.",
-                "Decision two.",
-                "Question one?",
-                "Question two?",
-            ] {
-                assert!(text.contains(&row), "short brief {row} at {width}");
-            }
-            assert!(
-                !text
-                    .iter()
-                    .any(|line| line.contains("more in the brief") || *line == "Show less"),
-                "unexpected toggle label with 0 hidden at {width}"
-            );
-        }
-        isolated_process::acknowledge_pass();
-    }
-
-    #[test]
-    fn brief_duplicate_question_keeps_waiting_on_and_speaker_order() {
-        if in_parent("brief_duplicate_question_keeps_waiting_on_and_speaker_order") {
-            return;
-        }
-        let root = tempfile::tempdir().unwrap();
-        let mut state = State::new();
-        state.meetings = vec![meeting(
-            root.path(),
-            TODAY,
-            r#"{"title":"Brief dedup sync","topics":[{"points":[
-                {"type":"open","text":"Who signs the consent form at each clinic?"},
-                {"type":"open","text":"Which courier covers rural clinics?","who":"Ravi"}
-            ]}],"to_settle":[
-                {"question":"Who signs the consent form at each clinic?","waits_on":"Priya"},
-                {"question":"Which courier covers rural clinics?","waits_on":"Ana"}]}"#,
-        )];
-        let rt = enter_overview(state);
-        let elements = rt.elements();
-        let text: Vec<_> = elements
-            .iter()
-            .filter_map(|el| el.text.as_deref())
-            .collect();
-        for row in [
-            "Who signs the consent form at each clinic?",
-            "Which courier covers rural clinics?",
-        ] {
-            assert_eq!(
-                text.iter().filter(|&&value| value == row).count(),
-                1,
-                "{row} duplicated"
-            );
-        }
-        assert!(
-            text.contains(&"Waiting on Priya · Brief dedup sync"),
-            "missing Waiting on Priya attribution"
-        );
-        assert!(
-            text.contains(&"Ravi · Brief dedup sync"),
-            "speaker attribution lost"
-        );
-        assert!(
-            !text.iter().any(|value| value.contains("Waiting on Ana")),
-            "speaker item should keep its own attribution"
-        );
-        let position = |value| text.iter().position(|&text| text == value).unwrap();
-        assert!(
-            position("Who signs the consent form at each clinic?")
-                < position("Which courier covers rural clinics?"),
-            "brief order changed"
-        );
-        isolated_process::acknowledge_pass();
-    }
-
-    #[test]
-    fn brief_and_tasks_use_recent_meetings_and_order_work_that_needs_you() {
-        use rune::{Env, Runtime, text::TextSystem};
-
-        if in_parent("brief_and_tasks_use_recent_meetings_and_order_work_that_needs_you") {
-            return;
-        }
-        let root = tempfile::tempdir().unwrap();
-        let today = TODAY;
-        let mut state = State::new();
-        state.config.features.projects = true;
-        state.refresh_areas();
-        wait_for_areas(&mut state);
-        state.ai_notes.settings = Some(profile("Casey Morgan"));
-        state.meetings = vec![
-            meeting(
-                root.path(),
-                today,
-                r#"{"title":"Workshop","topics":[{"points":[
-                {"type":"decided","text":"Ship the sample."},
-                {"type":"open","text":"Who reviews the sample?"}
-            ]}],"to_settle":[{"question":"Who reviews  the sample?"},{"question":"Which room hosts it?"}]}"#,
-            ),
-            meeting(
-                root.path(),
-                today - chrono::Days::new(1),
-                r#"{"title":"Planning","topics":[{"points":[
-                {"type":"decided","text":"Ship the sample."}
-            ]}]}"#,
-            ),
-            meeting(
-                root.path(),
-                today - chrono::Days::new(2),
-                r#"{"title":"Archive","topics":[{"points":[
-                {"type":"decided","text":"Use the old sample."}
-            ]}],"todo":[{"task":"Archive follow-up","owner":"Casey Morgan"}]}"#,
-            ),
-        ];
-        state.meetings[0].summary.todo = serde_json::from_str(
-            r#"[
-            {"task":"Future sample task","owner":"Casey Morgan"},
-            {"task":"External sample task","owner":"Lee"},
-            {"task":"Today sample task","owner":"Casey Morgan"},
-            {"task":"Late sample task","owner":"Casey Morgan"},
-            {"task":"Waiting sample task","owner":"Casey Morgan","status":"waiting","waiting_on":{"text":"Sign-off"}},
-            {"task":"Released sample task","owner":"Casey Morgan","waiting_on":{"text":"Done blocker"}}
-        ]"#,
-        )
-        .unwrap();
-        let future = r#"{"title":"Future","topics":[{"points":[{"type":"decided","text":"Future decision"}]}],
-            "to_settle":[{"question":"Future question"}],"todo":[
-                {"task":"Future item","owner":"Casey Morgan","due":"2026-11-24"},
-                {"task":"Future delegation","owner":"Lee","due":"2026-11-24"},
-                {"task":"Future blocker","owner":"Casey Morgan","status":"waiting","waiting_on":{"text":"Approval"}}
-            ]}"#;
-        state.meetings.extend(
-            [1, 2].map(|days| meeting(root.path(), today + chrono::Days::new(days), future)),
-        );
-        state.meetings[4].started = Some(now() + chrono::TimeDelta::hours(1));
-        state
-            .meetings
-            .push(meeting(root.path(), today - chrono::Days::new(3), "{}"));
-        state.meetings[5].started = Some(now());
-        let [vendor, proposal, design, future] =
-            ["Vendor pilot", "New project", "Design", "Future project"];
-        let t = &mut state.tasks;
-        let meetings = &state.meetings;
-        let overrides = Default::default();
-        t.projects.projects = [vendor, design, future].map(String::from).into();
-        let names = [vendor, proposal, "", future, future, design];
-        for (m, name) in meetings.iter().zip(names) {
-            let file = sidenote::core::TasksFile {
-                meeting_project: Some(name.into()),
-                ..Default::default()
-            };
-            t.pipeline.insert(m.id.clone(), file);
-        }
-        let checked = Default::default();
-        t.all = build_tasks(meetings, &t.pipeline, &t.projects, &overrides, &checked);
-        t.names = sidenote::core::project_names(&t.projects, &t.all);
-        state.areas.meeting_projects =
-            project::cache(&t.projects, &t.pipeline, &overrides, &t.all, meetings);
-        state.rebuild_nav();
-        state.tasks.all[2].due_date = Some(today);
-        state.tasks.all[3].due_date = today.pred_opt();
-
-        state.go_home();
-        let mut rt = Runtime::with_text(
-            state,
-            super::super::view,
-            (1200.0, 1200.0),
-            Env::default(),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
-        );
-        settle(&mut rt);
-        let elements = rt.elements();
-        let text: Vec<_> = elements
-            .iter()
-            .filter_map(|el| el.text.as_deref())
-            .collect();
-        for row in [
-            "Which room hosts it?",
-            "Decided",
-            "Ship the sample.",
-            "Still open",
-            "Who reviews the sample?",
-            "A little momentum since yesterday: 1 decision landed and 2 open questions remain.",
-            "From 3 meetings since yesterday",
-        ] {
-            assert_eq!(
-                text.iter().filter(|&&value| value == row).count(),
-                1,
-                "{row}"
-            );
-        }
-        let keys = elements.iter().filter_map(|e| e.key.as_deref());
-        let is_tile = |key: &&str| key.starts_with("home-") && key.ends_with("-tile");
-        assert_eq!(keys.filter(is_tile).count(), 2);
-        for excluded in [
-            "Changed",
-            "Conflict",
-            "Use the old sample.",
-            "Future item",
-            "Future delegation",
-            "Future blocker",
-            "Archive follow-up",
-        ] {
-            assert!(!text.contains(&excluded), "{excluded}");
-        }
-        assert!(rt.find("home-waiting-more").is_none());
-        let position = |value| text.iter().position(|&text| text == value).unwrap();
-        let order = [
-            "Needs you",
-            "Late sample task",
-            "Today sample task",
-            "Future sample task",
-            "Released sample task",
-            "1 more task",
-            "Waiting on others",
-            "External sample task",
-            "Waiting sample task",
-        ];
-        assert!(
-            order
-                .windows(2)
-                .all(|pair| position(pair[0]) < position(pair[1]))
-        );
-
-        let keys = ["home-tasks-tile", "home-meetings-tile"];
-        let brief_counts = "1 decision · 2 open questions";
-        let expectations = [
-            ["5", "tasks need you", "1 is 1 day late"],
-            ["3", "meetings since yesterday", brief_counts],
-        ];
-        for width in [1500.0, 780.0, 360.0] {
-            rt.set_viewport((width, 1200.0), 1.0);
-            settle(&mut rt);
-            let elements = rt.elements();
-            let tree = rt.accessibility_tree();
-            for (key, expected) in keys.into_iter().zip(expectations) {
-                let [left, top, w, h] = rt.presented(key).unwrap().0;
-                let visible: Vec<_> = elements
-                    .iter()
-                    .filter(|e| {
-                        let [x, y, ew, eh] = e.visible;
-                        let inside =
-                            x >= left && x + ew <= left + w && y >= top && y + eh <= top + h;
-                        ew > 0.0 && eh > 0.0 && inside
-                    })
-                    .filter_map(|e| e.text.as_deref())
-                    .collect();
-                assert_eq!(visible, expected, "{key} at {width}");
-                let label = format!("{} {}. {}", expected[0], expected[1], expected[2]);
-                let nodes = &tree.nodes;
-                let mut nodes = nodes
-                    .iter()
-                    .filter(|(_, n)| n.label() == Some(label.as_str()));
-                assert!(nodes.next().unwrap().1.children().is_empty(), "{label}");
-                assert!(nodes.next().is_none(), "{label}");
-            }
-        }
-        rt.update(|state, _| {
-            state
-                .check
-                .day_summaries
-                .insert(today.pred_opt().unwrap(), "Saved sample brief".into());
-        });
-        settle(&mut rt);
-        assert!(
-            rt.elements()
-                .iter()
-                .any(|el| el.text.as_deref() == Some("Saved sample brief"))
-        );
+        assert!(rt.state.page() == Page::Home && rt.state.selected.is_none());
         isolated_process::acknowledge_pass();
     }
 
@@ -2951,7 +2083,7 @@ mod tests {
             theme::sidebar_palette(false, theme::palette(false)).sel
         );
         assert!(rt.find("notice-dismiss").is_some());
-        for key in ["home-greeting", "home-tasks-tile", "home-meetings-tile"] {
+        for key in ["home-greeting", "home-today", "home-needs-you"] {
             assert!(rt.find(key).is_some(), "missing {key}");
         }
         rt.update(|s, _| s.config.features.tasks = false);
@@ -2960,7 +2092,7 @@ mod tests {
         for key in ["home-tasks-tile", "home-needs-you", "home-waiting"] {
             assert!(rt.find(key).is_none(), "{key} shown with Tasks off");
         }
-        assert!(rt.find("home-meetings-tile").is_some());
+        assert!(rt.find("home-today").is_some());
         rt.update(|s, _| s.config.features.tasks = true);
 
         rt.update(|s, tx| {
@@ -2992,11 +2124,10 @@ mod tests {
     }
 
     #[test]
-    fn waiting_on_others_omits_device_owner_name_and_matches_unambiguous_first_name() {
+    fn needs_you_excludes_waiting_and_matches_unambiguous_first_name() {
         use rune::{Env, Runtime, text::TextSystem};
 
-        if in_parent("waiting_on_others_omits_device_owner_name_and_matches_unambiguous_first_name")
-        {
+        if in_parent("needs_you_excludes_waiting_and_matches_unambiguous_first_name") {
             return;
         }
         let root = tempfile::tempdir().unwrap();
@@ -3068,39 +2199,8 @@ mod tests {
             );
         }
         assert_eq!(task_counts(&rt.state, TODAY), (3, 0));
-        for (title, blocker) in [
-            ("First-name waiting task", "Sign-off"),
-            ("Alias waiting task", "Finance check"),
-        ] {
-            assert!(waiting_texts.iter().any(|t| t == title), "missing {title}");
-            assert!(
-                waiting_texts.iter().any(|t| t == blocker),
-                "missing {blocker}"
-            );
-        }
-        assert!(waiting_texts.iter().any(|t| t == "Dana waiting task"));
-        assert!(
-            waiting_texts
-                .iter()
-                .any(|t| t.contains("Dana Ortiz") && t.contains("Vendor quote"))
-        );
-        assert!(
-            !waiting_texts
-                .iter()
-                .any(|t| t.contains("Casey") || t.contains("C. Morgan")),
-            "owner name leaked into Waiting on others: {waiting_texts:?}"
-        );
-
-        // mine == Some(true) also hides the owner label even if the owner string differs.
-        rt.update(|s, _| {
-            s.tasks.all[3].owner = Some("Assigned Name".into());
-            s.tasks.all[3].mine = Some(true);
-        });
-        settle(&mut rt);
-        let (_, waiting_mine) = section_texts(&rt);
-        assert!(waiting_mine.iter().any(|t| t == "First-name waiting task"));
-        assert!(waiting_mine.iter().any(|t| t == "Sign-off"));
-        assert!(!waiting_mine.iter().any(|t| t.contains("Assigned Name")));
+        assert!(waiting_texts.is_empty());
+        assert!(!needs_texts.iter().any(|t| t.contains("waiting task")));
 
         // Adding another Teams member named Casey makes single-word "Casey" ambiguous.
         rt.update(|s, _| {
@@ -3114,12 +2214,8 @@ mod tests {
         assert!(needs_ambiguous.iter().any(|t| t == "Primary todo task"));
         assert!(needs_ambiguous.iter().any(|t| t == "Alias todo task"));
         assert!(!needs_ambiguous.iter().any(|t| t == "First-name todo task"));
-        assert!(
-            waiting_ambiguous
-                .iter()
-                .any(|t| t == "First-name todo task")
-        );
-        assert!(waiting_ambiguous.iter().any(|t| t == "Casey"));
+        assert!(waiting_ambiguous.is_empty());
+
         isolated_process::acknowledge_pass();
     }
 
@@ -3200,7 +2296,7 @@ mod tests {
         let (needs_before, waiting_before, teams_before) = section_texts(&rt);
         assert_eq!(task_counts(&rt.state, TODAY), (1, 0));
         assert!(!needs_before.iter().any(|t| t == "Alias late task"));
-        assert!(waiting_before.iter().any(|t| t == "Alias late task"));
+        assert!(!waiting_before.iter().any(|t| t == "Alias late task"));
         assert!(needs_before.iter().any(|t| t == "Ambiguous alias task"));
         assert!(!waiting_before.iter().any(|t| t == "Ambiguous alias task"));
         assert!(teams_before.is_empty());
@@ -3222,7 +2318,7 @@ mod tests {
         assert!(needs_after.iter().any(|t| t == "Alias late task"));
         assert!(!waiting_after.iter().any(|t| t == "Alias late task"));
         assert!(!needs_after.iter().any(|t| t == "Ambiguous alias task"));
-        assert!(waiting_after.iter().any(|t| t == "Ambiguous alias task"));
+        assert!(!waiting_after.iter().any(|t| t == "Ambiguous alias task"));
         assert!(teams_after.iter().any(|t| t == "Design"));
         assert!(teams_after.iter().any(|t| t == "Dana alias task"));
         assert_eq!(rt.state.tasks.all[0].owner.as_deref(), Some("Avery R"));
@@ -3243,7 +2339,7 @@ mod tests {
         let (needs_ambig, waiting_ambig, _) = section_texts(&rt);
         assert_eq!(task_counts(&rt.state, TODAY), (0, 0));
         assert!(!needs_ambig.iter().any(|t| t == "Alias late task"));
-        assert!(waiting_ambig.iter().any(|t| t == "Alias late task"));
+        assert!(!waiting_ambig.iter().any(|t| t == "Alias late task"));
         isolated_process::acknowledge_pass();
     }
 
@@ -3326,7 +2422,7 @@ mod tests {
         let (needs_after, waiting_after) = section_texts(&rt);
         assert_eq!(task_counts(&rt.state, TODAY), (0, 0));
         assert!(!needs_after.iter().any(|t| t == "First-name late task"));
-        assert!(waiting_after.iter().any(|t| t == "First-name late task"));
+        assert!(!waiting_after.iter().any(|t| t == "First-name late task"));
         isolated_process::acknowledge_pass();
     }
 
@@ -3553,7 +2649,7 @@ mod tests {
     }
 
     #[test]
-    fn day_sentence_covers_meetings_waiting_and_unloaded_data() {
+    fn day_sentence_covers_meetings_late_and_unloaded_data() {
         let root = tempfile::tempdir().unwrap();
         let upcoming_root = tempfile::tempdir().unwrap();
         let mut past = meeting(
@@ -3586,71 +2682,64 @@ mod tests {
         let mut late_blank = tasks[2].clone();
         late_blank.title = String::new();
         assert_eq!(
-            day_sentence(TODAY, (0, 0), &[], 0, true, false),
+            day_sentence(TODAY, (0, 0), &[], true, false),
             "Wednesday, 25 November"
         );
         assert_eq!(
-            day_sentence(TODAY, (0, 0), &[], 0, true, true),
-            "No meetings recorded today, and nothing is late."
+            day_sentence(TODAY, (0, 0), &[], true, true),
+            "No meetings today, and nothing is late."
         );
         assert_eq!(
-            day_sentence(TODAY, (1, 1), &[], 0, true, true),
+            day_sentence(TODAY, (1, 1), &[], true, true),
             "1 meeting left today, and nothing is late."
         );
         assert_eq!(
-            day_sentence(TODAY, (2, 2), &[], 0, true, true),
+            day_sentence(TODAY, (2, 2), &[], true, true),
             "2 meetings left today, and nothing is late."
         );
         assert_eq!(
-            day_sentence(TODAY, (1, 0), &[], 0, true, true),
+            day_sentence(TODAY, (1, 0), &[], true, true),
             "1 meeting recorded today, and nothing is late."
         );
         assert_eq!(
-            day_sentence(TODAY, (2, 0), &[], 0, true, true),
+            day_sentence(TODAY, (2, 0), &[], true, true),
             "2 meetings recorded today, and nothing is late."
         );
         assert_eq!(
-            day_sentence(TODAY, (2, 2), &[late_one], 0, true, true),
+            day_sentence(TODAY, (2, 2), &[late_one], true, true),
             "2 meetings left today. Confirm the clinic list is 2 days late."
         );
         assert_eq!(
-            day_sentence(TODAY, (1, 1), &[late_day], 0, true, true),
+            day_sentence(TODAY, (1, 1), &[late_day], true, true),
             "1 meeting left today. Send deck is 1 day late."
         );
         assert_eq!(
-            day_sentence(TODAY, (1, 0), &[&late_blank], 0, true, true),
+            day_sentence(TODAY, (1, 0), &[&late_blank], true, true),
             "1 meeting recorded today. 1 task is 1 day late."
         );
         assert_eq!(
-            day_sentence(TODAY, (2, 1), &[late_one, late_day], 0, true, true),
+            day_sentence(TODAY, (2, 1), &[late_one, late_day], true, true),
             "1 meeting left today. 2 tasks are late."
         );
+
         assert_eq!(
-            day_sentence(TODAY, (0, 0), &[], 1, true, true),
-            "No meetings recorded today. 1 task is waiting on others."
+            day_sentence(TODAY, (0, 0), &[], false, true),
+            "No meetings today."
         );
         assert_eq!(
-            day_sentence(TODAY, (0, 0), &[], 3, true, true),
-            "No meetings recorded today. 3 tasks are waiting on others."
-        );
-        assert_eq!(
-            day_sentence(TODAY, (0, 0), &[], 0, false, true),
-            "No meetings recorded today."
-        );
-        assert_eq!(
-            day_sentence(TODAY, (2, 1), &[], 0, false, true),
+            day_sentence(TODAY, (2, 1), &[], false, true),
             "1 meeting left today."
         );
         assert_eq!(
-            day_sentence(TODAY, (2, 2), &[], 0, false, true),
+            day_sentence(TODAY, (2, 2), &[], false, true),
             "2 meetings left today."
         );
         assert_eq!(
-            day_sentence(TODAY, (1, 0), &[], 0, false, true),
+            day_sentence(TODAY, (1, 0), &[], false, true),
             "1 meeting recorded today."
         );
         assert_eq!(
-            day_sentence(TODAY, (2, 0), &[], 0, false, true),
+            day_sentence(TODAY, (2, 0), &[], false, true),
             "2 meetings recorded today."
         );
         assert_eq!(
@@ -3695,6 +2784,11 @@ mod tests {
         };
         settle(&mut rt);
         assert!(shown(&rt, "1 meeting left today, and nothing is late."));
+        assert!(shown(&rt, "In 60 minutes"));
+        NOW_OVERRIDE.set(Some(before + chrono::Duration::minutes(1)));
+        rt.update(|_, _| {});
+        settle(&mut rt);
+        assert!(shown(&rt, "In 59 minutes"));
         NOW_OVERRIDE.set(Some(after));
         rt.update(|_, _| {});
         settle(&mut rt);
@@ -3747,7 +2841,18 @@ mod tests {
         close(right[2], HOME_RIGHT_COL);
         close(left[2], 920.0 - HOME_RIGHT_COL - HOME_COL_GAP);
         close(right[0], left[0] + left[2] + HOME_COL_GAP);
-        close(right[1], left[1]);
+        for open in [false, true] {
+            rt.update(|s, _| s.sidebar_open.set(open));
+            settle(&mut rt);
+            close(rect(&rt, "home-overview")[2], 920.0);
+            close(rect(&rt, "home-right-col")[2], 320.0);
+            close(
+                rect(&rt, "home-right-col")[0]
+                    - rect(&rt, "home-left-col")[0]
+                    - rect(&rt, "home-left-col")[2],
+                56.0,
+            );
+        }
 
         for window in [779.0 + sidebar, 360.0] {
             rt.set_viewport((window, 900.0), 1.0);
@@ -4389,7 +3494,7 @@ mod tests {
             assert!(!text.iter().any(|t| t == task), "{task}: {text:?}");
         }
         assert!(rt.find("home-needs-more").is_none());
-        assert!(rt.find("home-open-memory").is_some());
+        assert!(rt.find("home-needs-you").is_some());
         isolated_process::acknowledge_pass();
     }
 
@@ -4516,8 +3621,13 @@ mod tests {
             s.config.features.memory = true;
         });
         settle(&mut rt);
-        assert!(rt.find("home-quiet").is_some());
-        assert!(rt.find("home-needs-you").is_none());
+        assert!(rt.find("home-needs-you").is_some());
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("Nothing right now."))
+        );
+
         assert!(rt.find("home-needs-more").is_none());
         assert!(rt.find("home-needs-more-memory").is_none());
         isolated_process::acknowledge_pass();
