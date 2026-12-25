@@ -45,6 +45,7 @@ pub fn split_title(task: &str) -> (&str, &str) {
         }
         end = next;
     }
+    let whole_words = end;
     // A budget cut can leave only part of a prepositional phrase. Prefer its start
     // unless the next word opens a new phrase, leaving the selected one complete.
     if end < clause {
@@ -69,12 +70,9 @@ pub fn split_title(task: &str) -> (&str, &str) {
             }
         }
     }
-    let mut title = text[..end].trim_end_matches([' ', ',', ':', ';', '.']);
-    while let Some(last) = title.split_whitespace().next_back() {
-        if !cannot_end(last) {
-            break;
-        }
-        title = title[..title.len() - last.len()].trim_end();
+    let mut title = trim_ending(&text[..end]);
+    if title.split_whitespace().count() <= 1 {
+        title = trim_ending(&text[..whole_words]);
     }
     if hit_char_limit && title.split_whitespace().count() <= 1 {
         let limit = text[..clause]
@@ -89,6 +87,17 @@ pub fn split_title(task: &str) -> (&str, &str) {
         };
     }
     (title, task)
+}
+
+fn trim_ending(text: &str) -> &str {
+    let mut title = text.trim_end_matches([' ', ',', ':', ';', '.']);
+    while let Some(last) = title.split_whitespace().next_back() {
+        if !cannot_end(last) {
+            break;
+        }
+        title = title[..title.len() - last.len()].trim_end();
+    }
+    title
 }
 
 fn is_clock_colon(text: &str, index: usize) -> bool {
@@ -319,6 +328,22 @@ mod tests {
             split_title(after_link_colon),
             ("Check https://docs.example.com/plan", after_link_colon)
         );
+    }
+
+    #[test]
+    fn keeps_whole_words_when_a_phrase_cut_would_leave_one_word() {
+        for (task, expected) in [
+            (
+                "Meet with the design team tomorrow morning",
+                "Meet with the design team tomorrow",
+            ),
+            (
+                "Submit to the regional operations leadership committee",
+                "Submit to the regional operations leadership",
+            ),
+        ] {
+            assert_eq!(split_title(task), (expected, task));
+        }
     }
 
     #[test]
