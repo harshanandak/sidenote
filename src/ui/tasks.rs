@@ -4,7 +4,9 @@ use super::kit::tokens::{Size, corner, row_height};
 use super::{
     PendingScroll, State, cards,
     edit_worker::{Job, SaveError},
-    icons, roles,
+    icons,
+    list::flat,
+    roles,
     theme::{PAGE_TITLE, Palette, display},
     widgets::{
         SIDE_GUTTER, hairline, label, menu_row, menu_surface, page_notices, page_shell, pane_edge,
@@ -2465,19 +2467,22 @@ fn compact_meta(t: &TaskItem, today: NaiveDate, p: Palette) -> El {
 
 /// What tells visible rows with the same title apart, for screen readers. Unique titles are absent.
 fn duplicate_title_details(s: &State, view: &TaskView) -> HashMap<RowId, String> {
-    let rows: Vec<(&str, &TaskItem)> = view
+    let rows: Vec<(String, &TaskItem)> = view
         .rows(false, &s.tasks.collapsed)
         .into_iter()
-        .map(|row| (shown_title(s, &s.tasks.items[row]), &s.tasks.items[row]))
+        .map(|row| {
+            let task = &s.tasks.items[row];
+            (flat(shown_title(s, task)), task)
+        })
         .collect();
     let mut titles: HashMap<&str, usize> = HashMap::new();
     for (title, _) in &rows {
-        *titles.entry(*title).or_default() += 1;
+        *titles.entry(title.as_str()).or_default() += 1;
     }
     let mut same: HashMap<(&str, &str), Vec<&TaskItem>> = HashMap::new();
-    for (title, task) in rows {
-        if titles[title] > 1 {
-            same.entry((title, task.meeting_title.as_str()))
+    for (title, task) in &rows {
+        if titles[title.as_str()] > 1 {
+            same.entry((title.as_str(), task.meeting_title.as_str()))
                 .or_default()
                 .push(task);
         }
@@ -2567,7 +2572,8 @@ fn task_row(s: &State, t: &TaskItem, lay: RowLayout<'_>, p: Palette) -> El {
     let id = t.meeting_id.clone();
     let index = t.index;
     let row_id = (id.clone(), index);
-    let name = shown_title(s, t);
+    let flat_name = flat(shown_title(s, t));
+    let name = flat_name.as_str();
     let spoken = match lay.duplicates.get(&row_id) {
         Some(details) => format!("{name} ({details})"),
         None => name.to_owned(),
@@ -6191,6 +6197,36 @@ mod tests {
     }
 
     #[test]
+    fn names_that_differ_only_by_line_breaks_have_distinct_control_labels() {
+        let mut rt = tasks_page();
+        rt.update(|s, _| {
+            seed_manual_tasks(&mut s.tasks, &[("one", false), ("two", false)]);
+            for (item, name) in s
+                .tasks
+                .items
+                .iter_mut()
+                .zip(["Call\nthe supplier", "Call the supplier"])
+            {
+                item.task = name.into();
+                item.title = name.into();
+            }
+            s.tasks.items_changed();
+        });
+        rt.frame(0.0);
+
+        let labels = ["one", "two"].map(|id| {
+            let tick = task_element(&rt, &format!("ttick-manual/{id}-0"));
+            tick.label.unwrap()
+        });
+        assert!(
+            labels
+                .iter()
+                .all(|label| { label.starts_with("Call the supplier (") && !label.contains('\n') })
+        );
+        assert_ne!(labels[0], labels[1]);
+    }
+
+    #[test]
     fn identical_manual_tasks_have_distinct_control_labels() {
         let mut rt = tasks_page();
         rt.update(|s, _| {
@@ -7277,6 +7313,80 @@ mod tests {
         assert!(rt.scroll_offset_f64("tasks-scroll").unwrap().1 > 0.0);
         assert!(line[1] >= view[1] - 0.5 && line[1] + line[3] <= view[1] + view[3] + 0.5);
         set_shape_prefs(DEFAULT_CORNERS, RowHeight::Normal);
+    }
+
+    #[test]
+    fn task_list_row_puts_saved_line_breaks_on_one_line() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.config.features.tasks = true;
+        state.set_view(View::Tasks);
+        state.tasks.layout = core::TasksLayout::List;
+        state.tasks.done = DoneFilter::All;
+        state.tasks.who = Who::Everyone;
+        let cases = [
+            ("lf", "Call\nthe\nsupplier", false),
+            ("crlf", "Call\r\nthe\r\nsupplier", true),
+        ];
+        state.tasks.overrides.manual = cases
+            .iter()
+            .map(|&(id, task, done)| ManualTask {
+                id: id.into(),
+                task: task.into(),
+                done,
+                ..ManualTask::default()
+            })
+            .collect();
+        state.tasks.items = core::build_tasks(
+            &[],
+            &state.tasks.pipeline,
+            &state.tasks.projects,
+            &state.tasks.overrides,
+            &state.tasks.checked,
+        );
+        state.tasks.items_changed();
+        let mut rt = rune::Runtime::with_text(
+            state,
+            super::super::view,
+            (1320.0, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(
+                super::super::theme::fonts(),
+                (super::super::theme::SANS, "Inter Variable"),
+            ),
+        );
+        for width in [1320.0, 360.0] {
+            rt.set_viewport((width, 900.0), 1.0);
+            rt.frame(0.0);
+            rt.settle_all();
+            rt.frame(0.0);
+            let elements = rt.elements();
+            for (id, raw, _) in cases {
+                let row = task_element(&rt, &format!("trow-manual/{id}-0"));
+                if width == 1320.0 {
+                    assert_eq!(row.rect[3], 36.0, "{id}");
+                }
+                let shown = elements
+                    .iter()
+                    .find(|e| {
+                        e.path.starts_with(&row.path)
+                            && e.text.as_deref() == Some("Call the supplier")
+                    })
+                    .unwrap_or_else(|| panic!("{id} at {width}"));
+                assert!(
+                    shown.rect[3] <= roles::NAME.lh + 1.0,
+                    "{id} at {width}: {:?}",
+                    shown.rect
+                );
+                let saved = rt
+                    .state
+                    .tasks
+                    .item(&format!("{MANUAL}/{id}"), 0)
+                    .expect("saved task");
+                assert_eq!(saved.task, raw);
+                assert_eq!(saved.title, raw);
+            }
+        }
     }
 
     #[test]
