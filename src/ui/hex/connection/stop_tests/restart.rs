@@ -1094,9 +1094,7 @@ restart_test!(recording_recovery_runs_off_the_status_thread, {
     assert_recovered(&mut state, &meeting.id);
 });
 
-restart_test!(a_part_left_open_by_a_killed_app_closes_and_makes_notes, {
-    use sidenote_recorder::folder::MeetingManifest;
-    let (_api, mut state) = restart_fixture();
+fn killed_part() -> std::path::PathBuf {
     const NO_SUCH_PROCESS: u32 = 2_000_000_000;
     let id = &format!("100000-{NO_SUCH_PROCESS}");
     let folder = core::meetings_dir().join(id);
@@ -1122,7 +1120,7 @@ restart_test!(a_part_left_open_by_a_killed_app_closes_and_makes_notes, {
         };
         let mut wav = hound::WavWriter::create(&path, spec).unwrap();
         for _ in 0..seconds * 16_000 {
-            wav.write_sample(7_i16).unwrap();
+            wav.write_sample(7000_i16).unwrap();
         }
         wav.finalize().unwrap();
         let mut unfinalised = fs::read(&path).unwrap();
@@ -1141,6 +1139,129 @@ restart_test!(a_part_left_open_by_a_killed_app_closes_and_makes_notes, {
     fs::write(folder.join("transcript.rolling.ndjson"), live).unwrap();
     parts::Meeting::begin(&core::state_dir(), id, START).unwrap();
 
+    folder
+}
+
+restart_test!(startup_audio_precedes_live_repair, {
+    let _scoped = crate::test_paths::scoped();
+    use sidenote_recorder::{Chunk, LanguageHint, TranscribeError, Transcriber, Transcript};
+    struct Speech;
+    impl Transcriber for Speech {
+        fn id(&self) -> &str {
+            "fake"
+        }
+        fn supports(&self, _: &str) -> bool {
+            true
+        }
+        fn transcribe(
+            &mut self,
+            _: &Chunk<'_>,
+            _: &LanguageHint,
+        ) -> Result<Transcript, TranscribeError> {
+            Ok(Transcript {
+                text: "Full saved speech".into(),
+                ..Transcript::default()
+            })
+        }
+    }
+    let (_api, mut state) = restart_fixture();
+    let folder = killed_part();
+    let pass = sidenote::recorder::RecoveryPass::begin();
+    state.live_sync();
+    assert!(!folder.join("transcript.ndjson").exists());
+    sidenote_recorder::session::recovery::recover(
+        &core::meetings_dir(),
+        || Ok(Box::new(Speech)),
+        |_| {},
+    );
+    let recovered = |state: &State| {
+        state
+            .events_rx
+            .try_iter()
+            .find(|event| matches!(event, crate::ui::Event::RecordingsRecovered))
+    };
+    assert!(recovered(&state).is_none());
+    drop(pass);
+    let event = recovered(&state).expect("the end of recovery wakes the app");
+    state.apply_event(event);
+    assert!(!state.hex.repair_deferred);
+    assert!(
+        fs::read_to_string(folder.join("transcript.ndjson"))
+            .unwrap()
+            .contains("Full saved speech")
+    );
+    let live = state.live.as_ref().unwrap();
+    assert_eq!(live.session.as_ref().unwrap().parts[0].duration_ms, 3_000);
+});
+
+restart_test!(locked_part_and_failed_recovery_preserve_live_words, {
+    let _scoped = crate::test_paths::scoped();
+    let (_api, mut state) = restart_fixture();
+    let folder = killed_part();
+    let held = sidenote_recorder::folder::MeetingFolder::claim(folder.clone()).unwrap();
+    let snapshot = || {
+        fs::read_dir(&folder)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| !p.ends_with("active.lock"))
+            .map(|p| (p.clone(), fs::read(p).unwrap()))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let before = snapshot();
+    state.live_sync();
+    assert_eq!(before, snapshot());
+    drop(held);
+    let fail = || {
+        sidenote_recorder::session::recovery::recover(
+            &core::meetings_dir(),
+            || {
+                Err(sidenote_recorder::backend::RecorderError::Unavailable(
+                    "fake".into(),
+                ))
+            },
+            |_| {},
+        )
+    };
+    fail();
+    state.hex.repair_deferred = true;
+    state.live_sync();
+    assert!(
+        fs::read_to_string(folder.join("transcript.ndjson"))
+            .unwrap()
+            .contains("Invented words")
+    );
+    let m: serde_json::Value =
+        serde_json::from_slice(&fs::read(folder.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(m["status"], "interrupted");
+});
+
+restart_test!(
+    live_words_replace_a_missing_transcript_but_not_an_empty_one,
+    {
+        let _scoped = crate::test_paths::scoped();
+        let (_api, mut state) = restart_fixture();
+        let folder = killed_part();
+        let path = folder.join("manifest.json");
+        let mut m: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        m["status"] = json!("interrupted");
+        m["sidenote_recovery_attempts"] = json!(2);
+        fs::write(&path, m.to_string()).unwrap();
+        let transcript = folder.join("transcript.ndjson");
+        fs::write(&transcript, "").unwrap();
+        state.live_sync();
+        assert_eq!(fs::read_to_string(&transcript).unwrap(), "");
+        fs::remove_file(&transcript).unwrap();
+        state.hex.repair_deferred = true;
+        state.live_sync();
+        let words = fs::read_to_string(&transcript).unwrap();
+        assert!(words.contains("Invented words"));
+    }
+);
+
+restart_test!(a_part_left_open_by_a_killed_app_closes_and_makes_notes, {
+    use sidenote_recorder::folder::MeetingManifest;
+    let (_api, mut state) = restart_fixture();
+    let folder = killed_part();
     state.live_sync();
     let live = state.live.as_ref().unwrap();
     assert_eq!(live.phase, Phase::Paused);

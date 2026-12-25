@@ -75,6 +75,23 @@ pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
     probe::mark(probe::Stage::LocksAcquired, std::time::Instant::now);
     if !headless && !probe::active() {
         startup::start(process_started);
+        let pass = crate::recorder::RecoveryPass::begin();
+        let _ = std::thread::Builder::new()
+            .name("meeting-recovery".into())
+            .spawn(move || {
+                let _pass = pass;
+                if !matches!(
+                    crate::recorder::native_availability(),
+                    sidenote_recorder::Availability::Ready
+                ) {
+                    return;
+                }
+                sidenote_recorder::session::recovery::recover(
+                    &crate::core::meetings_dir(),
+                    crate::recorder::worker_transcriber,
+                    crate::listener::log_process,
+                );
+            });
     }
     if !headless {
         rune::warm_gpu(Default::default());
