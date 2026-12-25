@@ -2438,7 +2438,12 @@ mod tests {
     #[test]
     fn a_plain_row_is_36_high() {
         crate::test_paths::isolate();
-        let mut rt = render_home(home_state(trio_meetings()), 1334.0);
+        let mut meetings = trio_meetings();
+        for meeting in &mut meetings {
+            meeting.summary_raw = "Invented summary".into();
+            assert!(meeting.has_summary());
+        }
+        let mut rt = render_home(home_state(meetings), 1334.0);
         settle(&mut rt);
         for id in ["1793955600000-1", "1793955600000-3"] {
             assert_eq!(note_row_shape(&rt, id).0, 36.0);
