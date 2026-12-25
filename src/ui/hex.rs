@@ -1593,6 +1593,8 @@ impl State {
                 if !self.hex_stop_command_finished(*recording, reply.started, reply.finished) {
                     return;
                 }
+                self.notice
+                    .take_if(|notice| notice == "Stopping recording…");
                 (
                     reply.sample.take(),
                     self.hex.notes_stop_recording.take() == Some(*recording),

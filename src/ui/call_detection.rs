@@ -430,6 +430,11 @@ impl State {
     /// they can be written. Does nothing unless the scanner confirms that the
     /// question still holds.
     pub(super) fn stop_ended_call(&mut self, id: EndId) {
+        if self.hex_stop_pending() {
+            super::hex::StopSource::Pill.reject("refused reason=pending");
+            self.notice = Some("Stopping recording…".into());
+            return;
+        }
         let calls = &self.call_detection;
         let (Some(scanner), Some(recording), Some(prompt @ NubPrompt::CallOver { id: open, .. })) =
             (&calls.scanner, &calls.recording, calls.prompt)
@@ -441,7 +446,6 @@ impl State {
         let part = recording.as_str().to_owned();
         if open != id
             || !prompt.is(PromptState::Open)
-            || self.hex_stop_pending()
             || self.native_paused()
             || self.native_active_recording_id().as_ref() != Some(&part)
             || !scanner.confirm_over(id, recording)

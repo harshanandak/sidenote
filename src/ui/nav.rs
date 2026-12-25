@@ -1273,11 +1273,19 @@ pub(super) fn meeting_shortcut(s: &mut State, tx: &mut rune::Tx) {
     let reason = start_meeting_block(s).map(|(reason, _)| reason.to_owned());
     match shortcut_action(phase, owned, reason.is_some()) {
         Shortcut::Stop => s.shortcut_stop(tx),
-        Shortcut::Refuse => s.show_toast_for(
-            reason.unwrap_or_else(|| "Finish the current meeting first.".into()),
-            std::time::Duration::from_secs(4),
-            tx,
-        ),
+        Shortcut::Refuse => {
+            if matches!(
+                phase,
+                Some(Phase::Recording | Phase::Paused | Phase::Starting)
+            ) {
+                hex::StopSource::Shortcut.reject("refused reason=not-owned-or-starting");
+            }
+            s.show_toast_for(
+                reason.unwrap_or_else(|| "Finish the current meeting first.".into()),
+                std::time::Duration::from_secs(4),
+                tx,
+            );
+        }
         Shortcut::Start => {
             s.updates.listener_open.set(None);
             s.start_meeting(false);

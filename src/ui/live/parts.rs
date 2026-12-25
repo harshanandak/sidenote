@@ -537,7 +537,13 @@ impl State {
                     .and_then(|m| m.parts.last())
                     .is_some_and(|part| Some(&part.id) == active_id.as_ref())
             {
-                self.hex_record_stop(active_id);
+                if let Some(part) = active_id.as_ref()
+                    && self.hex.native_recorder.is_some()
+                {
+                    self.hex_scoped_stop_from(part.clone(), false, hex::StopSource::Automatic);
+                } else {
+                    self.hex_record_stop(active_id);
+                }
             }
         }
     }
