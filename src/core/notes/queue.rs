@@ -457,13 +457,14 @@ fn recorder_busy(folder: &Path) -> bool {
 }
 
 /// Recovery visits folders serially and only claims the folder it is processing.
+/// The manifest is checked first so that probing never touches the lock of a recording that is starting.
 fn recovering_another(meetings: &Path) -> bool {
     fs::read_dir(meetings).is_ok_and(|entries| {
         entries.flatten().any(|entry| {
             let folder = entry.path();
             entry.file_type().is_ok_and(|kind| kind.is_dir())
-                && recorder_busy(&folder)
                 && manifest(&folder).is_ok_and(|m| m["sidenote_recovery_attempts"].is_u64())
+                && recorder_busy(&folder)
         })
     })
 }
@@ -579,8 +580,7 @@ fn job_input(
                 Some("complete") if eligibility == Eligibility::Short => {
                     ClaimInput::Unavailable(SHORT)
                 }
-                Some("complete" | "failed") => ClaimInput::Unavailable(UNAVAILABLE_TRANSCRIPT),
-                _ => ClaimInput::Unavailable(ABANDONED),
+                _ => ClaimInput::Unavailable(UNAVAILABLE_TRANSCRIPT),
             })
         }
         None => None,
