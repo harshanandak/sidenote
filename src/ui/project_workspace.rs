@@ -847,6 +847,7 @@ fn task_row(task: &TaskItem, today: chrono::NaiveDate, p: Palette) -> El {
         facts.push(due.clone());
     }
     let meta = facts.join(" \u{b7} ");
+    let title = super::list::flat(&task.task);
     cards::panel(p).w_full().child(
         pressable(
             row()
@@ -874,7 +875,7 @@ fn task_row(task: &TaskItem, today: chrono::NaiveDate, p: Palette) -> El {
                         .gap(Space::X2)
                         .child(
                             roles::SMALL
-                                .wrap(task.task.clone(), if task.done { p.faint } else { p.ink }),
+                                .wrap(title.as_str(), if task.done { p.faint } else { p.ink }),
                         )
                         .children((!meta.is_empty()).then(|| {
                             roles::META.line(meta, if overdue { p.warn } else { p.faint })
@@ -882,7 +883,7 @@ fn task_row(task: &TaskItem, today: chrono::NaiveDate, p: Palette) -> El {
                 ),
         )
         .key(format!("project-task-{}-{}", task.meeting_id, task.index))
-        .label(format!("Open task {}", task.task))
+        .label(format!("Open task {title}"))
         .radius(corner(Radius::CARD))
         .hover(p.chip)
         .on_press(move |s: &mut State| {
