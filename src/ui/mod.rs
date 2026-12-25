@@ -1701,6 +1701,7 @@ impl State {
         self.projects_page.create_notice = None;
         response_time::superseded(std::mem::take(&mut self.annotations.response_time));
         response_time::superseded(std::mem::take(&mut self.tasks_response_time));
+        self.cancel_pending_task_open();
         let company_open = self.companies.open;
         self.companies.open = false;
         if company_open {
@@ -1863,6 +1864,7 @@ impl State {
         self.leave_delete_view();
         let timing = Operation::new(TimedAction::Meeting);
         response_time::superseded(std::mem::take(&mut self.tasks_response_time));
+        self.cancel_pending_task_open();
         self.companies.open = false;
         self.annotations.open = false;
         self.leave_project_ask();

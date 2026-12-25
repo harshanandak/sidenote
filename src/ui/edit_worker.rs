@@ -492,6 +492,13 @@ impl State {
                 .map(|expansion| (replacement.name.clone(), expansion)),
             _ => None,
         };
+        self.tasks.title_saving = matches!(
+            job,
+            Job::Task {
+                field: Field::Title,
+                ..
+            }
+        );
         self.tasks.checkbox_running = job.checkbox().is_some();
         let stopped = || String::from(SaveError::WorkerStopped.message());
         let fallback = match &job {
@@ -673,6 +680,7 @@ impl State {
     pub(super) fn edit_finished(&mut self, completion: Completion) {
         self.edit_busy = false;
         self.tasks.checkbox_running = false;
+        self.tasks.title_saving = false;
         self.apply_completion(completion);
         if let Some(next) = self.edit_queue.finish() {
             self.edit_busy = true;
@@ -682,6 +690,15 @@ impl State {
     }
     fn apply_completion(&mut self, completion: Completion) {
         if !completion.target().matches(self) {
+            if matches!(
+                completion,
+                Completion::Task {
+                    field: Field::Title,
+                    ..
+                } | Completion::Failed(Target::Task(..))
+            ) {
+                self.cancel_pending_task_open();
+            }
             self.request_refresh();
             return;
         }
@@ -891,7 +908,9 @@ impl State {
                             _ => {}
                         }
                     }
-                    if close && unchanged {
+                    if matches!(field, Field::Title) && self.tasks.has_pending_open() {
+                        self.finish_pending_task_open(unchanged);
+                    } else if close && unchanged {
                         self.close_panel();
                     }
                 }
@@ -901,6 +920,9 @@ impl State {
                         self.tasks.edit_failed = true;
                     }
                     self.tasks.notice = Some(e.notice(kept).into());
+                    if matches!(field, Field::Title) {
+                        self.fail_pending_task_open();
+                    }
                 }
             },
             Completion::Memory {
@@ -1004,6 +1026,7 @@ impl State {
                     self.tasks.edit_failed = true;
                 }
                 self.tasks.notice = Some(SaveError::WorkerStopped.notice(kept).into());
+                self.fail_pending_task_open();
             }
         }
         self.request_refresh();
