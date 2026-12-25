@@ -471,7 +471,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
         .key("projects-page")
         .w_full()
         .gap(Space::X16)
-        .pb(Space::X32)
+        .pb(super::ask::FADE_CLEAR)
         .child(screen_header(
             text("Projects")
                 .font(theme::display(theme::PAGE_TITLE))
@@ -489,7 +489,12 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
 
     if filtered.is_empty() {
         let cta = (!s.projects_page.creating).then(|| {
-            button("Create your first project", ButtonVariant::Primary, p)
+            let label = if all.is_empty() {
+                "Create your first project"
+            } else {
+                "New project"
+            };
+            button(label, ButtonVariant::Primary, p)
                 .key("projects-empty-create")
                 .on_press(|s: &mut State| s.start_new_project_in_directory())
         });
@@ -552,13 +557,18 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
         }
     }
 
-    let viewport = super::ask::page_scroll(s, wide_page_shell(narrow, body, p), "projects-scroll");
+    const SCROLL: &str = "projects-scroll";
+    let viewport = super::ask::page_scroll(s, wide_page_shell(narrow, body, p), SCROLL);
+    let mut layer = Vec::new();
+    let ask = super::ask::overlay(s, k, p, SCROLL, &mut layer);
     col()
         .key("projects-pane")
         .grow(Space::X1)
         .min_w(Space::X0)
         .min_h(Space::X0)
         .child(viewport)
+        .child(ask)
+        .children(layer)
 }
 
 #[cfg(test)]
@@ -622,5 +632,40 @@ mod tests {
         state.submit_new_project_in_directory();
         assert!(state.notice.is_none());
         assert_eq!(action_notices(&state, p).len(), 1);
+    }
+
+    #[test]
+    fn an_empty_filter_offers_a_new_project_not_the_first_one() {
+        let _scoped = crate::test_paths::scoped();
+        let dir = tempfile::tempdir().unwrap();
+        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new_in(Some(StateStore::new(dir.path().to_path_buf())), false);
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
+        state.hex_open = false;
+        state.config.features.projects = true;
+        state.open_projects();
+        let label = |rt: &rune::Runtime<State>| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some("projects-empty-create"))
+                .and_then(|e| e.accessible_name)
+        };
+        let mut rt = rune::Runtime::new(
+            state,
+            crate::ui::view,
+            (1320.0, 900.0),
+            rune::Env::default(),
+        );
+        rt.frame(0.0);
+        assert_eq!(label(&rt).as_deref(), Some("Create your first project"));
+
+        rt.update(|s, _| {
+            s.tasks.names = vec!["Quiet one".into()];
+            s.projects_page.filter = ProjectsFilter::Active;
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(project_entries(&rt.state).iter().all(|e| !e.active));
+        assert_eq!(label(&rt).as_deref(), Some("New project"));
     }
 }

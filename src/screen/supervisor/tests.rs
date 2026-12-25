@@ -262,7 +262,7 @@ fn hang_after_first_sample_times_out_with_recovery() {
         next_event(&mut h.sup),
         Event::Fault {
             reason: SILENT.into(),
-            kept: Kept::Recovery("3".into()),
+            kept: Kept::Recovery("sn-session-3".into()),
         }
     );
     assert_eq!(next_event(&mut h.sup), Event::Closed);
@@ -292,7 +292,7 @@ fn hang_on_stop_kills_child_and_reports_closed() {
         next_event(&mut h.sup),
         Event::Fault {
             reason: SILENT.into(),
-            kept: Kept::Recovery("4".into()),
+            kept: Kept::Recovery("sn-session-4".into()),
         }
     );
     assert_eq!(next_event(&mut h.sup), Event::Closed);
@@ -335,7 +335,7 @@ fn bad_late_and_repeated_messages_end_child() {
         next_event(&mut h.sup),
         Event::Fault {
             reason: CONFUSED.into(),
-            kept: Kept::Recovery("6".into()),
+            kept: Kept::Recovery("sn-session-6".into()),
         }
     );
     assert_eq!(next_event(&mut h.sup), Event::Closed);
@@ -384,32 +384,73 @@ fn private_worker_text_never_becomes_a_diagnostic() {
 
 #[test]
 fn begin_fault_stops_and_closes_cleanly() {
-    let mut h = harness(9, long_limits());
+    for (session, reason) in [(9, wire::NO_CAPTURE), (13, wire::SOURCE_GONE)] {
+        let mut h = harness(session, long_limits());
+        reach_choosing(&mut h);
+        assert!(
+            h.sup
+                .order(&Order::Begin(Session(session), selection(Kind::Display)))
+        );
+        assert!(matches!(
+            h.requests.next_message::<Request>().unwrap(),
+            Some(Request::Begin { .. })
+        ));
+        h.replies.send(&Reply::Fault(reason.into())).unwrap();
+        assert_eq!(
+            next_event(&mut h.sup),
+            Event::Fault {
+                reason: reason.into(),
+                kept: Kept::Nothing,
+            }
+        );
+        assert_eq!(
+            h.requests.next_message::<Request>().unwrap(),
+            Some(Request::Stop)
+        );
+        h.replies.send(&Reply::Closed).unwrap();
+        assert_eq!(next_event(&mut h.sup), Event::Closed);
+        wait_ended(&h.ended);
+    }
+}
+
+#[test]
+fn source_gone_after_first_sample_is_confused_with_valid_recovery_id() {
+    let mut h = harness(14, long_limits());
     reach_choosing(&mut h);
     assert!(
         h.sup
-            .order(&Order::Begin(Session(9), selection(Kind::Display)))
+            .order(&Order::Begin(Session(14), selection(Kind::Display)))
     );
     assert!(matches!(
         h.requests.next_message::<Request>().unwrap(),
         Some(Request::Begin { .. })
     ));
-    let reason = "Recording the screen isn't available yet.";
-    h.replies.send(&Reply::Fault(reason.into())).unwrap();
-    assert_eq!(
-        next_event(&mut h.sup),
-        Event::Fault {
-            reason: reason.into(),
-            kept: Kept::Nothing,
-        }
-    );
-    assert_eq!(
-        h.requests.next_message::<Request>().unwrap(),
-        Some(Request::Stop)
-    );
-    h.replies.send(&Reply::Closed).unwrap();
+    h.replies.send(&Reply::FirstSample).unwrap();
+    assert_eq!(next_event(&mut h.sup), Event::FirstSample);
+    h.replies
+        .send(&Reply::Fault(wire::SOURCE_GONE.into()))
+        .unwrap();
+    let event = next_event(&mut h.sup);
+    let Event::Fault {
+        reason,
+        kept: Kept::Recovery(id),
+    } = event
+    else {
+        panic!("expected fault with recovery id, got {event:?}");
+    };
+    assert_eq!(reason, CONFUSED);
+    assert_eq!(id, "sn-session-14");
+    assert!(crate::screen::bundle::validate_id(&id).is_ok());
     assert_eq!(next_event(&mut h.sup), Event::Closed);
     wait_ended(&h.ended);
+}
+
+#[test]
+fn recovery_ids_satisfy_bundle_contract() {
+    for session in [0, 1, 42, u64::MAX] {
+        let id = recovery_id(Session(session));
+        assert!(crate::screen::bundle::validate_id(&id).is_ok(), "{id}");
+    }
 }
 
 #[test]
@@ -471,7 +512,7 @@ fn discard_and_area_and_foreign_session_rules() {
         next_event(&mut h.sup),
         Event::Fault {
             reason: LEFT.into(),
-            kept: Kept::Recovery("11".into()),
+            kept: Kept::Recovery("sn-session-11".into()),
         }
     );
     wait_ended(&h.ended);
@@ -504,7 +545,7 @@ fn closed_after_sample_without_finalize_reports_unfinished() {
         next_event(&mut h.sup),
         Event::Fault {
             reason: UNFINISHED.into(),
-            kept: Kept::Recovery("12".into()),
+            kept: Kept::Recovery("sn-session-12".into()),
         }
     );
     wait_ended(&h.ended);
