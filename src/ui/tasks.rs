@@ -7855,6 +7855,263 @@ mod tests {
         assert!(rt.state.tasks.item(MEETING, 0).unwrap().subtasks.is_empty());
     }
 
+    fn has_live_key(rt: &rune::Runtime<State>, key: &str) -> bool {
+        rt.elements()
+            .into_iter()
+            .any(|el| !el.exiting && el.key.as_deref() == Some(key))
+    }
+
+    fn has_live_text(rt: &rune::Runtime<State>, text: &str) -> bool {
+        rt.elements()
+            .into_iter()
+            .any(|el| !el.exiting && el.text.as_deref() == Some(text))
+    }
+
+    fn assert_meeting_not_saved_notice(rt: &rune::Runtime<State>) {
+        let notice = rt
+            .state
+            .notice
+            .as_deref()
+            .expect("expected failed tick notice");
+        assert!(
+            notice == SaveError::Access.not_saved() || notice == SaveError::Failed.not_saved(),
+            "unexpected not-saved notice: {notice:?}"
+        );
+        assert!(has_live_key(rt, "notice-dismiss"));
+        assert!(
+            has_live_text(rt, notice),
+            "notice not rendered on meeting page: {notice:?}"
+        );
+        let has_kept = |value: &str| value.to_ascii_lowercase().contains("kept");
+        assert!(!has_kept(notice));
+        assert!(!rt.state.tasks.notice.as_deref().is_some_and(has_kept));
+        for el in rt.elements().into_iter().filter(|el| !el.exiting) {
+            assert!(
+                !el.text.as_deref().is_some_and(has_kept),
+                "unexpected kept text: {:?}",
+                el.text
+            );
+            assert!(
+                !el.label.as_deref().is_some_and(has_kept),
+                "unexpected kept label: {:?}",
+                el.label
+            );
+            assert!(
+                !el.help.as_deref().is_some_and(has_kept),
+                "unexpected kept help: {:?}",
+                el.help
+            );
+        }
+    }
+
+    #[test]
+    fn failed_meeting_and_manual_ticks_say_not_saved_and_clear_on_retry() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = stored_tasks_page(root.path());
+        rt.update(|s, tx| s.open_meeting(MEETING, tx));
+        rt.settle_all();
+        rt.frame(0.0);
+
+        let tick_lock = block_task_store(root.path(), &format!("{MEETING}.json"));
+        rt.update(|s, _| s.toggle_task_at(MEETING, "Collect samples"));
+        drain_task_updates(&mut rt, hang_guard);
+        assert_meeting_not_saved_notice(&rt);
+        assert!(!rt.state.tasks.item(MEETING, 0).unwrap().done);
+        assert!(rt.state.store.load(MEETING).unwrap().checked.is_empty());
+
+        fs::remove_dir(tick_lock).unwrap();
+        rt.update(|s, _| s.toggle_task_at(MEETING, "Collect samples"));
+        drain_task_updates(&mut rt, hang_guard);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.notice.is_none());
+        assert!(!has_live_key(&rt, "notice-dismiss"));
+        assert!(!has_live_key(&rt, "meeting-reading-notice"));
+        assert!(rt.state.tasks.item(MEETING, 0).unwrap().done);
+        assert!(
+            rt.state
+                .store
+                .load(MEETING)
+                .unwrap()
+                .checked
+                .contains("Collect samples")
+        );
+
+        let manual_lock = block_task_store(root.path(), "task-overrides.json");
+        rt.update(|s, _| {
+            s.publish_edit(Job::ManualTick {
+                store: s.tasks.store.clone(),
+                id: "handmade".into(),
+            });
+        });
+        drain_task_updates(&mut rt, hang_guard);
+        assert_meeting_not_saved_notice(&rt);
+        assert!(rt.state.tasks.store.load_overrides().unwrap().manual[0].done);
+
+        fs::remove_dir(manual_lock).unwrap();
+        rt.update(|s, _| {
+            s.publish_edit(Job::ManualTick {
+                store: s.tasks.store.clone(),
+                id: "handmade".into(),
+            });
+        });
+        drain_task_updates(&mut rt, hang_guard);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.notice.is_none());
+        assert!(!has_live_key(&rt, "notice-dismiss"));
+        assert!(!has_live_key(&rt, "meeting-reading-notice"));
+        assert!(!rt.state.tasks.store.load_overrides().unwrap().manual[0].done);
+
+        let unrelated = "Summary is already running.";
+        rt.update(|s, _| s.notice = Some(unrelated.into()));
+        rt.frame(0.0);
+        rt.update(|s, _| s.toggle_task_at(MEETING, "Collect samples"));
+        drain_task_updates(&mut rt, hang_guard);
+        assert_eq!(rt.state.notice.as_deref(), Some(unrelated));
+        assert!(has_live_text(&rt, unrelated));
+
+        rt.update(|s, _| {
+            s.publish_edit(Job::ManualTick {
+                store: s.tasks.store.clone(),
+                id: "handmade".into(),
+            });
+        });
+        drain_task_updates(&mut rt, hang_guard);
+        assert_eq!(rt.state.notice.as_deref(), Some(unrelated));
+        assert!(has_live_text(&rt, unrelated));
+    }
+
+    #[test]
+    fn failed_task_saves_clear_on_success_and_keep_unrelated_notices() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = stored_tasks_page(root.path());
+        rt.set_viewport((1334.0, 1200.0), 1.0);
+
+        tap_task_control(&mut rt, &format!("ttask-{MEETING}-id-first"));
+
+        let lock = block_task_store(root.path(), "task-overrides.json");
+        tap_task_control(&mut rt, "task-status");
+        tap_menu_item(&mut rt, "Waiting on");
+        drain_task_updates(&mut rt, hang_guard);
+        assert_not_saved_notice(&rt);
+        assert_eq!(
+            rt.state.tasks.item(MEETING, 0).unwrap().status,
+            core::TaskStatus::Todo
+        );
+
+        fs::remove_dir(lock).unwrap();
+        tap_task_control(&mut rt, "task-status");
+        tap_menu_item(&mut rt, "Waiting on");
+        drain_task_updates(&mut rt, hang_guard);
+        assert!(rt.state.tasks.notice.is_none());
+        assert!(!has_live_key(&rt, "tasks-notice-dismiss"));
+        assert_eq!(
+            rt.state.tasks.item(MEETING, 0).unwrap().status,
+            core::TaskStatus::Waiting
+        );
+
+        let lock = block_task_store(root.path(), "task-overrides.json");
+        tap_task_control(&mut rt, "pdue-open");
+        tap_task_control(&mut rt, "pdue-today");
+        drain_task_updates(&mut rt, hang_guard);
+        assert_not_saved_notice(&rt);
+        assert!(rt.state.tasks.item(MEETING, 0).unwrap().due.is_none());
+        tap_task_control(&mut rt, "pdue-close");
+
+        fs::remove_dir(lock).unwrap();
+        tap_task_control(&mut rt, "task-status");
+        tap_menu_item(&mut rt, "In review");
+        drain_task_updates(&mut rt, hang_guard);
+        assert!(rt.state.tasks.notice.is_none());
+        assert!(!has_live_key(&rt, "tasks-notice-dismiss"));
+        assert_eq!(
+            rt.state.tasks.item(MEETING, 0).unwrap().status,
+            core::TaskStatus::Review
+        );
+
+        let lock = block_task_store(root.path(), "task-overrides.json");
+        tap_task_control(&mut rt, "subtask-add-open");
+        rt.update(|s, _| s.tasks.subtask_input = TextEdit::new("Sort labels"));
+        rt.frame(0.2);
+        tap_task_control(&mut rt, "subtask-add");
+        drain_task_updates(&mut rt, hang_guard);
+        assert_kept_notice(&rt);
+
+        fs::remove_dir(lock).unwrap();
+        tap_task_control(&mut rt, "subtask-add");
+        drain_task_updates(&mut rt, hang_guard);
+        assert!(rt.state.tasks.notice.is_none());
+        assert!(!has_live_key(&rt, "tasks-notice-dismiss"));
+        assert_eq!(rt.state.tasks.item(MEETING, 0).unwrap().subtasks.len(), 1);
+        assert!(rt.state.tasks.subtask_input.text.is_empty());
+
+        rt.update(|s, _| {
+            assert!(s.close_panel());
+            s.set_layout(core::TasksLayout::Board);
+        });
+        rt.frame(0.2);
+        let move_key = format!("tmove-{MEETING}-0");
+
+        let lock = block_task_store(root.path(), "task-overrides.json");
+        tap_task_control(&mut rt, &move_key);
+        tap_menu_item(&mut rt, "To do");
+        drain_task_updates(&mut rt, hang_guard);
+        assert_not_saved_notice(&rt);
+        assert_eq!(
+            rt.state.tasks.item(MEETING, 0).unwrap().status,
+            core::TaskStatus::Review
+        );
+
+        fs::remove_dir(lock).unwrap();
+        tap_task_control(&mut rt, &move_key);
+        tap_menu_item(&mut rt, "To do");
+        drain_task_updates(&mut rt, hang_guard);
+        assert!(rt.state.tasks.notice.is_none());
+        assert!(!has_live_key(&rt, "tasks-notice-dismiss"));
+        assert_eq!(
+            rt.state.tasks.item(MEETING, 0).unwrap().status,
+            core::TaskStatus::Todo
+        );
+
+        let unrelated = "Task already exists. Opening it.";
+        rt.update(|s, _| s.tasks.notice = Some(unrelated.into()));
+        rt.frame(0.2);
+
+        tap_task_control(&mut rt, &move_key);
+        tap_menu_item(&mut rt, "Waiting on");
+        drain_task_updates(&mut rt, hang_guard);
+        assert_eq!(
+            rt.state.tasks.item(MEETING, 0).unwrap().status,
+            core::TaskStatus::Waiting
+        );
+        assert_eq!(rt.state.tasks.notice.as_deref(), Some(unrelated));
+        assert!(has_live_text(&rt, unrelated));
+
+        tap_task_control(&mut rt, &format!("ttick-{MEETING}-0"));
+        drain_task_updates(&mut rt, hang_guard);
+        assert!(rt.state.tasks.item(MEETING, 0).unwrap().done);
+        assert_eq!(rt.state.tasks.notice.as_deref(), Some(unrelated));
+        assert!(has_live_text(&rt, unrelated));
+
+        rt.update(|s, _| {
+            s.edit_task_v2(
+                MEETING,
+                0,
+                core::TaskV2Edit::Status(core::TaskStatus::Todo, None),
+            );
+        });
+        drain_task_updates(&mut rt, hang_guard);
+        assert_eq!(
+            rt.state.tasks.item(MEETING, 0).unwrap().status,
+            core::TaskStatus::Todo
+        );
+        assert_eq!(rt.state.tasks.notice.as_deref(), Some(unrelated));
+        assert!(has_live_text(&rt, unrelated));
+    }
+
     #[test]
     fn creating_unsorted_from_a_task_says_why_it_is_refused() {
         let _scoped = crate::test_paths::scoped();
