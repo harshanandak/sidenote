@@ -133,8 +133,10 @@ fn stale_buttons_cannot_advance_the_fake() {
     assert!(!s.screen_recording.send(drawn, Press::Stop));
 }
 
-fn tab_to(rt: &mut Runtime<State>, name: &str) {
-    for _ in 0..40 {
+/// Menus and dialogs are one Tab stop each. Arrow keys move inside them.
+fn move_to(rt: &mut Runtime<State>, name: &str) {
+    key(rt, Key::Tab);
+    for _ in 0..20 {
         if rt
             .elements()
             .iter()
@@ -142,9 +144,9 @@ fn tab_to(rt: &mut Runtime<State>, name: &str) {
         {
             return;
         }
-        key(rt, Key::Tab);
+        key(rt, Key::Down);
     }
-    panic!("Tab did not reach {name}");
+    panic!("The arrow keys did not reach {name}");
 }
 
 #[test]
@@ -157,14 +159,14 @@ fn keyboard_chooses_and_returns_to_new_note() {
     });
     rt.frame(0.0);
     key(&mut rt, Key::Enter);
-    tab_to(&mut rt, "screen-choose");
-    key(&mut rt, Key::Enter);
-    tab_to(&mut rt, "screen-source-2");
-    key(&mut rt, Key::Enter);
-    tab_to(&mut rt, "screen-mic");
-    key(&mut rt, Key::Enter);
+    move_to(&mut rt, "screen-choose");
+    key(&mut rt, Key::Text(" ".into()));
+    move_to(&mut rt, "screen-source-2");
+    key(&mut rt, Key::Text(" ".into()));
+    move_to(&mut rt, "screen-mic");
+    key(&mut rt, Key::Text(" ".into()));
     assert!(rt.state.screen_recording.mic);
-    tab_to(&mut rt, "screen-record");
+    move_to(&mut rt, "screen-record");
     key(&mut rt, Key::Escape);
     assert!(matches!(
         rt.state.screen_recording.current().unwrap().1.state,
