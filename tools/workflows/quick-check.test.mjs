@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -22,6 +22,7 @@ test('quick check covers the working tree and propagates failures', t => {
   git('init', '-q');
   mkdirSync(join(cwd, 'tools'));
   write('tools/prove_linux_boundaries.py', 'pass\n');
+  copyFileSync(new URL('../../rust-toolchain.toml', import.meta.url), join(cwd, 'rust-toolchain.toml'));
   write('Cargo.toml', '[package]\nedition = "2015"\n');
   for (const file of ['old.rs', 'gone.rs', 'edit.rs', 'staged.rs']) write(file, 'fn x() {}\n');
   git('add', '.');

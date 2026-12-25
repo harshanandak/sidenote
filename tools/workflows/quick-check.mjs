@@ -51,7 +51,9 @@ async function format() {
   if (!files.length) return;
   let rustfmt;
   try {
-    rustfmt = execFileSync('rustup', ['which', 'rustfmt'], options).trim();
+    // rust-toolchain.toml pins a Windows host, which rustup rejects on Linux.
+    const toolchain = process.platform === 'linux' ? ['--toolchain', '1.101.0'] : [];
+    rustfmt = execFileSync('rustup', ['which', ...toolchain, 'rustfmt'], options).trim();
   } catch (error) {
     throw new Error(files.join(', ') + ': ' + error.message);
   }
