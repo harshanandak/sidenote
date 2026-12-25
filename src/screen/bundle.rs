@@ -46,7 +46,7 @@ fn plain_name(name: &str) -> bool {
         && !name.chars().any(char::is_control)
 }
 
-fn direct_file<'a>(folder: &Path, path: &'a Path) -> io::Result<(&'a str, u64)> {
+fn direct_file(folder: &Path, path: &Path, png: bool) -> io::Result<String> {
     require(path.parent() == Some(folder))?;
     let name = path
         .file_name()
@@ -56,23 +56,27 @@ fn direct_file<'a>(folder: &Path, path: &'a Path) -> io::Result<(&'a str, u64)> 
     file_reads::checked_metadata(path)?;
     let meta = file_reads::nofollow(path)?.metadata()?;
     require(file_reads::regular(&meta) && meta.len() > 0)?;
-    Ok((name, meta.len()))
-}
-
-fn check_png(folder: &Path, path: &Path) -> io::Result<String> {
-    let (name, len) = direct_file(folder, path)?;
-    require(
-        Path::new(name)
-            .extension()
-            .is_some_and(|s| s.eq_ignore_ascii_case("png"))
-            && len <= annotations::IMAGE_MAX_BYTES,
-    )?;
+    if png {
+        require(
+            Path::new(name)
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("png"))
+                && meta.len() <= annotations::IMAGE_MAX_BYTES,
+        )?;
+    }
     Ok(name.to_owned())
 }
 
-fn check_audio(folder: &Path, path: &Path) -> io::Result<String> {
-    let (name, _) = direct_file(folder, path)?;
-    Ok(name.to_owned())
+fn field_u64(v: &Value, key: &str) -> io::Result<u64> {
+    v.get(key)
+        .and_then(Value::as_u64)
+        .ok_or_else(|| io::ErrorKind::InvalidData.into())
+}
+
+fn field_str<'a>(v: &'a Value, key: &str) -> io::Result<&'a str> {
+    v.get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| io::ErrorKind::InvalidData.into())
 }
 
 fn unit(v: f32) -> bool {
@@ -143,19 +147,9 @@ fn read_pair(v: &Value) -> io::Result<[f32; 2]> {
 }
 
 fn decode_mark(v: &Value, picture_count: usize) -> io::Result<Mark> {
-    let id = MarkId(
-        v.get("id")
-            .and_then(Value::as_u64)
-            .ok_or(io::ErrorKind::InvalidData)?,
-    );
-    let start_ms = v
-        .get("t0")
-        .and_then(Value::as_u64)
-        .ok_or(io::ErrorKind::InvalidData)?;
-    let end_ms = v
-        .get("t1")
-        .and_then(Value::as_u64)
-        .ok_or(io::ErrorKind::InvalidData)?;
+    let id = MarkId(field_u64(v, "id")?);
+    let start_ms = field_u64(v, "t0")?;
+    let end_ms = field_u64(v, "t1")?;
     require(end_ms >= start_ms)?;
     let picture = match v.get("keyframeIndex").or_else(|| v.get("frame")) {
         None | Some(Value::Null) => None,
@@ -165,11 +159,7 @@ fn decode_mark(v: &Value, picture_count: usize) -> io::Result<Mark> {
             Some((idx - 1) as usize)
         }
     };
-    let kind = v
-        .get("kind")
-        .and_then(Value::as_str)
-        .ok_or(io::ErrorKind::InvalidData)?;
-    let shape = match kind {
+    let shape = match field_str(v, "kind")? {
         "highlight" => {
             let arr = v
                 .get("boxNorm")
@@ -237,22 +227,12 @@ pub(super) fn read_clip(folder: &Path, id: &str) -> io::Result<(Capture, Clip)> 
     let mut pictures = Vec::new();
     if let Some(frames) = ann.get("keyframes").and_then(Value::as_array) {
         for (i, frame) in frames.iter().enumerate() {
-            let index = frame
-                .get("index")
-                .and_then(Value::as_u64)
-                .ok_or(io::ErrorKind::InvalidData)?;
-            require(index == i as u64 + 1)?;
-            let at_ms = frame
-                .get("t")
-                .and_then(Value::as_u64)
-                .ok_or(io::ErrorKind::InvalidData)?;
-            let file = frame
-                .get("file")
-                .and_then(Value::as_str)
-                .ok_or(io::ErrorKind::InvalidData)?;
+            require(field_u64(frame, "index")? == i as u64 + 1)?;
+            let at_ms = field_u64(frame, "t")?;
+            let file = field_str(frame, "file")?;
             require(plain_name(file))?;
             let png = folder.join(file);
-            check_png(folder, &png)?;
+            direct_file(folder, &png, true)?;
             pictures.push(Picture { at_ms, png });
         }
     }
@@ -270,28 +250,15 @@ pub(super) fn read_clip(folder: &Path, id: &str) -> io::Result<(Capture, Clip)> 
     let mut comments = Vec::new();
     if let Some(raw_comments) = ann.get("comments").and_then(Value::as_array) {
         for raw in raw_comments {
-            let mark = MarkId(
-                raw.get("mark")
-                    .and_then(Value::as_u64)
-                    .ok_or(io::ErrorKind::InvalidData)?,
-            );
+            let mark = MarkId(field_u64(raw, "mark")?);
             require(mark_ids.contains(&mark.0))?;
-            let start_ms = raw
-                .get("t0")
-                .and_then(Value::as_u64)
-                .ok_or(io::ErrorKind::InvalidData)?;
-            let end_ms = raw
-                .get("t1")
-                .and_then(Value::as_u64)
-                .ok_or(io::ErrorKind::InvalidData)?;
+            let start_ms = field_u64(raw, "t0")?;
+            let end_ms = field_u64(raw, "t1")?;
             require(end_ms >= start_ms)?;
-            let file = raw
-                .get("file")
-                .and_then(Value::as_str)
-                .ok_or(io::ErrorKind::InvalidData)?;
+            let file = field_str(raw, "file")?;
             require(plain_name(file))?;
             let audio = folder.join(file);
-            check_audio(folder, &audio)?;
+            direct_file(folder, &audio, false)?;
             comments.push(Comment {
                 mark,
                 start_ms,
@@ -321,7 +288,7 @@ pub(super) fn finish(folder: &Path, clip: &Clip, created: i64, kind: Kind) -> io
 
     let mut keyframes = Vec::with_capacity(clip.pictures.len());
     for (i, pic) in clip.pictures.iter().enumerate() {
-        let file = check_png(folder, &pic.png)?;
+        let file = direct_file(folder, &pic.png, true)?;
         keyframes.push(json!({"t": pic.at_ms, "index": i as u64 + 1, "file": file}));
     }
 
@@ -335,7 +302,7 @@ pub(super) fn finish(folder: &Path, clip: &Clip, created: i64, kind: Kind) -> io
     let mut comments = Vec::with_capacity(clip.comments.len());
     for comment in &clip.comments {
         require(comment.end_ms >= comment.start_ms && mark_ids.contains(&comment.mark.0))?;
-        let file = check_audio(folder, &comment.audio)?;
+        let file = direct_file(folder, &comment.audio, false)?;
         comments.push(json!({
             "mark": comment.mark.0,
             "t0": comment.start_ms,
