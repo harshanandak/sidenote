@@ -8,7 +8,7 @@ use super::{
     roles,
     theme::Palette,
     widgets::{
-        dot, label, link, notice_bar, quiet_button,
+        dot, label, link, notice_bar, page_notices, quiet_button,
         state::{empty_state, error_state},
     },
 };
@@ -3075,9 +3075,9 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .min_h(0.0)
         .w_full()
         .fill(p.bg);
-    if let Some(note) = &s.notice {
-        pane = pane.child(notice_bar(note, p));
-    }
+    pane = pane.children(page_notices(
+        s.notice.as_ref().map(|note| notice_bar(note, p)),
+    ));
     pane = pane.child(ask::page_scroll(s, doc, "live-scroll"));
     // An external stop can arrive while the user is typing in Ask.
     if live_ask_bar_mounted(s)
@@ -4556,7 +4556,7 @@ mod recording_control;
 #[cfg(test)]
 pub(super) use meeting_state::recording_elapsed_secs;
 #[cfg(test)]
-pub(super) use meeting_state::{Control, MeetingState, controls, derive};
+pub(super) use meeting_state::{Control, MeetingState, controls, derive, saved_elapsed_ms};
 pub(super) use parts_scene::scene as parts_scene;
 pub(super) fn paused_live_id(s: &State) -> Option<String> {
     State::paused_live_id(s)

@@ -8,6 +8,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub const INTERRUPTED: &str = "Part of this recording may be missing.";
+
 fn with_who(point: &Point) -> String {
     match point.who.as_deref().filter(|w| !w.is_empty()) {
         Some(who) => format!("{} ({who})", point.text),
@@ -60,6 +62,9 @@ fn bullets<'a>(items: impl IntoIterator<Item = &'a str>) -> String {
 /// The AI notes: title, a facts line, then each section that has something in it.
 pub fn notes_markdown(m: &Meeting) -> String {
     let mut out = format!("# {}\n", m.title);
+    if m.interrupted {
+        out.push_str(&format!("\n{INTERRUPTED}\n"));
+    }
     let mut facts = Vec::new();
     if let Some(at) = m.started {
         facts.push(at.format("%a %-d %b %Y, %H:%M").to_string());
@@ -230,6 +235,7 @@ mod tests {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            interrupted: false,
             notes_freshness: Default::default(),
             notes: "Ask about the survey".into(),
             lines: Default::default(),

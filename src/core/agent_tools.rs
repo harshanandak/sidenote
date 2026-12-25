@@ -3056,6 +3056,7 @@ mod tests {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            interrupted: false,
             notes_freshness: Default::default(),
             notes: "Typed-only caf\u{e9} notes".into(),
             lines: Default::default(),

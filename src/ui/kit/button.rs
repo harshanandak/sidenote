@@ -80,10 +80,19 @@ pub(crate) fn stateful_shell(
         );
     }
     match state {
-        ControlState::Disabled => e.disabled(true).inert().dim(0.5),
+        ControlState::Disabled => disabled_look(e),
         ControlState::Focus => e.outline(2.0, 2.0, p.accent),
         _ => e,
     }
+}
+
+/// How much of a disabled button still shows. Its label stays readable in every theme.
+const DISABLED_OPACITY: f32 = 0.8;
+
+/// Fades a control as one layer, so its label never fades into its own fill. It keeps its colour:
+/// a grey filter brings a bright accent and its label to the same grey.
+pub(crate) fn disabled_look(e: El) -> El {
+    e.disabled(true).inert().layer_opacity(DISABLED_OPACITY)
 }
 
 pub fn button(label: impl Into<String>, variant: ButtonVariant, p: Palette) -> El {
@@ -175,6 +184,81 @@ mod tests {
     fn send_key(rt: &mut Runtime<Counts>, key: Key, mods: Mods) {
         rt.key(KeyEvent { key, mods });
         rt.frame(0.0);
+    }
+
+    #[test]
+    fn a_disabled_label_stays_readable_in_every_theme() {
+        use sidenote::core::{DarkTheme, LightTheme};
+
+        let faded = |colour: Color, page: Color| {
+            let colour = theme::color_to_rgb(colour).map(f32::from);
+            let page = theme::color_to_rgb(page).map(f32::from);
+            theme::accent_color(std::array::from_fn(|i| {
+                (colour[i] * DISABLED_OPACITY + page[i] * (1.0 - DISABLED_OPACITY)).round() as u8
+            }))
+        };
+        let light = [
+            LightTheme::Olive,
+            LightTheme::OliveSoft,
+            LightTheme::Sage,
+            LightTheme::Lime,
+            LightTheme::Rose,
+        ]
+        .map(|t| theme::palette_for(false, t, DarkTheme::default()));
+        let dark = [
+            DarkTheme::OliveCharcoal,
+            DarkTheme::OliveLayers,
+            DarkTheme::Charcoal,
+            DarkTheme::Lime,
+            DarkTheme::Rose,
+        ]
+        .map(|t| theme::palette_for(true, LightTheme::default(), t));
+        let custom = [[255, 0, 0], [118, 118, 118], [0, 128, 255], [255, 255, 0]]
+            .into_iter()
+            .flat_map(|accent| {
+                [false, true].map(|dark| {
+                    theme::palette_for_overrides(
+                        dark,
+                        LightTheme::default(),
+                        DarkTheme::default(),
+                        Some(accent),
+                        &std::collections::BTreeMap::new(),
+                    )
+                })
+            });
+        for (index, p) in light.into_iter().chain(dark).chain(custom).enumerate() {
+            for (name, variant) in [
+                ("primary", ButtonVariant::Primary),
+                ("neutral", ButtonVariant::Neutral),
+            ] {
+                let paint = paint(variant, p);
+                let fill = if paint.fill.a == 0.0 {
+                    p.bg
+                } else {
+                    paint.fill
+                };
+                let contrast = theme::contrast_ratio(faded(paint.ink, p.bg), faded(fill, p.bg));
+                assert!(contrast >= 3.0, "theme {index} {name}: {contrast:.2}:1");
+            }
+        }
+    }
+
+    #[test]
+    fn a_disabled_button_fades_as_one_layer() {
+        fn view(_: &(), _: &mut Cx<()>) -> El {
+            let p = theme::palette(false);
+            button_with_state("Save", ButtonVariant::Primary, ControlState::Disabled, p)
+                .key("button")
+        }
+        let mut rt = Runtime::with_text((), view, (180.0, 80.0), Env::default(), text_system());
+        rt.frame(0.0);
+        let items = rt.elements();
+        let button = items
+            .iter()
+            .find(|item| item.key.as_deref() == Some("button"))
+            .unwrap();
+        assert_eq!(button.layer_opacity, DISABLED_OPACITY);
+        assert_eq!(button.fill, theme::palette(false).button_fill);
     }
 
     #[test]

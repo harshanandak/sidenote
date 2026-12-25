@@ -1,5 +1,5 @@
 //! Models and agents page: one status list for supported agents, followed by assignments.
-use super::{Kit, card, group_highlight, setting_row};
+use super::{Kit, card, highlight, setting_row};
 use crate::ui::{
     State, ai_notes, ask_settings, cards, icons,
     kit::tokens::{Radius, Space},
@@ -348,7 +348,7 @@ fn agents_group(s: &State, p: Palette) -> El {
             cards::settings_copy_with_title(title).child(roles::META.wrap(&item.detail, p.soft));
         let main = cards::settings_row(true)
             .key(item.key.clone())
-            .fill(group_highlight(s, &item.key, p))
+            .fill(highlight(s, &item.key, p))
             .child(cards::icon_tile(icons::provider_mark(item.icon_id), p))
             .child(copy)
             .child(status_badge(&item, p));
@@ -362,7 +362,7 @@ fn agents_group(s: &State, p: Palette) -> El {
             list = list.child(switch_confirm_bar(index, p));
         }
     }
-    card("Agents", list, p)
+    card("Agents", list, p).key(ai_notes::AGENT_LIST)
 }
 
 fn meeting_notes_row(s: &State, p: Palette) -> El {

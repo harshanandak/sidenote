@@ -945,10 +945,11 @@ fn confirmed_native_stop_targets_the_pending_part_before_its_manifest() {
             .is_some_and(|session| session.parts.is_empty())
     );
 
-    let work = state.capture_live_work();
     state.meeting_generate();
-    let stop = work.try_recv().expect("native stop work");
-    stop();
+    while stub.stop_calls().is_empty() {
+        let event = state.events_rx.recv_timeout(Duration::from_secs(5));
+        event.expect("the stop never ran");
+    }
 
     assert_eq!(stub.stop_calls(), vec![confirmed.as_str().to_owned()]);
     let session = state

@@ -85,6 +85,8 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
                 Action::Stop(
                     recording,
                     Box::new(StopReply {
+                        capture_interrupted: false,
+                        capture_unclosed: false,
                         no_speech: false,
                         started,
                         finished,
@@ -186,6 +188,8 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
             Action::Stop(
                 recording,
                 Box::new(StopReply {
+                    capture_interrupted: false,
+                    capture_unclosed: false,
                     no_speech: false,
                     started,
                     finished,
@@ -590,6 +594,61 @@ fn start_finishing(
     state.hex_apply(Msg::ObservedStatus(command_status_sample(state)));
     assert!(!state.hex_stop_pending() && state.hex_has_finishing(id));
     input
+}
+
+#[test]
+fn requested_stop_keeps_one_interrupted_part_and_its_audio_length() {
+    if isolated_api_test(
+        "finishing::requested_stop_keeps_one_interrupted_part_and_its_audio_length",
+    ) {
+        return;
+    }
+    let (api, mut state, _) = Fixture::start();
+    let root = core::state_dir();
+    std::fs::write(
+        root.join("config.json"),
+        r#"{"version":1,"features":{"indic_engine":false},"notes":{"engine":"app","auto":false}}"#,
+    )
+    .unwrap();
+    let id = "100-1";
+    let input = start_finishing(&api, &mut state, id, true);
+    let work = state.capture_live_work();
+    std::fs::write(input.join("manifest.json"), r#"{"status":"interrupted","duration_ms":91000,"system":{"samples":320000,"sample_rate":16000}}"#).unwrap();
+    std::fs::write(
+        input.join("transcript.ndjson"),
+        r#"{"start_ms":0,"end_ms":1000,"text":"Saved words","source":"system"}"#,
+    )
+    .unwrap();
+    state.hex_finish_stops();
+    work.try_recv().expect("summary requested at Stop")();
+    assert_eq!(notes::status(id), Some(notes::JobState::Queued));
+    let joined = meeting_parts::inputs(&root).join(id);
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(joined.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["status"], "interrupted");
+    assert_eq!(manifest["duration_ms"], 20000);
+    assert!(core::Meeting::load_pending(&joined).unwrap().interrupted);
+    assert!(!state.hex_has_finishing(id));
+}
+
+#[test]
+fn requested_stop_without_words_pauses_and_says_why() {
+    if isolated_api_test("finishing::requested_stop_without_words_pauses_and_says_why") {
+        return;
+    }
+    let (api, mut state, _) = Fixture::start();
+    let id = "100-1";
+    let input = start_finishing(&api, &mut state, id, true);
+    std::fs::write(input.join("manifest.json"), r#"{"status":"interrupted"}"#).unwrap();
+    state.hex_finish_stops();
+    assert_eq!(
+        state.hex.notes_error.as_ref().map(|(_, message)| *message),
+        Some(notes::queue::MISSING_AUDIO)
+    );
+    let saved = meeting_parts::read(&core::state_dir(), id).unwrap();
+    assert_eq!(saved.unwrap().phase, meeting_parts::Phase::Paused);
+    assert_eq!(notes::status(id), None);
+    assert!(!state.hex_has_finishing(id));
 }
 
 #[test]

@@ -500,7 +500,7 @@ pub fn synthetic(
 ) -> Result<(Notebook, Vec<Input>, Vec<Capture>), String> {
     let base =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/annotations/synthetic.scrawl");
-    let source = super::read_capture(&base).map_err(|e| e.to_string())?;
+    let source = super::read_capture_for_source(&base).map_err(|e| e.to_string())?;
     let mut book = Notebook::new("Paper prototypes and Friday review");
     book.purpose = "Explain the workshop setup and the next review.".into();
     let mut inputs = Vec::new();
@@ -538,7 +538,7 @@ pub fn synthetic(
             &serde_json::to_vec_pretty(&data).map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
-        let c = super::read_capture(&folder).map_err(|e| e.to_string())?;
+        let c = super::read_capture_for_source(&folder).map_err(|e| e.to_string())?;
         let review = c
             .data
             .keyframes

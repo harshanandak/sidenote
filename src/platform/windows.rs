@@ -665,6 +665,27 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
         result.unwrap();
     }
+
+    #[test]
+    fn dropping_process_job_terminates_spawned_child() {
+        let ping =
+            PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()))
+                .join("System32")
+                .join("PING.EXE");
+        let mut command = std::process::Command::new(ping);
+        command
+            .args(["-n", "30", "127.0.0.1"])
+            .envs(std::env::vars_os());
+        let job = ProcessJob::new().unwrap();
+        let JobProcess { handle, input } = job.spawn_output(&command, None).unwrap();
+        assert!(JobProcess::wait_handle(&handle, 0).unwrap().is_none());
+        drop(input);
+        drop(job);
+        assert!(
+            JobProcess::wait_handle(&handle, 2000).unwrap().is_some(),
+            "dropping ProcessJob must terminate the spawned child"
+        );
+    }
 }
 
 /// Rune's pinned close hook cannot veto a close. Catch WM_CLOSE before winit sees it,

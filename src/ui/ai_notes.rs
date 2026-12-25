@@ -147,6 +147,9 @@ impl Editor {
         self.text.text != self.saved
     }
 }
+/// The key of the agent choices on Settings > Models and agents.
+pub(super) const AGENT_LIST: &str = "agent-list";
+
 pub struct AiNotes {
     pub settings: Option<NotesSettings>,
     pub found: Vec<(Helper, bool)>,
@@ -255,6 +258,7 @@ pub enum Completion {
     Conflict(usize, Option<instructions::Entry>, Retry),
     Tested(usize, Result<std::time::Duration, String>),
     Requested(String, notes::Submission),
+    MissingTranscript(String, &'static str),
 }
 enum Work {
     Load,
@@ -325,7 +329,15 @@ fn run(root: &Path, work: Work) -> Result<Completion, String> {
             notes::test_helper(HELPERS[index], &model),
         )),
         Work::Request(id, mode) => {
-            let submission = notes::submit(&id, mode).map_err(|_| "Could not queue a meeting summary. Choose an installed agent in Meeting summary settings, then try again.".to_string())?;
+            let submission = match notes::submit(&id, mode) {
+                Ok(submission) => submission,
+                Err(error) => {
+                    if let Some(message) = notes::queue::interruption_error(&error) {
+                        return Ok(Completion::MissingTranscript(id, message));
+                    }
+                    return Err("Could not queue a meeting summary. Choose an installed agent in Meeting summary settings, then try again.".into());
+                }
+            };
             Ok(Completion::Requested(id, submission))
         }
     }
@@ -456,7 +468,7 @@ impl State {
         self.hex.section = super::hex::Section::Connect;
         self.hex.filter = TextEdit::default();
         self.nav_done();
-        super::scene_scroll(self, "ai-notes-settings");
+        super::scene_scroll(self, AGENT_LIST);
         if self.ai_notes.settings.is_none() {
             self.refresh_ai_notes();
         }
@@ -549,6 +561,9 @@ impl State {
                 };
                 self.ai_notes.test_results.insert(index, text);
             }
+            Ok(Completion::MissingTranscript(id, message)) => {
+                self.hex.notes_error = Some((id, message));
+            }
             Ok(Completion::Requested(id, submission)) => {
                 self.apply_notes_admission(&id, submission);
             }
@@ -571,7 +586,13 @@ impl State {
         {
             self.hex.notes_error.take_if(|(meeting, message)| {
                 meeting.as_str() == id
-                    && matches!(*message, SUMMARY_NOT_QUEUED | SUMMARY_WAKE_FAILED)
+                    && matches!(
+                        *message,
+                        SUMMARY_NOT_QUEUED
+                            | SUMMARY_WAKE_FAILED
+                            | notes::queue::MISSING_AUDIO
+                            | notes::queue::MISSING_TEXT
+                    )
             });
             if submission.wake.is_err() && job.state == notes::JobState::Queued {
                 self.hex.notes_error = Some((id.into(), SUMMARY_WAKE_FAILED));
@@ -913,15 +934,11 @@ pub fn section(s: &State, k: &Kit, p: Palette, part: Part) -> El {
     let a = &s.ai_notes;
     let mut c = col()
         .key("ai-notes-settings")
-        .fill(super::hex::settings::group_highlight(
-            s,
-            "ai-notes-settings",
-            p,
-        ))
+        .fill(super::hex::settings::highlight(s, "ai-notes-settings", p))
         .w_full()
         .gap(16.0)
         .mt(12.0)
-        .child(roles::GROUP.wrap(
+        .child(super::hex::settings::group_title(
             match part {
                 Part::Privacy => "Sidenote · Summary requests",
                 Part::Identity => "You",
@@ -929,7 +946,7 @@ pub fn section(s: &State, k: &Kit, p: Palette, part: Part) -> El {
                 Part::Summaries => "Meeting summary",
                 Part::Scripts => "Summary engine",
             },
-            p.soft,
+            p,
         ))
         .child(summary_banners(s, p));
     if part == Part::Advanced || a.settings.is_none() {
@@ -1281,8 +1298,11 @@ pub fn setup_visible(s: &State) -> bool {
         && !s.on_memory()
         && !s.on_check()
         && !s.on_live()
-        && (s.on_hex() || s.filter == super::nav::Filter::All)
-        && (s.on_hex() || s.search.text.trim().is_empty())
+        && (s.on_hex()
+            || !matches!(
+                s.filter,
+                super::nav::Filter::Area(_) | super::nav::Filter::Areas
+            ))
         && s.ai_notes.settings.as_ref().is_some_and(|settings| {
             summary_agent(settings).is_none() && !uses_summary_script(settings)
         })
