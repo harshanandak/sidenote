@@ -1522,6 +1522,9 @@ fn scope_picker_panel(s: &State, k: &Kit, p: Palette) -> El {
                 let mid = m.id.clone();
                 button(meeting_choice(m), ButtonVariant::Ghost, p)
                     .key(format!("chat-scope-meeting-{}", m.id))
+                    .shrink()
+                    .justify_start()
+                    .clip_rounded(Radius::BUTTON)
                     .on_press(move |s: &mut State| {
                         s.fork_active_chat_scope(ChatScope::Meeting(mid.clone()))
                     })
@@ -2128,6 +2131,13 @@ mod tests {
                 .find(|e| e.key.as_deref() == Some(key))
                 .unwrap_or_else(|| panic!("missing {key}"));
             assert_eq!(choice.label.as_deref(), Some(label));
+        }
+        rt.set_viewport((360.0, 700.0), 1.0);
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        for key in ["chat-scope-meeting-a", "chat-scope-meeting-b"] {
+            assert_buttons_fit(&rt.elements(), &[key], 360.0, "scope list at 360");
         }
     }
 

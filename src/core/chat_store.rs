@@ -649,7 +649,9 @@ impl ChatStore {
         let now = now_iso();
         let (title, title_source) = match title.map(str::trim).filter(|t| !t.is_empty()) {
             Some(t) => (t.to_string(), TitleSource::User),
-            None if source.messages.is_empty() => (source.meta.title.clone(), TitleSource::Auto),
+            None if source.messages.is_empty() => {
+                (source.meta.title.clone(), source.meta.title_source)
+            }
             None => {
                 let base = source.meta.title.trim_end_matches(" (fork)");
                 (format!("{base} (fork)"), TitleSource::Auto)
@@ -1170,6 +1172,14 @@ mod tests {
             .fork_on_scope_change(&third.id, scope("4-1"), None)
             .unwrap();
         assert_eq!(fourth.title, "When do we launch? (fork)");
+
+        store.rename_thread(&empty.id, "New chat").unwrap();
+        let named = store
+            .fork_on_scope_change(&empty.id, scope("5-1"), None)
+            .unwrap();
+        ask(&named.id);
+        let named = store.load_thread(&named.id).unwrap().unwrap();
+        assert_eq!(named.meta.title, "New chat", "a chosen name is kept");
     }
 
     #[test]

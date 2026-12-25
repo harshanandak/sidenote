@@ -503,18 +503,24 @@ fn opening_and_closing_the_team_pane_moves_nothing_on_the_page() {
             })
         };
         let before = place(&rt);
-        tap(&mut rt, "team-edit-0");
-        for _ in 0..4 {
-            rt.frame(0.1);
-            assert_eq!(place(&rt), before, "opening at {width}");
-        }
+        let press = |rt: &mut Runtime<State>, key: &str, step: &str| {
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            for frame in 0..30 {
+                rt.frame(if frame == 0 { 0.0 } else { 1.0 / 30.0 });
+                assert_eq!(place(rt), before, "{step} frame {frame} at {width}");
+            }
+        };
+        press(&mut rt, "team-edit-0", "opening");
         settle(&mut rt);
         assert_eq!(place(&rt), before, "open at {width}");
         let panel = rt.presented("people-panel").unwrap().0;
         for rect in before {
             assert!(rect[0] + rect[2] <= panel[0], "{rect:?} under {panel:?}");
         }
-        tap(&mut rt, "people-panel-close");
+        press(&mut rt, "people-panel-close", "closing");
         settle(&mut rt);
         assert!(rt.presented("people-panel").is_none());
         assert_eq!(place(&rt), before, "closed at {width}");

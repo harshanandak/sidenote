@@ -4214,7 +4214,7 @@ fn page_header(
     }
     header
         .child(tools)
-        .children(updates::listener_wait_notice(s, tools_p))
+        .children(updates::listener_wait_notice(s, p).filter(|_| !drawer))
         .child(rune::el().grow(1.0))
         // The returning New control must not cover the pill while it moves to make room.
         .children(pill.map(El::instant_changes))
