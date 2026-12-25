@@ -1203,11 +1203,13 @@ fn filtered_people<'a>(
         .collect()
 }
 
+/// `held` is the column's room beside an open pane, when a full column fits there. The page then
+/// keeps that room and the closed page's width, so opening or closing the pane moves nothing.
 fn list(
     s: &State,
     k: &Kit,
     p: Palette,
-    width: f32,
+    (width, held): (f32, Option<f32>),
     people: &[Person],
     card_edit: bool,
     layer: &mut Vec<El>,
@@ -1269,12 +1271,15 @@ fn list(
             .flex_wrap()
             .gap(Space::X12)
             .items_start()
-            .child(if width < 780.0 {
+            .child(if width < 780.0 || held.is_some() {
                 title_stack.grow(1.0).min_w(Space::X0)
             } else {
                 title_stack.w(COLUMN)
             })
-            .children((width >= 780.0).then(|| rune::el().key("people-head-space").grow(1.0)))
+            .children(
+                (width >= 780.0 && held.is_none())
+                    .then(|| rune::el().key("people-head-space").grow(1.0)),
+            )
             .child(
                 row()
                     .items_center()
@@ -1298,7 +1303,14 @@ fn list(
             Frame { compact, card_edit },
             layer,
         ));
+    let doc = doc.max_w(held.map_or(Size::PAGE_MAX, |room| room + 2.0 * Space::X10));
     let page = wide_page_shell_with_outset(width < 780.0, doc, p, Space::X10);
+    let page = col().key("people-page").child(page);
+    let page = if held.is_some() {
+        page.w(width).min_w(width)
+    } else {
+        page.w_full()
+    };
     super::ask::page_scroll(s, page, "people-scroll")
 }
 

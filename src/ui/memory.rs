@@ -1843,7 +1843,7 @@ fn memory_guide(p: Palette) -> El {
         ),
         (
             "You stay in control",
-            "New suggestions wait in To review so you can approve, edit, or dismiss them before anything is saved.",
+            "New suggestions wait in To close so you can approve, edit, or dismiss them before anything is saved.",
         ),
         (
             "Used when you ask",
@@ -1898,7 +1898,7 @@ fn record_list(s: &State, width: f32, p: Palette) -> El {
         } else if m.records.is_empty() {
             (
                 "No saved memories yet",
-                "Approve suggestions in To review to build your saved memory.",
+                "Approve suggestions in To close to build your saved memory.",
             )
         } else if m.tab == Tab::All && m.scope == Scope::NeedsReview {
             (
@@ -2144,7 +2144,8 @@ fn list_column(
     // Before layout is available, use the cap and gutters of the rail-free page shell.
     let page_width = rune::memo::layout_with("memory-top", |rect| rect[2])
         .unwrap_or((list_w - 2.0 * 16.0).clamp(0.0, COLUMN));
-    let width = page_width.min(COLUMN);
+    let reading = m.migrated && m.layout() == layout::EffectiveLayout::List;
+    let width = page_width.min(if reading { Size::MEMORY_COL } else { COLUMN });
     let view_width = if s.app_w.get() > 0.0 {
         s.app_w.get()
     } else {
@@ -2174,9 +2175,6 @@ fn list_column(
         .key("memory-top")
         .pt(Space::X20 + Space::X2)
         .pb(super::ask::FADE_CLEAR);
-    if m.migrated && m.layout() == layout::EffectiveLayout::List {
-        doc = doc.max_w(Size::MEMORY_COL);
-    }
     if !m.migrated {
         doc = doc.child(screen_header(
             text("Memory").key("memory-title"),
@@ -2258,32 +2256,19 @@ fn list_column(
             layout::EffectiveLayout::Deck => {
                 if layout::pending_only(m.tab) {
                     deck::body(s, page_width, p)
-                } else if m.tab == Tab::Accepted {
-                    col().w_full().max_w(COLUMN).child(record_list(s, width, p))
-                } else if layout::proposals(m, m.kind).next().is_some() {
-                    proposal_list(s, p)
-                } else if m.can_show_empty() {
-                    if m.proposals.is_empty() {
-                        memory_empty(
-                            "All caught up",
-                            "When SideNote spots new facts, decisions, or commitments in your meetings, they wait here for your approval.",
-                            p,
-                        )
-                    } else {
-                        memory_empty(
-                            "No suggestions match these filters",
-                            "Clear a filter to see other suggestions waiting for review.",
-                            p,
-                        )
-                    }
                 } else {
-                    el()
+                    col()
+                        .w_full()
+                        .max_w(COLUMN)
+                        .child(proposal_list(s, p))
+                        .child(record_list(s, width, p))
                 }
             }
             layout::EffectiveLayout::Matrix => matrix::body(s, page_width, p),
             layout::EffectiveLayout::List => {
                 let mut list = col()
                     .w_full()
+                    .max_w(Size::MEMORY_COL)
                     .child(proposal_list(s, p).key("memory-proposals-section"));
                 if !layout::pending_only(m.tab) {
                     list = list.child(
@@ -2322,7 +2307,12 @@ fn list_column(
         && m.search.text.trim().is_empty()
         && (!m.migrated || m.layout() == layout::EffectiveLayout::List)
     {
-        doc = doc.child(landing::history(s, p).key("memory-history"));
+        let history = landing::history(s, p).key("memory-history");
+        doc = doc.child(if reading {
+            history.max_w(Size::MEMORY_COL)
+        } else {
+            history
+        });
     }
     let shell = if m.migrated {
         wide_page_shell(narrow, doc, p)
@@ -4203,6 +4193,65 @@ mod refresh_tests {
     }
 
     #[test]
+    fn choosing_a_memory_layout_keeps_the_switcher_and_tabs_in_place() {
+        for width in [1536.0, 900.0, 390.0] {
+            for tab in [Tab::Review, Tab::Accepted] {
+                let mut state = memory_page_state(true);
+                state.sidebar_open.set(width > 1000.0);
+                state.memory.tab = tab;
+                state.memory.records = vec![synthetic_record(
+                    "sample",
+                    RecordType::Decision,
+                    "Synthetic workshop",
+                )];
+                state.memory.layout_choice = layout::LayoutChoice::List;
+                let mut rt = render_memory_page(state, width);
+                let place = |rt: &Runtime<State>| {
+                    [
+                        "memory-layout-List",
+                        "memory-layout-Deck",
+                        "memory-view-Pending",
+                        "mem-search",
+                    ]
+                    .map(|key| page_rect(rt, key))
+                };
+                let before = place(&rt);
+                for key in ["Deck", "Matrix", "Ledger", "List"] {
+                    click_memory_key(&mut rt, &format!("memory-layout-{key}"));
+                    assert_eq!(place(&rt), before, "{key} at {width}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn kept_cards_show_saved_memory_and_never_the_to_close_text() {
+        for tab in [Tab::Accepted, Tab::All] {
+            let mut state = memory_page_state(true);
+            state.memory.tab = tab;
+            state.memory.layout_choice = layout::LayoutChoice::Deck;
+            state.memory.apply_snapshot(migrated_snapshot());
+            let mut rt = render_memory_page(state, 1320.0);
+            assert!(!has_text(&rt, "All caught up"));
+            assert!(has_text(&rt, "No memories saved yet"));
+            assert!(has_text(
+                &rt,
+                "New suggestions wait in To close so you can approve, edit, or dismiss them before anything is saved."
+            ));
+            rt.update(|s, _| {
+                s.memory.records = vec![synthetic_record(
+                    "sample",
+                    RecordType::Decision,
+                    "Synthetic workshop",
+                )];
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+            assert!(rt.find("mrow-sample").is_some());
+        }
+    }
+
+    #[test]
     fn memory_search_placeholder_fits_at_390_px() {
         for dark in [false, true] {
             let mut state = memory_page_state(true);
@@ -4551,7 +4600,7 @@ mod refresh_tests {
             let controls_w = (search_box[0] + search_box[2]) - layout_box[0];
             assert_eq!(
                 page_rect(&rt, "screen-header")[2],
-                (frame - gutters).min(Size::MEMORY_COL) - controls_w - 12.0
+                frame - gutters - controls_w - 12.0
             );
             page_rect(&rt, "mprop-sample")[3]
         });

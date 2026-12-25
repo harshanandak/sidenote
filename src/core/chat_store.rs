@@ -649,7 +649,11 @@ impl ChatStore {
         let now = now_iso();
         let (title, title_source) = match title.map(str::trim).filter(|t| !t.is_empty()) {
             Some(t) => (t.to_string(), TitleSource::User),
-            None => (format!("{} (fork)", source.meta.title), TitleSource::Auto),
+            None if source.messages.is_empty() => (source.meta.title.clone(), TitleSource::Auto),
+            None => {
+                let base = source.meta.title.trim_end_matches(" (fork)");
+                (format!("{base} (fork)"), TitleSource::Auto)
+            }
         };
         let meta = ChatThreadMeta {
             id: id.clone(),
@@ -1125,6 +1129,47 @@ mod tests {
             .fork_on_scope_change(&source.id, ChatScope::Meeting("1-1".into()), None)
             .unwrap();
         assert!(fork.local_locked);
+    }
+
+    #[test]
+    fn changing_scope_again_never_piles_up_fork_names() {
+        let (_dir, store) = test_store();
+        let scope = |id: &str| ChatScope::Meeting(id.into());
+        let ask = |id: &str| {
+            store
+                .append_message(
+                    id,
+                    ChatRole::User,
+                    "When do we launch?".into(),
+                    MessageStatus::Complete,
+                    MessageProvenance::default(),
+                    Vec::new(),
+                    AppendOptions::default(),
+                )
+                .unwrap();
+        };
+        let empty = store
+            .create_thread(ChatScope::AllMeetings, None, false)
+            .unwrap();
+        let first = store
+            .fork_on_scope_change(&empty.id, scope("1-1"), None)
+            .unwrap();
+        let second = store
+            .fork_on_scope_change(&first.id, scope("2-1"), None)
+            .unwrap();
+        assert_eq!(first.title, "New chat");
+        assert_eq!(second.title, "New chat");
+
+        ask(&second.id);
+        let third = store
+            .fork_on_scope_change(&second.id, scope("3-1"), None)
+            .unwrap();
+        assert_eq!(third.title, "When do we launch? (fork)");
+        ask(&third.id);
+        let fourth = store
+            .fork_on_scope_change(&third.id, scope("4-1"), None)
+            .unwrap();
+        assert_eq!(fourth.title, "When do we launch? (fork)");
     }
 
     #[test]

@@ -4214,6 +4214,7 @@ fn page_header(
     }
     header
         .child(tools)
+        .children(updates::listener_wait_notice(s, tools_p))
         .child(rune::el().grow(1.0))
         // The returning New control must not cover the pill while it moves to make room.
         .children(pill.map(El::instant_changes))
@@ -4448,7 +4449,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .children(over.is_some().then(|| header_space(s)))
         .children((!on_hex).then(|| page_actions(s, p)).flatten())
         .children(screen_recording::bar(s, p))
-        .children(updates::listener_wait_notice(s, p))
         .children(updates::recorder_gap_notice(s, p))
         .children(call_question::bar(s, p));
     if let Some(bar) = hex::error_bar(s, p) {

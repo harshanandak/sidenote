@@ -1964,6 +1964,27 @@ mod tests {
     }
 
     #[test]
+    fn listener_check_status_never_moves_the_page() {
+        for width in [1334.0, 390.0] {
+            let mut rt = new_meeting_runtime(width, true);
+            settle(&mut rt);
+            assert_eq!(rt.find("listener-startup-status").is_some(), cfg!(windows));
+            let before = el(&rt, "home-greeting").rect;
+            rt.update(|s, _| {
+                s.apply_event(super::super::Event::ListenerStartupStatus(
+                    sidenote::updates::ListenerStatus {
+                        ready: true,
+                        ..Default::default()
+                    },
+                ));
+            });
+            settle(&mut rt);
+            assert!(rt.find("listener-startup-status").is_none());
+            assert_eq!(el(&rt, "home-greeting").rect, before, "at {width}");
+        }
+    }
+
+    #[test]
     fn listener_check_status_keeps_navigation_available() {
         let mut rt = new_meeting_runtime(1334.0, true);
         rt.state.sidebar_open.set(true);

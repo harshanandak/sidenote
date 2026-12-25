@@ -482,6 +482,46 @@ fn person_history() {
 }
 
 #[test]
+fn opening_and_closing_the_team_pane_moves_nothing_on_the_page() {
+    for width in [1536.0, 1320.0] {
+        let mut rt = fixture(width, 900.0);
+        tap(&mut rt, "people-teams");
+        settle(&mut rt);
+        let place = |rt: &Runtime<State>| {
+            [
+                "team-edit-0",
+                "people-teams",
+                "people-new",
+                "settings-tabs",
+                "people-search",
+                "people-grouping",
+            ]
+            .map(|key| {
+                rt.presented(key)
+                    .unwrap_or_else(|| panic!("missing {key} at {width}"))
+                    .0
+            })
+        };
+        let before = place(&rt);
+        tap(&mut rt, "team-edit-0");
+        for _ in 0..4 {
+            rt.frame(0.1);
+            assert_eq!(place(&rt), before, "opening at {width}");
+        }
+        settle(&mut rt);
+        assert_eq!(place(&rt), before, "open at {width}");
+        let panel = rt.presented("people-panel").unwrap().0;
+        for rect in before {
+            assert!(rect[0] + rect[2] <= panel[0], "{rect:?} under {panel:?}");
+        }
+        tap(&mut rt, "people-panel-close");
+        settle(&mut rt);
+        assert!(rt.presented("people-panel").is_none());
+        assert_eq!(place(&rt), before, "closed at {width}");
+    }
+}
+
+#[test]
 fn team_editor_advanced_toggle_keeps_name_focus_and_text() {
     let mut rt = fixture(1320.0, 900.0);
     tap(&mut rt, "people-teams");
