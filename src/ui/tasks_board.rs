@@ -3,9 +3,9 @@
 //! through the same status edit the task panel uses. The page and the panel are `tasks.rs`;
 //! this file only lays the cards out. It is a child of that module, so it reads its helpers.
 use super::{
-    Panel, RowId, State, TickState, View, avatar, button, cards, chevron, date_chip, flat_title,
-    owner_name, pressable, project_dot, roles, status_dot, status_style, task_tick_feedback,
-    tick_key,
+    Panel, RowId, State, TickState, View, avatar, button, cards, chevron, date_chip, flat,
+    flat_title, owner_name, pressable, project_dot, roles, status_dot, status_style,
+    task_tick_feedback, tick_key,
 };
 use crate::ui::{
     edit_worker::Job,
@@ -490,7 +490,6 @@ fn card(
     let selected = matches!(&tasks.panel, Some(Panel::Task(r)) if *r == me);
     let at_cursor = tasks.keyboard && tasks.cursor.as_ref() == Some(&me) && !selected;
     let (mark, status_ink, status) = status_style(on, t.status, p);
-    let shown = flat_title(s, t);
     let tick = {
         let id = id.clone();
         pressable(
@@ -501,7 +500,7 @@ fn card(
         )
         .role("checkbox")
         .checked(on)
-        .label(shown.clone())
+        .label(flat(&t.task))
         .help(status)
         .key(format!("ttick-{id}-{index}"))
         .radius(Radius::PILL)
@@ -539,6 +538,7 @@ fn card(
                 }
             })
     });
+    let shown = flat_title(s, t);
     let title = if on {
         roles::SMALL
             .wrap(shown.as_str(), p.faint)
@@ -558,7 +558,7 @@ fn card(
             ),
         )
         .key(format!("ttask-{id}-{index}"))
-        .label(format!("Open the task: {shown}"))
+        .label(format!("Open the task: {}", flat(&t.task)))
         .grow(1.0)
         .min_w(0.0)
         .on_press(move |s: &mut State| {
@@ -613,7 +613,7 @@ fn card(
         .label(format!(
             "{} subtasks: {}",
             if expanded { "Hide" } else { "Show" },
-            shown
+            flat(&t.title)
         ))
         .expanded(expanded)
         .on_press(move |s: &mut State| {
