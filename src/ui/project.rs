@@ -232,7 +232,7 @@ impl State {
             return;
         };
         let name = self.project_input.text.clone();
-        if name.trim() == UNSORTED {
+        if core::is_reserved_project_name(&name) && self.cached_project(name.trim()).is_none() {
             self.create_meeting_project(&id, &name);
             return;
         }
@@ -728,7 +728,7 @@ pub(super) mod tests {
         std::fs::create_dir(root.path().join("device.lock")).unwrap();
         s.tasks.names = vec!["Apollo".into()];
 
-        s.set_task_project(MEETING, 0, "Apollo");
+        s.save_task_project(MEETING, 0, "Apollo", false);
 
         assert_eq!(s.tasks.notice.as_deref(), Some(SAVE_FAILED));
     }
@@ -772,15 +772,18 @@ pub(super) mod tests {
         assert!(!saved.meeting_projects.contains_key(MEETING));
 
         s.tasks.notice = None;
-        s.project_input = TextEdit::new("  Unsorted  ");
-        s.commit_project_form();
+        for candidate in ["  Unsorted  ", "unsorted", "UNSORTED", "Unsorted!"] {
+            s.tasks.notice = None;
+            s.project_input = TextEdit::new(candidate);
+            s.commit_project_form();
 
-        assert_eq!(s.tasks.notice.as_deref(), Some(expected));
-        assert_eq!(s.project_form.as_deref(), Some(MEETING));
-        assert_eq!(s.project_input.text, "  Unsorted  ");
-        let saved = s.tasks.store.load_projects().unwrap();
-        assert!(saved.projects.is_empty());
-        assert!(!saved.meeting_projects.contains_key(MEETING));
+            assert_eq!(s.tasks.notice.as_deref(), Some(expected));
+            assert_eq!(s.project_form.as_deref(), Some(MEETING));
+            assert_eq!(s.project_input.text, candidate);
+            let saved = s.tasks.store.load_projects().unwrap();
+            assert!(saved.projects.is_empty());
+            assert!(!saved.meeting_projects.contains_key(MEETING));
+        }
 
         let mut rt = rune::Runtime::new(
             s,
@@ -796,7 +799,7 @@ pub(super) mod tests {
         let notice = rt
             .elements()
             .into_iter()
-            .find(|e| e.key.as_deref() == Some("project-form-notice"));
+            .find(|e| !e.exiting && e.key.as_deref() == Some("project-form-notice"));
         assert_eq!(notice.and_then(|e| e.text).as_deref(), Some(expected));
 
         let tap = |rt: &mut rune::Runtime<State>, key: &str| {
@@ -812,7 +815,7 @@ pub(super) mod tests {
 
         rt.update(|s, _| {
             s.start_project_form(MEETING);
-            s.create_meeting_project(MEETING, "Unsorted");
+            s.create_meeting_project(MEETING, "Unsorted!");
         });
         rt.frame(0.2);
         assert_eq!(rt.state.tasks.notice.as_deref(), Some(expected));
@@ -821,6 +824,136 @@ pub(super) mod tests {
         rt.frame(0.0);
         assert_eq!(rt.state.project_form, None);
         assert_eq!(rt.state.tasks.notice, None);
+    }
+
+    fn meeting_with_todos(id: &str, title: &str, todos: &[&str]) -> core::Meeting {
+        core::Meeting {
+            folder: Default::default(),
+            device: None,
+            source_device_id: None,
+            id: id.into(),
+            title: title.into(),
+            diary_title: title.into(),
+            summary: core::Summary {
+                title: title.into(),
+                todo: todos
+                    .iter()
+                    .enumerate()
+                    .map(|(i, text)| core::Todo {
+                        id: format!("{id}-t{i}"),
+                        task: (*text).into(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+            summary_raw: String::new(),
+            draft_raw: String::new(),
+            transcript_raw: String::new(),
+            routed: None,
+            routed_revision: String::new(),
+            summary_language: None,
+            interrupted: false,
+            notes_freshness: Default::default(),
+            notes: String::new(),
+            lines: Default::default(),
+            started: None,
+            minutes: None,
+            export_path: None,
+            tags: Vec::new(),
+            search: String::new(),
+        }
+    }
+
+    #[test]
+    fn choosing_no_project_removes_a_meeting_from_a_lookalike_project() {
+        let _scoped = crate::test_paths::scoped();
+        for saved_name in ["unsorted", "UNSORTED", "Unsorted!"] {
+            let root = tempfile::tempdir().unwrap();
+            let device = serde_json::json!({"id": "4".repeat(32), "name": "dev-4"});
+            std::fs::write(root.path().join("device.json"), device.to_string()).unwrap();
+            std::fs::write(
+                root.path().join("projects.json"),
+                serde_json::json!({
+                    "projects": [saved_name],
+                    "meeting_projects": { MEETING: saved_name }
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let mut overrides = core::Overrides::default();
+            for (i, text) in [(0, "Draft spec"), (1, "Send agenda")] {
+                overrides.tasks.entry(MEETING.into()).or_default().insert(
+                    i.to_string(),
+                    TaskOverride {
+                        project: Some(saved_name.into()),
+                        assignment: Some(core::areas::ProjectChoice {
+                            project: saved_name.into(),
+                            revision: format!("rev-{i}"),
+                        }),
+                        task: Some(text.into()),
+                        ..Default::default()
+                    },
+                );
+            }
+            std::fs::write(
+                root.path().join("task-overrides.json"),
+                serde_json::to_vec(&overrides).unwrap(),
+            )
+            .unwrap();
+
+            let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+            let mut s = State::new_in(
+                Some(core::StateStore::new(root.path().to_path_buf())),
+                false,
+            );
+            crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
+            crate::ui::area_scene::wait(&mut s);
+            s.config.features.projects = true;
+            s.meetings = vec![
+                meeting_with_todos(MEETING, "Harbor review", &["Draft spec", "Send agenda"]),
+                meeting_with_todos(
+                    "1800000000002-2",
+                    "Lantern sync",
+                    &["Check notes", "File summary"],
+                ),
+            ];
+            s.tasks.projects = s.tasks.store.load_projects().unwrap();
+            s.tasks.overrides = s.tasks.store.load_overrides().unwrap();
+            s.rebuild_tasks();
+            crate::ui::area_scene::wait(&mut s);
+
+            assert_eq!(
+                s.meeting_project(MEETING).and_then(|m| m.name).as_deref(),
+                Some(saved_name)
+            );
+            assert_eq!(
+                s.meeting_project("1800000000002-2").and_then(|m| m.name),
+                None
+            );
+            assert_eq!(s.nav.project_counts.get(saved_name).copied(), Some(1));
+
+            s.set_meeting_project(MEETING, UNSORTED);
+            crate::ui::area_scene::wait(&mut s);
+
+            assert_eq!(s.tasks.notice, None);
+            assert_eq!(s.meeting_project(MEETING).and_then(|m| m.name), None);
+            assert_eq!(s.nav.meeting_project.get(MEETING), None);
+            assert_eq!(
+                s.nav.project_counts.get(saved_name).copied().unwrap_or(0),
+                0
+            );
+            assert!(s.tasks.all.iter().all(|t| t.project == UNSORTED));
+            let saved = s.tasks.store.load_projects().unwrap();
+            assert_eq!(
+                saved.meeting_projects.get(MEETING).map(String::as_str),
+                Some(UNSORTED)
+            );
+            let entries = crate::ui::projects_page::project_entries(&s);
+            let entry = entries.iter().find(|e| e.name == saved_name).unwrap();
+            assert_eq!(entry.meetings, 0);
+            assert_eq!(entry.open_tasks, 0);
+        }
     }
 
     #[test]
