@@ -51,6 +51,7 @@ impl View {
 pub struct Rename {
     pub from: String,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DueChoice {
     Date(NaiveDate),
     /// Show no date at all.
@@ -160,6 +161,279 @@ struct TickWrite {
     state: TickState,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum ChoiceSlot {
+    Status,
+    Owner,
+    Due,
+    Project,
+    Waiting,
+    Subtask(String),
+    Reset,
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum PickedChoice {
+    Status {
+        status: core::TaskStatus,
+        waiting: Option<core::WaitingOn>,
+        move_done: Option<bool>,
+    },
+    Owner {
+        mine: bool,
+    },
+    Due {
+        choice: DueChoice,
+    },
+    Project {
+        name: String,
+    },
+    Waiting {
+        task_id: String,
+    },
+    SubtaskTick {
+        sub_id: String,
+        tick_key: String,
+        done: bool,
+    },
+    Reset,
+}
+
+impl PickedChoice {
+    fn slot(&self) -> ChoiceSlot {
+        match self {
+            Self::Status { .. } => ChoiceSlot::Status,
+            Self::Owner { .. } => ChoiceSlot::Owner,
+            Self::Due { .. } => ChoiceSlot::Due,
+            Self::Project { .. } => ChoiceSlot::Project,
+            Self::Waiting { .. } => ChoiceSlot::Waiting,
+            Self::SubtaskTick { sub_id, .. } => ChoiceSlot::Subtask(sub_id.clone()),
+            Self::Reset => ChoiceSlot::Reset,
+        }
+    }
+
+    fn matches_task(&self, current: &TaskItem, before: &TaskItem) -> bool {
+        if current.meeting_id != before.meeting_id
+            || current.manual != before.manual
+            || current.stable_id != before.stable_id
+            || current.task != before.task
+        {
+            return false;
+        }
+        match self {
+            Self::Status { move_done, .. } => {
+                current.status == before.status
+                    && current.waiting_on == before.waiting_on
+                    && (move_done.is_none() || current.done == before.done)
+            }
+            Self::Owner { .. } => current.mine == before.mine && current.owner == before.owner,
+            Self::Due { .. } => current.due == before.due && current.due_date == before.due_date,
+            Self::Project { .. } => current.project == before.project,
+            Self::Waiting { .. } => {
+                current.status == before.status && current.waiting_on == before.waiting_on
+            }
+            Self::SubtaskTick { sub_id, done, .. } => current
+                .subtasks
+                .iter()
+                .find(|s| s.id == *sub_id)
+                .is_some_and(|s| s.done == !*done),
+            Self::Reset => current.edited == before.edited,
+        }
+    }
+}
+
+fn task_tick_marks(task: &TaskItem, checked: Option<&BTreeSet<String>>) -> (bool, bool, bool) {
+    let has = |key: &str| checked.is_some_and(|c| c.contains(key));
+    (
+        has(&task.task),
+        !task.stable_id.is_empty() && has(&core::task_tick_key(&task.stable_id)),
+        !task.stable_id.is_empty() && has(&format!("open:{}", task.stable_id)),
+    )
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum RetryGuard {
+    Status {
+        status: Option<core::TaskStatus>,
+        waiting: Option<core::WaitingOn>,
+        move_done: Option<bool>,
+        done: bool,
+        marks: (bool, bool, bool),
+    },
+    Owner {
+        mine: Option<bool>,
+        owner: Option<String>,
+    },
+    Due(Option<String>),
+    Project {
+        project: Option<String>,
+        assignment: Option<String>,
+    },
+    SubtaskTick {
+        tick_key: String,
+        tick: Option<bool>,
+    },
+    Reset {
+        manual: Option<Box<ManualTask>>,
+        entry: Option<Box<TaskOverride>>,
+    },
+}
+
+impl RetryGuard {
+    fn snapshot(
+        task: &TaskItem,
+        overrides: &Overrides,
+        checked: Option<&BTreeSet<String>>,
+        kind: &PickedChoice,
+    ) -> Option<Self> {
+        let (manual, entry) = if task.manual {
+            (
+                Some(overrides.manual.iter().find(|m| m.id == task.stable_id)?),
+                None,
+            )
+        } else {
+            (
+                None,
+                overrides.match_task(&task.meeting_id, &task.stable_id, &task.task, task.index),
+            )
+        };
+        Some(match kind {
+            PickedChoice::Status { move_done, .. } => Self::Status {
+                status: manual
+                    .and_then(|m| m.status)
+                    .or_else(|| entry.and_then(|e| e.status)),
+                waiting: manual
+                    .and_then(|m| m.waiting_on.clone())
+                    .or_else(|| entry.and_then(|e| e.waiting_on.clone())),
+                move_done: *move_done,
+                done: move_done.is_some() && manual.is_some_and(|m| m.done),
+                marks: if move_done.is_some() && !task.manual {
+                    task_tick_marks(task, checked)
+                } else {
+                    (false, false, false)
+                },
+            },
+            PickedChoice::Waiting { .. } => Self::Status {
+                status: manual
+                    .and_then(|m| m.status)
+                    .or_else(|| entry.and_then(|e| e.status)),
+                waiting: manual
+                    .and_then(|m| m.waiting_on.clone())
+                    .or_else(|| entry.and_then(|e| e.waiting_on.clone())),
+                move_done: None,
+                done: false,
+                marks: (false, false, false),
+            },
+            PickedChoice::Owner { .. } => Self::Owner {
+                mine: manual
+                    .and_then(|m| m.mine)
+                    .or_else(|| entry.and_then(|e| e.mine)),
+                owner: manual
+                    .and_then(|m| m.owner.clone())
+                    .or_else(|| entry.and_then(|e| e.owner.clone())),
+            },
+            PickedChoice::Due { .. } => Self::Due(
+                manual
+                    .and_then(|m| m.due.clone())
+                    .or_else(|| entry.and_then(|e| e.due.clone())),
+            ),
+            PickedChoice::Project { .. } => Self::Project {
+                project: manual
+                    .and_then(|m| m.project.clone())
+                    .or_else(|| entry.and_then(|e| e.project.clone())),
+                assignment: manual
+                    .and_then(|m| m.assignment.as_ref().map(|a| a.project.clone()))
+                    .or_else(|| {
+                        entry.and_then(|e| e.assignment.as_ref().map(|a| a.project.clone()))
+                    }),
+            },
+            PickedChoice::SubtaskTick { tick_key, .. } => Self::SubtaskTick {
+                tick_key: tick_key.clone(),
+                tick: manual
+                    .and_then(|m| m.subtask_ticks.get(tick_key).copied())
+                    .or_else(|| entry.and_then(|e| e.subtask_ticks.get(tick_key).copied())),
+            },
+            PickedChoice::Reset => Self::Reset {
+                manual: manual.cloned().map(Box::new),
+                entry: entry.cloned().map(Box::new),
+            },
+        })
+    }
+
+    fn capture(
+        task: &TaskItem,
+        overrides: &Overrides,
+        checked: Option<&BTreeSet<String>>,
+        choice: &PickedChoice,
+    ) -> Self {
+        Self::snapshot(task, overrides, checked, choice).unwrap_or(Self::Reset {
+            manual: None,
+            entry: None,
+        })
+    }
+
+    pub(super) fn needs_ticks(&self) -> bool {
+        matches!(
+            self,
+            Self::Status {
+                move_done: Some(_),
+                ..
+            }
+        )
+    }
+
+    pub(super) fn matches(
+        &self,
+        task: &TaskItem,
+        overrides: &Overrides,
+        checked: Option<&BTreeSet<String>>,
+    ) -> bool {
+        let probe = match self {
+            Self::Status { move_done, .. } => PickedChoice::Status {
+                status: core::TaskStatus::Todo,
+                waiting: None,
+                move_done: *move_done,
+            },
+            Self::Owner { .. } => PickedChoice::Owner { mine: false },
+            Self::Due(_) => PickedChoice::Due {
+                choice: DueChoice::Clear,
+            },
+            Self::Project { .. } => PickedChoice::Project {
+                name: String::new(),
+            },
+            Self::SubtaskTick { tick_key, .. } => PickedChoice::SubtaskTick {
+                sub_id: String::new(),
+                tick_key: tick_key.clone(),
+                done: false,
+            },
+            Self::Reset { .. } => PickedChoice::Reset,
+        };
+        Self::snapshot(task, overrides, checked, &probe).as_ref() == Some(self)
+    }
+}
+
+#[derive(Clone)]
+pub struct ChoiceAttempt {
+    key: TickKey,
+    slot: ChoiceSlot,
+    sequence: u64,
+}
+
+#[derive(Clone, Copy)]
+enum ChoiceState {
+    Pending,
+    Retrying,
+    Failed(SaveError),
+}
+
+struct ChoiceWrite {
+    sequence: u64,
+    task: Box<TaskItem>,
+    choice: PickedChoice,
+    guard: RetryGuard,
+    state: ChoiceState,
+}
+
 #[derive(Default)]
 struct PendingTaskMove {
     intent: core::MoveIntent,
@@ -167,6 +441,7 @@ struct PendingTaskMove {
     saved_tick: Option<bool>,
     reload_tick: bool,
     feedback: Option<TickWrite>,
+    choices: HashMap<ChoiceSlot, ChoiceWrite>,
 }
 
 impl PendingTaskMove {
@@ -174,6 +449,14 @@ impl PendingTaskMove {
         self.feedback
             .as_ref()
             .is_some_and(|write| matches!(write.state, TickState::Failed { .. }))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.intent == core::MoveIntent::default()
+            && self.saved_tick.is_none()
+            && !self.reload_tick
+            && self.feedback.is_none()
+            && self.choices.is_empty()
     }
 }
 
@@ -573,7 +856,7 @@ impl TasksState {
             pending.intent = core::MoveIntent::default();
             pending.saved_tick = None;
             pending.reload_tick = false;
-            pending.has_failed_tick()
+            pending.has_failed_tick() || !pending.choices.is_empty()
         });
     }
 
@@ -742,6 +1025,8 @@ impl State {
             task: Box::new(t.clone()),
             source,
             edit,
+            choice: None,
+            guard: None,
         });
     }
     pub fn cached_project(&self, name: &str) -> Option<String> {
@@ -909,7 +1194,463 @@ impl State {
             source: PathBuf::new(),
             intent,
             tick,
+            choice: None,
+            guard: None,
         });
+    }
+
+    fn dismiss_checkbox(&mut self, key: &TickKey) {
+        if let Some(pending) = self.tasks.board_pending.get_mut(key) {
+            pending.feedback = None;
+            if pending.is_empty() {
+                self.tasks.board_pending.remove(key);
+            }
+        }
+    }
+
+    fn dismiss_choice(&mut self, key: &TickKey, slot: &ChoiceSlot) {
+        if let Some(pending) = self.tasks.board_pending.get_mut(key) {
+            pending.choices.remove(slot);
+            if pending.is_empty() {
+                self.tasks.board_pending.remove(key);
+            }
+        }
+    }
+
+    pub(super) fn clear_task_choice_for(&mut self, task: &TaskItem, slot: &ChoiceSlot) {
+        let key = self.tasks.pending_key(task);
+        self.dismiss_choice(&key, slot);
+    }
+
+    pub(super) fn stage_task_choice(
+        &mut self,
+        task: &TaskItem,
+        choice: PickedChoice,
+    ) -> ChoiceAttempt {
+        let key = self.tasks.pending_key(task);
+        let slot = choice.slot();
+        let guard = RetryGuard::capture(
+            task,
+            &self.tasks.overrides,
+            self.tasks.checked.get(&task.meeting_id),
+            &choice,
+        );
+        self.tasks.tick_sequence += 1;
+        let sequence = self.tasks.tick_sequence;
+        let pending = self.tasks.board_pending.entry(key.clone()).or_default();
+        pending.choices.insert(
+            slot.clone(),
+            ChoiceWrite {
+                sequence,
+                task: Box::new(task.clone()),
+                choice,
+                guard,
+                state: ChoiceState::Pending,
+            },
+        );
+        ChoiceAttempt {
+            key,
+            slot,
+            sequence,
+        }
+    }
+
+    fn stage_choice_retry(&mut self, key: &TickKey, slot: &ChoiceSlot) -> ChoiceAttempt {
+        self.tasks.tick_sequence += 1;
+        let sequence = self.tasks.tick_sequence;
+        if let Some(write) = self
+            .tasks
+            .board_pending
+            .get_mut(key)
+            .and_then(|p| p.choices.get_mut(slot))
+        {
+            write.sequence = sequence;
+            write.state = ChoiceState::Retrying;
+        }
+        ChoiceAttempt {
+            key: key.clone(),
+            slot: slot.clone(),
+            sequence,
+        }
+    }
+
+    fn task_v2_source(&self, task: &TaskItem) -> Option<PathBuf> {
+        if task.manual {
+            Some(self.tasks.store.root.clone())
+        } else {
+            self.meetings
+                .iter()
+                .find(|m| m.id == task.meeting_id && m.device.is_none())
+                .map(|m| m.folder.clone())
+        }
+    }
+
+    fn publish_v2_choice(
+        &mut self,
+        task: TaskItem,
+        edit: core::TaskV2Edit,
+        attempt: ChoiceAttempt,
+        guard: Option<RetryGuard>,
+    ) {
+        let Some(source) = self.task_v2_source(&task) else {
+            self.finish_task_choice(attempt, Some(SaveError::Moved), false, None);
+            return;
+        };
+        self.publish_edit(Job::V2 {
+            store: self.tasks.store.clone(),
+            task: Box::new(task),
+            source,
+            edit,
+            choice: Some(Box::new(attempt)),
+            guard: guard.map(Box::new),
+        });
+    }
+
+    fn task_override_base(&self, task: &TaskItem) -> serde_json::Value {
+        if task.manual {
+            core::live_edit::task_value(&self.tasks.overrides, &task.meeting_id, task.index)
+        } else {
+            serde_json::to_value(self.tasks.overrides.match_task(
+                &task.meeting_id,
+                &task.stable_id,
+                &task.task,
+                task.index,
+            ))
+            .unwrap_or_default()
+        }
+    }
+
+    fn publish_override_choice(
+        &mut self,
+        task: TaskItem,
+        field: super::edit_worker::Field,
+        attempt: ChoiceAttempt,
+        guard: Option<RetryGuard>,
+        change: impl FnOnce(&mut TaskOverride),
+    ) {
+        let base = self.task_override_base(&task);
+        let mine = if task.manual {
+            let Ok(mut m) = serde_json::from_value::<ManualTask>(base.clone()) else {
+                self.finish_task_choice(attempt, Some(SaveError::Missing), false, None);
+                return;
+            };
+            m.edit(change);
+            serde_json::to_value(m).unwrap()
+        } else {
+            let mut o: TaskOverride = serde_json::from_value(base.clone()).unwrap_or_default();
+            change(&mut o);
+            o.task = Some(task.task.clone());
+            serde_json::to_value(o).unwrap()
+        };
+        let source = if task.manual {
+            None
+        } else {
+            self.meetings
+                .iter()
+                .find(|m| m.id == task.meeting_id && m.device.is_none())
+                .map(|m| m.folder.clone())
+        };
+        if self
+            .live_panel_task()
+            .is_some_and(|live| live.meeting_id == task.meeting_id && live.index == task.index)
+        {
+            self.tasks.panel = Some(Panel::Task((task.meeting_id.clone(), task.index)));
+        }
+        let (row, index) = (task.meeting_id.clone(), task.index);
+        self.publish_edit(Job::Task {
+            store: self.tasks.store.clone(),
+            row,
+            index,
+            base,
+            mine,
+            source,
+            field,
+            typed: String::new(),
+            close: false,
+            session: self.tasks.editor_generation,
+            choice: Some(Box::new(attempt)),
+            task: Some(Box::new(task)),
+            guard: guard.map(Box::new),
+        });
+    }
+
+    fn pick_task_status(
+        &mut self,
+        task: TaskItem,
+        status: core::TaskStatus,
+        waiting: Option<core::WaitingOn>,
+    ) {
+        let choice = PickedChoice::Status {
+            status,
+            waiting: waiting.clone(),
+            move_done: None,
+        };
+        let attempt = self.stage_task_choice(&task, choice);
+        self.publish_v2_choice(
+            task,
+            core::TaskV2Edit::Status(status, waiting),
+            attempt,
+            None,
+        );
+    }
+
+    fn pick_task_waiting(&mut self, task: TaskItem, target: String) {
+        let choice = PickedChoice::Waiting {
+            task_id: target.clone(),
+        };
+        let attempt = self.stage_task_choice(&task, choice);
+        self.publish_v2_choice(
+            task,
+            core::TaskV2Edit::Status(
+                core::TaskStatus::Waiting,
+                Some(core::WaitingOn {
+                    task_id: Some(target),
+                    text: None,
+                }),
+            ),
+            attempt,
+            None,
+        );
+    }
+
+    pub(super) fn pick_subtask_tick(&mut self, id: &str, index: usize, sub_id: &str, done: bool) {
+        let Some(task) = self.tasks.item(id, index).cloned() else {
+            return;
+        };
+        let key = core::subtask_tick_key(&task.stable_id, sub_id);
+        let choice = PickedChoice::SubtaskTick {
+            sub_id: sub_id.to_owned(),
+            tick_key: key.clone(),
+            done,
+        };
+        let attempt = self.stage_task_choice(&task, choice);
+        self.publish_v2_choice(
+            task,
+            core::TaskV2Edit::SubtaskTick { key, done },
+            attempt,
+            None,
+        );
+    }
+
+    pub(super) fn finish_task_choice(
+        &mut self,
+        attempt: ChoiceAttempt,
+        error: Option<SaveError>,
+        stale: bool,
+        committed_done: Option<bool>,
+    ) {
+        let Some(pending) = self.tasks.board_pending.get_mut(&attempt.key) else {
+            return;
+        };
+        let is_latest = pending
+            .choices
+            .get(&attempt.slot)
+            .is_some_and(|w| w.sequence == attempt.sequence);
+        if !is_latest {
+            return;
+        }
+        if attempt.slot == ChoiceSlot::Status && (error.is_some() || stale) {
+            pending.intent.status = None;
+            self.tasks.pending_rev += 1;
+        }
+        if stale {
+            pending.choices.remove(&attempt.slot);
+            if pending.is_empty() {
+                self.tasks.board_pending.remove(&attempt.key);
+            }
+            return;
+        }
+        match error {
+            None => {
+                if attempt.slot == ChoiceSlot::Reset {
+                    pending.choices.clear();
+                } else {
+                    pending.choices.remove(&attempt.slot);
+                    if attempt.slot == ChoiceSlot::Status {
+                        pending.choices.remove(&ChoiceSlot::Waiting);
+                    }
+                }
+                if pending.is_empty() {
+                    self.tasks.board_pending.remove(&attempt.key);
+                }
+            }
+            Some(e) if matches!(e, SaveError::Moved | SaveError::Missing) => {
+                pending.choices.remove(&attempt.slot);
+                if pending.is_empty() {
+                    self.tasks.board_pending.remove(&attempt.key);
+                }
+                self.tasks.notice = Some(e.not_kept_message().into());
+            }
+            Some(e) => {
+                if let Some(write) = pending.choices.get_mut(&attempt.slot) {
+                    if let Some(done) = committed_done {
+                        write.task.done = done;
+                        if let PickedChoice::Status { move_done, .. } = &mut write.choice {
+                            *move_done = None;
+                        }
+                        if let RetryGuard::Status {
+                            move_done,
+                            done: guard_done,
+                            marks,
+                            ..
+                        } = &mut write.guard
+                        {
+                            *move_done = None;
+                            *guard_done = false;
+                            *marks = (false, false, false);
+                        }
+                    }
+                    write.state = ChoiceState::Failed(e);
+                }
+            }
+        }
+    }
+
+    fn retry_choice(&mut self, key: &TickKey, slot: &ChoiceSlot) {
+        let Some(write) = self
+            .tasks
+            .board_pending
+            .get(key)
+            .and_then(|p| p.choices.get(slot))
+        else {
+            return;
+        };
+        if !matches!(write.state, ChoiceState::Failed(_)) {
+            return;
+        }
+        let before = write.task.clone();
+        let choice = write.choice.clone();
+        let guard = write.guard.clone();
+        let Some(current) = self.tasks.task_by_key(key).cloned() else {
+            self.dismiss_choice(key, slot);
+            let error = if before.manual {
+                SaveError::Missing
+            } else {
+                SaveError::Moved
+            };
+            self.tasks.notice = Some(error.not_kept_message().into());
+            return;
+        };
+        if &self.tasks.pending_key(&current) != key || !choice.matches_task(&current, &before) {
+            self.dismiss_choice(key, slot);
+            return;
+        }
+        let attempt = self.stage_choice_retry(key, slot);
+        match choice {
+            PickedChoice::Status {
+                status,
+                move_done: Some(done),
+                ..
+            } => {
+                let Some(source) = self.task_v2_source(&current) else {
+                    self.finish_task_choice(attempt, Some(SaveError::Moved), false, None);
+                    return;
+                };
+                let intent = core::MoveIntent {
+                    status: Some(status),
+                    done: Some(done),
+                };
+                let tick = self.stage_task_move(&current, intent, None);
+                self.publish_move(Job::Move {
+                    store: self.tasks.store.clone(),
+                    ticks: self.store.clone(),
+                    task: Box::new(current),
+                    source,
+                    intent,
+                    tick,
+                    choice: Some(Box::new(attempt)),
+                    guard: Some(Box::new(guard)),
+                });
+            }
+            PickedChoice::Status {
+                status,
+                waiting,
+                move_done: None,
+                ..
+            } => {
+                self.publish_v2_choice(
+                    current,
+                    core::TaskV2Edit::Status(status, waiting),
+                    attempt,
+                    Some(guard),
+                );
+            }
+            PickedChoice::Waiting { task_id, .. } => {
+                self.publish_v2_choice(
+                    current,
+                    core::TaskV2Edit::Status(
+                        core::TaskStatus::Waiting,
+                        Some(core::WaitingOn {
+                            task_id: Some(task_id),
+                            text: None,
+                        }),
+                    ),
+                    attempt,
+                    Some(guard),
+                );
+            }
+            PickedChoice::SubtaskTick { tick_key, done, .. } => {
+                self.publish_v2_choice(
+                    current,
+                    core::TaskV2Edit::SubtaskTick {
+                        key: tick_key,
+                        done,
+                    },
+                    attempt,
+                    Some(guard),
+                );
+            }
+            PickedChoice::Reset => {
+                self.publish_v2_choice(current, core::TaskV2Edit::Reset, attempt, Some(guard));
+            }
+            PickedChoice::Owner { mine } => {
+                self.publish_override_choice(
+                    current,
+                    super::edit_worker::Field::Mine,
+                    attempt,
+                    Some(guard),
+                    |o| o.mine = Some(mine),
+                );
+            }
+            PickedChoice::Due { choice } => {
+                self.publish_override_choice(
+                    current,
+                    super::edit_worker::Field::Due,
+                    attempt,
+                    Some(guard),
+                    |o| {
+                        o.due = match choice {
+                            DueChoice::Date(d) => Some(d.format("%Y-%m-%d").to_string()),
+                            DueChoice::Clear => Some(String::new()),
+                            DueChoice::Reset => None,
+                        };
+                    },
+                );
+            }
+            PickedChoice::Project { name } => {
+                let revision = match core::areas::new_assignment_revision(&self.tasks.store.root) {
+                    Ok(revision) => revision,
+                    Err(e) => {
+                        super::project::log_save_error(&e);
+                        self.finish_task_choice(attempt, Some(SaveError::from(&e)), false, None);
+                        return;
+                    }
+                };
+                self.publish_override_choice(
+                    current,
+                    super::edit_worker::Field::Project,
+                    attempt,
+                    Some(guard),
+                    |o| {
+                        o.project = Some(name.clone());
+                        o.assignment = Some(core::areas::ProjectChoice {
+                            project: name,
+                            revision,
+                        });
+                    },
+                );
+            }
+        }
     }
 
     fn stage_task_move(
@@ -1092,6 +1833,7 @@ impl State {
                     .is_some_and(|task| task.meeting_id == id && task.index == index)
             })
             .map(|m| m.folder.clone());
+        let live = self.live_panel_task().cloned().map(Box::new);
         // The open task can move in the summary without starting a new editor session.
         self.tasks.panel = Some(Panel::Task((id.into(), index)));
         self.tasks.edit_failed = false;
@@ -1106,6 +1848,9 @@ impl State {
             typed,
             close,
             session: self.tasks.editor_generation,
+            choice: None,
+            task: live,
+            guard: None,
         });
         false
     }
@@ -1531,7 +2276,10 @@ impl State {
         let Some(task) = self.panel_action_task() else {
             return false;
         };
-        self.set_task_mine(&task.meeting_id, task.index, mine);
+        let attempt = self.stage_task_choice(&task, PickedChoice::Owner { mine });
+        self.publish_override_choice(task, super::edit_worker::Field::Mine, attempt, None, |o| {
+            o.mine = Some(mine)
+        });
         true
     }
 
@@ -1539,7 +2287,14 @@ impl State {
         let Some(task) = self.panel_action_task() else {
             return false;
         };
-        self.set_task_due(&task.meeting_id, task.index, due);
+        let attempt = self.stage_task_choice(&task, PickedChoice::Due { choice: due });
+        self.publish_override_choice(task, super::edit_worker::Field::Due, attempt, None, |o| {
+            o.due = match due {
+                DueChoice::Date(d) => Some(d.format("%Y-%m-%d").to_string()),
+                DueChoice::Clear => Some(String::new()),
+                DueChoice::Reset => None,
+            };
+        });
         true
     }
 
@@ -1547,7 +2302,31 @@ impl State {
         let Some(task) = self.panel_action_task() else {
             return false;
         };
-        self.set_task_project(&task.meeting_id, task.index, name);
+        let Some(name) = self.known_project(name) else {
+            return false;
+        };
+        let attempt = self.stage_task_choice(&task, PickedChoice::Project { name: name.clone() });
+        let revision = match core::areas::new_assignment_revision(&self.tasks.store.root) {
+            Ok(revision) => revision,
+            Err(e) => {
+                super::project::log_save_error(&e);
+                self.finish_task_choice(attempt, Some(SaveError::from(&e)), false, None);
+                return true;
+            }
+        };
+        self.publish_override_choice(
+            task,
+            super::edit_worker::Field::Project,
+            attempt,
+            None,
+            |o| {
+                o.project = Some(name.clone());
+                o.assignment = Some(core::areas::ProjectChoice {
+                    project: name,
+                    revision,
+                });
+            },
+        );
         true
     }
 
@@ -1562,7 +2341,8 @@ impl State {
         let Some(task) = self.panel_action_task() else {
             return;
         };
-        self.reset_task(&task.meeting_id, task.index);
+        let attempt = self.stage_task_choice(&task, PickedChoice::Reset);
+        self.publish_v2_choice(task, core::TaskV2Edit::Reset, attempt, None);
     }
 
     fn delete_panel_manual(&mut self) {
@@ -2533,31 +3313,86 @@ struct RowLayout<'a> {
     duplicates: &'a HashMap<RowId, String>,
 }
 
+fn save_feedback_row(
+    retrying: bool,
+    error: SaveError,
+    keys: (String, String),
+    on_retry: impl Fn(&mut State) + 'static,
+    on_dismiss: impl Fn(&mut State) + 'static,
+    p: Palette,
+) -> El {
+    if retrying {
+        return row()
+            .gap(super::kit::tokens::Space::X6)
+            .items_center()
+            .child(super::icons::draw(
+                &super::icons::LOADER_CIRCLE,
+                super::icons::INLINE,
+                p.faint,
+            ))
+            .child(roles::CONTROL.wrap("Saving", p.faint).role("status"));
+    }
+    let (retry_key, dismiss_key) = keys;
+    let retry = super::widgets::notice_action("Try again", p)
+        .key(retry_key)
+        .focus_ring(1.0, 0.0, p.line)
+        .help(error.not_kept_message())
+        .on_press(on_retry);
+    let dismiss = super::widgets::notice_action("Dismiss", p)
+        .key(dismiss_key)
+        .focus_ring(1.0, 0.0, p.line)
+        .on_press(on_dismiss);
+    super::widgets::inline_notice("Not saved.", retry, p).child(dismiss)
+}
+
 fn task_tick_feedback(s: &State, task: &TaskItem, scope: &str, p: Palette) -> Option<El> {
     let key = s.tasks.pending_key(task);
     let write = s.tasks.board_pending.get(&key)?.feedback.as_ref()?;
-    match write.state {
-        TickState::Pending => None,
-        TickState::Retrying => Some(
-            row()
-                .gap(6.0)
-                .items_center()
-                .child(super::icons::draw(
-                    &super::icons::LOADER_CIRCLE,
-                    super::icons::INLINE,
-                    p.faint,
-                ))
-                .child(roles::CONTROL.wrap("Saving", p.faint).role("status")),
-        ),
-        TickState::Failed { error, .. } => {
-            let retry = super::widgets::notice_action("Try again", p)
-                .key(format!("{scope}-retry-{}-{}", task.meeting_id, task.index))
-                .focus_ring(1.0, 0.0, p.line)
-                .help(error.message())
-                .on_press(move |s: &mut State| s.retry_checkbox(&key));
-            Some(super::widgets::inline_notice("Not saved.", retry, p))
-        }
-    }
+    let (retrying, error) = match write.state {
+        TickState::Pending => return None,
+        TickState::Retrying => (true, SaveError::Failed),
+        TickState::Failed { error, .. } => (false, error),
+    };
+    let retry_key = format!("{scope}-retry-{}-{}", task.meeting_id, task.index);
+    let dismiss_key = format!("{scope}-dismiss-{}-{}", task.meeting_id, task.index);
+    let retry_task = key.clone();
+    Some(save_feedback_row(
+        retrying,
+        error,
+        (retry_key, dismiss_key),
+        move |s: &mut State| s.retry_checkbox(&retry_task),
+        move |s: &mut State| s.dismiss_checkbox(&key),
+        p,
+    ))
+}
+
+pub(super) fn task_choice_feedback(
+    s: &State,
+    task: &TaskItem,
+    slot: &ChoiceSlot,
+    scope: &str,
+    p: Palette,
+) -> Option<El> {
+    let key = s.tasks.pending_key(task);
+    let write = s.tasks.board_pending.get(&key)?.choices.get(slot)?;
+    let (retrying, error) = match write.state {
+        ChoiceState::Pending => return None,
+        ChoiceState::Retrying => (true, SaveError::Failed),
+        ChoiceState::Failed(error) => (false, error),
+    };
+    let retry_key = format!("{scope}-retry-{}-{}", task.meeting_id, task.index);
+    let dismiss_key = format!("{scope}-dismiss-{}-{}", task.meeting_id, task.index);
+    let retry_task = key.clone();
+    let retry_slot = slot.clone();
+    let dismiss_slot = slot.clone();
+    Some(save_feedback_row(
+        retrying,
+        error,
+        (retry_key, dismiss_key),
+        move |s: &mut State| s.retry_choice(&retry_task, &retry_slot),
+        move |s: &mut State| s.dismiss_choice(&key, &dismiss_slot),
+        p,
+    ))
 }
 
 fn task_row(s: &State, t: &TaskItem, lay: RowLayout<'_>, p: Palette) -> El {
@@ -2749,47 +3584,47 @@ fn task_row(s: &State, t: &TaskItem, lay: RowLayout<'_>, p: Palette) -> El {
         .filter(|_| tasks.expanded_subtasks.contains(&(id.clone(), index)))
     {
         let (id, sub_id, done) = (t.meeting_id.clone(), sub.id.clone(), sub.done);
-        out = out.child(
-            pressable(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .items_center()
-                    .child(status_dot(done, 18.0, p))
-                    .child(
-                        roles::SMALL
-                            .wrap(&sub.title, if done { p.faint } else { p.soft })
-                            .max_lines(2)
-                            .grow(1.0)
-                            .min_w(0.0),
-                    ),
-            )
-            .key(format!("subtick-{}-{}-{}", t.meeting_id, index, sub.id))
-            .label(format!("Subtask: {}", sub.title))
-            .role("checkbox")
-            .checked(done)
-            .ml(42.0)
-            .mr(12.0)
-            .py(5.0)
-            .radius(corner(5.0))
-            .hover(p.chip)
-            .on_press(move |s: &mut State| {
-                s.edit_task_v2(
-                    &id,
-                    index,
-                    core::TaskV2Edit::SubtaskTick {
-                        key: core::subtask_tick_key(
-                            &s.tasks
-                                .item(&id, index)
-                                .map(|t| t.stable_id.clone())
-                                .unwrap_or_default(),
-                            &sub_id,
+        out = out
+            .child(
+                pressable(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .items_center()
+                        .child(status_dot(done, 18.0, p))
+                        .child(
+                            roles::SMALL
+                                .wrap(&sub.title, if done { p.faint } else { p.soft })
+                                .max_lines(2)
+                                .grow(1.0)
+                                .min_w(0.0),
                         ),
-                        done: !done,
-                    },
                 )
-            }),
-        );
+                .key(format!("subtick-{}-{}-{}", t.meeting_id, index, sub.id))
+                .label(format!("Subtask: {}", sub.title))
+                .role("checkbox")
+                .checked(done)
+                .ml(42.0)
+                .mr(12.0)
+                .py(5.0)
+                .radius(corner(5.0))
+                .hover(p.chip)
+                .on_press(move |s: &mut State| s.pick_subtask_tick(&id, index, &sub_id, !done)),
+            )
+            .children(
+                task_choice_feedback(
+                    s,
+                    t,
+                    &ChoiceSlot::Subtask(sub.id.clone()),
+                    &format!("subtick-{}", sub.id),
+                    p,
+                )
+                .map(|line| {
+                    line.ml(42.0)
+                        .mr(super::kit::tokens::Space::X12)
+                        .mb(super::kit::tokens::Space::X6)
+                }),
+            );
     }
     out
 }
@@ -3387,13 +4222,13 @@ fn project_control(
             let name = name.clone();
             choices = choices.child(super::widgets::action(name.clone(), p).on_press(
                 move |s: &mut State| {
-                    let ok = if is_panel {
-                        s.set_panel_task_project(&name)
+                    if is_panel {
+                        if s.set_panel_task_project(&name) {
+                            s.tasks.ui.new_project = false;
+                            s.tasks.inputs.project = TextEdit::default();
+                        }
                     } else {
                         s.tasks.add_project = Some(name.clone());
-                        true
-                    };
-                    if ok && !s.tasks.edit_failed && !s.edit_busy {
                         s.tasks.ui.new_project = false;
                         s.tasks.inputs.project = TextEdit::default();
                     }
@@ -3414,7 +4249,12 @@ fn project_control(
                         Ok(p) => {
                             s.tasks.projects = p;
                             let ok = if is_panel {
-                                s.set_panel_task_project(&typed)
+                                if let Some(task) = s.panel_action_task() {
+                                    s.set_task_project(&task.meeting_id, task.index, &typed);
+                                    true
+                                } else {
+                                    false
+                                }
                             } else {
                                 s.tasks.add_project = Some(s.tasks.projects.resolve(&typed));
                                 true
@@ -3814,6 +4654,7 @@ fn task_panel(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>)
             "Status",
             &super::icons::CIRCLE,
             task_status_control(s, k, t, p, layer),
+            task_choice_feedback(s, t, &ChoiceSlot::Status, "panel-status", p),
             p,
         ));
     }
@@ -3858,9 +4699,16 @@ fn task_panel(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>)
             "Owner",
             &super::icons::USER,
             owner_control(s, k, Some(t), p, layer),
+            task_choice_feedback(s, t, &ChoiceSlot::Owner, "panel-owner", p),
             p,
         ))
-        .child(detail_property("Due", &super::icons::DIARY, due, p))
+        .child(detail_property(
+            "Due",
+            &super::icons::DIARY,
+            due,
+            task_choice_feedback(s, t, &ChoiceSlot::Due, "panel-due", p),
+            p,
+        ))
         .children(t.due_default.then(|| {
             roles::META.wrap(
                 "The meeting did not set a date. Sidenote guessed one.",
@@ -3872,6 +4720,7 @@ fn task_panel(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>)
                 "Project",
                 &super::icons::FOLDER,
                 project_control(s, k, Some(t), p, layer),
+                task_choice_feedback(s, t, &ChoiceSlot::Project, "panel-project", p),
                 p,
             )
         }))
@@ -3916,21 +4765,35 @@ fn advanced_section(s: &State, t: &TaskItem, p: Palette) -> El {
                 .on_press(move |s: &mut State| s.delete_panel_manual()),
         );
     } else if t.edited {
-        section = section.child(
-            super::widgets::button(
-                "Undo my changes",
-                "preset",
-                super::widgets::ButtonRole::Secondary,
-                p,
+        section = section
+            .child(
+                super::widgets::button(
+                    "Undo my changes",
+                    "preset",
+                    super::widgets::ButtonRole::Secondary,
+                    p,
+                )
+                .self_start()
+                .on_press(move |s: &mut State| s.reset_panel_task()),
             )
-            .self_start()
-            .on_press(move |s: &mut State| s.reset_panel_task()),
-        );
+            .children(task_choice_feedback(
+                s,
+                t,
+                &ChoiceSlot::Reset,
+                "panel-reset",
+                p,
+            ));
     }
     section
 }
 
-fn detail_property(name: &str, icon: &'static rune::Icon, control: El, p: Palette) -> El {
+fn detail_property(
+    name: &str,
+    icon: &'static rune::Icon,
+    control: El,
+    feedback: Option<El>,
+    p: Palette,
+) -> El {
     let label_col = row()
         .key(format!("task-prop-label-{name}"))
         .w(92.0)
@@ -3939,12 +4802,15 @@ fn detail_property(name: &str, icon: &'static rune::Icon, control: El, p: Palett
         .items_center()
         .child(super::icons::draw(icon, icons::ROW, p.faint).key(format!("task-prop-icon-{name}")))
         .child(roles::META.medium().line(name, p.soft).shrink());
-    let value_col = col()
+    let mut value_col = col()
         .key(format!("task-prop-value-{name}"))
         .grow(1.0)
         .min_w(0.0)
         .items_start()
         .child(control.min_w(0.0));
+    if let Some(feedback) = feedback {
+        value_col = value_col.gap(super::kit::tokens::Space::X4).child(feedback);
+    }
     row()
         .key(format!("task-prop-{name}"))
         .w_full()
@@ -4056,11 +4922,7 @@ fn task_status_control(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut
                                 } else {
                                     live.waiting_on.clone()
                                 };
-                            s.edit_task_v2(
-                                &live.meeting_id,
-                                live.index,
-                                core::TaskV2Edit::Status(status, waiting),
-                            );
+                            s.pick_task_status(live, status, waiting);
                         }
                     }),
             );
@@ -4484,19 +5346,22 @@ fn v2_controls(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>
                             )
                             .on_select(move |s: &mut State| {
                                 s.tasks.ui.waiting_menu = false;
-                                s.edit_panel_task_v2(core::TaskV2Edit::Status(
-                                    core::TaskStatus::Waiting,
-                                    Some(core::WaitingOn {
-                                        task_id: Some(target.clone()),
-                                        text: None,
-                                    }),
-                                ));
+                                if let Some(live) = s.panel_action_task() {
+                                    s.pick_task_waiting(live, target.clone());
+                                }
                             }),
                     );
                 }
             }
             out = out.child(menu.build(k, layer));
         }
+        out = out.children(task_choice_feedback(
+            s,
+            t,
+            &ChoiceSlot::Waiting,
+            "panel-waiting",
+            p,
+        ));
     }
 
     out = out.child(
@@ -4514,40 +5379,43 @@ fn v2_controls(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>
     let mut list = col().key("panel-subtasks").w_full().gap(2.0);
     for sub in &t.subtasks {
         let (sub_id, done) = (sub.id.clone(), sub.done);
-        list = list.child(
-            pressable(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .items_center()
-                    .child(status_dot(done, 18.0, p))
-                    .child(
-                        roles::SMALL
-                            .wrap(&sub.title, if done { p.faint } else { p.soft })
-                            .max_lines(2)
-                            .grow(1.0)
-                            .min_w(0.0),
-                    ),
+        list = list
+            .child(
+                pressable(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .items_center()
+                        .child(status_dot(done, 18.0, p))
+                        .child(
+                            roles::SMALL
+                                .wrap(&sub.title, if done { p.faint } else { p.soft })
+                                .max_lines(2)
+                                .grow(1.0)
+                                .min_w(0.0),
+                        ),
+                )
+                .key(format!("panel-sub-{}", sub.id))
+                .label(format!("Subtask: {}", sub.title))
+                .role("checkbox")
+                .checked(done)
+                .w_full()
+                .py(5.0)
+                .radius(corner(5.0))
+                .hover(p.chip)
+                .on_press(move |s: &mut State| {
+                    if let Some(task) = s.panel_action_task() {
+                        s.pick_subtask_tick(&task.meeting_id, task.index, &sub_id, !done);
+                    }
+                }),
             )
-            .key(format!("panel-sub-{}", sub.id))
-            .label(format!("Subtask: {}", sub.title))
-            .role("checkbox")
-            .checked(done)
-            .w_full()
-            .py(5.0)
-            .radius(corner(5.0))
-            .hover(p.chip)
-            .on_press(move |s: &mut State| {
-                if let Some(task) = s.panel_action_task() {
-                    let key = core::subtask_tick_key(&task.stable_id, &sub_id);
-                    s.edit_task_v2(
-                        &task.meeting_id,
-                        task.index,
-                        core::TaskV2Edit::SubtaskTick { key, done: !done },
-                    );
-                }
-            }),
-        );
+            .children(task_choice_feedback(
+                s,
+                t,
+                &ChoiceSlot::Subtask(sub.id.clone()),
+                &format!("panel-sub-{}", sub.id),
+                p,
+            ));
     }
     list = list.child(
         pressable(
@@ -4716,7 +5584,6 @@ impl State {
             let Some(task) = self.panel_action_task() else {
                 return;
             };
-            self.tasks.ui.waiting_text = false;
             self.edit_task_v2(
                 &task.meeting_id,
                 task.index,
@@ -5829,8 +6696,11 @@ mod tests {
         block_task_store(root.path(), "task-overrides.json");
         rt.update(|s, _| s.move_card(MEETING, 0, core::BoardColumn::Waiting));
         drain_task_updates(&mut rt, hang_guard);
+        let status_retry = format!("board-status-retry-{MEETING}-0");
         assert!(rt.find(&retry).is_none());
-        assert!(rt.find("tasks-notice-dismiss").is_some());
+        assert!(rt.find(&status_retry).is_some());
+        assert!(rt.state.tasks.notice.is_none());
+        assert!(rt.find("tasks-notice-dismiss").is_none());
         assert_eq!(
             rt.state.store.load(MEETING).unwrap().checked,
             BTreeSet::from(["open:first".into()])
@@ -7443,6 +8313,451 @@ mod tests {
                 .unwrap()
                 .tasks
                 .contains_key(MEETING)
+        );
+    }
+
+    fn tap_menu_item(rt: &mut rune::Runtime<State>, label: &str) {
+        rt.settle_all();
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let item = elements
+            .iter()
+            .find(|el| {
+                !el.exiting
+                    && matches!(el.role, "menuitem" | "menuitemcheckbox")
+                    && el.label.as_deref() == Some(label)
+                    && el.rect[2] > 0.0
+                    && el.rect[3] > 0.0
+            })
+            .unwrap_or_else(|| panic!("Missing menu item {label}"));
+        let (x, y) = (
+            item.rect[0] + item.rect[2] / 2.0,
+            item.rect[1] + item.rect[3] / 2.0,
+        );
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.2);
+    }
+
+    fn assert_no_kept_anywhere(rt: &rune::Runtime<State>) {
+        let has_kept = |value: &str| value.to_ascii_lowercase().contains("kept");
+        assert!(
+            !rt.state.tasks.notice.as_deref().is_some_and(has_kept),
+            "unexpected kept notice: {:?}",
+            rt.state.tasks.notice
+        );
+        assert!(
+            !rt.state.notice.as_deref().is_some_and(has_kept),
+            "unexpected kept page notice: {:?}",
+            rt.state.notice
+        );
+        for el in rt.elements().into_iter().filter(|el| !el.exiting) {
+            assert!(
+                !el.text.as_deref().is_some_and(has_kept),
+                "unexpected kept text: {:?}",
+                el.text
+            );
+            assert!(
+                !el.label.as_deref().is_some_and(has_kept),
+                "unexpected kept label: {:?}",
+                el.label
+            );
+            assert!(
+                !el.help.as_deref().is_some_and(has_kept),
+                "unexpected kept help: {:?}",
+                el.help
+            );
+        }
+    }
+
+    fn container_has_text(rt: &rune::Runtime<State>, key: &str, needle: &str) -> bool {
+        let container = task_element(rt, key);
+        rt.elements().into_iter().any(|el| {
+            !el.exiting
+                && el.path.starts_with(&container.path)
+                && el.text.as_deref() == Some(needle)
+        })
+    }
+
+    #[test]
+    fn failed_status_pick_shows_saved_status_retries_dismisses_and_clears_on_newer_change() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = stored_tasks_page(root.path());
+        tap_task_control(&mut rt, &format!("ttask-{MEETING}-id-first"));
+
+        let lock = block_task_store(root.path(), "task-overrides.json");
+        tap_task_control(&mut rt, "task-status");
+        tap_menu_item(&mut rt, "Waiting on");
+        drain_task_updates(&mut rt, hang_guard);
+
+        let retry = format!("panel-status-retry-{MEETING}-0");
+        let dismiss = format!("panel-status-dismiss-{MEETING}-0");
+        assert!(container_has_text(&rt, "task-status", "To do"));
+        assert!(container_has_text(
+            &rt,
+            "task-prop-value-Status",
+            "Not saved."
+        ));
+        assert!(rt.find(&retry).is_some());
+        assert!(rt.find(&dismiss).is_some());
+        assert_eq!(
+            rt.state.tasks.item(MEETING, 0).unwrap().status,
+            core::TaskStatus::Todo
+        );
+        assert!(rt.state.tasks.notice.is_none());
+        assert!(!rt.state.tasks.edit_failed);
+        assert_no_kept_anywhere(&rt);
+
+        fs::remove_dir(lock).unwrap();
+        tap_task_control(&mut rt, &retry);
+        assert!(container_has_text(&rt, "task-prop-value-Status", "Saving"));
+        drain_task_updates(&mut rt, hang_guard);
+        assert!(rt.find(&retry).is_none());
+        assert!(rt.find(&dismiss).is_none());
+        assert!(container_has_text(&rt, "task-status", "Waiting"));
+        assert_eq!(
+            rt.state
+                .tasks
+                .store
+                .load_overrides()
+                .unwrap()
+                .match_task(MEETING, "first", "Collect samples", 0)
+                .and_then(|o| o.status),
+            Some(core::TaskStatus::Waiting)
+        );
+
+        let lock = block_task_store(root.path(), "task-overrides.json");
+        tap_task_control(&mut rt, "task-status");
+        tap_menu_item(&mut rt, "In review");
+        drain_task_updates(&mut rt, hang_guard);
+        assert!(rt.find(&retry).is_some());
+        tap_task_control(&mut rt, &dismiss);
+        assert!(rt.find(&retry).is_none());
+        assert!(rt.find(&dismiss).is_none());
+
+        tap_task_control(&mut rt, "task-status");
+        tap_menu_item(&mut rt, "To do");
+        drain_task_updates(&mut rt, hang_guard);
+        assert!(rt.find(&retry).is_some());
+        fs::remove_dir(lock).unwrap();
+        tap_task_control(&mut rt, "task-status");
+        tap_menu_item(&mut rt, "In review");
+        drain_task_updates(&mut rt, hang_guard);
+        assert!(rt.find(&retry).is_none());
+        assert!(container_has_text(&rt, "task-status", "In review"));
+    }
+
+    #[test]
+    fn failed_choice_retry_does_not_overwrite_newer_change_or_removed_task() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = stored_tasks_page(root.path());
+        tap_task_control(&mut rt, &format!("ttask-{MEETING}-id-first"));
+
+        let lock = block_task_store(root.path(), "task-overrides.json");
+        tap_task_control(&mut rt, "task-status");
+        tap_menu_item(&mut rt, "Waiting on");
+        drain_task_updates(&mut rt, hang_guard);
+        let retry = format!("panel-status-retry-{MEETING}-0");
+        assert!(rt.find(&retry).is_some());
+
+        fs::remove_dir(lock).unwrap();
+        let task = rt.state.tasks.item(MEETING, 0).unwrap().clone();
+        let folder = root.path().join(MEETING);
+        rt.state
+            .tasks
+            .store
+            .edit_v2(
+                &task,
+                &folder,
+                core::TaskV2Edit::Status(core::TaskStatus::Review, None),
+            )
+            .unwrap();
+        tap_task_control(&mut rt, &retry);
+        drain_task_updates(&mut rt, hang_guard);
+        assert!(rt.find(&retry).is_none());
+        assert!(container_has_text(&rt, "task-status", "In review"));
+        assert_eq!(
+            rt.state
+                .tasks
+                .store
+                .load_overrides()
+                .unwrap()
+                .match_task(MEETING, "first", "Collect samples", 0)
+                .and_then(|o| o.status),
+            Some(core::TaskStatus::Review)
+        );
+
+        let lock = block_task_store(root.path(), "task-overrides.json");
+        tap_task_control(&mut rt, "task-status");
+        tap_menu_item(&mut rt, "To do");
+        drain_task_updates(&mut rt, hang_guard);
+        assert!(rt.find(&retry).is_some());
+        fs::remove_dir(lock).unwrap();
+        fs::write(
+            folder.join("english-summary.json"),
+            r#"{"title":"Synthetic meeting","todo":[{"id":"neighbor","task":"Label samples"}]}"#,
+        )
+        .unwrap();
+        tap_task_control(&mut rt, &retry);
+        drain_task_updates(&mut rt, hang_guard);
+        assert!(rt.find(&retry).is_none());
+        assert_no_kept_anywhere(&rt);
+        assert_eq!(
+            rt.state
+                .tasks
+                .store
+                .load_overrides()
+                .unwrap()
+                .match_task(MEETING, "first", "Collect samples", 0)
+                .and_then(|o| o.status),
+            Some(core::TaskStatus::Review)
+        );
+    }
+
+    #[test]
+    fn failed_typed_task_edit_keeps_its_text_and_says_changes_are_kept() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = stored_tasks_page(root.path());
+        tap_task_control(&mut rt, &format!("ttask-{MEETING}-id-first"));
+        tap_task_control(&mut rt, "ptitle");
+        rt.update(|s, _| s.tasks.inputs.title = TextEdit::new("Keep this typed title"));
+        rt.frame(0.2);
+
+        let lock = block_task_store(root.path(), "task-overrides.json");
+        tap_task_control(&mut rt, "task-text-save");
+        drain_task_updates(&mut rt, hang_guard);
+        fs::remove_dir(lock).unwrap();
+
+        assert_eq!(rt.state.tasks.inputs.title.text, "Keep this typed title");
+        assert!(rt.state.tasks.edit_failed);
+        assert!(
+            rt.state
+                .tasks
+                .notice
+                .as_deref()
+                .is_some_and(|note| note.contains("Your changes are kept"))
+        );
+        assert!(rt.find("task-text-save").is_some());
+        assert!(rt.find("task-discard").is_some());
+    }
+
+    #[test]
+    fn failed_owner_due_and_project_picks_retry_without_saying_kept() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        fs::write(
+            root.path().join("device.json"),
+            serde_json::to_vec(&serde_json::json!({"id": "1".repeat(32), "name": "dev-1"}))
+                .unwrap(),
+        )
+        .unwrap();
+        let (mut rt, hang_guard) = stored_tasks_page(root.path());
+        rt.set_viewport((1334.0, 1200.0), 1.0);
+        rt.update(|s, _| {
+            s.config.features.projects = true;
+            s.tasks.projects = s.tasks.store.add_project("Samples").unwrap();
+            s.rebuild_tasks();
+        });
+        drain_task_updates(&mut rt, hang_guard);
+
+        tap_task_control(&mut rt, &format!("ttask-{MEETING}-id-first"));
+        let lock = block_task_store(root.path(), "task-overrides.json");
+
+        tap_task_control(&mut rt, "powner");
+        tap_menu_item(&mut rt, "Me");
+        drain_task_updates(&mut rt, hang_guard);
+        let owner_retry = format!("panel-owner-retry-{MEETING}-0");
+        assert!(container_has_text(&rt, "powner", "No owner"));
+        assert!(rt.find(&owner_retry).is_some());
+        assert_no_kept_anywhere(&rt);
+
+        tap_task_control(&mut rt, "pdue-open");
+        tap_task_control(&mut rt, "pdue-today");
+        drain_task_updates(&mut rt, hang_guard);
+        let due_retry = format!("panel-due-retry-{MEETING}-0");
+        assert!(rt.state.tasks.item(MEETING, 0).unwrap().due.is_none());
+        assert!(rt.find(&due_retry).is_some());
+        assert_no_kept_anywhere(&rt);
+
+        tap_task_control(&mut rt, "pproject");
+        tap_menu_item(&mut rt, "Samples");
+        drain_task_updates(&mut rt, hang_guard);
+        let project_retry = format!("panel-project-retry-{MEETING}-0");
+        assert!(container_has_text(&rt, "pproject", UNSORTED));
+        assert!(rt.find(&project_retry).is_some());
+        assert!(!rt.state.tasks.edit_failed);
+        assert_no_kept_anywhere(&rt);
+
+        fs::remove_dir(lock).unwrap();
+        tap_task_control(&mut rt, &owner_retry);
+        drain_task_updates(&mut rt, hang_guard);
+        assert!(rt.find(&owner_retry).is_none());
+        assert!(rt.find(&due_retry).is_some());
+        assert!(rt.find(&project_retry).is_some());
+        assert_eq!(rt.state.tasks.item(MEETING, 0).unwrap().mine, Some(true));
+
+        let today = rt.state.tasks.today.format("%Y-%m-%d").to_string();
+        tap_task_control(&mut rt, &due_retry);
+        drain_task_updates(&mut rt, hang_guard);
+        assert!(rt.find(&due_retry).is_none());
+        assert!(rt.find(&project_retry).is_some());
+        assert_eq!(
+            rt.state.tasks.item(MEETING, 0).unwrap().due.as_deref(),
+            Some(today.as_str())
+        );
+
+        tap_task_control(&mut rt, &project_retry);
+        drain_task_updates(&mut rt, hang_guard);
+        assert!(rt.find(&project_retry).is_none());
+        assert_eq!(rt.state.tasks.item(MEETING, 0).unwrap().project, "Samples");
+
+        let lock = block_task_store(root.path(), "task-overrides.json");
+        tap_task_control(&mut rt, "pdue-reset");
+        drain_task_updates(&mut rt, hang_guard);
+        assert!(rt.find(&due_retry).is_some());
+        assert_no_kept_anywhere(&rt);
+        fs::remove_dir(lock).unwrap();
+        tap_task_control(&mut rt, &due_retry);
+        drain_task_updates(&mut rt, hang_guard);
+        assert!(rt.find(&due_retry).is_none());
+        assert!(rt.state.tasks.item(MEETING, 0).unwrap().due.is_none());
+    }
+
+    #[test]
+    fn failed_waiting_subtask_reset_and_board_move_picks_retry_without_saying_kept() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = stored_tasks_page(root.path());
+        rt.set_viewport((1334.0, 1200.0), 1.0);
+        rt.update(|s, _| {
+            let meeting = &mut s.meetings[0];
+            meeting.summary.todo[0].subtasks = vec![core::Subtask {
+                id: "s1".into(),
+                title: "Count the samples".into(),
+                done: false,
+            }];
+            fs::write(
+                meeting.folder.join("english-summary.json"),
+                serde_json::to_vec(&meeting.summary).unwrap(),
+            )
+            .unwrap();
+            s.rebuild_tasks();
+        });
+        drain_task_updates(&mut rt, hang_guard);
+
+        let task = rt.state.tasks.item(MEETING, 0).unwrap().clone();
+        rt.state
+            .tasks
+            .store
+            .edit_v2(
+                &task,
+                &root.path().join(MEETING),
+                core::TaskV2Edit::Status(core::TaskStatus::Waiting, None),
+            )
+            .unwrap();
+        rt.update(|s, _| {
+            s.tasks.overrides = s.tasks.store.load_overrides().unwrap();
+            s.rebuild_tasks();
+        });
+        drain_task_updates(&mut rt, hang_guard);
+
+        tap_task_control(&mut rt, &format!("ttask-{MEETING}-id-first"));
+        tap_task_control(&mut rt, "task-advanced");
+        let lock = block_task_store(root.path(), "task-overrides.json");
+
+        tap_task_control(&mut rt, "waiting-choose");
+        tap_menu_item(&mut rt, "Label samples");
+        drain_task_updates(&mut rt, hang_guard);
+        let waiting_retry = format!("panel-waiting-retry-{MEETING}-0");
+        assert!(rt.find(&waiting_retry).is_some());
+        assert!(
+            rt.state
+                .tasks
+                .item(MEETING, 0)
+                .unwrap()
+                .waiting_on
+                .is_none()
+        );
+        assert_no_kept_anywhere(&rt);
+
+        tap_task_control(&mut rt, "panel-sub-s1");
+        drain_task_updates(&mut rt, hang_guard);
+        let sub_retry = format!("panel-sub-s1-retry-{MEETING}-0");
+        assert!(rt.find(&sub_retry).is_some());
+        assert!(!rt.state.tasks.item(MEETING, 0).unwrap().subtasks[0].done);
+        assert_no_kept_anywhere(&rt);
+
+        tap_task_control(&mut rt, "preset");
+        drain_task_updates(&mut rt, hang_guard);
+        let reset_retry = format!("panel-reset-retry-{MEETING}-0");
+        assert!(rt.find(&reset_retry).is_some());
+        assert!(rt.state.tasks.item(MEETING, 0).unwrap().edited);
+        assert_no_kept_anywhere(&rt);
+
+        fs::remove_dir(lock).unwrap();
+        tap_task_control(&mut rt, &waiting_retry);
+        drain_task_updates(&mut rt, hang_guard);
+        assert!(rt.find(&waiting_retry).is_none());
+        assert_eq!(
+            rt.state
+                .tasks
+                .item(MEETING, 0)
+                .unwrap()
+                .waiting_on
+                .as_ref()
+                .and_then(|w| w.task_id.as_deref()),
+            Some("neighbor")
+        );
+
+        tap_task_control(&mut rt, &sub_retry);
+        drain_task_updates(&mut rt, hang_guard);
+        assert!(rt.find(&sub_retry).is_none());
+        assert!(rt.state.tasks.item(MEETING, 0).unwrap().subtasks[0].done);
+
+        tap_task_control(&mut rt, &reset_retry);
+        drain_task_updates(&mut rt, hang_guard);
+        assert!(rt.find(&reset_retry).is_none());
+        assert!(rt.state.tasks.item(MEETING, 0).unwrap().subtasks[0].done);
+
+        let lock = block_task_store(root.path(), "task-overrides.json");
+        tap_task_control(&mut rt, "preset");
+        drain_task_updates(&mut rt, hang_guard);
+        assert!(rt.find(&reset_retry).is_some());
+        fs::remove_dir(lock).unwrap();
+        tap_task_control(&mut rt, &reset_retry);
+        drain_task_updates(&mut rt, hang_guard);
+        assert!(rt.find(&reset_retry).is_none());
+        assert!(!rt.state.tasks.item(MEETING, 0).unwrap().edited);
+
+        rt.update(|s, _| {
+            assert!(s.close_panel());
+            s.set_layout(core::TasksLayout::Board);
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        let lock = block_task_store(root.path(), "task-overrides.json");
+        tap_task_control(&mut rt, &format!("tmove-{MEETING}-0"));
+        tap_menu_item(&mut rt, "In review");
+        drain_task_updates(&mut rt, hang_guard);
+        let board_retry = format!("board-status-retry-{MEETING}-0");
+        assert!(rt.find(&board_retry).is_some());
+        assert_eq!(
+            rt.state.tasks.item(MEETING, 0).unwrap().status,
+            core::TaskStatus::Todo
+        );
+        assert_no_kept_anywhere(&rt);
+
+        fs::remove_dir(lock).unwrap();
+        tap_task_control(&mut rt, &board_retry);
+        drain_task_updates(&mut rt, hang_guard);
+        assert!(rt.find(&board_retry).is_none());
+        assert_eq!(
+            rt.state.tasks.item(MEETING, 0).unwrap().status,
+            core::TaskStatus::Review
         );
     }
 }

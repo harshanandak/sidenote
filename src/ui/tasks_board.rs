@@ -3,9 +3,9 @@
 //! through the same status edit the task panel uses. The page and the panel are `tasks.rs`;
 //! this file only lays the cards out. It is a child of that module, so it reads its helpers.
 use super::{
-    Panel, RowId, State, TickState, View, avatar, button, cards, chevron, date_chip, owner_name,
-    pressable, project_dot, roles, shown_title, status_dot, status_style, task_tick_feedback,
-    tick_key,
+    ChoiceSlot, Panel, PickedChoice, RowId, State, TickState, View, avatar, button, cards, chevron,
+    date_chip, owner_name, pressable, project_dot, roles, shown_title, status_dot, status_style,
+    task_choice_feedback, task_tick_feedback, tick_key,
 };
 use crate::ui::{
     edit_worker::Job,
@@ -119,7 +119,7 @@ impl State {
             ));
             return;
         }
-        if let Some(on) = intent.done.filter(|_| checkbox) {
+        if let Some(on) = intent.done.filter(|_| checkbox || intent.status.is_none()) {
             self.publish_checkbox(Box::new(t), on, TickState::Pending);
         } else {
             let source = match self.edit_source(&t) {
@@ -133,6 +133,16 @@ impl State {
                 }
             };
             let tick = self.stage_task_move(&t, intent, None);
+            let choice = intent.status.map(|status| {
+                Box::new(self.stage_task_choice(
+                    &t,
+                    PickedChoice::Status {
+                        status,
+                        waiting: None,
+                        move_done: intent.done,
+                    },
+                ))
+            });
             self.publish_move(Job::Move {
                 store: self.tasks.store.clone(),
                 ticks: self.store.clone(),
@@ -140,6 +150,8 @@ impl State {
                 source,
                 intent,
                 tick,
+                choice,
+                guard: None,
             });
         }
         self.reveal_card(id, index);
@@ -665,7 +677,14 @@ fn card(
         )
         .child(source)
         .child(area)
-        .children(task_tick_feedback(s, t, "board-tick", p));
+        .children(task_tick_feedback(s, t, "board-tick", p))
+        .children(task_choice_feedback(
+            s,
+            t,
+            &ChoiceSlot::Status,
+            "board-status",
+            p,
+        ));
     if let Some(count) = conflicts {
         body = body.child(
             roles::SMALL
@@ -688,43 +707,37 @@ fn card(
         .filter(|_| tasks.expanded_subtasks.contains(&me))
     {
         let (id, sub_id, done) = (id.clone(), sub.id.clone(), sub.done);
-        body = body.child(
-            pressable(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .items_center()
-                    .child(status_dot(done, 18.0, p))
-                    .child(
-                        roles::META
-                            .wrap(&sub.title, if done { p.faint } else { p.soft })
-                            .max_lines(2)
-                            .grow(1.0)
-                            .min_w(0.0),
-                    ),
-            )
-            .key(format!("subtick-{id}-{index}-{sub_id}"))
-            .label(format!("Subtask: {}", sub.title))
-            .role("checkbox")
-            .checked(done)
-            .radius(5.0)
-            .hover(p.chip)
-            .on_press(move |s: &mut State| {
-                let stable = s
-                    .tasks
-                    .item(&id, index)
-                    .map(|t| t.stable_id.clone())
-                    .unwrap_or_default();
-                s.edit_task_v2(
-                    &id,
-                    index,
-                    core::TaskV2Edit::SubtaskTick {
-                        key: core::subtask_tick_key(&stable, &sub_id),
-                        done: !done,
-                    },
+        body = body
+            .child(
+                pressable(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .items_center()
+                        .child(status_dot(done, 18.0, p))
+                        .child(
+                            roles::META
+                                .wrap(&sub.title, if done { p.faint } else { p.soft })
+                                .max_lines(2)
+                                .grow(1.0)
+                                .min_w(0.0),
+                        ),
                 )
-            }),
-        );
+                .key(format!("subtick-{id}-{index}-{sub_id}"))
+                .label(format!("Subtask: {}", sub.title))
+                .role("checkbox")
+                .checked(done)
+                .radius(5.0)
+                .hover(p.chip)
+                .on_press(move |s: &mut State| s.pick_subtask_tick(&id, index, &sub_id, !done)),
+            )
+            .children(task_choice_feedback(
+                s,
+                t,
+                &ChoiceSlot::Subtask(sub.id.clone()),
+                &format!("board-subtick-{}", sub.id),
+                p,
+            ));
     }
     let dragged = tasks.board_drag.as_ref().is_some_and(|(r, _)| *r == me);
     let mut shell = cards::panel(p)

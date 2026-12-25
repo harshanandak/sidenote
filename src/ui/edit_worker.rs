@@ -1,7 +1,10 @@
 //! At most one editor publication runs at a time; completion targets are immutable session
 //! identities. A save that arrives while one runs waits its turn in `SaveQueue` and is never
 //! dropped.
-use super::{Event, State, tasks::TickAttempt};
+use super::{
+    Event, State,
+    tasks::{ChoiceAttempt, ChoiceSlot, RetryGuard, TickAttempt},
+};
 use serde_json::Value;
 use sidenote::core::{
     self, TaskStore,
@@ -98,6 +101,19 @@ impl SaveError {
             Self::WorkerStopped => "The save stopped. Your changes are kept. Try again.",
         }
     }
+    pub fn not_kept_message(self) -> &'static str {
+        match self {
+            Self::Busy => "Changes are still arriving. The change was not saved.",
+            Self::Moved => {
+                "This task moved after the summary was updated. The change was not saved."
+            }
+            Self::Missing => "This item is no longer available. The change was not saved.",
+            Self::Access => "Could not write to the data folder. The change was not saved.",
+            Self::Invalid => "Could not read the saved data. The change was not saved.",
+            Self::Failed => "Could not save. The change was not saved.",
+            Self::WorkerStopped => "The save stopped. The change was not saved.",
+        }
+    }
 }
 #[derive(Clone, Copy)]
 pub enum Field {
@@ -111,6 +127,7 @@ pub enum Field {
 pub enum Target {
     Tick,
     Checkbox(TickAttempt),
+    Choice(Box<ChoiceAttempt>),
     Task(String, usize, u64),
     Memory(String, u64),
     MemoryComment(String),
@@ -118,7 +135,7 @@ pub enum Target {
 impl Target {
     fn matches(&self, s: &State) -> bool {
         match self {
-            Self::Tick | Self::Checkbox(_) => true,
+            Self::Tick | Self::Checkbox(_) | Self::Choice(_) => true,
             Self::Memory(id, session) => {
                 s.memory.editor_generation == *session && s.memory.cursor.as_ref() == Some(id)
             }
@@ -143,6 +160,8 @@ pub enum Job {
         task: Box<core::TaskItem>,
         source: PathBuf,
         edit: core::TaskV2Edit,
+        choice: Option<Box<ChoiceAttempt>>,
+        guard: Option<Box<RetryGuard>>,
     },
     /// A board move. The steps run one after the other in this one save, so the page takes in
     /// both at once.
@@ -153,6 +172,8 @@ pub enum Job {
         source: PathBuf,
         intent: core::MoveIntent,
         tick: Option<TickAttempt>,
+        choice: Option<Box<ChoiceAttempt>>,
+        guard: Option<Box<RetryGuard>>,
     },
     Grouping {
         store: TaskStore,
@@ -188,6 +209,9 @@ pub enum Job {
         typed: String,
         close: bool,
         session: u64,
+        choice: Option<Box<ChoiceAttempt>>,
+        task: Option<Box<core::TaskItem>>,
+        guard: Option<Box<RetryGuard>>,
     },
     Memory {
         store: MemoryStore,
@@ -237,7 +261,6 @@ impl Job {
             Self::Company { .. }
             | Self::Tick { .. }
             | Self::ManualTick { .. }
-            | Self::V2 { .. }
             | Self::Grouping { .. }
             | Self::TeamEdit { .. }
             | Self::Redo { .. }
@@ -245,16 +268,23 @@ impl Job {
             | Self::Org { .. }
             | Self::ProjectMeta { .. }
             | Self::ProjectContext { .. } => Target::Tick,
-            Self::Move { .. } => self
+            Self::V2 { choice, .. } => choice.clone().map_or(Target::Tick, Target::Choice),
+            Self::Move { choice, .. } => self
                 .checkbox()
                 .cloned()
-                .map_or(Target::Tick, Target::Checkbox),
+                .map(Target::Checkbox)
+                .or_else(|| choice.clone().map(Target::Choice))
+                .unwrap_or(Target::Tick),
             Self::Task {
                 row,
                 index,
                 session,
+                choice,
                 ..
-            } => Target::Task(row.clone(), *index, *session),
+            } => choice.clone().map_or_else(
+                || Target::Task(row.clone(), *index, *session),
+                Target::Choice,
+            ),
             Self::Memory { base, session, .. } => Target::Memory(base.id.clone(), *session),
             Self::MemoryComment { id, .. } => Target::MemoryComment(id.clone()),
         }
@@ -264,14 +294,20 @@ pub enum Completion {
     Company(Result<Box<core::companies::Companies>, String>),
     Redo(Result<core::notes::Admission, SaveError>),
     V2 {
-        result: Result<Box<core::EditView<core::Overrides>>, SaveError>,
+        task: Box<core::TaskItem>,
+        result: Result<Option<Box<core::EditView<core::Overrides>>>, SaveError>,
         added: Option<String>,
+        waiting_text: Option<String>,
+        choice: Option<Box<ChoiceAttempt>>,
+        stale: Option<Box<core::Overrides>>,
     },
     Move {
         id: String,
         moved: Box<core::Moved>,
         error: Option<SaveError>,
         tick: Option<TickAttempt>,
+        choice: Option<Box<ChoiceAttempt>>,
+        stale: Option<Box<core::Overrides>>,
     },
     Preferences {
         teams: Option<core::Teams>,
@@ -291,7 +327,10 @@ pub enum Completion {
         typed: String,
         close: bool,
         session: u64,
-        result: Result<Box<core::EditView<core::Overrides>>, SaveError>,
+        choice: Option<Box<ChoiceAttempt>>,
+        task: Option<Box<core::TaskItem>>,
+        result: Result<Option<Box<core::EditView<core::Overrides>>>, SaveError>,
+        stale: Option<Box<core::Overrides>>,
     },
     Memory {
         id: String,
@@ -331,8 +370,12 @@ impl Completion {
                 row,
                 index,
                 session,
+                choice,
                 ..
-            } => Target::Task(row.clone(), *index, *session),
+            } => choice.clone().map_or_else(
+                || Target::Task(row.clone(), *index, *session),
+                Target::Choice,
+            ),
             Self::Memory { id, session, .. } => Target::Memory(id.clone(), *session),
             Self::MemoryComment { id, .. } => Target::MemoryComment(id.clone()),
             Self::Failed(t) => t.clone(),
@@ -378,7 +421,11 @@ impl Job {
     /// Folds a move into a waiting move of the same card: one save for what the user chose last,
     /// with the status from before still applying where the later move names none.
     fn absorb_move(&mut self, next: &Job) -> bool {
-        if self.checkbox().is_some() || next.checkbox().is_some() {
+        if self.checkbox().is_some()
+            || next.checkbox().is_some()
+            || matches!(self, Self::Move { guard: Some(_), .. })
+            || matches!(next, Self::Move { guard: Some(_), .. })
+        {
             return false;
         }
         let (
@@ -387,6 +434,7 @@ impl Job {
                 intent,
                 source,
                 tick,
+                choice,
                 ..
             },
             Self::Move {
@@ -394,6 +442,7 @@ impl Job {
                 intent: later,
                 source: newer_source,
                 tick: later_tick,
+                choice: later_choice,
                 ..
             },
         ) = (self, next)
@@ -414,6 +463,9 @@ impl Job {
         *task = newer.clone();
         if later_tick.is_some() {
             tick.clone_from(later_tick);
+        }
+        if later_choice.is_some() {
+            choice.clone_from(later_choice);
         }
         if !newer_source.as_os_str().is_empty() {
             source.clone_from(newer_source);
@@ -485,18 +537,52 @@ impl State {
                         task,
                         source,
                         edit,
+                        choice,
+                        guard,
                     } => {
                         let added = if let core::TaskV2Edit::AddSubtask(title) = &edit {
                             Some(title.clone())
                         } else {
                             None
                         };
+                        let waiting_text = match &edit {
+                            core::TaskV2Edit::Status(
+                                core::TaskStatus::Waiting,
+                                Some(core::WaitingOn {
+                                    task_id: None,
+                                    text: Some(text),
+                                }),
+                            ) => Some(text.clone()),
+                            _ => None,
+                        };
+                        let (result, stale) = if let Some(guard) = guard {
+                            match check_retry_guard(&store, None, &task, &guard) {
+                                Ok(Some(overrides)) => (Ok(None), Some(overrides)),
+                                Ok(None) => (
+                                    store
+                                        .edit_v2(&task, &source, edit)
+                                        .map(|v| Some(Box::new(v)))
+                                        .map_err(|e| SaveError::from(&e)),
+                                    None,
+                                ),
+                                Err(e) => (Err(e), None),
+                            }
+                        } else {
+                            (
+                                store
+                                    .edit_v2(&task, &source, edit)
+                                    .map(|v| Some(Box::new(v)))
+                                    .map_err(|e| SaveError::from(&e)),
+                                None,
+                            )
+                        };
                         Completion::V2 {
-                            result: store
-                                .edit_v2(&task, &source, edit)
-                                .map(Box::new)
-                                .map_err(|e| SaveError::from(&e)),
+                            task,
+                            result,
                             added,
+                            waiting_text,
+                            choice,
+                            stale,
                         }
                     }
                     Job::Move {
@@ -506,13 +592,51 @@ impl State {
                         source,
                         intent,
                         tick,
+                        choice,
+                        guard,
                     } => {
-                        let (moved, error) = core::run_move(&store, &ticks, &task, &source, intent);
-                        Completion::Move {
-                            id: task.meeting_id.clone(),
-                            moved: Box::new(moved),
-                            error: error.map(|e| SaveError::from(&e)),
-                            tick,
+                        if let Some(guard) = guard {
+                            match check_retry_guard(&store, Some(&ticks), &task, &guard) {
+                                Ok(Some(overrides)) => Completion::Move {
+                                    id: task.meeting_id.clone(),
+                                    moved: Box::new(core::Moved::default()),
+                                    error: None,
+                                    tick,
+                                    choice,
+                                    stale: Some(overrides),
+                                },
+                                Ok(None) => {
+                                    let (moved, error) =
+                                        core::run_move(&store, &ticks, &task, &source, intent);
+                                    Completion::Move {
+                                        id: task.meeting_id.clone(),
+                                        moved: Box::new(moved),
+                                        error: error.map(|e| SaveError::from(&e)),
+                                        tick,
+                                        choice,
+                                        stale: None,
+                                    }
+                                }
+                                Err(e) => Completion::Move {
+                                    id: task.meeting_id.clone(),
+                                    moved: Box::new(core::Moved::default()),
+                                    error: Some(e),
+                                    tick,
+                                    choice,
+                                    stale: None,
+                                },
+                            }
+                        } else {
+                            let (moved, error) =
+                                core::run_move(&store, &ticks, &task, &source, intent);
+                            Completion::Move {
+                                id: task.meeting_id.clone(),
+                                moved: Box::new(moved),
+                                error: error.map(|e| SaveError::from(&e)),
+                                tick,
+                                choice,
+                                stale: None,
+                            }
                         }
                     }
                     Job::Grouping { store, by } => Completion::Preferences {
@@ -570,11 +694,33 @@ impl State {
                         typed,
                         close,
                         session,
+                        choice,
+                        task,
+                        guard,
                     } => {
-                        let result = store
-                            .merge_task(&row, index, &base, &mine, source.as_deref())
-                            .map(Box::new)
-                            .map_err(|e| SaveError::from(&e));
+                        let (result, stale) = if let (Some(guard), Some(task)) =
+                            (guard, task.as_deref())
+                        {
+                            match check_retry_guard(&store, None, task, &guard) {
+                                Ok(Some(overrides)) => (Ok(None), Some(overrides)),
+                                Ok(None) => (
+                                    store
+                                        .merge_task(&row, index, &base, &mine, source.as_deref())
+                                        .map(|v| Some(Box::new(v)))
+                                        .map_err(|e| SaveError::from(&e)),
+                                    None,
+                                ),
+                                Err(e) => (Err(e), None),
+                            }
+                        } else {
+                            (
+                                store
+                                    .merge_task(&row, index, &base, &mine, source.as_deref())
+                                    .map(|v| Some(Box::new(v)))
+                                    .map_err(|e| SaveError::from(&e)),
+                                None,
+                            )
+                        };
                         Completion::Task {
                             row,
                             index,
@@ -583,7 +729,10 @@ impl State {
                             typed,
                             close,
                             session,
+                            choice,
+                            task,
                             result,
+                            stale,
                         }
                     }
                     Job::Memory {
@@ -721,57 +870,119 @@ impl State {
                 }
                 Err(e) => self.notice = Some(e.message().into()),
             },
-            Completion::V2 { result, added } => match result {
-                Ok(view) => {
-                    if view.generation == core::mutation_generation() {
-                        self.tasks.overrides = view.value;
-                        self.rebuild_tasks();
+            Completion::V2 {
+                task,
+                result,
+                added,
+                waiting_text,
+                choice,
+                stale,
+            } => {
+                if let Some(overrides) = stale {
+                    self.tasks.overrides = *overrides;
+                    if let Some(attempt) = choice {
+                        self.finish_task_choice(*attempt, None, true, None);
                     }
-                    if added.is_some_and(|title| self.tasks.subtask_input.text.trim() == title) {
-                        self.tasks.subtask_input = Default::default();
+                    self.rebuild_tasks();
+                } else {
+                    match result {
+                        Ok(view) => {
+                            if let Some(view) = view
+                                && view.generation == core::mutation_generation()
+                            {
+                                self.tasks.overrides = view.value;
+                                self.rebuild_tasks();
+                            }
+                            if added
+                                .is_some_and(|title| self.tasks.subtask_input.text.trim() == title)
+                            {
+                                self.tasks.subtask_input = Default::default();
+                            }
+                            if let Some(text) = waiting_text {
+                                if self.tasks.waiting_input.text.trim() == text {
+                                    self.tasks.ui.waiting_text = false;
+                                    self.tasks.waiting_input = Default::default();
+                                }
+                                self.clear_task_choice_for(&task, &ChoiceSlot::Waiting);
+                            }
+                            if let Some(attempt) = choice {
+                                self.finish_task_choice(*attempt, None, false, None);
+                            }
+                        }
+                        Err(e) => {
+                            if let Some(attempt) = choice {
+                                self.finish_task_choice(*attempt, Some(e), false, None);
+                            } else {
+                                self.tasks.notice = Some(e.message().into());
+                            }
+                        }
                     }
                 }
-                Err(e) => self.tasks.notice = Some(e.message().into()),
-            },
+            }
             Completion::Move {
                 id,
                 moved,
                 error,
                 tick,
+                choice,
+                stale,
             } => {
-                // Both steps wrote, so only the newest view is current. The tick view is
-                // older than the status view by one write and is taken with it.
-                let newest = moved
-                    .overrides
-                    .as_ref()
-                    .map(|v| v.generation)
-                    .into_iter()
-                    .chain(moved.ticks.as_ref().map(|v| v.generation))
-                    .max();
-                if newest == Some(core::mutation_generation()) {
-                    let core::Moved { ticks, overrides } = *moved;
-                    if let Some(view) = ticks {
-                        self.tasks
-                            .checked
-                            .insert(id.clone(), view.value.checked.clone());
-                        if self.ask_key() == id {
-                            self.saved = view.value;
+                if let Some(overrides) = stale {
+                    self.tasks.overrides = *overrides;
+                    if let Some(attempt) = tick {
+                        self.finish_task_tick(attempt, None, None);
+                    }
+                    if let Some(attempt) = choice {
+                        self.finish_task_choice(*attempt, None, true, None);
+                    }
+                    self.rebuild_tasks();
+                } else {
+                    let tick_saved =
+                        moved.ticks.is_some() || (moved.overrides.is_some() && error.is_some());
+                    // Both steps wrote, so only the newest view is current. The tick view is
+                    // older than the status view by one write and is taken with it.
+                    let newest = moved
+                        .overrides
+                        .as_ref()
+                        .map(|v| v.generation)
+                        .into_iter()
+                        .chain(moved.ticks.as_ref().map(|v| v.generation))
+                        .max();
+                    if newest == Some(core::mutation_generation()) {
+                        let core::Moved { ticks, overrides } = *moved;
+                        if let Some(view) = ticks {
+                            self.tasks
+                                .checked
+                                .insert(id.clone(), view.value.checked.clone());
+                            if self.ask_key() == id {
+                                self.saved = view.value;
+                            }
+                        }
+                        if let Some(view) = overrides {
+                            self.tasks.overrides = view.value;
                         }
                     }
-                    if let Some(view) = overrides {
-                        self.tasks.overrides = view.value;
+                    let checkbox = tick.as_ref().is_some_and(|attempt| attempt.checkbox);
+                    if let Some(attempt) = tick {
+                        self.finish_task_tick(attempt, newest, error);
                     }
+                    let has_choice = choice.is_some();
+                    if let Some(attempt) = choice {
+                        self.finish_task_choice(
+                            *attempt,
+                            error,
+                            false,
+                            tick_saved.then_some(false),
+                        );
+                    }
+                    if let Some(e) = error
+                        && !has_choice
+                        && (!checkbox || e == SaveError::WorkerStopped)
+                    {
+                        self.tasks.notice = Some(e.not_kept_message().into());
+                    }
+                    self.rebuild_tasks();
                 }
-                let checkbox = tick.as_ref().is_some_and(|attempt| attempt.checkbox);
-                if let Some(attempt) = tick {
-                    self.finish_task_tick(attempt, newest, error);
-                }
-                if let Some(e) = error
-                    && (!checkbox || e == SaveError::WorkerStopped)
-                {
-                    self.tasks.notice = Some(e.message().into());
-                }
-                self.rebuild_tasks();
             }
             Completion::ManualTick(result) => match result {
                 Ok(view) => {
@@ -788,10 +999,14 @@ impl State {
             Completion::Failed(Target::Checkbox(attempt)) => {
                 let stopped = SaveError::WorkerStopped;
                 self.finish_task_tick(attempt, None, Some(stopped));
-                self.tasks.notice = Some(stopped.message().into());
+                self.tasks.notice = Some(stopped.not_kept_message().into());
                 if self.view != super::tasks::View::Tasks {
-                    self.notice = Some(stopped.message().into());
+                    self.notice = Some(stopped.not_kept_message().into());
                 }
+                self.rebuild_tasks();
+            }
+            Completion::Failed(Target::Choice(attempt)) => {
+                self.finish_task_choice(*attempt, Some(SaveError::WorkerStopped), false, None);
                 self.rebuild_tasks();
             }
             Completion::Task {
@@ -801,70 +1016,116 @@ impl State {
                 field,
                 typed,
                 close,
+                session,
+                choice,
+                task,
                 result,
-                ..
-            } => match result {
-                Ok(view) => {
-                    let opened = self.tasks.edit_item.as_ref().filter(|t| !t.manual);
-                    let saved = if let Some(item) = opened {
-                        serde_json::to_value(view.value.match_task(
-                            &row,
-                            &item.stable_id,
-                            mine["task"].as_str().unwrap_or(&item.task),
-                            index,
-                        ))
-                        .unwrap_or_default()
-                    } else {
-                        core::live_edit::task_value(&view.value, &row, index)
-                    };
-                    core::live_edit::advance_base(&mut self.tasks.edit_base, &mine, &saved);
-                    let current = view.generation == core::mutation_generation();
-                    if current {
-                        self.tasks.overrides = view.value;
-                        self.rebuild_tasks();
+                stale,
+            } => {
+                if let Some(overrides) = stale {
+                    self.tasks.overrides = *overrides;
+                    if let Some(attempt) = choice {
+                        self.finish_task_choice(*attempt, None, true, None);
                     }
-                    self.tasks.edit_failed = false;
-                    self.tasks.notice = None;
-                    let description_unchanged = !matches!(field, Field::Title)
-                        || self.tasks.inputs.description.text
-                            == mine["description"]
-                                .as_str()
-                                .unwrap_or(&self.tasks.edit_description);
-                    let input = match field {
-                        Field::Title => &mut self.tasks.inputs.title,
-                        Field::Owner | Field::Mine => &mut self.tasks.inputs.owner,
-                        Field::Due => &mut self.tasks.inputs.due,
-                        Field::Project => &mut self.tasks.inputs.project,
-                    };
-                    let unchanged = input.text == typed && description_unchanged;
-                    if matches!(field, Field::Title) {
-                        if unchanged {
-                            self.tasks.ui.title_edit = false;
-                            self.tasks.ui.description_edit = false;
+                    self.rebuild_tasks();
+                } else {
+                    match result {
+                        Ok(view) => {
+                            let panel_matches = self.tasks.editor_generation == session
+                                && self.tasks.panel
+                                    == Some(super::tasks::Panel::Task((row.clone(), index)));
+                            if let Some(view) = view {
+                                if panel_matches {
+                                    let opened =
+                                        self.tasks.edit_item.as_ref().filter(|t| !t.manual);
+                                    let saved = if let Some(item) = opened {
+                                        serde_json::to_value(view.value.match_task(
+                                            &row,
+                                            &item.stable_id,
+                                            mine["task"].as_str().unwrap_or(&item.task),
+                                            index,
+                                        ))
+                                        .unwrap_or_default()
+                                    } else {
+                                        core::live_edit::task_value(&view.value, &row, index)
+                                    };
+                                    core::live_edit::advance_base(
+                                        &mut self.tasks.edit_base,
+                                        &mine,
+                                        &saved,
+                                    );
+                                }
+                                if view.generation == core::mutation_generation() {
+                                    self.tasks.overrides = view.value;
+                                    self.rebuild_tasks();
+                                }
+                            }
+                            if let Some(attempt) = choice {
+                                self.finish_task_choice(*attempt, None, false, None);
+                            } else {
+                                if let Some(task) = task.as_deref()
+                                    && let Some(slot) = match field {
+                                        Field::Owner | Field::Mine => Some(ChoiceSlot::Owner),
+                                        Field::Due => Some(ChoiceSlot::Due),
+                                        Field::Project => Some(ChoiceSlot::Project),
+                                        Field::Title => None,
+                                    }
+                                {
+                                    self.clear_task_choice_for(task, &slot);
+                                }
+                                self.tasks.edit_failed = false;
+                                self.tasks.notice = None;
+                            }
+                            if panel_matches {
+                                let description_unchanged = !matches!(field, Field::Title)
+                                    || self.tasks.inputs.description.text
+                                        == mine["description"]
+                                            .as_str()
+                                            .unwrap_or(&self.tasks.edit_description);
+                                let input = match field {
+                                    Field::Title => &mut self.tasks.inputs.title,
+                                    Field::Owner | Field::Mine => &mut self.tasks.inputs.owner,
+                                    Field::Due => &mut self.tasks.inputs.due,
+                                    Field::Project => &mut self.tasks.inputs.project,
+                                };
+                                let unchanged = input.text == typed && description_unchanged;
+                                if matches!(field, Field::Title) {
+                                    if unchanged {
+                                        self.tasks.ui.title_edit = false;
+                                        self.tasks.ui.description_edit = false;
+                                    }
+                                    if let Some(title) = mine["title"].as_str() {
+                                        self.tasks.edit_title = title.into();
+                                    }
+                                    if let Some(description) = mine["description"].as_str() {
+                                        self.tasks.edit_description = description.into();
+                                    }
+                                } else if unchanged {
+                                    *input = Default::default();
+                                    match field {
+                                        Field::Owner | Field::Mine => {
+                                            self.tasks.ui.owner_edit = false
+                                        }
+                                        Field::Project => self.tasks.ui.new_project = false,
+                                        _ => {}
+                                    }
+                                }
+                                if close && unchanged {
+                                    self.close_panel();
+                                }
+                            }
                         }
-                        if let Some(title) = mine["title"].as_str() {
-                            self.tasks.edit_title = title.into();
+                        Err(e) => {
+                            if let Some(attempt) = choice {
+                                self.finish_task_choice(*attempt, Some(e), false, None);
+                            } else {
+                                self.tasks.edit_failed = true;
+                                self.tasks.notice = Some(e.message().into());
+                            }
                         }
-                        if let Some(description) = mine["description"].as_str() {
-                            self.tasks.edit_description = description.into();
-                        }
-                    } else if unchanged {
-                        *input = Default::default();
-                        match field {
-                            Field::Owner | Field::Mine => self.tasks.ui.owner_edit = false,
-                            Field::Project => self.tasks.ui.new_project = false,
-                            _ => {}
-                        }
-                    }
-                    if close && unchanged {
-                        self.close_panel();
                     }
                 }
-                Err(e) => {
-                    self.tasks.edit_failed = true;
-                    self.tasks.notice = Some(e.message().into());
-                }
-            },
+            }
             Completion::Memory {
                 id, text, result, ..
             } => match result {
@@ -967,6 +1228,33 @@ impl State {
             }
         }
         self.request_refresh();
+    }
+}
+
+fn check_retry_guard(
+    store: &TaskStore,
+    ticks: Option<&core::StateStore>,
+    task: &core::TaskItem,
+    guard: &RetryGuard,
+) -> Result<Option<Box<core::Overrides>>, SaveError> {
+    let overrides = store.load_overrides().map_err(|e| SaveError::from(&e))?;
+    let checked = if let Some(ticks) = ticks
+        && !task.manual
+        && guard.needs_ticks()
+    {
+        Some(
+            ticks
+                .load(&task.meeting_id)
+                .map_err(|e| SaveError::from(&e))?
+                .checked,
+        )
+    } else {
+        None
+    };
+    if guard.matches(task, &overrides, checked.as_ref()) {
+        Ok(None)
+    } else {
+        Ok(Some(Box::new(overrides)))
     }
 }
 
