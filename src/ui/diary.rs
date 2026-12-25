@@ -1743,6 +1743,85 @@ mod tests {
     }
 
     #[test]
+    fn diary_notice_keeps_scroll_position() {
+        use crate::ui::{theme, widgets};
+        use rune::{Env, Runtime, text::TextSystem};
+
+        let mut state = State::new();
+        state.go_home();
+        state.sidebar_open.set(true);
+        state.config.features.daily_check = true;
+        state.config.features.memory = true;
+        state.check_open = true;
+        state.check.report_open = false;
+        state.check.shown = 20;
+        let base = Local::now();
+        state.check.today = base.date_naive();
+        state.check.diary_selected = None;
+        state.meetings = (0_i64..18)
+            .map(|i| {
+                crate::ui::perf_meeting(
+                    format!("1800000000{i:03}-1"),
+                    format!("Harbor review {i}"),
+                    base - Duration::days(i),
+                    Default::default(),
+                )
+            })
+            .collect();
+        state.app_w.set(1320.0);
+        let mut rt = Runtime::with_text(
+            state,
+            crate::ui::view,
+            (1320.0, 720.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        let settle = |rt: &mut Runtime<State>| {
+            for _ in 0..4 {
+                rt.frame(0.2);
+            }
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+        settle(&mut rt);
+
+        rt.update(|_, tx| tx.scroll_to_instant("check-scroll", 0.0, 240.0));
+        settle(&mut rt);
+        let scrolled = rt.scroll_offset_f64("check-scroll").unwrap().1;
+        assert!(scrolled > 0.0, "diary page did not scroll");
+
+        rt.update(|s, _| s.notice = Some("Synthetic diary notice.".into()));
+        settle(&mut rt);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some(widgets::PAGE_NOTICES))
+        );
+        assert_eq!(
+            rt.scroll_offset_f64("check-scroll").unwrap().1,
+            scrolled,
+            "showing a notice reset diary scroll"
+        );
+
+        let (x, y) = rt.find("notice-dismiss").expect("notice-dismiss");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        assert!(rt.state.notice.is_none());
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some(widgets::PAGE_NOTICES))
+        );
+        assert_eq!(
+            rt.scroll_offset_f64("check-scroll").unwrap().1,
+            scrolled,
+            "dismissing a notice reset diary scroll"
+        );
+    }
+
+    #[test]
     fn diary_needs_you_flattens_line_breaks_in_text_and_labels() {
         let _scoped = crate::test_paths::scoped();
         let mut state = State::new();
