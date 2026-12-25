@@ -29,6 +29,7 @@ const INSTRUCTIONS_MAX: usize = 32 * 1024;
 const LINK_PAGE_STEP: usize = 12;
 const ACTION_ERROR_BAND: &str = "project-action-error-band";
 const ACTION_ERROR_KEY: &str = "project-action-error";
+const PROJECT_SCROLL: &str = "project-workspace-scroll";
 
 /// Active tab inside the Project detail workspace.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -763,7 +764,23 @@ fn link_meetings_panel(
                 } else {
                     button("Link", ButtonVariant::Neutral, p)
                         .key(format!("project-link-meeting-{}", m.id))
-                        .on_press(move |s: &mut State| s.request_link_meeting(&mid, &pname))
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            s.request_link_meeting(&mid, &pname);
+                            if s.project_workspace
+                                .pending_relinks
+                                .iter()
+                                .any(|pending| pending.meeting_id == mid)
+                            {
+                                tx.scroll_into_view_in(
+                                    PROJECT_SCROLL,
+                                    format!("project-relink-confirm-{mid}"),
+                                );
+                                tx.scroll_into_view_in(
+                                    PROJECT_SCROLL,
+                                    format!("project-relink-accept-{mid}"),
+                                );
+                            }
+                        })
                 }),
         );
         if let Some(pending) = in_rows.iter().find(|r| r.meeting_id == m.id) {
@@ -1325,15 +1342,14 @@ fn action_error_band(
 }
 
 fn with_ask_bar(s: &State, shell: El, band: Option<El>, k: &Kit, p: Palette) -> El {
-    const SCROLL: &str = "project-workspace-scroll";
     let mut layer = Vec::new();
-    let ask = super::ask::overlay(s, k, p, SCROLL, &mut layer);
+    let ask = super::ask::overlay(s, k, p, PROJECT_SCROLL, &mut layer);
     col()
         .key("project-workspace-pane")
         .grow(Space::X1)
         .min_w(Space::X0)
         .min_h(Space::X0)
-        .child(super::ask::page_scroll(s, shell, SCROLL))
+        .child(super::ask::page_scroll(s, shell, PROJECT_SCROLL))
         .children(band)
         .child(ask)
         .children(layer)
@@ -2674,6 +2690,320 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    fn relink_scroll_fixture(
+        dir: &std::path::Path,
+        size: (f32, f32),
+        filler_before: usize,
+    ) -> rune::Runtime<State> {
+        let dev = serde_json::json!({"id": "a".repeat(32), "name": "dev-a"});
+        std::fs::write(dir.join("device.json"), serde_json::to_vec(&dev).unwrap()).unwrap();
+        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new_in(Some(StateStore::new(dir.to_path_buf())), false);
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
+        state.hex_open = false;
+        state.config.features.projects = true;
+        state.theme_mode = core::ThemeMode::Dark;
+
+        let _ = state.tasks.store.add_project("Apollo").unwrap();
+        let _ = state.tasks.store.add_project("Bramble").unwrap();
+        state.tasks.projects = state
+            .tasks
+            .store
+            .assign_meeting("m-move", "Apollo")
+            .unwrap();
+        state.tasks.names = core::project_names(&state.tasks.projects, &state.tasks.all);
+        state.areas.catalog = state.tasks.projects.area_catalog().unwrap();
+
+        let started = Some(chrono::Local::now());
+        for i in 0..filler_before {
+            let mut meeting = test_meeting(&format!("m-fill-{i}"), &format!("Design sync {i}"));
+            meeting.started = started;
+            state.meetings.push(meeting);
+        }
+        let mut target = test_meeting("m-move", "Hiring plan check-in");
+        target.started = started;
+        state.meetings.push(target);
+        state
+            .nav
+            .meeting_project
+            .insert("m-move".into(), "Apollo".into());
+
+        let bramble = core::areas::project_id("Bramble");
+        state.open_project_detail(Some(bramble));
+        let mut rt = rune::Runtime::with_text(
+            state,
+            crate::ui::view,
+            size,
+            rune::Env::new(true, 1.0),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.on_key = Some(crate::ui::on_key);
+        settle(&mut rt);
+
+        let open_control = |rt: &mut rune::Runtime<State>, key: &str| {
+            let page = rect(rt, PROJECT_SCROLL);
+            let target = rect(rt, key);
+            if target[1] < page[1] || target[1] + target[3] > page[1] + page[3] {
+                rt.update(|_, tx| tx.scroll_into_view_in(PROJECT_SCROLL, key));
+                settle(rt);
+            }
+            tap_visible(rt, key);
+        };
+        open_control(&mut rt, "project-tab-meetings");
+        open_control(&mut rt, "project-toggle-link-meetings");
+        rt
+    }
+
+    fn tap_visible(rt: &mut rune::Runtime<State>, key: &str) {
+        let target = rect(rt, key);
+        let page = rect(rt, PROJECT_SCROLL);
+        let top = target[1].max(page[1]);
+        let bottom = (target[1] + target[3]).min(page[1] + page[3]);
+        assert!(
+            bottom > top + 1.0,
+            "{key} {target:?} has no visible slice inside {page:?}"
+        );
+        let x = target[0] + target[2] * 0.5;
+        let y = (top + bottom) * 0.5;
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(rt);
+    }
+
+    fn scroll_y(rt: &rune::Runtime<State>) -> f64 {
+        rt.scroll_offset_f64(PROJECT_SCROLL).unwrap().1
+    }
+
+    fn assert_inside_view(rt: &rune::Runtime<State>, key: &str, case: &str) {
+        let box_rect = rect(rt, key);
+        let page = rect(rt, PROJECT_SCROLL);
+        let ask = rect(rt, "ask-pill");
+        assert!(
+            box_rect[1] >= page[1] - 0.5 && box_rect[1] + box_rect[3] <= page[1] + page[3] + 0.5,
+            "{case}: {key} {box_rect:?} is outside visible page {page:?}"
+        );
+        assert!(
+            box_rect[1] + box_rect[3] <= ask[1] + 0.5,
+            "{case}: {key} {box_rect:?} overlaps Ask bar {ask:?}"
+        );
+    }
+
+    fn assert_relink_buttons_in_view(rt: &rune::Runtime<State>, case: &str) {
+        assert_inside_view(rt, "project-relink-accept-m-move", case);
+        assert_inside_view(rt, "project-relink-cancel-m-move", case);
+    }
+
+    fn wheel_project(rt: &mut rune::Runtime<State>, dy: f32) {
+        let page = rect(rt, PROJECT_SCROLL);
+        rt.wheel(page[0] + page[2] * 0.5, page[1] + page[3] * 0.5, dy);
+        settle(rt);
+    }
+
+    #[test]
+    fn move_meeting_confirmation_scrolls_into_view_at_bottom_edge_and_stays_put_when_visible() {
+        let _scoped = crate::test_paths::scoped();
+        for (label, size, filler_before, should_scroll) in [
+            ("640x560 bottom edge", (640.0_f32, 560.0_f32), 3usize, true),
+            ("390x800 bottom edge", (390.0_f32, 800.0_f32), 7usize, true),
+            (
+                "1280x900 already visible",
+                (1280.0_f32, 900.0_f32),
+                3usize,
+                false,
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut rt = relink_scroll_fixture(dir.path(), size, filler_before);
+            assert!(scroll_y(&rt).abs() <= 0.5, "{label}: starts at top");
+
+            let page = rect(&rt, PROJECT_SCROLL);
+            let row_before = rect(&rt, "project-link-row-m-move");
+            if should_scroll {
+                assert!(
+                    row_before[1] + row_before[3] > page[1] + page[3] - 40.0,
+                    "{label}: row {row_before:?} should sit near bottom of {page:?}"
+                );
+            }
+
+            tap_visible(&mut rt, "project-link-meeting-m-move");
+            let opened_scroll = scroll_y(&rt);
+            if should_scroll {
+                assert!(
+                    opened_scroll > 0.5,
+                    "{label}: expected scroll, stayed at {opened_scroll}"
+                );
+                let confirm = rect(&rt, "project-relink-confirm-m-move");
+                let page_after = rect(&rt, PROJECT_SCROLL);
+                assert!(
+                    ((confirm[1] + confirm[3]) - (page_after[1] + page_after[3])).abs() <= 1.0,
+                    "{label}: scrolled further than needed: {confirm:?} vs {page_after:?}"
+                );
+            } else {
+                assert!(
+                    opened_scroll.abs() <= 0.5,
+                    "{label}: already-visible confirmation scrolled to {opened_scroll}"
+                );
+            }
+            assert_inside_view(&rt, "project-relink-confirm-m-move", label);
+            assert_relink_buttons_in_view(&rt, label);
+
+            tap(&mut rt, "project-relink-cancel-m-move");
+            assert!(
+                rt.find("project-relink-confirm-m-move").is_none(),
+                "{label}: Cancel did not close confirmation"
+            );
+            assert_eq!(
+                rt.state
+                    .tasks
+                    .projects
+                    .meeting_projects
+                    .get("m-move")
+                    .map(String::as_str),
+                Some("Apollo"),
+                "{label}: Cancel moved meeting"
+            );
+            assert!(
+                (scroll_y(&rt) - opened_scroll).abs() <= 0.5,
+                "{label}: Cancel scrolled from {opened_scroll} to {}",
+                scroll_y(&rt)
+            );
+
+            if should_scroll {
+                wheel_project(&mut rt, 5000.0);
+                assert!(scroll_y(&rt).abs() <= 0.5, "{label}: reset to top");
+                tap_visible(&mut rt, "project-link-meeting-m-move");
+                let after_reopen = scroll_y(&rt);
+                assert!(after_reopen > 0.5, "{label}: reopen scrolled");
+
+                wheel_project(&mut rt, 120.0);
+                let scrolled_away = scroll_y(&rt);
+                assert!(
+                    scrolled_away < after_reopen - 1.0,
+                    "{label}: wheel did not scroll away ({scrolled_away} vs {after_reopen})"
+                );
+                rt.frame(1.0 / 60.0);
+                settle(&mut rt);
+                assert!(
+                    (scroll_y(&rt) - scrolled_away).abs() <= 0.5,
+                    "{label}: scroll away was undone ({} vs {scrolled_away})",
+                    scroll_y(&rt)
+                );
+
+                rt.update(|s, _| {
+                    s.project_workspace.take_relink("m-move");
+                });
+                settle(&mut rt);
+                wheel_project(&mut rt, 5000.0);
+                assert!(
+                    scroll_y(&rt).abs() <= 0.5,
+                    "{label}: reset to top for accept"
+                );
+            }
+
+            tap_visible(&mut rt, "project-link-meeting-m-move");
+            assert_relink_buttons_in_view(&rt, label);
+            tap(&mut rt, "project-relink-accept-m-move");
+            assert!(
+                rt.find("project-relink-confirm-m-move").is_none(),
+                "{label}: Move meeting did not close confirmation"
+            );
+            assert!(
+                rt.find("project-just-linked-m-move").is_some(),
+                "{label}: Move meeting did not mark row linked"
+            );
+            assert_eq!(
+                rt.state
+                    .tasks
+                    .projects
+                    .meeting_projects
+                    .get("m-move")
+                    .map(String::as_str),
+                Some("Bramble"),
+                "{label}: Move meeting did not assign Bramble"
+            );
+            if !should_scroll {
+                assert!(
+                    scroll_y(&rt).abs() <= 0.5,
+                    "{label}: Move meeting scrolled when already visible"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn move_meeting_confirmation_reveals_both_buttons_in_a_short_window_and_on_keyboard_link() {
+        let _scoped = crate::test_paths::scoped();
+
+        let short_dir = tempfile::tempdir().unwrap();
+        let mut short_rt = relink_scroll_fixture(short_dir.path(), (640.0, 200.0), 0);
+        short_rt.update(|_, tx| tx.scroll_into_view_in(PROJECT_SCROLL, "project-link-row-m-move"));
+        settle(&mut short_rt);
+        tap_visible(&mut short_rt, "project-link-meeting-m-move");
+        let page = rect(&short_rt, PROJECT_SCROLL);
+        let confirm = rect(&short_rt, "project-relink-confirm-m-move");
+        assert!(
+            confirm[3] > page[3],
+            "short window should be shorter than confirmation: {confirm:?} vs {page:?}"
+        );
+        assert_relink_buttons_in_view(&short_rt, "short window pointer");
+        tap(&mut short_rt, "project-relink-cancel-m-move");
+        assert!(short_rt.find("project-relink-confirm-m-move").is_none());
+
+        short_rt.update(|_, tx| {
+            tx.focus("project-link-meeting-m-move", true);
+            tx.scroll_key_to("project-link-row-m-move", -60.0);
+        });
+        settle(&mut short_rt);
+        short_rt.key(rune::Key::Enter.into());
+        settle(&mut short_rt);
+        assert_relink_buttons_in_view(&short_rt, "short window spanning keyboard");
+        tap(&mut short_rt, "project-relink-accept-m-move");
+        assert_eq!(
+            short_rt
+                .state
+                .tasks
+                .projects
+                .meeting_projects
+                .get("m-move")
+                .map(String::as_str),
+            Some("Bramble")
+        );
+
+        for (name, key) in [
+            ("Enter", rune::Key::Enter),
+            ("Space", rune::Key::Text(" ".into())),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut rt = relink_scroll_fixture(dir.path(), (640.0, 560.0), 3);
+            rt.update(|_, tx| tx.focus("project-link-meeting-m-move", true));
+            settle(&mut rt);
+            let before = scroll_y(&rt);
+            rt.key(key.into());
+            settle(&mut rt);
+            let after = scroll_y(&rt);
+            assert!(
+                after > before + 0.5,
+                "{name}: expected scroll from {before}, got {after}"
+            );
+            assert_inside_view(&rt, "project-relink-confirm-m-move", name);
+            assert_relink_buttons_in_view(&rt, name);
+            rt.update(|_, tx| {
+                assert_eq!(
+                    tx.focused(),
+                    Some("project-link-meeting-m-move"),
+                    "{name}: focus should behave as before"
+                );
+            });
+            tap(&mut rt, "project-relink-cancel-m-move");
+            assert!(
+                (scroll_y(&rt) - after).abs() <= 0.5,
+                "{name}: Cancel changed scroll from {after} to {}",
+                scroll_y(&rt)
+            );
         }
     }
 }
