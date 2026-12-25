@@ -4,12 +4,14 @@ use crate::warning::TrackWarning;
 
 struct Reply {
     event: SourceEvent,
+    open: bool,
     warning: Option<TrackWarning>,
     pending: Vec<Packet>,
 }
 
 struct Device {
     outstanding: Option<Instant>,
+    open: bool,
     requests: Option<mpsc::Sender<Option<Duration>>>,
     replies: Receiver<Reply>,
     stop: Arc<AtomicBool>,
@@ -40,6 +42,7 @@ pub(super) fn isolate(
             if tx
                 .send(Reply {
                     event,
+                    open: audio.stream_open(),
                     warning: audio.warning(),
                     pending,
                 })
@@ -52,6 +55,7 @@ pub(super) fn isolate(
     }));
     Some(Box::new(Device {
         outstanding: None,
+        open: false,
         requests: Some(requests),
         replies,
         stop: Arc::clone(stop),
@@ -67,6 +71,7 @@ impl AudioSource for Device {
     }
 
     fn recv(&mut self, timeout: Duration) -> SourceEvent {
+        self.open = false;
         let Some(requests) = &self.requests else {
             return SourceEvent::Ended;
         };
@@ -92,6 +97,7 @@ impl AudioSource for Device {
                         continue;
                     }
                     self.outstanding = None;
+                    self.open = reply.open;
                     self.warning = reply.warning;
                     self.pending.extend(reply.pending);
                     return reply.event;
@@ -117,6 +123,10 @@ impl AudioSource for Device {
         }
     }
 
+    fn stream_open(&self) -> bool {
+        self.open
+    }
+
     fn stop(&mut self) {
         self.requests = None;
     }
@@ -125,5 +135,28 @@ impl AudioSource for Device {
     }
     fn drain_pending(&mut self) -> Vec<Packet> {
         std::mem::take(&mut self.pending)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_wait_is_not_an_open_stream_reply() {
+        let (requests, _rx) = mpsc::channel();
+        let (_tx, replies) = mpsc::channel();
+        let mut device = Device {
+            outstanding: None,
+            open: true,
+            requests: Some(requests),
+            replies,
+            stop: Arc::default(),
+            source: Source::System,
+            warning: None,
+            pending: Vec::new(),
+        };
+        assert_eq!(device.recv(POLL_INTERVAL), SourceEvent::Timeout);
+        assert!(!device.stream_open());
     }
 }

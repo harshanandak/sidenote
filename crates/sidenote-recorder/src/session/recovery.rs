@@ -6,6 +6,7 @@ use std::{
 };
 
 type Factory = fn() -> Result<Box<dyn Transcriber>, RecorderError>;
+pub(super) const OWNER: &str = "sidenote_recorder";
 const ATTEMPTS: &str = "sidenote_recovery_attempts";
 
 pub fn recover(root: &Path, factory: Factory, log: fn(&str)) {
@@ -54,6 +55,15 @@ fn candidate(dir: &Path) -> Option<MeetingManifest> {
             _ => return None,
         }
     }
+    match m.extra.get(OWNER) {
+        Some(value) if value.as_bool() != Some(true) => return None,
+        None => {
+            let mic = inspect(&dir.join(&m.microphone.file)).ok()?;
+            let system = inspect(&dir.join(&m.system.file)).ok()?;
+            mic.or(system)?;
+        }
+        _ => {}
+    }
     Some(m)
 }
 
@@ -98,13 +108,14 @@ fn finish(folder: &MeetingFolder, mut m: MeetingManifest, factory: Factory) -> i
         _ => {}
     }
     let mut bytes = 0;
+    let mut damaged = Vec::new();
     for track in [&m.microphone, &m.system] {
-        match inspect(&dir.join(&track.file)) {
-            Ok(size) => bytes = bytes.max(size.unwrap_or_default()),
-            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
-                bytes = 0;
-                break;
-            }
+        let path = dir.join(&track.file);
+        match inspect(&path) {
+            Ok(Some(size)) => bytes = bytes.max(size),
+            Ok(None) if !path.try_exists()? => (),
+            Ok(None) => damaged.push(track.file.clone()),
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => damaged.push(track.file.clone()),
             Err(e) => return Err(e),
         }
     }
@@ -118,7 +129,7 @@ fn finish(folder: &MeetingFolder, mut m: MeetingManifest, factory: Factory) -> i
     } else {
         m.extra.insert(ATTEMPTS.into(), (attempts + 1).into());
         folder.write_manifest(&m)?;
-        attempt(folder, &mut m, factory, attempts)
+        attempt(folder, &mut m, factory, attempts, &damaged)
     };
     if result.is_err() && attempts >= 1 {
         m.status = MeetingStatus::Interrupted;
@@ -153,11 +164,15 @@ fn attempt(
     m: &mut MeetingManifest,
     factory: Factory,
     attempts: u64,
+    damaged: &[String],
 ) -> io::Result<()> {
     let dir = folder.path();
     let mut samples = 0;
     for track in [&mut m.system, &mut m.microphone] {
         let path = dir.join(&track.file);
+        if damaged.contains(&track.file) {
+            continue;
+        }
         let Some(bytes) = inspect(&path)? else {
             continue;
         };
@@ -178,16 +193,22 @@ fn attempt(
     folder.write_manifest(m)?;
     let scratch = dir.join(format!(".sidenote-recovery-{attempts}"));
     fs::create_dir(&scratch)?;
-    let result = retranscribe::retranscribe(
+    let result = retranscribe::selected(
         dir,
         &scratch,
         LanguageHint::default(),
         Box::new(factory),
         &Arc::default(),
         |_, _| {},
+        |name| !damaged.iter().any(|bad| bad == name),
     );
     clean_scratch(&scratch);
-    let pass = result.map_err(io::Error::other)?;
+    let mut pass = result.map_err(io::Error::other)?;
+    pass.warnings.extend(
+        damaged
+            .iter()
+            .map(|file| format!("Skipped damaged track {file}.")),
+    );
     folder.finalize_transcript(&pass.entries)?;
     if !pass.warnings.is_empty() {
         m.extra.insert(

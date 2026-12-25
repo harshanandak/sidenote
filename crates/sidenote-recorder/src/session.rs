@@ -802,6 +802,7 @@ impl NativeRecorder {
             tags: Vec::new(),
             extra: serde_json::Map::new(),
         };
+        manifest.extra.insert(recovery::OWNER.into(), true.into());
         let folder = match MeetingFolder::start(&self.meetings_dir, &manifest, self.diagnostic) {
             Ok(folder) => Arc::new(folder),
             Err(error) => {
@@ -1518,6 +1519,8 @@ fn run_capture(sources: SourcePair, context: CaptureContext) {
                     *lock(&progress.operation) = "processing";
                     if pipeline.source == Source::Microphone {
                         levels.warnings.set(audio.warning());
+                    } else if matches!(event, SourceEvent::Timeout) && audio.stream_open() {
+                        pipeline.interrupted = None;
                     }
                     event
                 }
@@ -2970,6 +2973,9 @@ mod tests {
             let mut audio = fs::read(&path).unwrap();
             audio.truncate(len);
             if len == 100 {
+                let mut m = read_manifest(folder.path());
+                m.extra.insert("sidenote_recorder".into(), true.into());
+                folder.write_manifest(&m).unwrap();
                 audio[0] = 0;
             }
             fs::write(&path, &audio).unwrap();
@@ -3023,6 +3029,28 @@ mod tests {
     }
 
     #[test]
+    fn recovery_uses_only_the_healthy_track_in_a_marked_recording() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = abandoned(root.path());
+        let dir = folder.path();
+        let mut m = read_manifest(dir);
+        m.extra.insert("sidenote_recorder".into(), true.into());
+        folder.write_manifest(&m).unwrap();
+        let path = dir.join("system.wav");
+        fs::write(&path, [7; 100]).unwrap();
+        recover_fixture(root.path());
+        let m = read_manifest(dir);
+        assert_eq!(m.status, MeetingStatus::Complete);
+        assert!(
+            m.extra["transcription_warnings"]
+                .to_string()
+                .contains("system.wav")
+        );
+        assert_eq!(fs::read(path).unwrap(), [7; 100]);
+        assert!(dir.join("transcript.ndjson").exists());
+    }
+
+    #[test]
     fn recovery_transcribes_with_incomplete_sibling_header() {
         let root = tempfile::tempdir().unwrap();
         let folder = abandoned(root.path());
@@ -3058,7 +3086,7 @@ mod tests {
     }
 
     #[test]
-    fn recovery_skips_terminal_and_interrupts_float_and_bounds_failed_attempts() {
+    fn recovery_skips_terminal_and_float_and_bounds_failed_attempts() {
         let root = tempfile::tempdir().unwrap();
         let folder = abandoned(root.path());
         let dir = folder.path();
@@ -3085,8 +3113,15 @@ mod tests {
         .unwrap()
         .finalize()
         .unwrap();
+        let files = [
+            dir.join("manifest.json"),
+            path.clone(),
+            dir.join("microphone.wav"),
+        ];
+        let before = files.each_ref().map(|p| fs::read(p).unwrap());
         recover_fixture(root.path());
-        assert_eq!(read_manifest(dir).status, MeetingStatus::Interrupted);
+        assert_eq!(files.each_ref().map(|p| fs::read(p).unwrap()), before);
+        assert!(!dir.join("active.lock").exists());
         assert!(MeetingFolder::claim(dir.to_owned()).is_ok());
         folder.write_manifest(&m).unwrap();
         fs::remove_file(path).unwrap();
@@ -6020,6 +6055,57 @@ mod tests {
             event
         }
 
+        fn stop(&mut self) {}
+    }
+
+    #[test]
+    fn silent_system_reply_clears_a_device_stall() {
+        let root = tempfile::tempdir().unwrap();
+        let gate = EndGate::new();
+        let source = QuietSystem {
+            gate: gate.clone(),
+            first: true,
+        };
+        let recorder = fixture_recorder(root.path(), None, Some(Box::new(source)));
+        let id = recorder
+            .start(&StartRequest {
+                system_audio: true,
+                ..StartRequest::default()
+            })
+            .unwrap();
+        let dir = root.path().join(id.as_str());
+        assert_eq!(read_manifest(&dir).extra["sidenote_recorder"], true);
+        wait_until("system stall", || {
+            gate.reached() && recorder.capture_reconnecting(&id)
+        });
+        gate.open();
+        wait_until("silent system reply", || {
+            !recorder.capture_reconnecting(&id)
+        });
+        recorder.stop(&id).unwrap();
+        assert_eq!(read_manifest(&dir).status, MeetingStatus::Complete);
+    }
+
+    struct QuietSystem {
+        gate: Arc<EndGate>,
+        first: bool,
+    }
+    impl AudioSource for QuietSystem {
+        fn source(&self) -> Source {
+            Source::System
+        }
+        fn recv(&mut self, _timeout: Duration) -> SourceEvent {
+            if self.first {
+                self.first = false;
+                let SourceEvent::Packet(mut packet) = scripted_packet(0, 32000) else {
+                    unreachable!()
+                };
+                packet.source = Source::System;
+                return SourceEvent::Packet(packet);
+            }
+            self.gate.reach_and_wait();
+            SourceEvent::Timeout
+        }
         fn stop(&mut self) {}
     }
 
