@@ -1247,7 +1247,7 @@ impl State {
         };
         match self.tasks.store.rename_project(&r.from, &target) {
             Ok(p) => {
-                self.tasks.projects = p;
+                self.set_projects(p);
                 if self.tasks.collapsed.remove(&r.from) {
                     self.tasks.collapsed.insert(target);
                 }
@@ -3425,27 +3425,24 @@ fn project_control(
                     super::widgets::ButtonRole::Secondary,
                     p,
                 )
-                .on_press(move |s: &mut State| {
-                    match s.tasks.store.add_project(&typed) {
-                        Ok(p) => {
-                            s.tasks.projects = p;
-                            let ok = if is_panel {
-                                s.set_panel_task_project(&typed)
-                            } else {
-                                s.tasks.add_project = Some(s.tasks.projects.resolve(&typed));
-                                true
-                            };
-                            if ok && !s.tasks.edit_failed && !s.edit_busy {
-                                s.tasks.ui.new_project = false;
-                                s.tasks.inputs.project = TextEdit::default();
-                            }
+                .on_press(move |s: &mut State| match s.create_project(&typed) {
+                    Ok(resolved) => {
+                        let ok = if is_panel {
+                            s.set_panel_task_project(&resolved)
+                        } else {
+                            s.tasks.add_project = Some(resolved);
+                            true
+                        };
+                        if ok && !s.tasks.edit_failed && !s.edit_busy {
+                            s.tasks.ui.new_project = false;
+                            s.tasks.inputs.project = TextEdit::default();
                         }
-                        Err(e) => {
-                            s.tasks.notice = Some(super::project::save_notice(
-                                &e,
-                                super::edit_worker::SaveError::from(&e).message(),
-                            ))
-                        }
+                    }
+                    Err(e) => {
+                        s.tasks.notice = Some(super::project::save_notice(
+                            &e,
+                            super::edit_worker::SaveError::from(&e).message(),
+                        ))
                     }
                 }),
             );
@@ -7657,5 +7654,233 @@ mod tests {
         let saved = s.tasks.store.load_projects().unwrap();
         assert_eq!(core::project_names(&saved, &[]), ["Apollo"]);
         assert!(saved.aliases.is_empty());
+    }
+
+    fn tap_live_control(rt: &mut rune::Runtime<State>, key: &str) {
+        let el = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("Missing {key}"));
+        let (x, y) = (el.rect[0] + el.rect[2] / 2.0, el.rect[1] + el.rect[3] / 2.0);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.2);
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    fn tap_menu_item(rt: &mut rune::Runtime<State>, label: &str) {
+        let el = rt
+            .elements()
+            .into_iter()
+            .find(|e| {
+                !e.exiting && e.role.starts_with("menuitem") && e.label.as_deref() == Some(label)
+            })
+            .unwrap_or_else(|| panic!("Missing menu item {label}"));
+        let (x, y) = (el.rect[0] + el.rect[2] / 2.0, el.rect[1] + el.rect[3] / 2.0);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.2);
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    #[test]
+    fn creating_a_project_in_add_task_saves_the_task_in_that_project() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = stored_tasks_page(root.path());
+        rt.update(|s, _| {
+            s.config.features.projects = true;
+            s.tasks.grouping = TaskGrouping::Due;
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+
+        tap_live_control(&mut rt, "task-add");
+        assert_eq!(rt.state.tasks.panel, Some(Panel::Add));
+
+        tap_live_control(&mut rt, "add-title");
+        rt.paste("Draft launch checklist");
+        rt.settle_all();
+        rt.frame(0.0);
+
+        tap_live_control(&mut rt, "add-project");
+        tap_menu_item(&mut rt, "New project...");
+        tap_live_control(&mut rt, "add-project-new");
+        rt.paste("Cobalt");
+        rt.settle_all();
+        rt.frame(0.0);
+
+        tap_live_control(&mut rt, "task-project-create");
+        assert_eq!(rt.state.tasks.notice, None);
+        assert!(!rt.state.tasks.ui.new_project);
+        assert_eq!(rt.state.tasks.add_project.as_deref(), Some("Cobalt"));
+        assert!(rt.state.tasks.names.iter().any(|n| n == "Cobalt"));
+
+        tap_live_control(&mut rt, "add-save");
+        drain_task_updates(&mut rt, hang_guard);
+        rt.settle_all();
+        rt.frame(0.0);
+
+        assert_eq!(rt.state.tasks.notice, None);
+        assert_eq!(rt.state.tasks.ui.error, None);
+        assert_eq!(rt.state.tasks.panel, None);
+
+        let saved_projects = rt.state.tasks.store.load_projects().unwrap();
+        assert_eq!(saved_projects.matches("Cobalt"), ["Cobalt"]);
+        let saved_overrides = rt.state.tasks.store.load_overrides().unwrap();
+        let saved_task = saved_overrides
+            .manual
+            .iter()
+            .find(|task| task.task == "Draft launch checklist")
+            .expect("new task saved on disk");
+        assert_eq!(saved_task.project.as_deref(), Some("Cobalt"));
+
+        let row_key = format!("trow-{MANUAL}/{}-0", saved_task.id);
+        let elements = rt.elements();
+        let row = elements
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(row_key.as_str()))
+            .expect("new task row shown on screen");
+        let row_prefix = format!("{}/", row.path);
+        assert!(elements.iter().any(|e| {
+            !e.exiting
+                && e.path.starts_with(&row_prefix)
+                && e.text.as_deref() == Some("Draft launch checklist")
+        }));
+        assert!(elements.iter().any(|e| {
+            !e.exiting && e.path.starts_with(&row_prefix) && e.text.as_deref() == Some("Cobalt")
+        }));
+    }
+
+    #[test]
+    fn creating_a_project_in_an_open_task_moves_and_saves_the_task() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = stored_tasks_page(root.path());
+        rt.update(|s, _| {
+            s.config.features.projects = true;
+            s.tasks.grouping = TaskGrouping::Due;
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+
+        tap_live_control(&mut rt, &format!("ttask-{MEETING}-id-first"));
+        assert_eq!(rt.state.tasks.panel, Some(Panel::Task((MEETING.into(), 0))));
+
+        tap_live_control(&mut rt, "pproject");
+        tap_menu_item(&mut rt, "New project...");
+        tap_live_control(&mut rt, "pproject-input");
+        rt.paste("Helios");
+        rt.settle_all();
+        rt.frame(0.0);
+
+        tap_live_control(&mut rt, "task-project-create");
+        drain_task_updates(&mut rt, hang_guard);
+        rt.settle_all();
+        rt.frame(0.0);
+
+        assert_eq!(rt.state.tasks.notice, None);
+        assert!(!rt.state.tasks.edit_failed);
+        assert!(!rt.state.tasks.ui.new_project);
+        assert!(rt.state.tasks.names.iter().any(|n| n == "Helios"));
+        assert_eq!(rt.state.tasks.item(MEETING, 0).unwrap().project, "Helios");
+
+        let elements = rt.elements();
+        let project_button = elements
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("pproject"))
+            .expect("project control shown on open task");
+        assert_eq!(project_button.label.as_deref(), Some("Project: Helios"));
+        let button_prefix = format!("{}/", project_button.path);
+        assert!(elements.iter().any(|e| {
+            !e.exiting && e.path.starts_with(&button_prefix) && e.text.as_deref() == Some("Helios")
+        }));
+
+        let saved_projects = rt.state.tasks.store.load_projects().unwrap();
+        assert_eq!(saved_projects.matches("Helios"), ["Helios"]);
+        let saved_overrides = rt.state.tasks.store.load_overrides().unwrap();
+        let saved_task = saved_overrides
+            .match_task(MEETING, "first", "Collect samples", 0)
+            .expect("task override saved on disk");
+        assert_eq!(saved_task.project.as_deref(), Some("Helios"));
+    }
+
+    #[test]
+    fn failed_project_save_from_task_shows_error_and_updates_neither_list() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, _hang_guard) = stored_tasks_page(root.path());
+        let _lock = crate::ui::project::tests::block_projects(root.path());
+        rt.update(|s, _| {
+            s.config.features.projects = true;
+            s.tasks.grouping = TaskGrouping::Due;
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+
+        tap_live_control(&mut rt, "task-add");
+        tap_live_control(&mut rt, "add-project");
+        tap_menu_item(&mut rt, "New project...");
+        tap_live_control(&mut rt, "add-project-new");
+        rt.paste("Boreal");
+        rt.settle_all();
+        rt.frame(0.0);
+
+        tap_live_control(&mut rt, "task-project-create");
+
+        let notice = rt
+            .state
+            .tasks
+            .notice
+            .clone()
+            .expect("failed project save shows a notice");
+        assert!(!notice.is_empty());
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some(notice.as_str()))
+        );
+        assert!(rt.state.tasks.ui.new_project);
+        assert_eq!(rt.state.tasks.inputs.project.text, "Boreal");
+        assert_eq!(rt.state.tasks.add_project, None);
+        assert!(rt.state.tasks.projects.matches("Boreal").is_empty());
+        assert!(!rt.state.tasks.names.iter().any(|n| n == "Boreal"));
+        assert!(
+            rt.state
+                .tasks
+                .store
+                .load_projects()
+                .unwrap()
+                .matches("Boreal")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn renaming_a_project_updates_both_project_lists_immediately() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let hang_guard = Instant::now() + TASK_UPDATE_HANG_GUARD;
+        let mut s = crate::ui::project::tests::state_with_store(root.path());
+        s.set_projects(s.tasks.store.add_project("Cobalt").unwrap());
+        s.start_rename("Cobalt");
+        s.tasks.rename_input = input_with("Boreal");
+
+        s.commit_rename();
+
+        assert_eq!(s.tasks.projects.matches("Boreal"), ["Boreal"]);
+        assert_eq!(s.tasks.names, ["Boreal"]);
+        assert_eq!(s.cached_project("Boreal").as_deref(), Some("Boreal"));
+
+        while s.areas.refresh_pending {
+            let event = next_task_event(&s, hang_guard);
+            s.apply_event(event);
+        }
+        assert_eq!(s.tasks.names, ["Boreal"]);
     }
 }
