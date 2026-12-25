@@ -1330,6 +1330,7 @@ mod tests {
 
         let _ = state.tasks.store.add_project("Apollo").unwrap();
         state.tasks.projects = state.tasks.store.add_project("Beta").unwrap();
+        state.tasks.names = core::project_names(&state.tasks.projects, &state.tasks.all);
         state.areas.catalog = state.tasks.projects.area_catalog().unwrap();
         state.meetings = vec![
             test_meeting("m1", "Alpha Sync"),
