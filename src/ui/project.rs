@@ -211,6 +211,13 @@ impl State {
         self.project_form = Some(id.to_string());
     }
 
+    /// Closes the form and drops the message it showed, so it can't turn up on another page.
+    pub(super) fn close_project_form(&mut self) {
+        if self.project_form.take().is_some() {
+            self.tasks.notice = None;
+        }
+    }
+
     fn commit_project_form(&mut self) {
         let Some(id) = self.project_form.clone() else {
             return;
@@ -437,7 +444,7 @@ fn chip_with(
 
 fn form_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if e.key == Key::Escape {
-        s.project_form = None;
+        s.close_project_form();
         tx.blur();
         return true;
     }
@@ -524,7 +531,7 @@ pub fn form(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
                     }))
                     .child(
                         super::tasks::button("Cancel", "project-cancel", false, p)
-                            .on_press(|s: &mut State| s.project_form = None),
+                            .on_press(|s: &mut State| s.close_project_form()),
                     ),
             )
             .children(s.tasks.notice.as_deref().map(|note| {
@@ -776,5 +783,27 @@ pub(super) mod tests {
             .into_iter()
             .find(|e| e.key.as_deref() == Some("project-form-notice"));
         assert_eq!(notice.and_then(|e| e.text).as_deref(), Some(expected));
+
+        let tap = |rt: &mut rune::Runtime<State>, key: &str| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("Missing {key}"));
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.2);
+        };
+        tap(&mut rt, "project-cancel");
+        assert_eq!(rt.state.project_form, None);
+        assert_eq!(rt.state.tasks.notice, None);
+
+        rt.update(|s, _| {
+            s.start_project_form(MEETING);
+            s.create_meeting_project(MEETING, "Unsorted");
+        });
+        rt.frame(0.2);
+        assert_eq!(rt.state.tasks.notice.as_deref(), Some(expected));
+        tap(&mut rt, "project-input");
+        rt.key(Key::Escape.into());
+        assert_eq!(rt.state.project_form, None);
+        assert_eq!(rt.state.tasks.notice, None);
     }
 }

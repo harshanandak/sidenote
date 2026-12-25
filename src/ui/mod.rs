@@ -1903,7 +1903,7 @@ impl State {
         self.notice = None;
         ask::close_model_picker(self);
         self.project_menu = None;
-        self.project_form = None;
+        self.close_project_form();
         self.thread_hidden = false;
         self.pending_scroll = None;
         self.load_saved();

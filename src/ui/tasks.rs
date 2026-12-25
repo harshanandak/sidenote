@@ -3434,8 +3434,10 @@ fn project_control(
                             }
                         }
                         Err(e) => {
-                            s.tasks.notice =
-                                Some(super::edit_worker::SaveError::from(&e).message().into())
+                            s.tasks.notice = Some(super::project::save_notice(
+                                &e,
+                                super::edit_worker::SaveError::from(&e).message(),
+                            ))
                         }
                     }
                 }),
@@ -7428,6 +7430,44 @@ mod tests {
                 .unwrap()
                 .tasks
                 .contains_key(MEETING)
+        );
+    }
+
+    #[test]
+    fn creating_unsorted_from_a_task_says_why_it_is_refused() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let mut s = crate::ui::project::tests::state_with_store(root.path());
+        s.tasks.ui.new_project = true;
+        s.tasks.inputs.project = input_with("Unsorted");
+        let mut rt = rune::Runtime::new(
+            s,
+            |s: &State, _| {
+                let p = crate::ui::theme::palette(false);
+                let k = crate::ui::theme::kit(&p);
+                project_control(s, &k, None, p, &mut Vec::new())
+            },
+            (800.0, 400.0),
+            rune::Env::default(),
+        );
+        rt.frame(0.0);
+
+        tap_task_control(&mut rt, "task-project-create");
+
+        assert_eq!(
+            rt.state.tasks.notice.as_deref(),
+            Some("Unsorted is used for work without a project. Choose another name.")
+        );
+        assert!(rt.state.tasks.ui.new_project);
+        assert_eq!(rt.state.tasks.inputs.project.text, "Unsorted");
+        assert!(
+            rt.state
+                .tasks
+                .store
+                .load_projects()
+                .unwrap()
+                .projects
+                .is_empty()
         );
     }
 
