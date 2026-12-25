@@ -418,6 +418,7 @@ jobs:
         with: { node-version: '24', package-manager-cache: false }
       - name: Test agent policy classifier
         run: node --test .github/agent-policy/check.test.mjs
+      - run: node --test tools/workflows/quick-check.test.mjs
       - name: Test Latest publish ordering
         run: bash tools/test_release_publish.sh
       - name: Run portable pipeline tests
