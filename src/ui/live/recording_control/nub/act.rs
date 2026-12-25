@@ -43,6 +43,7 @@ impl State {
     pub(in crate::ui) fn shortcut_stop(&mut self, tx: &mut rune::Tx) {
         if let Some(face) = super::running(self) {
             if let Some(reason) = face.off {
+                hex::StopSource::Shortcut.reject("refused reason=disabled");
                 self.show_toast_for(reason, std::time::Duration::from_secs(4), tx);
                 return;
             }
@@ -50,10 +51,11 @@ impl State {
                 && !face.stopping
                 && let Some(id) = face.meeting
             {
-                super::send(self, Act::Stop, &id);
+                super::send_from(self, Act::Stop, &id, hex::StopSource::Shortcut);
                 return;
             }
         }
+        hex::StopSource::Shortcut.reject("refused reason=unavailable");
         self.show_toast_for(
             "The meeting cannot be stopped yet.",
             std::time::Duration::from_secs(4),
@@ -101,7 +103,17 @@ impl Act {
     }
 
     /// Runs this act for `meeting`, the one its button was drawn for.
+    #[cfg(test)]
     pub(super) fn perform(self, s: &mut State, meeting: &str) -> Answer {
+        self.perform_from(s, meeting, hex::StopSource::Pill)
+    }
+
+    pub(super) fn perform_from(
+        self,
+        s: &mut State,
+        meeting: &str,
+        source: hex::StopSource,
+    ) -> Answer {
         if current(s) != Some(meeting) {
             return None;
         }
@@ -123,7 +135,7 @@ impl Act {
                 }
                 s.live_meeting_resume(meeting);
             }
-            Self::Stop => s.meeting_generate_for(meeting),
+            Self::Stop => s.meeting_generate_from(meeting, source),
             _ => return None,
         }
         let after = meeting_state::derive(s, Some(meeting));

@@ -3949,6 +3949,7 @@ pub fn pane(
                 col().w_full().items_center().child(doc),
                 "hex-scroll",
             )
+            .scroll_margin(Space::X16)
         })
         .children((!notices.is_empty()).then(|| {
             col()
