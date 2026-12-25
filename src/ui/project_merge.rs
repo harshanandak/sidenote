@@ -69,7 +69,7 @@ impl State {
         if !self.config.features.projects || self.project_merge.pending.is_some() {
             return;
         }
-        self.tasks.rename = None;
+        self.cancel_rename();
         self.clear_project_merge();
         self.project_merge.from = Some(from.into());
         self.go_meetings();
