@@ -927,6 +927,7 @@ impl Inventory {
             self.hasher.update(part.as_bytes());
         }
     }
+    /// `state_root` leaves out the app log, which grows without any catalog change.
     fn walk(
         &mut self,
         dir: &Path,
@@ -971,7 +972,6 @@ impl Inventory {
             if skip.iter().any(|s| *s == name_str) {
                 continue;
             }
-            // The listener appends here independently of catalog changes.
             if state_root && name == "sidenote.log" && entry.file_type().is_ok_and(|t| t.is_file())
             {
                 continue;
