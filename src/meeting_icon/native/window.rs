@@ -1715,6 +1715,9 @@ fn meeting_icon_capture_affinity_updates_live_windows() {
     wait_for(card, WDA_EXCLUDEFROMCAPTURE);
     store_io::write(&config_path, &config).unwrap();
     wait_for(card, WDA_NONE);
+    config.meeting_icon_in_captures = false;
+    config.save(root).unwrap();
+    wait_for(card, WDA_EXCLUDEFROMCAPTURE);
     std::fs::remove_file(config_path).unwrap();
     wait_for(card, WDA_NONE);
 }

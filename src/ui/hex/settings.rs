@@ -1313,6 +1313,14 @@ fn app_index() -> Vec<Destination> {
             false,
         ),
         entry(
+            "meeting-icon-capture-row",
+            "Show the floating pill in screenshots and recordings",
+            "hide screen captures recording meeting icon",
+            Page::Hex,
+            3,
+            false,
+        ),
+        entry(
             "label-speakers-row",
             LABEL_SPEAKERS,
             "speaker voices who said names voice model download remove meeting recording",
@@ -7654,6 +7662,7 @@ pub(in crate::ui) mod tests {
             ("recorder-system-audio-row", Page::Hex, 1, "system audio"),
             ("recorder-no-speech-row", Page::Hex, 3, "no speech"),
             ("live-transcript-agents-row", Page::Hex, 3, "agent"),
+            ("meeting-icon-capture-row", Page::Hex, 3, "screenshots"),
             ("label-speakers-row", Page::Hex, 3, "speaker"),
             ("label-speakers-row", Page::Hex, 3, "voices"),
             ("label-speakers-row", Page::Hex, 3, "who said"),

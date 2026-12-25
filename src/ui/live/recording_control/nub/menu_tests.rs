@@ -60,6 +60,28 @@ fn nub_more_opens_a_menu_beside_the_bar() {
 }
 
 #[test]
+fn capture_row_closes_the_menu_in_both_states() {
+    let _scoped = crate::test_paths::scoped();
+    for (visible, label) in [
+        (false, "Show in screenshots and recordings"),
+        (true, "Hide from screenshots and recordings"),
+    ] {
+        let (mut nub, _dir) = nub(RecordingStatus::Recording);
+        nub.face.in_captures = visible;
+        nub.inside = true;
+        let mut rt = drawn(nub);
+        rt.click(MORE);
+        rt.frame(1.0);
+        let key = "meeting-nub-capture";
+        assert_eq!(element(&rt, key).label.as_deref(), Some(label));
+        rt.click(key);
+        assert!(!rt.state.menu);
+        rt.frame(0.2);
+        assert!(!has(&rt, key));
+    }
+}
+
+#[test]
 fn nub_menu_closes_with_the_bar_and_after_a_choice() {
     let (mut nub, _dir) = nub(RecordingStatus::Recording);
     nub.inside = true;
