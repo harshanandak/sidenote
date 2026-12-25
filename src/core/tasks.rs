@@ -980,7 +980,7 @@ impl TaskFilter {
         }
     }
     /// Mine / Everyone and the search words; the Open / Done choice is applied separately.
-    pub(super) fn passes_rest(&self, t: &TaskItem) -> bool {
+    pub fn passes_rest(&self, t: &TaskItem) -> bool {
         let who = match self.who {
             Who::Everyone => true,
             Who::Mine => t.mine == Some(true) || (self.include_unassigned && t.mine.is_none()),
