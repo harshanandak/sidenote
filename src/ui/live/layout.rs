@@ -417,6 +417,17 @@ mod tests {
         settle(rt);
     }
 
+    facts_fixture!(a_page_strip_leaves_a_gap_above_the_live_page, |rt| {
+        let top = element(&rt, "live-pane").rect[1];
+        assert_eq!(element(&rt, "live-scroll").rect[1], top);
+        rt.update(|s, _| s.notice = Some("The example was not saved.".into()));
+        settle(&mut rt);
+        let [_, strip, _, height] = crate::ui::widgets::notice_bounds(&rt);
+        assert_eq!(strip, top);
+        let page = element(&rt, "live-scroll").rect[1];
+        assert!((page - strip - height - 12.0).abs() < 0.1);
+    });
+
     facts_fixture!(live_status_shows_only_in_the_pill_without_banner, |rt| {
         rt.update(|s, _| layout_status(s, Some(754)));
         settle(&mut rt);
