@@ -2328,10 +2328,14 @@ mod tests {
         rt
     }
 
+    /// What is on the page now, without parts still fading out.
+    fn goto_elements(rt: &Runtime<State>) -> impl Iterator<Item = rune::ElementInfo> {
+        rt.elements().into_iter().filter(|e| !e.exiting)
+    }
+
     fn goto_element(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
         let (ancestor, key) = key.split_once('/').unwrap_or(("", key));
-        rt.elements()
-            .into_iter()
+        goto_elements(rt)
             .find(|e| {
                 e.key.as_deref() == Some(key)
                     && (ancestor.is_empty() || e.path.split('/').any(|part| part == ancestor))
@@ -2383,9 +2387,7 @@ mod tests {
 
     fn goto_highlighted(rt: &Runtime<State>) -> Vec<String> {
         let hit = theme::palette(false).hit;
-        let mut keys: Vec<String> = rt
-            .elements()
-            .into_iter()
+        let mut keys: Vec<String> = goto_elements(rt)
             .filter(|e| e.fill == hit)
             .filter_map(|e| e.key)
             .filter(|key| {
@@ -2399,7 +2401,7 @@ mod tests {
     }
 
     fn goto_notice_shown(rt: &Runtime<State>) -> bool {
-        rt.elements().iter().any(|e| {
+        goto_elements(rt).any(|e| {
             e.text.as_deref() == Some(super::JUMP_NOTICE)
                 && e.path
                     .split('/')
