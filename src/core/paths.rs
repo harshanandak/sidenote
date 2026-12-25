@@ -300,13 +300,11 @@ mod tests {
 
     #[test]
     fn scenes_reject_normal_meetings_dir() {
-        let _scoped = crate::test_paths::scoped();
         assert_scene_rejects("--meetings-dir", "hex/meetings");
     }
 
     #[test]
     fn scenes_reject_normal_peers_dir() {
-        let _scoped = crate::test_paths::scoped();
         for folder in ["sidenote-peers", "hex-meetings-peers"] {
             assert_scene_rejects("--peers-dir", folder);
         }
