@@ -567,6 +567,8 @@
 
   "src/screen/store/orphans.rs": "ee42e96a19706a8ed7f2cb9f2569c6e07f9d695a73f2dd6c41df1c26d40e68a6",
 
+  "src/screen/store/wiring.rs": "e61ac3a36976b76b9fe72c174b39d06d1a27ed111a0989fdc8bf7e9e69d24f01",
+
   "src/screen/supervisor.rs": "594c4f21964352c6c0d7a26fe6fd80a3114b3c4e1a9cc1d8c92e35ebef3b1a04",
 
   "src/service.rs": "6c47d3dd9fe4ac4fddf2585b1ad00bd80b711b9bbf6c14fce61919c646dc6537",
@@ -574,6 +576,8 @@
   "src/service/schedule.rs": "3d71c5fc66305bce8c8ceec5a54ecdd996d2c30c61413434df121b0b463db2e0",
 
   "src/service/speech/events.rs": "b61a26af16d7b2f6d23fab961077baeb7079225098ee236674ed198cf0d3122b",
+
+  "src/service/speech/listener.rs": "111bff4ec8e952cf1faff3a303b21884414935b8428ac97b259547a4a1e66f13",
 
   "src/service/speech/listener_tests.rs": "a2c402053a0738161fa7044356b4ac339048227c553a0ca705ba6b70d69c20b9",
 

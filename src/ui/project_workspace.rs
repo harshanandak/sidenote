@@ -7,6 +7,7 @@ use super::{
         chip::{ChipVariant, chip},
         dialog::dialog_field,
         empty_state::empty_state,
+        notice::{NoticeVariant, notice_surface},
         tabs::{tab, tabs_row},
         tokens::{Radius, Size, Space, corner, row_height},
     },
@@ -14,7 +15,7 @@ use super::{
     roles,
     tasks::View as TasksView,
     theme::{self, Palette},
-    widgets::{dot, pressable, screen_header, wide_page_shell},
+    widgets::{ORDINARY_ASK_WIDTH, dot, pressable, screen_header, wide_page_shell},
 };
 use rune::{El, TextEdit, Tx, col, row, text};
 use sidenote::core::{self, Meeting, TaskItem, ask_scope::AskScope};
@@ -23,6 +24,7 @@ use std::collections::BTreeSet;
 const DESCRIPTION_MAX: usize = 4 * 1024;
 const INSTRUCTIONS_MAX: usize = 32 * 1024;
 const LINK_PAGE_STEP: usize = 12;
+const ACTION_ERROR_BAND: &str = "project-action-error-band";
 
 /// Active tab inside the Project detail workspace.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1010,7 +1012,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
             ),
             p,
         );
-        return with_ask_bar(s, shell, k, p);
+        return with_ask_bar(s, shell, None, k, p);
     };
 
     let meetings = project_meetings(s, &entry);
@@ -1189,32 +1191,51 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
         ProjectTab::Decisions => decisions_list(&meetings, p),
     };
 
-    let mut body = col()
+    let action_error = s.project_workspace.action_error.as_deref();
+    let band_height = if action_error.is_some() {
+        rune::memo::layout_with(ACTION_ERROR_BAND, |rect| rect[3]).unwrap_or_default()
+    } else {
+        0.0
+    };
+    let body = col()
         .key("project-workspace")
         .w_full()
         .gap(Space::X14)
-        .pb(super::ask::FADE_CLEAR)
+        .pb((super::ask::FADE_CLEAR - band_height).max(0.0))
         .child(breadcrumb)
-        .child(screen_header(title_row, None, actions, p));
-    if let Some(err) = &s.project_workspace.action_error {
-        body = body.child(
-            cards::panel(p)
-                .key("project-action-error")
-                .w_full()
-                .px(Space::X14)
-                .py(Space::X10)
-                .child(roles::SMALL.wrap(err.clone(), p.danger)),
-        );
-    }
-    let body = body
+        .child(screen_header(title_row, None, actions, p))
         .children(super::projects_page::action_notices(s, p))
         .child(tabs)
         .child(tab_body);
 
-    with_ask_bar(s, wide_page_shell(narrow, body, p), k, p)
+    let band = action_error.map(|error| action_error_band(error, p));
+    with_ask_bar(s, wide_page_shell(narrow, body, p), band, k, p)
 }
 
-fn with_ask_bar(s: &State, shell: El, k: &Kit, p: Palette) -> El {
+/// Sits between the scrolled page and the Ask bar, so it takes its room from the bottom of the
+/// view and no row moves. The page gives up the same height of its bottom padding, so the end of
+/// the scroll stays where it is too.
+fn action_error_band(error: &str, p: Palette) -> El {
+    col()
+        .key(ACTION_ERROR_BAND)
+        .w_full()
+        .items_center()
+        .px(Space::X16)
+        .pt(Space::X10)
+        .child(
+            notice_surface(NoticeVariant::Problem, p)
+                .key("project-action-error")
+                .max_w(ORDINARY_ASK_WIDTH)
+                .child(
+                    roles::SMALL
+                        .wrap(error, p.warn)
+                        .wrap_anywhere()
+                        .role("alert"),
+                ),
+        )
+}
+
+fn with_ask_bar(s: &State, shell: El, band: Option<El>, k: &Kit, p: Palette) -> El {
     const SCROLL: &str = "project-workspace-scroll";
     let mut layer = Vec::new();
     let ask = super::ask::overlay(s, k, p, SCROLL, &mut layer);
@@ -1224,6 +1245,7 @@ fn with_ask_bar(s: &State, shell: El, k: &Kit, p: Palette) -> El {
         .min_w(Space::X0)
         .min_h(Space::X0)
         .child(super::ask::page_scroll(s, shell, SCROLL))
+        .children(band)
         .child(ask)
         .children(layer)
 }
@@ -1687,6 +1709,89 @@ mod tests {
             }
             assert_eq!(linked(&rt), ["m3"]);
             assert_eq!(tab_count(&rt), "2");
+        }
+    }
+
+    #[test]
+    fn an_action_error_moves_and_covers_no_row_when_it_shows_or_clears() {
+        const SCROLL: &str = "project-workspace-scroll";
+        const ROWS: [&str; 5] = [
+            "project-meeting-row-m1",
+            "project-link-meetings",
+            "project-link-row-m2",
+            "project-link-row-m4",
+            "project-link-row-m3",
+        ];
+        let _scoped = crate::test_paths::scoped();
+        for (width, at_end) in [
+            (1280.0, false),
+            (1280.0, true),
+            (390.0, false),
+            (390.0, true),
+        ] {
+            let case = format!("{width} wide, scrolled to the end: {at_end}");
+            let dir = tempfile::tempdir().unwrap();
+            let (mut rt, _) = apollo_page(dir.path(), width);
+            tap(&mut rt, "project-tab-meetings");
+            tap(&mut rt, "project-toggle-link-meetings");
+            let to_end = |rt: &mut rune::Runtime<State>| {
+                rt.wheel(width / 2.0, 400.0, -5000.0);
+                settle(rt);
+                assert!(rt.scroll_offset_f64(SCROLL).unwrap().1 > 0.0, "{case}");
+            };
+            if at_end {
+                rt.update(|s, _| {
+                    for n in 0..30 {
+                        let id = format!("extra-{n}");
+                        s.meetings.insert(0, test_meeting(&id, "Apollo Standup"));
+                        s.nav.meeting_project.insert(id, "Apollo".into());
+                    }
+                });
+                settle(&mut rt);
+                to_end(&mut rt);
+            }
+            let before = ROWS.map(|key| rect(&rt, key));
+            let assert_still = |rt: &rune::Runtime<State>, when: &str| {
+                for (key, was) in ROWS.into_iter().zip(before) {
+                    let now = rect(rt, key);
+                    assert!(
+                        now.iter().zip(was).all(|(a, b)| (a - b).abs() <= 0.5),
+                        "{case}, {when}: {key} went from {was:?} to {now:?}"
+                    );
+                }
+            };
+            assert!(rt.find("project-action-error").is_none(), "{case}");
+
+            rt.update(|s, _| s.request_unlink_meeting("m4", "Apollo"));
+            settle(&mut rt);
+            assert_still(&rt, "error shown");
+            let message = "That meeting is now linked to Beta, not Apollo.";
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| e.role == "alert" && e.text.as_deref() == Some(message)),
+                "{case}"
+            );
+            let error = rect(&rt, "project-action-error");
+            let page = rect(&rt, SCROLL);
+            assert!(error[1] >= page[1] + page[3], "{case}");
+            assert!(
+                error[1] + error[3] <= rect(&rt, "ask-pill")[1],
+                "{case}: the error covers the Ask bar"
+            );
+            assert!(error[0] >= 0.0 && error[0] + error[2] <= width, "{case}");
+            let last = rect(&rt, "project-link-row-m3");
+            assert!(last[1] + last[3] <= page[1] + page[3], "{case}");
+            if at_end {
+                to_end(&mut rt);
+                assert_still(&rt, "scrolled again");
+            }
+
+            tap(&mut rt, "project-link-meeting-m2");
+            assert!(rt.find("project-just-linked-m2").is_some(), "{case}");
+            assert!(rt.find("project-action-error").is_none(), "{case}");
+            assert!(rt.find(ACTION_ERROR_BAND).is_none(), "{case}");
+            assert_still(&rt, "error cleared");
         }
     }
 
