@@ -42,7 +42,10 @@ fn cleanup_empty(
     }
 }
 
-fn restore_candidates(root: &Path) -> std::io::Result<(Vec<Meeting>, bool, bool)> {
+fn restore_candidates(
+    root: &Path,
+    finishing: impl Fn(&str) -> bool,
+) -> std::io::Result<(Vec<Meeting>, bool, bool)> {
     let skipped = meeting_parts::restore_skips(root);
     let mut candidates = Vec::new();
     let mut cleanup_failed = false;
@@ -52,6 +55,10 @@ fn restore_candidates(root: &Path) -> std::io::Result<(Vec<Meeting>, bool, bool)
         .filter(|m| m.phase != SavedPhase::Ended || m.pending_start_ms.is_some())
     {
         if skipped.contains(&m.id) {
+            continue;
+        }
+        if finishing(&m.id) {
+            retry = true;
             continue;
         }
         if !m.is_empty() {
@@ -236,7 +243,7 @@ impl State {
             self.hex.parts_restore_checked = true;
             let candidates = match switching {
                 Some(owner) => Ok((vec![owner.clone()], false, false)),
-                None => restore_candidates(&root),
+                None => restore_candidates(&root, |id| self.hex_has_finishing(id)),
             };
             match candidates {
                 Ok((mut all, mut cleanup_failed, mut retry)) => {
@@ -1760,6 +1767,86 @@ mod left_out_tests {
     }
 
     #[test]
+    fn todays_pause_resumes_after_restart_for_each_terminal_status() {
+        let _scoped = crate::test_paths::scoped();
+        for status in ["complete", "interrupted", "failed"] {
+            let _case = crate::test_paths::scoped();
+            let root = core::state_dir();
+            let now = chrono::Utc::now().timestamp_millis();
+            let mut meeting = Meeting::begin(&root, FIRST, now).unwrap();
+            meeting.pause(&root).unwrap();
+            write_part(FIRST, status, None);
+            let mut state = State::new();
+            state.hex.parts_restore_checked = false;
+            state.parts_sync();
+            let restored = state.live.as_mut().unwrap().session.as_mut().unwrap();
+            assert_eq!(restored.id, meeting.id);
+            assert_eq!(restored.phase, SavedPhase::Paused);
+            restored.resume(&root, SECOND, now + 5000).unwrap();
+            assert_eq!(restored.phase, SavedPhase::Recording);
+        }
+    }
+
+    #[test]
+    fn recovery_transcribing_under_lock_retries_without_opening_live() {
+        let _scoped = crate::test_paths::scoped();
+        let root = core::state_dir();
+        let mut state = State::new();
+        let meeting = Meeting::begin(&root, FIRST, 1_765_262_401_000).unwrap();
+        write_part(FIRST, "transcribing", None);
+        let held = recorder_lock(FIRST);
+        held.lock().unwrap();
+        state.hex.parts_restore_checked = false;
+        state.parts_sync();
+        assert!(state.live.is_none());
+        assert!(!state.hex.parts_restore_checked);
+        write_part(FIRST, "complete", None);
+        drop(held);
+        state.parts_sync();
+        assert!(state.live.is_none());
+        assert_eq!(
+            meeting_parts::read(&root, &meeting.id)
+                .unwrap()
+                .unwrap()
+                .phase,
+            SavedPhase::Ended
+        );
+    }
+
+    #[test]
+    fn startup_preserves_meeting_with_finishing_stop() {
+        let _scoped = crate::test_paths::scoped();
+        let root = core::state_dir();
+        let mut state = State::new();
+        let meeting = Meeting::begin(&root, FIRST, 1_765_262_401_000).unwrap();
+        write_part(FIRST, "interrupted", None);
+        meeting_completion::record_stop(
+            &root,
+            meeting_completion::Stop {
+                aggregate_id: meeting.id.clone(),
+                part_id: FIRST.into(),
+                generation: 1,
+            },
+            NotesIntent::Pause,
+            0,
+        )
+        .unwrap()
+        .unwrap();
+        crate::ui::hex::stop::scene_finishing(&mut state, &meeting.id);
+        state.hex.parts_restore_checked = false;
+        state.parts_sync();
+        assert_eq!(
+            meeting_parts::read(&root, &meeting.id)
+                .unwrap()
+                .unwrap()
+                .phase,
+            SavedPhase::Recording
+        );
+        assert!(state.hex_has_finishing(&meeting.id));
+        assert!(!state.hex.parts_restore_checked);
+    }
+
+    #[test]
     fn unfinished_part_does_not_hide_another_pause() {
         let _scoped = crate::test_paths::scoped();
         let root = core::state_dir();
@@ -1770,7 +1857,7 @@ mod left_out_tests {
         write_part(FIRST, "complete", None);
         write_part(SECOND, "transcribing", None);
         drop(recorder_lock(SECOND));
-        let (all, _, retry) = restore_candidates(&root).unwrap();
+        let (all, _, retry) = restore_candidates(&root, |_| false).unwrap();
         assert!(retry);
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].id, paused.id);
@@ -1790,7 +1877,7 @@ mod left_out_tests {
         held.lock().unwrap();
         let wav = folder.join("system.wav");
         std::fs::write(&wav, [0; 44]).unwrap();
-        let (mut candidates, _, retry) = restore_candidates(&root).unwrap();
+        let (mut candidates, _, retry) = restore_candidates(&root, |_| false).unwrap();
         assert!(!retry);
         let mut restored = candidates.pop().unwrap().restore_view(&root, &hex).unwrap();
         assert_eq!(restored.phase, SavedPhase::Paused);
@@ -1815,7 +1902,7 @@ mod left_out_tests {
             write_part(id, "complete", None);
             drop(recorder_lock(id));
         }
-        let (all, _, _) = restore_candidates(&root).unwrap();
+        let (all, _, _) = restore_candidates(&root, |_| false).unwrap();
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].id, today.id);
         assert_eq!(all[0].phase, SavedPhase::Paused);

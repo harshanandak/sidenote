@@ -436,7 +436,9 @@ impl State {
         let Some(meeting) = self.current().filter(|m| m.id == id) else {
             return;
         };
-        if self.saved_delete_needs_confirmation(meeting) {
+        if self.saved_delete_needs_confirmation(meeting)
+            || self.live_delete_refusal(meeting) == Some(Eligibility::Paused)
+        {
             self.ask_to_delete(id, trigger);
             return;
         }
@@ -639,7 +641,10 @@ impl State {
         let no_speech = pending.no_speech;
         let pending_target = pending.target.take();
         self.delete_ui.pending = None;
-        let current = position.as_ref() == Some(&self.recycle_position());
+        let current = position.as_ref() == Some(&self.recycle_position())
+            || matches!((&result, &self.delete_ui.dialog),
+                (RecycleResult::Failed { .. }, Some(Dialog::Confirm { id, .. }))
+                    if pending_target.as_ref() == Some(id));
         let saved_page = pending_target.is_some() && self.delete_ui.dialog.is_none();
         if !current {
             self.leave_delete_view();
@@ -814,6 +819,77 @@ impl State {
             }
         });
     }
+}
+
+pub(super) fn end_row(s: &State, id: &str, p: Palette) -> Option<El> {
+    let target = s.delete_target(id)?;
+    if target.device.is_some() {
+        return None;
+    }
+    let session = meeting_parts::read(&s.store.root, id).ok()?;
+    let detached = s.live_delete_refusal(&target) == Some(Eligibility::Paused);
+    if !detached
+        && !session.as_ref().is_some_and(|m| {
+            m.phase == meeting_parts::Phase::Paused && m.pending_start_ms.is_none()
+        })
+    {
+        return None;
+    }
+    let target_id = id.to_owned();
+    Some(
+        widgets::menu_row("End meeting", p, None, None, None)
+            .key("end-meeting")
+            .on_press(move |s: &mut State| {
+                s.more_menu = None;
+                let id = &target_id;
+                let Some(target) = s.delete_target(id) else {
+                    return;
+                };
+                let refusal = s.live_delete_refusal(&target);
+                let orphan = detached && refusal == Some(Eligibility::Paused);
+                if s.delete_ui.pending.is_some()
+                    || (refusal.is_some() && !orphan)
+                    || s.hex_record_busy()
+                    || s.pending_recording_start()
+                    || s.native_recording_active()
+                    || s.hex_recording()
+                    || !s.flush_paused_notes_for_delete(id)
+                {
+                    s.notice =
+                        Some("Wait for recording and saving to finish, then try again.".into());
+                    return;
+                }
+                let ended = match &session {
+                    Some(m) if m.phase == meeting_parts::Phase::Paused => {
+                        match storage(&s.store.root)
+                            .and_then(|store| store.end_paused(id, &m.parts))
+                        {
+                            Ok(ended) => Some(ended),
+                            Err(_) => {
+                                s.notice = Some(
+                                    "Could not end this meeting. Refresh Notes and try again."
+                                        .into(),
+                                );
+                                return;
+                            }
+                        }
+                    }
+                    None if orphan => None,
+                    _ => return,
+                };
+                if orphan {
+                    s.live = None;
+                    s.live_open = false;
+                    s.live_notes = Default::default();
+                } else if let Some(live) = s.live.as_mut()
+                    && live.session.as_ref().is_some_and(|m| &m.id == id)
+                {
+                    live.session = ended;
+                }
+                s.request_refresh();
+                s.notice = Some("Meeting ended. Audio and notes are kept.".into());
+            }),
+    )
 }
 
 pub(super) fn menu_row(id: &str, trigger: &str, p: Palette) -> El {

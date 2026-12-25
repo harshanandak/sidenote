@@ -1317,10 +1317,7 @@ impl Meeting {
                     Ok(()) => Some(file),
                     Err(std::fs::TryLockError::WouldBlock) => {
                         let manifest = super::speakers::manifest(&folder)?;
-                        if matches!(
-                            manifest["status"].as_str(),
-                            Some("starting" | "recording" | "transcribing")
-                        ) {
+                        if matches!(manifest["status"].as_str(), Some("starting" | "recording")) {
                             return Ok(false);
                         }
                         return Err(io::ErrorKind::WouldBlock.into());
@@ -1335,9 +1332,8 @@ impl Meeting {
             return Ok(false);
         };
         match manifest["status"].as_str() {
-            Some("interrupted" | "failed") => {}
-            Some("complete") if self.phase == Phase::Recording => {}
-            Some("complete") if self.phase == Phase::Paused => {
+            Some("complete" | "interrupted" | "failed") if self.phase == Phase::Recording => {}
+            Some("complete" | "interrupted" | "failed") if self.phase == Phase::Paused => {
                 let duration = manifest["duration_ms"].as_u64().unwrap_or(last.duration_ms);
                 let end = last.started_ms.saturating_add_unsigned(duration);
                 if chrono::DateTime::from_timestamp_millis(end).is_none_or(|at| {

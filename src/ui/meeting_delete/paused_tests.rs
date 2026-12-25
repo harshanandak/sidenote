@@ -188,6 +188,49 @@ fn making_with_job(rt: &mut Runtime<State>, id: &str, state: sidenote::core::not
 }
 
 #[test]
+fn end_keeps_parts_audio_and_notes_before_confirmed_delete() {
+    {
+        let _scoped = crate::test_paths::scoped();
+        if in_parent("end_keeps_parts_audio_and_notes_before_confirmed_delete") {
+            return;
+        }
+    }
+    let (mut rt, meeting) = paused();
+    let id = &meeting.id;
+    let root = core::state_dir();
+    let audio = core::meetings_dir().join(PART).join("audio.wav");
+    fs::write(&audio, b"sample").unwrap();
+    rt.state.live_notes = TextEdit::new(DRAFT);
+    tap(&mut rt, &format!("more-live-{id}-button"));
+    tap(&mut rt, "end-meeting");
+    let saved = meeting_parts::read(&root, id).unwrap().unwrap();
+    assert_eq!(saved.phase, meeting_parts::Phase::Ended);
+    assert_eq!(saved.parts, meeting.parts);
+    assert_eq!(fs::read(&audio).unwrap(), b"sample");
+    assert_eq!(
+        fs::read_to_string(meeting_parts::inputs(&root).join(id).join("notes.md")).unwrap(),
+        DRAFT
+    );
+    ask(&mut rt, id);
+    let release = tests::hold_recycle(&mut rt);
+    tap(&mut rt, "delete-confirm");
+    rt.state.filter = nav::Filter::Short;
+    let active = hex_status("recording", PART);
+    release.send(()).unwrap();
+    wait_recycle(&mut rt);
+    active.join().unwrap();
+    assert!(rt.find("meeting-delete-error").is_some());
+    assert!(rt.find("delete-confirm").is_some());
+    assert!(meeting_parts::read(&root, id).unwrap().is_some());
+    let idle = hex_status("idle", PART);
+    tap(&mut rt, "delete-confirm");
+    wait_recycle(&mut rt);
+    idle.join().unwrap();
+    assert!(meeting_parts::read(&root, id).unwrap().is_none());
+    assert_eq!(fs::read(audio).unwrap(), b"sample");
+}
+
+#[test]
 fn paused_page_saves_before_recycle_and_undo_restores_session() {
     if in_parent("paused_page_saves_before_recycle_and_undo_restores_session") {
         return;
