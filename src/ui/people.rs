@@ -2182,6 +2182,7 @@ mod tests {
 
         std::fs::remove_file(&state_root).unwrap();
         std::fs::create_dir(&state_root).unwrap();
+        rt.state.people.prefs.save(&state_root).unwrap();
         tap(&mut rt, "company-read-retry");
         assert!(shows(&rt, "Reading companies..."));
         assert!(shows(&rt, "Could not read companies"));
