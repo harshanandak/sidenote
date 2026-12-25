@@ -761,7 +761,7 @@ fn annotation_row(
     RowLayout { wide, today, .. }: RowLayout,
     p: Palette,
 ) -> El {
-    use crate::ui::kit::tokens::Space;
+    use crate::ui::kit::tokens::{Size, Space};
     let ListKind::Annotation {
         catalog_id,
         pictures,
@@ -802,7 +802,8 @@ fn annotation_row(
         .items_center()
         .child(when_cell(note.at, today, p))
         .child(main)
-        .children(columns.into_iter().flatten());
+        .children(columns.into_iter().flatten())
+        .children(wide.then(|| el().w(Size::ICON_BUTTON)));
     let mut r = row_card(top).hover(p.card).focusable(false).on_press(open);
     if keyboard {
         r = r.fill(p.chip);
@@ -4322,6 +4323,45 @@ mod tests {
                 k.contains("more-row-capture:") || k.contains("notes-list-action-capture:")
             })
         }));
+    }
+
+    #[test]
+    fn meeting_and_annotation_rows_share_the_picture_column() {
+        crate::test_paths::isolate();
+        let root = tempfile::tempdir().unwrap();
+        let mut state = mixed_state();
+        for row in &mut state.note_catalog.rows {
+            if row.id.starts_with("notebook:") {
+                row.steps = Some(1);
+            }
+        }
+        let links = core::note_pictures::NotePicturesStore::new(root.path().to_path_buf());
+        links
+            .link("cap-1", &core::note_catalog::meeting_id("m-1"))
+            .unwrap();
+        state.set_note_pictures_for_test(links.load().unwrap());
+        state.refresh_list();
+        let mut rt = render_home(state, 1280.0);
+        settle(&mut rt);
+        let elements = rt.elements();
+        let left = |row: &str| {
+            let row = elements
+                .iter()
+                .find(|e| e.key.as_deref().is_some_and(|key| key.starts_with(row)))
+                .unwrap_or_else(|| panic!("missing {row}"));
+            let prefix = format!("{}/", row.path);
+            elements
+                .iter()
+                .filter(|e| e.path.starts_with(&prefix))
+                .find(|e| {
+                    e.label.as_deref().is_some_and(|label| {
+                        label.ends_with(" picture") || label.ends_with(" pictures")
+                    })
+                })
+                .expect("picture count")
+                .rect[0]
+        };
+        assert_eq!(left("meeting-row-m-1"), left("note-row-notebook:"));
     }
 
     #[test]
