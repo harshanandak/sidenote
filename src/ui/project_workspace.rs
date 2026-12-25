@@ -34,6 +34,15 @@ pub enum ProjectTab {
     Decisions,
 }
 
+/// Pending confirmation before moving a meeting from another project.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingRelink {
+    pub meeting_id: String,
+    pub meeting_title: String,
+    pub from_project: String,
+    pub to_project: String,
+}
+
 /// Session state for the Project detail workspace.
 #[derive(Default)]
 pub struct ProjectWorkspaceUi {
@@ -44,6 +53,7 @@ pub struct ProjectWorkspaceUi {
     pub submitted_draft: Option<(String, String)>,
     pub save_error: Option<String>,
     pub action_error: Option<String>,
+    pub pending_relink: Option<PendingRelink>,
     pub editing_project_id: Option<String>,
     pub description_input: TextEdit,
     pub instructions_input: TextEdit,
@@ -167,6 +177,130 @@ impl State {
             }),
         });
     }
+
+    pub fn request_link_meeting(&mut self, meeting_id: &str, project_name: &str) {
+        let Some(title) = self
+            .meetings
+            .iter()
+            .find(|m| m.id == meeting_id)
+            .map(|m| m.title.clone())
+        else {
+            self.project_workspace.pending_relink = None;
+            self.project_workspace.action_error =
+                Some("That meeting is no longer available.".into());
+            return;
+        };
+        if let Some(current) = linked_project_name(self, meeting_id)
+            && !current.eq_ignore_ascii_case(project_name)
+        {
+            self.project_workspace.action_error = None;
+            self.project_workspace.pending_relink = Some(PendingRelink {
+                meeting_id: meeting_id.to_string(),
+                meeting_title: title,
+                from_project: current,
+                to_project: project_name.to_string(),
+            });
+            return;
+        }
+        self.project_workspace.action_error = None;
+        self.project_workspace.pending_relink = None;
+        self.set_meeting_project(meeting_id, project_name);
+    }
+
+    pub fn confirm_relink_meeting(&mut self) {
+        let Some(pending) = self.project_workspace.pending_relink.take() else {
+            return;
+        };
+        if !self.meetings.iter().any(|m| m.id == pending.meeting_id) {
+            self.project_workspace.action_error =
+                Some("That meeting is no longer available.".into());
+            return;
+        }
+        if linked_project_name(self, &pending.meeting_id)
+            .is_none_or(|current| current != pending.from_project)
+        {
+            self.request_link_meeting(&pending.meeting_id, &pending.to_project);
+            return;
+        }
+        self.project_workspace.action_error = None;
+        self.set_meeting_project(&pending.meeting_id, &pending.to_project);
+    }
+
+    pub fn request_unlink_meeting(&mut self, meeting_id: &str, from_project: &str) {
+        if !self.meetings.iter().any(|m| m.id == meeting_id) {
+            self.project_workspace.action_error =
+                Some("That meeting is no longer available.".into());
+            return;
+        }
+        if let Some(current) = linked_project_name(self, meeting_id)
+            && !current.eq_ignore_ascii_case(from_project)
+        {
+            self.project_workspace.action_error = Some(format!(
+                "That meeting is now linked to {current}, not {from_project}."
+            ));
+            return;
+        }
+        self.project_workspace.action_error = None;
+        self.set_meeting_project(meeting_id, core::UNSORTED);
+    }
+}
+
+fn linked_project_name(s: &State, meeting_id: &str) -> Option<String> {
+    if let Some(name) = s.nav.meeting_project.get(meeting_id) {
+        let trimmed = name.trim();
+        if !trimmed.is_empty() && trimmed != core::UNSORTED {
+            return Some(trimmed.to_string());
+        }
+    }
+    if let Some(name) = s.meeting_project(meeting_id).and_then(|mp| mp.name) {
+        let trimmed = name.trim();
+        if !trimmed.is_empty() && trimmed != core::UNSORTED {
+            return Some(trimmed.to_string());
+        }
+    }
+    let pid = s
+        .areas
+        .activity
+        .meetings
+        .get(meeting_id)
+        .and_then(|t| t.project_id.as_deref())?;
+    let resolved = follow_project_redirects(s, pid);
+    project_entries(s)
+        .into_iter()
+        .find(|e| e.id == resolved)
+        .map(|e| e.name)
+}
+
+fn relink_confirm_panel(pending: &PendingRelink, p: Palette) -> El {
+    let message = format!(
+        "{} is currently linked to {}. Move it to {}?",
+        pending.meeting_title, pending.from_project, pending.to_project
+    );
+    cards::panel(p)
+        .key("project-relink-confirm")
+        .role("dialog")
+        .label("Move meeting to project")
+        .w_full()
+        .px(Space::X14)
+        .py(Space::X12)
+        .gap(Space::X8)
+        .child(roles::NAV.bold().line("Move meeting?", p.ink))
+        .child(roles::SMALL.wrap(message, p.soft))
+        .child(
+            row()
+                .gap(Space::X8)
+                .items_center()
+                .child(
+                    button("Move meeting", ButtonVariant::Primary, p)
+                        .key("project-relink-confirm-accept")
+                        .on_press(State::confirm_relink_meeting),
+                )
+                .child(
+                    button("Cancel", ButtonVariant::Neutral, p)
+                        .key("project-relink-confirm-cancel")
+                        .on_press(|s: &mut State| s.project_workspace.pending_relink = None),
+                ),
+        )
 }
 
 fn follow_project_redirects<'a>(s: &'a State, id: &'a str) -> &'a str {
@@ -495,6 +629,14 @@ fn link_meetings_panel(
                     }),
                 ),
         );
+    if let Some(pending) = s
+        .project_workspace
+        .pending_relink
+        .as_ref()
+        .filter(|r| r.to_project.eq_ignore_ascii_case(&entry.name))
+    {
+        panel = panel.child(relink_confirm_panel(pending, p));
+    }
     if !s.project_workspace.linking_meeting {
         return panel;
     }
@@ -526,6 +668,7 @@ fn link_meetings_panel(
             .unwrap_or_default();
         panel = panel.child(
             row()
+                .key(format!("project-link-row-{}", m.id))
                 .w_full()
                 .items_center()
                 .gap(Space::X8)
@@ -541,7 +684,7 @@ fn link_meetings_panel(
                 .child(
                     button("Link", ButtonVariant::Neutral, p)
                         .key(format!("project-link-meeting-{}", m.id))
-                        .on_press(move |s: &mut State| s.set_meeting_project(&mid, &pname)),
+                        .on_press(move |s: &mut State| s.request_link_meeting(&mid, &pname)),
                 ),
         );
     }
@@ -562,48 +705,52 @@ fn link_meetings_panel(
     panel
 }
 
-fn meeting_row(m: &Meeting, p: Palette) -> El {
+fn meeting_row(m: &Meeting, project_name: &str, p: Palette) -> El {
     let open_id = m.id.clone();
     let unlink_id = m.id.clone();
+    let from_project = project_name.to_string();
     let date = m
         .started
         .map(|at| at.format("%a %-d %b · %H:%M").to_string())
         .unwrap_or_default();
     let snippet = m.summary.context.first().map(|s| s.trim()).unwrap_or("");
-    cards::panel(p).w_full().child(
-        row()
-            .w_full()
-            .items_center()
-            .gap(Space::X8)
-            .px(Space::X14)
-            .py(row_height(2.0 * Space::X10) / 2.0)
-            .child(
-                pressable(
-                    col()
-                        .grow(Space::X1)
-                        .min_w(Space::X0)
-                        .gap(Space::X2)
-                        .child(roles::NAME.line(m.title.clone(), p.ink))
-                        .children((!date.is_empty()).then(|| roles::META.line(date, p.faint)))
-                        .children(
-                            (!snippet.is_empty()).then(|| roles::SMALL.wrap(snippet, p.soft)),
-                        ),
+    cards::panel(p)
+        .key(format!("project-meeting-row-{}", m.id))
+        .w_full()
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(Space::X8)
+                .px(Space::X14)
+                .py(row_height(2.0 * Space::X10) / 2.0)
+                .child(
+                    pressable(
+                        col()
+                            .grow(Space::X1)
+                            .min_w(Space::X0)
+                            .gap(Space::X2)
+                            .child(roles::NAME.line(m.title.clone(), p.ink))
+                            .children((!date.is_empty()).then(|| roles::META.line(date, p.faint)))
+                            .children(
+                                (!snippet.is_empty()).then(|| roles::SMALL.wrap(snippet, p.soft)),
+                            ),
+                    )
+                    .key(format!("project-meeting-{}", m.id))
+                    .label(format!("Open meeting {}", m.title))
+                    .grow(Space::X1)
+                    .radius(corner(Radius::ROW))
+                    .hover(p.chip)
+                    .on_press(move |s: &mut State, tx: &mut Tx| s.select(&open_id, tx)),
                 )
-                .key(format!("project-meeting-{}", m.id))
-                .label(format!("Open meeting {}", m.title))
-                .grow(Space::X1)
-                .radius(corner(Radius::ROW))
-                .hover(p.chip)
-                .on_press(move |s: &mut State, tx: &mut Tx| s.select(&open_id, tx)),
-            )
-            .child(
-                button("Unlink", ButtonVariant::Ghost, p)
-                    .key(format!("project-unlink-meeting-{}", m.id))
-                    .on_press(move |s: &mut State| {
-                        s.set_meeting_project(&unlink_id, core::UNSORTED)
-                    }),
-            ),
-    )
+                .child(
+                    button("Unlink", ButtonVariant::Ghost, p)
+                        .key(format!("project-unlink-meeting-{}", m.id))
+                        .on_press(move |s: &mut State| {
+                            s.request_unlink_meeting(&unlink_id, &from_project)
+                        }),
+                ),
+        )
 }
 
 fn task_row(task: &TaskItem, today: chrono::NaiveDate, p: Palette) -> El {
@@ -953,7 +1100,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
                 ));
             } else {
                 for m in meetings {
-                    list = list.child(meeting_row(m, p));
+                    list = list.child(meeting_row(m, &entry.name, p));
                 }
             }
             list
@@ -1138,5 +1285,163 @@ mod tests {
 
         state.open_project_detail(Some("deleted-missing-id".into()));
         assert!(resolve_entry(&state).is_none());
+    }
+
+    fn test_meeting(id: &str, title: &str) -> Meeting {
+        Meeting {
+            source_device_id: None,
+            folder: Default::default(),
+            device: None,
+            id: id.into(),
+            title: title.into(),
+            diary_title: String::new(),
+            summary: Default::default(),
+            summary_raw: String::new(),
+            draft_raw: String::new(),
+            transcript_raw: String::new(),
+            routed: None,
+            routed_revision: String::new(),
+            summary_language: None,
+            notes_freshness: Default::default(),
+            notes: String::new(),
+            lines: Default::default(),
+            started: None,
+            minutes: None,
+            export_path: None,
+            tags: Vec::new(),
+            search: String::new(),
+        }
+    }
+
+    #[test]
+    fn link_meeting_already_linked_elsewhere_asks_before_replacing() {
+        let _scoped = crate::test_paths::scoped();
+        let dir = tempfile::tempdir().unwrap();
+        let dev = serde_json::json!({"id": "7".repeat(32), "name": "dev-7"});
+        std::fs::write(
+            dir.path().join("device.json"),
+            serde_json::to_vec(&dev).unwrap(),
+        )
+        .unwrap();
+        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new_in(Some(StateStore::new(dir.path().to_path_buf())), false);
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
+        state.config.features.projects = true;
+
+        let _ = state.tasks.store.add_project("Apollo").unwrap();
+        state.tasks.projects = state.tasks.store.add_project("Beta").unwrap();
+        state.areas.catalog = state.tasks.projects.area_catalog().unwrap();
+        state.meetings = vec![
+            test_meeting("m1", "Alpha Sync"),
+            test_meeting("m2", "Beta Sync"),
+        ];
+        state.nav.meeting_project.insert("m1".into(), "Beta".into());
+        state.tasks.projects = state.tasks.store.assign_meeting("m1", "Beta").unwrap();
+
+        state.request_link_meeting("m1", "Apollo");
+        let pending = state
+            .project_workspace
+            .pending_relink
+            .as_ref()
+            .expect("should ask before replacing another project");
+        assert_eq!(pending.from_project, "Beta");
+        assert_eq!(pending.to_project, "Apollo");
+        assert_eq!(
+            state
+                .tasks
+                .projects
+                .meeting_projects
+                .get("m1")
+                .map(String::as_str),
+            Some("Beta")
+        );
+
+        state
+            .project_workspace
+            .pending_relink
+            .as_mut()
+            .unwrap()
+            .from_project = "Moved since".into();
+        state.confirm_relink_meeting();
+        let asked_again = state.project_workspace.pending_relink.as_ref().unwrap();
+        assert_eq!(asked_again.from_project, "Beta");
+        assert_eq!(
+            state
+                .tasks
+                .projects
+                .meeting_projects
+                .get("m1")
+                .map(String::as_str),
+            Some("Beta")
+        );
+
+        state.confirm_relink_meeting();
+        assert!(state.project_workspace.pending_relink.is_none());
+        assert_eq!(
+            state
+                .tasks
+                .projects
+                .meeting_projects
+                .get("m1")
+                .map(String::as_str),
+            Some("Apollo")
+        );
+    }
+
+    #[test]
+    fn link_and_unlink_refuse_missing_or_reassigned_meeting() {
+        let _scoped = crate::test_paths::scoped();
+        let dir = tempfile::tempdir().unwrap();
+        let dev = serde_json::json!({"id": "8".repeat(32), "name": "dev-8"});
+        std::fs::write(
+            dir.path().join("device.json"),
+            serde_json::to_vec(&dev).unwrap(),
+        )
+        .unwrap();
+        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new_in(Some(StateStore::new(dir.path().to_path_buf())), false);
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
+        state.config.features.projects = true;
+
+        let _ = state.tasks.store.add_project("Apollo").unwrap();
+        state.tasks.projects = state.tasks.store.add_project("Beta").unwrap();
+        state.areas.catalog = state.tasks.projects.area_catalog().unwrap();
+        state.meetings = vec![test_meeting("m2", "Remaining Sync")];
+        state
+            .nav
+            .meeting_project
+            .insert("m2".into(), "Apollo".into());
+        state.tasks.projects = state.tasks.store.assign_meeting("m2", "Apollo").unwrap();
+
+        state.request_unlink_meeting("m1", "Apollo");
+        assert!(state.project_workspace.action_error.is_some());
+        assert_eq!(
+            state
+                .tasks
+                .projects
+                .meeting_projects
+                .get("m2")
+                .map(String::as_str),
+            Some("Apollo")
+        );
+
+        state.nav.meeting_project.insert("m2".into(), "Beta".into());
+        state.tasks.projects = state.tasks.store.assign_meeting("m2", "Beta").unwrap();
+        state.request_unlink_meeting("m2", "Apollo");
+        let err = state
+            .project_workspace
+            .action_error
+            .as_deref()
+            .unwrap_or_default();
+        assert!(err.contains("Beta"), "{err}");
+        assert_eq!(
+            state
+                .tasks
+                .projects
+                .meeting_projects
+                .get("m2")
+                .map(String::as_str),
+            Some("Beta")
+        );
     }
 }

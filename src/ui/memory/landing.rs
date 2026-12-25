@@ -504,6 +504,7 @@ fn recent(s: &State, p: Palette) -> El {
         if i > 0 {
             card = card.child(hairline(p));
         }
+        let event_key = format!("{}-{}", e.record_id, e.at);
         let title = e.decision.as_ref().and_then(|d| d.text.as_deref());
         let operation = event_name(&e.operation);
         let time = DateTime::parse_from_rfc3339(&e.at)
@@ -525,12 +526,18 @@ fn recent(s: &State, p: Palette) -> El {
             if let Some(comment) = &decision.comment {
                 copy = copy.child(roles::SMALL.wrap(comment, p.soft));
             }
-            copy = copy.child(sources(s, &decision.sources, &format!("recent-{i}"), p));
+            copy = copy.child(sources(
+                s,
+                &decision.sources,
+                &format!("recent-{event_key}"),
+                p,
+            ));
         }
         if let Some(error) = s.memory.errors.get(&e.record_id) {
             copy = copy.child(roles::SMALL.wrap(error, p.warn).role("alert"));
         }
         let mut line = cards::row_shell()
+            .key(format!("memory-recent-{event_key}"))
             .flex_wrap()
             .child(cards::icon_tile(&icons::FLAG, p))
             .child(copy);
@@ -538,7 +545,7 @@ fn recent(s: &State, p: Palette) -> El {
             let record = e.record_id.clone();
             let at = e.at.clone();
             line = line.child(
-                button("Undo", format!("memory-undo-{i}"), false, p).on_press(
+                button("Undo", format!("memory-undo-{event_key}"), false, p).on_press(
                     move |s: &mut State, tx: &mut rune::Tx| s.memory_undo(&record, &at, tx),
                 ),
             );
