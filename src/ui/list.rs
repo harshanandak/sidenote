@@ -9,7 +9,8 @@ use super::{
     theme::{PAGE_TITLE, Palette, display},
     widgets::{
         ButtonDisabled, highlighted, home_page_shell, icon_button, link, menu_row, menu_surface,
-        menu_trigger, notice_bar, pressable, quiet_button, scroll, state::empty_state,
+        menu_trigger, notice_bar, page_notices, pressable, quiet_button, scroll,
+        state::empty_state,
     },
 };
 use crate::ui::kit::line_input::LineInput;
@@ -967,9 +968,9 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .min_h(0.0)
         .w_full()
         .fill(p.bg);
-    if let Some(note) = &s.notice {
-        pane = pane.child(notice_bar(note, p));
-    }
+    pane = pane.children(page_notices(
+        s.notice.as_ref().map(|note| notice_bar(note, p)),
+    ));
     let ask = ask::overlay(s, k, p, "list-scroll", layer);
     pane.child(ask::page_scroll(s, content, "list-scroll"))
         .child(ask.pin(Some(0.0), None, Some(0.0), Some(0.0)))
@@ -1536,9 +1537,9 @@ fn short_recordings(s: &State, p: Palette, narrow: bool) -> El {
         .min_h(0.0)
         .w_full()
         .fill(p.bg);
-    if let Some(note) = &s.notice {
-        pane = pane.child(notice_bar(note, p));
-    }
+    pane = pane.children(page_notices(
+        s.notice.as_ref().map(|note| notice_bar(note, p)),
+    ));
     pane.child(scroll(
         col().w_full().items_center().child(doc),
         "list-scroll",
@@ -3066,7 +3067,12 @@ mod tests {
         });
         assert!(!rt.state.annotation_record_busy());
         rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
         assert!(rt.find("notice-dismiss").is_some());
+        let [_, strip, _, height] = super::super::widgets::notice_bounds(&rt);
+        let page = rt.presented("list-scroll").unwrap().0[1];
+        assert!((page - strip - height - 12.0).abs() < 0.1);
         assert!(
             rt.elements()
                 .iter()

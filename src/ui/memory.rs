@@ -14,8 +14,8 @@ use super::{
     tasks::{button, prop_row},
     theme::{PAGE_TITLE, Palette, display},
     widgets::{
-        ButtonDisabled, COLUMN, badge, dot, hairline, list_and_panel, notice_bar, page_shell,
-        panel_frame, panel_top, pressable, screen_header, spaced_caps, split_geometry,
+        ButtonDisabled, COLUMN, badge, dot, hairline, list_and_panel, notice_bar, page_notices,
+        page_shell, panel_frame, panel_top, pressable, screen_header, spaced_caps, split_geometry,
         state::{empty_state, error_state, loading_state},
         wide_page_shell,
     },
@@ -3724,18 +3724,19 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             .px(16.0);
         pane = pane.child(state_message(loading, "memory-loading"));
     }
-    if let Some(note) = &m.notice {
+    let strip = if let Some(note) = &m.notice {
         let dismiss = super::widgets::action("Dismiss", p)
             .key("memory-notice-dismiss")
             .on_press(|s: &mut State| s.memory.notice = None);
-        pane = pane.child(
+        Some(
             super::widgets::status_notice(note, &super::icons::FLAG, p)
                 .key("memory-notice")
                 .child(dismiss),
-        );
-    } else if let Some(note) = &s.notice {
-        pane = pane.child(notice_bar(note, p));
-    }
+        )
+    } else {
+        s.notice.as_ref().map(|note| notice_bar(note, p))
+    };
+    pane = pane.children(page_notices(strip));
     if let Some(result) = &m.result {
         pane = pane.child(
             col().w_full().px(Space::X16).pt(Space::X8).child(
@@ -4577,6 +4578,40 @@ mod refresh_tests {
         let message = rt.state.memory.errors.get("migration").unwrap();
         assert!(elements.iter().any(|el| el.text.as_ref() == Some(message)));
         assert!(rt.find("mig-rerun").is_some());
+    }
+
+    #[test]
+    fn a_memory_strip_leaves_a_gap_and_no_strip_leaves_the_page_in_place() {
+        let mut state = memory_page_state(true);
+        state.memory.snapshot_loaded = true;
+        let mut rt = render_memory_page(state, 1320.0);
+        let top = page_rect(&rt, "memory-pane")[1];
+        assert_eq!(page_rect(&rt, "memory-landing")[1], top);
+        let settle = |rt: &mut Runtime<State>| {
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+
+        rt.update(|s, _| s.memory.notice = Some("The example was not saved.".into()));
+        settle(&mut rt);
+        let [_, strip, _, height] = page_rect(&rt, "memory-notice");
+        assert_eq!(strip, top);
+        let page = page_rect(&rt, "memory-landing")[1];
+        assert!((page - strip - height - 12.0).abs() < 0.1);
+
+        rt.update(|s, _| {
+            s.memory.notice = None;
+            s.notice = Some("The example was not saved.".into());
+        });
+        settle(&mut rt);
+        let [_, strip, _, height] = super::super::widgets::notice_bounds(&rt);
+        assert_eq!(strip, top);
+        let page = page_rect(&rt, "memory-landing")[1];
+        assert!((page - strip - height - 12.0).abs() < 0.1);
+
+        rt.update(|s, _| s.notice = None);
+        settle(&mut rt);
+        assert_eq!(page_rect(&rt, "memory-landing")[1], top);
     }
 
     #[test]

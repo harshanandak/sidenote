@@ -8,8 +8,8 @@ use super::{
     todo,
     widgets::{
         COLUMN as READING_COLUMN, RAIL, RAIL_GAP, SIDE_GUTTER, WIDE_GUTTER, WIDE_WIDTH, chip,
-        hairline, heading, notice_bar, page_shell, panel_top, point_row, pressable, quiet_button,
-        screen_header, scroll, spaced_caps,
+        hairline, heading, notice_bar, page_notices, page_shell, panel_top, point_row, pressable,
+        quiet_button, screen_header, scroll, spaced_caps,
     },
 };
 use crate::ui::kit::line_input::LineInput;
@@ -1913,9 +1913,9 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     let Some(m) = s.current() else {
         return pane;
     };
-    if let Some(note) = &s.notice {
-        pane = pane.child(notice_bar(note, p));
-    }
+    pane = pane.children(page_notices(
+        s.notice.as_ref().map(|note| notice_bar(note, p)),
+    ));
     let panel_on = main_tab(s, m) == Tab::Transcript && !m.lines.is_empty();
     let ask = |layer: &mut Vec<El>, scroll| {
         ask::reading_overlay(

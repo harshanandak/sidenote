@@ -3920,11 +3920,11 @@ pub fn pane(
         .min_w(0.0)
         .min_h(0.0)
         .h_full()
-        .children(
+        .children(super::super::widgets::page_notices(
             (page == Page::Sync)
                 .then(|| super::super::relay::status_banner(s, p))
                 .flatten(),
-        )
+        ))
         .child(
             col().w_full().items_center().child(
                 col()
