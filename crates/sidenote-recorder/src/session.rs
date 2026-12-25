@@ -3025,6 +3025,19 @@ mod tests {
         );
         assert_eq!(fs::read(path).unwrap(), [7; 100]);
         assert!(dir.join("transcript.ndjson").exists());
+
+        let scratch = tempfile::tempdir().unwrap();
+        let again = retranscribe::retranscribe(
+            dir,
+            scratch.path(),
+            LanguageHint::default(),
+            Box::new(|| Ok(Box::new(FakeTranscriber))),
+            &Arc::default(),
+            |_, _| {},
+        )
+        .unwrap();
+        assert!(!again.entries.is_empty());
+        assert_eq!(again.warnings, ["Skipped damaged track system.wav."]);
     }
 
     #[test]

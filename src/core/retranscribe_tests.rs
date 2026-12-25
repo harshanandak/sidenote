@@ -314,6 +314,61 @@ fn interrupted_audio_can_be_transcribed_without_changing_the_wav() {
 }
 
 #[test]
+fn a_new_transcript_makes_a_cut_short_recording_ready_for_notes_until_a_restore() {
+    let f = Fixture::new();
+    let meeting = f.plain();
+    let folder = &meeting.folder;
+    fs::remove_file(folder.join("english-summary.json")).unwrap();
+    let before = serde_json::json!({"status": "interrupted", "duration_ms": 1_242_079,
+        "error": "The microphone stopped.", "app": "Zoom",
+        "system": {"samples": 320_000, "sample_rate": 16_000}});
+    fs::write(folder.join("manifest.json"), before.to_string()).unwrap();
+    recording_guard::keep_in(f.root.path(), &meeting.id).unwrap();
+    let refused = regenerate(&f, &meeting).unwrap_err();
+    assert!(refused.to_string().contains("not complete"), "{refused}");
+
+    let pending = Meeting::load_pending(folder).unwrap();
+    assert_eq!(f.run(&pending, "saved words"), Ok(true));
+    let after = manifest_of(folder);
+    assert_eq!(after["status"], "complete");
+    assert_eq!(after["duration_ms"], 20_000);
+    assert_eq!(after[CUT_SHORT], true);
+    assert_eq!(after["app"], "Zoom");
+    assert!(after.get("error").is_none());
+    regenerate(&f, &pending).unwrap();
+
+    let job = notes::queue::job_path(f.root.path(), &meeting.id);
+    fs::remove_file(job).unwrap();
+    f.restore(&pending).unwrap();
+    assert_eq!(manifest_of(folder), before);
+    f.restore(&pending).unwrap();
+    assert_eq!(manifest_of(folder), after);
+}
+
+#[test]
+fn a_failed_swap_leaves_a_recording_cut_short() {
+    let f = Fixture::new();
+    let meeting = f.plain();
+    let manifest = r#"{"status":"interrupted","error":"The microphone stopped."}"#;
+    fs::write(meeting.folder.join("manifest.json"), manifest).unwrap();
+    let recordings = f.recordings();
+    let target = Target::open(f.root.path(), &recordings, &meeting)
+        .ok()
+        .unwrap();
+    let current = target.read().unwrap();
+    let mut broken = current.clone();
+    broken.parts[0].capture = finished(&manifest_of(&meeting.folder));
+    broken.parts.push(PartFiles {
+        id: "100-1/manifest.json".into(),
+        live: Some("no folder to put this in".into()),
+        ..PartFiles::default()
+    });
+    assert!(target.replace(&current, &broken, "failed").is_err());
+    let expected: Value = serde_json::from_str(manifest).unwrap();
+    assert_eq!(manifest_of(&meeting.folder), expected);
+}
+
+#[test]
 fn every_part_of_a_resumed_meeting_is_replaced() {
     let f = Fixture::new();
     let (first, second) = (f.part("100-1"), f.part("200-2"));

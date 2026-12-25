@@ -33,7 +33,7 @@
 
   "crates/sidenote-recorder/src/session/device.rs": "1a833bd36b07a0ea2ab86708a92b5734ac0b6d824af1c8f8f3837d41343b44f9",
 
-  "crates/sidenote-recorder/src/session/recovery.rs": "57d6f43dc639a1533420561476155b67af2e81eaccfce67b353a19299af60a8e",
+  "crates/sidenote-recorder/src/session/recovery.rs": "320e966fa7214d0d0a43d72eb00c77251006edbcecbff5bc5497a01162236df0",
 
   "crates/sidenote-recorder/src/session/retranscribe.rs": "a47764f35d29d729c24b442a0afb09359399f213c39392578502eb2841ac5d5d",
 

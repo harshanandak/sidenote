@@ -8,6 +8,7 @@ use std::{
 type Factory = fn() -> Result<Box<dyn Transcriber>, RecorderError>;
 pub(super) const OWNER: &str = "sidenote_recorder";
 const ATTEMPTS: &str = "sidenote_recovery_attempts";
+const DAMAGED: &str = "sidenote_damaged_tracks";
 
 pub fn recover(root: &Path, factory: Factory, log: fn(&str)) {
     let Ok(dirs) = fs::read_dir(root) else { return };
@@ -65,6 +66,15 @@ fn candidate(dir: &Path) -> Option<MeetingManifest> {
         _ => {}
     }
     Some(m)
+}
+
+/// The tracks recovery could not read in `folder`, none without a readable manifest.
+pub(super) fn damaged_tracks(folder: &Path) -> Vec<String> {
+    File::open(folder.join("manifest.json"))
+        .ok()
+        .and_then(|file| serde_json::from_reader::<_, serde_json::Value>(file).ok())
+        .and_then(|manifest| serde_json::from_value(manifest[DAMAGED].clone()).ok())
+        .unwrap_or_default()
 }
 
 fn inspect(path: &Path) -> io::Result<Option<u32>> {
@@ -128,6 +138,9 @@ fn finish(folder: &MeetingFolder, mut m: MeetingManifest, factory: Factory) -> i
         Err(io::Error::other("recovery attempts exhausted"))
     } else {
         m.extra.insert(ATTEMPTS.into(), (attempts + 1).into());
+        if !damaged.is_empty() {
+            m.extra.insert(DAMAGED.into(), serde_json::json!(damaged));
+        }
         folder.write_manifest(&m)?;
         attempt(folder, &mut m, factory, attempts, &damaged)
     };
@@ -200,15 +213,10 @@ fn attempt(
         Box::new(factory),
         &Arc::default(),
         |_, _| {},
-        |name| !damaged.iter().any(|bad| bad == name),
+        damaged,
     );
     clean_scratch(&scratch);
-    let mut pass = result.map_err(io::Error::other)?;
-    pass.warnings.extend(
-        damaged
-            .iter()
-            .map(|file| format!("Skipped damaged track {file}.")),
-    );
+    let pass = result.map_err(io::Error::other)?;
     folder.finalize_transcript(&pass.entries)?;
     if !pass.warnings.is_empty() {
         m.extra.insert(

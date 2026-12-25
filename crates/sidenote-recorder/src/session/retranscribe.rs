@@ -162,7 +162,8 @@ impl SavedTrack {
 /// empty directory the pass may write to and the caller removes. `progress`
 /// gets the milliseconds of audio taken up so far and in all. Blocks until
 /// the pass ends; setting `cancel` ends it after the chunk being read, or at once when
-/// the transcriber watches the same flag.
+/// the transcriber watches the same flag. Tracks that recovery found damaged
+/// are skipped with a warning.
 pub fn retranscribe(
     folder: &Path,
     scratch: &Path,
@@ -178,7 +179,7 @@ pub fn retranscribe(
         make_transcriber,
         cancel,
         progress,
-        |_| true,
+        &recovery::damaged_tracks(folder),
     )
 }
 
@@ -189,10 +190,11 @@ pub(super) fn selected(
     mut make_transcriber: TranscriberFactory,
     cancel: &Arc<AtomicBool>,
     mut progress: impl FnMut(u64, u64),
-    include: impl Fn(&str) -> bool,
+    damaged: &[String],
 ) -> Result<Retranscribed, RetranscribeError> {
     let mut tracks = Vec::new();
-    for track in TRACKS.into_iter().filter(|(_, name)| include(name)) {
+    let usable = |name: &str| !damaged.iter().any(|bad| bad == name);
+    for track in TRACKS.into_iter().filter(|(_, name)| usable(name)) {
         tracks.extend(SavedTrack::open(folder, track, cancel)?);
     }
     let total_ms: u64 = tracks.iter().map(|track| track.total_ms).sum();
@@ -283,9 +285,15 @@ pub(super) fn selected(
     }
     progress(total_ms, total_ms);
     let (entries, echo_suppressed_utterances) = final_entries(outcome.entries, &envelope);
+    let mut warnings = outcome.warnings;
+    warnings.extend(
+        damaged
+            .iter()
+            .map(|file| format!("Skipped damaged track {file}.")),
+    );
     Ok(Retranscribed {
         entries,
-        warnings: outcome.warnings,
+        warnings,
         echo_suppressed_utterances,
     })
 }
