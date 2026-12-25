@@ -21,6 +21,8 @@ const COMPACT_INPUT_H: f32 = 34.0;
 const FRAME_W: f32 = 1.0;
 const CORNER_FIELD: f32 = 8.0;
 const CORNER_ACTION: f32 = 6.0;
+const SHOWN_REFUSALS: usize = 3;
+const SHOWN_WORD_CHARS: usize = 40;
 
 pub(super) const ALLOWED_LANGUAGES_TITLE: &str = "Only my languages";
 pub(super) const WORDS_TITLE: &str = "Words to recognise";
@@ -138,6 +140,27 @@ fn toggle_allowed_language(s: &mut State, code: &str) {
     s.hex.shell.recorder_words.language_error = refused.then(language_limit);
 }
 
+/// The start of a refused word, so a pasted paragraph can't fill the page.
+fn shortened(word: &str) -> String {
+    let mut shown: String = word.chars().take(SHOWN_WORD_CHARS).collect();
+    if shown.len() < word.len() {
+        shown.push('\u{2026}');
+    }
+    shown
+}
+
+/// Names the first refused words and counts the others; all of them stay in the box.
+fn refusals(mut errors: Vec<String>) -> Option<String> {
+    let more = errors.len().saturating_sub(SHOWN_REFUSALS);
+    errors.truncate(SHOWN_REFUSALS);
+    match more {
+        0 => {}
+        1 => errors.push("1 more was not added either.".into()),
+        n => errors.push(format!("{n} more were not added either.")),
+    }
+    (!errors.is_empty()).then(|| errors.join("\n"))
+}
+
 fn add_word(s: &mut State) {
     let raw = s.hex.shell.recorder_words.new_word.text.clone();
     let words: Vec<_> = raw
@@ -160,7 +183,7 @@ fn add_word(s: &mut State) {
                     errors.push(if words.len() == 1 {
                         message
                     } else {
-                        format!("{raw_word}: {message}")
+                        format!("{}: {message}", shortened(raw_word))
                     });
                 }
             }
@@ -172,7 +195,7 @@ fn add_word(s: &mut State) {
     }
     let ui = &mut s.hex.shell.recorder_words;
     ui.new_word = TextEdit::new(refused.join("\n"));
-    ui.word_error = (!errors.is_empty()).then(|| errors.join("\n"));
+    ui.word_error = refusals(errors);
 }
 
 fn start_edit(s: &mut State, word: &str) {
@@ -923,7 +946,27 @@ mod tests {
         for duplicate in ["BLUE MOON", "comet"] {
             assert!(error.contains(&format!("{duplicate}: That word is already in the list.")));
         }
-        assert!(error.contains(&format!("{long}: Words must be {MAX_VOCABULARY_CHARS}")));
+        let start = "z".repeat(SHOWN_WORD_CHARS);
+        assert!(error.contains(&format!(
+            "{start}\u{2026}: Words must be {MAX_VOCABULARY_CHARS}"
+        )));
+        assert!(!error.contains(&long));
+    }
+
+    #[test]
+    fn many_refused_lines_are_counted_and_all_stay_in_the_box() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = settings_runtime(setup_state(root.path()), TALL);
+        tap(&mut rt, "recorder-words-toggle");
+        let lines = ["Comet"; 7].join("\n");
+        paste_words(&mut rt, &lines);
+        assert_eq!(Config::vocabulary(root.path()), ["Comet"]);
+        let ui = &rt.state.hex.shell.recorder_words;
+        assert_eq!(ui.new_word.text, ["Comet"; 6].join("\n"));
+        let error = ui.word_error.as_deref().unwrap();
+        assert_eq!(error.lines().count(), SHOWN_REFUSALS + 1);
+        assert!(error.ends_with("3 more were not added either."));
     }
 
     #[test]
