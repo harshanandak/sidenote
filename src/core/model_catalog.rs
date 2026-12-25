@@ -987,7 +987,6 @@ mod integrity_tests {
                 .bytes()
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         );
-        // server_models only admits SherpaOnnx and silero-vad (TranscribeCpp/VoiceActivity).
         assert_ne!(m.runtime, Runtime::SherpaOnnx);
         assert_ne!(m.id, "silero-vad");
         assert!(m.runtime_note.contains("off by default"));
