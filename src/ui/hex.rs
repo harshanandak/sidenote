@@ -508,6 +508,7 @@ impl Drop for NativeWatcher {
 // ---- state ----------------------------------------------------------------------------------
 
 pub struct HexState {
+    pub(super) repair_deferred: bool,
     pub(super) parts_restore_checked: bool,
     /// A watcher that was started has ended, so the connection tick replaces it.
     watcher_stopped: bool,
@@ -625,6 +626,7 @@ impl Default for HexState {
             installation
         };
         Self {
+            repair_deferred: false,
             parts_restore_checked: false,
             watcher_stopped: false,
             meetings_setup_checked: false,

@@ -369,7 +369,8 @@ impl MeetingFolder {
         Self::create_inner(root, manifest, Some(log))
     }
 
-    pub(crate) fn claim(dir: PathBuf) -> io::Result<Self> {
+    /// Takes the recording lock without waiting.
+    pub fn claim(dir: PathBuf) -> io::Result<Self> {
         let file = File::options()
             .read(true)
             .write(true)

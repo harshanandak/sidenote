@@ -83,13 +83,19 @@ pub(super) fn reconcile_accepted_status(state: &mut State, sent: Instant) {
 
 /// Finishes the parts a killed app left open, so a restored meeting can make notes.
 /// Runs before the restore, which reads each part's duration from its manifest.
-pub(super) fn close_lost_parts(state: &State) {
+pub(super) fn close_lost_parts(state: &mut State) {
     let restoring = !state.hex.parts_restore_checked
         && state
             .live
             .as_ref()
             .is_none_or(|live| live.session.is_none());
-    if !restoring || state.native_recording_active() {
+    if !restoring && !state.hex.repair_deferred {
+        return;
+    }
+    state.hex.repair_deferred = sidenote::recorder::RECOVERING
+        .load(std::sync::atomic::Ordering::Acquire)
+        || state.native_recording_active();
+    if state.hex.repair_deferred {
         return;
     }
     let Ok(meetings) = meeting_parts::list(&core::state_dir()) else {
@@ -103,7 +109,9 @@ pub(super) fn close_lost_parts(state: &State) {
 /// Tries the repair again for one meeting, when its Generate notes is pressed. A repair that
 /// failed on a file error at startup would otherwise wait for the next restart.
 pub(super) fn close_lost_meeting_parts(state: &State, meeting: &meeting_parts::Meeting) {
-    if !state.native_recording_active() {
+    if !state.native_recording_active()
+        && !sidenote::recorder::RECOVERING.load(std::sync::atomic::Ordering::Acquire)
+    {
         close_open_parts(meeting);
     }
 }
@@ -126,13 +134,34 @@ fn close_open_parts(meeting: &meeting_parts::Meeting) {
 /// Leftover temporary files go first, because the writer would follow a link there.
 fn close_lost_part(hex: &Path, id: &str) -> io::Result<()> {
     let folder = hex.join(id);
+    if folder
+        .join("active.lock")
+        .symlink_metadata()
+        .is_ok_and(|m| !m.is_file())
+    {
+        return Ok(());
+    }
+    let out = match MeetingFolder::claim(folder.clone()) {
+        Ok(out) => out,
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+        Err(e) => return Err(e),
+    };
     let Ok(raw) = file_reads::read(&folder.join("manifest.json"), MANIFEST_MAX) else {
         return Ok(());
     };
     let Ok(mut manifest) = serde_json::from_slice::<MeetingManifest>(&raw) else {
         return Ok(());
     };
-    if manifest.id != id || !manifest.status.is_active() || recorder_running(id, manifest.status) {
+    if manifest.id != id {
+        return Ok(());
+    }
+    if manifest.status == MeetingStatus::Interrupted {
+        return save_live(&folder, &out);
+    }
+    if !manifest.status.is_active()
+        || manifest.extra.contains_key("sidenote_recovery_attempts")
+        || recorder_running(id, manifest.status)
+    {
         return Ok(());
     }
     let mut duration_ms = 0;
@@ -162,21 +191,7 @@ fn close_lost_part(hex: &Path, id: &str) -> io::Result<()> {
         ended_at_ms = ended_at_ms.max(wav.written_ms);
         wav.finish()?;
     }
-    let out = MeetingFolder::create(hex, &serde_json::from_slice(&raw)?)?;
-    if !folder.join("transcript.ndjson").exists() {
-        let path = folder.join("transcript.rolling.ndjson");
-        let live = match file_reads::read(&path, file_reads::STORE_MAX) {
-            Ok(live) => live,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => [].into(),
-            Err(error) => return Err(error),
-        };
-        let mut entries: Vec<TranscriptEntry> = live
-            .split(|byte| *byte == b'\n')
-            .filter_map(|line| serde_json::from_slice(line).ok())
-            .collect();
-        entries.sort_by_key(|entry| entry.start_ms);
-        out.finalize_transcript(&coalesce_transcript(entries))?;
-    }
+    save_live(&folder, &out)?;
     manifest.ended_at_ms = Some(ended_at_ms);
     manifest.duration_ms = Some(duration_ms);
     if duration_ms > 0 {
@@ -186,6 +201,37 @@ fn close_lost_part(hex: &Path, id: &str) -> io::Result<()> {
         manifest.error = Some("no meeting audio was captured".into());
     }
     out.write_manifest(&manifest)
+}
+
+fn save_live(folder: &Path, out: &MeetingFolder) -> io::Result<()> {
+    match file_reads::read(&folder.join("transcript.ndjson"), file_reads::STORE_MAX) {
+        Ok(raw)
+            if raw.split(|b| *b == b'\n').any(|line| {
+                serde_json::from_slice::<serde_json::Value>(line)
+                    .is_ok_and(|v| v["text"].as_str().is_some_and(|t| !t.trim().is_empty()))
+            }) =>
+        {
+            return Ok(());
+        }
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    match std::fs::remove_file(folder.join("transcript.ndjson.tmp")) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let path = folder.join("transcript.rolling.ndjson");
+    let live = match file_reads::read(&path, file_reads::STORE_MAX) {
+        Ok(live) => live,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => [].into(),
+        Err(error) => return Err(error),
+    };
+    let mut entries: Vec<TranscriptEntry> = live
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| serde_json::from_slice(line).ok())
+        .collect();
+    entries.sort_by_key(|entry| entry.start_ms);
+    out.finalize_transcript(&coalesce_transcript(entries))
 }
 
 /// Recording ids end in the recorder's process id. Windows reuses those quickly, so

@@ -514,6 +514,8 @@ pub fn set_native_ready_for_tests(ready: Option<bool>) {
     TEST_NATIVE_READY.set(ready);
 }
 
+pub static RECOVERING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Whether the built-in recorder can start now, and what is missing if not.
 pub fn native_availability() -> Availability {
     if TEST_NATIVE_READY.get() == Some(true) {

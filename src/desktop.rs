@@ -75,9 +75,24 @@ pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
     probe::mark(probe::Stage::LocksAcquired, std::time::Instant::now);
     if !headless && !probe::active() {
         startup::start(process_started);
+        struct Recovery;
+        impl Drop for Recovery {
+            fn drop(&mut self) {
+                crate::recorder::RECOVERING.store(false, std::sync::atomic::Ordering::Release);
+            }
+        }
+        crate::recorder::RECOVERING.store(true, std::sync::atomic::Ordering::Release);
+        let pass = Recovery;
         let _ = std::thread::Builder::new()
             .name("meeting-recovery".into())
-            .spawn(|| {
+            .spawn(move || {
+                let _pass = pass;
+                if !matches!(
+                    crate::recorder::native_availability(),
+                    sidenote_recorder::Availability::Ready
+                ) {
+                    return;
+                }
                 sidenote_recorder::session::recovery::recover(
                     &crate::core::meetings_dir(),
                     crate::recorder::worker_transcriber,

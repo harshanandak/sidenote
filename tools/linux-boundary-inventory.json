@@ -485,7 +485,7 @@
 
   "src/core/workspace_trust.rs": "6381f180da3bd419ddc93d5fe539f8537b205850b39fd426e9ce403cfe2f4def",
 
-  "src/desktop.rs": "ac42f2799e5792ba4f06904cfcbba7a5ea46fd7b98ce63e755799f2a6b52ce31",
+  "src/desktop.rs": "042d7dc17e74c81f2cc8d338f87a3362b9df36f9e8be3686da873fedbc974579",
 
   "src/desktop/startup.rs": "78c96cf9dd9d501ec7fdc81ef7b91f79bd9e1cbc700418717ee696f4d4bf2830",
 
@@ -643,7 +643,7 @@
 
   "src/ui/hex/connection/stop_tests/readiness.rs": "b4e3fd7bbbf4a56b7340a9bf93496afc6ae74c1cd73db5bcc4ed651b403835d6",
 
-  "src/ui/hex/connection/stop_tests/restart.rs": "f2bd7ee0d5b137ef6c2a75f6d3c2b8091742949287d202b8ef0fbb6d6faad63d",
+  "src/ui/hex/connection/stop_tests/restart.rs": "917f4e44c0c845024f989254666544ab0dbd143b1d21677d0c15e39958aa8781",
 
   "src/ui/hex/connection/stop_tests/summary_admission.rs": "382ec12411fe7e7a411322505e063f116b77c620fec0323187e1f665e848c733",
 
@@ -705,7 +705,7 @@
 
   "src/ui/project_merge.rs": "042d7dc17e74c81f2cc8d338f87a3362b9df36f9e8be3686da873fedbc974579",
 
-  "src/ui/recording_end.rs": "5952e3b779ad842a1f804ad61bae06033f1318f41a2c350312f03cbb56cf09c6",
+  "src/ui/recording_end.rs": "e279b9ea9cdd20e01428e7576f213291750880c786eec7529db65c4261027c4d",
 
   "src/ui/recording_state_tests.rs": "3191269db1c9695ed3436d1f3ceb28edfccae3c2e5d178bbec0eff9c613130a2",
 
