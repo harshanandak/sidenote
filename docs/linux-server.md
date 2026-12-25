@@ -211,7 +211,7 @@ The unattended worker retains its ordinary 512 MiB, 32-task and one-CPU budget.
 Speech admission requires that exact unit and those finite ceilings; ordinary
 helpers retain their existing admission. The speech template copies the unattended
 template's hardening. The outer credential launcher remains at 1 GiB/64 tasks.
-The Server role selects its speech-only lifetime with `--speech-port PORT` (0 chooses an ephemeral port); the packaged speech service defaults to loopback port 6792. `--speech-host box.tail-name.ts.net` makes the host also accept requests addressed to that name, with or without `:443`. It does not open another address or add HTTPS. Issue and revoke a separate token with `--mcp-access grant NAME /absolute/token speech` and `--mcp-access revoke NAME speech`. Existing grants remain MCP-only. Speech tokens have no expiry. `GET /v1/host` reports the hash-checked runtime probe (`--runtime-library PATH`, or the adjacent library); `ready` describes that runtime only. It also reports `speech_jobs` and `session_retirement` as `true`, and the number and length of unfinished pieces. `languages` and `models` list Hindi or Telugu only when the runtime is ready and both Silero VAD and that language's model are installed. `language_detection_model` says whether `anuvani-lid-int8` is installed. Requests have 8 slots, 32 connections, a 2-second header deadline, a 5-second handler/body deadline, a 10-second connection deadline and a 10,000,000-byte body cap. An event stream is exempt from the 10-second deadline; it closes after 60 seconds without a successful write.
+The Server role selects its speech-only lifetime with `--speech-port PORT` (0 chooses an ephemeral port); the packaged speech service defaults to loopback port 6792. `--speech-host box.tail-name.ts.net` makes the host also accept requests addressed to that name, with or without `:443`. The `SIDENOTE_SPEECH_HOST` environment variable does the same; empty counts as unset. Both get the same check, an invalid name in either stops the service, and the flag wins if both are set. The name does not open another address or add HTTPS. Issue and revoke a separate token with `--mcp-access grant NAME /absolute/token speech` and `--mcp-access revoke NAME speech`. Existing grants remain MCP-only. Speech tokens have no expiry. `GET /v1/host` reports the hash-checked runtime probe (`--runtime-library PATH`, or the adjacent library); `ready` describes that runtime only. It also reports `speech_jobs` and `session_retirement` as `true`, and the number and length of unfinished pieces. `languages` and `models` list Hindi or Telugu only when the runtime is ready and both Silero VAD and that language's model are installed. `language_detection_model` says whether `anuvani-lid-int8` is installed. Requests have 8 slots, 32 connections, a 2-second header deadline, a 5-second handler/body deadline, a 10-second connection deadline and a 10,000,000-byte body cap. An event stream is exempt from the 10-second deadline; it closes after 60 seconds without a successful write.
 
 Speech jobs use these routes, each with the speech token:
 
@@ -224,7 +224,7 @@ Speech jobs use these routes, each with the speech token:
 | `GET /v1/sessions/{session}/events` | Follow results as server-sent events |
 | `DELETE /v1/sessions/{session}` | Delete a session once every uploaded piece has finished; otherwise it answers `409` |
 
-The packaged `sidenote-speech@.service` does not pass `--speech-host`, so it answers only requests addressed to its loopback address. Reaching it from another device needs that flag and an HTTPS proxy on the host; see [Private remote speech over Tailscale HTTPS](#private-remote-speech-over-tailscale-https). That setup has not been tested on a real host.
+The packaged `sidenote-speech@.service` takes `SIDENOTE_SPEECH_HOST` from `/etc/sidenote/speech-UID.env`. Without that file it answers only requests addressed to its loopback address. Reaching it from another device needs the name and an HTTPS proxy on the host; see [Private remote speech over Tailscale HTTPS](#private-remote-speech-over-tailscale-https). That setup has not been tested on a real host.
 
 The speech child's address-space rlimit is 4 GiB, CPU rlimit 120 seconds, core limit
 zero, with no-new-privileges and nice +10. The existing namespace launcher's
@@ -325,23 +325,39 @@ with any other port. With `--bg`, Serve comes back after a reboot. The output sh
 
 ### 4. Allow that name on the host
 
-The packaged unit does not pass `--speech-host`, and no environment variable or settings
-file sets it. Add it with a systemd drop-in that repeats the unit's own command:
+Put the name in a settings file for this uid. The packaged unit reads it, and installing a
+newer version does not touch it:
 
 ```sh
 name=speech-box.tail-name.ts.net
-unit=/etc/systemd/system/sidenote-speech@.service
-dropin="/etc/systemd/system/sidenote-speech@$uid.service.d"
-sudo install -d -m 0755 "$dropin"
-{ printf '[Service]\nExecStart=\n'; sed -n "s|^ExecStart=.*|& --speech-host $name|p" "$unit"; } |
-  sudo tee "$dropin/speech-host.conf"
-sudo systemctl daemon-reload
+sudo install -d -m 0755 /etc/sidenote
+echo "SIDENOTE_SPEECH_HOST=$name" | sudo tee "/etc/sidenote/speech-$uid.env"
 sudo systemctl restart "sidenote-speech@$uid.service"
 ```
 
-Use the lowercase name only: no `https://`, port or final dot. It must end in `.ts.net`,
-or the service does not start. The drop-in is a copy, so repeat this step after each
-upgrade that changes the packaged unit.
+Use the lowercase name only: no `https://`, port or final dot. It must end in `.ts.net`.
+With any other name the service does not start, and its journal says `SPEECH_HOST_INVALID`.
+Without the file, or with nothing after the `=`, the host answers only to its loopback address.
+
+After a few seconds, check that the host took the name:
+
+```sh
+curl --include --header "Host: $name" http://127.0.0.1:6792/v1/host
+```
+
+It should answer `401`, because it accepts the name but got no token. A `403` means the name
+did not reach it: check the file's own name and the spelling of the setting.
+
+**If you followed an older version of this guide**, you have a drop-in that repeats the
+unit's whole command. It hides changes to the packaged unit, and its name is used instead of
+the one in the settings file. Install the current version, write the settings file above, then
+remove the drop-in:
+
+```sh
+sudo rm -- "/etc/systemd/system/sidenote-speech@$uid.service.d/speech-host.conf"
+sudo systemctl daemon-reload
+sudo systemctl restart "sidenote-speech@$uid.service"
+```
 
 ### 5. Create a token and check the host
 
@@ -407,16 +423,18 @@ language mode is automatic, and the host lists every Hindi or Telugu language yo
 ### Undo it
 
 1. In the app, press **Stop audio uploads**, then **Clear host**.
-2. On the host, remove access, the proxy and the drop-in, then stop the service:
+2. On the host, remove access and the proxy, stop the service, then remove the host name:
 
 ```sh
 sudo -u "#$uid" /usr/local/libexec/sidenote/sidenote --data-dir "/var/lib/sidenote-$uid/state" --mcp-access revoke laptop speech
 sudo tailscale serve --https=443 off
 sudo tailscale serve status
 sudo systemctl disable --now "sidenote-speech@$uid.service"
-sudo rm -- "/etc/systemd/system/sidenote-speech@$uid.service.d/speech-host.conf"
-sudo systemctl daemon-reload
+sudo rm -- "/etc/sidenote/speech-$uid.env"
 ```
+
+If you still have the drop-in from an older version of this guide, also run the first two
+commands at the end of step 4.
 
 Do not use `tailscale serve reset` unless you want to remove everything this machine serves.
 Stopping the service leaves its audio and results in place, and unfinished work starts again

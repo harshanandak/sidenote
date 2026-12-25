@@ -8,9 +8,12 @@ use axum::{
     routing::get,
 };
 use serde_json::json;
-use std::{io, path::PathBuf, sync::Arc, time::Duration};
+use std::{ffi::OsString, io, path::PathBuf, sync::Arc, time::Duration};
 
 const BODY_LIMIT: usize = 10_000_000;
+/// The packaged unit always sets this, and leaves it empty when the operator chose no name.
+const HOST_SETTING: &str = "SIDENOTE_SPEECH_HOST";
+
 fn reject(status: StatusCode) -> Response {
     (status, "SPEECH_REQUEST_REJECTED").into_response()
 }
@@ -82,7 +85,7 @@ async fn authorize(
         Err(_) => reject(StatusCode::GATEWAY_TIMEOUT),
     }
 }
-fn argument(name: &str) -> io::Result<Option<std::ffi::OsString>> {
+fn argument(name: &str) -> io::Result<Option<OsString>> {
     #[cfg(all(test, feature = "asr-runtime"))]
     if super::proofs::active() {
         return Ok(match name {
@@ -106,6 +109,47 @@ fn argument(name: &str) -> io::Result<Option<std::ffi::OsString>> {
             .ok_or_else(|| io::ErrorKind::InvalidInput.into()),
         _ => Err(io::ErrorKind::InvalidInput.into()),
     }
+}
+/// The error names the source but never repeats the value, because it goes to the journal.
+fn tailnet_name(source: &str, name: OsString) -> io::Result<String> {
+    name.into_string()
+        .ok()
+        .filter(|name| {
+            name.len() <= 253
+                && name.ends_with(".ts.net")
+                && name.split('.').all(|label| {
+                    !label.is_empty()
+                        && label.len() <= 63
+                        && !label.starts_with('-')
+                        && !label.ends_with('-')
+                        && label
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                })
+        })
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "SPEECH_HOST_INVALID: {source} must be one lowercase name ending in .ts.net, \
+                     without https://, a port or a final dot"
+                ),
+            )
+        })
+}
+/// Both sources are checked even when both are set. The flag then wins.
+fn allowed_host(flag: Option<OsString>, setting: Option<OsString>) -> io::Result<Option<String>> {
+    let flag = flag
+        .map(|name| tailnet_name("--speech-host", name))
+        .transpose()?;
+    let setting = setting
+        .filter(|name| !name.is_empty())
+        .map(|name| tailnet_name(HOST_SETTING, name))
+        .transpose()?;
+    Ok(flag.or(setting))
+}
+fn speech_host() -> io::Result<Option<String>> {
+    allowed_host(argument("--speech-host")?, std::env::var_os(HOST_SETTING))
 }
 pub(super) fn runtime_library() -> io::Result<PathBuf> {
     Ok(argument("--runtime-library")?
@@ -172,23 +216,8 @@ pub(super) fn bind() -> io::Result<(tokio::net::TcpListener, Router)> {
     socket.set_nonblocking(true)?;
     let address = socket.local_addr()?;
     let mut hosts = vec![address.to_string()];
-    if let Some(host) = argument("--speech-host")? {
-        let host = host.to_str().ok_or(io::ErrorKind::InvalidInput)?;
-        if host.len() > 253
-            || !host.ends_with(".ts.net")
-            || !host.split('.').all(|label| {
-                !label.is_empty()
-                    && label.len() <= 63
-                    && !label.starts_with('-')
-                    && !label.ends_with('-')
-                    && label
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            })
-        {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        hosts.extend([host.to_owned(), format!("{host}:443")]);
+    if let Some(host) = speech_host().inspect_err(|error| eprintln!("{error}"))? {
+        hosts.extend([format!("{host}:443"), host]);
     }
     let host = json!({"api":1,"role":"server","asr":runtime_probe()?,
         "limits":{"max_piece_bytes":BODY_LIMIT},"speech_jobs":true,"session_retirement":true});
@@ -229,4 +258,107 @@ pub(super) fn bind() -> io::Result<(tokio::net::TcpListener, Router)> {
         &json!({"address":address.to_string()}),
     )?;
     Ok((tokio::net::TcpListener::from_std(socket)?, router))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::ffi::OsStringExt;
+    const NAME: &str = "box.tail-test.ts.net";
+
+    fn allowed(flag: Option<&str>, setting: Option<&str>) -> io::Result<Option<String>> {
+        allowed_host(flag.map(OsString::from), setting.map(OsString::from))
+    }
+
+    #[test]
+    fn the_name_comes_from_the_flag_or_the_setting_and_the_flag_wins() {
+        let other = "other.tail-test.ts.net";
+        for (flag, setting, expected) in [
+            (None, None, None),
+            (None, Some(""), None),
+            (None, Some(NAME), Some(NAME)),
+            (Some(NAME), None, Some(NAME)),
+            (Some(NAME), Some(""), Some(NAME)),
+            (Some(NAME), Some(other), Some(NAME)),
+        ] {
+            assert_eq!(allowed(flag, setting).unwrap().as_deref(), expected);
+        }
+    }
+
+    #[test]
+    fn both_sources_refuse_the_same_names() {
+        let long_label = format!("{}.ts.net", "a".repeat(64));
+        let long_name = format!("{}ts.net", "a.".repeat(124));
+        assert_eq!(long_name.len(), 254);
+        for name in [
+            "box.example.com",
+            "https://box.tail-test.ts.net",
+            "box.tail-test.ts.net:443",
+            "box.tail-test.ts.net.",
+            "Box.tail-test.ts.net",
+            "box..ts.net",
+            ".ts.net",
+            "-box.ts.net",
+            "box-.ts.net",
+            "box.ts.net --mcp-port 1",
+            "--mcp-port box.ts.net",
+            "$(id).ts.net",
+            "box\n.ts.net",
+            " box.ts.net",
+            long_label.as_str(),
+            long_name.as_str(),
+        ] {
+            for (source, result) in [
+                ("--speech-host", allowed(Some(name), None)),
+                (HOST_SETTING, allowed(None, Some(name))),
+                (HOST_SETTING, allowed(Some(NAME), Some(name))),
+                ("--speech-host", allowed(Some(name), Some(NAME))),
+            ] {
+                let error = result.unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{name:?}");
+                let message = error.to_string();
+                assert!(message.starts_with(&format!("SPEECH_HOST_INVALID: {source} must")));
+                assert!(name == ".ts.net" || !message.contains(name), "{name:?}");
+            }
+        }
+        assert!(allowed(Some(""), None).is_err());
+        let bytes = OsString::from_vec(b"box\xff.ts.net".to_vec());
+        assert!(allowed_host(None, Some(bytes)).is_err());
+    }
+
+    /// Each case runs in its own process, so no test beside this one sees the variable.
+    #[test]
+    fn the_setting_is_read_from_the_environment() {
+        const EXPECTED: &str = "SIDENOTE_SPEECH_HOST_TEST";
+        if let Some(expected) = std::env::var_os(EXPECTED) {
+            let actual = match speech_host() {
+                Ok(name) => name.unwrap_or_default(),
+                Err(_) => "refused".into(),
+            };
+            assert_eq!(OsString::from(actual), expected);
+            return;
+        }
+        for (setting, expected) in [
+            (None, ""),
+            (Some(""), ""),
+            (Some(NAME), NAME),
+            (Some("box.example.com"), "refused"),
+        ] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args([
+                    "--exact",
+                    "service::speech::listener::tests::the_setting_is_read_from_the_environment",
+                ])
+                .env(EXPECTED, expected)
+                .env_remove(HOST_SETTING);
+            if let Some(setting) = setting {
+                child.env(HOST_SETTING, setting);
+            }
+            let output = child.output().unwrap();
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{setting:?}: {text}");
+            assert!(text.contains("1 passed"), "{setting:?}: {text}");
+        }
+    }
 }
