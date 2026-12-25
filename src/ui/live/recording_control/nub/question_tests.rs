@@ -699,6 +699,32 @@ fn screen_stop_survives_a_question_and_never_stops_another_recording() {
 }
 
 #[test]
+fn screen_stop_drawn_before_a_warning_still_stops() {
+    use sidenote::screen::{Fake, Screen, View};
+    let _scoped = crate::test_paths::scoped();
+    let mut s = recording(false);
+    let now = screen_fake(4).view().clone();
+    let warned = View {
+        revision: now.revision + 1,
+        warning: Some("Microphone unavailable".into()),
+        ..now.clone()
+    };
+    let stopping = View {
+        revision: now.revision + 2,
+        stopping: true,
+        ..now.clone()
+    };
+    let mut fake = Fake::new(now, [warned, stopping]);
+    s.screen_recording.install(fake.clone());
+    let sign = s.screen_recording.sign().unwrap();
+    assert!(fake.tick());
+    s.screen_recording.replace(fake);
+    assert_ne!(s.screen_recording.sign().unwrap().id(), sign.id());
+    s.stop_screen(&sign.id());
+    assert!(s.screen_recording.sign().unwrap().saving);
+}
+
+#[test]
 fn screen_failure_and_warning_are_visible_with_the_window_hidden() {
     let _scoped = crate::test_paths::scoped();
     use sidenote::screen::{Fake, Screen};

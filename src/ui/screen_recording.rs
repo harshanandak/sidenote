@@ -19,6 +19,12 @@ impl Slot {
         self.elapsed = 0;
         self.reported = None;
     }
+
+    /// The same recording, further along.
+    #[cfg(test)]
+    pub(super) fn replace(&mut self, fake: sidenote::screen::Fake) {
+        self.source = Some(Box::new(fake));
+    }
 }
 
 impl State {
@@ -93,16 +99,26 @@ impl Slot {
 
 #[cfg(any(windows, test))]
 impl State {
+    /// Stops the recording `id` was drawn for. The revision it was drawn at goes along, because
+    /// Stop still counts when something else changed since; the engine refuses one from an
+    /// earlier recording.
     pub(super) fn stop_screen(&mut self, id: &str) {
+        let drawn = id.split_once(':').and_then(|(generation, revision)| {
+            Some((
+                generation.parse::<u64>().ok()?,
+                revision.parse::<u64>().ok()?,
+            ))
+        });
         let slot = &mut self.screen_recording;
-        if let Some(sign) = slot.sign()
+        if let Some((generation, revision)) = drawn
+            && let Some(sign) = slot.sign()
             && sign.active()
             && !sign.saving
-            && sign.id() == id
+            && sign.generation == generation
             && let Some(source) = &mut slot.source
         {
             slot.elapsed = sign.elapsed;
-            if let Err(reason) = source.press(sign.revision, sidenote::screen::Press::Stop) {
+            if let Err(reason) = source.press(revision, sidenote::screen::Press::Stop) {
                 self.notice = Some(reason);
             }
         }
