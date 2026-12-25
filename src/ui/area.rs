@@ -1067,10 +1067,10 @@ fn area_tasks(s: &State, area: &str, p: Palette) -> El {
                                 .w_full()
                                 .py(row_height(18.0) / 2.0)
                                 .gap(2.0)
-                                .child(
-                                    roles::SMALL
-                                        .wrap(&task.task, if task.done { p.faint } else { p.ink }),
-                                )
+                                .child(roles::SMALL.wrap(
+                                    super::list::flat(&task.task),
+                                    if task.done { p.faint } else { p.ink },
+                                ))
                                 .child(
                                     roles::META.wrap(
                                         if task.done { "Done" } else { "Open task" },

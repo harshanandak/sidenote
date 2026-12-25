@@ -2,7 +2,7 @@
 //! Report briefs stay in the full check. Opening Diary never calls a model.
 use super::{
     State, check,
-    list::text_title,
+    list::{flat, text_title},
     memory::{Tab, proposal_tab},
     roles,
     tasks::chevron,
@@ -399,14 +399,14 @@ fn task_rows(tasks: &[&TaskItem], with_owner: bool, date: NaiveDate, p: Palette)
                 col()
                     .w_full()
                     .child(roles::SMALL.wrap(
-                        display_text(
+                        flat(&display_text(
                             if t.title.trim().is_empty() {
                                 &t.task
                             } else {
                                 &t.title
                             },
                             "Review this task",
-                        ),
+                        )),
                         if t.done { p.soft } else { p.ink },
                     ))
                     .child(roles::META.wrap(display_text(&facts.join(roles::DOT), ""), p.faint)),
@@ -1147,6 +1147,7 @@ fn source_row(
     } else {
         &super::icons::TASKS
     };
+    let title = flat(&display_text(title, "Review this follow-up"));
     pressable(
         row()
             .w_full()
@@ -1158,11 +1159,7 @@ fn source_row(
                     .grow(1.0)
                     .min_w(0.0)
                     .gap(roles::META_GAP)
-                    .child(
-                        roles::CONTROL
-                            .wrap(display_text(title, "Review this follow-up"), p.ink)
-                            .w_full(),
-                    )
+                    .child(roles::CONTROL.wrap(title.as_str(), p.ink).w_full())
                     .child(
                         roles::META
                             .wrap(display_text(context, "Open source for details"), p.faint)
@@ -1172,7 +1169,7 @@ fn source_row(
             .child(roles::META.wrap("\u{203a}", p.faint)),
     )
     .key(key)
-    .label(display_text(title, "Review this follow-up"))
+    .label(title)
     .py(10.0)
     .radius(crate::ui::kit::tokens::corner(6.0))
     .hover(p.chip)
@@ -1822,5 +1819,95 @@ mod tests {
             scrolled,
             "dismissing a notice reset diary scroll"
         );
+    }
+
+    #[test]
+    fn diary_needs_you_flattens_line_breaks_in_text_and_labels() {
+        let _scoped = crate::test_paths::scoped();
+        let mut state = State::new();
+        state.config.features.tasks = true;
+        state.config.features.daily_check = true;
+        state.config.features.memory = true;
+        state.app_w.set(1320.0);
+        state.open_check();
+        let today = NaiveDate::from_ymd_opt(2026, 11, 10).unwrap();
+        let tomorrow = today.succ_opt().unwrap();
+        state.check.today = today;
+        let cases = [
+            ("lf", "Pack\nthe\nblue\nbox\ntoday"),
+            ("crlf", "Pack\r\nthe\r\nblue\r\nbox\r\ntoday"),
+        ];
+        state.tasks.all = cases
+            .iter()
+            .map(|&(id, raw)| TaskItem {
+                meeting_id: format!("synthetic-{id}"),
+                meeting_title: "Synthetic meeting".into(),
+                meeting_date: Some(today),
+                meeting_rank: 0,
+                index: 0,
+                task: raw.into(),
+                stable_id: format!("task-{id}"),
+                title: raw.into(),
+                description: String::new(),
+                status: Default::default(),
+                waiting_on: None,
+                waiting_label: None,
+                subtasks: Vec::new(),
+                team: String::new(),
+                owner: Some("You".into()),
+                due: Some("tomorrow".into()),
+                due_date: Some(tomorrow),
+                due_default: false,
+                stamp: None,
+                project: core::UNSORTED.into(),
+                area_id: None,
+                mine: Some(true),
+                done: false,
+                edited: false,
+                manual: false,
+            })
+            .collect();
+        let mut rt = rune::Runtime::with_text(
+            state,
+            crate::ui::view,
+            (1320.0, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(
+                crate::ui::theme::fonts(),
+                (crate::ui::theme::SANS, "Inter Variable"),
+            ),
+        );
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let elements = rt.elements();
+        for i in 0..cases.len() {
+            let key = format!("diary-needs-{i}");
+            let row = elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key.as_str()))
+                .unwrap_or_else(|| panic!("missing {key}"));
+            assert_eq!(
+                row.label.as_deref(),
+                Some("Pack the blue box today"),
+                "{key}"
+            );
+            let shown = elements
+                .iter()
+                .find(|e| {
+                    e.path.starts_with(&row.path)
+                        && e.text.as_deref() == Some("Pack the blue box today")
+                })
+                .unwrap_or_else(|| panic!("missing flattened text in {key}"));
+            assert!(
+                shown.rect[3] <= roles::CONTROL.lh + 1.0,
+                "{key}: {:?}",
+                shown.rect
+            );
+        }
+        for (saved, (_, raw)) in rt.state.tasks.all.iter().zip(cases) {
+            assert_eq!(saved.task, raw);
+            assert_eq!(saved.title, raw);
+        }
     }
 }

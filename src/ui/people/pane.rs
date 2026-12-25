@@ -10,6 +10,7 @@ use crate::ui::{
         list_row::{ListRowState, ListRowVariant, list_row},
         tokens::{Elevation, Radius, Size, Space, corner, row_height},
     },
+    list::flat,
     nav, roles, tasks, teams,
     theme::Palette,
     widgets::{
@@ -216,6 +217,7 @@ fn wrap(role: roles::Role, text: impl Into<String>, ink: Color) -> El {
 }
 
 fn task_row(task: &TaskItem, p: Palette) -> El {
+    let title = flat(&task.title);
     let (mark, status_ink) = match (task.done, task.status) {
         (true, _) => (&icons::DONE, p.ok),
         (_, TaskStatus::Todo) => (&icons::CIRCLE, p.faint),
@@ -254,7 +256,7 @@ fn task_row(task: &TaskItem, p: Palette) -> El {
                     .min_w(0.0)
                     .grow(1.0)
                     .gap(2.0)
-                    .child(wrap(roles::SMALL.medium(), &task.title, p.ink))
+                    .child(wrap(roles::SMALL.medium(), title.as_str(), p.ink))
                     .child(meta),
             ],
             ListRowVariant::Tall,
@@ -263,7 +265,7 @@ fn task_row(task: &TaskItem, p: Palette) -> El {
         )
         .px(Space::X0),
     )
-    .label(format!("Open the task: {}", task.title))
+    .label(format!("Open the task: {title}"))
     .focus_ring(1.0, 0.0, p.line)
     .hover(p.chip)
     .focus_fill(p.chip)
