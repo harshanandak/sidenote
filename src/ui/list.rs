@@ -952,7 +952,7 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             week_chip(meetings, minutes, open, p)
         }))
         .child(el().grow(1.0))
-        .child(new_note("notes-new", p, narrow))
+        .child(new_note_actions(s, k, p, narrow, layer))
         .child(title_more(s, k, p, layer));
     let doc = col()
         .key("home")
@@ -1076,17 +1076,47 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .key("notes-split")
 }
 
-pub(super) fn new_note(key: &'static str, p: Palette, narrow: bool) -> El {
-    use super::widgets::{ButtonRole, button};
-    let control = if narrow {
-        icon_button(&super::icons::PLUS, "New note", key, ButtonRole::Primary, p)
-    } else {
-        button("New note", key, ButtonRole::Primary, p)
+fn new_note_actions(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
+    let Some(record) = super::screen_recording::entry(s, None, p) else {
+        return new_note("notes-new", p, narrow);
     };
-    control.on_press(|s: &mut State, tx: &mut rune::Tx| {
+    const MENU: &str = "notes-new-actions";
+    let open = s.more_menu.as_deref() == Some(MENU);
+    if open {
+        let start = menu_row("Start a meeting", p, None, None, None)
+            .key("notes-new-meeting")
+            .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                s.more_menu = None;
+                super::nav::start_meeting_key(s, tx);
+            });
+        menu_surface(
+            k,
+            p,
+            layer,
+            col().child(start).child(record),
+            (MENU, "notes-new", Side::Bottom, Align::End, 240.0),
+            |s| s.more_menu = None,
+        );
+    }
+    menu_trigger(new_note_button("notes-new", p, narrow), open, p, |s| {
+        s.more_menu = (s.more_menu.as_deref() != Some(MENU)).then(|| MENU.to_owned());
+    })
+}
+
+pub(super) fn new_note(key: &'static str, p: Palette, narrow: bool) -> El {
+    new_note_button(key, p, narrow).on_press(|s: &mut State, tx: &mut rune::Tx| {
         s.more_menu = None;
         super::nav::start_meeting_key(s, tx);
     })
+}
+
+fn new_note_button(key: &'static str, p: Palette, narrow: bool) -> El {
+    use super::widgets::{ButtonRole, button};
+    if narrow {
+        icon_button(&super::icons::PLUS, "New note", key, ButtonRole::Primary, p)
+    } else {
+        button("New note", key, ButtonRole::Primary, p)
+    }
 }
 
 /// The key of the open title menu, so only one menu is ever open.

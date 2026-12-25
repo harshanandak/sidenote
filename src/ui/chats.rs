@@ -4,7 +4,6 @@ use super::{
     kit::{
         Kit,
         button::{ButtonVariant, button},
-        chip::{ChipVariant, chip},
         dialog::dialog_field,
         empty_state::empty_state,
         segmented::{SegmentedVariant, segment, segment_label, segmented_track},
@@ -1646,6 +1645,48 @@ fn message_card(
         .children(actions)
 }
 
+fn header_row(content: impl IntoIterator<Item = El>, actions: impl IntoIterator<Item = El>) -> El {
+    row()
+        .w_full()
+        .min_w(Space::X0)
+        .items_center()
+        .gap(Space::X8)
+        .child(
+            row()
+                .grow(Space::X1)
+                .shrink()
+                .min_w(Space::X0)
+                .items_center()
+                .gap(Space::X8)
+                .clip_rounded(Space::X0)
+                .children(content),
+        )
+        .children(actions)
+}
+
+fn scope_chip(label: String, p: Palette) -> El {
+    row()
+        .key("chat-scope-chip")
+        .h(Size::CHIP)
+        .px(Space::X12)
+        .items_center()
+        .shrink()
+        .min_w(Space::X0)
+        .radius(Radius::CHIP)
+        .fill(p.chip)
+        .child(
+            text(label.as_str())
+                .font(roles::control_style(
+                    rune::TextStyle::new(12.0, 500.0).lh(Size::CHIP),
+                ))
+                .color(p.soft)
+                .truncate()
+                .shrink()
+                .min_w(Space::X0),
+        )
+        .label(label)
+}
+
 fn conversation_pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let Some(active) = &s.chats.active else {
         let mut empty = col().w_full().gap(Space::X12);
@@ -1681,48 +1722,41 @@ fn conversation_pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El 
         .filter(|r| r.thread_id == active.meta.id);
 
     let title_block = if s.chats.renaming {
-        row()
-            .w_full()
-            .items_center()
-            .gap(Space::X8)
-            .child(
-                dialog_field(
-                    &s.chats.rename_input,
-                    ("chat-rename-input", "Chat title"),
-                    |s| &mut s.chats.rename_input,
-                    |s, _tx: &mut Tx| s.submit_rename_active_chat(),
-                    k,
-                    p,
-                )
-                .grow(Space::X1),
-            )
-            .child(
+        let field = dialog_field(
+            &s.chats.rename_input,
+            ("chat-rename-input", "Chat title"),
+            |s| &mut s.chats.rename_input,
+            |s, _tx: &mut Tx| s.submit_rename_active_chat(),
+            k,
+            p,
+        )
+        .grow(Space::X1)
+        .shrink()
+        .min_w(Space::X0);
+        header_row(
+            [field],
+            [
                 button("Save", ButtonVariant::Primary, p)
                     .key("chat-rename-save")
                     .on_press(|s: &mut State| s.submit_rename_active_chat()),
-            )
-            .child(
                 button("Cancel", ButtonVariant::Ghost, p)
                     .key("chat-rename-cancel")
                     .on_press(|s: &mut State| s.chats.renaming = false),
-            )
+            ],
+        )
     } else {
-        row()
-            .w_full()
-            .items_center()
-            .gap(Space::X8)
-            .child(
+        header_row(
+            [
                 roles::SECTION
                     .line(active.meta.title.clone(), p.ink)
-                    .grow(Space::X1),
-            )
-            .child(chip(scope_text, ChipVariant::Quiet, p))
-            .child(
+                    .grow(Space::X1)
+                    .shrink(),
+                scope_chip(scope_text, p),
+            ],
+            [
                 button("Scope", ButtonVariant::Neutral, p)
                     .key("chat-scope-toggle")
                     .on_press(|s: &mut State| s.chats.scope_picker = !s.chats.scope_picker),
-            )
-            .child(
                 button(
                     if active.meta.pinned { "Pinned" } else { "Pin" },
                     ButtonVariant::Ghost,
@@ -1730,19 +1764,16 @@ fn conversation_pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El 
                 )
                 .key("chat-pin-toggle")
                 .on_press(State::toggle_active_chat_pin),
-            )
-            .child(
                 button("Rename", ButtonVariant::Ghost, p)
                     .key("chat-rename-start")
                     .on_press(State::start_rename_active_chat),
-            )
-            .child(
                 button("Delete", ButtonVariant::Danger, p)
                     .key(delete_key.clone())
                     .on_press(move |s: &mut State, tx: &mut Tx| {
                         s.ask_to_delete_chat(&delete_id, &delete_title, &delete_key, tx)
                     }),
-            )
+            ],
+        )
     };
 
     let mut body = col()
@@ -2018,6 +2049,182 @@ mod tests {
             let mut layer = Vec::new();
             message_card(s, record, *answer_actions, &k, p, &mut layer)
         })
+    }
+
+    #[cfg(test)]
+    fn assert_buttons_fit(
+        elements: &[rune::ElementInfo],
+        keys: &[&str],
+        window_w: f32,
+        context: &str,
+    ) {
+        let mut rects = Vec::with_capacity(keys.len());
+        for key in keys {
+            let button = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(*key))
+                .unwrap_or_else(|| panic!("missing {key} for {context}"));
+            let [x, _, width, _] = button.rect;
+            assert!(
+                width > 0.0 && x >= 0.0 && x + width <= window_w,
+                "{key} at {x} with width {width} exceeds {window_w} for {context}"
+            );
+            rects.push((*key, x, x + width));
+        }
+        for pair in rects.windows(2) {
+            let (left_key, _, left_end) = pair[0];
+            let (right_key, right_start, _) = pair[1];
+            assert!(
+                left_end <= right_start,
+                "{left_key} ends at {left_end} past {right_key} starting at {right_start} for {context}"
+            );
+        }
+    }
+
+    #[test]
+    fn chat_header_actions_fit_beside_long_scopes() {
+        let _scoped = crate::test_paths::scoped();
+        let scopes = [
+            (
+                "short",
+                ChatScope::AllMeetings,
+                None,
+                "All notes".to_owned(),
+            ),
+            (
+                "meeting-60",
+                ChatScope::Meeting("m-60".into()),
+                Some("Quarterly planning review with the design and research teams".to_owned()),
+                "Meeting: Quarterly planning review with the design and research teams".to_owned(),
+            ),
+            (
+                "meeting-unbroken",
+                ChatScope::Meeting("m-300".into()),
+                Some("m".repeat(300)),
+                format!("Meeting: {}", "m".repeat(300)),
+            ),
+        ];
+        for size in [(1000.0, 700.0), (360.0, 480.0)] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = state_in(dir.path(), "0");
+            for (_, scope, title, _) in &scopes {
+                if let (ChatScope::Meeting(id), Some(title)) = (scope, title) {
+                    let mut m = meeting(id);
+                    m.title = title.clone();
+                    state.meetings.push(m);
+                }
+            }
+            state.start_new_chat(ChatScope::AllMeetings);
+            let id = open_id(&state).unwrap();
+            state.open_chats(Some(id.clone()));
+            let delete = format!("chat-delete-{id}");
+            let mut rt = rune::Runtime::new(state, crate::ui::view, size, rune::Env::default());
+            for (case, scope, _, expected_label) in &scopes {
+                let context = format!("{case} at {}x{}", size.0, size.1);
+                rt.update(|s, _| {
+                    let active = s.chats.active.as_mut().unwrap();
+                    active.meta.title = "Delta all".to_owned();
+                    active.meta.scope = scope.clone();
+                });
+                rt.frame(0.0);
+                rt.settle_all();
+                rt.frame(0.0);
+                let elements = rt.elements();
+                let chip = elements
+                    .iter()
+                    .find(|e| !e.exiting && e.key.as_deref() == Some("chat-scope-chip"))
+                    .unwrap_or_else(|| panic!("missing chat-scope-chip for {context}"));
+                assert_eq!(
+                    chip.label.as_deref(),
+                    Some(expected_label.as_str()),
+                    "scope chip label changed for {context}"
+                );
+                let scope_btn = elements
+                    .iter()
+                    .find(|e| !e.exiting && e.key.as_deref() == Some("chat-scope-toggle"))
+                    .unwrap();
+                assert!(
+                    chip.rect[0] >= 0.0 && chip.rect[0] + chip.rect[2] <= scope_btn.rect[0],
+                    "chip {:?} overlaps scope button {:?} for {context}",
+                    chip.rect,
+                    scope_btn.rect
+                );
+                if *case == "short" && size.0 == 1000.0 {
+                    assert!(
+                        elements
+                            .iter()
+                            .any(|e| e.text.as_deref() == Some("Delta all")),
+                        "short title missing for {context}"
+                    );
+                }
+                assert_buttons_fit(
+                    &elements,
+                    &[
+                        "chat-scope-toggle",
+                        "chat-pin-toggle",
+                        "chat-rename-start",
+                        delete.as_str(),
+                    ],
+                    size.0,
+                    &context,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn chat_rename_actions_fit_beside_long_titles() {
+        let _scoped = crate::test_paths::scoped();
+        let titles = [
+            ("short", "Delta all".to_owned()),
+            (
+                "url",
+                "https://example.com/docs/planning/2026/quarterly-review/follow-up-notes"
+                    .to_owned(),
+            ),
+            ("unbroken", "x".repeat(300)),
+        ];
+        for size in [(1000.0, 700.0), (360.0, 480.0)] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = state_in(dir.path(), "0");
+            state.start_new_chat(ChatScope::AllMeetings);
+            let id = open_id(&state).unwrap();
+            state.open_chats(Some(id));
+            let mut rt = rune::Runtime::new(state, crate::ui::view, size, rune::Env::default());
+            for (case, title) in &titles {
+                let context = format!("{case} at {}x{}", size.0, size.1);
+                rt.update(|s, _| {
+                    s.chats.active.as_mut().unwrap().meta.title = title.clone();
+                    s.start_rename_active_chat();
+                });
+                rt.frame(0.0);
+                rt.settle_all();
+                rt.frame(0.0);
+                let elements = rt.elements();
+                assert_buttons_fit(
+                    &elements,
+                    &["chat-rename-save", "chat-rename-cancel"],
+                    size.0,
+                    &context,
+                );
+                let input = elements
+                    .iter()
+                    .find(|e| !e.exiting && e.key.as_deref() == Some("chat-rename-input"))
+                    .unwrap_or_else(|| panic!("missing chat-rename-input for {context}"));
+                let save = elements
+                    .iter()
+                    .find(|e| !e.exiting && e.key.as_deref() == Some("chat-rename-save"))
+                    .unwrap();
+                assert!(
+                    input.rect[2] > 0.0
+                        && input.rect[0] >= 0.0
+                        && input.rect[0] + input.rect[2] <= save.rect[0],
+                    "rename input {:?} overlaps save {:?} for {context}",
+                    input.rect,
+                    save.rect
+                );
+            }
+        }
     }
 
     #[test]

@@ -84,6 +84,7 @@ pub fn menu_items(s: &State, m: &Meeting, menu: El, p: Palette) -> El {
         })
         .flatten();
     menu.children(move_row)
+    .children(crate::ui::screen_recording::entry(s, Some(&m.id), p))
     .child(
         widgets::menu_row("Copy transcript", p, None, None, None)
             .disabled(!has_transcript)
