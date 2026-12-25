@@ -2763,6 +2763,141 @@ mod tests {
     }
 
     #[test]
+    fn delete_questions_block_all_app_shortcuts() {
+        use crate::ui::meeting_delete;
+        use rune::{Key, KeyEvent, Mods};
+
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        struct Snapshot {
+            route: &'static str,
+            finder: bool,
+            ask_hidden: bool,
+            sidebar_open: bool,
+            sidebar_mode: core::SidebarMode,
+            search_focused: bool,
+            selected: Option<String>,
+            toast: Option<String>,
+        }
+
+        fn snapshot(s: &State) -> Snapshot {
+            Snapshot {
+                route: crate::ui::route_key(s),
+                finder: s.finder.is_some(),
+                ask_hidden: s.ask_hidden,
+                sidebar_open: s.sidebar_is_open(),
+                sidebar_mode: s.sidebar_mode,
+                search_focused: s.search.focused,
+                selected: s.selected.clone(),
+                toast: s.toast.as_ref().map(|(text, _)| text.clone()),
+            }
+        }
+
+        fn view(s: &State, _: &mut rune::Cx<State>) -> El {
+            let p = theme::palette(true);
+            let mut layer = Vec::new();
+            meeting_delete::overlay(s, p, &mut layer);
+            rune_kit::root(meeting_delete::menu_row("m", "delete-meeting", p), layer)
+        }
+
+        /// Ctrl+N then only says why it can't start, so the test never records.
+        fn block_recording(s: &mut State) {
+            s.updates.applying = true;
+            s.updates.status.phase = sidenote::updates::Phase::Preparing;
+        }
+
+        fn press_of(ch: char, shift: bool) -> KeyEvent {
+            if ch == '/' {
+                return Key::Text("/".into()).into();
+            }
+            KeyEvent {
+                key: Key::Command(ch),
+                mods: Mods {
+                    ctrl: true,
+                    shift,
+                    ..Default::default()
+                },
+            }
+        }
+
+        let cases = [
+            ("Ctrl+,", ',', false),
+            ("Ctrl+\\", '\\', false),
+            ("Ctrl+K", 'k', false),
+            ("Ctrl+J", 'j', false),
+            ("Ctrl+N", 'n', false),
+            ("Ctrl+F", 'f', false),
+            ("Ctrl+B", 'b', false),
+            ("Ctrl+Shift+L", 'l', true),
+            ("Ctrl+Shift+C", 'c', true),
+            ("/", '/', false),
+        ];
+
+        for (name, ch, shift) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = state_in(dir.path(), "0");
+            state.config.features.projects = true;
+            state.meetings = vec![meeting("m")];
+            state.selected = Some("m".into());
+            block_recording(&mut state);
+            let mut rt = rune::Runtime::new(state, view, (1000.0, 700.0), rune::Env::default());
+            rt.on_key = Some(crate::ui::on_key);
+            rt.frame(0.0);
+            let before = snapshot(&rt.state);
+            rt.key(press_of(ch, shift));
+            rt.frame(0.0);
+            assert_ne!(
+                snapshot(&rt.state),
+                before,
+                "{name} did not act with no delete question open"
+            );
+        }
+
+        for chat in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut rt = if chat {
+                let (mut rt, _) = chats_page(dir.path());
+                rt.update(|s, _| s.config.features.projects = true);
+                rt
+            } else {
+                let mut state = state_in(dir.path(), "0");
+                state.config.features.projects = true;
+                state.meetings = vec![meeting("m")];
+                state.selected = Some("m".into());
+                rune::Runtime::new(state, view, (1000.0, 700.0), rune::Env::default())
+            };
+            rt.on_key = Some(crate::ui::on_key);
+            rt.frame(0.0);
+            if chat {
+                ask_to_delete(&mut rt);
+            } else {
+                press(&mut rt, "delete-meeting");
+            }
+            assert!(rt.state.delete_ui.asking());
+            rt.update(|s, _| block_recording(s));
+            let before = snapshot(&rt.state);
+            for (name, ch, shift) in cases {
+                rt.key(press_of(ch, shift));
+                rt.frame(0.0);
+                assert!(
+                    rt.state.delete_ui.asking(),
+                    "{name} dismissed the delete question (chat={chat})"
+                );
+                assert_eq!(
+                    snapshot(&rt.state),
+                    before,
+                    "{name} acted behind the delete question (chat={chat})"
+                );
+            }
+            rt.key(Key::Escape.into());
+            rt.frame(0.0);
+            assert!(!rt.state.delete_ui.asking());
+            rt.key(press_of('k', false));
+            rt.frame(0.0);
+            assert!(rt.state.finder.is_some());
+        }
+    }
+
+    #[test]
     fn deleting_under_a_filter_only_opens_chats_the_list_shows() {
         let dir = tempfile::tempdir().unwrap();
         let (mut rt, [pinned, first, second]) = chats_page(dir.path());

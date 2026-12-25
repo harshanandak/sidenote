@@ -734,8 +734,7 @@ fn edit_button(p: Palette) -> El {
     .label("Open instructions")
     .on_press(|s: &mut State| {
         s.open_hex();
-        s.hex.section = super::hex::Section::PromptLibrary;
-        super::scene_scroll(s, "agent-instructions");
+        super::prompt_library::show(s, "meeting-summary");
     })
 }
 const TASKS_RETRY: &str = "Not added to projects yet.";
@@ -1056,6 +1055,34 @@ mod tests {
             .find(|e| e.key.as_deref() == Some("notes-state-edit"))
             .unwrap();
         assert!(!inside(edit));
+    }
+
+    #[test]
+    fn open_instructions_shows_the_summary_prompt() {
+        fn view(_: &State, _: &mut rune::Cx<State>) -> El {
+            edit_button(crate::ui::theme::palette(false))
+        }
+        let _scoped = crate::test_paths::scoped();
+        let index = |id: &str| {
+            core::prompt_library::catalog()
+                .iter()
+                .position(|entry| entry.id == id)
+                .unwrap()
+        };
+        let mut state = State::new();
+        crate::ui::prompt_library::select(&mut state, index("memory-proposals"));
+        let mut runtime = rune::Runtime::new(state, view, (500.0, 120.0), rune::Env::default());
+        runtime.frame(0.0);
+        let (x, y) = runtime.find("notes-state-edit").unwrap();
+        runtime.pointer_move(x, y);
+        runtime.pointer_down(x, y);
+        runtime.pointer_up(x, y);
+        runtime.frame(1.0 / 60.0);
+        assert!(runtime.state.hex_open);
+        assert_eq!(
+            runtime.state.ai_notes.library.selected,
+            Some(index("meeting-summary"))
+        );
     }
 
     #[test]

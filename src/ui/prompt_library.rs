@@ -191,6 +191,14 @@ pub fn select(s: &mut State, index: usize) {
         refresh_shared(s);
     }
 }
+/// Goes to the Prompts page in Settings with this prompt open.
+pub fn show(s: &mut State, id: &str) {
+    s.hex.section = super::hex::Section::PromptLibrary;
+    if let Some(index) = library::catalog().iter().position(|entry| entry.id == id) {
+        select(s, index);
+    }
+    super::scene_scroll(s, "agent-instructions");
+}
 fn back(s: &mut State) {
     s.ai_notes.library.selected = None;
     s.ai_notes.library.changes = false;
@@ -1151,6 +1159,36 @@ mod tests {
         }
         slots.sort_unstable();
         assert_eq!(slots, (0..Agent::ALL.len()).collect::<Vec<_>>());
+    }
+
+    fn index_of(id: &str) -> usize {
+        library::catalog().iter().position(|e| e.id == id).unwrap()
+    }
+
+    fn press(rt: &mut rune::Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    #[test]
+    fn settings_summary_template_edit_opens_the_summary_prompt() {
+        let _scoped = crate::test_paths::scoped();
+        let mut state = State::new();
+        state.ai_notes.settings = Some(sidenote::core::notes::settings().unwrap());
+        state.open_hex();
+        state.hex.section = crate::ui::hex::Section::AiNotes;
+        select(&mut state, index_of("memory-proposals"));
+        let mut rt = crate::ui::hex::settings::tests::settings_runtime(state, (1280.0, 2400.0));
+        press(&mut rt, "summary-template-edit");
+        assert_eq!(
+            rt.state.ai_notes.library.selected,
+            Some(index_of("meeting-summary"))
+        );
+        assert!(rt.find("prompt-panel-meeting-summary").is_some());
     }
 
     #[test]

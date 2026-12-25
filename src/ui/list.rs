@@ -3333,6 +3333,43 @@ mod tests {
         assert_eq!(copied(&rt).as_deref(), Some("Copied summary"));
     }
 
+    #[test]
+    fn ctrl_shift_c_copies_the_focused_row_before_the_cursor() {
+        let _scoped = crate::test_paths::scoped();
+        let (mut rt, clipboard) = list_with_clipboard(home_state(trio_meetings()));
+        key(&mut rt, Key::Down);
+        assert_eq!(cursor_key(&rt), "meeting-1793955600000-2");
+
+        rt.update(|_, tx| tx.focus("meeting-1793955600000-2", true));
+        settle(&mut rt);
+        let target = "meeting-1793955600000-3";
+        let is_focused = |rt: &rune::Runtime<State>| {
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some(target) && e.focused)
+        };
+        for _ in 0..20 {
+            key(&mut rt, Key::Tab);
+            if is_focused(&rt) {
+                break;
+            }
+        }
+        assert!(is_focused(&rt), "Tab should reach the next meeting row");
+        assert_eq!(cursor_key(&rt), "meeting-1793955600000-2");
+
+        chord(&mut rt, 'c', true);
+        let copied = clipboard.text().expect("copied focused note");
+        assert!(copied.contains("Invented juniper retro"));
+        assert!(!copied.contains("Invented clover review"));
+
+        rt.update(|_, tx| tx.blur());
+        settle(&mut rt);
+        chord(&mut rt, 'c', true);
+        let copied = clipboard.text().expect("copied cursor note");
+        assert!(copied.contains("Invented clover review"));
+        assert!(!copied.contains("Invented juniper retro"));
+    }
+
     /// The notes list with its own clipboard, so a test sees exactly what Ctrl+Shift+C copied.
     fn list_with_clipboard(
         state: State,
