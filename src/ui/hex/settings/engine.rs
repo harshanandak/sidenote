@@ -1436,7 +1436,7 @@ mod tests {
             let mut s = State::new();
             scene_config(&mut s.config);
             s.open_hex();
-            navigate(&mut s, Page::Hex, 0);
+            super::super::navigate(&mut s, Page::Hex, 0);
             s.ai_notes.settings = Some(sidenote::core::notes::NotesSettings {
                 helper: Some(sidenote::core::notes::Helper::Claude),
                 model: "claude-sonnet-5-5".into(),
