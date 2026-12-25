@@ -8,6 +8,108 @@ use std::{
     time::Instant,
 };
 
+use super::{Event, RefreshedStage};
+use std::{cell::Cell, time::Duration};
+
+macro_rules! sources {
+    ($($base:ident = $b:literal),+; $($event:ident = $e:literal),+; $($step:ident = $s:literal),+) => {
+        /// Stable diagnostic codes. Never renumber or reuse a value.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[repr(u64)]
+        pub(super) enum Source { $($base = $b,)+ $($event = $e,)+ $($step = $s,)+ }
+        pub(super) fn event(event: &Event) -> Part {
+            part(match event { $(Event::$event { .. } => Source::$event,)+ })
+        }
+        pub(super) fn stage(step: RefreshedStage, at: Instant) {
+            checkpoint(match step { $(RefreshedStage::$step => Source::$step,)+ }, at);
+        }
+        #[cfg(test)]
+        const CODES: &[Source] = &[$(Source::$base,)+ $(Source::$event,)+ $(Source::$step,)+];
+    };
+}
+sources! {
+    Other = 1, View = 2, Speakers = 3;
+    DeferredInit = 4, StoresRecovered = 5, RecordingsRecovered = 6,
+    CloudModels = 7, RelayPair = 8, Settled = 9,
+    MemoryBulkDone = 10, MemoryBulkUndone = 11, Annotations = 12,
+    AnnotationRecordingAvailable = 13, PersonalNotes = 14, TranscribeAgain = 15,
+    AiNotes = 16, MemoryRefreshed = 17, MemoryRewritten = 18,
+    Area = 19, ProjectMerge = 20, Edited = 21,
+    MeetingRecycle = 22, Update = 23, UpdateFinished = 24,
+    ListenerFinished = 25, SummaryWorkerProbed = 26, ListenerStartupStatus = 27,
+    ListenerProbed = 28, MigrationPrepared = 29, Hex = 30,
+    Models = 31, McpConnected = 32, Import = 33,
+    ThemeFile = 34, Refreshed = 35, Progress = 36,
+    ChatProgress = 37;
+    Begin = 38, Catalog = 39, Replace = 40,
+    List = 41, Profile = 42, Projects = 43,
+    Memory = 44, Pipeline = 45, Relay = 46,
+    Tasks = 47, PreviewCleared = 48, Snapshot = 49
+}
+
+#[derive(Clone, Copy, Default)]
+struct Timing {
+    cursor: Option<Instant>,
+    covered: Duration,
+    longest: Option<(Duration, Source)>,
+}
+
+thread_local! {
+    static TIMING: Cell<Timing> = const { Cell::new(Timing { cursor: None, covered: Duration::ZERO, longest: None }) };
+}
+
+/// Save the parent cursor and covered time so dropping a nested part
+/// advances its parent past exactly the work already charged.
+pub(super) struct Part(Source, Option<Instant>, Duration);
+
+pub(super) fn part(source: Source) -> Part {
+    let previous = TIMING.get();
+    TIMING.set(Timing {
+        cursor: Some(Instant::now()),
+        ..previous
+    });
+    Part(source, previous.cursor, previous.covered)
+}
+
+fn checkpoint(source: Source, at: Instant) {
+    let mut t = TIMING.get();
+    let Some(start) = t.cursor else { return };
+    let elapsed = at.saturating_duration_since(start);
+    t.covered += elapsed;
+    if t.longest.is_none_or(|(best, _)| elapsed > best) {
+        t.longest = Some((elapsed, source));
+    }
+    t.cursor = Some(at);
+    TIMING.set(t);
+}
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        self.end(Instant::now());
+    }
+}
+
+impl Part {
+    fn end(&self, at: Instant) {
+        checkpoint(self.0, at);
+        let mut t = TIMING.get();
+        t.cursor = self.1.map(|start| start + (t.covered - self.2));
+        TIMING.set(t);
+    }
+}
+
+fn finish(update_ms: Option<f64>) -> Source {
+    let t = TIMING.take();
+    let Some((best, source)) = t.longest else {
+        return Source::Other;
+    };
+    if update_ms.unwrap_or_default() > (t.covered + best).as_secs_f64() * 1000.0 {
+        Source::Other
+    } else {
+        source
+    }
+}
+
 #[cfg(test)]
 pub(crate) const SLOW_MS: f64 = 1000.0 / 60.0;
 
@@ -110,20 +212,24 @@ impl Perf {
         }
     }
     pub(crate) fn record(&mut self, frame: &rune::FrameEncoded) {
+        let source = finish(frame.update_ms());
         let Some(recorder) = &self.recorder else {
             return;
         };
         let drawn = frame.outcome() == rune::FrameOutcome::Drawn;
         let input = take_input_ms(&mut self.input, rune::last_input(), frame.at(), drawn);
-        recorder.record(sample(
-            window_id(frame.window()),
-            frame.seq(),
-            outcome(frame.outcome()),
-            frame.update_ms(),
-            frame.encode_ms(),
-            input,
-            rune_perf::take_allocated_bytes(),
-        ));
+        recorder.record(
+            sample(
+                window_id(frame.window()),
+                frame.seq(),
+                outcome(frame.outcome()),
+                frame.update_ms(),
+                frame.encode_ms(),
+                input,
+                rune_perf::take_allocated_bytes(),
+            )
+            .source(source as u64),
+        );
     }
     #[cfg(test)]
     fn record_sample(&self, frame: rune_perf::Frame) {
@@ -141,6 +247,124 @@ impl Perf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stable_unique_codes() {
+        let pinned = [
+            ("Other", 1),
+            ("View", 2),
+            ("Speakers", 3),
+            ("DeferredInit", 4),
+            ("StoresRecovered", 5),
+            ("RecordingsRecovered", 6),
+            ("CloudModels", 7),
+            ("RelayPair", 8),
+            ("Settled", 9),
+            ("MemoryBulkDone", 10),
+            ("MemoryBulkUndone", 11),
+            ("Annotations", 12),
+            ("AnnotationRecordingAvailable", 13),
+            ("PersonalNotes", 14),
+            ("TranscribeAgain", 15),
+            ("AiNotes", 16),
+            ("MemoryRefreshed", 17),
+            ("MemoryRewritten", 18),
+            ("Area", 19),
+            ("ProjectMerge", 20),
+            ("Edited", 21),
+            ("MeetingRecycle", 22),
+            ("Update", 23),
+            ("UpdateFinished", 24),
+            ("ListenerFinished", 25),
+            ("SummaryWorkerProbed", 26),
+            ("ListenerStartupStatus", 27),
+            ("ListenerProbed", 28),
+            ("MigrationPrepared", 29),
+            ("Hex", 30),
+            ("Models", 31),
+            ("McpConnected", 32),
+            ("Import", 33),
+            ("ThemeFile", 34),
+            ("Refreshed", 35),
+            ("Progress", 36),
+            ("ChatProgress", 37),
+            ("Begin", 38),
+            ("Catalog", 39),
+            ("Replace", 40),
+            ("List", 41),
+            ("Profile", 42),
+            ("Projects", 43),
+            ("Memory", 44),
+            ("Pipeline", 45),
+            ("Relay", 46),
+            ("Tasks", 47),
+            ("PreviewCleared", 48),
+            ("Snapshot", 49),
+        ];
+        assert_eq!(CODES.len(), pinned.len());
+        for (index, (&source, (name, number))) in CODES.iter().zip(pinned).enumerate() {
+            assert_eq!(format!("{source:?}"), name);
+            assert_eq!(source as u64, number);
+            assert!(!CODES[..index].contains(&source));
+        }
+    }
+
+    #[test]
+    fn longest_exclusive_part_wins_and_first_wins_ties() {
+        let start = Instant::now();
+        for (snapshot, speakers, expected) in [
+            (6, 4, Source::Snapshot),
+            (4, 6, Source::Speakers),
+            (5, 5, Source::Snapshot),
+        ] {
+            TIMING.set(Timing {
+                cursor: Some(start),
+                ..Timing::default()
+            });
+            checkpoint(Source::Snapshot, start + Duration::from_millis(snapshot));
+            checkpoint(
+                Source::Speakers,
+                start + Duration::from_millis(snapshot + speakers),
+            );
+            assert_eq!(finish(Some(12.0)), expected);
+            assert_eq!(finish(None), Source::Other);
+        }
+        TIMING.set(Timing {
+            cursor: Some(start),
+            ..Timing::default()
+        });
+        checkpoint(Source::View, start + Duration::from_millis(2));
+        assert_eq!(finish(Some(10.0)), Source::Other);
+    }
+
+    #[test]
+    fn nested_work_is_counted_once_and_skips_reset() {
+        let start = Instant::now();
+        let outer = std::mem::ManuallyDrop::new(Part(Source::Refreshed, None, Duration::ZERO));
+        let inner =
+            std::mem::ManuallyDrop::new(Part(Source::Speakers, Some(start), Duration::ZERO));
+        TIMING.set(Timing {
+            cursor: Some(start + Duration::from_millis(2)),
+            ..Timing::default()
+        });
+        inner.end(start + Duration::from_millis(8));
+        outer.end(start + Duration::from_millis(10));
+        assert_eq!(TIMING.get().covered, Duration::from_millis(10));
+        assert_eq!(finish(None), Source::Speakers);
+        assert_eq!(finish(Some(0.0)), Source::Other);
+    }
+
+    #[test]
+    fn marker_cost() {
+        use std::io::Write;
+        let start = Instant::now();
+        for _ in 0..100_000 {
+            drop(std::hint::black_box(part(Source::View)));
+        }
+        let ns = start.elapsed().as_nanos() / 100_000;
+        writeln!(std::io::stderr(), "slow frame marker: {ns} ns/marker").unwrap();
+        assert_eq!(finish(None), Source::View);
+    }
 
     fn slow() -> rune_perf::Frame {
         sample(
@@ -227,16 +451,31 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let directory = root.path().join("logs/perf");
         let mut perf = Perf::for_dir(directory.clone());
-        for seq in 0..3 {
-            perf.record_sample(sample(
+        perf.record_sample(
+            sample(
                 1,
-                seq,
+                99,
                 rune_perf::Outcome::Drawn,
-                Some(10.0),
-                Some(7.0),
-                Some(3.0),
+                Some(1.0),
+                Some(1.0),
                 None,
-            ));
+                None,
+            )
+            .source(Source::View as u64),
+        );
+        for seq in 0..3 {
+            perf.record_sample(
+                sample(
+                    1,
+                    seq,
+                    rune_perf::Outcome::Drawn,
+                    Some(10.0),
+                    Some(7.0),
+                    Some(3.0),
+                    None,
+                )
+                .source(Source::Speakers as u64),
+            );
         }
         let lock_path = directory.join(".perf.lock");
         let deadline = Instant::now() + std::time::Duration::from_secs(5);
@@ -260,6 +499,17 @@ mod tests {
         assert_eq!(value["frames"]["input_to_frame_ms"]["p95"], 3.0);
         let log = directory.join("perf.log");
         let log_bytes = std::fs::read(&log).unwrap();
+        let frames: Vec<_> = serde_json::Deserializer::from_slice(&log_bytes)
+            .into_iter::<serde_json::Value>()
+            .map(Result::unwrap)
+            .filter(|line| line["kind"] == "frame")
+            .collect();
+        assert_eq!(frames.len(), 3);
+        assert!(
+            frames
+                .iter()
+                .all(|line| line["frame"]["source"] == 3 && line["frame"]["seq"] != 99)
+        );
         assert!(!log_bytes.is_empty() && log_bytes.len() <= 4 * 1024 * 1024);
     }
 }

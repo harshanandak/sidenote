@@ -698,6 +698,8 @@ struct Destination {
     page: Page,
     tab: usize,
     advanced: bool,
+    /// The card on the page, when names repeat between cards.
+    group: Option<&'static str>,
 }
 fn entry(
     key: &str,
@@ -714,6 +716,7 @@ fn entry(
         page,
         tab,
         advanced,
+        group: None,
     }
 }
 /// Hex's own setting for signing in to a network proxy with the Windows account.
@@ -1434,6 +1437,27 @@ fn app_index() -> Vec<Destination> {
         ),
     ]
 }
+/// The rows on Colours and Text and shape, from the lists that draw them.
+fn appearance_rows() -> impl Iterator<Item = Destination> {
+    let row = |key: &str, name: &str, words: &str, tab: usize| {
+        let words = format!("{} {words}", Page::Appearance.tabs()[tab]);
+        entry(key, name, &words, Page::Appearance, tab, false)
+    };
+    let colours = crate::ui::theme::ColourToken::ALL
+        .into_iter()
+        .map(move |token| {
+            let key = colours::row_key(token);
+            let group = token.group().title();
+            Destination {
+                group: Some(group),
+                ..row(&key, token.label(), group, 1)
+            }
+        });
+    let look = look_shape::ROWS
+        .into_iter()
+        .map(move |(key, name, hint)| row(key, name, hint.unwrap_or_default(), 2));
+    colours.chain(look)
+}
 fn searchable_hex_key(st: &Setting) -> bool {
     let (page, tab, _) = location(st);
     page != Page::Hex || tab > 0 || offers_proxy_sign_in(st)
@@ -1540,6 +1564,7 @@ fn index_for_channel(s: &State, channel: Channel) -> Vec<Destination> {
                 )
             }),
     );
+    entries.extend(appearance_rows());
     let mut seen = HashSet::new();
     entries.retain(|dest| {
         dest.page.visible(channel)
@@ -1629,6 +1654,9 @@ fn jump(s: &mut State, dest: Destination) {
         if let Some(editor) = &mut s.people.team_editor {
             editor.advanced = true;
         }
+    }
+    if (dest.page, dest.tab) == (Page::Appearance, 1) {
+        colours::close_picker(s);
     }
     if dest.key == "spoken-languages" {
         s.hex.open_groups.insert("languages");
@@ -1755,7 +1783,7 @@ fn settings_list(s: &State, k: &Kit, p: Palette, width: f32, docked: bool) -> El
             ));
         }
         for dest in matches {
-            let path = path(dest.page, dest.tab);
+            let path = path(&dest);
             list = list.child(
                 pressable(
                     col()
@@ -1823,11 +1851,13 @@ fn settings_list(s: &State, k: &Kit, p: Palette, width: f32, docked: bool) -> El
         .child(nav::workspace_row(p, docked))
         .child(scroll(list, "settings-list-scroll"))
 }
-fn path(page: Page, tab: usize) -> String {
-    page.tabs().get(tab).map_or_else(
-        || page.name().into(),
-        |name| format!("{} / {name}", page.name()),
-    )
+fn path(dest: &Destination) -> String {
+    let tab = dest.page.tabs().get(dest.tab).copied();
+    [Some(dest.page.name()), tab, dest.group]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" / ")
 }
 /// The page's tabs in one track. It scrolls sideways when large text makes it wider than the page.
 fn tab_bar(s: &State, p: Palette, page: Page, selected: usize) -> El {

@@ -608,7 +608,8 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_enumeration_runs_without_panicking() {
-        let _ = list(std::process::id());
+    fn windows_enumeration_succeeds() {
+        let targets = list(std::process::id()).expect("target listing should succeed on Windows");
+        assert!(targets.len() <= MAX_TARGETS);
     }
 }
