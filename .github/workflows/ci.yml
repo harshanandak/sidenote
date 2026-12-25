@@ -711,6 +711,7 @@ jobs:
           export SIDENOTE_DATA_DIR=$(cygpath -w "$RUNNER_TEMP/sidenote-recorder-ci")
           cargo clippy --locked -p sidenote-recorder --all-targets -- -D warnings
           cargo test --locked -p sidenote-recorder
+          cargo test --locked -p sidenote-screen -p sidenote-screen-worker
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         id: bun
         if: "!cancelled() && steps.cargo-cache.outcome == 'success' && contains(matrix.entry.parts, 'integration')"
