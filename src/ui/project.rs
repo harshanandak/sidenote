@@ -803,6 +803,7 @@ pub(super) mod tests {
         assert_eq!(rt.state.tasks.notice.as_deref(), Some(expected));
         tap(&mut rt, "project-input");
         rt.key(Key::Escape.into());
+        rt.frame(0.0);
         assert_eq!(rt.state.project_form, None);
         assert_eq!(rt.state.tasks.notice, None);
     }
