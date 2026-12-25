@@ -106,6 +106,12 @@ pub fn menu_items(s: &State, m: &Meeting, menu: El, p: Palette) -> El {
                 s.more_menu = None;
                 s.open_hex();
                 s.hex.section = crate::ui::hex::Section::PromptLibrary;
+                if let Some(index) = core::prompt_library::catalog()
+                    .iter()
+                    .position(|entry| entry.id == "meeting-summary")
+                {
+                    crate::ui::prompt_library::select(s, index);
+                }
                 crate::ui::scene_scroll(s, "agent-instructions");
             }),
     )
@@ -6340,5 +6346,49 @@ mod tests {
         section_absent(&rt, "meeting-task-0");
         element(&rt, "meeting-done");
         isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn summary_template_menu_row_selects_meeting_summary_on_wide_and_narrow_layouts() {
+        let _scoped = crate::test_paths::scoped();
+        let id = header_fixture(998, false, true, Some("routed"));
+        let catalog = core::prompt_library::catalog();
+        let summary_index = catalog
+            .iter()
+            .position(|entry| entry.id == "meeting-summary")
+            .expect("meeting-summary in catalog");
+        let other_index = catalog
+            .iter()
+            .position(|entry| entry.id == "memory-proposals")
+            .expect("memory-proposals in catalog");
+        let unsaved_draft = "Keep this unsaved draft intact.";
+
+        for (size, narrow) in [((1334.0, 900.0), false), ((760.0, 900.0), true)] {
+            let mut rt = reading_page_at(Some(&id), size, None);
+            rt.update(|s, _| {
+                s.hex_open = false;
+                s.ai_notes.editors[1].text = rune::TextEdit::new(unsaved_draft);
+                crate::ui::prompt_library::select(s, other_index);
+            });
+            settle_reading(&mut rt);
+            assert_eq!(rt.state.ai_notes.library.selected, Some(other_index));
+
+            press_visible(&mut rt, &format!("more-meeting-{id}-button"));
+            press_visible(&mut rt, "meeting-menu-summary-template");
+            settle_reading(&mut rt);
+
+            assert!(rt.state.hex_open);
+            assert_eq!(rt.state.hex.section, crate::ui::hex::Section::PromptLibrary);
+            assert_eq!(rt.state.ai_notes.library.selected, Some(summary_index));
+            assert_eq!(rt.state.ai_notes.editors[1].text.text, unsaved_draft);
+            element(&rt, "prompt-panel-meeting-summary");
+            section_absent(&rt, "prompt-panel-memory-proposals");
+            if narrow {
+                element(&rt, "prompt-back");
+                section_absent(&rt, "prompt-list-scroll");
+            } else {
+                element(&rt, "prompt-list-pane");
+            }
+        }
     }
 }
