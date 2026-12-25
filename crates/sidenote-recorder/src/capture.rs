@@ -65,6 +65,10 @@ pub trait AudioSource: Send {
     fn stream_open(&self) -> bool {
         true
     }
+    /// Whether the last event answers the final zero-wait read, not an earlier wait.
+    fn final_read_done(&self) -> bool {
+        true
+    }
     /// Requests a fresh stream on sources that own a device factory.
     fn restart_capture(&mut self) {}
     /// Stops capture and releases the device. Later calls to `recv` return `Ended`.
