@@ -142,6 +142,9 @@ struct CaptureProgressState {
 /// capture drivers, and preserves recorded sample counts if capture panics or
 /// times out.
 pub(super) struct CaptureProgress {
+    operation: Mutex<&'static str>,
+    writes: std::sync::atomic::AtomicUsize,
+    polls: std::sync::atomic::AtomicUsize,
     reconnecting: AtomicBool,
     state: Mutex<CaptureProgressState>,
     changed: Condvar,
@@ -150,6 +153,9 @@ pub(super) struct CaptureProgress {
 impl CaptureProgress {
     fn new() -> Self {
         Self {
+            operation: Mutex::new("start"),
+            writes: Default::default(),
+            polls: Default::default(),
             reconnecting: AtomicBool::new(false),
             state: Mutex::new(CaptureProgressState {
                 stage: CaptureStage::Capturing,
@@ -169,6 +175,48 @@ impl CaptureProgress {
             }),
             changed: Condvar::new(),
         }
+    }
+
+    fn monitor(self: &Arc<Self>, paused: Arc<AtomicBool>, stop: Arc<AtomicBool>, log: fn(&str)) {
+        let weak = Arc::downgrade(self);
+        let monitor = move || {
+            let mut previous = (0, 0);
+            let mut last = None;
+            loop {
+                thread::sleep(Duration::from_secs(10));
+                let Some(progress) = weak.upgrade() else {
+                    break;
+                };
+                let operation = *lock(&progress.operation);
+                if operation == "ended" {
+                    break;
+                }
+                let writes = progress.writes.load(Ordering::Relaxed);
+                let polls = progress.polls.load(Ordering::Relaxed);
+                let polling = polls != previous.1;
+                let paused = paused.load(Ordering::Acquire);
+                let stopping = stop.load(Ordering::Acquire);
+                let state = (
+                    if polling { "polling" } else { operation },
+                    paused,
+                    stopping,
+                );
+                if writes == previous.0 {
+                    if last != Some(state) {
+                        log(&format!(
+                            "built-in recorder: no track writes for 10s operation={operation} polling={polling} paused={paused} stopping={stopping}"
+                        ));
+                        last = Some(state);
+                    }
+                } else if last.take().is_some() {
+                    log("built-in recorder: track writes resumed");
+                }
+                previous = (writes, polls);
+            }
+        };
+        let _ = thread::Builder::new()
+            .name("capture-monitor".into())
+            .spawn(monitor);
     }
 
     fn note_track(&self, source: Source, manifest: &TrackManifest) {
@@ -217,6 +265,7 @@ impl CaptureProgress {
     }
 
     fn note_ended(&self) {
+        *lock(&self.operation) = "ended";
         let mut state = lock(&self.state);
         state.stage = CaptureStage::Ended;
         drop(state);
@@ -1126,6 +1175,7 @@ impl Pipeline {
             match jobs.try_send(job) {
                 Ok(()) => return,
                 Err(mpsc::TrySendError::Full(returned)) => {
+                    *lock(&self.progress.operation) = "queue-full";
                     job = returned;
                     if self.stop.load(Ordering::Acquire) {
                         self.dropped_chunks += 1;
@@ -1158,7 +1208,10 @@ impl Pipeline {
             writer.begin_at(origin_us, packet);
         }
         let before = writer.manifest().samples;
+        *lock(&self.progress.operation) = "wav-write";
         writer.push(packet)?;
+        self.progress.writes.fetch_add(1, Ordering::Relaxed);
+        *lock(&self.progress.operation) = "processing";
         self.progress.note_track(self.source, writer.manifest());
         let written = writer.manifest().samples.saturating_sub(before);
         let gap = usize::try_from(written)
@@ -1405,6 +1458,7 @@ fn run_capture(sources: SourcePair, context: CaptureContext) {
         progress,
     } = context;
     let _progress_done = progress.finish_guard();
+    progress.monitor(Arc::clone(&paused), Arc::clone(&stop), diagnostic);
     let SourcePair { microphone, system } = sources;
     let mut pipelines = [
         Pipeline::with_progress(
@@ -1444,7 +1498,13 @@ fn run_capture(sources: SourcePair, context: CaptureContext) {
             }
             let event = match pipeline.audio.as_mut() {
                 Some(audio) => {
+                    *lock(&progress.operation) = match pipeline.source {
+                        Source::Microphone => "mic-recv",
+                        Source::System => "system-recv",
+                    };
                     let event = audio.recv(wait);
+                    progress.polls.fetch_add(1, Ordering::Relaxed);
+                    *lock(&progress.operation) = "processing";
                     if pipeline.source == Source::Microphone {
                         levels.warnings.set(audio.warning());
                     }
@@ -1537,6 +1597,7 @@ fn run_capture(sources: SourcePair, context: CaptureContext) {
         pipeline.finish_audio(&jobs, &mut jobs_open, &mut envelope, &mut capture_error);
     }
     drop(jobs);
+    *lock(&progress.operation) = "finalizing";
     progress.enter_finalizing();
     let dropped_chunks: u64 = pipelines
         .iter()
@@ -1575,6 +1636,7 @@ fn run_capture(sources: SourcePair, context: CaptureContext) {
         envelope,
     };
     progress.store_finalized(outcome, !audios.is_empty());
+    *lock(&progress.operation) = "closing-sources";
     drop(audios);
 }
 
