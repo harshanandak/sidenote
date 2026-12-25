@@ -82,8 +82,70 @@ fn snippet_with_ranges(text: &str, ranges: Vec<Range<usize>>) -> Snippet {
         matches,
     }
 }
+#[derive(Clone, Debug, Default)]
+pub struct SearchText {
+    text: String,
+    words: Box<[Range<usize>]>,
+    pub(super) source_ends: [usize; 3],
+}
+
+impl From<String> for SearchText {
+    fn from(text: String) -> Self {
+        let mut distinct = std::collections::BTreeMap::new();
+        for (start, word) in forgiving::words(&text) {
+            distinct.entry(word).or_insert(start..start + word.len());
+        }
+        let words = distinct.into_values().collect();
+        Self {
+            source_ends: [text.len(); 3],
+            text,
+            words,
+        }
+    }
+}
+
+impl From<&str> for SearchText {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
+
+impl SearchText {
+    fn vocabulary(&self) -> impl Iterator<Item = &str> {
+        self.words.iter().map(|range| &self.text[range.clone()])
+    }
+
+    pub fn contains(&self, query: &str) -> bool {
+        for (_, term) in forgiving::words(query) {
+            if !self.vocabulary().any(|word| word.contains(term)) {
+                return false;
+            }
+            if term == query {
+                return true;
+            }
+        }
+        self.text.contains(query)
+    }
+
+    fn prefix_only(&self, query: &str) -> bool {
+        let Some((_, last)) = forgiving::words(query).last() else {
+            return false;
+        };
+        query.ends_with(last)
+            && self.vocabulary().any(|word| word.starts_with(last))
+            && !self.vocabulary().any(|word| word == last)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static FIELD_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Meeting {
     fn search_fields(&self) -> impl Iterator<Item = (&str, SearchSource)> {
+        #[cfg(test)]
+        FIELD_WALKS.with(|count| count.set(count.get() + 1));
         std::iter::once((self.title.as_str(), SearchSource::Title))
             .chain(
                 self.summary
@@ -141,14 +203,19 @@ pub fn search(meetings: &[Meeting], query: &str) -> Vec<SearchHit> {
     let q = query.trim().to_lowercase();
     let mut hits = Vec::new();
     let mut misses = Vec::new();
+    let mut prefixes = Vec::new();
     for meeting in meetings {
         if let Some(hit) = meeting.exact_hit(&q, true) {
-            hits.push(hit);
+            if meeting.search.prefix_only(&q) {
+                prefixes.push(hit);
+            } else {
+                hits.push(hit);
+            }
         } else {
             misses.push(meeting);
         }
     }
-    hits.extend(forgiving::ranked(&q, misses.into_iter()));
+    hits.extend(forgiving::ranked(&q, misses.into_iter(), prefixes));
     hits
 }
 
@@ -214,7 +281,7 @@ impl SearchIndex {
                 let mut long = [0; 128];
                 // Both signatures use the same lowercase cache as linear search.
                 // Folding individual fields here could disagree with its Unicode casing.
-                let bytes = meeting.search.as_bytes();
+                let bytes = meeting.search.text.as_bytes();
                 for &byte in bytes {
                     let (word, bit) = unigram(byte);
                     short[word] |= bit;
@@ -223,7 +290,7 @@ impl SearchIndex {
                     let (word, bit) = bigram(pair[0], pair[1]);
                     short[word] |= bit;
                 }
-                for (word, bit) in trigrams(&meeting.search) {
+                for (word, bit) in trigrams(&meeting.search.text) {
                     long[word] |= bit;
                 }
                 DocumentGrams { short, long }
@@ -246,6 +313,7 @@ impl SearchIndex {
         SearchQuery {
             index: self,
             misses: Vec::new(),
+            prefixes: Vec::new(),
             fallback: None,
             documents: 0..self.documents.len(),
             query,
@@ -258,6 +326,7 @@ impl SearchIndex {
 pub struct SearchQuery<'a> {
     index: &'a SearchIndex,
     misses: Vec<usize>,
+    prefixes: Vec<SearchHit>,
     fallback: Option<std::vec::IntoIter<SearchHit>>,
     documents: Range<usize>,
     query: &'a str,
@@ -314,11 +383,17 @@ impl Iterator for SearchQuery<'_> {
                 make_snippet(text, self.query)
             };
             self.misses.pop();
-            Some(SearchHit {
+            let hit = SearchHit {
                 meeting_id: meeting.id.clone(),
                 source,
                 snippet,
-            })
+            };
+            if meeting.search.prefix_only(&self.lowercase) {
+                self.prefixes.push(hit);
+                None
+            } else {
+                Some(hit)
+            }
         });
         if exact.is_some() {
             return exact;
@@ -326,6 +401,7 @@ impl Iterator for SearchQuery<'_> {
         let mut hits = forgiving::ranked(
             &self.lowercase,
             self.misses.drain(..).map(|i| &self.index.catalog[i]),
+            std::mem::take(&mut self.prefixes),
         )
         .collect::<Vec<_>>()
         .into_iter();

@@ -46,7 +46,7 @@ fn mk_meeting(id: &str, title: &str, summary_canary: &str, transcript_canary: &s
         minutes: Some(15),
         export_path: None,
         tags: Vec::new(),
-        search: String::new(),
+        search: Default::default(),
     }
 }
 

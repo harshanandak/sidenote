@@ -66,7 +66,7 @@ fn meeting_page(
         minutes: None,
         export_path: None,
         tags: Vec::new(),
-        search: String::new(),
+        search: Default::default(),
     }];
     state.selected = Some(ID.into());
     state.load_saved();

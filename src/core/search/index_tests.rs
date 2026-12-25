@@ -17,9 +17,7 @@ pub(super) fn meeting(
         title: summary.into(),
         ..Summary::default()
     };
-    let summary_text = summary.texts().collect::<Vec<_>>().join("\n");
-    let search = format!("{title}\n{summary_text}\n{notes}\n{raw}").to_lowercase();
-    Meeting {
+    let mut meeting = Meeting {
         folder: Default::default(),
         device: None,
         source_device_id: None,
@@ -40,8 +38,10 @@ pub(super) fn meeting(
         minutes: None,
         export_path: None,
         tags: Vec::new(),
-        search,
-    }
+        search: Default::default(),
+    };
+    meeting.rebuild_search();
+    meeting
 }
 
 const VERSION: SearchIndexVersion = SearchIndexVersion {
@@ -252,7 +252,8 @@ fn approximate_bytes(index: &SearchIndex) -> (usize, usize) {
             + meeting.summary.title.capacity()
             + meeting.notes.capacity()
             + meeting.transcript_raw.capacity()
-            + meeting.search.capacity()
+            + meeting.search.text.capacity()
+            + size_of_val(&*meeting.search.words)
             + meeting.lines.len() * size_of::<Line>();
         for line in meeting.lines.iter() {
             catalog_bytes += line.text.capacity();
@@ -500,4 +501,68 @@ fn highlights_use_original_offsets_for_reordered_unicode_words() {
             [word, "budget"]
         );
     }
+}
+
+#[test]
+fn exact_words_precede_prefixes_and_typos() {
+    let meetings = Arc::new(vec![
+        meeting("typo", "plam budget", "", "", "", ""),
+        meeting("prefix", "", "", "", "planning budget", ""),
+        meeting("exact", "", "", "plan budget", "", ""),
+    ]);
+    let index = SearchIndex::from_meetings(Arc::clone(&meetings), VERSION);
+    for query in ["budget plan", "plan"] {
+        for hits in [search(&meetings, query), index.query(query).collect()] {
+            assert_eq!(
+                hits.iter()
+                    .map(|h| h.meeting_id.as_str())
+                    .collect::<Vec<_>>(),
+                ["exact", "prefix", "typo"]
+            );
+            assert_eq!(hits[1].snippet.text, "planning budget");
+        }
+    }
+}
+
+#[test]
+fn rebuilding_replaces_words_across_sources() {
+    let mut m = meeting("m", "ancient", "earlier", "", "discarded", "");
+    m.replace_linked_transcript("published".into());
+    assert!(m.search_hit("discardde").is_none());
+    assert!(m.search_hit("publisehd").is_some());
+    m.title = "current".into();
+    m.summary.title = "updated".into();
+    m.rebuild_search();
+    assert!(m.search_hit("ancinet").is_none());
+    assert!(m.search_hit("eariler").is_none());
+    assert!(m.search_hit("updat curr").is_some());
+    assert!(m.search_hit_filtered("publisehd", false).is_none());
+    assert!(m.search_hit_filtered("published", false).is_none());
+    let hit = m.search_hit_filtered("currnet", false).unwrap();
+    assert_eq!(hit.snippet.text, "current");
+}
+
+#[test]
+fn unicode_prefix_preserves_original_boundaries() {
+    let m = meeting("m", "", "", "", "東京会議 予算", "");
+    let hit = m.search_hit("予算 東京").unwrap();
+    assert_eq!(
+        &hit.snippet.text[hit.snippet.matches[0].clone()],
+        "東京会議"
+    );
+}
+
+#[test]
+fn misses_never_walk_original_fields() {
+    let m = meeting("m", "", "", "", &"planning budget ".repeat(500), "");
+    assert_eq!(m.search.words.len(), 2);
+    super::FIELD_WALKS.with(|count| {
+        count.set(0);
+        for query in ["z", "zo", "zoology", "planning vanished"] {
+            assert!(search(std::slice::from_ref(&m), query).is_empty());
+        }
+        assert_eq!(count.get(), 0);
+        assert!(m.search_hit("budegt").is_some());
+        assert_eq!(count.get(), 1);
+    });
 }

@@ -86,7 +86,7 @@ fn saved_meeting(s: &mut State, raw: &'static str) {
         minutes: Some(22),
         export_path: None,
         tags: Vec::new(),
-        search: String::new(),
+        search: Default::default(),
     });
     hex::scene(s, false);
     scene_agents(s, ALL_AGENTS);

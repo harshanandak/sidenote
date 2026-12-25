@@ -680,7 +680,7 @@ fn stub_meetings(snapshot: &core::launch_snapshot::Snapshot) -> Vec<Meeting> {
             minutes: row.minutes,
             export_path: None,
             tags: row.tags.clone(),
-            search: row.title.to_lowercase(),
+            search: row.title.to_lowercase().into(),
         })
         .collect()
 }
@@ -5141,7 +5141,7 @@ fn perf_meeting(
         minutes: Some(45),
         export_path: None,
         tags: Vec::new(),
-        search: title.to_lowercase(),
+        search: title.to_lowercase().into(),
         id,
     }
 }

@@ -101,7 +101,7 @@ fn meeting(start: DateTime<Local>, title: &str, context: &str, transcript: Strin
         minutes: Some(30),
         export_path: None,
         tags: Vec::new(),
-        search: String::new(),
+        search: Default::default(),
     }
 }
 
