@@ -531,15 +531,16 @@ const JUMP_NOTICE: &str = "Try a time that is in the meeting, such as 14:22.";
 
 /// The line a typed time goes to, or `None` past the end. The end is the later of the last line
 /// and the saved length, which is rounded to a whole minute, so up to 30 seconds more still
-/// counts as inside the meeting. A time before the first line goes to the first line, and a quiet
-/// moment between two lines goes to the one before it.
+/// counts as inside the meeting. A typed whole second stands for all of it, so typing the time
+/// shown on a line highlights the first line that starts in that second. A time before the first
+/// line goes to the first line, and a quiet moment between two lines goes to the one before it.
 fn transcript_jump_target(m: &Meeting, typed: &str, original: bool) -> Option<usize> {
     let target = sidenote::core::seconds(typed)?;
     let saved_end = m
         .minutes
         .map_or(0, |minutes| minutes.saturating_mul(60).saturating_add(30));
     if original && let Some(routed) = &m.routed {
-        let target = target as f64;
+        let target_f = target as f64;
         let spans: Vec<(usize, f64, f64)> = routed
             .segments
             .iter()
@@ -556,14 +557,29 @@ fn transcript_jump_target(m: &Meeting, typed: &str, original: bool) -> Option<us
             })
             .collect();
         let first = spans.iter().min_by(|a, b| a.1.total_cmp(&b.1))?;
-        let last_end = spans.iter().map(|span| span.2).max_by(f64::total_cmp)?;
-        if target > last_end.max(saved_end as f64) {
+        let last_end = spans
+            .iter()
+            .map(|span| span.1.max(span.2))
+            .max_by(f64::total_cmp)?;
+        if target_f > last_end.max(saved_end as f64) {
             return None;
         }
-        let started = || spans.iter().filter(|span| span.1 <= target);
+        if let Some(line) = routed.segments.iter().position(|segment| {
+            let start = if segment.end > segment.start {
+                Some(segment.start)
+            } else if let [source] = segment.sources.as_slice() {
+                Some(source.chunk.start)
+            } else {
+                None
+            };
+            start.is_some_and(|s| s as u64 == target)
+        }) {
+            return Some(line);
+        }
+        let started = || spans.iter().filter(|span| span.1 <= target_f);
         return started()
-            .find(|span| target < span.2)
-            .or_else(|| started().max_by(|a, b| a.2.total_cmp(&b.2)))
+            .find(|span| target_f < span.2)
+            .or_else(|| started().max_by(|a, b| a.1.total_cmp(&b.1)))
             .or(Some(first))
             .map(|span| span.0);
     }
@@ -575,7 +591,11 @@ fn transcript_jump_target(m: &Meeting, typed: &str, original: bool) -> Option<us
     if target > last.max(saved_end) {
         return None;
     }
-    m.target(typed).or_else(|| timed().min().map(|(_, i)| i))
+    m.lines
+        .iter()
+        .position(|line| line.seconds == Some(target) && !typed.contains('.'))
+        .or_else(|| m.target(typed))
+        .or_else(|| timed().min().map(|(_, i)| i))
 }
 
 /// The tab that shows in the main column: Steps and Your notes only while present.
@@ -2323,6 +2343,14 @@ mod tests {
     }
 
     fn goto_page(lines: Vec<super::core::Line>, minutes: Option<u64>) -> Runtime<State> {
+        goto_page_with(lines, String::new(), minutes)
+    }
+
+    fn goto_page_with(
+        lines: Vec<super::core::Line>,
+        transcript_raw: String,
+        minutes: Option<u64>,
+    ) -> Runtime<State> {
         let detect = hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new_in(None, false);
         hex::SKIP_INSTALL_DETECT.set(detect);
@@ -2341,7 +2369,7 @@ mod tests {
             summary: Summary::default(),
             summary_raw: String::new(),
             draft_raw: String::new(),
-            transcript_raw: String::new(),
+            transcript_raw,
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
@@ -2628,5 +2656,210 @@ mod tests {
         }
 
         super::super::isolated_process::acknowledge_pass();
+    }
+
+    fn fractional_sample_transcript() -> String {
+        let mut rows = vec![
+            "[00:00:04.400] Guide (English): Opening harbor check.".to_string(),
+            "[00:00:18.200] Mapper (English): First note in second eighteen.".to_string(),
+            "[00:00:18.800] Guide (English): Second note in second eighteen.".to_string(),
+            "[00:00:25.600] Mapper (English): Later deck tally.".to_string(),
+        ];
+        for i in 4usize..29 {
+            let sec = 30 + (i - 3) * 10;
+            let speaker = if i % 2 == 0 { "Guide" } else { "Mapper" };
+            rows.push(format!(
+                "[00:{:02}:{:02}.400] {speaker} (English): Harbor survey line {i}.",
+                sec / 60,
+                sec % 60,
+            ));
+        }
+        rows.push("[00:04:57.600] Mapper (English): Final harbor note.".to_string());
+        rows.join("\n")
+    }
+
+    #[test]
+    fn transcript_goto_highlights_a_line_for_its_own_shown_second() {
+        if isolated_goto() {
+            return;
+        }
+        let raw = fractional_sample_transcript();
+        let lines = super::core::parse_transcript(&raw);
+        assert_eq!(lines.len(), 30);
+
+        for minutes in [None, Some(0), Some(1)] {
+            let mut rt = goto_page_with(lines.clone(), raw.clone(), minutes);
+            assert_eq!(
+                goto_element(&rt, "line-0/transcript-time").text.as_deref(),
+                Some("0:04"),
+                "minutes={minutes:?}"
+            );
+            assert_eq!(
+                goto_element(&rt, "line-1/transcript-time").text.as_deref(),
+                Some("0:18"),
+                "minutes={minutes:?}"
+            );
+
+            assert_eq!(rt.state.meetings[0].target("0:18"), Some(0));
+            assert_eq!(rt.state.meetings[0].target("0:18.100"), Some(0));
+            assert_eq!(rt.state.meetings[0].target("0:18.200"), Some(1));
+            assert_eq!(rt.state.meetings[0].target("0:18.800"), Some(2));
+            assert_eq!(rt.state.meetings[0].target("0:25"), Some(2));
+            assert_eq!(rt.state.meetings[0].target("0:25.600"), Some(3));
+
+            goto_submit(&mut rt, "0:18");
+            assert_eq!(rt.state.highlight, Some(1), "minutes={minutes:?}");
+            assert_eq!(goto_highlighted(&rt), ["line-1"]);
+            assert_eq!(rt.state.notice, None);
+            assert!(!goto_notice_shown(&rt));
+
+            goto_submit(&mut rt, "0:25");
+            assert_eq!(rt.state.highlight, Some(3), "minutes={minutes:?}");
+            assert_eq!(goto_highlighted(&rt), ["line-3"]);
+            assert_eq!(rt.state.notice, None);
+            assert!(!goto_notice_shown(&rt));
+
+            goto_submit(&mut rt, "0:12");
+            assert_eq!(rt.state.highlight, Some(0), "minutes={minutes:?}");
+            assert_eq!(goto_highlighted(&rt), ["line-0"]);
+
+            goto_submit(&mut rt, "0:20");
+            assert_eq!(rt.state.highlight, Some(2), "minutes={minutes:?}");
+            assert_eq!(goto_highlighted(&rt), ["line-2"]);
+
+            for (typed, line) in [("0:18.200", 1), ("0:18.800", 2)] {
+                goto_submit(&mut rt, typed);
+                assert_eq!(rt.state.highlight, Some(line), "{typed}");
+            }
+
+            goto_submit(&mut rt, "4:58");
+            assert_eq!(rt.state.highlight, None, "minutes={minutes:?}");
+            assert!(goto_highlighted(&rt).is_empty(), "minutes={minutes:?}");
+            assert_eq!(rt.state.notice.as_deref(), Some(super::JUMP_NOTICE));
+            assert!(goto_notice_shown(&rt), "minutes={minutes:?}");
+
+            goto_submit(&mut rt, "4:57");
+            assert_eq!(rt.state.highlight, Some(29), "minutes={minutes:?}");
+            assert_eq!(goto_highlighted(&rt), ["line-29"]);
+            assert_eq!(rt.state.notice, None);
+            assert!(!goto_notice_shown(&rt));
+            assert!(goto_scroll_y(&rt) > 0.0, "minutes={minutes:?}");
+            assert_eq!(
+                goto_element(&rt, "line-29/transcript-time").text.as_deref(),
+                Some("4:57"),
+                "minutes={minutes:?}"
+            );
+            let end_words = goto_element(&rt, "line-29/transcript-words");
+            assert_eq!(end_words.visible, end_words.rect);
+
+            goto_submit(&mut rt, "0:04");
+            assert_eq!(rt.state.highlight, Some(0), "minutes={minutes:?}");
+            assert_eq!(goto_highlighted(&rt), ["line-0"]);
+            assert_eq!(rt.state.notice, None);
+            assert!(!goto_notice_shown(&rt));
+            assert_eq!(goto_scroll_y(&rt), 0.0, "minutes={minutes:?}");
+            let first_words = goto_element(&rt, "line-0/transcript-words");
+            assert_eq!(first_words.visible, first_words.rect);
+
+            rt.update(|s, tx| s.jump("0:18.100", "pt-0-0".into(), tx));
+            assert_eq!(rt.state.highlight, Some(0), "minutes={minutes:?}");
+            rt.update(|s, tx| s.jump("0:18.800", "pt-0-0".into(), tx));
+            assert_eq!(rt.state.highlight, Some(2), "minutes={minutes:?}");
+        }
+
+        super::super::isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn transcript_goto_original_view_matches_fractional_line_starts() {
+        let segment = |start: f64, end: f64| {
+            serde_json::json!({
+                "start": start, "end": end, "route": "en", "lang": "en",
+                "text_original": "Harbor survey", "english_reading": "Harbor survey",
+                "provider": "fixture", "model": "fixture", "status": "checked",
+                "sources": [], "translate": false
+            })
+        };
+        let mut m = tabbed_fixture(1);
+        m.routed = Some(
+            serde_json::from_value(serde_json::json!({
+                "schema": "test", "experimental": false, "input_checksum": "test",
+                "segments": [
+                    segment(4.4, 18.2),
+                    segment(18.2, 18.6),
+                    segment(18.7, 24.0),
+                    segment(30.6, 36.0),
+                    segment(297.6, 297.9)
+                ],
+                "english_reading": "", "wall_seconds": 0.0, "warnings": []
+            }))
+            .unwrap(),
+        );
+        let shown: Vec<Option<u64>> = m
+            .routed
+            .as_ref()
+            .unwrap()
+            .original_lines()
+            .into_iter()
+            .map(|line| line.seconds)
+            .collect();
+        assert_eq!(shown, [Some(4), Some(18), Some(18), Some(30), Some(297)]);
+
+        for minutes in [None, Some(0), Some(1)] {
+            m.minutes = minutes;
+            for (typed, line) in [
+                ("0:00", Some(0)),
+                ("0:04", Some(0)),
+                ("0:12", Some(0)),
+                ("0:18", Some(1)),
+                ("0:20", Some(2)),
+                ("0:27", Some(2)),
+                ("0:30", Some(3)),
+                ("4:57", Some(4)),
+                ("4:58", None),
+            ] {
+                assert_eq!(
+                    super::transcript_jump_target(&m, typed, true),
+                    line,
+                    "minutes={minutes:?} {typed}"
+                );
+            }
+        }
+
+        m.minutes = None;
+        m.routed = Some(
+            serde_json::from_value(serde_json::json!({
+                "schema": "test", "experimental": false, "input_checksum": "test",
+                "segments": [
+                    segment(4.4, 12.0),
+                    {
+                        "start": 0.0, "end": 0.0, "route": "en", "lang": "en",
+                        "text_original": "Dock tally", "english_reading": "Dock tally",
+                        "provider": "fixture", "model": "fixture", "status": "checked",
+                        "sources": [{
+                            "chunk": { "id": "chunk-1", "start": 18.6, "end": 22.0 },
+                            "joined_start": 0.0, "joined_end": 3.4, "scores": null
+                        }],
+                        "translate": false
+                    }
+                ],
+                "english_reading": "", "wall_seconds": 0.0, "warnings": []
+            }))
+            .unwrap(),
+        );
+        assert_eq!(super::transcript_jump_target(&m, "0:18", true), Some(1));
+        assert_eq!(super::transcript_jump_target(&m, "0:15", true), Some(0));
+        assert_eq!(super::transcript_jump_target(&m, "0:23", true), None);
+
+        m.minutes = Some(1);
+        m.routed = Some(
+            serde_json::from_value(serde_json::json!({
+                "schema": "test", "experimental": false, "input_checksum": "test",
+                "segments": [segment(10.0, 40.0), segment(20.4, 25.0)],
+                "english_reading": "", "wall_seconds": 0.0, "warnings": []
+            }))
+            .unwrap(),
+        );
+        assert_eq!(super::transcript_jump_target(&m, "0:45", true), Some(1));
     }
 }
