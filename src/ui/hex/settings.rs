@@ -1433,6 +1433,23 @@ fn app_index() -> Vec<Destination> {
         ),
     ]
 }
+/// The rows on Colours and Text and shape, from the lists that draw them.
+fn appearance_rows() -> impl Iterator<Item = Destination> {
+    let row = |key: &str, name: &str, words: &str, tab: usize| {
+        let words = format!("{} {words}", Page::Appearance.tabs()[tab]);
+        entry(key, name, &words, Page::Appearance, tab, false)
+    };
+    let colours = crate::ui::theme::ColourToken::ALL
+        .into_iter()
+        .map(move |token| {
+            let key = colours::row_key(token);
+            row(&key, token.label(), token.group().title(), 1)
+        });
+    let look = look_shape::ROWS
+        .into_iter()
+        .map(move |(key, name, hint)| row(key, name, hint.unwrap_or_default(), 2));
+    colours.chain(look)
+}
 fn searchable_hex_key(st: &Setting) -> bool {
     let (page, tab, _) = location(st);
     page != Page::Hex || tab > 0 || offers_proxy_sign_in(st)
@@ -1539,6 +1556,7 @@ fn index_for_channel(s: &State, channel: Channel) -> Vec<Destination> {
                 )
             }),
     );
+    entries.extend(appearance_rows());
     let mut seen = HashSet::new();
     entries.retain(|dest| {
         dest.page.visible(channel)
@@ -1628,6 +1646,10 @@ fn jump(s: &mut State, dest: Destination) {
         if let Some(editor) = &mut s.people.team_editor {
             editor.advanced = true;
         }
+    }
+    if (dest.page, dest.tab) == (Page::Appearance, 1) {
+        // An open picker can cover the row this leads to.
+        colours::close_picker(s);
     }
     if dest.key == "spoken-languages" {
         s.hex.open_groups.insert("languages");

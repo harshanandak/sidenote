@@ -347,3 +347,94 @@ fn turning_on_summaries_lands_on_the_agent_list() {
         list.rect
     );
 }
+
+/// The key and name of every row drawn inside `tab`.
+fn drawn_rows(rt: &rune::Runtime<State>, tab: &str, prefix: &str) -> Vec<(String, String)> {
+    let inside = format!("{}/", shown(rt, tab).unwrap().path);
+    let elements = rt.elements();
+    let keyed: Vec<_> = elements
+        .iter()
+        .filter(|item| item.path.starts_with(&inside))
+        .filter_map(|item| Some((item.key.as_deref()?, format!("{}/", item.path))))
+        .filter(|(key, _)| key.starts_with(prefix))
+        .collect();
+    keyed
+        .iter()
+        // `look-row-height-normal` is a choice inside a row, not a row.
+        .filter(|(_, path)| {
+            !keyed
+                .iter()
+                .any(|(_, row)| row != path && path.starts_with(row))
+        })
+        .map(|(key, path)| {
+            let name = elements
+                .iter()
+                .filter(|item| item.path.starts_with(path))
+                .find_map(|item| item.text.as_deref().map(str::to_owned))
+                .unwrap_or_else(|| panic!("{key} shows no name"));
+            ((*key).to_owned(), name)
+        })
+        .collect()
+}
+
+#[test]
+fn search_finds_and_reveals_every_row_on_the_colours_and_text_and_shape_tabs() {
+    for size in [(1280.0, 500.0), (390.0, 500.0)] {
+        let mut rt = with_poll(open_page(Page::Appearance, 1, size));
+        for (tab, root, prefix) in [
+            (1, "sidenote-colours-tab", "colour-row-"),
+            (2, "sidenote-look-shape-tab", "look-row-"),
+        ] {
+            rt.update(|s, _| navigate(s, Page::Appearance, tab));
+            settle_scroll(&mut rt);
+            let rows = drawn_rows(&rt, root, prefix);
+            assert!(!rows.is_empty(), "no rows on {root}");
+            for (key, name) in rows {
+                rt.update(|s, _| {
+                    navigate(s, Page::General, 0);
+                    s.hex.filter = TextEdit::new(&name);
+                    // Left open, this picker would cover other rows.
+                    s.hex.shell.appearance.selected_token = Some(ColourToken::Bg);
+                    let dest = results(s)
+                        .into_iter()
+                        .find(|dest| dest.key == key && dest.name == name)
+                        .unwrap_or_else(|| panic!("searching {name:?} does not find {key}"));
+                    jump(s, dest);
+                    assert_eq!(s.hex.shell.highlighted.as_ref().unwrap().0, key);
+                });
+                settle_scroll(&mut rt);
+                assert_eq!(active(&rt.state), (Page::Appearance, tab), "{name}");
+                assert!(shown(&rt, "colour-picker").is_none(), "{name}");
+                let row = shown(&rt, &key).unwrap();
+                assert!(
+                    row.visible[3] >= row.rect[3] - 1.0,
+                    "{name} is off screen at {size:?}: {:?} shows {:?}",
+                    row.rect,
+                    row.visible
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn everyday_words_find_the_appearance_rows() {
+    crate::test_paths::isolate();
+    let entries = index(&State::new());
+    for (query, key) in [
+        ("corners", "look-row-corners"),
+        ("text size", "look-row-text-size"),
+        ("sidebar width", "look-row-sidebar-width"),
+        ("shadows", "look-row-shadows"),
+        ("accent", "colour-row-accent"),
+        ("colours", "colour-row-page_bg"),
+        ("sidebar background", "colour-row-side_bg"),
+    ] {
+        assert!(
+            entries
+                .iter()
+                .any(|dest| dest.key == key && matches(dest, query)),
+            "{query:?} does not find {key}"
+        );
+    }
+}

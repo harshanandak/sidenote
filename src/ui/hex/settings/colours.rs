@@ -1,6 +1,6 @@
 use super::{
     El, Kit, Palette, State, Switch, TextEdit, TextInput, appearance, card, col, colour_picker,
-    roles, row, row_field_kit,
+    highlight, roles, row, row_field_kit,
 };
 use crate::ui::cards;
 use crate::ui::kit::tokens::{Elevation, Radius, Size, Space, corner};
@@ -73,11 +73,11 @@ fn toggle_token(s: &mut State, dark: bool, token: ColourToken) {
     ui.picker_hsv = Some(colour_picker::rgb_to_hsv(rgb, 0.0));
 }
 
-fn row_key(token: ColourToken) -> String {
+pub(super) fn row_key(token: ColourToken) -> String {
     format!("colour-row-{}", token.id())
 }
 
-fn close_picker(s: &mut State) {
+pub(super) fn close_picker(s: &mut State) {
     let ui = &mut s.hex.shell.appearance;
     ui.token_error = false;
     ui.picker_drag_origin = None;
@@ -242,6 +242,11 @@ fn token_row(s: &State, p: Palette, dark: bool, token: ColourToken) -> El {
     let changed = appearance::token_is_changed(s, dark, token);
     let selected = ui.selected_token == Some(token);
     let row_key = row_key(token);
+    let fill = if selected {
+        p.sel
+    } else {
+        highlight(s, &row_key, p)
+    };
     let a11y_label = if changed {
         format!("{} {}, changed", token.label(), hex)
     } else {
@@ -277,11 +282,7 @@ fn token_row(s: &State, p: Palette, dark: bool, token: ColourToken) -> El {
         .px(Space::X10)
         .h(Size::TO_CLOSE_ROW)
         .radius(corner(Radius::ROW))
-        .fill(if selected {
-            p.sel
-        } else {
-            rune::Color::TRANSPARENT
-        })
+        .fill(fill)
         .on_press(move |s: &mut State| toggle_token(s, dark, token))
         .on_key(move |s, event, tx| {
             if event.key != Key::Enter || event.mods != Mods::default() {
