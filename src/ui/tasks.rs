@@ -3029,6 +3029,7 @@ fn task_row(s: &State, t: &TaskItem, lay: RowLayout<'_>, p: Palette) -> El {
         .filter(|_| tasks.expanded_subtasks.contains(&(id.clone(), index)))
     {
         let (id, sub_id, done) = (t.meeting_id.clone(), sub.id.clone(), sub.done);
+        let title = flat(&sub.title);
         out = out.child(
             pressable(
                 row()
@@ -3038,14 +3039,14 @@ fn task_row(s: &State, t: &TaskItem, lay: RowLayout<'_>, p: Palette) -> El {
                     .child(status_dot(done, 18.0, p))
                     .child(
                         roles::SMALL
-                            .wrap(&sub.title, if done { p.faint } else { p.soft })
+                            .wrap(title.as_str(), if done { p.faint } else { p.soft })
                             .max_lines(2)
                             .grow(1.0)
                             .min_w(0.0),
                     ),
             )
             .key(format!("subtick-{}-{}-{}", t.meeting_id, index, sub.id))
-            .label(format!("Subtask: {}", sub.title))
+            .label(format!("Subtask: {title}"))
             .role("checkbox")
             .checked(done)
             .ml(42.0)
@@ -3996,6 +3997,7 @@ fn source_section(s: &State, t: &TaskItem, p: Palette) -> El {
 
 fn task_panel(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>) -> (El, El) {
     let tasks = &s.tasks;
+    let title_shown = flat(&tasks.inputs.title.text);
     let title = if tasks.ui.title_edit {
         let field = rune::text_input(&tasks.inputs.title, roles::SECTION.style())
             .key("ptitle")
@@ -4014,7 +4016,7 @@ fn task_panel(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>)
     } else {
         pressable(
             roles::SECTION
-                .wrap(&tasks.inputs.title.text, p.ink)
+                .wrap(title_shown.as_str(), p.ink)
                 .max_lines(2)
                 .w_full()
                 .min_h(28.0),
@@ -4070,7 +4072,7 @@ fn task_panel(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>)
         .px(20.0)
         .pt(4.0)
         .pb(20.0)
-        .child(title.help(&tasks.inputs.title.text))
+        .child(title.help(title_shown))
         .child(description)
         .children(dirty.then(|| {
             row()
@@ -4796,6 +4798,7 @@ fn v2_controls(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>
     let mut list = col().key("panel-subtasks").w_full().gap(2.0);
     for sub in &t.subtasks {
         let (sub_id, done) = (sub.id.clone(), sub.done);
+        let title = flat(&sub.title);
         list = list.child(
             pressable(
                 row()
@@ -4805,14 +4808,14 @@ fn v2_controls(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>
                     .child(status_dot(done, 18.0, p))
                     .child(
                         roles::SMALL
-                            .wrap(&sub.title, if done { p.faint } else { p.soft })
+                            .wrap(title.as_str(), if done { p.faint } else { p.soft })
                             .max_lines(2)
                             .grow(1.0)
                             .min_w(0.0),
                     ),
             )
             .key(format!("panel-sub-{}", sub.id))
-            .label(format!("Subtask: {}", sub.title))
+            .label(format!("Subtask: {title}"))
             .role("checkbox")
             .checked(done)
             .w_full()
@@ -9087,5 +9090,273 @@ mod tests {
         assert_eq!(rt.state.tasks.notice, None);
         assert!(!has_key(&rt, "rename-input"));
         assert!(!shows(&rt, expected));
+    }
+
+    #[test]
+    fn subtask_rows_flatten_line_breaks_in_list_panel_and_board() {
+        let _scoped = crate::test_paths::scoped();
+        let mut state = State::new();
+        state.config.features.tasks = true;
+        state.set_view(View::Tasks);
+        state.tasks.layout = core::TasksLayout::List;
+        state.tasks.done = DoneFilter::All;
+        state.tasks.who = Who::Everyone;
+        let cases = [
+            ("plain", "Pack the blue box"),
+            ("lf", "Pack\nthe\nblue\nbox"),
+            ("crlf", "Pack\r\nthe\r\nblue\r\nbox"),
+        ];
+        let meeting_id = format!("{MANUAL}/northwind");
+        state.tasks.overrides.manual = vec![ManualTask {
+            id: "northwind".into(),
+            task: "Prepare Northwind shipment".into(),
+            subtasks: cases
+                .iter()
+                .map(|&(id, title)| core::Subtask {
+                    id: id.into(),
+                    title: title.into(),
+                    done: false,
+                })
+                .collect(),
+            ..ManualTask::default()
+        }];
+        state.tasks.items = core::build_tasks(
+            &[],
+            &state.tasks.pipeline,
+            &state.tasks.projects,
+            &state.tasks.overrides,
+            &state.tasks.checked,
+        );
+        state.tasks.all = state.tasks.items.clone();
+        state.tasks.items_changed();
+        assert!(state.open_task(&meeting_id, 0));
+        state
+            .tasks
+            .expanded_subtasks
+            .insert((meeting_id.clone(), 0));
+
+        let mut rt = rune::Runtime::with_text(
+            state,
+            super::super::view,
+            (1320.0, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(
+                crate::ui::theme::fonts(),
+                (crate::ui::theme::SANS, "Inter Variable"),
+            ),
+        );
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+
+        let check_rows = |rt: &rune::Runtime<State>, prefix: &str, line_h: f32| {
+            let elements = rt.elements();
+            let by_key = |key: &str| {
+                elements
+                    .iter()
+                    .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                    .unwrap_or_else(|| panic!("missing {key}"))
+            };
+            let plain_row = by_key(&format!("{prefix}plain"));
+            for (id, _) in cases {
+                let key = format!("{prefix}{id}");
+                let row = by_key(&key);
+                assert!(
+                    (row.rect[3] - plain_row.rect[3]).abs() <= 0.5,
+                    "{key}: height {} vs plain {}",
+                    row.rect[3],
+                    plain_row.rect[3]
+                );
+                assert_eq!(
+                    row.label.as_deref(),
+                    Some("Subtask: Pack the blue box"),
+                    "{key}"
+                );
+                let shown = elements
+                    .iter()
+                    .find(|e| {
+                        !e.exiting
+                            && e.path.starts_with(&row.path)
+                            && e.text.as_deref() == Some("Pack the blue box")
+                    })
+                    .unwrap_or_else(|| panic!("missing flattened text in {key}"));
+                assert!(
+                    !shown.text_cut && shown.rect[3] <= line_h + 1.0,
+                    "{key}: {:?}",
+                    shown.rect
+                );
+                assert!(
+                    !elements.iter().any(|e| {
+                        !e.exiting
+                            && e.path.starts_with(&row.path)
+                            && e.text.as_deref().is_some_and(|t| t.contains(['\n', '\r']))
+                    }),
+                    "{key}: raw line break remained"
+                );
+            }
+        };
+
+        let list_prefix = format!("subtick-{meeting_id}-0-");
+        check_rows(&rt, &list_prefix, roles::SMALL.lh);
+        check_rows(&rt, "panel-sub-", roles::SMALL.lh);
+        let list_tree = rt.accessibility_tree();
+        assert_eq!(
+            list_tree
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.label() == Some("Subtask: Pack the blue box"))
+                .count(),
+            cases.len() * 2
+        );
+        assert!(
+            !list_tree.nodes.iter().any(|(_, node)| {
+                node.label()
+                    .is_some_and(|l| l.starts_with("Subtask:") && l.contains(['\n', '\r']))
+            }),
+            "list/panel accessibility label kept a line break"
+        );
+
+        rt.update(|s, _| {
+            assert!(s.close_panel());
+            s.tasks.layout = core::TasksLayout::Board;
+        });
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+
+        check_rows(&rt, &list_prefix, roles::META.lh);
+        let board_tree = rt.accessibility_tree();
+        assert_eq!(
+            board_tree
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.label() == Some("Subtask: Pack the blue box"))
+                .count(),
+            cases.len()
+        );
+        assert!(
+            !board_tree.nodes.iter().any(|(_, node)| {
+                node.label()
+                    .is_some_and(|l| l.starts_with("Subtask:") && l.contains(['\n', '\r']))
+            }),
+            "board accessibility label kept a line break"
+        );
+
+        let saved = rt.state.tasks.item(&meeting_id, 0).expect("saved task");
+        for (sub, (_, raw)) in saved.subtasks.iter().zip(cases) {
+            assert_eq!(sub.title, raw);
+        }
+        for (sub, (_, raw)) in rt.state.tasks.overrides.manual[0]
+            .subtasks
+            .iter()
+            .zip(cases)
+        {
+            assert_eq!(sub.title, raw);
+        }
+    }
+
+    #[test]
+    fn open_task_title_flattens_line_breaks_when_viewing_and_keeps_raw_for_edit() {
+        let _scoped = crate::test_paths::scoped();
+        let mut plain_h = None;
+        for raw in [
+            "Review Northwind quote",
+            "Review\nNorthwind\nquote",
+            "Review\r\nNorthwind\r\nquote",
+        ] {
+            let mut state = State::new();
+            state.config.features.tasks = true;
+            state.set_view(View::Tasks);
+            state.tasks.layout = core::TasksLayout::List;
+            state.tasks.done = DoneFilter::All;
+            state.tasks.who = Who::Everyone;
+            let meeting_id = format!("{MANUAL}/contoso");
+            state.tasks.overrides.manual = vec![ManualTask {
+                id: "contoso".into(),
+                task: raw.into(),
+                ..ManualTask::default()
+            }];
+            state.tasks.items = core::build_tasks(
+                &[],
+                &state.tasks.pipeline,
+                &state.tasks.projects,
+                &state.tasks.overrides,
+                &state.tasks.checked,
+            );
+            state.tasks.all = state.tasks.items.clone();
+            state.tasks.items_changed();
+            assert!(state.open_task(&meeting_id, 0));
+
+            let mut rt = rune::Runtime::with_text(
+                state,
+                super::super::view,
+                (1320.0, 900.0),
+                rune::Env::default(),
+                rune::text::TextSystem::new(
+                    crate::ui::theme::fonts(),
+                    (crate::ui::theme::SANS, "Inter Variable"),
+                ),
+            );
+            rt.frame(0.0);
+            rt.settle_all();
+            rt.frame(0.0);
+
+            let elements = rt.elements();
+            let ptitle = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("ptitle"))
+                .expect("missing ptitle");
+            assert_eq!(
+                ptitle.help.as_deref(),
+                Some("Review Northwind quote"),
+                "{raw:?}"
+            );
+            let shown = elements
+                .iter()
+                .find(|e| {
+                    !e.exiting
+                        && e.path.starts_with(&ptitle.path)
+                        && e.text.as_deref() == Some("Review Northwind quote")
+                })
+                .unwrap_or_else(|| panic!("missing flattened ptitle text for {raw:?}"));
+            assert!(
+                !shown.text_cut && shown.rect[3] <= roles::SECTION.lh + 1.0,
+                "{raw:?}: {:?}",
+                shown.rect
+            );
+            let base_h = *plain_h.get_or_insert(ptitle.rect[3]);
+            assert!(
+                (ptitle.rect[3] - base_h).abs() <= 0.5,
+                "{raw:?}: {} vs {base_h}",
+                ptitle.rect[3]
+            );
+            assert!(
+                !elements.iter().any(|e| {
+                    !e.exiting
+                        && e.path.starts_with(&ptitle.path)
+                        && e.text.as_deref().is_some_and(|t| t.contains(['\n', '\r']))
+                }),
+                "{raw:?}: raw line break remained"
+            );
+            let saved = rt.state.tasks.item(&meeting_id, 0).expect("saved task");
+            assert_eq!(saved.task, raw);
+            assert_eq!(saved.title, raw);
+            assert_eq!(rt.state.tasks.inputs.title.text, raw);
+            assert_eq!(rt.state.tasks.edit_title, raw);
+
+            tap_task_control(&mut rt, "ptitle");
+            assert!(rt.state.tasks.ui.title_edit);
+            assert_eq!(rt.state.tasks.inputs.title.text, raw);
+            let editor = rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("task-title-editor"))
+                .expect("missing task-title-editor");
+            assert_eq!(
+                editor.help.as_deref(),
+                Some("Review Northwind quote"),
+                "{raw:?}"
+            );
+        }
     }
 }
