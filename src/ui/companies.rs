@@ -13,6 +13,7 @@ use super::{
         state::{empty_state, error_state, loading_state},
     },
 };
+use crate::ui::kit::line_input::LineInput;
 use rune::{El, TextEdit, col, row};
 use rune_kit::{Kit, TextInput};
 use sidenote::core::{
@@ -821,7 +822,7 @@ fn editor(s: &State, k: &Kit, p: Palette) -> El {
                     .plain()
                     .label("Company name")
                     .placeholder("Company name")
-                    .on_edit(|s: &mut State| &mut s.companies.name)
+                    .on_line_edit(|s: &mut State| &mut s.companies.name)
                     .disabled(s.edit_busy)
                     .height(Size::ROW)
                     .build(k)
@@ -882,7 +883,7 @@ fn editor(s: &State, k: &Kit, p: Palette) -> El {
                     .plain()
                     .label("Company aliases")
                     .placeholder("Other names")
-                    .on_edit(|s: &mut State| &mut s.companies.aliases)
+                    .on_line_edit(|s: &mut State| &mut s.companies.aliases)
                     .disabled(s.edit_busy)
                     .height(Size::ROW)
                     .build(k)

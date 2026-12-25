@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::kit::line_input::LineInput;
 use crate::ui::widgets::ButtonDisabled;
 use rune_kit::TextInput;
 use serde_json::{Value, json};
@@ -642,7 +643,7 @@ pub(super) fn page(s: &State, width: f32, p: Palette) -> El {
                         TextInput::new(&s.annotations.notebooks.title)
                             .label("Notebook title")
                             .placeholder("Notebook title")
-                            .on_edit(|s: &mut State| &mut s.annotations.notebooks.title)
+                            .on_line_edit(|s: &mut State| &mut s.annotations.notebooks.title)
                             .build(&kit)
                             .key("notebook-title")
                             .w_full(),

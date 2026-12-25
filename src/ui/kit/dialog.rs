@@ -1,5 +1,6 @@
 //! The locked modal: a scrim with the centred dialog sheet, and the text field used inside it.
 use super::{
+    line_input::LineInput,
     motion,
     sheet::{SheetVariant, sheet},
     tokens::{Elevation, Radius, Size, Space, corner},
@@ -43,7 +44,7 @@ pub fn dialog(
     );
 }
 
-/// A full-width field. Enter runs `submit`.
+/// A full-width field for a name, title, search or short text. Enter runs `submit`.
 pub fn dialog_field(
     edit: &TextEdit,
     (key, label): (&str, &str),
@@ -57,7 +58,7 @@ pub fn dialog_field(
         .placeholder(label)
         .label(label)
         .height(Size::ROW)
-        .on_edit(on_edit)
+        .on_line_edit(on_edit)
         .on_submit(submit)
         .build(k)
         .key(key)

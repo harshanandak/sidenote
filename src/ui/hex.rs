@@ -16,6 +16,7 @@ pub(super) mod settings;
 mod setup;
 #[path = "hex/connection/stop.rs"]
 pub(super) mod stop;
+use crate::ui::kit::line_input::LineInput;
 use rune::{Color, El, Key, KeyEvent, TextEdit, Tx, Waker, col, row};
 use rune_kit::{Kit, Select, SelectAppearance, Switch, TextInput};
 use serde_json::Value;
@@ -3450,7 +3451,7 @@ fn vocabulary_section(s: &State, k: &Kit, p: Palette) -> El {
             .label("New vocabulary word")
             .height(36.0)
             .disabled(!can_add)
-            .on_edit(|s: &mut State| &mut s.hex.term)
+            .on_line_edit(|s: &mut State| &mut s.hex.term)
             .on_submit(|s: &mut State, _| s.hex_vocab_add())
             .build(k)
             .key("hex-term"),
@@ -3465,7 +3466,7 @@ fn vocabulary_section(s: &State, k: &Kit, p: Palette) -> El {
             .label("Sounds like")
             .height(36.0)
             .disabled(!can_add)
-            .on_edit(|s: &mut State| &mut s.hex.sounds)
+            .on_line_edit(|s: &mut State| &mut s.hex.sounds)
             .on_submit(|s: &mut State, _| s.hex_vocab_add())
             .build(k)
             .key("hex-sounds"),

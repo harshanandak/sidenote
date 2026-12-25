@@ -713,4 +713,29 @@ mod tests {
         assert!(project_entries(&rt.state).iter().all(|e| !e.active));
         assert_eq!(label(&rt).as_deref(), Some("New project"));
     }
+
+    #[test]
+    fn pasted_lines_keep_their_words_apart_in_a_new_project() {
+        let _scoped = crate::test_paths::scoped();
+        for newline in ["\n", "\r\n"] {
+            let root = tempfile::tempdir().unwrap();
+            let mut state = project::tests::state_with_store(root.path());
+            state.hex_open = false;
+            state.open_projects();
+            state.start_new_project_in_directory();
+            let mut rt = rune::Runtime::new(
+                state,
+                crate::ui::view,
+                (1320.0, 900.0),
+                rune::Env::default(),
+            );
+            rt.frame(0.0);
+            rt.paste(["Call", "the", "supplier"].join(newline));
+            rt.frame(0.0);
+            rt.update(|s, _| s.submit_new_project_in_directory());
+
+            let saved = rt.state.tasks.store.load_projects().unwrap();
+            assert_eq!(saved.matches("Call the supplier"), ["Call the supplier"]);
+        }
+    }
 }
