@@ -5971,6 +5971,7 @@ mod tests {
         );
     }
 
+    /// Has a chat because stable builds show the Chats sidebar, whose empty text says "kept".
     fn stored_tasks_page(root: &Path) -> (rune::Runtime<State>, Instant) {
         let hang_guard = Instant::now() + TASK_UPDATE_HANG_GUARD;
         let folder = root.join(MEETING);
@@ -5992,6 +5993,13 @@ mod tests {
             s.tasks.store = TaskStore::new(root.into());
             s.tasks.overrides = s.tasks.store.load_overrides().unwrap();
             s.meetings = vec![Meeting::load(&folder).unwrap()];
+            s.chats_index = std::sync::Arc::new(crate::ui::refresh::ChatsIndex {
+                threads: vec![crate::ui::refresh::ChatSummary {
+                    id: "chat".into(),
+                    title: "Synthetic chat".into(),
+                    ..Default::default()
+                }],
+            });
             s.tasks.done = DoneFilter::All;
             s.tasks.done_open = true;
             s.rebuild_tasks();

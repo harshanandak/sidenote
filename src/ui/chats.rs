@@ -2797,7 +2797,7 @@ mod tests {
             minutes: None,
             export_path: None,
             tags: Vec::new(),
-            search: String::new(),
+            search: Default::default(),
         }];
 
         let mut cloud = core::provider::Settings::openrouter();
@@ -2865,7 +2865,7 @@ mod tests {
             minutes: None,
             export_path: None,
             tags: Vec::new(),
-            search: String::new(),
+            search: Default::default(),
         }];
         let settings_dir = dir.path().join("local").join("cloud-ask");
         std::fs::create_dir_all(&settings_dir).unwrap();
@@ -3027,7 +3027,7 @@ mod tests {
             minutes: None,
             export_path: None,
             tags: Vec::new(),
-            search: String::new(),
+            search: Default::default(),
         }
     }
 
@@ -3180,7 +3180,7 @@ mod tests {
             minutes: None,
             export_path: None,
             tags: Vec::new(),
-            search: String::new(),
+            search: Default::default(),
         }];
         state.start_new_chat(ChatScope::AllMeetings);
         let id = state.chats.active.as_ref().unwrap().meta.id.clone();

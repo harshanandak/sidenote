@@ -2754,7 +2754,7 @@ mod tests {
             minutes: None,
             export_path: None,
             tags: Vec::new(),
-            search: String::new(),
+            search: Default::default(),
         });
         // Selecting B leaves the live page but keeps A's Making session: the
         // gate's exact shape.
@@ -2868,7 +2868,7 @@ mod tests {
             minutes: None,
             export_path: None,
             tags: Vec::new(),
-            search: String::new(),
+            search: Default::default(),
         });
         state.select(SAVED_ID, &mut rune::Tx::default());
         assert!(!state.on_live());
@@ -3154,7 +3154,7 @@ mod tests {
                 minutes: None,
                 export_path: None,
                 tags: Vec::new(),
-                search: String::new(),
+                search: Default::default(),
             });
         }
         state.select(&id, &mut rune::Tx::default());
