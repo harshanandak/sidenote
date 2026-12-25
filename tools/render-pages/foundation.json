@@ -27,6 +27,7 @@
   ["people-our-team", "people-our-team", 900],
   ["memory", "memory", 900],
   ["memory-panel", "memory-panel", 900],
+  ["notes-list-project-names", "notes-list-project-names", 900],
   ["memory-pending", "memory-pending", 900],
   ["memory-review-view", "memory-review-view", 900],
   ["memory-all", "memory-all", 900],
