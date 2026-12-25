@@ -2936,13 +2936,7 @@ mod tests {
         assert_valid_caret(&rt.state.question);
 
         let first_draft = "First meeting question";
-        rt.update(|s, _| {
-            s.question = rune::TextEdit::new(first_draft);
-            s.question.set_selection(0, "First".len());
-        });
-        rt.update(|s, tx| s.select(&first_id, tx));
-        assert_eq!(rt.state.question.text, first_draft);
-        assert_eq!(rt.state.question.range(), (0, "First".len()));
+        rt.update(|s, _| s.question = rune::TextEdit::new(first_draft));
 
         tap(&mut rt, "meeting-back");
         assert!(rt.state.page() == Page::Home);
@@ -2952,6 +2946,12 @@ mod tests {
         rt.update(|s, tx| s.select(&first_id, tx));
         assert_eq!(rt.state.question.text, first_draft);
         assert_valid_caret(&rt.state.question);
+        rt.update(|s, tx| {
+            s.question.set_selection(0, "First".len());
+            s.select(&first_id, tx);
+        });
+        assert_eq!(rt.state.question.text, first_draft);
+        assert_eq!(rt.state.question.range(), (0, "First".len()));
 
         let second_draft = "Second meeting \u{2014} budget?";
         rt.update(|s, tx| s.select(&second_id, tx));
