@@ -11,8 +11,12 @@ pub(super) const CREATE_FAILED: &str = "Could not create the project. Try again.
 
 /// Keeps a failed save's error kind and code in the app log, without paths or names.
 pub(super) fn log_save_error(error: &std::io::Error) {
+    log_store_error("projects save", error);
+}
+
+pub(super) fn log_store_error(context: &str, error: &std::io::Error) {
     sidenote::listener::log(&format!(
-        "projects save io_error kind={:?} raw_os_error={:?}",
+        "{context} io_error kind={:?} raw_os_error={:?}",
         error.kind(),
         error.raw_os_error()
     ));
@@ -20,11 +24,24 @@ pub(super) fn log_save_error(error: &std::io::Error) {
 
 /// The app's own refusals are shown as written. Any other error is logged and shown as `plain`.
 pub(super) fn save_notice(error: &std::io::Error, plain: &str) -> String {
+    save_notice_for("projects save", error, plain)
+}
+
+pub(super) fn save_notice_for(context: &str, error: &std::io::Error, plain: &str) -> String {
     if let Some(message) = core::validation_message(error) {
         return message.into();
     }
-    log_save_error(error);
+    log_store_error(context, error);
     plain.into()
+}
+
+/// Clears `slot` only when it still holds the message `owned` recorded.
+pub(super) fn clear_matching_notice(slot: &mut Option<String>, owned: &mut Option<String>) {
+    if let Some(message) = owned.take()
+        && slot.as_deref() == Some(message.as_str())
+    {
+        *slot = None;
+    }
 }
 
 /// What the chip shows.
@@ -51,7 +68,9 @@ pub fn cache(
         let id = &meeting.id;
         let value = if let Some(name) = projects.meeting_projects.get(id) {
             MeetingProject {
-                name: (name != UNSORTED).then(|| projects.resolve(name)),
+                name: (name != UNSORTED)
+                    .then(|| projects.resolve(name))
+                    .filter(|resolved| !resolved.is_empty() && resolved != UNSORTED),
                 confirmed: true,
             }
         } else {
@@ -71,14 +90,13 @@ pub fn cache(
             let name = core::dominant_project(candidates.iter()).or_else(|| {
                 file.and_then(|f| f.meeting_project.as_deref())
                     .map(|n| projects.resolve(n))
-                    .filter(|n| !n.is_empty() && n != UNSORTED)
+                    .filter(|n| !n.is_empty() && !core::is_reserved_project_name(n))
             });
-            MeetingProject {
-                confirmed: name
-                    .as_ref()
-                    .is_some_and(|n| confirmed.get(n) == Some(&true)),
-                name,
-            }
+            let confirmed = name
+                .as_ref()
+                .is_some_and(|n| confirmed.get(n) == Some(&true));
+            let name = name.filter(|n| confirmed || !core::is_reserved_project_name(n));
+            MeetingProject { confirmed, name }
         };
         out.insert(id.clone(), value);
     }
@@ -94,7 +112,23 @@ impl State {
             .map(|t| &t.project)
             .or(file.meeting_project.as_ref())
             .map(|name| self.tasks.projects.resolve(name))
-            .filter(|name| !name.is_empty() && name != UNSORTED)
+            .filter(|name| !name.is_empty() && !core::is_reserved_project_name(name))
+    }
+
+    fn accept_suggested_project(&mut self, id: &str, name: &str, new_project: bool) {
+        self.project_menu = None;
+        clear_matching_notice(&mut self.notice, &mut self.suggestion_notice);
+        let prior = self.tasks.notice.take();
+        if new_project {
+            self.create_meeting_project(id, name);
+        } else {
+            self.set_meeting_project(id, name);
+        }
+        let failed = std::mem::replace(&mut self.tasks.notice, prior);
+        if failed.is_some() {
+            self.suggestion_notice.clone_from(&failed);
+            self.notice = failed;
+        }
     }
 
     /// The dominant suggestion or user choice. A text-bound override wins over the model.
@@ -193,10 +227,14 @@ impl State {
             Ok(p) => {
                 self.tasks.names = core::project_names(&p, &self.tasks.all);
                 self.tasks.projects = p;
-                self.project_form = None;
+                self.close_project_form();
                 self.set_meeting_project(id, name);
             }
-            Err(e) => self.tasks.notice = Some(save_notice(&e, CREATE_FAILED)),
+            Err(e) => {
+                let message = save_notice(&e, CREATE_FAILED);
+                self.project_form_notice = Some(message.clone());
+                self.tasks.notice = Some(message);
+            }
         }
     }
 
@@ -205,6 +243,7 @@ impl State {
             return;
         }
         self.project_menu = None;
+        self.project_form_notice = None;
         self.tasks.notice = None;
         let mut e = TextEdit::new("");
         e.focused = true;
@@ -215,7 +254,7 @@ impl State {
     /// Closes the form and drops the message it showed, so it can't turn up on another page.
     pub(super) fn close_project_form(&mut self) {
         if self.project_form.take().is_some() {
-            self.tasks.notice = None;
+            clear_matching_notice(&mut self.tasks.notice, &mut self.project_form_notice);
         }
     }
 
@@ -224,11 +263,11 @@ impl State {
             return;
         };
         let name = self.project_input.text.clone();
-        if name.trim() == UNSORTED {
+        if core::is_reserved_project_name(&name) && self.cached_project(name.trim()).is_none() {
             self.create_meeting_project(&id, &name);
             return;
         }
-        self.project_form = None;
+        self.close_project_form();
         self.set_meeting_project(&id, &name);
     }
 }
@@ -345,13 +384,7 @@ fn chip_with(
         if quiet && let Some(name) = mp.name.as_ref().filter(|_| !mp.confirmed) {
             let (id, name) = (id.to_string(), name.clone());
             menu = menu.item(MenuItem::new("Use suggested project").on_select(
-                move |s: &mut State| {
-                    if new_project {
-                        s.create_meeting_project(&id, &name);
-                    } else {
-                        s.set_meeting_project(&id, &name);
-                    }
-                },
+                move |s: &mut State| s.accept_suggested_project(&id, &name, new_project),
             ));
         }
         for n in &s.tasks.names {
@@ -424,13 +457,7 @@ fn chip_with(
         .px(8.0)
         .radius(999.0)
         .hover(p.chip)
-        .on_press(move |s: &mut State| {
-            if new_project {
-                s.create_meeting_project(&id, &name);
-            } else {
-                s.set_meeting_project(&id, &name);
-            }
-        });
+        .on_press(move |s: &mut State| s.accept_suggested_project(&id, &name, new_project));
         let dismiss = pressable(roles::meta("Dismiss", p))
             .key(format!("project-dismiss-{dismiss_id}"))
             .label("Dismiss this project suggestion")
@@ -497,7 +524,7 @@ pub fn form(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
         let (id, name) = (id.to_string(), name.clone());
         choices = choices.child(super::widgets::action(name.clone(), p).on_press(
             move |s: &mut State| {
-                s.project_form = None;
+                s.close_project_form();
                 s.set_meeting_project(&id, &name);
             },
         ));
@@ -669,6 +696,14 @@ pub(super) mod tests {
             .unwrap();
     }
 
+    pub(in crate::ui) fn assert_logged(expected: &str, absent: &[&str]) {
+        let log = std::fs::read_to_string(core::log_path()).unwrap();
+        assert!(log.contains(expected));
+        for item in absent {
+            assert!(!log.contains(item));
+        }
+    }
+
     #[test]
     fn a_blocked_store_shows_a_plain_message_in_the_meeting_project_form() {
         let _scoped = crate::test_paths::scoped();
@@ -685,9 +720,7 @@ pub(super) mod tests {
         assert_eq!(s.project_input.text, "Apollo");
         let saved = s.tasks.store.load_projects().unwrap();
         assert!(saved.matches("Apollo").is_empty());
-        let log = std::fs::read_to_string(core::log_path()).unwrap();
-        assert!(log.contains("projects save io_error kind="));
-        assert!(!log.contains("Apollo"));
+        assert_logged("projects save io_error kind=", &["Apollo"]);
     }
 
     #[test]
@@ -714,7 +747,7 @@ pub(super) mod tests {
         std::fs::create_dir(root.path().join("device.lock")).unwrap();
         s.tasks.names = vec!["Apollo".into()];
 
-        s.set_task_project(MEETING, 0, "Apollo");
+        s.save_task_project(MEETING, 0, "Apollo", false);
 
         assert_eq!(s.tasks.notice.as_deref(), Some(SAVE_FAILED));
     }
@@ -758,15 +791,18 @@ pub(super) mod tests {
         assert!(!saved.meeting_projects.contains_key(MEETING));
 
         s.tasks.notice = None;
-        s.project_input = TextEdit::new("  Unsorted  ");
-        s.commit_project_form();
+        for candidate in ["  Unsorted  ", "unsorted", "UNSORTED", "Unsorted!"] {
+            s.tasks.notice = None;
+            s.project_input = TextEdit::new(candidate);
+            s.commit_project_form();
 
-        assert_eq!(s.tasks.notice.as_deref(), Some(expected));
-        assert_eq!(s.project_form.as_deref(), Some(MEETING));
-        assert_eq!(s.project_input.text, "  Unsorted  ");
-        let saved = s.tasks.store.load_projects().unwrap();
-        assert!(saved.projects.is_empty());
-        assert!(!saved.meeting_projects.contains_key(MEETING));
+            assert_eq!(s.tasks.notice.as_deref(), Some(expected));
+            assert_eq!(s.project_form.as_deref(), Some(MEETING));
+            assert_eq!(s.project_input.text, candidate);
+            let saved = s.tasks.store.load_projects().unwrap();
+            assert!(saved.projects.is_empty());
+            assert!(!saved.meeting_projects.contains_key(MEETING));
+        }
 
         let mut rt = rune::Runtime::new(
             s,
@@ -782,7 +818,7 @@ pub(super) mod tests {
         let notice = rt
             .elements()
             .into_iter()
-            .find(|e| e.key.as_deref() == Some("project-form-notice"));
+            .find(|e| !e.exiting && e.key.as_deref() == Some("project-form-notice"));
         assert_eq!(notice.and_then(|e| e.text).as_deref(), Some(expected));
 
         let tap = |rt: &mut rune::Runtime<State>, key: &str| {
@@ -798,7 +834,7 @@ pub(super) mod tests {
 
         rt.update(|s, _| {
             s.start_project_form(MEETING);
-            s.create_meeting_project(MEETING, "Unsorted");
+            s.create_meeting_project(MEETING, "Unsorted!");
         });
         rt.frame(0.2);
         assert_eq!(rt.state.tasks.notice.as_deref(), Some(expected));
@@ -807,6 +843,322 @@ pub(super) mod tests {
         rt.frame(0.0);
         assert_eq!(rt.state.project_form, None);
         assert_eq!(rt.state.tasks.notice, None);
+    }
+
+    fn meeting_with_todos(id: &str, title: &str, todos: &[&str]) -> core::Meeting {
+        core::Meeting {
+            folder: Default::default(),
+            device: None,
+            source_device_id: None,
+            id: id.into(),
+            title: title.into(),
+            diary_title: title.into(),
+            summary: core::Summary {
+                title: title.into(),
+                todo: todos
+                    .iter()
+                    .enumerate()
+                    .map(|(i, text)| core::Todo {
+                        id: format!("{id}-t{i}"),
+                        task: (*text).into(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+            summary_raw: String::new(),
+            draft_raw: String::new(),
+            transcript_raw: String::new(),
+            routed: None,
+            routed_revision: String::new(),
+            summary_language: None,
+            interrupted: false,
+            notes_freshness: Default::default(),
+            notes: String::new(),
+            lines: Default::default(),
+            started: None,
+            minutes: None,
+            export_path: None,
+            tags: Vec::new(),
+            search: String::new(),
+        }
+    }
+
+    #[test]
+    fn choosing_no_project_removes_a_meeting_from_a_lookalike_project() {
+        let _scoped = crate::test_paths::scoped();
+        for saved_name in ["unsorted", "UNSORTED", "Unsorted!"] {
+            let root = tempfile::tempdir().unwrap();
+            let device = serde_json::json!({"id": "4".repeat(32), "name": "dev-4"});
+            std::fs::write(root.path().join("device.json"), device.to_string()).unwrap();
+            std::fs::write(
+                root.path().join("projects.json"),
+                serde_json::json!({
+                    "projects": [saved_name],
+                    "meeting_projects": { MEETING: saved_name }
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let mut overrides = core::Overrides::default();
+            for (i, text) in [(0, "Draft spec"), (1, "Send agenda")] {
+                overrides.tasks.entry(MEETING.into()).or_default().insert(
+                    i.to_string(),
+                    TaskOverride {
+                        project: Some(saved_name.into()),
+                        assignment: Some(core::areas::ProjectChoice {
+                            project: saved_name.into(),
+                            revision: format!("rev-{i}"),
+                        }),
+                        task: Some(text.into()),
+                        ..Default::default()
+                    },
+                );
+            }
+            std::fs::write(
+                root.path().join("task-overrides.json"),
+                serde_json::to_vec(&overrides).unwrap(),
+            )
+            .unwrap();
+
+            let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+            let mut s = State::new_in(
+                Some(core::StateStore::new(root.path().to_path_buf())),
+                false,
+            );
+            crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
+            crate::ui::area_scene::wait(&mut s);
+            s.config.features.projects = true;
+            s.meetings = vec![
+                meeting_with_todos(MEETING, "Harbor review", &["Draft spec", "Send agenda"]),
+                meeting_with_todos(
+                    "1800000000002-2",
+                    "Lantern sync",
+                    &["Check notes", "File summary"],
+                ),
+            ];
+            s.tasks.projects = s.tasks.store.load_projects().unwrap();
+            s.tasks.overrides = s.tasks.store.load_overrides().unwrap();
+            s.rebuild_tasks();
+            crate::ui::area_scene::wait(&mut s);
+
+            assert_eq!(
+                s.meeting_project(MEETING).and_then(|m| m.name).as_deref(),
+                Some(saved_name)
+            );
+            assert_eq!(
+                s.meeting_project("1800000000002-2").and_then(|m| m.name),
+                None
+            );
+            assert_eq!(s.nav.project_counts.get(saved_name).copied(), Some(1));
+
+            s.set_meeting_project(MEETING, UNSORTED);
+            crate::ui::area_scene::wait(&mut s);
+
+            assert_eq!(s.tasks.notice, None);
+            assert_eq!(s.meeting_project(MEETING).and_then(|m| m.name), None);
+            assert_eq!(s.nav.meeting_project.get(MEETING), None);
+            assert_eq!(
+                s.nav.project_counts.get(saved_name).copied().unwrap_or(0),
+                0
+            );
+            assert!(s.tasks.all.iter().all(|t| t.project == UNSORTED));
+            let saved = s.tasks.store.load_projects().unwrap();
+            assert_eq!(
+                saved.meeting_projects.get(MEETING).map(String::as_str),
+                Some(UNSORTED)
+            );
+            let entries = crate::ui::projects_page::project_entries(&s);
+            let entry = entries.iter().find(|e| e.name == saved_name).unwrap();
+            assert_eq!(entry.meetings, 0);
+            assert_eq!(entry.open_tasks, 0);
+        }
+    }
+
+    #[test]
+    fn suggested_reserved_unsorted_counts_as_no_suggestion() {
+        let _scoped = crate::test_paths::scoped();
+        let meetings = vec![meeting_with_todos(
+            MEETING,
+            "Harbor review",
+            &["Draft spec"],
+        )];
+        let overrides = core::Overrides::default();
+        let projects = core::Projects::default();
+
+        for candidate in [
+            "unsorted",
+            "Unsorted",
+            "UNSORTED",
+            "Unsorted!",
+            "  unsorted  ",
+            "Unsorteds",
+        ] {
+            let mut pipeline = core::Pipeline::default();
+            pipeline.insert(
+                MEETING.into(),
+                core::TasksFile {
+                    meeting_project: Some(candidate.into()),
+                    tasks: Vec::new(),
+                },
+            );
+            let tasks = core::build_tasks(
+                &meetings,
+                &pipeline,
+                &projects,
+                &overrides,
+                &Default::default(),
+            );
+            let cached = cache(&projects, &pipeline, &overrides, &tasks, &meetings);
+            let mp = cached.get(MEETING).expect("meeting entry");
+            assert_eq!(mp.name, None, "reserved suggestion {candidate} should drop");
+            assert!(!mp.confirmed);
+        }
+
+        let legacy_projects = core::Projects {
+            projects: vec!["unsorted".into()],
+            ..Default::default()
+        };
+        let mut legacy_pipeline = core::Pipeline::default();
+        legacy_pipeline.insert(
+            MEETING.into(),
+            core::TasksFile {
+                meeting_project: Some("unsorted".into()),
+                tasks: vec![core::TaskTag {
+                    i: 0,
+                    project: "unsorted".into(),
+                    new: false,
+                    mine: None,
+                }],
+            },
+        );
+        let legacy_tasks = core::build_tasks(
+            &meetings,
+            &legacy_pipeline,
+            &legacy_projects,
+            &overrides,
+            &Default::default(),
+        );
+        let legacy_cached = cache(
+            &legacy_projects,
+            &legacy_pipeline,
+            &overrides,
+            &legacy_tasks,
+            &meetings,
+        );
+        assert_eq!(legacy_cached[MEETING].name, None);
+        assert!(!legacy_cached[MEETING].confirmed);
+
+        let mut control_pipeline = core::Pipeline::default();
+        control_pipeline.insert(
+            MEETING.into(),
+            core::TasksFile {
+                meeting_project: Some("Zephyr".into()),
+                tasks: Vec::new(),
+            },
+        );
+        let control_cached = cache(&projects, &control_pipeline, &overrides, &[], &meetings);
+        assert_eq!(control_cached[MEETING].name.as_deref(), Some("Zephyr"));
+        assert!(!control_cached[MEETING].confirmed);
+    }
+
+    #[test]
+    fn failed_suggestion_accept_closes_menu_and_shows_reason_on_meeting_page() {
+        let _scoped = crate::test_paths::scoped();
+        for (suggested, expected, block_store) in [
+            ("Operations", AREA_NAME_REFUSED, false),
+            ("Zephyr", CREATE_FAILED, true),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let device = serde_json::json!({"id": "4".repeat(32), "name": "dev-4"});
+            std::fs::write(root.path().join("device.json"), device.to_string()).unwrap();
+            let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+            let mut s = State::new_in(
+                Some(core::StateStore::new(root.path().to_path_buf())),
+                false,
+            );
+            crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
+            crate::ui::area_scene::wait(&mut s);
+            s.hex_open = false;
+            s.config.features.projects = true;
+            s.meeting_ui.tabs = false;
+            s.tasks.notice = None;
+            s.meetings = vec![meeting_with_todos(
+                MEETING,
+                "Harbor review",
+                &["Draft spec"],
+            )];
+            s.tasks.pipeline.insert(
+                MEETING.into(),
+                core::TasksFile {
+                    meeting_project: Some(suggested.into()),
+                    tasks: Vec::new(),
+                },
+            );
+            s.rebuild_tasks();
+            crate::ui::area_scene::wait(&mut s);
+            let lock = block_store.then(|| block_projects(root.path()));
+            if lock.is_none() {
+                reserve_for_area(&s, suggested);
+            }
+
+            let mut rt =
+                rune::Runtime::new(s, crate::ui::view, (1320.0, 900.0), rune::Env::default());
+            rt.update(|s, tx| s.select(MEETING, tx));
+            rt.settle_all();
+            rt.frame(0.0);
+
+            let (x, y) = rt
+                .find(&format!("meeting-project-{MEETING}"))
+                .expect("meeting project chip");
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.settle_all();
+            rt.frame(0.0);
+
+            let rect = rt
+                .elements()
+                .into_iter()
+                .find(|e| {
+                    !e.exiting
+                        && (e.label.as_deref() == Some("Use suggested project")
+                            || e.text.as_deref() == Some("Use suggested project"))
+                })
+                .expect("Use suggested project menu item")
+                .rect;
+            let (mx, my) = (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+            rt.pointer_move(mx, my);
+            rt.pointer_down(mx, my);
+            rt.pointer_up(mx, my);
+            rt.settle_all();
+            rt.frame(0.0);
+
+            assert_eq!(rt.state.project_menu, None);
+            assert_eq!(rt.state.notice.as_deref(), Some(expected));
+            assert_eq!(rt.state.tasks.notice, None);
+            assert!(rt.find("meeting-reading-notice").is_some());
+            assert!(
+                rt.elements()
+                    .into_iter()
+                    .any(|e| !e.exiting && e.text.as_deref() == Some(expected))
+            );
+
+            if let Some(lock) = lock {
+                std::fs::remove_dir(lock).unwrap();
+                rt.update(|s, _| s.accept_suggested_project(MEETING, suggested, true));
+                assert_eq!(rt.state.notice, None);
+                assert_eq!(rt.state.tasks.notice, None);
+                assert!(rt.state.tasks.names.iter().any(|name| name == suggested));
+
+                let unrelated = "Summary is already running.";
+                rt.update(|s, _| {
+                    s.notice = Some(unrelated.into());
+                    s.accept_suggested_project(MEETING, suggested, false);
+                });
+                assert_eq!(rt.state.notice.as_deref(), Some(unrelated));
+            }
+        }
     }
 
     #[test]
@@ -842,5 +1194,117 @@ pub(super) mod tests {
             rt.update(|s, _| s.project_input.undo());
             assert_eq!(rt.state.project_input.text, "Old name");
         }
+    }
+
+    #[test]
+    fn opening_tasks_from_meeting_page_closes_project_form_and_drops_only_its_own_refusal() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let device = serde_json::json!({"id": "4".repeat(32), "name": "dev-4"});
+        std::fs::write(root.path().join("device.json"), device.to_string()).unwrap();
+        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut s = State::new_in(
+            Some(core::StateStore::new(root.path().to_path_buf())),
+            false,
+        );
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
+        crate::ui::area_scene::wait(&mut s);
+        s.hex_open = false;
+        s.config.features.projects = true;
+        s.config.features.tasks = true;
+        s.meeting_ui.tabs = false;
+        s.sidebar_sized.set(true);
+        s.sidebar_open.set(true);
+        s.meetings = vec![meeting_with_todos(
+            MEETING,
+            "Harbor review",
+            &["Draft spec"],
+        )];
+        s.rebuild_tasks();
+        crate::ui::area_scene::wait(&mut s);
+
+        let mut rt = rune::Runtime::new(s, crate::ui::view, (1320.0, 900.0), rune::Env::default());
+        rt.update(|s, tx| s.select(MEETING, tx));
+        rt.settle_all();
+        rt.frame(0.0);
+
+        let tap = |rt: &mut rune::Runtime<State>, key: &str| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("Missing {key}"));
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+        let tap_new_project = |rt: &mut rune::Runtime<State>| {
+            tap(rt, &format!("meeting-project-{MEETING}"));
+            let rect = rt
+                .elements()
+                .into_iter()
+                .find(|e| {
+                    !e.exiting
+                        && (e.label.as_deref() == Some("New project...")
+                            || e.text.as_deref() == Some("New project..."))
+                })
+                .expect("Missing New project... menu item")
+                .rect;
+            let (x, y) = (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+        let shows = |rt: &rune::Runtime<State>, text: &str| {
+            rt.elements()
+                .into_iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some(text))
+        };
+        let expected = "Unsorted is used for work without a project. Choose another name.";
+
+        tap_new_project(&mut rt);
+        assert_eq!(rt.state.project_form.as_deref(), Some(MEETING));
+        tap(&mut rt, "project-input");
+        rt.paste("Unsorted");
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(rt.state.project_input.text, "Unsorted");
+        tap(&mut rt, "project-create");
+        assert_eq!(rt.state.tasks.notice.as_deref(), Some(expected));
+        assert!(shows(&rt, expected));
+
+        tap(&mut rt, "view-tasks");
+        rt.update(|s, _| crate::ui::area_scene::wait(s));
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(rt.state.view, crate::ui::tasks::View::Tasks);
+        assert_eq!(rt.state.project_form, None);
+        assert_eq!(rt.state.tasks.notice, None);
+        assert!(!shows(&rt, expected));
+        assert!(rt.find("tasks-notice-dismiss").is_none());
+
+        rt.update(|s, tx| s.select(MEETING, tx));
+        rt.settle_all();
+        rt.frame(0.0);
+        tap_new_project(&mut rt);
+        tap(&mut rt, "project-input");
+        rt.paste("Unsorted");
+        rt.settle_all();
+        rt.frame(0.0);
+        tap(&mut rt, "project-create");
+        assert_eq!(rt.state.tasks.notice.as_deref(), Some(expected));
+        let other = "Task already exists. Opening it.";
+        rt.update(|s, _| s.tasks.notice = Some(other.into()));
+        rt.settle_all();
+        rt.frame(0.0);
+
+        tap(&mut rt, "view-tasks");
+        rt.update(|s, _| crate::ui::area_scene::wait(s));
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(rt.state.view, crate::ui::tasks::View::Tasks);
+        assert_eq!(rt.state.project_form, None);
+        assert_eq!(rt.state.tasks.notice.as_deref(), Some(other));
+        assert!(shows(&rt, other));
     }
 }

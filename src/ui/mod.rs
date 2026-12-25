@@ -590,6 +590,8 @@ pub struct State {
     /// The meeting whose project menu is open, and the "New project..." form.
     pub project_menu: Option<String>,
     pub project_form: Option<String>,
+    project_form_notice: Option<String>,
+    suggestion_notice: Option<String>,
     pub project_input: TextEdit,
     pub project_merge: project_merge::MergeUi,
     /// Meetings, or every task.
@@ -865,11 +867,11 @@ impl State {
                 }
                 if !self.config.features.projects {
                     self.project_menu = None;
-                    self.project_form = None;
+                    self.close_project_form();
                     self.tasks.ui.project_menu = false;
                     self.tasks.ui.new_project = false;
                     self.tasks.inputs.project = TextEdit::default();
-                    self.tasks.rename = None;
+                    self.cancel_rename();
                     self.tasks.rename_input = TextEdit::default();
                     if self.tasks.grouping == core::TaskGrouping::Project {
                         self.tasks.grouping = core::TaskGrouping::Due;
@@ -1131,6 +1133,8 @@ impl State {
             keyboard: false,
             project_menu: None,
             project_form: None,
+            project_form_notice: None,
+            suggestion_notice: None,
             project_input: TextEdit::new(""),
             project_merge: project_merge::MergeUi::default(),
             view: tasks::View::Home,
@@ -1696,6 +1700,7 @@ impl State {
         self.leave_delete_view();
         self.updates.listener_open.set(None);
         self.notice = None;
+        self.projects_page.create_notice = None;
         response_time::superseded(std::mem::take(&mut self.annotations.response_time));
         response_time::superseded(std::mem::take(&mut self.tasks_response_time));
         let company_open = self.companies.open;
@@ -1717,6 +1722,8 @@ impl State {
         self.live_open = false;
         self.more_menu = None;
         self.meeting_ui.status_open = false;
+        self.project_menu = None;
+        self.close_project_form();
         self.back = None;
         self.citation_returns.clear();
         if self.selected.take().is_some() {

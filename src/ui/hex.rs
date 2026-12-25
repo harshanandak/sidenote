@@ -113,7 +113,7 @@ pub enum Action {
     Start,
     Stop(u64, Box<StopReply>),
     Set(String),
-    Add,
+    Add { term: String, sounds: String },
     Remove,
 }
 
@@ -614,6 +614,8 @@ pub struct HexState {
     indicator_checked: bool,
     #[cfg(test)]
     pub(super) indicator_test_armed: bool,
+    #[cfg(test)]
+    vocab_add_capture: Option<Sender<(String, Vec<String>)>>,
     pub settings: Vec<Setting>,
     pub vocabulary: Vec<VocabularyEntry>,
     pub models: Vec<ModelInfo>,
@@ -715,6 +717,8 @@ impl Default for HexState {
             indicator_checked: false,
             #[cfg(test)]
             indicator_test_armed: false,
+            #[cfg(test)]
+            vocab_add_capture: None,
             settings: Vec::new(),
             vocabulary: Vec::new(),
             models: Vec::new(),
@@ -1719,7 +1723,24 @@ impl State {
                     }
                 }
             }
-            Action::Add | Action::Remove => {
+            Action::Add { term, sounds } => {
+                self.hex.vocab_busy = false;
+                match r {
+                    Ok(()) => {
+                        if self.hex.term.text == term {
+                            self.hex.term = TextEdit::default();
+                        }
+                        if self.hex.sounds.text == sounds {
+                            self.hex.sounds = TextEdit::default();
+                        }
+                        self.hex.shell.saved = Some(Instant::now() + Duration::from_secs(2));
+                        self.hex.vocab_error = None;
+                        self.hex_spawn(|e| Msg::Vocabulary(e.vocabulary_list()));
+                    }
+                    Err(e) => self.hex.vocab_error = Some(plain(&e)),
+                }
+            }
+            Action::Remove => {
                 self.hex.vocab_busy = false;
                 match r {
                     Ok(()) => {
@@ -2930,27 +2951,36 @@ impl State {
     }
 
     fn hex_vocab_add(&mut self) {
-        let term = self.hex.term.text.trim().to_string();
+        let submitted_term = self.hex.term.text.clone();
+        let term = submitted_term.trim().to_string();
         if term.is_empty() || self.hex.vocab_busy || !self.hex.can(Feature::VocabularyAdd) {
             return;
         }
-        let sounds: Vec<String> = self
-            .hex
-            .sounds
-            .text
+        let submitted_sounds = self.hex.sounds.text.clone();
+        let sounds: Vec<String> = submitted_sounds
             .split(',')
             .map(|w| w.trim().to_string())
             .filter(|w| !w.is_empty())
             .collect();
-        self.hex.vocab_busy = true;
+        #[cfg(test)]
+        if let Some(capture) = &self.hex.vocab_add_capture {
+            let _ = capture.send((term, sounds));
+            self.hex.vocab_error = None;
+            self.hex.vocab_busy = true;
+            return;
+        }
         self.hex.vocab_error = None;
-        self.hex_spawn(move |e| {
+        self.hex.vocab_busy = self.hex_spawn(move |e| {
             let sounds: Vec<&str> = sounds.iter().map(String::as_str).collect();
             let r = e.vocabulary_add(&term, &sounds);
-            Msg::Done(Action::Add, r)
+            Msg::Done(
+                Action::Add {
+                    term: submitted_term,
+                    sounds: submitted_sounds,
+                },
+                r,
+            )
         });
-        self.hex.term = TextEdit::default();
-        self.hex.sounds = TextEdit::default();
     }
 
     fn hex_vocab_remove(&mut self, term: &str) {
@@ -3466,7 +3496,7 @@ fn vocabulary_section(s: &State, k: &Kit, p: Palette) -> El {
             .label("Sounds like")
             .height(36.0)
             .disabled(!can_add)
-            .on_line_edit(|s: &mut State| &mut s.hex.sounds)
+            .on_list_edit(|s: &mut State| &mut s.hex.sounds)
             .on_submit(|s: &mut State, _| s.hex_vocab_add())
             .build(k)
             .key("hex-sounds"),
@@ -5212,5 +5242,298 @@ mod row_height_tests {
             assert_eq!(row[3], 36.0 + 2.0 * padding, "{choice:?}");
         }
         set_shape_prefs(DEFAULT_CORNERS, RowHeight::Normal);
+    }
+}
+
+#[cfg(test)]
+mod vocab_paste_tests {
+    use super::*;
+    use rune::{Env, Runtime, text::TextSystem};
+
+    fn tap(rt: &mut Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.settle_all();
+        rt.frame(0.0);
+        rt.frame(0.25);
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    fn vocab_runtime(capture: Option<Sender<(String, Vec<String>)>>) -> Runtime<State> {
+        let detect = SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new();
+        SKIP_INSTALL_DETECT.set(detect);
+        state.open_hex();
+        settings::navigate(&mut state, settings::Page::Hex, 0);
+        state.hex.settings_status_pending = false;
+        state.hex.data_dirty = false;
+        state.hex.status = Some(Ok(notes_stop_tests::status(false)));
+        state.hex.caps = Some(Capabilities::from([
+            (Feature::VocabularyAdd, Support::Supported),
+            (Feature::VocabularyRemove, Support::Supported),
+        ]));
+        state.hex.vocab_add_capture = capture;
+        (state.events_tx, state.events_rx) = mpsc::channel();
+
+        let mut rt = Runtime::with_text(
+            state,
+            crate::ui::view,
+            (1280.0, 6000.0),
+            Env::default(),
+            TextSystem::new(
+                crate::ui::theme::fonts(),
+                (crate::ui::theme::SANS, "Inter Variable"),
+            ),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        rt
+    }
+
+    fn wait_hex_event(rt: &Runtime<State>, mut want: impl FnMut(&Msg) -> bool) -> Msg {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let event = rt.state.events_rx.recv_timeout(left).expect("hex event");
+            if let Event::Hex(msg) = event
+                && want(&msg)
+            {
+                return msg;
+            }
+        }
+    }
+
+    #[test]
+    fn pasted_sounds_like_entries_save_separately() {
+        let _scoped = crate::test_paths::scoped();
+        for (pasted, shown, want) in [
+            (
+                "north wind\nnorth-wind\nnorthwyn",
+                "north wind, north-wind, northwyn",
+                ["north wind", "north-wind", "northwyn"].as_slice(),
+            ),
+            (
+                "north wind\r\nnorth-wind\r\nnorthwyn",
+                "north wind, north-wind, northwyn",
+                ["north wind", "north-wind", "northwyn"].as_slice(),
+            ),
+            (
+                "fabri cam, fab cam",
+                "fabri cam, fab cam",
+                ["fabri cam", "fab cam"].as_slice(),
+            ),
+        ] {
+            let (saved_tx, saved_rx) = mpsc::channel();
+            let mut rt = vocab_runtime(Some(saved_tx));
+
+            tap(&mut rt, "vocabulary-edit");
+            rt.update(|s, _| s.hex.term = TextEdit::new("Northwind"));
+            rt.frame(0.0);
+
+            tap(&mut rt, "hex-sounds");
+            assert!(rt.state.hex.sounds.focused);
+            rt.paste(pasted);
+            rt.settle_all();
+            rt.frame(0.0);
+            assert_eq!(rt.state.hex.sounds.text, shown);
+
+            tap(&mut rt, "hex-vocab-add");
+            let (term, sounds) = saved_rx.try_recv().unwrap();
+            assert_eq!(term, "Northwind");
+            assert_eq!(sounds, want);
+            assert!(rt.state.hex.vocab_busy);
+            assert_eq!(rt.state.hex.term.text, "Northwind");
+            assert_eq!(rt.state.hex.sounds.text, shown);
+
+            rt.update(|s, _| {
+                s.hex_apply(Msg::Done(
+                    Action::Add {
+                        term: "Northwind".into(),
+                        sounds: shown.into(),
+                    },
+                    Ok(()),
+                ));
+            });
+            let _ = wait_hex_event(&rt, |msg| matches!(msg, Msg::Vocabulary(_)));
+            assert!(!rt.state.hex.vocab_busy);
+            assert!(rt.state.hex.term.text.is_empty());
+            assert!(rt.state.hex.sounds.text.is_empty());
+        }
+    }
+
+    #[test]
+    fn failed_vocab_add_keeps_typed_text_and_retry_clears_it() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = vocab_runtime(None);
+
+        tap(&mut rt, "vocabulary-edit");
+        rt.update(|s, _| {
+            s.hex.term = TextEdit::new("  Northwind  ");
+            s.hex.sounds = TextEdit::new("north wind, northwyn");
+        });
+        rt.frame(0.0);
+
+        tap(&mut rt, "hex-vocab-add");
+        assert!(rt.state.hex.vocab_busy);
+        assert_eq!(rt.state.hex.term.text, "  Northwind  ");
+        assert_eq!(rt.state.hex.sounds.text, "north wind, northwyn");
+
+        let failed = wait_hex_event(&rt, |msg| matches!(msg, Msg::Done(Action::Add { .. }, _)));
+        assert!(matches!(
+            &failed,
+            Msg::Done(
+                Action::Add { term, sounds },
+                Err(HexError::HexNotRunning)
+            ) if term == "  Northwind  " && sounds == "north wind, northwyn"
+        ));
+        rt.update(|s, _| s.hex_apply(failed));
+        rt.settle_all();
+        rt.frame(0.0);
+
+        assert!(!rt.state.hex.vocab_busy);
+        assert_eq!(rt.state.hex.term.text, "  Northwind  ");
+        assert_eq!(rt.state.hex.sounds.text, "north wind, northwyn");
+        assert_eq!(rt.state.hex.vocab_error, Some("Hex is not running."));
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some("Hex is not running."))
+        );
+
+        tap(&mut rt, "hex-vocab-add");
+        assert!(rt.state.hex.vocab_busy);
+        let timed_out = wait_hex_event(&rt, |msg| matches!(msg, Msg::Done(Action::Add { .. }, _)));
+        let Msg::Done(timeout_action @ Action::Add { .. }, _) = timed_out else {
+            panic!("expected vocabulary add reply");
+        };
+        rt.update(|s, _| s.hex_apply(Msg::Done(timeout_action, Err(HexError::Timeout))));
+        rt.settle_all();
+        rt.frame(0.0);
+
+        assert!(!rt.state.hex.vocab_busy);
+        assert_eq!(rt.state.hex.term.text, "  Northwind  ");
+        assert_eq!(rt.state.hex.sounds.text, "north wind, northwyn");
+        assert_eq!(
+            rt.state.hex.vocab_error,
+            Some("Hex did not answer in time.")
+        );
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some("Hex did not answer in time."))
+        );
+
+        tap(&mut rt, "hex-vocab-add");
+        assert!(rt.state.hex.vocab_busy);
+        assert_eq!(rt.state.hex.vocab_error, None);
+        let retry = wait_hex_event(&rt, |msg| matches!(msg, Msg::Done(Action::Add { .. }, _)));
+        let Msg::Done(retry_action @ Action::Add { .. }, _) = retry else {
+            panic!("expected vocabulary add reply");
+        };
+        rt.update(|s, _| s.hex_apply(Msg::Done(retry_action, Ok(()))));
+        let _ = wait_hex_event(&rt, |msg| matches!(msg, Msg::Vocabulary(_)));
+        rt.settle_all();
+        rt.frame(0.0);
+
+        assert!(!rt.state.hex.vocab_busy);
+        assert_eq!(rt.state.hex.vocab_error, None);
+        assert!(rt.state.hex.term.text.is_empty());
+        assert!(rt.state.hex.sounds.text.is_empty());
+        assert!(rt.elements().iter().all(|e| {
+            e.exiting
+                || !matches!(
+                    e.text.as_deref(),
+                    Some("Hex is not running." | "Hex did not answer in time.")
+                )
+        }));
+    }
+
+    #[test]
+    fn vocab_remove_leaves_typed_boxes_alone() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = vocab_runtime(None);
+
+        rt.update(|s, _| {
+            s.hex.vocabulary = vec![VocabularyEntry {
+                term: "Fabrikam".into(),
+                sounds_like: vec!["fabri cam".into()],
+            }];
+            s.hex.term = TextEdit::new("Northwind");
+            s.hex.sounds = TextEdit::new("north wind");
+        });
+        rt.frame(0.0);
+        tap(&mut rt, "vocabulary-edit");
+
+        tap(&mut rt, "hex-vocab-rm-0");
+        assert!(rt.state.hex.vocab_busy);
+        let removed = wait_hex_event(&rt, |msg| matches!(msg, Msg::Done(Action::Remove, _)));
+        assert!(matches!(removed, Msg::Done(Action::Remove, _)));
+        rt.update(|s, _| s.hex_apply(Msg::Done(Action::Remove, Ok(()))));
+        let _ = wait_hex_event(&rt, |msg| matches!(msg, Msg::Vocabulary(_)));
+        rt.settle_all();
+        rt.frame(0.0);
+
+        assert!(!rt.state.hex.vocab_busy);
+        assert_eq!(rt.state.hex.term.text, "Northwind");
+        assert_eq!(rt.state.hex.sounds.text, "north wind");
+
+        tap(&mut rt, "hex-vocab-rm-0");
+        assert!(rt.state.hex.vocab_busy);
+        let failed = wait_hex_event(&rt, |msg| matches!(msg, Msg::Done(Action::Remove, _)));
+        assert!(matches!(failed, Msg::Done(Action::Remove, _)));
+        rt.update(|s, _| s.hex_apply(Msg::Done(Action::Remove, Err(HexError::Timeout))));
+        rt.settle_all();
+        rt.frame(0.0);
+
+        assert!(!rt.state.hex.vocab_busy);
+        assert_eq!(rt.state.hex.term.text, "Northwind");
+        assert_eq!(rt.state.hex.sounds.text, "north wind");
+        assert_eq!(
+            rt.state.hex.vocab_error,
+            Some("Hex did not answer in time.")
+        );
+    }
+
+    #[test]
+    fn vocab_add_success_keeps_text_typed_while_add_was_running() {
+        let _scoped = crate::test_paths::scoped();
+        for (new_term, new_sounds, want_term, want_sounds) in [
+            (Some("Contoso"), Some("con toso"), "Contoso", "con toso"),
+            (Some("Contoso"), None, "Contoso", ""),
+            (None, Some("north wyn"), "", "north wyn"),
+        ] {
+            let mut rt = vocab_runtime(None);
+            tap(&mut rt, "vocabulary-edit");
+            rt.update(|s, _| {
+                s.hex.term = TextEdit::new("Northwind");
+                s.hex.sounds = TextEdit::new("north wind");
+            });
+            rt.frame(0.0);
+
+            tap(&mut rt, "hex-vocab-add");
+            assert!(rt.state.hex.vocab_busy);
+            let reply = wait_hex_event(&rt, |msg| matches!(msg, Msg::Done(Action::Add { .. }, _)));
+            let Msg::Done(action @ Action::Add { .. }, _) = reply else {
+                panic!("expected vocabulary add reply");
+            };
+
+            rt.update(|s, _| {
+                if let Some(term) = new_term {
+                    s.hex.term = TextEdit::new(term);
+                }
+                if let Some(sounds) = new_sounds {
+                    s.hex.sounds = TextEdit::new(sounds);
+                }
+                s.hex_apply(Msg::Done(action, Ok(())));
+            });
+            let _ = wait_hex_event(&rt, |msg| matches!(msg, Msg::Vocabulary(_)));
+
+            assert!(!rt.state.hex.vocab_busy);
+            assert_eq!(rt.state.hex.term.text, want_term);
+            assert_eq!(rt.state.hex.sounds.text, want_sounds);
+        }
     }
 }

@@ -381,6 +381,7 @@ impl State {
         if !self.config.features.projects {
             return;
         }
+        self.cancel_rename();
         self.reset_navigation();
         self.project_workspace.action_error = None;
         self.sidebar_mode = core::SidebarMode::Projects;
@@ -392,6 +393,7 @@ impl State {
         if !self.config.features.projects {
             return;
         }
+        self.cancel_rename();
         self.reset_navigation();
         self.project_workspace.action_error = None;
         if self.hub.project_id != id {
