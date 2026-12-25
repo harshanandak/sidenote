@@ -1,5 +1,5 @@
 //! Settings > People: team domains, unsure confirmation, and waiting count.
-use super::{Kit, Switch, TextInput, row_control, row_field_kit, setting_row, settings_card};
+use super::{Kit, Switch, TextInput, card, row_control, row_field_kit, setting_row};
 use crate::ui::{
     State,
     kit::tokens::{Radius, Size, Space},
@@ -193,7 +193,7 @@ pub(super) fn view(s: &State, k: &Kit, p: Palette) -> El {
     col()
         .key("settings-people-page")
         .w_full()
-        .child(settings_card("Who counts as our team", rows, p))
+        .child(card("Who counts as our team", rows, p))
         .children(s.hex.shell.people.error.as_ref().map(|error| {
             roles::SMALL
                 .wrap(error, p.warn)

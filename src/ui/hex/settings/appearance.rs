@@ -1,9 +1,9 @@
 use super::{
-    El, Kit, Palette, State, TextEdit, TextInput, Tx, UiPrefs, col, group_highlight, roles, row,
+    El, Kit, Palette, State, TextEdit, TextInput, Tx, UiPrefs, col, highlight, panel, roles, row,
     row_field_kit,
 };
-use crate::ui::cards::panel;
-use crate::ui::kit::tokens::{Size, Space};
+use crate::ui::icons;
+use crate::ui::kit::tokens::{Size, Space, corner};
 use crate::ui::theme::{
     ColourToken, MIN_READABLE_ACCENT_CONTRAST, accent_color, base_accent_rgb, format_hex_accent,
     palette_for, palette_for_overrides, parse_hex_accent, sidebar_palette_for,
@@ -436,38 +436,48 @@ pub(super) fn mode_picker(s: &State, k: &Kit, p: Palette, system_dark: bool) -> 
                 .into_iter()
                 .enumerate()
                 .map(|(index, (mode, key, label))| {
-                    let dark = mode.is_dark(system_dark);
-                    let (accent, overrides) = if dark {
-                        (s.dark_theme_accent, &ui.my_dark_colors)
-                    } else {
-                        (s.light_theme_accent, &ui.my_light_colors)
-                    };
-                    let empty = BTreeMap::new();
-                    let active_overrides = if accent.is_some()
-                        || if dark {
-                            ui.use_my_dark_theme
+                    let shown = |dark: bool| {
+                        let (accent, overrides, use_my) = if dark {
+                            (
+                                s.dark_theme_accent,
+                                &ui.my_dark_colors,
+                                ui.use_my_dark_theme,
+                            )
                         } else {
-                            ui.use_my_light_theme
-                        } {
-                        overrides
-                    } else {
-                        &empty
+                            (
+                                s.light_theme_accent,
+                                &ui.my_light_colors,
+                                ui.use_my_light_theme,
+                            )
+                        };
+                        let empty = BTreeMap::new();
+                        let overrides = if accent.is_some() || use_my {
+                            overrides
+                        } else {
+                            &empty
+                        };
+                        let page = palette_for_overrides(
+                            dark,
+                            s.light_theme,
+                            s.dark_theme,
+                            accent,
+                            overrides,
+                        );
+                        let side = sidebar_palette_for_overrides(
+                            dark,
+                            s.light_theme,
+                            s.dark_theme,
+                            accent,
+                            overrides,
+                            page,
+                        );
+                        (page, side)
                     };
-                    let preview = palette_for_overrides(
-                        dark,
-                        s.light_theme,
-                        s.dark_theme,
-                        accent,
-                        active_overrides,
-                    );
-                    let preview_side = sidebar_palette_for_overrides(
-                        dark,
-                        s.light_theme,
-                        s.dark_theme,
-                        accent,
-                        active_overrides,
-                        preview,
-                    );
+                    let previews = match mode {
+                        ThemeMode::Light => vec![shown(false)],
+                        ThemeMode::Dark => vec![shown(true)],
+                        ThemeMode::System => vec![shown(false), shown(true)],
+                    };
                     radio_tile(
                         Tile {
                             key,
@@ -475,8 +485,7 @@ pub(super) fn mode_picker(s: &State, k: &Kit, p: Palette, system_dark: bool) -> 
                             index,
                             total: MODES.len(),
                             selected: s.theme_mode == mode,
-                            preview,
-                            preview_side,
+                            previews,
                             height: 84.0,
                             page: p,
                         },
@@ -490,7 +499,7 @@ pub(super) fn mode_picker(s: &State, k: &Kit, p: Palette, system_dark: bool) -> 
         .min_w(Space::X0)
         .mt(Space::X16)
         .gap(Space::X6)
-        .fill(group_highlight(s, "sidenote-theme-mode", p))
+        .fill(highlight(s, "sidenote-theme-mode", p))
         .child(roles::CONTROL.bold().line("Mode", p.soft).ml(Space::X4))
         .child(control)
         .children(s.hex.shell.theme_mode_save_failed.then(|| {
@@ -680,9 +689,8 @@ fn my_theme_section(s: &State, k: &Kit, p: Palette, showing_dark: bool, system_d
         .w(112.0);
     let accent_row = col()
         .w_full()
-        .border_sides([1.0, 0.0, 0.0, 0.0], p.line)
-        .px(Space::X14)
-        .py(Space::X12)
+        .px(Space::X16)
+        .py(Space::X9)
         .gap(Space::X8)
         .child(
             row()
@@ -743,9 +751,8 @@ fn my_theme_section(s: &State, k: &Kit, p: Palette, showing_dark: bool, system_d
     let theme_file_row = col()
         .key("theme-file-row")
         .w_full()
-        .border_sides([Space::X1, Space::X0, Space::X0, Space::X0], p.line)
-        .px(Space::X14)
-        .py(Space::X12)
+        .px(Space::X16)
+        .py(Space::X9)
         .gap(Space::X6)
         .child(
             row()
@@ -825,8 +832,8 @@ struct Tile {
     index: usize,
     total: usize,
     selected: bool,
-    preview: Palette,
-    preview_side: Palette,
+    /// A page and its sidebar. Two draw side by side, half each.
+    previews: Vec<(Palette, Palette)>,
     height: f32,
     page: Palette,
 }
@@ -835,7 +842,7 @@ fn theme_group<T: Copy + Eq + 'static>(group: ThemeGroup<T>) -> El {
     let total = group.options.len();
     let width = rune::memo::layout_with(group.group_key, |rect| rect[2]).unwrap_or(560.0);
     let columns = if width >= 560.0 {
-        total
+        total.min(5)
     } else if width >= 360.0 {
         3
     } else {
@@ -854,9 +861,8 @@ fn theme_group<T: Copy + Eq + 'static>(group: ThemeGroup<T>) -> El {
                     index,
                     total,
                     selected: group.current == theme,
-                    preview,
-                    preview_side,
-                    height: 60.0,
+                    previews: vec![(preview, preview_side)],
+                    height: 64.0,
                     page: group.page,
                 },
                 move |s: &mut State| on_select(s, theme),
@@ -917,17 +923,21 @@ fn radio_tile(tile: Tile, on_pick: impl Fn(&mut State) + Clone + 'static) -> El 
         .gap(Space::X6)
         .child(mode_preview(
             tile.key,
-            tile.preview,
-            tile.preview_side,
+            &tile.previews,
             tile.height,
             tile.selected,
             tile.page,
         ))
         .child(
-            roles::CONTROL
-                .line(tile.label, tile.page.ink)
-                .key("label")
-                .a11y_hidden(),
+            row()
+                .a11y_hidden()
+                // Out of the flow, so a long label keeps its place and its full width.
+                .children(tile.selected.then(|| {
+                    icons::draw(&icons::CHECK, Space::X12, tile.page.ink)
+                        .key(format!("{}-check", tile.key))
+                        .pin(Some(-Space::X14), Some(Space::X2), None, None)
+                }))
+                .child(roles::CONTROL.line(tile.label, tile.page.ink).key("label")),
         )
         .on_press(move |s: &mut State| on_pick(s))
         .on_key(move |s, event, tx| {
@@ -1241,46 +1251,53 @@ fn apply_accent_input(s: &mut State, system_dark: bool) {
 
 fn mode_preview(
     key: &str,
-    preview: Palette,
-    preview_side: Palette,
+    previews: &[(Palette, Palette)],
     height: f32,
     selected: bool,
     page: Palette,
 ) -> El {
-    let (pad, gap, bar_h) = if height < 80.0 {
-        (8.0, 4.0, 8.0)
-    } else {
-        (10.0, 6.0, 12.0)
-    };
-    let bar = |width, fill| el().w_frac(width).h(bar_h).radius(4.0).fill(fill);
+    let radius = corner(Space::X10);
+    let (first, _) = previews[0];
+    let share = 1.0 / previews.len() as f32;
+    let bar = |width, fill| el().w_frac(width).h(Space::X8).radius(Space::X4).fill(fill);
     let thumbnail = row()
         .key(format!("{key}-preview"))
         .w_full()
         .h(height)
-        .radius(8.0)
-        .clip_rounded(8.0)
-        .fill(preview.bg)
-        .border(1.0, preview.line)
+        .radius(radius)
+        .clip_rounded(radius)
+        .fill(first.bg)
+        .border(1.0, first.line)
         .border_layout()
-        .child(el().w_frac(0.28).h_full().fill(preview_side.side))
-        .child(
-            col()
-                .grow(1.0)
-                .padding(pad)
-                .gap(gap)
-                .child(bar(1.0, preview.card))
-                .child(bar(0.6, preview.card))
-                .child(bar(0.4, preview.button_fill)),
-        );
+        .children(previews.iter().enumerate().map(|(index, (shown, side))| {
+            row()
+                .key(format!("{key}-preview-{index}"))
+                .w_frac(share)
+                .h_full()
+                .fill(shown.bg)
+                .child(el().w_frac(0.28).h_full().fill(side.side))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .h_full()
+                        .padding(Space::X10)
+                        .gap(Space::X6)
+                        .child(bar(1.0, shown.sel))
+                        .child(bar(0.65, shown.sel))
+                        .child(el().grow(1.0))
+                        .child(bar(0.38, shown.button_fill)),
+                )
+        }));
+    let outset = Some(-2.0 * Space::X2);
     col()
         .w_full()
         .a11y_hidden()
         .child(thumbnail)
         .children(selected.then(|| {
             el().key(format!("{key}-selection"))
-                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .radius(8.0)
-                .border(2.0, page.accent)
+                .pin(outset, outset, outset, outset)
+                .radius(radius + 2.0 * Space::X2)
+                .border(2.0, page.ink)
         }))
 }
 

@@ -1,0 +1,225 @@
+//! Settings against the approved design: the colour picker, tabs, switches, menus and links.
+use super::settle_appearance as settle;
+use super::*;
+use crate::ui::theme::ColourToken;
+
+fn shown(rt: &rune::Runtime<State>, key: &str) -> Option<rune::ElementInfo> {
+    rt.elements()
+        .into_iter()
+        .find(|item| !item.exiting && item.key.as_deref() == Some(key))
+}
+
+fn says(rt: &rune::Runtime<State>, text: &str) -> bool {
+    rt.elements()
+        .iter()
+        .any(|item| !item.exiting && item.text.as_deref() == Some(text))
+}
+
+fn press(rt: &mut rune::Runtime<State>, key: Key) {
+    rt.key(KeyEvent {
+        key,
+        mods: rune::Mods::default(),
+    });
+    settle(rt);
+}
+
+fn open_page(page: Page, tab: usize, size: (f32, f32)) -> rune::Runtime<State> {
+    crate::test_paths::isolate();
+    let mut state = State::new();
+    state.open_hex();
+    navigate(&mut state, page, tab);
+    settings_runtime(state, size)
+}
+
+#[test]
+fn the_colour_picker_opens_inside_the_window_and_escape_closes_it() {
+    for size in [
+        (1280.0, 900.0),
+        (1000.0, 700.0),
+        (390.0, 844.0),
+        (360.0, 480.0),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rt = appearance_runtime(dir.path(), size);
+        rt.set_system_dark(false);
+        rt.on_key = Some(crate::ui::on_key);
+        tap_appearance(&mut rt, "settings-tab-1");
+        // A narrow window always opens the picker in the same corner, so two rows are enough.
+        let last = ColourToken::ALL.len() - 1;
+        let step = if size.0 >= DRAWER_AT { 1 } else { last };
+        for token in ColourToken::ALL.into_iter().step_by(step) {
+            let row_key = format!("colour-row-{}", token.id());
+            rt.update(|_, tx| tx.focus(row_key.clone(), true));
+            settle(&mut rt);
+            press(&mut rt, Key::Enter);
+            let picker = shown(&rt, "colour-picker")
+                .unwrap_or_else(|| panic!("{row_key} opened no picker at {size:?}"))
+                .rect;
+            let [x, y, w, h] = picker;
+            assert!(
+                x >= 0.0 && y >= 0.0 && x + w <= size.0 && y + h <= size.1,
+                "{row_key} picker is off screen at {size:?}: {picker:?}"
+            );
+            if size.0 >= DRAWER_AT {
+                let row = shown(&rt, &row_key).unwrap().rect;
+                assert!(
+                    x >= row[0] + row[2] || x + w <= row[0],
+                    "{row_key} picker covers its row at {size:?}: {picker:?} {row:?}"
+                );
+            }
+            press(&mut rt, Key::Escape);
+            assert!(shown(&rt, "colour-picker").is_none(), "{row_key} {size:?}");
+            assert_eq!(active(&rt.state), (Page::Appearance, 1));
+            assert_theme_focus(&rt, &row_key);
+        }
+    }
+}
+
+#[test]
+fn a_press_outside_the_picker_closes_it_on_a_narrow_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = appearance_runtime(dir.path(), (390.0, 844.0));
+    tap_appearance(&mut rt, "settings-tab-1");
+    rt.update(|_, tx| tx.focus("colour-row-accent", true));
+    settle(&mut rt);
+    press(&mut rt, Key::Enter);
+    assert!(shown(&rt, "colour-picker").is_some());
+    rt.pointer_move(20.0, 300.0);
+    rt.pointer_down(20.0, 300.0);
+    rt.pointer_up(20.0, 300.0);
+    settle(&mut rt);
+    assert!(shown(&rt, "colour-picker").is_none());
+}
+
+#[test]
+fn settings_tabs_share_one_track_that_fits_every_window() {
+    for (page, tabs) in [(Page::Hex, 4), (Page::Appearance, 3)] {
+        for width in [1280.0, 390.0, 360.0] {
+            let rt = open_page(page, 0, (width, 844.0));
+            let track = shown(&rt, "settings-tabs").unwrap();
+            assert_eq!(track.role, "tablist");
+            assert!(
+                track.rect[0] >= 0.0 && track.rect[0] + track.rect[2] <= width,
+                "{} tabs overflow {width}: {:?}",
+                page.name(),
+                track.rect
+            );
+            for tab in 0..tabs {
+                let item = shown(&rt, &format!("settings-tab-{tab}")).unwrap();
+                assert_eq!(item.role, "tab");
+                assert_eq!(item.item_selected, tab == 0);
+                assert!(
+                    item.rect[0] >= track.rect[0]
+                        && item.rect[0] + item.rect[2] <= track.rect[0] + track.rect[2] + 0.5,
+                    "{} tab {tab} leaves its track at {width}",
+                    page.name()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_short_menu_is_only_as_wide_as_its_answer() {
+    let mut rt = settings_runtime(work_tasks_state(None), (1280.0, 900.0));
+    rt.update(|s, _| s.tasks.layout = TasksLayout::List);
+    settle(&mut rt);
+    let menu = shown(&rt, "work-tasks-layout-select-trigger").unwrap().rect;
+    assert_eq!(menu[3], Size::CONTROL);
+    assert!(menu[2] < 100.0, "\"List\" menu is {} wide", menu[2]);
+}
+
+#[test]
+fn a_linked_settings_page_goes_back_to_the_link_and_then_leaves() {
+    let mut rt = open_page(Page::Hex, 0, (1280.0, 500.0));
+    let link = "engine-notes-writer-change";
+    rt.update(|_, tx| tx.focus(link, true));
+    settle(&mut rt);
+    let offset =
+        |rt: &rune::Runtime<State>| rt.scroll_offset_f64("hex-scroll").map_or(0.0, |pos| pos.1);
+    let before = offset(&rt);
+    assert!(before > 0.0, "the link should need scrolling");
+
+    tap_key(&mut rt, link);
+    settle(&mut rt);
+    assert_eq!(active(&rt.state), (Page::Helpers, 0));
+
+    tap_key(&mut rt, "settings-back");
+    settle(&mut rt);
+    assert_eq!(active(&rt.state), (Page::Hex, 0));
+    assert!(
+        (offset(&rt) - before).abs() <= 1.0,
+        "came back to {} instead of {before}",
+        offset(&rt)
+    );
+
+    tap_key(&mut rt, "settings-back");
+    settle(&mut rt);
+    assert!(!rt.state.on_hex());
+}
+
+#[test]
+fn choosing_a_page_in_the_list_forgets_the_link() {
+    let mut rt = open_page(Page::Hex, 0, (1280.0, 900.0));
+    rt.update(|_, tx| follow_link(tx, Page::Helpers, 0));
+    settle(&mut rt);
+    assert_eq!(active(&rt.state), (Page::Helpers, 0));
+    tap_key(&mut rt, "settings-page-Meetings");
+    tap_key(&mut rt, "settings-back");
+    settle(&mut rt);
+    assert!(!rt.state.on_hex());
+}
+
+#[test]
+fn a_hex_heading_shows_only_above_rows() {
+    for (page, title) in [
+        (Page::Privacy, "Hex · Retention and files"),
+        (Page::Diagnostics, "Hex · Diagnostics"),
+        (Page::Appearance, "Hex · Preferences"),
+    ] {
+        let mut rt = open_page(page, 0, (1280.0, 3000.0));
+        rt.update(|s, _| s.hex.settings.clear());
+        settle(&mut rt);
+        assert!(!says(&rt, title), "{title} has nothing under it");
+    }
+}
+
+#[test]
+fn a_relay_error_shows_only_on_sync() {
+    const ERROR: &str = "Could not save relay preview settings.";
+    for page in [Page::Sync, Page::Appearance, Page::Hex] {
+        let mut rt = open_page(page, 0, (1280.0, 900.0));
+        rt.update(|s, _| s.hex.shell.relay_error = Some(ERROR.into()));
+        settle(&mut rt);
+        // Sync is not part of the stable app.
+        let expected = page == Page::Sync && page.visible(CHANNEL);
+        assert_eq!(says(&rt, ERROR), expected, "{}", page.name());
+    }
+}
+
+#[test]
+fn a_recorder_problem_names_what_failed() {
+    crate::test_paths::isolate();
+    let s = State::new();
+    let recorder = super::super::super::recorder_state(&s);
+    let line = recorder_problem(&s, recorder.guidance());
+    assert!(line.starts_with(recorder.label()), "{line}");
+    assert!(line.ends_with(recorder.guidance()), "{line}");
+    assert_eq!(recorder_problem(&s, "Hex is slow."), "Hex is slow.");
+}
+
+#[test]
+fn turning_on_summaries_lands_on_the_agent_list() {
+    crate::test_paths::isolate();
+    let mut state = State::new();
+    state.open_ai_notes();
+    let mut rt = settings_runtime(state, (1280.0, 700.0));
+    settle(&mut rt);
+    assert_eq!(active(&rt.state), (Page::Helpers, 0));
+    let list = shown(&rt, crate::ui::ai_notes::AGENT_LIST).unwrap();
+    assert!(
+        list.visible[3] > 0.0 && list.rect[1] >= 0.0 && list.rect[1] < 700.0,
+        "the agent list is off screen: {:?}",
+        list.rect
+    );
+}
