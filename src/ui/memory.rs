@@ -4806,7 +4806,7 @@ mod refresh_tests {
                 minutes: None,
                 export_path: None,
                 tags: Vec::new(),
-                search: String::new(),
+                search: Default::default(),
             }];
             let rt = render_memory_page(state, width);
             let header = page_rect(&rt, "screen-header");
@@ -5487,7 +5487,7 @@ mod refresh_tests {
             minutes: None,
             export_path: None,
             tags: Vec::new(),
-            search: String::new(),
+            search: Default::default(),
         }
     }
 
@@ -7332,7 +7332,7 @@ mod refresh_tests {
             minutes: None,
             export_path: None,
             tags: Vec::new(),
-            search: String::new(),
+            search: Default::default(),
         }
     }
 
