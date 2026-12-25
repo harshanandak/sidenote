@@ -222,11 +222,23 @@ impl State {
         }
     }
 
+    /// Keeps both cached project lists in sync after `projects.json` changes.
+    pub(super) fn set_projects(&mut self, projects: core::Projects) {
+        self.tasks.names = core::project_names(&projects, &self.tasks.all);
+        self.tasks.projects = projects;
+    }
+
+    /// Saves a new project and refreshes both cached project lists.
+    pub(super) fn create_project(&mut self, name: &str) -> std::io::Result<String> {
+        let projects = self.tasks.store.add_project(name)?;
+        let resolved = projects.resolve(name);
+        self.set_projects(projects);
+        Ok(resolved)
+    }
+
     fn create_meeting_project(&mut self, id: &str, name: &str) {
-        match self.tasks.store.add_project(name) {
-            Ok(p) => {
-                self.tasks.names = core::project_names(&p, &self.tasks.all);
-                self.tasks.projects = p;
+        match self.create_project(name) {
+            Ok(_) => {
                 self.close_project_form();
                 self.set_meeting_project(id, name);
             }
