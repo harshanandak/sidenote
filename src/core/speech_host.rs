@@ -305,7 +305,7 @@ pub enum Status {
     Ready,
     /// Ready, and the host has loaded its speech runtime.
     Loaded,
-    /// Ready, but only for meetings in one language.
+    /// Ready, but only for apps with one meeting language.
     NoLanguageModel,
     Rejected,
     Unavailable,
