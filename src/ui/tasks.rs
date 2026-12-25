@@ -748,6 +748,9 @@ impl State {
         });
     }
     pub fn cached_project(&self, name: &str) -> Option<String> {
+        if name.trim() == UNSORTED {
+            return None;
+        }
         if let Some(exact) = self.tasks.names.iter().find(|n| n.as_str() == name) {
             return Some(exact.clone());
         }
@@ -1227,7 +1230,7 @@ impl State {
         if typed.is_empty() || typed == r.from {
             return;
         }
-        let target = if typed == UNSORTED {
+        let target = if core::is_reserved_project_name(&typed) {
             typed
         } else {
             let matches = self.tasks.projects.matches(&typed);
@@ -7598,39 +7601,41 @@ mod tests {
     #[test]
     fn creating_unsorted_from_a_task_says_why_it_is_refused() {
         let _scoped = crate::test_paths::scoped();
-        let root = tempfile::tempdir().unwrap();
-        let mut s = crate::ui::project::tests::state_with_store(root.path());
-        s.tasks.ui.new_project = true;
-        s.tasks.inputs.project = input_with("Unsorted");
-        let mut rt = rune::Runtime::new(
-            s,
-            |s: &State, _| {
-                let p = crate::ui::theme::palette(false);
-                let k = crate::ui::theme::kit(&p);
-                project_control(s, &k, None, p, &mut Vec::new())
-            },
-            (800.0, 400.0),
-            rune::Env::default(),
-        );
-        rt.frame(0.0);
+        for candidate in ["Unsorted", "unsorted", "UNSORTED", "Unsorted!"] {
+            let root = tempfile::tempdir().unwrap();
+            let mut s = crate::ui::project::tests::state_with_store(root.path());
+            s.tasks.ui.new_project = true;
+            s.tasks.inputs.project = input_with(candidate);
+            let mut rt = rune::Runtime::new(
+                s,
+                |s: &State, _| {
+                    let p = crate::ui::theme::palette(false);
+                    let k = crate::ui::theme::kit(&p);
+                    project_control(s, &k, None, p, &mut Vec::new())
+                },
+                (800.0, 400.0),
+                rune::Env::default(),
+            );
+            rt.frame(0.0);
 
-        tap_task_control(&mut rt, "task-project-create");
+            tap_task_control(&mut rt, "task-project-create");
 
-        assert_eq!(
-            rt.state.tasks.notice.as_deref(),
-            Some("Unsorted is used for work without a project. Choose another name.")
-        );
-        assert!(rt.state.tasks.ui.new_project);
-        assert_eq!(rt.state.tasks.inputs.project.text, "Unsorted");
-        assert!(
-            rt.state
-                .tasks
-                .store
-                .load_projects()
-                .unwrap()
-                .projects
-                .is_empty()
-        );
+            assert_eq!(
+                rt.state.tasks.notice.as_deref(),
+                Some("Unsorted is used for work without a project. Choose another name.")
+            );
+            assert!(rt.state.tasks.ui.new_project);
+            assert_eq!(rt.state.tasks.inputs.project.text, candidate);
+            assert!(
+                rt.state
+                    .tasks
+                    .store
+                    .load_projects()
+                    .unwrap()
+                    .projects
+                    .is_empty()
+            );
+        }
     }
 
     #[test]
@@ -7640,22 +7645,52 @@ mod tests {
         let mut s = crate::ui::project::tests::state_with_store(root.path());
         s.tasks.projects = s.tasks.store.add_project("Apollo").unwrap();
         s.tasks.names = core::project_names(&s.tasks.projects, &[]);
-        s.start_rename("Apollo");
-        s.tasks.rename_input = input_with("Unsorted");
 
-        s.commit_rename();
+        for candidate in ["Unsorted", "unsorted", "UNSORTED", "Unsorted!"] {
+            s.tasks.notice = None;
+            s.start_rename("Apollo");
+            s.tasks.rename_input = input_with(candidate);
+
+            s.commit_rename();
+
+            assert_eq!(
+                s.tasks.notice.as_deref(),
+                Some("Unsorted is used for work without a project. Choose another name.")
+            );
+            assert_eq!(
+                s.tasks.rename.as_ref().map(|r| r.from.as_str()),
+                Some("Apollo")
+            );
+            assert_eq!(s.tasks.rename_input.text, candidate);
+            let saved = s.tasks.store.load_projects().unwrap();
+            assert_eq!(core::project_names(&saved, &[]), ["Apollo"]);
+            assert!(saved.aliases.is_empty());
+        }
+
+        let alias_root = tempfile::tempdir().unwrap();
+        let mut aliased = crate::ui::project::tests::state_with_store(alias_root.path());
+        std::fs::write(
+            alias_root.path().join("projects.json"),
+            br#"{"projects":["Apollo","Ops"],"aliases":{"unsorted":"Ops"}}"#,
+        )
+        .unwrap();
+        aliased.tasks.projects = aliased.tasks.store.load_projects().unwrap();
+        aliased.tasks.names = core::project_names(&aliased.tasks.projects, &[]);
+        aliased.start_rename("Apollo");
+        aliased.tasks.rename_input = input_with("unsorted");
+
+        aliased.commit_rename();
 
         assert_eq!(
-            s.tasks.notice.as_deref(),
+            aliased.tasks.notice.as_deref(),
             Some("Unsorted is used for work without a project. Choose another name.")
         );
+        assert!(aliased.project_merge.from.is_none());
+        assert!(aliased.project_merge.pending.is_none());
+        assert!(aliased.project_merge.preview.is_none());
         assert_eq!(
-            s.tasks.rename.as_ref().map(|r| r.from.as_str()),
+            aliased.tasks.rename.as_ref().map(|r| r.from.as_str()),
             Some("Apollo")
         );
-        assert_eq!(s.tasks.rename_input.text, "Unsorted");
-        let saved = s.tasks.store.load_projects().unwrap();
-        assert_eq!(core::project_names(&saved, &[]), ["Apollo"]);
-        assert!(saved.aliases.is_empty());
     }
 }
