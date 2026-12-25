@@ -734,6 +734,7 @@ impl State {
             if current {
                 self.reset_navigation();
             } else {
+                self.meeting_return = None;
                 self.selected = None;
                 self.saved = Default::default();
             }

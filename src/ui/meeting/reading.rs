@@ -439,7 +439,11 @@ fn header(
             .children(actions)
             .child(menu)
     };
-    let back = crate::ui::kit::icon_button::back_button("Back to Notes", p)
+    let label = s
+        .meeting_return
+        .as_ref()
+        .map_or("Back to Notes", |place| place.origin.label());
+    let back = crate::ui::kit::icon_button::back_button(label, p)
         .key("meeting-back")
         .on_press(State::back_to_notes)
         .on_key(|s: &mut State, event, tx| {

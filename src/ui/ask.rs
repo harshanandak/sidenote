@@ -3161,9 +3161,7 @@ fn overlay_at(
         stack = stack.child(
             row().w_full().justify_end().child(
                 super::widgets::button(
-                    if s.check_back {
-                        "\u{2039} Back to the check"
-                    } else if s.returns_to_answer() {
+                    if s.returns_to_answer() {
                         "\u{2039} Back to your answer"
                     } else {
                         "\u{2191} Back to the summary point"

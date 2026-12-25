@@ -434,6 +434,41 @@ struct ListQuery {
     notes: list::NotesFilter,
 }
 
+enum MeetingOrigin {
+    Day {
+        diary: bool,
+        key: String,
+        expanded: bool,
+    },
+    Project {
+        id: String,
+        tab: project_workspace::ProjectTab,
+    },
+}
+
+impl MeetingOrigin {
+    fn scroll(&self) -> &'static str {
+        match self {
+            Self::Day { diary: true, .. } => "check-scroll",
+            Self::Day { diary: false, .. } => "home-scroll",
+            Self::Project { .. } => "project-workspace-scroll",
+        }
+    }
+
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Day { diary: true, .. } => "Back to Diary",
+            Self::Day { diary: false, .. } => "Back to Home",
+            Self::Project { .. } => "Back to project",
+        }
+    }
+}
+
+struct MeetingReturn {
+    origin: MeetingOrigin,
+    offset: Option<[f32; 2]>,
+}
+
 pub struct State {
     #[cfg(target_os = "linux")]
     turn_lock_budget: Option<core::UiLockBudget>,
@@ -598,8 +633,7 @@ pub struct State {
     pub brief_expanded: bool,
     /// The Daily check page, shown in place of the home list.
     pub check_open: bool,
-    /// The open meeting came from a citation on the Daily check page; Back returns there.
-    pub check_back: bool,
+    meeting_return: Option<MeetingReturn>,
     pub check: check::CheckState,
     /// The Memory page, shown in place of the home list.
     pub memory_open: bool,
@@ -839,7 +873,7 @@ impl State {
                 let f = &self.config.features;
                 if (!f.tasks && self.view == tasks::View::Tasks)
                     || (!f.memory && (self.memory_open || self.memory_back))
-                    || ((!f.daily_check || !f.memory) && (self.check_open || self.check_back))
+                    || ((!f.daily_check || !f.memory) && self.check_open)
                     || (!f.people
                         && (self.view == tasks::View::People
                             || self.companies.open
@@ -1138,7 +1172,7 @@ impl State {
             view: tasks::View::Home,
             brief_expanded: false,
             check_open: false,
-            check_back: false,
+            meeting_return: None,
             check: check::CheckState::default(),
             memory_open: false,
             memory_back: false,
@@ -1713,7 +1747,7 @@ impl State {
         self.view = tasks::View::Meetings;
         self.brief_expanded = false;
         self.check_open = false;
-        self.check_back = false;
+        self.meeting_return = None;
         self.memory_open = false;
         self.memory_back = false;
         self.hex_open = false;
@@ -1816,7 +1850,73 @@ impl State {
         })
     }
 
+    fn remember_meeting_origin(&mut self, origin: MeetingOrigin, tx: &mut Tx) {
+        let scroll = origin.scroll();
+        self.meeting_return = Some(MeetingReturn {
+            origin,
+            offset: None,
+        });
+        tx.read_scroll_offset(scroll, |s: &mut State, pos, _| {
+            if let Some(place) = &mut s.meeting_return {
+                place.offset = pos.map(|p| p.offset);
+            }
+        });
+    }
+
     fn return_to_list(&mut self, tx: &mut Tx, navigate: fn(&mut Self)) {
+        if let Some(MeetingReturn { origin, offset }) = self.meeting_return.take() {
+            let scroll = origin.scroll();
+            match origin {
+                MeetingOrigin::Day {
+                    diary,
+                    key,
+                    expanded,
+                } => {
+                    self.go_home();
+                    if diary {
+                        if !self.config.features.daily_check || !self.config.features.memory {
+                            self.go_meetings();
+                            return;
+                        }
+                        self.check_open = true;
+                        let report = self.check.report_open.then_some(self.check.date);
+                        self.check.refresh();
+                        if report.is_some_and(|date| date != self.check.date) {
+                            self.go_meetings();
+                            return;
+                        }
+                    }
+                    if !diary::origin_exists(self, &key) {
+                        self.go_meetings();
+                        return;
+                    }
+                    self.brief_expanded = expanded;
+                    if offset.is_none() || !key.starts_with("diary-") {
+                        self.pending_thread = Some(PendingScroll {
+                            key,
+                            center: false,
+                            left: 3,
+                        });
+                    }
+                }
+                MeetingOrigin::Project { id, tab } => {
+                    if !self.config.features.projects {
+                        self.go_meetings();
+                        return;
+                    }
+                    self.open_project_detail(Some(id));
+                    if project_workspace::current_id(self).is_none() {
+                        self.go_meetings();
+                        return;
+                    }
+                    self.project_workspace.tab = tab;
+                }
+            }
+            if let Some([x, y]) = offset {
+                tx.scroll_to_instant(scroll, x, y);
+            }
+            return;
+        }
         let target = self.notes_return.take();
         navigate(self);
         if let Some((id, original_position, [x, y])) = target {
@@ -1856,7 +1956,7 @@ impl State {
         self.view = tasks::View::Meetings;
         self.brief_expanded = false;
         self.check_open = false;
-        self.check_back = false;
+        self.meeting_return = None;
         self.memory_open = false;
         self.memory_back = false;
         self.hex_open = false;
@@ -1946,7 +2046,9 @@ impl State {
                 if self.selected.is_none() {
                     self.open_notes_row(&id, tx);
                 } else {
+                    let origin = self.meeting_return.take();
                     self.select(&id, tx);
+                    self.meeting_return = origin;
                 }
             }
             ListKind::Annotation { catalog_id, .. } => {
@@ -2149,18 +2251,6 @@ impl State {
             if self.config.features.memory {
                 self.refresh_memory(false);
             }
-            self.pending_thread = key.map(|key| PendingScroll {
-                key,
-                center: false,
-                left: 3,
-            });
-            return;
-        }
-        if self.check_back {
-            let key = self.back.take();
-            self.go_home();
-            self.check_open = true;
-            self.check.refresh();
             self.pending_thread = key.map(|key| PendingScroll {
                 key,
                 center: false,
@@ -2995,6 +3085,7 @@ impl State {
                     // An open meeting that has gone away returns to the home list.
                     if self.selected.is_some() && self.current().is_none() {
                         ask::close_model_picker(self);
+                        self.meeting_return = None;
                         self.selected = None;
                         self.saved = Saved::default();
                     }

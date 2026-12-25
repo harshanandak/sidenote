@@ -2660,6 +2660,89 @@ mod tests {
     }
 
     #[test]
+    fn day_meetings_have_one_back_and_keep_the_open_day_until_it_disappears() {
+        let _scoped = crate::test_paths::scoped();
+        use crate::ui::{diary, nav::Page};
+        let mut state = home_state(solo_meeting());
+        state.config.features.daily_check = true;
+        state.config.features.memory = true;
+        let now = chrono::Local::now();
+        let date = now.date_naive();
+        state.meetings[0].started = Some(now);
+        let part = diary::part_key(date, diary::Part::Outcomes);
+        let mut rt = render_home(state, 1320.0);
+        for page in [Page::Home, Page::Check] {
+            rt.update(|s, _| {
+                s.go_home();
+                s.check_open = page == Page::Check;
+                s.check.diary_selected = Some(date);
+                s.check.open_parts.insert(part.clone());
+                s.check.shown = 30;
+            });
+            settle(&mut rt);
+            for removed in [false, true] {
+                rt.update(|s, tx| {
+                    s.open_check_citation("1793955600000-1", format!("diary-{date}"), tx)
+                });
+                settle(&mut rt);
+                assert!(rt.find("back-to-summary").is_none());
+                if removed {
+                    rt.update(|s, _| s.meetings[0].started = None);
+                }
+                tap(&mut rt, "meeting-back");
+                assert!(rt.state.page() == if removed { Page::Meetings } else { page });
+                assert_eq!(rt.state.check.diary_selected, Some(date));
+                assert!(rt.state.check.open_parts.contains(&part));
+                assert_eq!(rt.state.check.shown, 30);
+            }
+            rt.update(|s, _| s.meetings[0].started = Some(now));
+        }
+        rt.update(|s, tx| s.open_notes_row("1793955600000-1", tx));
+        settle(&mut rt);
+        tap(&mut rt, "meeting-back");
+        assert!(rt.state.page() == Page::Meetings);
+        assert!(rt.state.selected.is_none());
+    }
+
+    #[test]
+    fn project_meeting_back_restores_each_tab_and_respects_disabled_projects() {
+        let _scoped = crate::test_paths::scoped();
+        use crate::ui::{nav::Page, project_workspace::ProjectTab};
+        let mut state = home_state(solo_meeting());
+        state.config.features.projects = true;
+        let name = "Invented orchard";
+        state.tasks.projects = state.tasks.store.add_project(name).unwrap();
+        state.areas.catalog = state.tasks.projects.area_catalog().unwrap();
+        let id = core::areas::project_id(name);
+        state
+            .nav
+            .meeting_project
+            .insert(state.meetings[0].id.clone(), name.into());
+        state.meetings[0]
+            .summary
+            .to_settle
+            .push(serde_json::from_value(serde_json::json!({"question":"Pick a date?"})).unwrap());
+        state.open_project_detail(Some(id.clone()));
+        let mut rt = render_home(state, 1320.0);
+        for (tab, row) in [
+            (ProjectTab::Meetings, "project-meeting-1793955600000-1"),
+            (ProjectTab::Decisions, "project-open-0"),
+        ] {
+            rt.update(|s, _| s.project_workspace.tab = tab);
+            settle(&mut rt);
+            tap(&mut rt, row);
+            tap(&mut rt, "meeting-back");
+            assert!(rt.state.page() == Page::ProjectDetail);
+            assert_eq!(rt.state.hub.project_id.as_ref(), Some(&id));
+            assert_eq!(rt.state.project_workspace.tab, tab);
+        }
+        tap(&mut rt, "project-open-0");
+        rt.update(|s, _| s.config.features.projects = false);
+        tap(&mut rt, "meeting-back");
+        assert!(rt.state.page() == Page::Meetings);
+    }
+
+    #[test]
     fn back_to_notes_returns_focus_to_the_opening_row() {
         assert_notes_focus_returns(|rt| tap(rt, "meeting-back"));
     }

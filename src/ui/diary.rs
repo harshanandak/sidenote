@@ -77,9 +77,19 @@ fn created(op: &str) -> bool {
 
 /// Every day with content, newest first.
 fn days(s: &State) -> Vec<NaiveDate> {
+    content_days(s, s.check.diary_selected)
+}
+
+pub(super) fn origin_exists(s: &State, key: &str) -> bool {
+    key.strip_prefix("diary-")
+        .and_then(|date| date.parse::<NaiveDate>().ok())
+        .is_none_or(|date| content_days(s, None).contains(&date))
+}
+
+fn content_days(s: &State, selected: Option<NaiveDate>) -> Vec<NaiveDate> {
     let f = &s.config.features;
     let mut dates = BTreeSet::new();
-    dates.extend(s.check.diary_selected);
+    dates.extend(selected);
     for m in &s.meetings {
         if let Some(t) = m.started {
             dates.insert(t.date_naive());
