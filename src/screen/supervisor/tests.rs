@@ -690,7 +690,7 @@ fn end_with_timeout_returns_without_blocking_forever() {
         || Err(io::Error::new(io::ErrorKind::PermissionDenied, "denied")),
         || {
             polls += 1;
-            Ok(None)
+            Ok(None::<()>)
         },
         Duration::from_millis(50),
     );
