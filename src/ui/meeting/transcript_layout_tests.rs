@@ -295,7 +295,7 @@ fn desktop_transcript_aligns_time_speaker_and_text_columns() {
         );
         assert_eq!(
             element(&rt, "line-2/transcript-speaker").text_color,
-            Some(p.soft)
+            Some(p.people[0])
         );
         let speaker = element(&rt, "line-0/transcript-speaker");
         assert_eq!(speaker.help.as_deref(), Some(long.as_str()));
@@ -330,8 +330,13 @@ fn person_keeps_same_colour_across_meetings_with_different_speaking_order() {
         mix_over(p.bg, person_color(&second[1].who, p), AVATAR_TINT)
     );
     assert_eq!(person_color("You", p), p.ink);
-    assert_eq!(person_color("Speaker 1", p), p.soft);
-    assert_eq!(person_color("Speaker 2", p), p.soft);
+    let voices: Vec<_> = (1..=p.people.len())
+        .map(|n| person_color(&format!("Speaker {n}"), p))
+        .collect();
+    assert_eq!(voices, p.people);
+    assert_eq!(person_color("speaker_2", p), voices[1]);
+    assert_eq!(person_color("Speaker", p), p.soft);
+    assert_eq!(person_color("Speaker A", p), p.soft);
     assert_eq!(person_color("Them", p), p.soft);
 }
 

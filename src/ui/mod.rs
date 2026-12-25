@@ -3844,6 +3844,27 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     } else {
         tx.focused().is_some() && focused_row.is_none()
     };
+    let app_shortcut = e.is_command(',')
+        || e.is_command('\\')
+        || e.is_command('k')
+        || e.is_command('j')
+        || (e.is_command('n') && !e.mods.shift && !e.mods.alt)
+        || (e.is_command('c') && e.mods.shift && !e.mods.alt)
+        || (s.finder.is_none() && !typing && slash)
+        || e.is_command('f')
+        || e.is_command('b')
+        || (e.is_command('l') && e.mods.shift && !e.mods.alt);
+    let plain_page_key = s.finder.is_none()
+        && !typing
+        && ((e.key == Key::Tab && e.mods.ctrl)
+            || (!(e.mods.cmd || e.mods.ctrl || e.mods.alt || e.mods.logo)
+                && matches!(
+                    &e.key,
+                    Key::Text(t) if matches!(t.as_str(), "t" | "T" | "j" | "J" | "k" | "K" | "x" | "X")
+                )));
+    if s.delete_ui.asking() && (app_shortcut || plain_page_key) {
+        return true;
+    }
     // Ctrl+K opens the palette from any page, and again closes it. While it is open it owns
     // Up, Down, Enter, Tab and Escape, even if a click took the focus from its box.
     if e.is_command(',') {
@@ -3867,7 +3888,7 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if s.finder.is_some() {
         return finder::key(s, e, tx);
     }
-    if e.is_command('n') && !e.mods.shift && !e.mods.alt && !s.delete_ui.asking() {
+    if e.is_command('n') && !e.mods.shift && !e.mods.alt {
         if !tx.key_repeat() {
             nav::start_meeting_key(s, tx);
         }
