@@ -4420,6 +4420,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .fill(p.bg)
         .children(over.is_some().then(|| header_space(s)))
         .children((!on_hex).then(|| page_actions(s, p)).flatten())
+        .children(screen_recording::bar(s, p))
         .children(updates::listener_wait_notice(s, p))
         .children(updates::recorder_gap_notice(s, p))
         .children(call_question::bar(s, p));
@@ -4612,6 +4613,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     meeting::personal::overlay(s, p, &mut layer);
     memory::close_guard::overlay(s, p, &mut layer);
     layer.extend(updates::notice(s, p));
+    screen_recording::overlay(s, p, &mut layer);
     let root = rune_kit::root(app, layer).on_window_focus(window_focus);
     let root = if s.launch_preview.is_some() {
         root.inert()
@@ -5892,6 +5894,10 @@ fn core_spec() -> AppSpec<State> {
             // The meeting page with each tab, the transcript panel with a search hit, and the
             // "..." menu. All read the invented meetings in tools/ui-fixtures/screens.
             ("screens-summary", scene_screens),
+            ("screen-choosing", |s| screen_recording::scene(s, 1)),
+            ("screen-recording", |s| screen_recording::scene(s, 4)),
+            ("screen-saved", |s| screen_recording::scene(s, 7)),
+            ("screen-failed", |s| screen_recording::scene(s, 3)),
             ("perf-home", scene_perf_home),
             ("perf-ask", scene_perf_ask),
             ("perf-meeting", scene_perf_meeting),
