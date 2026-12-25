@@ -571,6 +571,16 @@ impl State {
             || self.chats.thread_errors.contains_key(id)
     }
 
+    /// Whether a new scope goes to the open chat itself instead of starting a separate chat.
+    /// The store still checks for messages that this session has not seen.
+    fn scope_changes_in_place(&self) -> bool {
+        self.chats.active.as_ref().is_some_and(|t| {
+            t.messages.is_empty()
+                && t.meta.promoted_from.is_none()
+                && !self.chat_has_pending_work(&t.meta.id)
+        })
+    }
+
     /// Changes the scope of an empty chat in place. Any other chat starts a separate one.
     pub fn fork_active_chat_scope(&mut self, scope: ChatScope) {
         self.chats.scope_picker = false;
@@ -583,10 +593,10 @@ impl State {
         }
         let id = active.meta.id.clone();
         let store = chat_store(self);
-        let result = if !active.messages.is_empty() || self.chat_has_pending_work(&id) {
-            store.fork_thread(&id, scope, None)
-        } else {
+        let result = if self.scope_changes_in_place() {
             store.fork_on_scope_change(&id, scope, None)
+        } else {
+            store.fork_thread(&id, scope, None)
         };
         match result {
             Ok(forked) => {
@@ -1512,20 +1522,14 @@ fn scope_picker_panel(s: &State, k: &Kit, p: Palette) -> El {
         .px(Space::X14)
         .py(Space::X12)
         .gap(Space::X8)
-        .child(
-            roles::META.line(
-                if s.chats
-                    .active
-                    .as_ref()
-                    .is_some_and(|t| t.messages.is_empty())
-                {
-                    "Choose which notes this chat can use."
-                } else {
-                    "Changing scope starts a fresh isolated thread so unrelated notes never leak."
-                },
-                p.faint,
-            ),
-        )
+        .child(roles::META.line(
+            if s.scope_changes_in_place() {
+                "Choose which notes this chat can use."
+            } else {
+                "Changing the scope starts a new chat, so notes don't mix."
+            },
+            p.faint,
+        ))
         .child(dialog_field(
             &s.chats.scope_filter,
             ("chat-scope-search", "Filter projects or meetings..."),
@@ -3690,6 +3694,58 @@ mod tests {
             state.chats.drafts.get(&id).map(String::as_str),
             Some("half a question")
         );
+    }
+
+    #[test]
+    fn the_scope_picker_says_whether_a_new_chat_starts() {
+        const IN_PLACE: &str = "Choose which notes this chat can use.";
+        const NEW_CHAT: &str = "Changing the scope starts a new chat, so notes don't mix.";
+        let _scoped = crate::test_paths::scoped();
+        let setups: [(fn(&mut State, &str), bool); 4] = [
+            (|_, _| {}, true),
+            (|state, id| state.chats.running = Some(answering(id)), false),
+            (
+                |state, id| {
+                    state
+                        .chats
+                        .thread_errors
+                        .insert(id.into(), "No answer".into());
+                },
+                false,
+            ),
+            (
+                |state, _| {
+                    let active = state.chats.active.as_mut().unwrap();
+                    active.meta.promoted_from = Some("all".into());
+                },
+                false,
+            ),
+        ];
+        for (setup, in_place) in setups {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = state_in(dir.path(), "3");
+            state.start_new_chat(ChatScope::AllMeetings);
+            let id = open_id(&state).unwrap();
+            setup(&mut state, &id);
+            state.chats.scope_picker = true;
+            let mut rt = rune::Runtime::new(
+                state,
+                crate::ui::view,
+                (1000.0, 700.0),
+                rune::Env::default(),
+            );
+            rt.settle_all();
+            rt.frame(0.0);
+            let shows = |line: &str| {
+                rt.elements()
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some(line))
+            };
+            assert_eq!(shows(IN_PLACE), in_place);
+            assert_eq!(shows(NEW_CHAT), !in_place);
+            rt.update(|s, _| s.fork_active_chat_scope(ChatScope::Meeting("1-1".into())));
+            assert_eq!(open_id(&rt.state).unwrap() == id, in_place);
+        }
     }
 
     #[test]
