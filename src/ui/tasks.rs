@@ -53,6 +53,7 @@ impl View {
 /// A project name being edited in its group header.
 pub struct Rename {
     pub from: String,
+    notice: Option<String>,
 }
 pub enum DueChoice {
     Date(NaiveDate),
@@ -808,6 +809,8 @@ impl State {
         {
             self.go_home();
         }
+        self.project_menu = None;
+        self.close_project_form();
         self.annotations.open = false;
         self.hub.open = None;
         self.view = view;
@@ -1219,11 +1222,20 @@ impl State {
         if !self.config.features.projects {
             return;
         }
+        self.cancel_rename();
         self.tasks.close_menus();
         self.tasks.rename_input = input_with(name);
         self.tasks.rename = Some(Rename {
             from: name.to_string(),
+            notice: None,
         });
+    }
+
+    /// Closes the inline project rename and drops its own notice.
+    pub(super) fn cancel_rename(&mut self) {
+        if let Some(mut r) = self.tasks.rename.take() {
+            super::project::clear_matching_notice(&mut self.tasks.notice, &mut r.notice);
+        }
     }
 
     /// Writes an alias old -> new. Naming another existing project merges the two.
@@ -1231,11 +1243,12 @@ impl State {
         if !self.config.features.projects {
             return;
         }
-        let Some(r) = self.tasks.rename.take() else {
+        let Some(mut r) = self.tasks.rename.take() else {
             return;
         };
         let typed = self.tasks.rename_input.text.trim().to_string();
         if typed.is_empty() || typed == r.from {
+            super::project::clear_matching_notice(&mut self.tasks.notice, &mut r.notice);
             return;
         }
         let target = if core::is_reserved_project_name(&typed) {
@@ -1250,6 +1263,7 @@ impl State {
             }
             let target = matches.first().cloned().unwrap_or(typed);
             if self.tasks.names.contains(&target) && target != r.from {
+                super::project::clear_matching_notice(&mut self.tasks.notice, &mut r.notice);
                 self.start_project_merge(&r.from);
                 self.preview_project_merge(&target);
                 return;
@@ -1258,6 +1272,7 @@ impl State {
         };
         match self.tasks.store.rename_project(&r.from, &target) {
             Ok(p) => {
+                super::project::clear_matching_notice(&mut self.tasks.notice, &mut r.notice);
                 self.tasks.projects = p;
                 if self.tasks.collapsed.remove(&r.from) {
                     self.tasks.collapsed.insert(target);
@@ -1265,8 +1280,10 @@ impl State {
                 self.rebuild_tasks();
             }
             Err(e) => {
+                let message = super::project::save_notice(&e, SAVE_FAILED);
+                r.notice = Some(message.clone());
                 self.tasks.rename = Some(r);
-                self.tasks.notice = Some(super::project::save_notice(&e, SAVE_FAILED));
+                self.tasks.notice = Some(message);
             }
         }
     }
@@ -1328,8 +1345,8 @@ impl State {
         };
         let title = item.task.clone();
         let display = shown_title(self, item).to_string();
+        self.cancel_rename();
         let t = &mut self.tasks;
-        t.rename = None;
         t.close_menus();
         t.edit_item = t
             .items
@@ -1446,8 +1463,8 @@ impl State {
             .and_then(|(id, i)| self.tasks.item(id, *i))
             .map(|t| t.project.clone())
             .filter(|p| p != UNSORTED && self.tasks.grouping == TaskGrouping::Project);
+        self.cancel_rename();
         let t = &mut self.tasks;
-        t.rename = None;
         t.close_menus();
         t.search.focused = false;
         t.inputs = PanelInputs {
@@ -1493,7 +1510,18 @@ impl State {
             return !self.tasks.edit_failed;
         };
         let (id, index) = (t.meeting_id.clone(), t.index);
-        let text = self.tasks.inputs.title.text.trim().to_string();
+        let raw = self.tasks.inputs.title.text.as_str();
+        let edited_breaks = self.tasks.edit_title != raw && has_line_break(raw);
+        let text = if self.tasks.edit_title == raw {
+            self.tasks.edit_title.clone()
+        } else if edited_breaks {
+            flat(raw)
+        } else {
+            raw.trim().to_string()
+        };
+        if edited_breaks && !text.is_empty() {
+            self.tasks.inputs.title = TextEdit::new(&text);
+        }
         let description = self.tasks.inputs.description.text.clone();
         let title_changed = text != self.tasks.edit_title;
         let description_changed = description != self.tasks.edit_description;
@@ -1915,7 +1943,7 @@ fn search_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
 
 fn form_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if e.key == Key::Escape {
-        s.tasks.rename = None;
+        s.cancel_rename();
         tx.blur();
         return true;
     }
@@ -2872,8 +2900,7 @@ fn rename_form(k: &Kit, s: &State, p: Palette) -> El {
         .child(input)
         .child(button("Save", "rename-save", true, p).on_press(|s: &mut State| s.commit_rename()))
         .child(
-            button("Cancel", "rename-cancel", false, p)
-                .on_press(|s: &mut State| s.tasks.rename = None),
+            button("Cancel", "rename-cancel", false, p).on_press(|s: &mut State| s.cancel_rename()),
         )
 }
 
@@ -3759,6 +3786,10 @@ fn source_section(s: &State, t: &TaskItem, p: Palette) -> El {
     panel
 }
 
+fn has_line_break(s: &str) -> bool {
+    s.contains(['\n', '\r', '\u{2028}', '\u{2029}'])
+}
+
 fn task_panel(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>) -> (El, El) {
     let tasks = &s.tasks;
     let title = if tasks.ui.title_edit {
@@ -3768,6 +3799,13 @@ fn task_panel(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>)
             .on_input_key(panel_key)
             .placeholder("At most 6 words. Start with what to do.", p.faint)
             .on_edit(|s: &mut State| &mut s.tasks.inputs.title)
+            .on_input_paste(|s: &mut State, content, _| {
+                if !has_line_break(content.text()) {
+                    return false;
+                }
+                s.tasks.inputs.title.paste(&flat(content.text()));
+                true
+            })
             .on_submit(|s: &mut State, _| {
                 s.commit_title();
             })
@@ -4795,6 +4833,10 @@ pub(super) fn shown_title<'a>(s: &'a State, t: &'a TaskItem) -> &'a str {
     }
 }
 
+pub(super) fn flat_title(s: &State, t: &TaskItem) -> String {
+    flat(shown_title(s, t))
+}
+
 impl State {
     fn save_task_filters(&mut self) {
         let timing = super::Operation::new(super::TimedAction::TaskFilter);
@@ -5078,6 +5120,113 @@ mod tests {
             assert_eq!(saved.len(), 1, "{:?}", rt.state.tasks.ui.error);
             assert_eq!(saved[0].task, "Call the supplier");
         }
+    }
+
+    #[test]
+    fn pasted_lines_keep_their_words_apart_when_editing_a_task_title() {
+        let _scoped = crate::test_paths::scoped();
+        for newline in ["\n", "\r\n"] {
+            let root = tempfile::tempdir().unwrap();
+            let (mut rt, hang_guard) = stored_tasks_page(root.path());
+            tap_task_control(&mut rt, &format!("ttask-{MEETING}-id-first"));
+            tap_task_control(&mut rt, "ptitle");
+            rt.update(|s, _| {
+                s.tasks.inputs.title.anchor = 0;
+                s.tasks.inputs.title.focus = s.tasks.inputs.title.text.len();
+            });
+            rt.frame(0.0);
+
+            rt.paste(["Call", "the", "supplier"].join(newline));
+            rt.frame(0.0);
+            assert_eq!(rt.state.tasks.inputs.title.text, "Call the supplier");
+
+            rt.key(Key::Enter.into());
+            rt.frame(0.2);
+            drain_task_updates(&mut rt, hang_guard);
+
+            assert_eq!(rt.state.tasks.inputs.title.text, "Call the supplier");
+            assert!(!rt.state.tasks.ui.title_edit);
+            let reloaded = TaskStore::new(root.path().to_path_buf())
+                .load_overrides()
+                .unwrap();
+            let saved = reloaded
+                .match_task(MEETING, "first", "Collect samples", 0)
+                .unwrap();
+            assert_eq!(saved.title.as_deref(), Some("Call the supplier"));
+        }
+    }
+
+    #[test]
+    fn task_title_save_flattens_edited_line_breaks_and_leaves_untouched_ones() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = stored_tasks_page(root.path());
+        tap_task_control(&mut rt, &format!("ttask-{MEETING}-id-first"));
+        tap_task_control(&mut rt, "ptitle");
+        rt.update(|s, _| {
+            s.tasks.inputs.title.anchor = 0;
+            s.tasks.inputs.title.focus = s.tasks.inputs.title.text.len();
+        });
+        rt.frame(0.0);
+
+        let shift_enter = KeyEvent {
+            key: Key::Enter,
+            mods: rune::Mods {
+                shift: true,
+                ..rune::Mods::default()
+            },
+        };
+        rt.key(Key::Text("Call".into()).into());
+        rt.key(shift_enter.clone());
+        rt.key(Key::Text("the".into()).into());
+        rt.key(shift_enter);
+        rt.key(Key::Text("supplier".into()).into());
+        rt.frame(0.0);
+        assert_eq!(rt.state.tasks.inputs.title.text, "Call\nthe\nsupplier");
+
+        rt.key(Key::Enter.into());
+        rt.frame(0.2);
+        drain_task_updates(&mut rt, hang_guard);
+
+        assert_eq!(rt.state.tasks.inputs.title.text, "Call the supplier");
+        assert!(!rt.state.tasks.ui.title_edit);
+        let reloaded = TaskStore::new(root.path().to_path_buf())
+            .load_overrides()
+            .unwrap();
+        let saved = reloaded
+            .match_task(MEETING, "first", "Collect samples", 0)
+            .unwrap();
+        assert_eq!(saved.title.as_deref(), Some("Call the supplier"));
+
+        let legacy_root = tempfile::tempdir().unwrap();
+        let folder = legacy_root.path().join(MEETING);
+        fs::create_dir(&folder).unwrap();
+        fs::write(
+            folder.join("english-summary.json"),
+            r#"{"title":"Synthetic meeting","todo":[{"id":"first","task":"Keep\nlegacy\nbreaks"}]}"#,
+        )
+        .unwrap();
+        let legacy_guard = Instant::now() + TASK_UPDATE_HANG_GUARD;
+        let mut legacy_rt = tasks_page();
+        drain_task_updates(&mut legacy_rt, legacy_guard);
+        legacy_rt.update(|s, _| {
+            s.store = core::StateStore::new(legacy_root.path().into());
+            s.tasks.store = TaskStore::new(legacy_root.path().into());
+            s.meetings = vec![Meeting::load(&folder).unwrap()];
+            s.tasks.done = DoneFilter::All;
+            s.rebuild_tasks();
+        });
+        drain_task_updates(&mut legacy_rt, legacy_guard);
+        tap_task_control(&mut legacy_rt, &format!("ttask-{MEETING}-id-first"));
+        legacy_rt.update(|s, _| assert!(s.close_panel()));
+        drain_task_updates(&mut legacy_rt, legacy_guard);
+        assert!(
+            TaskStore::new(legacy_root.path().to_path_buf())
+                .load_overrides()
+                .unwrap()
+                .tasks
+                .is_empty()
+        );
     }
 
     #[test]
@@ -7949,5 +8098,132 @@ mod tests {
             aliased.tasks.rename.as_ref().map(|r| r.from.as_str()),
             Some("Apollo")
         );
+    }
+
+    #[test]
+    fn renaming_a_project_clears_its_refusal_on_cancel_or_valid_save_without_clearing_other_notices()
+     {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let device = serde_json::json!({"id": "4".repeat(32), "name": "dev-4"});
+        fs::write(root.path().join("device.json"), device.to_string()).unwrap();
+        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new_in(
+            Some(core::StateStore::new(root.path().to_path_buf())),
+            false,
+        );
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
+        crate::ui::area_scene::wait(&mut state);
+        state.hex_open = false;
+        state.config.features.projects = true;
+        state.config.features.tasks = true;
+        state.tasks.notice = None;
+        state.tasks.projects = state.tasks.store.add_project("Apollo").unwrap();
+        let (overrides, _) = state
+            .tasks
+            .store
+            .add_manual(ManualTask {
+                task: "Draft launch brief".into(),
+                project: Some("Apollo".into()),
+                mine: Some(true),
+                added: state.tasks.today.format("%Y-%m-%d").to_string(),
+                ..ManualTask::default()
+            })
+            .unwrap();
+        state.tasks.overrides = overrides;
+        state.tasks.grouping = core::TaskGrouping::Project;
+        state.tasks.layout = core::TasksLayout::List;
+        state.tasks.done = DoneFilter::Open;
+        state.tasks.who = Who::Everyone;
+        state.set_view(View::Tasks);
+        crate::ui::area_scene::wait(&mut state);
+
+        let mut rt = rune::Runtime::new(
+            state,
+            super::super::view,
+            (1334.0, 900.0),
+            rune::Env::default(),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+
+        let expected = "Unsorted is used for work without a project. Choose another name.";
+        let shows = |rt: &rune::Runtime<State>, text: &str| {
+            rt.elements()
+                .into_iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some(text))
+        };
+        let replace_rename = |rt: &mut rune::Runtime<State>, text: &str| {
+            tap_task_control(rt, "rename-input");
+            rt.update(|s, _| {
+                let len = s.tasks.rename_input.text.len();
+                s.tasks.rename_input.set_selection(0, len);
+            });
+            rt.frame(0.0);
+            rt.paste(text);
+            rt.settle_all();
+            rt.frame(0.0);
+            assert_eq!(rt.state.tasks.rename_input.text, text);
+        };
+
+        tap_task_control(&mut rt, "trename-0");
+        replace_rename(&mut rt, "Unsorted");
+        tap_task_control(&mut rt, "rename-save");
+        assert_eq!(rt.state.tasks.notice.as_deref(), Some(expected));
+        assert!(shows(&rt, expected));
+
+        tap_task_control(&mut rt, "rename-cancel");
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.tasks.rename.is_none());
+        assert_eq!(rt.state.tasks.notice, None);
+        assert!(!shows(&rt, expected));
+
+        tap_task_control(&mut rt, "trename-0");
+        replace_rename(&mut rt, "Unsorted");
+        tap_task_control(&mut rt, "rename-save");
+        assert_eq!(rt.state.tasks.notice.as_deref(), Some(expected));
+        assert!(shows(&rt, expected));
+
+        replace_rename(&mut rt, "Zeus");
+        tap_task_control(&mut rt, "rename-save");
+        drain_task_updates(&mut rt, Instant::now() + TASK_UPDATE_HANG_GUARD);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.tasks.rename.is_none());
+        assert_eq!(rt.state.tasks.notice, None);
+        assert!(!shows(&rt, expected));
+        let saved = rt.state.tasks.store.load_projects().unwrap();
+        assert_eq!(core::project_names(&saved, &[]), ["Zeus"]);
+
+        let other = "Task already exists. Opening it.";
+        rt.update(|s, _| s.tasks.notice = Some(other.into()));
+        rt.settle_all();
+        rt.frame(0.0);
+
+        tap_task_control(&mut rt, "trename-0");
+        tap_task_control(&mut rt, "rename-cancel");
+        assert_eq!(rt.state.tasks.notice.as_deref(), Some(other));
+        assert!(shows(&rt, other));
+
+        tap_task_control(&mut rt, "trename-0");
+        replace_rename(&mut rt, "Atlas");
+        tap_task_control(&mut rt, "rename-save");
+        drain_task_updates(&mut rt, Instant::now() + TASK_UPDATE_HANG_GUARD);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(rt.state.tasks.notice.as_deref(), Some(other));
+        assert!(shows(&rt, other));
+
+        tap_task_control(&mut rt, "trename-0");
+        replace_rename(&mut rt, "Unsorted");
+        tap_task_control(&mut rt, "rename-save");
+        assert_eq!(rt.state.tasks.notice.as_deref(), Some(expected));
+        rt.update(|s, _| s.tasks.notice = Some(other.into()));
+        rt.settle_all();
+        rt.frame(0.0);
+        tap_task_control(&mut rt, "rename-cancel");
+        assert_eq!(rt.state.tasks.notice.as_deref(), Some(other));
+        assert!(shows(&rt, other));
     }
 }

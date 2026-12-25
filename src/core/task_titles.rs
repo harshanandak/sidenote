@@ -25,10 +25,15 @@ pub fn split_title(task: &str) -> (&str, &str) {
                 tail.get(..stop.len())
                     .is_some_and(|prefix| prefix.eq_ignore_ascii_case(stop))
             })?;
-            if (stop == ":" && is_clock_colon(text, i)) || inside_link(text, i) {
+            if (stop == ":" && (is_clock_colon(text, i) || is_drive_colon(text, i)))
+                || inside_link(text, i)
+            {
                 return None;
             }
-            (!text[..i].trim().is_empty()).then_some(i)
+            let before = &text[..i];
+            let trimmed = trim_ending(before);
+            let kept = if trimmed.is_empty() { before } else { trimmed };
+            (kept.split_whitespace().count() > 1).then_some(i)
         })
         .unwrap_or(text.len());
     let mut end = 0;
@@ -108,6 +113,19 @@ fn is_clock_colon(text: &str, index: usize) -> bool {
     index > 0
         && bytes[index - 1].is_ascii_digit()
         && bytes.get(index + 1).is_some_and(u8::is_ascii_digit)
+}
+
+fn is_drive_colon(text: &str, index: usize) -> bool {
+    let bytes = text.as_bytes();
+    index > 0
+        && bytes[index - 1].is_ascii_alphabetic()
+        && text[..index - 1]
+            .chars()
+            .next_back()
+            .is_none_or(char::is_whitespace)
+        && bytes
+            .get(index + 1)
+            .is_some_and(|&b| matches!(b, b'\\' | b'/'))
 }
 
 fn inside_link(text: &str, index: usize) -> bool {
@@ -358,9 +376,85 @@ mod tests {
             ("1:1 with Sam to agree the March plan", "1:1 with Sam"),
             ("10:30 call with the vendor team about prices", "10:30 call"),
             ("42", "42"),
-            ("the: a", "the"),
+            ("the: a", "the: a"),
         ] {
             assert_eq!(split_title(task).0, expected, "{task:?}");
+        }
+    }
+
+    #[test]
+    fn skips_stops_that_would_leave_one_word() {
+        for (task, expected) in [
+            (
+                "Note: call the supplier about the new prices",
+                "Note: call the supplier about",
+            ),
+            (
+                "Priya: send the March report to the finance team",
+                "Priya: send the March report",
+            ),
+            (
+                "Review, then approve the supplier contract with legal",
+                "Review, then approve the supplier contract",
+            ),
+            (
+                "Research and write the plan for the next quarter",
+                "Research and write the plan",
+            ),
+            (
+                "Caf\u{e9}: confirm the supplier delivery schedule with operations",
+                "Caf\u{e9}: confirm the supplier delivery schedule",
+            ),
+            (
+                "\u{c9}: send the March report to the finance team",
+                "\u{c9}: send the March report",
+            ),
+            (
+                "Review (urgent) approve the supplier contract with legal",
+                "Review (urgent) approve the supplier contract",
+            ),
+            (
+                "Draft(v2) send the March report to the finance team",
+                "Draft(v2) send the March report",
+            ),
+            (
+                "Review (urgent): approve the supplier contract with legal",
+                "Review (urgent)",
+            ),
+            (
+                "Meet at: confirm the vendor schedule with operations",
+                "Meet at: confirm the vendor schedule",
+            ),
+        ] {
+            assert_eq!(split_title(task), (expected, task), "{task:?}");
+        }
+    }
+
+    #[test]
+    fn keeps_windows_drive_paths_whole() {
+        for (task, expected) in [
+            (
+                "Open C:\\Reports\\March\\plan.xlsx and update the totals for operations",
+                "Open C:\\Reports\\March\\plan.xlsx",
+            ),
+            (
+                "Open C:/Reports/March/plan.xlsx and update the totals for operations",
+                "Open C:/Reports/March/plan.xlsx",
+            ),
+            (
+                "C:\\Reports\\plan.xlsx: review with the operations team before Friday",
+                "C:\\Reports\\plan.xlsx: review",
+            ),
+            (
+                "C:/Reports/March/plan.xlsx and update the totals for operations",
+                "C:/Reports/March/plan.xlsx and update",
+            ),
+            (
+                "Read a://docs.example.com/a(1),b;c before Friday",
+                "Read a://docs.example.com/a(1),b;c",
+            ),
+        ] {
+            assert_eq!(split_title(task), (expected, task), "{task:?}");
         }
     }
 
