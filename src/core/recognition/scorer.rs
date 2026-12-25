@@ -337,16 +337,21 @@ impl EditBuffer {
         older.resize(n + 1, 0);
         current.resize(n + 1, 0);
         let mut last = None;
+        let mut len = 0;
         for (index, ch) in word.chars().enumerate() {
             let i = index + 1;
+            if i > n.saturating_add(limit) {
+                return limit.saturating_add(1);
+            }
+            len = i;
             let start = i.saturating_sub(limit).max(1);
-            let end = n.min(i + limit);
+            let end = n.min(i.saturating_add(limit));
             current[0] = i;
             if start > 1 {
-                current[start - 1] = limit + 1;
+                current[start - 1] = limit.saturating_add(1);
             }
             if end < n {
-                current[end + 1] = limit + 1;
+                current[end + 1] = limit.saturating_add(1);
             }
             for j in start..=end {
                 let mut best = (previous[j] + 1)
@@ -361,6 +366,24 @@ impl EditBuffer {
             std::mem::swap(older, previous);
             std::mem::swap(previous, current);
         }
+        if n.saturating_sub(len) > limit {
+            return limit.saturating_add(1);
+        }
         previous[n]
     }
+}
+
+#[test]
+fn edit_buffer_stays_in_bounds_and_rejects_out_of_band_lengths() {
+    let mut buffer = EditBuffer::default();
+    let short: Vec<char> = "ab".chars().collect();
+    assert!(buffer.distance(&short, "abcdef", 1) > 1);
+    assert!(buffer.distance(&[], "ab", 0) > 0);
+    let long: Vec<char> = "abcde".chars().collect();
+    assert_eq!(buffer.distance(&long, "abcde", 1), 0);
+    assert!(buffer.distance(&long, "ab", 1) > 1);
+    assert!(buffer.distance(&long, "", 1) > 1);
+    assert_eq!(damerau_levenshtein("", "abc"), 3);
+    assert_eq!(damerau_levenshtein("abc", ""), 3);
+    assert_eq!(damerau_levenshtein("abcd", "acbd"), 1);
 }

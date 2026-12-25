@@ -151,3 +151,13 @@ fn workflow() {
     }
     assert!(samples.last().unwrap().0.is_empty(), "{samples:?}");
 }
+
+#[cfg(feature = "desktop")]
+#[test]
+fn restart_repair_admission_and_keep() {
+    if std::env::var(MODE).as_deref() == Ok("restart") {
+        super::super::pipeline_install_tests::restart_repair_fixture();
+    } else {
+        assert!(child("restart").status().unwrap().success());
+    }
+}

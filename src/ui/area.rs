@@ -223,6 +223,7 @@ impl State {
                     routed: None,
                     routed_revision: String::new(),
                     summary_language: None,
+                    interrupted: false,
                     notes_freshness: Default::default(),
                     notes: String::new(),
                     lines: Default::default(),
@@ -1066,10 +1067,10 @@ fn area_tasks(s: &State, area: &str, p: Palette) -> El {
                                 .w_full()
                                 .py(row_height(18.0) / 2.0)
                                 .gap(2.0)
-                                .child(
-                                    roles::SMALL
-                                        .wrap(&task.task, if task.done { p.faint } else { p.ink }),
-                                )
+                                .child(roles::SMALL.wrap(
+                                    super::list::flat(&task.task),
+                                    if task.done { p.faint } else { p.ink },
+                                ))
                                 .child(
                                     roles::META.wrap(
                                         if task.done { "Done" } else { "Open task" },
@@ -1794,6 +1795,7 @@ mod to_close_tests {
         press_key(&mut rt, "project-to-close-accept-other");
         assert!(rt.state.on_memory());
         assert_eq!(rt.state.memory.cursor.as_deref(), Some("other"));
+        settle_workers(&mut rt);
         assert_eq!(
             store.load().unwrap().proposals[0].status,
             ProposalStatus::Pending
@@ -1827,10 +1829,6 @@ mod to_close_tests {
         let _ = std::fs::remove_file(&export);
         std::fs::create_dir_all(&export).unwrap();
         press_key(&mut rt, "project-to-close-accept-p1");
-        assert_eq!(
-            store.load().unwrap().proposals[0].status,
-            ProposalStatus::Accepted
-        );
         assert!(
             rt.state
                 .notice
@@ -1842,20 +1840,26 @@ mod to_close_tests {
         assert_eq!(count_key(&rt, "notice-dismiss"), 1);
 
         settle_workers(&mut rt);
+        assert_eq!(
+            store.load().unwrap().proposals[0].status,
+            ProposalStatus::Accepted
+        );
         rt.update(|s, _| {
             s.memory.notice = None;
             s.memory.comment_for = Some("another-suggestion".into());
         });
         std::fs::remove_dir(&export).unwrap();
         press_key(&mut rt, "project-to-close-accept-p2");
-        assert_eq!(
-            store.load().unwrap().proposals[1].status,
-            ProposalStatus::Accepted
-        );
         assert!(export.is_file());
         assert_eq!(rt.state.notice, None);
         assert_eq!(rt.state.memory.notice, None);
         assert_eq!(count_key(&rt, "notice-dismiss"), 0);
+
+        settle_workers(&mut rt);
+        assert_eq!(
+            store.load().unwrap().proposals[1].status,
+            ProposalStatus::Accepted
+        );
     }
 
     #[test]
@@ -1997,10 +2001,6 @@ mod to_close_tests {
         let _ = std::fs::remove_file(&export);
         std::fs::create_dir_all(&export).unwrap();
         press_key(&mut rt, "project-to-close-accept-p1");
-        assert_eq!(
-            store.load().unwrap().proposals[0].status,
-            ProposalStatus::Accepted
-        );
         assert_eq!(count_key(&rt, "project-notice"), 1);
         let shown = rt
             .elements()
@@ -2010,6 +2010,12 @@ mod to_close_tests {
             .filter(|text| text.contains("export failed"))
             .count();
         assert_eq!(shown, 1, "{:?}", rt.state.notice);
+
+        settle_workers(&mut rt);
+        assert_eq!(
+            store.load().unwrap().proposals[0].status,
+            ProposalStatus::Accepted
+        );
     }
 
     #[test]

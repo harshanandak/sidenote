@@ -158,7 +158,11 @@ pub struct ChatMessageRecord {
 pub struct AppendOptions {
     pub msg_id: Option<String>,
     pub lock_local: bool,
+    /// The scope the caller prepared for. The append is refused if the chat now has another one.
+    pub expected_scope: Option<ChatScope>,
 }
+
+pub const SCOPE_CHANGED: &str = "The scope of this chat was changed in another window or on another device. Check it, then send again.";
 
 #[derive(Serialize, Deserialize)]
 /// Complete hydrated chat thread with sorted messages.
@@ -489,7 +493,11 @@ impl ChatStore {
             return Err(invalid("Invalid chat thread id"));
         }
         validate_message_text(&text)?;
-        let AppendOptions { msg_id, lock_local } = options;
+        let AppendOptions {
+            msg_id,
+            lock_local,
+            expected_scope,
+        } = options;
         let msg_id = match msg_id {
             Some(id) => {
                 if !valid_id(&id) {
@@ -522,6 +530,9 @@ impl ChatStore {
             let mut reg = meta_or_legacy_seed(bucket, &meta_key, legacy_seed.as_ref())?;
             if reg.data.deleted {
                 return Err(invalid("Chat thread was deleted"));
+            }
+            if expected_scope.is_some_and(|scope| scope != reg.data.scope) {
+                return Err(invalid(SCOPE_CHANGED));
             }
             let record = match bucket.get(&msg_key) {
                 Some(raw) => {
@@ -634,8 +645,64 @@ impl ChatStore {
         })
     }
 
-    /// Forks a new empty thread on scope change so broader-scope answers never leak into narrower scopes.
+    /// Gives an empty chat the new scope in place, keeping its id and name. A chat with messages
+    /// is forked instead, and `title` names only that fork.
     pub fn fork_on_scope_change(
+        &self,
+        source_thread_id: &str,
+        new_scope: ChatScope,
+        title: Option<&str>,
+    ) -> io::Result<ChatThreadMeta> {
+        match self.rescope_if_empty(source_thread_id, &new_scope)? {
+            Some(meta) => Ok(meta),
+            None => self.fork_thread(source_thread_id, new_scope, title),
+        }
+    }
+
+    /// Changes the scope inside the checked update that also proves the chat has no messages.
+    /// Messages share the bucket of their chat, and an unreadable one still counts. A chat
+    /// bridged from a legacy Ask store is never empty here, because that store lives outside the
+    /// bucket and keeps being imported. Returns `None`, with nothing changed, when it must fork.
+    fn rescope_if_empty(
+        &self,
+        thread_id: &str,
+        new_scope: &ChatScope,
+    ) -> io::Result<Option<ChatThreadMeta>> {
+        if !valid_id(thread_id) {
+            return Ok(None);
+        }
+        let meta_key = format!("{META_PREFIX}{thread_id}");
+        let msg_prefix = format!("{MSG_PREFIX}{thread_id}:");
+        let mut updated = None;
+        sync_state::update_checked(
+            &self.root,
+            &bucket_store(thread_id),
+            |bucket: &mut BucketStore| {
+                let Some(raw) = bucket.get(&meta_key) else {
+                    return Ok(());
+                };
+                let mut reg = decode::<ChatThreadMeta>(raw)?;
+                if reg.data.deleted
+                    || reg.data.promoted_from.is_some()
+                    || bucket.keys().any(|key| key.starts_with(&msg_prefix))
+                {
+                    return Ok(());
+                }
+                reg.data.scope = new_scope.clone();
+                reg.data.updated_at = now_iso();
+                bucket.insert(meta_key.clone(), serde_json::to_value(&reg)?);
+                updated = Some(reg.data);
+                Ok(())
+            },
+        )?;
+        if updated.is_some() {
+            self.maybe_rebuild_index();
+        }
+        Ok(updated)
+    }
+
+    /// Forks a new empty thread on scope change so broader-scope answers never leak into narrower scopes.
+    pub fn fork_thread(
         &self,
         source_thread_id: &str,
         new_scope: ChatScope,
@@ -649,7 +716,13 @@ impl ChatStore {
         let now = now_iso();
         let (title, title_source) = match title.map(str::trim).filter(|t| !t.is_empty()) {
             Some(t) => (t.to_string(), TitleSource::User),
-            None => (format!("{} (fork)", source.meta.title), TitleSource::Auto),
+            None if source.messages.is_empty() => {
+                (source.meta.title.clone(), source.meta.title_source)
+            }
+            None => {
+                let base = source.meta.title.trim_end_matches(" (fork)");
+                (format!("{base} (fork)"), TitleSource::Auto)
+            }
         };
         let meta = ChatThreadMeta {
             id: id.clone(),
@@ -1128,6 +1201,145 @@ mod tests {
     }
 
     #[test]
+    fn changing_scope_again_never_piles_up_fork_names() {
+        let (_dir, store) = test_store();
+        let scope = |id: &str| ChatScope::Meeting(id.into());
+        let ask = |id: &str| {
+            store
+                .append_message(
+                    id,
+                    ChatRole::User,
+                    "When do we launch?".into(),
+                    MessageStatus::Complete,
+                    MessageProvenance::default(),
+                    Vec::new(),
+                    AppendOptions::default(),
+                )
+                .unwrap();
+        };
+        let empty = store
+            .create_thread(ChatScope::AllMeetings, None, false)
+            .unwrap();
+        let first = store
+            .fork_on_scope_change(&empty.id, scope("1-1"), None)
+            .unwrap();
+        let second = store
+            .fork_on_scope_change(&first.id, scope("2-1"), None)
+            .unwrap();
+        assert_eq!(first.id, empty.id);
+        assert_eq!(second.id, empty.id);
+        assert_eq!(first.title, "New chat");
+        assert_eq!(second.title, "New chat");
+
+        ask(&second.id);
+        let third = store
+            .fork_on_scope_change(&second.id, scope("3-1"), None)
+            .unwrap();
+        assert_eq!(third.title, "When do we launch? (fork)");
+        ask(&third.id);
+        let fourth = store
+            .fork_on_scope_change(&third.id, scope("4-1"), None)
+            .unwrap();
+        assert_eq!(fourth.title, "When do we launch? (fork)");
+
+        let empty = store
+            .create_thread(ChatScope::AllMeetings, None, false)
+            .unwrap();
+        store.rename_thread(&empty.id, "New chat").unwrap();
+        let named = store
+            .fork_on_scope_change(&empty.id, scope("5-1"), None)
+            .unwrap();
+        ask(&named.id);
+        let named = store.load_thread(&named.id).unwrap().unwrap();
+        assert_eq!(named.meta.title, "New chat", "a chosen name is kept");
+    }
+
+    #[test]
+    fn an_empty_chat_changes_scope_in_place_until_it_has_a_message() {
+        let (dir, store) = test_store();
+        let chat = store
+            .create_thread(ChatScope::AllMeetings, Some("Launch plan"), true)
+            .unwrap();
+        store.set_pinned(&chat.id, true).unwrap();
+        for scope in [
+            ChatScope::Project("proj-1".into()),
+            ChatScope::Meeting("1-1".into()),
+            ChatScope::Meeting("2-1".into()),
+        ] {
+            let changed = store
+                .fork_on_scope_change(&chat.id, scope.clone(), None)
+                .unwrap();
+            assert_eq!(changed.id, chat.id);
+            let saved = store.load_thread(&chat.id).unwrap().unwrap().meta;
+            assert_eq!(saved, changed);
+            assert_eq!(saved.scope, scope);
+            assert_eq!(saved.title, "Launch plan");
+            assert_eq!(saved.title_source, TitleSource::User);
+            assert!(saved.pinned && saved.local_locked);
+            assert_eq!(saved.created_at, chat.created_at);
+            assert_eq!(saved.forked_from_thread_id, None);
+            let listed = store.list_cached_or_rebuild().unwrap();
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].scope, scope);
+        }
+
+        ChatStore::new(dir.path().to_path_buf())
+            .append_message(
+                &chat.id,
+                ChatRole::User,
+                "Asked in another window".into(),
+                MessageStatus::Complete,
+                MessageProvenance::default(),
+                Vec::new(),
+                AppendOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .rescope_if_empty(&chat.id, &ChatScope::AllMeetings)
+                .unwrap(),
+            None
+        );
+        let fork = store
+            .fork_on_scope_change(&chat.id, ChatScope::AllMeetings, None)
+            .unwrap();
+        assert_ne!(fork.id, chat.id);
+        assert_eq!(
+            fork.forked_from_thread_id.as_deref(),
+            Some(chat.id.as_str())
+        );
+        let source = store.load_thread(&chat.id).unwrap().unwrap();
+        assert_eq!(source.meta.scope, ChatScope::Meeting("2-1".into()));
+        assert_eq!(source.messages.len(), 1);
+        assert_eq!(store.list_threads().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_chat_bridged_from_a_legacy_store_or_deleted_never_changes_scope_in_place() {
+        let (_dir, store) = test_store();
+        let bridged = store
+            .ensure_legacy_thread(
+                crate::core::ALL_KEY,
+                ChatScope::AllMeetings,
+                "All notes chat",
+            )
+            .unwrap();
+        let fork = store
+            .fork_on_scope_change(&bridged.id, ChatScope::Meeting("1-1".into()), None)
+            .unwrap();
+        assert_ne!(fork.id, bridged.id);
+        let kept = store.load_thread(&bridged.id).unwrap().unwrap();
+        assert_eq!(kept.meta.scope, ChatScope::AllMeetings);
+
+        store.delete_thread(&fork.id).unwrap();
+        assert!(
+            store
+                .fork_on_scope_change(&fork.id, ChatScope::AllMeetings, None)
+                .is_err()
+        );
+    }
+
+    #[test]
     fn thread_crud_auto_title_pin_fork_and_index_rebuild() {
         let (dir, store) = test_store();
         let thread = store
@@ -1519,6 +1731,7 @@ mod tests {
                 AppendOptions {
                     msg_id: Some("retry-after-lock".into()),
                     lock_local: true,
+                    ..Default::default()
                 },
             )
         };
@@ -1568,7 +1781,7 @@ mod tests {
                             Vec::new(),
                             AppendOptions {
                                 msg_id: Some(msg_id.clone()),
-                                lock_local: false,
+                                ..Default::default()
                             },
                         ) {
                             Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
@@ -1648,8 +1861,8 @@ mod tests {
                 MessageProvenance::default(),
                 Vec::new(),
                 AppendOptions {
-                    msg_id: None,
                     lock_local: true,
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -1671,6 +1884,7 @@ mod tests {
                 AppendOptions {
                     msg_id: Some("oversize".into()),
                     lock_local: true,
+                    ..Default::default()
                 },
             )
             .unwrap_err();
@@ -1681,6 +1895,44 @@ mod tests {
     }
 
     #[test]
+    fn a_question_prepared_for_another_scope_is_not_saved() {
+        let (_dir, store) = test_store();
+        let chat = store
+            .create_thread(ChatScope::AllMeetings, None, false)
+            .unwrap();
+        let scope = ChatScope::Meeting("1-1".into());
+        store
+            .fork_on_scope_change(&chat.id, scope.clone(), None)
+            .unwrap();
+        let ask = |expected: ChatScope| {
+            store.append_message(
+                &chat.id,
+                ChatRole::User,
+                "What was decided?".into(),
+                MessageStatus::Complete,
+                MessageProvenance::default(),
+                Vec::new(),
+                AppendOptions {
+                    lock_local: true,
+                    expected_scope: Some(expected),
+                    ..Default::default()
+                },
+            )
+        };
+
+        let error = ask(ChatScope::AllMeetings).unwrap_err();
+        assert_eq!(error.to_string(), SCOPE_CHANGED);
+        let kept = store.load_thread(&chat.id).unwrap().unwrap();
+        assert!(kept.messages.is_empty());
+        assert!(!kept.meta.local_locked);
+        assert_eq!(kept.meta.title, "New chat");
+
+        ask(scope).unwrap();
+        let saved = store.load_thread(&chat.id).unwrap().unwrap();
+        assert_eq!(saved.messages.len(), 1);
+    }
+
+    #[test]
     fn caller_id_retry_is_idempotent_and_conflicting_content_errors() {
         let (_dir, store) = test_store();
         let thread = store
@@ -1688,7 +1940,7 @@ mod tests {
             .unwrap();
         let options = || AppendOptions {
             msg_id: Some("reply-1".into()),
-            lock_local: false,
+            ..Default::default()
         };
         let first = store
             .append_message(

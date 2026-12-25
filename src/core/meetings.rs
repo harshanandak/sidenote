@@ -8,6 +8,23 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Older interrupted recordings stored wall time even after both tracks stopped.
+pub(super) fn interrupted_audio_ms(manifest: &serde_json::Value) -> Option<u64> {
+    if manifest["status"] != "interrupted" {
+        return None;
+    }
+    ["microphone", "system"]
+        .into_iter()
+        .filter_map(|name| {
+            let track = &manifest[name];
+            track["samples"]
+                .as_u64()?
+                .saturating_mul(1_000)
+                .checked_div(track["sample_rate"].as_u64()?)
+        })
+        .max()
+}
+
 pub fn peers_dir() -> PathBuf {
     if let Some(dir) = super::paths::peers() {
         return dir;
@@ -314,6 +331,7 @@ pub struct Meeting {
     pub routed_revision: String,
     /// The language word stamped in the summary on screen (`made_by.language_passes`), if any.
     pub summary_language: Option<super::notes::Language>,
+    pub interrupted: bool,
     pub notes_freshness: super::notes::freshness::NotesFreshness,
     /// The user's own notes from `notes.md`, typed during the meeting (or imported). Empty when none.
     pub notes: String,
@@ -580,7 +598,10 @@ impl Meeting {
     fn pending_complete(folder: &Path) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
         let raw = super::file_reads::text(&folder.join("manifest.json"), 1024 * 1024)?;
         let manifest: Manifest = serde_json::from_str(&raw)?;
-        Ok(manifest.status.as_deref() == Some("complete"))
+        Ok(matches!(
+            manifest.status.as_deref(),
+            Some("complete" | "interrupted")
+        ))
     }
     pub fn has_summary(&self) -> bool {
         !self.summary_raw.is_empty()
@@ -636,7 +657,15 @@ impl Meeting {
         };
         let manifest: Manifest =
             match super::file_reads::text(&folder.join("manifest.json"), 1024 * 1024) {
-                Ok(raw) => serde_json::from_str(&raw)?,
+                Ok(raw) => {
+                    let mut manifest: Manifest = serde_json::from_str(&raw)?;
+                    if manifest.status.as_deref() == Some("interrupted")
+                        && let Some(duration) = interrupted_audio_ms(&serde_json::from_str(&raw)?)
+                    {
+                        manifest.duration_ms = Some(duration as f64);
+                    }
+                    manifest
+                }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => Manifest::default(),
                 Err(e) => return Err(e.into()),
             };
@@ -769,6 +798,7 @@ impl Meeting {
             routed,
             routed_revision,
             summary_language,
+            interrupted: manifest.status.as_deref() == Some("interrupted"),
             notes_freshness,
             notes,
             lines: lines.into(),
@@ -1346,6 +1376,11 @@ fn scan_catalog_with(
                 });
                 if let Ok(Some(mut m)) = loaded {
                     m.minutes = Some(session.elapsed_ms().div_ceil(60_000));
+                    if let [part] = &session.parts[..]
+                        && !session.ended_in_hex()
+                    {
+                        m.interrupted |= super::notes::queue::interrupted(&local.join(&part.id));
+                    }
                     if show_linked_text
                         && let Ok(text) = session.view_text(local).inspect_err(|e| {
                             if e.kind() != io::ErrorKind::NotFound {

@@ -14,8 +14,8 @@ use super::{
     tasks::{button, prop_row},
     theme::{PAGE_TITLE, Palette, display},
     widgets::{
-        ButtonDisabled, COLUMN, badge, dot, hairline, list_and_panel, notice_bar, page_shell,
-        panel_frame, panel_top, pressable, screen_header, spaced_caps, split_geometry,
+        ButtonDisabled, COLUMN, badge, dot, hairline, list_and_panel, notice_bar, page_notices,
+        page_shell, panel_frame, panel_top, pressable, screen_header, spaced_caps, split_geometry,
         state::{empty_state, error_state, loading_state},
         wide_page_shell,
     },
@@ -787,7 +787,7 @@ impl MemState {
             waiting
         };
         let mut ids: Vec<_> = waiting.iter().map(|pp| pp.proposal.id.clone()).collect();
-        if (!deck && !layout::pending_only(self.tab)) || (deck && self.tab == Tab::Accepted) {
+        if !layout::pending_only(self.tab) {
             ids.extend(
                 self.sorted_records()
                     .iter()
@@ -1843,7 +1843,7 @@ fn memory_guide(p: Palette) -> El {
         ),
         (
             "You stay in control",
-            "New suggestions wait in To review so you can approve, edit, or dismiss them before anything is saved.",
+            "New suggestions wait in To close so you can approve, edit, or dismiss them before anything is saved.",
         ),
         (
             "Used when you ask",
@@ -1898,7 +1898,7 @@ fn record_list(s: &State, width: f32, p: Palette) -> El {
         } else if m.records.is_empty() {
             (
                 "No saved memories yet",
-                "Approve suggestions in To review to build your saved memory.",
+                "Approve suggestions in To close to build your saved memory.",
             )
         } else if m.tab == Tab::All && m.scope == Scope::NeedsReview {
             (
@@ -2144,7 +2144,6 @@ fn list_column(
     // Before layout is available, use the cap and gutters of the rail-free page shell.
     let page_width = rune::memo::layout_with("memory-top", |rect| rect[2])
         .unwrap_or((list_w - 2.0 * 16.0).clamp(0.0, COLUMN));
-    let width = page_width.min(COLUMN);
     let view_width = if s.app_w.get() > 0.0 {
         s.app_w.get()
     } else {
@@ -2174,9 +2173,6 @@ fn list_column(
         .key("memory-top")
         .pt(Space::X20 + Space::X2)
         .pb(super::ask::FADE_CLEAR);
-    if m.migrated && m.layout() == layout::EffectiveLayout::List {
-        doc = doc.max_w(Size::MEMORY_COL);
-    }
     if !m.migrated {
         doc = doc.child(screen_header(
             text("Memory").key("memory-title"),
@@ -2234,7 +2230,7 @@ fn list_column(
                     col()
                         .key("screen-header")
                         .grow(1.0)
-                        .min_w(Space::X0)
+                        .min_w(Size::SEARCH_W)
                         .child(title_text())
                         .children(subtitle.map(|meta| meta.mt(Space::X4))),
                 )
@@ -2258,26 +2254,12 @@ fn list_column(
             layout::EffectiveLayout::Deck => {
                 if layout::pending_only(m.tab) {
                     deck::body(s, page_width, p)
-                } else if m.tab == Tab::Accepted {
-                    col().w_full().max_w(COLUMN).child(record_list(s, width, p))
-                } else if layout::proposals(m, m.kind).next().is_some() {
-                    proposal_list(s, p)
-                } else if m.can_show_empty() {
-                    if m.proposals.is_empty() {
-                        memory_empty(
-                            "All caught up",
-                            "When SideNote spots new facts, decisions, or commitments in your meetings, they wait here for your approval.",
-                            p,
-                        )
-                    } else {
-                        memory_empty(
-                            "No suggestions match these filters",
-                            "Clear a filter to see other suggestions waiting for review.",
-                            p,
-                        )
-                    }
                 } else {
-                    el()
+                    col()
+                        .w_full()
+                        .max_w(COLUMN)
+                        .child(proposal_list(s, p))
+                        .child(record_list(s, page_width.min(COLUMN), p))
                 }
             }
             layout::EffectiveLayout::Matrix => matrix::body(s, page_width, p),
@@ -2290,8 +2272,7 @@ fn list_column(
                         col()
                             .key("memory-records-section")
                             .w_full()
-                            .max_w(COLUMN)
-                            .child(record_list(s, width, p)),
+                            .child(record_list(s, page_width, p)),
                     );
                     let forgotten = m
                         .records
@@ -2322,7 +2303,8 @@ fn list_column(
         && m.search.text.trim().is_empty()
         && (!m.migrated || m.layout() == layout::EffectiveLayout::List)
     {
-        doc = doc.child(landing::history(s, p).key("memory-history"));
+        let history = landing::history(s, p).key("memory-history");
+        doc = doc.child(history);
     }
     let shell = if m.migrated {
         wide_page_shell(narrow, doc, p)
@@ -3742,18 +3724,19 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             .px(16.0);
         pane = pane.child(state_message(loading, "memory-loading"));
     }
-    if let Some(note) = &m.notice {
+    let strip = if let Some(note) = &m.notice {
         let dismiss = super::widgets::action("Dismiss", p)
             .key("memory-notice-dismiss")
             .on_press(|s: &mut State| s.memory.notice = None);
-        pane = pane.child(
+        Some(
             super::widgets::status_notice(note, &super::icons::FLAG, p)
                 .key("memory-notice")
                 .child(dismiss),
-        );
-    } else if let Some(note) = &s.notice {
-        pane = pane.child(notice_bar(note, p));
-    }
+        )
+    } else {
+        s.notice.as_ref().map(|note| notice_bar(note, p))
+    };
+    pane = pane.children(page_notices(strip));
     if let Some(result) = &m.result {
         pane = pane.child(
             col().w_full().px(Space::X16).pt(Space::X8).child(
@@ -3775,13 +3758,16 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             ),
         );
     }
-    pane.child(list_and_panel(
-        list_column(s, k, p, narrow, list_w, layer),
-        shown,
-        panel_w,
-        overlay,
-        p,
-    ))
+    pane.child(
+        list_and_panel(
+            list_column(s, k, p, narrow, list_w, layer),
+            shown,
+            panel_w,
+            overlay,
+            p,
+        )
+        .key("memory-columns"),
+    )
     .children(bulk::bar(s, p))
     .child(super::ask::overlay(s, k, p, ask_scroll, layer))
 }
@@ -4151,12 +4137,16 @@ mod refresh_tests {
     }
 
     fn assert_memory_page_geometry(scoped: bool) {
-        let widths = [1320.0_f32, 900.0, 820.0, 640.0, 360.0];
+        let widths = [
+            1650.0_f32, 1440.0, 1320.0, 1280.0, 900.0, 820.0, 640.0, 390.0, 360.0,
+        ];
         for (width, docked) in widths.into_iter().flat_map(|w| [(w, true), (w, false)]) {
             let sidebar = if docked && width >= 820.0 { 205.0 } else { 0.0 };
             let mut state = memory_page_state(true);
             super::super::scene_sidebar(&mut state, docked);
             let mut record = synthetic_record("sample", RecordType::Decision, "Synthetic workshop");
+            record.text =
+                Some("The invented lighthouse team will catalogue the northern islands".into());
             if scoped {
                 state.memory.meeting = Some("synthetic-workshop".into());
                 record.sources.push(MemorySource::Meeting {
@@ -4171,6 +4161,10 @@ mod refresh_tests {
             rt.settle_all();
             rt.frame(0.0);
             assert_eq!(rt.state.sidebar_docked(), sidebar > 0.0);
+            let title_width = rt
+                .text
+                .measure("Memory", display(PAGE_TITLE).lh(32.0), 1.0)
+                .0;
             let rect = |key| page_rect(&rt, key);
             let shell = rect("page-shell");
             let frame = rect("page-frame");
@@ -4185,11 +4179,23 @@ mod refresh_tests {
             assert_eq!(title[0], frame[0] + gutter);
             assert_eq!(title[3], 32.0);
             assert!(title[2] <= content_w);
+            assert!(title[2] + 1.0 >= title_width, "Memory at {width}");
+            assert!(
+                meta[2] >= Size::SEARCH_W.min(content_w),
+                "subtitle at {width}"
+            );
             assert_eq!(meta[1] - (title[1] + title[3]), 4.0);
             let pills = rect("memory-views");
             let record = rect("mrow-sample");
             assert_eq!((pills[0], record[0]), (title[0], title[0]));
-            assert_eq!(record[2], content_w.min(Size::MEMORY_COL));
+            assert_eq!(record[2], content_w);
+            let view = rect("memory-layout");
+            for line in [title, meta] {
+                assert!(
+                    line[0] + line[2] <= view[0] || line[1] + line[3] <= view[1],
+                    "header at {width}"
+                );
+            }
             let search = rect("mem-search");
             assert!(
                 search[0] >= frame[0] + gutter
@@ -4199,6 +4205,74 @@ mod refresh_tests {
             assert_eq!(title[0] + content_w, frame[0] + frame[2] - gutter);
             let [_, _, ask_w, ask_h] = rect("ask-pill");
             assert_eq!([ask_w, ask_h], [640.0_f32.min(shell[2] - 32.0), 48.0]);
+        }
+    }
+
+    /// The chosen layout's bolder name makes its button half a pixel wider, so a pixel is allowed.
+    #[test]
+    fn choosing_a_memory_layout_keeps_the_switcher_and_tabs_in_place() {
+        for width in [1536.0, 900.0, 390.0] {
+            for tab in [Tab::Review, Tab::Accepted] {
+                let mut state = memory_page_state(true);
+                state.sidebar_open.set(width > 1000.0);
+                state.memory.tab = tab;
+                state.memory.records = vec![synthetic_record(
+                    "sample",
+                    RecordType::Decision,
+                    "Synthetic workshop",
+                )];
+                state.memory.layout_choice = layout::LayoutChoice::List;
+                let mut rt = render_memory_page(state, width);
+                let place = |rt: &Runtime<State>| {
+                    [
+                        "memory-layout-List",
+                        "memory-layout-Deck",
+                        "memory-view-Pending",
+                        "mem-search",
+                    ]
+                    .map(|key| page_rect(rt, key))
+                };
+                let before = place(&rt);
+                for key in ["Deck", "Matrix", "Ledger", "List"] {
+                    click_memory_key(&mut rt, &format!("memory-layout-{key}"));
+                    let now = place(&rt);
+                    assert!(
+                        now.iter()
+                            .flatten()
+                            .zip(before.iter().flatten())
+                            .all(|(now, before)| (now - before).abs() < 1.0),
+                        "{key} at {width}: {now:?} was {before:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn kept_cards_show_saved_memory_and_never_the_to_close_text() {
+        for tab in [Tab::Accepted, Tab::All] {
+            let mut state = memory_page_state(true);
+            state.memory.tab = tab;
+            state.memory.layout_choice = layout::LayoutChoice::Deck;
+            state.memory.apply_snapshot(migrated_snapshot());
+            let mut rt = render_memory_page(state, 1320.0);
+            assert!(!has_text(&rt, "All caught up"));
+            assert!(has_text(&rt, "No memories saved yet"));
+            assert!(has_text(
+                &rt,
+                "New suggestions wait in To close so you can approve, edit, or dismiss them before anything is saved."
+            ));
+            rt.update(|s, _| {
+                s.memory.records = vec![synthetic_record(
+                    "sample",
+                    RecordType::Decision,
+                    "Synthetic workshop",
+                )];
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+            assert!(rt.find("mrow-sample").is_some());
+            assert_eq!(rt.state.memory.shown_ids(), ["sample"]);
         }
     }
 
@@ -4510,6 +4584,135 @@ mod refresh_tests {
     }
 
     #[test]
+    fn a_memory_strip_leaves_a_gap_and_no_strip_leaves_the_page_in_place() {
+        let mut state = memory_page_state(true);
+        state.memory.snapshot_loaded = true;
+        let mut rt = render_memory_page(state, 1320.0);
+        let top = page_rect(&rt, "memory-pane")[1];
+        assert_eq!(page_rect(&rt, "memory-landing")[1], top);
+        let settle = |rt: &mut Runtime<State>| {
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+
+        rt.update(|s, _| s.memory.notice = Some("The example was not saved.".into()));
+        settle(&mut rt);
+        let [_, strip, _, height] = page_rect(&rt, "memory-notice");
+        assert_eq!(strip, top);
+        let page = page_rect(&rt, "memory-landing")[1];
+        assert!((page - strip - height - 12.0).abs() < 0.1);
+
+        rt.update(|s, _| {
+            s.memory.notice = None;
+            s.notice = Some("The example was not saved.".into());
+        });
+        settle(&mut rt);
+        let [_, strip, _, height] = super::super::widgets::notice_bounds(&rt);
+        assert_eq!(strip, top);
+        let page = page_rect(&rt, "memory-landing")[1];
+        assert!((page - strip - height - 12.0).abs() < 0.1);
+
+        rt.update(|s, _| s.notice = None);
+        settle(&mut rt);
+        assert_eq!(page_rect(&rt, "memory-landing")[1], top);
+    }
+
+    #[test]
+    fn memory_notice_keeps_scroll_position() {
+        let mut state = memory_page_state(true);
+        state.memory.snapshot_loaded = true;
+        state.memory.tab = Tab::All;
+        state.memory.layout_choice = layout::LayoutChoice::List;
+        state.memory.records = (0..40)
+            .map(|i| {
+                synthetic_record(
+                    &format!("rec-{i:02}"),
+                    RecordType::Decision,
+                    &format!("Harbor {i}"),
+                )
+            })
+            .collect();
+        let mut rt = render_memory_page(state, 1320.0);
+        let settle = |rt: &mut Runtime<State>| {
+            for _ in 0..4 {
+                rt.frame(0.2);
+            }
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+        settle(&mut rt);
+
+        rt.update(|_, tx| tx.scroll_to_instant("memory-scroll", 0.0, 240.0));
+        settle(&mut rt);
+        let scrolled = rt.scroll_offset_f64("memory-scroll").unwrap().1;
+        assert!(scrolled > 0.0, "memory page did not scroll");
+
+        rt.update(|s, _| s.memory.notice = Some("Synthetic memory notice.".into()));
+        settle(&mut rt);
+        assert!(
+            rt.elements().iter().any(
+                |e| !e.exiting && e.key.as_deref() == Some(super::super::widgets::PAGE_NOTICES)
+            )
+        );
+        assert_eq!(
+            rt.scroll_offset_f64("memory-scroll").unwrap().1,
+            scrolled,
+            "showing a notice reset memory scroll"
+        );
+
+        let (x, y) = rt
+            .find("memory-notice-dismiss")
+            .expect("memory-notice-dismiss");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        assert!(rt.state.memory.notice.is_none());
+        assert!(
+            !rt.elements().iter().any(
+                |e| !e.exiting && e.key.as_deref() == Some(super::super::widgets::PAGE_NOTICES)
+            )
+        );
+        assert_eq!(
+            rt.scroll_offset_f64("memory-scroll").unwrap().1,
+            scrolled,
+            "dismissing a notice reset memory scroll"
+        );
+
+        rt.update(|s, _| s.memory.result = Some("Synthetic memory result.".into()));
+        settle(&mut rt);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("memory-result"))
+        );
+        assert_eq!(
+            rt.scroll_offset_f64("memory-scroll").unwrap().1,
+            scrolled,
+            "showing a result strip reset memory scroll"
+        );
+
+        let (x, y) = rt
+            .find("memory-result-dismiss")
+            .expect("memory-result-dismiss");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        assert!(rt.state.memory.result.is_none());
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("memory-result"))
+        );
+        assert_eq!(
+            rt.scroll_offset_f64("memory-scroll").unwrap().1,
+            scrolled,
+            "dismissing a result strip reset memory scroll"
+        );
+    }
+
+    #[test]
     fn memory_draws_one_shared_divider_on_the_desktop_pane() {
         let mut state = memory_page_state(true);
         state.memory.tab = Tab::All;
@@ -4549,10 +4752,14 @@ mod refresh_tests {
             let layout_box = page_rect(&rt, "memory-layout");
             let search_box = page_rect(&rt, "mem-search");
             let controls_w = (search_box[0] + search_box[2]) - layout_box[0];
-            assert_eq!(
-                page_rect(&rt, "screen-header")[2],
-                (frame - gutters).min(Size::MEMORY_COL) - controls_w - 12.0
-            );
+            let header = page_rect(&rt, "screen-header");
+            let remaining = frame - gutters - controls_w - Space::X12;
+            if remaining < Size::SEARCH_W {
+                assert_eq!(header[2], frame - gutters);
+                assert!(layout_box[1] >= header[1] + header[3] + Space::X12);
+            } else {
+                assert_eq!(header[2], remaining);
+            }
             page_rect(&rt, "mprop-sample")[3]
         });
         assert_eq!(
@@ -4591,6 +4798,7 @@ mod refresh_tests {
                 routed: None,
                 routed_revision: String::new(),
                 summary_language: None,
+                interrupted: false,
                 notes_freshness: Default::default(),
                 notes: String::new(),
                 lines: Default::default(),
@@ -5269,6 +5477,7 @@ mod refresh_tests {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            interrupted: false,
             notes_freshness: Default::default(),
             notes: String::new(),
             lines: Default::default(),
@@ -7106,6 +7315,7 @@ mod refresh_tests {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            interrupted: false,
             notes_freshness: Default::default(),
             notes: String::new(),
             lines: vec![sidenote::core::Line {

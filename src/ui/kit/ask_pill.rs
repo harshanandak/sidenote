@@ -1,8 +1,12 @@
-//! The locked Ask pill shell. The field, picker and send wiring stay with the
-//! Ask bar; this primitive owns the pill geometry and its focus ring.
-use super::tokens::{Elevation, Radius, Size, Space};
-use crate::ui::theme::Palette;
-use rune::{El, row};
+//! The locked Ask pill shell and its plain text field. The picker and send wiring stay with
+//! the bar that uses it; this primitive owns the pill geometry and its focus ring.
+use super::{
+    line_input::LineInput,
+    tokens::{Elevation, Radius, Size, Space},
+};
+use crate::ui::{State, roles, theme::Palette};
+use rune::{El, TextEdit, TextStyle, Tx, row};
+use rune_kit::{Kit, TextInput};
 
 pub fn ask_pill(children: impl IntoIterator<Item = El>, focused: bool, p: Palette) -> El {
     let mut pill = row()
@@ -24,6 +28,29 @@ pub fn ask_pill(children: impl IntoIterator<Item = El>, focused: bool, p: Palett
         }
     }
     pill.children(children)
+}
+
+/// The pill's one-line field, as high as the buttons beside it. Enter runs `submit`.
+pub fn ask_pill_field(
+    edit: &TextEdit,
+    (key, label): (&str, &str),
+    height: f32,
+    on_edit: fn(&mut State) -> &mut TextEdit,
+    submit: fn(&mut State, &mut Tx),
+    k: &Kit,
+) -> El {
+    TextInput::new(edit)
+        .plain()
+        .placeholder(label)
+        .label(label)
+        .height(height)
+        .text_style(roles::control_style(TextStyle::new(13.5, 400.0).lh(20.0)))
+        .on_line_edit(on_edit)
+        .on_submit(submit)
+        .build(k)
+        .key(key)
+        .grow(1.0)
+        .min_w(Space::X0)
 }
 
 #[cfg(test)]

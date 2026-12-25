@@ -3,6 +3,7 @@ use super::{
     State, area, roles,
     theme::{self, Palette},
 };
+use crate::ui::kit::line_input::LineInput;
 use crate::ui::widgets::ButtonDisabled;
 use rune::{El, GrowthSpec, ScrollSpec, col, row};
 use rune_kit::{Kit, Menu, MenuItem, Placement, TextInput};
@@ -192,7 +193,7 @@ fn project(s: &State, index: usize, p: Palette, narrow: bool) -> El {
     let input = TextInput::new(&r.area)
         .plain()
         .placeholder("Choose or enter area")
-        .on_edit(move |s: &mut State| {
+        .on_line_edit(move |s: &mut State| {
             match s.areas.editor.as_mut().and_then(|e| e.rows.get_mut(index)) {
                 Some(r) => &mut r.area,
                 None => &mut s.areas.input_sink,
@@ -286,7 +287,7 @@ fn project(s: &State, index: usize, p: Palette, narrow: bool) -> El {
                 TextInput::new(&r.search)
                     .plain()
                     .placeholder("Search these items")
-                    .on_edit(move |s: &mut State| {
+                    .on_line_edit(move |s: &mut State| {
                         match s.areas.editor.as_mut().and_then(|e| e.rows.get_mut(index)) {
                             Some(r) => &mut r.search,
                             None => &mut s.areas.input_sink,
@@ -369,7 +370,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
             TextInput::new(&e.search)
                 .plain()
                 .placeholder("Find a project or area")
-                .on_edit(|s: &mut State| match s.areas.editor.as_mut() {
+                .on_line_edit(|s: &mut State| match s.areas.editor.as_mut() {
                     Some(e) => &mut e.search,
                     None => &mut s.areas.input_sink,
                 })

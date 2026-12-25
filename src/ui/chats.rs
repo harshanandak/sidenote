@@ -1,9 +1,12 @@
 //! Persistent multi-turn Chats workspace with global, project and meeting scopes (Slice 5c).
 use super::{
-    Event, State, cards, icons,
+    Event, State,
+    ask::DOCK_BUTTON,
+    cards, icons,
     kit::{
-        Kit,
-        button::{ButtonVariant, button},
+        ControlState, Kit,
+        ask_pill::{ask_pill, ask_pill_field},
+        button::{ButtonVariant, button, paint as button_paint, stateful_shell},
         dialog::dialog_field,
         empty_state::empty_state,
         segmented::{SegmentedVariant, segment, segment_label, segmented_track},
@@ -13,7 +16,9 @@ use super::{
     refresh::{ChatSummary, ChatsIndex},
     roles,
     theme::{self, Palette},
-    widgets::{dot, pressable, screen_header, wide_page_shell},
+    widgets::{
+        ButtonRole, ORDINARY_ASK_WIDTH, dot, icon_button, pressable, screen_header, wide_page_shell,
+    },
 };
 use meetings_domain::{
     PERSONAL_WORKSPACE_ID,
@@ -228,6 +233,14 @@ fn scope_display(s: &State, scope: &ChatScope) -> String {
 }
 
 const PENDING_REPLY_WARNING: &str = "Save the pending reply above before sending another message.";
+const SEND_FAILED: &str = "Could not send the message. Try again.";
+const PIN_FAILED: &str = "Could not pin the chat. Try again.";
+const UNPIN_FAILED: &str = "Could not unpin the chat. Try again.";
+const RENAME_FAILED: &str = "Could not rename the chat. Try again.";
+
+fn chat_error(error: &std::io::Error, plain: &str) -> String {
+    super::project::save_notice_for("chats", error, plain)
+}
 
 /// History for one Ask: everything up to and including the question this Send saved, so a
 /// clock-skewed message from another device cannot become the final turn.
@@ -440,7 +453,7 @@ impl State {
                 self.hub.chat_id = None;
             }
             Err(error) => {
-                self.chats.error = Some(error.to_string());
+                self.chats.error = Some(chat_error(&error, "Could not open the chat. Try again."));
             }
         }
     }
@@ -467,17 +480,10 @@ impl State {
                 }
                 self.request_refresh();
             }
-            Err(error) => self.chats.error = Some(error.to_string()),
-        }
-    }
-
-    pub fn start_project_chat(&mut self, project_id: &str) {
-        self.project_workspace.action_error = None;
-        self.start_new_chat(ChatScope::Project(project_id.to_string()));
-        if self.hub.open != Some(super::nav::HubPage::Chats)
-            && let Some(err) = self.chats.error.clone()
-        {
-            self.project_workspace.action_error = Some(format!("Could not start chat: {err}"));
+            Err(error) => {
+                self.chats.error =
+                    Some(chat_error(&error, "Could not start a new chat. Try again."));
+            }
         }
     }
 
@@ -487,6 +493,9 @@ impl State {
         };
         match chat_store(self).set_pinned(&meta.id, !meta.pinned) {
             Ok(updated) => {
+                if matches!(self.chats.error.as_deref(), Some(PIN_FAILED | UNPIN_FAILED)) {
+                    self.chats.error = None;
+                }
                 if let Some(active) = &mut self.chats.active {
                     active.meta = updated;
                     let snapshot = active.clone();
@@ -495,7 +504,14 @@ impl State {
                 }
                 self.request_refresh();
             }
-            Err(error) => self.chats.error = Some(error.to_string()),
+            Err(error) => {
+                let plain = if meta.pinned {
+                    UNPIN_FAILED
+                } else {
+                    PIN_FAILED
+                };
+                self.chats.error = Some(chat_error(&error, plain));
+            }
         }
     }
 
@@ -520,6 +536,9 @@ impl State {
         match chat_store(self).rename_thread(&id, &title) {
             Ok(updated) => {
                 self.chats.renaming = false;
+                if self.chats.error.as_deref() == Some(RENAME_FAILED) {
+                    self.chats.error = None;
+                }
                 if let Some(active) = &mut self.chats.active {
                     active.meta = updated;
                     let snapshot = active.clone();
@@ -527,7 +546,9 @@ impl State {
                 }
                 self.request_refresh();
             }
-            Err(error) => self.chats.error = Some(error.to_string()),
+            Err(error) => {
+                self.chats.error = Some(chat_error(&error, RENAME_FAILED));
+            }
         }
     }
 
@@ -560,10 +581,34 @@ impl State {
                 }
                 self.request_refresh();
             }
-            Err(error) => self.chats.error = Some(error.to_string()),
+            Err(error) => {
+                self.chats.error =
+                    Some(chat_error(&error, "Could not delete the chat. Try again."));
+            }
         }
     }
 
+    /// Whether this session holds a question or reply for the chat that the store may not show.
+    fn chat_has_pending_work(&self, id: &str) -> bool {
+        self.chats
+            .running
+            .as_ref()
+            .is_some_and(|r| r.thread_id == id)
+            || self.chats.unsaved_replies.iter().any(|r| r.thread_id == id)
+            || self.chats.thread_errors.contains_key(id)
+    }
+
+    /// Whether a new scope goes to the open chat itself instead of starting a separate chat.
+    /// The store still checks for messages that this session has not seen.
+    fn scope_changes_in_place(&self) -> bool {
+        self.chats.active.as_ref().is_some_and(|t| {
+            t.messages.is_empty()
+                && t.meta.promoted_from.is_none()
+                && !self.chat_has_pending_work(&t.meta.id)
+        })
+    }
+
+    /// Changes the scope of an empty chat in place. Any other chat starts a separate one.
     pub fn fork_active_chat_scope(&mut self, scope: ChatScope) {
         self.chats.scope_picker = false;
         let Some(active) = &self.chats.active else {
@@ -574,17 +619,32 @@ impl State {
             return;
         }
         let id = active.meta.id.clone();
-        match chat_store(self).fork_on_scope_change(&id, scope, None) {
+        let store = chat_store(self);
+        let result = if self.scope_changes_in_place() {
+            store.fork_on_scope_change(&id, scope, None)
+        } else {
+            store.fork_thread(&id, scope, None)
+        };
+        match result {
             Ok(forked) => {
                 let full = ChatThreadFull {
                     meta: forked.clone(),
                     messages: Vec::new(),
                 };
                 self.upsert_chat_summary(&full);
+                if forked.id == id {
+                    self.ask_settings.scoped_threads.retain(|_, tid| *tid != id);
+                    self.chats.active = Some(full);
+                }
                 self.open_chats(Some(forked.id));
                 self.request_refresh();
             }
-            Err(error) => self.chats.error = Some(error.to_string()),
+            Err(error) => {
+                self.chats.error = Some(chat_error(
+                    &error,
+                    "Could not change the chat scope. Try again.",
+                ));
+            }
         }
     }
 
@@ -708,7 +768,7 @@ impl State {
                     messages: Vec::new(),
                 },
                 Err(error) => {
-                    self.ask_errors.insert(key, error.to_string());
+                    self.ask_errors.insert(key, chat_error(&error, SEND_FAILED));
                     return;
                 }
             },
@@ -729,7 +789,7 @@ impl State {
                     && !thread.meta.local_locked
                     && let Err(error) = store.lock_local(&thread.meta.id)
                 {
-                    self.ask_errors.insert(key, error.to_string());
+                    self.ask_errors.insert(key, chat_error(&error, SEND_FAILED));
                     return;
                 }
                 record
@@ -742,13 +802,14 @@ impl State {
                 MessageProvenance::default(),
                 Vec::new(),
                 AppendOptions {
-                    msg_id: None,
                     lock_local: plan.local_target,
+                    expected_scope: Some(thread.meta.scope.clone()),
+                    ..Default::default()
                 },
             ) {
                 Ok(record) => record,
                 Err(error) => {
-                    self.ask_errors.insert(key, error.to_string());
+                    self.ask_errors.insert(key, chat_error(&error, SEND_FAILED));
                     return;
                 }
             },
@@ -813,8 +874,9 @@ impl State {
         let suppressed = match core::meeting_delete::suppressed_ids(&self.store.root) {
             Ok(ids) => ids,
             Err(error) => {
-                self.chats.error = Some(format!(
-                    "Could not verify deleted meetings ({error}). Refresh before chatting."
+                self.chats.error = Some(chat_error(
+                    &error,
+                    "Could not verify deleted meetings. Refresh before chatting.",
                 ));
                 self.request_refresh();
                 return None;
@@ -847,7 +909,7 @@ impl State {
         let reply_msg_id = match chat_store(self).new_message_id() {
             Ok(id) => id,
             Err(error) => {
-                self.chats.error = Some(error.to_string());
+                self.chats.error = Some(chat_error(&error, SEND_FAILED));
                 return None;
             }
         };
@@ -1013,7 +1075,8 @@ impl State {
         };
         if plan.local_target && !thread.meta.local_locked {
             if let Err(error) = chat_store(self).lock_local(&thread_id) {
-                self.chats.error = Some(error.to_string());
+                self.chats.error =
+                    Some(chat_error(&error, "Could not retry the answer. Try again."));
                 return;
             }
             thread.meta.local_locked = true;
@@ -1070,7 +1133,7 @@ impl State {
                     messages: Vec::new(),
                 },
                 Err(error) => {
-                    self.chats.error = Some(error.to_string());
+                    self.chats.error = Some(chat_error(&error, SEND_FAILED));
                     return;
                 }
             },
@@ -1083,13 +1146,20 @@ impl State {
             MessageProvenance::default(),
             Vec::new(),
             AppendOptions {
-                msg_id: None,
                 lock_local: plan.local_target,
+                expected_scope: Some(thread.meta.scope.clone()),
+                ..Default::default()
             },
         ) {
             Ok(record) => record,
             Err(error) => {
-                self.chats.error = Some(error.to_string());
+                self.chats.error = Some(chat_error(&error, SEND_FAILED));
+                if let Ok(Some(stored)) = store.load_thread(&thread.meta.id)
+                    && stored.meta.scope != thread.meta.scope
+                {
+                    self.upsert_chat_summary(&stored);
+                    self.chats.active = Some(stored);
+                }
                 return;
             }
         };
@@ -1239,7 +1309,7 @@ impl State {
                         Vec::new(),
                         AppendOptions {
                             msg_id: Some(run.reply_msg_id.clone()),
-                            lock_local: false,
+                            ..Default::default()
                         },
                     ) {
                         Ok(record) => {
@@ -1259,7 +1329,8 @@ impl State {
                                 legacy_order: None,
                             });
                             err_msg = Some(format!(
-                                "Reply generated but could not be saved: {save_err}"
+                                "Reply generated but could not be saved. {}",
+                                chat_error(&save_err, "Try again.")
                             ));
                         }
                     }
@@ -1332,7 +1403,7 @@ impl State {
             record.citations,
             AppendOptions {
                 msg_id: Some(record.msg_id.clone()),
-                lock_local: false,
+                ..Default::default()
             },
         ) {
             Ok(saved) => {
@@ -1356,7 +1427,10 @@ impl State {
             Err(error) => {
                 self.chats.thread_errors.insert(
                     record.thread_id,
-                    format!("Still could not save reply: {error}"),
+                    format!(
+                        "Still could not save the reply. {}",
+                        chat_error(&error, "Try again.")
+                    ),
                 );
             }
         }
@@ -1460,6 +1534,35 @@ fn history_list(s: &State, p: Palette) -> El {
     list
 }
 
+/// The date comes first so a long title cannot cut it off.
+fn meeting_choice(m: &core::Meeting) -> String {
+    match m.started {
+        Some(at) => format!("Meeting {}: {}", at.format("%-d %b %Y, %H:%M"), m.title),
+        None => format!("Meeting: {}", m.title),
+    }
+}
+
+/// A scope button that keeps its natural size when it fits, shrinks to the panel
+/// when longer, cuts the label with an ellipsis, and keeps the full label for accessibility.
+fn scope_choice_button(label: String, variant: ButtonVariant, p: Palette) -> El {
+    let paint = button_paint(variant, p);
+    let base = row()
+        .h(Size::CONTROL)
+        .px(Space::X12)
+        .gap(Space::X6)
+        .items_center()
+        .justify_start()
+        .shrink()
+        .radius(Radius::BUTTON)
+        .clip_rounded(Radius::BUTTON)
+        .child(roles::CONTROL.medium().line(label.clone(), paint.ink))
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .cursor(rune::Cursor::Pointer);
+    stateful_shell(base, ControlState::Rest, &paint, Radius::BUTTON, p)
+}
+
 fn scope_picker_panel(s: &State, k: &Kit, p: Palette) -> El {
     let query = s.chats.scope_filter.text.trim().to_lowercase();
     let projects: Vec<_> = project_entries(s)
@@ -1478,7 +1581,11 @@ fn scope_picker_panel(s: &State, k: &Kit, p: Palette) -> El {
         .py(Space::X12)
         .gap(Space::X8)
         .child(roles::META.line(
-            "Changing scope starts a fresh isolated thread so unrelated notes never leak.",
+            if s.scope_changes_in_place() {
+                "Choose which notes this chat can use."
+            } else {
+                "Changing the scope starts a new chat, so notes don't mix."
+            },
             p.faint,
         ))
         .child(dialog_field(
@@ -1495,24 +1602,28 @@ fn scope_picker_panel(s: &State, k: &Kit, p: Palette) -> El {
                 .flex_wrap()
                 .gap(Space::X6)
                 .child(
-                    button("All notes", ButtonVariant::Neutral, p)
+                    scope_choice_button("All notes".into(), ButtonVariant::Neutral, p)
                         .key("chat-scope-all")
                         .on_press(|s: &mut State| s.fork_active_chat_scope(ChatScope::AllMeetings)),
                 )
                 .children(projects.into_iter().take(24).map(|proj| {
                     let pid = proj.id.clone();
-                    button(format!("Project: {}", proj.name), ButtonVariant::Neutral, p)
-                        .key(format!("chat-scope-proj-{}", proj.id))
-                        .on_press(move |s: &mut State| {
-                            s.fork_active_chat_scope(ChatScope::Project(pid.clone()))
-                        })
+                    scope_choice_button(
+                        format!("Project: {}", proj.name),
+                        ButtonVariant::Neutral,
+                        p,
+                    )
+                    .key(format!("chat-scope-proj-{}", proj.id))
+                    .on_press(move |s: &mut State| {
+                        s.fork_active_chat_scope(ChatScope::Project(pid.clone()))
+                    })
                 })),
         );
     if !meetings.is_empty() {
         panel = panel.child(row().w_full().flex_wrap().gap(Space::X6).children(
             meetings.into_iter().take(24).map(|m| {
                 let mid = m.id.clone();
-                button(format!("Meeting: {}", m.title), ButtonVariant::Ghost, p)
+                scope_choice_button(meeting_choice(m), ButtonVariant::Ghost, p)
                     .key(format!("chat-scope-meeting-{}", m.id))
                     .on_press(move |s: &mut State| {
                         s.fork_active_chat_scope(ChatScope::Meeting(mid.clone()))
@@ -1878,7 +1989,7 @@ fn conversation_pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El 
     body
 }
 
-/// Fixed composer below the chats scroll viewport; mirrors wide_page_shell width and gutters.
+/// The shared Ask bar below the chats scroll viewport, writing to the open chat.
 fn composer_dock(s: &State, k: &Kit, p: Palette, narrow: bool) -> Option<El> {
     let active = s.chats.active.as_ref()?;
     let streaming_here = s
@@ -1886,55 +1997,63 @@ fn composer_dock(s: &State, k: &Kit, p: Palette, narrow: bool) -> Option<El> {
         .running
         .as_ref()
         .is_some_and(|run| run.thread_id == active.meta.id);
-    let action_btn = if streaming_here {
-        button("Stop", ButtonVariant::Danger, p)
-            .key("chat-stop-button")
-            .on_press(State::stop_chat_stream)
+    let action = if streaming_here {
+        icon_button(
+            &icons::STOP,
+            "Stop",
+            "chat-stop-button",
+            ButtonRole::Primary,
+            quiet(p),
+        )
+        .on_press(State::stop_chat_stream)
     } else {
-        button("Send", ButtonVariant::Primary, p)
-            .key("chat-send-button")
-            .on_press(State::send_chat_message)
-    };
-
-    let composer = cards::panel(p)
+        let ready = !s.chats.composer.text.trim().is_empty();
+        icon_button(
+            &icons::ARROW_UP,
+            "Send (Enter)",
+            "chat-send-button",
+            ButtonRole::Primary,
+            if ready { p } else { quiet(p) },
+        )
+        .on_press(State::send_chat_message)
+    }
+    .size(DOCK_BUTTON, DOCK_BUTTON)
+    .radius(DOCK_BUTTON / 2.0)
+    .preserve_focus_on_press(true);
+    let input = ask_pill_field(
+        &s.chats.composer,
+        ("chat-composer-input", "Ask a question in this chat"),
+        DOCK_BUTTON,
+        |s| &mut s.chats.composer,
+        |s, _tx: &mut Tx| s.send_chat_message(),
+        k,
+    );
+    let composer = ask_pill([input, action], s.chats.composer.focused, p)
         .key("chat-composer")
-        .w_full()
-        .px(Space::X14)
-        .py(Space::X12)
-        .gap(Space::X8)
-        .child(
-            row()
-                .w_full()
-                .items_center()
-                .gap(Space::X8)
-                .child(
-                    dialog_field(
-                        &s.chats.composer,
-                        ("chat-composer-input", "Ask a question in this chat..."),
-                        |s| &mut s.chats.composer,
-                        |s, _tx: &mut Tx| s.send_chat_message(),
-                        k,
-                        p,
-                    )
-                    .grow(Space::X1),
-                )
-                .child(action_btn),
-        );
+        .max_w(ORDINARY_ASK_WIDTH)
+        .on_press(|_: &mut State, tx: &mut Tx| tx.focus("chat-composer-input", false));
 
     Some(
         col()
             .w_full()
             .items_center()
-            .py(Space::X12)
+            .px(if narrow { 16.0 } else { Size::PAGE_GUTTER })
+            .pt(Space::X10)
+            .pb(Space::X14)
             .fill(p.bg)
-            .child(
-                col()
-                    .w_full()
-                    .max_w(Size::PAGE_MAX)
-                    .px(if narrow { 16.0 } else { Size::PAGE_GUTTER })
-                    .child(composer.w_full()),
-            ),
+            .child(composer),
     )
+}
+
+/// The Ask bar's own button colours while there is nothing to send.
+fn quiet(p: Palette) -> Palette {
+    Palette {
+        button_fill: p.chip,
+        button_ink: p.ink,
+        button_primary_hover: p.button_hover,
+        button_primary_pressed: p.button_pressed,
+        ..p
+    }
 }
 
 /// Renders the full-page Persistent Chats workspace.
@@ -2006,7 +2125,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
 mod tests {
     use super::*;
     use crate::ui::nav::Page;
-    use sidenote::core::StateStore;
+    use sidenote::core::{StateStore, chat_store::SCOPE_CHANGED};
 
     #[cfg(test)]
     thread_local! {
@@ -2079,6 +2198,263 @@ mod tests {
                 "{left_key} ends at {left_end} past {right_key} starting at {right_start} for {context}"
             );
         }
+    }
+
+    #[test]
+    fn scope_list_tells_meetings_with_one_name_apart() {
+        use chrono::TimeZone as _;
+        let _scoped = crate::test_paths::scoped();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "0");
+        for (id, day) in [("a", 3), ("b", 10)] {
+            let mut m = meeting(id);
+            m.started = chrono::Local
+                .with_ymd_and_hms(2026, 12, day, 14, 30, 0)
+                .single();
+            state.meetings.push(m);
+        }
+        state.start_new_chat(ChatScope::AllMeetings);
+        state.chats.scope_picker = true;
+        let mut rt = rune::Runtime::new(
+            state,
+            crate::ui::view,
+            (1000.0, 700.0),
+            rune::Env::default(),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        let elements = rt.elements();
+        for (key, label) in [
+            (
+                "chat-scope-meeting-a",
+                "Meeting 3 Dec 2026, 14:30: Launch review",
+            ),
+            (
+                "chat-scope-meeting-b",
+                "Meeting 10 Dec 2026, 14:30: Launch review",
+            ),
+        ] {
+            let choice = elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"));
+            assert_eq!(choice.label.as_deref(), Some(label));
+        }
+        rt.set_viewport((360.0, 700.0), 1.0);
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        for key in ["chat-scope-meeting-a", "chat-scope-meeting-b"] {
+            assert_buttons_fit(&rt.elements(), &[key], 360.0, "scope list at 360");
+        }
+    }
+
+    fn add_scope_project(state: &mut State, id: &str, name: &str) {
+        state.areas.catalog.projects.insert(
+            id.into(),
+            core::areas::Project {
+                schema_version: 1,
+                id: id.into(),
+                name: name.into(),
+                area_id: None,
+                status: core::areas::Status::Active,
+                converted_to: None,
+                extra: std::collections::BTreeMap::new(),
+            },
+        );
+    }
+
+    fn scope_picker_runtime(state: State, width: f32) -> rune::Runtime<State> {
+        let mut rt = rune::Runtime::with_text(
+            state,
+            crate::ui::view,
+            (width, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        rt
+    }
+
+    #[test]
+    fn scope_picker_truncates_long_project_names_and_keeps_them_pressable() {
+        let _scoped = crate::test_paths::scoped();
+        let cases = [
+            (
+                390.0_f32,
+                52_usize,
+                "Invented lighthouse research and navigation workshop",
+            ),
+            (
+                900.0_f32,
+                108_usize,
+                "Invented lighthouse research and navigation workshop covering coastal beacon engineering and harbour manuals",
+            ),
+        ];
+        for (width, expected_len, name) in cases {
+            assert_eq!(name.chars().count(), expected_len);
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = state_in(dir.path(), "0");
+            add_scope_project(&mut state, "proj-short", "Harbour");
+            add_scope_project(&mut state, "proj-long", name);
+            state.start_new_chat(ChatScope::AllMeetings);
+            state.chats.scope_picker = true;
+            let mut rt = scope_picker_runtime(state, width);
+            let elements = rt.elements();
+            let panel = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("chats-scope-picker"))
+                .unwrap_or_else(|| panic!("missing scope picker at {width}"));
+            let panel_right = panel.rect[0] + panel.rect[2];
+
+            let expected_label = format!("Project: {name}");
+            let button = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("chat-scope-proj-proj-long"))
+                .unwrap_or_else(|| panic!("missing long project button at {width}"));
+            assert!(
+                button.rect[2] > 0.0
+                    && button.rect[0] >= panel.rect[0]
+                    && button.rect[0] + button.rect[2] <= panel_right,
+                "project button {:?} escaped panel {:?} at {width}",
+                button.rect,
+                panel.rect
+            );
+            assert_eq!(
+                button.accessible_name.as_deref(),
+                Some(expected_label.as_str()),
+                "accessible name lost full project title at {width}"
+            );
+            let button_prefix = format!("{}/", button.path);
+            let label_el = elements
+                .iter()
+                .find(|e| {
+                    !e.exiting
+                        && e.path.starts_with(&button_prefix)
+                        && e.text.as_deref() == Some(expected_label.as_str())
+                })
+                .unwrap_or_else(|| panic!("missing long project text at {width}"));
+            assert!(
+                label_el.truncate && label_el.text_cut,
+                "expected truncated text for {expected_len}-char project at {width}: truncate={} text_cut={}",
+                label_el.truncate,
+                label_el.text_cut
+            );
+            assert!(
+                label_el.rect[0] + label_el.rect[2] <= button.rect[0] + button.rect[2] + 0.5,
+                "project text {:?} overflowed button {:?} at {width}",
+                label_el.rect,
+                button.rect
+            );
+
+            let short_button = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("chat-scope-proj-proj-short"))
+                .unwrap_or_else(|| panic!("missing short project button at {width}"));
+            assert!(
+                short_button.rect[2] > 0.0
+                    && short_button.rect[0] >= panel.rect[0]
+                    && short_button.rect[0] + short_button.rect[2] <= panel_right,
+                "short project button {:?} escaped panel {:?} at {width}",
+                short_button.rect,
+                panel.rect
+            );
+            let short_prefix = format!("{}/", short_button.path);
+            let short_text = elements
+                .iter()
+                .find(|e| {
+                    !e.exiting
+                        && e.path.starts_with(&short_prefix)
+                        && e.text.as_deref() == Some("Project: Harbour")
+                })
+                .unwrap_or_else(|| panic!("missing short project text at {width}"));
+            assert!(
+                !short_text.text_cut,
+                "short project name was unexpectedly cut at {width}"
+            );
+
+            rt.update(|_, tx| tx.scroll_into_view("chat-scope-proj-proj-long"));
+            rt.settle_all();
+            rt.frame(0.0);
+            press(&mut rt, "chat-scope-proj-proj-long");
+            assert_eq!(
+                rt.state.chats.active.as_ref().map(|t| &t.meta.scope),
+                Some(&ChatScope::Project("proj-long".into())),
+                "pressing long project button did not select project at {width}"
+            );
+            assert!(!rt.state.chats.scope_picker);
+        }
+    }
+
+    #[test]
+    fn scope_picker_truncates_long_meeting_titles_with_ellipsis() {
+        let _scoped = crate::test_paths::scoped();
+        let title = "Invented lighthouse research and navigation workshop";
+        assert_eq!(title.chars().count(), 52);
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "0");
+        let mut m = meeting("m-long");
+        m.title = title.into();
+        let expected_label = meeting_choice(&m);
+        state.meetings.push(m);
+        state.start_new_chat(ChatScope::AllMeetings);
+        state.chats.scope_picker = true;
+
+        let mut rt = scope_picker_runtime(state, 390.0);
+        let elements = rt.elements();
+        let panel = elements
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("chats-scope-picker"))
+            .expect("missing scope picker");
+        let button = elements
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("chat-scope-meeting-m-long"))
+            .expect("missing long meeting button");
+        assert!(
+            button.rect[2] > 0.0
+                && button.rect[0] >= panel.rect[0]
+                && button.rect[0] + button.rect[2] <= panel.rect[0] + panel.rect[2],
+            "meeting button {:?} escaped panel {:?}",
+            button.rect,
+            panel.rect
+        );
+        assert_eq!(
+            button.accessible_name.as_deref(),
+            Some(expected_label.as_str())
+        );
+        let button_prefix = format!("{}/", button.path);
+        let label_el = elements
+            .iter()
+            .find(|e| {
+                !e.exiting
+                    && e.path.starts_with(&button_prefix)
+                    && e.text.as_deref() == Some(expected_label.as_str())
+            })
+            .expect("missing long meeting text");
+        assert!(
+            label_el.truncate && label_el.text_cut,
+            "expected truncated meeting text: truncate={} text_cut={}",
+            label_el.truncate,
+            label_el.text_cut
+        );
+        assert!(
+            label_el.rect[0] + label_el.rect[2] <= button.rect[0] + button.rect[2] + 0.5,
+            "meeting text {:?} overflowed button {:?}",
+            label_el.rect,
+            button.rect
+        );
+
+        rt.update(|_, tx| tx.scroll_into_view("chat-scope-meeting-m-long"));
+        rt.settle_all();
+        rt.frame(0.0);
+        press(&mut rt, "chat-scope-meeting-m-long");
+        assert_eq!(
+            rt.state.chats.active.as_ref().map(|t| &t.meta.scope),
+            Some(&ChatScope::Meeting("m-long".into()))
+        );
+        assert!(!rt.state.chats.scope_picker);
     }
 
     #[test]
@@ -2321,6 +2697,11 @@ mod tests {
             assert!(composer.rect[1] + composer.rect[3] <= size.1);
             assert!(rt.find("chat-composer-input").is_some());
             assert!(rt.find("chat-send-button").is_some());
+            let gutter = if narrow { 16.0 } else { Size::PAGE_GUTTER };
+            let room = pane.rect[2] - 2.0 * gutter;
+            assert_eq!(composer.rect[2], ORDINARY_ASK_WIDTH.min(room));
+            assert_eq!(composer.rect[3], Size::ASK);
+            assert!(rt.find("ask-mic").is_none());
         }
     }
 
@@ -2352,7 +2733,7 @@ mod tests {
         state.toggle_active_chat_pin();
         assert!(state.chats.active.as_ref().unwrap().meta.pinned);
 
-        state.start_project_chat("proj-alpha");
+        state.start_new_chat(ChatScope::Project("proj-alpha".into()));
         let second_id = state.chats.active.as_ref().unwrap().meta.id.clone();
         assert_ne!(first_id, second_id);
         assert_eq!(
@@ -2360,6 +2741,8 @@ mod tests {
             ChatScope::Project("proj-alpha".into())
         );
 
+        add_question(dir.path(), &second_id);
+        state.sync_active_chat(Some(second_id.clone()));
         state.fork_active_chat_scope(ChatScope::Meeting("1-1".into()));
         let third_id = state.chats.active.as_ref().unwrap().meta.id.clone();
         assert_ne!(second_id, third_id);
@@ -2406,6 +2789,7 @@ mod tests {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            interrupted: false,
             notes_freshness: Default::default(),
             notes: "Launch notes".into(),
             lines: Default::default(),
@@ -2473,6 +2857,7 @@ mod tests {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            interrupted: false,
             notes_freshness: Default::default(),
             notes: "Launch notes".into(),
             lines: Default::default(),
@@ -2634,6 +3019,7 @@ mod tests {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            interrupted: false,
             notes_freshness: Default::default(),
             notes: "Launch notes".into(),
             lines: Default::default(),
@@ -2727,7 +3113,7 @@ mod tests {
                 Vec::new(),
                 AppendOptions {
                     msg_id: Some("reply-id".into()),
-                    lock_local: false,
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -2786,6 +3172,7 @@ mod tests {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            interrupted: false,
             notes_freshness: Default::default(),
             notes: String::new(),
             lines: Default::default(),
@@ -3486,7 +3873,7 @@ mod tests {
                     Vec::new(),
                     AppendOptions {
                         msg_id: Some(id.into()),
-                        lock_local: false,
+                        ..Default::default()
                     },
                 )
                 .unwrap();
@@ -3510,6 +3897,190 @@ mod tests {
         assert!(history.iter().all(|m| !m.text.contains("parent secret")));
         state.stop_chat_stream();
         state.chats.running = None;
+    }
+
+    fn add_question(dir: &std::path::Path, thread_id: &str) {
+        ChatStore::new(dir.to_path_buf())
+            .append_message(
+                thread_id,
+                ChatRole::User,
+                "When do we launch?".into(),
+                MessageStatus::Complete,
+                MessageProvenance::default(),
+                Vec::new(),
+                AppendOptions::default(),
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn changing_the_scope_of_an_empty_chat_keeps_one_chat_and_the_typed_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "3");
+        let store = ChatStore::new(dir.path().to_path_buf());
+        state.start_new_chat(ChatScope::Person("person-1".into()));
+        let id = open_id(&state).unwrap();
+        state.chats.composer.text = "half a question".into();
+        assert_eq!(state.ask_settings.scoped_threads.len(), 1);
+        state.chats.filter = ChatFilter::Projects;
+
+        for (scope, label, remembered) in [
+            (ChatScope::Project("proj-alpha".into()), "Project", true),
+            (ChatScope::Meeting("1-1".into()), "Meeting", false),
+            (ChatScope::AllMeetings, "All notes", false),
+        ] {
+            state.chats.scope_picker = true;
+            state.fork_active_chat_scope(scope.clone());
+            assert_eq!(state.chats.error, None);
+            assert!(!state.chats.scope_picker);
+            let active = state.chats.active.as_ref().unwrap();
+            assert_eq!(active.meta.id, id);
+            assert_eq!(active.meta.scope, scope);
+            assert_eq!(state.hub.chat_id.as_deref(), Some(id.as_str()));
+            assert_eq!(state.chats.composer.text, "half a question");
+            assert_eq!(state.chats_index.threads.len(), 1);
+            assert_eq!(state.chats_index.threads[0].id, id);
+            assert_eq!(state.chats_index.threads[0].scope, label);
+            assert!(!state.filter_hides_active_chat());
+            let key = format!("scope-{}", to_ask_scope(&scope).hash());
+            let threads = &state.ask_settings.scoped_threads;
+            assert_eq!(threads.len(), usize::from(remembered));
+            assert_eq!(threads.contains_key(&key), remembered);
+            let listed = store.list_threads().unwrap();
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].scope, scope);
+        }
+
+        add_question(dir.path(), &id);
+        state.fork_active_chat_scope(ChatScope::Meeting("1-1".into()));
+        assert_ne!(open_id(&state).unwrap(), id);
+        assert_eq!(state.chats_index.threads.len(), 2);
+        let first = store.load_thread(&id).unwrap().unwrap();
+        assert_eq!(first.meta.scope, ChatScope::AllMeetings);
+        assert_eq!(
+            state.chats.drafts.get(&id).map(String::as_str),
+            Some("half a question")
+        );
+    }
+
+    #[test]
+    fn the_scope_picker_says_whether_a_new_chat_starts() {
+        const IN_PLACE: &str = "Choose which notes this chat can use.";
+        const NEW_CHAT: &str = "Changing the scope starts a new chat, so notes don't mix.";
+        type Setup = fn(&mut State, &str);
+        let _scoped = crate::test_paths::scoped();
+        let setups: [(Setup, bool); 4] = [
+            (|_, _| {}, true),
+            (|state, id| state.chats.running = Some(answering(id)), false),
+            (
+                |state, id| {
+                    state
+                        .chats
+                        .thread_errors
+                        .insert(id.into(), "No answer".into());
+                },
+                false,
+            ),
+            (
+                |state, _| {
+                    let active = state.chats.active.as_mut().unwrap();
+                    active.meta.promoted_from = Some("all".into());
+                },
+                false,
+            ),
+        ];
+        for (setup, in_place) in setups {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = state_in(dir.path(), "3");
+            state.start_new_chat(ChatScope::AllMeetings);
+            let id = open_id(&state).unwrap();
+            setup(&mut state, &id);
+            state.chats.scope_picker = true;
+            let mut rt = rune::Runtime::new(
+                state,
+                crate::ui::view,
+                (1000.0, 700.0),
+                rune::Env::default(),
+            );
+            rt.settle_all();
+            rt.frame(0.0);
+            let shows = |line: &str| {
+                rt.elements()
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some(line))
+            };
+            assert_eq!(shows(IN_PLACE), in_place);
+            assert_eq!(shows(NEW_CHAT), !in_place);
+            rt.update(|s, _| s.fork_active_chat_scope(ChatScope::Meeting("1-1".into())));
+            assert_eq!(open_id(&rt.state).unwrap() == id, in_place);
+        }
+    }
+
+    #[test]
+    fn a_chat_with_a_running_unsaved_or_failed_reply_is_not_empty() {
+        let setups: [fn(&mut State, &str); 3] = [
+            |state, id| state.chats.running = Some(answering(id)),
+            |state, id| {
+                let mut reply = rec(
+                    "unsaved-reply",
+                    ChatRole::Assistant,
+                    "unsaved answer",
+                    "2026-01-01T00:00:00Z",
+                );
+                reply.thread_id = id.into();
+                state.chats.unsaved_replies.push(reply);
+            },
+            |state, id| {
+                state
+                    .chats
+                    .thread_errors
+                    .insert(id.into(), "No answer".into());
+            },
+        ];
+        for setup in setups {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = state_in(dir.path(), "3");
+            state.start_new_chat(ChatScope::AllMeetings);
+            let id = open_id(&state).unwrap();
+            setup(&mut state, &id);
+            state.fork_active_chat_scope(ChatScope::Meeting("1-1".into()));
+            assert_ne!(open_id(&state).unwrap(), id);
+            let kept = ChatStore::new(dir.path().to_path_buf())
+                .load_thread(&id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(kept.meta.scope, ChatScope::AllMeetings);
+        }
+    }
+
+    #[test]
+    fn a_question_is_not_sent_with_a_scope_that_was_changed_elsewhere() {
+        clear_chat_run_captures();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "3");
+        state.meetings = vec![meeting("1700000000002-1")];
+        install_fixture_runners(&mut state);
+        state.ask_settings.pick = Some(("Codex".into(), Some("gpt-6.1-terra".into())));
+        state.start_new_chat(ChatScope::AllMeetings);
+        let id = open_id(&state).unwrap();
+        let store = ChatStore::new(dir.path().to_path_buf());
+        let scope = ChatScope::Meeting("1700000000002-1".into());
+        store
+            .fork_on_scope_change(&id, scope.clone(), None)
+            .unwrap();
+
+        state.chats.composer.text = "What was decided?".into();
+        state.send_chat_message();
+        assert!(state.chats.running.is_none());
+        assert!(chat_run_captures().is_empty());
+        assert_eq!(state.chats.error.as_deref(), Some(SCOPE_CHANGED));
+        assert_eq!(state.chats.composer.text, "What was decided?");
+        assert_eq!(state.chats.active.as_ref().unwrap().meta.scope, scope);
+        let stored = store.load_thread(&id).unwrap().unwrap();
+        assert!(stored.messages.is_empty());
+
+        send_and_finish(&mut state, "What was decided?", "Friday");
+        assert_eq!(open_id(&state).unwrap(), id);
     }
 
     #[test]
@@ -3768,5 +4339,204 @@ mod tests {
                 .iter()
                 .any(|k| k.starts_with("chat-copy-") || k.starts_with("chat-retry-"))
         );
+    }
+
+    #[test]
+    fn a_blocked_store_shows_a_plain_message_when_renaming_or_sending_a_chat() {
+        let _scoped = crate::test_paths::scoped();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "4");
+        state.meetings = vec![meeting("1700000000010-1")];
+        let mut local = core::provider::Settings::local();
+        local.enabled = true;
+        local.base_url = "http://127.0.0.1:1/v1".into();
+        state.ask_settings.connection.settings = local;
+        state.start_new_chat(ChatScope::AllMeetings);
+        let id = open_id(&state).unwrap();
+        let bucket = core::chat_store::bucket_store(&id);
+        let lock = dir
+            .path()
+            .join("local/locks")
+            .join(format!("{}.lock", blake3::hash(bucket.as_bytes()).to_hex()));
+        let _ = std::fs::remove_file(&lock);
+        std::fs::create_dir_all(&lock).unwrap();
+
+        state.start_rename_active_chat();
+        state.chats.rename_input = TextEdit::new("Harbor sync");
+        state.submit_rename_active_chat();
+        assert_eq!(
+            state.chats.error.as_deref(),
+            Some("Could not rename the chat. Try again.")
+        );
+        assert!(state.chats.renaming);
+
+        state.chats.composer.text = "What did Harbor decide?".into();
+        state.send_chat_message();
+        assert_eq!(state.chats.error.as_deref(), Some(SEND_FAILED));
+        assert!(state.chats.running.is_none());
+        assert_eq!(state.chats.composer.text, "What did Harbor decide?");
+
+        let busy = std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            std::io::Error::from_raw_os_error(32),
+        );
+        assert_eq!(chat_error(&busy, SEND_FAILED), SEND_FAILED);
+
+        state.chats.unsaved_replies.push(ChatMessageRecord {
+            thread_id: id.clone(),
+            msg_id: "reply-1".into(),
+            role: ChatRole::Assistant,
+            text: "Harbor chose Tuesday".into(),
+            status: MessageStatus::Complete,
+            provenance: MessageProvenance::default(),
+            citations: Vec::new(),
+            created_at: chrono::Utc::now().to_rfc3339(),
+            device_id: String::new(),
+            legacy_order: None,
+        });
+        state.retry_save_unsaved_reply("reply-1");
+        assert_eq!(
+            state.chats.thread_errors.get(&id).map(String::as_str),
+            Some("Still could not save the reply. Try again.")
+        );
+        state.chats.unsaved_replies.clear();
+        crate::ui::project::tests::assert_logged("chats io_error kind=", &["Harbor"]);
+
+        std::fs::remove_dir(&lock).unwrap();
+        state.submit_rename_active_chat();
+        assert!(!state.chats.renaming);
+        assert_eq!(
+            state.chats.active.as_ref().unwrap().meta.title,
+            "Harbor sync"
+        );
+    }
+
+    #[test]
+    fn a_refusal_from_the_chat_store_keeps_its_own_message() {
+        let _scoped = crate::test_paths::scoped();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "4");
+        state.meetings = vec![meeting("1700000000011-1")];
+        let mut local = core::provider::Settings::local();
+        local.enabled = true;
+        local.base_url = "http://127.0.0.1:1/v1".into();
+        state.ask_settings.connection.settings = local;
+        state.start_new_chat(ChatScope::AllMeetings);
+        let id = open_id(&state).unwrap();
+        ChatStore::new(dir.path().to_path_buf())
+            .delete_thread(&id)
+            .unwrap();
+
+        state.chats.composer.text = "Still there?".into();
+        state.send_chat_message();
+
+        assert_eq!(
+            state.chats.error.as_deref(),
+            Some("Chat thread was deleted")
+        );
+        assert!(state.chats.running.is_none());
+        assert_eq!(state.chats.composer.text, "Still there?");
+    }
+
+    fn chat_bucket_lock(root: &std::path::Path, thread_id: &str) -> std::path::PathBuf {
+        let bucket = core::chat_store::bucket_store(thread_id);
+        root.join("local/locks")
+            .join(format!("{}.lock", blake3::hash(bucket.as_bytes()).to_hex()))
+    }
+
+    #[test]
+    fn pin_and_unpin_clear_their_error_when_retry_succeeds() {
+        let _scoped = crate::test_paths::scoped();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "4");
+        state.start_new_chat(ChatScope::AllMeetings);
+        let id = open_id(&state).unwrap();
+        let lock = chat_bucket_lock(dir.path(), &id);
+        let _ = std::fs::remove_file(&lock);
+        std::fs::create_dir_all(&lock).unwrap();
+
+        state.toggle_active_chat_pin();
+        assert_eq!(state.chats.error.as_deref(), Some(PIN_FAILED));
+        assert!(!state.chats.active.as_ref().unwrap().meta.pinned);
+
+        std::fs::remove_dir(&lock).unwrap();
+        state.toggle_active_chat_pin();
+        assert_eq!(state.chats.error, None);
+        assert!(state.chats.active.as_ref().unwrap().meta.pinned);
+
+        let _ = std::fs::remove_file(&lock);
+        std::fs::create_dir_all(&lock).unwrap();
+        state.toggle_active_chat_pin();
+        assert_eq!(state.chats.error.as_deref(), Some(UNPIN_FAILED));
+        assert!(state.chats.active.as_ref().unwrap().meta.pinned);
+
+        std::fs::remove_dir(&lock).unwrap();
+        state.toggle_active_chat_pin();
+        assert_eq!(state.chats.error, None);
+        assert!(!state.chats.active.as_ref().unwrap().meta.pinned);
+    }
+
+    #[test]
+    fn rename_clears_its_error_when_retry_succeeds() {
+        let _scoped = crate::test_paths::scoped();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "4");
+        state.start_new_chat(ChatScope::AllMeetings);
+        let id = open_id(&state).unwrap();
+        let lock = chat_bucket_lock(dir.path(), &id);
+        let _ = std::fs::remove_file(&lock);
+        std::fs::create_dir_all(&lock).unwrap();
+
+        state.start_rename_active_chat();
+        state.chats.rename_input = TextEdit::new("Harbor notes");
+        state.submit_rename_active_chat();
+        assert_eq!(state.chats.error.as_deref(), Some(RENAME_FAILED));
+        assert!(state.chats.renaming);
+
+        std::fs::remove_dir(&lock).unwrap();
+        state.submit_rename_active_chat();
+        assert_eq!(state.chats.error, None);
+        assert!(!state.chats.renaming);
+        assert_eq!(
+            state.chats.active.as_ref().unwrap().meta.title,
+            "Harbor notes"
+        );
+    }
+
+    #[test]
+    fn pending_reply_warning_survives_successful_pin_and_rename() {
+        let _scoped = crate::test_paths::scoped();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "4");
+        state.start_new_chat(ChatScope::AllMeetings);
+        let id = open_id(&state).unwrap();
+        state.chats.unsaved_replies.push(ChatMessageRecord {
+            thread_id: id,
+            msg_id: "pending-1".into(),
+            role: ChatRole::Assistant,
+            text: "Pending answer".into(),
+            status: MessageStatus::Complete,
+            provenance: MessageProvenance::default(),
+            citations: Vec::new(),
+            created_at: "2026-01-01T00:00:00Z".into(),
+            device_id: String::new(),
+            legacy_order: None,
+        });
+        state.chats.composer.text = "Follow up".into();
+        state.send_chat_message();
+        assert_eq!(state.chats.error.as_deref(), Some(PENDING_REPLY_WARNING));
+
+        state.toggle_active_chat_pin();
+        assert!(state.chats.active.as_ref().unwrap().meta.pinned);
+        assert_eq!(state.chats.error.as_deref(), Some(PENDING_REPLY_WARNING));
+
+        state.start_rename_active_chat();
+        state.chats.rename_input = TextEdit::new("Cedar check-in");
+        state.submit_rename_active_chat();
+        assert_eq!(
+            state.chats.active.as_ref().unwrap().meta.title,
+            "Cedar check-in"
+        );
+        assert_eq!(state.chats.error.as_deref(), Some(PENDING_REPLY_WARNING));
     }
 }

@@ -1,4 +1,5 @@
 use super::{State, area, roles, theme::Palette};
+use crate::ui::kit::line_input::LineInput;
 use crate::ui::widgets::ButtonDisabled;
 use rune::{El, TextEdit, col};
 use rune_kit::{Kit, Menu, MenuItem, Placement, TextInput};
@@ -230,7 +231,7 @@ fn name_input(s: &State, k: &Kit, p: Palette) -> El {
     TextInput::new(&editor.name)
         .plain()
         .placeholder("Area name")
-        .on_edit(|s: &mut State| match s.areas.editor.as_mut() {
+        .on_line_edit(|s: &mut State| match s.areas.editor.as_mut() {
             Some(e) => &mut e.name,
             None => &mut s.areas.input_sink,
         })

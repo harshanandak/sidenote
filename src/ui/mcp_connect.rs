@@ -71,9 +71,8 @@ fn push_button(label: &str, key: &str, variant: ButtonVariant, p: Palette) -> El
 fn note(line: El) -> El {
     col().w_full().min_w(0.0).px(Space::X16).child(line)
 }
-/// The paste guidance under a row, sharing the row inset: the file path on its own line, then the
-/// instruction, then the empty-file line. Padding top and bottom are equal, so the space above
-/// the note and below it to the divider match.
+/// The paste guidance an open row shows above [`config_details`], which names the file. It shares
+/// the row inset.
 fn paste_notes(agent: &Agent, p: Palette) -> El {
     let path = agent.path.display().to_string();
     let instruction = agent.paste_note().replace(&format!(" of {path}"), "");
@@ -83,13 +82,17 @@ fn paste_notes(agent: &Agent, p: Palette) -> El {
         .px(Space::X16)
         .py(Space::X8)
         .gap(Space::X4)
-        .child(roles::SMALL.wrap(breakable(&path), p.soft))
         .child(
             roles::SMALL
                 .wrap(breakable(&instruction), p.soft)
                 .role("status"),
         )
         .child(roles::META.wrap(agent.empty_file_note(), p.soft))
+}
+/// What adding an app reported, without the paste steps: those hold the config path and show
+/// only while the app is open.
+fn result_text(agent: &Agent, text: &str) -> String {
+    text.replace(&agent.paste_note(), "").trim_end().to_owned()
 }
 fn breakable(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 16);
@@ -181,6 +184,7 @@ pub fn section(s: &State, p: Palette) -> El {
         .filter(|a| a.client.visible(cfg!(target_os = "linux")))
         .collect();
     agents.sort_by_key(|a| a.status == Status::NotInstalled);
+    let missing = agents.iter().any(|a| a.status == Status::NotInstalled);
     for agent in agents {
         let client = agent.client;
         if agent.status == Status::NotInstalled && !s.connection.show_all {
@@ -254,10 +258,7 @@ pub fn section(s: &State, p: Palette) -> El {
             )
             .button_disabled(busy || agent.status != Status::NotAdded);
             if !busy && agent.status == Status::NotAdded {
-                action = action.on_press(move |s: &mut State| {
-                    s.connection.client = client;
-                    s.connect_agents(true, Some(client));
-                });
+                action = action.on_press(move |s: &mut State| s.connect_agents(true, Some(client)));
             }
             control = control.child(action);
         }
@@ -266,7 +267,7 @@ pub fn section(s: &State, p: Palette) -> El {
         }
         control = control.child(chevron);
         body = body.child(
-            super::hex::settings::setting_row(
+            super::widgets::pressable(super::hex::settings::setting_row(
                 s,
                 &format!("connect-{}", client.name()),
                 client.name(),
@@ -274,9 +275,11 @@ pub fn section(s: &State, p: Palette) -> El {
                 control,
                 false,
                 p,
-            )
+            ))
+            .focus_ring(2.0, -2.0, p.accent)
             .label(format!("Show config for {}", client.name()))
             .expanded(open)
+            .press_on_return()
             .on_press(move |s: &mut State| {
                 s.connection.client = client;
                 s.connection.show_details = !open;
@@ -286,20 +289,21 @@ pub fn section(s: &State, p: Palette) -> El {
             let (Ok(text) | Err(text)) = result;
             body = body.child(note(
                 roles::SMALL
-                    .wrap(breakable(text), if result.is_ok() { p.ink } else { p.warn })
+                    .wrap(
+                        breakable(&result_text(agent, text)),
+                        if result.is_ok() { p.ink } else { p.warn },
+                    )
                     .role("status"),
             ));
-        } else {
+        } else if let Some(detail) = &agent.detail {
+            body = body.child(note(
+                roles::SMALL.wrap(breakable(detail), p.warn).role("status"),
+            ));
+        }
+        if open {
             if paste {
                 body = body.child(paste_notes(agent, p));
             }
-            if let Some(detail) = &agent.detail {
-                body = body.child(note(
-                    roles::SMALL.wrap(breakable(detail), p.warn).role("status"),
-                ));
-            }
-        }
-        if open {
             body = body.child(
                 config_details(agent, &exe, p).key(format!("connect-details-{}", client.name())),
             );
@@ -354,7 +358,7 @@ pub fn section(s: &State, p: Palette) -> El {
                     .gap(Space::X8)
                     .child(add_all)
                     .child(recheck)
-                    .child(show_more),
+                    .children(missing.then_some(show_more)),
             )
             .child(roles::META.wrap(
                 "Add to all installed adds Claude Code and Codex through their own commands. Other apps need a paste.",
@@ -467,6 +471,33 @@ mod tests {
     fn text_left(e: &rune::ElementInfo) -> f32 {
         e.rect[0] + e.inset[0]
     }
+    fn redraw(rt: &mut rune::Runtime<State>) {
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+    /// The texts on the page that hold a config path, a config entry or paste steps.
+    fn config_texts(rt: &rune::Runtime<State>) -> Vec<String> {
+        rt.elements()
+            .iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.text.as_deref())
+            .map(|text| text.replace('\u{200b}', ""))
+            .filter(|text| {
+                [
+                    "fake-agents",
+                    "config.json",
+                    "Config file:",
+                    "Paste this inside",
+                    "mcp",
+                    "{",
+                    "\"sidenote\"",
+                ]
+                .iter()
+                .any(|part| text.contains(part))
+            })
+            .collect()
+    }
     #[test]
     fn a_long_unbroken_path_gets_break_points_and_the_text_is_unchanged() {
         let path = format!("E:\\{}\\{}", "A".repeat(120), "b".repeat(50));
@@ -506,7 +537,12 @@ mod tests {
             return;
         }
         for width in [1320.0, 360.0] {
-            let rt = connected_runtime(width);
+            let mut rt = connected_runtime(width);
+            rt.update(|s, _| {
+                s.connection.client = Client::Cursor;
+                s.connection.show_details = true;
+            });
+            redraw(&mut rt);
             let elements = rt.elements();
             let card = by_key(&elements, "mcp-connect");
             let intro = elements
@@ -583,6 +619,31 @@ mod tests {
         }
     }
     #[test]
+    fn show_all_is_offered_only_when_it_reveals_an_app() {
+        if sidenote::core::CHANNEL == sidenote::core::Channel::Stable {
+            return;
+        }
+        let mut rt = connected_runtime(1320.0);
+        let hidden = Client::ALL[4].name();
+        let listed = |rt: &rune::Runtime<State>| {
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some(hidden))
+        };
+        assert!(rt.find("connect-more").is_some() && !listed(&rt));
+        rt.update(|s, _| s.connection.show_all = true);
+        rt.frame(0.1);
+        assert!(rt.find("connect-more").is_some() && listed(&rt));
+        rt.update(|s, _| {
+            for agent in &mut s.connection.agents {
+                agent.status = Status::Added;
+            }
+        });
+        rt.settle_all();
+        rt.frame(0.1);
+        assert!(rt.find("connect-more").is_none() && listed(&rt));
+    }
+    #[test]
     fn an_added_app_shows_its_status_once_without_a_disabled_button() {
         if sidenote::core::CHANNEL == sidenote::core::Channel::Stable {
             return;
@@ -657,5 +718,115 @@ mod tests {
                 .iter()
                 .all(|e| e.key.as_deref() != Some("connect-copy"))
         );
+    }
+    #[test]
+    fn config_text_shows_only_for_the_open_app() {
+        if sidenote::core::CHANNEL == sidenote::core::Channel::Stable {
+            return;
+        }
+        for width in [1320.0, 360.0] {
+            let _scoped = crate::test_paths::scoped();
+            let mut rt = connected_runtime(width);
+            assert_eq!(config_texts(&rt), Vec::<String>::new(), "{width}");
+            for client in listed_clients() {
+                rt.update(|s, _| {
+                    s.connection.client = client;
+                    s.connection.show_details = true;
+                });
+                redraw(&mut rt);
+                let elements = rt.elements();
+                for other in listed_clients() {
+                    assert_eq!(
+                        by_key(&elements, &format!("connect-{}", other.name())).expanded,
+                        Some(other == client),
+                        "{width}"
+                    );
+                }
+                let texts = config_texts(&rt);
+                let paths: Vec<_> = texts.iter().filter(|t| t.contains("fake-agents")).collect();
+                let folder = std::path::Path::new("fake-agents").join(client.name());
+                assert_eq!(paths.len(), 1, "{width} {texts:?}");
+                assert!(
+                    paths[0].contains(&folder.display().to_string()),
+                    "{width} {texts:?}"
+                );
+                let steps = texts.iter().any(|t| t.contains("Paste this inside"));
+                assert_eq!(steps, !client.adds_by_cli());
+            }
+            rt.update(|s, _| s.connection.show_details = false);
+            redraw(&mut rt);
+            assert_eq!(config_texts(&rt), Vec::<String>::new(), "{width}");
+        }
+    }
+    #[test]
+    fn results_and_errors_stay_visible_on_closed_rows_without_the_paste_steps() {
+        if sidenote::core::CHANNEL == sidenote::core::Channel::Stable {
+            return;
+        }
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = connected_runtime(1320.0);
+        rt.update(|s, _| {
+            let connection = &mut s.connection;
+            for agent in &mut connection.agents {
+                match agent.client {
+                    Client::Cursor => {
+                        let refused = agent.add(std::path::Path::new("sidenote"));
+                        assert!(refused.as_ref().unwrap_err().contains("fake-agents"));
+                        connection.results.push((agent.client, refused));
+                    }
+                    Client::Codex => connection
+                        .results
+                        .push((agent.client, Ok("Added to Codex.".into()))),
+                    Client::ClaudeCode => agent.detail = Some("Could not read config.".into()),
+                    _ => {}
+                }
+            }
+        });
+        redraw(&mut rt);
+        let shown: Vec<String> = rt
+            .elements()
+            .iter()
+            .filter(|e| e.role == "status")
+            .filter_map(|e| e.text.as_deref())
+            .map(|text| text.replace('\u{200b}', ""))
+            .collect();
+        for text in [
+            "Needs a paste: Sidenote does not edit Cursor's config.",
+            "Added to Codex.",
+            "Could not read config.",
+        ] {
+            assert!(shown.iter().any(|s| s == text), "missing {text}: {shown:?}");
+        }
+        assert_eq!(config_texts(&rt), Vec::<String>::new());
+    }
+    #[test]
+    fn the_keyboard_opens_and_closes_an_app_and_screen_readers_hear_it() {
+        if sidenote::core::CHANNEL == sidenote::core::Channel::Stable {
+            return;
+        }
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = connected_runtime(1320.0);
+        rt.update(|_, tx| tx.focus("connect-Cursor", true));
+        redraw(&mut rt);
+        let expanded = |rt: &rune::Runtime<State>| {
+            rt.accessibility_tree()
+                .nodes
+                .iter()
+                .find(|(_, node)| node.author_id() == Some("connect-Cursor"))
+                .and_then(|(_, node)| node.is_expanded())
+        };
+        assert_eq!(expanded(&rt), Some(false));
+        for (key, open) in [
+            (rune::Key::Enter, true),
+            (rune::Key::Enter, false),
+            (rune::Key::Text(" ".into()), true),
+        ] {
+            let row = by_key(&rt.elements(), "connect-Cursor").clone();
+            assert!(row.focused && row.focusable && row.role == "button");
+            rt.key(key.into());
+            redraw(&mut rt);
+            assert_eq!(expanded(&rt), Some(open));
+            assert_eq!(!config_texts(&rt).is_empty(), open);
+        }
     }
 }
