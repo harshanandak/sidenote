@@ -209,6 +209,7 @@ impl TaskStore {
             &self.root,
             "projects.json",
             |p: &mut Projects| {
+                p.repair_unsorted_project();
                 let (current, assignments) =
                     self.merge_snapshot(p, &preview.from, &preview.into)?;
                 if current != *preview {
@@ -278,7 +279,9 @@ impl TaskStore {
                 Ok(())
             },
             |before| {
-                if self.merge_inventory(before, &preview.from, &preview.into)? != *preview {
+                let mut repaired = before.clone();
+                repaired.repair_unsorted_project();
+                if self.merge_inventory(&repaired, &preview.from, &preview.into)? != *preview {
                     return Err(invalid(
                         "Items changed before publication; review a fresh preview",
                     ));
@@ -334,6 +337,7 @@ impl TaskStore {
             &self.root,
             "projects.json",
             |p: &mut Projects| {
+                p.repair_unsorted_project();
                 let merge = p
                     .merges
                     .get(from)
@@ -394,11 +398,13 @@ impl TaskStore {
                 Ok(())
             },
             |before| {
-                let (current, assignments) = self.undo_state(before)?;
+                let mut repaired = before.clone();
+                repaired.repair_unsorted_project();
+                let (current, assignments) = self.undo_state(&repaired)?;
                 if current != dependencies {
                     return Err(invalid("Items changed before undo; reload and try again"));
                 }
-                verify_assignments(&before.merges[from], &assignments)
+                verify_assignments(&repaired.merges[from], &assignments)
             },
         )
     }
