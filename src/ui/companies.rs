@@ -400,7 +400,8 @@ fn is_alias_suffix(part: &str, company_name: &str, parts: &[&str], index: usize)
         || (is_dotted_suffix(part) && !matches_initials(part, company_name, parts, index))
 }
 
-fn parse_aliases(text: &str, company_name: &str) -> Vec<String> {
+/// `stored` aliases that only look like a legal ending stay separate; a listed ending still joins.
+fn parse_aliases(text: &str, company_name: &str, stored: &[String]) -> Vec<String> {
     let parts: Vec<&str> = text
         .split(',')
         .map(str::trim)
@@ -409,7 +410,8 @@ fn parse_aliases(text: &str, company_name: &str) -> Vec<String> {
     let mut aliases: Vec<String> = Vec::new();
     let mut prev_bare_suffix = false;
     for (index, &part) in parts.iter().enumerate() {
-        let suffix = is_alias_suffix(part, company_name, &parts, index);
+        let kept = !is_company_suffix(part) && stored.iter().any(|alias| alias == part);
+        let suffix = !kept && is_alias_suffix(part, company_name, &parts, index);
         if suffix
             && !prev_bare_suffix
             && let Some(prev) = aliases.last_mut()
@@ -869,7 +871,13 @@ impl State {
         let (name, notes, kind) = (c.name.text.clone(), c.notes.text.clone(), c.kind.clone());
         let aliases = match &c.saved_aliases {
             Some((initial, saved)) if c.aliases.text == *initial => saved.clone(),
-            _ => parse_aliases(&c.aliases.text, &name),
+            saved => {
+                let stored = saved
+                    .as_ref()
+                    .map(|(_, a)| a.as_slice())
+                    .unwrap_or_default();
+                parse_aliases(&c.aliases.text, &name, stored)
+            }
         };
         let instructions = c.instructions.text.clone();
         let selected = c.selected.clone();
@@ -4479,9 +4487,13 @@ mod tests {
                 ],
             ),
         ] {
-            let parsed = parse_aliases(input, "");
+            let parsed = parse_aliases(input, "", &[]);
             assert_eq!(parsed, expected, "{input}");
-            assert_eq!(parse_aliases(&parsed.join(", "), ""), parsed, "{input}");
+            assert_eq!(
+                parse_aliases(&parsed.join(", "), "", &[]),
+                parsed,
+                "{input}"
+            );
         }
     }
 
@@ -4550,14 +4562,27 @@ mod tests {
                 vec!["Fabrikam Iberia", "FIT", "Northwind", "West"],
             ),
         ] {
-            let parsed = parse_aliases(input, company_name);
+            let parsed = parse_aliases(input, company_name, &[]);
             assert_eq!(parsed, expected, "{company_name} / {input}");
             assert_eq!(
-                parse_aliases(&parsed.join(", "), company_name),
+                parse_aliases(&parsed.join(", "), company_name, &[]),
                 parsed,
                 "{company_name} / {input}"
             );
         }
+    }
+
+    #[test]
+    fn stored_dotted_alias_stays_separate_when_other_aliases_change() {
+        let stored = ["Fabrikam Spain", "F.I.T.", "S.L."].map(String::from);
+        assert_eq!(
+            parse_aliases(
+                "Fabrikam Spain, F.I.T., Fabrikam UK, S.L.",
+                "Fabrikam Global",
+                &stored
+            ),
+            ["Fabrikam Spain", "F.I.T.", "Fabrikam UK, S.L."]
+        );
     }
 
     #[test]
@@ -4657,6 +4682,20 @@ mod tests {
         for (id, expected, _) in &saved {
             assert_eq!(on_disk.orgs[id].data.aliases, *expected);
         }
+
+        let fit_id = &saved.last().unwrap().0;
+        rt.update(|s, _| {
+            s.companies.selected = Some(fit_id.clone());
+            s.edit_company();
+            s.companies.aliases = TextEdit::new("Fabrikam Spain, F.I.T.");
+            s.save_org();
+        });
+        drain(&mut rt);
+        assert!(rt.state.companies.notice.is_none());
+        assert_eq!(
+            rt.state.orgs.orgs[fit_id].data.aliases,
+            ["Fabrikam Spain", "F.I.T."]
+        );
     }
 
     #[test]
