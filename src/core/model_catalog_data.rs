@@ -19,6 +19,26 @@ pub static VOICE_MODEL: Model = Model {
     source: "https://github.com/modelscope/3D-Speaker",
     runtime_note: "Pinned as Hex pins it. Pure Rust inference in the speech worker; explicit installation only.",
 };
+/// Optional on-device cleanup tagger, off by default. Kept out of [`MODELS`] because that list
+/// feeds the speech model pickers, Settings and the server's list; `model_catalog::model` and
+/// `model_catalog::cleanup_model` still resolve it by id.
+pub static CLEANUP_TAGGER_MODEL: Model = Model {
+    id: "hex-cleanup-tagger-v3",
+    name: "Hex Cleanup Tagger v3.1",
+    languages: &["en"],
+    runtime: Runtime::Tract,
+    role: Role::Cleanup,
+    files: &[ModelFile {
+        name: "HexCleanupTagger-3-onnx.zip",
+        url: "https://github.com/anomalyco/hex/releases/download/model-cleanup-tagger-3/HexCleanupTagger-3-onnx.zip",
+        sha256: "e8e468e3e36b45a0c62f6aab136a49ecb0de451e43690f02bffe5303140c42ce",
+        bytes: 26_975_342,
+    }],
+    licence: "MIT",
+    minimum_ram_mb: Some(128),
+    source: "https://github.com/anomalyco/hex/releases/tag/model-cleanup-tagger-3",
+    runtime_note: "Pinned to Hex's model-cleanup-tagger-3 release (CleanupTaggerV3.1). Optional on-device download, off by default; pure Rust inference via tract, never a speech or server model.",
+};
 pub static MODELS: &[Model] = &[
     Model {
         id: "silero-vad",
