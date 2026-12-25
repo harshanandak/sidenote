@@ -86,6 +86,10 @@ pub fn split_title(task: &str) -> (&str, &str) {
             bounded
         };
     }
+    // Every word can be one that cannot end a title, as in "One to one".
+    if title.is_empty() {
+        title = &text[..whole_words];
+    }
     (title, task)
 }
 
@@ -343,6 +347,21 @@ mod tests {
             ),
         ] {
             assert_eq!(split_title(task), (expected, task));
+        }
+    }
+
+    #[test]
+    fn a_task_with_text_always_has_a_title() {
+        for (task, expected) in [
+            ("One to one", "One to one"),
+            ("One to one: agree the March plan with Sam", "One to one"),
+            ("1:1 with Sam", "1:1 with Sam"),
+            ("1:1 with Sam to agree the March plan", "1:1 with Sam"),
+            ("10:30 call with the vendor team about prices", "10:30 call"),
+            ("42", "42"),
+            ("the: a", "the"),
+        ] {
+            assert_eq!(split_title(task).0, expected, "{task:?}");
         }
     }
 
