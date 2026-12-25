@@ -505,22 +505,13 @@ impl State {
         if typed.is_empty() {
             return;
         }
-        let Some(line) = self.current().and_then(|m| {
-            if self.transcript_original
-                && let Some(routed) = &m.routed
-            {
-                let target = sidenote::core::seconds(&typed)? as f64;
-                return routed.segments.iter().position(|segment| {
-                    (segment.end > segment.start && segment.start <= target && target < segment.end)
-                        || segment
-                            .sources
-                            .iter()
-                            .any(|source| source.chunk.start <= target && target < source.chunk.end)
-                });
-            }
-            m.target(&typed)
-        }) else {
-            self.notice = Some("Try a time that is in the meeting, such as 14:22.".into());
+        let Some(line) = self
+            .current()
+            .and_then(|m| transcript_jump_target(m, &typed, self.transcript_original))
+        else {
+            self.notice = Some(JUMP_NOTICE.into());
+            self.highlight = None;
+            self.pending_scroll = None;
             return;
         };
         self.notice = None;
@@ -533,6 +524,91 @@ impl State {
         });
         self.scroll_to_centered_target(format!("line-{line}"), tx);
     }
+}
+
+const JUMP_NOTICE: &str = "Try a time that is in the meeting, such as 14:22.";
+
+fn typed_has_nonzero_fraction(stamp: &str) -> bool {
+    stamp
+        .split_once('.')
+        .is_some_and(|(_, fraction)| fraction.bytes().any(|byte| byte != b'0'))
+}
+
+/// Resolves a typed transcript jump within `[0, end]`, where `end` is the greater
+/// of the saved meeting length (`minutes * 60`) and the latest transcript time so
+/// a time with a line is never refused. Times from `0:00` up to the first line
+/// land on the earliest timed line.
+fn transcript_jump_target(m: &Meeting, typed: &str, original: bool) -> Option<usize> {
+    let target_secs = sidenote::core::seconds(typed)?;
+    let saved_end = m.minutes.unwrap_or(0).saturating_mul(60);
+    if original && let Some(routed) = &m.routed {
+        let target = target_secs as f64;
+        let mut first: Option<(usize, f64)> = None;
+        let mut last: Option<(usize, f64)> = None;
+        for (i, segment) in routed.segments.iter().enumerate() {
+            let start = if segment.end > segment.start {
+                Some(segment.start)
+            } else {
+                segment
+                    .sources
+                    .iter()
+                    .map(|source| source.chunk.start)
+                    .reduce(f64::min)
+            };
+            let end = (segment.end > segment.start)
+                .then_some(segment.end)
+                .into_iter()
+                .chain(segment.sources.iter().map(|source| source.chunk.end))
+                .reduce(f64::max);
+            if let Some(start) = start
+                && first.is_none_or(|(_, best)| start < best)
+            {
+                first = Some((i, start));
+            }
+            if let Some(end) = end
+                && last.is_none_or(|(_, best)| end >= best)
+            {
+                last = Some((i, end));
+            }
+        }
+        let (first_idx, first_start) = first?;
+        let (last_idx, last_end) = last?;
+        let end = (saved_end as f64).max(last_end);
+        if target > end
+            || (target_secs == saved_end
+                && (saved_end as f64) > last_end
+                && typed_has_nonzero_fraction(typed))
+        {
+            return None;
+        }
+        return routed
+            .segments
+            .iter()
+            .position(|segment| {
+                (segment.end > segment.start && segment.start <= target && target < segment.end)
+                    || segment
+                        .sources
+                        .iter()
+                        .any(|source| source.chunk.start <= target && target < source.chunk.end)
+            })
+            .or_else(|| (target < first_start).then_some(first_idx))
+            .or_else(|| (target >= last_end).then_some(last_idx));
+    }
+    let last_line = m.lines.iter().filter_map(|line| line.seconds).max()?;
+    let end = last_line.max(saved_end);
+    if target_secs > end
+        || (target_secs == end && end > last_line && typed_has_nonzero_fraction(typed))
+    {
+        return None;
+    }
+    let first_line = m
+        .lines
+        .iter()
+        .enumerate()
+        .filter_map(|(i, line)| line.seconds.map(|seconds| (i, seconds)))
+        .min_by_key(|&(_, seconds)| seconds)
+        .map(|(i, _)| i)?;
+    m.target(typed).or(Some(first_line))
 }
 
 /// The tab that shows in the main column: Steps and Your notes only while present.
@@ -2211,5 +2287,279 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn isolated_goto() -> bool {
+        if super::super::isolated_process::run(
+            "SIDENOTE_TRANSCRIPT_GOTO_TEST",
+            std::thread::current().name().unwrap(),
+            |_| {},
+        ) {
+            return true;
+        }
+        crate::test_paths::isolate();
+        false
+    }
+
+    fn goto_line(seconds: u64, who: &str, words: &str) -> super::core::Line {
+        super::core::Line {
+            at: format!("{}:{:02}", seconds / 60, seconds % 60),
+            seconds: Some(seconds),
+            who: who.into(),
+            language: "English".into(),
+            text: words.into(),
+        }
+    }
+
+    fn goto_page(lines: Vec<super::core::Line>, minutes: Option<u64>) -> Runtime<State> {
+        let detect = hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new_in(None, false);
+        hex::SKIP_INSTALL_DETECT.set(detect);
+        state.meeting_ui.tabs = false;
+        state.sidebar_open.set(true);
+        state.theme_mode = super::core::ThemeMode::System;
+        super::super::scene_agents(&mut state, &["codex"]);
+        let id = "1800000000144-943";
+        state.meetings = vec![Meeting {
+            source_device_id: None,
+            id: id.into(),
+            folder: super::core::meetings_dir().join(id),
+            title: "Harbor survey".into(),
+            diary_title: "Harbor survey".into(),
+            device: None,
+            summary: Summary::default(),
+            summary_raw: String::new(),
+            draft_raw: String::new(),
+            transcript_raw: String::new(),
+            routed: None,
+            routed_revision: String::new(),
+            summary_language: None,
+            interrupted: false,
+            notes_freshness: Default::default(),
+            notes: String::new(),
+            lines: lines.into(),
+            started: None,
+            minutes,
+            export_path: None,
+            tags: Vec::new(),
+            search: String::new(),
+        }];
+        state.selected = Some(id.into());
+        state.load_saved();
+        state.toggle_transcript();
+        let mut rt = Runtime::with_text(
+            state,
+            super::super::view,
+            (1320.0, 480.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.on_key = Some(crate::ui::on_key);
+        rt.set_system_dark(false);
+        rt.settle_all();
+        rt.frame(0.0);
+        rt
+    }
+
+    fn goto_element(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
+        let (ancestor, key) = key.split_once('/').unwrap_or(("", key));
+        rt.elements()
+            .into_iter()
+            .find(|e| {
+                e.key.as_deref() == Some(key)
+                    && (ancestor.is_empty() || e.path.split('/').any(|part| part == ancestor))
+            })
+            .unwrap_or_else(|| panic!("missing {key} under {ancestor:?}"))
+    }
+
+    fn goto_press(rt: &mut Runtime<State>, key: &str) {
+        let [x, y, w, h] = goto_element(rt, key).visible;
+        assert!(w > 0.0 && h > 0.0, "{key} must be visible");
+        let (x, y) = (x + w / 2.0, y + h / 2.0);
+        rt.pointer_move(x, y);
+        rt.frame(0.2);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    fn goto_key(rt: &mut Runtime<State>, key: rune::Key) {
+        rt.key(key.into());
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    fn goto_submit(rt: &mut Runtime<State>, stamp: &str) {
+        if !rt.state.meeting_ui.time_open {
+            goto_press(rt, "transcript-time-toggle");
+        }
+        if !rt.state.transcript_jump.focused {
+            goto_press(rt, "transcript-jump");
+        }
+        assert!(rt.state.transcript_jump.focused);
+        goto_key(rt, rune::Key::End);
+        for _ in 0..rt.state.transcript_jump.text.chars().count() {
+            goto_key(rt, rune::Key::Backspace);
+        }
+        assert!(rt.state.transcript_jump.text.is_empty());
+        for ch in stamp.chars() {
+            goto_key(rt, rune::Key::Text(ch.to_string()));
+        }
+        assert_eq!(rt.state.transcript_jump.text, stamp);
+        goto_key(rt, rune::Key::Enter);
+    }
+
+    fn goto_scroll_y(rt: &Runtime<State>) -> f32 {
+        goto_element(rt, "transcript-rows").scrolled[1]
+    }
+
+    fn goto_highlighted(rt: &Runtime<State>) -> Vec<String> {
+        let hit = theme::palette(false).hit;
+        let mut keys: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| e.fill == hit)
+            .filter_map(|e| e.key)
+            .filter(|key| {
+                key.strip_prefix("line-")
+                    .is_some_and(|index| index.parse::<usize>().is_ok())
+            })
+            .collect();
+        keys.sort();
+        keys.dedup();
+        keys
+    }
+
+    fn goto_notice_shown(rt: &Runtime<State>) -> bool {
+        rt.elements().iter().any(|e| {
+            e.text.as_deref() == Some(super::JUMP_NOTICE)
+                && e.path
+                    .split('/')
+                    .any(|part| part == "meeting-reading-notice")
+        })
+    }
+
+    fn sample_transcript() -> Vec<super::core::Line> {
+        (0..30)
+            .map(|i| {
+                let speaker = if i % 2 == 0 { "Guide" } else { "Mapper" };
+                goto_line(7 + i * 10, speaker, &format!("Harbor survey line {i}."))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn transcript_goto_enforces_meeting_bounds_and_first_line() {
+        if isolated_goto() {
+            return;
+        }
+        let mut rt = goto_page(sample_transcript(), Some(28));
+        assert_eq!(goto_scroll_y(&rt), 0.0);
+
+        for past in ["28:01", "5:00:00"] {
+            goto_submit(&mut rt, past);
+            assert_eq!(rt.state.highlight, None, "past end {past}");
+            assert!(goto_highlighted(&rt).is_empty(), "past end {past}");
+            assert_eq!(rt.state.notice.as_deref(), Some(super::JUMP_NOTICE));
+            assert!(goto_notice_shown(&rt), "notice missing for {past}");
+            assert_eq!(goto_scroll_y(&rt), 0.0, "scrolled on {past}");
+        }
+
+        goto_submit(&mut rt, "2:30");
+        assert_eq!(rt.state.highlight, Some(14));
+        assert_eq!(goto_highlighted(&rt), ["line-14"]);
+        assert_eq!(rt.state.notice, None);
+        assert!(!goto_notice_shown(&rt));
+        let mid_scroll = goto_scroll_y(&rt);
+        assert!(mid_scroll > 0.0, "middle jump did not scroll");
+        let mid_words = goto_element(&rt, "line-14/transcript-words");
+        assert_eq!(mid_words.visible, mid_words.rect);
+
+        goto_submit(&mut rt, "99:59");
+        assert_eq!(rt.state.highlight, None);
+        assert!(goto_highlighted(&rt).is_empty());
+        assert_eq!(rt.state.notice.as_deref(), Some(super::JUMP_NOTICE));
+        assert!(goto_notice_shown(&rt));
+        assert_eq!(goto_scroll_y(&rt), mid_scroll);
+
+        goto_submit(&mut rt, "28:00");
+        assert_eq!(rt.state.highlight, Some(29));
+        assert_eq!(goto_highlighted(&rt), ["line-29"]);
+        assert_eq!(rt.state.notice, None);
+        assert!(!goto_notice_shown(&rt));
+        let end_scroll = goto_scroll_y(&rt);
+        assert!(end_scroll > mid_scroll, "exact end did not scroll to last");
+        let end_words = goto_element(&rt, "line-29/transcript-words");
+        assert_eq!(end_words.visible, end_words.rect);
+
+        goto_submit(&mut rt, "0:00");
+        assert_eq!(rt.state.highlight, Some(0));
+        assert_eq!(goto_highlighted(&rt), ["line-0"]);
+        assert_eq!(rt.state.notice, None);
+        assert!(!goto_notice_shown(&rt));
+        assert_eq!(goto_scroll_y(&rt), 0.0);
+        let first_words = goto_element(&rt, "line-0/transcript-words");
+        assert_eq!(first_words.visible, first_words.rect);
+
+        goto_submit(&mut rt, "2:30");
+        assert!(goto_scroll_y(&rt) > 0.0);
+
+        goto_submit(&mut rt, "0:06");
+        assert_eq!(rt.state.highlight, Some(0));
+        assert_eq!(goto_highlighted(&rt), ["line-0"]);
+        assert_eq!(rt.state.notice, None);
+        assert!(!goto_notice_shown(&rt));
+        assert_eq!(goto_scroll_y(&rt), 0.0);
+        let first_words = goto_element(&rt, "line-0/transcript-words");
+        assert_eq!(first_words.visible, first_words.rect);
+
+        super::super::isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn transcript_goto_uses_last_line_when_saved_length_is_missing_zero_or_short() {
+        if isolated_goto() {
+            return;
+        }
+        for minutes in [None, Some(0), Some(1)] {
+            let mut rt = goto_page(sample_transcript(), minutes);
+            assert_eq!(goto_scroll_y(&rt), 0.0);
+
+            goto_submit(&mut rt, "4:58");
+            assert_eq!(rt.state.highlight, None, "minutes={minutes:?}");
+            assert!(goto_highlighted(&rt).is_empty(), "minutes={minutes:?}");
+            assert_eq!(rt.state.notice.as_deref(), Some(super::JUMP_NOTICE));
+            assert!(goto_notice_shown(&rt), "minutes={minutes:?}");
+            assert_eq!(goto_scroll_y(&rt), 0.0, "minutes={minutes:?}");
+
+            goto_submit(&mut rt, "4:57");
+            assert_eq!(rt.state.highlight, Some(29), "minutes={minutes:?}");
+            assert_eq!(goto_highlighted(&rt), ["line-29"]);
+            assert_eq!(rt.state.notice, None);
+            assert!(!goto_notice_shown(&rt));
+            let end_scroll = goto_scroll_y(&rt);
+            assert!(end_scroll > 0.0, "minutes={minutes:?}");
+            let end_words = goto_element(&rt, "line-29/transcript-words");
+            assert_eq!(end_words.visible, end_words.rect);
+
+            goto_submit(&mut rt, "4:58");
+            assert_eq!(rt.state.highlight, None, "minutes={minutes:?}");
+            assert!(goto_highlighted(&rt).is_empty(), "minutes={minutes:?}");
+            assert_eq!(rt.state.notice.as_deref(), Some(super::JUMP_NOTICE));
+            assert!(goto_notice_shown(&rt), "minutes={minutes:?}");
+            assert_eq!(goto_scroll_y(&rt), end_scroll, "minutes={minutes:?}");
+
+            goto_submit(&mut rt, "0:00");
+            assert_eq!(rt.state.highlight, Some(0), "minutes={minutes:?}");
+            assert_eq!(goto_highlighted(&rt), ["line-0"]);
+            assert_eq!(rt.state.notice, None);
+            assert!(!goto_notice_shown(&rt));
+            assert_eq!(goto_scroll_y(&rt), 0.0, "minutes={minutes:?}");
+            let first_words = goto_element(&rt, "line-0/transcript-words");
+            assert_eq!(first_words.visible, first_words.rect);
+        }
+
+        super::super::isolated_process::acknowledge_pass();
     }
 }
