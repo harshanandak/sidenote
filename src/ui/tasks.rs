@@ -1133,11 +1133,8 @@ impl State {
         None
     }
 
-    pub fn set_task_project(&mut self, id: &str, index: usize, name: &str) {
-        self.save_task_project(id, index, name, false);
-    }
-
-    fn save_task_project(&mut self, id: &str, index: usize, name: &str, kept: bool) {
+    /// `kept` says whether a failed save leaves the typed name in its field.
+    pub(super) fn save_task_project(&mut self, id: &str, index: usize, name: &str, kept: bool) {
         if let Some(name) = self.known_project(name) {
             let revision = match core::areas::new_assignment_revision(&self.tasks.store.root) {
                 Ok(revision) => revision,
