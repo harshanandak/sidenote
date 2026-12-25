@@ -11,8 +11,12 @@ pub(super) const CREATE_FAILED: &str = "Could not create the project. Try again.
 
 /// Keeps a failed save's error kind and code in the app log, without paths or names.
 pub(super) fn log_save_error(error: &std::io::Error) {
+    log_store_error("projects save", error);
+}
+
+pub(super) fn log_store_error(context: &str, error: &std::io::Error) {
     sidenote::listener::log(&format!(
-        "projects save io_error kind={:?} raw_os_error={:?}",
+        "{context} io_error kind={:?} raw_os_error={:?}",
         error.kind(),
         error.raw_os_error()
     ));
@@ -20,10 +24,14 @@ pub(super) fn log_save_error(error: &std::io::Error) {
 
 /// The app's own refusals are shown as written. Any other error is logged and shown as `plain`.
 pub(super) fn save_notice(error: &std::io::Error, plain: &str) -> String {
+    save_notice_for("projects save", error, plain)
+}
+
+pub(super) fn save_notice_for(context: &str, error: &std::io::Error, plain: &str) -> String {
     if let Some(message) = core::validation_message(error) {
         return message.into();
     }
-    log_save_error(error);
+    log_store_error(context, error);
     plain.into()
 }
 
@@ -648,6 +656,14 @@ pub(super) mod tests {
             .unwrap();
     }
 
+    pub(in crate::ui) fn assert_logged(expected: &str, absent: &[&str]) {
+        let log = std::fs::read_to_string(core::log_path()).unwrap();
+        assert!(log.contains(expected));
+        for item in absent {
+            assert!(!log.contains(item));
+        }
+    }
+
     #[test]
     fn a_blocked_store_shows_a_plain_message_in_the_meeting_project_form() {
         let _scoped = crate::test_paths::scoped();
@@ -664,9 +680,7 @@ pub(super) mod tests {
         assert_eq!(s.project_input.text, "Apollo");
         let saved = s.tasks.store.load_projects().unwrap();
         assert!(saved.matches("Apollo").is_empty());
-        let log = std::fs::read_to_string(core::log_path()).unwrap();
-        assert!(log.contains("projects save io_error kind="));
-        assert!(!log.contains("Apollo"));
+        assert_logged("projects save io_error kind=", &["Apollo"]);
     }
 
     #[test]
