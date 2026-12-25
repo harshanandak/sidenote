@@ -531,7 +531,8 @@ const JUMP_NOTICE: &str = "Try a time that is in the meeting, such as 14:22.";
 
 /// The line a typed time goes to, or `None` past the end. The end is the later of the last line
 /// and the saved length, which is rounded to a whole minute, so up to 30 seconds more still
-/// counts as inside the meeting. A time before the first line goes to the first line.
+/// counts as inside the meeting. A time before the first line goes to the first line, and a quiet
+/// moment between two lines goes to the one before it.
 fn transcript_jump_target(m: &Meeting, typed: &str, original: bool) -> Option<usize> {
     let target = sidenote::core::seconds(typed)?;
     let saved_end = m
@@ -555,15 +556,15 @@ fn transcript_jump_target(m: &Meeting, typed: &str, original: bool) -> Option<us
             })
             .collect();
         let first = spans.iter().min_by(|a, b| a.1.total_cmp(&b.1))?;
-        let last = spans.iter().max_by(|a, b| a.2.total_cmp(&b.2))?;
-        if target > last.2.max(saved_end as f64) {
+        let last_end = spans.iter().map(|span| span.2).max_by(f64::total_cmp)?;
+        if target > last_end.max(saved_end as f64) {
             return None;
         }
-        return spans
-            .iter()
-            .find(|span| span.1 <= target && target < span.2)
-            .or((target < first.1).then_some(first))
-            .or((target >= last.2).then_some(last))
+        let started = || spans.iter().filter(|span| span.1 <= target);
+        return started()
+            .find(|span| target < span.2)
+            .or_else(|| started().max_by(|a, b| a.2.total_cmp(&b.2)))
+            .or(Some(first))
             .map(|span| span.0);
     }
     let timed = || {
@@ -2483,6 +2484,43 @@ mod tests {
         assert_eq!(first_words.visible, first_words.rect);
 
         super::super::isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn transcript_goto_original_view_lands_on_a_line_anywhere_in_the_meeting() {
+        let segment = |start: f64, end: f64| {
+            serde_json::json!({
+                "start": start, "end": end, "route": "en", "lang": "en",
+                "text_original": "Harbor survey", "english_reading": "Harbor survey",
+                "provider": "fixture", "model": "fixture", "status": "checked",
+                "sources": [], "translate": false
+            })
+        };
+        let mut m = tabbed_fixture(1);
+        m.minutes = Some(1);
+        m.routed = Some(
+            serde_json::from_value(serde_json::json!({
+                "schema": "test", "experimental": false, "input_checksum": "test",
+                "segments": [segment(7.0, 17.0), segment(27.0, 37.0)],
+                "english_reading": "", "wall_seconds": 0.0, "warnings": []
+            }))
+            .unwrap(),
+        );
+        for (typed, line) in [
+            ("0:00", Some(0)),
+            ("0:10", Some(0)),
+            ("0:20", Some(0)),
+            ("0:27", Some(1)),
+            ("0:37", Some(1)),
+            ("1:30", Some(1)),
+            ("1:31", None),
+        ] {
+            assert_eq!(
+                super::transcript_jump_target(&m, typed, true),
+                line,
+                "{typed}"
+            );
+        }
     }
 
     #[test]
