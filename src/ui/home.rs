@@ -330,11 +330,12 @@ fn today_section(meetings: &[Meeting], now: DateTime<Local>, p: Palette) -> Opti
 /// Only free-form due text can be arbitrarily wide. Keep its full wording on the button.
 fn task_meta(task: &TaskItem, due: Option<(String, Color)>, label: &mut String) -> Option<El> {
     let (due, ink) = due?;
-    if task.due_date.is_some() {
+    let dated = task.due_date.is_some();
+    label.push_str(if dated { ", " } else { ", due " });
+    label.push_str(&due);
+    if dated {
         return Some(fixed(roles::CONTROL, due, ink));
     }
-    label.push_str(", due ");
-    label.push_str(&due);
     Some(roles::CONTROL.line(due, ink).max_w(112.0))
 }
 
@@ -2959,6 +2960,32 @@ mod tests {
                     let name = row.accessible_name.as_deref().unwrap();
                     assert!(name.starts_with(action) && name.contains(TITLE) && name.contains(due));
                 }
+            }
+        }
+        rt.update(|s, _| s.tasks.all[0].due_date = Some(TODAY));
+        for width in [320.0, 480.0, 900.0] {
+            rt.set_viewport((width, 800.0), 1.0);
+            settle(&mut rt);
+            let warnings = rt.overflow_warnings();
+            assert!(warnings.is_empty(), "{width}: {warnings:?}");
+            let elements = rt.elements();
+            for (key, name) in [
+                ("home-task-0", format!("Open Tasks: {TITLE}, Today")),
+                (
+                    "home-team-ops",
+                    format!("Open Teams: {TEAM}, {TITLE}, Today"),
+                ),
+            ] {
+                let row = elements
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some(key))
+                    .unwrap();
+                assert_eq!(row.accessible_name.as_deref(), Some(name.as_str()));
+                let meta = elements
+                    .iter()
+                    .find(|e| e.path.starts_with(&row.path) && e.text.as_deref() == Some("Today"))
+                    .unwrap();
+                assert!(!meta.text_cut, "{key} at {width}");
             }
         }
         isolated_process::acknowledge_pass();
