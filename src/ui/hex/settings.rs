@@ -43,6 +43,8 @@ pub struct Settings {
     linked_from: Vec<LinkedFrom>,
     /// Where to put the page back to, and the frames left to do it in.
     restore_scroll: Option<(f32, u8)>,
+    /// The selected tab changed and may lie outside a narrow window's tab track.
+    reveal_tab: bool,
     pub advanced: HashSet<&'static str>,
     pub highlighted: Option<(String, Instant)>,
     pub highlight_clock: Option<(Instant, f64)>,
@@ -320,6 +322,7 @@ pub(crate) fn navigate(s: &mut State, page: Page, tab: usize) {
     s.hex.shell.navigation_open = false;
     s.hex.shell.linked_from.clear();
     s.hex.shell.restore_scroll = None;
+    s.hex.shell.reveal_tab = true;
     s.hex.section = page.section(tab);
     s.hex.select_open = None;
     s.hex.filter = TextEdit::default();
@@ -394,6 +397,11 @@ pub fn tick(s: &mut State, tx: &mut Tx) -> bool {
     if let Some((offset, left)) = s.hex.shell.restore_scroll.take() {
         tx.scroll_to_instant("hex-scroll", 0.0, offset);
         s.hex.shell.restore_scroll = left.checked_sub(1).map(|left| (offset, left));
+        changed = true;
+    }
+    if s.on_hex() && std::mem::take(&mut s.hex.shell.reveal_tab) {
+        let tab = active(s).1;
+        tx.scroll_into_view_in("settings-tabs-scroll", format!("settings-tab-{tab}"));
         changed = true;
     }
     #[cfg(windows)]
@@ -4395,7 +4403,8 @@ pub(in crate::ui) mod tests {
         for (key, height) in [
             ("settings-back", 32.0),
             ("settings-page-Meetings", 32.0),
-            ("settings-tab-0", 28.0),
+            ("settings-tabs", 28.0),
+            ("settings-tab-0", 24.0),
         ] {
             assert_eq!(rect(key)[3], height, "{key}");
         }

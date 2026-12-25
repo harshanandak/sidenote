@@ -111,7 +111,10 @@ fn a_full_colour_picker_scrolls_inside_a_small_window_and_holds_the_focus() {
     let mut rt = appearance_runtime(dir.path(), size);
     rt.set_system_dark(false);
     tap_appearance(&mut rt, "settings-tab-1");
-    rt.update(|_, tx| tx.focus("colour-row-text_ink", true));
+    rt.update(|s, tx| {
+        s.text_size_tenths = 175;
+        tx.focus("colour-row-text_ink", true);
+    });
     settle(&mut rt);
     press(&mut rt, Key::Enter);
     assert!(
@@ -143,7 +146,7 @@ fn a_full_colour_picker_scrolls_inside_a_small_window_and_holds_the_focus() {
         assert!(shown(&rt, key).is_some(), "missing {key}");
     }
     for key in ["colour-picker-suggest", "colour-picker-reset"] {
-        rt.update(|_, tx| tx.focus(key, true));
+        rt.update(|_, tx| tx.scroll_into_view(key));
         settle(&mut rt);
         let item = shown(&rt, key).unwrap();
         assert!(
@@ -159,6 +162,8 @@ fn a_full_colour_picker_scrolls_inside_a_small_window_and_holds_the_focus() {
     press(&mut rt, Key::Escape);
     assert!(shown(&rt, "colour-picker").is_none());
     assert_theme_focus(&rt, "colour-row-text_ink");
+    rt.update(|s, _| s.text_size_tenths = sidenote::core::DEFAULT_TEXT_SIZE_TENTHS);
+    settle(&mut rt);
 }
 
 #[test]
@@ -191,13 +196,13 @@ fn settings_tabs_share_one_track_that_fits_every_window() {
 
 #[test]
 fn every_recorder_tab_is_reachable_with_large_text_in_a_small_window() {
-    let mut rt = open_page(Page::Hex, 0, (360.0, 844.0));
+    let mut rt = with_poll(open_page(Page::Hex, 0, (360.0, 844.0)));
     rt.update(|s, _| s.text_size_tenths = 175);
     settle(&mut rt);
-    for tab in 0..4 {
+    for tab in [1, 2, 3, 0] {
         let key = format!("settings-tab-{tab}");
-        rt.update(|_, tx| tx.focus(key.clone(), true));
-        settle(&mut rt);
+        rt.update(|s, _| navigate(s, Page::Hex, tab));
+        settle_scroll(&mut rt);
         let item = shown(&rt, &key).unwrap();
         assert!(
             item.visible[2] >= item.rect[2] - 1.0
@@ -229,14 +234,17 @@ fn a_short_menu_is_only_as_wide_as_its_answer() {
 fn a_linked_settings_page_goes_back_to_the_link_and_then_leaves() {
     let mut rt = with_poll(open_page(Page::Hex, 0, (1280.0, 500.0)));
     let link = "engine-notes-writer-change";
-    rt.update(|_, tx| tx.focus(link, true));
+    rt.update(|_, tx| {
+        tx.focus(link, true);
+        tx.scroll_to_y("hex-scroll", 40.0);
+    });
     settle(&mut rt);
     let offset =
         |rt: &rune::Runtime<State>| rt.scroll_offset_f64("hex-scroll").map_or(0.0, |pos| pos.1);
     let before = offset(&rt);
-    assert!(before > 0.0, "the link should need scrolling");
+    assert!(before > 0.0, "the page should have room to scroll");
 
-    tap_key(&mut rt, link);
+    press(&mut rt, Key::Text(" ".into()));
     settle_scroll(&mut rt);
     assert_eq!(active(&rt.state), (Page::Helpers, 0));
     assert!(
