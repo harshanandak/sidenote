@@ -347,7 +347,13 @@ fn tenwh_probe_c10() {
             let mut s = meetings_state(n);
             times.time(|| s.open_hex());
         }
-        times.report("C10", &format!("open-settings-path{}-windows-{n}",std::env::split_paths(&std::env::var_os("PATH").unwrap()).count()));
+        times.report(
+            "C10",
+            &format!(
+                "open-settings-path{}-windows-{n}",
+                std::env::split_paths(&std::env::var_os("PATH").unwrap()).count()
+            ),
+        );
     }
 }
 

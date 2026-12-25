@@ -327,7 +327,7 @@
 
   "src/core/notes/queue.rs": "2666d1ba0da8ea38d255b08520de11036108097fa355a7616f8d45745995dc57",
 
-  "src/core/notes/source.rs": "9d8254ca385ca626605954802ef193781b6d0c2f31193b997d828ae99a8c3a84",
+  "src/core/notes/source.rs": "7ecabb5e64cf68c778e61cb24637b7c3cb28cff8bd2019c033f2cd959ff63b93",
 
   "src/core/notes/status_detail.rs": "26adca34398d89de3ae74de45b8e4341e2107c0253fd3ec16491eb797376b48b",
 
@@ -559,9 +559,9 @@
 
   "src/screen/store.rs": "d5973be15a0c7dee9a12809d5dc3e1b8ff8129ae0112fcf9f5a1986241a81de4",
 
-"src/screen/store/orphans.rs": "ee42e96a19706a8ed7f2cb9f2569c6e07f9d695a73f2dd6c41df1c26d40e68a6",
+  "src/screen/store/orphans.rs": "ee42e96a19706a8ed7f2cb9f2569c6e07f9d695a73f2dd6c41df1c26d40e68a6",
 
-"src/screen/supervisor.rs": "f99270ed2ee5fef94fa19031999c48fab95c03dfca9db61ea84e21740bcca512",
+  "src/screen/supervisor.rs": "f99270ed2ee5fef94fa19031999c48fab95c03dfca9db61ea84e21740bcca512",
 
   "src/service.rs": "6c47d3dd9fe4ac4fddf2585b1ad00bd80b711b9bbf6c14fce61919c646dc6537",
 
@@ -622,6 +622,8 @@
   "src/ui/check.rs": "4f31bf7f246b3e764b5facb6cce14bc3db6b8f18f82dd65aa8d35aae8cf60fed",
 
   "src/ui/cloud_ask.rs": "32d6578dcff6bc56acab4ee26112c89174dca7c5f38f3ab89460a4142928f6a9",
+
+  "src/ui/commit_bench_tests.rs": "7fbcbcc0661ab97728bb1787ed9605110e4e52fc58fa778c7dcd612db2dd5bf6",
 
   "src/ui/edit_worker.rs": "042d7dc17e74c81f2cc8d338f87a3362b9df36f9e8be3686da873fedbc974579",
 
