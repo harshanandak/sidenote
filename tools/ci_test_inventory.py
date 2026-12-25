@@ -69,7 +69,7 @@ LINUX_ARGUMENT_FINGERPRINTS = {
     "stable_ui": "939ddb811784c6178a5305961022a7e8be891a2811ba0bb3abf9ff20219ebe4c",
 }
 ARGUMENT_FINGERPRINTS = {"windows": WINDOWS_ARGUMENT_FINGERPRINTS, "linux": LINUX_ARGUMENT_FINGERPRINTS}
-DOCTESTS = {"stable": {"meetings_domain", "meetings_tools", "sidenote", "sidenote_recorder", "sidenote_speakers", "sidenote_sync"}, "dev": {"sidenote"}}
+DOCTESTS = {"stable": {"meetings_domain", "meetings_tools", "sidenote", "sidenote_recorder", "sidenote_screen", "sidenote_screen_worker", "sidenote_speakers", "sidenote_sync"}, "dev": {"sidenote"}}
 ANNOTATION_SOURCE_WITNESSES = (
     "core::annotations::tests::hexannotation_removed_before_send_is_rejected",
     "core::annotations::tests::hexannotation_removed_before_save_is_rejected",
