@@ -6,18 +6,22 @@ use sidenote::screen::{Screen, State as Phase};
 pub(super) struct Slot {
     source: Option<Box<dyn Screen + Send + Sync>>,
     elapsed: u64,
-    #[cfg(any(windows, test))]
     generation: u64,
+    choice: Option<SourceId>,
+    mic: bool,
+    trigger: String,
+    discard: Option<Stamp>,
+    error: Option<String>,
     reported: Option<u64>,
 }
 
 impl Slot {
-    #[cfg(test)]
     pub(super) fn install(&mut self, fake: sidenote::screen::Fake) {
-        self.generation += 1;
+        *self = Self {
+            generation: self.generation + 1,
+            ..Self::default()
+        };
         self.source = Some(Box::new(fake));
-        self.elapsed = 0;
-        self.reported = None;
     }
 
     /// The same recording, further along.
@@ -124,3 +128,104 @@ impl State {
         }
     }
 }
+
+use super::{
+    kit, roles,
+    theme::Palette,
+    widgets::{self, ButtonDisabled, ButtonRole, button},
+};
+use rune::{El, Tx, col, el, row};
+use sidenote::screen::{Destination, Fake, Kept, Kind, Press, SourceId, View};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Stamp(u64, u64);
+
+impl Slot {
+    fn current(&self) -> Option<(Stamp, &View)> {
+        let view = self.source.as_ref()?.view();
+        Some((Stamp(self.generation, view.revision), view))
+    }
+
+    fn matches(&self, stamp: Stamp) -> bool {
+        self.current().is_some_and(|(now, _)| now == stamp)
+    }
+
+    fn send(&mut self, stamp: Stamp, press: Press) -> bool {
+        let Some((now, view)) = self.current() else {
+            return false;
+        };
+        if stamp != now
+            && !(press == Press::Stop
+                && stamp.0 == now.0
+                && stamp.1 < now.1
+                && matches!(view.state, Phase::Starting(_) | Phase::Recording { .. })
+                && !view.stopping)
+        {
+            return false;
+        }
+        let Some(source) = &mut self.source else {
+            return false;
+        };
+        self.error = source.press(stamp.1, press).err();
+        self.error.is_none()
+    }
+}
+
+pub(super) fn entry(s: &State, id: Option<&str>, p: Palette) -> Option<El> {
+    let (stamp, view) = s.screen_recording.current()?;
+    if !matches!(view.state, Phase::Idle) {
+        return None;
+    }
+    let (note, trigger) = match id {
+        Some(id) => {
+            let note = if id
+                .parse::<sidenote::core::personal_notes::PersonalNoteId>()
+                .is_ok()
+            {
+                Destination::Note(id.into())
+            } else {
+                Destination::Meeting(id.into())
+            };
+            (note, format!("more-meeting-{id}-button"))
+        }
+        None => (Destination::NewNote, "notes-new".into()),
+    };
+    Some(
+        widgets::menu_row("Record the screen", p, None, None, None)
+            .key("screen-choose")
+            .on_press(move |s: &mut State| {
+                let slot = &mut s.screen_recording;
+                if !slot.matches(stamp) {
+                    return;
+                }
+                s.more_menu = None;
+                slot.trigger.clone_from(&trigger);
+                slot.choice = None;
+                slot.mic = false;
+                if slot.send(stamp, Press::Choose(note.clone())) {
+                    slot.generation += 1;
+                }
+            }),
+    )
+}
+
+mod window_ui;
+pub(super) use window_ui::{bar, overlay};
+
+pub(super) fn scene(s: &mut State, ticks: usize) {
+    s.hex_open = false;
+    s.go_meetings();
+    let mut fake = if ticks == 3 {
+        Fake::fails_starting()
+    } else {
+        Fake::recording()
+    };
+    for _ in 0..ticks {
+        fake.tick();
+    }
+    s.screen_recording.install(fake);
+    s.screen_recording.trigger = "notes-new".into();
+}
+
+#[cfg(test)]
+mod tests;
