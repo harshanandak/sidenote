@@ -295,9 +295,11 @@ mod tests {
             let tmp = tempfile::tempdir().unwrap();
             let state = tmp.path().join("state");
             let meetings = tmp.path().join("meetings");
+            let screen_home = tmp.path().join("screen-home");
             fs::create_dir_all(&state).unwrap();
             fs::create_dir_all(&meetings).unwrap();
-            let store = Store::under(&tmp.path().join("screen-home"), &state, &[]).unwrap();
+            fs::create_dir_all(&screen_home).unwrap();
+            let store = Store::under(&screen_home, &state, &[]).unwrap();
             Self {
                 _tmp: tmp,
                 meetings,
@@ -739,7 +741,7 @@ mod tests {
         fs::write(&pending_video, b"recording").unwrap();
 
         let leftover = env.store.root.join("sn-leftover-lock");
-        super::private_dir(&leftover).unwrap();
+        super::super::private_dir(&leftover).unwrap();
         fs::write(leftover.join(ATTACH_LOCK), []).unwrap();
 
         let mut ctx = env.ctx();
@@ -773,7 +775,7 @@ mod tests {
             live_slot
                 .join("deleting")
                 .join(BUNDLE)
-                .join(super::bundle::VIDEO)
+                .join(bundle::VIDEO)
                 .exists()
         );
         assert!(pending_video.exists());
