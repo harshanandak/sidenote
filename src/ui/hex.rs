@@ -420,13 +420,14 @@ fn fold_native_live(
         sidenote_recorder::RecorderStatus::Recording { id, .. } => backend.saving_progress(id),
         _ => None,
     };
-    let saving_failed = saving.is_some_and(|(_, failed)| failed);
+
     if let sidenote_recorder::RecorderStatus::Recording { id, .. } = &status
-        && saving.is_none()
         && backend.capture_ended(id)
     {
         status = sidenote_recorder::RecorderStatus::Finishing(id.clone());
     }
+    let saving_failed = matches!(&status, sidenote_recorder::RecorderStatus::Recording { .. })
+        && saving.is_some_and(|(_, failed)| failed);
     let mut live = status_hint
         .or_else(|| previous.map(|previous| previous.live.clone()))
         .unwrap_or_default();
@@ -461,7 +462,12 @@ fn fold_native_live(
         started_at_ms,
         paused,
         reconnecting,
-        saved_ms: saving.map(|(ms, _)| ms),
+        saved_ms: saving.map(|(ms, _)| ms).or_else(|| match &status {
+            sidenote_recorder::RecorderStatus::Finishing(id) => previous
+                .filter(|last| last.recording_id.as_deref() == Some(id.as_str()))
+                .and_then(|last| last.saved_ms),
+            _ => None,
+        }),
         saving_failed,
         levels,
         saw_active,
@@ -2708,6 +2714,9 @@ impl State {
         };
         let pressed = Instant::now();
         let pressed_at = chrono::Utc::now().timestamp_millis();
+        if let Some(snapshot) = self.native_poll().filter(|live| live.saved_ms.is_some()) {
+            self.hex.native_live = Some(snapshot);
+        }
         self.live_flush();
         self.hex.record_busy = true;
         self.hex.error = None;

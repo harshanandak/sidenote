@@ -293,6 +293,10 @@ impl Supervised {
 }
 
 impl AudioSource for Supervised {
+    fn stream_open(&self) -> bool {
+        self.inner.is_some()
+    }
+
     fn restart_capture(&mut self) {
         if self.inner.is_some() {
             let _ = self.interrupt("capture stalled".into());

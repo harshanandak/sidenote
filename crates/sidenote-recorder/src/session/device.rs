@@ -4,12 +4,14 @@ use crate::warning::TrackWarning;
 
 struct Reply {
     event: SourceEvent,
+    open: bool,
     warning: Option<TrackWarning>,
     pending: Vec<Packet>,
 }
 
 struct Device {
     outstanding: Option<Instant>,
+    open: bool,
     requests: Option<mpsc::Sender<Option<Duration>>>,
     replies: Receiver<Reply>,
     stop: Arc<AtomicBool>,
@@ -29,18 +31,18 @@ pub(super) fn isolate(
     let (requests, rx) = mpsc::channel::<Option<Duration>>();
     let (tx, replies) = mpsc::channel();
     let progress = Arc::downgrade(progress);
-    let mut seen = 0;
     workers.push(thread::spawn(move || {
         while let Ok(timeout) = rx.recv() {
-            if let Some(progress) = progress.upgrade() {
-                let requested = progress.restart.load(Ordering::Acquire);
-                if requested != seen && timeout.is_some_and(|wait| !wait.is_zero()) {
-                    seen = requested;
-                    if progress.stalled.load(Ordering::Acquire)
-                        && !progress.failed.load(Ordering::Acquire)
-                    {
-                        audio.restart_capture();
-                    }
+            if let Some(progress) = progress.upgrade()
+                && timeout.is_some_and(|wait| !wait.is_zero())
+            {
+                let request = match source {
+                    Source::Microphone => &progress.mic_request,
+                    Source::System => &progress.system_request,
+                };
+                if request.swap(false, Ordering::AcqRel) && !progress.failed.load(Ordering::Acquire)
+                {
+                    audio.restart_capture();
                 }
             }
             let event = timeout.map_or(SourceEvent::Timeout, |wait| audio.recv(wait));
@@ -54,6 +56,7 @@ pub(super) fn isolate(
             if tx
                 .send(Reply {
                     event,
+                    open: audio.stream_open(),
                     warning: audio.warning(),
                     pending,
                 })
@@ -66,6 +69,7 @@ pub(super) fn isolate(
     }));
     Some(Box::new(Device {
         outstanding: None,
+        open: false,
         requests: Some(requests),
         replies,
         stop: Arc::clone(stop),
@@ -81,6 +85,7 @@ impl AudioSource for Device {
     }
 
     fn recv(&mut self, timeout: Duration) -> SourceEvent {
+        self.open = false;
         let Some(requests) = &self.requests else {
             return SourceEvent::Ended;
         };
@@ -106,6 +111,7 @@ impl AudioSource for Device {
                         continue;
                     }
                     self.outstanding = None;
+                    self.open = reply.open;
                     self.warning = reply.warning;
                     self.pending.extend(reply.pending);
                     return reply.event;
@@ -129,6 +135,10 @@ impl AudioSource for Device {
                 }
             }
         }
+    }
+
+    fn stream_open(&self) -> bool {
+        self.open
     }
 
     fn stop(&mut self) {

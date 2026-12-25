@@ -18,6 +18,9 @@ const STARTED_MS: u64 = 1_765_262_400_000;
 
 #[derive(Default)]
 struct Recorder {
+    ended: bool,
+    finishing: AtomicBool,
+    stops: std::sync::atomic::AtomicUsize,
     silent: AtomicBool,
     saving: Option<(u64, bool)>,
     paused: AtomicBool,
@@ -58,6 +61,9 @@ impl Recorder {
 }
 
 impl RecorderBackend for Recorder {
+    fn capture_ended(&self, _: &RecordingId) -> bool {
+        self.ended
+    }
     fn saving_progress(&self, _: &RecordingId) -> Option<(u64, bool)> {
         self.saving
     }
@@ -79,13 +85,14 @@ impl RecorderBackend for Recorder {
     }
 
     fn stop(&self, id: &RecordingId) -> Result<StopReport, RecorderError> {
+        self.stops.fetch_add(1, Ordering::SeqCst);
         if let Some(held) = &self.held_stop {
             let _ = held.lock().unwrap().recv();
         }
         self.set(&self.stopped, true)?;
         Ok(StopReport {
             id: id.clone(),
-            duration_ms: Some(754_000),
+            duration_ms: Some(self.saving.map_or(754_000, |(ms, _)| ms)),
             no_speech: false,
         })
     }
@@ -105,6 +112,9 @@ impl RecorderBackend for Recorder {
     fn status(&self) -> Result<RecorderStatus, RecorderError> {
         if self.stopped.load(Ordering::SeqCst) {
             return Ok(RecorderStatus::Idle);
+        }
+        if self.finishing.load(Ordering::SeqCst) {
+            return Ok(RecorderStatus::Finishing(RecordingId::new(PART).unwrap()));
         }
         let made = self.started_part();
         let (id, started_at_ms) = made.map_or((PART, STARTED_MS), |(id, at)| (id, *at));
