@@ -582,9 +582,10 @@ fn card(
         roles::META.line("Added by hand", p.faint)
     } else {
         let (id, stamp) = (id.clone(), t.stamp.clone());
-        pressable(roles::META.line(format!("{} \u{203a}", t.meeting_title), p.soft))
+        let meeting_title = flat(&t.meeting_title);
+        pressable(roles::META.line(format!("{meeting_title} \u{203a}"), p.soft))
             .key(format!("tsource-{id}-{index}"))
-            .label(format!("Open meeting: {}", t.meeting_title))
+            .label(format!("Open meeting: {meeting_title}"))
             .min_w(0.0)
             .on_press(move |s: &mut State, tx: &mut rune::Tx| match &stamp {
                 Some(stamp) => s.open_meeting_at(&id, index, stamp, tx),
@@ -685,6 +686,7 @@ fn card(
         .filter(|_| tasks.expanded_subtasks.contains(&me))
     {
         let (id, sub_id, done) = (id.clone(), sub.id.clone(), sub.done);
+        let title = flat(&sub.title);
         body = body.child(
             pressable(
                 row()
@@ -694,14 +696,14 @@ fn card(
                     .child(status_dot(done, 18.0, p))
                     .child(
                         roles::META
-                            .wrap(&sub.title, if done { p.faint } else { p.soft })
+                            .wrap(title.as_str(), if done { p.faint } else { p.soft })
                             .max_lines(2)
                             .grow(1.0)
                             .min_w(0.0),
                     ),
             )
             .key(format!("subtick-{id}-{index}-{sub_id}"))
-            .label(format!("Subtask: {}", sub.title))
+            .label(format!("Subtask: {title}"))
             .role("checkbox")
             .checked(done)
             .radius(5.0)
@@ -1039,12 +1041,15 @@ fn meetings(s: &State) -> Vec<Choice<String>> {
     let mut out: Vec<_> = seen
         .into_iter()
         .take(12)
-        .map(|t| Choice {
-            name: match t.meeting_date {
-                Some(d) => format!("{} ({})", t.meeting_title, d.format("%-d %b")),
-                None => t.meeting_title.clone(),
-            },
-            value: Some(t.meeting_id.clone()),
+        .map(|t| {
+            let title = flat(&t.meeting_title);
+            Choice {
+                name: match t.meeting_date {
+                    Some(d) => format!("{title} ({})", d.format("%-d %b")),
+                    None => title,
+                },
+                value: Some(t.meeting_id.clone()),
+            }
         })
         .collect();
     if items.iter().any(|t| t.manual) {
@@ -1532,6 +1537,113 @@ mod tests {
                 .expect("saved task");
             assert_eq!(saved.task, raw);
             assert_eq!(saved.title, raw);
+        }
+    }
+
+    #[test]
+    fn board_meeting_link_flattens_line_breaks_in_text_and_label() {
+        let _scoped = crate::test_paths::scoped();
+        let mut state = State::new();
+        state.config.features.tasks = true;
+        state.set_view(View::Tasks);
+        state.tasks.layout = core::TasksLayout::Board;
+        state.tasks.done = core::DoneFilter::All;
+        state.tasks.who = core::Who::Everyone;
+        let now = chrono::Local::now();
+        let cases = [
+            ("lf", "Supplier\ncatch up"),
+            ("crlf", "Supplier\r\ncatch up"),
+        ];
+        state.meetings = cases
+            .iter()
+            .map(|&(id, raw)| {
+                crate::ui::perf_meeting(
+                    format!("synthetic-{id}"),
+                    raw.into(),
+                    now,
+                    core::Summary {
+                        title: raw.into(),
+                        todo: vec![core::Todo {
+                            task: "Order lamp shades".into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect();
+        state.tasks.items = core::build_tasks(
+            &state.meetings,
+            &state.tasks.pipeline,
+            &state.tasks.projects,
+            &state.tasks.overrides,
+            &state.tasks.checked,
+        );
+        state.tasks.all = state.tasks.items.clone();
+        state.tasks.items_changed();
+        let mut rt = rune::Runtime::with_text(
+            state,
+            super::super::super::view,
+            (1320.0, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(
+                crate::ui::theme::fonts(),
+                (crate::ui::theme::SANS, "Inter Variable"),
+            ),
+        );
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let elements = rt.elements();
+        for (id, raw) in cases {
+            let meeting_id = format!("synthetic-{id}");
+            let source_key = format!("tsource-{meeting_id}-0");
+            let source = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(source_key.as_str()))
+                .unwrap_or_else(|| panic!("missing {source_key}"));
+            assert_eq!(
+                source.label.as_deref(),
+                Some("Open meeting: Supplier catch up"),
+                "{id}"
+            );
+            let shown = elements
+                .iter()
+                .find(|e| {
+                    !e.exiting
+                        && e.path.starts_with(&source.path)
+                        && e.text.as_deref() == Some("Supplier catch up \u{203a}")
+                })
+                .unwrap_or_else(|| panic!("missing flattened meeting link for {id}"));
+            assert!(
+                !shown.text_cut && shown.rect[3] <= roles::META.lh + 1.0,
+                "{id}: {:?}",
+                shown.rect
+            );
+            assert!(
+                !elements.iter().any(|e| {
+                    !e.exiting
+                        && e.path.starts_with(&source.path)
+                        && e.text.as_deref().is_some_and(|t| t.contains(['\n', '\r']))
+                }),
+                "{id}: raw line break remained"
+            );
+            let saved = rt.state.tasks.item(&meeting_id, 0).expect("saved task");
+            assert_eq!(saved.meeting_title, raw);
+            let meeting = rt
+                .state
+                .meetings
+                .iter()
+                .find(|m| m.id == meeting_id)
+                .expect("saved meeting");
+            assert_eq!(meeting.title, raw);
+        }
+        for choice in meetings(&rt.state) {
+            assert!(
+                !choice.name.contains(['\n', '\r']),
+                "meeting filter choice kept break: {:?}",
+                choice.name
+            );
         }
     }
 }

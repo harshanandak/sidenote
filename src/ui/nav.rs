@@ -3108,7 +3108,7 @@ mod tests {
             minutes: None,
             export_path: None,
             tags: Vec::new(),
-            search: title.to_lowercase(),
+            search: title.to_lowercase().into(),
         }
     }
     fn identity_rt(width: f32, height: f32, dark: bool) -> rune::Runtime<State> {

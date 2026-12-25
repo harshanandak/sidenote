@@ -317,26 +317,73 @@ pub fn jaro_winkler(a: &str, b: &str) -> f64 {
 
 /// Optimal string alignment Damerau-Levenshtein edit distance.
 pub fn damerau_levenshtein(a: &str, b: &str) -> usize {
-    let (sa, sb): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-    let (m, n) = (sa.len(), sb.len());
-    let mut d = vec![vec![0usize; n + 1]; m + 1];
-    for (i, row) in d.iter_mut().enumerate() {
-        row[0] = i;
-    }
-    for (j, cell) in d[0].iter_mut().enumerate() {
-        *cell = j;
-    }
-    for i in 1..=m {
-        for j in 1..=n {
-            let cost = usize::from(sa[i - 1] != sb[j - 1]);
-            let mut best = (d[i - 1][j] + 1)
-                .min(d[i][j - 1] + 1)
-                .min(d[i - 1][j - 1] + cost);
-            if i > 1 && j > 1 && sa[i - 1] == sb[j - 2] && sa[i - 2] == sb[j - 1] {
-                best = best.min(d[i - 2][j - 2] + 1);
+    let query: Vec<_> = a.chars().collect();
+    EditBuffer::default().distance(&query, b, a.len().max(b.len()))
+}
+
+/// Three reusable rows for optimal string alignment. Outside the diagonal
+/// band the distance already exceeds the caller's budget.
+#[derive(Default)]
+pub(crate) struct EditBuffer {
+    rows: [Vec<usize>; 3],
+}
+
+impl EditBuffer {
+    pub(crate) fn distance(&mut self, query: &[char], word: &str, limit: usize) -> usize {
+        let n = query.len();
+        let [older, previous, current] = &mut self.rows;
+        previous.clear();
+        previous.extend(0..=n);
+        older.resize(n + 1, 0);
+        current.resize(n + 1, 0);
+        let mut last = None;
+        let mut len = 0;
+        for (index, ch) in word.chars().enumerate() {
+            let i = index + 1;
+            if i > n.saturating_add(limit) {
+                return limit.saturating_add(1);
             }
-            d[i][j] = best;
+            len = i;
+            let start = i.saturating_sub(limit).max(1);
+            let end = n.min(i.saturating_add(limit));
+            current[0] = i;
+            if start > 1 {
+                current[start - 1] = limit.saturating_add(1);
+            }
+            if end < n {
+                current[end + 1] = limit.saturating_add(1);
+            }
+            for j in start..=end {
+                let mut best = (previous[j] + 1)
+                    .min(current[j - 1] + 1)
+                    .min(previous[j - 1] + usize::from(query[j - 1] != ch));
+                if j > 1 && last == Some(query[j - 1]) && ch == query[j - 2] {
+                    best = best.min(older[j - 2] + 1);
+                }
+                current[j] = best;
+            }
+            last = Some(ch);
+            std::mem::swap(older, previous);
+            std::mem::swap(previous, current);
         }
+        if n.saturating_sub(len) > limit {
+            return limit.saturating_add(1);
+        }
+        previous[n]
     }
-    d[m][n]
+}
+
+#[test]
+fn edit_buffer_stays_in_bounds_and_rejects_out_of_band_lengths() {
+    let mut buffer = EditBuffer::default();
+    let short: Vec<char> = "ab".chars().collect();
+    assert!(buffer.distance(&short, "abcdef", 1) > 1);
+    assert!(buffer.distance(&[], "ab", 0) > 0);
+    let long: Vec<char> = "abcde".chars().collect();
+    assert_eq!(buffer.distance(&long, "abcde", 1), 0);
+    assert!(buffer.distance(&long, "ab", 1) > 1);
+    assert!(buffer.distance(&long, "", 1) > 1);
+    assert_eq!(damerau_levenshtein("", "abc"), 3);
+    assert_eq!(damerau_levenshtein("abc", ""), 3);
+    assert_eq!(damerau_levenshtein("abcd", "acbd"), 1);
 }

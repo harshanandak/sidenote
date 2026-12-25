@@ -230,7 +230,7 @@ impl State {
                     minutes: m.minutes,
                     export_path: None,
                     tags: m.tags.clone(),
-                    search: String::new(),
+                    search: Default::default(),
                 })
                 .collect::<Vec<_>>(),
             self.tasks.pipeline.clone(),
@@ -440,6 +440,7 @@ impl State {
         if result.is_err() {
             self.areas.refresh_pending = false;
             self.areas.refresh_failed = true;
+            self.areas.open_task_after_refresh = None;
             self.task_detail_response_time = None;
             super::response_time::failed(std::mem::take(&mut self.tasks_response_time));
             if self.areas.error.is_none() || self.areas.error_is_refresh {
@@ -692,7 +693,11 @@ impl State {
                 self.refresh_list();
                 if let Some((id, index, expected)) = self.areas.open_task_after_refresh.take() {
                     let timing = self.task_detail_response_time.take().unwrap_or_default();
-                    self.open_task_timed(&id, index, expected, timing);
+                    if self.view == super::tasks::View::Tasks {
+                        self.open_task_timed(&id, index, expected, timing);
+                    } else {
+                        super::response_time::superseded(timing.defer());
+                    }
                 }
                 if self.view == super::tasks::View::Tasks {
                     super::response_time::ready(std::mem::take(&mut self.tasks_response_time));
@@ -754,6 +759,7 @@ impl State {
             }
             Err(error) => {
                 if refresh {
+                    self.areas.open_task_after_refresh = None;
                     self.task_detail_response_time = None;
                     super::response_time::failed(std::mem::take(&mut self.tasks_response_time));
                 }

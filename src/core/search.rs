@@ -1,3 +1,4 @@
+mod forgiving;
 use super::Meeting;
 use std::ops::Range;
 use std::sync::Arc;
@@ -112,8 +113,76 @@ fn snippet_with_ranges(text: &str, ranges: Vec<Range<usize>>) -> Snippet {
         matches,
     }
 }
+#[derive(Clone, Debug, Default)]
+pub struct SearchText {
+    text: String,
+    words: Box<[Range<usize>]>,
+    pub(super) source_ends: [usize; 3],
+}
+
+impl From<String> for SearchText {
+    fn from(text: String) -> Self {
+        let mut distinct = std::collections::BTreeMap::new();
+        for (start, word) in forgiving::words(&text) {
+            distinct.entry(word).or_insert(start..start + word.len());
+        }
+        let words = distinct.into_values().collect();
+        Self {
+            source_ends: [text.len(); 3],
+            text,
+            words,
+        }
+    }
+}
+
+impl From<&str> for SearchText {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
+
+impl SearchText {
+    fn vocabulary(&self) -> impl Iterator<Item = &str> {
+        self.words.iter().map(|range| &self.text[range.clone()])
+    }
+
+    pub fn contains(&self, query: &str) -> bool {
+        for (_, term) in forgiving::words(query) {
+            if !self.vocabulary().any(|word| word.contains(term)) {
+                return false;
+            }
+            if term == query {
+                return true;
+            }
+        }
+        self.text.contains(query)
+    }
+
+    fn partial_tier(&self, query: &str) -> Option<u8> {
+        let tier = forgiving::words(query)
+            .map(|(_, term)| {
+                if self.vocabulary().any(|word| word == term) {
+                    0
+                } else if self.vocabulary().any(|word| word.starts_with(term)) {
+                    1
+                } else {
+                    2
+                }
+            })
+            .max()?;
+        (tier > 0).then_some(tier)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static FIELD_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Meeting {
     fn search_fields(&self) -> impl Iterator<Item = (&str, SearchSource)> {
+        #[cfg(test)]
+        FIELD_WALKS.with(|count| count.set(count.get() + 1));
         std::iter::once((self.title.as_str(), SearchSource::Title))
             .chain(
                 self.summary
@@ -143,25 +212,48 @@ impl Meeting {
 
     pub fn search_hit_filtered(&self, query: &str, include_transcript: bool) -> Option<SearchHit> {
         let q = query.trim().to_lowercase();
-        if !self.search.contains(&q) {
+        self.exact_hit(&q, include_transcript).or_else(|| {
+            Some(
+                forgiving::Matcher::new(&q)?
+                    .find(self, include_transcript)?
+                    .1,
+            )
+        })
+    }
+
+    fn exact_hit(&self, q: &str, include_transcript: bool) -> Option<SearchHit> {
+        if include_transcript && !self.search.contains(q) {
             return None;
         }
         let found = self
             .search_fields()
-            .filter(|(_, source)| include_transcript || *source != SearchSource::Transcript)
-            .find(|(text, _)| text.to_lowercase().contains(&q))?;
+            .take_while(|(_, source)| include_transcript || *source != SearchSource::Transcript)
+            .find(|(text, _)| text.to_lowercase().contains(q))?;
         Some(SearchHit {
             meeting_id: self.id.clone(),
             source: found.1,
-            snippet: make_snippet(found.0, query),
+            snippet: make_snippet(found.0, q),
         })
     }
 }
 pub fn search(meetings: &[Meeting], query: &str) -> Vec<SearchHit> {
-    meetings
-        .iter()
-        .filter_map(|m| m.search_hit(query))
-        .collect()
+    let q = query.trim().to_lowercase();
+    let mut hits = Vec::new();
+    let mut misses = Vec::new();
+    let mut partials = Vec::new();
+    for meeting in meetings {
+        if let Some(hit) = meeting.exact_hit(&q, true) {
+            if let Some(tier) = meeting.search.partial_tier(&q) {
+                partials.push(((tier, 0, 0), hit));
+            } else {
+                hits.push(hit);
+            }
+        } else {
+            misses.push(meeting);
+        }
+    }
+    hits.extend(forgiving::ranked(&q, misses.into_iter(), partials));
+    hits
 }
 
 /// Identifies the catalog and mutation/visibility state captured by an index.
@@ -226,7 +318,7 @@ impl SearchIndex {
                 let mut long = [0; 128];
                 // Both signatures use the same lowercase cache as linear search.
                 // Folding individual fields here could disagree with its Unicode casing.
-                let bytes = meeting.search.as_bytes();
+                let bytes = meeting.search.text.as_bytes();
                 for &byte in bytes {
                     let (word, bit) = unigram(byte);
                     short[word] |= bit;
@@ -235,7 +327,7 @@ impl SearchIndex {
                     let (word, bit) = bigram(pair[0], pair[1]);
                     short[word] |= bit;
                 }
-                for (word, bit) in trigrams(&meeting.search) {
+                for (word, bit) in trigrams(&meeting.search.text) {
                     long[word] |= bit;
                 }
                 DocumentGrams { short, long }
@@ -252,11 +344,14 @@ impl SearchIndex {
         self.version
     }
 
-    /// Matches are computed as the iterator advances, in catalog order.
+    /// Matches are computed as the iterator advances, with catalog-order exact hits first.
     pub fn query<'a>(&'a self, query: &'a str) -> SearchQuery<'a> {
         let lowercase = query.trim().to_lowercase();
         SearchQuery {
             index: self,
+            misses: Vec::new(),
+            partials: Vec::new(),
+            fallback: None,
             documents: 0..self.documents.len(),
             query,
             required: required_grams(&lowercase),
@@ -267,6 +362,9 @@ impl SearchIndex {
 
 pub struct SearchQuery<'a> {
     index: &'a SearchIndex,
+    misses: Vec<usize>,
+    partials: Vec<forgiving::Ranked>,
+    fallback: Option<std::vec::IntoIter<SearchHit>>,
     documents: Range<usize>,
     query: &'a str,
     lowercase: String,
@@ -274,7 +372,7 @@ pub struct SearchQuery<'a> {
 }
 
 impl SearchQuery<'_> {
-    /// Returns up to `limit` hits and leaves later documents unvisited.
+    /// Stops early when enough exact hits are available.
     pub fn first_hits(&mut self, limit: usize) -> Vec<SearchHit> {
         self.take(limit).collect()
     }
@@ -284,7 +382,11 @@ impl Iterator for SearchQuery<'_> {
     type Item = SearchHit;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.documents.find_map(|document| {
+        if let Some(hits) = &mut self.fallback {
+            return hits.next();
+        }
+        let exact = self.documents.find_map(|document| {
+            self.misses.push(document);
             let meeting = &self.index.catalog[document];
             let document = &self.index.documents[document];
             let signature: &[u64] = if self.lowercase.len() < 3 {
@@ -317,12 +419,32 @@ impl Iterator for SearchQuery<'_> {
             } else {
                 make_snippet(text, self.query)
             };
-            Some(SearchHit {
+            self.misses.pop();
+            let hit = SearchHit {
                 meeting_id: meeting.id.clone(),
                 source,
                 snippet,
-            })
-        })
+            };
+            if let Some(tier) = meeting.search.partial_tier(&self.lowercase) {
+                self.partials.push(((tier, 0, 0), hit));
+                None
+            } else {
+                Some(hit)
+            }
+        });
+        if exact.is_some() {
+            return exact;
+        }
+        let mut hits = forgiving::ranked(
+            &self.lowercase,
+            self.misses.drain(..).map(|i| &self.index.catalog[i]),
+            std::mem::take(&mut self.partials),
+        )
+        .collect::<Vec<_>>()
+        .into_iter();
+        let next = hits.next();
+        self.fallback = Some(hits);
+        next
     }
 }
 

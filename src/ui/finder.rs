@@ -6,7 +6,7 @@
 use super::{
     State, hex,
     kit::motion,
-    list::{people_line, snippet},
+    list::{flat, people_line, snippet},
     nav::Page,
     roles,
     tasks::View,
@@ -417,18 +417,19 @@ pub fn key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
 fn result_row(i: usize, e: &Entry, active: bool, p: Palette) -> El {
     // A meeting needs two lines and its match; a page or an action reads on one line.
     let single = !matches!(e.target, Target::Meeting(_));
+    let title = flat(&e.title);
     let mut text_col = col().grow(1.0).min_w(0.0).gap(1.0);
     if single {
         text_col = text_col.child(
             row()
                 .gap(10.0)
                 .items_center()
-                .child(roles::NAME.line(&e.title, p.ink))
+                .child(roles::NAME.line(title.as_str(), p.ink))
                 .child(roles::META.line(&e.detail, p.faint).grow(1.0)),
         );
     } else {
         text_col = text_col
-            .child(roles::NAME.line(&e.title, p.ink))
+            .child(roles::NAME.line(title.as_str(), p.ink))
             .child(roles::META.line(&e.detail, p.soft));
     }
     if let Some(hit) = &e.hit {
@@ -447,7 +448,7 @@ fn result_row(i: usize, e: &Entry, active: bool, p: Palette) -> El {
     }
     pressable(r)
         .key(format!("finder-row-{i}"))
-        .label(e.title.clone())
+        .label(title)
         .hover(p.chip)
         .on_press(move |s: &mut State, tx: &mut rune::Tx| s.finder_run(i, tx))
 }
@@ -949,6 +950,128 @@ mod tests {
             assert!(rt.state.page() == Page::Home);
             assert_eq!(rt.state.question.text, QUERY);
             assert!(rt.state.question.focused);
+        }
+    }
+
+    #[test]
+    fn finder_flattens_meeting_titles_labels_and_keeps_match_ranges() {
+        crate::test_paths::isolate();
+        for raw in ["Supplier\ncatch up", "Supplier\r\ncatch up"] {
+            let mut state = State::new();
+            state.meetings = vec![super::super::perf_meeting(
+                "synthetic-1".into(),
+                raw.into(),
+                chrono::Local::now(),
+                Default::default(),
+            )];
+            let mut rt = rune::Runtime::with_text(
+                state,
+                |s: &State, _| {
+                    let p = super::super::theme::palette(true);
+                    overlay(s, &super::super::theme::kit(&p), p, false).unwrap_or_else(el)
+                },
+                (1280.0, 900.0),
+                rune::Env::default(),
+                rune::text::TextSystem::new(
+                    crate::ui::theme::fonts(),
+                    (crate::ui::theme::SANS, "Inter Variable"),
+                ),
+            );
+            rt.update(|s, _| s.open_finder());
+            rt.frame(0.0);
+            rt.settle_all();
+            rt.frame(0.0);
+
+            let recent_idx = rt
+                .state
+                .finder
+                .as_ref()
+                .expect("finder open")
+                .entries
+                .iter()
+                .position(|e| e.target == Target::Meeting("synthetic-1".into()))
+                .expect("recent meeting entry");
+            let recent_key = format!("finder-row-{recent_idx}");
+            let elements = rt.elements();
+            let recent_row = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(recent_key.as_str()))
+                .unwrap_or_else(|| panic!("missing {recent_key}"));
+            assert_eq!(
+                recent_row.label.as_deref(),
+                Some("Supplier catch up"),
+                "recent {raw:?}"
+            );
+            let recent_text = elements
+                .iter()
+                .find(|e| {
+                    !e.exiting
+                        && e.path.starts_with(&recent_row.path)
+                        && e.text.as_deref() == Some("Supplier catch up")
+                })
+                .unwrap_or_else(|| panic!("missing recent title for {raw:?}"));
+            assert!(
+                recent_text.rect[3] <= roles::NAME.lh + 1.0,
+                "recent {raw:?}: {:?}",
+                recent_text.rect
+            );
+
+            rt.update(|s, _| {
+                s.finder_query.text = "catch".into();
+                s.finder_changed();
+            });
+            rt.frame(0.0);
+            rt.settle_all();
+            rt.frame(0.0);
+
+            let finder = rt.state.finder.as_ref().expect("finder open");
+            assert_eq!(
+                finder.entries[0].target,
+                Target::Meeting("synthetic-1".into())
+            );
+            let hit = finder.entries[0].hit.as_ref().expect("meeting title hit");
+            assert_eq!(hit.source, core::SearchSource::Title);
+            let (flat_text, ranges) =
+                super::super::list::flat_ranges(&hit.snippet.text, &hit.snippet.matches);
+            assert_eq!(flat_text, "Supplier catch up");
+            assert_eq!(ranges, vec![9..14]);
+            assert_eq!(&flat_text[ranges[0].clone()], "catch");
+
+            let elements = rt.elements();
+            let row = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("finder-row-0"))
+                .expect("missing finder-row-0");
+            assert_eq!(
+                row.label.as_deref(),
+                Some("Supplier catch up"),
+                "search {raw:?}"
+            );
+            let shown: Vec<_> = elements
+                .iter()
+                .filter(|e| {
+                    !e.exiting
+                        && e.path.starts_with(&row.path)
+                        && e.text.as_deref() == Some("Supplier catch up")
+                })
+                .collect();
+            assert_eq!(shown.len(), 2, "expected title and snippet for {raw:?}");
+            for node in shown {
+                assert!(
+                    node.rect[3] <= roles::NAME.lh + 1.0,
+                    "search {raw:?}: {:?}",
+                    node.rect
+                );
+            }
+            assert!(
+                !elements.iter().any(|e| {
+                    !e.exiting
+                        && e.path.starts_with(&row.path)
+                        && e.text.as_deref().is_some_and(|t| t.contains(['\n', '\r']))
+                }),
+                "search {raw:?}: raw line break remained"
+            );
+            assert_eq!(rt.state.meetings[0].title, raw);
         }
     }
 }
