@@ -666,7 +666,7 @@ fn act(s: &mut State, pp: &PendingProposal, next: &str, action: &str, tx: &mut T
             tx.focus_when_shown("memory-comment-input", true);
             return;
         }
-        "a" if !unapplied_comment(&current) => s.proposal_accept(&current, AcceptChoice::Shown),
+        "a" if !unapplied_comment(&current) => s.proposal_accept(pp, AcceptChoice::Shown),
         "d" => s.proposal_reject(id),
         "s" => {}
         _ => return,
