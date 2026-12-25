@@ -1770,12 +1770,8 @@ fn run_capture(sources: SourcePair, context: CaptureContext) {
         progress
             .mic_live
             .store(!pipelines[0].ended, Ordering::Release);
-        let [mic, system] = &pipelines;
-        let reconnecting = if system.ended {
-            !mic.ended && mic.interrupted.is_some()
-        } else {
-            system.interrupted.is_some()
-        };
+        let reconnecting = pipelines.iter().all(|p| p.ended || p.interrupted.is_some())
+            && pipelines.iter().any(|p| !p.ended);
         progress.reconnecting.store(
             reconnecting || progress.stalled.load(Ordering::Acquire),
             Ordering::Release,
