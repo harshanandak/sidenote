@@ -456,6 +456,30 @@ impl TasksState {
         {
             self.board_tab = col;
         }
+        self.cancel_hidden_rename();
+    }
+
+    pub(super) fn cancel_rename(&mut self) {
+        if let Some(mut r) = self.rename.take() {
+            super::project::clear_matching_notice(&mut self.notice, &mut r.notice);
+        }
+    }
+
+    /// Closes the inline project rename when its project header is no longer visible.
+    pub(super) fn cancel_hidden_rename(&mut self) {
+        let Some(from) = self.rename.as_ref().map(|r| r.from.as_str()) else {
+            return;
+        };
+        let visible = self.layout == core::TasksLayout::List
+            && self.grouping == TaskGrouping::Project
+            && self
+                .arranged()
+                .groups
+                .iter()
+                .any(|g| matches!(&g.kind, GroupKind::Project(name) if name == from));
+        if !visible {
+            self.cancel_rename();
+        }
     }
 
     fn task_by_key(&self, key: &TickKey) -> Option<&TaskItem> {
@@ -1233,9 +1257,7 @@ impl State {
 
     /// Closes the inline project rename and drops its own notice.
     pub(super) fn cancel_rename(&mut self) {
-        if let Some(mut r) = self.tasks.rename.take() {
-            super::project::clear_matching_notice(&mut self.tasks.notice, &mut r.notice);
-        }
+        self.tasks.cancel_rename();
     }
 
     /// Writes an alias old -> new. Naming another existing project merges the two.
@@ -2147,6 +2169,7 @@ fn choose_grouping(s: &mut State, by: TaskGrouping) {
     s.tasks.close_menus();
     s.tasks.grouping = by;
     s.tasks.grouping_loaded = true;
+    s.tasks.cancel_hidden_rename();
     s.publish_edit(super::edit_worker::Job::Grouping {
         store: s.tasks.store.clone(),
         by,
@@ -2218,6 +2241,7 @@ fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         .plain()
         .placeholder("Search tasks")
         .on_line_edit(|s: &mut State| &mut s.tasks.search)
+        .on_change(|s: &mut State, _| s.tasks.cancel_hidden_rename())
         .on_key(search_key)
         .height(28.0)
         .width(Some(180.0))
@@ -4839,6 +4863,7 @@ pub(super) fn flat_title(s: &State, t: &TaskItem) -> String {
 
 impl State {
     fn save_task_filters(&mut self) {
+        self.tasks.cancel_hidden_rename();
         let timing = super::Operation::new(super::TimedAction::TaskFilter);
         let mut prefs = core::UiPrefs::load(&self.store.root);
         prefs.tasks_mine = self.tasks.who == Who::Mine;
@@ -4854,10 +4879,12 @@ impl State {
     pub(crate) fn save_grouping(&mut self, by: TaskGrouping) -> std::io::Result<()> {
         self.tasks.grouping = by;
         self.tasks.grouping_loaded = true;
+        self.tasks.cancel_hidden_rename();
         self.tasks.store.save_grouping(by)
     }
     /// Settings changes only who is shown; the Open/Done filter keeps its saved value.
     pub(crate) fn save_task_audience(&mut self) -> std::io::Result<()> {
+        self.tasks.cancel_hidden_rename();
         let mut prefs = core::UiPrefs::load(&self.store.root);
         prefs.tasks_mine = self.tasks.who == Who::Mine;
         prefs.tasks_include_unassigned = self.tasks.include_unassigned;
@@ -4882,6 +4909,7 @@ impl State {
             }
             self.tasks.close_menus();
             self.tasks.board_live = None;
+            self.tasks.cancel_hidden_rename();
         }
         let mut prefs = core::UiPrefs::load(&self.store.root);
         prefs.tasks_layout = layout;
@@ -8225,5 +8253,218 @@ mod tests {
         tap_task_control(&mut rt, "rename-cancel");
         assert_eq!(rt.state.tasks.notice.as_deref(), Some(other));
         assert!(shows(&rt, other));
+    }
+
+    #[test]
+    fn refused_project_rename_clears_when_box_goes_away_and_stays_across_home() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let device = serde_json::json!({"id": "4".repeat(32), "name": "dev-4"});
+        fs::write(root.path().join("device.json"), device.to_string()).unwrap();
+        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new_in(
+            Some(core::StateStore::new(root.path().to_path_buf())),
+            false,
+        );
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
+        crate::ui::area_scene::wait(&mut state);
+        state.hex_open = false;
+        state.config.features.projects = true;
+        state.config.features.tasks = true;
+        state.sidebar_open.set(true);
+        state.sidebar_mode = core::SidebarMode::Projects;
+        state.tasks.notice = None;
+        state.tasks.projects = state.tasks.store.add_project("Northwind").unwrap();
+        let (overrides, _) = state
+            .tasks
+            .store
+            .add_manual(ManualTask {
+                task: "Draft launch brief".into(),
+                project: Some("Northwind".into()),
+                mine: Some(true),
+                added: state.tasks.today.format("%Y-%m-%d").to_string(),
+                ..ManualTask::default()
+            })
+            .unwrap();
+        state.tasks.overrides = overrides;
+        state.tasks.grouping = core::TaskGrouping::Project;
+        state.tasks.layout = core::TasksLayout::List;
+        state.tasks.done = DoneFilter::Open;
+        state.tasks.who = Who::Everyone;
+        state.set_view(View::Tasks);
+        crate::ui::area_scene::wait(&mut state);
+
+        let mut rt = rune::Runtime::new(
+            state,
+            super::super::view,
+            (1334.0, 900.0),
+            rune::Env::default(),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+
+        let expected = "Unsorted is used for work without a project. Choose another name.";
+        let shows = |rt: &rune::Runtime<State>, text: &str| {
+            rt.elements()
+                .into_iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some(text))
+        };
+        let has_key = |rt: &rune::Runtime<State>, key: &str| {
+            rt.elements()
+                .into_iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+        };
+        let refuse_rename = |rt: &mut rune::Runtime<State>| {
+            tap_task_control(rt, "trename-0");
+            tap_task_control(rt, "rename-input");
+            rt.update(|s, _| {
+                let len = s.tasks.rename_input.text.len();
+                s.tasks.rename_input.set_selection(0, len);
+            });
+            rt.frame(0.0);
+            rt.paste("Unsorted");
+            rt.settle_all();
+            rt.frame(0.0);
+            tap_task_control(rt, "rename-save");
+            rt.settle_all();
+            rt.frame(0.0);
+            assert_eq!(
+                rt.state.tasks.rename.as_ref().map(|r| r.from.as_str()),
+                Some("Northwind")
+            );
+            assert_eq!(rt.state.tasks.notice.as_deref(), Some(expected));
+            assert!(shows(rt, expected));
+        };
+        let tap_layout = |rt: &mut rune::Runtime<State>, ratio: f32| {
+            let rect = rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("tasks-layout"))
+                .expect("missing tasks-layout")
+                .rect;
+            let (x, y) = (rect[0] + rect[2] * ratio, rect[1] + rect[3] * 0.5);
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+
+        refuse_rename(&mut rt);
+        tap_task_control(&mut rt, "nav-home");
+        drain_task_updates(&mut rt, Instant::now() + TASK_UPDATE_HANG_GUARD);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.page() == crate::ui::nav::Page::Home);
+
+        tap_task_control(&mut rt, "view-tasks");
+        drain_task_updates(&mut rt, Instant::now() + TASK_UPDATE_HANG_GUARD);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.page() == crate::ui::nav::Page::Tasks);
+        assert_eq!(
+            rt.state.tasks.rename.as_ref().map(|r| r.from.as_str()),
+            Some("Northwind")
+        );
+        assert_eq!(rt.state.tasks.notice.as_deref(), Some(expected));
+        assert!(has_key(&rt, "rename-input"));
+        assert!(shows(&rt, expected));
+
+        tap_task_control(&mut rt, "nav-all-projects");
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.page() == crate::ui::nav::Page::Projects);
+        assert!(rt.state.tasks.rename.is_none());
+        assert_eq!(rt.state.tasks.notice, None);
+        assert!(!shows(&rt, expected));
+
+        tap_task_control(&mut rt, "view-tasks");
+        drain_task_updates(&mut rt, Instant::now() + TASK_UPDATE_HANG_GUARD);
+        rt.settle_all();
+        rt.frame(0.0);
+        refuse_rename(&mut rt);
+        let link_failed = "Could not link the meeting.";
+        rt.update(|s, _| s.tasks.notice = Some(link_failed.into()));
+        rt.settle_all();
+        rt.frame(0.0);
+        tap_task_control(&mut rt, "nav-all-projects");
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.page() == crate::ui::nav::Page::Projects);
+        assert!(rt.state.tasks.rename.is_none());
+        assert_eq!(rt.state.tasks.notice.as_deref(), Some(link_failed));
+        assert!(shows(&rt, link_failed));
+        assert!(!shows(&rt, expected));
+
+        rt.update(|s, _| s.tasks.notice = None);
+        tap_task_control(&mut rt, "view-tasks");
+        drain_task_updates(&mut rt, Instant::now() + TASK_UPDATE_HANG_GUARD);
+        rt.settle_all();
+        rt.frame(0.0);
+        refuse_rename(&mut rt);
+        let project_key = format!("nav-project-{}", core::areas::project_id("Northwind"));
+        tap_task_control(&mut rt, &project_key);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.page() == crate::ui::nav::Page::ProjectDetail);
+        assert!(rt.state.tasks.rename.is_none());
+        assert_eq!(rt.state.tasks.notice, None);
+        assert!(!shows(&rt, expected));
+
+        tap_task_control(&mut rt, "view-tasks");
+        drain_task_updates(&mut rt, Instant::now() + TASK_UPDATE_HANG_GUARD);
+        rt.settle_all();
+        rt.frame(0.0);
+        refuse_rename(&mut rt);
+        tap_task_control(&mut rt, "task-grouping");
+        tap_task_control(&mut rt, "task-group-choice-due-date");
+        drain_task_updates(&mut rt, Instant::now() + TASK_UPDATE_HANG_GUARD);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(rt.state.tasks.grouping, TaskGrouping::Due);
+        assert!(rt.state.tasks.rename.is_none());
+        assert_eq!(rt.state.tasks.notice, None);
+        assert!(!has_key(&rt, "rename-input"));
+        assert!(!shows(&rt, expected));
+
+        tap_task_control(&mut rt, "task-grouping");
+        tap_task_control(&mut rt, "task-group-choice-project");
+        drain_task_updates(&mut rt, Instant::now() + TASK_UPDATE_HANG_GUARD);
+        rt.settle_all();
+        rt.frame(0.0);
+        refuse_rename(&mut rt);
+        tap_layout(&mut rt, 0.75);
+        assert_eq!(rt.state.tasks.layout, core::TasksLayout::Board);
+        assert!(rt.state.tasks.rename.is_none());
+        assert_eq!(rt.state.tasks.notice, None);
+        assert!(!has_key(&rt, "rename-input"));
+        assert!(!shows(&rt, expected));
+
+        tap_layout(&mut rt, 0.25);
+        assert_eq!(rt.state.tasks.layout, core::TasksLayout::List);
+        refuse_rename(&mut rt);
+        tap_task_control(&mut rt, "task-search");
+        rt.key(Key::Text("unmatched-query".into()).into());
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.tasks.rename.is_none());
+        assert_eq!(rt.state.tasks.notice, None);
+        assert!(!has_key(&rt, "rename-input"));
+        assert!(!shows(&rt, expected));
+
+        rt.update(|s, _| s.tasks.search = TextEdit::default());
+        rt.settle_all();
+        rt.frame(0.0);
+        refuse_rename(&mut rt);
+        rt.update(|s, _| {
+            s.tasks.done = DoneFilter::Done;
+            s.save_task_filters();
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.tasks.rename.is_none());
+        assert_eq!(rt.state.tasks.notice, None);
+        assert!(!has_key(&rt, "rename-input"));
+        assert!(!shows(&rt, expected));
     }
 }

@@ -1143,6 +1143,7 @@ fn filter_menu<T: Clone + PartialEq + 'static>(
             move |s: &mut State| {
                 s.tasks.filter_menu = None;
                 set(s, None);
+                s.tasks.cancel_hidden_rename();
             },
         ));
         for choice in choices {
@@ -1153,6 +1154,7 @@ fn filter_menu<T: Clone + PartialEq + 'static>(
                     .on_select(move |s: &mut State| {
                         s.tasks.filter_menu = None;
                         set(s, value.clone());
+                        s.tasks.cancel_hidden_rename();
                     }),
             );
         }
