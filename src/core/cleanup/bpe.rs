@@ -112,11 +112,11 @@ impl Bpe {
                 merges.entry((l, r)).or_insert((rank, m));
             }
         }
-        let items = file
+        let items: &[Value] = file
             .get("added_tokens")
             .map(|v| v.as_array().ok_or("added_tokens must be an array"))
             .transpose()?
-            .map_or(&[], Vec::as_slice);
+            .map_or(&[][..], Vec::as_slice);
         let mut added = Vec::with_capacity(items.len());
         for item in items {
             let (Some(id), Some(content)) = (
