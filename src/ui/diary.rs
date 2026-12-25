@@ -239,6 +239,25 @@ fn display_text(value: &str, fallback: &str) -> String {
     value.trim().replace('\u{2014}', ", ")
 }
 
+/// Saved names stay verbatim on one line, falling back only when empty.
+fn saved_line(value: &str, fallback: &str) -> String {
+    let shown = flat(value);
+    if shown.is_empty() {
+        fallback.into()
+    } else {
+        shown
+    }
+}
+
+/// Saved names and facts built from them stay as saved, falling back only when empty.
+fn saved_text(value: &str, fallback: &str) -> String {
+    if value.trim().is_empty() {
+        fallback.into()
+    } else {
+        value.into()
+    }
+}
+
 fn short_summary(value: &str) -> (String, bool) {
     let mut end = 0;
     for _ in 0..2 {
@@ -309,6 +328,7 @@ fn meeting_row(m: &core::Meeting, origin: String, p: Palette) -> El {
         .map(|n| format!("{n} min"))
         .unwrap_or_default();
     let id = m.id.clone();
+    let title = saved_text(&m.diary_title, "Untitled meeting");
     pressable(
         row()
             .w_full()
@@ -321,11 +341,7 @@ fn meeting_row(m: &core::Meeting, origin: String, p: Palette) -> El {
                     .grow(1.0)
                     .min_w(0.0)
                     .gap(roles::META_GAP)
-                    .child(
-                        roles::NAME
-                            .wrap(display_text(&m.diary_title, "Untitled meeting"), p.ink)
-                            .w_full(),
-                    )
+                    .child(roles::NAME.wrap(title.as_str(), p.ink).w_full())
                     .children((!m.summary.people.is_empty()).then(|| {
                         roles::META
                             .wrap(
@@ -338,10 +354,7 @@ fn meeting_row(m: &core::Meeting, origin: String, p: Palette) -> El {
             .child(roles::META.wrap(minutes, p.faint)),
     )
     .key(format!("diary-meeting-{}", m.id))
-    .label(format!(
-        "Open the meeting: {}",
-        display_text(&m.diary_title, "Untitled meeting")
-    ))
+    .label(format!("Open the meeting: {title}"))
     .w_full()
     .px(8.0)
     .radius(crate::ui::kit::tokens::corner(6.0))
@@ -399,17 +412,17 @@ fn task_rows(tasks: &[&TaskItem], with_owner: bool, date: NaiveDate, p: Palette)
                 col()
                     .w_full()
                     .child(roles::SMALL.wrap(
-                        flat(&display_text(
+                        saved_line(
                             if t.title.trim().is_empty() {
                                 &t.task
                             } else {
                                 &t.title
                             },
                             "Review this task",
-                        )),
+                        ),
                         if t.done { p.soft } else { p.ink },
                     ))
-                    .child(roles::META.wrap(display_text(&facts.join(roles::DOT), ""), p.faint)),
+                    .child(roles::META.wrap(saved_text(&facts.join(roles::DOT), ""), p.faint)),
             ))
             .key(format!(
                 "diary-task-{}-{}-{with_owner}",
@@ -1132,9 +1145,25 @@ pub(super) fn return_link(s: &State, p: Palette) -> El {
         .on_press(|s: &mut State| s.diary_return())
 }
 
+/// Whether a follow-up row shows saved names or model-written evidence.
+#[derive(Clone, Copy)]
+enum SourceText {
+    Saved,
+    Evidence,
+}
+
+fn attention_text_kind(route: &core::diary::Route) -> SourceText {
+    if matches!(route, core::diary::Route::Task { .. }) {
+        SourceText::Saved
+    } else {
+        SourceText::Evidence
+    }
+}
+
 fn source_row(
     title: &str,
     context: &str,
+    kind: SourceText,
     route: core::diary::Route,
     key: String,
     p: Palette,
@@ -1147,7 +1176,14 @@ fn source_row(
     } else {
         &super::icons::TASKS
     };
-    let title = flat(&display_text(title, "Review this follow-up"));
+    let title = match kind {
+        SourceText::Saved => saved_line(title, "Review this follow-up"),
+        SourceText::Evidence => flat(&display_text(title, "Review this follow-up")),
+    };
+    let context = match kind {
+        SourceText::Saved => saved_text(context, "Open source for details"),
+        SourceText::Evidence => display_text(context, "Open source for details"),
+    };
     pressable(
         row()
             .w_full()
@@ -1160,11 +1196,7 @@ fn source_row(
                     .min_w(0.0)
                     .gap(roles::META_GAP)
                     .child(roles::CONTROL.wrap(title.as_str(), p.ink).w_full())
-                    .child(
-                        roles::META
-                            .wrap(display_text(context, "Open source for details"), p.faint)
-                            .w_full(),
-                    ),
+                    .child(roles::META.wrap(context, p.faint).w_full()),
             )
             .child(roles::META.wrap("\u{203a}", p.faint)),
     )
@@ -1275,6 +1307,7 @@ fn rail(s: &State, followups: &[core::diary::Attention], p: Palette) -> El {
             out = out.child(source_row(
                 &a.title,
                 &format!("{}{}{}", a.reason.text(), roles::DOT, a.context),
+                attention_text_kind(&a.route),
                 a.route.clone(),
                 format!("diary-needs-{i}"),
                 p,
@@ -1342,6 +1375,7 @@ fn rail(s: &State, followups: &[core::diary::Attention], p: Palette) -> El {
                 out = out.child(source_row(
                     super::tasks::shown_title(s, t),
                     &context,
+                    SourceText::Saved,
                     core::diary::task_route(t),
                     format!("diary-{}-{i}", if waiting { "waiting" } else { "due" }),
                     p,
@@ -1372,6 +1406,7 @@ fn rail(s: &State, followups: &[core::diary::Attention], p: Palette) -> El {
                 out = out.child(source_row(
                     &proposal.proposal.text,
                     "Currently pending review",
+                    SourceText::Evidence,
                     core::diary::Route::Proposal(proposal.proposal.id.clone()),
                     format!("diary-proposal-{i}"),
                     p,
@@ -1402,6 +1437,7 @@ pub fn feed(s: &State, k: &Kit, p: Palette, narrow: bool, _layer: &mut Vec<El>) 
             timeline = timeline.child(source_row(
                 &a.title,
                 &format!("{}{}{}", a.reason.text(), roles::DOT, a.context),
+                attention_text_kind(&a.route),
                 a.route.clone(),
                 format!("diary-review-{i}"),
                 p,
@@ -1908,6 +1944,300 @@ mod tests {
         for (saved, (_, raw)) in rt.state.tasks.all.iter().zip(cases) {
             assert_eq!(saved.task, raw);
             assert_eq!(saved.title, raw);
+        }
+    }
+
+    #[test]
+    fn diary_needs_you_shows_saved_task_names_and_opens_task() {
+        let _scoped = crate::test_paths::scoped();
+        assert_eq!(
+            saved_line("   ", "Review this follow-up"),
+            "Review this follow-up"
+        );
+        assert_eq!(saved_line("", "Review this task"), "Review this task");
+        assert_eq!(saved_text("   ", "Untitled meeting"), "Untitled meeting");
+        assert_eq!(
+            saved_line("Order D-20 \u{2014} urgent", "Review this follow-up"),
+            "Order D-20 \u{2014} urgent"
+        );
+
+        let today = NaiveDate::from_ymd_opt(2026, 11, 10).unwrap();
+        let tomorrow = today.succ_opt().unwrap();
+        let batches: [&[&str]; 2] = [
+            &[
+                "Ring the courier on 9876543210",
+                "Finish the record-keeping form",
+                "Send Maya the task-list",
+            ],
+            &[
+                "Book the memory-foam mattress",
+                "Order D-20 bulbs",
+                "Ring the courier on Monday",
+            ],
+        ];
+        for (batch_idx, names) in batches.iter().enumerate() {
+            let mut state = State::new();
+            state.go_home();
+            state.config.features.tasks = true;
+            state.config.features.daily_check = true;
+            state.config.features.memory = true;
+            state.check_open = true;
+            state.check.report_open = false;
+            state.check.shown = PAGE;
+            state.check.today = today;
+            state.app_w.set(1320.0);
+            state.tasks.all = names
+                .iter()
+                .enumerate()
+                .map(|(i, &name)| TaskItem {
+                    meeting_id: format!("synthetic-{batch_idx}-{i:02}"),
+                    meeting_title: "Northwind sync".into(),
+                    meeting_date: Some(today),
+                    meeting_rank: 0,
+                    index: 0,
+                    task: name.into(),
+                    stable_id: format!("task-{batch_idx}-{i:02}"),
+                    title: name.into(),
+                    description: String::new(),
+                    status: Default::default(),
+                    waiting_on: None,
+                    waiting_label: None,
+                    subtasks: Vec::new(),
+                    team: String::new(),
+                    owner: Some("You".into()),
+                    due: Some("tomorrow".into()),
+                    due_date: Some(tomorrow),
+                    due_default: false,
+                    stamp: None,
+                    project: core::UNSORTED.into(),
+                    area_id: None,
+                    mine: Some(true),
+                    done: false,
+                    edited: false,
+                    manual: false,
+                })
+                .collect();
+            let mut rt = rune::Runtime::with_text(
+                state,
+                crate::ui::view,
+                (1320.0, 900.0),
+                rune::Env::default(),
+                rune::text::TextSystem::new(
+                    crate::ui::theme::fonts(),
+                    (crate::ui::theme::SANS, "Inter Variable"),
+                ),
+            );
+            rt.frame(0.0);
+            rt.settle_all();
+            rt.frame(0.0);
+            let elements = rt.elements();
+            for (i, &name) in names.iter().enumerate() {
+                let key = format!("diary-needs-{i}");
+                let row = elements
+                    .iter()
+                    .find(|e| !e.exiting && e.key.as_deref() == Some(key.as_str()))
+                    .unwrap_or_else(|| panic!("missing {key} for {name}"));
+                assert_eq!(row.label.as_deref(), Some(name), "{key}");
+                let shown = elements
+                    .iter()
+                    .find(|e| {
+                        !e.exiting
+                            && e.path.starts_with(&row.path)
+                            && e.text.as_deref() == Some(name)
+                    })
+                    .unwrap_or_else(|| panic!("missing saved name {name} in {key}"));
+                assert!(
+                    shown.rect[3] <= roles::CONTROL.lh + 1.0,
+                    "{key}: {:?}",
+                    shown.rect
+                );
+            }
+            if batch_idx == 0 {
+                let (x, y) = rt.find("diary-needs-0").expect("diary-needs-0");
+                rt.pointer_move(x, y);
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+                rt.frame(0.0);
+                rt.settle_all();
+                rt.frame(0.0);
+                assert_eq!(
+                    rt.state.tasks.panel,
+                    Some(crate::ui::tasks::Panel::Task(("synthetic-0-00".into(), 0)))
+                );
+                assert_eq!(
+                    rt.state.tasks.edit_item.as_ref().map(|t| t.title.as_str()),
+                    Some("Ring the courier on 9876543210")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn diary_shows_meeting_title_with_ten_digit_number() {
+        let _scoped = crate::test_paths::scoped();
+        let mut state = State::new();
+        state.go_home();
+        state.config.features.tasks = true;
+        state.config.features.daily_check = true;
+        state.config.features.memory = true;
+        state.check_open = true;
+        state.check.report_open = false;
+        state.check.shown = PAGE;
+        let now = Local::now();
+        state.check.today = now.date_naive();
+        state.check.diary_selected = None;
+        state.app_w.set(1320.0);
+        let title = "Call with Northwind on 9876543210";
+        let mut meeting = crate::ui::perf_meeting(
+            "synthetic-meeting-1".into(),
+            title.into(),
+            now,
+            Default::default(),
+        );
+        meeting.diary_title = title.into();
+        state.meetings = vec![meeting];
+        let mut rt = rune::Runtime::with_text(
+            state,
+            crate::ui::view,
+            (1320.0, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(
+                crate::ui::theme::fonts(),
+                (crate::ui::theme::SANS, "Inter Variable"),
+            ),
+        );
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let row = elements
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("diary-meeting-synthetic-meeting-1"))
+            .expect("missing meeting row");
+        assert_eq!(
+            row.label.as_deref(),
+            Some("Open the meeting: Call with Northwind on 9876543210")
+        );
+        assert!(elements.iter().any(|e| {
+            !e.exiting && e.path.starts_with(&row.path) && e.text.as_deref() == Some(title)
+        }));
+    }
+
+    #[test]
+    fn diary_still_withholds_internal_ids_in_model_written_findings() {
+        let _scoped = crate::test_paths::scoped();
+        let today = NaiveDate::from_ymd_opt(2026, 11, 10).unwrap();
+        let mut state = State::new();
+        state.go_home();
+        state.config.features.tasks = true;
+        state.config.features.daily_check = true;
+        state.config.features.memory = true;
+        state.check_open = true;
+        state.check.report_open = false;
+        state.check.shown = PAGE;
+        state.check.today = today;
+        state.app_w.set(1320.0);
+        state.memory.records = vec![
+            serde_json::from_value(serde_json::json!({
+                "id": "claim-internal",
+                "type": "decision",
+                "text": "Decision DEC-12 at revision: abcdef12",
+                "sources": [],
+                "status": "active",
+                "basis": "source_supported",
+                "updated_at": "2026-11-10T08:00:00Z",
+                "source_fingerprint": "synthetic"
+            }))
+            .unwrap(),
+        ];
+        let memory_finding: core::daily_check::Finding =
+            serde_json::from_value(serde_json::json!({
+                "id": "finding-1",
+                "kind": "missing_followup",
+                "severity": "high",
+                "title": "DEC-123 revision abcdef123456",
+                "explanation": "Internal model evidence",
+                "evidence": [],
+                "subject_refs": ["memory:claim-internal"],
+                "subject_keys": ["memory:claim-internal"],
+                "evidence_keys": ["synthetic"],
+                "material_state": "synthetic"
+            }))
+            .unwrap();
+        let raw_finding: core::daily_check::Finding = serde_json::from_value(serde_json::json!({
+            "id": "finding-2",
+            "kind": "missing_followup",
+            "severity": "high",
+            "title": "DEC-123 revision abcdef123456",
+            "explanation": "Internal model evidence",
+            "evidence": [],
+            "subject_refs": [],
+            "subject_keys": [],
+            "evidence_keys": ["synthetic"],
+            "material_state": "synthetic"
+        }))
+        .unwrap();
+        state.check.diary_reports = vec![core::diary::Report {
+            report: core::daily_check::DailyCheck {
+                schema_version: 2,
+                date: today,
+                runner: "Synthetic fixture".into(),
+                prompt_bytes: 0,
+                elapsed_seconds: 0.0,
+                meeting_count: 0,
+                task_count: 0,
+                kb: core::daily_check::KbSnapshot {
+                    revision: "synthetic".into(),
+                    captured_at: String::new(),
+                    path: Default::default(),
+                    stale: false,
+                },
+                warnings: Vec::new(),
+                memory_updated: false,
+                content: core::daily_check::CheckContent {
+                    findings: vec![memory_finding, raw_finding],
+                    ..Default::default()
+                },
+            },
+            open: BTreeSet::from([0, 1]),
+        }];
+        let mut rt = rune::Runtime::with_text(
+            state,
+            crate::ui::view,
+            (1320.0, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(
+                crate::ui::theme::fonts(),
+                (crate::ui::theme::SANS, "Inter Variable"),
+            ),
+        );
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let claim_row = elements
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("diary-needs-0"))
+            .expect("missing claim finding row");
+        assert_eq!(claim_row.label.as_deref(), Some("Review this follow-up"));
+        assert!(elements.iter().any(|e| {
+            !e.exiting
+                && e.path.starts_with(&claim_row.path)
+                && e.text.as_deref() == Some("Review this follow-up")
+        }));
+        let raw_row = elements
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("diary-needs-1"))
+            .expect("missing standalone finding row");
+        assert_eq!(raw_row.label.as_deref(), Some("Review a follow-up"));
+        for forbidden in ["DEC-12", "DEC-123", "abcdef12", "abcdef123456"] {
+            assert!(
+                !elements.iter().filter(|e| !e.exiting).any(|e| {
+                    e.text.as_deref().is_some_and(|t| t.contains(forbidden))
+                        || e.label.as_deref().is_some_and(|l| l.contains(forbidden))
+                }),
+                "internal id leaked: {forbidden}"
+            );
         }
     }
 }
