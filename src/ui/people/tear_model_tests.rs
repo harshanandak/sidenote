@@ -148,7 +148,9 @@ fn check(fx: &Fx, step: usize) {
         .filter(|person| match s.people.tab {
             EVERYONE => true,
             TO_CONFIRM => person.suggested,
-            _ => (person.side == Some(Side::OurTeam)) == (s.people.tab == 0),
+            0 => person.side == Some(Side::OurTeam),
+            1 => person.side == Some(Side::External),
+            _ => unreachable!(),
         })
         .map(|person| core::people::key(&person.name))
         .collect();
@@ -158,6 +160,10 @@ fn check(fx: &Fx, step: usize) {
         !query_visible_ids(s).is_empty()
             || !s.people.search.text.is_empty()
             || people.is_empty()
+            || (s.people.tab == 1
+                && people
+                    .iter()
+                    .all(|person| person.side != Some(Side::External)))
             || (s.people.tab == TO_CONFIRM && people.iter().all(|person| !person.suggested)),
         "way-forward step {step}"
     );

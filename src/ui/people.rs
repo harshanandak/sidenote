@@ -66,7 +66,9 @@ fn on_tab(person: &Person, tab: usize, ask_when_unsure: bool) -> bool {
     match tab {
         EVERYONE => true,
         TO_CONFIRM => ask_when_unsure && person.suggested,
-        _ => (person.side == Some(Side::OurTeam)) == (tab == 0),
+        0 => person.side == Some(Side::OurTeam),
+        1 => person.side == Some(Side::External),
+        _ => false,
     }
 }
 
@@ -346,6 +348,13 @@ pub(super) fn avatar_sized(name: &str, size: f32, p: Palette) -> El {
         .fill(p.chip)
         .child(glyph)
 }
+fn set_side_from_menu(s: &mut State, tx: &mut rune::Tx, name: &str, side: Option<Side>) {
+    s.more_menu = None;
+    if s.set_person_side(name, side) && s.people.tab == 1 && side != Some(Side::External) {
+        tx.focus("settings-tab-1", tx.by_keys() || tx.focus_visible());
+    }
+}
+
 fn person_menu(
     s: &State,
     person: &Person,
@@ -413,9 +422,8 @@ fn person_menu(
         ] {
             let name = person.name.clone();
             menu = menu.child(item(label).button_disabled(s.edit_busy).on_press(
-                move |s: &mut State| {
-                    s.more_menu = None;
-                    s.set_person_side(&name, Some(side));
+                move |s: &mut State, tx: &mut rune::Tx| {
+                    set_side_from_menu(s, tx, &name, Some(side))
                 },
             ));
         }
@@ -442,12 +450,11 @@ fn person_menu(
         let name = person.name.clone();
         let danger = Palette { ink: p.danger, ..p };
         menu = menu.child(menu_separator(p)).child(
-            menu_row("Reset to automatic", danger, None, None, None).on_press(
-                move |s: &mut State| {
-                    s.more_menu = None;
-                    s.set_person_side(&name, None);
-                },
-            ),
+            menu_row("Reset to automatic", danger, None, None, None)
+                .key(format!("person-reset-side-{id}"))
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                    set_side_from_menu(s, tx, &name, None)
+                }),
         );
     }
     menu_surface(
@@ -903,22 +910,17 @@ fn confirm_tab(label: &str, count: usize, selected: bool, p: Palette) -> El {
 }
 
 fn tabs(s: &State, p: Palette, people: &[Person]) -> El {
-    let our_team = people
-        .iter()
-        .filter(|person| on_tab(person, 0, s.config.ask_when_unsure))
-        .count();
-    let confirm = if s.config.ask_when_unsure {
-        people.iter().filter(|person| person.suggested).count()
-    } else {
-        0
-    };
     tabs_row(TAB_ORDER.map(|tab_value| {
-        let (label, count) = match tab_value {
-            EVERYONE => ("Everyone", people.len()),
-            TO_CONFIRM => ("To confirm", confirm),
-            0 => ("Our team", our_team),
-            _ => ("External", people.len() - our_team),
+        let label = match tab_value {
+            EVERYONE => "Everyone",
+            TO_CONFIRM => "To confirm",
+            0 => "Our team",
+            _ => "External",
         };
+        let count = people
+            .iter()
+            .filter(|person| on_tab(person, tab_value, s.config.ask_when_unsure))
+            .count();
         let selected = s.people.tab == tab_value;
         let noun = if count == 1 { "person" } else { "people" };
         let base = if tab_value == TO_CONFIRM {
@@ -1504,7 +1506,7 @@ fn section<'a>(
         } else if tab == 1 {
             (
                 "No external people yet",
-                "External people appear here after new meetings, and you can link them to companies.",
+                "Go to Everyone and mark someone as External.",
                 Some(
                     kit_button("View companies", ButtonVariant::Neutral, p)
                         .key("people-empty-companies")
@@ -1689,7 +1691,7 @@ mod tests {
                 Some("tamsin@acme.co".into()),
             )
             .unwrap();
-            s.open_people_tab(1);
+            s.open_people_tab(EVERYONE);
             s.edit_person_company("Tamsin Vale");
         });
         rt.settle_all();
@@ -1745,6 +1747,76 @@ mod tests {
         });
         settle(&mut rt);
         (root, rt)
+    }
+
+    #[test]
+    fn external_lists_and_counts_only_explicitly_external_people() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = fixture(1320.0, 900.0);
+        rt.update(|s, _| {
+            s.tasks.teams = core::Teams::default();
+            for meeting in &mut s.meetings {
+                meeting.summary.people = vec!["Zindle".into(), "Vembo".into(), "Quori".into()];
+            }
+            s.people
+                .prefs
+                .people_sides
+                .insert("zindle".into(), Side::OurTeam);
+            s.people
+                .prefs
+                .people_sides
+                .insert("vembo".into(), Side::External);
+            s.open_people_tab(1);
+        });
+        settle(&mut rt);
+        let tree = rt.accessibility_tree();
+        for (id, count) in [
+            ("settings-tab-3", "3 people"),
+            ("settings-tab-1", "1 person"),
+        ] {
+            assert_eq!(
+                tree.nodes
+                    .iter()
+                    .find(|(_, node)| node.author_id() == Some(id))
+                    .and_then(|(_, node)| node.description()),
+                Some(count)
+            );
+        }
+        assert!(rt.find("person-vembo").is_some());
+        assert!(rt.find("person-zindle").is_none());
+        assert!(rt.find("person-quori").is_none());
+        tap(&mut rt, "settings-tab-3");
+        for id in ["person-vembo", "person-zindle", "person-quori"] {
+            assert!(rt.find(id).is_some(), "{id}");
+        }
+    }
+
+    #[test]
+    fn resetting_last_external_person_keeps_everyone_reachable() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = fixture(1320.0, 900.0);
+        rt.update(|s, _| {
+            s.store.root = root.path().into();
+            s.people
+                .prefs
+                .people_sides
+                .insert("tamsin vale".into(), Side::External);
+            s.people.prefs.save(&s.store.root).unwrap();
+            s.open_people_tab(1);
+        });
+        settle(&mut rt);
+        tap(&mut rt, "person-more-tamsin vale");
+        tap(&mut rt, "person-reset-side-tamsin vale");
+        assert!(super::fixture::focused(&rt, "settings-tab-1"));
+        assert!(rt.find("person-tamsin vale").is_none());
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("No external people yet"))
+        );
+        tap(&mut rt, "settings-tab-3");
+        assert!(rt.find("person-tamsin vale").is_some());
     }
 
     #[test]
@@ -2072,6 +2144,10 @@ mod tests {
             s.scan_tx = Some(crate::ui::refresh::observing_handle().0);
             s.companies = crate::ui::companies::CompanyUi::load(&state_root);
             s.companies.selected = Some("previous-company".into());
+            s.people
+                .prefs
+                .people_sides
+                .insert("tamsin vale".into(), Side::External);
             s.companies.person = Some("Tamsin Vale".into());
             s.open_people_tab(1);
         });
@@ -2835,7 +2911,7 @@ mod tests {
             [
                 Some("42 people"),
                 Some("41 people"),
-                Some("1 person"),
+                Some("0 people"),
                 Some("0 people"),
             ]
         );
@@ -2947,6 +3023,10 @@ mod tests {
             rt.frame(0.2);
             assert!(rt.find("people-group-id-0").is_some());
             rt.update(|s, _| {
+                s.people
+                    .prefs
+                    .people_sides
+                    .insert("tamsin vale".into(), Side::External);
                 s.people.search = TextEdit::default();
                 s.open_people_tab(1);
             });
