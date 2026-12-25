@@ -2,6 +2,7 @@ use super::{ATTACH_LOCK, Availability, Store, bundle::BUNDLE, file_reads};
 use crate::core::{
     meeting_delete::{self, Phase},
     personal_notes::{PersonalNoteId, store::PersonalNotesStore},
+    store_io,
 };
 use crate::screen::Destination;
 use std::{
@@ -79,6 +80,19 @@ fn check_note(state_root: &Path, undo_ids: &BTreeSet<String>, id: &str) -> Avail
     if !file_reads::directory(state_root) {
         return Availability::Unknown;
     }
+    let local = state_root.join("local");
+    let local_exists = match check_optional_dir(&local) {
+        Ok(exists) => exists,
+        Err(_) => return Availability::Unknown,
+    };
+    let _lock = if local_exists {
+        let Ok(guard) = store_io::try_lock(&local.join("personal-notes.lock")) else {
+            return Availability::Unknown;
+        };
+        Some(guard)
+    } else {
+        None
+    };
     let Ok(listing) = PersonalNotesStore::new(state_root).list() else {
         return Availability::Unknown;
     };
@@ -87,6 +101,8 @@ fn check_note(state_root: &Path, undo_ids: &BTreeSet<String>, id: &str) -> Avail
     } else if listing.deleted.iter().any(|note| note.id == note_id) {
         Availability::Restorable
     } else if !listing.problems.is_empty() {
+        Availability::Unknown
+    } else if !local_exists && check_optional_dir(&local).ok() != Some(false) {
         Availability::Unknown
     } else {
         Availability::Gone
@@ -103,16 +119,24 @@ fn check_meeting(state_root: &Path, ctx: &SweepContext, id: &str) -> Availabilit
     let Ok(storage) = meeting_delete::Storage::new(&ctx.meetings_root, state_root) else {
         return Availability::Unknown;
     };
+    let local = state_root.join("local");
+    let local_exists = match check_optional_dir(&local) {
+        Ok(exists) => exists,
+        Err(_) => return Availability::Unknown,
+    };
+    let _lock = if local_exists {
+        let Ok(guard) = store_io::try_lock(&local.join("deleted-meetings.lock")) else {
+            return Availability::Unknown;
+        };
+        Some(guard)
+    } else {
+        None
+    };
     let Ok(suppressed) = meeting_delete::suppressed_ids(state_root) else {
         return Availability::Unknown;
     };
     let Ok(transactions) = storage.transactions() else {
         return Availability::Unknown;
-    };
-    let local = state_root.join("local");
-    let local_exists = match check_optional_dir(&local) {
-        Ok(exists) => exists,
-        Err(_) => return Availability::Unknown,
     };
     if local_exists {
         let deleted_dir = local.join("deleted-meetings");
@@ -189,6 +213,8 @@ fn check_meeting(state_root: &Path, ctx: &SweepContext, id: &str) -> Availabilit
             Ok(false) => {}
             Err(_) => return Availability::Unknown,
         }
+    } else if check_optional_dir(&local).ok() != Some(false) {
+        return Availability::Unknown;
     }
     Availability::Gone
 }
@@ -276,7 +302,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::{meeting_delete::Eligibility, store_io};
+    use crate::core::meeting_delete::Eligibility;
     use crate::screen::{Event, Kind, bundle};
 
     const RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
@@ -808,5 +834,54 @@ mod tests {
         assert_eq!(report.bytes_freed, 0);
         assert_eq!(report.skipped, 0);
         assert!(env.store.published("sn-gone-note").is_ok());
+    }
+
+    #[test]
+    fn availability_and_sweep_fail_closed_when_mutation_locks_are_held() {
+        let env = Env::new();
+        let local = env.store.state.join("local");
+        fs::create_dir_all(&local).unwrap();
+        env.stage_capture(
+            "sn-gone-note",
+            Destination::Note(GONE_NOTE_ID.into()),
+            false,
+        );
+        env.stage_capture(
+            "sn-gone-meeting",
+            Destination::Meeting("999-1".into()),
+            true,
+        );
+
+        let note_lock = store_io::lock(&local.join("personal-notes.lock")).unwrap();
+        let meeting_lock = store_io::lock(&local.join("deleted-meetings.lock")).unwrap();
+        assert_eq!(
+            check_availability(
+                &env.store.state,
+                &env.ctx(),
+                &Destination::Note(GONE_NOTE_ID.into())
+            )
+            .unwrap(),
+            Availability::Unknown
+        );
+        assert_eq!(
+            check_availability(
+                &env.store.state,
+                &env.ctx(),
+                &Destination::Meeting("999-1".into())
+            )
+            .unwrap(),
+            Availability::Unknown
+        );
+        let held_report = env.store.sweep_orphans(&env.ctx()).unwrap();
+        assert!(held_report.deleted.is_empty());
+        assert!(env.store.published("sn-gone-note").is_ok());
+        assert!(env.store.published("sn-gone-meeting").is_ok());
+
+        drop(note_lock);
+        drop(meeting_lock);
+        let cleared = env.store.sweep_orphans(&env.ctx()).unwrap();
+        assert_eq!(cleared.deleted.len(), 2);
+        assert!(!env.store.root.join("sn-gone-note").exists());
+        assert!(!env.store.root.join("sn-gone-meeting").exists());
     }
 }
