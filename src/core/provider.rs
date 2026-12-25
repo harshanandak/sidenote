@@ -21,7 +21,44 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const FRAME: Duration = Duration::from_millis(33);
 pub const NAME: &str = "Chat completions";
 pub const LOCAL_URL: &str = "http://127.0.0.1:11434/v1";
+pub const LM_STUDIO_URL: &str = "http://127.0.0.1:1234/v1";
+pub const LLAMA_CPP_URL: &str = "http://127.0.0.1:8080/v1";
 pub const OPENROUTER_URL: &str = "https://openrouter.ai/api/v1";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalRuntime {
+    Ollama,
+    LmStudio,
+    LlamaCpp,
+}
+
+impl LocalRuntime {
+    pub const ALL: [Self; 3] = [Self::Ollama, Self::LmStudio, Self::LlamaCpp];
+
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Ollama => "Ollama",
+            Self::LmStudio => "LM Studio",
+            Self::LlamaCpp => "llama.cpp",
+        }
+    }
+
+    pub const fn base_url(self) -> &'static str {
+        match self {
+            Self::Ollama => LOCAL_URL,
+            Self::LmStudio => LM_STUDIO_URL,
+            Self::LlamaCpp => LLAMA_CPP_URL,
+        }
+    }
+
+    pub const fn default_model(self) -> &'static str {
+        match self {
+            Self::Ollama => "llama3.2",
+            Self::LmStudio => "local-model",
+            Self::LlamaCpp => "local-model",
+        }
+    }
+}
 /// Editable suggestions, never a claim about current availability or pricing.
 pub const OPENROUTER_MODELS: &[&str] = &[
     "openai/gpt-4.1-mini",
@@ -45,6 +82,13 @@ impl Settings {
         Self {
             base_url: LOCAL_URL.into(),
             model: "llama3.2".into(),
+            ..Self::default()
+        }
+    }
+    pub fn for_local_runtime(runtime: LocalRuntime) -> Self {
+        Self {
+            base_url: runtime.base_url().into(),
+            model: runtime.default_model().into(),
             ..Self::default()
         }
     }
@@ -909,5 +953,40 @@ mod tests {
         );
         assert_eq!(settings, before);
         assert!(!settings.enabled);
+    }
+    #[test]
+    fn local_runtime_presets_cover_all_loopback_endpoints() {
+        assert_eq!(
+            LocalRuntime::ALL,
+            [
+                LocalRuntime::Ollama,
+                LocalRuntime::LmStudio,
+                LocalRuntime::LlamaCpp,
+            ]
+        );
+        assert_eq!(LocalRuntime::Ollama.display_name(), "Ollama");
+        assert_eq!(LocalRuntime::LmStudio.display_name(), "LM Studio");
+        assert_eq!(LocalRuntime::LlamaCpp.display_name(), "llama.cpp");
+        assert_eq!(LocalRuntime::Ollama.base_url(), LOCAL_URL);
+        assert_eq!(LocalRuntime::LmStudio.base_url(), LM_STUDIO_URL);
+        assert_eq!(LocalRuntime::LlamaCpp.base_url(), LLAMA_CPP_URL);
+        assert_eq!(
+            Settings::for_local_runtime(LocalRuntime::Ollama),
+            Settings::local()
+        );
+        for runtime in LocalRuntime::ALL {
+            let mut settings = Settings::for_local_runtime(runtime);
+            assert!(!settings.enabled);
+            assert!(settings.consent.is_none());
+            assert_eq!(settings.base_url, runtime.base_url());
+            assert_eq!(settings.model, runtime.default_model());
+            let url = settings.endpoint().unwrap();
+            assert!(is_local(&url));
+            assert_eq!(url.scheme(), "http");
+            assert!(url.as_str().ends_with("/v1/chat/completions"));
+            assert!(settings.authorize().is_err());
+            settings.enabled = true;
+            assert!(settings.authorize().is_ok());
+        }
     }
 }

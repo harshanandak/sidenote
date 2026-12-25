@@ -11,6 +11,7 @@ use crate::ui::{
     nav, tasks,
     widgets::ButtonDisabled,
 };
+use rune_kit::TextArea;
 use sidenote::core::{
     CHANNEL, Channel, Feature as AppFeature, TaskGrouping, TasksLayout, UiPrefs, Who,
 };
@@ -3147,7 +3148,7 @@ fn knowledge_base(s: &State, k: &Kit, p: Palette) -> El {
     .enumerate()
     {
         let control = if index == 2 {
-            rune_kit::TextArea::new(&s.hex.shell.kb_fields[index])
+            TextArea::new(&s.hex.shell.kb_fields[index])
                 .label(label)
                 .auto_grow(2, 5)
                 .on_edit(move |s: &mut State| &mut s.hex.shell.kb_fields[index])

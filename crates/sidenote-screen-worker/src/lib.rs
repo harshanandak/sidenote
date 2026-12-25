@@ -19,6 +19,7 @@ pub const MAX_SOURCES: usize = 256;
 /// Only these fixed diagnostics can cross the worker boundary into the app.
 pub const NO_CAPTURE: &str = "Recording the screen isn't available yet.";
 pub const LIST_FAILED: &str = "Couldn't list the connected displays and open windows.";
+pub const SOURCE_GONE: &str = sidenote_screen::windows::targets::SOURCE_GONE;
 
 /// App to process.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]

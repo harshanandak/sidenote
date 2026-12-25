@@ -1,6 +1,6 @@
 //! Hooks for reconciling a Sidenote recording that ends in Hex, or with its app killed.
 
-use super::State;
+use super::{Event, State};
 use sidenote::{
     core::{self, file_reads, meeting_parts},
     hex_engine::PROTOCOL,
@@ -17,6 +17,7 @@ use std::{
 };
 
 const MANIFEST_MAX: u64 = 1024 * 1024;
+const ATTEMPTS: &str = "sidenote_recovery_attempts";
 const SAVE_ERROR: &str = "Could not save that the recording ended.";
 
 fn confirmed_part(state: &State) -> Option<(&str, &str)> {
@@ -83,13 +84,25 @@ pub(super) fn reconcile_accepted_status(state: &mut State, sent: Instant) {
 
 /// Finishes the parts a killed app left open, so a restored meeting can make notes.
 /// Runs before the restore, which reads each part's duration from its manifest.
-pub(super) fn close_lost_parts(state: &State) {
+pub(super) fn close_lost_parts(state: &mut State) {
     let restoring = !state.hex.parts_restore_checked
         && state
             .live
             .as_ref()
             .is_none_or(|live| live.session.is_none());
-    if !restoring || state.native_recording_active() {
+    if !restoring && !state.hex.repair_deferred {
+        return;
+    }
+    let (events, waker) = (state.events_tx.clone(), state.waker.clone());
+    let recovering = sidenote::recorder::wake_after_recovery(move || {
+        let _ = events.send(Event::RecordingsRecovered);
+        if let Some(waker) = waker {
+            waker();
+        }
+    });
+    let blocked = recovering || state.native_recording_active();
+    let deferred = std::mem::replace(&mut state.hex.repair_deferred, blocked);
+    if state.hex.repair_deferred {
         return;
     }
     let Ok(meetings) = meeting_parts::list(&core::state_dir()) else {
@@ -98,12 +111,19 @@ pub(super) fn close_lost_parts(state: &State) {
     for meeting in &meetings {
         close_open_parts(meeting);
     }
+    if deferred
+        && let Some(live) = state.live.as_mut()
+        && live.phase == super::live::Phase::Paused
+        && let Some(meeting) = live.session.as_mut()
+    {
+        let _ = meeting.refresh(&core::meetings_dir());
+    }
 }
 
 /// Tries the repair again for one meeting, when its Generate notes is pressed. A repair that
 /// failed on a file error at startup would otherwise wait for the next restart.
 pub(super) fn close_lost_meeting_parts(state: &State, meeting: &meeting_parts::Meeting) {
-    if !state.native_recording_active() {
+    if !state.native_recording_active() && !sidenote::recorder::recovering() {
         close_open_parts(meeting);
     }
 }
@@ -120,21 +140,46 @@ fn close_open_parts(meeting: &meeting_parts::Meeting) {
     }
 }
 
+/// The manifest of a part this repair may finish, or whose saved words recovery left behind.
+fn lost_manifest(folder: &Path, id: &str) -> Option<MeetingManifest> {
+    let raw = file_reads::read(&folder.join("manifest.json"), MANIFEST_MAX).ok()?;
+    let manifest: MeetingManifest = serde_json::from_slice(&raw).ok()?;
+    let lost = if manifest.status == MeetingStatus::Interrupted {
+        manifest.extra.contains_key("sidenote_recorder") || manifest.extra.contains_key(ATTEMPTS)
+    } else {
+        manifest.status.is_active() && !recorder_running(id, manifest.status)
+    };
+    (manifest.id == id && lost).then_some(manifest)
+}
+
 /// Leaves a part alone when its manifest or either track was not written by this recorder.
+/// A part that recovery already tried stays interrupted, and a track it could not read is skipped.
+/// An interrupted part gets its live words only when it has no saved transcript: an empty one is
+/// a finished result, such as a new transcript in which nobody spoke.
 /// Both tracks are checked before either is changed, and the manifest is written last.
 /// The kill may have cut the last transcript line short, even inside a character.
 /// Leftover temporary files go first, because the writer would follow a link there.
 fn close_lost_part(hex: &Path, id: &str) -> io::Result<()> {
     let folder = hex.join(id);
-    let Ok(raw) = file_reads::read(&folder.join("manifest.json"), MANIFEST_MAX) else {
-        return Ok(());
-    };
-    let Ok(mut manifest) = serde_json::from_slice::<MeetingManifest>(&raw) else {
-        return Ok(());
-    };
-    if manifest.id != id || !manifest.status.is_active() || recorder_running(id, manifest.status) {
+    let linked = |path: &Path| path.symlink_metadata().is_ok_and(|m| !m.is_file());
+    if lost_manifest(&folder, id).is_none() || linked(&folder.join("active.lock")) {
         return Ok(());
     }
+    let out = match MeetingFolder::claim(folder.clone()) {
+        Ok(out) => out,
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let Some(mut manifest) = lost_manifest(&folder, id) else {
+        return Ok(());
+    };
+    if manifest.status == MeetingStatus::Interrupted {
+        if !folder.join("transcript.ndjson").try_exists()? {
+            save_live(&folder, &out)?;
+        }
+        return Ok(());
+    }
+    let tried = manifest.extra.contains_key(ATTEMPTS);
     let mut duration_ms = 0;
     let mut ended_at_ms = manifest.created_at_ms;
     let mut tracks = Vec::new();
@@ -144,6 +189,7 @@ fn close_lost_part(hex: &Path, id: &str) -> io::Result<()> {
     ] {
         match Wav::open(&folder.join(name), track.sample_rate) {
             Ok(Some(wav)) => tracks.push((wav, track)),
+            Ok(None) if tried => {}
             Ok(None) => return Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
@@ -162,30 +208,53 @@ fn close_lost_part(hex: &Path, id: &str) -> io::Result<()> {
         ended_at_ms = ended_at_ms.max(wav.written_ms);
         wav.finish()?;
     }
-    let out = MeetingFolder::create(hex, &serde_json::from_slice(&raw)?)?;
-    if !folder.join("transcript.ndjson").exists() {
-        let path = folder.join("transcript.rolling.ndjson");
-        let live = match file_reads::read(&path, file_reads::STORE_MAX) {
-            Ok(live) => live,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => [].into(),
-            Err(error) => return Err(error),
-        };
-        let mut entries: Vec<TranscriptEntry> = live
-            .split(|byte| *byte == b'\n')
-            .filter_map(|line| serde_json::from_slice(line).ok())
-            .collect();
-        entries.sort_by_key(|entry| entry.start_ms);
-        out.finalize_transcript(&coalesce_transcript(entries))?;
-    }
+    save_live(&folder, &out)?;
     manifest.ended_at_ms = Some(ended_at_ms);
     manifest.duration_ms = Some(duration_ms);
-    if duration_ms > 0 {
+    if duration_ms > 0 && tried {
+        manifest.status = MeetingStatus::Interrupted;
+        manifest.error = Some("Automatic transcription failed. Try transcribing again.".into());
+    } else if duration_ms > 0 {
         manifest.status = MeetingStatus::Complete;
     } else {
         manifest.status = MeetingStatus::Failed;
         manifest.error = Some("no meeting audio was captured".into());
     }
     out.write_manifest(&manifest)
+}
+
+fn save_live(folder: &Path, out: &MeetingFolder) -> io::Result<()> {
+    match file_reads::read(&folder.join("transcript.ndjson"), file_reads::STORE_MAX) {
+        Ok(raw)
+            if raw.split(|b| *b == b'\n').any(|line| {
+                serde_json::from_slice::<serde_json::Value>(line)
+                    .is_ok_and(|v| v["text"].as_str().is_some_and(|t| !t.trim().is_empty()))
+            }) =>
+        {
+            return Ok(());
+        }
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    match std::fs::remove_file(folder.join("transcript.ndjson.tmp")) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let path = folder.join("transcript.rolling.ndjson");
+    let live = match file_reads::read(&path, file_reads::STORE_MAX) {
+        Ok(live) => live,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => [].into(),
+        Err(error) => return Err(error),
+    };
+    let mut entries: Vec<TranscriptEntry> = live
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| serde_json::from_slice(line).ok())
+        .collect();
+    if entries.is_empty() && folder.join("transcript.ndjson").exists() {
+        return Ok(());
+    }
+    entries.sort_by_key(|entry| entry.start_ms);
+    out.finalize_transcript(&coalesce_transcript(entries))
 }
 
 /// Recording ids end in the recorder's process id. Windows reuses those quickly, so
