@@ -3758,13 +3758,16 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             ),
         );
     }
-    pane.child(list_and_panel(
-        list_column(s, k, p, narrow, list_w, layer),
-        shown,
-        panel_w,
-        overlay,
-        p,
-    ))
+    pane.child(
+        list_and_panel(
+            list_column(s, k, p, narrow, list_w, layer),
+            shown,
+            panel_w,
+            overlay,
+            p,
+        )
+        .key("memory-columns"),
+    )
     .children(bulk::bar(s, p))
     .child(super::ask::overlay(s, k, p, ask_scroll, layer))
 }
@@ -4612,6 +4615,101 @@ mod refresh_tests {
         rt.update(|s, _| s.notice = None);
         settle(&mut rt);
         assert_eq!(page_rect(&rt, "memory-landing")[1], top);
+    }
+
+    #[test]
+    fn memory_notice_keeps_scroll_position() {
+        let mut state = memory_page_state(true);
+        state.memory.snapshot_loaded = true;
+        state.memory.tab = Tab::All;
+        state.memory.layout_choice = layout::LayoutChoice::List;
+        state.memory.records = (0..40)
+            .map(|i| {
+                synthetic_record(
+                    &format!("rec-{i:02}"),
+                    RecordType::Decision,
+                    &format!("Harbor {i}"),
+                )
+            })
+            .collect();
+        let mut rt = render_memory_page(state, 1320.0);
+        let settle = |rt: &mut Runtime<State>| {
+            for _ in 0..4 {
+                rt.frame(0.2);
+            }
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+        settle(&mut rt);
+
+        rt.update(|_, tx| tx.scroll_to_instant("memory-scroll", 0.0, 240.0));
+        settle(&mut rt);
+        let scrolled = rt.scroll_offset_f64("memory-scroll").unwrap().1;
+        assert!(scrolled > 0.0, "memory page did not scroll");
+
+        rt.update(|s, _| s.memory.notice = Some("Synthetic memory notice.".into()));
+        settle(&mut rt);
+        assert!(
+            rt.elements().iter().any(
+                |e| !e.exiting && e.key.as_deref() == Some(super::super::widgets::PAGE_NOTICES)
+            )
+        );
+        assert_eq!(
+            rt.scroll_offset_f64("memory-scroll").unwrap().1,
+            scrolled,
+            "showing a notice reset memory scroll"
+        );
+
+        let (x, y) = rt
+            .find("memory-notice-dismiss")
+            .expect("memory-notice-dismiss");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        assert!(rt.state.memory.notice.is_none());
+        assert!(
+            !rt.elements().iter().any(
+                |e| !e.exiting && e.key.as_deref() == Some(super::super::widgets::PAGE_NOTICES)
+            )
+        );
+        assert_eq!(
+            rt.scroll_offset_f64("memory-scroll").unwrap().1,
+            scrolled,
+            "dismissing a notice reset memory scroll"
+        );
+
+        rt.update(|s, _| s.memory.result = Some("Synthetic memory result.".into()));
+        settle(&mut rt);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("memory-result"))
+        );
+        assert_eq!(
+            rt.scroll_offset_f64("memory-scroll").unwrap().1,
+            scrolled,
+            "showing a result strip reset memory scroll"
+        );
+
+        let (x, y) = rt
+            .find("memory-result-dismiss")
+            .expect("memory-result-dismiss");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        assert!(rt.state.memory.result.is_none());
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("memory-result"))
+        );
+        assert_eq!(
+            rt.scroll_offset_f64("memory-scroll").unwrap().1,
+            scrolled,
+            "dismissing a result strip reset memory scroll"
+        );
     }
 
     #[test]

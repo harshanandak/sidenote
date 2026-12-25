@@ -4833,6 +4833,10 @@ pub(super) fn shown_title<'a>(s: &'a State, t: &'a TaskItem) -> &'a str {
     }
 }
 
+pub(super) fn flat_title(s: &State, t: &TaskItem) -> String {
+    flat(shown_title(s, t))
+}
+
 impl State {
     fn save_task_filters(&mut self) {
         let timing = super::Operation::new(super::TimedAction::TaskFilter);

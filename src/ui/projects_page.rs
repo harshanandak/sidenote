@@ -108,12 +108,15 @@ pub(super) fn project_entries(s: &State) -> Vec<ProjectEntry> {
             .and_then(|m| m.pin.as_ref())
             .map(|pin| (pin.data.pinned, pin.data.pin_order.unwrap_or(i64::MAX)))
             .unwrap_or((false, i64::MAX));
-        let meetings = s
-            .nav
-            .project_counts
-            .get(&project.name)
-            .copied()
-            .unwrap_or(0);
+        let meetings = if project.name == core::UNSORTED {
+            0
+        } else {
+            s.nav
+                .project_counts
+                .get(&project.name)
+                .copied()
+                .unwrap_or(0)
+        };
         let mut open_tasks = 0usize;
         let mut overdue_tasks = 0usize;
         for task in &s.tasks.all {
