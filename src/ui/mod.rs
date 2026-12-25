@@ -652,35 +652,39 @@ fn stub_meetings(snapshot: &core::launch_snapshot::Snapshot) -> Vec<Meeting> {
     snapshot
         .rows
         .iter()
-        .map(|row| Meeting {
-            source_device_id: None,
-            folder: std::path::PathBuf::from(&row.folder),
-            device: row.device.clone(),
-            id: row.id.clone(),
-            title: row.title.clone(),
-            diary_title: String::new(),
-            summary: core::Summary {
+        .map(|row| {
+            let mut meeting = Meeting {
+                source_device_id: None,
+                folder: std::path::PathBuf::from(&row.folder),
+                device: row.device.clone(),
+                id: row.id.clone(),
                 title: row.title.clone(),
-                ..Default::default()
-            },
-            summary_raw: String::new(),
-            draft_raw: String::new(),
-            transcript_raw: String::new(),
-            routed: None,
-            routed_revision: String::new(),
-            summary_language: None,
-            interrupted: false,
-            notes_freshness: Default::default(),
-            notes: String::new(),
-            lines: Default::default(),
-            started: row
-                .started_ms
-                .and_then(chrono::DateTime::from_timestamp_millis)
-                .map(|at| at.with_timezone(&chrono::Local)),
-            minutes: row.minutes,
-            export_path: None,
-            tags: row.tags.clone(),
-            search: row.title.to_lowercase(),
+                diary_title: String::new(),
+                summary: core::Summary {
+                    title: row.title.clone(),
+                    ..Default::default()
+                },
+                summary_raw: String::new(),
+                draft_raw: String::new(),
+                transcript_raw: String::new(),
+                routed: None,
+                routed_revision: String::new(),
+                summary_language: None,
+                interrupted: false,
+                notes_freshness: Default::default(),
+                notes: String::new(),
+                lines: Default::default(),
+                started: row
+                    .started_ms
+                    .and_then(chrono::DateTime::from_timestamp_millis)
+                    .map(|at| at.with_timezone(&chrono::Local)),
+                minutes: row.minutes,
+                export_path: None,
+                tags: row.tags.clone(),
+                search: String::new(),
+            };
+            meeting.rebuild_search();
+            meeting
         })
         .collect()
 }

@@ -814,22 +814,21 @@ impl Meeting {
         meeting.rebuild_search();
         Ok(meeting)
     }
-    fn rebuild_search(&mut self) {
-        let mut text = format!(
-            "{}\n{}\n{}\n{}",
-            self.title,
-            self.summary.texts().collect::<Vec<_>>().join("\n"),
-            self.notes,
-            self.transcript_raw
-        );
+    pub fn rebuild_search(&mut self) {
+        let mut text = String::new();
+        super::search::push_normalized_field(&mut text, &self.title);
+        for item in self.summary.texts() {
+            super::search::push_normalized_field(&mut text, item);
+        }
+        super::search::push_normalized_field(&mut text, &self.notes);
+        super::search::push_normalized_field(&mut text, &self.transcript_raw);
         let mut seen = BTreeSet::new();
         for line in self.lines.iter() {
             if !line.who.is_empty() && seen.insert(line.who.as_str()) {
-                text.push('\n');
-                text.push_str(&line.who);
+                super::search::push_normalized_field(&mut text, &line.who);
             }
         }
-        self.search = text.to_lowercase();
+        self.search = text;
     }
     pub(super) fn replace_linked_transcript(&mut self, text: String) {
         self.lines = parse_transcript(&text).into();

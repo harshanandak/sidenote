@@ -4823,4 +4823,136 @@ mod tests {
             assert_eq!(rt.state.snippet.text, raw);
         }
     }
+
+    #[test]
+    fn search_snippet_flattens_phrases_across_whitespace_and_unicode() {
+        for (raw, query, expected_flat, expected_highlight) in [
+            (
+                "Pack\nthe\nred\nbox\ntoday",
+                "  the   red\tbox  ",
+                "Pack the red box today",
+                "the red box",
+            ),
+            (
+                "Pack\r\nthe\r\nred\r\nbox\r\ntoday",
+                "the red box",
+                "Pack the red box today",
+                "the red box",
+            ),
+            (
+                "Northwind\t\u{130}stanbul\r\nworkshop  room",
+                "i\u{307}stanbul  workshop",
+                "Northwind \u{130}stanbul workshop room",
+                "\u{130}stanbul workshop",
+            ),
+        ] {
+            let snippet = core::make_snippet(raw, query);
+            let (flat_text, ranges) = flat_ranges(&snippet.text, &snippet.matches);
+            assert_eq!(flat_text, expected_flat, "{query:?}");
+            assert_eq!(ranges.len(), 1, "{query:?}");
+            assert_eq!(
+                flat_text.get(ranges[0].clone()),
+                Some(expected_highlight),
+                "{query:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ctrl_k_and_notes_page_find_phrases_across_line_breaks() {
+        crate::test_paths::isolate();
+        let mut target = synthetic_meeting("1793955600000-1", "Northwind planning");
+        target.summary.todo.push(core::Todo {
+            task: "Pack\nthe\nred\nbox\ntoday".into(),
+            ..Default::default()
+        });
+        target.notes = "Agreed to move the spring\r\nworkshop to the larger hall.".into();
+        target.rebuild_search();
+
+        let mut split = synthetic_meeting("1793955600000-2", "Contoso spring");
+        split.notes = "workshop kickoff".into();
+        split.rebuild_search();
+
+        let mut rt = render_home(home_state(vec![target, split]), 1280.0);
+        settle(&mut rt);
+
+        for (query, notes_line, finder_line, highlight) in [
+            (
+                "the red box",
+                "Summary: Pack the red box today",
+                "Pack the red box today",
+                "the red box",
+            ),
+            (
+                "  spring   workshop  ",
+                "Typed notes: Agreed to move the spring workshop to the larger hall.",
+                "Agreed to move the spring workshop to the larger hall.",
+                "spring workshop",
+            ),
+        ] {
+            rt.update(|s, _| {
+                s.close_finder();
+                s.search = TextEdit::new(query);
+                s.on_search_changed();
+            });
+            settle(&mut rt);
+            assert_eq!(rt.state.row_count(), 1, "notes page {query:?}");
+            assert!(rt.find("meeting-1793955600000-1").is_some(), "{query:?}");
+            assert!(rt.find("meeting-1793955600000-2").is_none(), "{query:?}");
+            let hit = rt
+                .state
+                .row_at(0)
+                .and_then(|item| item.hit.as_ref())
+                .expect("notes page hit");
+            let (flat_text, ranges) = flat_ranges(&hit.snippet.text, &hit.snippet.matches);
+            assert_eq!(ranges.len(), 1, "{query:?}");
+            assert_eq!(flat_text.get(ranges[0].clone()), Some(highlight));
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| !e.exiting && e.text.as_deref() == Some(notes_line)),
+                "missing notes snippet {notes_line:?}"
+            );
+
+            rt.update(|s, _| {
+                s.search = TextEdit::new("");
+                s.on_search_changed();
+                s.open_finder();
+                s.finder_query = TextEdit::new(query);
+                s.finder_changed();
+            });
+            settle(&mut rt);
+            let elements = rt.elements();
+            assert!(
+                elements.iter().any(|e| {
+                    !e.exiting
+                        && e.key.as_deref() == Some("finder-row-0")
+                        && e.label.as_deref() == Some("Northwind planning")
+                }),
+                "missing Ctrl+K row for {query:?}"
+            );
+            assert!(
+                elements
+                    .iter()
+                    .any(|e| !e.exiting && e.text.as_deref() == Some(finder_line)),
+                "missing Ctrl+K snippet {finder_line:?}"
+            );
+            assert!(
+                !elements
+                    .iter()
+                    .any(|e| !e.exiting && e.text.as_deref() == Some("Nothing matches.")),
+                "unexpected empty Ctrl+K for {query:?}"
+            );
+            assert!(
+                !elements.iter().any(|e| {
+                    !e.exiting
+                        && e.key
+                            .as_deref()
+                            .is_some_and(|k| k.starts_with("finder-row-"))
+                        && e.label.as_deref() == Some("Contoso spring")
+                }),
+                "cross-field meeting matched in Ctrl+K for {query:?}"
+            );
+        }
+    }
 }
