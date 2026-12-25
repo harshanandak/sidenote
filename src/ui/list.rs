@@ -208,7 +208,9 @@ fn list_empty_state(s: &State, p: Palette) -> El {
             None,
         )
     };
-    empty_state(title, body, action, p).key("meetings-empty-state")
+    empty_state(title, body, action, p)
+        .px(crate::ui::kit::tokens::Space::X10)
+        .key("meetings-empty-state")
 }
 
 // ---- home --------------------------------------------------------------------------------
@@ -976,14 +978,20 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
 }
 
 fn home_body(s: &State, k: &Kit, layout: RowLayout, p: Palette, layer: &mut Vec<El>) -> El {
+    let inset = |panel: El| {
+        col()
+            .w_full()
+            .px(crate::ui::kit::tokens::Space::X10)
+            .child(panel)
+    };
     let doc = col()
         .key("home")
         .child(title_bar(s, k, layout.narrow, p, layer))
         .child(view_control(s, p))
         .children(filter_line(s, p))
-        .children(super::ai_notes::setup_card(s, p))
-        .children(super::project_merge::panel(s, k, p, layer))
-        .children(super::area::project_tools(s, k, p, layer));
+        .children(super::ai_notes::setup_card(s, p).map(inset))
+        .children(super::project_merge::panel(s, k, p, layer).map(inset))
+        .children(super::area::project_tools(s, k, p, layer).map(inset));
     let total = s.row_count();
     if total == 0 {
         return doc.child(list_empty_state(s, p));
@@ -1025,7 +1033,6 @@ fn home_body(s: &State, k: &Kit, layout: RowLayout, p: Palette, layer: &mut Vec<
     doc.child(
         col()
             .key(format!("meetings-list-{}", filter_version(s)))
-            .mx(-crate::ui::kit::tokens::Space::X10)
             .child(rows),
     )
 }
@@ -1050,7 +1057,7 @@ fn title_bar(s: &State, k: &Kit, narrow: bool, p: Palette, layer: &mut Vec<El>) 
     } else {
         el().w(200.0).child(search)
     };
-    col().key("screen-header").w_full().child(
+    col().key("screen-header").w_full().px(Space::X10).child(
         row()
             .key("meetings-title-row")
             .w_full()
@@ -1088,6 +1095,7 @@ fn filter_line(s: &State, p: Palette) -> Option<El> {
     Some(
         row()
             .w_full()
+            .px(Space::X10)
             .items_center()
             .gap(Space::X12)
             .mt(Space::X4)
@@ -1300,6 +1308,7 @@ fn view_control(s: &State, p: Palette) -> El {
     });
     row()
         .key("meetings-toolbar")
+        .px(Space::X10)
         .mt(Space::X10)
         .mb(Space::X6)
         .child(segmented_track(segments, compact, p))
@@ -4729,5 +4738,73 @@ mod tests {
         assert!(rt.scroll_offset_f64("list-scroll").unwrap().1 > 0.0);
         assert!(line[1] >= view[1] - 0.5 && line[1] + line[3] <= view[1] + view[3] + 0.5);
         set_shape_prefs(DEFAULT_CORNERS, RowHeight::Normal);
+    }
+
+    #[test]
+    fn notes_list_stays_inside_home_and_clears_ask_at_1320_and_360() {
+        crate::test_paths::isolate();
+        for width in [1320.0, 360.0] {
+            for dark in [false, true] {
+                let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+                let mut state = home_state(trio_meetings());
+                crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
+                super::super::scene_agents(&mut state, &["codex"]);
+                let mut rt = rune::Runtime::with_text(
+                    state,
+                    super::super::view,
+                    (width, 900.0),
+                    rune::Env::new(dark, 1.0),
+                    rune::text::TextSystem::new(
+                        super::super::theme::fonts(),
+                        (super::super::theme::SANS, "Inter Variable"),
+                    ),
+                );
+                settle(&mut rt);
+                let warnings = rt.overflow_warnings();
+                assert!(
+                    warnings.is_empty(),
+                    "width {width} dark={dark}: {warnings:?}"
+                );
+                let list_key = format!("meetings-list-{}", filter_version(&rt.state));
+                let home = rt.presented("home").expect("home").0;
+                let list = rt.presented(&list_key).expect("meetings-list").0;
+                assert!(
+                    list[0] >= home[0]
+                        && list[1] >= home[1]
+                        && list[0] + list[2] <= home[0] + home[2]
+                        && list[1] + list[3] <= home[1] + home[3] + 0.01,
+                    "width {width} dark={dark}: list {list:?} escapes home {home:?}"
+                );
+                let last = rt.state.groups.last().unwrap().items.last().unwrap().index;
+                let row_key = format!("meeting-row-{}", rt.state.meetings[last].id);
+                for (height, expect_scroll) in [(900.0, false), (360.0, true)] {
+                    rt.set_viewport((width, height), 1.0);
+                    settle(&mut rt);
+                    rt.update(|_, tx| tx.scroll_to_y("list-scroll", 10_000.0));
+                    rt.frame(0.016);
+                    let elements = rt.elements();
+                    let rect = |key: &str| {
+                        elements
+                            .iter()
+                            .find(|e| e.key.as_deref() == Some(key))
+                            .unwrap_or_else(|| panic!("missing {key}"))
+                            .rect
+                    };
+                    let scroll = rect("list-scroll");
+                    let ask = rect("ask-overlay");
+                    let row = rect(&row_key);
+                    if expect_scroll {
+                        assert!(
+                            rt.scroll_offset_f64("list-scroll").unwrap().1 > 0.0,
+                            "width {width} height {height} dark={dark}: expected scroll"
+                        );
+                    }
+                    assert!(
+                        row[1] >= scroll[1] && row[1] + row[3] <= ask[1] + 1.0,
+                        "width {width} height {height} dark={dark}: row {row:?}, ask {ask:?}, scroll {scroll:?}"
+                    );
+                }
+            }
+        }
     }
 }
