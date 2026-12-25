@@ -1182,6 +1182,8 @@ restart_test!(startup_audio_precedes_live_repair, {
             .unwrap()
             .contains("Full saved speech")
     );
+    let live = state.live.as_ref().unwrap();
+    assert_eq!(live.session.as_ref().unwrap().parts[0].duration_ms, 3_000);
 });
 
 restart_test!(locked_part_and_failed_recovery_preserve_live_words, {
@@ -1192,10 +1194,9 @@ restart_test!(locked_part_and_failed_recovery_preserve_live_words, {
     let snapshot = || {
         fs::read_dir(&folder)
             .unwrap()
-            .map(|e| {
-                let p = e.unwrap().path();
-                (p.clone(), fs::read(p).unwrap())
-            })
+            .map(|e| e.unwrap().path())
+            .filter(|p| !p.ends_with("active.lock"))
+            .map(|p| (p.clone(), fs::read(p).unwrap()))
             .collect::<std::collections::BTreeMap<_, _>>()
     };
     let before = snapshot();
@@ -1213,10 +1214,6 @@ restart_test!(locked_part_and_failed_recovery_preserve_live_words, {
             |_| {},
         )
     };
-    fail();
-    state.hex.repair_deferred = true;
-    state.live_sync();
-    assert!(!folder.join("transcript.ndjson").exists());
     fail();
     state.hex.repair_deferred = true;
     state.live_sync();

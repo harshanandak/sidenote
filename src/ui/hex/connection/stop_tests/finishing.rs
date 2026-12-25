@@ -629,6 +629,27 @@ fn requested_stop_keeps_one_interrupted_part_and_its_audio_length() {
 }
 
 #[test]
+fn requested_stop_without_words_pauses_and_says_why() {
+    let _scoped = crate::test_paths::scoped();
+    if isolated_api_test("finishing::requested_stop_without_words_pauses_and_says_why") {
+        return;
+    }
+    let (api, mut state, _) = Fixture::start();
+    let id = "100-1";
+    let input = start_finishing(&api, &mut state, id, true);
+    std::fs::write(input.join("manifest.json"), r#"{"status":"interrupted"}"#).unwrap();
+    state.hex_finish_stops();
+    assert_eq!(
+        state.hex.notes_error.as_ref().map(|(_, message)| *message),
+        Some(notes::queue::MISSING_AUDIO)
+    );
+    let saved = meeting_parts::read(&core::state_dir(), id).unwrap();
+    assert_eq!(saved.unwrap().phase, meeting_parts::Phase::Paused);
+    assert_eq!(notes::status(id), None);
+    assert!(!state.hex_has_finishing(id));
+}
+
+#[test]
 fn sleep_jump_does_not_end_finishing_check_early() {
     if isolated_api_test("finishing::sleep_jump_does_not_end_finishing_check_early") {
         return;
