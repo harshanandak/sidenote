@@ -25,12 +25,11 @@ fn present(path: &Path) -> io::Result<bool> {
     }
 }
 
-fn size(path: &Path) -> io::Result<u64> {
-    let meta = file_reads::checked_metadata(path)?;
+fn single(file: &fs::File) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        require(meta.nlink() == 1)?;
+        require(file.metadata()?.nlink() == 1)
     }
     #[cfg(windows)]
     {
@@ -38,15 +37,19 @@ fn size(path: &Path) -> io::Result<u64> {
         use windows_sys::Win32::Storage::FileSystem::{
             BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
         };
-        let file = file_reads::nofollow(path)?;
         let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
         // SAFETY: The handle remains open and info has space for the full result.
         if unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) } == 0 {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: The successful call initialized info.
-        require(unsafe { info.assume_init() }.nNumberOfLinks == 1)?;
+        require(unsafe { info.assume_init() }.nNumberOfLinks == 1)
     }
+}
+
+fn size(path: &Path) -> io::Result<u64> {
+    let meta = file_reads::checked_metadata(path)?;
+    single(&file_reads::nofollow(path)?)?;
     Ok(meta.len())
 }
 
@@ -57,7 +60,8 @@ struct Contents {
     attached: bool,
 }
 
-fn inspect(slot: &Path, name: &str) -> io::Result<Contents> {
+/// `lock` is the held attach lock. Windows refuses to open it a second time.
+fn inspect(slot: &Path, name: &str, lock: &fs::File) -> io::Result<Contents> {
     let base = slot.join(name);
     let bundle = base.join(BUNDLE);
     let marker = base.join("attached");
@@ -81,10 +85,12 @@ fn inspect(slot: &Path, name: &str) -> io::Result<Contents> {
                     continue;
                 }
                 require(file == ATTACH_LOCK || TURNS.contains(&file))?;
-                size(&path)?;
                 if file == ATTACH_LOCK {
+                    file_reads::checked_metadata(&path)?;
+                    single(lock)?;
                     continue;
                 }
+                size(&path)?;
             } else {
                 if dir == base {
                     if matches!(file, BUNDLE | "attached") {
@@ -149,10 +155,10 @@ impl Store {
             if !file_reads::directory(&saved) || !file_reads::directory(&slot) {
                 continue;
             }
-            let Ok(_guard) = store_io::try_lock(&slot.join(ATTACH_LOCK)) else {
+            let Ok(guard) = store_io::try_lock(&slot.join(ATTACH_LOCK)) else {
                 continue;
             };
-            let Ok(contents) = inspect(&slot, "saved") else {
+            let Ok(contents) = inspect(&slot, "saved", &guard) else {
                 continue;
             };
             let Ok(capture) = bundle::read(&saved.join(BUNDLE), &id) else {
@@ -197,14 +203,14 @@ impl Store {
         let deleting = slot.join("deleting");
         let fresh = present(&saved)?;
         if fresh {
-            let contents = inspect(&slot, "saved")?;
+            let contents = inspect(&slot, "saved", &guard)?;
             bundle::read(&saved.join(BUNDLE), id)?;
             require(gone(&saved, contents.attached, &mut lookup)?)?;
             publish(&saved, &deleting)?;
             step()?;
         }
         flush(&slot)?;
-        let contents = inspect(&slot, "deleting")?;
+        let contents = inspect(&slot, "deleting", &guard)?;
         let folder = deleting.join(BUNDLE);
         let video = folder.join(VIDEO);
         if present(&video)? {
