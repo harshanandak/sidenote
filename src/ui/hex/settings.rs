@@ -1309,6 +1309,14 @@ fn app_index() -> Vec<Destination> {
             false,
         ),
         entry(
+            "label-speakers-row",
+            LABEL_SPEAKERS,
+            "speaker voices who said names voice model download remove meeting recording",
+            Page::Hex,
+            3,
+            false,
+        ),
+        entry(
             "live-transcript-agents-row",
             LIVE_TRANSCRIPT,
             "live reading agent AI share MCP model provider meeting recording",
@@ -2324,6 +2332,34 @@ fn recording_live_transcript(s: &State, k: &Kit, p: Palette) -> El {
         true,
         p,
     )
+}
+
+const LABEL_SPEAKERS: &str = "Tell speakers apart";
+
+/// Numbering the other voices after a recording, and the model it needs. Turning it on never
+/// downloads anything.
+fn recording_label_speakers(s: &State, k: &Kit, p: Palette) -> El {
+    let on = s.config.label_speakers;
+    let switch = setting_row(
+        s,
+        "label-speakers-row",
+        LABEL_SPEAKERS,
+        "After a recording ends, Sidenote separates the other voices and calls them Speaker 1, Speaker 2 and so on. This happens on this PC. It doesn\u{2019}t save or send a voiceprint of anyone.",
+        Switch::new(on)
+            .label(LABEL_SPEAKERS)
+            .hide_label()
+            .on_toggle(move |s: &mut State| {
+                save_recorder_config(s, |config| config.label_speakers = !on);
+            })
+            .build(k)
+            .key("label-speakers-toggle"),
+        true,
+        p,
+    );
+    col()
+        .w_full()
+        .child(switch)
+        .children(super::super::models::voice_model_row(s, p))
 }
 
 /// The two questions about calls. Only the Windows app can look for calls.
@@ -3448,6 +3484,7 @@ fn body(
                     .w_full()
                     .children(recording_calls(s, k, p))
                     .child(recording_no_speech(s, k, p))
+                    .child(recording_label_speakers(s, k, p))
                     .child(recording_live_transcript(s, k, p)),
                 p,
             ))
@@ -7531,6 +7568,9 @@ pub(in crate::ui) mod tests {
             ("recorder-system-audio-row", Page::Hex, 1, "system audio"),
             ("recorder-no-speech-row", Page::Hex, 3, "no speech"),
             ("live-transcript-agents-row", Page::Hex, 3, "agent"),
+            ("label-speakers-row", Page::Hex, 3, "speaker"),
+            ("label-speakers-row", Page::Hex, 3, "voices"),
+            ("label-speakers-row", Page::Hex, 3, "who said"),
             ("notes-options", Page::Meetings, 0, "summary"),
             ("summary-template", Page::Meetings, 0, "template"),
             ("feature-Daily check", Page::Meetings, 1, "daily check"),

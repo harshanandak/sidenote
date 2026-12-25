@@ -8,6 +8,8 @@ use sidenote::{
 };
 
 const WAIT: Duration = Duration::from_secs(30);
+/// How often a stopped recording that is not complete yet is looked at again.
+pub(in crate::ui::hex) const FINISHING_RECHECK: Duration = Duration::from_secs(2);
 pub(in crate::ui) const FINISHING: &str = "Finishing the transcript\u{2026}";
 pub(in crate::ui) const FINISHING_FAILED: &str =
     "The recorder stopped before the transcript finished.";
@@ -240,6 +242,7 @@ impl State {
             return;
         }
         self.hex.finishing_stops.push(write.clone());
+        self.hex.finishing_check = Some(Instant::now());
         stop.receipt = Some(Receipt::Acknowledged(write));
         let wait = if stop.deadline.is_none() {
             Wait::TimedOut
@@ -565,6 +568,53 @@ impl State {
             self.hex_save_stop_wait(Wait::TimedOut);
         }
         expired
+    }
+
+    /// Starts the notes of a recording that completes after its Stop, whichever page is open.
+    /// Nothing announces that completion, and the folder scan rests while the window is hidden,
+    /// so this wakes the app, but only until every stopped recording is complete, failed or gone.
+    /// It reads the state before it tries the notes, so a recording that completes in between
+    /// is looked at once more.
+    pub(in crate::ui::hex) fn hex_finishing_tick(&mut self, now: Instant, tx: &mut Tx) -> bool {
+        let stopping = self
+            .hex
+            .stop
+            .as_ref()
+            .is_some_and(|stop| stop.deadline.is_some());
+        let Some(due) = self.hex.finishing_check.filter(|_| !stopping) else {
+            return false;
+        };
+        if now < due {
+            tx.wake_after(due - now);
+            return false;
+        }
+        let stops = self.hex.finishing_stops.len();
+        let unfinished = self
+            .hex
+            .finishing_stops
+            .iter()
+            .any(|write| part_unfinished(&write.record.stop.part_id));
+        self.hex_finish_stops();
+        self.hex.finishing_check = unfinished.then(|| now + FINISHING_RECHECK);
+        if unfinished {
+            tx.wake_after(FINISHING_RECHECK);
+        }
+        self.hex.finishing_stops.len() != stops
+    }
+}
+
+/// Whether the recorder still has to complete this recording. A manifest that cannot be read
+/// just now counts, because the recorder may be replacing it.
+fn part_unfinished(id: &str) -> bool {
+    let manifest = core::meetings_dir().join(id).join("manifest.json");
+    match core::file_reads::read(&manifest, 1024 * 1024) {
+        Ok(raw) => serde_json::from_slice::<core::Manifest>(&raw).is_ok_and(|manifest| {
+            matches!(
+                manifest.status.as_deref(),
+                Some("starting" | "recording" | "transcribing")
+            )
+        }),
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
     }
 }
 
