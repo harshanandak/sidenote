@@ -628,11 +628,17 @@ fn final_state_and_deleted_meeting_stop_finishing_check() {
     assert!(state.hex.finishing_check.is_none());
     assert!(!state.hex_finishing_failed(id));
 
-    let root = core::state_dir();
-    std::fs::remove_dir_all(meeting_parts::inputs(&root).join(id)).unwrap();
-    state.hex_finish_stops();
-    assert!(!state.hex_has_finishing(id));
+    let deleted = "200-2";
+    let input = start_finishing(&api, &mut state, deleted, false);
+    let mut at = Instant::now();
+    state.hex.finishing_check = Some(at);
+    state.hex_finishing_tick(at, &mut Tx::default());
+    assert!(state.hex.finishing_check.is_some());
+    std::fs::remove_dir_all(&input).unwrap();
+    at += Duration::from_secs(3);
+    state.hex_finishing_tick(at, &mut Tx::default());
     assert!(state.hex.finishing_check.is_none());
+    assert!(!state.hex_finishing_failed(deleted));
 }
 
 #[test]
