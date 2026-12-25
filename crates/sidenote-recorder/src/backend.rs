@@ -161,6 +161,14 @@ pub trait RecorderBackend: Send + Sync {
     fn is_paused(&self, _id: &RecordingId) -> bool {
         false
     }
+    /// Every remaining source is waiting to reconnect.
+    fn capture_reconnecting(&self, _id: &RecordingId) -> bool {
+        false
+    }
+    /// All capture sources ended before the caller requested Stop.
+    fn capture_ended(&self, _id: &RecordingId) -> bool {
+        false
+    }
     /// The current state.
     fn status(&self) -> Result<RecorderStatus, RecorderError>;
     /// Live levels of the active recording; `None` while idle.

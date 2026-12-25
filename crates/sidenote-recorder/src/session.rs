@@ -141,6 +141,7 @@ struct CaptureProgressState {
 /// capture drivers, and preserves recorded sample counts if capture panics or
 /// times out.
 pub(super) struct CaptureProgress {
+    reconnecting: AtomicBool,
     state: Mutex<CaptureProgressState>,
     changed: Condvar,
 }
@@ -148,6 +149,7 @@ pub(super) struct CaptureProgress {
 impl CaptureProgress {
     fn new() -> Self {
         Self {
+            reconnecting: AtomicBool::new(false),
             state: Mutex::new(CaptureProgressState {
                 stage: CaptureStage::Capturing,
                 system: TrackManifest {
@@ -525,7 +527,6 @@ impl NativeRecorder {
             id,
             folder,
             manifest: template,
-            clock,
             stop,
             levels,
             shared_entries,
@@ -552,7 +553,16 @@ impl NativeRecorder {
             envelope,
         } = capture_outcome;
         let ended_at_ms = now_ms();
-        let duration_ms = elapsed_ms(clock);
+        let duration_ms = [&microphone, &system]
+            .into_iter()
+            .filter_map(|track| {
+                track
+                    .samples
+                    .saturating_mul(1_000)
+                    .checked_div(u64::from(track.sample_rate?))
+            })
+            .max()
+            .unwrap_or_default();
         let mut manifest = template;
         manifest.system = system;
         manifest.microphone = microphone;
@@ -597,6 +607,12 @@ impl NativeRecorder {
             };
         if entries.is_empty() {
             entries = lock(&shared_entries).clone();
+        }
+        if capture_error.is_some() {
+            (self.diagnostic)("built-in recorder: capture or track finalization failed");
+        }
+        if transcription_error.is_some() {
+            (self.diagnostic)("built-in recorder: transcription worker failed");
         }
         if dropped_chunks > 0 {
             manifest.extra.insert(
@@ -793,6 +809,7 @@ impl NativeRecorder {
         let pause_clock = Arc::new(PauseClock::default());
         let capture_progress = Arc::new(CaptureProgress::new());
         let capture_context = CaptureContext {
+            diagnostic: self.diagnostic,
             directory: folder.path().to_path_buf(),
             jobs: job_sender,
             stop: Arc::clone(&stop),
@@ -1362,6 +1379,7 @@ impl Pipeline {
 
 /// Shared inputs owned by the capture worker thread.
 struct CaptureContext {
+    diagnostic: fn(&str),
     directory: PathBuf,
     jobs: SyncSender<ChunkJob>,
     stop: Arc<AtomicBool>,
@@ -1376,6 +1394,7 @@ struct CaptureContext {
 /// source once more, so audio captured just before the stop is kept.
 fn run_capture(sources: SourcePair, context: CaptureContext) {
     let CaptureContext {
+        diagnostic,
         directory,
         jobs,
         stop,
@@ -1440,10 +1459,20 @@ fn run_capture(sources: SourcePair, context: CaptureContext) {
                 SourceEvent::Packet(packet) => packets.push(packet),
                 SourceEvent::Timeout => {}
                 SourceEvent::Interrupted(message) => {
+                    if pipeline.interrupted.is_none() {
+                        diagnostic(&format!(
+                            "built-in recorder: {} capture recv interrupted",
+                            pipeline.file
+                        ));
+                    }
                     pipeline.interrupted = Some(message);
                     levels.store(pipeline.source, 0.0);
                 }
                 SourceEvent::Failed(message) => {
+                    diagnostic(&format!(
+                        "built-in recorder: {} capture recv failed",
+                        pipeline.file
+                    ));
                     pipeline.fail(
                         message,
                         &mut capture_error,
@@ -1486,10 +1515,19 @@ fn run_capture(sources: SourcePair, context: CaptureContext) {
                     &levels,
                     &mut capture_error,
                 );
+                if pipeline.ended {
+                    diagnostic(&format!(
+                        "built-in recorder: {} packet processing failed",
+                        pipeline.file
+                    ));
+                }
                 let began = |writer: &TrackWriter| writer.manifest().first_arrival_us;
                 origin_us = origin_us.or(pipeline.writer.as_ref().and_then(began));
             }
         }
+        let reconnecting = pipelines.iter().all(|p| p.ended || p.interrupted.is_some())
+            && pipelines.iter().any(|p| !p.ended);
+        progress.reconnecting.store(reconnecting, Ordering::Release);
         if stopping {
             break;
         }
@@ -1517,7 +1555,12 @@ fn run_capture(sources: SourcePair, context: CaptureContext) {
         if let Some(audio) = pipeline.audio.take() {
             audios.push(audio);
         }
+        let file = pipeline.file;
+        let had_error = capture_error.is_some() || pipeline.interrupted.is_some();
         let manifest = pipeline.finish_writer(&mut capture_error);
+        if !had_error && capture_error.is_some() {
+            diagnostic(&format!("built-in recorder: {file} finish_writer failed"));
+        }
         match source {
             Source::System => system_manifest = manifest,
             Source::Microphone => microphone_manifest = manifest,
@@ -4086,7 +4129,15 @@ mod tests {
         wait_until("the device failure to be delivered", || {
             delivered.load(Ordering::Acquire)
         });
-        recorder.stop(&id).unwrap();
+        wait_until("capture termination before Stop", || {
+            recorder.capture_ended(&id)
+        });
+        let report = recorder.stop(&id).unwrap();
+        assert_eq!(report.duration_ms, Some(100));
+        assert_eq!(
+            read_manifest(&root.path().join(id.as_str())).duration_ms,
+            Some(100)
+        );
         let manifest = read_manifest(&root.path().join(id.as_str()));
         assert_eq!(manifest.status, MeetingStatus::Interrupted);
         assert!(manifest.microphone.samples > 0);
@@ -5672,6 +5723,24 @@ mod tests {
         }
 
         fn stop(&mut self) {}
+    }
+
+    #[test]
+    fn a_retrying_source_is_distinct_from_a_finished_capture() {
+        let root = tempfile::tempdir().unwrap();
+        let source = ScriptedCaptureSource::boxed(vec![SourceEvent::Interrupted(
+            "device disconnected".into(),
+        )]);
+        let recorder = fixture_recorder(root.path(), Some(source), None);
+        let id = recorder
+            .start(&StartRequest {
+                system_audio: false,
+                ..StartRequest::default()
+            })
+            .unwrap();
+        wait_until("source retry", || recorder.capture_reconnecting(&id));
+        assert!(!recorder.capture_ended(&id));
+        recorder.stop(&id).unwrap();
     }
 
     /// Reports each packet another source delivers.

@@ -300,6 +300,20 @@ fn a_run_with_nothing_to_show_changes_nothing() {
 }
 
 #[test]
+fn interrupted_audio_can_be_transcribed_without_changing_the_wav() {
+    let f = Fixture::new();
+    let meeting = f.plain();
+    let wav = meeting.folder.join("system.wav");
+    let original = fs::read(&wav).unwrap();
+    fs::write(meeting.folder.join("manifest.json"), r#"{"status":"interrupted","duration_ms":1242079,"system":{"samples":320000,"sample_rate":16000}}"#).unwrap();
+    let meeting = Meeting::load_pending(&meeting.folder).unwrap();
+    assert_eq!(meeting.minutes, Some(0));
+    assert_eq!(f.run(&meeting, "saved words"), Ok(true));
+    assert!(text(meeting.folder.join(LIVE)).contains("saved words"));
+    assert_eq!(fs::read(wav).unwrap(), original);
+}
+
+#[test]
 fn every_part_of_a_resumed_meeting_is_replaced() {
     let f = Fixture::new();
     let (first, second) = (f.part("100-1"), f.part("200-2"));

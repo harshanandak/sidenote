@@ -8,6 +8,23 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Older interrupted recordings stored wall time even after both tracks stopped.
+pub(super) fn interrupted_audio_ms(manifest: &serde_json::Value) -> Option<u64> {
+    if manifest["status"] != "interrupted" {
+        return None;
+    }
+    ["microphone", "system"]
+        .into_iter()
+        .filter_map(|name| {
+            let track = &manifest[name];
+            track["samples"]
+                .as_u64()?
+                .saturating_mul(1_000)
+                .checked_div(track["sample_rate"].as_u64()?)
+        })
+        .max()
+}
+
 pub fn peers_dir() -> PathBuf {
     if let Some(dir) = super::paths::peers() {
         return dir;
@@ -580,7 +597,12 @@ impl Meeting {
     fn pending_complete(folder: &Path) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
         let raw = super::file_reads::text(&folder.join("manifest.json"), 1024 * 1024)?;
         let manifest: Manifest = serde_json::from_str(&raw)?;
-        Ok(manifest.status.as_deref() == Some("complete"))
+        Ok(manifest.status.as_deref() == Some("complete")
+            || (manifest.status.as_deref() == Some("interrupted")
+                && ["microphone.wav", "system.wav"].iter().any(|file| {
+                    fs::metadata(folder.join(file))
+                        .is_ok_and(|meta| meta.is_file() && meta.len() > 44)
+                })))
     }
     pub fn has_summary(&self) -> bool {
         !self.summary_raw.is_empty()
@@ -636,7 +658,15 @@ impl Meeting {
         };
         let manifest: Manifest =
             match super::file_reads::text(&folder.join("manifest.json"), 1024 * 1024) {
-                Ok(raw) => serde_json::from_str(&raw)?,
+                Ok(raw) => {
+                    let mut manifest: Manifest = serde_json::from_str(&raw)?;
+                    if manifest.status.as_deref() == Some("interrupted")
+                        && let Some(duration) = interrupted_audio_ms(&serde_json::from_str(&raw)?)
+                    {
+                        manifest.duration_ms = Some(duration as f64);
+                    }
+                    manifest
+                }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => Manifest::default(),
                 Err(e) => return Err(e.into()),
             };

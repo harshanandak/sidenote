@@ -168,6 +168,14 @@ impl RecorderBackend for HandoffRecorder {
         self.inner.is_paused(id)
     }
 
+    fn capture_reconnecting(&self, id: &sidenote_recorder::RecordingId) -> bool {
+        self.inner.capture_reconnecting(id)
+    }
+
+    fn capture_ended(&self, id: &sidenote_recorder::RecordingId) -> bool {
+        self.inner.capture_ended(id)
+    }
+
     fn status(&self) -> Result<sidenote_recorder::RecorderStatus, RecorderError> {
         self.inner.status()
     }
@@ -191,6 +199,7 @@ pub fn native_backend_with_dir(meetings_dir: PathBuf) -> Arc<dyn RecorderBackend
         Box::new(open_sources),
         native_availability,
     )
+    .with_diagnostic(crate::listener::log_process)
     .with_speaker_pass(
         || speaker_pass(&crate::core::state_dir(), worker_exe()),
         SPEAKER_RUNS.clone(),

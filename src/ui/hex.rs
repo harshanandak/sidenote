@@ -325,6 +325,7 @@ pub(crate) struct NativeLive {
     pub(super) recording_id: Option<String>,
     pub(super) started_at_ms: Option<u64>,
     pub(super) paused: bool,
+    reconnecting: bool,
     pub(super) levels: Option<sidenote_recorder::Levels>,
     pub(super) saw_active: bool,
     pub(super) paused_total: Duration,
@@ -388,7 +389,7 @@ fn native_pause_accounting(
     let Some(previous) = previous.filter(|_| same) else {
         return (Duration::ZERO, paused.then_some(now));
     };
-    match (previous.paused, paused) {
+    match (previous.paused || previous.reconnecting, paused) {
         (true, true) => (previous.paused_total, previous.paused_since.or(Some(now))),
         (true, false) => (
             previous.paused_total
@@ -409,7 +410,12 @@ fn fold_native_live(
     previous: Option<&NativeLive>,
     status_hint: Option<sidenote_recorder::watcher::LiveStatus>,
 ) -> Option<NativeLive> {
-    let status = backend.status().ok()?;
+    let mut status = backend.status().ok()?;
+    if let sidenote_recorder::RecorderStatus::Recording { id, .. } = &status
+        && backend.capture_ended(id)
+    {
+        status = sidenote_recorder::RecorderStatus::Finishing(id.clone());
+    }
     let mut live = status_hint
         .or_else(|| previous.map(|previous| previous.live.clone()))
         .unwrap_or_default();
@@ -424,6 +430,7 @@ fn fold_native_live(
         sidenote_recorder::RecorderStatus::Idle => (None, None),
     };
     let paused = matches!(&status, sidenote_recorder::RecorderStatus::Recording { id, .. } if backend.is_paused(id));
+    let reconnecting = matches!(&status, sidenote_recorder::RecorderStatus::Recording { id, .. } if backend.capture_reconnecting(id));
     let levels = backend.levels().ok().flatten();
     let saw_active = match &status {
         sidenote_recorder::RecorderStatus::Idle => {
@@ -431,13 +438,18 @@ fn fold_native_live(
         }
         _ => true,
     };
-    let (paused_total, paused_since) =
-        native_pause_accounting(previous, &recording_id, paused, Instant::now());
+    let (paused_total, paused_since) = native_pause_accounting(
+        previous,
+        &recording_id,
+        paused || reconnecting,
+        Instant::now(),
+    );
     Some(NativeLive {
         live,
         recording_id,
         started_at_ms,
         paused,
+        reconnecting,
         levels,
         saw_active,
         paused_total,
@@ -457,7 +469,10 @@ fn native_levels_changed(a: &NativeLive, b: &NativeLive) -> bool {
             )
         })
     };
-    step(a.levels) != step(b.levels) || a.paused != b.paused || a.live != b.live
+    step(a.levels) != step(b.levels)
+        || a.paused != b.paused
+        || a.reconnecting != b.reconnecting
+        || a.live != b.live
 }
 
 /// The two threads behind one native watcher: the recorder poller from
@@ -2143,7 +2158,7 @@ impl State {
             let (paused_total, paused_since) = native_pause_accounting(
                 Some(previous),
                 &live.recording_id.clone(),
-                live.paused,
+                live.paused || live.reconnecting,
                 Instant::now(),
             );
             live.paused_total = paused_total;
@@ -2151,7 +2166,26 @@ impl State {
         }
         let idle_after_active = matches!(live.live, sidenote_recorder::watcher::LiveStatus::Idle)
             && (live.saw_active || previous_active);
+        const RETRYING: &str = "Audio capture interrupted. Trying to reconnect.";
+        if live.reconnecting {
+            self.notice = Some(RETRYING.into());
+        } else {
+            self.notice.take_if(|notice| notice == RETRYING);
+        }
+        let ended = live.recording_id.clone().filter(|id| {
+            matches!(
+                live.live,
+                sidenote_recorder::watcher::LiveStatus::Transcribing
+            ) && !self.hex_stop_pending()
+                && sidenote_recorder::RecordingId::new(id.clone())
+                    .is_some_and(|id| self.recorder_backend().capture_ended(&id))
+        });
         self.hex.native_live = Some(live);
+        if let Some(id) = ended {
+            sidenote::listener::log_process("built-in recorder: capture ended before Stop");
+            self.hex_submit_stop_native(Some(id), false);
+            self.notice = Some("Recording stopped unexpectedly. Check the saved audio.".into());
+        }
         if idle_after_active {
             self.stop_native_watcher();
         }
