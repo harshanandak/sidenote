@@ -3670,13 +3670,13 @@ pub fn pane(
         ));
     }
     let notice_bottom = if bottom_clearance { 88.0 } else { 16.0 };
-    let notice_clearance = if notices.is_empty() { 0.0 } else { 88.0 };
+    let dock_padding = bottom_clearance && notices.is_empty();
     let doc = col()
         .key("hex-top")
         .w_full()
         .max_w(pane_width)
         .px(gutter)
-        .pb(if bottom_clearance { 108.0 } else { 40.0 } + notice_clearance)
+        .pb(if dock_padding { 108.0 } else { 40.0 })
         .children(guidance)
         .child(body(s, k, p, system_dark, layer, page, tab));
     if drawer {
@@ -3809,7 +3809,7 @@ pub fn pane(
             col().w_full().grow(1.0).min_h(0.0).items_center().child(
                 doc.grow(1.0)
                     .min_h(0.0)
-                    .pb(if bottom_clearance { 84.0 } else { 16.0 } + notice_clearance),
+                    .pb(if dock_padding { 84.0 } else { 16.0 }),
             )
         } else {
             super::super::ask::page_scroll(
@@ -3821,7 +3821,9 @@ pub fn pane(
         .children((!notices.is_empty()).then(|| {
             col()
                 .key("settings-notices")
-                .pin(Some(0.0), None, Some(0.0), Some(notice_bottom))
+                .w_full()
+                .mt(8.0)
+                .mb(notice_bottom)
                 .items_center()
                 .child(
                     col()
@@ -7831,6 +7833,39 @@ pub(in crate::ui) mod tests {
             "last control {:?} overlaps notices {notices:?}",
             last.rect
         );
+    }
+
+    #[test]
+    fn settings_last_control_scrolls_clear_of_a_tall_notice_stack() {
+        for size in [(1280.0, 900.0), (390.0, 844.0)] {
+            let _scoped = crate::test_paths::scoped();
+            let mut state = State::new();
+            state.open_hex();
+            navigate(&mut state, Page::Appearance, 0);
+            state.hex.settings_status_pending = false;
+            state.hex.settings_note = Some("Could not read the recorder settings.");
+            state.feature_error = Some("Could not save. Try again. ".repeat(20));
+            let mut rt = settings_runtime(state, size);
+            let scroll = element_rect(&rt.elements(), "hex-scroll");
+            rt.wheel(scroll[0] + scroll[2] / 2.0, scroll[1] + 80.0, -5000.0);
+            rt.settle_all();
+            rt.frame(0.0);
+            let elements = rt.elements();
+            let notices = element_rect(&elements, "settings-notices");
+            assert!(notices[3] > 88.0, "{size:?}: {notices:?}");
+            let top = elements
+                .iter()
+                .find(|element| element.key.as_deref() == Some("hex-top"))
+                .expect("missing hex-top");
+            let inside = format!("{}/", top.path);
+            let last = elements
+                .iter()
+                .filter(|element| element.focusable && element.path.starts_with(&inside))
+                .map(|element| element.rect[1] + element.rect[3])
+                .max_by(f32::total_cmp)
+                .expect("missing control inside hex-top");
+            assert!(last <= notices[1], "{size:?}: {last} reaches {notices:?}");
+        }
     }
 
     #[test]
