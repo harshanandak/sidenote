@@ -1460,6 +1460,14 @@ fn history_list(s: &State, p: Palette) -> El {
     list
 }
 
+/// The date comes first so a long title cannot cut it off.
+fn meeting_choice(m: &core::Meeting) -> String {
+    match m.started {
+        Some(at) => format!("Meeting {}: {}", at.format("%-d %b %Y, %H:%M"), m.title),
+        None => format!("Meeting: {}", m.title),
+    }
+}
+
 fn scope_picker_panel(s: &State, k: &Kit, p: Palette) -> El {
     let query = s.chats.scope_filter.text.trim().to_lowercase();
     let projects: Vec<_> = project_entries(s)
@@ -1512,8 +1520,11 @@ fn scope_picker_panel(s: &State, k: &Kit, p: Palette) -> El {
         panel = panel.child(row().w_full().flex_wrap().gap(Space::X6).children(
             meetings.into_iter().take(24).map(|m| {
                 let mid = m.id.clone();
-                button(format!("Meeting: {}", m.title), ButtonVariant::Ghost, p)
+                button(meeting_choice(m), ButtonVariant::Ghost, p)
                     .key(format!("chat-scope-meeting-{}", m.id))
+                    .shrink()
+                    .justify_start()
+                    .clip_rounded(Radius::BUTTON)
                     .on_press(move |s: &mut State| {
                         s.fork_active_chat_scope(ChatScope::Meeting(mid.clone()))
                     })
@@ -2078,6 +2089,55 @@ mod tests {
                 left_end <= right_start,
                 "{left_key} ends at {left_end} past {right_key} starting at {right_start} for {context}"
             );
+        }
+    }
+
+    #[test]
+    fn scope_list_tells_meetings_with_one_name_apart() {
+        use chrono::TimeZone as _;
+        let _scoped = crate::test_paths::scoped();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "0");
+        for (id, day) in [("a", 3), ("b", 10)] {
+            let mut m = meeting(id);
+            m.started = chrono::Local
+                .with_ymd_and_hms(2026, 12, day, 14, 30, 0)
+                .single();
+            state.meetings.push(m);
+        }
+        state.start_new_chat(ChatScope::AllMeetings);
+        state.chats.scope_picker = true;
+        let mut rt = rune::Runtime::new(
+            state,
+            crate::ui::view,
+            (1000.0, 700.0),
+            rune::Env::default(),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        let elements = rt.elements();
+        for (key, label) in [
+            (
+                "chat-scope-meeting-a",
+                "Meeting 3 Dec 2026, 14:30: Launch review",
+            ),
+            (
+                "chat-scope-meeting-b",
+                "Meeting 10 Dec 2026, 14:30: Launch review",
+            ),
+        ] {
+            let choice = elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"));
+            assert_eq!(choice.label.as_deref(), Some(label));
+        }
+        rt.set_viewport((360.0, 700.0), 1.0);
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        for key in ["chat-scope-meeting-a", "chat-scope-meeting-b"] {
+            assert_buttons_fit(&rt.elements(), &[key], 360.0, "scope list at 360");
         }
     }
 

@@ -598,7 +598,6 @@ fn start_finishing(
 
 #[test]
 fn requested_stop_keeps_one_interrupted_part_and_its_audio_length() {
-    let _scoped = crate::test_paths::scoped();
     if isolated_api_test(
         "finishing::requested_stop_keeps_one_interrupted_part_and_its_audio_length",
     ) {
@@ -634,7 +633,6 @@ fn requested_stop_keeps_one_interrupted_part_and_its_audio_length() {
 
 #[test]
 fn requested_stop_without_words_pauses_and_says_why() {
-    let _scoped = crate::test_paths::scoped();
     if isolated_api_test("finishing::requested_stop_without_words_pauses_and_says_why") {
         return;
     }

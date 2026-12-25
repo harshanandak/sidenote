@@ -1975,6 +1975,58 @@ mod tests {
     }
 
     #[test]
+    fn listener_check_status_never_moves_the_page() {
+        for width in [1334.0, 390.0] {
+            let mut rt = new_meeting_runtime(width, true);
+            settle(&mut rt);
+            assert_eq!(rt.find("listener-startup-status").is_some(), cfg!(windows));
+            let before = el(&rt, "home-greeting").rect;
+            rt.update(|s, _| {
+                s.apply_event(super::super::Event::ListenerStartupStatus(
+                    sidenote::updates::ListenerStatus {
+                        ready: true,
+                        ..Default::default()
+                    },
+                ));
+            });
+            settle(&mut rt);
+            assert!(rt.find("listener-startup-status").is_none());
+            assert_eq!(el(&rt, "home-greeting").rect, before, "at {width}");
+        }
+    }
+
+    #[test]
+    fn listener_check_status_never_moves_an_open_tasks_menu() {
+        let mut rt = new_meeting_runtime(1334.0, true);
+        rt.update(|s, _| {
+            s.config.features.tasks = true;
+            s.set_view(View::Tasks);
+        });
+        settle(&mut rt);
+        tap(&mut rt, "tasks-filter-person");
+        let anyone = |rt: &rune::Runtime<State>| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.text.as_deref() == Some("Anyone"))
+                .expect("the person menu is open")
+                .rect
+        };
+        assert_eq!(rt.find("listener-startup-status").is_some(), cfg!(windows));
+        let before = anyone(&rt);
+        rt.update(|s, _| {
+            s.apply_event(super::super::Event::ListenerStartupStatus(
+                sidenote::updates::ListenerStatus {
+                    ready: true,
+                    ..Default::default()
+                },
+            ));
+        });
+        settle(&mut rt);
+        assert!(rt.find("listener-startup-status").is_none());
+        assert_eq!(anyone(&rt), before);
+    }
+
+    #[test]
     fn listener_check_status_keeps_navigation_available() {
         let mut rt = new_meeting_runtime(1334.0, true);
         rt.state.sidebar_open.set(true);
