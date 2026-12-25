@@ -214,16 +214,18 @@ impl State {
         if name.is_empty() {
             return;
         }
-        let store = self.tasks.store.clone();
-        match store.add_project(&name) {
-            Ok(projects) => {
-                let target_id = projects
+        match self.create_project(&name) {
+            Ok(_) => {
+                let target_id = self
+                    .tasks
+                    .projects
                     .area_catalog()
                     .ok()
-                    .and_then(|cat| cat.project(&projects, &name).map(|p| p.id.clone()))
+                    .and_then(|cat| {
+                        cat.project(&self.tasks.projects, &name)
+                            .map(|p| p.id.clone())
+                    })
                     .unwrap_or_else(|| core::areas::project_id(&name));
-                self.tasks.names = core::project_names(&projects, &self.tasks.all);
-                self.tasks.projects = projects;
                 self.projects_page.create_notice = None;
                 self.notice = None;
                 self.projects_page.creating = false;
