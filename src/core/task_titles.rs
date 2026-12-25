@@ -86,7 +86,6 @@ pub fn split_title(task: &str) -> (&str, &str) {
             bounded
         };
     }
-    // Every word can be one that cannot end a title, as in "One to one".
     if title.is_empty() {
         title = &text[..whole_words];
     }
