@@ -458,7 +458,7 @@ mod linux_capability_tests {
     fn immutable_pinning_is_unavailable_and_never_sends_mutable_images() {
         assert!(!super::immutable_image_pinning_supported());
         let root = tempfile::tempdir().unwrap();
-        let capture = crate::core::annotations::read_capture(
+        let capture = crate::core::annotations::read_capture_for_source(
             &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/fixtures/annotations/synthetic.scrawl"),
         )

@@ -106,6 +106,7 @@ fn workshop() -> State {
         routed: Some(routed),
         routed_revision: "test".into(),
         summary_language: None,
+        interrupted: false,
         notes_freshness: Default::default(),
         notes: String::new(),
         lines,

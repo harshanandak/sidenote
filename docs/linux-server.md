@@ -301,8 +301,8 @@ curl --include http://127.0.0.1:6792/v1/host
 
 `silero-vad` is always needed. Leave out the Hindi (`hi`) or Telugu (`te`) model if you do
 not use that language. `anuvani-lid-int8` tells languages apart, so it is needed when the
-app has more than one meeting language, including English. Without it, the app keeps those
-meetings on the PC and says so in Settings.
+app has more than one meeting language, including English. Without it, an app with
+more than one meeting language sends no meeting audio to the host, and Settings says so.
 The last command should answer `401`, because it sends no token.
 If it cannot connect, read `sudo journalctl -u "sidenote-speech@$uid.service"`.
 

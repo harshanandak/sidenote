@@ -2144,8 +2144,6 @@ fn list_column(
     // Before layout is available, use the cap and gutters of the rail-free page shell.
     let page_width = rune::memo::layout_with("memory-top", |rect| rect[2])
         .unwrap_or((list_w - 2.0 * 16.0).clamp(0.0, COLUMN));
-    let reading = m.migrated && m.layout() == layout::EffectiveLayout::List;
-    let width = page_width.min(if reading { Size::MEMORY_COL } else { COLUMN });
     let view_width = if s.app_w.get() > 0.0 {
         s.app_w.get()
     } else {
@@ -2232,7 +2230,7 @@ fn list_column(
                     col()
                         .key("screen-header")
                         .grow(1.0)
-                        .min_w(Space::X0)
+                        .min_w(Size::SEARCH_W)
                         .child(title_text())
                         .children(subtitle.map(|meta| meta.mt(Space::X4))),
                 )
@@ -2261,22 +2259,20 @@ fn list_column(
                         .w_full()
                         .max_w(COLUMN)
                         .child(proposal_list(s, p))
-                        .child(record_list(s, width, p))
+                        .child(record_list(s, page_width.min(COLUMN), p))
                 }
             }
             layout::EffectiveLayout::Matrix => matrix::body(s, page_width, p),
             layout::EffectiveLayout::List => {
                 let mut list = col()
                     .w_full()
-                    .max_w(Size::MEMORY_COL)
                     .child(proposal_list(s, p).key("memory-proposals-section"));
                 if !layout::pending_only(m.tab) {
                     list = list.child(
                         col()
                             .key("memory-records-section")
                             .w_full()
-                            .max_w(COLUMN)
-                            .child(record_list(s, width, p)),
+                            .child(record_list(s, page_width, p)),
                     );
                     let forgotten = m
                         .records
@@ -2308,11 +2304,7 @@ fn list_column(
         && (!m.migrated || m.layout() == layout::EffectiveLayout::List)
     {
         let history = landing::history(s, p).key("memory-history");
-        doc = doc.child(if reading {
-            history.max_w(Size::MEMORY_COL)
-        } else {
-            history
-        });
+        doc = doc.child(history);
     }
     let shell = if m.migrated {
         wide_page_shell(narrow, doc, p)
@@ -4141,12 +4133,16 @@ mod refresh_tests {
     }
 
     fn assert_memory_page_geometry(scoped: bool) {
-        let widths = [1320.0_f32, 900.0, 820.0, 640.0, 360.0];
+        let widths = [
+            1650.0_f32, 1440.0, 1320.0, 1280.0, 900.0, 820.0, 640.0, 390.0, 360.0,
+        ];
         for (width, docked) in widths.into_iter().flat_map(|w| [(w, true), (w, false)]) {
             let sidebar = if docked && width >= 820.0 { 205.0 } else { 0.0 };
             let mut state = memory_page_state(true);
             super::super::scene_sidebar(&mut state, docked);
             let mut record = synthetic_record("sample", RecordType::Decision, "Synthetic workshop");
+            record.text =
+                Some("The invented lighthouse team will catalogue the northern islands".into());
             if scoped {
                 state.memory.meeting = Some("synthetic-workshop".into());
                 record.sources.push(MemorySource::Meeting {
@@ -4161,6 +4157,10 @@ mod refresh_tests {
             rt.settle_all();
             rt.frame(0.0);
             assert_eq!(rt.state.sidebar_docked(), sidebar > 0.0);
+            let title_width = rt
+                .text
+                .measure("Memory", display(PAGE_TITLE).lh(32.0), 1.0)
+                .0;
             let rect = |key| page_rect(&rt, key);
             let shell = rect("page-shell");
             let frame = rect("page-frame");
@@ -4175,11 +4175,23 @@ mod refresh_tests {
             assert_eq!(title[0], frame[0] + gutter);
             assert_eq!(title[3], 32.0);
             assert!(title[2] <= content_w);
+            assert!(title[2] + 1.0 >= title_width, "Memory at {width}");
+            assert!(
+                meta[2] >= Size::SEARCH_W.min(content_w),
+                "subtitle at {width}"
+            );
             assert_eq!(meta[1] - (title[1] + title[3]), 4.0);
             let pills = rect("memory-views");
             let record = rect("mrow-sample");
             assert_eq!((pills[0], record[0]), (title[0], title[0]));
-            assert_eq!(record[2], content_w.min(Size::MEMORY_COL));
+            assert_eq!(record[2], content_w);
+            let view = rect("memory-layout");
+            for line in [title, meta] {
+                assert!(
+                    line[0] + line[2] <= view[0] || line[1] + line[3] <= view[1],
+                    "header at {width}"
+                );
+            }
             let search = rect("mem-search");
             assert!(
                 search[0] >= frame[0] + gutter
@@ -4607,10 +4619,14 @@ mod refresh_tests {
             let layout_box = page_rect(&rt, "memory-layout");
             let search_box = page_rect(&rt, "mem-search");
             let controls_w = (search_box[0] + search_box[2]) - layout_box[0];
-            assert_eq!(
-                page_rect(&rt, "screen-header")[2],
-                frame - gutters - controls_w - 12.0
-            );
+            let header = page_rect(&rt, "screen-header");
+            let remaining = frame - gutters - controls_w - Space::X12;
+            if remaining < Size::SEARCH_W {
+                assert_eq!(header[2], frame - gutters);
+                assert!(layout_box[1] >= header[1] + header[3] + Space::X12);
+            } else {
+                assert_eq!(header[2], remaining);
+            }
             page_rect(&rt, "mprop-sample")[3]
         });
         assert_eq!(
@@ -4649,6 +4665,7 @@ mod refresh_tests {
                 routed: None,
                 routed_revision: String::new(),
                 summary_language: None,
+                interrupted: false,
                 notes_freshness: Default::default(),
                 notes: String::new(),
                 lines: Default::default(),
@@ -5327,6 +5344,7 @@ mod refresh_tests {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            interrupted: false,
             notes_freshness: Default::default(),
             notes: String::new(),
             lines: Default::default(),
@@ -7164,6 +7182,7 @@ mod refresh_tests {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            interrupted: false,
             notes_freshness: Default::default(),
             notes: String::new(),
             lines: vec![sidenote::core::Line {

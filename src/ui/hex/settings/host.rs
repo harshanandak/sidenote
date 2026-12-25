@@ -12,7 +12,7 @@ use rune::{Color, El, TextEdit, Waker, col, row};
 use rune_kit::{Kit, TextInput};
 use sidenote::core::speech_host::{self, Host, Monitor, Status, WorkMode};
 
-const MISSING_MODEL: &str = "Audio from meetings in more than one language stays on this device. The host needs the model anuvani-lid-int8 to tell languages apart.";
+const MISSING_MODEL: &str = "The host needs the model anuvani-lid-int8 to tell languages apart. Until it has it, no meeting audio is sent if you chose more than one language under Languages you speak.";
 
 #[derive(Default)]
 pub(super) struct Form {

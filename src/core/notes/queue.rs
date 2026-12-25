@@ -491,6 +491,9 @@ fn job_input(
     }
     use core::recording_guard::Eligibility;
     let folder = meetings.join(id);
+    if job.request.is_some() && interrupted(&folder) {
+        return Ok(Some(Input::Original(None)));
+    }
     match core::recording_guard::eligibility(root, meetings, id)? {
         Eligibility::Eligible => Ok(Some(Input::Original(None))),
         Eligibility::Unknown if complete(&folder) => {
@@ -740,6 +743,81 @@ pub(super) fn manifest(folder: &Path) -> io::Result<serde_json::Value> {
     serde_json::from_slice(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes))
         .map_err(io::Error::from)
 }
+pub const MISSING_TEXT: &str =
+    "There is no transcript to summarise yet. Transcribe this meeting again, then generate notes.";
+pub const MISSING_AUDIO: &str = "No audio was saved, so notes can't be made.";
+
+pub fn interruption_error(error: &io::Error) -> Option<&'static str> {
+    let message = store_io::message(error)?;
+    [MISSING_TEXT, MISSING_AUDIO]
+        .into_iter()
+        .find(|m| *m == message)
+}
+
+pub fn notes_input(
+    folder: &Path,
+    m: &serde_json::Value,
+    requested: bool,
+) -> io::Result<Option<Vec<u8>>> {
+    match m["status"].as_str() {
+        Some("complete") => return Ok(None),
+        Some("interrupted") if requested => {}
+        _ => return Err(store_io::invalid("Meeting is not complete")),
+    }
+    let bytes = match core::meeting_router::inputs::Snapshot::read_file(
+        &folder.join("transcript.ndjson"),
+        file_reads::STORE_MAX,
+    ) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e),
+    };
+    let mut found = false;
+    for line in bytes
+        .strip_prefix(b"\xEF\xBB\xBF")
+        .unwrap_or(&bytes)
+        .split(|b| *b == b'\n')
+        .filter(|line| !line.iter().all(u8::is_ascii_whitespace))
+    {
+        let row = serde_json::from_slice::<serde_json::Value>(line).ok();
+        let Some(text) = row.as_ref().and_then(|v| v["text"].as_str()) else {
+            found = false;
+            break;
+        };
+        found |= !text.trim().is_empty();
+    }
+    if found {
+        return Ok(Some(bytes));
+    }
+    let audio = ["system.wav", "microphone.wav"].iter().any(|name| {
+        file_reads::checked_metadata(&folder.join(name))
+            .is_ok_and(|meta| meta.is_file() && meta.len() > 44)
+    });
+    Err(store_io::invalid(if audio {
+        MISSING_TEXT
+    } else {
+        MISSING_AUDIO
+    }))
+}
+
+fn requested_input(
+    root: &Path,
+    id: &str,
+    folder: &Path,
+    m: &serde_json::Value,
+    mode: Option<Request>,
+) -> io::Result<Option<Vec<u8>>> {
+    let requested = mode.is_some()
+        && (m["status"] != "interrupted"
+            || core::meeting_parts::read(root, id)?
+                .is_none_or(|meeting| meeting.parts.len() == 1 && !meeting.ended_in_hex()));
+    notes_input(folder, m, requested)
+}
+
+pub(crate) fn interrupted(folder: &Path) -> bool {
+    manifest(folder).is_ok_and(|m| m["status"] == "interrupted")
+}
+
 fn complete(folder: &Path) -> bool {
     manifest(folder).is_ok_and(|m| m["status"] == "complete")
 }
@@ -968,9 +1046,8 @@ fn enqueue_with_override(
     };
     let folder = meetings.join(id);
     store_io::reject_reparse(&folder)?;
-    if !complete(&folder) {
-        return Err(store_io::invalid("Meeting is not complete"));
-    }
+    let m = manifest(&folder)?;
+    requested_input(root, id, &folder, &m, mode)?;
     let sorting = matches!(mode, Some(Request::SortAgain | Request::RedoTasks));
     let changed = (mode.is_none() || core::meeting_parts::read(root, id)?.is_some())
         && (previous
@@ -1212,7 +1289,7 @@ fn process(
         Some(input) => serde_json::from_slice(&input.manifest)?,
         None => manifest(&folder)?,
     };
-    if m["status"] != "complete" {
+    let Ok(interrupted) = requested_input(root, id, &folder, &m, job.request) else {
         return write(
             root,
             id,
@@ -1220,6 +1297,10 @@ fn process(
             JobState::NeedsClick,
             "meeting is not complete",
         );
+    };
+    let use_final = interrupted.is_some();
+    if let (Some(bytes), Some(original)) = (interrupted, &original) {
+        *original.bytes.borrow_mut() = Some(bytes.into());
     }
     let sort_only =
         job.sorting_pending || matches!(job.request, Some(Request::SortAgain | Request::RedoTasks));
@@ -1241,8 +1322,9 @@ fn process(
     let started = m["created_at_ms"]
         .as_i64()
         .or_else(|| id.split('-').next()?.parse().ok());
-    let duration = m["duration_ms"]
-        .as_f64()
+    let duration = core::interrupted_audio_ms(&m)
+        .map(|ms| ms as f64)
+        .or_else(|| m["duration_ms"].as_f64())
         .filter(|d| d.is_finite() && *d >= 0.0);
     let end = m["ended_at_ms"].as_i64().or_else(|| {
         started
@@ -1341,6 +1423,7 @@ fn process(
             )?;
             (reading.map(transcript::joined_selection), None)
         }
+        Input::Original(None) if use_final => (None, None),
         Input::Original(None) => {
             let original = original.as_ref().ok_or(io::ErrorKind::InvalidInput)?;
             (
