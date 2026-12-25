@@ -4793,7 +4793,6 @@ mod tests {
 
     #[test]
     fn search_snippet_flattens_line_breaks_and_keeps_match_ranges() {
-        let p = super::super::theme::palette(false);
         for raw in ["Call\nthe\nsupplier", "Call\r\nthe\r\nsupplier"] {
             let hit = SearchHit {
                 meeting_id: "synthetic".into(),
@@ -4806,7 +4805,7 @@ mod tests {
             assert_eq!(&flat_text[ranges[0].clone()], "supplier");
             let mut rt = rune::Runtime::with_text(
                 hit,
-                move |hit, _| snippet(hit, p),
+                |hit, _| snippet(hit, super::super::theme::palette(false)),
                 (520.0, 120.0),
                 rune::Env::default(),
                 rune::text::TextSystem::new(
