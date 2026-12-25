@@ -17,9 +17,7 @@ pub(super) fn meeting(
         title: summary.into(),
         ..Summary::default()
     };
-    let summary_text = summary.texts().collect::<Vec<_>>().join("\n");
-    let search = format!("{title}\n{summary_text}\n{notes}\n{raw}").to_lowercase();
-    Meeting {
+    let mut meeting = Meeting {
         folder: Default::default(),
         device: None,
         source_device_id: None,
@@ -41,8 +39,10 @@ pub(super) fn meeting(
         minutes: None,
         export_path: None,
         tags: Vec::new(),
-        search,
-    }
+        search: Default::default(),
+    };
+    meeting.rebuild_search();
+    meeting
 }
 
 const VERSION: SearchIndexVersion = SearchIndexVersion {
@@ -253,7 +253,8 @@ fn approximate_bytes(index: &SearchIndex) -> (usize, usize) {
             + meeting.summary.title.capacity()
             + meeting.notes.capacity()
             + meeting.transcript_raw.capacity()
-            + meeting.search.capacity()
+            + meeting.search.text.capacity()
+            + size_of_val(&*meeting.search.words)
             + meeting.lines.len() * size_of::<Line>();
         for line in meeting.lines.iter() {
             catalog_bytes += line.text.capacity();
@@ -437,4 +438,172 @@ fn final_sigma_preserves_original_ranges() {
         assert_eq!(ranges.len(), 1);
         assert_eq!(ranges[0], 0..body.len());
     }
+}
+
+#[test]
+fn forgiving_order_and_index_agree_after_exact_hits() {
+    let meetings = Arc::new(vec![
+        meeting("raw", "", "", "", "planning", ""),
+        meeting("notes", "", "", "planning", "", ""),
+        meeting("two", "planninx", "", "", "", ""),
+        meeting("summary", "", "planning", "", "", ""),
+        meeting("one", "planning", "", "", "", ""),
+        meeting("exact", "", "", "", "plannign", ""),
+    ]);
+    let index = SearchIndex::from_meetings(Arc::clone(&meetings), VERSION);
+    let linear = search(&meetings, "plannign");
+    assert_eq!(
+        linear
+            .iter()
+            .map(|h| h.meeting_id.as_str())
+            .collect::<Vec<_>>(),
+        ["exact", "one", "two", "summary", "notes", "raw"]
+    );
+    let indexed = index.query("plannign").collect::<Vec<_>>();
+    assert_eq!(indexed.len(), linear.len());
+    for (a, b) in indexed.iter().zip(linear) {
+        assert_eq!(a.meeting_id, b.meeting_id);
+        assert_eq!(a.source, b.source);
+        assert_eq!(a.snippet, b.snippet);
+    }
+}
+
+#[test]
+fn reordered_terms_respect_visibility_and_edit_limits() {
+    let m = meeting("m", "cat Q123 budget", "", "", "quarter", "");
+    assert!(m.search_hit("quater budegt").is_some());
+    assert!(m.search_hit_filtered("quater budegt", false).is_none());
+    assert!(m.search_hit_filtered("quater", false).is_none());
+    assert!(m.search_hit_filtered("budget Q123 cat", false).is_some());
+    for query in [
+        "budget cot",
+        "budget Q124",
+        "fudget",
+        "buxxet",
+        "zoology",
+        "budget missing",
+    ] {
+        assert!(m.search_hit(query).is_none(), "{query}");
+    }
+}
+
+#[test]
+fn highlights_use_original_offsets_for_reordered_unicode_words() {
+    for word in ["İstanbul", "हिन्दी", "తెలుగు"] {
+        let title = format!("İ {word} budget");
+        let m = meeting("m", &title, "", "", "", "");
+        let snippet = m.search_hit(&format!("budegt {word}")).unwrap().snippet;
+        assert_eq!(
+            snippet
+                .matches
+                .iter()
+                .map(|r| &snippet.text[r.clone()])
+                .collect::<Vec<_>>(),
+            [word, "budget"]
+        );
+    }
+}
+
+#[test]
+fn partial_words_rank_between_whole_words_and_typos() {
+    let meetings = Arc::new(vec![
+        meeting("typo", "plam", "", "", "", ""),
+        meeting("middle", "airplane", "", "", "", ""),
+        meeting("prefix", "planning", "", "", "", ""),
+        meeting("whole", "plan", "", "", "", ""),
+    ]);
+    let index = SearchIndex::from_meetings(Arc::clone(&meetings), VERSION);
+    for hits in [search(&meetings, "plan"), index.query("plan").collect()] {
+        assert_eq!(
+            hits.iter()
+                .map(|h| h.meeting_id.as_str())
+                .collect::<Vec<_>>(),
+            ["whole", "prefix", "middle", "typo"]
+        );
+    }
+}
+
+#[test]
+fn a_phrase_starting_inside_a_word_ranks_after_whole_words() {
+    let meetings = Arc::new(vec![
+        meeting("middle", "airplan budget", "", "", "", ""),
+        meeting("prefix", "plan budgets", "", "", "", ""),
+        meeting("whole", "plan budget", "", "", "", ""),
+    ]);
+    let index = SearchIndex::from_meetings(Arc::clone(&meetings), VERSION);
+    for hits in [
+        search(&meetings, "plan budget"),
+        index.query("plan budget").collect(),
+    ] {
+        assert_eq!(
+            hits.iter()
+                .map(|h| h.meeting_id.as_str())
+                .collect::<Vec<_>>(),
+            ["whole", "prefix", "middle"]
+        );
+    }
+}
+
+#[test]
+fn exact_words_precede_prefixes_and_typos() {
+    let meetings = Arc::new(vec![
+        meeting("typo", "plam budget", "", "", "", ""),
+        meeting("prefix", "", "", "", "planning budget", ""),
+        meeting("exact", "", "", "plan budget", "", ""),
+    ]);
+    let index = SearchIndex::from_meetings(Arc::clone(&meetings), VERSION);
+    for query in ["budget plan", "plan"] {
+        for hits in [search(&meetings, query), index.query(query).collect()] {
+            assert_eq!(
+                hits.iter()
+                    .map(|h| h.meeting_id.as_str())
+                    .collect::<Vec<_>>(),
+                ["exact", "prefix", "typo"]
+            );
+            assert_eq!(hits[1].snippet.text, "planning budget");
+        }
+    }
+}
+
+#[test]
+fn rebuilding_replaces_words_across_sources() {
+    let mut m = meeting("m", "ancient", "earlier", "", "discarded", "");
+    m.replace_linked_transcript("published".into());
+    assert!(m.search_hit("discardde").is_none());
+    assert!(m.search_hit("publisehd").is_some());
+    m.title = "current".into();
+    m.summary.title = "updated".into();
+    m.rebuild_search();
+    assert!(m.search_hit("ancinet").is_none());
+    assert!(m.search_hit("eariler").is_none());
+    assert!(m.search_hit("updat curr").is_some());
+    assert!(m.search_hit_filtered("publisehd", false).is_none());
+    assert!(m.search_hit_filtered("published", false).is_none());
+    let hit = m.search_hit_filtered("currnet", false).unwrap();
+    assert_eq!(hit.snippet.text, "current");
+}
+
+#[test]
+fn unicode_prefix_preserves_original_boundaries() {
+    let m = meeting("m", "", "", "", "東京会議 予算", "");
+    let hit = m.search_hit("予算 東京").unwrap();
+    assert_eq!(
+        &hit.snippet.text[hit.snippet.matches[0].clone()],
+        "東京会議"
+    );
+}
+
+#[test]
+fn misses_never_walk_original_fields() {
+    let m = meeting("m", "", "", "", &"planning budget ".repeat(500), "");
+    assert_eq!(m.search.words.len(), 2);
+    super::FIELD_WALKS.with(|count| {
+        count.set(0);
+        for query in ["z", "zo", "zoology", "planning vanished"] {
+            assert!(search(std::slice::from_ref(&m), query).is_empty());
+        }
+        assert_eq!(count.get(), 0);
+        assert!(m.search_hit("budegt").is_some());
+        assert_eq!(count.get(), 1);
+    });
 }

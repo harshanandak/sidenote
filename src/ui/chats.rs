@@ -113,6 +113,7 @@ pub struct ChatsUi {
     pub drafts: HashMap<String, String>,
     pub renaming: bool,
     pub rename_input: TextEdit,
+    rename_error: Option<String>,
     pub scope_picker: bool,
     pub scope_filter: TextEdit,
     pub retry_model_menu: Option<String>,
@@ -125,6 +126,12 @@ pub struct ChatsUi {
 }
 
 impl ChatsUi {
+    fn close_rename(&mut self) {
+        self.renaming = false;
+        self.rename_input.focused = false;
+        super::project::clear_matching_notice(&mut self.error, &mut self.rename_error);
+    }
+
     pub(super) fn cancel_visibility_stale_run(&mut self, visibility: u64) -> bool {
         if !self
             .running
@@ -392,6 +399,7 @@ impl State {
         match chat_store(self).load_thread(&id) {
             Ok(Some(full)) => self.chats.active = Some(full),
             Ok(None) => {
+                self.chats.close_rename();
                 self.chats.active = None;
                 self.hub.chat_id = None;
             }
@@ -402,7 +410,7 @@ impl State {
     }
 
     pub(super) fn sync_active_chat(&mut self, requested: Option<String>) {
-        self.chats.renaming = false;
+        self.chats.close_rename();
         self.chats.scope_picker = false;
         self.chats.error = None;
         if self.chats_index.threads.is_empty() {
@@ -519,10 +527,15 @@ impl State {
         let Some(title) = self.chats.active.as_ref().map(|t| t.meta.title.clone()) else {
             return;
         };
+        super::project::clear_matching_notice(&mut self.chats.error, &mut self.chats.rename_error);
         let mut edit = TextEdit::new(&title);
         edit.focused = true;
         self.chats.rename_input = edit;
         self.chats.renaming = true;
+    }
+
+    pub fn cancel_rename_active_chat(&mut self) {
+        self.chats.close_rename();
     }
 
     pub fn submit_rename_active_chat(&mut self) {
@@ -535,10 +548,7 @@ impl State {
         }
         match chat_store(self).rename_thread(&id, &title) {
             Ok(updated) => {
-                self.chats.renaming = false;
-                if self.chats.error.as_deref() == Some(RENAME_FAILED) {
-                    self.chats.error = None;
-                }
+                self.chats.close_rename();
                 if let Some(active) = &mut self.chats.active {
                     active.meta = updated;
                     let snapshot = active.clone();
@@ -547,7 +557,9 @@ impl State {
                 self.request_refresh();
             }
             Err(error) => {
-                self.chats.error = Some(chat_error(&error, RENAME_FAILED));
+                let message = chat_error(&error, RENAME_FAILED);
+                self.chats.rename_error = Some(message.clone());
+                self.chats.error = Some(message);
             }
         }
     }
@@ -1852,9 +1864,17 @@ fn conversation_pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El 
                     .on_press(|s: &mut State| s.submit_rename_active_chat()),
                 button("Cancel", ButtonVariant::Ghost, p)
                     .key("chat-rename-cancel")
-                    .on_press(|s: &mut State| s.chats.renaming = false),
+                    .on_press(State::cancel_rename_active_chat),
             ],
         )
+        .on_key_preview(|s: &mut State, e: &rune::KeyEvent, tx: &mut Tx| {
+            if e.key == rune::Key::Escape {
+                s.cancel_rename_active_chat();
+                tx.blur();
+                return true;
+            }
+            false
+        })
     } else {
         header_row(
             [
@@ -2797,7 +2817,7 @@ mod tests {
             minutes: None,
             export_path: None,
             tags: Vec::new(),
-            search: String::new(),
+            search: Default::default(),
         }];
 
         let mut cloud = core::provider::Settings::openrouter();
@@ -2865,7 +2885,7 @@ mod tests {
             minutes: None,
             export_path: None,
             tags: Vec::new(),
-            search: String::new(),
+            search: Default::default(),
         }];
         let settings_dir = dir.path().join("local").join("cloud-ask");
         std::fs::create_dir_all(&settings_dir).unwrap();
@@ -3027,7 +3047,7 @@ mod tests {
             minutes: None,
             export_path: None,
             tags: Vec::new(),
-            search: String::new(),
+            search: Default::default(),
         }
     }
 
@@ -3180,7 +3200,7 @@ mod tests {
             minutes: None,
             export_path: None,
             tags: Vec::new(),
-            search: String::new(),
+            search: Default::default(),
         }];
         state.start_new_chat(ChatScope::AllMeetings);
         let id = state.chats.active.as_ref().unwrap().meta.id.clone();
@@ -4538,5 +4558,180 @@ mod tests {
             "Cedar check-in"
         );
         assert_eq!(state.chats.error.as_deref(), Some(PENDING_REPLY_WARNING));
+    }
+
+    #[test]
+    fn rename_cancel_and_escape_clear_failed_rename_error() {
+        let _scoped = crate::test_paths::scoped();
+        let dir = tempfile::tempdir().unwrap();
+        let (mut rt, [id, _, _]) = chats_page(dir.path());
+        let lock = chat_bucket_lock(dir.path(), &id);
+        let _ = std::fs::remove_file(&lock);
+        std::fs::create_dir_all(&lock).unwrap();
+
+        let shows_error = |rt: &rune::Runtime<State>| {
+            rt.elements()
+                .into_iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some(RENAME_FAILED))
+        };
+
+        press(&mut rt, "chat-rename-start");
+        rt.update(|s, _| s.chats.rename_input = TextEdit::new("Northwind notes"));
+        rt.frame(0.0);
+        press(&mut rt, "chat-rename-save");
+        assert_eq!(rt.state.chats.error.as_deref(), Some(RENAME_FAILED));
+        assert!(rt.state.chats.renaming);
+        assert!(shows_error(&rt));
+
+        press(&mut rt, "chat-rename-cancel");
+        assert!(!rt.state.chats.renaming);
+        assert_eq!(rt.state.chats.error, None);
+        assert!(!shows_error(&rt));
+
+        press(&mut rt, "chat-rename-start");
+        rt.update(|s, _| {
+            let mut edit = TextEdit::new("Contoso notes");
+            edit.focused = true;
+            s.chats.rename_input = edit;
+        });
+        rt.frame(0.0);
+        rt.key(rune::Key::Enter.into());
+        rt.frame(0.0);
+        assert_eq!(rt.state.chats.error.as_deref(), Some(RENAME_FAILED));
+        assert!(rt.state.chats.renaming);
+
+        rt.key(rune::Key::Escape.into());
+        rt.frame(0.0);
+        assert!(!rt.state.chats.renaming);
+        assert_eq!(rt.state.chats.error, None);
+        assert!(!shows_error(&rt));
+
+        press(&mut rt, "chat-rename-start");
+        rt.update(|s, _| s.chats.rename_input = TextEdit::new("Fabrikam notes"));
+        rt.frame(0.0);
+        press(&mut rt, "chat-rename-save");
+        assert_eq!(rt.state.chats.error.as_deref(), Some(RENAME_FAILED));
+        assert!(rt.state.chats.renaming);
+
+        rt.key(rune::Key::Escape.into());
+        rt.frame(0.0);
+        assert!(!rt.state.chats.renaming);
+        assert_eq!(rt.state.chats.error, None);
+        assert!(!shows_error(&rt));
+
+        std::fs::remove_dir(&lock).unwrap();
+    }
+
+    #[test]
+    fn unrelated_messages_survive_rename_cancel() {
+        let _scoped = crate::test_paths::scoped();
+        let dir = tempfile::tempdir().unwrap();
+        let (mut rt, [id, _, _]) = chats_page(dir.path());
+        let lock = chat_bucket_lock(dir.path(), &id);
+
+        rt.update(|s, _| {
+            s.chats.unsaved_replies.push(ChatMessageRecord {
+                thread_id: id.clone(),
+                msg_id: "pending-cancel-1".into(),
+                role: ChatRole::Assistant,
+                text: "Pending answer".into(),
+                status: MessageStatus::Complete,
+                provenance: MessageProvenance::default(),
+                citations: Vec::new(),
+                created_at: "2026-01-01T00:00:00Z".into(),
+                device_id: String::new(),
+                legacy_order: None,
+            });
+            s.chats.composer.text = "Follow up".into();
+            s.send_chat_message();
+        });
+        rt.frame(0.0);
+        assert_eq!(rt.state.chats.error.as_deref(), Some(PENDING_REPLY_WARNING));
+
+        press(&mut rt, "chat-rename-start");
+        press(&mut rt, "chat-rename-cancel");
+        assert!(!rt.state.chats.renaming);
+        assert_eq!(rt.state.chats.error.as_deref(), Some(PENDING_REPLY_WARNING));
+
+        let _ = std::fs::remove_file(&lock);
+        std::fs::create_dir_all(&lock).unwrap();
+        press(&mut rt, "chat-rename-start");
+        rt.update(|s, _| s.chats.rename_input = TextEdit::new("Northwind notes"));
+        rt.frame(0.0);
+        press(&mut rt, "chat-rename-save");
+        assert_eq!(rt.state.chats.error.as_deref(), Some(RENAME_FAILED));
+        rt.update(|s, _| s.send_chat_message());
+        rt.frame(0.0);
+        assert_eq!(rt.state.chats.error.as_deref(), Some(PENDING_REPLY_WARNING));
+        press(&mut rt, "chat-rename-cancel");
+        assert!(!rt.state.chats.renaming);
+        assert_eq!(rt.state.chats.error.as_deref(), Some(PENDING_REPLY_WARNING));
+
+        rt.update(|s, _| {
+            s.chats.unsaved_replies.clear();
+            s.toggle_active_chat_pin();
+        });
+        rt.frame(0.0);
+        assert_eq!(rt.state.chats.error.as_deref(), Some(UNPIN_FAILED));
+        std::fs::remove_dir(&lock).unwrap();
+
+        press(&mut rt, "chat-rename-start");
+        press(&mut rt, "chat-rename-cancel");
+        assert!(!rt.state.chats.renaming);
+        assert_eq!(rt.state.chats.error.as_deref(), Some(UNPIN_FAILED));
+    }
+
+    #[test]
+    fn rename_validation_error_clears_on_cancel_and_successful_retry() {
+        let _scoped = crate::test_paths::scoped();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "4");
+        state.start_new_chat(ChatScope::AllMeetings);
+        let real_id = open_id(&state).unwrap();
+        let missing = "Chat thread does not exist";
+
+        state.chats.active.as_mut().unwrap().meta.id = "missing-chat".into();
+        state.start_rename_active_chat();
+        state.chats.rename_input = TextEdit::new("Northwind sync");
+        state.submit_rename_active_chat();
+        assert_eq!(state.chats.error.as_deref(), Some(missing));
+        assert_ne!(state.chats.error.as_deref(), Some(RENAME_FAILED));
+        assert!(state.chats.renaming);
+
+        state.cancel_rename_active_chat();
+        assert!(!state.chats.renaming);
+        assert_eq!(state.chats.error, None);
+
+        state.start_rename_active_chat();
+        state.chats.rename_input = TextEdit::new("Contoso sync");
+        state.submit_rename_active_chat();
+        assert_eq!(state.chats.error.as_deref(), Some(missing));
+        assert!(state.chats.renaming);
+
+        state.chats.active.as_mut().unwrap().meta.id = real_id.clone();
+        state.submit_rename_active_chat();
+        assert!(!state.chats.renaming);
+        assert_eq!(state.chats.error, None);
+        assert_eq!(
+            state.chats.active.as_ref().unwrap().meta.title,
+            "Contoso sync"
+        );
+
+        let lock = chat_bucket_lock(dir.path(), &real_id);
+        let _ = std::fs::remove_file(&lock);
+        std::fs::create_dir_all(&lock).unwrap();
+        state.start_rename_active_chat();
+        state.chats.rename_input = TextEdit::new("Fabrikam sync");
+        state.submit_rename_active_chat();
+        assert_eq!(state.chats.error.as_deref(), Some(RENAME_FAILED));
+        std::fs::remove_dir(&lock).unwrap();
+
+        ChatStore::new(dir.path().to_path_buf())
+            .delete_thread(&real_id)
+            .unwrap();
+        assert!(state.reconcile_active_chat());
+        assert!(!state.chats.renaming);
+        assert_eq!(state.chats.error, None);
+        assert!(state.chats.active.is_none());
     }
 }

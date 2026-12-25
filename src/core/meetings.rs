@@ -342,7 +342,7 @@ pub struct Meeting {
     /// The user's tags on this recording, from its manifest, normalized.
     /// Empty for recordings written before tags existed.
     pub tags: Vec<String>,
-    pub search: String,
+    pub search: super::SearchText,
 }
 fn diary_title(manifest: Option<&str>, source: Option<&str>, summary: &str) -> String {
     static TIME_TITLE: LazyLock<Regex> = LazyLock::new(|| {
@@ -806,7 +806,7 @@ impl Meeting {
             minutes,
             export_path: manifest.export_path,
             tags: sidenote_recorder::tags::normalize(manifest.tags),
-            search: String::new(),
+            search: Default::default(),
         };
         if let Some(table) = joined_rows {
             super::speaker_labels::remember_rows(&meeting, table);
@@ -814,22 +814,28 @@ impl Meeting {
         meeting.rebuild_search();
         Ok(meeting)
     }
-    fn rebuild_search(&mut self) {
-        let mut text = format!(
-            "{}\n{}\n{}\n{}",
-            self.title,
-            self.summary.texts().collect::<Vec<_>>().join("\n"),
-            self.notes,
-            self.transcript_raw
-        );
+    pub(super) fn rebuild_search(&mut self) {
+        let mut text = self.title.to_lowercase();
+        let title_end = text.len();
+        for field in self.summary.texts() {
+            text.push('\n');
+            text.push_str(&field.to_lowercase());
+        }
+        let summary_end = text.len();
+        text.push('\n');
+        text.push_str(&self.notes.to_lowercase());
+        let visible_end = text.len();
+        text.push('\n');
+        text.push_str(&self.transcript_raw.to_lowercase());
         let mut seen = BTreeSet::new();
         for line in self.lines.iter() {
             if !line.who.is_empty() && seen.insert(line.who.as_str()) {
                 text.push('\n');
-                text.push_str(&line.who);
+                text.push_str(&line.who.to_lowercase());
             }
         }
-        self.search = text.to_lowercase();
+        self.search = text.into();
+        self.search.source_ends = [title_end, summary_end, visible_end];
     }
     pub(super) fn replace_linked_transcript(&mut self, text: String) {
         self.lines = parse_transcript(&text).into();

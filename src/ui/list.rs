@@ -339,7 +339,7 @@ pub(super) fn flat(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn flat_ranges(
+pub(super) fn flat_ranges(
     s: &str,
     ranges: &[std::ops::Range<usize>],
 ) -> (String, Vec<std::ops::Range<usize>>) {
@@ -633,12 +633,13 @@ fn home_row(
     let project = row_project(s, &m.id, p);
     let device = m.device.as_deref().map(|d| format!("from {d}"));
 
+    let title = flat(&m.title);
     let mut text_col =
         col()
             .grow(1.0)
             .min_w(0.0)
             .gap(2.0)
-            .child(row_line(flat(&m.title), ROW_TITLE, p.ink));
+            .child(row_line(title.as_str(), ROW_TITLE, p.ink));
     if let Some(status) = status {
         text_col = text_col.child(roles::META.wrap(
             status.to_owned(),
@@ -674,7 +675,7 @@ fn home_row(
     let main = pressable(row().items_center().child(text_col))
         .key(format!("meeting-{}", m.id))
         .press_on_return()
-        .label(&m.title)
+        .label(title)
         .grow(1.0)
         .min_w(0.0)
         .on_press(open.clone());
@@ -1679,7 +1680,7 @@ mod tests {
             minutes: None,
             export_path: None,
             tags: Vec::new(),
-            search: title.to_lowercase(),
+            search: title.to_lowercase().into(),
         }
     }
 
