@@ -38,6 +38,7 @@ use crate::track::TrackWriter;
 use crate::transcriber::{Chunk, LanguageHint, TranscribeError, Transcriber};
 
 mod backlog;
+mod device;
 mod progress;
 mod recorder;
 pub mod recovery;
@@ -177,6 +178,12 @@ impl CaptureProgress {
         }
     }
 
+    fn observe_stall(&self, idle: bool, paused: bool, stopping: bool) {
+        if idle && !paused && !stopping {
+            self.reconnecting.store(true, Ordering::Release);
+        }
+    }
+
     fn monitor(self: &Arc<Self>, paused: Arc<AtomicBool>, stop: Arc<AtomicBool>, log: fn(&str)) {
         let weak = Arc::downgrade(self);
         let monitor = move || {
@@ -201,6 +208,7 @@ impl CaptureProgress {
                     paused,
                     stopping,
                 );
+                progress.observe_stall(writes == previous.0 && !polling, paused, stopping);
                 if writes == previous.0 {
                     if last != Some(state) {
                         log(&format!(
@@ -1460,6 +1468,9 @@ fn run_capture(sources: SourcePair, context: CaptureContext) {
     let _progress_done = progress.finish_guard();
     progress.monitor(Arc::clone(&paused), Arc::clone(&stop), diagnostic);
     let SourcePair { microphone, system } = sources;
+    let mut workers = Vec::new();
+    let microphone = device::isolate(microphone, &stop, &mut workers);
+    let system = device::isolate(system, &stop, &mut workers);
     let mut pipelines = [
         Pipeline::with_progress(
             Source::Microphone,
@@ -1638,6 +1649,9 @@ fn run_capture(sources: SourcePair, context: CaptureContext) {
     progress.store_finalized(outcome, !audios.is_empty());
     *lock(&progress.operation) = "closing-sources";
     drop(audios);
+    for worker in workers {
+        let _ = worker.join();
+    }
 }
 
 /// Per-track rolling state: how many chunks in a row failed, and whether
@@ -2890,6 +2904,62 @@ mod tests {
 
     fn recover_fixture(root: &Path) {
         recovery::recover(root, || Ok(Box::new(FakeTranscriber)), |_| {});
+    }
+
+    #[test]
+    fn recovery_interrupts_exhausted_transcription() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = abandoned(root.path());
+        let mut m = read_manifest(folder.path());
+        m.status = MeetingStatus::Transcribing;
+        m.extra
+            .insert("sidenote_recovery_attempts".into(), 2.into());
+        folder.write_manifest(&m).unwrap();
+        recover_fixture(root.path());
+        let m = read_manifest(folder.path());
+        assert_eq!(m.status, MeetingStatus::Interrupted);
+        assert_eq!(
+            m.error.as_deref(),
+            Some("Automatic transcription failed. Try transcribing again.")
+        );
+    }
+
+    #[test]
+    fn recovery_removes_abandoned_scratch_only() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = abandoned(root.path());
+        let scratch = folder.path().join(".sidenote-recovery-0");
+        fs::create_dir_all(scratch.join("retranscribe")).unwrap();
+        fs::write(scratch.join("retranscribe/manifest.json"), "{}").unwrap();
+        let wav = folder.path().join("microphone.wav");
+        let before = fs::read(&wav).unwrap();
+        recover_fixture(root.path());
+        assert!(!scratch.exists());
+        assert_eq!(&fs::read(wav).unwrap()[44..], &before[44..]);
+    }
+
+    #[test]
+    fn recovery_keeps_transcript_awaiting_labels() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = abandoned(root.path());
+        let mut m = read_manifest(folder.path());
+        m.status = MeetingStatus::Transcribing;
+        folder.write_manifest(&m).unwrap();
+        let path = folder.path().join("transcript.ndjson");
+        let line = r#"{"text":"synthetic"}"#;
+        fs::write(&path, line).unwrap();
+        recover_fixture(root.path());
+        assert_eq!(fs::read_to_string(path).unwrap(), line);
+        assert_eq!(read_manifest(folder.path()).status, MeetingStatus::Complete);
+    }
+
+    #[test]
+    fn stalled_capture_signals_reconnection_unless_paused() {
+        let progress = CaptureProgress::new();
+        progress.observe_stall(true, true, false);
+        assert!(!progress.reconnecting.load(Ordering::Acquire));
+        progress.observe_stall(true, false, false);
+        assert!(progress.reconnecting.load(Ordering::Acquire));
     }
 
     #[test]
@@ -6369,6 +6439,56 @@ mod tests {
         fn stop(&mut self) {
             self.inner.stop();
         }
+    }
+
+    #[test]
+    fn blocked_close_does_not_delay_the_other_device() {
+        let root = tempfile::tempdir().unwrap();
+        let mic = EndGate::new();
+        let system = EndGate::new();
+        let source = |source, gate: &Arc<EndGate>| -> Option<Box<dyn AudioSource>> {
+            Some(Box::new(BlockingDropSource {
+                inner: FixtureSource::new(source, ASR_SAMPLE_RATE, &speech_audio(), 1600),
+                drop_gate: Arc::clone(gate),
+            }))
+        };
+        let recorder = fixture_recorder(
+            root.path(),
+            source(Source::Microphone, &mic),
+            source(Source::System, &system),
+        );
+        let id = recorder.start(&StartRequest::default()).unwrap();
+        wait_until("both devices closing independently", || {
+            mic.reached() && system.reached()
+        });
+        mic.open();
+        system.open();
+        recorder.stop(&id).unwrap();
+    }
+
+    #[test]
+    fn stop_finalizes_wav_while_device_poll_is_blocked() {
+        let root = tempfile::tempdir().unwrap();
+        let gate = EndGate::new();
+        let mut audio = speech_audio();
+        audio.truncate(32_000);
+        let recorder = fixture_recorder(
+            root.path(),
+            Some(Box::new(HeldEndSource {
+                inner: FixtureSource::new(Source::Microphone, ASR_SAMPLE_RATE, &audio, 1600),
+                gate: Arc::clone(&gate),
+            })),
+            None,
+        );
+        let id = recorder.start(&StartRequest::default()).unwrap();
+        wait_until("blocked device poll", || gate.reached());
+        recorder.stop(&id).unwrap();
+        let folder = root.path().join(id.as_str());
+        let samples = wav_samples(&folder.join("microphone.wav"));
+        let status = read_manifest(&folder).status;
+        gate.open();
+        assert_eq!(samples, audio.len() as u64);
+        assert_eq!(status, MeetingStatus::Interrupted);
     }
 
     #[test]
