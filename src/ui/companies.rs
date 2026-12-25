@@ -6,6 +6,7 @@ use super::{
         tabs::{tab as kit_tab, tabs_row},
         tokens::{Elevation, Radius, Size, Space},
     },
+    list::flat,
     people, roles,
     theme::Palette,
     widgets::{
@@ -1311,7 +1312,7 @@ fn task_group(
         panel = panel.child(
             super::widgets::pressable(cards::row_shell().child(cards::icon_tile(icon, p)).child(
                 cards::copy(
-                    roles::NAME.wrap(&t.title, p.ink).max_lines(2),
+                    roles::NAME.wrap(flat(&t.title), p.ink).max_lines(2),
                     &format!(
                         "{} · {}",
                         t.owner.as_deref().unwrap_or("No owner"),
@@ -4233,5 +4234,104 @@ mod tests {
         let org = &rt.state.orgs.orgs[&id].data;
         assert_eq!(org.domains, vec!["fabrikam.example"]);
         assert_eq!(org.aliases, vec!["Fabrikam Trading"]);
+    }
+
+    #[test]
+    fn company_tasks_flatten_line_breaks_to_one_line_height() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("meetings").join("org-lines-1");
+        fs::create_dir_all(&dir).unwrap();
+        let cases = [
+            ("plain", "Pack the blue box today"),
+            ("lf", "Pack\nthe\nblue\nbox\ntoday"),
+            ("crlf", "Pack\r\nthe\r\nblue\r\nbox\r\ntoday"),
+        ];
+        let todos: Vec<_> = cases
+            .iter()
+            .map(|&(id, task)| serde_json::json!({"id": id, "task": task, "owner": "Alex Guest"}))
+            .collect();
+        fs::write(
+            dir.join("english-summary.json"),
+            serde_json::json!({"title": "Client sync", "people": ["Alex Guest"], "todo": todos})
+                .to_string(),
+        )
+        .unwrap();
+        fs::write(dir.join("manifest.json"), r#"{"created_at_ms":1000}"#).unwrap();
+        let (meetings, errors) = core::scan_in(&root.path().join("meetings"));
+        assert!(errors.is_empty());
+        let tasks = core::build_tasks(
+            &meetings,
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+        );
+        let mut state = State::new();
+        (state.config.features.people, state.companies) = (true, CompanyUi::default());
+        state.sidebar_open.set(false);
+        state.app_w.set(1320.0);
+        state.store.root = root.path().into();
+        let mut orgs = OrgsSnapshot::default();
+        orgs.orgs
+            .insert("acme".into(), reg(org("Acme", &["acme.example"])));
+        set_orgs(&mut state, orgs);
+        state.tasks.teams = core::Teams::default();
+        state.people.prefs.people_existing_meetings = Some(Default::default());
+        state.people.prefs.people_since_ms = Some(0);
+        state.companies.data.catalog.people.insert(
+            core::people::key("Alex Guest"),
+            core::companies::PersonLink {
+                company_id: Some("acme".into()),
+                ..Default::default()
+            },
+        );
+        (state.meetings, state.tasks.all) = (meetings, tasks);
+        (state.companies.open, state.companies.selected) = (true, Some("acme".into()));
+        let mut rt = Runtime::with_text(
+            state,
+            crate::ui::view,
+            (1320.0, 900.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let by_key = |key: &str| {
+            elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+        };
+        let plain_h = by_key("company-task-org-lines-1-0").rect[3];
+        for (i, (id, raw)) in cases.iter().enumerate() {
+            let row = by_key(&format!("company-task-org-lines-1-{i}"));
+            assert!((row.rect[3] - plain_h).abs() <= 0.5, "{id}: {:?}", row.rect);
+            let shown = elements
+                .iter()
+                .find(|e| {
+                    !e.exiting
+                        && e.path.starts_with(&row.path)
+                        && e.text.as_deref() == Some("Pack the blue box today")
+                })
+                .unwrap_or_else(|| panic!("missing flattened text for {id}"));
+            assert!(
+                !shown.text_cut && shown.rect[3] <= roles::NAME.lh + 1.0,
+                "{id}: {:?}",
+                shown.rect
+            );
+            assert!(
+                !elements.iter().any(|e| {
+                    !e.exiting
+                        && e.path.starts_with(&row.path)
+                        && e.text.as_deref().is_some_and(|t| t.contains(['\n', '\r']))
+                }),
+                "{id}: raw line break remained"
+            );
+            assert_eq!(rt.state.tasks.all[i].task, *raw);
+            assert_eq!(rt.state.tasks.all[i].title, *raw);
+        }
     }
 }
