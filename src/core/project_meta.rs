@@ -187,6 +187,7 @@ fn update_register<T: Clone + PartialEq + Serialize + DeserializeOwned>(
     change: impl FnOnce(&mut T),
 ) -> io::Result<Projects> {
     sync_state::update_checked(root, "projects.json", |p: &mut Projects| {
+        p.repair_unsorted_project();
         let catalog = p.area_catalog()?;
         let project_id = live_project_id(p, &catalog, project_id)
             .ok_or_else(|| invalid("Choose an existing live project"))?;

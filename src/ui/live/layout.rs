@@ -1491,4 +1491,87 @@ mod tests {
             }
         }
     );
+
+    #[test]
+    fn live_save_failed_alert_keeps_notes_scroll_position() {
+        if isolated_process::run(
+            "SIDENOTE_LIVE_LAYOUT_TEST",
+            "ui::live::layout::tests::live_save_failed_alert_keeps_notes_scroll_position",
+            |_| {},
+        ) {
+            return;
+        }
+        let mut rt = fixture();
+        rt.set_viewport((1320.0, 900.0), 1.0);
+        let settle_notice = |rt: &mut Runtime<State>| {
+            for _ in 0..4 {
+                rt.frame(0.2);
+            }
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+        rt.update(|s, _| {
+            s.live_notes = TextEdit::new(
+                (0..80)
+                    .map(|line| format!("Synthetic long-draft line {line}"))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
+            let live = s.live.as_mut().unwrap();
+            live.tab = LiveTab::Notes;
+            live.saving = Saving::Saved;
+        });
+        settle_notice(&mut rt);
+
+        let notes = element(&rt, "live-notes").rect;
+        let click_x = notes[0] + notes[2] * 0.5;
+        let click_y = notes[1] + 24.0;
+        rt.pointer_move(click_x, click_y);
+        rt.pointer_down(click_x, click_y);
+        rt.pointer_up(click_x, click_y);
+        settle_notice(&mut rt);
+        assert!(rt.state.live_notes.focused);
+
+        rt.update(|s, _| {
+            s.live.as_mut().unwrap().phase = Phase::Making;
+        });
+        settle_notice(&mut rt);
+
+        rt.update(|_, tx| tx.scroll_to_instant("live-notes", 0.0, 160.0));
+        settle_notice(&mut rt);
+        let scrolled = rt.scroll_offset_f64("live-notes").unwrap().1;
+        assert!(scrolled > 0.0, "live notes did not scroll");
+
+        rt.update(|s, _| {
+            s.live.as_mut().unwrap().saving =
+                Saving::Failed("Synthetic notes save failure.".into());
+        });
+        settle_notice(&mut rt);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("live-save-failed"))
+        );
+        assert_eq!(
+            rt.scroll_offset_f64("live-notes").unwrap().1,
+            scrolled,
+            "showing save failure alert reset live notes scroll"
+        );
+
+        rt.update(|s, _| {
+            s.live.as_mut().unwrap().saving = Saving::Saved;
+        });
+        settle_notice(&mut rt);
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("live-save-failed"))
+        );
+        assert_eq!(
+            rt.scroll_offset_f64("live-notes").unwrap().1,
+            scrolled,
+            "clearing save failure alert reset live notes scroll"
+        );
+        isolated_process::acknowledge_pass();
+    }
 }
