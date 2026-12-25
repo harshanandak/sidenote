@@ -4126,6 +4126,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "sidenote-recorder",
+ "sidenote-screen-worker",
  "sidenote-sync",
  "tear-pbt",
  "tempfile",
@@ -4151,6 +4152,22 @@ dependencies = [
  "thiserror 2.0.21",
  "windows 0.62.2",
  "windows-core 0.62.2",
+]
+
+[[package]]
+name = "sidenote-screen"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "sidenote-screen-worker"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sidenote-screen",
 ]
 
 [[package]]

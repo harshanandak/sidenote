@@ -595,8 +595,6 @@ pub struct State {
     pub project_merge: project_merge::MergeUi,
     /// Meetings, or every task.
     pub view: tasks::View,
-    /// Whether the Home Daily brief card shows every collected item.
-    pub brief_expanded: bool,
     /// The Daily check page, shown in place of the home list.
     pub check_open: bool,
     /// The open meeting came from a citation on the Daily check page; Back returns there.
@@ -1138,7 +1136,6 @@ impl State {
             project_input: TextEdit::new(""),
             project_merge: project_merge::MergeUi::default(),
             view: tasks::View::Home,
-            brief_expanded: false,
             check_open: false,
             check_back: false,
             check: check::CheckState::default(),
@@ -1718,7 +1715,6 @@ impl State {
         self.annotations.open = false;
         self.hub.open = None;
         self.view = tasks::View::Meetings;
-        self.brief_expanded = false;
         self.check_open = false;
         self.check_back = false;
         self.memory_open = false;
@@ -1872,7 +1868,6 @@ impl State {
         self.annotations.open = false;
         self.hub.open = None;
         self.view = tasks::View::Meetings;
-        self.brief_expanded = false;
         self.check_open = false;
         self.check_back = false;
         self.memory_open = false;
@@ -3007,7 +3002,6 @@ impl State {
                 observe_refreshed(RefreshedStage::Catalog);
                 if content_changed {
                     let previous = std::mem::replace(&mut self.meetings, meetings);
-                    self.brief_expanded = false;
                     self.rebuild_nav();
                     observe_refreshed(RefreshedStage::Replace);
                     // An open meeting that has gone away returns to the home list.
@@ -4214,6 +4208,7 @@ fn page_header(
     }
     header
         .child(tools)
+        .children(updates::listener_wait_notice(s, p).filter(|_| !drawer))
         .child(rune::el().grow(1.0))
         // The returning New control must not cover the pill while it moves to make room.
         .children(pill.map(El::instant_changes))
@@ -4448,7 +4443,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .children(over.is_some().then(|| header_space(s)))
         .children((!on_hex).then(|| page_actions(s, p)).flatten())
         .children(screen_recording::bar(s, p))
-        .children(updates::listener_wait_notice(s, p))
         .children(updates::recorder_gap_notice(s, p))
         .children(call_question::bar(s, p));
     if let Some(bar) = hex::error_bar(s, p) {
@@ -7313,9 +7307,8 @@ mod launch_snapshot_tests {
             .filter_map(|e| e.text.as_deref().map(str::to_string))
             .collect();
         assert!(
-            texts.iter().any(|t| t == "40")
-                && texts.iter().any(|t| t.contains("meetings since yesterday")),
-            "snapshot counts must render on the first frame, texts: {texts:?}"
+            texts.iter().any(|t| t == "Preview meeting 0"),
+            "snapshot meetings must render on the first frame, texts: {texts:?}"
         );
         rt.state.go_meetings();
         rt.settle_all();

@@ -805,9 +805,6 @@ impl State {
         self.annotations.open = false;
         self.hub.open = None;
         self.view = view;
-        if view != View::Home {
-            self.brief_expanded = false;
-        }
         self.tasks.close_menus();
         if view == View::Tasks {
             self.tasks_response_time = timing.unwrap_or_default().defer();
@@ -1999,24 +1996,25 @@ fn input_h(
 
 // ---- the top of the page -----------------------------------------------------------------
 
+/// Open tasks the page's filters keep, whatever the Open / Done choice says.
 /// Counts stay on one line so the header leaves room for the list.
 fn summary_line(s: &State, p: Palette) -> El {
     let t = &s.tasks;
-    let count = |b: DueBucket| {
-        t.items
-            .iter()
-            .filter(|x| {
-                !x.done && !core::is_cleared(x, t.cutoff) && core::due_bucket(x, t.today) == b
-            })
-            .count()
-    };
+    let filter = t.filter();
+    let open: Vec<_> = t
+        .items
+        .iter()
+        .filter(|x| !x.done && !core::is_cleared(x, t.cutoff) && filter.passes_rest(x))
+        .map(|x| core::due_bucket(x, t.today))
+        .collect();
+    let count = |b: DueBucket| open.iter().filter(|due| **due == b).count();
     roles::SMALL
         .line(
             format!(
                 "{} overdue \u{b7} {} due today \u{b7} {} open",
                 count(DueBucket::Overdue),
                 count(DueBucket::Today),
-                t.counts.open
+                open.len()
             ),
             p.soft,
         )
@@ -5172,6 +5170,59 @@ mod tests {
                 "{layout:?}"
             );
         }
+    }
+
+    #[test]
+    fn tasks_totals_count_only_what_the_filters_keep() {
+        let mut rt = tasks_page();
+        rt.update(|s, _| {
+            seed_manual_tasks(
+                &mut s.tasks,
+                &[
+                    ("one", false),
+                    ("two", false),
+                    ("three", false),
+                    ("done", true),
+                ],
+            );
+            let today = s.tasks.today;
+            for item in &mut s.tasks.items {
+                let aiko = item.task.contains("one");
+                item.owner = Some(if aiko { "Aiko Tanaka" } else { "Sam Reed" }.into());
+                item.due_date = Some(if item.task.contains("three") {
+                    today
+                } else {
+                    today - Duration::days(2)
+                });
+            }
+            s.tasks.items_changed();
+        });
+        let mut shown = |person: Option<core::PersonFilter>, query: &str| {
+            rt.update(|s, _| {
+                s.tasks.person = person;
+                s.tasks.search = TextEdit::new(query);
+                s.tasks.items_changed();
+            });
+            rt.frame(0.0);
+            rt.elements()
+                .iter()
+                .find(|e| e.key.as_deref() == Some("tasks-counts"))
+                .and_then(|e| e.text.as_ref().map(|text| text.to_string()))
+                .expect("tasks-counts text")
+        };
+        let owner = |name: &str| Some(core::PersonFilter::Owner(name.into()));
+        assert_eq!(
+            shown(None, ""),
+            "2 overdue \u{b7} 1 due today \u{b7} 3 open"
+        );
+        assert_eq!(
+            shown(owner("Aiko Tanaka"), ""),
+            "1 overdue \u{b7} 0 due today \u{b7} 1 open"
+        );
+        assert_eq!(
+            shown(owner("Sam Reed"), "three"),
+            "0 overdue \u{b7} 1 due today \u{b7} 1 open"
+        );
     }
 
     #[test]

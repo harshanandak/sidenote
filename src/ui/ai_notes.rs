@@ -147,6 +147,9 @@ impl Editor {
         self.text.text != self.saved
     }
 }
+/// The key of the agent choices on Settings > Models and agents.
+pub(super) const AGENT_LIST: &str = "agent-list";
+
 pub struct AiNotes {
     pub settings: Option<NotesSettings>,
     pub found: Vec<(Helper, bool)>,
@@ -456,7 +459,7 @@ impl State {
         self.hex.section = super::hex::Section::Connect;
         self.hex.filter = TextEdit::default();
         self.nav_done();
-        super::scene_scroll(self, "ai-notes-settings");
+        super::scene_scroll(self, AGENT_LIST);
         if self.ai_notes.settings.is_none() {
             self.refresh_ai_notes();
         }
@@ -913,15 +916,11 @@ pub fn section(s: &State, k: &Kit, p: Palette, part: Part) -> El {
     let a = &s.ai_notes;
     let mut c = col()
         .key("ai-notes-settings")
-        .fill(super::hex::settings::group_highlight(
-            s,
-            "ai-notes-settings",
-            p,
-        ))
+        .fill(super::hex::settings::highlight(s, "ai-notes-settings", p))
         .w_full()
         .gap(16.0)
         .mt(12.0)
-        .child(roles::GROUP.wrap(
+        .child(super::hex::settings::group_title(
             match part {
                 Part::Privacy => "Sidenote · Summary requests",
                 Part::Identity => "You",
@@ -929,7 +928,7 @@ pub fn section(s: &State, k: &Kit, p: Palette, part: Part) -> El {
                 Part::Summaries => "Meeting summary",
                 Part::Scripts => "Summary engine",
             },
-            p.soft,
+            p,
         ))
         .child(summary_banners(s, p));
     if part == Part::Advanced || a.settings.is_none() {
