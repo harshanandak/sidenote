@@ -9618,28 +9618,13 @@ mod tests {
     }
 
     fn tap_live_control(rt: &mut rune::Runtime<State>, key: &str) {
+        rt.settle_all();
+        rt.frame(0.0);
         let el = rt
             .elements()
             .into_iter()
             .find(|e| !e.exiting && e.key.as_deref() == Some(key))
             .unwrap_or_else(|| panic!("Missing {key}"));
-        let (x, y) = (el.rect[0] + el.rect[2] / 2.0, el.rect[1] + el.rect[3] / 2.0);
-        rt.pointer_move(x, y);
-        rt.pointer_down(x, y);
-        rt.pointer_up(x, y);
-        rt.frame(0.2);
-        rt.settle_all();
-        rt.frame(0.0);
-    }
-
-    fn tap_menu_item(rt: &mut rune::Runtime<State>, label: &str) {
-        let el = rt
-            .elements()
-            .into_iter()
-            .find(|e| {
-                !e.exiting && e.role.starts_with("menuitem") && e.label.as_deref() == Some(label)
-            })
-            .unwrap_or_else(|| panic!("Missing menu item {label}"));
         let (x, y) = (el.rect[0] + el.rect[2] / 2.0, el.rect[1] + el.rect[3] / 2.0);
         rt.pointer_move(x, y);
         rt.pointer_down(x, y);
