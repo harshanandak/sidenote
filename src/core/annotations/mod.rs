@@ -617,6 +617,109 @@ fn read_manifest(folder: &Path) -> io::Result<(std::sync::Arc<[u8]>, Scrawl)> {
         serde_json::from_slice(&bytes).map_err(|_| invalid("Could not parse scrawl.json"))?;
     Ok((bytes, normalize_mark_boxes(data, &crop_meta)))
 }
+const SCREEN_STORE_DIR: &str = "sidenote-screen";
+const SCREEN_SAVED_DIR: &str = "saved";
+const SCREEN_BUNDLE_NAME: &str = "clip.hexannotation";
+
+fn valid_screen_id(id: &str) -> bool {
+    id.starts_with("sn-")
+        && (4..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn private_screen_dir(path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.is_dir() || crate::platform::linked(&meta) {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid has no preconditions.
+        if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
+            return false;
+        }
+    }
+    true
+}
+
+fn own_screen_root() -> Option<PathBuf> {
+    let local = crate::platform::local_home();
+    if local.as_os_str().is_empty() || !plain_local(&local) {
+        return None;
+    }
+    let root = local.join(SCREEN_STORE_DIR);
+    (root.ancestors().all(file_reads::directory) && private_screen_dir(&root)).then_some(root)
+}
+
+fn own_screen_bundle_id(folder: &Path, own_root: &Path) -> Option<String> {
+    if !plain_local(folder) || !plain_local(own_root) {
+        return None;
+    }
+    let folder_parts: Vec<_> = folder.components().collect();
+    let root_parts: Vec<_> = own_root.components().collect();
+    if folder_parts.len() != root_parts.len() + 3 {
+        return None;
+    }
+    let prefix_matches = folder_parts[..root_parts.len()]
+        .iter()
+        .zip(&root_parts)
+        .all(|(x, y)| {
+            x == y || (cfg!(windows) && x.as_os_str().eq_ignore_ascii_case(y.as_os_str()))
+        });
+    if !prefix_matches {
+        return None;
+    }
+    let (
+        Some(Component::Normal(id)),
+        Some(Component::Normal(saved)),
+        Some(Component::Normal(leaf)),
+    ) = (
+        folder_parts.get(root_parts.len()),
+        folder_parts.get(root_parts.len() + 1),
+        folder_parts.get(root_parts.len() + 2),
+    )
+    else {
+        return None;
+    };
+    let (Some(id), Some(saved), Some(leaf)) = (id.to_str(), saved.to_str(), leaf.to_str()) else {
+        return None;
+    };
+    if !valid_screen_id(id) || saved != SCREEN_SAVED_DIR || leaf != SCREEN_BUNDLE_NAME {
+        return None;
+    }
+    let slot = own_root.join(id);
+    let saved_dir = slot.join(SCREEN_SAVED_DIR);
+    let bundle_dir = saved_dir.join(SCREEN_BUNDLE_NAME);
+    (own_root.ancestors().all(file_reads::directory)
+        && private_screen_dir(own_root)
+        && private_screen_dir(&slot)
+        && private_screen_dir(&saved_dir)
+        && private_screen_dir(&bundle_dir))
+    .then(|| id.to_owned())
+}
+
+/// Reads an own screen recording without the 2 GiB import cap, and every other bundle with it.
+pub(crate) fn read_capture_for_source(folder: &Path) -> io::Result<Capture> {
+    let root = own_screen_root();
+    read_capture_for_root(folder, root.as_deref())
+}
+
+pub(crate) fn read_capture_for_root(folder: &Path, own_root: Option<&Path>) -> io::Result<Capture> {
+    if let Some(id) = own_root.and_then(|root| own_screen_bundle_id(folder, root)) {
+        let capture = read_own_capture(folder)?;
+        if capture.data.id != id {
+            return Err(invalid("Screen capture id does not match its folder"));
+        }
+        return Ok(capture);
+    }
+    read_capture(folder)
+}
+
 pub fn read_capture(folder: &Path) -> io::Result<Capture> {
     read_capture_within(folder, BUNDLE_MAX_BYTES)
 }
@@ -663,7 +766,7 @@ pub fn scan(folder: &Path) -> Scan {
         {
             continue;
         }
-        match read_capture(&path) {
+        match read_capture_for_source(&path) {
             Ok(capture) => scan.captures.push(capture),
             Err(e) if hex && e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => scan

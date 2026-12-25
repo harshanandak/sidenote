@@ -50,6 +50,9 @@ fn message(nub: &Nub, p: Palette) -> Option<(&'static str, Color)> {
     if nub.face.stopping {
         return Some(("Stopping\u{2026}", p.soft));
     }
+    if nub.face.saving_failed {
+        return Some(("Audio not saving. Stop and restart.", p.warn));
+    }
     if nub.face.silent {
         return Some((SILENT, p.warn));
     }
@@ -310,6 +313,10 @@ fn panel(nub: &Nub, p: Palette) -> Option<El> {
             let reason = said.reason.as_deref().unwrap_or("Try again.");
             (format!("{}. {reason}", said.text), p.warn)
         }
+        _ if nub.face.saving_failed => (
+            "Audio is not being saved. Stop and start a new recording.".into(),
+            p.warn,
+        ),
         _ if nub.face.silent => (
             format!("{SILENT}. Check that it is connected and not muted."),
             p.warn,

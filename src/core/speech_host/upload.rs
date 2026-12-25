@@ -68,6 +68,8 @@ impl<'a> Upload<'a> {
         })
     }
 
+    /// The host picks the language itself only when a meeting has more than one, because
+    /// [`Self::transfer`] always asks for the "auto" language mode.
     fn probe_config(host: &Host, languages: &[String]) -> Option<String> {
         let (200, bytes) = host.get("/v1/host")? else {
             return None;
@@ -79,6 +81,9 @@ impl<'a> Upload<'a> {
             || !reply.speech_jobs
             || !reply.session_retirement
         {
+            return None;
+        }
+        if languages.len() > 1 && reply.asr.language_detection_model == Some(false) {
             return None;
         }
         let mut native = languages

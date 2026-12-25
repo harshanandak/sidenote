@@ -105,7 +105,6 @@ fn paused_or_resumable_meeting_opened_from_notes_requires_confirmation() {
         session.save(&root).unwrap();
         let mut rt = runtime(State::new());
         tap(&mut rt, &format!("meeting-{id}"));
-        tap(&mut rt, "notes-inspector-open");
         assert_eq!(rt.state.current().unwrap().folder, folder);
         assert!(!rt.state.on_live());
         open_more(&mut rt, &id);

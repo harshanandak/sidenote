@@ -650,7 +650,8 @@ fn presence_control(index: usize, peer: &PairedDevice, p: Palette) -> El {
 }
 
 /// One row per device: name, "This device" tag or online state. Shown with relay off too, so the
-/// card can say why it is empty.
+/// card can say why it is empty. With relay off, the Sync page puts Labs right under this card at
+/// every width, and the notice says so. Linux has no relay yet, so it names the reason instead.
 pub fn peers_card(s: &State, p: Palette) -> El {
     let mut body = col().w_full();
     if !s.hex.shell.relay.enabled {
@@ -660,7 +661,7 @@ pub fn peers_card(s: &State, p: Palette) -> El {
             |reason| format!("{reason}, so there are no paired devices."),
         );
         #[cfg(not(target_os = "linux"))]
-        let line = "Relay sync is off. Turn it on in Labs, then choose \"Show a pairing code\" to pair a device.".to_owned();
+        let line = "Relay sync is off. Turn it on in the Labs section below, then choose \"Show a pairing code\" to pair a device.".to_owned();
         body = body.child(note(&line, "relay-off-notice", p));
         return card("Your devices", body, p).key("relay-peers-card");
     }
@@ -1310,6 +1311,51 @@ mod tests {
                 .any(|e| !e.exiting && e.text.as_deref() == Some("Your devices")),
             "relay-off card title must be Your devices"
         );
+    }
+
+    #[test]
+    fn the_relay_off_notice_points_to_the_labs_section_under_it() {
+        use super::super::hex::settings::{Page, navigate, tests::settings_runtime};
+        if sidenote::core::CHANNEL == sidenote::core::Channel::Stable {
+            return;
+        }
+        for size in [(1280.0, 900.0), (390.0, 844.0)] {
+            let _scoped = crate::test_paths::scoped();
+            let mut state = State::new();
+            state.open_hex();
+            navigate(&mut state, Page::Sync, 0);
+            state.hex.shell.relay = Default::default();
+            #[cfg(target_os = "linux")]
+            {
+                state.hex.shell.relay.unavailable_reason =
+                    Some(sidenote_sync::RELAY_UNAVAILABLE.into());
+            }
+            let rt = settings_runtime(state, size);
+            let elements = rt.elements();
+            let shown = |key: &str| {
+                elements
+                    .iter()
+                    .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                    .unwrap_or_else(|| panic!("missing {key} at {size:?}"))
+            };
+            let notice = shown("relay-off-notice");
+            let expected = if cfg!(target_os = "linux") {
+                "Relay sync is not yet available on Linux, so there are no paired devices."
+            } else {
+                "Relay sync is off. Turn it on in the Labs section below, then choose \"Show a pairing code\" to pair a device."
+            };
+            assert_eq!(notice.text.as_deref(), Some(expected), "{size:?}");
+            let labs = shown("relay-labs-card");
+            assert!(
+                labs.rect[1] >= notice.rect[1] + notice.rect[3],
+                "Labs is not below the notice at {size:?}"
+            );
+            let toggle = shown("relay-preview-toggle");
+            assert!(
+                toggle.path.starts_with(&labs.path),
+                "the relay switch is not in Labs at {size:?}"
+            );
+        }
     }
 
     #[test]

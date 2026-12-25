@@ -1,10 +1,9 @@
-use super::{El, Kit, Palette, State, appearance, col, roles, row};
-use crate::ui::cards::panel;
+use super::{El, Kit, Palette, State, Switch, appearance, card, col, highlight, roles, row};
+use crate::ui::cards::{self, panel};
 use crate::ui::icons;
 use crate::ui::kit::{
     list_row::{ListRowState, ListRowVariant, list_row},
     segmented::{SegmentedVariant, segment, segment_label, segmented_track},
-    switch::switch,
     tokens::{Elevation, Radius, Space, corner},
 };
 use crate::ui::theme::{PAGE_TITLE, title_font_family};
@@ -20,6 +19,25 @@ const TEXT_SIZE_STEP_TENTHS: u16 = 5;
 const LINE_HEIGHT_STEP_TENTHS: u16 = 1;
 const CORNERS_STEP: u16 = 2;
 const SIDEBAR_WIDTH_STEP: u16 = 4;
+
+/// Every row on this tab, as key, name and hint. Settings search lists the same rows.
+pub(super) const ROWS: [(&str, &str, Option<&str>); 10] = [
+    ("look-row-app-font", "App font", None),
+    ("look-row-title-font", "Title font", None),
+    ("look-row-text-size", "Text size", None),
+    ("look-row-line-height", "Line height", None),
+    ("look-row-corners", "Corners", None),
+    ("look-row-row-height", "Row height", None),
+    ("look-row-sidebar-width", "Sidebar width", None),
+    ("look-row-icon-lines", "Icon lines", None),
+    ("look-row-shadows", "Shadows", None),
+    (
+        "look-row-movement",
+        "Movement",
+        Some("Off keeps the waves and menus still"),
+    ),
+];
+
 const APP_FONTS: [(AppFont, &str, &str); 2] = [
     (AppFont::Figtree, "look-app-font-figtree", "Figtree"),
     (AppFont::Inter, "look-app-font-inter", "Inter"),
@@ -181,38 +199,18 @@ fn preview_card(s: &State, p: Palette) -> El {
     card
 }
 
-fn setting_row(
-    key: &'static str,
-    title: &'static str,
-    hint: Option<&'static str>,
-    control: El,
-    bordered: bool,
-    p: Palette,
-) -> El {
-    let mut label = col()
-        .grow(1.0)
-        .min_w(Space::X0)
-        .gap(Space::X2)
-        .child(roles::NAME.wrap(title, p.ink));
-    if let Some(sub) = hint {
-        label = label.child(roles::SMALL.wrap(sub, p.soft));
-    }
-    let mut r = row()
+fn setting_row(s: &State, key: &'static str, control: El, p: Palette) -> El {
+    let (_, title, hint) = ROWS
+        .into_iter()
+        .find(|(row, _, _)| *row == key)
+        .expect("every row is in ROWS");
+    let copy =
+        cards::settings_copy(title, p).children(hint.map(|hint| roles::META.wrap(hint, p.soft)));
+    cards::settings_row(hint.is_some())
         .key(key)
-        .w_full()
-        .min_w(Space::X0)
-        .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap(Space::X12)
-        .px(Space::X16)
-        .py(Space::X10)
-        .child(label)
-        .child(control);
-    if bordered {
-        r = r.border_sides([Elevation::RING_SPREAD, 0.0, 0.0, 0.0], p.line);
-    }
-    r
+        .fill(highlight(s, key, p))
+        .child(copy)
+        .child(control)
 }
 
 /// One choice from a short list, with the current one marked.
@@ -282,12 +280,7 @@ fn stepper(
 }
 
 fn group_card(title: &'static str, rows: Vec<El>, p: Palette) -> El {
-    col()
-        .w_full()
-        .min_w(Space::X0)
-        .gap(Space::X6)
-        .child(roles::CONTROL.bold().line(title, p.soft).ml(Space::X4))
-        .child(panel(p).w_full().min_w(Space::X0).children(rows))
+    card(title, col().w_full().children(rows), p).mt(Space::X0)
 }
 
 fn pick_app_font(s: &mut State, font: AppFont) {
@@ -372,7 +365,7 @@ fn step_sidebar_width(s: &mut State, grow: bool) {
     appearance::set_look_shape(s, look);
 }
 
-pub(super) fn tab(s: &State, _k: &Kit, p: Palette, _system_dark: bool) -> El {
+pub(super) fn tab(s: &State, k: &Kit, p: Palette, _system_dark: bool) -> El {
     let look = appearance::look_shape(s);
     let is_default = look == appearance::LookShape::default();
 
@@ -380,9 +373,8 @@ pub(super) fn tab(s: &State, _k: &Kit, p: Palette, _system_dark: bool) -> El {
         "Text",
         vec![
             setting_row(
+                s,
                 "look-row-app-font",
-                "App font",
-                None,
                 choice_buttons(
                     "look-app-font-group",
                     "App font",
@@ -391,13 +383,11 @@ pub(super) fn tab(s: &State, _k: &Kit, p: Palette, _system_dark: bool) -> El {
                     p,
                     pick_app_font,
                 ),
-                false,
                 p,
             ),
             setting_row(
+                s,
                 "look-row-title-font",
-                "Title font",
-                None,
                 choice_buttons(
                     "look-title-font-group",
                     "Title font",
@@ -406,13 +396,11 @@ pub(super) fn tab(s: &State, _k: &Kit, p: Palette, _system_dark: bool) -> El {
                     p,
                     pick_title_font,
                 ),
-                true,
                 p,
             ),
             setting_row(
+                s,
                 "look-row-text-size",
-                "Text size",
-                None,
                 stepper(
                     "text size",
                     format_tenths(look.text_size_tenths),
@@ -420,13 +408,11 @@ pub(super) fn tab(s: &State, _k: &Kit, p: Palette, _system_dark: bool) -> El {
                     |s| step_text_size(s, false),
                     |s| step_text_size(s, true),
                 ),
-                true,
                 p,
             ),
             setting_row(
+                s,
                 "look-row-line-height",
-                "Line height",
-                None,
                 stepper(
                     "line height",
                     format_tenths(look.line_height_tenths),
@@ -434,7 +420,6 @@ pub(super) fn tab(s: &State, _k: &Kit, p: Palette, _system_dark: bool) -> El {
                     |s| step_line_height(s, false),
                     |s| step_line_height(s, true),
                 ),
-                true,
                 p,
             ),
         ],
@@ -445,9 +430,8 @@ pub(super) fn tab(s: &State, _k: &Kit, p: Palette, _system_dark: bool) -> El {
         "Shape",
         vec![
             setting_row(
+                s,
                 "look-row-corners",
-                "Corners",
-                None,
                 stepper(
                     "corners",
                     look.corners.to_string(),
@@ -455,13 +439,11 @@ pub(super) fn tab(s: &State, _k: &Kit, p: Palette, _system_dark: bool) -> El {
                     |s| step_corners(s, false),
                     |s| step_corners(s, true),
                 ),
-                false,
                 p,
             ),
             setting_row(
+                s,
                 "look-row-row-height",
-                "Row height",
-                None,
                 choice_buttons(
                     "look-row-height-group",
                     "Row height",
@@ -470,13 +452,11 @@ pub(super) fn tab(s: &State, _k: &Kit, p: Palette, _system_dark: bool) -> El {
                     p,
                     pick_row_height,
                 ),
-                true,
                 p,
             ),
             setting_row(
+                s,
                 "look-row-sidebar-width",
-                "Sidebar width",
-                None,
                 stepper(
                     "sidebar width",
                     look.sidebar_width.to_string(),
@@ -484,13 +464,11 @@ pub(super) fn tab(s: &State, _k: &Kit, p: Palette, _system_dark: bool) -> El {
                     |s| step_sidebar_width(s, false),
                     |s| step_sidebar_width(s, true),
                 ),
-                true,
                 p,
             ),
             setting_row(
+                s,
                 "look-row-icon-lines",
-                "Icon lines",
-                None,
                 choice_buttons(
                     "look-icon-lines-group",
                     "Icon lines",
@@ -499,18 +477,17 @@ pub(super) fn tab(s: &State, _k: &Kit, p: Palette, _system_dark: bool) -> El {
                     p,
                     pick_icon_lines,
                 ),
-                true,
                 p,
             ),
             setting_row(
+                s,
                 "look-row-shadows",
-                "Shadows",
-                None,
-                switch(look.shadows_enabled, p)
-                    .key("look-shadows-switch")
+                Switch::new(look.shadows_enabled)
                     .label("Shadows")
-                    .on_press(toggle_shadows),
-                true,
+                    .hide_label()
+                    .on_toggle(toggle_shadows)
+                    .build(k)
+                    .key("look-shadows-switch"),
                 p,
             ),
         ],
@@ -520,9 +497,8 @@ pub(super) fn tab(s: &State, _k: &Kit, p: Palette, _system_dark: bool) -> El {
     let motion_card = group_card(
         "Motion",
         vec![setting_row(
+            s,
             "look-row-movement",
-            "Movement",
-            Some("Off keeps the waves and menus still"),
             choice_buttons(
                 "look-movement-group",
                 "Movement",
@@ -531,7 +507,6 @@ pub(super) fn tab(s: &State, _k: &Kit, p: Palette, _system_dark: bool) -> El {
                 p,
                 pick_movement,
             ),
-            false,
             p,
         )],
         p,

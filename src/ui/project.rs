@@ -6,6 +6,26 @@ use rune::{El, Key, KeyEvent, TextEdit, Tx, col, row};
 use rune_kit::{Kit, Menu, MenuItem, Placement, TextInput};
 use sidenote::core::{self, TaskOverride, UNSORTED};
 
+pub(super) const CREATE_FAILED: &str = "Could not create the project. Try again.";
+
+/// Keeps a failed save's error kind and code in the app log, without paths or names.
+pub(super) fn log_save_error(error: &std::io::Error) {
+    sidenote::listener::log(&format!(
+        "projects save io_error kind={:?} raw_os_error={:?}",
+        error.kind(),
+        error.raw_os_error()
+    ));
+}
+
+/// The app's own refusals are shown as written. Any other error is logged and shown as `plain`.
+pub(super) fn save_notice(error: &std::io::Error, plain: &str) -> String {
+    if let Some(message) = core::validation_message(error) {
+        return message.into();
+    }
+    log_save_error(error);
+    plain.into()
+}
+
 /// What the chip shows.
 #[derive(Clone)]
 pub struct MeetingProject {
@@ -159,7 +179,7 @@ impl State {
                         self.tasks.projects = p;
                         self.tasks.notice = None;
                     }
-                    Err(e) => self.tasks.notice = Some(e.to_string()),
+                    Err(e) => self.tasks.notice = Some(save_notice(&e, super::tasks::SAVE_FAILED)),
                 }
                 self.rebuild_tasks();
             }
@@ -175,7 +195,7 @@ impl State {
                 self.project_form = None;
                 self.set_meeting_project(id, name);
             }
-            Err(e) => self.tasks.notice = Some(e.to_string()),
+            Err(e) => self.tasks.notice = Some(save_notice(&e, CREATE_FAILED)),
         }
     }
 
@@ -579,5 +599,119 @@ pub fn scene(s: &mut State, action: &str) {
     if action == "meeting" {
         s.selected = Some(id);
         s.load_saved();
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use crate::ui::tasks::SAVE_FAILED;
+    use std::path::{Path, PathBuf};
+
+    const MEETING: &str = "1800000000001-1";
+    const AREA_NAME_REFUSED: &str = "This name belongs to an area. Choose a project inside it.";
+
+    /// A state whose project store is `root`, with a device identity already saved there.
+    pub(in crate::ui) fn state_with_store(root: &Path) -> State {
+        let device = serde_json::json!({"id": "4".repeat(32), "name": "dev-4"});
+        std::fs::write(root.join("device.json"), device.to_string()).unwrap();
+        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new_in(None, false);
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
+        state.config.features.projects = true;
+        state.tasks.store = core::TaskStore::new(root.into());
+        state.tasks.notice = None;
+        state
+    }
+
+    /// A folder in place of the writer lock makes every project write fail with a system error.
+    pub(in crate::ui) fn block_projects(root: &Path) -> PathBuf {
+        let lock = root
+            .join("local/locks")
+            .join(format!("{}.lock", blake3::hash(b"projects.json").to_hex()));
+        std::fs::create_dir_all(&lock).unwrap();
+        lock
+    }
+
+    /// Makes the store refuse `name` because an area already uses it.
+    pub(in crate::ui) fn reserve_for_area(state: &State, name: &str) {
+        state
+            .tasks
+            .store
+            .update_projects(|p| {
+                p.other.insert(
+                    format!("area-alias:{name}"),
+                    serde_json::json!({"kind": "area", "area_id": "a".repeat(32)}),
+                );
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn a_blocked_store_shows_a_plain_message_in_the_meeting_project_form() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let mut s = state_with_store(root.path());
+        block_projects(root.path());
+        s.start_project_form(MEETING);
+        s.project_input = TextEdit::new("Apollo");
+
+        s.create_meeting_project(MEETING, "Apollo");
+
+        assert_eq!(s.tasks.notice.as_deref(), Some(CREATE_FAILED));
+        assert_eq!(s.project_form.as_deref(), Some(MEETING));
+        assert_eq!(s.project_input.text, "Apollo");
+        let saved = s.tasks.store.load_projects().unwrap();
+        assert!(saved.matches("Apollo").is_empty());
+        let log = std::fs::read_to_string(core::log_path()).unwrap();
+        assert!(log.contains("projects save io_error kind="));
+        assert!(!log.contains("Apollo"));
+    }
+
+    #[test]
+    fn a_blocked_store_shows_a_plain_message_when_a_meeting_is_assigned() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let mut s = state_with_store(root.path());
+        block_projects(root.path());
+        s.tasks.names = vec!["Apollo".into()];
+
+        s.set_meeting_project(MEETING, "Apollo");
+
+        assert_eq!(s.tasks.notice.as_deref(), Some(SAVE_FAILED));
+        let saved = s.tasks.store.load_projects().unwrap();
+        assert!(!saved.meeting_projects.contains_key(MEETING));
+    }
+
+    #[test]
+    fn a_blocked_identity_shows_a_plain_message_when_a_task_project_is_chosen() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let mut s = state_with_store(root.path());
+        std::fs::remove_file(root.path().join("device.json")).unwrap();
+        std::fs::create_dir(root.path().join("device.lock")).unwrap();
+        s.tasks.names = vec!["Apollo".into()];
+
+        s.set_task_project(MEETING, 0, "Apollo");
+
+        assert_eq!(s.tasks.notice.as_deref(), Some(SAVE_FAILED));
+    }
+
+    #[test]
+    fn refusals_from_the_store_are_still_shown_as_written() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let mut s = state_with_store(root.path());
+        reserve_for_area(&s, "Operations");
+
+        s.create_meeting_project(MEETING, "Operations");
+        assert_eq!(s.tasks.notice.as_deref(), Some(AREA_NAME_REFUSED));
+
+        s.tasks.names = vec!["Apollo".into()];
+        s.set_meeting_project(MEETING, "Apollo");
+        assert_eq!(
+            s.tasks.notice.as_deref(),
+            Some("Choose or explicitly create a project first")
+        );
     }
 }

@@ -233,6 +233,10 @@ upstream = ["src/meeting.rs", "src/meeting/audio_writer.rs@b09efa75e0becc094ecad
 ported = ["b09efa75e0becc094ecad1067b54ea73dd21279e", "f6c628d5cca4f8017a814e4b93229b817ac5b8fd"]
 
 [[files]]
+local = "crates/sidenote-recorder/src/vocabulary.rs"
+upstream = ["src/dictation/vocabulary.rs@b39767204ab35f83eedd8cc7ea58f3f65ef8c56e"]
+
+[[files]]
 local = "crates/sidenote-recorder/src/warning.rs"
 upstream = ["src/meeting/warning.rs"]
 ported = ["e117dbe0cd5ede6228cc2d2734a7cb2fe8fbab3a", "8bdcb94c685670062095a827eaaf2e9fc9091450"]
