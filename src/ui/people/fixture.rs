@@ -107,6 +107,12 @@ fn people_fixture_projects_team_and_unassigned() {
     assert_eq!((team.id.as_str(), team.name.as_str()), ("1", "Delivery"));
     assert!(people.last().unwrap().team.is_none());
     assert!(rt.find("person-design person 00").is_some());
+    rt.update(|s, _| {
+        s.people
+            .prefs
+            .people_sides
+            .insert("tamsin vale".into(), core::people::Side::External);
+    });
     tap(&mut rt, "settings-tab-1");
     assert!(rt.find("person-tamsin vale").is_some());
 }
