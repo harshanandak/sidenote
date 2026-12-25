@@ -4192,6 +4192,7 @@ mod refresh_tests {
         }
     }
 
+    /// The chosen layout's bolder name makes its button half a pixel wider, so a pixel is allowed.
     #[test]
     fn choosing_a_memory_layout_keeps_the_switcher_and_tabs_in_place() {
         for width in [1536.0, 900.0, 390.0] {
@@ -4218,7 +4219,14 @@ mod refresh_tests {
                 let before = place(&rt);
                 for key in ["Deck", "Matrix", "Ledger", "List"] {
                     click_memory_key(&mut rt, &format!("memory-layout-{key}"));
-                    assert_eq!(place(&rt), before, "{key} at {width}");
+                    let now = place(&rt);
+                    assert!(
+                        now.iter()
+                            .flatten()
+                            .zip(before.iter().flatten())
+                            .all(|(now, before)| (now - before).abs() < 1.0),
+                        "{key} at {width}: {now:?} was {before:?}"
+                    );
                 }
             }
         }

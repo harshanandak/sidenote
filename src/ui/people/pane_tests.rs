@@ -481,6 +481,7 @@ fn person_history() {
     isolated_process::acknowledge_pass();
 }
 
+/// Compares right edges, because the Edit button grows leftwards when it turns into Close.
 #[test]
 fn opening_and_closing_the_team_pane_moves_nothing_on_the_page() {
     for width in [1536.0, 1320.0] {
@@ -497,9 +498,11 @@ fn opening_and_closing_the_team_pane_moves_nothing_on_the_page() {
                 "people-grouping",
             ]
             .map(|key| {
-                rt.presented(key)
+                let [x, y, w, _] = rt
+                    .presented(key)
                     .unwrap_or_else(|| panic!("missing {key} at {width}"))
-                    .0
+                    .0;
+                [(x + w).round(), y.round()]
             })
         };
         let before = place(&rt);
@@ -518,7 +521,7 @@ fn opening_and_closing_the_team_pane_moves_nothing_on_the_page() {
         assert_eq!(place(&rt), before, "open at {width}");
         let panel = rt.presented("people-panel").unwrap().0;
         for rect in before {
-            assert!(rect[0] + rect[2] <= panel[0], "{rect:?} under {panel:?}");
+            assert!(rect[0] <= panel[0], "{rect:?} under {panel:?}");
         }
         press(&mut rt, "people-panel-close", "closing");
         settle(&mut rt);
