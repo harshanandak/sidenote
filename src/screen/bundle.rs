@@ -29,7 +29,7 @@ pub(super) fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 pub(super) fn read(folder: &Path, id: &str) -> io::Result<Capture> {
     validate_id(id)?;
-    let capture = annotations::read_capture(folder).map_err(|e| io::Error::from(e.kind()))?;
+    let capture = annotations::read_own_capture(folder).map_err(|e| io::Error::from(e.kind()))?;
     let video = folder.join(VIDEO);
     require(
         capture.data.id == id
