@@ -165,6 +165,7 @@ struct Face {
     in_captures: bool,
     /// The recorder hears nothing from the microphone.
     silent: bool,
+    saving_failed: bool,
     busy: bool,
     stopping: bool,
     /// Why the recording cannot be paused, resumed or stopped right now.
@@ -192,6 +193,7 @@ impl Face {
             movement: s.movement_mode,
             in_captures: s.config.meeting_icon_in_captures,
             silent: false,
+            saving_failed: false,
             busy: false,
             stopping: false,
             off: None,
@@ -263,6 +265,9 @@ fn running(s: &State) -> Option<Face> {
     shown.then(|| Face {
         screen: None,
         meeting: view.id.clone(),
+        saving_failed: s
+            .native_live_snapshot()
+            .is_some_and(|live| live.saving_failed),
         silent: status != RecordingStatus::Paused && s.microphone_silent(),
         status,
         time: elapsed_text(&view),

@@ -144,19 +144,73 @@ struct CaptureProgressState {
 /// times out.
 pub(super) struct CaptureProgress {
     operation: Mutex<&'static str>,
-    writes: std::sync::atomic::AtomicUsize,
-    polls: std::sync::atomic::AtomicUsize,
+    restart: std::sync::atomic::AtomicUsize,
+    stalled: AtomicBool,
+    failed: AtomicBool,
+    diagnostic: std::sync::OnceLock<fn(&str)>,
     reconnecting: AtomicBool,
     state: Mutex<CaptureProgressState>,
     changed: Condvar,
+}
+
+#[derive(Default)]
+struct SavingWatch {
+    previous: (u64, u64),
+    since: Option<Instant>,
+}
+
+impl SavingWatch {
+    fn tick(&mut self, progress: &CaptureProgress, now: Instant, paused: bool) {
+        let samples = progress.samples();
+        if samples != self.previous {
+            self.previous = samples;
+            if progress.stalled.swap(false, Ordering::AcqRel) {
+                progress.failed.store(false, Ordering::Release);
+                progress.reconnecting.store(false, Ordering::Release);
+                progress.report("wav-write", "progress", "any", "recovered");
+            }
+            self.since = Some(now);
+        }
+        if paused {
+            self.since = None;
+            return;
+        }
+        if now.saturating_duration_since(*self.since.get_or_insert(now)) < Duration::from_secs(5)
+            || progress.failed.load(Ordering::Acquire)
+        {
+            return;
+        }
+        self.since = Some(now);
+        progress.stalled.store(true, Ordering::Release);
+        progress.observe_stall(true, false, false);
+        let operation = *lock(&progress.operation);
+        let track = if operation.starts_with("mic-") {
+            "microphone"
+        } else if operation.starts_with("system-") {
+            "system"
+        } else {
+            "both"
+        };
+        let result =
+            if operation.ends_with("-write") || progress.restart.load(Ordering::Acquire) >= 2 {
+                progress.failed.store(true, Ordering::Release);
+                "unavailable"
+            } else {
+                progress.restart.fetch_add(1, Ordering::Release);
+                "requested"
+            };
+        progress.report(operation, "timeout", track, result);
+    }
 }
 
 impl CaptureProgress {
     fn new() -> Self {
         Self {
             operation: Mutex::new("start"),
-            writes: Default::default(),
-            polls: Default::default(),
+            restart: Default::default(),
+            stalled: Default::default(),
+            failed: Default::default(),
+            diagnostic: Default::default(),
             reconnecting: AtomicBool::new(false),
             state: Mutex::new(CaptureProgressState {
                 stage: CaptureStage::Capturing,
@@ -184,47 +238,54 @@ impl CaptureProgress {
         }
     }
 
+    fn samples(&self) -> (u64, u64) {
+        let state = lock(&self.state);
+        (state.microphone.samples, state.system.samples)
+    }
+
+    fn saved_ms(&self) -> u64 {
+        let (mic, system) = self.samples();
+        mic.max(system).saturating_mul(1000) / u64::from(ASR_SAMPLE_RATE)
+    }
+
+    fn report(&self, operation: &str, kind: &str, track: &str, result: &str) {
+        if let Some(log) = self.diagnostic.get() {
+            log(&format!(
+                "built-in recorder: operation={operation} kind={kind} track={track} saved_seconds={} restart={result}",
+                self.saved_ms() / 1000
+            ));
+        }
+    }
+
     fn monitor(self: &Arc<Self>, paused: Arc<AtomicBool>, stop: Arc<AtomicBool>, log: fn(&str)) {
+        let _ = self.diagnostic.set(log);
         let weak = Arc::downgrade(self);
         let monitor = move || {
-            let mut previous = (0, 0);
-            let mut last = None;
-            loop {
-                thread::sleep(Duration::from_secs(10));
+            let mut watch = SavingWatch::default();
+            while !stop.load(Ordering::Acquire) {
+                thread::sleep(Duration::from_millis(500));
                 let Some(progress) = weak.upgrade() else {
                     break;
                 };
-                let operation = *lock(&progress.operation);
-                if operation == "ended" {
+                if stop.load(Ordering::Acquire)
+                    || lock(&progress.state).stage != CaptureStage::Capturing
+                {
                     break;
                 }
-                let writes = progress.writes.load(Ordering::Relaxed);
-                let polls = progress.polls.load(Ordering::Relaxed);
-                let polling = polls != previous.1;
-                let paused = paused.load(Ordering::Acquire);
-                let stopping = stop.load(Ordering::Acquire);
-                let state = (
-                    if polling { "polling" } else { operation },
-                    paused,
-                    stopping,
-                );
-                progress.observe_stall(writes == previous.0 && !polling, paused, stopping);
-                if writes == previous.0 {
-                    if last != Some(state) {
-                        log(&format!(
-                            "built-in recorder: no track writes for 10s operation={operation} polling={polling} paused={paused} stopping={stopping}"
-                        ));
-                        last = Some(state);
-                    }
-                } else if last.take().is_some() {
-                    log("built-in recorder: track writes resumed");
-                }
-                previous = (writes, polls);
+                watch.tick(&progress, Instant::now(), paused.load(Ordering::Acquire));
             }
         };
-        let _ = thread::Builder::new()
+        if let Err(error) = thread::Builder::new()
             .name("capture-monitor".into())
-            .spawn(monitor);
+            .spawn(monitor)
+        {
+            self.report(
+                "monitor",
+                &format!("{:?}", error.kind()),
+                "both",
+                "unavailable",
+            );
+        }
     }
 
     fn note_track(&self, source: Source, manifest: &TrackManifest) {
@@ -273,6 +334,11 @@ impl CaptureProgress {
     }
 
     fn note_ended(&self) {
+        if thread::panicking() {
+            self.failed.store(true, Ordering::Release);
+            let operation = *lock(&self.operation);
+            self.report(operation, "panic", "capture", "unsafe");
+        }
         *lock(&self.operation) = "ended";
         let mut state = lock(&self.state);
         state.stage = CaptureStage::Ended;
@@ -320,19 +386,19 @@ impl CaptureProgress {
         self.wait_until_stage(timeout, |stage| stage != CaptureStage::Capturing)
     }
 
-    fn wait_past_finalizing(&self) {
+    fn wait_past_finalizing(&self, timeout: Duration) -> bool {
+        #[cfg(test)]
         let mut guard = lock(&self.state);
         #[cfg(test)]
         if guard.stage == CaptureStage::FinalizingTracks {
             guard.waiting_for_finalize = true;
             self.changed.notify_all();
         }
-        while guard.stage == CaptureStage::FinalizingTracks {
-            guard = self
-                .changed
-                .wait(guard)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-        }
+        #[cfg(test)]
+        drop(guard);
+        self.wait_until_stage(timeout.max(Duration::from_secs(5)), |stage| {
+            stage != CaptureStage::FinalizingTracks
+        })
     }
 
     fn wait_until_ended(&self, timeout: Duration) -> bool {
@@ -371,8 +437,7 @@ impl Drop for CaptureProgressGuard {
 }
 
 /// Joins the capture thread by phase: polling and source teardown are each
-/// bounded by `timeout`, while WAV finalization (`FinalizingTracks`) waits
-/// for disk flushes to finish just like manifest and transcript writes do.
+/// bounded by `timeout`, with at least five seconds for final disk flushes.
 fn join_capture(
     handle: JoinHandle<()>,
     progress: &CaptureProgress,
@@ -381,7 +446,13 @@ fn join_capture(
     if !progress.wait_past_capturing(timeout) {
         return CaptureOutcome::abandoned("capture thread timed out", progress.snapshot_tracks());
     }
-    progress.wait_past_finalizing();
+    if !progress.wait_past_finalizing(timeout) {
+        progress.report("finalize", "timeout", "both", "unsafe");
+        return CaptureOutcome::abandoned(
+            "track finalization timed out",
+            progress.snapshot_tracks(),
+        );
+    }
     let exited = progress.wait_until_ended(timeout);
     let finalized = progress.take_finalized();
     if exited {
@@ -1216,9 +1287,21 @@ impl Pipeline {
             writer.begin_at(origin_us, packet);
         }
         let before = writer.manifest().samples;
-        *lock(&self.progress.operation) = "wav-write";
-        writer.push(packet)?;
-        self.progress.writes.fetch_add(1, Ordering::Relaxed);
+        let (operation, track) = match self.source {
+            Source::Microphone => ("mic-write", "microphone"),
+            Source::System => ("system-write", "system"),
+        };
+        *lock(&self.progress.operation) = operation;
+        if let Err(error) = writer.push(packet) {
+            let retry = writer.restart_packet(packet, before);
+            self.progress.report(
+                operation,
+                &format!("{:?}", error.kind()),
+                track,
+                if retry.is_ok() { "recovered" } else { "failed" },
+            );
+            retry?;
+        }
         *lock(&self.progress.operation) = "processing";
         self.progress.note_track(self.source, writer.manifest());
         let written = writer.manifest().samples.saturating_sub(before);
@@ -1469,8 +1552,8 @@ fn run_capture(sources: SourcePair, context: CaptureContext) {
     progress.monitor(Arc::clone(&paused), Arc::clone(&stop), diagnostic);
     let SourcePair { microphone, system } = sources;
     let mut workers = Vec::new();
-    let microphone = device::isolate(microphone, &stop, &mut workers);
-    let system = device::isolate(system, &stop, &mut workers);
+    let microphone = device::isolate(microphone, &stop, &mut workers, &progress);
+    let system = device::isolate(system, &stop, &mut workers, &progress);
     let mut pipelines = [
         Pipeline::with_progress(
             Source::Microphone,
@@ -1514,7 +1597,6 @@ fn run_capture(sources: SourcePair, context: CaptureContext) {
                         Source::System => "system-recv",
                     };
                     let event = audio.recv(wait);
-                    progress.polls.fetch_add(1, Ordering::Relaxed);
                     *lock(&progress.operation) = "processing";
                     if pipeline.source == Source::Microphone {
                         levels.warnings.set(audio.warning());
@@ -1526,25 +1608,28 @@ fn run_capture(sources: SourcePair, context: CaptureContext) {
                     continue;
                 }
             };
+            let track = match pipeline.source {
+                Source::Microphone => "microphone",
+                Source::System => "system",
+            };
             let mut packets = Vec::new();
             match event {
                 SourceEvent::Packet(packet) => packets.push(packet),
                 SourceEvent::Timeout => {}
                 SourceEvent::Interrupted(message) => {
                     if pipeline.interrupted.is_none() {
-                        diagnostic(&format!(
-                            "built-in recorder: {} capture recv interrupted",
-                            pipeline.file
-                        ));
+                        progress.report("recv", "interrupted", track, "pending");
                     }
                     pipeline.interrupted = Some(message);
                     levels.store(pipeline.source, 0.0);
                 }
                 SourceEvent::Failed(message) => {
-                    diagnostic(&format!(
-                        "built-in recorder: {} capture recv failed",
-                        pipeline.file
-                    ));
+                    let kind = if message == "capture source panicked" {
+                        "panic"
+                    } else {
+                        "failed"
+                    };
+                    progress.report("recv", kind, track, "unavailable");
                     pipeline.fail(
                         message,
                         &mut capture_error,
@@ -1588,10 +1673,7 @@ fn run_capture(sources: SourcePair, context: CaptureContext) {
                     &mut capture_error,
                 );
                 if pipeline.ended {
-                    diagnostic(&format!(
-                        "built-in recorder: {} packet processing failed",
-                        pipeline.file
-                    ));
+                    progress.report("packet", "failed", track, "unavailable");
                 }
                 let began = |writer: &TrackWriter| writer.manifest().first_arrival_us;
                 origin_us = origin_us.or(pipeline.writer.as_ref().and_then(began));
@@ -1599,10 +1681,17 @@ fn run_capture(sources: SourcePair, context: CaptureContext) {
         }
         let reconnecting = pipelines.iter().all(|p| p.ended || p.interrupted.is_some())
             && pipelines.iter().any(|p| !p.ended);
-        progress.reconnecting.store(reconnecting, Ordering::Release);
+        progress.reconnecting.store(
+            reconnecting || progress.stalled.load(Ordering::Acquire),
+            Ordering::Release,
+        );
         if stopping {
             break;
         }
+    }
+    if !stop.load(Ordering::Acquire) {
+        progress.failed.store(true, Ordering::Release);
+        progress.report("capture", "ended", "both", "unavailable");
     }
     for pipeline in &mut pipelines {
         pipeline.finish_audio(&jobs, &mut jobs_open, &mut envelope, &mut capture_error);
@@ -1628,11 +1717,14 @@ fn run_capture(sources: SourcePair, context: CaptureContext) {
         if let Some(audio) = pipeline.audio.take() {
             audios.push(audio);
         }
-        let file = pipeline.file;
+        let track = match source {
+            Source::Microphone => "microphone",
+            Source::System => "system",
+        };
         let had_error = capture_error.is_some() || pipeline.interrupted.is_some();
         let manifest = pipeline.finish_writer(&mut capture_error);
         if !had_error && capture_error.is_some() {
-            diagnostic(&format!("built-in recorder: {file} finish_writer failed"));
+            progress.report("finalize", "failed", track, "unavailable");
         }
         match source {
             Source::System => system_manifest = manifest,
@@ -2997,6 +3089,64 @@ mod tests {
         recover_fixture(root.path());
         assert_eq!(fs::read_to_string(path).unwrap(), line);
         assert_eq!(read_manifest(folder.path()).status, MeetingStatus::Complete);
+    }
+
+    #[test]
+    fn watch_counts_silent_samples_on_either_track_and_excludes_pause() {
+        let progress = CaptureProgress::new();
+        let mut watch = SavingWatch::default();
+        let start = Instant::now();
+        let tick = |watch: &mut SavingWatch, seconds, paused| {
+            watch.tick(&progress, start + Duration::from_secs(seconds), paused)
+        };
+        tick(&mut watch, 0, false);
+        for second in [3, 6, 9] {
+            lock(&progress.state).system.samples = second * u64::from(ASR_SAMPLE_RATE);
+            tick(&mut watch, second, false);
+        }
+        tick(&mut watch, 10, true);
+        tick(&mut watch, 100, false);
+        tick(&mut watch, 104, false);
+        assert!(!progress.reconnecting.load(Ordering::Acquire));
+        assert_eq!(progress.saved_ms(), 9000);
+        for second in [105, 110, 115, 120] {
+            tick(&mut watch, second, false);
+        }
+        assert_eq!(progress.restart.load(Ordering::Acquire), 2);
+        assert!(progress.failed.load(Ordering::Acquire));
+        assert_eq!(progress.saved_ms(), 9000);
+        lock(&progress.state).microphone.samples = u64::from(ASR_SAMPLE_RATE);
+        tick(&mut watch, 121, false);
+        assert!(!progress.failed.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn blocked_writer_freezes_clock_logs_only_metadata_and_stop_keeps_audio() {
+        static LOG: Mutex<String> = Mutex::new(String::new());
+        let progress = CaptureProgress::new();
+        progress
+            .diagnostic
+            .set(|line| *lock(&LOG) = line.to_owned())
+            .unwrap();
+        *lock(&progress.operation) = "mic-write";
+        let mut track = lock(&progress.state);
+        track.microphone.file = "private/fake meeting.wav".into();
+        track.microphone.samples = 3 * u64::from(ASR_SAMPLE_RATE);
+        drop(track);
+        let mut watch = SavingWatch::default();
+        let start = Instant::now();
+        watch.tick(&progress, start, false);
+        watch.tick(&progress, start + Duration::from_secs(5), false);
+        assert_eq!(progress.saved_ms(), 3000);
+        assert!(progress.failed.load(Ordering::Acquire));
+        assert_eq!(progress.restart.load(Ordering::Acquire), 0);
+        assert_eq!(
+            lock(&LOG).as_str(),
+            "built-in recorder: operation=mic-write kind=timeout track=microphone saved_seconds=3 restart=unavailable"
+        );
+        let outcome = join_capture(thread::spawn(|| {}), &progress, Duration::ZERO);
+        assert_eq!(outcome.microphone.samples, 3 * u64::from(ASR_SAMPLE_RATE));
+        assert!(outcome.error.is_some());
     }
 
     #[test]

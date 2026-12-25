@@ -19,6 +19,7 @@ const STARTED_MS: u64 = 1_765_262_400_000;
 #[derive(Default)]
 struct Recorder {
     silent: AtomicBool,
+    saving: Option<(u64, bool)>,
     paused: AtomicBool,
     stopped: AtomicBool,
     refuses: bool,
@@ -57,6 +58,9 @@ impl Recorder {
 }
 
 impl RecorderBackend for Recorder {
+    fn saving_progress(&self, _: &RecordingId) -> Option<(u64, bool)> {
+        self.saving
+    }
     fn kind(&self) -> BackendKind {
         BackendKind::Native
     }
@@ -161,6 +165,7 @@ fn sample(status: RecordingStatus) -> Face {
         in_captures: false,
         meeting: Some("nub-meeting".into()),
         silent: false,
+        saving_failed: false,
         busy: false,
         stopping: false,
         off: None,

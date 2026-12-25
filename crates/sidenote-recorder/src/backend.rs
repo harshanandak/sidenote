@@ -161,6 +161,10 @@ pub trait RecorderBackend: Send + Sync {
     fn is_paused(&self, _id: &RecordingId) -> bool {
         false
     }
+    /// Successful track time in milliseconds and whether saving has failed.
+    fn saving_progress(&self, _id: &RecordingId) -> Option<(u64, bool)> {
+        None
+    }
     /// Every remaining source is waiting to reconnect.
     fn capture_reconnecting(&self, _id: &RecordingId) -> bool {
         false

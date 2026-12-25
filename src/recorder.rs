@@ -168,6 +168,10 @@ impl RecorderBackend for HandoffRecorder {
         self.inner.is_paused(id)
     }
 
+    fn saving_progress(&self, id: &sidenote_recorder::RecordingId) -> Option<(u64, bool)> {
+        self.inner.saving_progress(id)
+    }
+
     fn capture_reconnecting(&self, id: &sidenote_recorder::RecordingId) -> bool {
         self.inner.capture_reconnecting(id)
     }

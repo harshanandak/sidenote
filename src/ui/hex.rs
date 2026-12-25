@@ -326,6 +326,8 @@ pub(crate) struct NativeLive {
     pub(super) started_at_ms: Option<u64>,
     pub(super) paused: bool,
     reconnecting: bool,
+    pub(super) saved_ms: Option<u64>,
+    pub(super) saving_failed: bool,
     pub(super) levels: Option<sidenote_recorder::Levels>,
     pub(super) saw_active: bool,
     pub(super) paused_total: Duration,
@@ -355,6 +357,9 @@ impl NativeLive {
 
     /// Captured milliseconds, excluding backend-paused stretches.
     fn elapsed_ms(&self) -> Option<u64> {
+        if self.saved_ms.is_some() {
+            return self.saved_ms;
+        }
         let started_ms = self.started_ms()?;
         let now_ms = i64::try_from(
             SystemTime::now()
@@ -411,7 +416,13 @@ fn fold_native_live(
     status_hint: Option<sidenote_recorder::watcher::LiveStatus>,
 ) -> Option<NativeLive> {
     let mut status = backend.status().ok()?;
+    let saving = match &status {
+        sidenote_recorder::RecorderStatus::Recording { id, .. } => backend.saving_progress(id),
+        _ => None,
+    };
+    let saving_failed = saving.is_some_and(|(_, failed)| failed);
     if let sidenote_recorder::RecorderStatus::Recording { id, .. } = &status
+        && saving.is_none()
         && backend.capture_ended(id)
     {
         status = sidenote_recorder::RecorderStatus::Finishing(id.clone());
@@ -450,6 +461,8 @@ fn fold_native_live(
         started_at_ms,
         paused,
         reconnecting,
+        saved_ms: saving.map(|(ms, _)| ms),
+        saving_failed,
         levels,
         saw_active,
         paused_total,
@@ -472,6 +485,8 @@ fn native_levels_changed(a: &NativeLive, b: &NativeLive) -> bool {
     step(a.levels) != step(b.levels)
         || a.paused != b.paused
         || a.reconnecting != b.reconnecting
+        || a.saving_failed != b.saving_failed
+        || a.saved_ms.map(|ms| ms / 1000) != b.saved_ms.map(|ms| ms / 1000)
         || a.live != b.live
 }
 
@@ -2167,10 +2182,14 @@ impl State {
         let idle_after_active = matches!(live.live, sidenote_recorder::watcher::LiveStatus::Idle)
             && (live.saw_active || previous_active);
         const RETRYING: &str = "Audio capture interrupted. Trying to reconnect.";
-        if live.reconnecting {
+        const FAILED: &str = "Audio is not being saved. Stop and start a new recording.";
+        if live.saving_failed {
+            self.notice = Some(FAILED.into());
+        } else if live.reconnecting {
             self.notice = Some(RETRYING.into());
         } else {
-            self.notice.take_if(|notice| notice == RETRYING);
+            self.notice
+                .take_if(|notice| notice == RETRYING || notice == FAILED);
         }
         let ended = live.recording_id.clone().filter(|id| {
             matches!(

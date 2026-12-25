@@ -293,6 +293,12 @@ impl Supervised {
 }
 
 impl AudioSource for Supervised {
+    fn restart_capture(&mut self) {
+        if self.inner.is_some() {
+            let _ = self.interrupt("capture stalled".into());
+        }
+    }
+
     fn source(&self) -> Source {
         self.kind
     }

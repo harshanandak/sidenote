@@ -22,13 +22,27 @@ pub(super) fn isolate(
     audio: Option<Box<dyn AudioSource>>,
     stop: &Arc<AtomicBool>,
     workers: &mut Vec<JoinHandle<()>>,
+    progress: &Arc<CaptureProgress>,
 ) -> Option<Box<dyn AudioSource>> {
     let mut audio = audio?;
     let source = audio.source();
     let (requests, rx) = mpsc::channel::<Option<Duration>>();
     let (tx, replies) = mpsc::channel();
+    let progress = Arc::downgrade(progress);
+    let mut seen = 0;
     workers.push(thread::spawn(move || {
         while let Ok(timeout) = rx.recv() {
+            if let Some(progress) = progress.upgrade() {
+                let requested = progress.restart.load(Ordering::Acquire);
+                if requested != seen && timeout.is_some_and(|wait| !wait.is_zero()) {
+                    seen = requested;
+                    if progress.stalled.load(Ordering::Acquire)
+                        && !progress.failed.load(Ordering::Acquire)
+                    {
+                        audio.restart_capture();
+                    }
+                }
+            }
             let event = timeout.map_or(SourceEvent::Timeout, |wait| audio.recv(wait));
             let pending = if timeout.unwrap_or_default().is_zero()
                 && !matches!(event, SourceEvent::Ended | SourceEvent::Failed(_))

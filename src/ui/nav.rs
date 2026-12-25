@@ -1370,7 +1370,10 @@ pub(super) fn recording_clock(s: &State) -> Option<String> {
                 .map(|m| (live, m))
         })
         .map(|(live, m)| {
-            let seconds = super::live::recording_elapsed_secs(live, m);
+            let seconds = super::live::saved_elapsed_ms(s, m).map_or_else(
+                || super::live::recording_elapsed_secs(live, m),
+                |ms| ms / 1000,
+            );
             format!("{}:{:02}", seconds / 60, seconds % 60)
         })
         .or_else(|| hex::recording_clock(s))

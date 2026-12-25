@@ -29,7 +29,7 @@
 
   "crates/sidenote-recorder/src/protocol.rs": "042d7dc17e74c81f2cc8d338f87a3362b9df36f9e8be3686da873fedbc974579",
 
-  "crates/sidenote-recorder/src/session.rs": "fc629cc5f011a98acb5aaf0c168f9e3598e6ad5439a7b41e7a671f1d7185dd38",
+  "crates/sidenote-recorder/src/session.rs": "b46b4149c515db3207451883a3ce4946a5fd66bb601c40c5c45477a9503f8555",
 
   "crates/sidenote-recorder/src/session/device.rs": "1a833bd36b07a0ea2ab86708a92b5734ac0b6d824af1c8f8f3837d41343b44f9",
 
@@ -41,7 +41,7 @@
 
   "crates/sidenote-recorder/src/speaker_client.rs": "6f15132dffe764ef8f7795a623641e3cfcbc96020163519e94ce6199bd1d8165",
 
-  "crates/sidenote-recorder/src/track.rs": "859b1e4b55eb3dc60eb8875daf0c3321da57f8686502b127906d37f6cac42ba4",
+  "crates/sidenote-recorder/src/track.rs": "5c2ad1d184db83571ff900b15fae10ad6f4f614722e082eab944f3ee41002e61",
 
   "crates/sidenote-recorder/src/watcher.rs": "cd6c0cf6883658b0c355600b5ba161faffa893a5acb8b7676287772ded2d51e7",
 

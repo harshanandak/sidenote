@@ -410,6 +410,16 @@ impl RecorderBackend for NativeRecorder {
         }
     }
 
+    fn saving_progress(&self, id: &RecordingId) -> Option<(u64, bool)> {
+        match &*lock(&self.state) {
+            State::Recording { active } if active.id == *id => {
+                let progress = &active.capture_progress;
+                Some((progress.saved_ms(), progress.failed.load(Ordering::Acquire)))
+            }
+            _ => None,
+        }
+    }
+
     fn capture_reconnecting(&self, id: &RecordingId) -> bool {
         matches!(&*lock(&self.state), State::Recording { active }
             if active.id == *id && active.capture_progress.reconnecting.load(Ordering::Acquire))
