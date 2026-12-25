@@ -4,9 +4,9 @@ use super::{
     ask::DOCK_BUTTON,
     cards, icons,
     kit::{
-        Kit,
+        ControlState, Kit,
         ask_pill::{ask_pill, ask_pill_field},
-        button::{ButtonVariant, button},
+        button::{ButtonVariant, button, paint as button_paint, stateful_shell},
         dialog::dialog_field,
         empty_state::empty_state,
         segmented::{SegmentedVariant, segment, segment_label, segmented_track},
@@ -1534,6 +1534,27 @@ fn meeting_choice(m: &core::Meeting) -> String {
     }
 }
 
+/// A scope button that keeps its natural size when it fits, shrinks to the panel
+/// when longer, cuts the label with an ellipsis, and keeps the full label for accessibility.
+fn scope_choice_button(label: String, variant: ButtonVariant, p: Palette) -> El {
+    let paint = button_paint(variant, p);
+    let base = row()
+        .h(Size::CONTROL)
+        .px(Space::X12)
+        .gap(Space::X6)
+        .items_center()
+        .justify_start()
+        .shrink()
+        .radius(Radius::BUTTON)
+        .clip_rounded(Radius::BUTTON)
+        .child(roles::CONTROL.medium().line(label.clone(), paint.ink))
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .cursor(rune::Cursor::Pointer);
+    stateful_shell(base, ControlState::Rest, &paint, Radius::BUTTON, p)
+}
+
 fn scope_picker_panel(s: &State, k: &Kit, p: Palette) -> El {
     let query = s.chats.scope_filter.text.trim().to_lowercase();
     let projects: Vec<_> = project_entries(s)
@@ -1573,28 +1594,29 @@ fn scope_picker_panel(s: &State, k: &Kit, p: Palette) -> El {
                 .flex_wrap()
                 .gap(Space::X6)
                 .child(
-                    button("All notes", ButtonVariant::Neutral, p)
+                    scope_choice_button("All notes".into(), ButtonVariant::Neutral, p)
                         .key("chat-scope-all")
                         .on_press(|s: &mut State| s.fork_active_chat_scope(ChatScope::AllMeetings)),
                 )
                 .children(projects.into_iter().take(24).map(|proj| {
                     let pid = proj.id.clone();
-                    button(format!("Project: {}", proj.name), ButtonVariant::Neutral, p)
-                        .key(format!("chat-scope-proj-{}", proj.id))
-                        .on_press(move |s: &mut State| {
-                            s.fork_active_chat_scope(ChatScope::Project(pid.clone()))
-                        })
+                    scope_choice_button(
+                        format!("Project: {}", proj.name),
+                        ButtonVariant::Neutral,
+                        p,
+                    )
+                    .key(format!("chat-scope-proj-{}", proj.id))
+                    .on_press(move |s: &mut State| {
+                        s.fork_active_chat_scope(ChatScope::Project(pid.clone()))
+                    })
                 })),
         );
     if !meetings.is_empty() {
         panel = panel.child(row().w_full().flex_wrap().gap(Space::X6).children(
             meetings.into_iter().take(24).map(|m| {
                 let mid = m.id.clone();
-                button(meeting_choice(m), ButtonVariant::Ghost, p)
+                scope_choice_button(meeting_choice(m), ButtonVariant::Ghost, p)
                     .key(format!("chat-scope-meeting-{}", m.id))
-                    .shrink()
-                    .justify_start()
-                    .clip_rounded(Radius::BUTTON)
                     .on_press(move |s: &mut State| {
                         s.fork_active_chat_scope(ChatScope::Meeting(mid.clone()))
                     })
@@ -2217,6 +2239,214 @@ mod tests {
         for key in ["chat-scope-meeting-a", "chat-scope-meeting-b"] {
             assert_buttons_fit(&rt.elements(), &[key], 360.0, "scope list at 360");
         }
+    }
+
+    fn add_scope_project(state: &mut State, id: &str, name: &str) {
+        state.areas.catalog.projects.insert(
+            id.into(),
+            core::areas::Project {
+                schema_version: 1,
+                id: id.into(),
+                name: name.into(),
+                area_id: None,
+                status: core::areas::Status::Active,
+                converted_to: None,
+                extra: std::collections::BTreeMap::new(),
+            },
+        );
+    }
+
+    fn scope_picker_runtime(state: State, width: f32) -> rune::Runtime<State> {
+        let mut rt = rune::Runtime::with_text(
+            state,
+            crate::ui::view,
+            (width, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        rt
+    }
+
+    #[test]
+    fn scope_picker_truncates_long_project_names_and_keeps_them_pressable() {
+        let _scoped = crate::test_paths::scoped();
+        let cases = [
+            (
+                390.0_f32,
+                52_usize,
+                "Invented lighthouse research and navigation workshop",
+            ),
+            (
+                900.0_f32,
+                108_usize,
+                "Invented lighthouse research and navigation workshop covering coastal beacon engineering and harbour manuals",
+            ),
+        ];
+        for (width, expected_len, name) in cases {
+            assert_eq!(name.chars().count(), expected_len);
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = state_in(dir.path(), "0");
+            add_scope_project(&mut state, "proj-short", "Harbour");
+            add_scope_project(&mut state, "proj-long", name);
+            state.start_new_chat(ChatScope::AllMeetings);
+            state.chats.scope_picker = true;
+            let mut rt = scope_picker_runtime(state, width);
+            let elements = rt.elements();
+            let panel = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("chats-scope-picker"))
+                .unwrap_or_else(|| panic!("missing scope picker at {width}"));
+            let panel_right = panel.rect[0] + panel.rect[2];
+
+            let expected_label = format!("Project: {name}");
+            let button = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("chat-scope-proj-proj-long"))
+                .unwrap_or_else(|| panic!("missing long project button at {width}"));
+            assert!(
+                button.rect[2] > 0.0
+                    && button.rect[0] >= panel.rect[0]
+                    && button.rect[0] + button.rect[2] <= panel_right,
+                "project button {:?} escaped panel {:?} at {width}",
+                button.rect,
+                panel.rect
+            );
+            assert_eq!(
+                button.accessible_name.as_deref(),
+                Some(expected_label.as_str()),
+                "accessible name lost full project title at {width}"
+            );
+            let button_prefix = format!("{}/", button.path);
+            let label_el = elements
+                .iter()
+                .find(|e| {
+                    !e.exiting
+                        && e.path.starts_with(&button_prefix)
+                        && e.text.as_deref() == Some(expected_label.as_str())
+                })
+                .unwrap_or_else(|| panic!("missing long project text at {width}"));
+            assert!(
+                label_el.truncate && label_el.text_cut,
+                "expected truncated text for {expected_len}-char project at {width}: truncate={} text_cut={}",
+                label_el.truncate,
+                label_el.text_cut
+            );
+            assert!(
+                label_el.rect[0] + label_el.rect[2] <= button.rect[0] + button.rect[2] + 0.5,
+                "project text {:?} overflowed button {:?} at {width}",
+                label_el.rect,
+                button.rect
+            );
+
+            let short_button = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("chat-scope-proj-proj-short"))
+                .unwrap_or_else(|| panic!("missing short project button at {width}"));
+            assert!(
+                short_button.rect[2] > 0.0
+                    && short_button.rect[0] >= panel.rect[0]
+                    && short_button.rect[0] + short_button.rect[2] <= panel_right,
+                "short project button {:?} escaped panel {:?} at {width}",
+                short_button.rect,
+                panel.rect
+            );
+            let short_prefix = format!("{}/", short_button.path);
+            let short_text = elements
+                .iter()
+                .find(|e| {
+                    !e.exiting
+                        && e.path.starts_with(&short_prefix)
+                        && e.text.as_deref() == Some("Project: Harbour")
+                })
+                .unwrap_or_else(|| panic!("missing short project text at {width}"));
+            assert!(
+                !short_text.text_cut,
+                "short project name was unexpectedly cut at {width}"
+            );
+
+            rt.update(|_, tx| tx.scroll_into_view("chat-scope-proj-proj-long"));
+            rt.settle_all();
+            rt.frame(0.0);
+            press(&mut rt, "chat-scope-proj-proj-long");
+            assert_eq!(
+                rt.state.chats.active.as_ref().map(|t| &t.meta.scope),
+                Some(&ChatScope::Project("proj-long".into())),
+                "pressing long project button did not select project at {width}"
+            );
+            assert!(!rt.state.chats.scope_picker);
+        }
+    }
+
+    #[test]
+    fn scope_picker_truncates_long_meeting_titles_with_ellipsis() {
+        let _scoped = crate::test_paths::scoped();
+        let title = "Invented lighthouse research and navigation workshop";
+        assert_eq!(title.chars().count(), 52);
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "0");
+        let mut m = meeting("m-long");
+        m.title = title.into();
+        let expected_label = meeting_choice(&m);
+        state.meetings.push(m);
+        state.start_new_chat(ChatScope::AllMeetings);
+        state.chats.scope_picker = true;
+
+        let mut rt = scope_picker_runtime(state, 390.0);
+        let elements = rt.elements();
+        let panel = elements
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("chats-scope-picker"))
+            .expect("missing scope picker");
+        let button = elements
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("chat-scope-meeting-m-long"))
+            .expect("missing long meeting button");
+        assert!(
+            button.rect[2] > 0.0
+                && button.rect[0] >= panel.rect[0]
+                && button.rect[0] + button.rect[2] <= panel.rect[0] + panel.rect[2],
+            "meeting button {:?} escaped panel {:?}",
+            button.rect,
+            panel.rect
+        );
+        assert_eq!(
+            button.accessible_name.as_deref(),
+            Some(expected_label.as_str())
+        );
+        let button_prefix = format!("{}/", button.path);
+        let label_el = elements
+            .iter()
+            .find(|e| {
+                !e.exiting
+                    && e.path.starts_with(&button_prefix)
+                    && e.text.as_deref() == Some(expected_label.as_str())
+            })
+            .expect("missing long meeting text");
+        assert!(
+            label_el.truncate && label_el.text_cut,
+            "expected truncated meeting text: truncate={} text_cut={}",
+            label_el.truncate,
+            label_el.text_cut
+        );
+        assert!(
+            label_el.rect[0] + label_el.rect[2] <= button.rect[0] + button.rect[2] + 0.5,
+            "meeting text {:?} overflowed button {:?}",
+            label_el.rect,
+            button.rect
+        );
+
+        rt.update(|_, tx| tx.scroll_into_view("chat-scope-meeting-m-long"));
+        rt.settle_all();
+        rt.frame(0.0);
+        press(&mut rt, "chat-scope-meeting-m-long");
+        assert_eq!(
+            rt.state.chats.active.as_ref().map(|t| &t.meta.scope),
+            Some(&ChatScope::Meeting("m-long".into()))
+        );
+        assert!(!rt.state.chats.scope_picker);
     }
 
     #[test]

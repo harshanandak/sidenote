@@ -213,17 +213,31 @@ impl State {
             return;
         }
         self.project_menu = None;
+        self.tasks.notice = None;
         let mut e = TextEdit::new("");
         e.focused = true;
         self.project_input = e;
         self.project_form = Some(id.to_string());
     }
 
-    fn commit_project_form(&mut self) {
-        if let Some(id) = self.project_form.take() {
-            let name = self.project_input.text.clone();
-            self.set_meeting_project(&id, &name);
+    /// Closes the form and drops the message it showed, so it can't turn up on another page.
+    pub(super) fn close_project_form(&mut self) {
+        if self.project_form.take().is_some() {
+            self.tasks.notice = None;
         }
+    }
+
+    fn commit_project_form(&mut self) {
+        let Some(id) = self.project_form.clone() else {
+            return;
+        };
+        let name = self.project_input.text.clone();
+        if name.trim() == UNSORTED {
+            self.create_meeting_project(&id, &name);
+            return;
+        }
+        self.project_form = None;
+        self.set_meeting_project(&id, &name);
     }
 }
 
@@ -439,7 +453,7 @@ fn chip_with(
 
 fn form_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if e.key == Key::Escape {
-        s.project_form = None;
+        s.close_project_form();
         tx.blur();
         return true;
     }
@@ -526,9 +540,16 @@ pub fn form(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
                     }))
                     .child(
                         super::tasks::button("Cancel", "project-cancel", false, p)
-                            .on_press(|s: &mut State| s.project_form = None),
+                            .on_press(|s: &mut State| s.close_project_form()),
                     ),
             )
+            .children(s.tasks.notice.as_deref().map(|note| {
+                roles::SMALL
+                    .wrap(note, p.danger)
+                    .key("project-form-notice")
+                    .role("alert")
+                    .mt(crate::ui::kit::tokens::Space::X6)
+            }))
             .child(choices),
     )
 }
@@ -728,6 +749,78 @@ pub(super) mod tests {
             s.tasks.notice.as_deref(),
             Some("Choose or explicitly create a project first")
         );
+    }
+
+    #[test]
+    fn unsorted_is_refused_in_the_meeting_project_form() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let mut s = state_with_store(root.path());
+        let expected = "Unsorted is used for work without a project. Choose another name.";
+        s.tasks.notice = Some("Your draft is kept. Save it before closing.".into());
+        s.start_project_form(MEETING);
+        assert_eq!(s.tasks.notice, None);
+        s.project_input = TextEdit::new("Unsorted");
+
+        s.create_meeting_project(MEETING, "Unsorted");
+
+        assert_eq!(s.tasks.notice.as_deref(), Some(expected));
+        assert_eq!(s.project_form.as_deref(), Some(MEETING));
+        assert_eq!(s.project_input.text, "Unsorted");
+        let saved = s.tasks.store.load_projects().unwrap();
+        assert!(saved.projects.is_empty());
+        assert!(!saved.meeting_projects.contains_key(MEETING));
+
+        s.tasks.notice = None;
+        s.project_input = TextEdit::new("  Unsorted  ");
+        s.commit_project_form();
+
+        assert_eq!(s.tasks.notice.as_deref(), Some(expected));
+        assert_eq!(s.project_form.as_deref(), Some(MEETING));
+        assert_eq!(s.project_input.text, "  Unsorted  ");
+        let saved = s.tasks.store.load_projects().unwrap();
+        assert!(saved.projects.is_empty());
+        assert!(!saved.meeting_projects.contains_key(MEETING));
+
+        let mut rt = rune::Runtime::new(
+            s,
+            |s: &State, _| {
+                let p = crate::ui::theme::palette(false);
+                let k = crate::ui::theme::kit(&p);
+                form(s, &k, MEETING, p).unwrap_or_else(col)
+            },
+            (800.0, 400.0),
+            rune::Env::default(),
+        );
+        rt.frame(0.0);
+        let notice = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("project-form-notice"));
+        assert_eq!(notice.and_then(|e| e.text).as_deref(), Some(expected));
+
+        let tap = |rt: &mut rune::Runtime<State>, key: &str| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("Missing {key}"));
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.2);
+        };
+        tap(&mut rt, "project-cancel");
+        assert_eq!(rt.state.project_form, None);
+        assert_eq!(rt.state.tasks.notice, None);
+
+        rt.update(|s, _| {
+            s.start_project_form(MEETING);
+            s.create_meeting_project(MEETING, "Unsorted");
+        });
+        rt.frame(0.2);
+        assert_eq!(rt.state.tasks.notice.as_deref(), Some(expected));
+        tap(&mut rt, "project-input");
+        rt.key(Key::Escape.into());
+        rt.frame(0.0);
+        assert_eq!(rt.state.project_form, None);
+        assert_eq!(rt.state.tasks.notice, None);
     }
 
     #[test]
