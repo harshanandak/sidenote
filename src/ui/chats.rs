@@ -5,7 +5,7 @@ use super::{
     cards, icons,
     kit::{
         Kit,
-        ask_pill::ask_pill,
+        ask_pill::{ask_pill, ask_pill_field},
         button::{ButtonVariant, button},
         dialog::dialog_field,
         empty_state::empty_state,
@@ -25,7 +25,6 @@ use meetings_domain::{
     chat::{ChatRole, MessageStatus},
 };
 use rune::{El, TextEdit, Tx, col, row, text};
-use rune_kit::TextInput;
 use sidenote::core::{
     self, AskProgress,
     ask::Cancel,
@@ -1905,20 +1904,14 @@ fn composer_dock(s: &State, k: &Kit, p: Palette, narrow: bool) -> Option<El> {
     .size(DOCK_BUTTON, DOCK_BUTTON)
     .radius(DOCK_BUTTON / 2.0)
     .preserve_focus_on_press(true);
-    let input = TextInput::new(&s.chats.composer)
-        .plain()
-        .placeholder("Ask a question in this chat")
-        .label("Ask a question in this chat")
-        .height(DOCK_BUTTON)
-        .text_style(roles::control_style(
-            rune::TextStyle::new(13.5, 400.0).lh(20.0),
-        ))
-        .on_edit(|s: &mut State| &mut s.chats.composer)
-        .on_submit(|s: &mut State, _tx: &mut Tx| s.send_chat_message())
-        .build(k)
-        .key("chat-composer-input")
-        .grow(1.0)
-        .min_w(Space::X0);
+    let input = ask_pill_field(
+        &s.chats.composer,
+        ("chat-composer-input", "Ask a question in this chat"),
+        DOCK_BUTTON,
+        |s| &mut s.chats.composer,
+        |s, _tx: &mut Tx| s.send_chat_message(),
+        k,
+    );
     let composer = ask_pill([input, action], s.chats.composer.focused, p)
         .key("chat-composer")
         .max_w(ORDINARY_ASK_WIDTH)
