@@ -919,7 +919,7 @@ impl Inventory {
         self.hasher.update(&(path.len() as u64).to_le_bytes());
         self.hasher.update(path);
         let mut rel = PathBuf::new();
-        self.walk(root, &mut rel, depth, skip);
+        self.walk(root, &mut rel, depth, skip, label == "state");
     }
     pub fn add_value(&mut self, label: &str, value: &str) {
         for part in [label, value] {
@@ -927,7 +927,14 @@ impl Inventory {
             self.hasher.update(part.as_bytes());
         }
     }
-    fn walk(&mut self, dir: &Path, rel: &mut PathBuf, depth: usize, skip: &[&str]) {
+    fn walk(
+        &mut self,
+        dir: &Path,
+        rel: &mut PathBuf,
+        depth: usize,
+        skip: &[&str],
+        state_root: bool,
+    ) {
         if self.entries > INVENTORY_MAX {
             return;
         }
@@ -964,6 +971,11 @@ impl Inventory {
             if skip.iter().any(|s| *s == name_str) {
                 continue;
             }
+            // The listener appends here independently of catalog changes.
+            if state_root && name == "sidenote.log" && entry.file_type().is_ok_and(|t| t.is_file())
+            {
+                continue;
+            }
             rel.push(&name);
             let rel_bytes = rel.as_os_str().as_encoded_bytes();
             let Ok(meta) = entry.metadata() else {
@@ -987,7 +999,7 @@ impl Inventory {
             self.hasher.update(&len.to_le_bytes());
             self.hasher.update(&mtime.to_le_bytes());
             if is_dir && depth > 1 {
-                self.walk(&entry.path(), rel, depth - 1, skip);
+                self.walk(&entry.path(), rel, depth - 1, skip, false);
             }
             rel.pop();
         }
