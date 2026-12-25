@@ -218,6 +218,7 @@ pub struct DeferredInit {
 pub enum Event {
     DeferredInit(Box<DeferredInit>),
     StoresRecovered(StoreRecovery),
+    RecordingsRecovered,
     CloudModels(Result<Vec<String>, String>),
     RelayPair {
         generation: u64,
@@ -668,6 +669,7 @@ fn stub_meetings(snapshot: &core::launch_snapshot::Snapshot) -> Vec<Meeting> {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            interrupted: false,
             notes_freshness: Default::default(),
             notes: String::new(),
             lines: Default::default(),
@@ -2813,6 +2815,10 @@ impl State {
         match event {
             Event::DeferredInit(init) => self.apply_deferred_init(*init),
             Event::StoresRecovered(recovery) => self.stores_recovered(recovery),
+            Event::RecordingsRecovered => {
+                self.live_sync();
+                self.request_refresh();
+            }
             Event::CloudModels(result) => {
                 self.ask_settings.connection.catalogue_busy = false;
                 match result {
@@ -5128,6 +5134,7 @@ fn perf_meeting(
         routed: None,
         routed_revision: String::new(),
         summary_language: None,
+        interrupted: false,
         notes_freshness: Default::default(),
         notes: String::new(),
         lines: Default::default(),

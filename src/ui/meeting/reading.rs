@@ -290,13 +290,33 @@ pub(super) fn status_chip(
     p: Palette,
     layer: &mut Vec<El>,
 ) -> Option<El> {
-    if main_tab(s, m) != Tab::Summary {
-        return None;
+    let tab = main_tab(s, m);
+    if matches!(tab, Tab::Transcript | Tab::Summary)
+        && let Some((id, message)) = &s.hex.notes_error
+        && id == &m.id
+        && matches!(
+            *message,
+            core::notes::queue::MISSING_TEXT | core::notes::queue::MISSING_AUDIO
+        )
+    {
+        return Some(
+            roles::SMALL
+                .wrap(*message, p.ink)
+                .key("meeting-missing-transcript"),
+        );
+    }
+    let warning = || {
+        roles::SMALL
+            .wrap(core::export::INTERRUPTED, p.ink)
+            .key("meeting-interrupted")
+    };
+    if tab != Tab::Summary {
+        return (tab == Tab::Transcript && m.interrupted).then(warning);
     }
     let english = english_only(s, m);
     let engine = notes_status::meeting_engine_message(s, m);
     if !english && engine.is_none() {
-        return None;
+        return m.interrupted.then(warning);
     }
     fn toggle_status(s: &mut State, tx: &mut Tx) {
         s.meeting_ui.status_open = !s.meeting_ui.status_open;
@@ -332,6 +352,7 @@ pub(super) fn status_chip(
             .px(8.0)
             .py(4.0)
             .gap(2.0)
+            .children(m.interrupted.then(warning))
             .children(english.then(|| {
                 roles::SMALL
                     .wrap(ENGLISH_ONLY, p.ink)
@@ -3619,6 +3640,28 @@ mod tests {
             check_actions(&mut rt, "transcript-scroll");
         }
         isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn interrupted_notice_on_both_reading_tabs() {
+        let _scoped = crate::test_paths::scoped();
+        let id = header_fixture(8901, false, true, None);
+        let folder = core::meetings_dir().join(&id);
+        let path = folder.join("manifest.json");
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        for status in ["complete", "interrupted"] {
+            manifest["status"] = status.into();
+            std::fs::write(&path, manifest.to_string()).unwrap();
+            let mut rt = reading_page_at(Some(&id), (1334.0, 900.0), None);
+            for tab in ["segment0", "meeting-transcript"] {
+                press_visible(&mut rt, tab);
+                assert_eq!(
+                    rt.find("meeting-interrupted").is_some(),
+                    status == "interrupted"
+                );
+            }
+        }
     }
 
     #[test]

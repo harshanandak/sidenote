@@ -1080,17 +1080,26 @@ impl State {
         }
         let hex = core::meetings_dir();
         let input = hex.join(part);
-        let complete = core::file_reads::read(&input.join("manifest.json"), 1024 * 1024)
-            .ok()
-            .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
-            .is_some_and(|manifest| manifest["status"] == "complete")
+        let requested = saved.notes == NotesIntent::Generate
+            && meeting.parts.len() == 1
+            && meeting.terminal_reason.is_none();
+        let ready = core::file_reads::read(&input.join("manifest.json"), 1024 * 1024)
+            .and_then(|raw| {
+                serde_json::from_slice::<serde_json::Value>(&raw).map_err(std::io::Error::from)
+            })
+            .and_then(|manifest| core::notes::queue::notes_input(&input, &manifest, requested));
+        let missing = ready
+            .as_ref()
+            .err()
+            .and_then(core::notes::queue::interruption_error);
+        let complete = ready.is_ok()
             && core::file_reads::checked_metadata(&input.join("transcript.ndjson"))
                 .is_ok_and(|metadata| metadata.is_file());
-        if !complete {
+        if !complete && missing.is_none() {
             self.hex.notes_error = Some((id.clone(), PART_FINISHING_WAIT));
             return false;
         }
-        if saved.notes == NotesIntent::Generate {
+        if saved.notes == NotesIntent::Generate && missing.is_none() {
             return !self.pending_notes_submissions.contains_key(id)
                 && self.generate_meeting_notes(meeting, false);
         }
@@ -1111,6 +1120,9 @@ impl State {
             live.stopped = Some(Instant::now());
         }
         self.hex.notes_error.take_if(|(meeting, _)| meeting == id);
+        if let Some(message) = missing {
+            self.hex.notes_error = Some((id.clone(), message));
+        }
         self.request_refresh();
         true
     }
@@ -1586,6 +1598,13 @@ impl State {
                 true
             }
             Err(error) => {
+                if let Some(message) = core::notes::queue::interruption_error(&error) {
+                    self.hex.notes_error = Some((id, message));
+                    if owns_live {
+                        self.hex.error = Some(message);
+                    }
+                    return false;
+                }
                 if let Some(meeting_parts::NotesBlocked::Unusable(parts)) =
                     meeting_parts::NotesBlocked::of(&error)
                 {

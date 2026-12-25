@@ -267,3 +267,14 @@ fn nub_stop_refused_later_shows_as_failed() {
     let said = nub.said.as_ref().map(|said| said.text);
     assert_eq!(said, Some("Couldn\u{2019}t stop"));
 }
+
+#[test]
+fn nub_stop_bypasses_a_blocked_note_writer() {
+    let _scoped = crate::test_paths::scoped();
+    let mut s = recording(false);
+    let _held_queue = s.capture_live_work();
+    assert_eq!(Act::Stop.perform(&mut s, "nub-meeting"), Some(Ok(())));
+    assert!(s.hex_stop_pending());
+    settle_stop(&mut s);
+    assert!(!s.native_recording_active());
+}
