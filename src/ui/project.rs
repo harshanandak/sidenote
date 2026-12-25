@@ -742,7 +742,7 @@ pub(super) mod tests {
         std::fs::create_dir(root.path().join("device.lock")).unwrap();
         s.tasks.names = vec!["Apollo".into()];
 
-        s.set_task_project(MEETING, 0, "Apollo");
+        s.save_task_project(MEETING, 0, "Apollo", false);
 
         assert_eq!(s.tasks.notice.as_deref(), Some(SAVE_FAILED));
     }

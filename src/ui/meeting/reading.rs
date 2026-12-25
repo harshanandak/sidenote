@@ -1797,6 +1797,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     }
     let frame = row().w_full().min_w(0.0).justify_center();
     let columns = row()
+        .key("meeting-columns")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
