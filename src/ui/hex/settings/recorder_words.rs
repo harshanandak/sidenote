@@ -531,6 +531,9 @@ mod tests {
     use rune::{Key, KeyEvent, Runtime};
     use sidenote::core::Config;
 
+    /// Tall enough that every control in the card can be pressed without scrolling.
+    const TALL: (f32, f32) = (1280.0, 6000.0);
+
     fn tap(rt: &mut Runtime<State>, key: &str) {
         let Some((x, y)) = rt.find(key) else {
             panic!("missing control {key}");
@@ -565,12 +568,14 @@ mod tests {
         let _scoped = crate::test_paths::scoped();
         let root = tempfile::tempdir().unwrap();
         let config_path = root.path().join("config.json");
-        let original = r#"{"version":1,"features":{},"custom_note":"keep"}"#;
-        std::fs::write(&config_path, original).unwrap();
+        let seed = r#"{"version":1,"features":{},"custom_note":"keep"}"#;
+        std::fs::write(&config_path, seed).unwrap();
         let state = setup_state(root.path());
+        let original = std::fs::read_to_string(&config_path).unwrap();
+        assert!(original.contains("custom_note"));
         assert!(state.config.allowed_languages.is_empty());
         assert!(state.config.vocabulary.is_empty());
-        let mut rt = settings_runtime(state, (1280.0, 900.0));
+        let mut rt = settings_runtime(state, TALL);
         rt.settle_all();
         rt.frame(0.0);
         assert!(rt.find("recorder-allowed-languages").is_some());
@@ -582,12 +587,12 @@ mod tests {
     fn allowed_languages_toggle_preserves_other_settings_and_unknown_codes() {
         let _scoped = crate::test_paths::scoped();
         let root = tempfile::tempdir().unwrap();
-        let mut initial = Config::default();
+        let mut initial = Config::load_in(root.path()).unwrap();
         initial.allowed_languages = vec!["fr".into()];
         initial.save(root.path()).unwrap();
 
         let state = setup_state(root.path());
-        let mut rt = settings_runtime(state, (1280.0, 900.0));
+        let mut rt = settings_runtime(state, TALL);
         tap(&mut rt, "recorder-allowed-languages-toggle");
 
         let mut external = Config::load_in(root.path()).unwrap();
@@ -605,7 +610,7 @@ mod tests {
         let _scoped = crate::test_paths::scoped();
         let root = tempfile::tempdir().unwrap();
         let state = setup_state(root.path());
-        let mut rt = settings_runtime(state, (1280.0, 900.0));
+        let mut rt = settings_runtime(state, TALL);
         tap(&mut rt, "recorder-words-toggle");
 
         tap(&mut rt, "recorder-word-add");
@@ -669,10 +674,10 @@ mod tests {
     fn an_edit_never_replaces_another_word_when_its_own_is_gone() {
         let _scoped = crate::test_paths::scoped();
         let root = tempfile::tempdir().unwrap();
-        let mut initial = Config::default();
+        let mut initial = Config::load_in(root.path()).unwrap();
         initial.vocabulary = vec!["Atlas".into(), "Beacon".into()];
         initial.save(root.path()).unwrap();
-        let mut rt = settings_runtime(setup_state(root.path()), (1280.0, 900.0));
+        let mut rt = settings_runtime(setup_state(root.path()), TALL);
         tap(&mut rt, "recorder-words-toggle");
         tap(&mut rt, "recorder-word-edit-0");
 
@@ -693,7 +698,7 @@ mod tests {
     fn search_offers_every_language_the_recorder_names() {
         let _scoped = crate::test_paths::scoped();
         let root = tempfile::tempdir().unwrap();
-        let mut rt = settings_runtime(setup_state(root.path()), (1280.0, 900.0));
+        let mut rt = settings_runtime(setup_state(root.path()), TALL);
         tap(&mut rt, "recorder-allowed-languages-toggle");
         assert!(rt.find("allowed-language-fr").is_none());
         rt.update(|s, _| {
@@ -715,14 +720,14 @@ mod tests {
     fn word_limit_is_shown_and_refuses_new_entries() {
         let _scoped = crate::test_paths::scoped();
         let root = tempfile::tempdir().unwrap();
-        let mut initial = Config::default();
+        let mut initial = Config::load_in(root.path()).unwrap();
         initial.vocabulary = (0..MAX_VOCABULARY_ENTRIES)
             .map(|i| format!("word-{i}"))
             .collect();
         initial.save(root.path()).unwrap();
 
         let state = setup_state(root.path());
-        let mut rt = settings_runtime(state, (1280.0, 900.0));
+        let mut rt = settings_runtime(state, TALL);
         tap(&mut rt, "recorder-words-toggle");
         assert!(rt.find("recorder-word-limit").is_some());
 
@@ -750,10 +755,11 @@ mod tests {
         let _scoped = crate::test_paths::scoped();
         let root = tempfile::tempdir().unwrap();
         let mut state = setup_state(root.path());
-        std::fs::create_dir_all(root.path().join("config.json")).unwrap();
+        std::fs::remove_file(root.path().join("config.json")).unwrap();
+        std::fs::create_dir(root.path().join("config.json")).unwrap();
         state.hex.shell.recorder_words.words_open = true;
         state.hex.shell.recorder_words.new_word = TextEdit::new("KeepThisWord");
-        let mut rt = settings_runtime(state, (1280.0, 900.0));
+        let mut rt = settings_runtime(state, TALL);
         tap(&mut rt, "recorder-word-add");
         assert_eq!(
             rt.state.feature_error.as_deref(),
@@ -784,7 +790,7 @@ mod tests {
         let _scoped = crate::test_paths::scoped();
         let root = tempfile::tempdir().unwrap();
         let state = setup_state(root.path());
-        let mut rt = settings_runtime(state, (1280.0, 900.0));
+        let mut rt = settings_runtime(state, TALL);
         rt.update(|_, tx| tx.focus("recorder-words-toggle", true));
         rt.key(KeyEvent::from(Key::Enter));
         rt.settle_all();
