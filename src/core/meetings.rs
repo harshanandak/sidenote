@@ -814,28 +814,25 @@ impl Meeting {
         meeting.rebuild_search();
         Ok(meeting)
     }
-    pub(super) fn rebuild_search(&mut self) {
-        let mut text = self.title.to_lowercase();
+    pub fn rebuild_search(&mut self) {
+        let mut text = String::new();
+        super::search::push_normalized_field(&mut text, &self.title);
         let title_end = text.len();
-        for field in self.summary.texts() {
-            text.push('\n');
-            text.push_str(&field.to_lowercase());
+        for item in self.summary.texts() {
+            super::search::push_normalized_field(&mut text, item);
         }
         let summary_end = text.len();
-        text.push('\n');
-        text.push_str(&self.notes.to_lowercase());
+        super::search::push_normalized_field(&mut text, &self.notes);
         let visible_end = text.len();
-        text.push('\n');
-        text.push_str(&self.transcript_raw.to_lowercase());
+        super::search::push_normalized_field(&mut text, &self.transcript_raw);
         let mut seen = BTreeSet::new();
         for line in self.lines.iter() {
             if !line.who.is_empty() && seen.insert(line.who.as_str()) {
-                text.push('\n');
-                text.push_str(&line.who.to_lowercase());
+                super::search::push_normalized_field(&mut text, &line.who);
             }
         }
-        self.search = text.into();
-        self.search.source_ends = [title_end, summary_end, visible_end];
+        self.search =
+            super::SearchText::from_normalized(text, [title_end, summary_end, visible_end]);
     }
     pub(super) fn replace_linked_transcript(&mut self, text: String) {
         self.lines = parse_transcript(&text).into();
