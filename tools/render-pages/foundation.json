@@ -21,6 +21,8 @@
   ["ask-in-meeting", "ask-in-meeting", 900],
   ["ask-hidden", "ask-hidden", 900],
   ["tasks", "tasks", 900],
+  ["live-page-strip", "live-page-strip", 900],
+  ["tasks-page-strip", "tasks-page-strip", 900],
   ["tasks-panel", "tasks-panel", 900],
   ["tasks-quick-due", "tasks-quick-due", 900],
   ["tasks-advanced", "tasks-advanced", 900],
