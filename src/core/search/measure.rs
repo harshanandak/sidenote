@@ -105,7 +105,7 @@ fn finder_measure() {
             raw.push('\n');
             lines.push(crate::core::Line {
                 at: String::new(),
-                seconds: Some(j * 4),
+                seconds: Some(j as u64 * 4),
                 who: format!("Speaker {}", j % 4),
                 language: String::new(),
                 text,
