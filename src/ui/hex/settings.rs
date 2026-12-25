@@ -698,6 +698,8 @@ struct Destination {
     page: Page,
     tab: usize,
     advanced: bool,
+    /// The card on the page, when names repeat between cards.
+    group: Option<&'static str>,
 }
 fn entry(
     key: &str,
@@ -714,6 +716,7 @@ fn entry(
         page,
         tab,
         advanced,
+        group: None,
     }
 }
 /// Hex's own setting for signing in to a network proxy with the Windows account.
@@ -1444,7 +1447,11 @@ fn appearance_rows() -> impl Iterator<Item = Destination> {
         .into_iter()
         .map(move |token| {
             let key = colours::row_key(token);
-            row(&key, token.label(), token.group().title(), 1)
+            let group = token.group().title();
+            Destination {
+                group: Some(group),
+                ..row(&key, token.label(), group, 1)
+            }
         });
     let look = look_shape::ROWS
         .into_iter()
@@ -1776,7 +1783,7 @@ fn settings_list(s: &State, k: &Kit, p: Palette, width: f32, docked: bool) -> El
             ));
         }
         for dest in matches {
-            let path = path(dest.page, dest.tab);
+            let path = path(&dest);
             list = list.child(
                 pressable(
                     col()
@@ -1844,11 +1851,13 @@ fn settings_list(s: &State, k: &Kit, p: Palette, width: f32, docked: bool) -> El
         .child(nav::workspace_row(p, docked))
         .child(scroll(list, "settings-list-scroll"))
 }
-fn path(page: Page, tab: usize) -> String {
-    page.tabs().get(tab).map_or_else(
-        || page.name().into(),
-        |name| format!("{} / {name}", page.name()),
-    )
+fn path(dest: &Destination) -> String {
+    let tab = dest.page.tabs().get(dest.tab).copied();
+    [Some(dest.page.name()), tab, dest.group]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" / ")
 }
 /// The page's tabs in one track. It scrolls sideways when large text makes it wider than the page.
 fn tab_bar(s: &State, p: Palette, page: Page, selected: usize) -> El {

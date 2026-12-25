@@ -437,3 +437,20 @@ fn everyday_words_find_the_appearance_rows() {
         );
     }
 }
+
+#[test]
+fn no_two_appearance_results_look_the_same() {
+    let mut seen = HashSet::new();
+    for dest in appearance_rows() {
+        let shown = (dest.name.clone(), path(&dest));
+        assert!(seen.insert(shown.clone()), "{shown:?} is listed twice");
+    }
+
+    let mut rt = open_page(Page::General, 0, (1280.0, 900.0));
+    rt.update(|s, _| s.hex.filter = TextEdit::new("background"));
+    settle(&mut rt);
+    for group in ["Page", "Sidebar"] {
+        let line = format!("Appearance and startup / Colours / {group}");
+        assert!(says(&rt, &line), "no result shows {line:?}");
+    }
+}
