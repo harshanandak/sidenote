@@ -235,8 +235,14 @@ fn nub_refused_pause_and_resume_show_as_failed() {
 #[test]
 fn nub_stop_ends_the_meeting_and_asks_for_its_notes() {
     let mut s = recording(false);
+    let (let_stop, held_stop) = std::sync::mpsc::channel();
+    s.hex.native_recorder = Some(Arc::new(Recorder {
+        held_stop: Some(held_stop.into()),
+        ..Default::default()
+    }));
     assert_eq!(Act::Stop.perform(&mut s, "nub-meeting"), Some(Ok(())));
     assert!(face(&s, false).unwrap().stopping);
+    let_stop.send(()).unwrap();
     let makes_notes = |s: &State| {
         let live = s.live.as_ref().unwrap();
         live.generate_after_pause || live.phase == Phase::Making

@@ -156,6 +156,7 @@ fn settle(screens: &[Display], [x, y]: [f32; 2]) -> Option<Spot> {
 
 #[derive(Clone, Debug, PartialEq)]
 struct Face {
+    screen: Option<crate::ui::screen_recording::Sign>,
     /// The meeting every button here acts on.
     meeting: Option<String>,
     status: RecordingStatus,
@@ -184,6 +185,7 @@ impl Face {
     /// The nub without a meeting.
     fn alone(s: &State) -> Self {
         Self {
+            screen: None,
             meeting: None,
             status: RecordingStatus::Paused,
             time: String::new(),
@@ -229,12 +231,19 @@ fn off(s: &State, view: &meeting_state::MeetingView) -> Option<&'static str> {
 
 /// What the nub shows now, or `None` while it stays hidden.
 fn face(s: &State, in_front: bool) -> Option<Face> {
-    if in_front || !s.config.meeting_icon_enabled {
+    let screen = s.screen_recording.sign();
+    let enabled = !in_front && s.config.meeting_icon_enabled;
+    if !enabled && screen.is_none() {
         return None;
     }
-    let question = s.call_detection.prompt;
-    let face = running(s).or_else(|| question.is_some().then(|| Face::alone(s)))?;
-    Some(Face { question, ..face })
+    let question = s.call_detection.prompt.filter(|_| enabled);
+    let face =
+        running(s).or_else(|| (screen.is_some() || question.is_some()).then(|| Face::alone(s)))?;
+    Some(Face {
+        screen,
+        question,
+        ..face
+    })
 }
 
 /// The meeting SideNote records or holds paused now.
@@ -253,6 +262,7 @@ fn running(s: &State) -> Option<Face> {
         control_status(s, &view)
     };
     shown.then(|| Face {
+        screen: None,
         meeting: view.id.clone(),
         silent: status != RecordingStatus::Paused && s.microphone_silent(),
         status,
@@ -379,7 +389,10 @@ impl Nub {
 
     /// The bar's full height is in use: it is open, asks a question or times a screen recording.
     fn tall(&self) -> bool {
-        self.open() || self.face.question.is_some() || self.face.marking().is_some()
+        self.face.screen.is_some()
+            || self.open()
+            || self.face.question.is_some()
+            || self.face.marking().is_some()
     }
 
     fn waiting(&self) -> bool {
@@ -562,7 +575,15 @@ fn tick(nub: &mut Nub, clock: f64, tx: &mut Tx) -> bool {
         nub.face.mark,
         Some(MarkScreen::Starting | MarkScreen::Recording(_) | MarkScreen::Finishing)
     );
-    if nub.shown && (marking || nub.face.status != RecordingStatus::Paused) {
+    if nub.shown
+        && (nub
+            .face
+            .screen
+            .as_ref()
+            .is_some_and(|sign| sign.failure.is_none())
+            || marking
+            || nub.face.status != RecordingStatus::Paused)
+    {
         if clock - nub.ticked >= TICK {
             nub.ticked = clock;
             if let Some(app) = window::handle() {
@@ -754,7 +775,9 @@ fn follow(s: &mut State, in_front: bool) -> bool {
         (true, false) => nub.hide(),
         _ => {}
     }
-    if let Some(id) = call_question::unseen(s).filter(|_| shown) {
+    if let Some(id) = call_question::unseen(s)
+        .filter(|_| SEEN.with_borrow(|face| face.as_ref().is_some_and(|f| f.question.is_some())))
+    {
         nub.after_presented(move |_, outcome, _| {
             if let Some(app) = window::handle().filter(|_| outcome.is_presented()) {
                 app.update(move |s: &mut State, _: &mut Tx| call_question::seen(s, id));

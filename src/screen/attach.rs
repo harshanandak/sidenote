@@ -484,7 +484,7 @@ mod tests {
         let root = tmp.path().join("state");
         let meetings = tmp.path().join("meetings");
         let peers = tmp.path().join("peers");
-        let folder = meetings.join("demo");
+        let folder = meetings.join("1793955600000-1");
         fs::create_dir_all(&folder).unwrap();
         fs::create_dir(&root).unwrap();
         fs::create_dir(&peers).unwrap();
@@ -505,7 +505,7 @@ mod tests {
             Some(meetings),
             Some(peers),
         )));
-        let note = Destination::Meeting("demo".into());
+        let note = Destination::Meeting("1793955600000-1".into());
         assert!(matches!(
             store.attach(note.clone(), clip, 1, Kind::Display, |d| d == &note),
             Event::Committed { .. }

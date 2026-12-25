@@ -111,7 +111,7 @@ fn numbered_name(id: &str) -> Option<String> {
 
 /// Whether `name` is only a number given to a voice, such as "Speaker 1" or `Speaker_1`.
 /// It means nothing outside its own meeting, so it is never a person.
-pub(super) fn is_number_label(name: &str) -> bool {
+pub fn is_number_label(name: &str) -> bool {
     let mut words = name
         .split(|c: char| c.is_whitespace() || c == '_')
         .filter(|word| !word.is_empty());

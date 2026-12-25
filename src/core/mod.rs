@@ -48,6 +48,7 @@ pub mod relay_preview;
 pub mod retranscribe;
 pub mod speaker_labels;
 mod speakers;
+pub use speakers::is_number_label;
 #[cfg(windows)]
 pub mod speech_host;
 pub use config::{Capability, Config, Feature, Features};

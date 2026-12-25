@@ -11,6 +11,17 @@ thread_local! {
     static CLOSE_ACCEPTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+pub(super) fn can_show_screen_sign() -> bool {
+    #[cfg(windows)]
+    {
+        NATIVE.load(std::sync::atomic::Ordering::Relaxed)
+            && handle().is_some()
+            && !rune::displays().is_empty()
+    }
+    #[cfg(not(windows))]
+    false
+}
+
 pub(super) fn configure(app: rune::App<State>) -> rune::App<State> {
     let close_handle = app.handle();
     let _ = WINDOW.set(close_handle.clone());

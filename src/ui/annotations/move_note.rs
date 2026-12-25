@@ -647,10 +647,28 @@ mod tests {
         (dir, s)
     }
 
+    /// Applies events until every worker has finished. A worker holds a sender, so once the state's
+    /// own sender is replaced, the old channel closes when the last worker ends.
     fn drain(s: &mut State) {
-        while let Ok(ev) = s.events_rx.recv_timeout(Duration::from_millis(250)) {
-            if let Event::Annotations(msg) = ev {
-                s.apply_annotations(msg);
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+        loop {
+            let (sender, receiver) = channel();
+            s.events_tx = sender;
+            let events = std::mem::replace(&mut s.events_rx, receiver);
+            let mut applied = false;
+            loop {
+                match events.recv_timeout(Duration::from_secs(30)) {
+                    Ok(Event::Annotations(msg)) => {
+                        s.apply_annotations(msg);
+                        applied = true;
+                    }
+                    Ok(_) => {}
+                    Err(RecvTimeoutError::Disconnected) => break,
+                    Err(RecvTimeoutError::Timeout) => panic!("a worker is still running"),
+                }
+            }
+            if !applied {
+                return;
             }
         }
     }

@@ -411,7 +411,7 @@ fn only_local_frame_pngs_can_reach_the_image_decoder() {
 #[test]
 fn oversized_bundle_is_skipped_before_manifest_or_video_is_read() {
     let temp = Temp::new();
-    let folder = temp.bundle("large", "invalid JSON proves the size check runs first");
+    let folder = temp.hex_bundle("large", "invalid JSON proves the size check runs first");
     let video = folder.join("recording.mp4");
     let mut f = File::create(&video).unwrap();
     // Sparse allocation makes this a metadata-only 2 GB test, not a 2 GB fixture.
@@ -445,6 +445,11 @@ fn oversized_bundle_is_skipped_before_manifest_or_video_is_read() {
     let scan = scan(&temp.0);
     assert!(scan.captures.is_empty());
     assert_eq!(scan.errors.len(), 1);
+
+    let manifest = r#"{"formatVersion":1,"annotation":{"id":"sn-long","createdAtMs":0,"durationMs":1000,"target":{"mode":"display"},"video":"recording.mp4","marks":[],"keyframes":[],"comments":[]}}"#;
+    fs::write(folder.join("annotation.json"), manifest).unwrap();
+    assert!(read_capture(&folder).is_err());
+    assert_eq!(read_own_capture(&folder).unwrap().data.id, "sn-long");
 }
 
 #[test]

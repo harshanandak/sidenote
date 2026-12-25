@@ -19,8 +19,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Longest wait for a busy lock, by the clock because short sleeps can overrun.
+/// Longest wait for a busy lock, by the clock because short sleeps can overrun. It is short because
+/// the wait may be on the UI thread.
 const LOCK_WAIT: Duration = Duration::from_millis(200);
+/// Longest wait off the UI thread. The writer ahead flushes to disk while it holds the lock, which
+/// can outlast [`LOCK_WAIT`] on a busy disk; a save that gives up then loses the user's change.
+const BACKGROUND_LOCK_WAIT: Duration = Duration::from_secs(5);
 /// Time between tries. A free lock stays unused until the writer whose turn it is looks again.
 const LOCK_STEP: Duration = Duration::from_millis(5);
 
@@ -52,15 +56,20 @@ impl Drop for LockGuard {
 }
 
 pub(crate) fn lock(path: &Path) -> io::Result<LockGuard> {
-    lock_with(path, false, true)
+    lock_with(path, false, Some(LOCK_WAIT))
+}
+
+/// [`lock`] for saves that never run on the UI thread. Inside a [`UiLockBudget`] that budget wins.
+pub(crate) fn background_lock(path: &Path) -> io::Result<LockGuard> {
+    lock_with(path, false, Some(BACKGROUND_LOCK_WAIT))
 }
 
 pub(crate) fn shared_lock(path: &Path) -> io::Result<LockGuard> {
-    lock_with(path, true, true)
+    lock_with(path, true, Some(LOCK_WAIT))
 }
 
 pub(crate) fn try_lock(path: &Path) -> io::Result<LockGuard> {
-    lock_with(path, false, false)
+    lock_with(path, false, None)
 }
 
 #[cfg(target_os = "linux")]
@@ -450,18 +459,18 @@ thread_local! {
 
 /// Writers that may wait queue in turn files, so one that saves repeatedly cannot pass a waiting
 /// one. Readers and `try_lock` go straight to the lock.
-fn lock_with(path: &Path, shared: bool, waits: bool) -> io::Result<LockGuard> {
+fn lock_with(path: &Path, shared: bool, wait: Option<Duration>) -> io::Result<LockGuard> {
     let parent = checked_parent(path)?;
     let name = path.file_name().ok_or_else(|| invalid("Missing name"))?;
     let target = parent.path.join(name);
-    let queues = !shared && waits;
+    let queues = !shared && wait.is_some();
     let mut line = Line {
         target: &target,
         ahead: if queues { TURNS } else { 0 },
         held: None,
     };
     let take = if shared { Take::Reader } else { Take::Writer };
-    let deadline = Instant::now() + LOCK_WAIT;
+    let deadline = Instant::now() + wait.unwrap_or_default();
     #[cfg(target_os = "linux")]
     let shared_deadline = UI_LOCK_DEADLINE.with(|slot| slot.get());
     #[cfg(target_os = "linux")]
@@ -474,7 +483,7 @@ fn lock_with(path: &Path, shared: bool, waits: bool) -> io::Result<LockGuard> {
             Ok(guard) => return Ok(guard),
             Err(error) => error,
         };
-        if !lock_is_busy(&error) || !waits {
+        if !lock_is_busy(&error) || wait.is_none() {
             return Err(error);
         }
         let delay = LOCK_STEP.min(deadline.saturating_duration_since(Instant::now()));
@@ -1375,6 +1384,26 @@ mod turn_tests {
         let result = action();
         assert!(BEFORE_WAIT.take().is_some());
         result
+    }
+
+    /// The holder lets go only once the save has found the lock busy after [`LOCK_WAIT`] ran out.
+    #[test]
+    fn a_background_save_outlasts_a_writer_slower_than_the_ui_wait() {
+        use crate::core::note_pictures::{LOCK_REL, NotePicturesStore};
+
+        let root = tempfile::tempdir().unwrap();
+        let store = NotePicturesStore::new(root.path().to_owned());
+        store.link("first", "meeting:a").unwrap();
+        let held = lock(&root.path().join(LOCK_REL)).unwrap();
+        before_wait(move || {
+            thread::sleep(LOCK_WAIT);
+            before_wait(move || drop(held));
+        });
+        store.link("second", "meeting:b").unwrap();
+        assert!(BEFORE_WAIT.take().is_none());
+        let saved = store.load().unwrap();
+        assert_eq!(saved.note_of("first"), Some("meeting:a"));
+        assert_eq!(saved.note_of("second"), Some("meeting:b"));
     }
 
     fn files(root: &Path) -> Vec<String> {
