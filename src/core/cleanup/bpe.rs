@@ -1,4 +1,4 @@
-//! Pure-`std` byte-level BPE tokenizer (`tokenizer.json`). NFC normalization is omitted (no extra crate).
+//! Pure-`std` byte-level BPE tokenizer (`tokenizer.json`). NFC normalization is deferred (no extra crate).
 //! Ported from Hex `src/dictation/cleanup/v2/bpe.rs` @b39767204, MIT; see `THIRD_PARTY_NOTICES.md`.
 
 use serde_json::Value;
@@ -7,8 +7,6 @@ use std::{cmp::Reverse, collections::HashMap, ops::Range};
 const CONTRACTIONS: [&str; 7] = ["'s", "'t", "'re", "'ve", "'m", "'ll", "'d"];
 
 pub struct Bpe {
-    #[cfg(test)]
-    vocab: HashMap<String, u32>,
     merges: HashMap<(u32, u32), (u32, u32)>,
     bytes: [Option<u32>; 256],
     added: Vec<(String, u32)>,
@@ -24,23 +22,14 @@ pub struct Window {
 }
 
 fn byte_chars() -> [char; 256] {
-    let (mut chars, mut next) = (['\0'; 256], 256_u32);
-    for b in 0..=255_u8 {
-        chars[usize::from(b)] = if matches!(b, b'!'..=b'~' | 0xA1..=0xAC | 0xAE..=0xFF) {
-            char::from(b)
-        } else {
-            let ch = char::from_u32(next).unwrap_or('\0');
+    let mut next = 256_u32;
+    std::array::from_fn(|i| match i as u8 {
+        b @ (b'!'..=b'~' | 0xA1..=0xAC | 0xAE..=0xFF) => char::from(b),
+        _ => {
             next += 1;
-            ch
-        };
-    }
-    chars
-}
-
-fn take_while(s: &str, pred: impl Fn(char) -> bool) -> usize {
-    s.char_indices()
-        .find(|&(_, c)| !pred(c))
-        .map_or(s.len(), |(i, _)| i)
+            char::from_u32(next - 1).unwrap_or('\0')
+        }
+    })
 }
 
 fn next_piece(rest: &str) -> &str {
@@ -51,36 +40,32 @@ fn next_piece(rest: &str) -> &str {
     let Some(c) = body.chars().next() else {
         return rest;
     };
-    let len = if c.is_alphabetic() {
-        lead + take_while(body, char::is_alphabetic)
+    if c.is_whitespace() {
+        let end = rest.find(|x: char| !x.is_whitespace());
+        return &rest[..end.unwrap_or(rest.len())];
+    }
+    let end = if c.is_alphabetic() {
+        body.find(|x: char| !x.is_alphabetic())
     } else if c.is_numeric() {
-        lead + take_while(body, char::is_numeric)
-    } else if !c.is_whitespace() {
-        lead + take_while(body, |x| {
-            !x.is_whitespace() && !x.is_alphabetic() && !x.is_numeric()
-        })
+        body.find(|x: char| !x.is_numeric())
     } else {
-        take_while(rest, char::is_whitespace)
+        body.find(|x: char| x.is_whitespace() || x.is_alphabetic() || x.is_numeric())
     };
-    &rest[..len]
+    &rest[..lead + end.unwrap_or(body.len())]
 }
 
-fn parse_merge(entry: &Value) -> Result<Option<(&str, &str)>, String> {
-    match entry {
-        Value::Array(p) if p.len() == 2 => match (p[0].as_str(), p[1].as_str()) {
-            (Some(l), Some(r)) => Ok(Some((l, r))),
-            _ => Err("invalid merge entry".into()),
-        },
-        Value::String(s) => Ok(s.split_once(' ')),
-        _ => Err("invalid merge entry".into()),
-    }
+fn find_id(added: &[(String, u32)], token: &str) -> Result<u32, String> {
+    added
+        .iter()
+        .find(|(c, _)| c == token)
+        .map(|&(_, id)| id)
+        .ok_or_else(|| format!("tokenizer lacks special token {token}"))
 }
 
 impl Bpe {
     pub fn from_json(json: &str) -> Result<Self, String> {
-        let file: Value = serde_json::from_str(json).map_err(|e| format!("tokenizer: {e}"))?;
-        let model = &file["model"];
-        if model["type"].as_str() != Some("BPE") {
+        let mut file: Value = serde_json::from_str(json).map_err(|e| format!("tokenizer: {e}"))?;
+        if file["model"]["type"].as_str() != Some("BPE") {
             return Err("unsupported tokenizer model".into());
         }
         if !matches!(file.get("normalizer"), None | Some(Value::Null))
@@ -89,33 +74,37 @@ impl Bpe {
             return Err("unsupported tokenizer normalizer".into());
         }
         let pre = &file["pre_tokenizer"];
+        let p_ok = |k, want| pre.get(k).is_some_and(|v| v.as_bool() != Some(want));
         if pre["type"].as_str() != Some("ByteLevel")
-            || pre
-                .get("add_prefix_space")
-                .is_some_and(|v| v.as_bool() != Some(false))
-            || pre
-                .get("use_regex")
-                .is_some_and(|v| v.as_bool() != Some(true))
+            || p_ok("add_prefix_space", false)
+            || p_ok("use_regex", true)
         {
             return Err("unsupported tokenizer pre-tokenizer".into());
         }
-        let vocab: HashMap<String, u32> = serde_json::from_value(model["vocab"].clone())
+        let vocab: HashMap<String, u32> = serde_json::from_value(file["model"]["vocab"].take())
             .map_err(|e| format!("tokenizer vocab: {e}"))?;
-        let mut bytes = [None; 256];
-        for (b, ch) in byte_chars().iter().enumerate() {
-            bytes[b] = vocab.get(&ch.to_string()).copied();
+        if vocab.values().any(|&id| i32::try_from(id).is_err()) {
+            return Err("tokenizer id exceeds i32::MAX".into());
         }
+        let chars = byte_chars();
+        let bytes = std::array::from_fn(|b| vocab.get(&chars[b].to_string()).copied());
         if !(0..0x80).all(|b| bytes[b].is_some()) {
             return Err("tokenizer missing ASCII byte".into());
         }
-        let raw_merges = model["merges"]
-            .as_array()
-            .ok_or_else(|| "tokenizer missing merges".to_owned())?;
-        let mut merges = HashMap::with_capacity(raw_merges.len());
-        for (rank, entry) in raw_merges.iter().enumerate() {
-            let Some((l, r)) = parse_merge(entry)? else {
-                continue;
+        let Some(raw) = file["model"]["merges"].as_array() else {
+            return Err("tokenizer missing merges".into());
+        };
+        let mut merges = HashMap::with_capacity(raw.len());
+        for (rank, entry) in raw.iter().enumerate() {
+            let pair = match entry {
+                Value::Array(p) if p.len() == 2 => match (p[0].as_str(), p[1].as_str()) {
+                    (Some(l), Some(r)) => Some((l, r)),
+                    _ => return Err("invalid merge entry".into()),
+                },
+                Value::String(s) => s.split_once(' '),
+                _ => return Err("invalid merge entry".into()),
             };
+            let Some((l, r)) = pair else { continue };
             if let (Some(&l), Some(&r), Some(&m)) =
                 (vocab.get(l), vocab.get(r), vocab.get(&format!("{l}{r}")))
             {
@@ -123,34 +112,25 @@ impl Bpe {
                 merges.entry((l, r)).or_insert((rank, m));
             }
         }
-        let mut added = Vec::new();
-        if let Some(list) = file.get("added_tokens") {
-            let items = list
-                .as_array()
-                .ok_or_else(|| "added_tokens must be an array".to_owned())?;
-            for item in items {
-                let (Some(id), Some(content)) = (
-                    item["id"].as_u64().and_then(|v| u32::try_from(v).ok()),
-                    item["content"].as_str(),
-                ) else {
-                    return Err("invalid added_tokens entry".into());
-                };
-                added.push((content.to_owned(), id));
-            }
+        let items = file
+            .get("added_tokens")
+            .map(|v| v.as_array().ok_or("added_tokens must be an array"))
+            .transpose()?
+            .map_or(&[], Vec::as_slice);
+        let mut added = Vec::with_capacity(items.len());
+        for item in items {
+            let (Some(id), Some(content)) = (
+                item["id"].as_u64().and_then(|v| i32::try_from(v).ok()),
+                item["content"].as_str(),
+            ) else {
+                return Err("invalid added_tokens entry".into());
+            };
+            added.push((content.to_owned(), id as u32));
         }
-        let special = |n: &str| {
-            added
-                .iter()
-                .find(|(c, _)| c == n)
-                .map(|&(_, id)| id)
-                .ok_or_else(|| format!("tokenizer lacks {n}"))
-        };
-        let (cls, sep) = (special("[CLS]")?, special("[SEP]")?);
+        let (cls, sep) = (find_id(&added, "[CLS]")?, find_id(&added, "[SEP]")?);
         added.retain(|(c, _)| !c.trim().is_empty());
         added.sort_by_key(|(c, _)| Reverse(c.len()));
         Ok(Self {
-            #[cfg(test)]
-            vocab,
             merges,
             bytes,
             added,
@@ -161,47 +141,39 @@ impl Bpe {
 
     pub fn word(&self, word: &str) -> Vec<u32> {
         let (mut ids, mut rest) = (Vec::new(), word);
-        while !rest.is_empty() {
-            let found = self
-                .added
-                .iter()
-                .filter_map(|(c, id)| rest.find(c.as_str()).map(|at| (at, c, *id)))
-                .min_by_key(|(at, c, _)| (*at, Reverse(c.len())));
-            let Some((at, c, id)) = found else {
-                self.text(rest, &mut ids);
-                break;
-            };
+        while let Some((at, c, id)) = self
+            .added
+            .iter()
+            .filter_map(|(c, id)| rest.find(c.as_str()).map(|at| (at, c, *id)))
+            .min_by_key(|(at, c, _)| (*at, Reverse(c.len())))
+        {
             self.text(&rest[..at], &mut ids);
             ids.push(id);
             rest = &rest[at + c.len()..];
         }
+        self.text(rest, &mut ids);
         ids
     }
 
     fn text(&self, mut text: &str, ids: &mut Vec<u32>) {
         while !text.is_empty() {
-            let p = next_piece(text);
-            let mut syms: Vec<u32> = p
+            let piece = next_piece(text);
+            let mut syms: Vec<u32> = piece
                 .bytes()
                 .filter_map(|b| self.bytes[usize::from(b)])
                 .collect();
-            while let Some((_, at, m)) = syms
+            while let Some((_, at, merged)) = syms
                 .windows(2)
                 .enumerate()
                 .filter_map(|(i, w)| self.merges.get(&(w[0], w[1])).map(|&(r, m)| (r, i, m)))
                 .min()
             {
-                syms[at] = m;
+                syms[at] = merged;
                 syms.remove(at + 1);
             }
             ids.extend(syms);
-            text = &text[p.len()..];
+            text = &text[piece.len()..];
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn id(&self, token: &str) -> Option<u32> {
-        self.vocab.get(token).copied()
     }
 
     pub fn overlapping<S: AsRef<str>>(
@@ -244,11 +216,7 @@ impl Bpe {
     }
 
     pub fn prefix_id(&self, token: &str) -> Result<i32, String> {
-        self.added
-            .iter()
-            .find(|(n, _)| n == token)
-            .and_then(|(_, id)| i32::try_from(*id).ok())
-            .ok_or_else(|| format!("tokenizer lacks special token {token}"))
+        find_id(&self.added, token).map(|id| id as i32)
     }
 }
 
@@ -317,6 +285,7 @@ pub(super) mod tests {
     fn merges_by_rank_splits_gpt2_and_falls_back_to_bytes() {
         let bpe = tiny(false);
         assert_eq!(bpe.word("hello"), [259]);
+        assert_eq!(bpe.word("hel"), [257]);
         assert_eq!(bpe.word("helo"), [257, u32::from(b'o')]);
         assert_eq!(
             bpe.word("hello's,"),
@@ -329,7 +298,6 @@ pub(super) mod tests {
             [u32::from(b'x'), u32::from(b'y'), u32::from(b'z')]
         );
         assert_eq!(bpe.word("hello[MASK]lo"), [259, 262, 258]);
-        assert_eq!(bpe.id("hel"), Some(257));
     }
 
     #[test]
@@ -346,7 +314,10 @@ pub(super) mod tests {
         assert_eq!(split("don't"), ["don", "'t"]);
         assert_eq!(split("I'LL"), ["I", "'", "LL"]);
         assert_eq!(split(" 's"), [" '", "s"]);
+        assert_eq!(split("''s"), ["''", "s"]);
+        assert_eq!(split("\tfoo"), ["\t", "foo"]);
         assert_eq!(split("a  42!"), ["a", "  ", "42", "!"]);
+        assert_eq!(split(" "), [" "]);
     }
 
     #[test]
@@ -375,6 +346,8 @@ pub(super) mod tests {
         assert!(bpe.overlapping::<&str>(&[], 512, &[], 0).is_empty());
         let long = bpe.overlapping(&["helohelohelo"], 5, &[], 0);
         assert_eq!(long[0].input_ids.len(), 5);
+        let tight = bpe.overlapping(&["hello"], 3, &prefix, 0);
+        assert_eq!(tight[0].input_ids, [260, 263, 266, 259, 261]);
     }
 
     #[test]
@@ -390,17 +363,41 @@ pub(super) mod tests {
         assert!(Bpe::from_json(&tiny_json(true, false)).is_err());
         assert!(Bpe::from_json("{}").is_err());
         assert!(Bpe::from_json("not json").is_err());
+        let mut null_norm: Value = serde_json::from_str(&tiny_json(false, false)).unwrap();
+        null_norm["normalizer"] = Value::Null;
+        assert!(Bpe::from_json(&null_norm.to_string()).is_ok());
+        let mut bad_regex: Value = serde_json::from_str(&tiny_json(false, false)).unwrap();
+        bad_regex["pre_tokenizer"]["use_regex"] = json!(false);
+        assert!(Bpe::from_json(&bad_regex.to_string()).is_err());
         let mut bad_model: Value = serde_json::from_str(&tiny_json(false, false)).unwrap();
         bad_model["model"]["type"] = json!("WordPiece");
         assert!(Bpe::from_json(&bad_model.to_string()).is_err());
         let mut bad_norm: Value = serde_json::from_str(&tiny_json(false, false)).unwrap();
         bad_norm["normalizer"]["type"] = json!("NFKC");
         assert!(Bpe::from_json(&bad_norm.to_string()).is_err());
+        let mut bad_merge: Value = serde_json::from_str(&tiny_json(false, false)).unwrap();
+        bad_merge["model"]["merges"] = json!([123]);
+        assert!(Bpe::from_json(&bad_merge.to_string()).is_err());
         let mut missing_ascii: Value = serde_json::from_str(&tiny_json(false, false)).unwrap();
         missing_ascii["model"]["vocab"]
             .as_object_mut()
             .unwrap()
             .remove("a");
         assert!(Bpe::from_json(&missing_ascii.to_string()).is_err());
+        let mut missing_cls: Value = serde_json::from_str(&tiny_json(false, false)).unwrap();
+        missing_cls["added_tokens"] = json!([{"id": 261, "content": "[SEP]"}]);
+        assert!(Bpe::from_json(&missing_cls.to_string()).is_err());
+        let mut huge_id: Value = serde_json::from_str(&tiny_json(false, false)).unwrap();
+        huge_id["model"]["vocab"]["he"] = json!(u32::MAX);
+        assert!(Bpe::from_json(&huge_id.to_string()).is_err());
+        let mut huge_added: Value = serde_json::from_str(&tiny_json(false, false)).unwrap();
+        huge_added["added_tokens"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": u32::MAX, "content": "<x>"}));
+        assert!(Bpe::from_json(&huge_added.to_string()).is_err());
+        let mut null_added: Value = serde_json::from_str(&tiny_json(false, false)).unwrap();
+        null_added["added_tokens"] = Value::Null;
+        assert!(Bpe::from_json(&null_added.to_string()).is_err());
     }
 }
