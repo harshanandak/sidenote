@@ -1273,11 +1273,19 @@ pub(super) fn meeting_shortcut(s: &mut State, tx: &mut rune::Tx) {
     let reason = start_meeting_block(s).map(|(reason, _)| reason.to_owned());
     match shortcut_action(phase, owned, reason.is_some()) {
         Shortcut::Stop => s.shortcut_stop(tx),
-        Shortcut::Refuse => s.show_toast_for(
-            reason.unwrap_or_else(|| "Finish the current meeting first.".into()),
-            std::time::Duration::from_secs(4),
-            tx,
-        ),
+        Shortcut::Refuse => {
+            if matches!(
+                phase,
+                Some(Phase::Recording | Phase::Paused | Phase::Starting)
+            ) {
+                hex::StopSource::Shortcut.reject("refused reason=not-owned-or-starting");
+            }
+            s.show_toast_for(
+                reason.unwrap_or_else(|| "Finish the current meeting first.".into()),
+                std::time::Duration::from_secs(4),
+                tx,
+            );
+        }
         Shortcut::Start => {
             s.updates.listener_open.set(None);
             s.start_meeting(false);
@@ -1370,7 +1378,10 @@ pub(super) fn recording_clock(s: &State) -> Option<String> {
                 .map(|m| (live, m))
         })
         .map(|(live, m)| {
-            let seconds = super::live::recording_elapsed_secs(live, m);
+            let seconds = super::live::saved_elapsed_ms(s, m).map_or_else(
+                || super::live::recording_elapsed_secs(live, m),
+                |ms| ms / 1000,
+            );
             format!("{}:{:02}", seconds / 60, seconds % 60)
         })
         .or_else(|| hex::recording_clock(s))

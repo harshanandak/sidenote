@@ -20,6 +20,30 @@ fn message(rt: &Runtime<Nub>) -> Option<String> {
 }
 
 #[test]
+fn failed_saving_keeps_the_saved_time_and_warns_on_the_pill() {
+    let _scoped = crate::test_paths::scoped();
+    let mut s = recording(false);
+    s.hex.native_recorder = Some(Arc::new(Recorder {
+        saving: Some((7000, true)),
+        ..Default::default()
+    }));
+    let snapshot = s.native_live_snapshot().unwrap();
+    s.apply_native_live(snapshot);
+    assert_eq!(
+        s.notice.as_deref(),
+        Some("Audio is not being saved. Stop and start a new recording.")
+    );
+    let look = face(&s, false).unwrap();
+    assert_eq!(look.time, "00:07");
+    let (mut nub, _dir) = nub(RecordingStatus::Recording);
+    nub.turn(Some(look));
+    assert_eq!(
+        message(&drawn(nub)).as_deref(),
+        Some("Audio not saved. Stop and restart.")
+    );
+}
+
+#[test]
 fn nub_says_the_microphone_is_silent_until_sound_returns() {
     let recorder = Arc::new(Recorder::default());
     let mut s = recording(false);

@@ -533,7 +533,13 @@ impl State {
                     .and_then(|m| m.parts.last())
                     .is_some_and(|part| Some(&part.id) == active_id.as_ref())
             {
-                self.hex_record_stop(active_id);
+                if let Some(part) = active_id.as_ref()
+                    && self.hex.native_recorder.is_some()
+                {
+                    self.hex_scoped_stop_from(part.clone(), false, hex::StopSource::Automatic);
+                } else {
+                    self.hex_record_stop(active_id);
+                }
             }
         }
     }
@@ -1420,7 +1426,22 @@ impl State {
     /// active recorder: a paused or ended meeting's already finished parts are
     /// enough for the notes input, and notes jobs are keyed by meeting id.
     pub(in crate::ui) fn meeting_generate_for(&mut self, rendered_id: &str) {
+        self.meeting_generate_from(rendered_id, hex::StopSource::Page);
+    }
+
+    pub(in crate::ui) fn meeting_generate_from(
+        &mut self,
+        rendered_id: &str,
+        source: hex::StopSource,
+    ) {
         if self.hex_stop_pending() || self.updates.applying {
+            if self.hex_stop_pending() {
+                source.reject("refused reason=pending");
+                self.notice = Some("Stopping recording…".into());
+            } else {
+                source.reject("refused reason=updating");
+                self.notice = Some("Wait for the update to finish before stopping.".into());
+            }
             return;
         }
         let root = core::state_dir();
@@ -1451,6 +1472,7 @@ impl State {
             return;
         };
         if meeting.pending_start_ms.is_some() || meeting.parts.is_empty() {
+            source.reject("refused reason=parts-pending");
             self.hex.notes_error = Some((rendered_id.into(), WAIT_FOR_PARTS));
             return;
         }
@@ -1459,10 +1481,11 @@ impl State {
             && (meeting.pending_start_id.as_deref() == Some(active.as_str())
                 || meeting.parts.iter().any(|part| part.id == active))
         {
-            self.hex_submit_scoped_stop(active, true);
+            self.hex_scoped_stop_from(active, true, source);
             return;
         }
         if meeting.phase == SavedPhase::Recording {
+            source.reject("refused reason=changed");
             self.hex.notes_error = Some((
                 rendered_id.into(),
                 "Pause the meeting before generating notes.",

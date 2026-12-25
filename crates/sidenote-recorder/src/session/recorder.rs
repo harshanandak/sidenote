@@ -386,6 +386,7 @@ impl RecorderBackend for NativeRecorder {
                     return Ok(StopReport {
                         id: id.clone(),
                         duration_ms,
+                        capture_interrupted: false,
                         no_speech: false,
                     });
                 }
@@ -407,6 +408,19 @@ impl RecorderBackend for NativeRecorder {
                 active.id == *id && active.paused.load(Ordering::Acquire)
             }
             _ => false,
+        }
+    }
+
+    fn saving_progress(&self, id: &RecordingId) -> Option<(u64, bool)> {
+        match &*lock(&self.state) {
+            State::Recording { active } if active.id == *id => {
+                let progress = &active.capture_progress;
+                Some((
+                    progress.displayed_ms(),
+                    progress.failed.load(Ordering::Acquire),
+                ))
+            }
+            _ => None,
         }
     }
 
@@ -450,7 +464,11 @@ impl RecorderBackend for NativeRecorder {
     fn warning(&self) -> Option<TrackWarning> {
         match &*lock(&self.state) {
             State::Recording { active } if !active.paused.load(Ordering::Acquire) => {
-                active.levels.warnings.live()
+                if active.capture_progress.mic_stalled.load(Ordering::Acquire) {
+                    Some(TrackWarning::DigitalSilence)
+                } else {
+                    active.levels.warnings.live()
+                }
             }
             _ => None,
         }
