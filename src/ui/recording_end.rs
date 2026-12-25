@@ -154,6 +154,8 @@ fn lost_manifest(folder: &Path, id: &str) -> Option<MeetingManifest> {
 
 /// Leaves a part alone when its manifest or either track was not written by this recorder.
 /// A part that recovery already tried stays interrupted, and a track it could not read is skipped.
+/// An interrupted part gets its live words only when it has no saved transcript: an empty one is
+/// a finished result, such as a new transcript in which nobody spoke.
 /// Both tracks are checked before either is changed, and the manifest is written last.
 /// The kill may have cut the last transcript line short, even inside a character.
 /// Leftover temporary files go first, because the writer would follow a link there.
@@ -172,7 +174,10 @@ fn close_lost_part(hex: &Path, id: &str) -> io::Result<()> {
         return Ok(());
     };
     if manifest.status == MeetingStatus::Interrupted {
-        return save_live(&folder, &out);
+        if !folder.join("transcript.ndjson").try_exists()? {
+            save_live(&folder, &out)?;
+        }
+        return Ok(());
     }
     let tried = manifest.extra.contains_key(ATTEMPTS);
     let mut duration_ms = 0;
