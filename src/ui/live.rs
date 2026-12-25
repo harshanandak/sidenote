@@ -1331,6 +1331,7 @@ impl State {
     /// Ends a wait that has no source identity without claiming any meeting.
     pub fn finish_no_id_wait(&mut self) {
         if self.live_close() {
+            self.stash_question_draft();
             self.live = None;
             self.live_open = false;
             self.go_meetings();

@@ -948,6 +948,7 @@ impl State {
         }
         self.go_home();
         self.hex_open = true;
+        self.restore_question_draft();
         self.hex.data_dirty = true;
         self.hex.select_open = None;
         timing.ready();

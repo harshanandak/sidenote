@@ -391,6 +391,7 @@ fn back(s: &mut State) {
             _ => {}
         }
         s.refresh_list();
+        s.restore_question_draft();
     }
 }
 

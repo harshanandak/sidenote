@@ -2879,6 +2879,215 @@ mod tests {
     }
 
     #[test]
+    fn ask_draft_stays_with_each_page_across_home_projects_and_meetings() {
+        let _scoped = crate::test_paths::scoped();
+        use crate::ui::{ask_settings::AskDraftPage, nav::Page, project_workspace::ProjectTab};
+        let assert_valid_caret = |edit: &rune::TextEdit| {
+            assert!(edit.anchor <= edit.text.len());
+            assert!(edit.focus <= edit.text.len());
+            assert!(edit.text.is_char_boundary(edit.anchor));
+            assert!(edit.text.is_char_boundary(edit.focus));
+            let (start, end) = edit.range();
+            assert!(start <= end && end <= edit.text.len());
+            assert!(edit.text.is_char_boundary(start));
+            assert!(edit.text.is_char_boundary(end));
+        };
+
+        let mut state = home_state(trio_meetings());
+        state.config.features.projects = true;
+        state.config.features.daily_check = true;
+        state.config.features.memory = true;
+        let now = chrono::Local::now();
+        state.meetings[0].started = Some(now);
+        let first_id = state.meetings[0].id.clone();
+        let second_id = state.meetings[1].id.clone();
+
+        state.tasks.projects = state.tasks.store.add_project("Northwind").unwrap();
+        state.tasks.projects = state.tasks.store.add_project("Contoso").unwrap();
+        state.areas.catalog = state.tasks.projects.area_catalog().unwrap();
+        let northwind = core::areas::project_id("Northwind");
+        let contoso = core::areas::project_id("Contoso");
+        state
+            .nav
+            .meeting_project
+            .insert(first_id.clone(), "Northwind".into());
+
+        state.go_home();
+        let mut rt = render_home(state, 1320.0);
+        settle(&mut rt);
+
+        let home_draft = "Northwind \u{2014} open risks?";
+        rt.update(|s, _| {
+            s.question = rune::TextEdit::new(home_draft);
+            s.question.set_selection(0, "Northwind".len());
+        });
+        let home_row = format!("home-today-{first_id}");
+        tap(&mut rt, &home_row);
+        assert_eq!(rt.state.selected.as_deref(), Some(first_id.as_str()));
+        assert!(rt.state.question.text.is_empty());
+        assert_valid_caret(&rt.state.question);
+
+        let first_draft = "First meeting question";
+        rt.update(|s, _| s.question = rune::TextEdit::new(first_draft));
+        tap(&mut rt, "meeting-back");
+        assert!(rt.state.page() == Page::Home);
+        assert_eq!(rt.state.question.text, home_draft);
+        assert_valid_caret(&rt.state.question);
+
+        rt.update(|s, tx| s.select(&first_id, tx));
+        assert_eq!(rt.state.question.text, first_draft);
+        assert_valid_caret(&rt.state.question);
+
+        let second_draft = "Second meeting \u{2014} budget?";
+        rt.update(|s, tx| s.select(&second_id, tx));
+        assert!(rt.state.question.text.is_empty());
+        rt.update(|s, _| {
+            s.question = rune::TextEdit::new(second_draft);
+            s.question.set_selection(0, second_draft.len());
+        });
+        rt.update(|s, tx| s.select(&first_id, tx));
+        assert_eq!(rt.state.question.text, first_draft);
+        assert_valid_caret(&rt.state.question);
+        rt.update(|s, tx| s.select(&second_id, tx));
+        assert_eq!(rt.state.question.text, second_draft);
+        assert_valid_caret(&rt.state.question);
+
+        let northwind_draft = "Northwind roadmap?";
+        let contoso_draft = "Contoso launch?";
+        rt.update(|s, _| {
+            s.open_project_detail(Some(northwind.clone()));
+            s.project_workspace.tab = ProjectTab::Meetings;
+            s.question = rune::TextEdit::new(northwind_draft);
+        });
+        settle(&mut rt);
+        let project_row = format!("project-meeting-{first_id}");
+        tap(&mut rt, &project_row);
+        assert_eq!(rt.state.selected.as_deref(), Some(first_id.as_str()));
+        assert_eq!(rt.state.question.text, first_draft);
+        assert_valid_caret(&rt.state.question);
+        tap(&mut rt, "meeting-back");
+        assert!(rt.state.page() == Page::ProjectDetail);
+        assert_eq!(rt.state.hub.project_id.as_ref(), Some(&northwind));
+        assert_eq!(rt.state.question.text, northwind_draft);
+        assert_valid_caret(&rt.state.question);
+
+        rt.update(|s, _| s.open_project_detail(Some(contoso.clone())));
+        assert!(rt.state.question.text.is_empty());
+        rt.update(|s, _| s.question = rune::TextEdit::new(contoso_draft));
+        rt.update(|s, _| s.open_project_detail(Some(northwind.clone())));
+        assert_eq!(rt.state.question.text, northwind_draft);
+        assert_valid_caret(&rt.state.question);
+        rt.update(|s, _| s.open_project_detail(Some(contoso.clone())));
+        assert_eq!(rt.state.question.text, contoso_draft);
+        assert_valid_caret(&rt.state.question);
+
+        rt.update(|s, _| {
+            s.question = rune::TextEdit::new("   ");
+            s.go_home();
+        });
+        assert_eq!(rt.state.question.text, home_draft);
+        assert!(
+            !rt.state
+                .ask_settings
+                .question_drafts
+                .contains_key(&AskDraftPage::Project(contoso))
+        );
+    }
+
+    #[test]
+    fn sending_or_deleting_drops_only_that_pages_ask_draft() {
+        let _scoped = crate::test_paths::scoped();
+        use crate::ui::{ask_settings::AskDraftPage, nav::Page};
+
+        let mut state = home_state(trio_meetings());
+        state.config.features.projects = true;
+        let first_id = state.meetings[0].id.clone();
+        let second_id = state.meetings[1].id.clone();
+        state.tasks.projects = state.tasks.store.add_project("Northwind").unwrap();
+        state.tasks.projects = state.tasks.store.add_project("Fabrikam").unwrap();
+        state.areas.catalog = state.tasks.projects.area_catalog().unwrap();
+        let northwind = core::areas::project_id("Northwind");
+        let fabrikam = core::areas::project_id("Fabrikam");
+
+        let mut local = core::provider::Settings::local();
+        local.enabled = true;
+        local.base_url = "http://127.0.0.1:1/v1".into();
+        state.ask_settings.connection.settings = local;
+
+        state.go_home();
+        state.question = rune::TextEdit::new("Home follow-up");
+        let mut tx = rune::Tx::default();
+        state.select(&first_id, &mut tx);
+        state.question = rune::TextEdit::new("First meeting send");
+        state.select(&second_id, &mut tx);
+        state.question = rune::TextEdit::new("Second meeting draft");
+
+        state.open_project_detail(Some(northwind.clone()));
+        assert_eq!(
+            state.active_scoped_ask(),
+            Some(&core::ask_scope::AskScope::Project(northwind.clone()))
+        );
+        state.question = rune::TextEdit::new("Northwind draft");
+        state.open_project_detail(Some(fabrikam.clone()));
+        state.question = rune::TextEdit::new("Fabrikam draft");
+
+        state.select(&first_id, &mut tx);
+        assert_eq!(state.question.text, "First meeting send");
+        assert_eq!(state.ask_key(), first_id);
+        state.send("First meeting send");
+        assert!(state.question.text.is_empty());
+        assert!(
+            !state
+                .ask_settings
+                .question_drafts
+                .contains_key(&AskDraftPage::Meeting(first_id.clone()))
+        );
+        if let Some(run) = state.asks.remove(&first_id) {
+            run.cancel.stop();
+        }
+
+        state.go_home();
+        assert_eq!(state.question.text, "Home follow-up");
+        assert_eq!(state.ask_key(), core::ALL_KEY);
+        assert_eq!(
+            state
+                .ask_settings
+                .question_drafts
+                .get(&AskDraftPage::Meeting(second_id.clone()))
+                .map(String::as_str),
+            Some("Second meeting draft")
+        );
+
+        state.drop_meeting_question_draft(&second_id);
+        assert!(
+            !state
+                .ask_settings
+                .question_drafts
+                .contains_key(&AskDraftPage::Meeting(second_id))
+        );
+        assert_eq!(state.question.text, "Home follow-up");
+
+        state.areas.catalog.projects.remove(&fabrikam);
+        state.tasks.names.retain(|name| name != "Fabrikam");
+        state.prune_project_question_drafts();
+        assert!(
+            !state
+                .ask_settings
+                .question_drafts
+                .contains_key(&AskDraftPage::Project(fabrikam))
+        );
+        assert_eq!(
+            state
+                .ask_settings
+                .question_drafts
+                .get(&AskDraftPage::Project(northwind))
+                .map(String::as_str),
+            Some("Northwind draft")
+        );
+        assert!(state.page() == Page::Home);
+    }
+
+    #[test]
     fn back_to_notes_returns_focus_to_the_opening_row() {
         assert_notes_focus_returns(|rt| tap(rt, "meeting-back"));
     }

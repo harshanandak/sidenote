@@ -183,6 +183,11 @@ impl State {
                 let stay =
                     self.config.features.projects && matches!(self.filter, Filter::Project(_));
                 self.tasks.projects = change.projects;
+                if let Ok(catalog) = self.tasks.projects.area_catalog() {
+                    for merged_id in catalog.redirects.keys() {
+                        self.drop_project_question_draft(merged_id);
+                    }
+                }
                 self.clear_project_merge();
                 self.rebuild_tasks();
                 if stay {

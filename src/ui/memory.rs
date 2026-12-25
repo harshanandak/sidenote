@@ -924,6 +924,7 @@ impl State {
         }
         self.go_home();
         self.memory_open = true;
+        self.restore_question_draft();
         if !self.memory.filters_loaded {
             let prefs = sidenote::core::UiPrefs::load(&self.store.root);
             if prefs.memory_pending {

@@ -827,6 +827,7 @@ impl State {
         }
         let timing = (view == View::Tasks && self.view != view)
             .then(|| super::Operation::new(super::TimedAction::Tasks));
+        self.stash_question_draft();
         if self.companies.open
             || self.hub.open.is_some()
             || (view == View::Tasks && self.selected.is_some())
@@ -846,6 +847,7 @@ impl State {
             self.close_panel();
             self.reset_navigation();
         }
+        self.restore_question_draft();
     }
 
     /// Opens a meeting from the Tasks view.
@@ -853,6 +855,7 @@ impl State {
         if id == MANUAL || id.starts_with("manual/") {
             return;
         }
+        self.stash_question_draft();
         self.close_panel();
         self.view = View::Meetings;
         self.tasks.close_menus();

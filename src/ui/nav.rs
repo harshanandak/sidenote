@@ -22,7 +22,7 @@ pub const RAIL: f32 = 56.0;
 /// A window this wide or narrower starts with the sidebar folded.
 pub const COLLAPSE_AT: f32 = 820.0;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Page {
     Home,
     Companies,
@@ -365,6 +365,7 @@ impl State {
     /// After going somewhere: a narrow window's drawer closes over the page it opened.
     pub fn nav_done(&mut self) {
         self.drawer_open.set(false);
+        self.restore_question_draft();
     }
 
     pub fn open_team_detail(&mut self, id: Option<String>) {

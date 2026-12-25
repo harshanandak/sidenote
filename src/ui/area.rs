@@ -689,6 +689,9 @@ impl State {
                 self.areas.activity = snapshot.activity;
                 self.areas.receipts = snapshot.receipts;
                 self.rebuild_nav();
+                if !self.areas.projects_unreadable {
+                    self.prune_project_question_drafts();
+                }
                 self.refresh_list();
                 if let Some((id, index, expected)) = self.areas.open_task_after_refresh.take() {
                     let timing = self.task_detail_response_time.take().unwrap_or_default();

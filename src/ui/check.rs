@@ -492,6 +492,7 @@ impl State {
         }
         self.go_home();
         self.check_open = true;
+        self.restore_question_draft();
         self.check.picker_open = false;
         self.check.date = None;
         self.check.panel = false;

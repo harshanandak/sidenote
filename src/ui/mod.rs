@@ -1241,6 +1241,7 @@ impl State {
         } else {
             s.load_saved();
         }
+        s.ask_settings.draft_page = Some(s.ask_draft_page());
         s.refresh_ask_model_input();
         if !previewing && s.config.features.enabled(core::Feature::DailyCheck) {
             s.check.refresh();
@@ -1690,6 +1691,7 @@ impl State {
         ask::close_model_picker(self);
         if self.annotations.open {
             self.reset_navigation();
+            self.restore_question_draft();
         }
         // In the Tasks view the search box is the task search.
         if self.view == tasks::View::Tasks {
@@ -1717,6 +1719,7 @@ impl State {
         let reading = self.selected.is_some() || self.on_live();
         if self.check_open || self.view == tasks::View::Home || reading {
             self.reset_navigation();
+            self.restore_question_draft();
         }
         self.search.focused = true;
     }
@@ -1724,9 +1727,11 @@ impl State {
     pub fn go_home(&mut self) {
         self.reset_navigation();
         self.view = tasks::View::Home;
+        self.restore_question_draft();
     }
 
     fn reset_navigation(&mut self) {
+        self.stash_question_draft();
         self.cursor_gone = false;
         self.notes_return = None;
         self.hex.setup_on_missing = false;
@@ -1739,7 +1744,6 @@ impl State {
         let company_open = self.companies.open;
         self.companies.open = false;
         if company_open {
-            self.question = TextEdit::default();
             self.load_saved();
         }
         self.cancel_annotation_note();
@@ -1763,7 +1767,6 @@ impl State {
             self.ask_settings.saved_all = false;
             self.meeting_tab = meeting::Tab::Summary;
             self.highlight = None;
-            self.question = TextEdit::new("");
             ask::close_model_picker(self);
             self.load_saved();
         }
@@ -1903,6 +1906,7 @@ impl State {
                         self.go_meetings();
                         return;
                     }
+                    self.restore_question_draft();
                     if offset.is_none() || (diary && !key.starts_with("diary-")) {
                         self.pending_thread = Some(PendingScroll {
                             key,
@@ -1931,6 +1935,7 @@ impl State {
         }
         let target = self.notes_return.take();
         navigate(self);
+        self.restore_question_draft();
         if let Some((id, original_position, [x, y])) = target {
             let restored = if let Some(position) = self.notes_row_position(&id) {
                 Some((
@@ -1962,6 +1967,18 @@ impl State {
         self.leave_delete_view();
         let timing = Operation::new(TimedAction::Meeting);
         response_time::superseded(std::mem::take(&mut self.tasks_response_time));
+        let same_meeting = self.selected.as_deref() == Some(id)
+            && !self.companies.open
+            && !self.annotations.open
+            && self.hub.open.is_none()
+            && self.view == tasks::View::Meetings
+            && !self.check_open
+            && !self.memory_open
+            && !self.hex_open
+            && !self.live_open;
+        if !same_meeting {
+            self.stash_question_draft();
+        }
         self.companies.open = false;
         self.annotations.open = false;
         self.leave_project_ask();
@@ -1975,6 +1992,7 @@ impl State {
         self.live_open = false;
         self.keyboard = false;
         if self.selected.as_deref() == Some(id) {
+            self.restore_question_draft();
             response_time::superseded(timing.defer());
             return;
         }
@@ -2003,7 +2021,7 @@ impl State {
         self.highlight = None;
         self.back = None;
         self.citation_returns.clear();
-        self.question = TextEdit::new("");
+        self.restore_question_draft();
         self.notice = None;
         ask::close_model_picker(self);
         self.project_menu = None;
@@ -2259,6 +2277,7 @@ impl State {
             let key = self.back.take();
             self.go_home();
             self.memory_open = true;
+            self.restore_question_draft();
             if self.config.features.memory {
                 self.refresh_memory(false);
             }
@@ -2678,7 +2697,7 @@ impl State {
         if self.ask_switch_toast.as_deref() == Some(id.as_str()) {
             self.ask_switch_toast = None;
         }
-        self.question = TextEdit::new("");
+        self.clear_current_question_draft();
         self.ask_errors.remove(&id);
         self.ask_settings.retry_questions.remove(&id);
         if self.ask_settings.details_open.as_deref() == Some(id.as_str()) {
@@ -3096,12 +3115,25 @@ impl State {
                     let previous = std::mem::replace(&mut self.meetings, meetings);
                     self.rebuild_nav();
                     observe_refreshed(RefreshedStage::Replace);
+                    if !self.ask_settings.question_drafts.is_empty() || self.selected.is_some() {
+                        let visible: HashSet<&str> =
+                            self.meetings.iter().map(|m| m.id.as_str()).collect();
+                        let removed: Vec<String> = previous
+                            .iter()
+                            .filter(|m| !visible.contains(m.id.as_str()))
+                            .map(|m| m.id.clone())
+                            .collect();
+                        for id in &removed {
+                            self.drop_meeting_question_draft(id);
+                        }
+                    }
                     // An open meeting that has gone away returns to the home list.
                     if self.selected.is_some() && self.current().is_none() {
                         ask::close_model_picker(self);
                         self.meeting_return = None;
                         self.selected = None;
                         self.saved = Saved::default();
+                        self.restore_question_draft();
                     }
                     if self.meeting_tab == meeting::Tab::Notes
                         && self.current().is_some_and(|m| m.notes.is_empty())

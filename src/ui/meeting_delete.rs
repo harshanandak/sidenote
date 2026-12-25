@@ -729,14 +729,17 @@ impl State {
         self.tasks.items_changed();
         for id in hidden.iter().flatten() {
             self.drop_unsaved_answer(id);
+            self.drop_meeting_question_draft(id);
         }
         if self.selected.is_some() && self.current().is_none() {
             if current {
                 self.reset_navigation();
+                self.restore_question_draft();
             } else {
                 self.meeting_return = None;
                 self.selected = None;
                 self.saved = Default::default();
+                self.restore_question_draft();
             }
         }
         self.update_after_recycle();

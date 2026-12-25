@@ -19,6 +19,16 @@ use std::{
 
 pub const OPENCODE_THINKING: &str = "OpenCode has no separate effort flag. Choose a thinking variant with provider/model#variant in Models and agents.";
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum AskDraftPage {
+    Page(super::nav::Page),
+    Meeting(String),
+    Live,
+    Project(String),
+    Company(String),
+    Team(String),
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum AskOptionsSection {
     Mode,
@@ -59,6 +69,8 @@ pub struct AskSettings {
     /// The scope from before the open project page. Choosing another scope there clears it.
     pub(super) before_project: Option<Option<core::ask_scope::AskScope>>,
     pub scoped_threads: HashMap<String, String>,
+    pub(super) draft_page: Option<AskDraftPage>,
+    pub(super) question_drafts: HashMap<AskDraftPage, String>,
     pub loaded_scope: String,
     pub live_chat: String,
     pub chat: Thinking,
@@ -113,6 +125,8 @@ impl AskSettings {
             scoped: None,
             before_project: None,
             scoped_threads: HashMap::new(),
+            draft_page: None,
+            question_drafts: HashMap::new(),
             loaded_scope: String::new(),
             live_chat: core::live_ask_key(&chrono::Local::now().timestamp_millis().to_string()),
             chat: prefs.ask_chat_thinking,
@@ -131,8 +145,126 @@ impl AskSettings {
             overrides: HashMap::new(),
         }
     }
+
+    fn store_question_draft(&mut self, page: AskDraftPage, text: String) {
+        if text.trim().is_empty() {
+            self.question_drafts.remove(&page);
+        } else {
+            self.question_drafts.insert(page, text);
+        }
+    }
 }
 impl State {
+    pub(super) fn ask_draft_page(&self) -> AskDraftPage {
+        if self.on_live() {
+            return AskDraftPage::Live;
+        }
+        if let Some(id) = &self.selected {
+            return AskDraftPage::Meeting(id.clone());
+        }
+        match self.page() {
+            super::nav::Page::ProjectDetail => self.hub.project_id.as_deref().map_or(
+                AskDraftPage::Page(super::nav::Page::ProjectDetail),
+                |id| {
+                    AskDraftPage::Project(
+                        super::project_workspace::follow_project_redirects(self, id).to_owned(),
+                    )
+                },
+            ),
+            super::nav::Page::Companies => self.companies.selected.clone().map_or(
+                AskDraftPage::Page(super::nav::Page::Companies),
+                AskDraftPage::Company,
+            ),
+            super::nav::Page::TeamDetail => self.hub.team_id.clone().map_or(
+                AskDraftPage::Page(super::nav::Page::TeamDetail),
+                AskDraftPage::Team,
+            ),
+            page => AskDraftPage::Page(page),
+        }
+    }
+
+    pub(super) fn stash_question_draft(&mut self) {
+        if self.ask_settings.draft_page.is_none() {
+            return;
+        }
+        let page = self.ask_draft_page();
+        self.ask_settings.draft_page = None;
+        let text = std::mem::take(&mut self.question.text);
+        self.ask_settings.store_question_draft(page, text);
+        self.question = TextEdit::new("");
+    }
+
+    pub(super) fn restore_question_draft(&mut self) {
+        let page = self.ask_draft_page();
+        if self.ask_settings.draft_page.as_ref() == Some(&page) {
+            return;
+        }
+        if let Some(prev) = self.ask_settings.draft_page.take() {
+            let text = std::mem::take(&mut self.question.text);
+            self.ask_settings.store_question_draft(prev, text);
+        }
+        let restored = self
+            .ask_settings
+            .question_drafts
+            .remove(&page)
+            .unwrap_or_default();
+        self.question = TextEdit::new(&restored);
+        self.ask_settings.draft_page = Some(page);
+    }
+
+    pub(super) fn clear_current_question_draft(&mut self) {
+        let page = self.ask_draft_page();
+        self.ask_settings.question_drafts.remove(&page);
+        self.question = TextEdit::new("");
+    }
+
+    pub(super) fn drop_meeting_question_draft(&mut self, id: &str) {
+        let key = AskDraftPage::Meeting(id.to_owned());
+        self.ask_settings.question_drafts.remove(&key);
+        if self.ask_settings.draft_page.as_ref() == Some(&key)
+            || self.selected.as_deref() == Some(id)
+        {
+            self.question = TextEdit::new("");
+            self.ask_settings.draft_page = None;
+        }
+    }
+
+    pub(super) fn drop_project_question_draft(&mut self, id: &str) {
+        let key = AskDraftPage::Project(id.to_owned());
+        self.ask_settings.question_drafts.remove(&key);
+        if self.ask_settings.draft_page.as_ref() == Some(&key) {
+            self.question = TextEdit::new("");
+            self.ask_settings.draft_page = None;
+        }
+    }
+
+    pub(super) fn prune_project_question_drafts(&mut self) {
+        let has_project = self
+            .ask_settings
+            .question_drafts
+            .keys()
+            .any(|page| matches!(page, AskDraftPage::Project(_)))
+            || matches!(self.ask_settings.draft_page, Some(AskDraftPage::Project(_)));
+        if !has_project {
+            return;
+        }
+        let live: std::collections::HashSet<String> = super::projects_page::project_entries(self)
+            .into_iter()
+            .map(|entry| entry.id)
+            .collect();
+        self.ask_settings
+            .question_drafts
+            .retain(|page, _| match page {
+                AskDraftPage::Project(id) => live.contains(id),
+                _ => true,
+            });
+        if let Some(AskDraftPage::Project(id)) = &self.ask_settings.draft_page
+            && !live.contains(id)
+        {
+            self.question = TextEdit::new("");
+            self.ask_settings.draft_page = None;
+        }
+    }
     pub(super) fn active_scoped_ask(&self) -> Option<&core::ask_scope::AskScope> {
         (!self.companies.open)
             .then_some(self.ask_settings.scoped.as_ref())
