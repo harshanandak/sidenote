@@ -744,7 +744,7 @@ impl NativeRecorder {
             tags: Vec::new(),
             extra: serde_json::Map::new(),
         };
-        let folder = match MeetingFolder::create(&self.meetings_dir, &manifest) {
+        let folder = match MeetingFolder::start(&self.meetings_dir, &manifest, self.diagnostic) {
             Ok(folder) => Arc::new(folder),
             Err(error) => {
                 let recorder_error = RecorderError::from(error);
@@ -2867,6 +2867,9 @@ mod tests {
                 started_at_ms: read_manifest(&root.path().join(id.as_str())).created_at_ms,
             }
         );
+        let directory = root.path().join(id.as_str());
+        assert!(directory.join("active.lock").exists());
+        assert!(MeetingFolder::claim(directory.clone()).is_err());
         assert!(recorder.levels().unwrap().is_some());
         let folder = root.path().join(id.as_str());
         wait_until("both fixture tracks to be written", || {
@@ -2891,6 +2894,7 @@ mod tests {
 
         let manifest = read_manifest(&folder);
         assert_eq!(manifest.id, id.as_str());
+        assert!(MeetingFolder::claim(directory).is_ok());
         assert_eq!(manifest.title, "Session test");
         assert_eq!(manifest.status, MeetingStatus::Complete);
         assert_eq!(manifest.error, None);
@@ -4037,6 +4041,7 @@ mod tests {
         assert_eq!(recorder.status().unwrap(), RecorderStatus::Idle);
         let folder = root.path().join(id.as_str());
         assert_eq!(read_manifest(&folder).status, MeetingStatus::Transcribing);
+        assert!(MeetingFolder::claim(folder.clone()).is_err());
         let ordinary = fs::read_to_string(folder.join("transcript.ndjson")).unwrap();
         assert!(!ordinary.is_empty() && !ordinary.contains("speaker"));
         drop(recorder);
