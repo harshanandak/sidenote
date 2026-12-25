@@ -1178,6 +1178,7 @@ mod tests {
     fn settings_summary_template_edit_opens_the_summary_prompt() {
         let _scoped = crate::test_paths::scoped();
         let mut state = State::new();
+        state.ai_notes.settings = Some(sidenote::core::notes::settings().unwrap());
         state.open_hex();
         state.hex.section = crate::ui::hex::Section::AiNotes;
         select(&mut state, index_of("memory-proposals"));
