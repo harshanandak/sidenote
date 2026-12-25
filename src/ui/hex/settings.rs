@@ -5,7 +5,8 @@ use crate::ui::{
     kit::{
         motion,
         nav_item::{ICON_SLOT, NavItemState, ROW_GAP, ROW_PAD, nav_item},
-        tokens::Space,
+        segmented::{SegmentedVariant, segment, segment_label, segmented_track},
+        tokens::{Elevation, Radius, Size, Space, corner},
     },
     nav, tasks,
     widgets::ButtonDisabled,
@@ -29,7 +30,6 @@ mod recorder_words;
 mod registry;
 
 pub(in crate::ui) const DRAWER_AT: f32 = 600.0;
-const TAB_H: f32 = 28.0;
 const PAGE_COLUMN: f32 = 700.0;
 
 #[derive(Default)]
@@ -39,6 +39,12 @@ pub struct Settings {
     pub nav_hidden: bool,
     pub last_tabs: BTreeMap<String, usize>,
     back: Option<ReturnTo>,
+    /// The pages whose links led here. Back goes through them before it leaves Settings.
+    linked_from: Vec<LinkedFrom>,
+    /// Where to put the page back to, and the frames left to do it in.
+    restore_scroll: Option<(f32, u8)>,
+    /// The selected tab changed and may lie outside a narrow window's tab track.
+    reveal_tab: bool,
     pub advanced: HashSet<&'static str>,
     pub highlighted: Option<(String, Instant)>,
     pub highlight_clock: Option<(Instant, f64)>,
@@ -76,7 +82,13 @@ struct ReturnTo {
     live: bool,
     meeting_tab: crate::ui::meeting::Tab,
 }
+struct LinkedFrom {
+    page: Page,
+    tab: usize,
+    offset: f32,
+}
 pub(super) fn remember_back(s: &mut State) {
+    s.hex.shell.linked_from.clear();
     s.hex.shell.back = Some(ReturnTo {
         page: s.page(),
         selected: s.selected.clone(),
@@ -121,6 +133,14 @@ impl Page {
         Self::Updates,
         Self::Diagnostics,
     ];
+    fn subtitle(self) -> Option<&'static str> {
+        match self {
+            Self::Appearance => Some("Changes show straight away. Ctrl+Z takes back the last one."),
+            Self::Hex => Some("How Sidenote records and transcribes meetings on this PC"),
+            Self::People => Some("How Sidenote tells our team from everyone else"),
+            _ => None,
+        }
+    }
     fn group(self) -> &'static str {
         match self {
             Self::General | Self::Meetings | Self::Prompts | Self::Experimental | Self::People => {
@@ -300,12 +320,30 @@ pub(crate) fn navigate(s: &mut State, page: Page, tab: usize) {
         s.hex_check_settings();
     }
     s.hex.shell.navigation_open = false;
+    s.hex.shell.linked_from.clear();
+    s.hex.shell.restore_scroll = None;
+    s.hex.shell.reveal_tab = true;
     s.hex.section = page.section(tab);
     s.hex.select_open = None;
     s.hex.filter = TextEdit::default();
     remember_tab(s, page, tab);
     super::super::scene_scroll(s, "hex-top");
     timing.ready();
+}
+
+/// Opens another Settings page from a link, so Back returns to the link where it was.
+fn follow_link(tx: &mut Tx, page: Page, tab: usize) {
+    tx.read_scroll_offset("hex-scroll", move |s: &mut State, pos, _| {
+        let (from, from_tab) = active(s);
+        let mut links = std::mem::take(&mut s.hex.shell.linked_from);
+        links.push(LinkedFrom {
+            page: from,
+            tab: from_tab,
+            offset: pos.map_or(0.0, |pos| pos.offset[1]),
+        });
+        navigate(s, page, tab);
+        s.hex.shell.linked_from = links;
+    });
 }
 
 /// Settings > People has no tabs. Its key holds the People page's own tab.
@@ -322,6 +360,14 @@ fn remember_tab(s: &mut State, page: Page, tab: usize) {
 }
 
 fn back(s: &mut State) {
+    let mut links = std::mem::take(&mut s.hex.shell.linked_from);
+    if let Some(from) = links.pop() {
+        navigate(s, from.page, from.tab);
+        s.hex.shell.linked_from = links;
+        s.pending_scroll = None;
+        s.hex.shell.restore_scroll = Some((from.offset, 3));
+        return;
+    }
     let dest = s.hex.shell.back.take();
     s.go_home();
     if let Some(dest) = dest {
@@ -346,13 +392,23 @@ fn back(s: &mut State) {
     }
 }
 
-pub fn tick(s: &mut State, _tx: &mut Tx) -> bool {
+pub fn tick(s: &mut State, tx: &mut Tx) -> bool {
     let mut changed = false;
+    if let Some((offset, left)) = s.hex.shell.restore_scroll.take() {
+        tx.scroll_to_instant("hex-scroll", 0.0, offset);
+        s.hex.shell.restore_scroll = left.checked_sub(1).map(|left| (offset, left));
+        changed = true;
+    }
+    if s.on_hex() && std::mem::take(&mut s.hex.shell.reveal_tab) {
+        let tab = active(s).1;
+        tx.scroll_into_view_in("settings-tabs-scroll", format!("settings-tab-{tab}"));
+        changed = true;
+    }
     #[cfg(windows)]
     {
         let speech = s.on_hex() && active(s) == (Page::Hex, 0) && !super::super::isolated();
         if speech {
-            _tx.wake_after(Duration::from_secs(1));
+            tx.wake_after(Duration::from_secs(1));
         }
         changed |= host::tick(s, speech);
     }
@@ -432,25 +488,23 @@ pub(crate) fn highlight(s: &State, key: &str, p: Palette) -> Color {
     {
         p.hit
     } else {
-        p.card
-    }
-}
-pub(crate) fn group_highlight(s: &State, key: &str, p: Palette) -> Color {
-    if s.hex
-        .shell
-        .highlighted
-        .as_ref()
-        .is_some_and(|(id, until)| id == key && highlight_now(s) < *until)
-    {
-        p.hit
-    } else {
         p.bg.alpha(0.0)
     }
 }
-pub(crate) use crate::ui::cards::panel;
+/// The name other pages use for [`highlight`].
+pub(crate) use highlight as group_highlight;
+/// A Settings group: plain rows on the page under one thin line.
+pub(crate) fn panel(p: Palette) -> El {
+    col()
+        .w_full()
+        .min_w(Space::X0)
+        .py(Space::X4)
+        .border_sides([Elevation::RING_SPREAD, 0.0, 0.0, 0.0], p.line)
+}
 
-pub(super) fn compact_rows(s: &State) -> bool {
-    !matches!(active(s).0, Page::General | Page::Appearance)
+/// Every Settings page uses the one compact row.
+pub(super) fn compact_rows(_s: &State) -> bool {
+    true
 }
 
 pub(crate) fn row_field_kit(k: &Kit, p: Palette) -> Kit {
@@ -473,6 +527,19 @@ pub(crate) fn short_select_width(s: &State, wide: f32) -> f32 {
     }
 }
 
+/// A menu as wide as its chosen value, for settings with short answers.
+fn fit_select(s: &State, select: Select, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
+    let kit = crate::ui::theme::short_menu_kit(row_field_kit(k, p));
+    select
+        .appearance(SelectAppearance::Inline)
+        .build(&kit, layer)
+        .h(Size::CONTROL)
+        .px(Space::X10)
+        .radius(corner(Radius::ROW))
+        .fill(p.chip)
+        .max_w(short_select_width(s, 180.0))
+}
+
 pub(crate) fn row_control(s: &State, control: El) -> El {
     if s.app_w.get() < DRAWER_AT {
         control.max_w((s.app_w.get() - 64.0).max(0.0))
@@ -481,17 +548,6 @@ pub(crate) fn row_control(s: &State, control: El) -> El {
     }
 }
 
-fn ownership_text() -> &'static str {
-    "Settings labeled Hex also change Hex."
-}
-fn ownership(p: Palette) -> El {
-    row()
-        .w_full()
-        .items_center()
-        .gap(6.0)
-        .mt(10.0)
-        .child(roles::SMALL.wrap(ownership_text(), p.soft))
-}
 pub(crate) fn row_icon(key: &str) -> &'static rune::Icon {
     match key.trim_start_matches("hs-") {
         "relay-preview" => &icons::REFRESH_CW,
@@ -582,42 +638,33 @@ pub(crate) fn setting_row(
     _local: bool,
     p: Palette,
 ) -> El {
-    if compact_rows(s) {
-        let copy = cards::settings_copy(name, p)
-            .children((!help.is_empty()).then(|| roles::META.wrap(help, p.soft)));
-        return cards::settings_row(!help.is_empty())
-            .key(key)
-            .fill(group_highlight(s, key, p))
-            .child(copy)
-            .child(row_control(s, control));
-    }
-    let title = roles::NAME.wrap(name, p.ink);
-    super::plain_row_shell()
+    let copy = cards::settings_copy(name, p)
+        .children((!help.is_empty()).then(|| roles::META.wrap(help, p.soft)));
+    cards::settings_row(!help.is_empty())
         .key(key)
-        .fill(group_highlight(s, key, p))
-        .child(crate::ui::cards::copy(title, help, p))
-        .child(control)
+        .fill(highlight(s, key, p))
+        .child(copy)
+        .child(row_control(s, control))
+}
+/// The heading over a Settings group.
+pub(crate) fn group_title(title: &str, p: Palette) -> El {
+    roles::SMALL.bold().wrap(title, p.soft).ml(Space::X4)
 }
 pub(crate) fn card(title: &str, body: El, p: Palette) -> El {
-    titled_card(title, body, p, roles::GROUP, 18.0)
-}
-fn settings_card(title: &str, body: El, p: Palette) -> El {
-    titled_card(title, body, p, roles::SMALL.bold(), roles::SECTION_TOP)
-}
-fn titled_card(title: &str, body: El, p: Palette, role: roles::Role, top: f32) -> El {
     col()
         .w_full()
-        .min_w(0.0)
-        .gap(8.0)
-        .mt(top)
+        .min_w(Space::X0)
+        .gap(Space::X6)
+        .mt(Space::X16)
         .child(if title.starts_with("Hex") {
             row()
+                .ml(Space::X4)
                 .items_center()
-                .gap(6.0)
+                .gap(Space::X6)
                 .child(icons::draw(&icons::HEX_MARK, 14.0, p.soft))
-                .child(role.wrap(title, p.soft))
+                .child(roles::SMALL.bold().wrap(title, p.soft))
         } else {
-            role.wrap(title, p.soft)
+            group_title(title, p)
         })
         .child(panel(p).child(body.w_full()))
 }
@@ -1781,45 +1828,47 @@ fn path(page: Page, tab: usize) -> String {
         |name| format!("{} / {name}", page.name()),
     )
 }
-pub(in crate::ui) fn tab_bar(s: &State, p: Palette, page: Page, selected: usize) -> El {
-    let names = page.tabs();
-    let mut tabs = row()
-        .key("settings-tabs")
-        .role("tablist")
-        .label(format!("{} sections", page.name()))
-        .w_full()
-        .gap(4.0)
-        .mt(16.0)
-        .flex_wrap()
-        .focus_group();
-    for (tab, name) in names.iter().enumerate() {
-        if !tab_visible(s, page, tab) && tab != selected {
-            continue;
-        }
-        let selected = tab == selected;
-        let ink = if selected { p.ink } else { p.soft };
-        tabs = tabs.child(
-            pressable(
-                row()
-                    .h(TAB_H)
-                    .px(10.0)
-                    .items_center()
-                    .radius(crate::ui::kit::tokens::corner(7.0))
-                    .fill(if selected { p.sel } else { Color::TRANSPARENT })
-                    .hover(p.chip)
-                    .focus_ring(1.0, 0.0, p.line)
-                    .child(roles::CONTROL.line(*name, ink)),
+/// The page's tabs in one track. It scrolls sideways when large text makes it wider than the page.
+fn tab_bar(s: &State, p: Palette, page: Page, selected: usize) -> El {
+    let variant = SegmentedVariant::Regular;
+    let narrow = s.app_w.get() < DRAWER_AT;
+    let tabs = page
+        .tabs()
+        .iter()
+        .enumerate()
+        .filter(|(tab, _)| tab_visible(s, page, *tab) || *tab == selected)
+        .map(|(tab, name)| {
+            let selected = tab == selected;
+            let item = segment(
+                "settings-tabs",
+                segment_label(*name, selected, variant, p),
+                None,
+                selected,
+                variant,
+                p,
             )
             .key(format!("settings-tab-{tab}"))
             .role("tab")
-            .focus_selected(selected)
             .label(*name)
-            .on_press(move |s: &mut State| {
-                navigate(s, page, tab);
-            }),
-        );
-    }
-    tabs
+            .focus_selected(selected)
+            .focus_ring(2.0, 1.0, p.accent)
+            .hover(p.button_hover)
+            .press_on_return()
+            .on_press(move |s: &mut State| navigate(s, page, tab));
+            if narrow { item.px(Space::X6) } else { item }
+        });
+    let track = segmented_track(tabs, variant, p)
+        .key("settings-tabs")
+        .role("tablist")
+        .label(format!("{} sections", page.name()))
+        .self_start();
+    col()
+        .key("settings-tabs-scroll")
+        .w_full()
+        .min_w(Space::X0)
+        .mt(Space::X16)
+        .scroll_x()
+        .child(track)
 }
 fn has_hex_rows(s: &State, page: Page, tab: usize, folded: bool) -> bool {
     s.hex.settings.iter().any(|st| {
@@ -1861,7 +1910,6 @@ fn hex_rows(
         "labs.live_captions" => 5,
         _ => 6,
     });
-    let compact = compact_rows(s);
     let has_row = items.iter().any(|st| {
         matches!(
             st.key.as_str(),
@@ -1870,13 +1918,11 @@ fn hex_rows(
     });
     let mut body = col().w_full();
     if has_row {
-        body = body
-            .child(
-                keep_audio_row(s, k, p, layer)
-                    .key("keep-audio")
-                    .fill(highlight(s, "keep-audio", p)),
-            )
-            .children((!compact).then(|| hairline(p)));
+        body = body.child(
+            keep_audio_row(s, k, p, layer)
+                .key("keep-audio")
+                .fill(highlight(s, "keep-audio", p)),
+        );
     }
     for st in items {
         if matches!(
@@ -1885,9 +1931,7 @@ fn hex_rows(
         ) {
             continue;
         }
-        body = body
-            .child(super::setting_row(s, k, st, place(st), p, layer))
-            .children((!compact).then(|| hairline(p)));
+        body = body.child(super::setting_row(s, k, st, place(st), p, layer));
     }
     body
 }
@@ -1949,7 +1993,7 @@ fn daily_check_needs_memory(s: &State, k: &Kit, p: Palette) -> El {
         .child(notice);
     cards::settings_row(true)
         .key("feature-Daily check")
-        .fill(group_highlight(s, "feature-Daily check", p))
+        .fill(highlight(s, "feature-Daily check", p))
         .child(copy)
         .child(row_control(s, switch))
 }
@@ -2225,55 +2269,62 @@ fn recording_microphone(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> 
         let options = microphone_options(devices);
         let current =
             microphone_current_label(devices, s.hex.recorder_microphone.as_deref(), &options);
-        Select::new("recorder-microphone-select", &options)
-            .label("Microphone")
-            .current(Some(current))
-            .appearance(SelectAppearance::Field)
-            .width(short_select_width(s, 180.0))
-            .open(s.hex.select_open.as_deref() == Some("recorder-microphone-select"))
-            .on_toggle(|s: &mut State| {
-                s.hex.select_open = if s.hex.select_open.is_some() {
-                    None
-                } else {
-                    Some("recorder-microphone-select".into())
-                };
-            })
-            .on_close(|s: &mut State| s.hex.select_open = None)
-            .on_choose(|s: &mut State, value: &str, _: &mut Tx| {
-                let microphone = microphone_id_for_label(&s.hex.shell.recorder_microphones, value);
-                set_recorder_microphone(s, microphone);
-                s.hex.select_open = None;
-            })
-            .build(&row_field_kit(k, p), layer)
+        fit_select(
+            s,
+            Select::new("recorder-microphone-select", &options)
+                .label("Microphone")
+                .current(Some(current))
+                .open(s.hex.select_open.as_deref() == Some("recorder-microphone-select"))
+                .on_toggle(|s: &mut State| {
+                    s.hex.select_open = if s.hex.select_open.is_some() {
+                        None
+                    } else {
+                        Some("recorder-microphone-select".into())
+                    };
+                })
+                .on_close(|s: &mut State| s.hex.select_open = None)
+                .on_choose(|s: &mut State, value: &str, _: &mut Tx| {
+                    let microphone =
+                        microphone_id_for_label(&s.hex.shell.recorder_microphones, value);
+                    set_recorder_microphone(s, microphone);
+                    s.hex.select_open = None;
+                }),
+            k,
+            p,
+            layer,
+        )
     };
     let apps = &s.hex.shell.recorder_apps;
     let source_options = system_source_options(apps, &s.hex.recorder_system_source);
     let source_current = system_source_current_label(apps, &s.hex.recorder_system_source);
-    let system_source_select = Select::new("recorder-system-source-select", &source_options)
-        .label("System audio source")
-        .current(Some(source_current.as_str()))
-        .appearance(SelectAppearance::Field)
-        .width(short_select_width(s, 180.0))
-        .open(s.hex.select_open.as_deref() == Some("recorder-system-source-select"))
-        .on_toggle(|s: &mut State| {
-            s.hex.select_open = if s.hex.select_open.is_some() {
-                None
-            } else {
-                refresh_recorder_apps(s);
-                Some("recorder-system-source-select".into())
-            };
-        })
-        .on_close(|s: &mut State| s.hex.select_open = None)
-        .on_choose(|s: &mut State, value: &str, _: &mut Tx| {
-            let choice = system_source_for_label(
-                &s.hex.shell.recorder_apps,
-                &s.hex.recorder_system_source,
-                value,
-            );
-            set_recorder_system_source(s, choice);
-            s.hex.select_open = None;
-        })
-        .build(&row_field_kit(k, p), layer);
+    let system_source_select = fit_select(
+        s,
+        Select::new("recorder-system-source-select", &source_options)
+            .label("System audio source")
+            .current(Some(source_current.as_str()))
+            .open(s.hex.select_open.as_deref() == Some("recorder-system-source-select"))
+            .on_toggle(|s: &mut State| {
+                s.hex.select_open = if s.hex.select_open.is_some() {
+                    None
+                } else {
+                    refresh_recorder_apps(s);
+                    Some("recorder-system-source-select".into())
+                };
+            })
+            .on_close(|s: &mut State| s.hex.select_open = None)
+            .on_choose(|s: &mut State, value: &str, _: &mut Tx| {
+                let choice = system_source_for_label(
+                    &s.hex.shell.recorder_apps,
+                    &s.hex.recorder_system_source,
+                    value,
+                );
+                set_recorder_system_source(s, choice);
+                s.hex.select_open = None;
+            }),
+        k,
+        p,
+        layer,
+    );
     let system_audio = s.hex.recorder_system_audio;
     col()
         .w_full()
@@ -2534,7 +2585,7 @@ fn hex_import_card(p: Palette) -> Option<El> {
                 .key("from-hex-meetings"),
         );
     }
-    Some(settings_card("From Hex", body, p).key("from-hex-card"))
+    Some(card("From Hex", body, p).key("from-hex-card"))
 }
 
 fn save_labs(s: &mut State, edit: impl FnOnce(&mut sidenote::core::meeting_watch::Labs)) {
@@ -2564,33 +2615,36 @@ fn labs(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let minutes = s.config.labs.silence_minutes.minutes();
     let options = [10, 20, 30, 60].map(|n| format!("{n} minutes"));
     let current = format!("{minutes} minutes");
-    let duration = Select::new("labs-silence-minutes", &options)
-        .label("Stop after no speech for")
-        .current(Some(current.as_str()))
-        .appearance(SelectAppearance::Field)
-        .width(short_select_width(s, 180.0))
-        .open(s.hex.select_open.as_deref() == Some("labs-silence-minutes"))
-        .on_toggle(|s: &mut State| {
-            s.hex.select_open = if s.hex.select_open.is_some() {
-                None
-            } else {
-                Some("labs-silence-minutes".into())
-            };
-        })
-        .on_close(|s: &mut State| s.hex.select_open = None)
-        .on_choose(|s: &mut State, value: &str, _: &mut Tx| {
-            use sidenote::core::meeting_watch::SilenceMinutes;
-            let minutes = match value {
-                "10 minutes" => SilenceMinutes::Ten,
-                "30 minutes" => SilenceMinutes::Thirty,
-                "60 minutes" => SilenceMinutes::Sixty,
-                _ => SilenceMinutes::Twenty,
-            };
-            save_labs(s, |labs| labs.silence_minutes = minutes);
-            s.hex.select_open = None;
-        })
-        .build(&row_field_kit(k, p), layer);
-    settings_card("Labs", col().w_full()
+    let duration = fit_select(
+        s,
+        Select::new("labs-silence-minutes", &options)
+            .label("Stop after no speech for")
+            .current(Some(current.as_str()))
+            .open(s.hex.select_open.as_deref() == Some("labs-silence-minutes"))
+            .on_toggle(|s: &mut State| {
+                s.hex.select_open = if s.hex.select_open.is_some() {
+                    None
+                } else {
+                    Some("labs-silence-minutes".into())
+                };
+            })
+            .on_close(|s: &mut State| s.hex.select_open = None)
+            .on_choose(|s: &mut State, value: &str, _: &mut Tx| {
+                use sidenote::core::meeting_watch::SilenceMinutes;
+                let minutes = match value {
+                    "10 minutes" => SilenceMinutes::Ten,
+                    "30 minutes" => SilenceMinutes::Thirty,
+                    "60 minutes" => SilenceMinutes::Sixty,
+                    _ => SilenceMinutes::Twenty,
+                };
+                save_labs(s, |labs| labs.silence_minutes = minutes);
+                s.hex.select_open = None;
+            }),
+        k,
+        p,
+        layer,
+    );
+    card("Labs", col().w_full()
         .children(s.config.features.indic_engine.then(|| setting_row(s, "labs-language-detection", "Language detection (experimental)",
             "Enable the standalone prepared-audio language stage. Writes advisory guesses only; transcription stays unchanged. Confidence thresholds are uncalibrated.",
             Switch::new(s.config.labs.language_detection)
@@ -2739,7 +2793,7 @@ fn relay_labs(s: &State, k: &Kit, p: Palette) -> El {
                         ));
                     }
                     Err(error) => {
-                        s.feature_error = Some(
+                        s.hex.shell.relay_error = Some(
                             sidenote::core::validation_message(&error)
                                 .unwrap_or("Could not save relay preview settings.")
                                 .into(),
@@ -2839,9 +2893,6 @@ fn relay_address(s: &State, k: &Kit, p: Palette) -> El {
                 .key("relay-read-only-note"),
         );
     }
-    if let Some(error) = &s.hex.shell.relay_error {
-        out = out.child(roles::SMALL.wrap(error, p.warn).role("alert"));
-    }
     out
 }
 fn vocabulary(s: &State, k: &Kit, p: Palette) -> El {
@@ -2872,7 +2923,7 @@ fn vocabulary(s: &State, k: &Kit, p: Palette) -> El {
     out
 }
 fn sync_page(s: &State, k: &Kit, p: Palette) -> El {
-    let devices = col().w_full().child(settings_card(
+    let devices = col().w_full().child(card(
         "Devices",
         devices(s, k, p).child(feature(
             s,
@@ -2891,7 +2942,7 @@ fn sync_page(s: &State, k: &Kit, p: Palette) -> El {
     if s.hex.shell.relay.enabled {
         col()
             .w_full()
-            .child(settings_card("Labs", relay_labs(s, k, p), p).key("relay-labs-card"))
+            .child(card("Labs", relay_labs(s, k, p), p).key("relay-labs-card"))
             .child(super::super::relay::section(s, k, p))
             .child(devices)
     } else {
@@ -2899,7 +2950,7 @@ fn sync_page(s: &State, k: &Kit, p: Palette) -> El {
             .w_full()
             .child(devices)
             .child(super::super::relay::peers_card(s, p))
-            .child(settings_card("Labs", relay_labs(s, k, p), p).key("relay-labs-card"))
+            .child(card("Labs", relay_labs(s, k, p), p).key("relay-labs-card"))
     }
 }
 fn hex_fold(title: &str, key: &str, open: bool, p: Palette) -> El {
@@ -2937,7 +2988,7 @@ fn hex_summaries(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         for st in settings.into_iter() {
             rows = rows.child(super::setting_row(s, k, st, place(st), p, layer));
         }
-        out = out.child(settings_card("Hex · Separate summary engine", rows, p));
+        out = out.child(card("Hex · Separate summary engine", rows, p));
     }
     out
 }
@@ -3134,7 +3185,7 @@ fn knowledge_base(s: &State, k: &Kit, p: Palette) -> El {
         .button_disabled(!kb.is_empty() && kb.validate().is_err())
         .on_press(save_kb),
     );
-    settings_card("Knowledge base", body, p).key("knowledge-base")
+    card("Knowledge base", body, p).key("knowledge-base")
 }
 
 const TASK_GROUPINGS: [TaskGrouping; 6] = [
@@ -3156,8 +3207,6 @@ fn work_select(
     Select::new(key, options)
         .label(label)
         .current(current)
-        .appearance(SelectAppearance::Field)
-        .width(short_select_width(s, 180.0))
         .open(s.hex.select_open.as_deref() == Some(key))
         .on_toggle(move |s: &mut State| {
             s.hex.select_open = if s.hex.select_open.is_some() {
@@ -3175,36 +3224,39 @@ fn work_tasks(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         TasksLayout::List => "List",
         TasksLayout::Board => "Board",
     };
-    let select = Select::new("work-tasks-layout-select", &options)
-        .label("Tasks open as")
-        .current(Some(current))
-        .appearance(SelectAppearance::Field)
-        .width(short_select_width(s, 180.0))
-        .open(s.hex.select_open.as_deref() == Some("work-tasks-layout-select"))
-        .on_toggle(|s: &mut State| {
-            s.hex.select_open = if s.hex.select_open.is_some() {
-                None
-            } else {
-                Some("work-tasks-layout-select".into())
-            };
-        })
-        .on_close(|s: &mut State| s.hex.select_open = None)
-        .on_choose(|s: &mut State, value: &str, _| {
-            let layout = if value == "Board" {
-                TasksLayout::Board
-            } else {
-                TasksLayout::List
-            };
-            if s.save_layout(layout).is_ok() {
-                s.feature_error = None;
-                s.hex.shell.saved = Some(Instant::now() + Duration::from_secs(2));
-            } else {
-                s.hex.shell.saved = None;
-                s.feature_error = Some("Could not save Tasks settings. Try again.".into());
-            }
-            s.hex.select_open = None;
-        })
-        .build(&row_field_kit(k, p), layer);
+    let select = fit_select(
+        s,
+        Select::new("work-tasks-layout-select", &options)
+            .label("Tasks open as")
+            .current(Some(current))
+            .open(s.hex.select_open.as_deref() == Some("work-tasks-layout-select"))
+            .on_toggle(|s: &mut State| {
+                s.hex.select_open = if s.hex.select_open.is_some() {
+                    None
+                } else {
+                    Some("work-tasks-layout-select".into())
+                };
+            })
+            .on_close(|s: &mut State| s.hex.select_open = None)
+            .on_choose(|s: &mut State, value: &str, _| {
+                let layout = if value == "Board" {
+                    TasksLayout::Board
+                } else {
+                    TasksLayout::List
+                };
+                if s.save_layout(layout).is_ok() {
+                    s.feature_error = None;
+                    s.hex.shell.saved = Some(Instant::now() + Duration::from_secs(2));
+                } else {
+                    s.hex.shell.saved = None;
+                    s.feature_error = Some("Could not save Tasks settings. Try again.".into());
+                }
+                s.hex.select_open = None;
+            }),
+        k,
+        p,
+        layer,
+    );
 
     let grouping_options: Vec<_> = TASK_GROUPINGS
         .into_iter()
@@ -3225,37 +3277,42 @@ fn work_tasks(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             by => by,
         })
         .map(tasks::group_label);
-    let grouping_select = work_select(
+    let grouping_select = fit_select(
         s,
-        "work-tasks-grouping-select",
-        "Group tasks by",
-        &grouping_options,
-        grouping_current,
-    )
-    .placeholder("Unavailable")
-    // A queued Group menu save would land after this direct write and undo it.
-    .disabled(grouping_failed || s.edit_busy)
-    .on_choose(|s: &mut State, value: &str, _| {
-        s.hex.select_open = None;
-        if s.edit_busy {
-            return;
-        }
-        let Some(by) = TASK_GROUPINGS
-            .into_iter()
-            .find(|by| tasks::group_label(*by) == value)
-        else {
-            return;
-        };
-        if s.save_grouping(by).is_ok() {
-            s.feature_error = None;
-            s.hex.shell.saved = Some(Instant::now() + Duration::from_secs(2));
-        } else {
-            s.hex.shell.saved = None;
-            s.feature_error = Some("Could not save Tasks settings. Try again.".into());
-        }
-        s.hex.select_open = None;
-    })
-    .build(&row_field_kit(k, p), layer);
+        work_select(
+            s,
+            "work-tasks-grouping-select",
+            "Group tasks by",
+            &grouping_options,
+            grouping_current,
+        )
+        .placeholder("Unavailable")
+        // A queued Group menu save would land after this direct write and undo it.
+        .disabled(grouping_failed || s.edit_busy)
+        .on_choose(|s: &mut State, value: &str, _| {
+            s.hex.select_open = None;
+            if s.edit_busy {
+                return;
+            }
+            let Some(by) = TASK_GROUPINGS
+                .into_iter()
+                .find(|by| tasks::group_label(*by) == value)
+            else {
+                return;
+            };
+            if s.save_grouping(by).is_ok() {
+                s.feature_error = None;
+                s.hex.shell.saved = Some(Instant::now() + Duration::from_secs(2));
+            } else {
+                s.hex.shell.saved = None;
+                s.feature_error = Some("Could not save Tasks settings. Try again.".into());
+            }
+            s.hex.select_open = None;
+        }),
+        k,
+        p,
+        layer,
+    );
 
     let who_current = if s.tasks.who == Who::Mine && s.tasks.include_unassigned {
         "Mine + unassigned"
@@ -3264,31 +3321,36 @@ fn work_tasks(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     } else {
         "Everyone"
     };
-    let who_select = work_select(
+    let who_select = fit_select(
         s,
-        "work-tasks-who-select",
-        "Show",
-        &["Everyone", "Mine", "Mine + unassigned"],
-        Some(who_current),
-    )
-    .on_choose(|s: &mut State, value: &str, _| {
-        let (who, include_unassigned) = match value {
-            "Mine" => (Who::Mine, false),
-            "Mine + unassigned" => (Who::Mine, true),
-            _ => (Who::Everyone, false),
-        };
-        s.tasks.who = who;
-        s.tasks.include_unassigned = include_unassigned;
-        if s.save_task_audience().is_ok() {
-            s.feature_error = None;
-            s.hex.shell.saved = Some(Instant::now() + Duration::from_secs(2));
-        } else {
-            s.hex.shell.saved = None;
-            s.feature_error = Some("Could not save Tasks settings. Try again.".into());
-        }
-        s.hex.select_open = None;
-    })
-    .build(&row_field_kit(k, p), layer);
+        work_select(
+            s,
+            "work-tasks-who-select",
+            "Show",
+            &["Everyone", "Mine", "Mine + unassigned"],
+            Some(who_current),
+        )
+        .on_choose(|s: &mut State, value: &str, _| {
+            let (who, include_unassigned) = match value {
+                "Mine" => (Who::Mine, false),
+                "Mine + unassigned" => (Who::Mine, true),
+                _ => (Who::Everyone, false),
+            };
+            s.tasks.who = who;
+            s.tasks.include_unassigned = include_unassigned;
+            if s.save_task_audience().is_ok() {
+                s.feature_error = None;
+                s.hex.shell.saved = Some(Instant::now() + Duration::from_secs(2));
+            } else {
+                s.hex.shell.saved = None;
+                s.feature_error = Some("Could not save Tasks settings. Try again.".into());
+            }
+            s.hex.select_open = None;
+        }),
+        k,
+        p,
+        layer,
+    );
 
     let grouping_help = if grouping_failed {
         "Could not read this setting."
@@ -3315,7 +3377,7 @@ fn work_tasks(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             who_select,
         ),
     ];
-    settings_card(
+    card(
         "Tasks",
         col().w_full().children(
             rows.into_iter().map(|(key, name, help, control)| {
@@ -3416,13 +3478,14 @@ fn body(
             .children(s.config.features.indic_engine.then(|| {
                 crate::ui::widgets::action("Choose meeting languages", p)
                     .key("speech-language-link")
-                    .on_press(|s: &mut State| navigate(s, Page::Hex, 0))
+                    .self_start()
+                    .on_press(|_: &mut State, tx: &mut Tx| follow_link(tx, Page::Hex, 0))
             }))
             .children(s.config.features.indic_engine.then(|| advanced(
                 s,
                 col()
                     .w_full()
-                    .child(settings_card(
+                    .child(card(
                         "Language handling",
                         meeting_languages::section(s, k, p, layer),
                         p,
@@ -3436,7 +3499,7 @@ fn body(
             let engine_body = engine_body.child(host::card(s, k, p));
             col()
                 .w_full()
-                .child(settings_card(
+                .child(card(
                     "Built-in recorder",
                     recording_engine_status(s, p),
                     p,
@@ -3448,7 +3511,7 @@ fn body(
                         .mt(roles::SECTION_TOP)
                         .child(super::super::models::language_picker(s, k, p))
                 }))
-                .child(settings_card(
+                .child(card(
                     "Hex · Names and terms",
                     vocabulary(s, k, p),
                     p,
@@ -3458,7 +3521,7 @@ fn body(
                         .setting(PROXY_SIGN_IN)
                         .filter(|st| offers_proxy_sign_in(st))
                         .map(|st| {
-                            settings_card(
+                            card(
                                 "Hex · Downloads",
                                 super::setting_row(s, k, st, place(st), p, layer),
                                 p,
@@ -3469,13 +3532,13 @@ fn body(
         }
         (Page::Hex, 1) => col()
             .w_full()
-            .child(settings_card(
+            .child(card(
                 "Microphone and audio",
                 recording_microphone(s, k, p, layer),
                 p,
             ))
             .children(has_hex_rows(s, page, tab, false).then(|| {
-                settings_card(
+                card(
                     "Hex · Microphone",
                     hex_rows(s, k, p, layer, page, tab, false),
                     p,
@@ -3484,14 +3547,14 @@ fn body(
         (Page::Hex, 2) => col()
             .w_full()
             .children(s.hex.setting("meetings.providers").map(|st| {
-                settings_card(
+                card(
                     "Hex · Call apps",
                     readable::providers(s, k, st, p, layer),
                     p,
                 )
             }))
             .children(has_hex_rows(s, page, tab, false).then(|| {
-                settings_card(
+                card(
                     "Hex · Call detection",
                     hex_rows(s, k, p, layer, page, tab, false),
                     p,
@@ -3499,7 +3562,7 @@ fn body(
             })),
         (Page::Hex, _) => col()
             .w_full()
-            .child(settings_card(
+            .child(card(
                 "Meeting recording",
                 col()
                     .w_full()
@@ -3510,7 +3573,7 @@ fn body(
                 p,
             ))
             .children(has_hex_rows(s, page, tab, false).then(|| {
-                settings_card(
+                card(
                     "Hex · Meeting recording",
                     hex_rows(s, k, p, layer, page, tab, false),
                     p,
@@ -3519,7 +3582,7 @@ fn body(
             .children(has_hex_rows(s, page, tab, true).then(|| {
                 advanced(
                     s,
-                    settings_card(
+                    card(
                         "Hex · Recording compatibility",
                         hex_rows(s, k, p, layer, page, tab, true),
                         p,
@@ -3529,18 +3592,20 @@ fn body(
             })),
         (Page::Appearance, 1) => col()
             .w_full()
-            .child(colours::tab(s, k, p, system_dark)),
+            .child(colours::tab(s, k, p, system_dark, layer)),
         (Page::Appearance, 2) => col()
             .w_full()
             .child(look_shape::tab(s, k, p, system_dark)),
         (Page::Appearance, _) => col()
             .w_full()
             .child(appearance::mode_picker(s, k, p, system_dark))
-            .child(card(
-                "Hex · Preferences",
-                hex_rows(s, k, p, layer, page, tab, false),
-                p,
-            )),
+            .children(has_hex_rows(s, page, tab, false).then(|| {
+                card(
+                    "Hex · Preferences",
+                    hex_rows(s, k, p, layer, page, tab, false),
+                    p,
+                )
+            })),
         (Page::Sync, _) => col()
             .w_full()
             .child(sync_page(s, k, p))
@@ -3572,15 +3637,19 @@ fn body(
                                 .px(0.0)
                                 .py(7.0)
                                 .focus_ring(2.0, 2.0, p.accent)
-                                .on_press(|s: &mut State| navigate(s, Page::ConnectedApps, 0)),
+                                .on_press(|_: &mut State, tx: &mut Tx| {
+                                    follow_link(tx, Page::ConnectedApps, 0);
+                                }),
                         ),
                     )
             }))
-            .child(settings_card(
-                "Hex · Retention and files",
-                hex_rows(s, k, p, layer, page, 0, false),
-                p,
-            )),
+            .children(has_hex_rows(s, page, 0, false).then(|| {
+                card(
+                    "Hex · Retention and files",
+                    hex_rows(s, k, p, layer, page, 0, false),
+                    p,
+                )
+            })),
         (Page::Updates, _) => registry::render_updates(s, p, registry::APPLICATION_KEY),
         (Page::Diagnostics, _) => col()
             .w_full()
@@ -3588,18 +3657,20 @@ fn body(
             .child(crate::ui::response_times::section(p))
             .child(labs(s, k, p, layer))
             .child(ai_notes::section(s, k, p, ai_notes::Part::Advanced))
-            .child(settings_card(
+            .child(card(
                 "Update source",
                 registry::render_updates(s, p, registry::SOURCE_KEY)
                     .key(registry::SOURCE_KEY)
                     .padding(14.0),
                 p,
             ))
-            .child(settings_card(
-                "Hex · Diagnostics",
-                hex_rows(s, k, p, layer, page, 0, false),
-                p,
-            )),
+            .children(has_hex_rows(s, page, 0, false).then(|| {
+                card(
+                    "Hex · Diagnostics",
+                    hex_rows(s, k, p, layer, page, 0, false),
+                    p,
+                )
+            })),
     }
 }
 fn named_folder(s: &State, k: &Kit, p: Palette) -> El {
@@ -3622,7 +3693,7 @@ fn named_folder(s: &State, k: &Kit, p: Palette) -> El {
         }),
     );
     if open {
-        out = out.child(settings_card(
+        out = out.child(card(
             "Sync folder",
             roles::SMALL
                 .wrap(s.store.root.display().to_string(), p.ink)
@@ -3631,13 +3702,22 @@ fn named_folder(s: &State, k: &Kit, p: Palette) -> El {
             p,
         ));
         if s.hex.shell.relay.enabled {
-            out = out.child(settings_card("Relay address", relay_address(s, k, p), p));
+            out = out.child(card("Relay address", relay_address(s, k, p), p));
         }
     }
     out
 }
 fn floating_notice(content: El, variant: crate::ui::kit::notice::NoticeVariant, p: Palette) -> El {
     crate::ui::kit::notice::notice_surface(variant, p).child(content)
+}
+/// The recorder's page note with what failed named first, for pages that are not about recording.
+fn recorder_problem(s: &State, text: &str) -> String {
+    let recorder = super::recorder_state(s);
+    if text == recorder.guidance() && text != recorder.label() {
+        format!("{}. {text}", recorder.label())
+    } else {
+        text.into()
+    }
 }
 /// The recorder's page note as a notice. Fix opens the Engine tab, which holds the speech model download, so that tab shows no action.
 fn recorder_notice(s: &State, tab: usize, text: &str, p: Palette) -> El {
@@ -3704,7 +3784,7 @@ pub fn pane(
             Page::Hex | Page::Appearance => notices.push(floating_notice(
                 roles::SMALL
                     .medium()
-                    .wrap(text, p.warn)
+                    .wrap(recorder_problem(s, text), p.warn)
                     .wrap_anywhere()
                     .role("alert"),
                 crate::ui::kit::notice::NoticeVariant::Problem,
@@ -3720,7 +3800,12 @@ pub fn pane(
             p,
         ));
     }
-    if let Some(problem) = &s.feature_error {
+    let relay_error = s.hex.shell.relay_error.as_ref();
+    for problem in s
+        .feature_error
+        .iter()
+        .chain(relay_error.filter(|_| page == Page::Sync))
+    {
         notices.push(floating_notice(
             roles::SMALL.wrap(problem, p.warn).role("alert"),
             crate::ui::kit::notice::NoticeVariant::Problem,
@@ -3838,21 +3923,9 @@ pub fn pane(
                             .key("settings-title")
                             .mt(roles::SECTION_TOP),
                     )
-                    .children((page != Page::Prompts).then(|| {
-                        let line = if page == Page::People {
-                            "How Sidenote tells our team from everyone else"
-                        } else {
-                            "Applies to this device"
-                        };
-                        roles::META.wrap(line, p.faint).mt(4.0)
-                    }))
                     .children(
-                        matches!(page, Page::Appearance | Page::Privacy | Page::Diagnostics)
-                            .then(|| ownership(p)),
-                    )
-                    .children(
-                        (page == Page::Hex || (page == Page::Meetings && tab == 0))
-                            .then(|| ownership(p)),
+                        page.subtitle()
+                            .map(|line| roles::META.wrap(line, p.faint).mt(Space::X4)),
                     )
                     .children(
                         (page != Page::People && !page.tabs().is_empty())
@@ -4174,6 +4247,8 @@ pub(in crate::ui) mod tests {
     use crate::ui::isolated_process;
     use sidenote::core::ThemeMode;
 
+    mod design_tests;
+
     #[test]
     fn daily_check_keeps_configuration_reachable_while_off() {
         crate::test_paths::isolate();
@@ -4328,7 +4403,8 @@ pub(in crate::ui) mod tests {
         for (key, height) in [
             ("settings-back", 32.0),
             ("settings-page-Meetings", 32.0),
-            ("settings-tab-0", 28.0),
+            ("settings-tabs", 28.0),
+            ("settings-tab-0", 24.0),
         ] {
             assert_eq!(rect(key)[3], height, "{key}");
         }
@@ -4869,9 +4945,10 @@ pub(in crate::ui) mod tests {
 
         let state = &mut runtime.state;
         assert_eq!(
-            state.feature_error.as_deref(),
+            state.hex.shell.relay_error.as_deref(),
             Some("Could not save relay preview settings.")
         );
+        assert_eq!(state.feature_error, None);
         assert!(!state.hex.shell.relay.enabled);
         assert_eq!(
             state.hex.shell.relay.unavailable_reason.as_deref(),
@@ -5017,7 +5094,7 @@ pub(in crate::ui) mod tests {
     }
 
     #[test]
-    fn meetings_tab_row_stays_compact_and_hex_ownership_is_scoped_to_hex_rows() {
+    fn meetings_tab_row_stays_compact_and_summary_settings_stay_on_summaries() {
         assert_eq!(Page::Meetings.tabs(), ["Summaries", "Daily check"]);
         assert_eq!(
             Page::Hex.tabs(),
@@ -5027,7 +5104,6 @@ pub(in crate::ui) mod tests {
         assert_eq!(current(Page::Hex.section(1)), (Page::Hex, 1));
         assert_eq!(current(Page::Hex.section(2)), (Page::Hex, 2));
         assert_eq!(current(Page::Hex.section(3)), (Page::Hex, 3));
-        assert_eq!(ownership_text(), "Settings labeled Hex also change Hex.");
         let fixture: Vec<Setting> = serde_json::from_str(include_str!(
             "../../../tools/ui-fixtures/settings-recording.json"
         ))
@@ -5527,7 +5603,6 @@ pub(in crate::ui) mod tests {
 
     fn assert_appearance(rt: &mut rune::Runtime<State>, dark: bool, selected: usize, docked: bool) {
         settle_appearance(rt);
-        let system_dark = rt.env().system_dark;
         let palette = crate::ui::theme::palette(dark);
         let elements = rt.elements();
         let element = |key: &str| {
@@ -5556,8 +5631,8 @@ pub(in crate::ui) mod tests {
         assert!(
             elements
                 .iter()
-                .any(|item| item.text.as_deref() == Some("Applies to this device")),
-            "expected platform-neutral subtitle on Appearance page"
+                .any(|item| item.text.as_deref() == Page::Appearance.subtitle()),
+            "expected the Appearance subtitle"
         );
         assert!(
             elements
@@ -5565,14 +5640,14 @@ pub(in crate::ui) mod tests {
                 .all(|item| item.text.as_deref() != Some("Applies to this PC")),
             "Appearance page should not say Applies to this PC"
         );
-        for (index, key, label, preview_dark) in [
-            (0, "theme-mode-light", "Light", false),
-            (1, "theme-mode-dark", "Dark", true),
+        for (index, key, label, halves) in [
+            (0, "theme-mode-light", "Light", &[false][..]),
+            (1, "theme-mode-dark", "Dark", &[true][..]),
             (
                 2,
                 "theme-mode-system",
                 appearance::SYSTEM_MODE_LABEL,
-                system_dark,
+                &[false, true][..],
             ),
         ] {
             let radio = element(key);
@@ -5585,15 +5660,33 @@ pub(in crate::ui) mod tests {
             let preview = element(preview_key.as_str());
             assert_eq!(preview.rect, preview.visible);
             assert_eq!(preview.rect[3], 84.0);
-            assert_eq!(preview.radius, 8.0);
-            assert_eq!(preview.fill, crate::ui::theme::palette(preview_dark).bg);
-            if index == selected {
-                let ring = element(&format!("{key}-selection"));
-                assert_eq!(ring.rect, ring.visible);
-                assert_eq!(
-                    ring.rect, preview.rect,
-                    "{label} selection ring insets over its preview"
+            assert_eq!(preview.radius, 10.0);
+            for (half, half_dark) in halves.iter().enumerate() {
+                let shown = element(&format!("{key}-preview-{half}"));
+                assert_eq!(shown.fill, crate::ui::theme::palette(*half_dark).bg);
+                assert!(
+                    (shown.rect[2] * halves.len() as f32 - preview.rect[2]).abs() <= 3.0,
+                    "{label} half {half}: {:?} in {:?}",
+                    shown.rect,
+                    preview.rect
                 );
+            }
+            let marks = ["check", "selection"].map(|part| format!("{key}-{part}"));
+            for mark in &marks {
+                let mark = elements
+                    .iter()
+                    .find(|item| !item.exiting && item.key.as_deref() == Some(mark.as_str()));
+                assert_eq!(mark.is_some(), index == selected, "{label} selection marks");
+                if let Some(mark) = mark {
+                    assert_eq!(mark.rect, mark.visible, "{label} selection mark is cut off");
+                }
+            }
+            if index == selected {
+                let ring = element(&marks[1]).rect;
+                let [x, y, w, h] = preview.rect;
+                for (got, want) in ring.into_iter().zip([x - 4.0, y - 4.0, w + 8.0, h + 8.0]) {
+                    assert!((got - want).abs() <= 1.0, "{label} ring {ring:?}");
+                }
             }
         }
         let [column_x, _, column_w, _] = element("sidenote-theme-mode").rect;

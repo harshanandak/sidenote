@@ -185,7 +185,7 @@ pub trait ButtonDisabled {
 impl ButtonDisabled for El {
     fn button_disabled(self, disabled: bool) -> Self {
         if disabled {
-            self.disabled(true).dim(0.5).inert()
+            super::kit::button::disabled_look(self)
         } else {
             self
         }

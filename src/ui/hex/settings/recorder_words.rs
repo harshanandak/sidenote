@@ -1,6 +1,7 @@
 //! Built-in recorder settings for allowed detection languages and SideNote's own word list.
 use super::{
-    Kit, TextInput, highlight, recorder_save_failed, save_config, setting_row, settings_card,
+    Kit, TextInput, card as settings_card, highlight, recorder_save_failed, save_config,
+    setting_row,
 };
 use crate::ui::{
     State,
