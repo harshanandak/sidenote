@@ -456,6 +456,30 @@ impl TasksState {
         {
             self.board_tab = col;
         }
+        self.cancel_hidden_rename();
+    }
+
+    pub(super) fn cancel_rename(&mut self) {
+        if let Some(mut r) = self.rename.take() {
+            super::project::clear_matching_notice(&mut self.notice, &mut r.notice);
+        }
+    }
+
+    /// Closes the inline project rename when its project header is no longer visible.
+    pub(super) fn cancel_hidden_rename(&mut self) {
+        let Some(from) = self.rename.as_ref().map(|r| r.from.as_str()) else {
+            return;
+        };
+        let visible = self.layout == core::TasksLayout::List
+            && self.grouping == TaskGrouping::Project
+            && self
+                .arranged()
+                .groups
+                .iter()
+                .any(|g| matches!(&g.kind, GroupKind::Project(name) if name == from));
+        if !visible {
+            self.cancel_rename();
+        }
     }
 
     fn task_by_key(&self, key: &TickKey) -> Option<&TaskItem> {
@@ -1233,9 +1257,7 @@ impl State {
 
     /// Closes the inline project rename and drops its own notice.
     pub(super) fn cancel_rename(&mut self) {
-        if let Some(mut r) = self.tasks.rename.take() {
-            super::project::clear_matching_notice(&mut self.tasks.notice, &mut r.notice);
-        }
+        self.tasks.cancel_rename();
     }
 
     /// Writes an alias old -> new. Naming another existing project merges the two.
@@ -2147,6 +2169,7 @@ fn choose_grouping(s: &mut State, by: TaskGrouping) {
     s.tasks.close_menus();
     s.tasks.grouping = by;
     s.tasks.grouping_loaded = true;
+    s.tasks.cancel_hidden_rename();
     s.publish_edit(super::edit_worker::Job::Grouping {
         store: s.tasks.store.clone(),
         by,
@@ -2218,6 +2241,7 @@ fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         .plain()
         .placeholder("Search tasks")
         .on_line_edit(|s: &mut State| &mut s.tasks.search)
+        .on_change(|s: &mut State, _| s.tasks.cancel_hidden_rename())
         .on_key(search_key)
         .height(28.0)
         .width(Some(180.0))
@@ -4839,6 +4863,7 @@ pub(super) fn flat_title(s: &State, t: &TaskItem) -> String {
 
 impl State {
     fn save_task_filters(&mut self) {
+        self.tasks.cancel_hidden_rename();
         let timing = super::Operation::new(super::TimedAction::TaskFilter);
         let mut prefs = core::UiPrefs::load(&self.store.root);
         prefs.tasks_mine = self.tasks.who == Who::Mine;
@@ -4854,10 +4879,12 @@ impl State {
     pub(crate) fn save_grouping(&mut self, by: TaskGrouping) -> std::io::Result<()> {
         self.tasks.grouping = by;
         self.tasks.grouping_loaded = true;
+        self.tasks.cancel_hidden_rename();
         self.tasks.store.save_grouping(by)
     }
     /// Settings changes only who is shown; the Open/Done filter keeps its saved value.
     pub(crate) fn save_task_audience(&mut self) -> std::io::Result<()> {
+        self.tasks.cancel_hidden_rename();
         let mut prefs = core::UiPrefs::load(&self.store.root);
         prefs.tasks_mine = self.tasks.who == Who::Mine;
         prefs.tasks_include_unassigned = self.tasks.include_unassigned;
@@ -4882,6 +4909,7 @@ impl State {
             }
             self.tasks.close_menus();
             self.tasks.board_live = None;
+            self.tasks.cancel_hidden_rename();
         }
         let mut prefs = core::UiPrefs::load(&self.store.root);
         prefs.tasks_layout = layout;
@@ -5858,6 +5886,9 @@ mod tests {
         let locks = root.join("local/locks");
         fs::create_dir_all(&locks).unwrap();
         let lock = locks.join(format!("{}.lock", blake3::hash(file.as_bytes()).to_hex()));
+        if lock.is_file() {
+            fs::remove_file(&lock).unwrap();
+        }
         fs::create_dir(&lock).unwrap();
         lock
     }
@@ -8004,6 +8035,263 @@ mod tests {
         assert!(rt.state.tasks.item(MEETING, 0).unwrap().subtasks.is_empty());
     }
 
+    fn has_live_key(rt: &rune::Runtime<State>, key: &str) -> bool {
+        rt.elements()
+            .into_iter()
+            .any(|el| !el.exiting && el.key.as_deref() == Some(key))
+    }
+
+    fn has_live_text(rt: &rune::Runtime<State>, text: &str) -> bool {
+        rt.elements()
+            .into_iter()
+            .any(|el| !el.exiting && el.text.as_deref() == Some(text))
+    }
+
+    fn assert_meeting_not_saved_notice(rt: &rune::Runtime<State>) {
+        let notice = rt
+            .state
+            .notice
+            .as_deref()
+            .expect("expected failed tick notice");
+        assert!(
+            notice == SaveError::Access.not_saved() || notice == SaveError::Failed.not_saved(),
+            "unexpected not-saved notice: {notice:?}"
+        );
+        assert!(has_live_key(rt, "notice-dismiss"));
+        assert!(
+            has_live_text(rt, notice),
+            "notice not rendered on meeting page: {notice:?}"
+        );
+        let has_kept = |value: &str| value.to_ascii_lowercase().contains("kept");
+        assert!(!has_kept(notice));
+        assert!(!rt.state.tasks.notice.as_deref().is_some_and(has_kept));
+        for el in rt.elements().into_iter().filter(|el| !el.exiting) {
+            assert!(
+                !el.text.as_deref().is_some_and(has_kept),
+                "unexpected kept text: {:?}",
+                el.text
+            );
+            assert!(
+                !el.label.as_deref().is_some_and(has_kept),
+                "unexpected kept label: {:?}",
+                el.label
+            );
+            assert!(
+                !el.help.as_deref().is_some_and(has_kept),
+                "unexpected kept help: {:?}",
+                el.help
+            );
+        }
+    }
+
+    #[test]
+    fn failed_meeting_and_manual_ticks_say_not_saved_and_clear_on_retry() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = stored_tasks_page(root.path());
+        rt.update(|s, tx| s.open_meeting(MEETING, tx));
+        rt.settle_all();
+        rt.frame(0.0);
+
+        let tick_lock = block_task_store(root.path(), &format!("{MEETING}.json"));
+        rt.update(|s, _| s.toggle_task_at(MEETING, "Collect samples"));
+        drain_task_updates(&mut rt, hang_guard);
+        assert_meeting_not_saved_notice(&rt);
+        assert!(!rt.state.tasks.item(MEETING, 0).unwrap().done);
+        assert!(rt.state.store.load(MEETING).unwrap().checked.is_empty());
+
+        fs::remove_dir(tick_lock).unwrap();
+        rt.update(|s, _| s.toggle_task_at(MEETING, "Collect samples"));
+        drain_task_updates(&mut rt, hang_guard);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.notice.is_none());
+        assert!(!has_live_key(&rt, "notice-dismiss"));
+        assert!(!has_live_key(&rt, "meeting-reading-notice"));
+        assert!(rt.state.tasks.item(MEETING, 0).unwrap().done);
+        assert!(
+            rt.state
+                .store
+                .load(MEETING)
+                .unwrap()
+                .checked
+                .contains("Collect samples")
+        );
+
+        let manual_lock = block_task_store(root.path(), "task-overrides.json");
+        rt.update(|s, _| {
+            s.publish_edit(Job::ManualTick {
+                store: s.tasks.store.clone(),
+                id: "handmade".into(),
+            });
+        });
+        drain_task_updates(&mut rt, hang_guard);
+        assert_meeting_not_saved_notice(&rt);
+        assert!(rt.state.tasks.store.load_overrides().unwrap().manual[0].done);
+
+        fs::remove_dir(manual_lock).unwrap();
+        rt.update(|s, _| {
+            s.publish_edit(Job::ManualTick {
+                store: s.tasks.store.clone(),
+                id: "handmade".into(),
+            });
+        });
+        drain_task_updates(&mut rt, hang_guard);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.notice.is_none());
+        assert!(!has_live_key(&rt, "notice-dismiss"));
+        assert!(!has_live_key(&rt, "meeting-reading-notice"));
+        assert!(!rt.state.tasks.store.load_overrides().unwrap().manual[0].done);
+
+        let unrelated = "Summary is already running.";
+        rt.update(|s, _| s.notice = Some(unrelated.into()));
+        rt.frame(0.0);
+        rt.update(|s, _| s.toggle_task_at(MEETING, "Collect samples"));
+        drain_task_updates(&mut rt, hang_guard);
+        assert_eq!(rt.state.notice.as_deref(), Some(unrelated));
+        assert!(has_live_text(&rt, unrelated));
+
+        rt.update(|s, _| {
+            s.publish_edit(Job::ManualTick {
+                store: s.tasks.store.clone(),
+                id: "handmade".into(),
+            });
+        });
+        drain_task_updates(&mut rt, hang_guard);
+        assert_eq!(rt.state.notice.as_deref(), Some(unrelated));
+        assert!(has_live_text(&rt, unrelated));
+    }
+
+    #[test]
+    fn failed_task_saves_clear_on_success_and_keep_unrelated_notices() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = stored_tasks_page(root.path());
+        rt.set_viewport((1334.0, 1200.0), 1.0);
+
+        tap_task_control(&mut rt, &format!("ttask-{MEETING}-id-first"));
+
+        let lock = block_task_store(root.path(), "task-overrides.json");
+        tap_task_control(&mut rt, "task-status");
+        tap_menu_item(&mut rt, "Waiting on");
+        drain_task_updates(&mut rt, hang_guard);
+        assert_not_saved_notice(&rt);
+        assert_eq!(
+            rt.state.tasks.item(MEETING, 0).unwrap().status,
+            core::TaskStatus::Todo
+        );
+
+        fs::remove_dir(lock).unwrap();
+        tap_task_control(&mut rt, "task-status");
+        tap_menu_item(&mut rt, "Waiting on");
+        drain_task_updates(&mut rt, hang_guard);
+        assert!(rt.state.tasks.notice.is_none());
+        assert!(!has_live_key(&rt, "tasks-notice-dismiss"));
+        assert_eq!(
+            rt.state.tasks.item(MEETING, 0).unwrap().status,
+            core::TaskStatus::Waiting
+        );
+
+        let lock = block_task_store(root.path(), "task-overrides.json");
+        tap_task_control(&mut rt, "pdue-open");
+        tap_task_control(&mut rt, "pdue-today");
+        drain_task_updates(&mut rt, hang_guard);
+        assert_not_saved_notice(&rt);
+        assert!(rt.state.tasks.item(MEETING, 0).unwrap().due.is_none());
+        tap_task_control(&mut rt, "pdue-close");
+
+        fs::remove_dir(lock).unwrap();
+        tap_task_control(&mut rt, "task-status");
+        tap_menu_item(&mut rt, "In review");
+        drain_task_updates(&mut rt, hang_guard);
+        assert!(rt.state.tasks.notice.is_none());
+        assert!(!has_live_key(&rt, "tasks-notice-dismiss"));
+        assert_eq!(
+            rt.state.tasks.item(MEETING, 0).unwrap().status,
+            core::TaskStatus::Review
+        );
+
+        let lock = block_task_store(root.path(), "task-overrides.json");
+        tap_task_control(&mut rt, "subtask-add-open");
+        rt.update(|s, _| s.tasks.subtask_input = TextEdit::new("Sort labels"));
+        rt.frame(0.2);
+        tap_task_control(&mut rt, "subtask-add");
+        drain_task_updates(&mut rt, hang_guard);
+        assert_kept_notice(&rt);
+
+        fs::remove_dir(lock).unwrap();
+        tap_task_control(&mut rt, "subtask-add");
+        drain_task_updates(&mut rt, hang_guard);
+        assert!(rt.state.tasks.notice.is_none());
+        assert!(!has_live_key(&rt, "tasks-notice-dismiss"));
+        assert_eq!(rt.state.tasks.item(MEETING, 0).unwrap().subtasks.len(), 1);
+        assert!(rt.state.tasks.subtask_input.text.is_empty());
+
+        rt.update(|s, _| {
+            assert!(s.close_panel());
+            s.set_layout(core::TasksLayout::Board);
+        });
+        rt.frame(0.2);
+        let move_key = format!("tmove-{MEETING}-0");
+
+        let lock = block_task_store(root.path(), "task-overrides.json");
+        tap_task_control(&mut rt, &move_key);
+        tap_menu_item(&mut rt, "To do");
+        drain_task_updates(&mut rt, hang_guard);
+        assert_not_saved_notice(&rt);
+        assert_eq!(
+            rt.state.tasks.item(MEETING, 0).unwrap().status,
+            core::TaskStatus::Review
+        );
+
+        fs::remove_dir(lock).unwrap();
+        tap_task_control(&mut rt, &move_key);
+        tap_menu_item(&mut rt, "To do");
+        drain_task_updates(&mut rt, hang_guard);
+        assert!(rt.state.tasks.notice.is_none());
+        assert!(!has_live_key(&rt, "tasks-notice-dismiss"));
+        assert_eq!(
+            rt.state.tasks.item(MEETING, 0).unwrap().status,
+            core::TaskStatus::Todo
+        );
+
+        let unrelated = "Task already exists. Opening it.";
+        rt.update(|s, _| s.tasks.notice = Some(unrelated.into()));
+        rt.frame(0.2);
+
+        tap_task_control(&mut rt, &move_key);
+        tap_menu_item(&mut rt, "Waiting on");
+        drain_task_updates(&mut rt, hang_guard);
+        assert_eq!(
+            rt.state.tasks.item(MEETING, 0).unwrap().status,
+            core::TaskStatus::Waiting
+        );
+        assert_eq!(rt.state.tasks.notice.as_deref(), Some(unrelated));
+        assert!(has_live_text(&rt, unrelated));
+
+        tap_task_control(&mut rt, &format!("ttick-{MEETING}-0"));
+        drain_task_updates(&mut rt, hang_guard);
+        assert!(rt.state.tasks.item(MEETING, 0).unwrap().done);
+        assert_eq!(rt.state.tasks.notice.as_deref(), Some(unrelated));
+        assert!(has_live_text(&rt, unrelated));
+
+        rt.update(|s, _| {
+            s.edit_task_v2(
+                MEETING,
+                0,
+                core::TaskV2Edit::Status(core::TaskStatus::Todo, None),
+            );
+        });
+        drain_task_updates(&mut rt, hang_guard);
+        assert_eq!(
+            rt.state.tasks.item(MEETING, 0).unwrap().status,
+            core::TaskStatus::Todo
+        );
+        assert_eq!(rt.state.tasks.notice.as_deref(), Some(unrelated));
+        assert!(has_live_text(&rt, unrelated));
+    }
+
     #[test]
     fn creating_unsorted_from_a_task_says_why_it_is_refused() {
         let _scoped = crate::test_paths::scoped();
@@ -8225,5 +8513,218 @@ mod tests {
         tap_task_control(&mut rt, "rename-cancel");
         assert_eq!(rt.state.tasks.notice.as_deref(), Some(other));
         assert!(shows(&rt, other));
+    }
+
+    #[test]
+    fn refused_project_rename_clears_when_box_goes_away_and_stays_across_home() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let device = serde_json::json!({"id": "4".repeat(32), "name": "dev-4"});
+        fs::write(root.path().join("device.json"), device.to_string()).unwrap();
+        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new_in(
+            Some(core::StateStore::new(root.path().to_path_buf())),
+            false,
+        );
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
+        crate::ui::area_scene::wait(&mut state);
+        state.hex_open = false;
+        state.config.features.projects = true;
+        state.config.features.tasks = true;
+        state.sidebar_open.set(true);
+        state.sidebar_mode = core::SidebarMode::Projects;
+        state.tasks.notice = None;
+        state.tasks.projects = state.tasks.store.add_project("Northwind").unwrap();
+        let (overrides, _) = state
+            .tasks
+            .store
+            .add_manual(ManualTask {
+                task: "Draft launch brief".into(),
+                project: Some("Northwind".into()),
+                mine: Some(true),
+                added: state.tasks.today.format("%Y-%m-%d").to_string(),
+                ..ManualTask::default()
+            })
+            .unwrap();
+        state.tasks.overrides = overrides;
+        state.tasks.grouping = core::TaskGrouping::Project;
+        state.tasks.layout = core::TasksLayout::List;
+        state.tasks.done = DoneFilter::Open;
+        state.tasks.who = Who::Everyone;
+        state.set_view(View::Tasks);
+        crate::ui::area_scene::wait(&mut state);
+
+        let mut rt = rune::Runtime::new(
+            state,
+            super::super::view,
+            (1334.0, 900.0),
+            rune::Env::default(),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+
+        let expected = "Unsorted is used for work without a project. Choose another name.";
+        let shows = |rt: &rune::Runtime<State>, text: &str| {
+            rt.elements()
+                .into_iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some(text))
+        };
+        let has_key = |rt: &rune::Runtime<State>, key: &str| {
+            rt.elements()
+                .into_iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+        };
+        let refuse_rename = |rt: &mut rune::Runtime<State>| {
+            tap_task_control(rt, "trename-0");
+            tap_task_control(rt, "rename-input");
+            rt.update(|s, _| {
+                let len = s.tasks.rename_input.text.len();
+                s.tasks.rename_input.set_selection(0, len);
+            });
+            rt.frame(0.0);
+            rt.paste("Unsorted");
+            rt.settle_all();
+            rt.frame(0.0);
+            tap_task_control(rt, "rename-save");
+            rt.settle_all();
+            rt.frame(0.0);
+            assert_eq!(
+                rt.state.tasks.rename.as_ref().map(|r| r.from.as_str()),
+                Some("Northwind")
+            );
+            assert_eq!(rt.state.tasks.notice.as_deref(), Some(expected));
+            assert!(shows(rt, expected));
+        };
+        let tap_layout = |rt: &mut rune::Runtime<State>, ratio: f32| {
+            let rect = rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("tasks-layout"))
+                .expect("missing tasks-layout")
+                .rect;
+            let (x, y) = (rect[0] + rect[2] * ratio, rect[1] + rect[3] * 0.5);
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+
+        refuse_rename(&mut rt);
+        tap_task_control(&mut rt, "nav-home");
+        drain_task_updates(&mut rt, Instant::now() + TASK_UPDATE_HANG_GUARD);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.page() == crate::ui::nav::Page::Home);
+
+        tap_task_control(&mut rt, "view-tasks");
+        drain_task_updates(&mut rt, Instant::now() + TASK_UPDATE_HANG_GUARD);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.page() == crate::ui::nav::Page::Tasks);
+        assert_eq!(
+            rt.state.tasks.rename.as_ref().map(|r| r.from.as_str()),
+            Some("Northwind")
+        );
+        assert_eq!(rt.state.tasks.notice.as_deref(), Some(expected));
+        assert!(has_key(&rt, "rename-input"));
+        assert!(shows(&rt, expected));
+
+        tap_task_control(&mut rt, "nav-all-projects");
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.page() == crate::ui::nav::Page::Projects);
+        assert!(rt.state.tasks.rename.is_none());
+        assert_eq!(rt.state.tasks.notice, None);
+        assert!(!shows(&rt, expected));
+
+        tap_task_control(&mut rt, "view-tasks");
+        drain_task_updates(&mut rt, Instant::now() + TASK_UPDATE_HANG_GUARD);
+        rt.settle_all();
+        rt.frame(0.0);
+        refuse_rename(&mut rt);
+        let link_failed = "Could not link the meeting.";
+        rt.update(|s, _| s.tasks.notice = Some(link_failed.into()));
+        rt.settle_all();
+        rt.frame(0.0);
+        tap_task_control(&mut rt, "nav-all-projects");
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.page() == crate::ui::nav::Page::Projects);
+        assert!(rt.state.tasks.rename.is_none());
+        assert_eq!(rt.state.tasks.notice.as_deref(), Some(link_failed));
+        assert!(shows(&rt, link_failed));
+        assert!(!shows(&rt, expected));
+
+        rt.update(|s, _| s.tasks.notice = None);
+        tap_task_control(&mut rt, "view-tasks");
+        drain_task_updates(&mut rt, Instant::now() + TASK_UPDATE_HANG_GUARD);
+        rt.settle_all();
+        rt.frame(0.0);
+        refuse_rename(&mut rt);
+        let project_key = format!("nav-project-{}", core::areas::project_id("Northwind"));
+        tap_task_control(&mut rt, &project_key);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.page() == crate::ui::nav::Page::ProjectDetail);
+        assert!(rt.state.tasks.rename.is_none());
+        assert_eq!(rt.state.tasks.notice, None);
+        assert!(!shows(&rt, expected));
+
+        tap_task_control(&mut rt, "view-tasks");
+        drain_task_updates(&mut rt, Instant::now() + TASK_UPDATE_HANG_GUARD);
+        rt.settle_all();
+        rt.frame(0.0);
+        refuse_rename(&mut rt);
+        tap_task_control(&mut rt, "task-grouping");
+        tap_task_control(&mut rt, "task-group-choice-due-date");
+        drain_task_updates(&mut rt, Instant::now() + TASK_UPDATE_HANG_GUARD);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(rt.state.tasks.grouping, TaskGrouping::Due);
+        assert!(rt.state.tasks.rename.is_none());
+        assert_eq!(rt.state.tasks.notice, None);
+        assert!(!has_key(&rt, "rename-input"));
+        assert!(!shows(&rt, expected));
+
+        tap_task_control(&mut rt, "task-grouping");
+        tap_task_control(&mut rt, "task-group-choice-project");
+        drain_task_updates(&mut rt, Instant::now() + TASK_UPDATE_HANG_GUARD);
+        rt.settle_all();
+        rt.frame(0.0);
+        refuse_rename(&mut rt);
+        tap_layout(&mut rt, 0.75);
+        assert_eq!(rt.state.tasks.layout, core::TasksLayout::Board);
+        assert!(rt.state.tasks.rename.is_none());
+        assert_eq!(rt.state.tasks.notice, None);
+        assert!(!has_key(&rt, "rename-input"));
+        assert!(!shows(&rt, expected));
+
+        tap_layout(&mut rt, 0.25);
+        assert_eq!(rt.state.tasks.layout, core::TasksLayout::List);
+        refuse_rename(&mut rt);
+        tap_task_control(&mut rt, "task-search");
+        rt.key(Key::Text("unmatched-query".into()).into());
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.tasks.rename.is_none());
+        assert_eq!(rt.state.tasks.notice, None);
+        assert!(!has_key(&rt, "rename-input"));
+        assert!(!shows(&rt, expected));
+
+        rt.update(|s, _| s.tasks.search = TextEdit::default());
+        rt.settle_all();
+        rt.frame(0.0);
+        refuse_rename(&mut rt);
+        rt.update(|s, _| {
+            s.tasks.done = DoneFilter::Done;
+            s.save_task_filters();
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.tasks.rename.is_none());
+        assert_eq!(rt.state.tasks.notice, None);
+        assert!(!has_key(&rt, "rename-input"));
+        assert!(!shows(&rt, expected));
     }
 }

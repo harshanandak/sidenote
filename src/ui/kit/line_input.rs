@@ -50,6 +50,8 @@ fn list_paste_text(existing: &str, (start, end): (usize, usize), pasted: &str) -
     let after_trimmed = after.trim_start();
     let comma_before = before_trimmed.ends_with(',');
     let comma_after = after_trimmed.starts_with(',');
+    let eq_before = before_trimmed.ends_with('=');
+    let eq_after = after_trimmed.starts_with('=');
     let space_before = before.len() != before_trimmed.len();
     let space_after = after.len() != after_trimmed.len();
     let mut body = joined.trim();
@@ -63,19 +65,22 @@ fn list_paste_text(existing: &str, (start, end): (usize, usize), pasted: &str) -
         return String::new();
     }
     let prefix = if before_trimmed.is_empty()
-        || (comma_before && space_before)
+        || ((comma_before || eq_before) && space_before)
         || (!comma_before && body.starts_with(','))
     {
         ""
-    } else if comma_before {
+    } else if comma_before || eq_before {
         " "
     } else {
         ", "
     };
-    let suffix = if after_trimmed.is_empty() || comma_after || (body.ends_with(',') && space_after)
+    let suffix = if after_trimmed.is_empty()
+        || comma_after
+        || (eq_after && space_after)
+        || (body.ends_with(',') && space_after)
     {
         ""
-    } else if body.ends_with(',') {
+    } else if eq_after || body.ends_with(',') {
         " "
     } else if space_after {
         ","
@@ -349,5 +354,86 @@ mod tests {
         let mut plain = TextEdit::new("northwind.example");
         assert!(!paste_list(&mut plain, "contoso.example"));
         assert_eq!(plain.text, "northwind.example");
+    }
+
+    #[test]
+    fn list_paste_joins_alias_pairs_around_equals_and_splits_entries() {
+        for newline in ["\n", "\r\n", "\u{2028}"] {
+            assert_eq!(
+                list_paste_text("Sammy =", (7, 7), &format!("Sam Rivera{newline}")),
+                " Sam Rivera",
+                "after = with {newline:?}"
+            );
+            assert_eq!(
+                list_paste_text("Sammy = ", (8, 8), &format!("Sam Rivera{newline}")),
+                "Sam Rivera",
+                "after = space with {newline:?}"
+            );
+            assert_eq!(
+                list_paste_text(" = Sam Rivera", (0, 0), &format!("Sammy{newline}")),
+                "Sammy",
+                "before space = with {newline:?}"
+            );
+            assert_eq!(
+                list_paste_text("= Sam Rivera", (0, 0), &format!("Sammy{newline}")),
+                "Sammy ",
+                "before = with {newline:?}"
+            );
+
+            let mut after_eq = TextEdit::new("Sammy =");
+            assert!(paste_list(&mut after_eq, &format!("Sam Rivera{newline}")));
+            assert_eq!(after_eq.text, "Sammy = Sam Rivera");
+
+            let mut after_eq_space = TextEdit::new("Sammy = ");
+            assert!(paste_list(
+                &mut after_eq_space,
+                &format!("Sam Rivera{newline}")
+            ));
+            assert_eq!(after_eq_space.text, "Sammy = Sam Rivera");
+
+            let mut before_space_eq = TextEdit::new(" = Sam Rivera");
+            before_space_eq.set_caret(0);
+            assert!(paste_list(&mut before_space_eq, &format!("Sammy{newline}")));
+            assert_eq!(before_space_eq.text, "Sammy = Sam Rivera");
+
+            let mut before_eq = TextEdit::new("= Sam Rivera");
+            before_eq.set_caret(0);
+            assert!(paste_list(&mut before_eq, &format!("Sammy{newline}")));
+            assert_eq!(before_eq.text, "Sammy = Sam Rivera");
+
+            let mut second_pair_value = TextEdit::new("Sammy = Sam Rivera, Pri = ");
+            assert!(paste_list(
+                &mut second_pair_value,
+                &format!("Priya Shah{newline}")
+            ));
+            assert_eq!(
+                second_pair_value.text,
+                "Sammy = Sam Rivera, Pri = Priya Shah"
+            );
+
+            let mut second_pair_whole = TextEdit::new("Sammy = Sam Rivera");
+            assert!(paste_list(
+                &mut second_pair_whole,
+                &format!("Pri = Priya Shah{newline}")
+            ));
+            assert_eq!(
+                second_pair_whole.text,
+                "Sammy = Sam Rivera, Pri = Priya Shah"
+            );
+
+            let mut whole_pairs = TextEdit::default();
+            assert!(paste_list(
+                &mut whole_pairs,
+                &format!("Sammy = Sam Rivera{newline}Pri = Priya Shah{newline}")
+            ));
+            assert_eq!(whole_pairs.text, "Sammy = Sam Rivera, Pri = Priya Shah");
+
+            let mut several_after_eq = TextEdit::new("Sammy = ");
+            assert!(paste_list(
+                &mut several_after_eq,
+                &format!("Sam Rivera{newline}Priya Shah{newline}")
+            ));
+            assert_eq!(several_after_eq.text, "Sammy = Sam Rivera, Priya Shah");
+        }
     }
 }
