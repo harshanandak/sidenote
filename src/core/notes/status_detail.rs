@@ -163,7 +163,14 @@ impl StatusDetail {
                 next_try_ms: None,
                 ..
             }
-        ) && self.message == super::queue::UNAVAILABLE_TRANSCRIPT
+        ) && (self.message == super::queue::UNAVAILABLE_TRANSCRIPT
+            || self.recording_reason().is_some())
+    }
+    pub fn recording_reason(&self) -> Option<&'static str> {
+        use super::queue::{ABANDONED, INTERRUPTED, SHORT};
+        [SHORT, INTERRUPTED, ABANDONED]
+            .into_iter()
+            .find(|reason| *reason == self.message)
     }
     pub fn retry_request(&self) -> Request {
         self.request.unwrap_or(Request::TryAgain)
@@ -182,7 +189,11 @@ impl StatusDetail {
         }
     }
     pub fn waiting_for_transcript(&self) -> bool {
-        self.state == JobState::Queued && self.message == super::queue::WAITING_FOR_TRANSCRIPT
+        self.state == JobState::Queued
+            && matches!(
+                self.message.as_str(),
+                super::queue::WAITING_FOR_TRANSCRIPT | super::queue::CHECK_RECOVERY
+            )
     }
     pub fn routing_message(&self) -> String {
         if self.transcript_revision.is_some() {

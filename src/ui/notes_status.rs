@@ -66,7 +66,7 @@ fn summary_message(job: &Job, selected: Option<Helper>) -> String {
         JobState::HelperUnavailableOnLinux => core::notes::LINUX_HELPER_UNAVAILABLE.into(),
         JobState::HelperMissing => format!("{name} was not found on this PC. Install {name}, then choose it in Settings. Your transcript is saved."),
         JobState::InputBlocked => "Restore the original notes receipt, prepared transcript, or recording state files and give Sidenote read access. Your saved notes are kept.".into(),
-        JobState::BackendError { .. } if job.transcript_unavailable() => "No usable transcript is available. Restore the transcript, then press Try again.".into(),
+        JobState::BackendError { .. } if job.transcript_unavailable() => job.recording_reason().unwrap_or("No usable transcript is available. Restore the transcript, then press Try again.").into(),
         JobState::BackendError { next_try_ms, .. } => {
             let command = match helper { Some(Helper::Claude) => "claude", Some(Helper::Codex) => "codex", Some(Helper::OpenCode) => "opencode", None => "your agent" };
             let retry = next_try_ms.and_then(chrono::DateTime::from_timestamp_millis).map(|t| format!(" Sidenote tries again at {}.", t.with_timezone(&chrono::Local).format("%H:%M"))).unwrap_or_else(|| " Press Try again when you are ready.".into());
