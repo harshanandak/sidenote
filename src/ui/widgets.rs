@@ -634,6 +634,34 @@ pub fn notice_bar(note: &str, p: Palette) -> El {
     )
 }
 
+/// The key of the strips above a page and the gap below them, for pages that measure the room left.
+pub const PAGE_NOTICES: &str = "page-notices";
+
+/// The strips above a page, in order, with one gap below the last. Nothing without a strip.
+/// The gap has no fill, so it shows the page behind it.
+pub fn page_notices(strips: impl IntoIterator<Item = El>) -> Option<El> {
+    let mut strips = strips.into_iter().peekable();
+    strips.peek().is_some().then(|| {
+        col()
+            .key(PAGE_NOTICES)
+            .w_full()
+            .pb(super::kit::tokens::Space::X12)
+            .children(strips)
+    })
+}
+
+/// The rect of the page's dismissible strip.
+#[cfg(test)]
+pub(in crate::ui) fn notice_bounds<S: 'static>(rt: &rune::Runtime<S>) -> [f32; 4] {
+    let elements = rt.elements();
+    let dismiss = elements
+        .iter()
+        .find(|el| !el.exiting && el.key.as_deref() == Some("notice-dismiss"))
+        .expect("a dismissible strip");
+    let (strip, _) = dismiss.path.rsplit_once('/').unwrap();
+    elements.iter().find(|el| el.path == strip).unwrap().rect
+}
+
 /// A small rounded label on a tint: a status, a kind of change.
 pub fn badge(s: impl Into<String>, ink: Color, bg: Option<Color>) -> El {
     let s: String = s.into();
@@ -861,6 +889,52 @@ mod tests {
                 assert_ne!(inter[i][2], before[i][2], "text {i} keeps its font");
             }
         }
+    }
+
+    #[test]
+    fn page_strips_share_one_gap_and_no_strip_leaves_the_page_in_place() {
+        use super::{PAGE_NOTICES, notice_bar, notice_bounds, page_notices, status_notice};
+        use crate::ui::{icons, theme};
+        use rune::{Color, Cx, El, Env, Runtime, col, el};
+        fn view(count: &usize, _: &mut Cx<usize>) -> El {
+            let p = theme::palette(false);
+            let strips = [
+                notice_bar("The example was not saved.", p),
+                status_notice("The example is out of date.", &icons::FLAG, p).key("status"),
+            ];
+            col()
+                .w_full()
+                .h_full()
+                .fill(p.bg)
+                .children(page_notices(strips.into_iter().take(*count)))
+                .child(el().key("page").w_full().grow(1.0))
+        }
+        let rect = |rt: &Runtime<usize>, key: &str| rt.presented(key).expect(key).0;
+        let near = |a: f32, b: f32| (a - b).abs() < 0.1;
+
+        let mut rt = Runtime::new(0, view, (480.0, 400.0), Env::default());
+        rt.frame(0.0);
+        assert!(rt.find(PAGE_NOTICES).is_none());
+        assert_eq!(rect(&rt, "page")[1], 0.0);
+
+        rt.update(|count, _| *count = 1);
+        rt.frame(0.0);
+        let [_, y, _, h] = notice_bounds(&rt);
+        assert_eq!(y, 0.0);
+        assert!(near(rect(&rt, "page")[1] - (y + h), 12.0));
+        let elements = rt.elements();
+        let strips = elements
+            .iter()
+            .find(|el| el.key.as_deref() == Some(PAGE_NOTICES))
+            .unwrap();
+        assert_eq!(strips.fill, Color::TRANSPARENT);
+
+        rt.update(|count, _| *count = 2);
+        rt.frame(0.0);
+        let [_, y, _, h] = notice_bounds(&rt);
+        let [_, second, _, second_h] = rect(&rt, "status");
+        assert!(near(second, y + h));
+        assert!(near(rect(&rt, "page")[1] - (second + second_h), 12.0));
     }
 
     #[test]

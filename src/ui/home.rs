@@ -4,7 +4,10 @@ use super::{
     State, ask, icons, roles,
     tasks::View,
     theme::Palette,
-    widgets::{home_page_shell, home_screen_header, notice_bar, pressable, state::empty_state},
+    widgets::{
+        home_page_shell, home_screen_header, notice_bar, page_notices, pressable,
+        state::empty_state,
+    },
 };
 use chrono::{DateTime, Datelike, Local, NaiveDate, Timelike, Utc};
 use rune::{Color, El, col, el, row, text};
@@ -1212,13 +1215,13 @@ pub(super) fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec
         .grow(1.0)
         .min_h(0.0)
         .min_w(0.0)
-        .children(
+        .children(page_notices(
             s.check
                 .notice
                 .as_deref()
                 .or(s.notice.as_deref())
                 .map(|note| notice_bar(note, p)),
-        )
+        ))
         .child(ask::page_scroll(s, body, "home-scroll"))
         .child(ask::overlay(s, k, p, "home-scroll", layer))
 }
@@ -2161,6 +2164,9 @@ mod tests {
             theme::sidebar_palette(false, theme::palette(false)).sel
         );
         assert!(rt.find("notice-dismiss").is_some());
+        let [_, strip, _, height] = super::super::widgets::notice_bounds(&rt);
+        let page = rt.presented("home-scroll").unwrap().0[1];
+        assert!((page - strip - height - 12.0).abs() < 0.1);
         for key in ["home-greeting", "home-today", "home-needs-you"] {
             assert!(rt.find(key).is_some(), "missing {key}");
         }
