@@ -2353,7 +2353,7 @@ mod tests {
             minutes,
             export_path: None,
             tags: Vec::new(),
-            search: String::new(),
+            search: Default::default(),
         }];
         state.selected = Some(id.into());
         state.load_saved();

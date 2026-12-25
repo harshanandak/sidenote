@@ -1679,7 +1679,7 @@ mod tests {
             minutes: None,
             export_path: None,
             tags: Vec::new(),
-            search: title.to_lowercase(),
+            search: title.to_lowercase().into(),
         }
     }
 
@@ -4872,22 +4872,25 @@ mod tests {
         let mut split = synthetic_meeting("1793955600000-2", "Contoso spring");
         split.notes = "workshop kickoff".into();
         split.rebuild_search();
+        assert!(!split.search.contains("spring workshop"));
 
-        let mut rt = render_home(home_state(vec![target, split]), 1280.0);
+        let mut rt = render_home(home_state(vec![split, target]), 1280.0);
         settle(&mut rt);
 
-        for (query, notes_line, finder_line, highlight) in [
+        for (query, notes_line, finder_line, highlight, split_fallback) in [
             (
                 "the red box",
                 "Summary: Pack the red box today",
                 "Pack the red box today",
                 "the red box",
+                false,
             ),
             (
                 "  spring   workshop  ",
                 "Typed notes: Agreed to move the spring workshop to the larger hall.",
                 "Agreed to move the spring workshop to the larger hall.",
                 "spring workshop",
+                true,
             ),
         ] {
             rt.update(|s, _| {
@@ -4896,17 +4899,32 @@ mod tests {
                 s.on_search_changed();
             });
             settle(&mut rt);
-            assert_eq!(rt.state.row_count(), 1, "notes page {query:?}");
+            let expected_rows = if split_fallback { 2 } else { 1 };
+            assert_eq!(rt.state.row_count(), expected_rows, "notes page {query:?}");
             assert!(rt.find("meeting-1793955600000-1").is_some(), "{query:?}");
-            assert!(rt.find("meeting-1793955600000-2").is_none(), "{query:?}");
             let hit = rt
                 .state
                 .row_at(0)
                 .and_then(|item| item.hit.as_ref())
                 .expect("notes page hit");
+            assert_eq!(hit.meeting_id, "1793955600000-1", "{query:?}");
             let (flat_text, ranges) = flat_ranges(&hit.snippet.text, &hit.snippet.matches);
             assert_eq!(ranges.len(), 1, "{query:?}");
             assert_eq!(flat_text.get(ranges[0].clone()), Some(highlight));
+            if split_fallback {
+                let second = rt
+                    .state
+                    .row_at(1)
+                    .and_then(|item| item.hit.as_ref())
+                    .expect("forgiving fallback hit");
+                assert_eq!(second.meeting_id, "1793955600000-2", "{query:?}");
+                let (second_text, second_ranges) =
+                    flat_ranges(&second.snippet.text, &second.snippet.matches);
+                assert_eq!(second_ranges.len(), 1, "{query:?}");
+                assert_eq!(second_text.get(second_ranges[0].clone()), Some("spring"));
+            } else {
+                assert!(rt.find("meeting-1793955600000-2").is_none(), "{query:?}");
+            }
             assert!(
                 rt.elements()
                     .iter()
@@ -4943,16 +4961,27 @@ mod tests {
                     .any(|e| !e.exiting && e.text.as_deref() == Some("Nothing matches.")),
                 "unexpected empty Ctrl+K for {query:?}"
             );
-            assert!(
-                !elements.iter().any(|e| {
-                    !e.exiting
-                        && e.key
-                            .as_deref()
-                            .is_some_and(|k| k.starts_with("finder-row-"))
-                        && e.label.as_deref() == Some("Contoso spring")
-                }),
-                "cross-field meeting matched in Ctrl+K for {query:?}"
-            );
+            if split_fallback {
+                assert!(
+                    elements.iter().any(|e| {
+                        !e.exiting
+                            && e.key.as_deref() == Some("finder-row-1")
+                            && e.label.as_deref() == Some("Contoso spring")
+                    }),
+                    "expected forgiving fallback row after exact hit in Ctrl+K for {query:?}"
+                );
+            } else {
+                assert!(
+                    !elements.iter().any(|e| {
+                        !e.exiting
+                            && e.key
+                                .as_deref()
+                                .is_some_and(|k| k.starts_with("finder-row-"))
+                            && e.label.as_deref() == Some("Contoso spring")
+                    }),
+                    "cross-field meeting matched in Ctrl+K for {query:?}"
+                );
+            }
         }
     }
 }

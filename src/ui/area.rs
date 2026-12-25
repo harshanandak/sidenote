@@ -230,7 +230,7 @@ impl State {
                     minutes: m.minutes,
                     export_path: None,
                     tags: m.tags.clone(),
-                    search: String::new(),
+                    search: Default::default(),
                 })
                 .collect::<Vec<_>>(),
             self.tasks.pipeline.clone(),

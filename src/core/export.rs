@@ -243,7 +243,7 @@ mod tests {
             minutes: Some(42),
             export_path: None,
             tags: Vec::new(),
-            search: String::new(),
+            search: Default::default(),
         }
     }
 
