@@ -787,7 +787,7 @@ impl MemState {
             waiting
         };
         let mut ids: Vec<_> = waiting.iter().map(|pp| pp.proposal.id.clone()).collect();
-        if (!deck && !layout::pending_only(self.tab)) || (deck && self.tab == Tab::Accepted) {
+        if !layout::pending_only(self.tab) {
             ids.extend(
                 self.sorted_records()
                     .iter()
@@ -4248,6 +4248,7 @@ mod refresh_tests {
             rt.settle_all();
             rt.frame(0.0);
             assert!(rt.find("mrow-sample").is_some());
+            assert_eq!(rt.state.memory.shown_ids(), ["sample"]);
         }
     }
 
