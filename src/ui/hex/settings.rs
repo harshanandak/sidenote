@@ -39,8 +39,8 @@ pub struct Settings {
     pub nav_hidden: bool,
     pub last_tabs: BTreeMap<String, usize>,
     back: Option<ReturnTo>,
-    /// The page whose link opened this one. Back goes there before it leaves Settings.
-    linked_from: Option<LinkedFrom>,
+    /// The pages whose links led here. Back goes through them before it leaves Settings.
+    linked_from: Vec<LinkedFrom>,
     /// Where to put the page back to, and the frames left to do it in.
     restore_scroll: Option<(f32, u8)>,
     pub advanced: HashSet<&'static str>,
@@ -86,7 +86,7 @@ struct LinkedFrom {
     offset: f32,
 }
 pub(super) fn remember_back(s: &mut State) {
-    s.hex.shell.linked_from = None;
+    s.hex.shell.linked_from.clear();
     s.hex.shell.back = Some(ReturnTo {
         page: s.page(),
         selected: s.selected.clone(),
@@ -318,7 +318,7 @@ pub(crate) fn navigate(s: &mut State, page: Page, tab: usize) {
         s.hex_check_settings();
     }
     s.hex.shell.navigation_open = false;
-    s.hex.shell.linked_from = None;
+    s.hex.shell.linked_from.clear();
     s.hex.shell.restore_scroll = None;
     s.hex.section = page.section(tab);
     s.hex.select_open = None;
@@ -332,12 +332,14 @@ pub(crate) fn navigate(s: &mut State, page: Page, tab: usize) {
 fn follow_link(tx: &mut Tx, page: Page, tab: usize) {
     tx.read_scroll_offset("hex-scroll", move |s: &mut State, pos, _| {
         let (from, from_tab) = active(s);
-        navigate(s, page, tab);
-        s.hex.shell.linked_from = Some(LinkedFrom {
+        let mut links = std::mem::take(&mut s.hex.shell.linked_from);
+        links.push(LinkedFrom {
             page: from,
             tab: from_tab,
             offset: pos.map_or(0.0, |pos| pos.offset[1]),
         });
+        navigate(s, page, tab);
+        s.hex.shell.linked_from = links;
     });
 }
 
@@ -355,8 +357,10 @@ fn remember_tab(s: &mut State, page: Page, tab: usize) {
 }
 
 fn back(s: &mut State) {
-    if let Some(from) = s.hex.shell.linked_from.take() {
+    let mut links = std::mem::take(&mut s.hex.shell.linked_from);
+    if let Some(from) = links.pop() {
         navigate(s, from.page, from.tab);
+        s.hex.shell.linked_from = links;
         s.pending_scroll = None;
         s.hex.shell.restore_scroll = Some((from.offset, 3));
         return;
@@ -3962,13 +3966,6 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if active(s).0 == Page::Prompts && super::super::prompt_library::on_key(s, e, tx) {
-        return true;
-    }
-    if e.key == Key::Escape
-        && active(s) == (Page::Appearance, 1)
-        && let Some(row) = colours::close_picker(s)
-    {
-        tx.focus(&row, true);
         return true;
     }
     if active(s).0 == Page::Appearance && appearance::on_key(s, e, tx) {

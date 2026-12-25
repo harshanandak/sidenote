@@ -1039,6 +1039,9 @@ fn search_readable(rgb: [u8; 3], target: u8, bg: Color, min_ratio: f32) -> Optio
     Some((dist, best))
 }
 
+/// The least contrast a small mark needs against what it sits on.
+const MIN_MARKER_CONTRAST: f32 = 3.0;
+
 pub fn nearest_readable_rgb(rgb: [u8; 3], bg: Color, min_ratio: f32) -> Option<[u8; 3]> {
     if contrast_ratio(accent_color(rgb), bg) >= min_ratio {
         return Some(rgb);
@@ -1197,6 +1200,10 @@ fn apply_colour_overrides(
         tokens.sidebar.fill = c;
         tokens.sidebar.quiet_fill = mix(c, tokens.sidebar.text.primary, 0.08);
         tokens.sidebar.border_subtle = mix(c, tokens.sidebar.text.primary, 0.12);
+        tokens.sidebar.positive = tokens.sidebar.positive.map(|marker| {
+            nearest_readable_rgb(color_to_rgb(marker), c, MIN_MARKER_CONTRAST)
+                .map_or(marker, accent_color)
+        });
     }
     if let Some(c) = color_for(ColourToken::SideInk) {
         tokens.sidebar.text.primary = c;
@@ -2829,6 +2836,15 @@ mod type_and_contrast_tests {
         let page = palette_for_overrides(false, light, dark, None, &overrides);
         let side = sidebar_palette_for_overrides(false, light, dark, None, &overrides, page);
         assert_eq!(side.ok, accent_color(mine));
+
+        for fill in [[127, 154, 60], [255, 255, 255], [20, 24, 16]] {
+            let overrides =
+                std::collections::BTreeMap::from([(ColourToken::SideBg.id().to_owned(), fill)]);
+            let page = palette_for_overrides(false, light, dark, None, &overrides);
+            let side = sidebar_palette_for_overrides(false, light, dark, None, &overrides, page);
+            let contrast = ratio(side.ok, side.side);
+            assert!(contrast >= 3.0, "{fill:?}: {contrast:.2}:1");
+        }
     }
 
     #[test]

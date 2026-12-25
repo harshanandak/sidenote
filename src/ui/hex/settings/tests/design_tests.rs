@@ -31,6 +31,19 @@ fn open_page(page: Page, tab: usize, size: (f32, f32)) -> rune::Runtime<State> {
     settings_runtime(state, size)
 }
 
+/// Runs the app's own poll, which is what scrolls a page after it opens.
+fn with_poll(mut rt: rune::Runtime<State>) -> rune::Runtime<State> {
+    rt.poll = Some(crate::ui::poll);
+    settle_scroll(&mut rt);
+    rt
+}
+
+fn settle_scroll(rt: &mut rune::Runtime<State>) {
+    for _ in 0..3 {
+        settle(rt);
+    }
+}
+
 #[test]
 fn the_colour_picker_opens_inside_the_window_and_escape_closes_it() {
     for size in [
@@ -88,6 +101,64 @@ fn a_press_outside_the_picker_closes_it_on_a_narrow_window() {
     rt.pointer_up(20.0, 300.0);
     settle(&mut rt);
     assert!(shown(&rt, "colour-picker").is_none());
+    assert_theme_focus(&rt, "colour-row-accent");
+}
+
+#[test]
+fn a_full_colour_picker_scrolls_inside_a_small_window_and_holds_the_focus() {
+    let size = (360.0, 480.0);
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = appearance_runtime(dir.path(), size);
+    rt.set_system_dark(false);
+    tap_appearance(&mut rt, "settings-tab-1");
+    rt.update(|_, tx| tx.focus("colour-row-text_ink", true));
+    settle(&mut rt);
+    press(&mut rt, Key::Enter);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|item| item.focused && item.path.contains("colour-picker/")),
+        "the keyboard is still on the page behind the picker"
+    );
+
+    rt.update(|s, _| {
+        let dark = s.hex.shell.appearance.editing_dark.unwrap();
+        let page = appearance::current_token_rgb(s, dark, ColourToken::Bg);
+        assert!(appearance::set_token_colour(
+            s,
+            dark,
+            ColourToken::Ink,
+            page
+        ));
+        s.hex.shell.appearance.token_error = true;
+    });
+    settle(&mut rt);
+    let [x, y, w, h] = shown(&rt, "colour-picker").unwrap().rect;
+    assert!(
+        x >= 0.0 && y >= 0.0 && x + w <= size.0 && y + h <= size.1,
+        "the picker leaves the window: {:?}",
+        [x, y, w, h]
+    );
+    for key in ["colour-picker-error", "colour-picker-contrast-warning"] {
+        assert!(shown(&rt, key).is_some(), "missing {key}");
+    }
+    for key in ["colour-picker-suggest", "colour-picker-reset"] {
+        rt.update(|_, tx| tx.focus(key, true));
+        settle(&mut rt);
+        let item = shown(&rt, key).unwrap();
+        assert!(
+            item.visible[3] >= item.rect[3] - 1.0,
+            "{key} is cut off: {:?} shows {:?}",
+            item.rect,
+            item.visible
+        );
+    }
+
+    rt.update(|_, tx| tx.focus("colour-picker-input", true));
+    settle(&mut rt);
+    press(&mut rt, Key::Escape);
+    assert!(shown(&rt, "colour-picker").is_none());
+    assert_theme_focus(&rt, "colour-row-text_ink");
 }
 
 #[test]
@@ -156,7 +227,7 @@ fn a_short_menu_is_only_as_wide_as_its_answer() {
 
 #[test]
 fn a_linked_settings_page_goes_back_to_the_link_and_then_leaves() {
-    let mut rt = open_page(Page::Hex, 0, (1280.0, 500.0));
+    let mut rt = with_poll(open_page(Page::Hex, 0, (1280.0, 500.0)));
     let link = "engine-notes-writer-change";
     rt.update(|_, tx| tx.focus(link, true));
     settle(&mut rt);
@@ -166,11 +237,15 @@ fn a_linked_settings_page_goes_back_to_the_link_and_then_leaves() {
     assert!(before > 0.0, "the link should need scrolling");
 
     tap_key(&mut rt, link);
-    settle(&mut rt);
+    settle_scroll(&mut rt);
     assert_eq!(active(&rt.state), (Page::Helpers, 0));
+    assert!(
+        offset(&rt) < before,
+        "the linked page did not open at its top"
+    );
 
     tap_key(&mut rt, "settings-back");
-    settle(&mut rt);
+    settle_scroll(&mut rt);
     assert_eq!(active(&rt.state), (Page::Hex, 0));
     assert!(
         (offset(&rt) - before).abs() <= 1.0,
@@ -178,6 +253,24 @@ fn a_linked_settings_page_goes_back_to_the_link_and_then_leaves() {
         offset(&rt)
     );
 
+    tap_key(&mut rt, "settings-back");
+    settle(&mut rt);
+    assert!(!rt.state.on_hex());
+}
+
+#[test]
+fn back_retraces_every_link_in_turn() {
+    let mut rt = open_page(Page::Helpers, 1, (1280.0, 900.0));
+    for (page, tab) in [(Page::Hex, 0), (Page::Helpers, 0)] {
+        rt.update(|_, tx| follow_link(tx, page, tab));
+        settle(&mut rt);
+        assert_eq!(active(&rt.state), (page, tab));
+    }
+    for expected in [(Page::Hex, 0), (Page::Helpers, 1)] {
+        tap_key(&mut rt, "settings-back");
+        settle(&mut rt);
+        assert_eq!(active(&rt.state), expected);
+    }
     tap_key(&mut rt, "settings-back");
     settle(&mut rt);
     assert!(!rt.state.on_hex());
@@ -237,8 +330,7 @@ fn turning_on_summaries_lands_on_the_agent_list() {
     crate::test_paths::isolate();
     let mut state = State::new();
     state.open_ai_notes();
-    let mut rt = settings_runtime(state, (1280.0, 700.0));
-    settle(&mut rt);
+    let rt = with_poll(settings_runtime(state, (1280.0, 700.0)));
     assert_eq!(active(&rt.state), (Page::Helpers, 0));
     let list = shown(&rt, crate::ui::ai_notes::AGENT_LIST).unwrap();
     assert!(

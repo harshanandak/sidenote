@@ -87,14 +87,12 @@ pub(crate) fn stateful_shell(
 }
 
 /// How much of a disabled button still shows. Its label stays readable in every theme.
-const DISABLED_OPACITY: f32 = 0.75;
+const DISABLED_OPACITY: f32 = 0.8;
 
-/// Greys a control out and fades it as one layer, so its label never fades into its own fill.
+/// Fades a control as one layer, so its label never fades into its own fill. It keeps its colour:
+/// a grey filter brings a bright accent and its label to the same grey.
 pub(crate) fn disabled_look(e: El) -> El {
-    e.disabled(true)
-        .inert()
-        .grayscale(1.0)
-        .layer_opacity(DISABLED_OPACITY)
+    e.disabled(true).inert().layer_opacity(DISABLED_OPACITY)
 }
 
 pub fn button(label: impl Into<String>, variant: ButtonVariant, p: Palette) -> El {
@@ -193,11 +191,10 @@ mod tests {
         use sidenote::core::{DarkTheme, LightTheme};
 
         let faded = |colour: Color, page: Color| {
-            let [r, g, b] = theme::color_to_rgb(colour).map(f32::from);
-            let grey = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            let colour = theme::color_to_rgb(colour).map(f32::from);
             let page = theme::color_to_rgb(page).map(f32::from);
-            theme::accent_color(page.map(|under| {
-                (grey * DISABLED_OPACITY + under * (1.0 - DISABLED_OPACITY)).round() as u8
+            theme::accent_color(std::array::from_fn(|i| {
+                (colour[i] * DISABLED_OPACITY + page[i] * (1.0 - DISABLED_OPACITY)).round() as u8
             }))
         };
         let light = [
@@ -216,7 +213,20 @@ mod tests {
             DarkTheme::Rose,
         ]
         .map(|t| theme::palette_for(true, LightTheme::default(), t));
-        for (index, p) in light.into_iter().chain(dark).enumerate() {
+        let custom = [[255, 0, 0], [118, 118, 118], [0, 128, 255], [255, 255, 0]]
+            .into_iter()
+            .flat_map(|accent| {
+                [false, true].map(|dark| {
+                    theme::palette_for_overrides(
+                        dark,
+                        LightTheme::default(),
+                        DarkTheme::default(),
+                        Some(accent),
+                        &std::collections::BTreeMap::new(),
+                    )
+                })
+            });
+        for (index, p) in light.into_iter().chain(dark).chain(custom).enumerate() {
             for (name, variant) in [
                 ("primary", ButtonVariant::Primary),
                 ("neutral", ButtonVariant::Neutral),

@@ -928,7 +928,7 @@ pub fn section(s: &State, k: &Kit, p: Palette, part: Part) -> El {
                 Part::Summaries => "Meeting summary",
                 Part::Scripts => "Summary engine",
             },
-            p.soft,
+            p,
         ))
         .child(summary_banners(s, p));
     if part == Part::Advanced || a.settings.is_none() {

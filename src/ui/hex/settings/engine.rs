@@ -644,7 +644,7 @@ fn steps_card(s: &State, k: &Kit, p: Palette, statuses: &BTreeMap<String, FieldS
         .gap(Space::X6)
         .mt(Space::X16)
         .key("engine-steps")
-        .child(group_title("Optional steps", p.soft))
+        .child(group_title("Optional steps", p))
         .child(panel(p).child(rows))
 }
 /// The one-time import of script settings is not wired to anything yet.
@@ -664,7 +664,7 @@ fn import_row(s: &State, p: Palette) -> El {
         .w_full()
         .gap(Space::X6)
         .mt(Space::X16)
-        .child(group_title("Script settings", p.soft))
+        .child(group_title("Script settings", p))
         .child(panel(p).child(line))
 }
 fn prompt_row(
@@ -744,7 +744,7 @@ fn prompts_card(s: &State, k: &Kit, p: Palette, statuses: &BTreeMap<String, Fiel
         .gap(Space::X6)
         .mt(Space::X16)
         .key("engine-prompts")
-        .child(group_title("Prompts", p.soft))
+        .child(group_title("Prompts", p))
         .child(panel(p).child(rows))
 }
 fn error_is_save_failure(engine: &Engine) -> bool {
@@ -833,7 +833,7 @@ fn group(
         .gap(Space::X6)
         .mt(Space::X16)
         .key(key)
-        .child(group_title(title, p.soft))
+        .child(group_title(title, p))
         .child(panel(p).child(rows.child(footer)))
 }
 
@@ -891,7 +891,7 @@ fn notes(
         .gap(Space::X6)
         .mt(Space::X16)
         .key("engine-notes")
-        .child(group_title("Notes", p.soft))
+        .child(group_title("Notes", p))
         .child(notes_writer(s, p, st))
         .children(model)
 }
