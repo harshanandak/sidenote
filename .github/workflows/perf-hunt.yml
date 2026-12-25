@@ -24,7 +24,7 @@ jobs:
           toolchain: 1.101.0
       - name: Compile both test targets once
         run: |
-          cargo +1.101.0 test --release --no-run --locked --lib --bin sidenote --features dev --target x86_64-unknown-linux-gnu --message-format=json-render-diagnostics > artifacts.jsonl
+          cargo +1.101.0 test --release --no-run --config profile.release.package.sidenote.debug-assertions=true --locked --lib --bin sidenote --features dev --target x86_64-unknown-linux-gnu --message-format=json-render-diagnostics > artifacts.jsonl
           for kind in lib bin; do
             jq -r --arg kind "$kind" 'select(.reason=="compiler-artifact" and .profile.test and .target.name=="sidenote" and .target.kind[0]==$kind) | .executable' artifacts.jsonl > "$kind.path"
             test "$(wc -l < "$kind.path")" -eq 1
