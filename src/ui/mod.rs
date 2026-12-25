@@ -630,8 +630,6 @@ pub struct State {
     pub project_merge: project_merge::MergeUi,
     /// Meetings, or every task.
     pub view: tasks::View,
-    /// Whether the Home Daily brief card shows every collected item.
-    pub brief_expanded: bool,
     /// The Daily check page, shown in place of the home list.
     pub check_open: bool,
     meeting_return: Option<MeetingReturn>,
@@ -1172,7 +1170,6 @@ impl State {
             project_input: TextEdit::new(""),
             project_merge: project_merge::MergeUi::default(),
             view: tasks::View::Home,
-            brief_expanded: false,
             check_open: false,
             meeting_return: None,
             check: check::CheckState::default(),
@@ -1752,7 +1749,6 @@ impl State {
         self.annotations.open = false;
         self.hub.open = None;
         self.view = tasks::View::Meetings;
-        self.brief_expanded = false;
         self.check_open = false;
         self.meeting_return = None;
         self.memory_open = false;
@@ -1975,7 +1971,6 @@ impl State {
         self.annotations.open = false;
         self.hub.open = None;
         self.view = tasks::View::Meetings;
-        self.brief_expanded = false;
         self.check_open = false;
         self.meeting_return = None;
         self.memory_open = false;
@@ -3100,7 +3095,6 @@ impl State {
                 observe_refreshed(RefreshedStage::Catalog);
                 if content_changed {
                     let previous = std::mem::replace(&mut self.meetings, meetings);
-                    self.brief_expanded = false;
                     self.rebuild_nav();
                     observe_refreshed(RefreshedStage::Replace);
                     // An open meeting that has gone away returns to the home list.
@@ -7407,9 +7401,8 @@ mod launch_snapshot_tests {
             .filter_map(|e| e.text.as_deref().map(str::to_string))
             .collect();
         assert!(
-            texts.iter().any(|t| t == "40")
-                && texts.iter().any(|t| t.contains("meetings since yesterday")),
-            "snapshot counts must render on the first frame, texts: {texts:?}"
+            texts.iter().any(|t| t == "Preview meeting 0"),
+            "snapshot meetings must render on the first frame, texts: {texts:?}"
         );
         rt.state.go_meetings();
         rt.settle_all();

@@ -647,6 +647,8 @@
 
   "src/ui/hex/settings/appearance.rs": "d1fe102e1d2bb9a37008e76e7f8b14608954729728a9aba5b995bf0f5aed1171",
 
+  "src/ui/hex/settings/recorder_words.rs": "42a5c0302e550dd5f8405500aefe65dd7e54e684a4c4ac917dacd716faebd363",
+
   "src/ui/home.rs": "98c0547badaf84402aef1b5ecdf360460d4707219501ab2915c43ed5eeb9abf0",
 
   "src/ui/icons.rs": "b0a2bb8146e7fff559bc407c7690a3ede0d9c52f4b6d197c023fda5e36a12390",

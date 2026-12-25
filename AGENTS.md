@@ -11,6 +11,7 @@ Use these before hand-writing remote build or preflight commands
 
 | Need | Command |
 | --- | --- |
+| Check changed Rust files and Linux boundaries | `node tools/workflows/quick-check.mjs` (add `--fix` to format) |
 | Linux `cargo check` on the box | `node tools/workflows/rust-check.mjs` |
 | Add clippy or library tests | `... --clippy`, `... --test <filter>` |
 | Gate a committed branch before push | `node tools/workflows/pr-preflight.mjs` |
