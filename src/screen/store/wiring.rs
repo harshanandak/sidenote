@@ -132,7 +132,7 @@ fn check_meeting(state_root: &Path, ctx: &SweepContext, id: &str) -> Availabilit
     } else {
         None
     };
-    let Ok(suppressed) = meeting_delete::suppressed_ids(state_root) else {
+    let Ok(suppressed) = meeting_delete::suppressed_transactions(state_root) else {
         return Availability::Unknown;
     };
     let Ok(transactions) = storage.transactions() else {
@@ -160,36 +160,44 @@ fn check_meeting(state_root: &Path, ctx: &SweepContext, id: &str) -> Availabilit
             Err(_) => return Availability::Unknown,
         }
     }
+    let suppressed_tx = suppressed.get(id).map(String::as_str);
     let mut in_trash = false;
-    let mut purged = false;
+    let mut suppressed_purged = false;
+    let mut any_purged = false;
     for tx in &transactions {
         let Ok(receipt) = storage.receipt(tx) else {
             return Availability::Unknown;
         };
         if receipt.ids.contains(id) {
+            let owns_suppression = suppressed_tx == Some(tx.as_str());
             match receipt.phase {
                 Phase::Deleting | Phase::Deleted | Phase::Restoring => in_trash = true,
                 Phase::Purging => return Availability::Unknown,
                 Phase::Restored => {
-                    if suppressed.contains(id) {
+                    if owns_suppression {
                         in_trash = true;
                     }
                 }
-                Phase::Purged => purged = true,
+                Phase::Purged => {
+                    any_purged = true;
+                    if owns_suppression {
+                        suppressed_purged = true;
+                    }
+                }
             }
         }
     }
     if in_trash {
         return Availability::Restorable;
     }
-    if suppressed.contains(id) {
-        return if purged {
+    if suppressed_tx.is_some() {
+        return if suppressed_purged {
             Availability::Gone
         } else {
             Availability::Unknown
         };
     }
-    if purged {
+    if any_purged {
         return Availability::Unknown;
     }
     if fs::read_dir(&ctx.meetings_root).is_err() {
@@ -883,5 +891,79 @@ mod tests {
         assert_eq!(cleared.deleted.len(), 2);
         assert!(!env.store.root.join("sn-gone-note").exists());
         assert!(!env.store.root.join("sn-gone-meeting").exists());
+    }
+
+    #[test]
+    fn meeting_deleted_restored_deleted_and_purged_becomes_gone() {
+        let env = Env::new();
+        env.create_meeting("100-4");
+        env.stage_capture(
+            "sn-restored-then-purged",
+            Destination::Meeting("100-4".into()),
+            true,
+        );
+        let storage = meeting_delete::Storage::new(&env.meetings, &env.store.state).unwrap();
+
+        let first = storage
+            .delete(
+                "100-4",
+                "first".into(),
+                0,
+                |_| Ok(Eligibility::Ready),
+                |_| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(
+            check_availability(
+                &env.store.state,
+                &env.ctx(),
+                &Destination::Meeting("100-4".into())
+            )
+            .unwrap(),
+            Availability::Restorable
+        );
+        storage.restore(&first).unwrap();
+        assert_eq!(
+            check_availability(
+                &env.store.state,
+                &env.ctx(),
+                &Destination::Meeting("100-4".into())
+            )
+            .unwrap(),
+            Availability::Live
+        );
+
+        let second = storage
+            .delete(
+                "100-4",
+                "second".into(),
+                0,
+                |_| Ok(Eligibility::Ready),
+                |_| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(
+            check_availability(
+                &env.store.state,
+                &env.ctx(),
+                &Destination::Meeting("100-4".into())
+            )
+            .unwrap(),
+            Availability::Restorable
+        );
+        assert!(storage.purge(&second, RETENTION_MS).unwrap());
+        assert_eq!(
+            check_availability(
+                &env.store.state,
+                &env.ctx(),
+                &Destination::Meeting("100-4".into())
+            )
+            .unwrap(),
+            Availability::Gone
+        );
+
+        let report = env.store.sweep_orphans(&env.ctx()).unwrap();
+        assert_eq!(report.deleted, vec!["sn-restored-then-purged"]);
+        assert!(!env.store.root.join("sn-restored-then-purged").exists());
     }
 }
