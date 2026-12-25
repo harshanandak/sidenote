@@ -701,12 +701,15 @@ jobs:
         shell: bash
         timeout-minutes: 15
         run: |
+          cargo build --locked -p sidenote --bin sidenote --features pill-pixels
           export SIDENOTE_DATA_DIR=$(cygpath -w "$RUNNER_TEMP/pill-desktop")
           failed=0
           export SIDENOTE_PILL_IMAGES=$(cygpath -w "$RUNNER_TEMP/pill-images")
           for mode in baseline retain fixed redraw window; do
             echo "Desktop pill $mode"
-            SIDENOTE_PILL_CASE=$mode cargo test --locked -p sidenote --bin sidenote desktop_pixels::paused_pill -- --ignored --nocapture || failed=1
+            log="$RUNNER_TEMP/pill-$mode.log"
+            SIDENOTE_PILL_CASE=$mode "target/$CARGO_BUILD_TARGET/debug/sidenote.exe" >"$log" 2>&1 || failed=1
+            cat "$log"
           done
           exit "$failed"
       - name: Upload paused pill pictures

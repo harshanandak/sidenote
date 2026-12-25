@@ -1,4 +1,11 @@
-#![cfg_attr(all(windows, feature = "desktop"), windows_subsystem = "windows")]
+#![cfg_attr(
+    all(
+        windows,
+        feature = "desktop",
+        not(all(feature = "pill-pixels", debug_assertions))
+    ),
+    windows_subsystem = "windows"
+)]
 #[cfg(all(feature = "desktop", not(test)))]
 #[global_allocator]
 static ALLOCATOR: procwatch::alloc::Counting = procwatch::alloc::Counting::system();
@@ -94,6 +101,15 @@ fn unavailable_in_stable(args: &[std::ffi::OsString]) -> Option<&str> {
         .find(|arg| DEV_FLAGS.contains(arg) || (!cfg!(windows) && *arg == "--listen"))
 }
 fn main() {
+    #[cfg(all(
+        windows,
+        feature = "desktop",
+        feature = "pill-pixels",
+        debug_assertions
+    ))]
+    if std::env::var_os("SIDENOTE_PILL_CASE").is_some() {
+        return ui::paused_pill();
+    }
     #[cfg(feature = "desktop")]
     let process_started = std::time::Instant::now();
     let args: Vec<_> = std::env::args_os().skip(1).collect();

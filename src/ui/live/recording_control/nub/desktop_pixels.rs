@@ -7,6 +7,13 @@ use windows_sys::Win32::{
     UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::*},
 };
 
+static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+fn stage(name: &str) {
+    *LAST.lock().unwrap() = name.to_owned();
+    eprintln!("stage: {name}");
+}
+
 fn paused() -> Face {
     Face {
         screen: None,
@@ -100,23 +107,24 @@ fn pointer(inside: bool) {
     assert_ne!(unsafe { SetCursorPos(x, y) }, 0);
 }
 
-fn check(stage: &str, hover: bool) -> bool {
-    wait(700);
-    let Some((r, dpi)) = window_rect() else {
-        println!("{stage}: missing window");
-        return false;
-    };
+fn capture(stage: &str) -> (i32, i32, Option<u32>, Vec<u32>) {
+    let bounds = window_rect();
+    let (r, dpi) = bounds.unwrap_or_else(|| {
+        println!("{stage}: no visible pill");
+        let right = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+        let middle = unsafe { GetSystemMetrics(SM_CYSCREEN) } / 2;
+        (
+            RECT {
+                left: right - 400,
+                top: middle - 100,
+                right,
+                bottom: middle + 100,
+            },
+            0,
+        )
+    });
     let (w, h) = (r.right - r.left, r.bottom - r.top);
     println!("{stage}: {w}x{h} dpi={dpi} scale={}%", dpi * 100 / 96);
-    let px = |v: i32| (v * dpi as i32 + 48) / 96;
-    let invalid_size = dpi == 0
-        || (h - px(38)).abs() > 1
-        || !(if hover {
-            px(215)..=px(265)
-        } else {
-            px(68)..=px(110)
-        })
-        .contains(&w);
     let mut pixels = Vec::new();
     unsafe {
         let screen = GetDC(std::ptr::null_mut());
@@ -134,7 +142,7 @@ fn check(stage: &str, hover: bool) -> bool {
             r.top,
             SRCCOPY | CAPTUREBLT,
         );
-        if copied != 0 {
+        if copied != 0 && !old.is_null() {
             for y in 0..h {
                 for x in 0..w {
                     pixels.push(GetPixel(memory, x, y));
@@ -146,7 +154,8 @@ fn check(stage: &str, hover: bool) -> bool {
         DeleteDC(memory);
         ReleaseDC(std::ptr::null_mut(), screen);
     }
-    if !pixels.is_empty() {
+    assert!(!pixels.is_empty(), "{stage}: desktop capture failed");
+    {
         let dir = std::path::PathBuf::from(
             std::env::var_os("SIDENOTE_PILL_IMAGES").expect("capture directory"),
         );
@@ -167,7 +176,26 @@ fn check(stage: &str, hover: bool) -> bool {
         )
         .unwrap();
     }
-    if invalid_size || pixels.is_empty() || pixels.contains(&u32::MAX) {
+    assert!(!pixels.contains(&u32::MAX), "{stage}: invalid pixels");
+    (w, h, bounds.map(|(_, dpi)| dpi), pixels)
+}
+
+fn check(name: &str, hover: bool) -> bool {
+    stage(name);
+    wait(700);
+    let stage = name;
+    let (w, h, dpi, pixels) = capture(stage);
+    let dpi = dpi.unwrap_or_default();
+    let px = |v: i32| (v * dpi as i32 + 48) / 96;
+    let invalid_size = dpi == 0
+        || (h - px(38)).abs() > 1
+        || !(if hover {
+            px(215)..=px(265)
+        } else {
+            px(68)..=px(110)
+        })
+        .contains(&w);
+    if invalid_size {
         return false;
     }
     let pixel = |x: i32, y: i32| pixels[(y * w + x) as usize];
@@ -215,21 +243,26 @@ fn exercise(nub: OverlayHandle<Nub>, mode: &str) -> bool {
     let mut ok = true;
     for round in 0..=20 {
         if round > 0 {
+            stage(&format!("{mode} hide {round}"));
             nub.update(|n, _| n.turn(None));
             nub.hide();
             let (tx, rx) = mpsc::channel();
             nub.after_hidden(move |_, _| {
                 let _ = tx.send(());
             });
-            rx.recv_timeout(Duration::from_secs(5))
-                .expect("hide completed");
+            if let Err(error) = rx.recv_timeout(Duration::from_secs(5)) {
+                capture(&format!("{mode} hide {round}"));
+                panic!("hide {round}: {error}");
+            }
             if mode == "window" {
                 cycle_main_window();
             } else {
                 wait(80);
             }
-            assert!(window_rect().is_none(), "round {round} did not hide");
+            let hidden = capture(&format!("{mode} hide {round}")).2.is_none();
+            assert!(hidden, "round {round} did not hide");
         }
+        stage(&format!("{mode} show {round}"));
         nub.set_exclude_from_capture(false);
         nub.update(|n, _| n.turn(Some(paused())));
         nub.show();
@@ -258,17 +291,24 @@ fn exercise(nub: OverlayHandle<Nub>, mode: &str) -> bool {
             ok &= check(&format!("{mode} closed {round}"), false);
         } else {
             wait(300);
-            assert!(window_rect().is_some(), "round {round} did not show");
+            let shown = capture(&format!("{mode} show {round}")).2.is_some();
+            assert!(shown, "round {round} did not show");
         }
     }
     ok
 }
 
-#[test]
-#[ignore = "dedicated Windows desktop CI step"]
-fn paused_pill() {
+pub(crate) fn paused_pill() {
+    stage("startup");
+    thread::spawn(|| {
+        wait(90_000);
+        eprintln!("pill watchdog timed out at {}", LAST.lock().unwrap());
+        std::process::exit(124);
+    });
     let mode = std::env::var("SIDENOTE_PILL_CASE").expect("desktop case");
-    let dir = tempfile::tempdir().unwrap();
+    let root = std::env::var_os("SIDENOTE_DATA_DIR").expect("isolated data directory");
+    std::fs::create_dir_all(&root).unwrap();
+    let dir = tempfile::tempdir_in(root).unwrap();
     let app = rune::App::new(rune::AppSpec::new(
         "pill pixels",
         if mode == "window" {
@@ -286,31 +326,31 @@ fn paused_pill() {
         app.windowless()
     };
     let handle = app.handle();
-    let probe = handle.clone();
+    let path = dir.path().join("spot.json");
+    let case = mode.clone();
+    let nub = handle.overlay(move || {
+        let n = Nub::new(paused(), path);
+        let options = match case.as_str() {
+            "retain" => configured(&n, BAR, ContentSizing::Fit),
+            "fixed" => configured(&n, 83.0, ContentSizing::Fixed).release_gpu_when_hidden(),
+            "baseline" | "redraw" | "window" => spec(&n),
+            _ => panic!("unknown case"),
+        };
+        (options, n)
+    });
+    NUB.with(|cell| assert!(cell.set(nub.clone()).is_ok()));
+    let (tx, rx) = mpsc::channel();
+    nub.update(move |_, _| {
+        let _ = tx.send(());
+    });
+    stage("waiting for overlay");
     let worker = thread::spawn(move || {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let (tx, rx) = mpsc::channel();
-            probe.update(move |_, _| {
-                let _ = tx.send(());
-            });
             rx.recv_timeout(Duration::from_secs(15))
-                .expect("desktop started");
-            let case = mode.clone();
-            let path = dir.path().join("spot.json");
-            let nub = probe.overlay(move || {
-                let n = Nub::new(paused(), path);
-                let options = match case.as_str() {
-                    "retain" => configured(&n, BAR, ContentSizing::Fit),
-                    "fixed" => configured(&n, 83.0, ContentSizing::Fixed).release_gpu_when_hidden(),
-                    "baseline" | "redraw" | "window" => spec(&n),
-                    _ => panic!("unknown case"),
-                };
-                (options, n)
-            });
-            let saved = nub.clone();
-            probe.update(move |_, _| NUB.with(|cell| assert!(cell.set(saved).is_ok())));
+                .expect("overlay started");
             exercise(nub, &mode)
         }));
+        stage("quitting");
         handle.quit();
         result.unwrap()
     });

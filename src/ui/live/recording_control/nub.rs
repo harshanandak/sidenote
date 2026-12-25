@@ -601,16 +601,35 @@ fn spec(nub: &Nub) -> OverlaySpec<Nub> {
     configured(nub, BAR, ContentSizing::Fit).release_gpu_when_hidden()
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(
+    windows,
+    feature = "desktop",
+    feature = "pill-pixels",
+    debug_assertions
+))]
 #[path = "nub/desktop_pixels.rs"]
-mod desktop_pixels;
+pub(in crate::ui) mod desktop_pixels;
 
 fn configured(nub: &Nub, width: f32, sizing: ContentSizing) -> OverlaySpec<Nub> {
     let screens = rune::displays();
     let screen = home(&screens, &nub.spot);
-    #[cfg(all(test, windows))]
-    let draw = desktop_pixels::draw;
-    #[cfg(not(all(test, windows)))]
+    #[cfg(all(
+        windows,
+        feature = "desktop",
+        feature = "pill-pixels",
+        debug_assertions
+    ))]
+    let draw = if std::env::var("SIDENOTE_PILL_CASE").as_deref() == Ok("redraw") {
+        desktop_pixels::draw
+    } else {
+        bar::view
+    };
+    #[cfg(not(all(
+        windows,
+        feature = "desktop",
+        feature = "pill-pixels",
+        debug_assertions
+    )))]
     let draw = bar::view;
     OverlaySpec::new(KEY, (width, BAR), draw)
         .interactive(true)

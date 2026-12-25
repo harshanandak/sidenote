@@ -83,6 +83,7 @@ rmcp = { version = "=3.12.0", default-features = false, features = ["transport-s
 
 [features]
 dev = []
+pill-pixels = ["desktop"]
 asr-runtime = ["dep:ort", "dep:kaldi-fbank"]
 # Isolated recorder qualification with mocked scheduled-task cmdlets.
 recorder-ready-proof = []
