@@ -204,6 +204,7 @@ impl State {
             return;
         }
         self.project_menu = None;
+        self.tasks.notice = None;
         let mut e = TextEdit::new("");
         e.focused = true;
         self.project_input = e;
@@ -734,7 +735,9 @@ pub(super) mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut s = state_with_store(root.path());
         let expected = "Unsorted is used for work without a project. Choose another name.";
+        s.tasks.notice = Some("Your draft is kept. Save it before closing.".into());
         s.start_project_form(MEETING);
+        assert_eq!(s.tasks.notice, None);
         s.project_input = TextEdit::new("Unsorted");
 
         s.create_meeting_project(MEETING, "Unsorted");
