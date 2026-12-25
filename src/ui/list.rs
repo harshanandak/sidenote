@@ -8,8 +8,8 @@ use super::{
     project, roles,
     theme::{PAGE_TITLE, Palette, display},
     widgets::{
-        ButtonDisabled, highlighted, home_page_shell, icon_button, link, menu_row, menu_surface,
-        menu_trigger, notice_bar, page_notices, pressable, quiet_button, scroll,
+        ButtonDisabled, highlighted, home_page_shell_with_outset, icon_button, link, menu_row,
+        menu_surface, menu_trigger, notice_bar, page_notices, pressable, quiet_button, scroll,
         state::empty_state,
     },
 };
@@ -947,7 +947,7 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         return short_recordings(s, p, narrow);
     }
     let today = chrono::Local::now().date_naive();
-    let content = home_page_shell(
+    let content = home_page_shell_with_outset(
         narrow,
         |wide| {
             let layout = RowLayout {
@@ -958,6 +958,7 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             home_body(s, k, layout, p, layer)
         },
         p,
+        crate::ui::kit::tokens::Space::X10,
     )
     .pt(if narrow { 8.0 } else { 20.0 })
     .pb(ask::FADE_CLEAR);
@@ -2327,9 +2328,10 @@ mod tests {
             let mut rt = render_home(state, width);
             settle(&mut rt);
             let rect = |key| rt.presented(key).unwrap().0;
-            let (frame, header, body) = (rect("page-frame"), rect("screen-header"), rect("home"));
-            assert_eq!((header[0] - frame[0], header[2]), (gutter, column));
-            assert_eq!((body[0], body[2]), (header[0], header[2]));
+            let (frame, title, body) =
+                (rect("page-frame"), rect("meetings-title-row"), rect("home"));
+            assert_eq!((title[0] - frame[0], title[2]), (gutter, column));
+            assert_eq!((body[0], body[2]), (title[0] - 10.0, title[2] + 20.0));
             assert!(rt.find("meetings-week-chip").is_none());
         }
     }
@@ -2352,7 +2354,7 @@ mod tests {
             let rect = |key| rt.presented(key).unwrap().0;
             let context = format!("window {width} at scale {scale}");
             assert!(rect("page-shell")[2] < 780.0, "{context}");
-            let gutter = rect("home")[0] - rect("page-frame")[0];
+            let gutter = rect("meetings-title-row")[0] - rect("page-frame")[0];
             assert!((gutter - 16.0).abs() < 0.5, "{context}: {gutter}");
             assert_eq!(rect("page-frame")[3], rect("home")[3]);
         }
@@ -4775,6 +4777,17 @@ mod tests {
                         && list[1] + list[3] <= home[1] + home[3] + 0.01,
                     "width {width} dark={dark}: list {list:?} escapes home {home:?}"
                 );
+                let frame = rt.presented("page-frame").expect("page-frame").0;
+                let title = rt.presented("meetings-title-row").expect("title").0;
+                let gutter = if width > 780.0 {
+                    crate::ui::kit::tokens::Size::PAGE_GUTTER
+                } else {
+                    16.0
+                };
+                let outset = crate::ui::kit::tokens::Space::X10;
+                assert!((title[0] - (frame[0] + gutter)).abs() < 0.01);
+                assert!((list[0] - (frame[0] + gutter - outset)).abs() < 0.01);
+                assert!((list[2] - (title[2] + 2.0 * outset)).abs() < 0.01);
                 let last = rt.state.groups.last().unwrap().items.last().unwrap().index;
                 let row_key = format!("meeting-row-{}", rt.state.meetings[last].id);
                 for (height, expect_scroll) in [(900.0, false), (360.0, true)] {
