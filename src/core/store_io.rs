@@ -3,15 +3,7 @@ use serde::{Serialize, de::DeserializeOwned};
 #[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
 #[cfg(target_os = "linux")]
-use std::{
-    cell::Cell,
-    marker::PhantomData,
-    rc::Rc,
-    sync::{
-        Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-};
+use std::{cell::Cell, marker::PhantomData, rc::Rc, sync::Mutex};
 use std::{
     fs, io,
     io::Write,
@@ -77,12 +69,15 @@ thread_local! {
     static UI_LOCK_DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
-/// Armed by UI tests to observe the shared writer-lock budget structurally:
-/// while armed, each lock records the budget it observed instead of the test
-/// asserting wall time. Process-wide so a helper thread can release the first
-/// lock as soon as the retire under test starts waiting on it.
 #[cfg(target_os = "linux")]
-static UI_LOCK_PROOF_ARMED: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    /// Armed by UI tests to observe the shared writer-lock budget structurally:
+    /// while armed, each lock records the budget it observed instead of the test
+    /// asserting wall time. Per thread, so another thread's locks are not recorded.
+    static UI_LOCK_PROOF_ARMED: Cell<bool> = const { Cell::new(false) };
+}
+/// Process-wide so a helper thread can release the first lock as soon as the
+/// retire under test starts waiting on it.
 #[cfg(target_os = "linux")]
 static UI_LOCK_PROOF_LOG: Mutex<Vec<LockProof>> = Mutex::new(Vec::new());
 
@@ -121,13 +116,13 @@ impl UiLockBudget {
         )
     }
 
-    /// Arm structural proof recording; each writer lock then records the
+    /// Arm structural proof recording; each writer lock on this thread then records the
     /// remaining shared budget it observed at entry.
     pub fn start_proof() {
         if let Ok(mut log) = UI_LOCK_PROOF_LOG.lock() {
             log.clear();
         }
-        UI_LOCK_PROOF_ARMED.store(true, Ordering::SeqCst);
+        UI_LOCK_PROOF_ARMED.set(true);
     }
 
     /// Number of locks that have requested a wait; lets a helper thread
@@ -145,7 +140,7 @@ impl UiLockBudget {
 
     /// Take the recorded per-lock observations and disarm recording.
     pub fn take_proof() -> Vec<LockProof> {
-        UI_LOCK_PROOF_ARMED.store(false, Ordering::SeqCst);
+        UI_LOCK_PROOF_ARMED.set(false);
         UI_LOCK_PROOF_LOG
             .lock()
             .map(|mut log| std::mem::take(&mut *log))
@@ -154,7 +149,7 @@ impl UiLockBudget {
 
     /// Record one lock's view of the shared budget when proof is armed.
     pub(crate) fn observe(path: &Path, deadline: Option<Instant>) -> Option<usize> {
-        if !UI_LOCK_PROOF_ARMED.load(Ordering::SeqCst) {
+        if !UI_LOCK_PROOF_ARMED.get() {
             return None;
         }
         if let Ok(mut log) = UI_LOCK_PROOF_LOG.lock() {
@@ -1089,6 +1084,25 @@ mod unix_tests {
         assert_eq!(error.kind(), ErrorKind::WouldBlock);
         assert_eq!(error.raw_os_error(), Some(libc::EWOULDBLOCK));
         assert!(start.elapsed() >= super::UiLockBudget::TOTAL);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn lock_proof_leaves_out_locks_taken_by_other_threads() {
+        use super::UiLockBudget;
+
+        let root = tempfile::tempdir().unwrap();
+        let (own, other) = (root.path().join("own.lock"), root.path().join("other.lock"));
+        UiLockBudget::start_proof();
+        std::thread::scope(|scope| {
+            scope.spawn(|| drop(super::lock(&other).unwrap()));
+        });
+        drop(super::lock(&own).unwrap());
+        let proof = UiLockBudget::take_proof();
+        assert_eq!(
+            proof.iter().map(|p| p.lock.as_str()).collect::<Vec<_>>(),
+            ["own.lock"]
+        );
     }
 
     #[test]
