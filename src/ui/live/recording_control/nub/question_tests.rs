@@ -753,3 +753,73 @@ fn screen_failure_and_warning_are_visible_with_the_window_hidden() {
     assert_eq!(count(&rt, "screen-dot"), 0);
     assert!(tray::menu(&s).is_none());
 }
+
+#[test]
+fn shortcut_refusal_follows_visibility_even_without_a_pill() {
+    let _scoped = crate::test_paths::scoped();
+    let mut s = quiet();
+    s.config.meeting_icon_enabled = false;
+    crate::ui::hex::notes_stop_tests::set_listener_ready(&mut s, false);
+    let mut tx = Tx::default();
+    let reason = crate::ui::nav::start_meeting_block(&s)
+        .unwrap()
+        .0
+        .to_owned();
+    crate::ui::nav::meeting_shortcut_at(&mut s, true, &mut tx);
+    assert_eq!(s.toast.take().unwrap().0, reason);
+    assert!(face(&s, false).is_none());
+    crate::ui::nav::meeting_shortcut_at(&mut s, false, &mut tx);
+    assert_eq!(face(&s, false).unwrap().warning, Some(reason.clone()));
+    only(&screen_drawn(&s, false), "shortcut-warning");
+    assert!(face(&s, true).is_none());
+    s.shortcut_feedback.warning.as_mut().unwrap().1 = Instant::now();
+    assert!(poll_feedback(&mut s, false, &mut tx));
+    assert!(face(&s, false).is_none());
+    let event = rune::KeyEvent {
+        key: rune::Key::Command('n'),
+        mods: rune::Mods {
+            ctrl: true,
+            ..Default::default()
+        },
+    };
+    assert!(crate::ui::on_key(&mut s, &event, &mut tx));
+    assert_eq!(s.toast.take().unwrap().0, reason);
+    assert!(face(&s, false).is_none());
+}
+
+#[test]
+fn shortcut_warning_keeps_the_controls() {
+    let _scoped = crate::test_paths::scoped();
+    let mut s = recording(false);
+    s.screen_recording.install(screen_fake(4));
+    s.shortcut_refused("Working".into(), false, &mut Tx::default());
+    let rt = screen_drawn(&s, false);
+    only(&rt, "shortcut-warning");
+    only(&rt, "meeting-nub-stop");
+    only(&rt, "screen-stop");
+    s.call_detection.prompt = Some(prompts()[0]);
+    let rt = screen_drawn(&s, false);
+    only(&rt, "shortcut-warning");
+    only(&rt, "call-question");
+    only(&rt, "screen-stop");
+}
+
+#[test]
+fn shortcut_start_tracks_only_its_own_failure() {
+    let _scoped = crate::test_paths::scoped();
+    let mut s = quiet();
+    let mut tx = Tx::default();
+    s.live = Some(Live::scene(Phase::Starting, None));
+    let id = s.live.as_ref().unwrap().recording_id;
+    s.shortcut_feedback.pending = Some(Press::Start(id));
+    assert!(!poll_feedback(&mut s, false, &mut tx));
+    s.hex_retire_start("Could not save meeting before recording.");
+    assert!(poll_feedback(&mut s, false, &mut tx));
+    assert_eq!(face(&s, false).unwrap().warning.as_deref(), s.hex.error);
+    assert!(poll_feedback(&mut s, true, &mut tx));
+    s.shortcut_feedback.pending = Some(Press::Start(id));
+    s.live = Some(Live::scene(Phase::Starting, None));
+    s.live.as_mut().unwrap().start_failed = true;
+    assert!(!poll_feedback(&mut s, false, &mut tx));
+    assert!(face(&s, false).is_none());
+}

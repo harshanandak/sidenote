@@ -1248,6 +1248,11 @@ fn shortcut_action(phase: Option<super::live::Phase>, owned: bool, blocked: bool
 
 #[cfg(windows)]
 pub(super) fn meeting_shortcut(s: &mut State, tx: &mut rune::Tx) {
+    meeting_shortcut_at(s, super::window::in_front(), tx);
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn meeting_shortcut_at(s: &mut State, front: bool, tx: &mut rune::Tx) {
     use super::live::Phase;
     let live = s.live.as_ref().filter(|l| {
         l.session
@@ -1272,15 +1277,15 @@ pub(super) fn meeting_shortcut(s: &mut State, tx: &mut rune::Tx) {
     };
     let reason = start_meeting_block(s).map(|(reason, _)| reason.to_owned());
     match shortcut_action(phase, owned, reason.is_some()) {
-        Shortcut::Stop => s.shortcut_stop(tx),
-        Shortcut::Refuse => s.show_toast_for(
+        Shortcut::Stop => s.shortcut_stop(front, tx),
+        Shortcut::Refuse => s.shortcut_refused(
             reason.unwrap_or_else(|| "Finish the current meeting first.".into()),
-            std::time::Duration::from_secs(4),
+            front,
             tx,
         ),
         Shortcut::Start => {
             s.updates.listener_open.set(None);
-            s.start_meeting(false);
+            s.shortcut_start(front, tx);
         }
     }
 }

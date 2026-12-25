@@ -48,6 +48,97 @@ const TICK: f64 = 0.5;
 const FAILED_FOR: f64 = 6.0;
 const DONE_FOR: f64 = 2.0;
 
+enum Press {
+    Start(u64),
+    Stop(u64, String),
+}
+
+#[derive(Default)]
+pub(in crate::ui) struct Feedback {
+    pending: Option<Press>,
+    warning: Option<(String, std::time::Instant)>,
+}
+
+impl State {
+    pub(in crate::ui) fn shortcut_refused(&mut self, reason: String, front: bool, tx: &mut Tx) {
+        if front {
+            self.show_toast_for(reason, Duration::from_secs(4), tx);
+        } else {
+            let duration = Duration::from_secs_f64(FAILED_FOR);
+            self.shortcut_feedback.warning = Some((reason, std::time::Instant::now() + duration));
+            tx.wake_after(duration);
+        }
+    }
+
+    pub(in crate::ui) fn shortcut_start(&mut self, front: bool, tx: &mut Tx) {
+        let before = self.live.as_ref().map(|live| live.recording_id);
+        self.start_meeting(false);
+        if let Some(live) = &self.live
+            && Some(live.recording_id) != before
+        {
+            self.shortcut_feedback.pending = Some(Press::Start(live.recording_id));
+        } else {
+            let reason = self
+                .hex
+                .error
+                .or_else(|| hex::start_blocked(self))
+                .unwrap_or("Could not start the built-in recording command.");
+            self.shortcut_refused(reason.into(), front, tx);
+        }
+    }
+}
+
+pub(in crate::ui) fn poll_feedback(s: &mut State, front: bool, tx: &mut Tx) -> bool {
+    let cleared = s
+        .shortcut_feedback
+        .warning
+        .take_if(|(_, until)| front || std::time::Instant::now() >= *until)
+        .is_some();
+    let Some(press) = s.shortcut_feedback.pending.take() else {
+        return cleared;
+    };
+    let result = match &press {
+        Press::Start(id) => match &s.live {
+            Some(live) if live.recording_id != *id => return cleared,
+            Some(live) if !live.start_failed => {
+                if live.phase == crate::ui::live::Phase::Starting {
+                    None
+                } else {
+                    Some(Ok(()))
+                }
+            }
+            _ => Some(Err(s
+                .hex
+                .error
+                .unwrap_or("Could not start the built-in recording command.")
+                .to_owned())),
+        },
+        Press::Stop(id, meeting) => {
+            if s.live.as_ref().is_none_or(|live| live.recording_id != *id) {
+                return cleared;
+            }
+            if s.hex_stop_pending() {
+                None
+            } else if let Some(face) =
+                running(s).filter(|face| face.meeting.as_ref() == Some(meeting))
+            {
+                Act::Stop.outcome(&face)
+            } else {
+                Some(Ok(()))
+            }
+        }
+    };
+    match result {
+        None => s.shortcut_feedback.pending = Some(press),
+        Some(Err(reason)) => {
+            s.shortcut_refused(reason, front, tx);
+            return true;
+        }
+        Some(Ok(())) => {}
+    }
+    cleared
+}
+
 /// Where the nub rests: a screen, its left or right side, and how far down it sits (0 top, 1 bottom).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Spot {
@@ -156,6 +247,7 @@ fn settle(screens: &[Display], [x, y]: [f32; 2]) -> Option<Spot> {
 
 #[derive(Clone, Debug, PartialEq)]
 struct Face {
+    warning: Option<String>,
     screen: Option<crate::ui::screen_recording::Sign>,
     /// The meeting every button here acts on.
     meeting: Option<String>,
@@ -185,6 +277,7 @@ impl Face {
     /// The nub without a meeting.
     fn alone(s: &State) -> Self {
         Self {
+            warning: None,
             screen: None,
             meeting: None,
             status: RecordingStatus::Paused,
@@ -233,13 +326,24 @@ fn off(s: &State, view: &meeting_state::MeetingView) -> Option<&'static str> {
 fn face(s: &State, in_front: bool) -> Option<Face> {
     let screen = s.screen_recording.sign();
     let enabled = !in_front && s.config.meeting_icon_enabled;
-    if !enabled && screen.is_none() {
+    let warning = s
+        .shortcut_feedback
+        .warning
+        .as_ref()
+        .filter(|_| !in_front)
+        .map(|(text, _)| text.clone());
+    if !enabled && screen.is_none() && warning.is_none() {
         return None;
     }
     let question = s.call_detection.prompt.filter(|_| enabled);
-    let face =
-        running(s).or_else(|| (screen.is_some() || question.is_some()).then(|| Face::alone(s)))?;
+    let face = (enabled || screen.is_some())
+        .then(|| running(s))
+        .flatten()
+        .or_else(|| {
+            (screen.is_some() || question.is_some() || warning.is_some()).then(|| Face::alone(s))
+        })?;
     Some(Face {
+        warning,
         screen,
         question,
         ..face
@@ -262,6 +366,7 @@ fn running(s: &State) -> Option<Face> {
         control_status(s, &view)
     };
     shown.then(|| Face {
+        warning: None,
         screen: None,
         meeting: view.id.clone(),
         silent: status != RecordingStatus::Paused && s.microphone_silent(),
@@ -762,8 +867,13 @@ fn follow(s: &mut State, in_front: bool) -> bool {
         return told;
     }
     let Some(nub) = made().or_else(|| make(next.clone()?)) else {
+        if let Some((reason, _)) = s.shortcut_feedback.warning.take() {
+            s.notice = Some(reason);
+            return true;
+        }
         return told;
     };
+    let warning = s.shortcut_feedback.warning.clone();
     let last = SEEN.replace(next.clone());
     if let Some(face) = &next {
         nub.set_exclude_from_capture(!face.in_captures);
@@ -774,6 +884,25 @@ fn follow(s: &mut State, in_front: bool) -> bool {
         (false, true) => nub.show(),
         (true, false) => nub.hide(),
         _ => {}
+    }
+    if let Some((reason, until)) = warning
+        && last.as_ref().and_then(|f| f.warning.as_ref()) != Some(&reason)
+    {
+        nub.after_presented(move |_, outcome, _| {
+            if !outcome.is_presented()
+                && let Some(app) = window::handle()
+            {
+                app.update(move |s: &mut State, _: &mut Tx| {
+                    if s.shortcut_feedback
+                        .warning
+                        .as_ref()
+                        .is_some_and(|(_, end)| *end == until)
+                    {
+                        s.notice = Some(reason);
+                    }
+                });
+            }
+        });
     }
     if let Some(id) = call_question::unseen(s)
         .filter(|_| SEEN.with_borrow(|face| face.as_ref().is_some_and(|f| f.question.is_some())))

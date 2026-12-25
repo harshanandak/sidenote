@@ -267,3 +267,18 @@ fn nub_stop_refused_later_shows_as_failed() {
     let said = nub.said.as_ref().map(|said| said.text);
     assert_eq!(said, Some("Couldn\u{2019}t stop"));
 }
+
+#[test]
+fn shortcut_stop_reports_the_late_refusal_with_the_pill_off() {
+    let _scoped = crate::test_paths::scoped();
+    let mut s = recording_with(false, true);
+    s.config.meeting_icon_enabled = false;
+    let mut tx = Tx::default();
+    s.shortcut_stop(false, &mut tx);
+    assert!(s.hex_stop_pending());
+    assert!(!poll_feedback(&mut s, false, &mut tx));
+    settle_stop(&mut s);
+    assert!(poll_feedback(&mut s, false, &mut tx));
+    assert_eq!(face(&s, false).unwrap().warning.as_deref(), s.hex.error);
+    assert!(s.native_recording_active());
+}

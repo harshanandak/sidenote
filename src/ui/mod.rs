@@ -517,6 +517,8 @@ pub struct State {
     /// The key of the open "..." menu, so only one is ever open.
     pub more_menu: Option<String>,
     delete_ui: meeting_delete::DeleteUi,
+    #[cfg(any(windows, test))]
+    shortcut_feedback: live::nub::Feedback,
     /// A confirmation such as "Copied summary", and when it goes away.
     pub toast: Option<(String, Instant)>,
     /// The chat whose toast action hands a running answer to the newly picked agent.
@@ -1082,6 +1084,8 @@ impl State {
             meeting_tab: meeting::Tab::Summary,
             more_menu: None,
             delete_ui: meeting_delete::DeleteUi::default(),
+            #[cfg(any(windows, test))]
+            shortcut_feedback: Default::default(),
             toast: None,
             ask_switch_toast: None,
             finder: None,
@@ -3682,8 +3686,9 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     changed |= s.call_detection_tick(tx);
     changed |= s.poll_screen_recording();
     #[cfg(windows)]
-    if window::meeting_icon::poll(s) {
-        changed = true;
+    {
+        changed |= live::nub::poll_feedback(s, window::in_front(), tx);
+        changed |= window::meeting_icon::poll(s);
     }
     changed |= call_question::follow(s, window::in_front(), tx);
     s.annotation_capture_tick(tx);

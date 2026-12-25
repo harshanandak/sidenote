@@ -383,19 +383,21 @@ fn screen_rows(nub: &Nub, p: Palette, sign: &crate::ui::screen_recording::Sign) 
         .as_ref()
         .map(|reason| format!("Screen recording failed. {reason}"));
     for words in failed.into_iter().chain(sign.warning.iter().cloned()) {
-        rows.push(
-            col()
-                .w(PANEL)
-                .px(Space::X14)
-                .py(Space::X9)
-                .radius(Radius::NOTICE)
-                .fill(shade("#1e1e1c"))
-                .role("status")
-                .label(words.clone())
-                .child(roles::NAV.wrap(words, p.warn)),
-        );
+        rows.push(warning_row(words, p));
     }
     rows
+}
+
+fn warning_row(words: String, p: Palette) -> El {
+    col()
+        .w(PANEL)
+        .px(Space::X14)
+        .py(Space::X9)
+        .radius(Radius::NOTICE)
+        .fill(shade("#1e1e1c"))
+        .role("status")
+        .label(words.clone())
+        .child(roles::NAV.wrap(words, p.warn))
 }
 
 pub(super) fn view(nub: &Nub, cx: &mut Cx<Nub>) -> El {
@@ -426,6 +428,9 @@ pub(super) fn view(nub: &Nub, cx: &mut Cx<Nub>) -> El {
         parts.push(row().h(BAR).items_center().child(shown));
     }
     parts.extend(menu(nub, p).or_else(|| panel(nub, p)));
+    if let Some(reason) = &nub.face.warning {
+        parts.push(warning_row(reason.clone(), p).key("shortcut-warning"));
+    }
     if nub.spot.low() {
         parts.reverse();
     }
