@@ -1224,18 +1224,24 @@ impl State {
         if typed.is_empty() || typed == r.from {
             return;
         }
-        let matches = self.tasks.projects.matches(&typed);
-        if matches.len() > 1 {
-            self.tasks.notice =
-                Some("More than one project matches. Choose a survivor with Merge into.".into());
-            return;
-        }
-        let target = matches.first().cloned().unwrap_or(typed);
-        if self.tasks.names.contains(&target) && target != r.from {
-            self.start_project_merge(&r.from);
-            self.preview_project_merge(&target);
-            return;
-        }
+        let target = if typed == UNSORTED {
+            typed
+        } else {
+            let matches = self.tasks.projects.matches(&typed);
+            if matches.len() > 1 {
+                self.tasks.notice = Some(
+                    "More than one project matches. Choose a survivor with Merge into.".into(),
+                );
+                return;
+            }
+            let target = matches.first().cloned().unwrap_or(typed);
+            if self.tasks.names.contains(&target) && target != r.from {
+                self.start_project_merge(&r.from);
+                self.preview_project_merge(&target);
+                return;
+            }
+            target
+        };
         match self.tasks.store.rename_project(&r.from, &target) {
             Ok(p) => {
                 self.tasks.projects = p;
@@ -1244,7 +1250,10 @@ impl State {
                 }
                 self.rebuild_tasks();
             }
-            Err(_) => self.tasks.notice = Some(SAVE_FAILED.into()),
+            Err(e) => {
+                self.tasks.rename = Some(r);
+                self.tasks.notice = Some(super::project::save_notice(&e, SAVE_FAILED));
+            }
         }
     }
 
@@ -7420,5 +7429,31 @@ mod tests {
                 .tasks
                 .contains_key(MEETING)
         );
+    }
+
+    #[test]
+    fn renaming_a_project_to_unsorted_is_refused_and_keeps_the_rename_open() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let mut s = crate::ui::project::tests::state_with_store(root.path());
+        s.tasks.projects = s.tasks.store.add_project("Apollo").unwrap();
+        s.tasks.names = core::project_names(&s.tasks.projects, &[]);
+        s.start_rename("Apollo");
+        s.tasks.rename_input = input_with("Unsorted");
+
+        s.commit_rename();
+
+        assert_eq!(
+            s.tasks.notice.as_deref(),
+            Some("Unsorted is used for work without a project. Choose another name.")
+        );
+        assert_eq!(
+            s.tasks.rename.as_ref().map(|r| r.from.as_str()),
+            Some("Apollo")
+        );
+        assert_eq!(s.tasks.rename_input.text, "Unsorted");
+        let saved = s.tasks.store.load_projects().unwrap();
+        assert_eq!(core::project_names(&saved, &[]), ["Apollo"]);
+        assert!(saved.aliases.is_empty());
     }
 }

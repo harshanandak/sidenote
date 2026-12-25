@@ -211,10 +211,16 @@ impl State {
     }
 
     fn commit_project_form(&mut self) {
-        if let Some(id) = self.project_form.take() {
-            let name = self.project_input.text.clone();
-            self.set_meeting_project(&id, &name);
+        let Some(id) = self.project_form.clone() else {
+            return;
+        };
+        let name = self.project_input.text.clone();
+        if name.trim() == UNSORTED {
+            self.create_meeting_project(&id, &name);
+            return;
         }
+        self.project_form = None;
+        self.set_meeting_project(&id, &name);
     }
 }
 
@@ -520,6 +526,13 @@ pub fn form(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
                             .on_press(|s: &mut State| s.project_form = None),
                     ),
             )
+            .children(s.tasks.notice.as_deref().map(|note| {
+                roles::SMALL
+                    .wrap(note, p.danger)
+                    .key("project-form-notice")
+                    .role("alert")
+                    .mt(crate::ui::kit::tokens::Space::X6)
+            }))
             .child(choices),
     )
 }
@@ -713,5 +726,52 @@ pub(super) mod tests {
             s.tasks.notice.as_deref(),
             Some("Choose or explicitly create a project first")
         );
+    }
+
+    #[test]
+    fn unsorted_is_refused_in_the_meeting_project_form() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let mut s = state_with_store(root.path());
+        let expected = "Unsorted is used for work without a project. Choose another name.";
+        s.start_project_form(MEETING);
+        s.project_input = TextEdit::new("Unsorted");
+
+        s.create_meeting_project(MEETING, "Unsorted");
+
+        assert_eq!(s.tasks.notice.as_deref(), Some(expected));
+        assert_eq!(s.project_form.as_deref(), Some(MEETING));
+        assert_eq!(s.project_input.text, "Unsorted");
+        let saved = s.tasks.store.load_projects().unwrap();
+        assert!(saved.projects.is_empty());
+        assert!(!saved.meeting_projects.contains_key(MEETING));
+
+        s.tasks.notice = None;
+        s.project_input = TextEdit::new("  Unsorted  ");
+        s.commit_project_form();
+
+        assert_eq!(s.tasks.notice.as_deref(), Some(expected));
+        assert_eq!(s.project_form.as_deref(), Some(MEETING));
+        assert_eq!(s.project_input.text, "  Unsorted  ");
+        let saved = s.tasks.store.load_projects().unwrap();
+        assert!(saved.projects.is_empty());
+        assert!(!saved.meeting_projects.contains_key(MEETING));
+
+        let mut rt = rune::Runtime::new(
+            s,
+            |s: &State, _| {
+                let p = crate::ui::theme::palette(false);
+                let k = crate::ui::theme::kit(&p);
+                form(s, &k, MEETING, p).unwrap_or_else(col)
+            },
+            (800.0, 400.0),
+            rune::Env::default(),
+        );
+        rt.frame(0.0);
+        let notice = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("project-form-notice"));
+        assert_eq!(notice.and_then(|e| e.text).as_deref(), Some(expected));
     }
 }
