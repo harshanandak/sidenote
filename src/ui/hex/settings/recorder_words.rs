@@ -1,6 +1,6 @@
 //! Built-in recorder settings for allowed detection languages and SideNote's own word list.
 use super::{
-    Kit, TextInput, card as settings_card, highlight, recorder_save_failed, save_config,
+    Kit, TextArea, TextInput, card as settings_card, highlight, recorder_save_failed, save_config,
     setting_row,
 };
 use crate::ui::{
@@ -17,7 +17,6 @@ use sidenote_recorder::languages::{language_name, named};
 
 const INPUT_MIN_W: f32 = 140.0;
 const EDIT_MIN_W: f32 = 120.0;
-const INPUT_H: f32 = 36.0;
 const COMPACT_INPUT_H: f32 = 34.0;
 const FRAME_W: f32 = 1.0;
 const CORNER_FIELD: f32 = 8.0;
@@ -41,6 +40,14 @@ pub(super) struct RecorderWordsUi {
     pub(super) language_error: Option<String>,
 }
 
+fn word_break(ch: char) -> bool {
+    ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}')
+}
+
+fn single_word(raw: &str) -> String {
+    raw.replace("\r\n", "\n").replace(word_break, " ")
+}
+
 /// Cleans and validates one word-list entry against the same rules as `Config::vocabulary`.
 fn validate_word(
     raw: &str,
@@ -52,7 +59,7 @@ fn validate_word(
             "Limit reached ({MAX_VOCABULARY_ENTRIES} words). Remove a word to add another."
         ));
     }
-    let cleaned: String = raw.chars().filter(|ch| !ch.is_control()).collect();
+    let cleaned = single_word(raw);
     let trimmed = cleaned.trim();
     if trimmed.is_empty() {
         return Err("Enter a word or phrase.".into());
@@ -74,6 +81,14 @@ fn validate_word(
 }
 
 fn allowed_summary(codes: &[String]) -> String {
+    if codes.len() > 2 {
+        format!("{} languages", codes.len())
+    } else {
+        allowed_names(codes)
+    }
+}
+
+fn allowed_names(codes: &[String]) -> String {
     if codes.is_empty() {
         return "Any language".into();
     }
@@ -125,15 +140,30 @@ fn toggle_allowed_language(s: &mut State, code: &str) {
 
 fn add_word(s: &mut State) {
     let raw = s.hex.shell.recorder_words.new_word.text.clone();
-    if let Err(message) = validate_word(&raw, &s.config.vocabulary, None) {
-        s.hex.shell.recorder_words.word_error = Some(message);
+    let words: Vec<_> = raw
+        .split(word_break)
+        .map(str::trim)
+        .filter(|word| !word.is_empty())
+        .collect();
+    if words.is_empty() {
+        s.hex.shell.recorder_words.word_error = Some("Enter a word or phrase.".into());
         return;
     }
-    let mut refused = None;
+    let mut refused = Vec::new();
+    let mut errors = Vec::new();
     let saved = save_config(s, |config| {
-        match validate_word(&raw, &config.vocabulary, None) {
-            Ok(word) => config.vocabulary.push(word),
-            Err(message) => refused = Some(message),
+        for &raw_word in &words {
+            match validate_word(raw_word, &config.vocabulary, None) {
+                Ok(word) => config.vocabulary.push(word),
+                Err(message) => {
+                    refused.push(raw_word);
+                    errors.push(if words.len() == 1 {
+                        message
+                    } else {
+                        format!("{raw_word}: {message}")
+                    });
+                }
+            }
         }
     });
     if !saved {
@@ -141,10 +171,8 @@ fn add_word(s: &mut State) {
         return;
     }
     let ui = &mut s.hex.shell.recorder_words;
-    if refused.is_none() {
-        ui.new_word = TextEdit::default();
-    }
-    ui.word_error = refused;
+    ui.new_word = TextEdit::new(refused.join("\n"));
+    ui.word_error = (!errors.is_empty()).then(|| errors.join("\n"));
 }
 
 fn start_edit(s: &mut State, word: &str) {
@@ -310,6 +338,17 @@ fn edit_row(s: &State, k: &Kit, p: Palette) -> El {
             .label("Edit word to recognise")
             .height(COMPACT_INPUT_H)
             .on_edit(|s: &mut State| &mut s.hex.shell.recorder_words.edit_draft)
+            .on_input_paste(|s: &mut State, content, _| {
+                if !content.text().contains(word_break) {
+                    return false;
+                }
+                s.hex
+                    .shell
+                    .recorder_words
+                    .edit_draft
+                    .paste(&single_word(content.text()));
+                true
+            })
             .on_submit(|s: &mut State, _| save_edit(s))
             .build(k)
             .key("recorder-word-edit-input"),
@@ -344,11 +383,12 @@ fn words_section(s: &State, k: &Kit, p: Palette) -> El {
     let ui = &s.hex.shell.recorder_words;
     let at_limit = s.config.vocabulary.len() >= MAX_VOCABULARY_ENTRIES;
     let input = framed_input(
-        TextInput::new(&ui.new_word)
+        TextArea::new(&ui.new_word)
             .plain()
             .placeholder("Word or phrase")
             .label("New word to recognise")
-            .height(INPUT_H)
+            .auto_grow(1, 5)
+            .width(None)
             .on_edit(|s: &mut State| &mut s.hex.shell.recorder_words.new_word)
             .on_submit(|s: &mut State, _| add_word(s))
             .build(k)
@@ -477,7 +517,7 @@ pub(super) fn card(s: &State, k: &Kit, p: Palette) -> El {
                 "recorder-allowed-languages-toggle",
                 p,
             )
-            .label(ALLOWED_LANGUAGES_TITLE)
+            .label(format!("{ALLOWED_LANGUAGES_TITLE}: {}", allowed_names(&s.config.allowed_languages)))
             .focus_ring(2.0, 2.0, p.accent)
             .on_press(|s: &mut State| {
                 let ui = &mut s.hex.shell.recorder_words;
@@ -825,6 +865,119 @@ mod tests {
         rt.settle_all();
         rt.frame(0.01);
         assert_eq!(Config::allowed_languages(root.path()), vec!["hi"]);
+    }
+
+    fn paste_words(rt: &mut Runtime<State>, text: &str) {
+        tap(rt, "recorder-word-input");
+        rt.paste(text);
+        rt.settle_all();
+        rt.frame(0.0);
+        tap(rt, "recorder-word-add");
+    }
+
+    #[test]
+    fn pasted_lines_save_separately_and_edit_paste_stays_one_phrase() {
+        let _scoped = crate::test_paths::scoped();
+        for newline in ["\n", "\r\n"] {
+            let root = tempfile::tempdir().unwrap();
+            let mut rt = settings_runtime(setup_state(root.path()), TALL);
+            tap(&mut rt, "recorder-words-toggle");
+            paste_words(&mut rt, &["Orbit", "Blue moon", "Dust"].join(newline));
+            assert_eq!(
+                Config::vocabulary(root.path()),
+                ["Orbit", "Blue moon", "Dust"]
+            );
+            assert!(rt.state.hex.shell.recorder_words.new_word.text.is_empty());
+
+            tap(&mut rt, "recorder-word-edit-0");
+            tap(&mut rt, "recorder-word-edit-input");
+            rt.key(KeyEvent::from(Key::End));
+            rt.paste(format!("{newline}star\tfield"));
+            tap(&mut rt, "recorder-word-save");
+            assert_eq!(
+                Config::vocabulary(root.path()),
+                ["Orbit star field", "Blue moon", "Dust"]
+            );
+        }
+    }
+
+    #[test]
+    fn mixed_paste_keeps_only_refused_lines_and_explains_each() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = settings_runtime(setup_state(root.path()), TALL);
+        tap(&mut rt, "recorder-words-toggle");
+        paste_words(&mut rt, "Blue moon");
+        let long = "z".repeat(MAX_VOCABULARY_CHARS + 1);
+        paste_words(
+            &mut rt,
+            &format!("Comet\tBLUE MOON\n \n{long}\ncomet\tDust"),
+        );
+        assert_eq!(
+            Config::vocabulary(root.path()),
+            ["Blue moon", "Comet", "Dust"]
+        );
+        let ui = &rt.state.hex.shell.recorder_words;
+        assert_eq!(ui.new_word.text, format!("BLUE MOON\n{long}\ncomet"));
+        let error = ui.word_error.as_deref().unwrap();
+        for duplicate in ["BLUE MOON", "comet"] {
+            assert!(error.contains(&format!("{duplicate}: That word is already in the list.")));
+        }
+        assert!(error.contains(&format!("{long}: Words must be {MAX_VOCABULARY_CHARS}")));
+    }
+
+    #[test]
+    fn pasted_batch_respects_remaining_space_on_disk() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = settings_runtime(setup_state(root.path()), TALL);
+        tap(&mut rt, "recorder-words-toggle");
+        let mut external = Config::load_in(root.path()).unwrap();
+        external.vocabulary = (0..MAX_VOCABULARY_ENTRIES - 1)
+            .map(|i| format!("term-{i}"))
+            .collect();
+        external.save(root.path()).unwrap();
+        paste_words(&mut rt, "Last\nExtra");
+        let saved = Config::vocabulary(root.path());
+        assert_eq!(saved.len(), MAX_VOCABULARY_ENTRIES);
+        assert_eq!(saved.last().unwrap(), "Last");
+        let ui = &rt.state.hex.shell.recorder_words;
+        assert_eq!(ui.new_word.text, "Extra");
+        assert!(
+            ui.word_error
+                .as_deref()
+                .unwrap()
+                .contains("Extra: Limit reached")
+        );
+    }
+
+    #[test]
+    fn full_language_selection_fits_the_card_at_both_widths() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let codes: Vec<String> = [
+            "en", "hi", "es", "fr", "it", "de", "pt", "ja", "ko", "zh", "ru", "nl", "pl", "ar",
+            "sv", "tr",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        assert_eq!(codes.len(), MAX_ALLOWED_LANGUAGES);
+        assert_eq!(allowed_summary(&codes[..1]), "English");
+        assert_eq!(allowed_summary(&codes[..2]), "English, Hindi");
+        assert_eq!(allowed_summary(&codes), "16 languages");
+        for size in [(1280.0, 900.0), (390.0, 844.0)] {
+            let mut state = setup_state(root.path());
+            state.config.allowed_languages.clone_from(&codes);
+            let rt = settings_runtime(state, size);
+            let elements = rt.elements();
+            let card = rect_of(&elements, "recorder-allowed-languages");
+            let button = rect_of(&elements, "recorder-allowed-languages-toggle");
+            assert!(
+                button[0] >= card[0] - 1.0 && button[0] + button[2] <= card[0] + card[2] + 1.0,
+                "button {button:?} outside card {card:?} at {size:?}"
+            );
+        }
     }
 
     #[test]
