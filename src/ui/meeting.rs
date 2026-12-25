@@ -531,7 +531,7 @@ const JUMP_NOTICE: &str = "Try a time that is in the meeting, such as 14:22.";
 
 /// The line a typed time goes to, or `None` past the end. The end is the later of the last line
 /// and the saved length, which is rounded to a whole minute, so up to 30 seconds more still
-/// counts as inside the meeting. A typed time stands for its whole second, so typing the time
+/// counts as inside the meeting. A typed whole second stands for all of it, so typing the time
 /// shown on a line highlights the first line that starts in that second. A time before the first
 /// line goes to the first line, and a quiet moment between two lines goes to the one before it.
 fn transcript_jump_target(m: &Meeting, typed: &str, original: bool) -> Option<usize> {
@@ -579,7 +579,7 @@ fn transcript_jump_target(m: &Meeting, typed: &str, original: bool) -> Option<us
         let started = || spans.iter().filter(|span| span.1 <= target_f);
         return started()
             .find(|span| target_f < span.2)
-            .or_else(|| started().max_by(|a, b| a.2.total_cmp(&b.2)))
+            .or_else(|| started().max_by(|a, b| a.1.total_cmp(&b.1)))
             .or(Some(first))
             .map(|span| span.0);
     }
@@ -593,7 +593,7 @@ fn transcript_jump_target(m: &Meeting, typed: &str, original: bool) -> Option<us
     }
     m.lines
         .iter()
-        .position(|line| line.seconds == Some(target))
+        .position(|line| line.seconds == Some(target) && !typed.contains('.'))
         .or_else(|| m.target(typed))
         .or_else(|| timed().min().map(|(_, i)| i))
 }
@@ -2727,6 +2727,11 @@ mod tests {
             assert_eq!(rt.state.highlight, Some(2), "minutes={minutes:?}");
             assert_eq!(goto_highlighted(&rt), ["line-2"]);
 
+            for (typed, line) in [("0:18.200", 1), ("0:18.800", 2)] {
+                goto_submit(&mut rt, typed);
+                assert_eq!(rt.state.highlight, Some(line), "{typed}");
+            }
+
             goto_submit(&mut rt, "4:58");
             assert_eq!(rt.state.highlight, None, "minutes={minutes:?}");
             assert!(goto_highlighted(&rt).is_empty(), "minutes={minutes:?}");
@@ -2845,5 +2850,16 @@ mod tests {
         assert_eq!(super::transcript_jump_target(&m, "0:18", true), Some(1));
         assert_eq!(super::transcript_jump_target(&m, "0:15", true), Some(0));
         assert_eq!(super::transcript_jump_target(&m, "0:23", true), None);
+
+        m.minutes = Some(1);
+        m.routed = Some(
+            serde_json::from_value(serde_json::json!({
+                "schema": "test", "experimental": false, "input_checksum": "test",
+                "segments": [segment(10.0, 40.0), segment(20.4, 25.0)],
+                "english_reading": "", "wall_seconds": 0.0, "warnings": []
+            }))
+            .unwrap(),
+        );
+        assert_eq!(super::transcript_jump_target(&m, "0:45", true), Some(1));
     }
 }
