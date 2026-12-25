@@ -591,6 +591,7 @@ pub struct State {
     pub project_menu: Option<String>,
     pub project_form: Option<String>,
     project_form_notice: Option<String>,
+    suggestion_notice: Option<String>,
     pub project_input: TextEdit,
     pub project_merge: project_merge::MergeUi,
     /// Meetings, or every task.
@@ -1133,6 +1134,7 @@ impl State {
             project_menu: None,
             project_form: None,
             project_form_notice: None,
+            suggestion_notice: None,
             project_input: TextEdit::new(""),
             project_merge: project_merge::MergeUi::default(),
             view: tasks::View::Home,
