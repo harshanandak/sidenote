@@ -810,13 +810,13 @@ mod tests {
             rt.frame(0.0);
             assert_eq!(rt.state.tasks.team_aliases.text, "Sammy = ");
 
-            rt.paste(&format!("Sam Rivera{newline}"));
+            rt.paste(format!("Sam Rivera{newline}"));
             rt.settle_all();
             rt.frame(0.0);
             assert_eq!(rt.state.tasks.team_aliases.text, "Sammy = Sam Rivera");
 
             rt.key(Key::Text(", Pri = ".into()).into());
-            rt.paste(&format!("Priya Shah{newline}"));
+            rt.paste(format!("Priya Shah{newline}"));
             rt.settle_all();
             rt.frame(0.0);
             assert_eq!(
