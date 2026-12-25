@@ -8,10 +8,11 @@ use crate::ui::{
     models::LANGUAGES,
     roles,
     theme::Palette,
-    widgets::{ButtonRole, button, row_action},
+    widgets::{ButtonRole, button, pressable, row_action},
 };
-use rune::{El, TextEdit, col, pressable, row};
+use rune::{El, TextEdit, col, row};
 use sidenote::core::config::{MAX_ALLOWED_LANGUAGES, MAX_VOCABULARY_CHARS, MAX_VOCABULARY_ENTRIES};
+use sidenote_recorder::languages::{language_name, named};
 
 const INPUT_MIN_W: f32 = 140.0;
 const EDIT_MIN_W: f32 = 120.0;
@@ -23,6 +24,8 @@ const CORNER_ACTION: f32 = 6.0;
 
 pub(super) const ALLOWED_LANGUAGES_TITLE: &str = "Only my languages";
 pub(super) const WORDS_TITLE: &str = "Words to recognise";
+const WORD_GONE: &str =
+    "That word is no longer in the list. Cancel, then add it again if you still want it.";
 
 #[derive(Default)]
 pub(super) struct RecorderWordsUi {
@@ -30,7 +33,8 @@ pub(super) struct RecorderWordsUi {
     pub(super) language_query: TextEdit,
     pub(super) words_open: bool,
     pub(super) new_word: TextEdit,
-    pub(super) editing_index: Option<usize>,
+    /// The word being changed, as it was when editing began.
+    pub(super) editing: Option<String>,
     pub(super) edit_draft: TextEdit,
     pub(super) word_error: Option<String>,
     pub(super) language_error: Option<String>,
@@ -68,20 +72,13 @@ fn validate_word(
     Ok(trimmed.to_owned())
 }
 
-fn language_label(code: &str) -> &str {
-    LANGUAGES
-        .iter()
-        .find(|(id, _)| *id == code)
-        .map_or(code, |(_, name)| *name)
-}
-
 fn allowed_summary(codes: &[String]) -> String {
     if codes.is_empty() {
         return "Any language".into();
     }
     codes
         .iter()
-        .map(|code| language_label(code))
+        .map(|code| language_name(code))
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -97,12 +94,14 @@ fn words_summary(words: &[String]) -> String {
     }
 }
 
+fn language_limit() -> String {
+    format!("Limit reached ({MAX_ALLOWED_LANGUAGES} languages). Uncheck one to add another.")
+}
+
 fn toggle_allowed_language(s: &mut State, code: &str) {
     let currently_selected = s.config.allowed_languages.iter().any(|c| c == code);
     if !currently_selected && s.config.allowed_languages.len() >= MAX_ALLOWED_LANGUAGES {
-        s.hex.shell.recorder_words.language_error = Some(format!(
-            "Limit reached ({MAX_ALLOWED_LANGUAGES} languages). Uncheck one to add another."
-        ));
+        s.hex.shell.recorder_words.language_error = Some(language_limit());
         return;
     }
     let target = code.to_owned();
@@ -115,111 +114,93 @@ fn toggle_allowed_language(s: &mut State, code: &str) {
             config.allowed_languages.push(target);
         }
     });
-    if saved {
-        s.hex.shell.recorder_words.language_error = None;
-    } else {
+    if !saved {
         recorder_save_failed(s);
+        return;
     }
+    let refused = !currently_selected && !s.config.allowed_languages.iter().any(|c| c == code);
+    s.hex.shell.recorder_words.language_error = refused.then(language_limit);
 }
 
 fn add_word(s: &mut State) {
     let raw = s.hex.shell.recorder_words.new_word.text.clone();
-    let word = match validate_word(&raw, &s.config.vocabulary, None) {
-        Ok(word) => word,
-        Err(message) => {
-            s.hex.shell.recorder_words.word_error = Some(message);
-            return;
-        }
-    };
-    let next_word = word.clone();
+    if let Err(message) = validate_word(&raw, &s.config.vocabulary, None) {
+        s.hex.shell.recorder_words.word_error = Some(message);
+        return;
+    }
+    let mut refused = None;
     let saved = save_config(s, |config| {
-        if config.vocabulary.len() < MAX_VOCABULARY_ENTRIES
-            && !config
-                .vocabulary
-                .iter()
-                .any(|existing| existing.to_lowercase() == next_word.to_lowercase())
-        {
-            config.vocabulary.push(next_word);
+        match validate_word(&raw, &config.vocabulary, None) {
+            Ok(word) => config.vocabulary.push(word),
+            Err(message) => refused = Some(message),
         }
     });
-    if saved {
-        s.hex.shell.recorder_words.new_word = TextEdit::default();
-        s.hex.shell.recorder_words.word_error = None;
-    } else {
+    if !saved {
         recorder_save_failed(s);
+        return;
     }
+    let ui = &mut s.hex.shell.recorder_words;
+    if refused.is_none() {
+        ui.new_word = TextEdit::default();
+    }
+    ui.word_error = refused;
 }
 
-fn start_edit(s: &mut State, index: usize) {
-    let Some(current) = s.config.vocabulary.get(index).cloned() else {
-        return;
-    };
+fn start_edit(s: &mut State, word: &str) {
     let ui = &mut s.hex.shell.recorder_words;
-    ui.editing_index = Some(index);
-    ui.edit_draft = TextEdit::new(current);
+    ui.editing = Some(word.to_owned());
+    ui.edit_draft = TextEdit::new(word);
     ui.word_error = None;
 }
 
 fn cancel_edit(s: &mut State) {
     let ui = &mut s.hex.shell.recorder_words;
-    ui.editing_index = None;
+    ui.editing = None;
     ui.edit_draft = TextEdit::default();
     ui.word_error = None;
 }
 
+/// Changes the word editing began with. The saved list may have changed meanwhile, so the
+/// word is found again there; when it is gone no word is changed and the draft stays.
 fn save_edit(s: &mut State) {
-    let Some(index) = s.hex.shell.recorder_words.editing_index else {
+    let Some(old) = s.hex.shell.recorder_words.editing.clone() else {
         return;
     };
     let raw = s.hex.shell.recorder_words.edit_draft.text.clone();
-    let word = match validate_word(&raw, &s.config.vocabulary, Some(index)) {
-        Ok(word) => word,
-        Err(message) => {
-            s.hex.shell.recorder_words.word_error = Some(message);
-            return;
-        }
-    };
-    let old = s.config.vocabulary.get(index).cloned();
-    let updated = word.clone();
+    let mut refused = None;
     let saved = save_config(s, |config| {
-        if let Some(old_term) = old.as_deref()
-            && let Some(pos) = config.vocabulary.iter().position(|t| t == old_term)
-        {
-            config.vocabulary[pos] = updated;
-        } else if index < config.vocabulary.len() {
-            config.vocabulary[index] = updated;
+        let Some(index) = config.vocabulary.iter().position(|term| *term == old) else {
+            refused = Some(WORD_GONE.to_owned());
+            return;
+        };
+        match validate_word(&raw, &config.vocabulary, Some(index)) {
+            Ok(word) => config.vocabulary[index] = word,
+            Err(message) => refused = Some(message),
         }
     });
-    if saved {
-        cancel_edit(s);
-    } else {
+    if !saved {
         recorder_save_failed(s);
+    } else if refused.is_some() {
+        s.hex.shell.recorder_words.word_error = refused;
+    } else {
+        cancel_edit(s);
     }
 }
 
-fn remove_word(s: &mut State, index: usize) {
-    let Some(old) = s.config.vocabulary.get(index).cloned() else {
-        return;
-    };
+fn remove_word(s: &mut State, word: &str) {
     let saved = save_config(s, |config| {
-        if let Some(pos) = config.vocabulary.iter().position(|t| t == &old) {
-            config.vocabulary.remove(pos);
+        if let Some(index) = config.vocabulary.iter().position(|term| term == word) {
+            config.vocabulary.remove(index);
         }
     });
-    if saved {
-        let ui = &mut s.hex.shell.recorder_words;
-        if ui.editing_index == Some(index) {
-            ui.editing_index = None;
-            ui.edit_draft = TextEdit::default();
-        } else if let Some(editing) = ui.editing_index
-            && editing > index
-        {
-            ui.editing_index = Some(editing - 1);
-        }
-        ui.word_error = None;
-    } else {
+    if !saved {
         recorder_save_failed(s);
+        return;
     }
+    if s.hex.shell.recorder_words.editing.as_deref() == Some(word) {
+        cancel_edit(s);
+    }
+    s.hex.shell.recorder_words.word_error = None;
 }
 
 fn framed_input(input: El, focused: bool, p: Palette) -> El {
@@ -227,6 +208,29 @@ fn framed_input(input: El, focused: bool, p: Palette) -> El {
         .border(FRAME_W, if focused { p.accent } else { p.line })
         .radius(tokens::corner(CORNER_FIELD))
         .fill(p.card)
+}
+
+/// Codes and names to offer: with no search, the common ones and those already chosen; with
+/// one, every match among the languages the recorder names, and any other saved code.
+fn listed_languages(chosen: &[String], query: &str) -> Vec<(String, String)> {
+    let known: Vec<(&str, &str)> = if query.is_empty() {
+        LANGUAGES.to_vec()
+    } else {
+        named().collect()
+    };
+    let others = chosen
+        .iter()
+        .map(|code| (code.as_str(), language_name(code)))
+        .filter(|(code, _)| !known.iter().any(|(id, _)| id == code));
+    known
+        .iter()
+        .copied()
+        .chain(others)
+        .filter(|(id, name)| {
+            name.to_lowercase().contains(query) || id.to_lowercase().contains(query)
+        })
+        .map(|(id, name)| (id.to_owned(), name.to_owned()))
+        .collect()
 }
 
 fn allowed_languages_section(s: &State, k: &Kit, p: Palette) -> El {
@@ -251,15 +255,9 @@ fn allowed_languages_section(s: &State, k: &Kit, p: Palette) -> El {
         );
     }
     let mut list = col().w_full().min_w(Space::X0).gap(Space::X6);
-    for &(id, name) in LANGUAGES {
-        if !query.is_empty()
-            && !name.to_lowercase().contains(&query)
-            && !id.to_lowercase().contains(&query)
-        {
-            continue;
-        }
-        let selected = s.config.allowed_languages.iter().any(|c| c == id);
-        let code = id.to_owned();
+    for (id, name) in listed_languages(&s.config.allowed_languages, &query) {
+        let selected = s.config.allowed_languages.contains(&id);
+        let key = format!("allowed-language-{id}");
         list = list.child(
             pressable(
                 row()
@@ -270,41 +268,24 @@ fn allowed_languages_section(s: &State, k: &Kit, p: Palette) -> El {
                     .child(
                         roles::CONTROL.line(if selected { "\u{2611}" } else { "\u{2610}" }, p.ink),
                     )
-                    .child(roles::CONTROL.wrap(name, p.ink)),
+                    .child(roles::CONTROL.wrap(name.clone(), p.ink)),
             )
-            .key(format!("allowed-language-{id}"))
+            .key(key)
             .role("checkbox")
             .checked(selected)
             .label(name)
             .focus_ring(2.0, 2.0, p.accent)
-            .on_press(move |s: &mut State| toggle_allowed_language(s, &code)),
+            .on_press(move |s: &mut State| toggle_allowed_language(s, &id)),
         );
     }
-    for saved_code in &s.config.allowed_languages {
-        if LANGUAGES.iter().any(|(id, _)| id == saved_code) {
-            continue;
-        }
-        if !query.is_empty() && !saved_code.to_lowercase().contains(&query) {
-            continue;
-        }
-        let code = saved_code.clone();
-        let label = saved_code.clone();
-        list = list.child(
-            pressable(
-                row()
-                    .w_full()
-                    .min_w(Space::X0)
-                    .gap(Space::X8)
-                    .items_center()
-                    .child(roles::CONTROL.line("\u{2611}", p.ink))
-                    .child(roles::CONTROL.wrap(label.clone(), p.ink)),
-            )
-            .key(format!("allowed-language-{saved_code}"))
-            .role("checkbox")
-            .checked(true)
-            .label(label)
-            .focus_ring(2.0, 2.0, p.accent)
-            .on_press(move |s: &mut State| toggle_allowed_language(s, &code)),
+    if query.is_empty() {
+        out = out.child(
+            roles::SMALL
+                .wrap(
+                    format!("Search to choose from {} languages.", named().count()),
+                    p.soft,
+                )
+                .key("allowed-language-hint"),
         );
     }
     if s.config.allowed_languages.is_empty() {
@@ -318,6 +299,44 @@ fn allowed_languages_section(s: &State, k: &Kit, p: Palette) -> El {
         );
     }
     out.child(list)
+}
+
+fn edit_row(s: &State, k: &Kit, p: Palette) -> El {
+    let ui = &s.hex.shell.recorder_words;
+    let input = framed_input(
+        TextInput::new(&ui.edit_draft)
+            .plain()
+            .label("Edit word to recognise")
+            .height(COMPACT_INPUT_H)
+            .on_edit(|s: &mut State| &mut s.hex.shell.recorder_words.edit_draft)
+            .on_submit(|s: &mut State, _| save_edit(s))
+            .build(k)
+            .key("recorder-word-edit-input"),
+        ui.edit_draft.focused,
+        p,
+    )
+    .grow(1.0)
+    .min_w(EDIT_MIN_W);
+    row()
+        .key("recorder-word-edit-row")
+        .w_full()
+        .min_w(Space::X0)
+        .flex_wrap()
+        .items_center()
+        .gaps(Space::X8, Space::X6)
+        .child(input)
+        .child(
+            button("Save", "recorder-word-save", ButtonRole::Primary, p)
+                .label("Save word")
+                .focus_ring(2.0, 2.0, p.accent)
+                .on_press(save_edit),
+        )
+        .child(
+            button("Cancel", "recorder-word-cancel", ButtonRole::Secondary, p)
+                .label("Cancel editing word")
+                .focus_ring(2.0, 2.0, p.accent)
+                .on_press(cancel_edit),
+        )
 }
 
 fn words_section(s: &State, k: &Kit, p: Palette) -> El {
@@ -388,45 +407,19 @@ fn words_section(s: &State, k: &Kit, p: Palette) -> El {
                 .wrap("No words yet.", p.soft)
                 .key("recorder-words-empty"),
         );
-        return out;
+    }
+    let editing = ui
+        .editing
+        .as_ref()
+        .and_then(|word| s.config.vocabulary.iter().position(|term| term == word));
+    if ui.editing.is_some() && editing.is_none() {
+        out = out.child(edit_row(s, k, p));
     }
     for (i, word) in s.config.vocabulary.iter().enumerate() {
-        if ui.editing_index == Some(i) {
-            let edit_input = framed_input(
-                TextInput::new(&ui.edit_draft)
-                    .plain()
-                    .label("Edit word to recognise")
-                    .height(COMPACT_INPUT_H)
-                    .on_edit(|s: &mut State| &mut s.hex.shell.recorder_words.edit_draft)
-                    .on_submit(|s: &mut State, _| save_edit(s))
-                    .build(k)
-                    .key("recorder-word-edit-input"),
-                ui.edit_draft.focused,
-                p,
-            )
-            .grow(1.0)
-            .min_w(EDIT_MIN_W);
-            let save = button("Save", "recorder-word-save", ButtonRole::Primary, p)
-                .label("Save word")
-                .focus_ring(2.0, 2.0, p.accent)
-                .on_press(save_edit);
-            let cancel = button("Cancel", "recorder-word-cancel", ButtonRole::Secondary, p)
-                .label("Cancel editing word")
-                .focus_ring(2.0, 2.0, p.accent)
-                .on_press(cancel_edit);
-            out = out.child(
-                row()
-                    .key(format!("recorder-word-row-{i}"))
-                    .w_full()
-                    .min_w(Space::X0)
-                    .flex_wrap()
-                    .items_center()
-                    .gaps(Space::X8, Space::X6)
-                    .child(edit_input)
-                    .child(save)
-                    .child(cancel),
-            );
+        if editing == Some(i) {
+            out = out.child(edit_row(s, k, p));
         } else {
+            let (edit_word, removed_word) = (word.clone(), word.clone());
             let edit_btn = pressable(roles::CONTROL.wrap("Edit", p.soft))
                 .key(format!("recorder-word-edit-{i}"))
                 .label(format!("Edit {word}"))
@@ -435,7 +428,7 @@ fn words_section(s: &State, k: &Kit, p: Palette) -> El {
                 .radius(tokens::corner(CORNER_ACTION))
                 .hover(p.chip)
                 .focus_ring(2.0, 2.0, p.accent)
-                .on_press(move |s: &mut State| start_edit(s, i));
+                .on_press(move |s: &mut State| start_edit(s, &edit_word));
             let remove_btn = pressable(roles::CONTROL.wrap("Remove", p.soft))
                 .key(format!("recorder-word-remove-{i}"))
                 .label(format!("Remove {word}"))
@@ -444,7 +437,7 @@ fn words_section(s: &State, k: &Kit, p: Palette) -> El {
                 .radius(tokens::corner(CORNER_ACTION))
                 .hover(p.chip)
                 .focus_ring(2.0, 2.0, p.accent)
-                .on_press(move |s: &mut State| remove_word(s, i));
+                .on_press(move |s: &mut State| remove_word(s, &removed_word));
             out = out.child(
                 row()
                     .key(format!("recorder-word-row-{i}"))
@@ -670,6 +663,52 @@ mod tests {
             disk.live_transcript_for_agents,
             "concurrent setting must be preserved"
         );
+    }
+
+    #[test]
+    fn an_edit_never_replaces_another_word_when_its_own_is_gone() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let mut initial = Config::default();
+        initial.vocabulary = vec!["Atlas".into(), "Beacon".into()];
+        initial.save(root.path()).unwrap();
+        let mut rt = settings_runtime(setup_state(root.path()), (1280.0, 900.0));
+        tap(&mut rt, "recorder-words-toggle");
+        tap(&mut rt, "recorder-word-edit-0");
+
+        let mut external = Config::load_in(root.path()).unwrap();
+        external.vocabulary = vec!["Beacon".into()];
+        external.save(root.path()).unwrap();
+        rt.update(|s, _| s.hex.shell.recorder_words.edit_draft = TextEdit::new("Atlas Two"));
+        tap(&mut rt, "recorder-word-save");
+
+        assert_eq!(Config::vocabulary(root.path()), vec!["Beacon"]);
+        let ui = &rt.state.hex.shell.recorder_words;
+        assert_eq!(ui.word_error.as_deref(), Some(WORD_GONE));
+        assert_eq!(ui.edit_draft.text, "Atlas Two");
+        assert!(rt.find("recorder-word-edit-input").is_some());
+    }
+
+    #[test]
+    fn search_offers_every_language_the_recorder_names() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = settings_runtime(setup_state(root.path()), (1280.0, 900.0));
+        tap(&mut rt, "recorder-allowed-languages-toggle");
+        assert!(rt.find("allowed-language-fr").is_none());
+        rt.update(|s, _| {
+            s.hex.shell.recorder_words.language_query = TextEdit::new("french");
+        });
+        rt.settle_all();
+        rt.frame(0.01);
+        tap(&mut rt, "allowed-language-fr");
+        assert_eq!(Config::allowed_languages(root.path()), vec!["fr"]);
+        for (code, _) in named() {
+            assert!(
+                listed_languages(&[], code).iter().any(|(id, _)| id == code),
+                "{code}"
+            );
+        }
     }
 
     #[test]
