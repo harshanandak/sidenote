@@ -230,6 +230,12 @@ impl Journal {
             .flatten()
     }
 
+    #[cfg(test)]
+    pub(in crate::core) fn forget_session_host(&mut self) {
+        self.log.session_host = None;
+        self.persist().unwrap();
+    }
+
     pub fn session_host(&self) -> Option<&str> {
         self.log.session_host.as_deref()
     }

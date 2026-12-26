@@ -233,7 +233,7 @@ impl<'a> Upload<'a> {
         let Some(host) = &self.host else { return false };
         match journal.session_host() {
             Some(owner) => self.host_matches(false) && owner == host_binding(host),
-            None => self.still_allowed(),
+            None => host.upload_since.is_some() && self.still_allowed(),
         }
     }
 

@@ -1056,6 +1056,29 @@ fn speech_host_off_with_finished_session_sends_only_delete() {
 }
 
 #[test]
+fn speech_host_off_sends_no_delete_when_the_session_has_no_recorded_host() {
+    let mut fixture = Fixture::finished();
+    assert!(fixture.run(Mode::RetireFail).is_err());
+    let session = fixture.journal().session().unwrap().to_owned();
+    fixture.journal().forget_session_host();
+
+    Host::load(&fixture.settings)
+        .unwrap()
+        .unwrap()
+        .stop_audio_uploads(&fixture.settings)
+        .unwrap();
+    fixture.server.requests.clear();
+    fixture.server.connections = 0;
+    fixture.server.retired = 0;
+
+    assert!(fixture.run(Mode::Normal).is_err());
+    assert_eq!(fixture.server.connections, 0);
+    assert!(fixture.server.requests.is_empty());
+    assert_eq!(fixture.server.retired, 0);
+    assert_eq!(fixture.journal().session(), Some(session.as_str()));
+}
+
+#[test]
 fn speech_host_off_with_unfinished_session_sends_no_request() {
     let mut fixture = Fixture::finished();
     fixture.run(Mode::Partial).unwrap();
