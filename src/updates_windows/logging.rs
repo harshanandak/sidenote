@@ -1,4 +1,4 @@
-use super::{VERSION, log_writer};
+use super::log_writer;
 use std::process;
 
 static LOGGER: UpdateLogger = UpdateLogger;
@@ -40,8 +40,9 @@ impl log::Log for UpdateLogger {
             return;
         };
         let line = format!(
-            "phase=velopack pid={} current={VERSION} level={} message={message}\n",
+            "phase=velopack pid={} current={} level={} message={message}\n",
             process::id(),
+            log_writer::current_version(),
             record.level(),
         );
         log_writer::record(
@@ -55,6 +56,7 @@ impl log::Log for UpdateLogger {
 
 #[cfg(test)]
 mod tests {
+    use super::super::VERSION;
     use super::log_writer::event;
     use super::*;
     use std::{
@@ -100,6 +102,8 @@ mod tests {
             super::super::init_logging();
             log::info!(target: "velopack::app", "VelopackApp: Fast callback hook triggered.");
             let version = "2.3.4-dev.1".parse().unwrap();
+            let build = "2.3.4-dev.5.main.135+northwind".parse().unwrap();
+            event("test_build", Some(&build), None, true);
             event("test_handoff", Some(&version), Some(5), true);
             wait_for_record(root.into(), "target=2.3.4-dev.1 os_error=5\n");
             return;
@@ -112,6 +116,8 @@ mod tests {
         let log =
             fs::read_to_string(root.path().join("Sidenote/updates/logs").join(ACTIVE)).unwrap();
         assert!(log.contains(SDK_MESSAGE));
+        assert!(log.contains("target=2.3.4-dev.5.main.135 os_error=-\n"));
+        assert!(!log.contains("northwind"));
         assert!(log.contains("phase=test_handoff pid="));
         assert!(log.contains(&format!("current={VERSION} target=2.3.4-dev.1 os_error=5")));
         for stream in [&output.stdout, &output.stderr] {

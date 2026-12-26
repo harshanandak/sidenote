@@ -1,4 +1,4 @@
-use super::{PIPELINE_INSTALL_ERROR, VERSION, log_writer};
+use super::{PIPELINE_INSTALL_ERROR, log_writer};
 use crate::platform::update_processes::live_creation_time;
 use std::{
     cell::RefCell,
@@ -171,7 +171,8 @@ impl Run {
 
     fn write(&self, fields: &str, wait: bool) {
         let pid = std::process::id();
-        let line = format!("phase=pipeline_install pid={pid} current={VERSION} {fields}\n");
+        let current = log_writer::current_version();
+        let line = format!("phase=pipeline_install pid={pid} current={current} {fields}\n");
         match self.deadline.filter(|_| wait) {
             Some(deadline) => log_writer::record_until(line, deadline),
             None => log_writer::record(line, wait),
