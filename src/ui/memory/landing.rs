@@ -119,10 +119,7 @@ pub(super) fn filter_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -
                 MenuItem::new(name)
                     .checked(m.tab == Tab::All && m.scope == scope)
                     .on_select(move |s: &mut State| {
-                        s.apply_memory_filter(|m| {
-                            m.tab = Tab::All;
-                            m.scope = scope;
-                        });
+                        s.set_memory_scope(scope);
                     }),
             );
         }
@@ -131,7 +128,7 @@ pub(super) fn filter_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -
             MenuItem::new("All projects")
                 .checked(m.project.is_none())
                 .on_select(|s: &mut State| {
-                    s.apply_memory_filter(|m| m.project = None);
+                    s.set_memory_project(None);
                 }),
         );
         for project in m.projects() {
@@ -146,7 +143,7 @@ pub(super) fn filter_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -
                 MenuItem::new(format!("{project} ({count})"))
                     .checked(m.project.as_ref() == Some(&project))
                     .on_select(move |s: &mut State| {
-                        s.apply_memory_filter(|m| m.project = Some(project.clone()));
+                        s.set_memory_project(Some(project.clone()));
                     }),
             );
         }
@@ -194,7 +191,7 @@ pub(super) fn chips(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             .h(28.0)
             .label("Remove state filter")
             .on_press(|s: &mut State| {
-                s.apply_memory_filter(|m| m.scope = Scope::Active);
+                s.set_memory_scope(Scope::Active);
             }),
         );
     }
@@ -210,7 +207,7 @@ pub(super) fn chips(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             .h(28.0)
             .label(format!("Remove project filter: {project}"))
             .on_press(|s: &mut State| {
-                s.apply_memory_filter(|m| m.project = None);
+                s.set_memory_project(None);
             }),
         );
     }
@@ -229,7 +226,7 @@ pub(super) fn chips(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             .h(28.0)
             .label("Remove meeting filter")
             .on_press(|s: &mut State| {
-                s.apply_memory_filter(|m| m.meeting = None);
+                s.clear_memory_meeting();
             }),
         );
     }
@@ -248,7 +245,15 @@ pub(super) fn chips(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
                         m.person_menu = false;
                         m.person_query = TextEdit::default();
                     }) {
-                        s.write_memory_filters(clear_kind);
+                        s.save_memory_choice(|prefs| {
+                            prefs.memory_pending = false;
+                            if clear_kind {
+                                prefs.memory_kind = None;
+                            }
+                            prefs.memory_scope = Scope::Active.saved_name().into();
+                            prefs.memory_project = None;
+                            prefs.memory_meeting = None;
+                        });
                     }
                 },
             ),
