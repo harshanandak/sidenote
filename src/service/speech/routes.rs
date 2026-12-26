@@ -142,13 +142,15 @@ async fn retire(
     }
 }
 
+pub(super) const PIECE_PATH: &str = "/v1/sessions/{session}/pieces/{piece}";
+
 pub(super) fn router(root: PathBuf) -> Router {
     Router::new()
-        .route("/v1/sessions/{session}/pieces/{piece}", get(snapshot))
+        .route(PIECE_PATH, get(snapshot))
         .route("/v1/sessions", post(create))
         .route("/v1/sessions/{session}", delete(retire))
         .route("/v1/sessions/{session}/events", get(super::events::events))
-        .route("/v1/sessions/{session}/pieces/{piece}", put(upload))
+        .route(PIECE_PATH, put(upload))
         .route("/v1/sessions/{session}/finish", post(finish))
         .layer(DefaultBodyLimit::max(MAX_PIECE_BYTES))
         .with_state(Arc::new(Store(root)))
