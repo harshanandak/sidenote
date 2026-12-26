@@ -768,7 +768,6 @@ mod rail_tests {
             return;
         }
         crate::test_paths::isolate();
-        crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
 
         let state_root = core::state_dir();
         let meetings_root = core::meetings_dir();

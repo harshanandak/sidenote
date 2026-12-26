@@ -20,7 +20,6 @@ macro_rules! paused_test {
             if isolated_api_test(concat!("native_pause::", stringify!($name))) {
                 return;
             }
-            crate::ui::hex::SKIP_INSTALL_DETECT.set(true);
             crate::test_paths::isolate();
             let root = sidenote::core::state_dir();
             std::fs::create_dir_all(&root).unwrap();

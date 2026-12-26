@@ -340,10 +340,7 @@ mod tests {
 
     fn state() -> State {
         crate::test_paths::isolate();
-        let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
-        let state = State::new();
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
-        state
+        State::new()
     }
 
     fn save(m: &Meeting) {

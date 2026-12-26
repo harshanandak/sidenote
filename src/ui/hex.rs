@@ -666,16 +666,28 @@ pub struct HexState {
 }
 
 #[cfg(test)]
-thread_local! { pub(super) static SKIP_INSTALL_DETECT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+thread_local! { static CHECK_INSTALLATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+#[cfg(test)]
+fn with_install_detection<T>(run: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CHECK_INSTALLATION.set(self.0);
+        }
+    }
+    let _restore = Restore(CHECK_INSTALLATION.replace(true));
+    run()
+}
 
 impl Default for HexState {
     fn default() -> Self {
         let installation = Installation::Checking;
         #[cfg(test)]
-        let installation = if SKIP_INSTALL_DETECT.get() {
-            Installation::Incomplete
-        } else {
+        let installation = if CHECK_INSTALLATION.get() {
             installation
+        } else {
+            Installation::Incomplete
         };
         Self {
             repair_deferred: false,
@@ -4491,9 +4503,7 @@ pub(super) mod notes_stop_tests {
 
     fn recording_command_state(recording: bool) -> State {
         crate::test_paths::isolate();
-        let detect = SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
-        SKIP_INSTALL_DETECT.set(detect);
         // Keep startup refresh events out of the command fixture's queue.
         (state.events_tx, state.events_rx) = mpsc::channel();
         state.hex.caps = Some(
@@ -4598,7 +4608,6 @@ pub(super) mod notes_stop_tests {
             assert!(command.status().unwrap().success());
             return None;
         }
-        SKIP_INSTALL_DETECT.set(true);
         let mut state = State::new();
         let part = core::meetings_dir().join(PART);
         fs::create_dir_all(&part).unwrap();
@@ -5279,9 +5288,7 @@ mod vocab_paste_tests {
     }
 
     fn vocab_runtime(capture: Option<Sender<(String, Vec<String>)>>) -> Runtime<State> {
-        let detect = SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
-        SKIP_INSTALL_DETECT.set(detect);
         state.open_hex();
         settings::navigate(&mut state, settings::Page::Hex, 0);
         state.hex.settings_status_pending = false;

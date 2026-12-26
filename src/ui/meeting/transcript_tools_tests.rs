@@ -1,6 +1,6 @@
 //! Naming speakers and transcribing again, through the real window and the real files.
 use super::*;
-use crate::ui::{hex, isolated_process, theme, view};
+use crate::ui::{isolated_process, theme, view};
 use rune::{Env, Runtime, text::TextSystem};
 use sidenote::core::graph::{PersonCore, PersonName, key};
 use sidenote::core::retranscribe::{Language, NoLanguages};
@@ -51,9 +51,7 @@ fn page_of([manifest, rows, readable]: [&str; 3], audio: bool) -> Runtime<State>
     if audio {
         std::fs::write(folder.join("system.wav"), [0; 64]).unwrap();
     }
-    let detect = hex::SKIP_INSTALL_DETECT.replace(true);
     let mut state = State::new_in(None, false);
-    hex::SKIP_INSTALL_DETECT.set(detect);
     state.meeting_ui.tabs = false;
     state.meetings = core::scan().0;
     state.selected = Some(ID.into());

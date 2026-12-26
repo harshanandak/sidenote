@@ -1409,14 +1409,11 @@ mod listener_tests {
         use sidenote::hex_engine::{HexError, sample_status};
 
         crate::test_paths::isolate();
-        // Missing Hex opens setup and queues a summary load on Windows startup.
-        let detect = hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
         state.hex.parts_restore_checked = true;
         state.hex_apply(hex::Msg::ObservedStatus(sample_status(|| {
             Err(HexError::HexNotRunning)
         })));
-        hex::SKIP_INSTALL_DETECT.set(detect);
         assert!(
             state.live.is_none(),
             "no meeting was restored into the update fixture"
@@ -1547,9 +1544,7 @@ mod listener_tests {
     }
 
     fn notice_window() -> rune::Runtime<State> {
-        let detect = hex::SKIP_INSTALL_DETECT.replace(true);
         let state = State::new();
-        hex::SKIP_INSTALL_DETECT.set(detect);
         rune::Runtime::new(
             state,
             super::super::view,
@@ -2024,9 +2019,7 @@ pub(super) mod install_tests {
 
     pub(in crate::ui) fn ready_card() -> rune::Runtime<State> {
         crate::test_paths::isolate();
-        let detect = hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
-        hex::SKIP_INSTALL_DETECT.set(detect);
         state.updates.status.phase = Phase::Ready;
         rune::Runtime::new(
             state,

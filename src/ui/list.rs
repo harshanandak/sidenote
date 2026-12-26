@@ -3508,7 +3508,6 @@ mod tests {
     /// The company list of an app that can close and has an update ready.
     fn closable_companies_page() -> rune::Runtime<State> {
         crate::ui::window::reset_close_accepted();
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(true);
         let mut rt = companies_page();
         rt.poll = Some(crate::ui::poll);
         rt.update(|s, _| s.updates.status.phase = sidenote::updates::Phase::Ready);
@@ -5329,10 +5328,8 @@ mod tests {
     }
 
     fn assert_last_row_geometry(width: f32) {
-        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
         state.go_meetings(); // Startup moved from Meetings to Home; exercise the Meetings list here.
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
         crate::ui::scene_agents(&mut state, &["codex"]);
         let meeting = fixture();
         state.meetings = (1..=40)
@@ -6136,9 +6133,7 @@ mod tests {
         for width in [1320.0, 360.0] {
             for dark in [false, true] {
                 let _scoped = crate::test_paths::scoped();
-                let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
                 let mut state = home_state(trio_meetings());
-                crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
                 super::super::scene_agents(&mut state, &["codex"]);
                 let mut rt = rune::Runtime::with_text(
                     state,

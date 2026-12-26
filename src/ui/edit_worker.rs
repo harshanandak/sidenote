@@ -1228,12 +1228,10 @@ mod tests {
             .update_projects(|p| p.projects.push("Alpha".into()))
             .unwrap();
         let alpha_id = sidenote::core::areas::project_id("Alpha");
-        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new_in(
             Some(sidenote::core::StateStore::new(root.path().to_path_buf())),
             false,
         );
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
 
         state.publish_edit(super::Job::Graph {
             store: store.clone(),
@@ -1357,9 +1355,7 @@ mod tests {
         }
 
         let root = tempfile::tempdir().unwrap();
-        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new_in(Some(StateStore::new(root.path().to_path_buf())), false);
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
         let store = TaskStore::new(root.path().to_path_buf());
         let ticks = StateStore::new(root.path().to_path_buf());
         let mut overrides = Overrides::default();

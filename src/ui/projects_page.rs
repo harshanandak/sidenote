@@ -666,9 +666,7 @@ mod tests {
             serde_json::to_vec(&dev).unwrap(),
         )
         .unwrap();
-        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new_in(Some(StateStore::new(dir.path().to_path_buf())), false);
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
         state.config.features.projects = true;
 
         state.open_projects();
@@ -697,9 +695,7 @@ mod tests {
             serde_json::to_vec(&dev).unwrap(),
         )
         .unwrap();
-        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new_in(Some(StateStore::new(dir.path().to_path_buf())), false);
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
         state.config.features.projects = true;
         let p = theme::palette(false);
 
@@ -858,9 +854,7 @@ mod tests {
             std::fs::write(root.path().join("device.json"), dev.to_string()).unwrap();
             std::fs::write(root.path().join("projects.json"), raw).unwrap();
 
-            let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
             let mut state = State::new_in(Some(StateStore::new(root.path().to_path_buf())), false);
-            crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
             crate::ui::area_scene::wait(&mut state);
             state.config.features.projects = true;
             state.meetings = (1..=5)
@@ -938,9 +932,7 @@ mod tests {
     fn an_empty_filter_offers_a_new_project_not_the_first_one() {
         let _scoped = crate::test_paths::scoped();
         let dir = tempfile::tempdir().unwrap();
-        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new_in(Some(StateStore::new(dir.path().to_path_buf())), false);
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
         state.hex_open = false;
         state.config.features.projects = true;
         state.open_projects();

@@ -61,7 +61,6 @@ fn synthetic(id: &str, title: &str, started: Option<chrono::DateTime<chrono::Loc
 }
 
 fn meetings_state(n: usize) -> State {
-    super::hex::SKIP_INSTALL_DETECT.replace(true);
     let today = chrono::Local::now().date_naive();
     let mut meetings = Vec::with_capacity(n);
     for i in 0..n {

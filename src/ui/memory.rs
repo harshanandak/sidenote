@@ -7455,9 +7455,7 @@ mod refresh_tests {
     fn memory_last_row_scrolls_clear_of_ask() {
         crate::test_paths::isolate();
         let make_state = |tab: Tab, panel: bool| {
-            let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
             let mut s = memory_page_state(true);
-            crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
             crate::ui::scene_agents(&mut s, &["codex"]);
             s.memory.snapshot_loaded = true;
             s.memory.tab = tab;

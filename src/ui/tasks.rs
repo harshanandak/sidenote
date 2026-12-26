@@ -9082,12 +9082,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let device = serde_json::json!({"id": "4".repeat(32), "name": "dev-4"});
         fs::write(root.path().join("device.json"), device.to_string()).unwrap();
-        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new_in(
             Some(core::StateStore::new(root.path().to_path_buf())),
             false,
         );
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
         crate::ui::area_scene::wait(&mut state);
         state.hex_open = false;
         state.config.features.projects = true;
@@ -9468,7 +9466,6 @@ mod tests {
     }
 
     fn ready_to_install(root: &Path, edit: fn(&mut State)) -> (rune::Runtime<State>, Instant) {
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(true);
         let (mut rt, hang_guard) = page_with_open_task(root, edit);
         rt.update(|s, _| s.updates.status.phase = sidenote::updates::Phase::Ready);
         assert_eq!(rt.state.install_blocker(), None);
@@ -10491,12 +10488,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let device = serde_json::json!({"id": "4".repeat(32), "name": "dev-4"});
         fs::write(root.path().join("device.json"), device.to_string()).unwrap();
-        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new_in(
             Some(core::StateStore::new(root.path().to_path_buf())),
             false,
         );
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
         crate::ui::area_scene::wait(&mut state);
         state.hex_open = false;
         state.config.features.projects = true;

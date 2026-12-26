@@ -131,7 +131,6 @@ fn stopped(mut state: State) -> Runtime<State> {
 /// A built-in recording in progress whose Stop reports `no_speech`.
 fn recording(no_speech: bool) -> State {
     crate::test_paths::isolate();
-    crate::ui::hex::SKIP_INSTALL_DETECT.set(true);
     write(
         &core::meetings_dir().join(PART).join("manifest.json"),
         json!({"status":"complete","created_at_ms":100,"duration_ms":60000}),

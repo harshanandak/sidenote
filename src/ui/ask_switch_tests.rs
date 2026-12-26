@@ -2289,7 +2289,6 @@ fn the_model_picker_shows_on_a_meeting_the_live_screen_and_a_new_chat() {
     if in_parent("the_model_picker_shows_on_a_meeting_the_live_screen_and_a_new_chat") {
         return;
     }
-    let detect = hex::SKIP_INSTALL_DETECT.replace(true);
     let mut rt = page_with(DEFAULT_SIZE, || {
         let mut runner = core::list_runners()
             .unwrap()
@@ -2305,7 +2304,6 @@ fn the_model_picker_shows_on_a_meeting_the_live_screen_and_a_new_chat() {
         )
         .unwrap();
     });
-    hex::SKIP_INSTALL_DETECT.set(detect);
     for context in ["meeting", "new chat", "live screen"] {
         rt.update(|s, _| {
             if context == "new chat" {
@@ -6678,7 +6676,6 @@ fn the_dock_leaves_the_last_notes_row_clear_on_a_phone() {
     if in_parent("the_dock_leaves_the_last_notes_row_clear_on_a_phone") {
         return;
     }
-    let detect = hex::SKIP_INSTALL_DETECT.replace(true);
     let mut rt = page_with((390.0, 844.0), || {
         let path = core::meetings_dir()
             .join(MEETING)
@@ -6690,7 +6687,6 @@ fn the_dock_leaves_the_last_notes_row_clear_on_a_phone() {
         });
         std::fs::write(path, summary.to_string()).unwrap();
     });
-    hex::SKIP_INSTALL_DETECT.set(detect);
     rt.update(|s, _| {
         s.meeting_ui.tabs = false;
         scene_agents(s, &["codex"]);
@@ -8273,9 +8269,7 @@ fn transcript_ask_hint_is_absent_on_saved_and_live_pages() {
         rt.find("transcript-ask-hint").is_none(),
         "saved meeting, All notes"
     );
-    let detect = hex::SKIP_INSTALL_DETECT.replace(true);
     let mut rt = page_at(DEFAULT_SIZE);
-    hex::SKIP_INSTALL_DETECT.set(detect);
     rt.update(|s, _| {
         s.selected = None;
         super::live::parts_scene(s, "transcript");
@@ -8323,9 +8317,7 @@ fn live_transcript_tab_surface_sits_below_header_at_short_heights() {
     }
     for width in [1334.0, 390.0] {
         for height in [600.0, 720.0, 900.0] {
-            let detect = hex::SKIP_INSTALL_DETECT.replace(true);
             let mut rt = page_at((width, height));
-            hex::SKIP_INSTALL_DETECT.set(detect);
             for phase in ["transcript", "paused"] {
                 rt.update(|s, _| {
                     s.selected = None;
@@ -8433,9 +8425,7 @@ fn live_transcript_tab_surface_sits_below_header_at_short_heights() {
     // Exercise endpoint recovery through the live page, with a document and answer that scroll.
     use sidenote::core::provider::{Metrics, Settings};
     use sidenote::hex_engine::{Feature, Support};
-    let detect = hex::SKIP_INSTALL_DETECT.replace(true);
     let mut rt = page_at((390.0, 600.0));
-    hex::SKIP_INSTALL_DETECT.set(detect);
     for (remote, slow) in [(false, false), (false, true), (true, false), (true, true)] {
         rt.update(|s, _| {
             s.selected = None;
@@ -8531,9 +8521,7 @@ fn live_transcript_tab_surface_sits_in_the_reading_column() {
         return;
     }
     for (width, height) in [(1320.0, 900.0), (390.0, 844.0)] {
-        let detect = hex::SKIP_INSTALL_DETECT.replace(true);
         let mut rt = page_at((width, height));
-        hex::SKIP_INSTALL_DETECT.set(detect);
         rt.update(|s, _| {
             s.selected = None;
             super::live::parts_scene(s, "transcript");
@@ -9783,9 +9771,7 @@ fn recording_capsule_stays_inside_ask_bar_at_every_width_and_theme() {
     }
     for width in [390.0, 909.0, 1280.0] {
         for dark in [false, true] {
-            let detect = hex::SKIP_INSTALL_DETECT.replace(true);
             let mut rt = page_at((width, 900.0));
-            hex::SKIP_INSTALL_DETECT.set(detect);
             rt.set_system_dark(dark);
             let mut first_bar = None;
             let mut first_capsule_size = None;

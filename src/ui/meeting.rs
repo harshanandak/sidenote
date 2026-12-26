@@ -1975,7 +1975,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
 
 #[cfg(test)]
 mod tests {
-    use super::super::{hex, theme};
+    use super::super::theme;
     use super::core::{Summary, Topic};
     use super::{
         Meeting, Point, State, find_all, pane, person_color, summary_sections, turn_avatar_colors,
@@ -2031,9 +2031,7 @@ mod tests {
 
     fn tabbed_meeting(width: f32, height: f32, topics: usize) -> Runtime<State> {
         crate::test_paths::isolate();
-        let detect = hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new_in(None, false);
-        hex::SKIP_INSTALL_DETECT.set(detect);
         state.meeting_ui.tabs = true;
         state.sidebar_open.set(false);
         state.sidebar_sized.set(true);
@@ -2301,9 +2299,7 @@ mod tests {
         transcript_raw: String,
         minutes: Option<u64>,
     ) -> Runtime<State> {
-        let detect = hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new_in(None, false);
-        hex::SKIP_INSTALL_DETECT.set(detect);
         state.meeting_ui.tabs = false;
         state.sidebar_open.set(true);
         state.theme_mode = super::core::ThemeMode::System;

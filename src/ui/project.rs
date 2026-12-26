@@ -690,9 +690,7 @@ pub(super) mod tests {
     pub(in crate::ui) fn state_with_store(root: &Path) -> State {
         let device = serde_json::json!({"id": "4".repeat(32), "name": "dev-4"});
         std::fs::write(root.join("device.json"), device.to_string()).unwrap();
-        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new_in(None, false);
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
         state.config.features.projects = true;
         state.tasks.store = core::TaskStore::new(root.into());
         state.tasks.notice = None;
@@ -947,12 +945,10 @@ pub(super) mod tests {
             )
             .unwrap();
 
-            let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
             let mut s = State::new_in(
                 Some(core::StateStore::new(root.path().to_path_buf())),
                 false,
             );
-            crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
             crate::ui::area_scene::wait(&mut s);
             s.config.features.projects = true;
             s.meetings = vec![
@@ -1098,12 +1094,10 @@ pub(super) mod tests {
             let root = tempfile::tempdir().unwrap();
             let device = serde_json::json!({"id": "4".repeat(32), "name": "dev-4"});
             std::fs::write(root.path().join("device.json"), device.to_string()).unwrap();
-            let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
             let mut s = State::new_in(
                 Some(core::StateStore::new(root.path().to_path_buf())),
                 false,
             );
-            crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
             crate::ui::area_scene::wait(&mut s);
             s.hex_open = false;
             s.config.features.projects = true;
@@ -1228,12 +1222,10 @@ pub(super) mod tests {
         let root = tempfile::tempdir().unwrap();
         let device = serde_json::json!({"id": "4".repeat(32), "name": "dev-4"});
         std::fs::write(root.path().join("device.json"), device.to_string()).unwrap();
-        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut s = State::new_in(
             Some(core::StateStore::new(root.path().to_path_buf())),
             false,
         );
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
         crate::ui::area_scene::wait(&mut s);
         s.hex_open = false;
         s.config.features.projects = true;

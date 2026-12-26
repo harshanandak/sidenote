@@ -531,7 +531,6 @@ fn tear_delete_model() {
         return;
     }
     crate::test_paths::isolate();
-    crate::ui::hex::SKIP_INSTALL_DETECT.set(true);
     property(r#gen::vec(act_gen(), 0..=12), |_cx, actions| {
         run_sequence(&actions);
     })

@@ -3286,7 +3286,6 @@ mod writer_tests {
         use std::fs;
 
         crate::test_paths::isolate();
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(true);
         const ID: &str = "1890000000000-16";
         let temp = tempfile::tempdir().unwrap();
         let folder = temp.path().join(ID);

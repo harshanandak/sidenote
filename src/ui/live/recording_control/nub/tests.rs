@@ -142,9 +142,7 @@ fn recording(paused: bool) -> State {
 
 fn recording_with(paused: bool, refuses: bool) -> State {
     crate::test_paths::isolate();
-    let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
     let mut s = State::new();
-    crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
     let mut live = Live::scene(Phase::Recording, None);
     live.session = Some(Meeting {
         id: "nub-meeting".into(),

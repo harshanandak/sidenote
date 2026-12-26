@@ -1,6 +1,6 @@
 use super::*;
 use crate::ui::{
-    hex, isolated_process,
+    isolated_process,
     live::{Live, Phase},
     theme,
 };
@@ -60,9 +60,7 @@ fn isolated_row(s: &State, _: &mut Cx<State>) -> El {
 
 /// A finished meeting of two parts: the first 7 seconds long, the second starting with line 3.
 fn workshop() -> State {
-    let skip = hex::SKIP_INSTALL_DETECT.replace(true);
     let mut state = State::new_in(None, false);
-    hex::SKIP_INSTALL_DETECT.set(skip);
     meeting_parts::Meeting {
         id: ID.into(),
         phase: meeting_parts::Phase::Ended,

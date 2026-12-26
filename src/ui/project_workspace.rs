@@ -1384,9 +1384,7 @@ mod tests {
             serde_json::to_vec(&dev).unwrap(),
         )
         .unwrap();
-        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new_in(Some(StateStore::new(dir.path().to_path_buf())), false);
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
         state.config.features.projects = true;
 
         let projects = state.tasks.store.add_project("Apollo").unwrap();
@@ -1473,9 +1471,7 @@ mod tests {
             serde_json::to_vec(&dev).unwrap(),
         )
         .unwrap();
-        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new_in(Some(StateStore::new(dir.path().to_path_buf())), false);
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
         state.config.features.projects = true;
 
         let projects = state.tasks.store.add_project("Survivor").unwrap();
@@ -1533,9 +1529,7 @@ mod tests {
             serde_json::to_vec(&dev).unwrap(),
         )
         .unwrap();
-        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new_in(Some(StateStore::new(dir.path().to_path_buf())), false);
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
         state.config.features.projects = true;
 
         let _ = state.tasks.store.add_project("Apollo").unwrap();
@@ -1609,9 +1603,7 @@ mod tests {
             serde_json::to_vec(&dev).unwrap(),
         )
         .unwrap();
-        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new_in(Some(StateStore::new(dir.path().to_path_buf())), false);
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
         state.config.features.projects = true;
 
         let _ = state.tasks.store.add_project("Apollo").unwrap();
@@ -1660,9 +1652,7 @@ mod tests {
     fn apollo_state(dir: &std::path::Path) -> (State, String) {
         let dev = serde_json::json!({"id": "8".repeat(32), "name": "dev-8"});
         std::fs::write(dir.join("device.json"), serde_json::to_vec(&dev).unwrap()).unwrap();
-        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new_in(Some(StateStore::new(dir.to_path_buf())), false);
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
         state.hex_open = false;
         state.config.features.projects = true;
         let _ = state.tasks.store.add_project("Apollo").unwrap();
@@ -2261,9 +2251,7 @@ mod tests {
     ) -> rune::Runtime<State> {
         let dev = serde_json::json!({"id": "9".repeat(32), "name": "dev-9"});
         std::fs::write(dir.join("device.json"), serde_json::to_vec(&dev).unwrap()).unwrap();
-        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new_in(Some(StateStore::new(dir.to_path_buf())), false);
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
         state.hex_open = false;
         state.config.features.projects = true;
         state.theme_mode = mode;
@@ -2872,9 +2860,7 @@ mod tests {
     ) -> rune::Runtime<State> {
         let dev = serde_json::json!({"id": "a".repeat(32), "name": "dev-a"});
         std::fs::write(dir.join("device.json"), serde_json::to_vec(&dev).unwrap()).unwrap();
-        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new_in(Some(StateStore::new(dir.to_path_buf())), false);
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
         state.hex_open = false;
         state.config.features.projects = true;
         state.theme_mode = core::ThemeMode::Dark;
@@ -3240,9 +3226,7 @@ mod tests {
         )
         .unwrap();
 
-        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new_in(Some(StateStore::new(dir.path().to_path_buf())), false);
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
         crate::ui::area_scene::wait(&mut state);
         state.config.features.projects = true;
 

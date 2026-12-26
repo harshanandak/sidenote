@@ -1,5 +1,5 @@
 use super::*;
-use crate::ui::{hex, isolated_process, scene_agents, theme, view};
+use crate::ui::{isolated_process, scene_agents, theme, view};
 use rune::{Color, ElementInfo, Env, Key, KeyEvent, Runtime, text::TextSystem};
 use sidenote::core::meeting_parts;
 
@@ -33,9 +33,7 @@ fn meeting_page(
     dark: bool,
     summary: core::Summary,
 ) -> Runtime<State> {
-    let detect = hex::SKIP_INSTALL_DETECT.replace(true);
     let mut state = State::new_in(None, false);
-    hex::SKIP_INSTALL_DETECT.set(detect);
     state.meeting_ui.tabs = false;
     state.sidebar_open.set(size.0 >= 1000.0);
     state.theme_mode = core::ThemeMode::System;

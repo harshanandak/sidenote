@@ -126,7 +126,7 @@ pub(in crate::ui) fn tab_group(p: Palette) -> El {
 #[cfg(test)]
 mod tests {
     use super::NoteFrame;
-    use crate::ui::{State, hex, scene_agents, theme, view};
+    use crate::ui::{State, scene_agents, theme, view};
     use rune::{Env, Runtime, el, text::TextSystem};
     use sidenote::core::{Meeting, StateStore};
 
@@ -185,9 +185,7 @@ mod tests {
         width: f32,
         desktop: bool,
     ) -> Runtime<State> {
-        let detect = hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new_in(Some(store.clone()), false);
-        hex::SKIP_INSTALL_DETECT.set(detect);
         state.meeting_ui.tabs = false;
         state.sidebar_open.set(desktop);
         state.config.features.projects = false;

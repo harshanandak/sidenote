@@ -530,9 +530,7 @@ fn dock_pause_stops_hex_when_meeting_parts_cannot_be_saved() {
     if isolated_api_test("dock_pause_stops_hex_when_meeting_parts_cannot_be_saved") {
         return;
     }
-    let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
     let (api, mut state, _) = Fixture::start();
-    crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
     crate::ui::scene_agents(&mut state, &["codex"]);
 
     let id = recording_id(&state).unwrap();

@@ -473,7 +473,6 @@ const CLAIM_DRAFT: &str = "Northwind ships on Friday.";
 
 fn ready_fixture(root: &Path) -> Runtime<State> {
     window::reset_close_accepted();
-    crate::ui::hex::SKIP_INSTALL_DETECT.set(true);
     let mut rt = open_memory_fixture(root);
     rt.update(|s, _| s.updates.status.phase = sidenote::updates::Phase::Ready);
     assert_eq!(rt.state.install_blocker(), None);

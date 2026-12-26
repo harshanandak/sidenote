@@ -1,5 +1,5 @@
 use super::*;
-use crate::ui::{hex, isolated_process, theme};
+use crate::ui::{isolated_process, theme};
 use rune::{Cx, Env, Runtime, text::TextSystem};
 use sha2::{Digest, Sha256};
 use std::{cell::Cell, time::Instant};
@@ -10,9 +10,7 @@ thread_local! {
 }
 
 fn fixture(n: usize) -> State {
-    let detect = hex::SKIP_INSTALL_DETECT.replace(true);
     let mut s = State::new_in(None, false);
-    hex::SKIP_INSTALL_DETECT.set(detect);
     let folder = core::meetings_dir().join("1800000000174-2");
     std::fs::create_dir_all(&folder).unwrap();
     let mut raw = String::new();

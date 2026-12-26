@@ -1334,9 +1334,7 @@ mod refresh_error_tests {
     }
     #[test]
     fn saved_project_grouping_loads_as_due_date_while_projects_are_off() {
-        super::super::hex::SKIP_INSTALL_DETECT.set(true);
         let mut s = State::new();
-        super::super::hex::SKIP_INSTALL_DETECT.set(false);
         wait(&mut s);
         let root = tempfile::tempdir().unwrap();
         s.tasks.store = core::TaskStore::new(root.path().to_path_buf());
@@ -1375,9 +1373,7 @@ mod refresh_error_tests {
         config.features.daily_check = true;
         config.features.memory = true;
         config.save(&root).unwrap();
-        super::super::hex::SKIP_INSTALL_DETECT.set(true);
         let mut s = State::new();
-        super::super::hex::SKIP_INSTALL_DETECT.set(false);
         wait(&mut s);
         assert_eq!(s.areas.diary_refreshes, 1);
         s.refresh_areas();
@@ -1387,9 +1383,7 @@ mod refresh_error_tests {
 
     #[test]
     fn refresh_failure_and_recovery_preserve_operation_errors() {
-        super::super::hex::SKIP_INSTALL_DETECT.set(true);
         let mut s = State::new();
-        super::super::hex::SKIP_INSTALL_DETECT.set(false);
         wait(&mut s);
         s.config.features.projects = true;
         let log_before = std::fs::read_to_string(core::log_path())

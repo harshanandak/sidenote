@@ -71,7 +71,33 @@ fn setup(
 }
 
 #[test]
+fn startup_skips_install_detection_and_setup_by_default() {
+    let state = State::new();
+    assert_eq!(state.hex.installation, Installation::Incomplete);
+    assert!(!state.hex.install_check_pending);
+    assert!(!state.on_hex());
+    assert!(state.has_agent());
+    for runner in &state.runners {
+        assert_eq!(
+            state.runner_found.contains(&runner.name),
+            runner.program == "codex"
+        );
+    }
+}
+
+#[test]
+fn startup_can_opt_into_install_detection() {
+    let state = hex::with_install_detection(State::new);
+    assert_eq!(state.hex.installation, Installation::Checking);
+    assert_eq!(HexState::default().installation, Installation::Incomplete);
+}
+
+#[test]
 fn startup_verifier_does_not_block_construction_and_publishes_to_ui() {
+    hex::with_install_detection(verify_startup);
+}
+
+fn verify_startup() {
     use crate::ui::Event::Hex;
     use Installation::Missing;
     use std::sync::mpsc::{self, TryRecvError::Empty};

@@ -22,9 +22,7 @@ mod tests {
             let summary = r#"{"title":"Pilot planning"}"#;
             std::fs::write(folder.join("english-summary.json"), summary).unwrap();
         }
-        let detect = hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
-        hex::SKIP_INSTALL_DETECT.set(detect);
         crate::ui::scene_agents(&mut state, &["codex"]);
         state.sidebar_open.set(true);
         parts_scene(&mut state, "recording");

@@ -2407,9 +2407,7 @@ mod tests {
         size: (f32, f32),
         session: Option<live::Live>,
     ) -> Runtime<State> {
-        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
         crate::ui::scene_agents(&mut state, &["codex"]);
         state.selected = id.map(str::to_owned);
         state.live = session;
@@ -4873,9 +4871,7 @@ mod tests {
             return;
         }
         let id = next_step_fixture(900, false);
-        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
         state.selected = Some(id.clone());
         state.load_saved();
         await_next_steps(&mut state);

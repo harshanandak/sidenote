@@ -149,6 +149,18 @@ fn found_runners(runners: &[Runner]) -> HashSet<String> {
         .collect()
 }
 
+#[cfg(not(test))]
+use self::found_runners as startup_runners;
+
+#[cfg(test)]
+fn startup_runners(runners: &[Runner]) -> HashSet<String> {
+    runners
+        .iter()
+        .filter(|r| r.program == "codex")
+        .map(|r| r.name.clone())
+        .collect()
+}
+
 /// What finishing interrupted saves and deletions at launch could not repair.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StoreRecovery {
@@ -767,7 +779,7 @@ impl State {
             Ok(r) => (r, None),
             Err(e) => (Vec::new(), Some(e)),
         };
-        let runner_found = found_runners(&runners);
+        let runner_found = startup_runners(&runners);
         let default_runner = default_runner(
             &runners,
             &runner_found,
@@ -997,7 +1009,7 @@ impl State {
         let runner_found = if previewing {
             HashSet::new()
         } else {
-            found_runners(&runners)
+            startup_runners(&runners)
         };
         let runner = if previewing {
             None
@@ -8113,9 +8125,7 @@ mod citation_tests {
             ),
         )
         .unwrap();
-        let detect = hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
-        hex::SKIP_INSTALL_DETECT.set(detect);
         state.meetings.push(Meeting::load(&folder).unwrap());
 
         for (stamp, expected) in [
@@ -8173,9 +8183,7 @@ mod tasks_advanced_scene_tests {
             "[00:04:10.000] Maya (English): I will send the survey results.\n",
         )
         .unwrap();
-        let detect = hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
-        hex::SKIP_INSTALL_DETECT.set(detect);
         state.config.features.tasks = true;
         state.meetings.push(Meeting::load(&folder).unwrap());
         state.rebuild_tasks();
@@ -8232,9 +8240,7 @@ mod tasks_advanced_scene_tests {
         ts.update_org("o-init", |o| o.name = "Northwind".into())
             .unwrap();
 
-        let detect = hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new_in(Some(StateStore::new(root.path().to_path_buf())), false);
-        hex::SKIP_INSTALL_DETECT.set(detect);
         assert!(state.graph.people.is_empty());
         assert!(state.orgs.orgs.is_empty());
         assert!(state.chats_index.threads.is_empty());
@@ -8272,9 +8278,7 @@ mod tasks_advanced_scene_tests {
         .unwrap();
         ts.update_org("o-1", |o| o.name = "OldOrg".into()).unwrap();
 
-        let detect = hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new_in(Some(StateStore::new(root.path().to_path_buf())), false);
-        hex::SKIP_INSTALL_DETECT.set(detect);
         state.config.features.people = true;
         let opts = state.refresh_options();
 
@@ -8346,9 +8350,7 @@ mod tasks_advanced_scene_tests {
         let wire = serde_json::to_value(&a).unwrap();
         assert!(wire.get("read_seq").is_none());
 
-        let detect = hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new_in(Some(StateStore::new(root.path().to_path_buf())), false);
-        hex::SKIP_INSTALL_DETECT.set(detect);
         state.config.features.people = true;
         let opts = state.refresh_options();
         let _pin = pin_mutation_generation();
@@ -8432,9 +8434,7 @@ mod tasks_advanced_scene_tests {
     #[test]
     fn hub_routes_feature_gates_and_citation_restore_work() {
         let root = tempfile::tempdir().unwrap();
-        let detect = hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new_in(Some(StateStore::new(root.path().to_path_buf())), false);
-        hex::SKIP_INSTALL_DETECT.set(detect);
 
         state.config.features.people = false;
         state.open_team_detail(Some("t-1".into()));

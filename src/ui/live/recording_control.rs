@@ -1161,9 +1161,7 @@ mod tests {
     #[test]
     fn live_document_uses_the_shared_shell_and_keeps_ask_at_the_bottom() {
         let _scoped = crate::test_paths::scoped();
-        let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
         crate::ui::scene_agents(&mut state, &["codex"]);
         state.live = Some(Live::scene(Phase::Recording, None));
         state.live_open = true;
@@ -1310,9 +1308,7 @@ mod tests {
     #[test]
     fn live_transcript_is_automatic_without_a_disclosure_at_minimum_size() {
         crate::test_paths::isolate();
-        let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
         crate::ui::scene_agents(&mut state, &["codex"]);
         state.live = Some(Live::new(Phase::Recording, Default::default()));
         state.live_open = true;
@@ -1400,9 +1396,7 @@ mod tests {
     #[test]
     fn empty_live_transcript_uses_the_motion_aware_loading_state() {
         crate::test_paths::isolate();
-        let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
         crate::ui::scene_agents(&mut state, &["codex"]);
         state.live = Some(Live::scene(Phase::Recording, None).scene_feed(&[]));
         state.live_open = true;
@@ -1449,9 +1443,7 @@ mod tests {
 
     fn tabbed_live(lines: &[(u64, bool, &str)]) -> Runtime<State> {
         crate::test_paths::isolate();
-        let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
         crate::ui::scene_agents(&mut state, &["codex"]);
         state.live = Some(Live::scene(Phase::Recording, None).scene_feed(lines));
         state.live_open = true;
@@ -1836,9 +1828,7 @@ mod tests {
     }
 
     fn live_transcript_runtime(live: Live) -> Runtime<State> {
-        let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
         crate::ui::scene_agents(&mut state, &["codex"]);
         state.hex.status = (live.phase == Phase::Recording)
             .then(|| Ok(crate::ui::ask_switch_tests::hex_engine_recording()));
@@ -1987,9 +1977,7 @@ mod tests {
         const SCROLL: &str = TRANSCRIPT_SCROLL;
 
         let _scoped = crate::test_paths::scoped();
-        let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
         super::super::parts_scene(&mut state, "recording");
         crate::ui::scene_agents(&mut state, &["codex"]);
         state.sidebar_open.set(false);
@@ -3620,9 +3608,7 @@ mod tests {
             (390.0, 600.0),
             (360.0, 600.0),
         ] {
-            let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
             let mut state = State::new();
-            crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
             crate::ui::scene_agents(&mut state, &["codex"]);
             let mut live = Live::scene(Phase::Recording, None);
             live.session = Some(meeting_parts::Meeting {
@@ -4015,9 +4001,7 @@ mod tests {
     #[test]
     fn stopped_transcribing_renders_calm_in_page_status_without_banner() {
         let _scoped = crate::test_paths::scoped();
-        let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
         crate::ui::scene_agents(&mut state, &["codex"]);
         super::super::parts_scene(&mut state, "finishing");
         assert_eq!(
@@ -4092,9 +4076,7 @@ mod tests {
 
     fn isolated_state() -> (crate::test_paths::Scoped, State) {
         let scoped = crate::test_paths::scoped();
-        let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
         crate::ui::scene_agents(&mut state, &["codex"]);
         (scoped, state)
     }

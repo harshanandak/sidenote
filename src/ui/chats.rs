@@ -3381,9 +3381,7 @@ mod tests {
             serde_json::to_vec(&dev).unwrap(),
         )
         .unwrap();
-        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new_in(Some(StateStore::new(dir.path().to_path_buf())), false);
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
 
         state.start_new_chat(ChatScope::AllMeetings);
         assert!(state.page() == Page::Chats);
@@ -3439,9 +3437,7 @@ mod tests {
             serde_json::to_vec(&dev).unwrap(),
         )
         .unwrap();
-        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new_in(Some(StateStore::new(dir.path().to_path_buf())), false);
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
         state.meetings = vec![core::Meeting {
             source_device_id: None,
             folder: Default::default(),
@@ -3580,9 +3576,7 @@ mod tests {
             serde_json::to_vec(&dev).unwrap(),
         )
         .unwrap();
-        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new_in(Some(StateStore::new(dir.path().to_path_buf())), false);
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
 
         let meeting_id = "1700000000000-2";
         state.start_new_chat(ChatScope::Meeting(meeting_id.into()));
@@ -3665,10 +3659,7 @@ mod tests {
     fn state_in(dir: &std::path::Path, device: &str) -> State {
         let dev = serde_json::json!({"id": device.repeat(32), "name": format!("dev-{device}")});
         std::fs::write(dir.join("device.json"), serde_json::to_vec(&dev).unwrap()).unwrap();
-        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
-        let state = State::new_in(Some(StateStore::new(dir.to_path_buf())), false);
-        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
-        state
+        State::new_in(Some(StateStore::new(dir.to_path_buf())), false)
     }
 
     fn meeting(id: &str) -> core::Meeting {
