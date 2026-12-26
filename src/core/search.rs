@@ -667,53 +667,58 @@ fn streaming_ranges_and_snippets_match_byte_map() {
     }
 }
 
-#[test]
-fn search_text_matches_btree_and_linear_reference() {
-    fn reference_words(text: &str) -> Vec<Range<usize>> {
-        let mut distinct = std::collections::BTreeMap::new();
-        for (start, word) in forgiving::words(text) {
-            distinct.entry(word).or_insert(start..start + word.len());
-        }
-        distinct.into_values().collect()
+#[cfg(test)]
+fn reference_search_words(text: &str) -> Vec<Range<usize>> {
+    let mut distinct = std::collections::BTreeMap::new();
+    for (start, word) in forgiving::words(text) {
+        distinct.entry(word).or_insert(start..start + word.len());
     }
-    fn reference_contains(search: &SearchText, query: &str) -> bool {
-        for (_, term) in forgiving::words(query) {
-            if !search
+    distinct.into_values().collect()
+}
+
+#[cfg(test)]
+fn reference_search_contains(search: &SearchText, query: &str) -> bool {
+    for (_, term) in forgiving::words(query) {
+        if !search
+            .words
+            .iter()
+            .any(|range| search.text[range.clone()].contains(term))
+        {
+            return false;
+        }
+        if term == query {
+            return true;
+        }
+    }
+    search.text.contains(query)
+}
+
+#[cfg(test)]
+fn reference_search_partial_tier(search: &SearchText, query: &str) -> Option<u8> {
+    let tier = forgiving::words(query)
+        .map(|(_, term)| {
+            if search
                 .words
                 .iter()
-                .any(|range| search.text[range.clone()].contains(term))
+                .any(|range| &search.text[range.clone()] == term)
             {
-                return false;
+                0
+            } else if search
+                .words
+                .iter()
+                .any(|range| search.text[range.clone()].starts_with(term))
+            {
+                1
+            } else {
+                2
             }
-            if term == query {
-                return true;
-            }
-        }
-        search.text.contains(query)
-    }
-    fn reference_partial_tier(search: &SearchText, query: &str) -> Option<u8> {
-        let tier = forgiving::words(query)
-            .map(|(_, term)| {
-                if search
-                    .words
-                    .iter()
-                    .any(|range| &search.text[range.clone()] == term)
-                {
-                    0
-                } else if search
-                    .words
-                    .iter()
-                    .any(|range| search.text[range.clone()].starts_with(term))
-                {
-                    1
-                } else {
-                    2
-                }
-            })
-            .max()?;
-        (tier > 0).then_some(tier)
-    }
+        })
+        .max()?;
+    (tier > 0).then_some(tier)
+}
 
+#[cfg(test)]
+fn sample_search_corpus() -> String {
     let mut body = String::with_capacity(60_000);
     for i in 0..3000 {
         body.push_str(&format!(
@@ -721,12 +726,116 @@ fn search_text_matches_btree_and_linear_reference() {
             i % 400
         ));
     }
-    let normalized = normalize_search_text(&body);
+    normalize_search_text(&body)
+}
+
+#[test]
+fn search_text_matches_btree_and_linear_reference() {
+    let normalized = sample_search_corpus();
     let end = normalized.len();
-    let expected_words = reference_words(&normalized);
-    let fast = SearchText::from_normalized(normalized.clone(), [end; 3]);
+    let expected_words = reference_search_words(&normalized);
+    let fast = SearchText::from_normalized(normalized, [end; 3]);
     assert_eq!(&*fast.words, expected_words.as_slice());
 
+    let ascii_queries = [
+        "",
+        "!!!",
+        "budget",
+        "budg",
+        "udge",
+        "milestone2999",
+        "milestone299",
+        "milestone9999",
+        "roadmap_399",
+        "budget planning",
+        "budget\nplanning",
+        "alpha!",
+        "missingword",
+    ];
+    for q in ascii_queries {
+        assert_eq!(
+            fast.contains_normalized(q),
+            reference_search_contains(&fast, q),
+            "contains mismatch for {q:?}"
+        );
+        assert_eq!(
+            fast.partial_tier(q),
+            reference_search_partial_tier(&fast, q),
+            "partial_tier mismatch for {q:?}"
+        );
+    }
+
+    let unicode_body = concat!(
+        "\u{130}stanbul i\u{307}stanbul \u{130}ZM\u{130}R ",
+        "\u{39f}\u{394}\u{39f}\u{3a3} \u{3c3}\u{3a3}\u{3c2} \u{3bf}\u{3b4}\u{3cc}\u{3c2}\n",
+        "\u{6771}\u{4eac} \u{4f1a}\u{8b70} \u{30d7}\u{30ed}\u{30b8}\u{30a7}\u{30af}\u{30c8}\n",
+        "\u{939}\u{93f}\u{928}\u{94d}\u{926}\u{940} \u{92c}\u{948}\u{920}\u{915}\u{964}\u{92f}\u{94b}\u{91c}\u{928}\u{93e} ",
+        "\u{c24}\u{c46}\u{c32}\u{c41}\u{c17}\u{c41} \u{c38}\u{c2e}\u{c3e}\u{c35}\u{c47}\u{c36}\u{c02}\n",
+        "\u{2014}alpha\u{2013} \u{201c}beta\u{201d} \u{2018}gamma\u{2019} (delta), epsilon. [zeta]; eta:theta/iota",
+    );
+    let unicode_norm = normalize_search_text(unicode_body);
+    let unicode_end = unicode_norm.len();
+    let expected_unicode = reference_search_words(&unicode_norm);
+    let unicode_fast = SearchText::from_normalized(unicode_norm, [unicode_end; 3]);
+    assert_eq!(&*unicode_fast.words, expected_unicode.as_slice());
+
+    let unicode_queries = [
+        "\u{130}stanbul",
+        "i\u{307}stan",
+        "stan",
+        "\u{3bf}\u{3b4}\u{3cc}\u{3c2}",
+        "\u{3c3}\u{3a3}\u{3c2}",
+        "\u{3c2}",
+        "\u{6771}\u{4eac}",
+        "\u{4f1a}\u{8b70}",
+        "\u{6771}\u{4eac} \u{4f1a}\u{8b70}",
+        "\u{939}\u{93f}\u{928}\u{94d}\u{926}\u{940}",
+        "\u{92c}\u{948}\u{920}\u{915}",
+        "\u{92f}\u{94b}\u{91c}\u{928}\u{93e}",
+        "\u{92c}\u{948}\u{920}\u{915}\u{964}\u{92f}\u{94b}\u{91c}\u{928}\u{93e}",
+        "\u{c24}\u{c46}\u{c32}\u{c41}\u{c17}\u{c41}",
+        "\u{c38}\u{c2e}\u{c3e}\u{c35}\u{c47}\u{c36}\u{c02}",
+        "alpha",
+        "alph",
+        "beta",
+        "gamma",
+        "delta",
+        "epsilon",
+        "zeta",
+        "eta",
+        "theta",
+        "iota",
+        "\u{2014}alpha\u{2013}",
+        "\u{201c}beta\u{201d}",
+        "\u{2018}gamma\u{2019}",
+        "(delta),",
+        "eta:theta",
+        "missing_\u{936}\u{92c}\u{94d}\u{926}",
+    ];
+    for raw in unicode_queries {
+        let q = normalize_search_text(raw);
+        assert_eq!(
+            unicode_fast.contains_normalized(&q),
+            reference_search_contains(&unicode_fast, &q),
+            "unicode contains mismatch for {raw:?} ({q:?})"
+        );
+        assert_eq!(
+            unicode_fast.partial_tier(&q),
+            reference_search_partial_tier(&unicode_fast, &q),
+            "unicode partial_tier mismatch for {raw:?} ({q:?})"
+        );
+    }
+}
+
+#[test]
+#[ignore = "benchmark"]
+fn measure_search_text() {
+    use std::hint::black_box;
+
+    let normalized = sample_search_corpus();
+    let end = normalized.len();
+    let expected_len = reference_search_words(&normalized).len();
+    let fast = SearchText::from_normalized(normalized.clone(), [end; 3]);
     let queries = [
         "",
         "!!!",
@@ -742,38 +851,29 @@ fn search_text_matches_btree_and_linear_reference() {
         "alpha!",
         "missingword",
     ];
-    for q in queries {
-        assert_eq!(
-            fast.contains_normalized(q),
-            reference_contains(&fast, q),
-            "contains mismatch for {q:?}"
-        );
-        assert_eq!(
-            fast.partial_tier(q),
-            reference_partial_tier(&fast, q),
-            "partial_tier mismatch for {q:?}"
-        );
-    }
 
     let before_build = std::time::Instant::now();
     for _ in 0..20 {
-        let w = reference_words(&normalized);
-        assert_eq!(w.len(), expected_words.len());
+        let words = black_box(reference_search_words(black_box(&normalized)));
+        assert_eq!(words.len(), expected_len);
     }
     let before_build_ms = before_build.elapsed().as_secs_f64() * 1000.0;
 
     let after_build = std::time::Instant::now();
     for _ in 0..20 {
-        let s = SearchText::from_normalized(normalized.clone(), [end; 3]);
-        assert_eq!(s.words.len(), expected_words.len());
+        let built = black_box(SearchText::from_normalized(
+            black_box(normalized.clone()),
+            [end; 3],
+        ));
+        assert_eq!(built.words.len(), expected_len);
     }
     let after_build_ms = after_build.elapsed().as_secs_f64() * 1000.0;
 
     let before_query = std::time::Instant::now();
     for _ in 0..200 {
         for q in &queries {
-            let _ = reference_contains(&fast, q);
-            let _ = reference_partial_tier(&fast, q);
+            black_box(reference_search_contains(&fast, black_box(q)));
+            black_box(reference_search_partial_tier(&fast, black_box(q)));
         }
     }
     let before_query_ms = before_query.elapsed().as_secs_f64() * 1000.0;
@@ -781,8 +881,8 @@ fn search_text_matches_btree_and_linear_reference() {
     let after_query = std::time::Instant::now();
     for _ in 0..200 {
         for q in &queries {
-            let _ = fast.contains_normalized(q);
-            let _ = fast.partial_tier(q);
+            black_box(fast.contains_normalized(black_box(q)));
+            black_box(fast.partial_tier(black_box(q)));
         }
     }
     let after_query_ms = after_query.elapsed().as_secs_f64() * 1000.0;
