@@ -178,6 +178,8 @@ fn busy_unknown_and_identity_change_defer() {
         fake.samples.clear();
     }
     assert_eq!(reconcile_in(root, &mut fake), Ok(AWAIT_LAUNCH));
+    fake.status = Some(idle());
+    assert_eq!(reconcile_in(root, &mut fake), Ok(Phase::Ready));
     for (meeting, capture, model, preparing) in [
         ("starting", "idle", "parakeet_unified_en", None),
         ("recording", "idle", "parakeet_unified_en", None),
@@ -194,12 +196,110 @@ fn busy_unknown_and_identity_change_defer() {
     }
     let mut wrong_version = idle();
     wrong_version.version = "9.9.9".into();
-    fake.status = Some(wrong_version);
+    let mut wrong_protocol_high = idle();
+    wrong_protocol_high.protocol = PROTOCOL + 1;
+    let mut wrong_protocol_low = idle();
+    wrong_protocol_low.protocol = PROTOCOL - 1;
+    let mut not_running = idle();
+    not_running.running = false;
+    let mut dictating_true = idle();
+    dictating_true.dictating = Some(true);
+    let mut dictating_none = idle();
+    dictating_none.dictating = None;
+    for (name, state) in [
+        ("wrong version", wrong_version),
+        ("protocol above pin", wrong_protocol_high),
+        ("protocol below pin", wrong_protocol_low),
+        ("running false", not_running),
+        ("dictating true", dictating_true),
+        ("dictating unknown", dictating_none),
+    ] {
+        fake.status = Some(state);
+        assert_eq!(reconcile_in(root, &mut fake), Ok(AWAIT_EXIT), "{name}");
+    }
+    fake.status = Some(idle());
+    fake.samples = [None].into();
     assert_eq!(reconcile_in(root, &mut fake), Ok(AWAIT_EXIT));
+    fake.status = None;
+    for samples in [vec![None], vec![Some(false), None]] {
+        fake.samples = samples.into();
+        assert_eq!(reconcile_in(root, &mut fake), Ok(AWAIT_EXIT));
+    }
     fake.status = Some(idle());
     fake.swap_pointer = true;
     assert_eq!(reconcile_in(root, &mut fake), Ok(AWAIT_EXIT));
     assert_eq!(fake.registry.writes, 1);
+
+    let changed = tempfile::tempdir().unwrap();
+    let mut fake = Fake::default();
+    assert_eq!(reconcile_in(changed.path(), &mut fake), Ok(AWAIT_LAUNCH));
+    fake.status = Some(idle());
+    fake.samples = [None].into();
+    fake.swap_pointer = true;
+    assert_eq!(reconcile_in(changed.path(), &mut fake), Ok(REJECTED));
+    assert_eq!(fake.registry.writes, 1);
+}
+
+#[test]
+fn unknown_process_after_apply_waits_for_exit() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut fake = Fake {
+        samples: [Some(false), Some(false), None].into(),
+        ..Fake::default()
+    };
+    assert_eq!(reconcile_in(root, &mut fake), Ok(AWAIT_EXIT));
+    assert_eq!(fake.registry.writes, 1);
+    let session = hex_pin::Session::open(root).unwrap();
+    assert!(session.applied());
+    assert!(!session.witnessed());
+    drop(session);
+
+    for samples in [
+        vec![None],
+        vec![Some(false), None],
+        vec![Some(false), Some(false), None],
+    ] {
+        fake.samples = samples.into();
+        assert_eq!(reconcile_in(root, &mut fake), Ok(AWAIT_EXIT));
+        assert!(!hex_pin::Session::open(root).unwrap().witnessed());
+    }
+    fake.samples = [Some(false), Some(false), Some(false)].into();
+    assert_eq!(reconcile_in(root, &mut fake), Ok(AWAIT_LAUNCH));
+    assert!(hex_pin::Session::open(root).unwrap().witnessed());
+    assert_eq!(fake.registry.writes, 1);
+}
+
+#[test]
+fn reconcile_uses_production_exact_file_verifier() {
+    let Ok(pin) = crate::hex_dependency::select_asset(
+        crate::hex_dependency::PACKAGED,
+        std::env::consts::ARCH,
+    ) else {
+        return;
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let install_root = temp.path().join("hex");
+    let journal = temp.path().join("journal");
+    let version = install_root.join("versions").join(&pin.version);
+    std::fs::create_dir_all(&version).unwrap();
+    std::fs::write(install_root.join("current-version"), &pin.version).unwrap();
+    std::fs::write(version.join("hex.exe"), b"bad").unwrap();
+    std::fs::write(version.join("hex.com"), b"bad").unwrap();
+    let installed = hex_install::detect_raw(&install_root);
+    let mut windows = Windows {
+        root: install_root,
+        registry: UserRegistry,
+    };
+    let mut verify = |install: &Installation| Backend::verify(&mut windows, install);
+    let mut fake = Fake {
+        install: Some(installed),
+        samples: [Some(true)].into(),
+        verifier: Some(&mut verify),
+        ..Fake::default()
+    };
+    assert_eq!(reconcile_in(&journal, &mut fake), Ok(REJECTED));
+    assert_eq!(fake.checks.get(), 1);
 }
 
 pub(crate) fn reconcile_fixture(root: &Path, install: Installation) -> Result<Phase> {
@@ -377,4 +477,30 @@ fn desktop_command_refuses_other_entry_points() {
     ] {
         assert!(!desktop_command(&[flag.into()]));
     }
+}
+
+#[test]
+fn startup_eligibility_accepts_only_enabled_desktop_installed_builds() {
+    let desktop: Vec<OsString> = vec![];
+    let data_dir: Vec<OsString> = vec!["--data-dir".into(), "fixture".into()];
+    let other: Vec<OsString> = vec!["--listen".into()];
+
+    assert!(startup_eligible(true, || desktop.clone(), || Some(false)));
+    assert!(startup_eligible(true, || data_dir.clone(), || Some(false)));
+
+    assert!(!startup_eligible(true, || desktop.clone(), || None));
+    assert!(!startup_eligible(true, || desktop.clone(), || Some(true)));
+    assert!(!startup_eligible(true, || data_dir.clone(), || None));
+    assert!(!startup_eligible(true, || data_dir.clone(), || Some(true)));
+
+    assert!(!startup_eligible(
+        false,
+        || panic!("disabled startup must not read args"),
+        || panic!("disabled startup must not locate app manifest"),
+    ));
+    assert!(!startup_eligible(
+        true,
+        || other.clone(),
+        || panic!("non-desktop startup must not locate app manifest"),
+    ));
 }
