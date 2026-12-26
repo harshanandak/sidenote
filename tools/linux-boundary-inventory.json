@@ -407,10 +407,6 @@
 
   "src/core/recording_source.rs": "ea2ffff73a7a2c0b703940fe09307bde30d9d5adcbcb5ca0419b01d16ae58a2c",
 
-  "src/core/recording_source/events.rs": "52fb258a2a8bf1510d45d92d8f952eff1bb4b661b2c7e7c27c0efb5314799862",
-
-  "src/core/recording_source/events/tests.rs": "bb7d7d932514f4148eaf9de9a44174314def22a0b5dec807e5f456fa4a10659a",
-
   "src/core/recording_source/folders.rs": "cf1399f903b15348ddba477fe2b920f6a97c28270b731d25cc462f8cf682302a",
 
   "src/core/recording_source/folders/linux_tests.rs": "f6d53bbb9cfe5c6b1e79be0200189a95817462a2e05dfbdce5eb306adcec5685",
