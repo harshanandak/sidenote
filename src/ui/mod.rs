@@ -4050,7 +4050,7 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if e.is_command('k') {
-        s.toggle_finder();
+        s.toggle_finder(tx);
         return true;
     }
     // Ctrl+J tucks the Ask dock away and brings it back. Nothing else uses Ctrl+J:
@@ -4082,7 +4082,7 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         if s.on_hex() {
             s.focus_search();
         } else {
-            s.open_finder();
+            s.open_finder_focused(tx);
         }
         return true;
     }
