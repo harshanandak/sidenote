@@ -137,6 +137,7 @@ pub struct MemState {
     ledger_cache: RefCell<Option<ledger::CachedLedger>>,
     teams: sidenote::core::Teams,
     affiliations: sidenote::core::people::Affiliations,
+    more_open: bool,
     pub filter_menu: bool,
     filters_loaded: bool,
     collapsed: Vec<RecordType>,
@@ -228,6 +229,7 @@ impl Default for MemState {
             ledger_cache: RefCell::new(None),
             teams: sidenote::core::Teams::default(),
             affiliations: sidenote::core::people::Affiliations::default(),
+            more_open: false,
             filter_menu: false,
             filters_loaded: false,
             collapsed: vec![],
@@ -1017,6 +1019,7 @@ impl State {
             self.memory.meeting = prefs.memory_meeting;
             self.memory.filters_loaded = true;
         }
+        self.memory.more_open = false;
         self.memory.bulk_ask = None;
         self.memory.diary_claim_only = false;
         self.memory.settle_all = false;
@@ -2338,7 +2341,7 @@ fn list_column(
                         .flex_wrap()
                         .gap(Space::X8)
                         .items_center()
-                        .child(layout::layout_control(s, narrow, p))
+                        .child(layout::layout_control(s, k, p, layer))
                         .child(landing::search(s, k, p).grow(1.0).min_w(Size::SEARCH_W)),
                 )
         } else {
@@ -2360,12 +2363,12 @@ fn list_column(
                         .flex_wrap()
                         .gap(Space::X8)
                         .items_center()
-                        .child(layout::layout_control(s, narrow, p))
+                        .child(layout::layout_control(s, k, p, layer))
                         .child(landing::search(s, k, p).w(Size::SEARCH_W)),
                 )
         };
         doc = doc.child(head.key("memory-head")).child(
-            layout::toolbar(s, k, p, layer, &counts, narrow)
+            layout::toolbar(s, p, &counts)
                 .key("memory-toolbar")
                 .mt(Space::X14)
                 .mb(Space::X6),
@@ -2385,9 +2388,13 @@ fn list_column(
             }
             layout::EffectiveLayout::Matrix => matrix::body(s, page_width, p),
             layout::EffectiveLayout::List => {
-                let mut list = col()
-                    .w_full()
-                    .child(proposal_list(s, p).key("memory-proposals-section"));
+                let list = col().w_full();
+                let list = if m.tab == Tab::Review {
+                    list.items_start()
+                } else {
+                    list
+                };
+                let mut list = list.child(proposal_list(s, p).key("memory-proposals-section"));
                 if !layout::pending_only(m.tab) {
                     list = list.child(
                         col()
@@ -4332,7 +4339,36 @@ mod refresh_tests {
         }
     }
 
-    /// The chosen layout's bolder name makes its button half a pixel wider, so a pixel is allowed.
+    #[test]
+    fn memory_overflow_keyboard_opens_each_view_and_picker() {
+        for width in [360.0, 1320.0] {
+            let state = memory_page_state(true);
+            state.sidebar_open.set(width > 1000.0);
+            let mut rt = render_memory_page(state, width);
+            for (suffix, choice) in [
+                ("Deck", layout::LayoutChoice::Deck),
+                ("Matrix", layout::LayoutChoice::Matrix),
+                ("Ledger", layout::LayoutChoice::Ledger),
+                ("List", layout::LayoutChoice::List),
+            ] {
+                press_memory_button(&mut rt, "memory-layout");
+                let key = format!("memory-layout-{suffix}");
+                let [x, _, w, _] = page_rect(&rt, &key);
+                assert!(x >= 0.0 && x + w <= width);
+                press_memory_button(&mut rt, &key);
+                assert_eq!(rt.state.memory.layout_choice, choice);
+                assert!(!rt.state.memory.more_open);
+            }
+            press_memory_button(&mut rt, "memory-layout");
+            press_memory_button(&mut rt, "memory-person-pill");
+            assert!(rt.find("memory-person-search").is_some());
+            select_memory_item(&mut rt, "All people");
+            press_memory_button(&mut rt, "memory-layout");
+            press_memory_button(&mut rt, "memory-filter");
+            assert!(has_text(&rt, "Type"));
+        }
+    }
+
     #[test]
     fn choosing_a_memory_layout_keeps_the_switcher_and_tabs_in_place() {
         for width in [1536.0, 900.0, 390.0] {
@@ -4349,8 +4385,8 @@ mod refresh_tests {
                 let mut rt = render_memory_page(state, width);
                 let place = |rt: &Runtime<State>| {
                     [
-                        "memory-layout-List",
-                        "memory-layout-Deck",
+                        "memory-layout",
+                        "memory-view-Accepted",
                         "memory-view-Pending",
                         "mem-search",
                     ]
@@ -4358,6 +4394,7 @@ mod refresh_tests {
                 };
                 let before = place(&rt);
                 for key in ["Deck", "Matrix", "Ledger", "List"] {
+                    click_memory_key(&mut rt, "memory-layout");
                     click_memory_key(&mut rt, &format!("memory-layout-{key}"));
                     let now = place(&rt);
                     assert!(
@@ -5187,6 +5224,7 @@ mod refresh_tests {
         state.store.root = root.path().to_owned();
         state.memory = memory;
         let mut rt = render_memory_page(state, 1320.0);
+        click_memory_key(&mut rt, "memory-layout");
         click_memory_key(&mut rt, "memory-filter");
         select_memory_item(&mut rt, "Decisions (2)");
         assert_eq!(rt.state.memory.kind, Some(RecordType::Decision));
@@ -5241,6 +5279,7 @@ mod refresh_tests {
             s.memory.edit = TextEdit::new("Synthetic draft");
         });
         click_memory_key(&mut rt, "memory-view-Pending");
+        click_memory_key(&mut rt, "memory-layout");
         click_memory_key(&mut rt, "memory-filter");
         select_memory_item(&mut rt, "Retired and superseded");
         assert_eq!(rt.state.memory.tab, Tab::All);
@@ -5255,6 +5294,7 @@ mod refresh_tests {
             ("Retired and superseded", "retired"),
         ] {
             click_memory_key(&mut rt, "memory-view-Pending");
+            click_memory_key(&mut rt, "memory-layout");
             click_memory_key(&mut rt, "memory-filter");
             assert_checked_state(&rt, None);
             select_memory_item(&mut rt, label);
@@ -5267,9 +5307,10 @@ mod refresh_tests {
             let prefs = sidenote::core::UiPrefs::load(root.path());
             assert!(!prefs.memory_pending);
             assert_eq!(prefs.memory_kind, Some(RecordType::Decision));
+            click_memory_key(&mut rt, "memory-layout");
             click_memory_key(&mut rt, "memory-filter");
             assert_checked_state(&rt, Some(label));
-            click_memory_key(&mut rt, "memory-filter");
+            click_memory_key(&mut rt, "memory-layout");
         }
         assert!(rt.find("memory-clear-state").is_some());
         click_memory_key(&mut rt, "memory-view-Pending");
@@ -5308,6 +5349,7 @@ mod refresh_tests {
         assert!(sidenote::core::UiPrefs::load(root.path()).memory_pending);
         assert_eq!(launch().state.memory.tab, Tab::Review);
         saved_all.save(root.path()).unwrap();
+        press_memory_button(&mut rt, "memory-layout");
         press_memory_button(&mut rt, "memory-filter");
         select_memory_item(&mut rt, "Decisions (2)");
         let prefs = sidenote::core::UiPrefs::load(root.path());
@@ -5324,9 +5366,11 @@ mod refresh_tests {
         rt.settle_all();
         rt.frame(0.0);
         assert!(rt.find("mprop-sample").is_some() && rt.find("memory-deck-card").is_none());
+        press_memory_button(&mut rt, "memory-layout");
         assert!(rt.find("memory-layout-List").is_some());
         press_memory_button(&mut rt, "memory-layout-Matrix");
         assert!(rt.find("memory-matrix").is_some());
+        press_memory_button(&mut rt, "memory-layout");
         press_memory_button(&mut rt, "memory-layout-List");
         assert!(rt.find("mprop-sample").is_some());
     }
@@ -5414,6 +5458,7 @@ mod refresh_tests {
             assert_eq!(saved(), expected(false, "Contoso"));
             press_memory_button(&mut rt, "memory-view-Pending");
 
+            press_memory_button(&mut rt, "memory-layout");
             press_memory_button(&mut rt, "memory-filter");
             select_memory_item(&mut rt, "Northwind (1)");
             assert_eq!(saved(), expected(true, "Northwind"));
@@ -5819,15 +5864,18 @@ mod refresh_tests {
         rt.frame(0.0);
         rt.settle_all();
         rt.frame(0.0);
+        click_memory_key(&mut rt, "memory-layout");
         click_memory_key(&mut rt, "memory-filter");
         for section in ["Type", "State", "Project"] {
             assert!(has_text(&rt, section), "Missing section {section}");
         }
         select_memory_item(&mut rt, "Decisions (2)");
         assert_eq!(rt.state.memory.kind, Some(RecordType::Decision));
+        click_memory_key(&mut rt, "memory-layout");
         click_memory_key(&mut rt, "memory-filter");
         select_memory_item(&mut rt, "Not recently confirmed");
         assert_eq!(rt.state.memory.scope, Scope::NeedsReview);
+        click_memory_key(&mut rt, "memory-layout");
         click_memory_key(&mut rt, "memory-filter");
         select_memory_item(&mut rt, "Workshop (2)");
         assert_eq!(rt.state.memory.project.as_deref(), Some("Workshop"));
@@ -6122,6 +6170,20 @@ mod refresh_tests {
     }
 
     #[test]
+    fn fresh_memory_open_shows_the_first_proposal_without_deciding_it() {
+        let root = tempfile::tempdir().unwrap();
+        let mut file = migrated_snapshot().file.file;
+        file.proposals = vec![sample_proposal()];
+        seed_memory(root.path(), &file);
+        let rt = open_memory_fixture(root.path());
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("sample"));
+        assert_eq!(rt.state.memory.proposals, file.proposals);
+        assert_eq!(page_rect(&rt, "memory-panel")[2], 372.0);
+        assert_eq!(page_rect(&rt, "mprop-sample")[2], 560.0);
+        assert!(rt.find("prop-accept").is_some());
+    }
+
+    #[test]
     fn reopening_memory_with_a_warm_snapshot_renders_items_on_the_first_frame() {
         let root = tempfile::tempdir().unwrap();
         let mut file = migrated_snapshot().file.file;
@@ -6412,6 +6474,7 @@ mod refresh_tests {
             assert!(on_key(s, &Key::Up.into(), tx));
         });
         assert_eq!(rt.state.memory.cursor.as_deref(), Some("people-proposal"));
+        click_memory_key(&mut rt, "memory-layout");
         click_memory_key(&mut rt, "memory-filter");
         assert!(has_text(&rt, "People (1)") && has_text(&rt, "All types (2)"));
         select_memory_item(&mut rt, "Decisions (1)");
