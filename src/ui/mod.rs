@@ -536,6 +536,11 @@ pub struct State {
     pub groups: Vec<ListGroup>,
     /// Counts list rebuilds, so values worked out from the meetings know when to run again.
     list_rev: u64,
+    list_rows: Vec<list::PreparedRow>,
+    list_meetings: HashMap<String, usize>,
+    list_has_notes: bool,
+    pending_sessions: std::collections::HashSet<String>,
+    notes_filter_projects: Vec<String>,
     /// The local day the date filter was last applied for.
     list_day: Option<chrono::NaiveDate>,
     /// What `groups` was last built for. A different query puts the cursor back at the top.
@@ -1110,6 +1115,11 @@ impl State {
             search: TextEdit::new(""),
             groups: Vec::new(),
             list_rev: 0,
+            list_rows: Vec::new(),
+            list_meetings: HashMap::new(),
+            list_has_notes: false,
+            pending_sessions: Default::default(),
+            notes_filter_projects: Vec::new(),
             list_day: None,
             list_query: ListQuery::default(),
             cursor: 0,
@@ -1630,7 +1640,16 @@ impl State {
                 });
             }
         }
+        self.list_has_notes =
+            !grouped.is_empty() || !self.meetings.is_empty() || self.list_total_count() > 0;
         self.groups = grouped;
+        self.list_rows = list::prepare_rows(self, today);
+        self.list_meetings.clear();
+        for (index, meeting) in self.meetings.iter().enumerate() {
+            self.list_meetings
+                .entry(meeting.id.clone())
+                .or_insert(index);
+        }
         if !same_query {
             self.put_cursor(0);
         }
@@ -1701,11 +1720,12 @@ impl State {
     }
 
     pub fn row_count(&self) -> usize {
-        self.groups.iter().map(|g| g.items.len()).sum()
+        self.list_rows.len()
     }
 
     pub fn row_at(&self, n: usize) -> Option<&ListItem> {
-        self.groups.iter().flat_map(|g| &g.items).nth(n)
+        let row = self.list_rows.get(n)?;
+        self.groups.get(row.group)?.items.get(row.within)
     }
 
     pub fn on_search_changed(&mut self) {
@@ -3169,6 +3189,7 @@ impl State {
                     profile,
                     check,
                     mut notes_jobs,
+                    pending_sessions,
                     recent_meeting,
                     ..
                 } = *data;
@@ -3269,6 +3290,9 @@ impl State {
                     &self.ai_notes.jobs,
                     &mut notes_jobs,
                 );
+                if let Some(ids) = pending_sessions {
+                    self.pending_sessions = ids;
+                }
                 self.ai_notes.jobs = notes_jobs;
                 self.scan_errors = errors;
                 if result.options.people {
@@ -3886,6 +3910,12 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     changed |= s.finder_poll(tx);
     changed |= s.sync_partial_summary();
     changed |= s.refresh_list_on_new_day();
+    let today = chrono::Local::now().date_naive();
+    if s.list_day.is_some_and(|day| day != today) {
+        s.list_rows = list::prepare_rows(s, today);
+        s.list_day = Some(today);
+        changed = true;
+    }
     if let Some(handle) = &s.scan_tx {
         handle.watch([s.selected.as_deref(), hex::recording_id(s).as_deref()]);
     }
@@ -4517,13 +4547,13 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .unwrap_or(0)
         == 1;
     s.narrow.set(narrow);
-    if let Some(w) = cx.layout_with("app", |r| r[2].round() as i32) {
-        s.app_w.set(w as f32);
+    if let Some(w) = cx.layout_with("app", |r| r[2]) {
+        s.app_w.set(w);
         if let Some(h) = cx.layout_with("app", |r| r[3].round() as i32) {
             s.app_h.set(h as f32);
         }
         // A window opened this narrow starts with the sidebar folded, whatever was remembered.
-        if !s.sidebar_sized.replace(true) && (w as f32) <= nav::COLLAPSE_AT {
+        if !s.sidebar_sized.replace(true) && w <= nav::COLLAPSE_AT {
             s.sidebar_open.set(false);
         }
     }
@@ -8431,6 +8461,7 @@ mod tasks_advanced_scene_tests {
                 search_index: None,
                 short_recordings: None,
                 recent_meeting: None,
+                pending_sessions: None,
                 notes_jobs: Default::default(),
                 retained: vec![],
                 temporary: false,

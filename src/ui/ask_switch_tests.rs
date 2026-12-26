@@ -3359,6 +3359,14 @@ fn the_bar_is_centered(name: &str, size: (f32, f32)) {
         rect("meeting-bottom-bar"),
         rect("ask-pill"),
     );
+    let resting_shadow = |rt: &Runtime<State>| {
+        let pose = rt.presented_pose("ask-pill").unwrap();
+        let [layer] = pose.shadows() else {
+            panic!("expected a single resting pill shadow");
+        };
+        (layer.y, layer.blur, layer.color)
+    };
+    let normal_shadow = resting_shadow(&rt);
     let width = if size == DEFAULT_SIZE { 640.0 } else { 358.0 };
     assert_eq!(pill[2], width);
     let notes = rect("sec-context");
@@ -3390,6 +3398,7 @@ fn the_bar_is_centered(name: &str, size: (f32, f32)) {
     rt.frame(0.0);
     assert_eq!(rect_of(&rt, "ask-pill")[3], 48.0);
     assert_eq!(rect_of(&rt, "ask-recheck")[3], 32.0);
+    assert_eq!(resting_shadow(&rt), normal_shadow);
     assert!(rt.find("ask-input").is_none());
     assert!(
         rt.find("ask-hide").is_none(),
