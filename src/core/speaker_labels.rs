@@ -2,7 +2,7 @@
 //! transcript and are laid over it when it is read, so the recording's files never change and
 //! naming someone does not make the notes again.
 use super::{
-    Meeting, file_reads, graph, meeting_delete, meeting_parts,
+    Meeting, file_reads, meeting_delete, meeting_parts,
     meeting_router::Chunk,
     meetings,
     retranscribe::{RESTORE_FIRST, swap_pending},
@@ -126,16 +126,34 @@ impl Labels {
     pub(crate) fn load(folder: &Path) -> Self {
         let (st, hex) = (super::state_dir(), super::meetings_dir());
         let id = part_id(folder, &st);
-        Self::read(folder)
-            .unwrap_or_default()
-            .with_loaded(id.is_some(), || {
+        let expected_uuid = id.and_then(|id| expected_meeting_uuid(&st, None, id));
+        Self::read(folder).unwrap_or_default().with_loaded(
+            id.is_some(),
+            expected_uuid.as_deref(),
+            || {
                 let (pair, rows) = read_pair((&st, &hex), folder, id, None).ok()?;
                 Some((pair, rows.map(Arc::new)))
-            })
+            },
+        )
     }
-    fn with_loaded(mut self, joined: bool, load: impl FnOnce() -> Option<LoadedPair>) -> Self {
-        let is_v4 = self.schema >= SCHEMA_SCOPED || !self.scopes.is_empty();
-        if !joined && is_v4 {
+    fn is_scoped(&self) -> bool {
+        self.schema >= SCHEMA_SCOPED || !self.scopes.is_empty()
+    }
+    fn matches_meeting(&self, expected: Option<&str>) -> bool {
+        !self.is_scoped()
+            || self
+                .meeting_uuid
+                .as_deref()
+                .is_none_or(|saved| expected == Some(saved))
+    }
+    fn with_loaded(
+        mut self,
+        joined: bool,
+        expected_uuid: Option<&str>,
+        load: impl FnOnce() -> Option<LoadedPair>,
+    ) -> Self {
+        let is_v4 = self.is_scoped();
+        if is_v4 && (!joined || !self.matches_meeting(expected_uuid)) {
             return Self::default();
         }
         if joined && is_v4 {
@@ -1207,12 +1225,11 @@ fn change_target_in((state, hex): Dirs<'_>, (m, t, c, p): TargetEdit<'_>) -> Res
         || ((diff || want.is_some() || p.is_some()) && !l.has_shown(lines, &t.shown, want, false));
     err(miss, CHANGED)?;
     let person = p.map(str::trim);
-    let dev = m
-        .source_device_id
-        .is_none()
-        .then(|| super::DeviceSettings::read_in(state).ok());
-    let fall = || meetings_domain::ids::meeting_id(&dev.flatten()?.id, &m.id).ok();
-    let uuid = graph::meeting_identity(m).ok().or_else(fall);
+    let uuid = expected_meeting_uuid(state, m.source_device_id.as_deref(), &m.id);
+    err(
+        !l.matches_meeting(uuid.as_deref()),
+        "This meeting's speaker names belong to another meeting.",
+    )?;
     let bad_p = !person.is_none_or(valid_person_id) || (person.is_some() && uuid.is_none());
     err(bad_p, "Could not link this person record.")?;
     let mut nl = |s: &_, to, p| l.name_lines(lines, t, (s, to, p));
@@ -1232,7 +1249,7 @@ fn change_target_in((state, hex): Dirs<'_>, (m, t, c, p): TargetEdit<'_>) -> Res
             err(!nl(&s, Some(&to), person), CHANGED)?;
         }
     }
-    l.meeting_uuid = uuid.map(|id| id.to_string()).or(l.meeting_uuid);
+    l.meeting_uuid = uuid.or(l.meeting_uuid);
     (l.words_fingerprint, l.diarization_fingerprint) = (Some(words.hex()), Some(diar.hex()));
     l.cluster_fingerprints = clusters;
     l.save(&m.folder).map_err(|_| FAILED.into())
@@ -1283,11 +1300,15 @@ impl<'a> SuggestionView<'a> {
             return None;
         }
         let diarization = Diarization::from_lines(&lines);
+        let expected_uuid =
+            id.and_then(|id| expected_meeting_uuid(&state, m.source_device_id.as_deref(), id));
         let labels = if suggestions {
             let table_rows = table.clone();
-            Labels::read(&m.folder)
-                .unwrap_or_default()
-                .with_loaded(id.is_some(), || Some(((raw, recorded), table_rows)))
+            Labels::read(&m.folder).unwrap_or_default().with_loaded(
+                id.is_some(),
+                expected_uuid.as_deref(),
+                || Some(((raw, recorded), table_rows)),
+            )
         } else {
             Labels::default()
         };
@@ -1348,6 +1369,16 @@ fn load_pair(dir: &Path) -> Option<(String, String)> {
     raw_and_recorded((&st, &super::meetings_dir()), dir, part_id(dir, &st))
         .ok()
         .map(|(pair, _)| pair)
+}
+fn expected_meeting_uuid(state: &Path, source_device: Option<&str>, id: &str) -> Option<String> {
+    let dev = source_device
+        .is_none()
+        .then(|| super::DeviceSettings::read_in(state).ok())
+        .flatten();
+    let device = source_device.or_else(|| dev.as_ref().map(|d| d.id.as_str()))?;
+    meetings_domain::ids::meeting_id(device, id)
+        .ok()
+        .map(|u| u.to_string())
 }
 fn part_id<'a>(dir: &'a Path, st: &Path) -> Option<&'a str> {
     let joined = dir.parent() == Some(meeting_parts::inputs(st).as_path());
@@ -3682,5 +3713,94 @@ mod tests {
         labels.reconcile_scopes(&before, false);
         assert_eq!(labels.scopes.len(), 1);
         assert_eq!(labels.scopes[0].part_id, "200-2");
+    }
+
+    #[test]
+    fn schema_4_refuses_foreign_or_unverifiable_meeting_uuid() {
+        let right = RIGHT.replace("s1", "s2");
+        joined_pair_fixture(LEFT, &right, &[LEFT.len(), LEFT.len() + right.len()], |m| {
+            let st = super::super::state_dir();
+            let folder = &m.folder;
+            let raw = format!("{LEFT}{right}");
+            let table = displayed_rows(m).unwrap();
+            let fps = scope_fps(&table);
+            let left_fp = &fps[&("100-1".into(), SpeakerKey::Cluster("s1".into()))];
+            let device = "0000000000000000000000000000000a";
+            let own_uuid = meetings_domain::ids::meeting_id(device, &m.id)
+                .unwrap()
+                .to_string();
+            let other_uuid = meetings_domain::ids::meeting_id(device, "999-9")
+                .unwrap()
+                .to_string();
+            let with_uuid = |uuid: &str| {
+                serde_json::json!({
+                    "schema": 4,
+                    "names": {},
+                    "lines": {},
+                    "meeting_uuid": uuid,
+                    "words_fingerprint": Words::of(&raw).hex(),
+                    "diarization_fingerprint": Diarization::of(&raw).hex(),
+                    "scopes": [{
+                        "part_id": "100-1",
+                        "speaker": {"kind": "cluster", "value": "s1"},
+                        "fingerprint": left_fp,
+                        "whole": {"kind": "named", "name": "Priya", "person": "person-priya"}
+                    }]
+                })
+                .to_string()
+            };
+            let foreign = with_uuid(&other_uuid);
+            fs::write(folder.join(FILE), &foreign).unwrap();
+            let device_path = st.join("device.json");
+            save(
+                device_path.clone(),
+                serde_json::json!({"id": device, "name": "Owner"})
+                    .to_string()
+                    .as_bytes(),
+            );
+            assert!(Labels::load(folder).is_empty());
+            assert_eq!(Labels::load(folder).render(raw.clone()), raw);
+            let target = line_target(m, 0).unwrap();
+            assert!(change_target(m, &target, Change::Everywhere("Alex".into()), None).is_err());
+            assert!(
+                !Labels::read(folder)
+                    .unwrap()
+                    .matches_meeting(Some(&own_uuid))
+            );
+            assert!(
+                SuggestionView::new(m, raw.clone())
+                    .unwrap()
+                    .bound()
+                    .is_empty()
+            );
+            assert_eq!(fs::read_to_string(folder.join(FILE)).unwrap(), foreign);
+
+            let own = with_uuid(&own_uuid);
+            fs::write(folder.join(FILE), &own).unwrap();
+            assert_eq!(
+                Labels::load(folder).shown_scoped(
+                    2,
+                    "100-1",
+                    &SpeakerKey::Cluster("s1".into()),
+                    "Them"
+                ),
+                "Priya"
+            );
+            assert!(
+                Labels::read(folder)
+                    .unwrap()
+                    .matches_meeting(Some(&own_uuid))
+            );
+            assert_eq!(
+                SuggestionView::new(m, raw.clone()).unwrap().bound().len(),
+                1
+            );
+
+            fs::remove_file(&device_path).unwrap();
+            assert!(Labels::load(folder).is_empty());
+            assert!(!Labels::read(folder).unwrap().matches_meeting(None));
+            assert!(SuggestionView::new(m, raw).unwrap().bound().is_empty());
+            assert_eq!(fs::read_to_string(folder.join(FILE)).unwrap(), own);
+        });
     }
 }
