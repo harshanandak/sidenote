@@ -1895,6 +1895,7 @@ mod tests {
 
         let options = rt.state.refresh_options();
         rt.state.apply_event(Event::Refreshed(refresh::Result {
+            transcript: None,
             generation: core::mutation_generation(),
             options,
             data: Some(Box::new(refresh::Data::read(options))),
@@ -2052,6 +2053,7 @@ mod tests {
         assert!(rt.find("delete-undo").is_some());
         hex.join().unwrap();
         rt.state.apply_event(Event::Refreshed(refresh::Result {
+            transcript: None,
             generation,
             options,
             data: Some(Box::new(data)),
@@ -2205,6 +2207,7 @@ mod tests {
         poll_recycle_event(
             &mut rt,
             Event::Refreshed(refresh::Result {
+                transcript: None,
                 generation: core::mutation_generation(),
                 options,
                 data: Some(Box::new(data)),
