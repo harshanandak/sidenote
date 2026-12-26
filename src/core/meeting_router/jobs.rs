@@ -119,6 +119,34 @@ impl std::fmt::Display for CpuAssetsUnavailable {
 }
 impl std::error::Error for CpuAssetsUnavailable {}
 
+#[cfg(all(test, windows, feature = "asr-runtime"))]
+#[test]
+fn admission_accepts_loadable_vad_without_a_local_receipt() {
+    let root = tempfile::tempdir().unwrap();
+    let config = RoutingConfig {
+        model_state_dir: root.path().into(),
+        after_stop_languages: Some(LanguageRoutes {
+            primary: "en".into(),
+            supporting: Vec::new(),
+            routes: [(
+                "en".into(),
+                ProviderRoute {
+                    provider: "hex".into(),
+                    model: "whisper".into(),
+                },
+            )]
+            .into(),
+        }),
+        ..RoutingConfig::default()
+    };
+    super::vad::TEST_PROBABILITY.with(|p| {
+        let old = p.replace(Some(1.0));
+        let result = require_cpu_assets(&config);
+        p.set(old);
+        result.unwrap();
+    });
+}
+
 /// Silero VAD is GGUF now; the ONNX runtime is only required when an
 /// ONNX consumer (Anuvani LID or a local IndicConformer route) will run.
 #[cfg(all(windows, feature = "asr-runtime"))]
@@ -139,13 +167,17 @@ fn require_cpu_assets(config: &RoutingConfig) -> std::result::Result<(), CpuAsse
         return Err(CpuAssetsUnavailable(None));
     }
     let store = ModelStore::new(config.model_state_dir.clone());
-    let mut models = std::iter::once(super::vad::MODEL_ID)
-        .chain(forced.is_none().then_some("anuvani-lid-int8"))
+    let mut models = forced
+        .is_none()
+        .then_some("anuvani-lid-int8")
+        .into_iter()
         .chain(routes.routes.iter().filter_map(|(language, route)| {
             (route.provider == "local" && forced.is_none_or(|only| language == only))
                 .then_some(route.model.as_str())
         }));
-    if models.all(|id| store.installed_paths(id).is_ok_and(|paths| paths.is_some())) {
+    if super::vad::Silero::load(&store).is_ok()
+        && models.all(|id| store.installed_paths(id).is_ok_and(|paths| paths.is_some()))
+    {
         return Ok(());
     }
     let ready = (forced.is_none() && config.language_mode == "auto")

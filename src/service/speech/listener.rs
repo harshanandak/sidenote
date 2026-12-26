@@ -156,6 +156,46 @@ pub(super) fn runtime_library() -> io::Result<PathBuf> {
         .map(PathBuf::from)
         .unwrap_or(std::env::current_exe()?.with_file_name(crate::platform::asr_library_name())))
 }
+#[cfg(feature = "asr-runtime")]
+#[derive(Default)]
+struct RuntimeProbe {
+    ready: bool,
+    failure: Option<(std::time::Instant, bool)>,
+}
+
+#[cfg(feature = "asr-runtime")]
+impl RuntimeProbe {
+    fn status(
+        &mut self,
+        now: std::time::Instant,
+        verify: impl FnOnce() -> bool,
+        missing: impl FnOnce() -> bool,
+    ) -> (&'static str, Option<&'static str>) {
+        if self.ready {
+            return ("ready", None);
+        }
+        let needs_download = match self.failure {
+            Some((at, absent)) if now.duration_since(at) < std::time::Duration::from_secs(30) => {
+                absent
+            }
+            _ => {
+                if verify() {
+                    self.ready = true;
+                    return ("ready", None);
+                }
+                let absent = missing();
+                self.failure = Some((now, absent));
+                absent
+            }
+        };
+        if needs_download {
+            ("needs-download", Some("runtime-needs-download"))
+        } else {
+            ("unavailable", Some("runtime-refused"))
+        }
+    }
+}
+
 /// Lazy: probing verifies the pinned file but never loads the runtime.
 /// Loading happens only when IndicConformer or Anuvani LID actually runs.
 ///
@@ -165,17 +205,13 @@ pub(super) fn runtime_probe() -> io::Result<serde_json::Value> {
     let library = runtime_library()?;
     #[cfg(feature = "asr-runtime")]
     let (state, reason, loaded) = {
-        static PROBE: std::sync::OnceLock<(&'static str, Option<&'static str>)> =
-            std::sync::OnceLock::new();
-        let (state, reason) = *PROBE.get_or_init(|| {
-            if crate::core::asr::runtime_file_ok(&library) {
-                ("ready", None)
-            } else if crate::core::asr::runtime_needs_download(&library) {
-                ("needs-download", Some("runtime-needs-download"))
-            } else {
-                ("unavailable", Some("runtime-refused"))
-            }
-        });
+        static PROBE: std::sync::LazyLock<std::sync::Mutex<RuntimeProbe>> =
+            std::sync::LazyLock::new(Default::default);
+        let (state, reason) = PROBE.lock().unwrap_or_else(|e| e.into_inner()).status(
+            std::time::Instant::now(),
+            || crate::core::asr::runtime_file_ok(&library),
+            || crate::core::asr::runtime_needs_download(&library),
+        );
         (state, reason, crate::core::asr::runtime_loaded())
     };
     #[cfg(not(feature = "asr-runtime"))]
@@ -265,6 +301,37 @@ mod tests {
     use super::*;
     use std::os::unix::ffi::OsStringExt;
     const NAME: &str = "box.tail-test.ts.net";
+
+    #[cfg(feature = "asr-runtime")]
+    #[test]
+    fn failed_runtime_probe_retries_after_install_and_caches_success() {
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        for missing in [true, false] {
+            let mut probe = RuntimeProbe::default();
+            let failed = probe.status(now, || false, || missing);
+            assert_eq!(
+                failed.0,
+                if missing {
+                    "needs-download"
+                } else {
+                    "unavailable"
+                }
+            );
+            assert_eq!(
+                probe.status(now + Duration::from_secs(1), || panic!(), || panic!()),
+                failed
+            );
+            assert_eq!(
+                probe.status(now + Duration::from_secs(30), || true, || panic!()),
+                ("ready", None)
+            );
+            assert_eq!(
+                probe.status(now + Duration::from_secs(90), || panic!(), || panic!()),
+                ("ready", None)
+            );
+        }
+    }
 
     fn allowed(flag: Option<&str>, setting: Option<&str>) -> io::Result<Option<String>> {
         allowed_host(flag.map(OsString::from), setting.map(OsString::from))

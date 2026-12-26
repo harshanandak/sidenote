@@ -103,8 +103,10 @@ pub(in crate::ui) const LANGUAGES: &[(&str, &str)] = &[
     ("te", "Telugu"),
     ("mr", "Marathi"),
 ];
-fn hex_gguf_speech_models() -> HashSet<&'static str> {
-    sidenote::recorder::hex_gguf_models()
+fn hex_gguf_speech_models(
+    models: Vec<(&'static str, std::path::PathBuf)>,
+) -> HashSet<&'static str> {
+    models
         .into_iter()
         .map(|(id, _)| id)
         .filter(|id| model_catalog::model(id).is_ok_and(|m| m.role == Role::Asr))
@@ -188,7 +190,7 @@ impl Models {
             })
             .map(|(m, _)| m.id)
             .collect();
-        let hex_gguf = hex_gguf_speech_models();
+        let hex_gguf = hex_gguf_speech_models(sidenote::recorder::hex_gguf_models());
         Self {
             store,
             voice_store,
@@ -237,7 +239,7 @@ impl Models {
                 } else {
                     self.partial.remove(id);
                 }
-                self.hex_gguf = hex_gguf_speech_models();
+                self.hex_gguf = hex_gguf_speech_models(sidenote::recorder::hex_gguf_models());
                 match result {
                     Ok(()) => {
                         self.errors.remove(id);
@@ -1225,6 +1227,16 @@ mod tests {
         );
         models.installed.insert("parakeet_v2");
         assert!(models.any_gguf_installed_own());
+    }
+
+    #[test]
+    fn hex_speech_catalog_filters_detector_and_unknown_ids() {
+        let ids = hex_gguf_speech_models(vec![
+            ("silero-vad", "vad.gguf".into()),
+            ("unknown", "unknown.gguf".into()),
+            ("parakeet_v2", "speech.gguf".into()),
+        ]);
+        assert_eq!(ids, HashSet::from(["parakeet_v2"]));
     }
 
     #[test]

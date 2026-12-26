@@ -1,4 +1,4 @@
-use sidenote::core::launch_snapshot::{Snapshot, default_path};
+use sidenote::core::launch_snapshot::{Snapshot, path_in};
 use std::{io, sync::mpsc, thread};
 
 #[derive(Default)]
@@ -7,9 +7,9 @@ pub(super) struct Writer {
 }
 
 impl Writer {
-    pub(super) fn submit(&mut self, snapshot: Snapshot) {
+    pub(super) fn submit(&mut self, snapshot: Snapshot, root: &std::path::Path) {
         if self.worker.is_none() {
-            let path = default_path();
+            let path = path_in(root);
             self.start(move || {
                 let saved = Snapshot::load_from(&path);
                 (saved, move |next: &Snapshot| next.write_to(&path))
@@ -73,6 +73,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn first_submission_uses_the_open_store_without_rediscovering_it() {
+        let root = tempfile::tempdir().unwrap();
+        let mut writer = Writer::default();
+        writer.submit(Snapshot::empty(), root.path());
+        writer.finish();
+        assert!(Snapshot::load_from(&path_in(root.path())).is_some());
+    }
+
+    #[test]
     fn close_writes_only_the_newest_waiting_snapshot() {
         let (gate, wait) = mpsc::channel::<()>();
         let (tx, rx) = mpsc::channel();
@@ -90,7 +99,7 @@ mod tests {
         });
         for mode in ["dark", "light", "system"] {
             snapshot.theme_mode = mode.into();
-            writer.submit(snapshot.clone());
+            writer.submit(snapshot.clone(), std::path::Path::new("."));
         }
         gate.send(()).unwrap();
         writer.finish();
@@ -109,7 +118,7 @@ mod tests {
                 Ok(())
             })
         });
-        writer.submit(snapshot);
+        writer.submit(snapshot, std::path::Path::new("."));
         writer.finish();
         assert_eq!(rx.try_iter().count(), 0);
     }
