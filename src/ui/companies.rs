@@ -367,11 +367,21 @@ fn dotted_letters(part: &str) -> String {
         .collect()
 }
 
-fn word_initials(text: &str) -> String {
-    text.split_whitespace()
+fn word_initials(words: &[&str]) -> String {
+    words
+        .iter()
         .filter_map(|word| word.chars().find(|ch| ch.is_alphabetic()))
         .flat_map(char::to_lowercase)
         .collect()
+}
+
+/// The words of `name`, and how many come before its legal ending.
+fn name_words(name: &str) -> (Vec<&str>, usize) {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    let end = (1..words.len())
+        .find(|&i| is_company_suffix(&words[i..].join(" ")))
+        .unwrap_or(words.len());
+    (words, end)
 }
 
 fn matches_initials(part: &str, company_name: &str, parts: &[&str], index: usize) -> bool {
@@ -379,12 +389,16 @@ fn matches_initials(part: &str, company_name: &str, parts: &[&str], index: usize
     if letters.chars().count() < 2 {
         return false;
     }
+    let own_name = company_name.split(',').next().unwrap_or_default();
+    let (words, end) = name_words(own_name);
+    if end == 1 && dotted_letters(words[0]) == letters {
+        return true;
+    }
     let matches_text = |text: &str| {
-        let trimmed = text.trim();
-        !trimmed.is_empty()
-            && !is_company_suffix(trimmed)
-            && !is_dotted_suffix(trimmed)
-            && word_initials(trimmed) == letters
+        let (words, end) = name_words(text);
+        !is_company_suffix(text)
+            && !is_dotted_suffix(text)
+            && (word_initials(&words) == letters || word_initials(&words[..end]) == letters)
     };
     if matches_text(company_name) || company_name.split(',').any(&matches_text) {
         return true;
@@ -4573,6 +4587,119 @@ mod tests {
                 parsed,
                 "{company_name} / {input}"
             );
+        }
+    }
+
+    const OWN_ABBREVIATIONS: [(&str, &str, [&str; 2]); 5] = [
+        ("IBM", "Big Blue, I.B.M.", ["Big Blue", "I.B.M."]),
+        (
+            "International Business Machines Corporation",
+            "Big Blue, I.B.M.",
+            ["Big Blue", "I.B.M."],
+        ),
+        (
+            "IBM",
+            "International Business Machines Corp, I.B.M.",
+            ["International Business Machines Corp", "I.B.M."],
+        ),
+        (
+            "KPMG",
+            "Klynveld Peat, K.P.M.G.",
+            ["Klynveld Peat", "K.P.M.G."],
+        ),
+        (
+            "International Business Machines",
+            "Big Blue, I.B.M.",
+            ["Big Blue", "I.B.M."],
+        ),
+    ];
+
+    #[test]
+    fn a_companys_own_dotted_initials_are_a_separate_alias() {
+        for (name, input, expected) in OWN_ABBREVIATIONS.into_iter().chain([
+            ("NWT Ltd", "Northwind, N.W.T.", ["Northwind", "N.W.T."]),
+            ("NWT, Inc.", "Northwind, N.W.T.", ["Northwind", "N.W.T."]),
+            ("N.W.T.", "Northwind, N.W.T.", ["Northwind", "N.W.T."]),
+            (
+                "Fabrikam",
+                "Northwind Wide Trading Pvt. Ltd., N.W.T.",
+                ["Northwind Wide Trading Pvt. Ltd.", "N.W.T."],
+            ),
+            (
+                "Northwind Trading Company",
+                "Northwind, N.T.C.",
+                ["Northwind", "N.T.C."],
+            ),
+        ]) {
+            let parsed = parse_aliases(input, name, &[]);
+            assert_eq!(parsed, expected, "{name} / {input}");
+            assert_eq!(
+                parse_aliases(&parsed.join(", "), name, &[]),
+                parsed,
+                "{name} / {input}"
+            );
+        }
+        for (name, input) in [
+            ("Contoso", "Contoso Iberia, S.L."),
+            ("Fabrikam", "Contoso Iberia, S.L."),
+            ("SL", "Contoso Iberia, S.L."),
+            ("Contoso SL", "Contoso Iberia, S.L."),
+            ("Contoso", "Contoso Andes, E.I.R.L."),
+            ("Contoso, EIRL", "Contoso Andes, E.I.R.L."),
+        ] {
+            assert_eq!(parse_aliases(input, name, &[]), [input], "{name}");
+        }
+    }
+
+    #[test]
+    fn own_dotted_initials_save_reopen_and_clash_with_a_second_company() {
+        for (name, input, expected) in OWN_ABBREVIATIONS {
+            let root = tempfile::tempdir().unwrap();
+            let mut rt = directory(root.path());
+            tap(&mut rt, "company-add");
+            rt.update(|s, _| {
+                s.companies.name = TextEdit::new(name);
+                s.companies.aliases = TextEdit::new(input);
+            });
+            rt.frame(0.0);
+            tap(&mut rt, "company-save");
+            drain(&mut rt);
+            assert_eq!(rt.state.companies.notice, None, "{name} / {input}");
+            let id = rt.state.companies.new_company_id.clone().unwrap();
+            assert_eq!(rt.state.orgs.orgs[&id].data.aliases, expected);
+
+            tap(&mut rt, "company-add");
+            rt.update(|s, _| {
+                s.companies.name = TextEdit::new("Fabrikam");
+                s.companies.aliases = TextEdit::new(expected[1]);
+            });
+            rt.frame(0.0);
+            tap(&mut rt, "company-save");
+            assert!(!rt.state.edit_busy);
+            assert_eq!(
+                rt.state.companies.notice,
+                Some(format!(
+                    "\"{}\" belongs to {name}. Merge them instead.",
+                    expected[1]
+                ))
+            );
+
+            rt.update(|s, _| {
+                s.companies.notice = None;
+                s.orgs = core::TaskStore::new(s.store.root.clone())
+                    .orgs_snapshot()
+                    .unwrap();
+                s.companies.selected = Some(id.clone());
+                s.edit_company();
+                let (text, aliases) = s.companies.saved_aliases.as_ref().unwrap();
+                assert_eq!(text, input);
+                assert_eq!(*aliases, expected);
+                s.companies.aliases = TextEdit::new(format!("{input} "));
+                s.save_org();
+            });
+            drain(&mut rt);
+            assert_eq!(rt.state.companies.notice, None, "{name} / {input}");
+            assert_eq!(rt.state.orgs.orgs[&id].data.aliases, expected);
         }
     }
 

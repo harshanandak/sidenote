@@ -1,7 +1,7 @@
 //! Display-only titles. The original task remains the identity and full description.
 pub fn split_title(task: &str) -> (&str, &str) {
     let text = task.trim();
-    let dangling = text.split_whitespace().next_back().is_some_and(cannot_end);
+    let dangling = text.split_whitespace().next_back().is_some_and(dangles);
     if text.chars().count() <= 45 && text.split_whitespace().count() <= 6 && !dangling {
         return (text, "");
     }
@@ -175,7 +175,13 @@ fn preposition(word: &str) -> bool {
     .any(|stop| word.eq_ignore_ascii_case(stop))
 }
 
+/// A cut can leave a number without what it counts, so a shortened title can't end on one.
 fn cannot_end(word: &str) -> bool {
+    let number = word.trim_end_matches([',', ':', ';', '.']);
+    dangles(word) || (!number.is_empty() && number.chars().all(char::is_numeric))
+}
+
+fn dangles(word: &str) -> bool {
     let word = word.trim_end_matches([',', ':', ';', '.']);
     preposition(word)
         || [
@@ -184,7 +190,6 @@ fn cannot_end(word: &str) -> bool {
         ]
         .iter()
         .any(|stop| word.eq_ignore_ascii_case(stop))
-        || (!word.is_empty() && word.chars().all(char::is_numeric))
 }
 
 #[cfg(test)]
@@ -267,7 +272,7 @@ mod tests {
         for word in [
             "in", "on", "at", "to", "for", "with", "from", "by", "of", "into", "before", "after",
             "a", "an", "the", "all", "every", "each", "one", "some", "any", "this", "that", "and",
-            "or", "but", "so", "42", "123",
+            "or", "but", "so",
         ] {
             assert_eq!(
                 split_title(&format!("Review the draft {word}")).0,
@@ -276,8 +281,37 @@ mod tests {
         }
         assert_eq!(
             split_title("Review the draft in one 42").0,
-            "Review the draft"
+            "Review the draft in one 42"
         );
+    }
+
+    #[test]
+    fn a_short_name_keeps_the_number_at_its_end() {
+        for task in [
+            "Pay invoice 4021",
+            "Ring Sam on 9876543210",
+            "Book room 12",
+            "Review the draft 42",
+            "Review the draft 123",
+        ] {
+            assert_eq!(split_title(task), (task, ""));
+        }
+    }
+
+    #[test]
+    fn a_shortened_name_never_ends_on_a_number_cut_from_what_it_counts() {
+        for (task, expected) in [
+            (
+                "Send the Contoso lab team 42 samples this week",
+                "Send the Contoso lab team",
+            ),
+            (
+                "Send 42 samples to the Contoso lab before Friday",
+                "Send 42 samples",
+            ),
+        ] {
+            assert_eq!(split_title(task), (expected, task));
+        }
     }
 
     #[test]

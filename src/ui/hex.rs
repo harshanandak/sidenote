@@ -557,6 +557,8 @@ impl Drop for NativeWatcher {
 pub struct HexState {
     pub(super) repair_deferred: bool,
     pub(super) parts_restore_checked: bool,
+    /// The saved Stops could not be read, so the next sync reads them again.
+    pub(super) stops_restore_failed: bool,
     /// A watcher that was started has ended, so the connection tick replaces it.
     watcher_stopped: bool,
     meetings_setup_checked: bool,
@@ -677,6 +679,7 @@ impl Default for HexState {
         Self {
             repair_deferred: false,
             parts_restore_checked: false,
+            stops_restore_failed: false,
             watcher_stopped: false,
             meetings_setup_checked: false,
             meetings_auto_lease: None,
@@ -2197,7 +2200,7 @@ impl State {
         }
         self.hex.record_busy = false;
         if let RecordCommand::Stop(recording) = command {
-            self.hex.stop = None;
+            self.clear_abandoned_pending_stop();
             self.hex.notes_stop_recording = None;
             self.hex.error = Some("Could not stop recording. Try Stop again.");
             if let Some(live) = &mut self.live {
@@ -2852,6 +2855,9 @@ impl State {
             .is_ok()
         {
             self.hex.notes_stop_recording = generate_notes.then_some(recording);
+            if generate_notes {
+                self.hex_persist_pending_stop();
+            }
         } else {
             source.trace("refused reason=dispatch");
         }
