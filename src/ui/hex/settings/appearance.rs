@@ -287,8 +287,8 @@ fn apply_snapshot(s: &mut State, snap: Snapshot) {
     }
 }
 
-fn persist_snapshot(s: &State, snap: &Snapshot) -> std::io::Result<()> {
-    let prefs = UiPrefs {
+fn appearance_prefs(snap: &Snapshot) -> UiPrefs {
+    UiPrefs {
         theme_mode: snap.theme_mode,
         light_theme: Some(snap.light_theme),
         dark_theme: Some(snap.dark_theme),
@@ -311,8 +311,15 @@ fn persist_snapshot(s: &State, snap: &Snapshot) -> std::io::Result<()> {
         shadows_enabled: snap.look.shadows_enabled,
         movement_mode: snap.look.movement_mode,
         ..UiPrefs::default()
-    };
-    UiPrefs::save_appearance_prefs(&s.store.root, &prefs)
+    }
+}
+
+fn persist_snapshot(s: &State, before: &Snapshot, after: &Snapshot) -> std::io::Result<()> {
+    UiPrefs::save_appearance_changes(
+        &s.store.root,
+        &appearance_prefs(before),
+        &appearance_prefs(after),
+    )
 }
 
 pub(super) fn current_token_rgb(s: &State, dark: bool, token: ColourToken) -> [u8; 3] {
@@ -368,7 +375,7 @@ fn commit_change(s: &mut State, next: Snapshot) -> bool {
         s.hex.shell.appearance.accent_error = false;
         return false;
     }
-    let failed = persist_snapshot(s, &next).is_err();
+    let failed = persist_snapshot(s, &prev, &next).is_err();
     s.theme_choice_save_failed = failed;
     if failed {
         return false;
@@ -404,7 +411,7 @@ pub(super) fn undo(s: &mut State) -> bool {
     let Some(prev) = s.hex.shell.appearance.undo_stack.pop() else {
         return false;
     };
-    let failed = persist_snapshot(s, &prev).is_err();
+    let failed = persist_snapshot(s, &snapshot(s), &prev).is_err();
     s.theme_choice_save_failed = failed;
     if failed {
         s.hex.shell.appearance.undo_stack.push(prev);

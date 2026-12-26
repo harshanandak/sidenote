@@ -397,7 +397,7 @@ fn remember_tab(s: &mut State, page: Page, tab: usize) {
     s.hex.shell.last_tabs.insert(page.name().into(), tab);
     if rune::tooling::headless_run().is_none() {
         let mut prefs = UiPrefs::load(&s.store.root);
-        prefs.settings_tabs = s.hex.shell.last_tabs.clone();
+        prefs.settings_tabs.insert(page.name().into(), tab);
         let _ = prefs.save(&s.store.root);
     }
 }
@@ -1778,6 +1778,9 @@ pub fn nav_open(s: &State) -> bool {
 pub fn toggle_nav(s: &mut State) {
     if s.app_w.get() >= DRAWER_AT {
         s.hex.shell.nav_hidden = !s.hex.shell.nav_hidden;
+        if rune::tooling::headless_run().is_none() {
+            let _ = UiPrefs::save_settings_nav_hidden(&s.store.root, s.hex.shell.nav_hidden);
+        }
     } else if drawer_open(s) {
         close_drawer(s);
     } else {
@@ -4898,8 +4901,9 @@ pub(in crate::ui) mod tests {
         rt.frame(0.2);
         click(&mut rt, "find-setting-people-roster");
         assert_eq!(rt.state.people.tab, 1);
-        assert!(rt.find("people-companies").is_some());
-        click(&mut rt, "people-companies");
+        assert!(rt.find("people-grouping").is_some());
+        crate::ui::people::tap_menu_item(&mut rt, "people-companies");
+        assert!(rt.state.companies.open);
         rt.update(|s, tx| {
             assert!(crate::ui::on_key(
                 s,
@@ -4911,6 +4915,8 @@ pub(in crate::ui) mod tests {
             ));
         });
         rt.frame(0.2);
+        assert!(!rt.state.companies.open);
+        click(&mut rt, "people-grouping");
         assert!(rt.find("people-companies").is_some());
         assert!(!rt.state.on_hex());
     }
@@ -5771,6 +5777,18 @@ pub(in crate::ui) mod tests {
         state.hex_open = true;
         state.hex.section = Section::Identity;
         state
+    }
+
+    #[test]
+    fn settings_nav_collapse_survives_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        for hidden in [true, false] {
+            let mut state = appearance_state(dir.path());
+            state.app_w.set(DRAWER_AT);
+            assert_eq!(state.hex.shell.nav_hidden, !hidden);
+            toggle_nav(&mut state);
+            assert_eq!(appearance_state(dir.path()).hex.shell.nav_hidden, hidden);
+        }
     }
 
     fn appearance_runtime(root: &std::path::Path, size: (f32, f32)) -> rune::Runtime<State> {

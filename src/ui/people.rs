@@ -5,7 +5,7 @@ use super::kit::segmented::{SegmentedVariant, segment, segment_label, segmented_
 use super::kit::tabs::{tab, tabs_row};
 use super::kit::tokens::{Elevation, Motion, Radius, Size, Space};
 use super::widgets::{
-    ButtonRole, COLUMN, SIDE_GUTTER, button, pressable, spaced_caps,
+    COLUMN, SIDE_GUTTER, pressable, spaced_caps,
     state::{empty_state, error_state, loading_state},
     wide_page_shell_with_outset,
 };
@@ -29,6 +29,13 @@ use std::path::Path;
 
 #[cfg(test)]
 mod fixture;
+
+#[cfg(test)]
+pub(super) fn tap_menu_item(rt: &mut rune::Runtime<State>, key: &str) {
+    fixture::tap(rt, "people-grouping");
+    fixture::tap(rt, key);
+}
+
 mod pane;
 
 #[cfg(all(test, feature = "tear-model"))]
@@ -54,7 +61,6 @@ const MEETINGS_CELL: f32 = 46.0;
 const TASKS_CELL: f32 = 46.0;
 const LAST_SEEN_CELL: f32 = 56.0;
 const OPEN_CELL: f32 = 30.0;
-const HEADER_ROW_AT: f32 = 480.0;
 // The saved Our team and External tabs are 0 and 1. The retired import tab was 2.
 const EVERYONE: usize = 3;
 pub(super) const TO_CONFIRM: usize = 4;
@@ -953,37 +959,37 @@ fn tabs(s: &State, p: Palette, people: &[Person]) -> El {
 
 fn manage_actions(s: &State, p: Palette) -> El {
     let teams_open = s.people.teams_open || s.people.team_editor.is_some();
-    let manage_teams = button("Teams", "people-teams", ButtonRole::Ghost, p)
-        .expanded(teams_open)
+    let toggle = move |s: &mut State, tx: &mut rune::Tx| {
+        if s.edit_busy {
+            return;
+        }
+        s.more_menu = None;
+        if teams_open {
+            teams::cancel(s);
+        }
+        s.people.teams_open = !teams_open;
+        tx.focus("people-grouping", tx.by_keys());
+    };
+    let companies = |s: &mut State, _: &mut rune::Tx| {
+        s.more_menu = None;
+        s.open_company(None);
+    };
+    col()
         .child(
-            icons::draw(
-                if teams_open {
-                    &icons::CHEVRON_DOWN
-                } else {
-                    &icons::CHEVRON_RIGHT
-                },
-                icons::INLINE,
-                p.soft,
-            )
-            .a11y_hidden(),
+            menu_row("Teams", p, None, None, None)
+                .key("people-teams")
+                .expanded(teams_open)
+                .button_disabled(s.edit_busy)
+                .on_press(toggle)
+                .on_key(plain_enter(toggle)),
         )
-        .button_disabled(s.edit_busy)
-        .on_press(move |s: &mut State| {
-            if teams_open {
-                teams::cancel(s);
-            }
-            s.people.teams_open = !teams_open;
-        });
-    row()
-        .key("people-actions")
-        .items_center()
-        .gap(Space::X12)
-        .flex_wrap()
-        .child(manage_teams)
-        .children((s.people.tab != 0).then(|| {
-            button("All companies", "people-companies", ButtonRole::Ghost, p)
-                .on_press(|s: &mut State| s.open_company(None))
-        }))
+        .child(
+            menu_row("All companies", p, None, None, None)
+                .key("people-companies")
+                .on_press(companies)
+                .on_key(plain_enter(companies)),
+        )
+        .child(menu_separator(p))
 }
 
 const CONFIRM_NAME: roles::Role = roles::Role {
@@ -1228,7 +1234,6 @@ fn list(
     let tab = s.people.tab;
     let body = held.filter(|room| open || *room >= COLUMN);
     let compact = body.map_or(width, |room| room + 2.0 * SIDE_GUTTER) < COLUMN + 2.0 * SIDE_GUTTER;
-    let head_w = held.map_or(width, |room| room + 2.0 * SIDE_GUTTER);
     let query = core::normalize_search_text(&s.people.search.text);
     let filtered = filtered_people(s, people, tab, &query);
     let count = filtered.len();
@@ -1256,48 +1261,20 @@ fn list(
         .font(display(PAGE_TITLE).lh(32.0))
         .color(p.ink)
         .wrap();
-    let narrow = s.narrow.get() || head_w < HEADER_ROW_AT;
-    let new_note = super::list::new_note("people-new", p, narrow);
-    let head = if head_w < HEADER_ROW_AT {
-        let title_row = row()
-            .key("people-title-row")
-            .w_full()
-            .items_center()
-            .gap(Space::X8)
-            .child(title.grow(1.0).min_w(Space::X0))
-            .child(new_note);
-        let title_stack = col()
-            .key("screen-header")
-            .child(title_row)
-            .child(meta.mt(Space::X4));
-        col()
-            .w_full()
-            .child(title_stack)
-            .child(manage_actions(s, p).mt(Space::X8))
-    } else {
-        let title_stack = col()
-            .key("screen-header")
-            .child(title)
-            .child(meta.mt(Space::X4));
-        row()
-            .w_full()
-            .flex_wrap()
-            .gap(Space::X12)
-            .items_start()
-            .child(title_stack.grow(1.0).min_w(Space::X0))
-            .child(
-                row()
-                    .items_center()
-                    .gap(Space::X12)
-                    .flex_wrap()
-                    .child(manage_actions(s, p))
-                    .child(new_note),
-            )
-    };
+    let head = col()
+        .key("screen-header")
+        .w_full()
+        .items_start()
+        .child(title)
+        .child(meta.key("people-meta").mt(3.0))
+        .children(
+            (!nav::shows_titlebar_new(s))
+                .then(|| super::list::new_note("people-new", p, s.narrow.get())),
+        );
     let head = head.max_w(held.unwrap_or(Size::PAGE_MAX));
     let doc = col()
         .px(Space::X10)
-        .pt(22.0)
+        .pt(Space::X8)
         .pb(32.0)
         .child(head.mb(Space::X14))
         .child(section(
@@ -1370,7 +1347,7 @@ fn section<'a>(
     let label = format!("Group: {}", s.people.grouping.label());
     let open = s.more_menu.as_deref() == Some("people-group-menu");
     if open {
-        let mut menu = col();
+        let mut menu = manage_actions(s, p);
         for (choice, name) in Grouping::OPTIONS {
             let select = move |s: &mut State, tx: &mut rune::Tx| {
                 s.people.grouping = choice;
@@ -1444,8 +1421,8 @@ fn section<'a>(
     let controls = controls
         .child(tabs)
         .child(rune::el().grow(1.0))
-        .child(search_input)
-        .child(group);
+        .child(group)
+        .child(search_input);
     let unsure: Vec<_> = if s.config.ask_when_unsure {
         people.iter().filter(|person| person.suggested).collect()
     } else {
@@ -1602,7 +1579,18 @@ fn section<'a>(
                                 12.0,
                                 p.faint,
                             ))
-                            .child(roles::CAPTION.line(display.to_uppercase(), p.ink).shrink())
+                            .child(
+                                roles::CAPTION
+                                    .line(
+                                        if key == UNASSIGNED_KEY {
+                                            display.clone()
+                                        } else {
+                                            display.to_uppercase()
+                                        },
+                                        p.ink,
+                                    )
+                                    .shrink(),
+                            )
                             .child(roles::META.line(group.len().to_string(), p.faint)),
                     )
                     .mx(-Space::X6)
@@ -2601,7 +2589,7 @@ mod tests {
         for rect in [tabs, search] {
             assert!(((rect[1] + rect[3] / 2.0) - (group[1] + group[3] / 2.0)).abs() < 1.0);
         }
-        assert!(tabs[0] + tabs[2] <= search[0] && search[0] + search[2] <= group[0]);
+        assert!(tabs[0] + tabs[2] <= group[0] && group[0] + group[2] <= search[0]);
         rt.update(|s, _| {
             s.people.grouping = Grouping::Meetings;
             s.people.search = TextEdit::new("Design Person 30");
@@ -2984,7 +2972,7 @@ mod tests {
             "TASKS",
             "DELIVERY",
             "DESIGN",
-            "UNASSIGNED (NO TEAM)",
+            "Unassigned (no team)",
         ] {
             assert!(
                 elements.iter().any(|e| e.text.as_deref() == Some(text)),
@@ -3011,9 +2999,11 @@ mod tests {
         press(&mut rt, "settings-tab-3", Key::Text(" ".into()));
         assert_eq!(rt.state.people.tab, EVERYONE);
         step(&mut rt, Key::Tab);
-        focus(&rt, "Search people");
-        step(&mut rt, Key::Tab);
         focus(&rt, "Group: Team");
+        step(&mut rt, Key::Tab);
+        focus(&rt, "Search people");
+        rt.update(|_, tx| tx.focus("people-grouping", true));
+        settle(&mut rt);
         let checked = |rt: &Runtime<State>, id: &str| {
             rt.accessibility_tree()
                 .nodes
@@ -3034,7 +3024,7 @@ mod tests {
             assert!(rt.find(id).is_some());
         }
         assert_eq!(rt.state.people.grouping, Grouping::None);
-        tap(&mut rt, "people-companies");
+        crate::ui::people::tap_menu_item(&mut rt, "people-companies");
         assert!(rt.state.companies.open);
         step(&mut rt, Key::Escape);
         assert!(rt.find("people-roster").is_some());
@@ -3042,6 +3032,28 @@ mod tests {
         let prefs = core::UiPrefs::load(&rt.state.store.root);
         assert_eq!(prefs.settings_tabs.get("People"), Some(&EVERYONE));
         isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn people_management_menu_supports_keyboard_and_returns_focus() {
+        let mut rt = fixture(1320.0, 900.0);
+        rt.on_key = Some(crate::ui::on_key);
+        rt.set_tab_visits_controls(true);
+        for open in [true, false] {
+            press(&mut rt, "people-grouping", Key::Enter);
+            step(&mut rt, Key::Home);
+            assert_eq!(visible_focus(&rt).label.as_deref(), Some("Teams"));
+            step(&mut rt, Key::Enter);
+            assert_eq!(rt.find("team-add").is_some(), open);
+            assert!(fixture::focused(&rt, "people-grouping"));
+        }
+        step(&mut rt, Key::Enter);
+        step(&mut rt, Key::Home);
+        step(&mut rt, Key::Down);
+        assert_eq!(visible_focus(&rt).label.as_deref(), Some("All companies"));
+        step(&mut rt, Key::Enter);
+        assert!(rt.state.companies.open);
+        assert!(rt.find("companies-title").is_some());
     }
 
     #[test]
@@ -3071,7 +3083,7 @@ mod tests {
                     .all(|e| e.rect[0] >= 0.0 && e.rect[0] + e.rect[2] <= width)
             );
             assert!(rt.find("team-add").is_none());
-            tap(&mut rt, "people-teams");
+            crate::ui::people::tap_menu_item(&mut rt, "people-teams");
             assert!(rt.find("team-add").is_some());
             rt.update(|s, _| {
                 s.tasks.teams.teams[0].name = "Research".into();
@@ -3116,7 +3128,11 @@ mod tests {
             ] {
                 assert_eq!(
                     header_texts(&rt, key),
-                    texts.map(str::to_uppercase),
+                    if key == "people-group-unassigned" {
+                        texts.map(str::to_owned)
+                    } else {
+                        texts.map(str::to_uppercase)
+                    },
                     "{key}"
                 );
             }
@@ -3735,11 +3751,12 @@ mod tests {
     }
 
     #[test]
-    fn people_new_note_shows_once_and_invokes_ctrl_n() {
+    fn people_header_fits_and_the_only_new_note_reports_listener_status() {
         use rune::{Key, KeyEvent, Mods};
         use sidenote::core::ThemeMode;
         for mode in [ThemeMode::Light, ThemeMode::Dark] {
-            for width in [1280.0, 390.0] {
+            let mut desktop = None;
+            for width in [1320.0, 1280.0, 390.0, 360.0] {
                 let mut rt = fixture(width, 900.0);
                 rt.update(|s, _| {
                     s.theme_mode = mode;
@@ -3751,19 +3768,44 @@ mod tests {
                 let matches = rt
                     .elements()
                     .into_iter()
-                    .filter(|e| e.key.as_deref() == Some("people-new"))
+                    .filter(|e| {
+                        e.role == "button"
+                            && e.label
+                                .as_deref()
+                                .is_some_and(|label| label.starts_with("New note"))
+                    })
                     .count();
                 assert_eq!(matches, 1, "mode={mode:?} width={width}");
-                let btn = rt.presented("people-new").unwrap().0;
+                let btn = rt.presented(nav::TITLEBAR_NEW_MEETING).unwrap().0;
                 assert!(btn[2] > 0.0 && btn[3] > 0.0);
                 assert!(btn[0] + btn[2] <= width + 0.5);
-                if width < HEADER_ROW_AT {
-                    let title = rt.presented("people-title").unwrap().0;
-                    assert!(title[0] + title[2] <= btn[0] + 0.5);
-                } else {
-                    let actions = rt.presented("people-actions").unwrap().0;
-                    assert!(actions[0] + actions[2] <= btn[0] + 0.5);
+                let keys = [
+                    "people-title",
+                    "people-meta",
+                    "settings-tab-3",
+                    "settings-tab-0",
+                    "settings-tab-1",
+                    "settings-tab-4",
+                    "people-grouping",
+                    "people-search",
+                ];
+                let sizes = keys.map(|key| {
+                    let [_, _, w, h] = rt.presented(key).unwrap().0;
+                    [w.round(), h.round()]
+                });
+                assert_eq!(*desktop.get_or_insert(sizes), sizes, "header at {width}");
+                for key in keys {
+                    let [x, y, w, h] = rt.presented(key).unwrap().0;
+                    assert!(
+                        x >= 0.0
+                            && x + w <= width + 0.5
+                            && w > 0.0
+                            && h > 0.0
+                            && y >= btn[1] + btn[3] - 0.5,
+                        "{key} at {width}"
+                    );
                 }
+                assert_eq!(rt.presented("people-search").unwrap().0[2], 170.0);
             }
         }
         for trigger in [None, Some(Key::Enter), Some(Key::Text(" ".into()))] {
@@ -3782,9 +3824,9 @@ mod tests {
             rt.settle_all();
             rt.frame(0.0);
             match trigger {
-                None => tap(&mut rt, "people-new"),
+                None => tap(&mut rt, nav::TITLEBAR_NEW_MEETING),
                 Some(ref k) => {
-                    rt.update(|_, tx| tx.focus("people-new", true));
+                    rt.update(|_, tx| tx.focus(nav::TITLEBAR_NEW_MEETING, true));
                     rt.key(KeyEvent {
                         key: k.clone(),
                         mods: Mods::default(),
@@ -3796,8 +3838,11 @@ mod tests {
             assert!(rt.state.more_menu.is_none());
             assert!(rt.find("notes-new-actions-menu").is_none());
             assert_eq!(
-                rt.state.toast.as_ref().map(|(text, _)| text.as_str()),
-                Some("Checking the meeting listener"),
+                rt.elements()
+                    .iter()
+                    .filter(|e| e.text.as_deref() == Some("Checking the meeting listener"))
+                    .count(),
+                1,
                 "trigger={trigger:?}"
             );
             assert!(!rt.state.hex_record_busy() && !rt.state.on_live());
