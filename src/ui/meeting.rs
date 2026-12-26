@@ -1477,14 +1477,7 @@ fn transcript_key(_s: &mut State, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
 }
 
 /// The transcript: a search box, a "go to" time, the lines with each match marked, and Copy.
-fn transcript_panel(
-    s: &State,
-    k: &Kit,
-    m: &Meeting,
-    overlay: bool,
-    primary: bool,
-    p: Palette,
-) -> El {
+fn transcript_panel(s: &State, k: &Kit, m: &Meeting, overlay: bool, p: Palette) -> El {
     let (lines, window) = transcript_rows(s, m, p);
     let focused = s.transcript_filter.focused;
     let search = TextInput::new(&s.transcript_filter)
@@ -1592,12 +1585,7 @@ fn transcript_panel(
         if total != 0 {
             frame = frame.child(reading_intro(&window, m.minutes, tools, p));
         }
-        let viewport = ask::detail_scroll(
-            s,
-            lines,
-            reading::transcript_line_scroll(s),
-            primary && !reading::stacked_transcript(s),
-        );
+        let viewport = scroll(lines, reading::transcript_line_scroll(s));
         return frame.key("transcript-panel").fill(p.bg).child(viewport);
     }
     if !overlay {
@@ -1631,7 +1619,7 @@ fn transcript_panel(
             };
             roles::meta(count, p).px(4.0)
         });
-    let viewport = ask::detail_scroll(s, lines, "transcript-scroll", primary);
+    let viewport = scroll(lines, "transcript-scroll");
     frame = frame.child(tools).child(viewport).child(foot);
     if overlay {
         frame = frame.child(el().h(s.overlay_h.get()));
@@ -1977,7 +1965,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         s.notice.as_ref().map(|note| notice_bar(note, p)),
     ));
     let panel_on = main_tab(s, m) == Tab::Transcript && !m.lines.is_empty();
-    let ask = |layer: &mut Vec<El>, scroll| {
+    let ask = |layer: &mut Vec<El>| {
         ask::reading_overlay(
             s,
             k,
@@ -1987,7 +1975,6 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             ask::ReadingPlacement {
                 gutter: SIDE_GUTTER,
                 yield_thread: false,
-                scroll,
             },
         )
     };
@@ -2002,11 +1989,11 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                     .child(tab_row(s, k, m, p, layer)),
             )
             .child(
-                transcript_panel(s, k, m, true, true, p)
+                transcript_panel(s, k, m, true, p)
                     .pt(if narrow { 8.0 } else { 18.0 })
                     .grow(1.0),
             )
-            .child(ask(layer, "transcript-scroll"));
+            .child(ask(layer));
     }
     let doc = page_shell(document(s, k, m, narrow, true, p, layer), None, p);
     pane.child(
@@ -2016,8 +2003,8 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             .grow(1.0)
             .min_w(0.0)
             .min_h(0.0)
-            .child(ask::page_scroll(s, doc, "meeting-scroll").w_full())
-            .child(ask(layer, "meeting-scroll")),
+            .child(scroll(doc, "meeting-scroll").w_full())
+            .child(ask(layer)),
     )
 }
 

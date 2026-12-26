@@ -1884,13 +1884,18 @@ fn settings_list(s: &State, k: &Kit, p: Palette, width: f32, docked: bool) -> El
             let group = page.group();
             if previous_group != Some(group) {
                 let slug = group.to_ascii_lowercase().replace(' ', "-");
+                let heading = roles::Role {
+                    lh: 20.0,
+                    ..roles::SMALL
+                };
                 list = list.child(
                     row()
-                        .h(28.0)
+                        .h(heading.lh)
                         .px(ROW_PAD)
                         .items_center()
                         .mt(12.0)
-                        .child(roles::META.line(group, p.faint))
+                        .mb(2.0)
+                        .child(heading.line(group, p.soft))
                         .key(format!("settings-heading-{slug}")),
                 );
                 previous_group = Some(group);
@@ -4052,12 +4057,8 @@ pub fn pane(
                     .pb(if dock_padding { 84.0 } else { 16.0 }),
             )
         } else {
-            super::super::ask::page_scroll(
-                s,
-                col().w_full().items_center().child(doc),
-                "hex-scroll",
-            )
-            .scroll_margin(Space::X16)
+            super::super::widgets::scroll(col().w_full().items_center().child(doc), "hex-scroll")
+                .scroll_margin(Space::X16)
         })
         .children((!notices.is_empty()).then(|| {
             col()
@@ -5562,6 +5563,58 @@ pub(in crate::ui) mod tests {
                     .any(|page| page.group().to_ascii_lowercase().replace(' ', "-") == *slug),
                 "{heading} has no visible page"
             );
+        }
+    }
+
+    #[test]
+    fn group_heading_spacing_and_sidebar_colour() {
+        fn list<const DARK: bool>(s: &State, _: &mut rune::Cx<State>) -> El {
+            let p = crate::ui::theme::sidebar_palette(DARK, crate::ui::theme::palette(DARK));
+            settings_list(
+                s,
+                &crate::ui::theme::kit(&p),
+                p,
+                nav::open_width(s),
+                s.app_w.get() >= DRAWER_AT,
+            )
+            .h_full()
+        }
+
+        for width in [1320.0, 360.0] {
+            for dark in [false, true] {
+                let state = work_tasks_state(None);
+                state.app_w.set(width);
+                let mut rt = rune::Runtime::new(
+                    state,
+                    if dark { list::<true> } else { list::<false> },
+                    (width, 900.0),
+                    rune::Env::default(),
+                );
+                rt.frame(0.0);
+                let elements: Vec<_> = rt.elements().into_iter().filter(|e| !e.exiting).collect();
+                let heading = element_rect(&elements, "settings-heading-your-work");
+                let page = element_rect(&elements, "settings-page-Tasks");
+                let next = element_rect(&elements, "settings-heading-ask-and-agents");
+                assert_eq!(heading[3], 20.0);
+                assert_eq!(page[1] - heading[1], 22.0);
+                assert_eq!(page[3], 32.0);
+                assert_eq!(next[1] - page[1] - page[3], 12.0);
+                let label = elements
+                    .iter()
+                    .find(|e| e.text.as_deref() == Some("Your work"))
+                    .unwrap();
+                assert_eq!(label.rect[0] - heading[0], 10.0);
+                let p = crate::ui::theme::sidebar_palette(dark, crate::ui::theme::palette(dark));
+                assert_eq!(label.text_color, Some(p.soft));
+
+                rt.update(|s, _| s.hex.filter = TextEdit::new("sound"));
+                rt.frame(0.0);
+                assert!(rt.elements().iter().filter(|e| !e.exiting).all(|e| {
+                    !e.key
+                        .as_deref()
+                        .is_some_and(|key| key.starts_with("settings-heading-"))
+                }));
+            }
         }
     }
 

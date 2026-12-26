@@ -303,8 +303,7 @@ pub(super) fn status_chip(
 ) -> Option<El> {
     let tab = main_tab(s, m);
     if matches!(tab, Tab::Transcript | Tab::Summary)
-        && let Some((id, message)) = &s.hex.notes_error
-        && id == &m.id
+        && let Some(message) = s.hex.notes_error.get(&m.id)
         && matches!(
             *message,
             core::notes::queue::MISSING_TEXT | core::notes::queue::MISSING_AUDIO
@@ -316,18 +315,45 @@ pub(super) fn status_chip(
                 .key("meeting-missing-transcript"),
         );
     }
+    let status = s
+        .transcribe
+        .status
+        .as_ref()
+        .filter(|(id, _)| id == &m.id && m.device.is_none())
+        .map(|(_, status)| *status)
+        .unwrap_or_default();
+    let limited = m.interrupted || status.live_only.is_some() || status.missing.is_some();
     let warning = || {
+        if let Some(audio) = status.live_only {
+            let text = if audio {
+                "This transcript uses live text only. Some words may be missing."
+            } else {
+                "Only the live transcript was saved. Some words may be missing."
+            };
+            return roles::SMALL.wrap(text, p.ink).key("meeting-live-only");
+        }
+        if let Some(side) = status.missing {
+            use sidenote::core::retranscribe::MissingAudio;
+            let text = match side {
+                MissingAudio::Microphone => {
+                    "Part of your microphone audio is missing from this transcript."
+                }
+                MissingAudio::System => "Part of the call audio is missing from this transcript.",
+                MissingAudio::Unspecified => "Part of the audio is missing from this transcript.",
+            };
+            return roles::SMALL.wrap(text, p.ink).key("meeting-audio-missing");
+        }
         roles::SMALL
             .wrap(core::export::INTERRUPTED, p.ink)
             .key("meeting-interrupted")
     };
     if tab != Tab::Summary {
-        return (tab == Tab::Transcript && m.interrupted).then(warning);
+        return (tab == Tab::Transcript && limited).then(warning);
     }
     let english = english_only(s, m);
     let engine = notes_status::meeting_engine_message(s, m);
     if !english && engine.is_none() {
-        return m.interrupted.then(warning);
+        return limited.then(warning);
     }
     fn toggle_status(s: &mut State, tx: &mut Tx) {
         s.meeting_ui.status_open = !s.meeting_ui.status_open;
@@ -363,7 +389,7 @@ pub(super) fn status_chip(
             .px(8.0)
             .py(4.0)
             .gap(2.0)
-            .children(m.interrupted.then(warning))
+            .children(limited.then(warning))
             .children(english.then(|| {
                 roles::SMALL
                     .wrap(ENGLISH_ONLY, p.ink)
@@ -657,12 +683,11 @@ fn decisions_first(points: &[Point]) -> Vec<(usize, &Point)> {
     blocks.into_iter().flatten().collect()
 }
 
-fn empty_summary_generate_offered(s: &State, m: &Meeting) -> bool {
+pub(in crate::ui) fn saved_generate_offered(s: &State, m: &Meeting) -> bool {
     if s.selected.as_deref() != Some(m.id.as_str())
-        || main_tab(s, m) != Tab::Summary
-        || s.meeting_ui.tabs
+        || s.notes_blocked_by_parts(&m.id)
         || m.device.is_some()
-        || m.lines.is_empty()
+        || (m.lines.is_empty() && !notes_status::ready_to_generate(s, m))
         || s.ai_notes.pending.is_some()
         || s.notes_request_problem().is_some()
         || notes_status::job_in_progress(s, m)
@@ -675,12 +700,12 @@ fn empty_summary_generate_offered(s: &State, m: &Meeting) -> bool {
     (!m.has_summary() && draft.is_none()) || !summary_has_content(summary, has_steps)
 }
 
-/// Whether the open Summary tab already shows a button that writes this meeting's
-/// summary. A banner replaces the empty summary, and some banners have no such button.
-pub(in crate::ui) fn summary_pane_generates(s: &State, m: &Meeting) -> bool {
-    empty_summary_generate_offered(s, m)
+/// Whether the open tab shows a banner whose button writes this meeting's summary.
+/// The reading page has its banner on the Summary tab only; the tabbed page always has it.
+pub(in crate::ui) fn banner_generates(s: &State, m: &Meeting) -> bool {
+    (s.meeting_ui.tabs || main_tab(s, m) == Tab::Summary)
         && notes_status::meeting_banner(s, m, crate::ui::theme::palette(false))
-            .is_none_or(|banner| banner.generates)
+            .is_some_and(|banner| banner.generates)
 }
 
 fn empty_summary(s: &State, m: &Meeting, p: Palette) -> El {
@@ -693,17 +718,7 @@ fn empty_summary(s: &State, m: &Meeting, p: Palette) -> El {
         )
         .key("meeting-empty-summary");
     }
-    let id = m.id.clone();
-    let can_generate = empty_summary_generate_offered(s, m);
-    let action = if can_generate {
-        crate::ui::kit::button::button(
-            "Generate notes",
-            crate::ui::kit::button::ButtonVariant::Primary,
-            p,
-        )
-        .key("meeting-empty-summary-generate")
-        .on_press(move |s: &mut State| s.meeting_generate_for(&id))
-    } else {
+    let action = (!saved_generate_offered(s, m)).then(|| {
         crate::ui::kit::button::button(
             "Choose an AI tool",
             crate::ui::kit::button::ButtonVariant::Neutral,
@@ -711,11 +726,11 @@ fn empty_summary(s: &State, m: &Meeting, p: Palette) -> El {
         )
         .key("meeting-empty-summary-choose-tool")
         .on_press(State::open_ai_notes_from_page)
-    };
+    });
     crate::ui::kit::empty_state::empty_state(
         "No summary yet",
         "Your transcript is saved. Generate notes when you are ready, or choose an AI tool first.",
-        Some(action),
+        action,
         p,
     )
     .key("meeting-empty-summary")
@@ -814,7 +829,7 @@ fn narrative(
         );
     }
     if (!m.has_summary() && draft.is_none()) || !summary_has_content(summary, !steps.is_empty()) {
-        if notes_status::job_in_progress(s, m) || error_first {
+        if s.notes_blocked_by_parts(&m.id) || notes_status::job_in_progress(s, m) || error_first {
             return body;
         }
         return body.child(bottom_banner.unwrap_or_else(|| empty_summary(s, m, p)));
@@ -1714,11 +1729,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let notes_size = rune::memo::layout_size("meeting-scroll-frame");
     let notes_content_h = rune::memo::layout_with("summary-top", |rect| rect[3]);
     let notes_frame = if let Some(doc) = doc {
-        Some(notes_frame.child(ask::page_scroll(
-            s,
-            doc.px(side).pb(bottom_pad),
-            "meeting-scroll",
-        )))
+        Some(notes_frame.child(scroll(doc.px(side).pb(bottom_pad), "meeting-scroll")))
     } else {
         notes_size.zip(notes_content_h).map(|([w, h], content_h)| {
             // Keep the viewport and its scroll extent while the transcript owns the rail controls.
@@ -1739,7 +1750,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         let surface = col()
             .key("meeting-transcript-surface")
             .w_full()
-            .child(transcript_panel(s, k, m, false, true, p));
+            .child(transcript_panel(s, k, m, false, p));
         let view = col()
             .key("meeting-transcript-view")
             .focus_return("meeting-transcript")
@@ -1747,8 +1758,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             .grow(1.0)
             .min_h(0.0);
         main = main.child(if stacked_transcript(s) {
-            view.child(ask::page_scroll(
-                s,
+            view.child(scroll(
                 col()
                     .w_full()
                     .px(side)
@@ -1773,11 +1783,6 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             ask::ReadingPlacement {
                 gutter: side,
                 yield_thread,
-                scroll: if transcript {
-                    "transcript-scroll"
-                } else {
-                    "meeting-scroll"
-                },
             },
         ));
     main = main.child(if overlay_thread {
@@ -2837,12 +2842,12 @@ mod tests {
         section_absent(&rt, "meeting-next-steps");
         section_absent(&rt, "sec-open-questions");
         element(&rt, "meeting-empty-summary");
-        let generate = element(&rt, "meeting-empty-summary-generate");
+        let generate = element(&rt, "meeting-generate");
         assert_eq!(generate.label.as_deref(), Some("Generate notes"));
         rt.update(|s, _| s.meeting_tab = Tab::Steps);
         rt.settle_all();
         rt.frame(0.0);
-        element(&rt, "meeting-empty-summary-generate");
+        element(&rt, "meeting-generate");
         rt.update(|s, _| s.meeting_tab = Tab::Summary);
         rt.settle_all();
         rt.frame(0.0);
@@ -3049,15 +3054,14 @@ mod tests {
         set_device(&mut rt, Some("Pixel 9"));
         element(&rt, "meeting-empty-summary");
         section_absent(&rt, "meeting-empty-summary-generate");
+        section_absent(&rt, "meeting-generate");
         section_absent(&rt, "meeting-empty-summary-choose-tool");
         set_device(&mut rt, None);
         assert_eq!(
-            element(&rt, "meeting-empty-summary-generate")
-                .label
-                .as_deref(),
+            element(&rt, "meeting-generate").label.as_deref(),
             Some("Generate notes")
         );
-        press_visible(&mut rt, "meeting-empty-summary-generate");
+        press_visible(&mut rt, "meeting-generate");
         finish_notes_request(&mut rt);
         assert_ne!(
             rt.state.hex.error,
@@ -3148,7 +3152,7 @@ mod tests {
         });
         let mut rt = reading_page_at(Some(&id), (1334.0, 900.0), Some(live));
         configure_claude(&mut rt);
-        press_visible(&mut rt, "meeting-empty-summary-generate");
+        press_visible(&mut rt, "meeting-generate");
         let session = rt.state.live.as_ref().and_then(|l| l.session.as_ref());
         assert_eq!(
             session.map(|m| m.id.as_str()),
@@ -3156,7 +3160,7 @@ mod tests {
             "Generate must not retarget the live recording"
         );
         assert_eq!(
-            rt.state.hex.notes_error.as_ref().map(|(id, _)| id.as_str()),
+            rt.state.hex.notes_error.keys().next().map(String::as_str),
             Some(id.as_str()),
             "Generate must act on the shown meeting"
         );
@@ -3200,9 +3204,7 @@ mod tests {
                 .count()
         };
         assert_eq!(
-            element(&rt, "meeting-empty-summary-generate")
-                .label
-                .as_deref(),
+            element(&rt, "meeting-generate").label.as_deref(),
             Some("Generate notes")
         );
         assert_eq!(
@@ -3210,14 +3212,25 @@ mod tests {
             1,
             "Ask dock duplicates Generate"
         );
-        section_absent(&rt, "meeting-generate");
+        section_absent(&rt, "meeting-empty-summary-generate");
 
-        rt.update(|s, _| s.ask_hidden = true);
+        rt.update(|s, _| {
+            s.hex.parts_unusable = true;
+            s.hex.parts_notice = Some((
+                id.clone(),
+                "SideNote couldn't read the audio to generate notes.".into(),
+            ));
+        });
+        settle_reading(&mut rt);
+        assert_eq!(generate_action_count(&rt), 0);
+        section_absent(&rt, "meeting-empty-summary");
+        rt.update(|s, _| {
+            s.hex.parts_notice = None;
+            s.ask_hidden = true;
+        });
         settle_reading(&mut rt);
         assert_eq!(
-            element(&rt, "meeting-empty-summary-generate")
-                .label
-                .as_deref(),
+            element(&rt, "meeting-generate").label.as_deref(),
             Some("Generate notes")
         );
         assert_eq!(
@@ -3225,16 +3238,14 @@ mod tests {
             1,
             "hidden Ask control duplicates Generate"
         );
-        section_absent(&rt, "meeting-generate");
+        section_absent(&rt, "meeting-empty-summary-generate");
 
         rt.update(|s, _| s.set_meeting_tab(Tab::Notes));
         settle_reading(&mut rt);
         assert_eq!(rt.state.meeting_tab, Tab::Summary);
         section_absent(&rt, "segment1");
         assert_eq!(
-            element(&rt, "meeting-empty-summary-generate")
-                .label
-                .as_deref(),
+            element(&rt, "meeting-generate").label.as_deref(),
             Some("Generate notes")
         );
         assert_eq!(
@@ -3242,7 +3253,7 @@ mod tests {
             1,
             "selecting empty Your notes changed the generate action"
         );
-        section_absent(&rt, "meeting-generate");
+        section_absent(&rt, "meeting-empty-summary-generate");
 
         rt.update(|s, _| s.set_meeting_tab(Tab::Summary));
         for (record, banner_retries) in [
@@ -3269,6 +3280,48 @@ mod tests {
                 !banner_retries,
                 "the Summary tab needs exactly one way to write notes for {record}"
             );
+            rt.update(|s, _| s.set_meeting_tab(Tab::Transcript));
+            settle_reading(&mut rt);
+            section_absent(&rt, "notes-state-retry");
+            element(&rt, "meeting-generate");
+            rt.update(|s, _| s.set_meeting_tab(Tab::Summary));
+            settle_reading(&mut rt);
+        }
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn ready_meeting_without_a_transcript_export_still_offers_generate() {
+        if reading_test_in_parent("ready_meeting_without_a_transcript_export_still_offers_generate")
+        {
+            return;
+        }
+        let id = title_only_generate_fixture(47);
+        let folder = core::meetings_dir().join(&id);
+        std::fs::remove_file(folder.join("english-transcript.md")).unwrap();
+        let mut rt = reading_page_at(Some(&id), (1334.0, 900.0), None);
+        assert_isolated_catalog(&rt, &[&id]);
+        configure_claude(&mut rt);
+        for (record, offered) in [
+            (r#"{"state":"needs_click"}"#, true),
+            (r#"{"state":"empty"}"#, false),
+        ] {
+            rt.update(|s, _| {
+                let meeting = s.meetings.iter().find(|m| m.id == id).unwrap();
+                assert!(meeting.lines.is_empty());
+                let job: crate::ui::notes_status::Job = serde_json::from_str(record).unwrap();
+                s.ai_notes.jobs.insert(id.clone(), job);
+            });
+            settle_reading(&mut rt);
+            element(&rt, "notes-state-banner");
+            if offered {
+                assert_eq!(
+                    element(&rt, "meeting-generate").label.as_deref(),
+                    Some("Generate notes")
+                );
+            } else {
+                section_absent(&rt, "meeting-generate");
+            }
         }
         isolated_process::acknowledge_pass();
     }
@@ -3797,6 +3850,86 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn live_only_notice_tracks_saved_audio_and_replacement() {
+        if reading_test_in_parent("live_only_notice_tracks_saved_audio_and_replacement") {
+            return;
+        }
+        let refresh = |rt: &mut Runtime<State>| {
+            rt.update(|s, _| {
+                let options = s.refresh_options();
+                s.apply_event(crate::ui::Event::Refreshed(crate::ui::refresh::Result {
+                    generation: core::mutation_generation(),
+                    options,
+                    data: Some(Box::new(crate::ui::refresh::Data::read(options))),
+                }));
+            });
+            settle_reading(rt);
+        };
+        let id = header_fixture(1893, false, true, None);
+        let folder = core::meetings_dir().join(&id);
+        let path = folder.join("manifest.json");
+        let original = serde_json::json!({"status": "complete"});
+        let mut rt = reading_page_at(Some(&id), (1334.0, 900.0), None);
+        section_absent(&rt, "meeting-live-only");
+        section_absent(&rt, "meeting-audio-missing");
+        let mut manifest = original.clone();
+        for (warnings, expected) in [
+            (
+                vec!["skipped 2 microphone audio chunks during transcription: system error"],
+                "Part of your microphone audio is missing from this transcript.",
+            ),
+            (
+                vec!["Skipped damaged track microphone.wav."],
+                "Part of your microphone audio is missing from this transcript.",
+            ),
+            (
+                vec!["Skipped damaged track system.wav."],
+                "Part of the call audio is missing from this transcript.",
+            ),
+            (
+                vec![
+                    "Skipped damaged track system.wav.",
+                    "Skipped damaged track microphone.wav.",
+                ],
+                "Part of the audio is missing from this transcript.",
+            ),
+            (
+                vec!["unknown warning"],
+                "Part of the audio is missing from this transcript.",
+            ),
+        ] {
+            manifest["transcription_warnings"] = serde_json::json!(warnings);
+            std::fs::write(&path, manifest.to_string()).unwrap();
+            refresh(&mut rt);
+            assert_eq!(
+                element(&rt, "meeting-audio-missing").text.as_deref(),
+                Some(expected)
+            );
+        }
+        manifest[core::retranscribe::LIVE_ONLY] = true.into();
+        std::fs::write(&path, manifest.to_string()).unwrap();
+        std::fs::write(folder.join("system.wav"), b"audio").unwrap();
+        refresh(&mut rt);
+        section_absent(&rt, "meeting-audio-missing");
+        assert_eq!(
+            element(&rt, "meeting-live-only").text.as_deref(),
+            Some("This transcript uses live text only. Some words may be missing.")
+        );
+        std::fs::remove_file(folder.join("system.wav")).unwrap();
+        refresh(&mut rt);
+        section_absent(&rt, "meeting-audio-missing");
+        assert_eq!(
+            element(&rt, "meeting-live-only").text.as_deref(),
+            Some("Only the live transcript was saved. Some words may be missing.")
+        );
+        std::fs::write(path, original.to_string()).unwrap();
+        refresh(&mut rt);
+        section_absent(&rt, "meeting-live-only");
+        section_absent(&rt, "meeting-audio-missing");
+        isolated_process::acknowledge_pass();
     }
 
     #[test]
@@ -5386,6 +5519,30 @@ mod tests {
             false,
             true,
         );
+    }
+
+    #[test]
+    fn saved_recording_bar_shares_the_note_column() {
+        if reading_test_in_parent("saved_recording_bar_shares_the_note_column") {
+            return;
+        }
+        let id = header_fixture(99, false, true, Some("routed"));
+        for scene in ["recording", "paused"] {
+            let mut rt = reading_page(&id, 1320.0, None);
+            rt.update(|s, _| {
+                live::parts_scene(s, scene);
+                s.live_open = false;
+                s.meeting_ui.side_panel_open = false;
+            });
+            settle_reading(&mut rt);
+            let main = element(&rt, "meeting-main").rect;
+            let ask = element(&rt, "ask-pill").rect;
+            let capsule = element(&rt, "recording-logo-pill").rect;
+            assert_eq!((ask[0], ask[2]), (main[0], main[2]));
+            assert_eq!((ask[2], ask[3]), (640.0, 48.0));
+            assert!(capsule[0] >= ask[0] && capsule[0] + capsule[2] <= ask[0] + ask[2]);
+        }
+        isolated_process::acknowledge_pass();
     }
 
     #[test]

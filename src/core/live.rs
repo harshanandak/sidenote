@@ -147,7 +147,14 @@ fn manifest_file_stamp(folder: &Path) -> Option<FileStamp> {
 #[cfg(any(test, all(windows, feature = "desktop")))]
 pub fn read_rolling_text(folder: &Path) -> io::Result<Vec<LiveLine>> {
     let raw = super::file_reads::read_live(&folder.join(ROLLING_FILE), ROLLING_MAX_BYTES)?;
-    Ok(parse_rolling(&String::from_utf8_lossy(&raw)))
+    let (rows, _) = tail::parse_cached(folder, &raw);
+    Ok(rows
+        .into_iter()
+        .map(|mut line| {
+            line.speaker = None;
+            line
+        })
+        .collect())
 }
 
 pub fn read_rolling(folder: &Path, last: Option<Stamp>) -> io::Result<Read> {
@@ -181,8 +188,9 @@ pub fn read_rolling(folder: &Path, last: Option<Stamp>) -> io::Result<Read> {
     let raw = super::file_reads::read_live(&path, ROLLING_MAX_BYTES)?;
     let names =
         SpeakerNames::from_manifest(manifest.as_ref().unwrap_or(&serde_json::Value::Null), true);
+    let (rows, _) = tail::parse_cached(folder, &raw);
     Ok(Read::Lines(
-        parse_named_rolling(&String::from_utf8_lossy(&raw), &names),
+        rows.into_iter().map(|line| line.label(&names)).collect(),
         stamp,
     ))
 }
