@@ -419,7 +419,25 @@ fn summary_versions_follow_the_selected_meeting_in_both_scopes() {
             .text,
         ]
     };
+    let revision = |m: &Meeting| all_meetings_context(std::slice::from_ref(m)).context_revision;
+    let initial = revision(&meeting);
     let original = contexts(&meeting);
+    let stale = crate::core::notes::freshness::Freshness::Stale {
+        made_from: "old".into(),
+    };
+    meeting.notes_freshness.summary = stale.clone();
+    let changed = revision(&meeting);
+    assert_ne!(changed, initial);
+    assert_eq!(revision(&meeting), changed);
+    let warning = "This summary was made from an earlier transcript.";
+    for (before, after) in original.iter().zip(contexts(&meeting)) {
+        assert!(!before.contains(warning));
+        assert_eq!(after.matches(warning).count(), 1);
+        assert_eq!(after.replace(meeting.freshness_prompt_label(), ""), *before);
+    }
+    meeting.notes_freshness.summary = Default::default();
+    assert_eq!(revision(&meeting), initial);
+    assert_eq!(contexts(&meeting), original);
     for text in &original {
         assert!(text.contains("Northwind"));
         assert!(!text.contains("Summary version:"));
@@ -431,9 +449,24 @@ fn summary_versions_follow_the_selected_meeting_in_both_scopes() {
         assert!(!text.contains("Northwind"));
         assert!(text.contains("Summary version: user_edited"));
     }
+    meeting.notes_freshness.summary = stale.clone();
+    for text in contexts(&meeting) {
+        assert_eq!(text.matches(warning).count(), 1);
+        assert_eq!(text.matches("Summary version: user_edited").count(), 1);
+        assert!(text.contains("Contoso"));
+    }
+    meeting.notes_freshness = Default::default();
     meeting.summary.edited_raw = None;
     meeting.summary.context[0] = "Northwind".into();
     assert_eq!(contexts(&meeting), original);
+    meeting.notes_freshness.english_transcript = stale;
+    let scoped = context_for_scope(
+        std::slice::from_ref(&meeting),
+        AskScope::Meeting(meeting.id.clone()),
+    );
+    assert!(!scoped.text.contains("authorized-meetings/"));
+    assert!(matches!(scoped.access, RunnerAccess::Scoped(items) if items.is_empty()));
+    assert_ne!(revision(&meeting), initial);
 }
 
 fn all_meetings_context(meetings: &[Meeting]) -> ScopedContext {

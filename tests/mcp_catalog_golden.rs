@@ -65,9 +65,11 @@ fn legacy_entries_match_except_for_conditional_reads() {
             Some("list_meetings" | "search_meetings" | "get_meeting")
         ) {
             let description = frozen["description"].as_str().unwrap();
-            let label = " Meeting results include summary_version (ai_original or user_edited).";
+            let label = " Meeting results include summary_version (ai_original or user_edited). summary_out_of_date is true only for summaries known to be out of date and otherwise omitted.";
             expected["description"] = format!("{description}{label}").into();
             if frozen["name"] == "get_meeting" {
+                expected["outputSchema"]["properties"]["data"]["properties"]["summary_out_of_date"] =
+                    serde_json::json!({"type":"boolean"});
                 expected["outputSchema"]["properties"]["data"]["properties"]["summary_version"] =
                     serde_json::json!({"type":"string","enum":["ai_original","user_edited"]});
             }

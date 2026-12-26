@@ -91,7 +91,7 @@ pub fn catalog() -> Vec<ToolSpec> {
     let list = definition(
         "list_meetings",
         "List meetings",
-        "Browse meetings newest first, including read-only peers. Returns stable ids, title, zoned date, device, project and summary URI. Follow nextCursor for more. Meeting results include summary_version (ai_original or user_edited).",
+        "Browse meetings newest first, including read-only peers. Returns stable ids, title, zoned date, device, project and summary URI. Follow nextCursor for more. Meeting results include summary_version (ai_original or user_edited). summary_out_of_date is true only for summaries known to be out of date and otherwise omitted.",
         object(filters.clone(), &[]),
         list_data.clone(),
     );
@@ -102,7 +102,7 @@ pub fn catalog() -> Vec<ToolSpec> {
         definition(
             "search_meetings",
             "Search meetings",
-            "Find meetings by their content before reading details. Returns meeting metadata and a matching snippet, newest first. Covers all available local and peer meetings, not just recent ones. Meeting results include summary_version (ai_original or user_edited).",
+            "Find meetings by their content before reading details. Returns meeting metadata and a matching snippet, newest first. Covers all available local and peer meetings, not just recent ones. Meeting results include summary_version (ai_original or user_edited). summary_out_of_date is true only for summaries known to be out of date and otherwise omitted.",
             object(filters, &["query"]),
             list_data.clone(),
         ),
@@ -110,7 +110,7 @@ pub fn catalog() -> Vec<ToolSpec> {
         definition(
             "get_meeting",
             "Read a meeting",
-            "Read selected parts of a meeting found by search/list. Defaults to summary, decisions, tasks and metadata. Fetch transcript only when needed, using nextOffset for subsequent UTF-8 byte pages. Read tasks for current merged tasks and ticks with the Tasks page cutoff. Summary todo is labelled as the original AI list. Typed notes and transcripts are opt-in UTF-8 byte pages. Feature switches are not access controls on meeting content. Meeting results include summary_version (ai_original or user_edited).",
+            "Read selected parts of a meeting found by search/list. Defaults to summary, decisions, tasks and metadata. Fetch transcript only when needed, using nextOffset for subsequent UTF-8 byte pages. Read tasks for current merged tasks and ticks with the Tasks page cutoff. Summary todo is labelled as the original AI list. Typed notes and transcripts are opt-in UTF-8 byte pages. Feature switches are not access controls on meeting content. Meeting results include summary_version (ai_original or user_edited). summary_out_of_date is true only for summaries known to be out of date and otherwise omitted.",
             object(
                 json!({"id":string("Stable meeting id returned by search/list."),"parts":{"type":"array","minItems":1,"uniqueItems":true,
                 "items":{"type":"string","enum":["summary","decisions","tasks","notes","transcript","participants","metadata"]}},
@@ -119,7 +119,7 @@ pub fn catalog() -> Vec<ToolSpec> {
                 &["id"],
             ),
             json!({"type":"object","properties":{"id":{"type":"string"},"uri":{"type":"string"},
-                    "summary_version":{"type":"string","enum":["ai_original","user_edited"]},"summary":{"type":"object"},"decisions":{"type":"array"},"tasks":{"type":"array"},"participants":{"type":"array"},
+                    "summary_out_of_date":{"type":"boolean"},"summary_version":{"type":"string","enum":["ai_original","user_edited"]},"summary":{"type":"object"},"decisions":{"type":"array"},"tasks":{"type":"array"},"participants":{"type":"array"},
                     "metadata":{"type":"object"},"notes":{"type":"object"},"transcript":{"type":"object"}},"required":["id","uri"]}),
         ),
         definition(
@@ -245,7 +245,7 @@ pub fn catalog() -> Vec<ToolSpec> {
         definition(
             "search",
             "Search across entities",
-            "Find meetings, people, organizations, projects and tasks by a case-insensitive literal substring. Returns ids, titles, kinds and URIs for use with fetch or card. Meeting results include summary_version (ai_original or user_edited). Follow nextCursor for more.",
+            "Find meetings, people, organizations, projects and tasks by a case-insensitive literal substring. Returns ids, titles, kinds and URIs for use with fetch or card. Meeting results include summary_version (ai_original or user_edited). summary_out_of_date is true only for summaries known to be out of date and otherwise omitted. Follow nextCursor for more.",
             object(
                 json!({"query":string("Case-insensitive literal substring; short queries are included."),
                 "kinds":{"type":"array","minItems":1,"uniqueItems":true,"items":{"type":"string","enum":["meeting","person","organization","project","task"]}},
@@ -261,14 +261,14 @@ pub fn catalog() -> Vec<ToolSpec> {
         definition(
             "fetch",
             "Fetch one search result",
-            "Read the full text of one item returned by search, using its composite <kind>:<id>. Meetings include title, summary, typed notes and transcript within the size budget. Meeting results include summary_version (ai_original or user_edited).",
+            "Read the full text of one item returned by search, using its composite <kind>:<id>. Meetings include title, summary, typed notes and transcript within the size budget. Meeting results include summary_version (ai_original or user_edited). summary_out_of_date is true only for summaries known to be out of date and otherwise omitted.",
             object(
                 json!({"id":string("Composite <kind>:<id> returned by search, or a bare meeting id.")}),
                 &["id"],
             ),
             object(
                 json!({"id":{"type":"string"},"kind":{"type":"string"},"title":{"type":"string"},
-                    "uri":{"type":"string"},"summary_version":{"type":"string","enum":["ai_original","user_edited"]},"text":{"type":"string"},"card":{"type":"object"},"revision":{"type":"string"}}),
+                    "uri":{"type":"string"},"summary_out_of_date":{"type":"boolean"},"summary_version":{"type":"string","enum":["ai_original","user_edited"]},"text":{"type":"string"},"card":{"type":"object"},"revision":{"type":"string"}}),
                 &["id", "kind", "text"],
             ),
         ),
