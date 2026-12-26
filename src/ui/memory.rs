@@ -3927,6 +3927,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             shown,
             panel_w,
             overlay,
+            "memory-top",
             p,
         )
         .key("memory-columns"),
