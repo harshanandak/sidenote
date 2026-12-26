@@ -3,10 +3,10 @@ use super::*;
 use crate::core::{self, meeting_router::production::regression::Fixture};
 use std::os::windows::fs::OpenOptionsExt;
 
-fn idle_status() -> String {
+fn meeting_status_reply(state: &str) -> String {
     serde_json::json!({
         "version": crate::hex_engine::PROTOCOL,
-        "meeting": {"state": "idle"},
+        "meeting": {"state": state},
         "capture": {"state": "idle", "pending_jobs": 0},
         "model": {"preparing": null}
     })
@@ -121,8 +121,8 @@ fn recording_pause_preserves_the_owned_attempt_and_retries() {
     use windows_sys::Win32::System::Threading::{
         OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
     };
-    let idle_reply = idle_status();
-    let recording = idle_reply.replacen("idle", "recording", 1);
+    let idle_reply = meeting_status_reply("idle");
+    let recording = meeting_status_reply("recording");
     for (reply, reason) in [
         (recording.as_str(), Some(Reason::PausedForRecording)),
         ("malformed", Some(Reason::RecordingStatusUnknown)),

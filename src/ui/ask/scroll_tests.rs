@@ -115,6 +115,32 @@ fn message_radii(rt: &Runtime<State>) -> Vec<f32> {
 }
 
 #[test]
+fn ask_options_leave_room_for_both_lines_above_the_pill() {
+    use crate::ui::{kit::tokens::Space, roles};
+
+    for size in [(1280.0, 900.0), (360.0, 800.0), (360.0, 640.0)] {
+        let mut rt = home(size);
+        rt.update(|s, _| s.ask_settings.scope_open = true);
+        settle(&mut rt);
+        let menu = element(&rt, "ask-options-menu").rect;
+        assert!(menu[1] >= 0.0 && menu[1] + menu[3] <= element(&rt, "ask-pill").rect[1]);
+        let rows = [
+            "ask-options-model",
+            "ask-options-mode",
+            "ask-options-prompts",
+            "ask-options-history",
+        ]
+        .map(|key| element(&rt, key).rect);
+        let content = roles::NAV.lh + Space::X1 + roles::META.lh;
+        assert!(rows[0][3] >= content + 2.0 * Space::X5);
+        for pair in rows.windows(2) {
+            assert_eq!(pair[0][3], pair[1][3]);
+            assert!(pair[0][1] + pair[0][3] <= pair[1][1]);
+        }
+    }
+}
+
+#[test]
 fn ask_menu_follows_corners_and_keeps_its_row_height_and_the_pill_stays() {
     let mut rt = home((1280.0, 900.0));
     rt.update(|s, _| s.ask_settings.scope_open = true);

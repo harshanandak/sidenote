@@ -35,7 +35,8 @@ fn poll(state: &mut State) {
     state.finish_progress();
 }
 fn observe(state: &mut State, sample: StatusSample) {
-    deliver(state, Event::Hex(Msg::ObservedStatus(sample)));
+    state.hex_observed_event(sample);
+    poll(state);
 }
 fn read_status(state: &State) -> StatusSample {
     sample_status(|| state.hex.engine.status_for_command())
@@ -91,6 +92,24 @@ fn assert_ended(id: &str) -> Meeting {
     assert_eq!(record.requested_parts, 0);
     assert_eq!(core::notes::status(id), None);
     record
+}
+
+#[test]
+fn confirm_saves_the_record_with_a_full_poll_queue() {
+    if is_parent() {
+        return;
+    }
+    let (api, mut state) = fixture();
+    manifest(FIRST, 100);
+    report(&api, &mut state, "recording", Some(FIRST));
+    for _ in 0..8 {
+        state
+            .events_tx
+            .send(Event::SummaryWorkerProbed(false))
+            .unwrap();
+    }
+    report(&api, &mut state, "recording", Some(FIRST));
+    assert_recording(&state, FIRST);
 }
 
 #[test]
