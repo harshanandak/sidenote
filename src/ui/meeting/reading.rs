@@ -84,6 +84,18 @@ pub fn menu_items(s: &State, m: &Meeting, menu: El, p: Palette) -> El {
         })
         .flatten();
     menu.children(move_row)
+    .children(m.timed().then(|| {
+        widgets::menu_row("Go to time", p, None, None, None)
+            .key("transcript-time-toggle")
+            .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                s.more_menu = None;
+                if s.meeting_tab != Tab::Transcript {
+                    s.set_meeting_tab(Tab::Transcript);
+                }
+                s.meeting_ui.time_open = true;
+                tx.focus("transcript-jump", true);
+            })
+    }))
     .children(crate::ui::screen_recording::entry(s, Some(&m.id), p))
     .child(
         widgets::menu_row("Copy transcript", p, None, None, None)
@@ -3934,6 +3946,7 @@ mod tests {
                 assert_eq!((x, w), (header_x + head_gutter, header_w - head_gutter));
                 assert!(!wide || x + w <= element(&rt, rail).rect[0]);
                 press_visible(&mut rt, "meeting-transcript");
+                press_visible(&mut rt, &format!("more-meeting-{id}-button"));
                 press_visible(&mut rt, "transcript-time-toggle");
                 press_visible(&mut rt, "transcript-jump");
                 assert!(rt.state.transcript_jump.focused);
@@ -5004,6 +5017,7 @@ mod tests {
         rt.update(|s, _| s.toggle_transcript());
         rt.settle_all();
         rt.frame(0.0);
+        press_visible(&mut rt, &format!("more-meeting-{ID}-button"));
         let [x, y, w, h] = element(&rt, "transcript-time-toggle").rect;
         rt.pointer_down(x + w / 2.0, y + h / 2.0);
         rt.pointer_up(x + w / 2.0, y + h / 2.0);
@@ -5177,11 +5191,11 @@ mod tests {
         assert_eq!(rt.state.highlight, Some(27));
         section_absent(&rt, "transcript-ask-hint");
         let language = element(&rt, "transcript-language-view");
-        let time = element(&rt, "transcript-time-toggle");
-        for control in [&language, &time] {
-            assert_eq!(control.visible, control.rect);
-        }
-        assert!(language.rect[0] + language.rect[2] <= time.rect[0]);
+        assert_eq!(language.visible, language.rect);
+        section_absent(&rt, "transcript-time-toggle");
+        let menu = element(&rt, &format!("more-meeting-{id}-button"));
+        assert_eq!(menu.visible, menu.rect);
+        assert!(menu.rect[1] + menu.rect[3] <= language.rect[1]);
         let scroll = element(&rt, "transcript-scroll").rect;
         assert!(scroll[3] >= 56.0, "Transcript viewport: {scroll:?}");
         let words = rt
