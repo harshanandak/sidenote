@@ -1665,7 +1665,7 @@ mod tests {
     }
 
     #[test]
-    fn noise_above_the_fallback_floor_requires_a_whole_run_of_stock_phrases() {
+    fn noise_above_the_fallback_floor_requires_thanks_in_every_language() {
         let part = noise(1000, -48.0, &mut 7);
         let unheard = detector_heard_nothing(&part, None);
         assert!(!unheard);
@@ -1677,7 +1677,10 @@ mod tests {
             )
         };
         assert!(discard(&["Thank you.", "Gracias.", "Спасибо."]));
-        assert!(discard(&["Thank you. Thank you. Thank you."]));
+        assert!(discard(&["Thank you. Thank you. Спасибо. Gracias."]));
+        assert!(!discard(&["Thank you. Thank you. Thank you."]));
+        assert!(!discard(&["Okay.", "Thank you.", "Bye."]));
+        assert!(!discard(&["Gracias.", "Thank you.", "Bye bye."]));
         assert!(!discard(&["Thank you."]));
         assert!(!discard(&["Thank you very much.", "Bye bye."]));
         assert!(!discard(&["Thank you. Gracias. Спасибо for the update."]));

@@ -193,41 +193,41 @@ const SILENCE_PHRASES: &[&str] = &[
     "Спасибо",
 ];
 
+/// A detector can mistake room noise for speech. People do say "Okay. Thank
+/// you. Bye.", so a part it heard speech in is only dropped when it says
+/// thanks in all three languages, which is how invented text looks (#1867).
+pub fn discard_decoded_part(unheard: bool, text: &str) -> bool {
+    if !is_silence_phrase(text) {
+        return false;
+    }
+    let tokens = tokens_of(text);
+    let says = |word: &str| tokens.iter().any(|token| *token == fold(word));
+    unheard || (says("Gracias") && says("Спасибо") && (says("Thank") || says("Thanks")))
+}
+
 /// Whether `text` is entirely made of silence phrases, matched on
 /// its letters and digits alone, case-insensitively.
 pub fn is_silence_phrase(text: &str) -> bool {
-    phrase_count(text) > 0
-}
-
-/// A detector can mistake room noise for speech. Require three complete
-/// phrases in that case to preserve a single closing thanks or a short reply.
-pub fn discard_decoded_part(unheard: bool, text: &str) -> bool {
-    phrase_count(text) >= if unheard { 1 } else { 3 }
-}
-
-fn phrase_count(text: &str) -> usize {
     let tokens = tokens_of(text);
     if tokens.is_empty() {
-        return 0;
+        return false;
     }
     let phrases: Vec<_> = SILENCE_PHRASES
         .iter()
         .map(|phrase| tokens_of(phrase))
         .collect();
     let mut remaining = tokens.as_slice();
-    let mut count = 0;
     while !remaining.is_empty() {
         let Some(phrase) = phrases
             .iter()
             .filter(|phrase| remaining.starts_with(phrase))
             .max_by_key(|phrase| phrase.len())
         else {
-            return 0;
+            return false;
         };
-        count += 1;
         remaining = &remaining[phrase.len()..];
     }
-    count
+    true
 }
 
 /// Drops the decode of a piece the detector heard nothing in when it is
