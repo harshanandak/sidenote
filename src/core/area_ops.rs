@@ -460,13 +460,10 @@ impl TaskStore {
         let overrides = self.load_overrides()?;
         let memory: MemoryFile = sync_state::load(&self.root, "memory/records.json")?;
         let mut checked = std::collections::HashMap::new();
-        for m in &meetings {
-            checked.insert(
-                m.id.clone(),
-                super::StateStore::new(self.root.clone())
-                    .load(&m.id)?
-                    .checked,
-            );
+        for (id, saved) in super::StateStore::new(self.root.clone())
+            .load_many(meetings.iter().map(|m| m.id.as_str()))
+        {
+            checked.insert(id.to_owned(), saved?.checked);
         }
         let tasks = super::build_tasks(&meetings, &pipeline, p, &overrides, &checked);
         let c = p.area_catalog()?;

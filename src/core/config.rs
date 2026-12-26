@@ -775,8 +775,8 @@ impl Config {
         let stores = super::sync_state::stores(root)?;
         let saved = StateStore::new(root.to_owned());
         let mut checked = std::collections::HashMap::new();
-        for meeting in &meetings {
-            checked.insert(meeting.id.clone(), saved.load(&meeting.id)?.checked);
+        for (id, loaded) in saved.load_many(meetings.iter().map(|m| m.id.as_str())) {
+            checked.insert(id.to_owned(), loaded?.checked);
         }
         // Retain opt-in for ticks whose source meeting is no longer on this device.
         for name in &stores {

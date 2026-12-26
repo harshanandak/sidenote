@@ -1881,6 +1881,77 @@ impl Session {
         self.publish(changes, BTreeSet::new())
     }
 }
+fn store_index_key(name: &str) -> String {
+    #[cfg(windows)]
+    {
+        name.to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        name.to_owned()
+    }
+}
+
+pub(super) struct StoreIndex {
+    state_hashes: std::collections::HashSet<String>,
+    legacy_files: std::collections::HashSet<String>,
+    has_preview: bool,
+}
+
+impl StoreIndex {
+    pub(super) fn scan(root: &Path) -> io::Result<Self> {
+        let _ = DeviceSettings::read_in(root)?;
+        let trust = super::workspace_trust::load_if_enrolled(root)?;
+        let mut state_hashes = std::collections::HashSet::new();
+        for owner in entries(&root.join("state"))? {
+            let name = owner.file_name().to_string_lossy().into_owned();
+            if !device::valid_id(&name) || !super::file_reads::directory(&owner.path()) {
+                continue;
+            }
+            for folder in entries(&owner.path())? {
+                state_hashes.insert(store_index_key(&folder.file_name().to_string_lossy()));
+            }
+        }
+        if let Some(loaded) = trust {
+            for rel in loaded.roster.revoked_pins.keys() {
+                let Some((_, folder_hash, _)) = split_pinned_rel_path(rel) else {
+                    return Err(incomplete_history_error(rel, "unsupported pin path"));
+                };
+                state_hashes.insert(store_index_key(folder_hash));
+            }
+        }
+        let mut legacy_files = std::collections::HashSet::new();
+        for entry in entries(root)? {
+            let key = store_index_key(&entry.file_name().to_string_lossy());
+            if let Some((stem, rest)) = key.split_once(".sync-conflict-")
+                && rest.ends_with(".json")
+            {
+                legacy_files.insert(format!("{stem}.json"));
+            }
+            if key.ends_with(".json") {
+                legacy_files.insert(key);
+            }
+        }
+        let has_preview = super::relay_preview::get(root)?.is_some();
+        Ok(Self {
+            state_hashes,
+            legacy_files,
+            has_preview,
+        })
+    }
+
+    pub(super) fn may_exist(&self, store: &str) -> bool {
+        !supported(store)
+            || store.contains('/')
+            || store.contains('\\')
+            || (self.has_preview && super::relay_preview::shared::domain(store).is_some())
+            || self.legacy_files.contains(&store_index_key(store))
+            || self
+                .state_hashes
+                .contains(&store_index_key(&hash(store.as_bytes())))
+    }
+}
+
 pub(super) fn load<T: Serialize + DeserializeOwned + Default>(
     root: &Path,
     store: &str,

@@ -95,6 +95,24 @@ impl StateStore {
         checked_path(&self.root, id)?;
         super::sync_state::load(&self.root, &format!("{id}.json"))
     }
+    pub fn load_many<'a>(
+        &self,
+        ids: impl IntoIterator<Item = &'a str>,
+    ) -> Vec<(&'a str, io::Result<Saved>)> {
+        let index = super::sync_state::StoreIndex::scan(&self.root).ok();
+        ids.into_iter()
+            .map(|id| {
+                let result = checked_path(&self.root, id).and_then(|_| {
+                    let store = format!("{id}.json");
+                    if index.as_ref().is_some_and(|idx| !idx.may_exist(&store)) {
+                        return Ok(Saved::default());
+                    }
+                    super::sync_state::load(&self.root, &store)
+                });
+                (id, result)
+            })
+            .collect()
+    }
     /// Import snapshot additions. Explicit tick/history operations handle removals.
     pub fn save(&self, id: &str, saved: &Saved) -> io::Result<()> {
         self.update(id, |current| {
@@ -208,4 +226,106 @@ pub fn read_saved(id: &str) -> io::Result<Saved> {
 }
 pub fn save(id: &str, saved: &Saved) -> io::Result<()> {
     StateStore::default().save(id, saved)
+}
+
+#[cfg(test)]
+mod load_many_tests {
+    use super::*;
+
+    fn seed_stores() -> (tempfile::TempDir, StateStore, Vec<String>) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = StateStore::new(dir.path().to_path_buf());
+        let ids: Vec<String> = (0..200).map(|i| format!("179395560{i:04}-1")).collect();
+        for id in &ids[..10] {
+            store.set_tick(id, "Follow up", true).unwrap();
+        }
+        std::fs::write(
+            dir.path().join(format!("{}.json", ids[10])),
+            r#"{"checked":["Legacy task"],"messages":[]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join(format!(
+                "{}.sync-conflict-20260101-120000-DEV.json",
+                ids[11]
+            )),
+            r#"{"checked":["Conflict task"],"messages":[]}"#,
+        )
+        .unwrap();
+        (dir, store, ids)
+    }
+
+    #[test]
+    fn load_many_matches_load_across_empty_journaled_legacy_and_conflict_stores() {
+        let (_dir, store, ids) = seed_stores();
+        let id_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+
+        let actual: Vec<Saved> = store
+            .load_many(id_refs.iter().copied())
+            .into_iter()
+            .map(|(_, r)| r.unwrap())
+            .collect();
+        let expected: Vec<Saved> = id_refs.iter().map(|id| store.load(id).unwrap()).collect();
+
+        assert_eq!(actual, expected);
+        assert!(actual[0].checked.contains("Follow up"));
+        assert!(actual[10].checked.contains("Legacy task"));
+        assert!(actual[11].checked.contains("Conflict task"));
+        assert!(actual[12].checked.is_empty());
+
+        let invalid = store.load_many(["../bad", "unsupported-store"]);
+        assert_eq!(invalid.len(), 2);
+        assert!(invalid[0].1.is_err());
+        assert!(invalid[1].1.is_err());
+    }
+
+    #[test]
+    fn load_many_matches_load_inside_refresh_scope() {
+        let (_dir, store, ids) = seed_stores();
+        let id_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let _scope = crate::core::file_reads::Scope::begin();
+
+        let expected: Vec<Saved> = id_refs.iter().map(|id| store.load(id).unwrap()).collect();
+        let actual: Vec<Saved> = store
+            .load_many(id_refs.iter().copied())
+            .into_iter()
+            .map(|(_, r)| r.unwrap())
+            .collect();
+
+        assert_eq!(actual, expected);
+        assert!(actual[0].checked.contains("Follow up"));
+        assert!(actual[10].checked.is_empty());
+        assert!(actual[11].checked.is_empty());
+        assert!(actual[12].checked.is_empty());
+    }
+
+    #[test]
+    #[ignore = "benchmark"]
+    fn measure_load_many() {
+        use std::hint::black_box;
+
+        let (_dir, store, ids) = seed_stores();
+        let id_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let _scope = crate::core::file_reads::Scope::begin();
+
+        let before_start = std::time::Instant::now();
+        let expected: Vec<Saved> = id_refs
+            .iter()
+            .map(|id| black_box(store.load(black_box(id)).unwrap()))
+            .collect();
+        let before_ms = before_start.elapsed().as_secs_f64() * 1000.0;
+
+        let after_start = std::time::Instant::now();
+        let actual: Vec<Saved> = store
+            .load_many(id_refs.iter().copied())
+            .into_iter()
+            .map(|(_, r)| black_box(r.unwrap()))
+            .collect();
+        let after_ms = after_start.elapsed().as_secs_f64() * 1000.0;
+
+        assert_eq!(actual, expected);
+        eprintln!(
+            "10WH load_many 200 stores (12 populated, 188 empty): before={before_ms:.2}ms after={after_ms:.2}ms"
+        );
+    }
 }

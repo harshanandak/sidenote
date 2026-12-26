@@ -598,12 +598,16 @@ impl Data {
             .chain(orgs.iter().flat_map(|o| o.orgs.keys()))
             .map(|id| core::company_ask_key(id))
             .collect();
-        let saved = meetings
-            .iter()
-            .map(|m| m.id.as_str())
-            .chain(std::iter::once(core::ALL_KEY))
-            .chain(company_threads.iter().map(String::as_str))
-            .filter_map(|id| loaded(saved_store.load(id)).map(|s| (id.to_string(), s)))
+        let saved = saved_store
+            .load_many(
+                meetings
+                    .iter()
+                    .map(|m| m.id.as_str())
+                    .chain(std::iter::once(core::ALL_KEY))
+                    .chain(company_threads.iter().map(String::as_str)),
+            )
+            .into_iter()
+            .filter_map(|(id, result)| loaded(result).map(|s| (id.to_string(), s)))
             .collect();
         let profile = loaded(core::relay_preview::profile(&store.root));
         let projects = loaded(store.load_projects());

@@ -637,11 +637,8 @@ fn report_prompt(
     let overrides = store.load_overrides()?;
     let cutoff = store.load_settings()?.cutoff();
     let mut checked = HashMap::new();
-    for meeting in meetings {
-        checked.insert(
-            meeting.id.clone(),
-            StateStore::default().load(&meeting.id)?.checked,
-        );
+    for (id, saved) in StateStore::default().load_many(meetings.iter().map(|m| m.id.as_str())) {
+        checked.insert(id.to_owned(), saved?.checked);
     }
     let tasks = super::without_cleared(
         super::build_tasks(
