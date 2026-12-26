@@ -1875,8 +1875,11 @@ fn pick_at_scope(s: &mut State, scope: AskScope, tx: &mut Tx) {
 }
 
 fn mount_at_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) {
-    if at_query(&s.question).is_none() {
-        s.ask_scroll.at_from_options.set(false);
+    let query = at_query(&s.question);
+    if !matches!(query, Some((0, _, _))) {
+        s.ask_scroll.options_at_suffix.take();
+    }
+    if query.is_none() {
         s.ask_scroll.at_dismissed.set(false);
         s.ask_scroll.at_index.set(0);
         return;
@@ -2081,7 +2084,9 @@ fn open_scope_search(s: &mut State, tx: &mut Tx) {
         s.question.set_selection(0, 0);
         s.question.insert(prefix);
         s.question.set_selection(1, 1);
-        s.ask_scroll.at_from_options.set(true);
+        s.ask_scroll
+            .options_at_suffix
+            .replace(Some(s.question.text[1..].to_owned()));
     }
     s.ask_scroll.at_index.set(0);
     s.ask_scroll.at_dismissed.set(false);
@@ -2924,7 +2929,7 @@ pub(super) struct DockScroll {
     slash_dismissed: Cell<bool>,
     at_index: Cell<usize>,
     at_dismissed: Cell<bool>,
-    at_from_options: Cell<bool>,
+    options_at_suffix: RefCell<Option<String>>,
 }
 
 pub(super) fn forget_thread_place(s: &State) {
@@ -3451,7 +3456,14 @@ fn overlay_at(
                     if action == InputMenuAction::Pick {
                         let selected = s.ask_scroll.at_index.get().min(matches.len() - 1);
                         pick_at_scope(s, matches[selected].scope.clone(), tx);
-                    } else if e.key == Key::Escape && s.ask_scroll.at_from_options.replace(false) {
+                    } else if e.key == Key::Escape
+                        && let Some(suffix) = s.ask_scroll.options_at_suffix.take()
+                        && matches!(at_query(&s.question), Some((0, _, _)))
+                        && s.question
+                            .text
+                            .trim_start_matches(|c: char| !c.is_whitespace())
+                            == suffix
+                    {
                         remove_at_query(s);
                         keep_question_focus(s, tx);
                     } else if matches!(e.key, Key::Up | Key::Down) {

@@ -1564,6 +1564,7 @@ const SCOPE_VISIBLE: usize = 6;
 enum ScopeItem {
     All,
     Project(String, String),
+    Organization(String, String),
     Meeting(usize),
 }
 
@@ -1572,6 +1573,7 @@ impl ScopeItem {
         match self {
             Self::All => ChatScope::AllMeetings,
             Self::Project(id, _) => ChatScope::Project(id.clone()),
+            Self::Organization(id, _) => ChatScope::Organization(id.clone()),
             Self::Meeting(i) => ChatScope::Meeting(s.meetings[*i].id.clone()),
         }
     }
@@ -1580,6 +1582,7 @@ impl ScopeItem {
         match self {
             Self::All => "chat-scope-all".into(),
             Self::Project(id, _) => format!("chat-scope-proj-{id}"),
+            Self::Organization(id, _) => format!("chat-scope-org-{id}"),
             Self::Meeting(i) => format!("chat-scope-meeting-{}", s.meetings[*i].id),
         }
     }
@@ -1597,6 +1600,12 @@ impl ScopeItem {
                 "Project",
                 format!("Project: {}", flat(name)),
                 &icons::FOLDER,
+            ),
+            Self::Organization(_, name) => (
+                flat(name),
+                "Company",
+                format!("Company: {}", flat(name)),
+                &icons::BUILDING_2,
             ),
             Self::Meeting(i) => {
                 let m = &s.meetings[*i];
@@ -1661,6 +1670,12 @@ fn scope_items(s: &State) -> Vec<ScopeItem> {
             .map(|x| ScopeItem::Project(x.id, x.name)),
     );
     items.extend(
+        super::companies::live_orgs(&s.orgs)
+            .into_iter()
+            .filter(|(_, org)| matches(&org.name))
+            .map(|(id, org)| ScopeItem::Organization(id.to_owned(), org.name.clone())),
+    );
+    items.extend(
         s.meetings
             .iter()
             .enumerate()
@@ -1717,6 +1732,7 @@ fn scope_key(s: &mut State, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
 
 fn scope_picker_panel(s: &State, k: &Kit, p: Palette) -> El {
     let items = Arc::new(scope_items(s));
+    let active = items.get(s.chats.scope_cursor).map(|item| item.key(s));
     let n = items.len();
     let list = if n == 0 {
         roles::META
@@ -1760,13 +1776,17 @@ fn scope_picker_panel(s: &State, k: &Kit, p: Palette) -> El {
             .gap(Space::X6)
             .child(dialog_field_with(
                 &s.chats.scope_filter,
-                ("chat-scope-search", "Filter projects or meetings..."),
+                (
+                    "chat-scope-search",
+                    "Filter projects, companies or meetings...",
+                ),
                 |s| &mut s.chats.scope_filter,
                 submit_scope,
                 k,
                 p,
                 |input| {
                     input
+                        .active_descendant(active)
                         .on_change(|s: &mut State, tx: &mut Tx| {
                             s.chats.scope_cursor = 0;
                             tx.scroll_to_y(scope_list_key(s), 0.0);
@@ -2505,6 +2525,64 @@ mod tests {
         rt.frame(0.0);
         assert!(rt.find("chat-scope-empty").is_some());
         assert!(rt.find(&scope_list_key(&rt.state)).is_none());
+    }
+
+    #[test]
+    fn scope_search_selects_company_by_name() {
+        let _scoped = crate::test_paths::scoped();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "0");
+        let mut orgs = core::orgs::OrgsSnapshot::default();
+        orgs.orgs.insert(
+            "fern".into(),
+            meetings_domain::entity::Register::new(
+                meetings_domain::PERSONAL_WORKSPACE_ID,
+                core::orgs::Organization {
+                    name: "Fernwick".into(),
+                    ..Default::default()
+                },
+            ),
+        );
+        state.orgs = Arc::new(orgs);
+        state.start_new_chat(ChatScope::AllMeetings);
+        let mut rt = scope_picker_runtime(state, 1320.0);
+        press(&mut rt, "chat-scope-toggle");
+        rt.key(rune::Key::Text("fernwick".into()).into());
+        rt.frame(0.0);
+        assert!(rt.find("chat-scope-org-fern").is_some());
+        rt.key(rune::Key::Enter.into());
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.chats.active.as_ref().unwrap().meta.scope,
+            ChatScope::Organization("fern".into())
+        );
+    }
+
+    #[test]
+    fn scope_down_sets_search_active_descendant() {
+        fn find<'a>(node: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+            if node.get("key").and_then(|k| k.as_str()) == Some(key) {
+                return Some(node);
+            }
+            node.get("children")?
+                .as_array()?
+                .iter()
+                .find_map(|child| find(child, key))
+        }
+
+        let _scoped = crate::test_paths::scoped();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "0");
+        add_scope_project(&mut state, "bay", "Bay");
+        state.start_new_chat(ChatScope::AllMeetings);
+        let mut rt = scope_picker_runtime(state, 1320.0);
+        press(&mut rt, "chat-scope-toggle");
+        rt.key(rune::Key::Down.into());
+        rt.frame(0.0);
+        let tree = rt.accessibility_json();
+        let search = find(&tree, "chat-scope-search").unwrap();
+        let input = find(search, "input").unwrap_or(search);
+        assert_eq!(input["activeDescendant"], "chat-scope-proj-bay");
     }
 
     #[test]

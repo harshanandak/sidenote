@@ -2187,6 +2187,21 @@ fn deleted_scoped_target_shows_placeholder_and_refuses_send() {
 }
 
 #[test]
+fn something_else_escape_keeps_unrelated_at_token() {
+    let mut rt = home((360.0, 844.0));
+    focus_question(&mut rt);
+    press(&mut rt, Key::Text("@bay draft".into()));
+    click(&mut rt, "ask-options");
+    click(&mut rt, "ask-options-something-else");
+    assert_eq!(rt.state.question.text, "@ @bay draft");
+    rt.update(|s, _| s.question.set_selection(6, 6));
+    settle(&mut rt);
+    assert!(rt.find("ask-at-menu").is_some());
+    press(&mut rt, Key::Escape);
+    assert_eq!(rt.state.question.text, "@ @bay draft");
+}
+
+#[test]
 fn something_else_search_preserves_draft_and_focus() {
     for keyboard in [false, true] {
         let mut rt = home((360.0, 844.0));
