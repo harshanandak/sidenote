@@ -441,9 +441,19 @@ impl Annotations {
         self.selected.as_deref()
     }
 
-    #[cfg(test)]
     pub(super) fn selected_notebook(&self) -> Option<&str> {
         self.notebooks.selected.as_deref()
+    }
+
+    pub(super) fn restore_notebook(&mut self, id: Option<String>) {
+        if !self.open || self.notebooks.error.is_some() {
+            return;
+        }
+        if let Some(id) = id
+            && self.notebooks.books.iter().any(|b| b.id == id)
+        {
+            self.notebooks.selected = Some(id);
+        }
     }
 }
 pub enum Msg {

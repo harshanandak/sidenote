@@ -6311,6 +6311,132 @@ fn citation_back_keeps_the_area_inactive_toggle() {
 }
 
 #[test]
+fn citation_back_restores_the_open_annotation_notebook() {
+    if in_parent("citation_back_restores_the_open_annotation_notebook") {
+        return;
+    }
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    let book = core::annotations::notebook::Notebook::new("Northwind notes");
+    let book_id = book.id.clone();
+    rt.update(|s, tx| {
+        core::annotations::notebook::save(&s.store.root, &book).unwrap();
+        s.open_annotations();
+        s.open_notebook(&book_id);
+        assert_eq!(s.annotations.selected_notebook(), Some(book_id.as_str()));
+        s.open_citation(MEETING, s.msg_key(1), tx);
+        assert_eq!(s.selected.as_deref(), Some(MEETING));
+        s.go_back(tx);
+        assert!(s.page() == nav::Page::Annotations);
+        assert_eq!(s.annotations.selected_notebook(), Some(book_id.as_str()));
+        s.open_annotations();
+        assert!(s.annotations.selected_notebook().is_none());
+    });
+}
+
+#[test]
+fn citation_back_opens_annotations_normally_when_notebook_is_deleted() {
+    if in_parent("citation_back_opens_annotations_normally_when_notebook_is_deleted") {
+        return;
+    }
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    let book = core::annotations::notebook::Notebook::new("Contoso notes");
+    let book_id = book.id.clone();
+    rt.update(|s, tx| {
+        core::annotations::notebook::save(&s.store.root, &book).unwrap();
+        s.open_annotations();
+        s.open_notebook(&book_id);
+        s.open_citation(MEETING, s.msg_key(1), tx);
+        let file = s
+            .store
+            .root
+            .join("annotations/notebooks")
+            .join(format!("{book_id}.json"));
+        std::fs::remove_file(file).unwrap();
+        s.go_back(tx);
+        assert!(s.page() == nav::Page::Annotations);
+        assert!(s.annotations.selected_notebook().is_none());
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.find("notebooks-list").is_some());
+    assert!(
+        !rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.text.as_deref() == Some("Notebook unavailable"))
+    );
+}
+
+#[test]
+fn citation_back_restores_diary_days_and_open_panels() {
+    if in_parent("citation_back_restores_diary_days_and_open_panels") {
+        return;
+    }
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    rt.update(|s, tx| {
+        s.open_check();
+        let part = diary::part_key(s.check.today, diary::Part::Outcomes);
+        s.check.shown = diary::PAGE * 3;
+        s.check.open_parts.insert(part.clone());
+        s.check.diary_review_open = true;
+        s.check.diary_week_open = true;
+        s.open_citation(MEETING, s.msg_key(1), tx);
+        assert_eq!(s.selected.as_deref(), Some(MEETING));
+        s.go_back(tx);
+        assert!(s.page() == nav::Page::Check);
+        assert_eq!(s.check.shown, diary::PAGE * 3);
+        assert!(s.check.open_parts.contains(&part));
+        assert!(s.check.diary_review_open);
+        assert!(s.check.diary_week_open);
+        s.open_check();
+        assert_eq!(s.check.shown, diary::PAGE);
+        assert!(!s.check.open_parts.contains(&part));
+        assert!(!s.check.diary_review_open);
+        assert!(!s.check.diary_week_open);
+
+        s.check.report_open = true;
+        s.check.date = chrono::NaiveDate::from_ymd_opt(2020, 1, 1);
+        s.check.panel = true;
+        s.open_citation(MEETING, s.msg_key(1), tx);
+        s.go_back(tx);
+        assert!(s.page() == nav::Page::Check);
+        assert!(!s.check.report_open);
+        assert!(!s.check.panel);
+    });
+}
+
+#[test]
+fn citation_back_restores_memory_meeting_view() {
+    if in_parent("citation_back_restores_memory_meeting_view") {
+        return;
+    }
+    let mut rt = citation_return_fixture();
+    rt.update(|s, tx| {
+        s.config.features.memory = true;
+        s.open_memory();
+        s.memory.settle_all = true;
+        s.memory.settle_meeting = Some(MEETING.into());
+        s.open_citation(CITED_MEETING, s.msg_key(1), tx);
+        assert_eq!(s.selected.as_deref(), Some(CITED_MEETING));
+        s.go_back(tx);
+        assert!(s.page() == nav::Page::Memory);
+        assert!(s.memory.settle_all);
+        assert_eq!(s.memory.settle_meeting.as_deref(), Some(MEETING));
+        s.open_memory();
+        assert!(!s.memory.settle_all);
+        assert!(s.memory.settle_meeting.is_none());
+
+        s.memory.settle_all = true;
+        s.memory.settle_meeting = Some(MEETING.into());
+        s.open_citation(CITED_MEETING, s.msg_key(1), tx);
+        s.meetings.retain(|m| m.id != MEETING);
+        s.go_back(tx);
+        assert!(s.page() == nav::Page::Memory);
+        assert!(!s.memory.settle_all);
+        assert!(s.memory.settle_meeting.is_none());
+    });
+}
+
+#[test]
 fn meeting_grid_is_a_44_strip_620_notes_36_gap_and_290_tasks() {
     if in_parent("meeting_grid_is_a_44_strip_620_notes_36_gap_and_290_tasks") {
         return;
