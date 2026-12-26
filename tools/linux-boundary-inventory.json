@@ -493,7 +493,7 @@
 
   "src/desktop.rs": "042d7dc17e74c81f2cc8d338f87a3362b9df36f9e8be3686da873fedbc974579",
 
-  "src/desktop/startup.rs": "78c96cf9dd9d501ec7fdc81ef7b91f79bd9e1cbc700418717ee696f4d4bf2830",
+  "src/desktop/startup.rs": "34e84ecafb09751fd60b237959888faa90e84a9ac85ae3263cfc4b541a5f7633",
 
   "src/desktop/startup/probe.rs": "0cb396be64dd607581a88c919d2cf65aa631bf2e9ec76f376fcf2d62073e55d5",
 
@@ -747,7 +747,7 @@
 
   "src/ui/window.rs": "9cfd35ea51a591439715cb51196734c225321884e1c4446bc9e0f405208cef46",
 
-  "src/updates_windows.rs": "2808fa834453d429c95c24e3a85353b14aaf70c2f7ac25a6f390b297d31b70ed",
+  "src/updates_windows.rs": "d6beab6ceefcb635d39ddac8bcbd9429ff77c3947b65f418b42fb8f9ff8d5daf",
 
   "src/updates_windows/activity.rs": "558fec6f2c9661b0591bf45c0d3ba0aef40c5d988c2c2498637605766a1cdd8e",
 
