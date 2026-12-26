@@ -158,19 +158,20 @@ impl Page {
         Self::Meetings,
         Self::People,
         Self::Prompts,
-        Self::Experimental,
         Self::Tasks,
         Self::Helpers,
         Self::ConnectedApps,
         Self::Hex,
-        Self::Appearance,
         Self::Sync,
+        Self::Appearance,
         Self::Privacy,
         Self::Updates,
         Self::Diagnostics,
+        Self::Experimental,
     ];
     fn subtitle(self) -> Option<&'static str> {
         match self {
+            Self::Helpers => Some("The agents Sidenote uses to answer and write your notes"),
             Self::Appearance => Some("Changes show straight away. Ctrl+Z takes back the last one."),
             Self::Hex => Some("How Sidenote records and transcribes meetings on this PC"),
             Self::People => Some("How Sidenote tells our team from everyone else"),
@@ -179,13 +180,13 @@ impl Page {
     }
     fn group(self) -> &'static str {
         match self {
-            Self::General | Self::Meetings | Self::Prompts | Self::Experimental | Self::People => {
-                "You and meetings"
-            }
+            Self::General | Self::Meetings | Self::Prompts | Self::People => "You and meetings",
             Self::Tasks => "Your work",
             Self::Helpers | Self::ConnectedApps => "Ask and agents",
             Self::Hex | Self::Appearance | Self::Sync => "This PC",
-            Self::Privacy | Self::Updates | Self::Diagnostics => "Data and maintenance",
+            Self::Privacy | Self::Updates | Self::Diagnostics | Self::Experimental => {
+                "Data and maintenance"
+            }
         }
     }
     fn name(self) -> &'static str {
@@ -595,7 +596,13 @@ pub(crate) fn short_select_width(s: &State, wide: f32) -> f32 {
 }
 
 /// A menu as wide as its chosen value, for settings with short answers.
-fn fit_select(s: &State, select: Select, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
+pub(in crate::ui) fn fit_select(
+    s: &State,
+    select: Select,
+    k: &Kit,
+    p: Palette,
+    layer: &mut Vec<El>,
+) -> El {
     let kit = crate::ui::theme::short_menu_kit(row_field_kit(k, p));
     select
         .appearance(SelectAppearance::Inline)
@@ -1643,6 +1650,7 @@ fn index_for_channel(s: &State, channel: Channel) -> Vec<Destination> {
             dest.words.push_str(&alias.words);
         }
     }
+    entries.sort_by_key(|dest| Page::ALL.iter().position(|page| *page == dest.page));
     entries
 }
 struct LegacyAlias {
@@ -3705,7 +3713,7 @@ fn body(
             .child(colours::tab(s, k, p, system_dark, layer)),
         (Page::Appearance, 2) => col()
             .w_full()
-            .child(look_shape::tab(s, k, p, system_dark)),
+            .child(look_shape::tab(s, k, p, layer)),
         (Page::Appearance, _) => col()
             .w_full()
             .child(appearance::mode_picker(s, k, p, system_dark))
@@ -5343,6 +5351,29 @@ pub(in crate::ui) mod tests {
     }
 
     #[test]
+    fn settings_pages_follow_benchmark_before_app_only_pages() {
+        assert_eq!(
+            Page::ALL,
+            [
+                Page::General,
+                Page::Meetings,
+                Page::People,
+                Page::Prompts,
+                Page::Tasks,
+                Page::Helpers,
+                Page::ConnectedApps,
+                Page::Hex,
+                Page::Sync,
+                Page::Appearance,
+                Page::Privacy,
+                Page::Updates,
+                Page::Diagnostics,
+                Page::Experimental,
+            ]
+        );
+    }
+
+    #[test]
     fn groups_headings_follow_spec_order() {
         crate::test_paths::isolate();
         let mut state = State::new();
@@ -5377,13 +5408,7 @@ pub(in crate::ui) mod tests {
         let groups: [(&str, &[Page]); 5] = [
             (
                 "settings-heading-you-and-meetings",
-                &[
-                    Page::General,
-                    Page::Meetings,
-                    Page::People,
-                    Page::Prompts,
-                    Page::Experimental,
-                ],
+                &[Page::General, Page::Meetings, Page::People, Page::Prompts],
             ),
             ("settings-heading-your-work", &[Page::Tasks]),
             (
@@ -5392,11 +5417,16 @@ pub(in crate::ui) mod tests {
             ),
             (
                 "settings-heading-this-pc",
-                &[Page::Hex, Page::Appearance, Page::Sync],
+                &[Page::Hex, Page::Sync, Page::Appearance],
             ),
             (
                 "settings-heading-data-and-maintenance",
-                &[Page::Privacy, Page::Updates, Page::Diagnostics],
+                &[
+                    Page::Privacy,
+                    Page::Updates,
+                    Page::Diagnostics,
+                    Page::Experimental,
+                ],
             ),
         ];
         let mut expected: Vec<String> = Vec::new();
@@ -6301,6 +6331,14 @@ pub(in crate::ui) mod tests {
     }
 
     #[test]
+    fn models_and_agents_frame_subtitle() {
+        assert_eq!(
+            Page::Helpers.subtitle(),
+            Some("The agents Sidenote uses to answer and write your notes")
+        );
+    }
+
+    #[test]
     fn theme_file_row_lays_out_at_390_and_1280_in_light_and_dark() {
         for (width, height) in [(390.0, 900.0), (1280.0, 900.0)] {
             for dark in [false, true] {
@@ -6320,6 +6358,10 @@ pub(in crate::ui) mod tests {
                         .unwrap_or_else(|| panic!("missing {key} at {width} dark={dark}"))
                 };
                 let row = find("theme-file-row");
+                let own = find("theme-customise-row");
+                assert!(own.rect[1] < row.rect[1]);
+                assert_eq!(own.rect[0], row.rect[0]);
+                assert_eq!(own.rect[2], row.rect[2]);
                 assert!(
                     row.rect[0] + row.rect[2] <= width + 1.0,
                     "theme-file-row overflow at {width} dark={dark}: {:?}",
