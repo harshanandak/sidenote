@@ -374,7 +374,7 @@ impl State {
         }
         if let Some(prev) = prev_id {
             let text = self.chats.composer.text.clone();
-            if text.trim().is_empty() {
+            if text.is_empty() {
                 self.chats.drafts.remove(&prev);
             } else {
                 self.chats.drafts.insert(prev, text);
