@@ -1050,14 +1050,6 @@ impl State {
                 id
             }
         };
-        let current = (!creating).then_some(id.as_str());
-        if let Some((clash, other)) = org_name_collision(&self.orgs, current, &org) {
-            let end = if other.ends_with('.') { "" } else { "." };
-            self.companies.notice = Some(format!(
-                "\"{clash}\" belongs to {other}{end} Merge them instead."
-            ));
-            return;
-        }
         let (form, was) = (self.companies.form_text(), &self.companies.opened_with);
         let [name, domains, aliases, notes, instructions, kind] = [
             form.name != was.name,
@@ -1068,6 +1060,24 @@ impl State {
             form.kind != was.kind,
         ]
         .map(|changed| creating || changed);
+        let current = (!creating).then_some(id.as_str());
+        let mut will_be = current
+            .and_then(|id| self.orgs.orgs.get(id))
+            .map(|r| r.data.clone())
+            .unwrap_or_default();
+        if name {
+            will_be.name = org.name.clone();
+        }
+        if aliases {
+            will_be.aliases = org.aliases.clone();
+        }
+        if let Some((clash, other)) = org_name_collision(&self.orgs, current, &will_be) {
+            let end = if other.ends_with('.') { "" } else { "." };
+            self.companies.notice = Some(format!(
+                "\"{clash}\" belongs to {other}{end} Merge them instead."
+            ));
+            return;
+        }
         self.companies.saving_org = Some(self.companies.edit_org.clone());
         self.org_job(move |ts| {
             ts.update_org(&id, move |o| {

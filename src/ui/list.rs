@@ -3195,6 +3195,43 @@ mod tests {
     }
 
     #[test]
+    fn a_name_another_company_took_meanwhile_blocks_only_a_changed_name() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = companies_page();
+        tap(&mut rt, COMPANY);
+        tap(&mut rt, "company-more");
+        type_into(&mut rt, "company-notes", "Call on Monday");
+        rt.update(|s, _| s.open_hex());
+        settle(&mut rt);
+        rt.update(|s, _| {
+            let store = &s.tasks.store;
+            for (id, name) in [
+                ("northwind-co", "Northwind Group"),
+                ("contoso", "Northwind Co"),
+            ] {
+                store.update_org(id, |org| org.name = name.into()).unwrap();
+            }
+            s.orgs = store.orgs_snapshot().unwrap();
+        });
+        tap(&mut rt, "settings-back");
+        assert_eq!(rt.state.companies.name.text, "Northwind Co");
+        tap(&mut rt, "company-save");
+        assert_eq!(rt.state.companies.notice, None);
+        finish_company_save(&mut rt);
+        let saved = &rt.state.orgs.orgs["northwind-co"].data;
+        assert_eq!(saved.notes, "Call on Monday");
+        assert_eq!(saved.name, "Northwind Group");
+
+        tap(&mut rt, "company-more");
+        rt.update(|s, _| s.companies.name = rune::TextEdit::new("Northwind Co"));
+        tap(&mut rt, "company-save");
+        let notice = rt.state.companies.notice.as_deref().unwrap_or_default();
+        assert!(notice.contains("belongs to"), "{notice}");
+        let name = &rt.state.orgs.orgs["northwind-co"].data.name;
+        assert_eq!(name, "Northwind Group");
+    }
+
+    #[test]
     fn add_company_text_is_still_there_after_settings_or_home() {
         let _scoped = crate::test_paths::scoped();
         let mut rt = companies_page();
