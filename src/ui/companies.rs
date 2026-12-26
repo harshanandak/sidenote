@@ -130,6 +130,10 @@ impl CompanyUi {
         self.editing && self.form_text() != self.opened_with
     }
 
+    fn archived_draft_open(&self) -> bool {
+        self.selected.is_none() && self.edit_org.is_some() && self.form_edited()
+    }
+
     fn show_form(&mut self, form: FormText) {
         self.name = TextEdit::new(form.name);
         self.domains = TextEdit::new(form.domains);
@@ -726,7 +730,7 @@ impl State {
         }
     }
     pub fn open_company(&mut self, id: Option<String>) {
-        if !self.config.features.people {
+        if !self.config.features.people || self.companies.archived_draft_open() {
             return;
         }
         self.go_home();
@@ -918,7 +922,7 @@ impl State {
     fn resume_company_form(&mut self) -> bool {
         self.resolve_selected_org();
         let c = &mut self.companies;
-        (c.edit_org == c.selected && c.form_edited()) || c.restore_form()
+        c.form_edited() || c.restore_form()
     }
     /// The unsaved form to ask about before closing: the one on screen, else one kept for a
     /// company that can still be opened. Leaves out a form that is being saved.
@@ -1822,7 +1826,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             None,
             vec![
                 button("Add company", "company-add", p)
-                    .button_disabled(s.org_save_blocked())
+                    .button_disabled(s.org_save_blocked() || s.companies.archived_draft_open())
                     .on_press(State::press_add_company),
             ],
             p,
@@ -3022,6 +3026,9 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let store = core::TaskStore::new(root.path().to_path_buf());
             store.update_org("elm", |o| o.name = "Elm".into()).unwrap();
+            store
+                .update_org("contoso", |o| o.name = "Contoso".into())
+                .unwrap();
             let mut rt = directory(root.path());
             rt.update(|s, _| {
                 s.show_company(Some("elm".into()));
@@ -3047,6 +3054,13 @@ mod tests {
                         .unwrap()
                         .contains("archived")
                 );
+                tap(&mut rt, "company-add");
+                assert!(rt.state.companies.editing);
+                assert_eq!(rt.state.companies.notes.text, "Unsent notes");
+                rt.update(|s, _| s.open_company(Some("contoso".into())));
+                assert!(rt.state.companies.editing);
+                assert_eq!(rt.state.companies.edit_org.as_deref(), Some("elm"));
+                assert_eq!(rt.state.companies.notes.text, "Unsent notes");
                 rt.update(|s, _| s.save_org());
                 assert_eq!(rt.state.companies.notice.as_deref(), Some(COMPANY_CHANGED));
                 assert_eq!(rt.state.companies.notes.text, "Unsent notes");
