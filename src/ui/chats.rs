@@ -2166,13 +2166,7 @@ fn conversation_pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut V
                 .on_press(|s: &mut State, tx: &mut Tx| {
                     s.chats.scope_picker = !s.chats.scope_picker;
                     if s.chats.scope_picker {
-                        if s.orgs.orgs.is_empty() && !s.companies.read_error {
-                            s.retry_company_read();
-                            #[cfg(test)]
-                            if s.scan_tx.is_none() {
-                                s.load_missing_orgs();
-                            }
-                        }
+                        s.request_chat_scope_orgs();
                         s.chats.scope_filter = TextEdit::new("");
                         s.chats.scope_cursor = 0;
                         tx.focus("chat-scope-search", true);
