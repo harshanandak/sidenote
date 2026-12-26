@@ -43,6 +43,7 @@ thread_local! {
     static TEST_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
 }
 pub const LIVE_ONLY: &str = "sidenote_live_only";
+const WARNINGS: &str = "transcription_warnings";
 const LIVE: &str = "transcript.ndjson";
 const ORIGINAL: &str = "hex-original/transcript.ndjson";
 const READABLE: &str = "english-transcript.md";
@@ -208,6 +209,8 @@ struct PartFiles {
     id: String,
     #[serde(default)]
     live_only: bool,
+    #[serde(default)]
+    warnings: Option<Value>,
     live: Option<String>,
     original: Option<String>,
     readable: Option<String>,
@@ -303,6 +306,14 @@ fn put_metadata(folder: &Path, part: &PartFiles) -> io::Result<()> {
             None if rows.is_empty() => {}
             None => return Err(store_io::invalid("The speaker table is not Sidenote's")),
         }
+    }
+    if manifest.get(WARNINGS) != part.warnings.as_ref() {
+        if let Some(warnings) = &part.warnings {
+            manifest[WARNINGS] = warnings.clone();
+        } else if let Some(fields) = manifest.as_object_mut() {
+            fields.remove(WARNINGS);
+        }
+        changed = true;
     }
     if (manifest[LIVE_ONLY] == true) != part.live_only {
         manifest[LIVE_ONLY] = part.live_only.into();
@@ -452,6 +463,7 @@ impl<'a> Target<'a> {
                     source: read_text(&notes::source::path(self.state, id))?,
                     waiting,
                     speakers: generated(&manifest),
+                    warnings: manifest.get(WARNINGS).cloned(),
                     live_only: manifest[LIVE_ONLY] == true,
                 })
             })
@@ -814,9 +826,9 @@ fn run_in(
             crate::listener::log(&format!("retranscribe incomplete: {warning}"));
             complete = false;
         }
-        lines.push(made.entries);
+        lines.push(made);
     }
-    if lines.iter().all(Vec::is_empty) {
+    if lines.iter().all(|pass| pass.entries.is_empty()) {
         return Err("No speech was found in this language. The transcript has not changed.".into());
     }
 
@@ -827,13 +839,18 @@ fn run_in(
         .parts
         .iter()
         .zip(&lines)
-        .map(|(part, entries)| {
+        .map(|(part, pass)| {
+            let entries = &pass.entries;
             let mut old = [&part.live, &part.original].into_iter().flatten();
             if entries.is_empty() && old.any(|text| !text.trim().is_empty()) {
                 complete = false;
                 return Ok(part.clone());
             }
-            remade(&target, part, unnumbered(entries))
+            let mut next = remade(&target, part, unnumbered(entries))?;
+            if !pass.warnings.is_empty() {
+                next.warnings = Some(serde_json::to_value(&pass.warnings)?);
+            }
+            Ok(next)
         })
         .collect::<io::Result<_>>()
         .map_err(|_| SAVE_FAILED)?;
@@ -862,15 +879,71 @@ fn local_parts(id: &str) -> Vec<String> {
         )
 }
 
-pub fn live_only_audio(id: &str) -> Option<bool> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MissingAudio {
+    Microphone,
+    System,
+    Unspecified,
+}
+
+impl MissingAudio {
+    fn from_warning(warning: &str) -> Self {
+        let side = if let Some(rest) = warning.strip_prefix("skipped ") {
+            rest.split_whitespace().nth(1)
+        } else if let Some(file) = warning.strip_prefix("Skipped damaged track ") {
+            file.strip_suffix(".wav.")
+        } else {
+            warning
+                .strip_prefix("could not transcribe a ")
+                .or_else(|| warning.strip_prefix("salvaged a truncated "))
+                .and_then(|rest| rest.split_whitespace().next())
+        };
+        match side {
+            Some("microphone") => Self::Microphone,
+            Some("system") => Self::System,
+            _ => Self::Unspecified,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TranscriptStatus {
+    pub live_only: Option<bool>,
+    pub missing: Option<MissingAudio>,
+}
+
+impl TranscriptStatus {
+    fn add_warnings(&mut self, manifest: &Value) {
+        if let Some(warnings) = manifest[WARNINGS].as_array() {
+            for warning in warnings.iter().filter_map(Value::as_str) {
+                let side = MissingAudio::from_warning(warning);
+                self.missing = Some(match self.missing {
+                    Some(previous) if previous != side => MissingAudio::Unspecified,
+                    _ => side,
+                });
+            }
+        }
+    }
+}
+
+pub fn transcript_status(id: &str) -> TranscriptStatus {
     let recordings = super::meetings_dir();
-    local_parts(id)
-        .into_iter()
-        .filter_map(|part| {
-            let folder = recordings.join(part);
-            (read_manifest(&folder).ok()?[LIVE_ONLY] == true).then(|| track_exists(&folder))
-        })
-        .reduce(|a, b| a && b)
+    let mut status = TranscriptStatus::default();
+    for part in local_parts(id) {
+        let folder = recordings.join(part);
+        let Ok(manifest) = read_manifest(&folder) else {
+            continue;
+        };
+        if manifest[LIVE_ONLY] == true {
+            status.live_only = Some(status.live_only.unwrap_or(true) && track_exists(&folder));
+        }
+        status.add_warnings(&manifest);
+    }
+    status
+}
+
+pub fn live_only_audio(id: &str) -> Option<bool> {
+    transcript_status(id).live_only
 }
 
 fn track_exists(folder: &Path) -> bool {

@@ -1396,3 +1396,27 @@ fn a_part_with_voice_numbers_loses_and_regains_its_own_table() {
     assert_eq!(text(parts[1].join(LIVE)), lines_of(&saved));
     assert_eq!(text(parts[0].join("manifest.json")), first);
 }
+
+#[test]
+fn replacement_saves_its_own_warnings_and_restore_brings_them_back() {
+    let f = Fixture::new();
+    let meeting = f.plain();
+    let folder = &meeting.folder;
+    let path = folder.join("manifest.json");
+    let mut manifest = read_manifest(folder).unwrap();
+    manifest["sidenote_damaged_tracks"] = serde_json::json!(["microphone.wav"]);
+    fs::write(&path, manifest.to_string()).unwrap();
+    assert_eq!(f.run(&meeting, "first words"), Ok(false));
+    let mut manifest = read_manifest(folder).unwrap();
+    let warnings = serde_json::json!(["Skipped damaged track microphone.wav."]);
+    assert_eq!(manifest[WARNINGS], warnings);
+    manifest
+        .as_object_mut()
+        .unwrap()
+        .remove("sidenote_damaged_tracks");
+    fs::write(path, manifest.to_string()).unwrap();
+    assert_eq!(f.run(&meeting, "new words"), Ok(true));
+    assert!(read_manifest(folder).unwrap().get(WARNINGS).is_none());
+    f.restore(&meeting).unwrap();
+    assert_eq!(read_manifest(folder).unwrap()[WARNINGS], warnings);
+}

@@ -305,21 +305,33 @@ pub(super) fn status_chip(
                 .key("meeting-missing-transcript"),
         );
     }
-    let live_only = s
+    let status = s
         .transcribe
-        .live_only
+        .status
         .as_ref()
         .filter(|(id, _)| id == &m.id && m.device.is_none())
-        .map(|(_, audio)| *audio);
-    let limited = m.interrupted || live_only.is_some();
+        .map(|(_, status)| *status)
+        .unwrap_or_default();
+    let limited = m.interrupted || status.live_only.is_some() || status.missing.is_some();
     let warning = || {
-        if let Some(audio) = live_only {
+        if let Some(audio) = status.live_only {
             let text = if audio {
                 "This transcript uses live text only. Some words may be missing."
             } else {
                 "Only the live transcript was saved. Some words may be missing."
             };
             return roles::SMALL.wrap(text, p.ink).key("meeting-live-only");
+        }
+        if let Some(side) = status.missing {
+            use sidenote::core::retranscribe::MissingAudio;
+            let text = match side {
+                MissingAudio::Microphone => {
+                    "Part of your microphone audio is missing from this transcript."
+                }
+                MissingAudio::System => "Part of the call audio is missing from this transcript.",
+                MissingAudio::Unspecified => "Part of the audio is missing from this transcript.",
+            };
+            return roles::SMALL.wrap(text, p.ink).key("meeting-audio-missing");
         }
         roles::SMALL
             .wrap(core::export::INTERRUPTED, p.ink)
@@ -3714,17 +3726,53 @@ mod tests {
         let original = serde_json::json!({"status": "complete"});
         let mut rt = reading_page_at(Some(&id), (1334.0, 900.0), None);
         section_absent(&rt, "meeting-live-only");
+        section_absent(&rt, "meeting-audio-missing");
         let mut manifest = original.clone();
+        for (warnings, expected) in [
+            (
+                vec!["skipped 2 microphone audio chunks during transcription: system error"],
+                "Part of your microphone audio is missing from this transcript.",
+            ),
+            (
+                vec!["Skipped damaged track microphone.wav."],
+                "Part of your microphone audio is missing from this transcript.",
+            ),
+            (
+                vec!["Skipped damaged track system.wav."],
+                "Part of the call audio is missing from this transcript.",
+            ),
+            (
+                vec![
+                    "Skipped damaged track system.wav.",
+                    "Skipped damaged track microphone.wav.",
+                ],
+                "Part of the audio is missing from this transcript.",
+            ),
+            (
+                vec!["unknown warning"],
+                "Part of the audio is missing from this transcript.",
+            ),
+        ] {
+            manifest["transcription_warnings"] = serde_json::json!(warnings);
+            std::fs::write(&path, manifest.to_string()).unwrap();
+            refresh(&mut rt);
+            assert_eq!(
+                element(&rt, "meeting-audio-missing").text.as_deref(),
+                Some(expected)
+            );
+        }
         manifest[core::retranscribe::LIVE_ONLY] = true.into();
         std::fs::write(&path, manifest.to_string()).unwrap();
         std::fs::write(folder.join("system.wav"), b"audio").unwrap();
         refresh(&mut rt);
+        section_absent(&rt, "meeting-audio-missing");
         assert_eq!(
             element(&rt, "meeting-live-only").text.as_deref(),
             Some("This transcript uses live text only. Some words may be missing.")
         );
         std::fs::remove_file(folder.join("system.wav")).unwrap();
         refresh(&mut rt);
+        section_absent(&rt, "meeting-audio-missing");
         assert_eq!(
             element(&rt, "meeting-live-only").text.as_deref(),
             Some("Only the live transcript was saved. Some words may be missing.")
@@ -3732,6 +3780,7 @@ mod tests {
         std::fs::write(path, original.to_string()).unwrap();
         refresh(&mut rt);
         section_absent(&rt, "meeting-live-only");
+        section_absent(&rt, "meeting-audio-missing");
         isolated_process::acknowledge_pass();
     }
 

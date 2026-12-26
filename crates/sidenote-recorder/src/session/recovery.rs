@@ -218,7 +218,9 @@ fn attempt(
     clean_scratch(&scratch);
     let pass = result.map_err(io::Error::other)?;
     folder.finalize_transcript(&pass.entries)?;
-    if !pass.warnings.is_empty() {
+    if pass.warnings.is_empty() {
+        m.extra.remove("transcription_warnings");
+    } else {
         m.extra.insert(
             "transcription_warnings".into(),
             serde_json::json!(pass.warnings),
