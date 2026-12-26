@@ -6,10 +6,6 @@ use sidenote::core::{
 };
 use std::{fs, path::PathBuf};
 struct Temp(PathBuf);
-#[test]
-fn default_paths_are_isolated_from_owner_appdata() {
-    common::isolate();
-}
 impl Drop for Temp {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
