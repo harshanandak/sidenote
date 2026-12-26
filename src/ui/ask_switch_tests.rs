@@ -6212,6 +6212,28 @@ fn assert_citation_answer_visible(rt: &mut Runtime<State>) {
 }
 
 #[test]
+fn manual_summary_tab_preserves_the_ask_return() {
+    if in_parent("manual_summary_tab_preserves_the_ask_return") {
+        return;
+    }
+    let mut rt = page_with_cited_point();
+    save_citation_answer(&mut rt, &format!("[[{MEETING}]]"));
+    tap_ask_citation(&mut rt, MEETING);
+    let (x, y) = rt.find("meeting-point-text-pt-0-0").unwrap();
+    rt.pointer_move(x, y);
+    rt.frame(0.2);
+    tap(&mut rt, "meeting-source-pt-0-0");
+    assert!(rt.state.meeting_tab == meeting::Tab::Transcript);
+    tap(&mut rt, "segment0");
+    assert!(rt.state.meeting_tab == meeting::Tab::Summary);
+    tap(&mut rt, "back-to-summary");
+    assert!(rt.state.page() == nav::Page::Home);
+    assert_citation_answer_visible(&mut rt);
+    assert!(rt.find("back-to-summary").is_none());
+    assert!(rt.state.citation_returns.is_empty());
+}
+
+#[test]
 fn citation_back_does_not_open_a_replacement_recording() {
     if in_parent("citation_back_does_not_open_a_replacement_recording") {
         return;
