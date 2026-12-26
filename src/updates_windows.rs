@@ -3776,6 +3776,14 @@ $script:migrated = $false
             assert!(message.ends_with(", then run SideNote Setup again."));
             assert_eq!(hook_failure_reason(&message), reason);
             assert_eq!(hook_failure_reason(error.description()), reason);
+            let root = tempfile::tempdir().unwrap();
+            let status = Status {
+                phase: Phase::Error,
+                error: Some(message.clone()),
+                ..Status::default()
+            };
+            save_status_at(root.path(), &status, true, |s| serde_json::json!(s)).unwrap();
+            assert!(install_state::owns_error(root.path(), &message));
         }
     }
 
@@ -3829,7 +3837,7 @@ $script:migrated = $false
                 |_| panic!("unexpected listener recovery for {scenario}"),
                 |status| serde_json::json!({"status":status}),
             );
-            let message = error.setup_message();
+            let message = error.message();
             assert_eq!(result.unwrap_err(), message, "{scenario}");
             for file in files {
                 assert_eq!(fs::read_to_string(root.path().join(file)).unwrap(), file);
