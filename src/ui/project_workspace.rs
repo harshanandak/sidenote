@@ -609,54 +609,41 @@ fn context_card(s: &State, entry: &ProjectEntry, k: &Kit, p: Palette) -> El {
     }
 
     let edit_id = entry.id.clone();
-    cards::panel(p)
+    let heading = row()
+        .w_full()
+        .items_center()
+        .gap(Space::X8)
+        .child(
+            roles::NAV
+                .bold()
+                .line("Project context", p.ink)
+                .grow(Space::X1),
+        )
+        .child(
+            button("Edit context", ButtonVariant::Ghost, p)
+                .key("project-context-edit")
+                .on_press(move |s: &mut State| s.start_edit_project_context(&edit_id)),
+        );
+    if description.is_empty() && instructions.is_empty() {
+        return heading;
+    }
+
+    let mut card = cards::panel(p)
         .key("project-context-card")
         .w_full()
         .px(Space::X16)
         .py(Space::X14)
         .gap(Space::X10)
-        .child(
-            row()
-                .w_full()
-                .items_center()
-                .gap(Space::X8)
-                .child(
-                    roles::NAV
-                        .bold()
-                        .line("Project context", p.ink)
-                        .grow(Space::X1),
-                )
-                .child(
-                    button("Edit context", ButtonVariant::Ghost, p)
-                        .key("project-context-edit")
-                        .on_press(move |s: &mut State| s.start_edit_project_context(&edit_id)),
-                ),
-        )
-        .child(roles::SMALL.wrap(
-            if description.is_empty() {
-                "No description added yet."
-            } else {
-                description
-            },
-            if description.is_empty() {
-                p.faint
-            } else {
-                p.body
-            },
-        ))
-        .child(roles::META.line("Ask & Chat instructions", p.faint))
-        .child(roles::SMALL.wrap(
-            if instructions.is_empty() {
-                "Add instructions here to guide Ask and Chats whenever scoped to this project."
-            } else {
-                instructions
-            },
-            if instructions.is_empty() {
-                p.faint
-            } else {
-                p.body
-            },
-        ))
+        .child(heading);
+    if !description.is_empty() {
+        card = card.child(roles::SMALL.wrap(description, p.body));
+    }
+    if !instructions.is_empty() {
+        card = card
+            .child(roles::META.line("Ask & Chat instructions", p.faint))
+            .child(roles::SMALL.wrap(instructions, p.body));
+    }
+    card
 }
 
 fn link_meetings_panel(
