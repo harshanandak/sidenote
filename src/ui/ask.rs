@@ -3421,15 +3421,19 @@ fn overlay_at(
     let mut ask_label = ask_context_label(s);
     let input_style = || roles::control_style(rune::TextStyle::new(13.5, 400.0).lh(20.0));
     let token_width = (input_room.max(0.0) / 3.0).min(ORDINARY_ASK_WIDTH / 4.0);
-    let project = matches!(s.hub.open, Some(super::nav::HubPage::ProjectDetail))
-        && matches!(s.active_scoped_ask(), Some(AskScope::Project(_)));
+    let scoped = s.active_scoped_ask();
+    let has_token = scoped.is_some() || scope_token_all(s).is_some();
     let fits = |label: &str, room: f32| {
         rune::text::measure_line_metrics(label, input_style(), Some(room.max(1.0))).len() == 1
     };
     let room = input_room - Space::X12;
-    let (pill, input_token) = if project && (compact || !fits(&ask_label, room - token_width)) {
+    let (pill, input_token) = if has_token && !fits(&ask_label, room - token_width) {
         if !fits(&ask_label, room) {
-            ask_label = "Ask about this project".into();
+            ask_label = match scoped {
+                Some(AskScope::Project(_)) => "Ask about this project",
+                _ => "Ask here",
+            }
+            .into();
         }
         let token_row = row()
             .w_full()
@@ -3441,11 +3445,12 @@ fn overlay_at(
     } else {
         (pill, scope_token(s, p, token_width))
     };
-    let placeholder = if lead.is_some() && s.ask_current_live() && !fits(&ask_label, room) {
-        "Ask here"
-    } else {
-        ask_label.as_str()
-    };
+    let placeholder =
+        if lead.is_some() && (s.ask_current_live() || has_token) && !fits(&ask_label, room) {
+            "Ask here"
+        } else {
+            ask_label.as_str()
+        };
     let input = TextInput::new(&s.question)
         .plain()
         .placeholder(format!("\u{2009}{placeholder}"))
