@@ -2357,3 +2357,79 @@ fn ask_popovers_keep_the_dock_and_highlight_the_current_choice() {
         assert_eq!(element(&rt, "ask-pill").rect, dock);
     }
 }
+
+#[test]
+fn home_project_chip_leaves_room_for_the_hint_and_clears_without_blur() {
+    let _scoped = crate::test_paths::scoped();
+    let long = "Continental Maritime Logistics Platform Redesign 2026";
+    for width in [360.0, 480.0, 1280.0] {
+        for name in [long, "Pine"] {
+            let mut state = State::new();
+            state.go_home();
+            state.config.features.projects = true;
+            scene_agents(&mut state, ALL_AGENTS);
+            seed_scope_catalog(&mut state);
+            state
+                .areas
+                .catalog
+                .projects
+                .get_mut("proj-atlas-111111")
+                .unwrap()
+                .name = name.into();
+            let mut rt = Runtime::with_text(
+                state,
+                view,
+                (width, 720.0),
+                Env::default(),
+                rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+            );
+            settle(&mut rt);
+            focus_question(&mut rt);
+            let height = element(&rt, "ask-pill").rect[3];
+            for clear_button in [true, false] {
+                let query = if name == long {
+                    "@Continental"
+                } else {
+                    "@Pine"
+                };
+                press(&mut rt, Key::Text(query.into()));
+                press(&mut rt, Key::Enter);
+                let token = element(&rt, "ask-scope-token");
+                assert_eq!(
+                    token.label.as_deref(),
+                    Some(format!("Ask scope: {name}").as_str())
+                );
+                let input = element(&rt, "ask-input").rect;
+                let chip = token.rect;
+                let above = chip[1] + chip[3] <= input[1];
+                if name == long && width <= 480.0 {
+                    assert!(above);
+                }
+                if name == "Pine" && width >= 480.0 {
+                    assert!(!above);
+                }
+                let start = if above {
+                    input[0]
+                } else {
+                    chip[0] + chip[2] + 6.0
+                };
+                let room = input[0] + input[2] - start;
+                let hint = ask_field_a11y(&rt).1.unwrap();
+                let style = super::roles::control_style(rune::TextStyle::new(13.5, 400.0).lh(20.0));
+                assert_eq!(
+                    rune::text::measure_line_metrics(&hint, style, Some(room)).len(),
+                    1,
+                    "{width}: {hint:?} in {room}"
+                );
+                if clear_button {
+                    click(&mut rt, "ask-scope-token-clear");
+                } else {
+                    press(&mut rt, Key::Backspace);
+                }
+                assert!(rt.find("ask-scope-token").is_none());
+                assert_eq!(element(&rt, "ask-pill").rect[3], height);
+                assert!(rt.state.question.focused);
+            }
+        }
+    }
+}
