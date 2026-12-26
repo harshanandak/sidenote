@@ -36,6 +36,10 @@ impl Switch {
         }
     }
 
+    pub(super) fn loading(&self) -> bool {
+        self.pending.is_some()
+    }
+
     pub(super) fn cancel(&mut self) {
         self.pending = None;
     }

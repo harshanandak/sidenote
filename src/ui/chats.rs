@@ -1369,6 +1369,9 @@ impl State {
                             .messages
                             .extend(to_ask_messages(std::slice::from_ref(record)));
                         self.show_latest_question();
+                        if self.meeting_switch.loading() {
+                            self.reload_saved();
+                        }
                     }
                 }
                 if let Some(record) = saved_reply
@@ -3905,6 +3908,40 @@ mod tests {
             context_capped: false,
             started: Instant::now(),
         }
+    }
+
+    #[test]
+    fn an_answer_that_finishes_while_its_chat_loads_keeps_the_question() {
+        let _scoped = crate::test_paths::scoped();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "3");
+        let scope = AskScope::Project("proj-alpha".into());
+        let id = ChatStore::new(dir.path().to_path_buf())
+            .create_thread(to_chat_scope(&scope), None, false)
+            .unwrap()
+            .id;
+        add_question(dir.path(), &id);
+        let key = format!("scope-{}", scope.hash());
+        state
+            .ask_settings
+            .scoped_threads
+            .insert(key.clone(), id.clone());
+        let (send, rx) = std::sync::mpsc::channel();
+        send.send(Ok("On Friday.".to_string())).unwrap();
+        state.chats.running = Some(ChatRun {
+            rx,
+            visibility: *core::meeting_delete::read_visibility(),
+            ..answering(&id)
+        });
+
+        state.set_ask_target(scope);
+        assert!(state.saved.messages.is_empty());
+        state.apply_chat_progress(id, 1, AskProgress::Finished);
+        state.finish_meeting_switch();
+
+        assert_eq!(state.ask_key(), key);
+        let texts: Vec<_> = state.saved.messages.iter().map(|m| &*m.text).collect();
+        assert_eq!(texts, ["When do we launch?", "On Friday."]);
     }
 
     /// The Chats page with a pinned chat about all notes, listed first, and two meeting chats.
