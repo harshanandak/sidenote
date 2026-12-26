@@ -608,8 +608,7 @@ fn spec(nub: &Nub) -> OverlaySpec<Nub> {
     let spec = OverlaySpec::new(KEY, (BAR, BAR), bar::view);
     #[cfg(target_os = "windows")]
     let spec = spec.renderer(rune::RendererKind::Cpu);
-    spec
-        .interactive(true)
+    spec.interactive(true)
         .options(OverlayOptions {
             placement: screen.map(|screen| resting(screen, &nub.spot)),
             display: screen.map_or(DisplayTarget::Primary, target),
