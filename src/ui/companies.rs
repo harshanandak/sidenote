@@ -1899,7 +1899,10 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                         cards::row_shell()
                             .child(cards::icon_tile(&icons::BUILDING_2, p))
                             .child(cards::copy(
-                                roles::NAME.wrap(&org.name, p.ink).max_lines(2),
+                                roles::NAME
+                                    .wrap(&org.name, p.ink)
+                                    .max_lines(2)
+                                    .help_when_truncated(&org.name),
                                 &sub,
                                 p,
                             )),
@@ -1931,7 +1934,10 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     ));
     let data = org_query(s, cid, &s.meetings, &s.tasks.all);
     doc = doc.child(screen_header(
-        rune::text(&c.name).key("company-title").max_lines(2),
+        rune::text(&c.name)
+            .key("company-title")
+            .max_lines(2)
+            .help_when_truncated(&c.name),
         Some(roles::META.wrap(
             format!(
                     "{} people \u{b7} {} meetings \u{b7} Last seen {} \u{b7} {} open",
