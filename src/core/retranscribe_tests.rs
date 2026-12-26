@@ -1398,6 +1398,23 @@ fn a_part_with_voice_numbers_loses_and_regains_its_own_table() {
 }
 
 #[test]
+fn restoring_a_snapshot_without_warnings_preserves_the_manifest_warning() {
+    let f = Fixture::new();
+    let meeting = f.plain();
+    let folder = &meeting.folder;
+    assert_eq!(f.run(&meeting, "new words"), Ok(true));
+    let mut copy: Value = serde_json::from_str(&text(folder.join(PREVIOUS))).unwrap();
+    let part = copy["parts"][0].as_object_mut().unwrap();
+    assert_eq!(part.remove("warnings"), Some(serde_json::json!([])));
+    fs::write(folder.join(PREVIOUS), copy.to_string()).unwrap();
+    let mut manifest = read_manifest(folder).unwrap();
+    manifest[WARNINGS] = serde_json::json!(["Skipped damaged track system.wav."]);
+    fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
+    f.restore(&meeting).unwrap();
+    assert_eq!(read_manifest(folder).unwrap()[WARNINGS], manifest[WARNINGS]);
+}
+
+#[test]
 fn replacement_saves_its_own_warnings_and_restore_brings_them_back() {
     let f = Fixture::new();
     let meeting = f.plain();

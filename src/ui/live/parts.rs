@@ -967,7 +967,6 @@ impl State {
                         && m.requested_parts == requested_parts
                 })
         });
-        let owns_live = live.is_some();
         let paused = saved.is_ok();
         if let Some(live) = live {
             live.phase = Phase::Paused;
@@ -981,13 +980,7 @@ impl State {
         if paused {
             self.request_refresh();
         }
-        if self
-            .selected
-            .as_deref()
-            .map_or(owns_live, |selected| selected == id)
-        {
-            self.hex.notes_error.insert(id.into(), message);
-        }
+        self.hex.notes_error.insert(id.into(), message);
         true
     }
     pub(super) fn parts_drop_unstarted(&mut self, closing: bool) -> bool {
@@ -2293,6 +2286,45 @@ mod left_out_tests {
     fn revisions(state: &State) -> (u64, u64) {
         let live = state.live.as_ref().unwrap();
         (live.feed.lock().unwrap().version, state.list_rev)
+    }
+
+    #[test]
+    fn paused_duration_change_redraws_without_new_words() {
+        let _scope = crate::test_paths::scoped();
+        let mut state = transcript_state();
+        state.live_tick();
+        let before = revisions(&state);
+        assert_eq!(state.meetings[0].minutes, Some(1));
+        std::fs::write(
+            core::meetings_dir().join(SECOND).join("manifest.json"),
+            r#"{"status":"complete","duration_ms":65000}"#,
+        )
+        .unwrap();
+        state.live.as_mut().unwrap().parts_checked = None;
+        assert!(state.live_tick());
+        assert_eq!(state.meetings[0].minutes, Some(2));
+        assert_eq!(revisions(&state), (before.0, before.1 + 1));
+    }
+
+    #[test]
+    fn failed_notes_stay_with_the_meeting_after_selection_changes() {
+        let _scope = crate::test_paths::scoped();
+        let (mut state, meeting) = state_with_paused_meeting();
+        write_part(FIRST, "complete", None);
+        write_part(SECOND, "complete", None);
+        let work = state.capture_live_work();
+        let id = meeting.id.clone();
+        assert!(state.generate_meeting_notes(meeting, true));
+        drop(work.try_recv().unwrap());
+        let parts = state.pending_notes_submissions[&id].1;
+        state.selected = Some("300-3".into());
+        state.live = None;
+        assert!(state.parts_notes_failed(&id, parts, "Submission failed."));
+        assert_eq!(
+            state.hex.notes_error.get(&id).copied(),
+            Some("Submission failed.")
+        );
+        assert!(!state.hex.notes_error.contains_key("300-3"));
     }
 
     #[test]
