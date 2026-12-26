@@ -460,7 +460,11 @@ impl State {
         if tab == Tab::Notes && self.current().is_none_or(|m| m.notes.is_empty()) {
             return;
         }
-        if tab == Tab::Transcript && self.current().is_none_or(|m| m.lines.is_empty()) {
+        if tab == Tab::Transcript
+            && self
+                .current()
+                .is_none_or(|m| !transcript_available(self, m))
+        {
             return;
         }
         if self.meeting_tab == Tab::Steps && tab != Tab::Steps {
@@ -616,12 +620,16 @@ fn transcript_jump_target(m: &Meeting, typed: &str, original: bool) -> Option<us
         .or_else(|| timed().min().map(|(_, i)| i))
 }
 
+fn transcript_available(s: &State, m: &Meeting) -> bool {
+    !m.lines.is_empty() || transcribe_again::missing_reason(s, m).is_some()
+}
+
 /// The tab that shows in the main column: Steps and Your notes only while present.
 pub(super) fn main_tab(s: &State, m: &Meeting) -> Tab {
     match s.meeting_tab {
         Tab::Steps if !s.meeting_pictures(&m.id).is_empty() => Tab::Steps,
         Tab::Notes if !m.notes.is_empty() => Tab::Notes,
-        Tab::Transcript if !m.lines.is_empty() => Tab::Transcript,
+        Tab::Transcript if transcript_available(s, m) => Tab::Transcript,
         _ => Tab::Summary,
     }
 }
@@ -709,7 +717,7 @@ fn tab_row(s: &State, k: &Kit, m: &Meeting, p: Palette, layer: &mut Vec<El>) -> 
             }),
         );
     }
-    if !m.lines.is_empty() {
+    if transcript_available(s, m) {
         tabs = tabs.child(
             tab_button(
                 LEGACY_TAB_KEYS[2],
@@ -1895,7 +1903,8 @@ fn document(
                         .child(super::annotations::steps_view(s, c, width, p, true))
                 }))
         }
-        Tab::Notes | Tab::Transcript => body
+        Tab::Transcript => body,
+        Tab::Notes => body
             .child(
                 super::live::your_notes(&m.notes, p)
                     .key("sec-your-notes")
