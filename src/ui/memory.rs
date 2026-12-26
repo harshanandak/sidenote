@@ -940,7 +940,44 @@ impl State {
             && std::mem::take(&mut self.memory.prepare_after_refresh)
             && self.on_memory()
         {
+            self.select_initial_proposal();
             self.migration_prepare(false);
+        }
+    }
+
+    fn select_initial_proposal(&mut self) {
+        let (_, _, overlay) = split_geometry(self, true);
+        let m = &mut self.memory;
+        if overlay
+            || !m.migrated
+            || m.tab != Tab::Review
+            || m.layout() != layout::EffectiveLayout::List
+            || m.panel
+            || m.editing
+            || m.dirty_proposal().is_some()
+            || m.keyboard
+            || m.settle_all
+        {
+            return;
+        }
+        let selected = layout::proposals(m, m.kind)
+            .find(|pp| {
+                let pr = &pp.proposal;
+                if let Some(id) = &m.cursor {
+                    return &pr.id == id;
+                }
+                !unapplied_comment(pp)
+                    && (pr.op == ProposalOp::Add
+                        || pr
+                            .target_id
+                            .as_deref()
+                            .and_then(|id| m.record(id))
+                            .is_some_and(|r| pr.matches_target_version(r)))
+            })
+            .map(|pp| pp.proposal.id.clone());
+        if let Some(id) = selected {
+            m.cursor = Some(id);
+            m.panel = true;
         }
     }
 
@@ -984,7 +1021,10 @@ impl State {
         self.memory.diary_claim_only = false;
         self.memory.settle_all = false;
         self.memory.settle_meeting = None;
-        self.memory.panel = self.memory.editing;
+        self.memory.panel = self.memory.editing || self.memory.dirty_proposal().is_some();
+        if self.memory.snapshot_loaded {
+            self.select_initial_proposal();
+        }
         self.memory.prepare_after_refresh = true;
         self.memory.warm_open = self.memory.snapshot_loaded;
         self.refresh_memory(true);
@@ -2119,6 +2159,9 @@ fn proposal_list(s: &State, p: Palette) -> El {
         );
     }
     let mut g = col().w_full().mt(Space::X6).gap(Space::X4);
+    if m.tab == Tab::Review && m.panel && !split_geometry(s, true).2 {
+        g = g.max_w(560.0);
+    }
     for pp in proposals {
         g = g.child(super::ask::keep_caret(s, proposal_row(s, pp, p)));
     }
@@ -7160,6 +7203,42 @@ mod refresh_tests {
         rt.frame(0.0);
         assert!(rt.find("proposal-saved-now").is_some());
         assert_eq!(count_saved(&rt), 1);
+    }
+
+    #[test]
+    fn initial_inbox_selection_respects_width_filters_links_and_drafts() {
+        let mut s = memory_page_state(true);
+        s.memory.tab = Tab::Review;
+        s.app_w.set(1320.0);
+        s.select_initial_proposal();
+        assert!(!s.memory.panel);
+        let mut other = sample_proposal();
+        other.proposal.id = "other".into();
+        other.proposal.project = Some("Other".into());
+        s.memory.proposals = vec![sample_proposal(), other];
+        s.memory.project = Some("Other".into());
+        s.app_w.set(360.0);
+        s.select_initial_proposal();
+        assert!(!s.memory.panel);
+        s.app_w.set(1320.0);
+        s.select_initial_proposal();
+        assert_eq!(s.memory.cursor.as_deref(), Some("other"));
+        assert!(s.memory.panel && !s.memory.keyboard);
+        s.memory.project = None;
+        s.memory.panel = false;
+        s.select_initial_proposal();
+        assert!(s.memory.panel);
+        assert_eq!(s.memory.cursor.as_deref(), Some("other"));
+        s.open_record("other");
+        s.select_initial_proposal();
+        assert_eq!(s.memory.cursor.as_deref(), Some("other"));
+        s.memory.panel = false;
+        s.memory.cursor = None;
+        s.memory.comment_for = Some("other".into());
+        s.memory.comment.text = "Draft".into();
+        s.select_initial_proposal();
+        assert!(s.memory.cursor.is_none());
+        assert_eq!(s.memory.comment.text, "Draft");
     }
 
     #[test]
