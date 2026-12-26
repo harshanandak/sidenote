@@ -533,7 +533,7 @@ fn timing_lines_carry_no_title_id_or_path() {
     let mut sent = Instant::now() - Duration::from_millis(600);
     let mut deliver = |state: &mut State, phase: &str, elapsed_s, id| {
         api.data.lock().unwrap().status_reply = Some(json!({
-            "version": 6, "status": "status", "app_version": "test", "model": {},
+            "version": sidenote::hex_engine::PROTOCOL, "status": "status", "app_version": "test", "model": {},
             "meeting": {"state": phase, "elapsed_seconds": elapsed_s, "id": id, "title": title, "path": path},
         }));
         sent += Duration::from_millis(100);

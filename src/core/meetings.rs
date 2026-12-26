@@ -2269,7 +2269,8 @@ mod recycle_tests {
             fs::read(source.join("transcript.ndjson")).unwrap(),
             b"synthetic"
         );
-        recycle(6).expect("confirmed idle with protocol 6 allows recycling");
+        recycle(crate::hex_engine::PROTOCOL)
+            .expect("confirmed idle with current protocol allows recycling");
     }
 
     #[test]
@@ -2302,7 +2303,7 @@ mod recycle_tests {
         };
         let attempt = || {
             recycle(Some(
-                serde_json::json!({"protocol":6,"meeting_state":"idle"}),
+                serde_json::json!({"protocol":crate::hex_engine::PROTOCOL,"meeting_state":"idle"}),
             ))
         };
         let assert_contention =
@@ -2441,7 +2442,11 @@ mod recycle_tests {
                 (id, "Engine lock".into()),
                 false,
                 &notes_write_lock,
-                || Some(serde_json::json!({"protocol":6,"meeting_state":"idle"})),
+                || {
+                    Some(
+                        serde_json::json!({"protocol":crate::hex_engine::PROTOCOL,"meeting_state":"idle"}),
+                    )
+                },
                 &mut refusal,
                 std::time::Duration::from_secs(5),
                 std::time::Duration::from_millis(200),
@@ -2484,7 +2489,11 @@ mod recycle_tests {
             (id, "Orphan lock".into()),
             false,
             &notes_write_lock,
-            || Some(serde_json::json!({"protocol":6,"meeting_state":"idle"})),
+            || {
+                Some(
+                    serde_json::json!({"protocol":crate::hex_engine::PROTOCOL,"meeting_state":"idle"}),
+                )
+            },
             &mut None,
             std::time::Duration::from_secs(1),
             std::time::Duration::from_millis(100),
@@ -2517,7 +2526,11 @@ mod recycle_tests {
             (id, "Recording + lock".into()),
             false,
             &notes_write_lock,
-            || Some(serde_json::json!({"protocol":6,"meeting_state":"recording","id":id})),
+            || {
+                Some(
+                    serde_json::json!({"protocol":crate::hex_engine::PROTOCOL,"meeting_state":"recording","id":id}),
+                )
+            },
             &mut refusal,
             std::time::Duration::from_secs(1),
             std::time::Duration::from_millis(100),
@@ -2565,7 +2578,9 @@ mod recycle_tests {
                     } else {
                         "idle"
                     };
-                    Some(serde_json::json!({"protocol":6,"meeting_state":state,"id":id}))
+                    Some(
+                        serde_json::json!({"protocol":crate::hex_engine::PROTOCOL,"meeting_state":state,"id":id}),
+                    )
                 },
                 &mut refusal,
                 std::time::Duration::from_secs(5),
@@ -2626,7 +2641,11 @@ mod recycle_tests {
             (id, "Pending start".into()),
             false,
             &notes_write_lock,
-            || Some(serde_json::json!({"protocol":6,"meeting_state":"idle"})),
+            || {
+                Some(
+                    serde_json::json!({"protocol":crate::hex_engine::PROTOCOL,"meeting_state":"idle"}),
+                )
+            },
             &mut refusal,
             std::time::Duration::from_secs(1),
             std::time::Duration::from_millis(100),
@@ -2659,7 +2678,7 @@ mod recycle_tests {
             (id, "Deleted".into()),
             false,
             &notes_write_lock,
-            || Some(serde_json::json!({"protocol":6,"meeting_state":"idle"})),
+            || Some(serde_json::json!({"protocol":crate::hex_engine::PROTOCOL,"meeting_state":"idle"})),
             &mut None,
         )
         .unwrap();
@@ -2715,7 +2734,7 @@ mod recycle_tests {
             (id, "Queued meeting".into()),
             false,
             &notes_write_lock,
-            || Some(serde_json::json!({"protocol":6,"meeting_state":"idle"})),
+            || Some(serde_json::json!({"protocol":crate::hex_engine::PROTOCOL,"meeting_state":"idle"})),
             &mut None,
         )
         .unwrap();
@@ -2770,7 +2789,11 @@ mod recycle_tests {
                 (id, "Running notes".into()),
                 false,
                 &notes_write_lock,
-                || Some(serde_json::json!({"protocol":6,"meeting_state":"idle"})),
+                || {
+                    Some(
+                        serde_json::json!({"protocol":crate::hex_engine::PROTOCOL,"meeting_state":"idle"}),
+                    )
+                },
                 &mut refusal,
                 std::time::Duration::from_secs(5),
                 std::time::Duration::from_millis(200),
@@ -2833,7 +2856,11 @@ mod recycle_tests {
             (id, "Stuck notes".into()),
             false,
             &notes_write_lock,
-            || Some(serde_json::json!({"protocol":6,"meeting_state":"idle"})),
+            || {
+                Some(
+                    serde_json::json!({"protocol":crate::hex_engine::PROTOCOL,"meeting_state":"idle"}),
+                )
+            },
             &mut refusal,
             std::time::Duration::from_millis(60),
             std::time::Duration::from_millis(50),
@@ -2870,7 +2897,7 @@ mod recycle_tests {
             (id, "Target".into()),
             false,
             &notes_write_lock,
-            || Some(serde_json::json!({"protocol":6,"meeting_state":"starting","id":"999-1"})),
+            || Some(serde_json::json!({"protocol":crate::hex_engine::PROTOCOL,"meeting_state":"starting","id":"999-1"})),
             &mut refusal,
             std::time::Duration::from_secs(1),
             std::time::Duration::from_millis(100),
@@ -2898,7 +2925,11 @@ mod recycle_tests {
             (id, "Live".into()),
             false,
             &notes_write_lock,
-            || Some(serde_json::json!({"protocol":6,"meeting_state":"recording","id":id})),
+            || {
+                Some(
+                    serde_json::json!({"protocol":crate::hex_engine::PROTOCOL,"meeting_state":"recording","id":id}),
+                )
+            },
             &mut refusal,
             std::time::Duration::from_secs(1),
             std::time::Duration::from_millis(100),
@@ -2944,7 +2975,11 @@ mod recycle_tests {
                 (id, "Wait lock".into()),
                 false,
                 &lock_delete,
-                || Some(serde_json::json!({"protocol":6,"meeting_state":"idle"})),
+                || {
+                    Some(
+                        serde_json::json!({"protocol":crate::hex_engine::PROTOCOL,"meeting_state":"idle"}),
+                    )
+                },
                 &mut None,
                 std::time::Duration::from_secs(1),
                 std::time::Duration::from_secs(3),

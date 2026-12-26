@@ -103,7 +103,7 @@ impl Fixture {
 }
 
 fn idle() -> Value {
-    json!({"protocol":6,"meeting_state":"idle"})
+    json!({"protocol":crate::hex_engine::PROTOCOL,"meeting_state":"idle"})
 }
 
 fn recycle_and_restore_paused(job_state: &str, status: impl FnMut() -> Value) {
@@ -181,7 +181,7 @@ fn recycle_and_restore_paused(job_state: &str, status: impl FnMut() -> Value) {
 fn paused_recorder_with_idle_queued_jobs_can_recycle_and_restore() {
     recycle_and_restore_paused(
         "queued",
-        || json!({"protocol":6,"meeting_state":"paused","id":SECOND}),
+        || json!({"protocol":crate::hex_engine::PROTOCOL,"meeting_state":"paused","id":SECOND}),
     );
 }
 
@@ -201,7 +201,7 @@ fn paused_recycle_still_checks_recorder_unsaved_notes_and_pending_start() {
     assert!(matches!(
         f.recycle(
             false,
-            || json!({"protocol":6,"meeting_state":"recording","id":FIRST})
+            || json!({"protocol":crate::hex_engine::PROTOCOL,"meeting_state":"recording","id":FIRST})
         ),
         Err(DeleteError::Refused(Eligibility::Recording))
     ));

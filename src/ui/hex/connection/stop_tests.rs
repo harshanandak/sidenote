@@ -363,7 +363,8 @@ fn malformed_hex_status_preserves_stop_and_in_flight_recording() {
     let (api, mut state, now) = Fixture::start();
     state.hex_apply(Msg::ObservedStatus((now, state.hex.engine.status())));
     let pending = command_status_sample(&state).1;
-    api.data.lock().unwrap().status_reply = Some(json!({"version":6,"status":"status","model":{}}));
+    api.data.lock().unwrap().status_reply =
+        Some(json!({"version":sidenote::hex_engine::PROTOCOL,"status":"status","model":{}}));
     state.hex_apply(Msg::ObservedStatus((
         now + Duration::from_secs(11),
         state.hex.engine.status(),
@@ -751,7 +752,8 @@ fn restored_scoped_preflight_failure_releases_the_stop_wait() {
     {
         let mut data = api.data.lock().unwrap();
         data.commands.clear();
-        data.status_reply = Some(json!({"version":6,"status":"status","meeting":{}}));
+        data.status_reply =
+            Some(json!({"version":sidenote::hex_engine::PROTOCOL,"status":"status","meeting":{}}));
     }
     Fixture::stop(&mut state);
     api.assert_stops(0);
@@ -771,7 +773,7 @@ fn restored_scoped_stop_checks_the_start_before_sending_the_id() {
         let mut data = api.data.lock().unwrap();
         data.commands.clear();
         data.status_reply = Some(json!({
-            "version":6,"status":"status","app_version":"test","model":{},
+            "version":sidenote::hex_engine::PROTOCOL,"status":"status","app_version":"test","model":{},
             "capture":{"state":"idle"},"capabilities":{"meetings":true},
             "features":{"meetings":true},
             "meeting":{"state":"recording","id":"100-1","started_at_ms":130_000}
@@ -816,7 +818,7 @@ fn capable_stop_sends_scoped_id_without_preflight_and_acknowledges_owned_part() 
     assert_eq!(data.commands, ["meeting-stop", "status"]);
     assert_eq!(
         data.stop_requests,
-        vec![json!({"command":"meeting-stop","id":id,"version":6})]
+        vec![json!({"command":"meeting-stop","id":id,"version":sidenote::hex_engine::PROTOCOL})]
     );
     drop(data);
     let saved = meeting_completion::reopen(&core::state_dir(), id, id)
@@ -862,11 +864,11 @@ fn capable_stop_replies_confirm_only_changed() {
     assert_eq!(api.data.lock().unwrap().commands, ["meeting-stop"]);
 
     for body in [
-        r#"{"version":6,"status":"done"}"#,
-        r#"{"version":6,"status":"done","changed":"true"}"#,
+        json!({"version": sidenote::hex_engine::PROTOCOL, "status": "done"}),
+        json!({"version": sidenote::hex_engine::PROTOCOL, "status": "done", "changed": "true"}),
     ] {
         reset();
-        api.data.lock().unwrap().stop_reply = Some((200, body.into()));
+        api.data.lock().unwrap().stop_reply = Some((200, body.to_string()));
         let (_, result) = engine.record_stop("100-1", &caps);
         assert!(
             result.is_err(),
@@ -920,7 +922,7 @@ fn scoped_stop_race_does_not_acknowledge_or_stop_replacement() {
     assert_eq!(data.commands, ["meeting-stop"]);
     assert_eq!(
         data.stop_requests,
-        vec![json!({"command":"meeting-stop","id":id,"version":6})]
+        vec![json!({"command":"meeting-stop","id":id,"version":sidenote::hex_engine::PROTOCOL})]
     );
     assert_eq!(data.id, Some("200-2"), "replacement B must keep recording");
     drop(data);
@@ -984,7 +986,7 @@ fn old_pin_stop_keeps_unscoped_preflight() {
     assert_eq!(data.commands, ["status", "meeting-stop", "status"]);
     assert_eq!(
         data.stop_requests,
-        vec![json!({"command":"meeting-stop","version":6})]
+        vec![json!({"command":"meeting-stop","version":sidenote::hex_engine::PROTOCOL})]
     );
 }
 
@@ -1018,7 +1020,7 @@ fn scoped_capable_idless_stop_sends_unscoped_and_completes() {
     assert_eq!(data.commands, ["status", "meeting-stop", "status"]);
     assert_eq!(
         data.stop_requests,
-        vec![json!({"command":"meeting-stop","version":6})]
+        vec![json!({"command":"meeting-stop","version":sidenote::hex_engine::PROTOCOL})]
     );
     drop(data);
     assert!(!state.hex_stop_pending());

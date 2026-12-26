@@ -4134,7 +4134,7 @@ pub fn scene(s: &mut State, recording: bool) {
     s.hex.status = Some(Ok(EngineState {
         running: true,
         version: f.version,
-        protocol: 1,
+        protocol: sidenote::hex_engine::PROTOCOL,
         recording: recording.then(|| Recording {
             id: Some("fixture".into()),
             title: None,

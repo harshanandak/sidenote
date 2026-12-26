@@ -3945,7 +3945,7 @@ mod delete_cancel_tests {
             (id, "Active".into()),
             false,
             &notes_lock,
-            || Some(serde_json::json!({"protocol":6,"meeting_state":"idle"})),
+            || Some(serde_json::json!({"protocol":crate::hex_engine::PROTOCOL,"meeting_state":"idle"})),
             &mut refusal,
         )
         .expect("delete should cancel active drain and succeed");

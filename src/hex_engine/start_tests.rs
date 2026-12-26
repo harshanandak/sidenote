@@ -37,7 +37,7 @@ fn start_reply_id_parses_only_with_a_confirmed_start_pin() {
     let parse = |reply: &Value, support: Option<Support>| {
         HexEngine::confirmed_start_id(reply, &pin_caps(support))
     };
-    let reply = json!({"version": 6, "status": "done", "changed": true, "id": "300-3"});
+    let reply = json!({"version": PROTOCOL, "status": "done", "changed": true, "id": "300-3"});
     assert_eq!(
         parse(&reply, Some(Support::Supported)).as_deref(),
         Some("300-3")
@@ -45,11 +45,11 @@ fn start_reply_id_parses_only_with_a_confirmed_start_pin() {
     for support in [None, Some(Support::Unknown), Some(Support::Unsupported)] {
         assert_eq!(parse(&reply, support), None, "{support:?}");
     }
-    let missing = json!({"version": 6, "status": "done", "changed": true});
+    let missing = json!({"version": PROTOCOL, "status": "done", "changed": true});
     assert_eq!(parse(&missing, Some(Support::Supported)), None);
     let long = "9".repeat(101);
     for bad in ["", "../300-3", "300/3", "bad", long.as_str()] {
-        let reply = json!({"version": 6, "status": "done", "changed": true, "id": bad});
+        let reply = json!({"version": PROTOCOL, "status": "done", "changed": true, "id": bad});
         assert_eq!(parse(&reply, Some(Support::Supported)), None, "{bad}");
     }
 }

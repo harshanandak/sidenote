@@ -140,7 +140,7 @@ pub(crate) fn fixture() -> serde_json::Value {
         "console": {"bytes": 3, "sha256": ghi},
     });
     json!({
-        "version": VERSION, "source_commit": SOURCE, "protocol": 6, "signer": SIGNER,
+        "version": VERSION, "source_commit": SOURCE, "protocol": crate::hex_engine::PROTOCOL, "signer": SIGNER,
         "windows_x86_64": asset, "windows_aarch64": asset
     })
 }

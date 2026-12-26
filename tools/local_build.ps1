@@ -5,6 +5,7 @@ $Pack = $false
 $Arguments = @($args)
 if ($Arguments.Count -and $Arguments[0] -ceq '-Pack') { $Pack = $true; $Arguments = @($Arguments | Select-Object -Skip 1) }
 $ErrorActionPreference = 'Stop'
+$HexProtocol = 6
 
 function Alive([string]$Identity) {
     if ($Identity -notmatch '^(\d+)-(\d+)$') { return $false }
@@ -36,7 +37,7 @@ function BusyMeeting {
             $status = Get-Content -LiteralPath $statusPath -Tail 1 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
             $age = ([DateTimeOffset](Get-Date) - [DateTimeOffset]$status.timestamp).TotalSeconds
             # The listener polls every three seconds, plus the status request time.
-            if ($age -ge 0 -and $age -le 15 -and $status.protocol -eq 6 -and $null -eq $status.status_error) {
+            if ($age -ge 0 -and $age -le 15 -and $status.protocol -eq $HexProtocol -and $null -eq $status.status_error) {
                 switch -CaseSensitive -Regex ($status.meeting_state) {
                     '^(starting|recording|paused|stopping|finishing)$' { return 'Hex reports an active meeting' }
                     '^(idle|stopped|complete|finished|transcribing)$' { return }

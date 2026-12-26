@@ -44,7 +44,7 @@ fn unknown_pin() {
 #[test]
 fn endpoint_replacement() {
     let engine = HexEngine::new();
-    let status = json!({"version": 6, "status": "status", "app_version": "fixture",
+    let status = json!({"version": PROTOCOL, "status": "status", "app_version": "fixture",
                         "pid": 42, "meeting": {"state": "idle"}, "model": {}});
     let endpoint = |port, token: &str| Discovery {
         port,
@@ -94,7 +94,7 @@ fn endpoint_replacement() {
 fn a_recording_status_carries_started_at_ms_when_reported() {
     let engine = HexEngine::new();
     let status = |meeting: Value| {
-        json!({"version": 6, "status": "status", "app_version": "fixture",
+        json!({"version": PROTOCOL, "status": "status", "app_version": "fixture",
                "meeting": meeting, "capture": {"state": "idle"}, "model": {}})
     };
     let with_start = status(json!({"state": "recording", "id": "1700000000000",
@@ -209,7 +209,7 @@ fn raw_control_reads_replies_up_to_the_callers_limit() {
 
 #[test]
 fn capture_list_reads_only_bundle_paths() {
-    let reply = json!({"version": 6, "status": "scrawl-captures", "captures": [
+    let reply = json!({"version": PROTOCOL, "status": "scrawl-captures", "captures": [
         {"id": "a.scrawl", "bundle": "/synthetic/a.scrawl", "created_at_ms": 1,
          "transcript": "synthetic words", "note": "synthetic note", "window_title": "synthetic"},
         {"id": "b.hexannotation", "bundle": "/synthetic/b.hexannotation"}]});
@@ -244,7 +244,7 @@ fn check_control_error_validates_protocol_before_code() {
         assert!(serialized["app_version"].is_null());
         assert_eq!(serialized["reported_protocol"], reply["version"]);
     }
-    let valid = json!({"version": 6, "status": "error", "code": "not-running"});
+    let valid = json!({"version": PROTOCOL, "status": "error", "code": "not-running"});
     assert_eq!(check_control_error(&valid), Err(HexError::HexNotRunning));
 }
 
@@ -271,7 +271,7 @@ fn stop_and_error_envelopes_preserve_recovery_and_protocol_gate() {
 
     use std::net::TcpListener;
     let idle_status = json!({
-        "version": 6,
+        "version": PROTOCOL,
         "status": "status",
         "app_version": "fixture",
         "meeting": {"state": "idle"},
@@ -279,7 +279,7 @@ fn stop_and_error_envelopes_preserve_recovery_and_protocol_gate() {
         "model": {}
     });
     let recording_status = json!({
-        "version": 6,
+        "version": PROTOCOL,
         "status": "status",
         "app_version": "fixture",
         "meeting": {"state": "recording", "id": "100-1"},
@@ -295,8 +295,8 @@ fn stop_and_error_envelopes_preserve_recovery_and_protocol_gate() {
     let ambiguous_stop_replies = [
         json!({"version": 7, "status": "done", "changed": true}),
         json!({"version": 7, "status": "error", "code": "not-running"}),
-        json!({"version": 6, "status": "done"}),
-        json!({"version": 6, "status": "done", "changed": "true"}),
+        json!({"version": PROTOCOL, "status": "done"}),
+        json!({"version": PROTOCOL, "status": "done", "changed": "true"}),
     ];
     let v6_stop_refusals = [
         ("unsupported", CompatibilityReason::ServerUnsupported),
@@ -307,8 +307,8 @@ fn stop_and_error_envelopes_preserve_recovery_and_protocol_gate() {
         ),
     ];
     let legacy_ambiguous_replies = [
-        json!({"version": 6, "status": "done"}),
-        json!({"version": 6, "status": "done", "changed": "true"}),
+        json!({"version": PROTOCOL, "status": "done"}),
+        json!({"version": PROTOCOL, "status": "done", "changed": "true"}),
     ];
     let mut planned = vec![
         unreviewed_not_running.clone(),
@@ -319,7 +319,7 @@ fn stop_and_error_envelopes_preserve_recovery_and_protocol_gate() {
         planned.push(idle_status.clone());
     }
     for (code, _) in &v6_stop_refusals {
-        planned.push(json!({"version": 6, "status": "error", "code": code}));
+        planned.push(json!({"version": PROTOCOL, "status": "error", "code": code}));
     }
     for reply in &legacy_ambiguous_replies {
         planned.push(recording_status.clone());
@@ -327,9 +327,9 @@ fn stop_and_error_envelopes_preserve_recovery_and_protocol_gate() {
         planned.push(idle_status.clone());
     }
     planned.push(recording_status.clone());
-    planned.push(json!({"version": 6, "status": "done", "changed": true}));
+    planned.push(json!({"version": PROTOCOL, "status": "done", "changed": true}));
     planned.push(recording_status);
-    planned.push(json!({"version": 6, "status": "done", "changed": false}));
+    planned.push(json!({"version": PROTOCOL, "status": "done", "changed": false}));
     planned.push(unreviewed_not_running);
 
     let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();

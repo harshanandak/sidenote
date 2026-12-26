@@ -465,7 +465,11 @@ mod draft_claim_tests {
             (ID, "Active".into()),
             false,
             &notes_lock,
-            || Some(serde_json::json!({"protocol":6,"meeting_state":"idle"})),
+            || {
+                Some(
+                    serde_json::json!({"protocol":crate::hex_engine::PROTOCOL,"meeting_state":"idle"}),
+                )
+            },
             &mut refusal,
         );
         let _ = release_tx.send(());
@@ -518,7 +522,7 @@ mod draft_claim_tests {
             (ID, "Active".into()),
             false,
             &notes_lock,
-            || Some(serde_json::json!({"protocol":6,"meeting_state":"idle"})),
+            || Some(serde_json::json!({"protocol":crate::hex_engine::PROTOCOL,"meeting_state":"idle"})),
             &mut refusal,
         )
         .expect("delete should succeed while helper runs");
@@ -665,7 +669,7 @@ mod draft_claim_tests {
             ("200-1", "Other".into()),
             false,
             &notes_lock,
-            || Some(serde_json::json!({"protocol":6,"meeting_state":"idle"})),
+            || Some(serde_json::json!({"protocol":crate::hex_engine::PROTOCOL,"meeting_state":"idle"})),
             &mut refusal,
         )
         .expect("unrelated delete should succeed");

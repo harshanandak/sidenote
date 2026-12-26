@@ -1992,7 +1992,7 @@ mod tests {
         s.hex.status = Some(Ok(sidenote::hex_engine::EngineState {
             running: true,
             version: "test".into(),
-            protocol: 1,
+            protocol: sidenote::hex_engine::PROTOCOL,
             recording: Some(sidenote::hex_engine::Recording {
                 id: None,
                 title: None,

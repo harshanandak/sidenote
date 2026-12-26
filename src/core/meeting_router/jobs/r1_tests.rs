@@ -3,7 +3,15 @@ use super::*;
 use crate::core::{self, meeting_router::production::regression::Fixture};
 use std::os::windows::fs::OpenOptionsExt;
 
-const IDLE: &str = r#"{"version":6,"meeting":{"state":"idle"},"capture":{"state":"idle","pending_jobs":0},"model":{"preparing":null}}"#;
+fn idle_status() -> String {
+    serde_json::json!({
+        "version": crate::hex_engine::PROTOCOL,
+        "meeting": {"state": "idle"},
+        "capture": {"state": "idle", "pending_jobs": 0},
+        "model": {"preparing": null}
+    })
+    .to_string()
+}
 const FIXTURE: &str = "SIDENOTE_ROUTING_PAUSE_FIXTURE";
 
 struct Status<'a>(&'a str);
@@ -113,7 +121,8 @@ fn recording_pause_preserves_the_owned_attempt_and_retries() {
     use windows_sys::Win32::System::Threading::{
         OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
     };
-    let recording = IDLE.replacen("idle", "recording", 1);
+    let idle_reply = idle_status();
+    let recording = idle_reply.replacen("idle", "recording", 1);
     for (reply, reason) in [
         (recording.as_str(), Some(Reason::PausedForRecording)),
         ("malformed", Some(Reason::RecordingStatusUnknown)),
@@ -191,16 +200,16 @@ fn recording_pause_preserves_the_owned_attempt_and_retries() {
                         config.features.indic_engine = false;
                         store_io::write(&settings, &config).unwrap();
                         fs::write(work.join("release"), []).unwrap();
-                        IDLE
+                        idle_reply.as_str()
                     }
                     "shutdown" => {
                         stopping.set(true);
-                        IDLE
+                        idle_reply.as_str()
                     }
                     _ => reply,
                 }
             } else {
-                IDLE
+                idle_reply.as_str()
             };
             recording_status(status, budget)
         };
@@ -237,7 +246,7 @@ fn recording_pause_preserves_the_owned_attempt_and_retries() {
             store_io::write(&attempt, &record).unwrap();
             let output = work.join("batches/output.json");
             let before = fs::read(&output).unwrap();
-            let mut idle = |budget| recording_status(IDLE, budget);
+            let mut idle = |budget| recording_status(idle_reply.as_str(), budget);
             let mut watch = RecordingWatch {
                 probe: Some(&mut idle),
                 ..Default::default()

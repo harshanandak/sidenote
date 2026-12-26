@@ -2065,7 +2065,7 @@ mod annotation_report_tests {
     use super::*;
 
     fn reply(state: &str) -> Value {
-        json!({"version": 6, "status": "scrawl-capture", "changed": false, "state": state,
+        json!({"version": PROTOCOL, "status": "scrawl-capture", "changed": false, "state": state,
             "bundle": "/synthetic/5-a.hexannotation", "elapsed_ms": 42_000,
             "finishing": ["/synthetic/4-b.hexannotation"],
             "last": {"bundle": "/synthetic/3-c.hexannotation", "stage": "cancelled",

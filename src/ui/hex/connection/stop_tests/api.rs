@@ -47,18 +47,18 @@ fn stop_outcome(data: &mut Data, expected: Option<&str>, custom: bool) -> Value 
     let mismatched =
         expected.is_some_and(|expected| data.id.is_some_and(|current| current != expected));
     if data.stop_busy {
-        serde_json::json!({"version":6,"status":"error","code":"busy"})
+        serde_json::json!({"version":sidenote::hex_engine::PROTOCOL,"status":"error","code":"busy"})
     } else if mismatched {
-        serde_json::json!({"version":6,"status":"error","code":"meeting-mismatch"})
+        serde_json::json!({"version":sidenote::hex_engine::PROTOCOL,"status":"error","code":"meeting-mismatch"})
     } else if expected.is_some() && data.id.is_none() {
         // Old pins and id-less recorders stop unscoped, as before this fixture knew ids.
-        serde_json::json!({"version":6,"status":"done","changed":false})
+        serde_json::json!({"version":sidenote::hex_engine::PROTOCOL,"status":"done","changed":false})
     } else {
         if data.stop_changed {
             data.id = None;
             data.meeting_state = data.stop_state;
         }
-        serde_json::json!({"version":6,"status":"done","changed":data.stop_changed})
+        serde_json::json!({"version":sidenote::hex_engine::PROTOCOL,"status":"done","changed":data.stop_changed})
     }
 }
 pub(super) fn scoped_caps() -> Capabilities {
@@ -385,8 +385,13 @@ impl Fixture {
                     return;
                 }
                 let request: Value = serde_json::from_slice(&body).unwrap();
-                if request["version"] != 6 {
-                    let reply = r#"{"version":6,"status":"error","code":"version-mismatch"}"#;
+                if request["version"] != sidenote::hex_engine::PROTOCOL {
+                    let reply = serde_json::json!({
+                        "version": sidenote::hex_engine::PROTOCOL,
+                        "status": "error",
+                        "code": "version-mismatch"
+                    })
+                    .to_string();
                     let _ = write!(
                         reader.get_mut(),
                         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -407,7 +412,7 @@ impl Fixture {
                             thread::sleep(delay);
                         }
                         let data = shared.lock().unwrap();
-                        let mut reply = serde_json::json!({"version":6,"status":"status","app_version":"test",
+                        let mut reply = serde_json::json!({"version":sidenote::hex_engine::PROTOCOL,"status":"status","app_version":"test",
                             "model":{},"capture":{"state":"idle"},"capabilities":{"meetings":true},
                             "features":{"meetings":true},
                             "meeting":{"state":data.meeting_state.unwrap_or(if data.id.is_some() {"recording"} else {"idle"}),"id":data.id,"elapsed_seconds":data.elapsed_seconds}});
@@ -435,10 +440,10 @@ impl Fixture {
                         }
                         let mut data = shared.lock().unwrap();
                         if data.start_failure {
-                            serde_json::json!({"version":6,"status":"error","code":"failed"})
+                            serde_json::json!({"version":sidenote::hex_engine::PROTOCOL,"status":"error","code":"failed"})
                         } else {
                             if data.start_records { data.id = Some("300-3"); }
-                            serde_json::json!({"version":6,"status":"done","changed":true})
+                            serde_json::json!({"version":sidenote::hex_engine::PROTOCOL,"status":"done","changed":true})
                         }
                     }
                     "meeting-stop" => {

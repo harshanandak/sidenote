@@ -1,6 +1,6 @@
 use super::{MeetingSignal, Transitions};
 use crate::hex_engine::{
-    CompatibilityReason, Feature, HexEngine, HexError, Support, listener_status,
+    CompatibilityReason, Feature, HexEngine, HexError, PROTOCOL, Support, listener_status,
 };
 use serde_json::{Value, json};
 use std::{
@@ -41,20 +41,20 @@ fn ui_and_listener_status_require_protocol_6() {
     .unwrap();
     let worker = thread::spawn(move || {
         for (version, meeting, capture, preparing) in [
-            (6, "idle", "idle", None),
+            (PROTOCOL, "idle", "idle", None),
             (4, "idle", "idle", None),
             (7, "idle", "idle", None),
-            (6, "recording", "recording", None),
+            (PROTOCOL, "recording", "recording", None),
             (7, "idle", "idle", None),
-            (6, "idle", "idle", None),
-            (6, "idle", "idle", Some("synthetic")),
+            (PROTOCOL, "idle", "idle", None),
+            (PROTOCOL, "idle", "idle", Some("synthetic")),
         ] {
             let (stream, _) = server.accept().unwrap();
             serve_status(
                 stream,
                 json!({
                     "version":version, "status":"status",
-                    "app_version":if version == 6 {"test"} else {"0.0.0-dev-1705"},
+                    "app_version":if version == PROTOCOL {"test"} else {"0.0.0-dev-1705"},
                     "capture":{"state":capture},
                     "meeting":{"state":meeting},
                     "model":{"preparing":preparing}
@@ -63,30 +63,36 @@ fn ui_and_listener_status_require_protocol_6() {
         }
         for reply in [
             Value::Null,
-            json!({"status":"error","code":"unknown-command","version":6}),
-            json!({"status":"error","code":"unsupported","version":6}),
-            json!({"status":"error","code":"version-mismatch","version":6,
+            json!({"status":"error","code":"unknown-command","version":PROTOCOL}),
+            json!({"status":"error","code":"unsupported","version":PROTOCOL}),
+            json!({"status":"error","code":"version-mismatch","version":PROTOCOL,
                 "app_version":"9.8.7-synthetic-marker","message":"synthetic-marker",
                 "settings":{"token":"synthetic-marker"},"meeting":{"title":"synthetic-marker"}}),
-            json!({"version":6,"status":"status","app_version":"0.0.0-dev-1770","model":{},"capabilities":{"meetings":false}}),
+            json!({"version":PROTOCOL,"status":"status","app_version":"0.0.0-dev-1770","model":{},"capabilities":{"meetings":false}}),
         ] {
             serve_status(server.accept().unwrap().0, reply);
         }
         for _ in 0..2 {
-            let idle = json!({"version":6,"status":"status","meeting":{"state":"idle"}});
+            let idle = json!({"version":PROTOCOL,"status":"status","meeting":{"state":"idle"}});
             serve_status(server.accept().unwrap().0, idle);
         }
     });
 
     let engine = HexEngine::new();
-    assert_eq!(engine.status().expect("protocol 6 should work").protocol, 6);
+    assert_eq!(
+        engine
+            .status()
+            .expect("current protocol should work")
+            .protocol,
+        PROTOCOL
+    );
     for (protocol, build) in [(4, "0.0.0-dev-1705"), (7, "unknown")] {
         let Err(HexError::Unsupported(detail)) = engine.status() else {
             panic!("unexpected success for protocol {protocol}");
         };
         assert_eq!(detail.reason, CompatibilityReason::ResponseVersion);
         let message = detail.message();
-        assert!(message.contains("Sidenote supports protocol 6"));
+        assert!(message.contains(&format!("Sidenote supports protocol {PROTOCOL}")));
         assert!(message.contains(&format!("reported protocol {protocol}")));
         assert!(message.contains(&format!("Hex build {build}")));
     }
@@ -113,9 +119,9 @@ fn ui_and_listener_status_require_protocol_6() {
     use CompatibilityReason::*;
     for (reason, protocol) in [
         (Http404, None),
-        (ServerUnknownCommand, Some(6)),
-        (ServerUnsupported, Some(6)),
-        (ServerVersionMismatch, Some(6)),
+        (ServerUnknownCommand, Some(PROTOCOL)),
+        (ServerUnsupported, Some(PROTOCOL)),
+        (ServerVersionMismatch, Some(PROTOCOL)),
     ] {
         let Err(error) = engine.status() else {
             panic!("status must refuse");
@@ -163,7 +169,7 @@ fn serve_status(stream: TcpStream, reply: Value) {
     let mut body = vec![0; length.unwrap()];
     stream.read_exact(&mut body).unwrap();
     let request: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(request, json!({"version":6,"command":"status"}));
+    assert_eq!(request, json!({"version":PROTOCOL,"command":"status"}));
     if reply.is_null() {
         stream
             .get_mut()

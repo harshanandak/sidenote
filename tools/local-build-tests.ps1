@@ -14,7 +14,14 @@ function Assert-MeetingStatus([bool]$Expected, [string]$Case, [DateTimeOffset]$N
     function Get-Date { $Now.UtcDateTime }
     if ((& "$PSScriptRoot\local_build.ps1" -MeetingStatus) -cne $Expected) { throw "Wrong meeting status: $Case" }
 }
-function Write-MeetingStatus([string]$State, [DateTimeOffset]$Time = [DateTimeOffset]::UtcNow, $StatusError = $null, [int]$Protocol = 6) {
+$wrapperText = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'local_build.ps1'))
+$hexProtocolNode = [ScriptBlock]::Create($wrapperText).Ast.Find({
+    param($node)
+    $node -is [Management.Automation.Language.AssignmentStatementAst] -and $node.Left.Extent.Text -ceq '$HexProtocol'
+}, $true)
+if (-not $hexProtocolNode) { throw 'Expected $HexProtocol in tools/local_build.ps1.' }
+$hexProtocol = [int]$hexProtocolNode.Right.Extent.Text
+function Write-MeetingStatus([string]$State, [DateTimeOffset]$Time = [DateTimeOffset]::UtcNow, $StatusError = $null, [int]$Protocol = $hexProtocol) {
     @{
         timestamp = $Time.ToString('o'); app_version = '0.0.0-dev-1109'; protocol = $Protocol
         meeting_state = $State; capture_state = 'idle'; capture_kind = $null

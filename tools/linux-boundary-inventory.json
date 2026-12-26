@@ -525,7 +525,7 @@
 
   "src/listener/status.rs": "1cf357c095a69a33f72af7d25793b4c7671efa8375e5bdf261434396d06258a3",
 
-  "src/listener/status/protocol_tests.rs": "5623c9d7ca85620b0f24afe5579b9ce34f226aa98924d17d8e72e2448016825d",
+  "src/listener/status/protocol_tests.rs": "698cc966082fc1e6239e6abb33b5ce6ea422f954d7c1f3ed03d57716f741d194",
 
   "src/mcp/access.rs": "c0f0380bb004feaa3ea9ee8b862cd034dadfd5102c18e8f8d5a178a4d0bf6d3c",
 

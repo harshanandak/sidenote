@@ -637,10 +637,10 @@ mod tests {
     }
 
     fn folder_from_no_id_status(root: &Path) -> Option<PathBuf> {
-        let status: serde_json::Value = serde_json::from_str(
-            r#"{"protocol":6,"meeting":{"state":"recording","title":null,"elapsed_seconds":120}}"#,
-        )
-        .unwrap();
+        let status: serde_json::Value = serde_json::json!({
+            "protocol": crate::hex_engine::PROTOCOL,
+            "meeting": {"state": "recording", "title": null, "elapsed_seconds": 120}
+        });
         let meeting = &status["meeting"];
         let start_ms = NOW_MS - meeting["elapsed_seconds"].as_i64().unwrap() * 1000;
         find_folder(root, meeting["id"].as_str(), Some(start_ms))
