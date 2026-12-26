@@ -11,7 +11,6 @@ use sidenote::core::{self, TaskItem, TaskStatus, Urgency};
 use std::{borrow::Cow, collections::BTreeSet, rc::Rc};
 
 const SUMMARY_INDENT: f32 = 16.0;
-const MARKER: f32 = 16.0;
 const POINT_GAP: f32 = 9.0;
 const RAIL_GROUP_CAP: usize = 3;
 
@@ -504,17 +503,21 @@ fn header(
     .children(project::form(s, k, &m.id, p))
 }
 
-fn bullet(kind: &str, origin: &str, p: Palette) -> El {
-    let mark = match kind {
-        "decided" => widgets::dot(5.0, p.ink),
-        "open" => el().size(5.0, 5.0).radius(2.5).border(1.0, p.mark),
-        "response" => el().size(5.0, 5.0).radius(2.5).border(1.2, p.faint),
-        _ => widgets::dot(5.0, p.ink.alpha(0.55)),
+/// A summary line's mark: solid on a point, hollow on a reply. It stays on the first text line.
+fn bullet(reply: bool, origin: &str, p: Palette) -> El {
+    let mark = if reply {
+        el().size(5.0, 5.0).radius(2.5).border(1.0, p.mark)
+    } else {
+        widgets::dot(5.0, p.mark)
     };
-    col()
-        .size(MARKER, READ.style().line_height)
-        .center()
-        .child(mark.key(format!("meeting-bullet-{origin}")))
+    let height = READ.style().line_height;
+    el().size(SUMMARY_INDENT, height)
+        .child(mark.key(format!("meeting-bullet-{origin}")).pin(
+            Some(3.0),
+            Some(10.0 * height / READ.lh),
+            None,
+            None,
+        ))
 }
 
 fn point(s: &State, pt: &Point, origin: String, timed: bool, p: Palette) -> El {
@@ -523,20 +526,6 @@ fn point(s: &State, pt: &Point, origin: String, timed: bool, p: Palette) -> El {
     let decided = pt.kind == "decided";
     let reply = pt.kind == "response";
     let ink = if decided { p.ink } else { p.body };
-    let mark = if reply {
-        el().size(5.0, 5.0).radius(2.5).border(1.0, p.mark)
-    } else {
-        widgets::dot(5.0, p.mark)
-    };
-    let height = READ.style().line_height;
-    let marker =
-        el().size(SUMMARY_INDENT, height)
-            .child(mark.key(format!("meeting-bullet-{origin}")).pin(
-                Some(3.0),
-                Some(10.0 * height / READ.lh),
-                None,
-                None,
-            ));
     let body = (if decided { READ.bold() } else { READ })
         .wrap(&pt.text, ink)
         .key(format!("meeting-point-text-{origin}"))
@@ -552,7 +541,7 @@ fn point(s: &State, pt: &Point, origin: String, timed: bool, p: Palette) -> El {
         // Pointing at the line, or keyboard focus on its time, tints the row and shows the time.
         .hover(p.chip)
         .hover_group()
-        .child(marker)
+        .child(bullet(reply, &origin, p))
         .child(body.grow(1.0).min_w(0.0));
     if timed && let Some(at) = pt.at.iter().find(|at| core::seconds(at).is_some()) {
         let time = at.clone();
@@ -590,7 +579,7 @@ fn point(s: &State, pt: &Point, origin: String, timed: bool, p: Palette) -> El {
 fn partial_point(pt: &core::notes::partial::Point, origin: String, p: Palette) -> El {
     let decided = pt.kind == "decided";
     let reply = pt.kind == "response";
-    let ink = if reply { p.body } else { p.ink };
+    let ink = if decided { p.ink } else { p.body };
     let body = (if decided { READ.bold() } else { READ })
         .wrap(&pt.text, ink)
         .key(format!("partial-point-text-{origin}"))
@@ -599,12 +588,11 @@ fn partial_point(pt: &core::notes::partial::Point, origin: String, p: Palette) -
     row()
         .key(format!("partial-point-{origin}"))
         .w_full()
-        .gap(POINT_GAP)
         .py(if reply { Space::X1 } else { Space::X2 })
-        .pl(if reply { MARKER + POINT_GAP } else { Space::X0 })
+        .pl(if reply { SUMMARY_INDENT } else { Space::X0 })
         .radius(corner(Radius::SEGMENT_COMPACT_ITEM))
         .items_start()
-        .child(bullet(&pt.kind, &origin, p))
+        .child(bullet(reply, &origin, p))
         .child(body.grow(1.0).min_w(Space::X0))
 }
 
@@ -864,9 +852,8 @@ fn narrative(
                 row()
                     .w_full()
                     .items_start()
-                    .gap(POINT_GAP)
                     .py(2.0)
-                    .child(bullet("fact", &key, p))
+                    .child(bullet(false, &key, p))
                     .child(
                         col()
                             .grow(1.0)
@@ -5486,6 +5473,11 @@ mod tests {
                 .text
                 .as_deref(),
             Some("Use cedar frames for the first batch.")
+        );
+        assert_eq!(
+            element(&rt, "partial-point-text-partial-pt-0-0").rect[0]
+                - element(&rt, "partial-point-partial-pt-0-0").rect[0],
+            super::SUMMARY_INDENT
         );
         section_absent(&rt, "meeting-next-steps");
         section_absent(&rt, "meeting-tasks-column");
