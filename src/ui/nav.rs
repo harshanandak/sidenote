@@ -501,6 +501,7 @@ fn sidebar_count(n: usize, p: Palette) -> El {
         ..roles::CONTROL
     }
     .line(n.to_string(), p.faint)
+    .shrink_by(0.0)
     .a11y_hidden()
 }
 
