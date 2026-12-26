@@ -108,6 +108,7 @@ struct ChatRunPlan {
 /// Session state for the full-page Chats workspace.
 #[derive(Default)]
 pub struct ChatsUi {
+    pending: Option<ChatRead>,
     pub filter: ChatFilter,
     pub active: Option<ChatThreadFull>,
     pub composer: TextEdit,
@@ -127,7 +128,29 @@ pub struct ChatsUi {
     pub reconcile_pending: bool,
 }
 
+struct ChatRead {
+    reply: Receiver<ChatResult>,
+    generation: u64,
+    requested: Option<String>,
+    reconcile: bool,
+    index: Arc<ChatsIndex>,
+}
+
+struct ChatResult {
+    index: Option<ChatsIndex>,
+    id: Option<String>,
+    thread: std::io::Result<Option<ChatThreadFull>>,
+}
+
 impl ChatsUi {
+    pub(super) fn cancel_read(&mut self) {
+        self.pending = None;
+    }
+
+    fn opening(&self) -> bool {
+        self.pending.as_ref().is_some_and(|read| !read.reconcile)
+    }
+
     fn close_rename(&mut self) {
         self.renaming = false;
         self.rename_input.focused = false;
@@ -363,27 +386,9 @@ impl State {
         self.chats.composer = TextEdit::new(&restored);
     }
 
-    pub(super) fn refresh_chats_index_now(&mut self) {
-        if let Ok(entries) = chat_store(self).list_cached_or_rebuild() {
-            let threads = entries
-                .into_iter()
-                .map(|e| ChatSummary {
-                    id: e.id,
-                    title: e.title,
-                    scope: scope_short_label(&e.scope).to_string(),
-                    updated_at: e.updated_at,
-                    message_count: e.message_count,
-                    pinned: e.pinned,
-                    preview: e.preview,
-                })
-                .collect();
-            self.chats_index = Arc::new(ChatsIndex { threads });
-        }
-    }
-
     /// Reloads the open chat after a history refresh. A stream on another chat does not block
     /// it; a stream on the open chat defers it, leaving `reconcile_pending` set. Returns whether
-    /// the open chat changed.
+    /// a reload was scheduled.
     pub(super) fn reconcile_active_chat(&mut self) -> bool {
         self.keep_active_chat_listed();
         let Some(id) = self.chats.active.as_ref().map(|t| t.meta.id.clone()) else {
@@ -398,66 +403,183 @@ impl State {
         {
             return false;
         }
-        match chat_store(self).load_thread(&id) {
-            Ok(Some(full)) => self.chats.active = Some(full),
-            Ok(None) => {
-                self.chats.close_rename();
-                self.chats.active = None;
-                self.hub.chat_id = None;
-            }
-            Err(_) => return false,
-        }
         self.chats.reconcile_pending = false;
+        self.begin_chat_read(Some(id), true);
         true
+    }
+
+    fn install_chat(&mut self, full: ChatThreadFull) {
+        self.switch_chat_draft(Some(&full.meta.id));
+        if matches!(
+            full.meta.scope,
+            ChatScope::Project(_) | ChatScope::Person(_) | ChatScope::Team(_)
+        ) {
+            let key = format!("scope-{}", to_ask_scope(&full.meta.scope).hash());
+            self.ask_settings
+                .scoped_threads
+                .insert(key, full.meta.id.clone());
+        }
+        self.upsert_chat_summary(&full);
+        self.hub.chat_id = Some(full.meta.id.clone());
+        self.chats.active = Some(full);
+        self.keep_active_chat_listed();
+    }
+
+    fn show_created_chat(&mut self, full: ChatThreadFull) {
+        self.enter_chats_page();
+        self.chats.close_rename();
+        self.chats.scope_picker = false;
+        self.chats.error = None;
+        self.install_chat(full);
     }
 
     pub(super) fn sync_active_chat(&mut self, requested: Option<String>) {
         self.chats.close_rename();
         self.chats.scope_picker = false;
         self.chats.error = None;
-        if self.chats_index.threads.is_empty() {
-            self.refresh_chats_index_now();
-        }
+        self.switch_chat_draft(None);
+        self.chats.active = None;
+        self.hub.chat_id = requested.or_else(|| self.hub.chat_id.clone());
+        self.begin_chat_read(self.hub.chat_id.clone(), false);
+    }
+
+    fn begin_chat_read(&mut self, requested: Option<String>, reconcile: bool) {
         let store = chat_store(self);
-        let target_id = requested.or_else(|| self.hub.chat_id.clone()).or_else(|| {
-            self.chats_index
-                .threads
-                .iter()
-                .find(|t| filter_matches(t, self.chats.filter))
-                .map(|t| t.id.clone())
+        let wake = self.waker.clone();
+        let index = self.chats_index.clone();
+        let filter = self.chats.filter;
+        let (send, reply) = std::sync::mpsc::channel();
+        self.chats.pending = Some(ChatRead {
+            reply,
+            generation: core::mutation_generation(),
+            requested: requested.clone(),
+            reconcile,
+            index: index.clone(),
         });
-        let Some(id) = target_id else {
-            self.switch_chat_draft(None);
-            self.chats.active = None;
-            self.hub.chat_id = None;
-            return;
+        if std::thread::Builder::new()
+            .name("chat-read".into())
+            .spawn(move || {
+                let mut result = ChatResult {
+                    index: None,
+                    id: requested,
+                    thread: Ok(None),
+                };
+                result.thread = (|| {
+                    if !reconcile && index.threads.is_empty() {
+                        match store.list_cached_or_rebuild() {
+                            Ok(entries) => {
+                                let threads = entries
+                                    .into_iter()
+                                    .map(|e| ChatSummary {
+                                        id: e.id,
+                                        title: e.title,
+                                        scope: scope_short_label(&e.scope).to_string(),
+                                        updated_at: e.updated_at,
+                                        message_count: e.message_count,
+                                        pinned: e.pinned,
+                                        preview: e.preview,
+                                    })
+                                    .collect();
+
+                                result.index = Some(ChatsIndex { threads });
+                            }
+                            Err(error) if result.id.is_none() => return Err(error),
+                            Err(_) => {}
+                        }
+                    }
+                    if result.id.is_none() {
+                        result.id = result
+                            .index
+                            .as_ref()
+                            .unwrap_or(&index)
+                            .threads
+                            .iter()
+                            .find(|t| filter_matches(t, filter))
+                            .map(|t| t.id.clone());
+                    }
+                    let Some(id) = &result.id else {
+                        return Ok(None);
+                    };
+                    let full = store.load_thread(id)?;
+                    if !reconcile
+                        && *id == core::chat_store::legacy_thread_id(core::ALL_KEY)
+                        && let Some(thread) = &full
+                    {
+                        let _ = store.ensure_legacy_thread(
+                            core::ALL_KEY,
+                            ChatScope::AllMeetings,
+                            &thread.meta.title,
+                        );
+                    }
+                    Ok(full)
+                })();
+                if send.send(result).is_ok()
+                    && let Some(wake) = wake
+                {
+                    wake();
+                }
+            })
+            .is_err()
+        {
+            self.chats.cancel_read();
+            self.chats.error = Some("Could not start loading the chat.".into());
+        }
+    }
+
+    pub(super) fn poll_chat_read(&mut self) -> bool {
+        let Some(read) = self.chats.pending.take() else {
+            return false;
         };
-        match store.load_thread(&id) {
-            Ok(Some(full)) => {
-                if id == core::chat_store::legacy_thread_id(core::ALL_KEY) {
-                    let _ = store.ensure_legacy_thread(
-                        core::ALL_KEY,
-                        ChatScope::AllMeetings,
-                        &full.meta.title,
-                    );
-                }
-                self.switch_chat_draft(Some(&full.meta.id));
-                if matches!(
-                    full.meta.scope,
-                    ChatScope::Project(_) | ChatScope::Person(_) | ChatScope::Team(_)
-                ) {
-                    let key = format!("scope-{}", to_ask_scope(&full.meta.scope).hash());
-                    self.ask_settings
-                        .scoped_threads
-                        .insert(key, full.meta.id.clone());
-                }
-                self.upsert_chat_summary(&full);
-                self.hub.chat_id = Some(full.meta.id.clone());
-                self.chats.active = Some(full);
-                self.keep_active_chat_listed();
+        let result = match read.reply.try_recv() {
+            Ok(result) => result,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                self.chats.pending = Some(read);
+                return false;
             }
+            Err(_) => {
+                self.chats.error = Some("Could not load the chat. Try again.".into());
+                return true;
+            }
+        };
+        if read.reconcile {
+            if self.chats.active.as_ref().map(|t| &t.meta.id) != read.requested.as_ref() {
+                return false;
+            }
+            if self
+                .chats
+                .running
+                .as_ref()
+                .is_some_and(|run| Some(&run.thread_id) == read.requested.as_ref())
+            {
+                self.chats.reconcile_pending = true;
+                return false;
+            }
+        } else if self.hub.chat_id != read.requested || self.chats.active.is_some() {
+            return false;
+        }
+        if read.generation != core::mutation_generation()
+            || !Arc::ptr_eq(&read.index, &self.chats_index)
+        {
+            self.begin_chat_read(read.requested, read.reconcile);
+            return false;
+        }
+        if let Some(index) = result.index {
+            self.chats_index = Arc::new(index);
+        }
+        match result.thread {
+            Ok(Some(full)) if result.id.as_ref() == Some(&full.meta.id) => {
+                if read.reconcile {
+                    self.chats.active = Some(full);
+                } else {
+                    self.install_chat(full);
+                }
+            }
+            Ok(Some(_)) => self.chats.error = Some("Could not verify the selected chat.".into()),
             Ok(None) => {
-                self.remove_chat_summary(&id);
+                if let Some(id) = result.id {
+                    self.remove_chat_summary(&id);
+                }
+                self.chats.close_rename();
                 self.switch_chat_draft(None);
                 self.chats.active = None;
                 self.hub.chat_id = None;
@@ -466,6 +588,7 @@ impl State {
                 self.chats.error = Some(chat_error(&error, "Could not open the chat. Try again."));
             }
         }
+        true
     }
 
     pub fn start_new_chat(&mut self, scope: ChatScope) {
@@ -476,8 +599,7 @@ impl State {
                     meta: meta.clone(),
                     messages: Vec::new(),
                 };
-                self.upsert_chat_summary(&full);
-                self.open_chats(Some(meta.id.clone()));
+                self.show_created_chat(full);
                 if self
                     .chats
                     .active
@@ -645,12 +767,10 @@ impl State {
                     meta: forked.clone(),
                     messages: Vec::new(),
                 };
-                self.upsert_chat_summary(&full);
                 if forked.id == id {
                     self.ask_settings.scoped_threads.retain(|_, tid| *tid != id);
-                    self.chats.active = Some(full);
                 }
-                self.open_chats(Some(forked.id));
+                self.show_created_chat(full);
                 self.request_refresh();
             }
             Err(error) => {
@@ -1099,7 +1219,7 @@ impl State {
     }
 
     pub fn send_chat_message(&mut self) {
-        if self.chats.running.is_some() {
+        if self.chats.opening() || self.chats.running.is_some() {
             return;
         }
         if let Some(active) = &self.chats.active
@@ -1493,7 +1613,9 @@ fn history_list(s: &State, p: Palette) -> El {
         .gap(Space::X8)
         .child(segmented_track(segs, SegmentedVariant::Compact, p).w_full());
 
-    if filtered.is_empty() {
+    if filtered.is_empty() && s.chats.opening() {
+        list = list.child(roles::META.wrap("Loading chats…", p.faint));
+    } else if filtered.is_empty() {
         list = list.child(roles::META.wrap("No chats match this filter yet.", p.faint));
     } else {
         for entry in filtered {
@@ -1962,6 +2084,9 @@ fn scope_chip(label: String, p: Palette) -> El {
 }
 
 fn conversation_pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
+    if s.chats.opening() {
+        return col().child(roles::SMALL.wrap("Loading chat…", p.soft));
+    }
     let Some(active) = &s.chats.active else {
         let mut empty = col().w_full().gap(Space::X12);
         if let Some(error) = &s.chats.error {
@@ -3058,6 +3183,7 @@ mod tests {
             state.start_new_chat(ChatScope::AllMeetings);
             let id = open_id(&state).unwrap();
             state.open_chats(Some(id.clone()));
+            settle_chat(&mut state);
             let delete = format!("chat-delete-{id}");
             let mut rt = rune::Runtime::new(state, crate::ui::view, size, rune::Env::default());
             for (case, scope, _, expected_label) in &scopes {
@@ -3131,6 +3257,7 @@ mod tests {
             state.start_new_chat(ChatScope::AllMeetings);
             let id = open_id(&state).unwrap();
             state.open_chats(Some(id));
+            settle_chat(&mut state);
             let mut rt = rune::Runtime::new(state, crate::ui::view, size, rune::Env::default());
             for (case, title) in &titles {
                 let context = format!("{case} at {}x{}", size.0, size.1);
@@ -3175,6 +3302,7 @@ mod tests {
         state.start_new_chat(ChatScope::AllMeetings);
         let id = open_id(&state).unwrap();
         state.open_chats(Some(id.clone()));
+        settle_chat(&mut state);
         let delete = format!("chat-delete-{id}");
         let mut rt = rune::Runtime::new(
             state,
@@ -3410,6 +3538,7 @@ mod tests {
 
         add_question(dir.path(), &second_id);
         state.sync_active_chat(Some(second_id.clone()));
+        settle_chat(&mut state);
         state.fork_active_chat_scope(ChatScope::Meeting("1-1".into()));
         let third_id = state.chats.active.as_ref().unwrap().meta.id.clone();
         assert_ne!(second_id, third_id);
@@ -3427,6 +3556,7 @@ mod tests {
         assert_eq!(state.chats_index.threads.len(), 3);
 
         state.delete_chat(&third_id);
+        settle_chat(&mut state);
         assert_eq!(state.chats_index.threads.len(), 2);
     }
 
@@ -3660,6 +3790,95 @@ mod tests {
             device_id: String::new(),
             legacy_order: None,
         }
+    }
+
+    fn queue_chat_result(state: &mut State) {
+        let read = state.chats.pending.as_mut().unwrap();
+        let result = read
+            .reply
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        let (send, reply) = std::sync::mpsc::channel();
+        assert!(send.send(result).is_ok());
+        read.reply = reply;
+    }
+
+    fn settle_chat(state: &mut State) {
+        while state.chats.pending.is_some() {
+            queue_chat_result(state);
+            state.poll_chat_read();
+        }
+    }
+
+    #[test]
+    fn cold_chat_open_reads_off_window_and_switching_keeps_drafts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "4");
+        state.start_new_chat(ChatScope::AllMeetings);
+        let first = open_id(&state).unwrap();
+        state.chats.composer = TextEdit::new("A draft");
+        state.start_new_chat(ChatScope::Project("orion".into()));
+        let second = open_id(&state).unwrap();
+        state.chats.composer = TextEdit::new("Another draft");
+        state.chats_index = Arc::default();
+        let reads = core::file_reads::Scope::begin();
+        state.open_chats(Some(first.clone()));
+        assert_eq!(reads.stats().reads, 0);
+        assert!(state.chats.opening());
+        assert!(state.chats.active.is_none());
+        queue_chat_result(&mut state);
+        state.open_chats(Some(second.clone()));
+        settle_chat(&mut state);
+        assert_eq!(open_id(&state), Some(second));
+        assert_eq!(state.chats.composer.text, "Another draft");
+        state.open_chats(Some(first.clone()));
+        settle_chat(&mut state);
+        assert_eq!(reads.stats().reads, 0);
+        assert_eq!(open_id(&state), Some(first));
+        assert_eq!(state.chats.composer.text, "A draft");
+        assert_eq!(state.chats_index.threads.len(), 2);
+    }
+
+    #[test]
+    fn saved_or_deleted_while_opening_rejects_the_old_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "4");
+        state.start_new_chat(ChatScope::AllMeetings);
+        let id = open_id(&state).unwrap();
+        state.open_chats(Some(id.clone()));
+        queue_chat_result(&mut state);
+        add_question(dir.path(), &id);
+        settle_chat(&mut state);
+        assert_eq!(state.chats.active.as_ref().unwrap().messages.len(), 1);
+        state.open_chats(Some(id.clone()));
+        queue_chat_result(&mut state);
+        ChatStore::new(dir.path().to_owned())
+            .delete_thread(&id)
+            .unwrap();
+        settle_chat(&mut state);
+        assert!(state.chats.active.is_none());
+        assert!(state.hub.chat_id.is_none());
+        assert!(state.chats_index.threads.iter().all(|t| t.id != id));
+    }
+
+    #[test]
+    fn failed_chat_read_shows_error_and_preserves_draft_for_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "4");
+        state.start_new_chat(ChatScope::AllMeetings);
+        let id = open_id(&state).unwrap();
+        state.chats.composer = TextEdit::new("Keep this");
+        let path = dir.path().join("device.json");
+        let original = std::fs::read(&path).unwrap();
+        std::fs::write(&path, b"{").unwrap();
+        state.open_chats(Some(id.clone()));
+        settle_chat(&mut state);
+        assert!(state.chats.error.is_some());
+        assert!(state.chats.active.is_none());
+        std::fs::write(path, original).unwrap();
+        state.open_chats(Some(id));
+        settle_chat(&mut state);
+        assert_eq!(state.chats.composer.text, "Keep this");
     }
 
     fn state_in(dir: &std::path::Path, device: &str) -> State {
@@ -3927,6 +4146,7 @@ mod tests {
             open_id(&state).unwrap()
         });
         state.open_chats(Some(ids[0].clone()));
+        settle_chat(&mut state);
         state.toggle_active_chat_pin();
         let mut rt = rune::Runtime::new(state, view, (1280.0, 900.0), rune::Env::default());
         rt.frame(0.0);
@@ -3940,6 +4160,10 @@ mod tests {
     fn press(rt: &mut rune::Runtime<State>, key: &str) {
         rt.click(key);
         rt.frame(0.0);
+        if rt.state.chats.pending.is_some() {
+            settle_chat(&mut rt.state);
+            rt.frame(0.0);
+        }
     }
 
     fn delete_key(rt: &rune::Runtime<State>) -> Option<String> {
@@ -4163,6 +4387,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut rt, [pinned, first, second]) = chats_page(dir.path());
         rt.update(|s, _| s.open_chats(Some(first.clone())));
+        settle_chat(&mut rt.state);
         press(&mut rt, "chats-filter-meetings");
         assert_eq!(open_id(&rt.state), Some(first));
 
@@ -4216,6 +4441,7 @@ mod tests {
         rt.pointer_move(x, y);
         rt.pointer_down(x, y);
         rt.update(|s, _| s.open_chats(Some(first.clone())));
+        settle_chat(&mut rt.state);
         rt.frame(0.0);
         rt.pointer_up(x, y);
         rt.frame(0.0);
@@ -4279,6 +4505,7 @@ mod tests {
 
         rt.update(|s, _| {
             s.sync_active_chat(Some(first.clone()));
+            settle_chat(s);
             s.chats.composer.text = "half typed".into();
         });
         rt.frame(0.0);
@@ -4330,6 +4557,7 @@ mod tests {
         let (mut rt, [pinned, first, _]) = chats_page(dir.path());
         ask_to_delete(&mut rt);
         rt.update(|s, _| s.sync_active_chat(Some(first.clone())));
+        settle_chat(&mut rt.state);
         let store = ChatStore::new(dir.path().to_path_buf());
         store.delete_thread(&pinned).unwrap();
         press(&mut rt, "delete-confirm");
@@ -4368,6 +4596,7 @@ mod tests {
 
         state.set_chat_filter(ChatFilter::Meetings);
         state.open_chats(Some(pinned.clone()));
+        settle_chat(state);
         assert_eq!(state.chats.filter, ChatFilter::All);
 
         state.toggle_active_chat_pin();
@@ -4376,6 +4605,7 @@ mod tests {
         threads.iter_mut().for_each(|t| t.pinned = false);
         state.chats_index = Arc::new(ChatsIndex { threads });
         state.reconcile_active_chat();
+        settle_chat(state);
         assert_eq!(state.chats.filter, ChatFilter::All);
         assert_eq!(open_id(state), Some(pinned));
     }
@@ -4393,6 +4623,7 @@ mod tests {
         state.chats.reconcile_pending = true;
 
         assert!(state.reconcile_active_chat());
+        settle_chat(&mut state);
         assert!(state.chats.active.is_none());
         assert!(!state.chats.reconcile_pending);
     }
@@ -4546,6 +4777,7 @@ mod tests {
                 .unwrap();
         }
         state.sync_active_chat(Some(parent_id));
+        settle_chat(&mut state);
         assert_eq!(state.chats.active.as_ref().unwrap().messages.len(), 2);
 
         state.fork_active_chat_scope(ChatScope::Meeting("1700000000002-1".into()));
@@ -5377,6 +5609,7 @@ mod tests {
             .delete_thread(&real_id)
             .unwrap();
         assert!(state.reconcile_active_chat());
+        settle_chat(&mut state);
         assert!(!state.chats.renaming);
         assert_eq!(state.chats.error, None);
         assert!(state.chats.active.is_none());
