@@ -1,7 +1,7 @@
 use super::{VERSION, exclusive_at};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process,
@@ -205,21 +205,56 @@ fn append_record_with_legacy_lock(
     // Release the legacy handle before admitting the next queued writer.
     let _queue = queue_lock(directory)?;
     let _legacy = acquire(directory)?;
+    append_locked(directory, record, File::write_all)
+}
+
+fn append_locked(
+    directory: &Path,
+    record: &[u8],
+    write: impl FnOnce(&mut File, &[u8]) -> io::Result<()>,
+) -> io::Result<()> {
     let active = directory.join(ACTIVE);
-    match fs::metadata(&active) {
-        Ok(metadata) if metadata.len() > MAX_FILE => fs::remove_file(&active)?,
-        Ok(metadata) if metadata.len() + record.len() as u64 > MAX_FILE => {
+    let open = || {
+        OpenOptions::new()
+            .create(true)
+            .read(true)
+            .append(true)
+            .open(&active)
+    };
+    let mut file = open()?;
+    let mut len = file.metadata()?.len();
+    let mut separator = false;
+    let size = len.saturating_add(record.len() as u64);
+    if len > 0 && size <= MAX_FILE {
+        file.seek(SeekFrom::End(-1))?;
+        let mut last = [0];
+        file.read_exact(&mut last)?;
+        separator = last != [b'\n'];
+    }
+    if size > MAX_FILE || (size == MAX_FILE && separator) {
+        drop(file);
+        if len > MAX_FILE {
+            fs::remove_file(&active)?;
+        } else {
             fs::rename(&active, directory.join(ARCHIVE))?;
         }
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
+        file = open()?;
+        len = 0;
+        separator = false;
     }
-    OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&active)?
-        .write_all(record)
+    let prefix = if separator {
+        file.write_all(b"\n")
+    } else {
+        Ok(())
+    };
+    prefix
+        .and_then(|()| write(&mut file, record))
+        .inspect_err(|_| {
+            let _ = OpenOptions::new()
+                .write(true)
+                .open(&active)
+                .and_then(|file| file.set_len(len));
+        })
 }
 
 #[cfg(test)]
@@ -342,6 +377,50 @@ mod tests {
         .unwrap();
         assert!(legacy_holder.is_none());
         assert_eq!(fs::read(root.path().join(ACTIVE)).unwrap(), b"probe\n");
+    }
+
+    #[test]
+    fn logger_rolls_back_a_partial_write() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path();
+        let active = directory.join(ACTIVE);
+        append_record(directory, b"first\n").unwrap();
+        let error = append_locked(directory, b"failed\n", |file, record| {
+            file.write_all(&record[..record.len() / 2])?;
+            Err(io::ErrorKind::WriteZero.into())
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WriteZero);
+        assert_eq!(fs::read(&active).unwrap(), b"first\n");
+        append_record(directory, b"next\n").unwrap();
+        assert_eq!(fs::read(active).unwrap(), b"first\nnext\n");
+    }
+
+    #[test]
+    fn logger_separates_an_unfinished_line() {
+        let root = tempfile::tempdir().unwrap();
+        let active = root.path().join(ACTIVE);
+        fs::write(&active, b"first\npart").unwrap();
+        append_record(root.path(), b"next\n").unwrap();
+        assert_eq!(fs::read(active).unwrap(), b"first\npart\nnext\n");
+    }
+
+    #[test]
+    fn logger_counts_the_separator_toward_rotation() {
+        let root = tempfile::tempdir().unwrap();
+        let active = root.path().join(ACTIVE);
+        let archive = root.path().join(ARCHIVE);
+        let mut data = vec![b'a'; MAX_FILE as usize - 2];
+        fs::write(&active, &data).unwrap();
+        append_record(root.path(), b"x\n").unwrap();
+        assert_eq!(fs::read(&archive).unwrap(), data);
+        assert_eq!(fs::read(&active).unwrap(), b"x\n");
+
+        data.push(b'\n');
+        fs::write(&active, &data).unwrap();
+        append_record(root.path(), b"\n").unwrap();
+        data.push(b'\n');
+        assert_eq!(fs::read(active).unwrap(), data);
     }
 
     #[test]
