@@ -292,8 +292,7 @@ pub(super) fn status_chip(
 ) -> Option<El> {
     let tab = main_tab(s, m);
     if matches!(tab, Tab::Transcript | Tab::Summary)
-        && let Some((id, message)) = &s.hex.notes_error
-        && id == &m.id
+        && let Some(message) = s.hex.notes_error.get(&m.id)
         && matches!(
             *message,
             core::notes::queue::MISSING_TEXT | core::notes::queue::MISSING_AUDIO
@@ -305,21 +304,33 @@ pub(super) fn status_chip(
                 .key("meeting-missing-transcript"),
         );
     }
-    let live_only = s
+    let status = s
         .transcribe
-        .live_only
+        .status
         .as_ref()
         .filter(|(id, _)| id == &m.id && m.device.is_none())
-        .map(|(_, audio)| *audio);
-    let limited = m.interrupted || live_only.is_some();
+        .map(|(_, status)| *status)
+        .unwrap_or_default();
+    let limited = m.interrupted || status.live_only.is_some() || status.missing.is_some();
     let warning = || {
-        if let Some(audio) = live_only {
+        if let Some(audio) = status.live_only {
             let text = if audio {
                 "This transcript uses live text only. Some words may be missing."
             } else {
                 "Only the live transcript was saved. Some words may be missing."
             };
             return roles::SMALL.wrap(text, p.ink).key("meeting-live-only");
+        }
+        if let Some(side) = status.missing {
+            use sidenote::core::retranscribe::MissingAudio;
+            let text = match side {
+                MissingAudio::Microphone => {
+                    "Part of your microphone audio is missing from this transcript."
+                }
+                MissingAudio::System => "Part of the call audio is missing from this transcript.",
+                MissingAudio::Unspecified => "Part of the audio is missing from this transcript.",
+            };
+            return roles::SMALL.wrap(text, p.ink).key("meeting-audio-missing");
         }
         roles::SMALL
             .wrap(core::export::INTERRUPTED, p.ink)
@@ -3109,7 +3120,7 @@ mod tests {
             "Generate must not retarget the live recording"
         );
         assert_eq!(
-            rt.state.hex.notes_error.as_ref().map(|(id, _)| id.as_str()),
+            rt.state.hex.notes_error.keys().next().map(String::as_str),
             Some(id.as_str()),
             "Generate must act on the shown meeting"
         );
@@ -3807,17 +3818,53 @@ mod tests {
         let original = serde_json::json!({"status": "complete"});
         let mut rt = reading_page_at(Some(&id), (1334.0, 900.0), None);
         section_absent(&rt, "meeting-live-only");
+        section_absent(&rt, "meeting-audio-missing");
         let mut manifest = original.clone();
+        for (warnings, expected) in [
+            (
+                vec!["skipped 2 microphone audio chunks during transcription: system error"],
+                "Part of your microphone audio is missing from this transcript.",
+            ),
+            (
+                vec!["Skipped damaged track microphone.wav."],
+                "Part of your microphone audio is missing from this transcript.",
+            ),
+            (
+                vec!["Skipped damaged track system.wav."],
+                "Part of the call audio is missing from this transcript.",
+            ),
+            (
+                vec![
+                    "Skipped damaged track system.wav.",
+                    "Skipped damaged track microphone.wav.",
+                ],
+                "Part of the audio is missing from this transcript.",
+            ),
+            (
+                vec!["unknown warning"],
+                "Part of the audio is missing from this transcript.",
+            ),
+        ] {
+            manifest["transcription_warnings"] = serde_json::json!(warnings);
+            std::fs::write(&path, manifest.to_string()).unwrap();
+            refresh(&mut rt);
+            assert_eq!(
+                element(&rt, "meeting-audio-missing").text.as_deref(),
+                Some(expected)
+            );
+        }
         manifest[core::retranscribe::LIVE_ONLY] = true.into();
         std::fs::write(&path, manifest.to_string()).unwrap();
         std::fs::write(folder.join("system.wav"), b"audio").unwrap();
         refresh(&mut rt);
+        section_absent(&rt, "meeting-audio-missing");
         assert_eq!(
             element(&rt, "meeting-live-only").text.as_deref(),
             Some("This transcript uses live text only. Some words may be missing.")
         );
         std::fs::remove_file(folder.join("system.wav")).unwrap();
         refresh(&mut rt);
+        section_absent(&rt, "meeting-audio-missing");
         assert_eq!(
             element(&rt, "meeting-live-only").text.as_deref(),
             Some("Only the live transcript was saved. Some words may be missing.")
@@ -3825,6 +3872,7 @@ mod tests {
         std::fs::write(path, original.to_string()).unwrap();
         refresh(&mut rt);
         section_absent(&rt, "meeting-live-only");
+        section_absent(&rt, "meeting-audio-missing");
         isolated_process::acknowledge_pass();
     }
 
@@ -5419,6 +5467,30 @@ mod tests {
             false,
             true,
         );
+    }
+
+    #[test]
+    fn saved_recording_bar_shares_the_note_column() {
+        if reading_test_in_parent("saved_recording_bar_shares_the_note_column") {
+            return;
+        }
+        let id = header_fixture(99, false, true, Some("routed"));
+        for scene in ["recording", "paused"] {
+            let mut rt = reading_page(&id, 1320.0, None);
+            rt.update(|s, _| {
+                live::parts_scene(s, scene);
+                s.live_open = false;
+                s.meeting_ui.side_panel_open = false;
+            });
+            settle_reading(&mut rt);
+            let main = element(&rt, "meeting-main").rect;
+            let ask = element(&rt, "ask-pill").rect;
+            let capsule = element(&rt, "recording-logo-pill").rect;
+            assert_eq!((ask[0], ask[2]), (main[0], main[2]));
+            assert_eq!((ask[2], ask[3]), (640.0, 48.0));
+            assert!(capsule[0] >= ask[0] && capsule[0] + capsule[2] <= ask[0] + ask[2]);
+        }
+        isolated_process::acknowledge_pass();
     }
 
     #[test]

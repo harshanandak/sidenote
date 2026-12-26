@@ -22,7 +22,7 @@ struct Pending {
 struct Loaded {
     saved: std::io::Result<Saved>,
     notes: bool,
-    audio: Option<bool>,
+    transcript: Option<core::retranscribe::TranscriptStatus>,
     suggestions: bool,
     missing_thread: bool,
 }
@@ -46,7 +46,7 @@ impl State {
         let key = self.ask_key();
         let scope = self.active_scoped_ask().map(chats::to_chat_scope);
         let thread = self.active_scoped_thread_id().map(str::to_owned);
-        self.transcribe.live_only = None;
+        self.transcribe.status = None;
         let generation = core::mutation_generation();
         if self.meeting_switch.cache_generation != generation {
             self.meeting_switch.cache.clear();
@@ -109,9 +109,7 @@ impl State {
                     && core::meeting_parts::read(&core::state_dir(), &id).is_ok_and(|m| {
                         m.is_some_and(|m| m.parts.is_empty() && m.pending_start_ms.is_none())
                     });
-                let audio = local
-                    .then(|| core::retranscribe::live_only_audio(&id))
-                    .flatten();
+                let transcript = local.then(|| core::retranscribe::transcript_status(&id));
                 let suggestions = local
                     && core::recognition::RecognitionCache::load(&core::state_dir()).is_ok_and(
                         |cache| cache.meetings.get(&id).is_some_and(|rows| !rows.is_empty()),
@@ -120,7 +118,7 @@ impl State {
                     .send(Loaded {
                         saved,
                         notes,
-                        audio,
+                        transcript,
                         suggestions,
                         missing_thread,
                     })
@@ -179,7 +177,7 @@ impl State {
             self.meeting_tab = meeting::Tab::Notes;
         }
         if !pending.refreshed {
-            self.transcribe.live_only = loaded.audio.map(|audio| (pending.id.clone(), audio));
+            self.transcribe.status = loaded.transcript.map(|status| (pending.id.clone(), status));
             if loaded.suggestions {
                 self.refresh_speaker_suggestions();
             }

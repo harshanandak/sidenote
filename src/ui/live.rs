@@ -357,6 +357,7 @@ pub struct Live {
     recovery_in_flight: bool,
     audio_recovered_part: Option<String>,
     parts_checked: Option<Instant>,
+    transcript_work: parts::TranscriptWork,
     adopted_duration: Option<AdoptedDuration>,
     // Session-local recording identity; never included in timing records.
     pub(super) recording_id: u64,
@@ -594,6 +595,7 @@ impl Live {
             recovery_in_flight: false,
             audio_recovered_part: None,
             parts_checked: None,
+            transcript_work: Default::default(),
             adopted_duration: None,
             stopped: (phase == Phase::Making).then(Instant::now),
             wall_start: Local::now(),
@@ -1001,7 +1003,7 @@ impl State {
         self.deferred_notes_failures
             .retain(|id, _| !ids.contains(id));
         self.hex.summary_refusal.take_if(|(id, _)| ids.contains(id));
-        self.hex.notes_error.take_if(|(id, _)| ids.contains(id));
+        self.hex.notes_error.retain(|id, _| !ids.contains(id));
         self.live_ready.take_if(|id| ids.contains(id));
         if self
             .live
@@ -1822,6 +1824,7 @@ impl State {
         if self.live_delete_running() {
             return false;
         }
+        let list_rev = self.list_rev;
         if self.live.as_ref().is_some_and(|l| {
             !l.scene
                 && !(l.close_failed || l.source_lost)
@@ -1830,17 +1833,17 @@ impl State {
         }) {
             self.parts_sync();
         }
-        let saved = self.live_saved();
+        let saved = (self.list_rev != list_rev) | self.live_saved() | self.poll_transcript(false);
         let stopping = self.hex_stop_pending();
         let visible = self.on_live() && hex::window_shown();
         let hint = hex::recording_id(self);
         let start_ms = hex::recording_start(self).map(|(at, _)| at.timestamp_millis());
         let explicit_only = self.hex_explicit_id_only();
         let Some(live) = self.live.as_mut() else {
-            return false;
+            return saved;
         };
         if live.scene {
-            return false;
+            return saved;
         }
         let mut changed = saved;
         live.watching.store(

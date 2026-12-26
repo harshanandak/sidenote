@@ -1299,7 +1299,7 @@ impl State {
 
     fn load_saved(&mut self) {
         self.meeting_switch.cancel();
-        self.refresh_live_only();
+        self.refresh_transcript_status();
         if let Some(scope) = self.active_scoped_ask().cloned() {
             let (key, saved) = self.load_scoped_ask_saved(&scope);
             self.saved = saved;
@@ -3077,7 +3077,7 @@ impl State {
                     }
                     return;
                 }
-                self.refresh_live_only();
+                self.refresh_transcript_status();
                 let Some(data) = result.data else {
                     return;
                 };
@@ -3724,9 +3724,9 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
         if let Some(snapshot) = s.scan_tx.as_ref().and_then(|h| h.take()) {
             changed |= snapshot.data.is_some();
             let _part = perf::part(perf::Source::Refreshed);
-            let before = s.transcribe.live_only.as_ref().map(|(_, audio)| *audio);
+            let before = s.transcribe.status.as_ref().map(|(_, status)| *status);
             apply(s, Event::Refreshed(snapshot), tx);
-            changed |= before != s.transcribe.live_only.as_ref().map(|(_, audio)| *audio);
+            changed |= before != s.transcribe.status.as_ref().map(|(_, status)| *status);
             recording_timing::observe_ui(s);
         }
         if let Some(relay) = s.scan_tx.as_ref().and_then(|h| h.take_relay()) {

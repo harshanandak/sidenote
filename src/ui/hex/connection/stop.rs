@@ -422,13 +422,8 @@ impl State {
             && !self.hex_finishing_failed(id)
             && (self.hex.error == Some(FINISHING)
                 || self.hex.state().is_some_and(transcribing)
-                || self
-                    .hex
-                    .notes_error
-                    .as_ref()
-                    .is_some_and(|(meeting, error)| {
-                        meeting == id && *error == crate::ui::live::PART_FINISHING_WAIT
-                    }))
+                || self.hex.notes_error.get(id).copied()
+                    == Some(crate::ui::live::PART_FINISHING_WAIT))
     }
 
     pub(in crate::ui) fn hex_finishing_failed(&self, id: &str) -> bool {
@@ -437,13 +432,8 @@ impl State {
             .iter()
             .any(|write| write.record.stop.aggregate_id == id && write.watch.timed_out)
             || ((self.hex_has_finishing(id)
-                || self
-                    .hex
-                    .notes_error
-                    .as_ref()
-                    .is_some_and(|(meeting, error)| {
-                        meeting == id && *error == crate::ui::live::PART_FINISHING_WAIT
-                    }))
+                || self.hex.notes_error.get(id).copied()
+                    == Some(crate::ui::live::PART_FINISHING_WAIT))
                 && self.hex.connection.stopped())
     }
 
