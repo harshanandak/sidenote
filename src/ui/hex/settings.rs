@@ -7894,6 +7894,87 @@ pub(in crate::ui) mod tests {
     }
 
     #[test]
+    fn helpers_sidebar_starts_on_agents_but_recording_restores_its_tab() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.open_hex();
+        navigate(&mut state, Page::Hex, 1);
+        let mut rt = settings_runtime(state, (1320.0, 900.0));
+        let key = "settings-page-Models and agents";
+        for keyboard in [false, true] {
+            rt.update(|s, _| navigate(s, Page::Helpers, 1));
+            settle_appearance(&mut rt);
+            assert_eq!(active(&rt.state), (Page::Helpers, 1));
+            tap_key(&mut rt, "settings-page-Recording");
+            assert_eq!(active(&rt.state), (Page::Hex, 1));
+            if keyboard {
+                rt.update(|_, tx| tx.focus(key, true));
+                rt.frame(0.0);
+                rt.key(rune::Key::Enter.into());
+            } else {
+                tap_key(&mut rt, key);
+            }
+            settle_appearance(&mut rt);
+            assert_eq!(active(&rt.state), (Page::Helpers, 0));
+        }
+    }
+
+    #[test]
+    fn helpers_links_back_and_search_keep_explicit_tabs() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.open_hex();
+        navigate(&mut state, Page::Helpers, 0);
+        let mut rt = settings_runtime(state, (1320.0, 900.0));
+        rt.update(|_, tx| follow_link(tx, Page::Helpers, 1));
+        settle_appearance(&mut rt);
+        assert_eq!(active(&rt.state), (Page::Helpers, 1));
+        rt.update(|_, tx| follow_link(tx, Page::General, 0));
+        settle_appearance(&mut rt);
+        assert_eq!(active(&rt.state), (Page::General, 0));
+        for tab in [1, 0] {
+            tap_key(&mut rt, "settings-back");
+            settle_appearance(&mut rt);
+            assert_eq!(active(&rt.state), (Page::Helpers, tab));
+        }
+        for (key, tab) in [("speech-models", 1), ("ask-agent-row", 0)] {
+            let dest = index(&rt.state).into_iter().find(|d| d.key == key).unwrap();
+            rt.update(|s, _| jump(s, dest));
+            assert_eq!(active(&rt.state), (Page::Helpers, tab));
+            assert_eq!(rt.state.hex.shell.highlighted.as_ref().unwrap().0, key);
+        }
+    }
+
+    #[test]
+    fn settings_entry_geometry_in_both_themes() {
+        crate::test_paths::isolate();
+        assert_eq!(crate::ui::theme::PAGE_TITLE, 26.0);
+        for width in [360.0, 1320.0] {
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                let mut state = State::new();
+                state.open_hex();
+                state.theme_mode = mode;
+                state.hex.settings = serde_json::from_str(include_str!(
+                    "../../../tools/ui-fixtures/settings-recording.json"
+                ))
+                .unwrap();
+                navigate(&mut state, Page::Hex, 1);
+                let rt = settings_runtime(state, (width, 900.0));
+                let elements = rt.elements();
+                let [x, _, w, h] = element_rect(&elements, "settings-title");
+                assert_eq!(h, 32.0);
+                assert_eq!(w, (width - 32.0).min(700.0));
+                assert!(x >= 0.0 && x + w <= width);
+                for key in ["recorder-microphone-row", "recorder-system-audio-row"] {
+                    let [left, _, row_w, row_h] = element_rect(&elements, key);
+                    assert!(row_h >= 44.0, "{key}");
+                    assert!(left >= x && left + row_w <= x + w, "{key}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn old_saved_settings_tab_indices_open_safely() {
         crate::test_paths::isolate();
         for memory in [false, true] {
