@@ -266,6 +266,17 @@ jobs:
         run: |
           cargo clippy --workspace --locked --all-targets --features asr-runtime -- -D warnings
           cargo clippy --workspace --locked --all-targets --features dev,asr-runtime -- -D warnings
+      - name: Test vendored device pairing
+        if: matrix.shard == 'dev-asr' && needs.changes.outputs.full_rust == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --manifest-path crates/sidenote-sync/vendor/spake2/Cargo.toml \
+            --target-dir "$RUNNER_TEMP/spake2-target" --lib --features std |
+            tee "$RUNNER_TEMP/spake2-tests.log"
+          awk '/^test result: ok\. [0-9]+ passed;/ { passed = $4 }
+               END { if (passed < 9) { print "Expected at least 9 passing spake2 tests"; exit 1 } }' \
+            "$RUNNER_TEMP/spake2-tests.log"
       - name: Run Linux shard tests
         shell: bash
         run: |
