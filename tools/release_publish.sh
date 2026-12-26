@@ -247,6 +247,55 @@ latest_asset_matches() {
     [[ ${existing[${asset##*/}]-} == "sha256:${checksum%% *}" ]]
 }
 
+load_latest_inventory() {
+    local -n target=$1
+    local name digest
+    target=()
+    while IFS=$'\t' read -r name digest; do
+        if [[ -n $name ]]; then target[$name]=$digest; fi
+    done <<< "$2"
+}
+
+validate_saved_latest_shared() {
+    local -n asset_digests=$1
+    local version=$2 setup_copy=$3 sums_copy=$4 setup_asset=$5 sums_asset=$6
+    local full="sidenote-$version-latest-full.nupkg" delta="sidenote-$version-latest-delta.nupkg"
+    local line checksum name inventory_sum setup_sum
+    local -A saved=()
+    local checksum_line='^([0-9a-f]{64})  ([A-Za-z0-9._-]+)$'
+    checksum=$(sha256sum -- "$setup_copy") || return 1
+    setup_sum=${checksum%% *}
+    [[ ${asset_digests[$setup_asset]-} == "sha256:$setup_sum" ]] || return 1
+    checksum=$(sha256sum -- "$sums_copy") || return 1
+    [[ ${asset_digests[$sums_asset]-} == "sha256:${checksum%% *}" ]] || return 1
+    while IFS= read -r line || [[ -n $line ]]; do
+        [[ $line =~ $checksum_line ]] || return 1
+        checksum=${BASH_REMATCH[1]} name=${BASH_REMATCH[2]}
+        case $name in releases.latest.json|sidenote-latest-Setup.exe|"$full"|"$delta") ;; *) return 1 ;; esac
+        [[ ! ${saved[$name]+x} ]] || return 1
+        saved[$name]=$checksum
+    done < "$sums_copy"
+    for name in releases.latest.json "$full"; do
+        inventory_sum=${asset_digests[$name]-}
+        [[ $inventory_sum == sha256:* && ${saved[$name]-} == "${inventory_sum#sha256:}" ]] || return 1
+    done
+    [[ ${saved[sidenote-latest-Setup.exe]-} == "$setup_sum" ]] || return 1
+    if [[ ${saved[$delta]+x} || ${asset_digests[$delta]+x} ]]; then
+        inventory_sum=${asset_digests[$delta]-}
+        [[ $inventory_sum == sha256:* && ${saved[$delta]-} == "${inventory_sum#sha256:}" ]] || return 1
+    fi
+}
+
+prepare_interrupted_latest_shared_restore() {
+    local version=$1 setup_asset=$2 sums_asset=$3 dest=$4 digests_name=$5
+    local release setup_file="$dest/sidenote-latest-Setup.exe" sums_file="$dest/SHA256SUMS"
+    mkdir -- "$dest" || return 1
+    release=$(authenticated_latest_read "$public_api/releases/tags/latest-main") || return 1
+    latest_asset_read "$release" "$setup_asset" > "$setup_file" &&
+        latest_asset_read "$release" "$sums_asset" > "$sums_file" &&
+        validate_saved_latest_shared "$digests_name" "$version" "$setup_file" "$sums_file" "$setup_asset" "$sums_asset"
+}
+
 print_latest_ref_failure_headers() {
     local line secret
     LC_ALL=C awk '
@@ -652,17 +701,37 @@ obsolete_latest_packages() {
     done <<< "$rows"
 }
 
+cleanup_latest_recovery_copies() {
+    local name rows
+    rows=$(
+        for name; do
+            if [[ $name == *.previous-* ]]; then printf '%s\n' "$name"; fi
+        done | LC_ALL=C sort
+    ) || return 1
+    while IFS= read -r name; do
+        if [[ -n $name ]]; then
+            latest_write 'Delete stale Latest asset' gh release delete-asset latest-main "$name" --repo "$repo" --yes
+        fi
+    done <<< "$rows"
+}
+
 cleanup_latest_assets() {
-    local obsolete=$1 name
+    local obsolete=$1 name rows
     shift
     while IFS= read -r name; do
         if [[ -n $name ]]; then latest_write 'Delete obsolete Latest package' gh release delete-asset latest-main "$name" --repo "$repo" --yes; fi
     done <<< "$obsolete"
-    for name; do
-        if [[ $name == *.pending || $name == *.previous-* ]]; then
+    rows=$(
+        for name; do
+            if [[ $name == *.pending ]]; then printf '%s\n' "$name"; fi
+        done | LC_ALL=C sort
+    ) || return 1
+    while IFS= read -r name; do
+        if [[ -n $name ]]; then
             latest_write 'Delete stale Latest asset' gh release delete-asset latest-main "$name" --repo "$repo" --yes
         fi
-    done
+    done <<< "$rows"
+    cleanup_latest_recovery_copies "$@"
 }
 
 refresh_latest_release() {
@@ -676,9 +745,7 @@ refresh_latest_release() {
     local package_pattern="^sidenote-(${latest:2:-1})-latest-(full|delta)\.nupkg$"
     if [[ $rolling_state == exists ]]; then
         inventory=$(latest_inventory) || exit 1
-        while IFS=$'\t' read -r name digest; do
-            if [[ -n $name ]]; then existing[$name]=$digest; fi
-        done <<< "$inventory"
+        load_latest_inventory existing "$inventory"
         if [[ $latest_status == identical && ( $rolling_draft != false || -z ${existing[releases.latest.json]+x} ) ]]; then
             echo 'An identical Latest tag requires a published release and feed.' >&2
             return 1
@@ -734,6 +801,7 @@ refresh_latest_release() {
                 --repo "$repo" --json isPrerelease,body --jq 'select(.isPrerelease == true) | .body') || exit 1
             if [[ $published_notes == "$(<"$notes_file")" ]]; then
                 verify_latest_candidate
+                cleanup_latest_recovery_copies "${!existing[@]}"
                 echo "Commit $sha is identical relative to latest-main; Latest already publishes the proved package."
                 return
             fi
@@ -756,18 +824,56 @@ refresh_latest_release() {
             packages+=("$asset")
         fi
     done
-    if [[ $DRY_RUN == 0 && $published_cmp == 1 && $feed_missing == false ]]; then
-        local baseline
-        if [[ $latest_tag_exists == true ]] && baseline=$(
-            export inventory published_version readback_dir notes_file public_api
-            export -f capture_latest_baseline latest_ref latest_release_meta latest_release_observation authenticated_latest_read \
-                verify_public_latest check_public_latest_identity record_latest_readback_failure latest_asset_read latest_file_proof
-            timeout -k 1s 25s bash -O nullglob -euo pipefail -c capture_latest_baseline
-        ); then
-            { read -r baseline_ref; read -r baseline_proof; read -r baseline_meta; } <<< "$baseline"
+    if [[ $published_cmp == 1 && $feed_missing == false ]]; then
+        if [[ $latest_tag_exists != true ]]; then
+            if [[ $DRY_RUN == 0 ]]; then
+                echo 'Could not verify the previous Latest rollback baseline; refusing to publish.' >&2
+                exit 1
+            fi
         else
-            echo 'Could not verify the previous Latest rollback baseline; refusing to publish.' >&2
-            exit 1
+            local saved_setup_name="sidenote-latest-Setup.exe.previous-$published_version"
+            local saved_sums_name="SHA256SUMS.previous-$published_version"
+            local saved_stage="$runner_temp/latest-readback-dry-run/saved-shared"
+            if [[ $DRY_RUN == 0 ]]; then
+                if [[ ${existing[$saved_setup_name]+x} && ${existing[$saved_sums_name]+x} &&
+                    ( ${existing[sidenote-latest-Setup.exe]-} != "${existing[$saved_setup_name]}" ||
+                      ${existing[SHA256SUMS]-} != "${existing[$saved_sums_name]}" ) ]] &&
+                    prepare_interrupted_latest_shared_restore "$published_version" "$saved_setup_name" "$saved_sums_name" \
+                        "$readback_dir/restored-shared" existing; then
+                    latest_write 'Restore interrupted Latest Setup' gh release upload latest-main \
+                        "$readback_dir/restored-shared/sidenote-latest-Setup.exe" --repo "$repo" --clobber || exit 1
+                    latest_write 'Restore interrupted Latest SHA256SUMS' gh release upload latest-main \
+                        "$readback_dir/restored-shared/SHA256SUMS" --repo "$repo" --clobber || exit 1
+                    inventory=$(latest_inventory) || exit 1
+                    load_latest_inventory existing "$inventory"
+                fi
+                local baseline
+                if baseline=$(
+                    export inventory published_version readback_dir notes_file public_api
+                    export -f capture_latest_baseline latest_ref latest_release_meta latest_release_observation authenticated_latest_read \
+                        verify_public_latest check_public_latest_identity record_latest_readback_failure latest_asset_read latest_file_proof
+                    timeout -k 1s 25s bash -O nullglob -euo pipefail -c capture_latest_baseline
+                ); then
+                    { read -r baseline_ref; read -r baseline_proof; read -r baseline_meta; } <<< "$baseline"
+                else
+                    echo 'Could not verify the previous Latest rollback baseline; refusing to publish.' >&2
+                    exit 1
+                fi
+                saved_stage="$readback_dir/saved-shared"
+                mkdir -- "$saved_stage" &&
+                    cp -- "$readback_dir/previous/sidenote-latest-Setup.exe" "$saved_stage/$saved_setup_name" &&
+                    cp -- "$readback_dir/previous/SHA256SUMS" "$saved_stage/$saved_sums_name" || exit 1
+            fi
+            # Keep a verified rollback copy until the replacement generation passes public readback.
+            # gh uploads multiple files concurrently; save Setup before SHA256SUMS.
+            latest_write 'Save previous Latest Setup' gh release upload latest-main \
+                "$saved_stage/$saved_setup_name" --repo "$repo" --clobber
+            latest_write 'Save previous Latest SHA256SUMS' gh release upload latest-main \
+                "$saved_stage/$saved_sums_name" --repo "$repo" --clobber
+            if [[ $DRY_RUN == 0 ]]; then
+                existing[$saved_setup_name]=''
+                existing[$saved_sums_name]=''
+            fi
         fi
     fi
     if [[ $feed_missing == true ]]; then

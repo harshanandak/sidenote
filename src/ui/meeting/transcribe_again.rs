@@ -21,6 +21,8 @@ const FIELD: &str = "transcribe-search";
 const TOAST_FOR: Duration = Duration::from_secs(6);
 const PROGRESS_EVERY: Duration = Duration::from_millis(500);
 const LIST_ROWS: f32 = 7.0;
+/// The languages listed first, in this order. The rest wait behind "More languages".
+const USUAL: [&str; 3] = ["en", "hi", "te"];
 const STOPPED_EARLY: &str =
     "Sidenote could not finish transcribing. The transcript has not changed.";
 
@@ -31,9 +33,12 @@ pub(super) struct Picker {
     languages: Option<Result<Vec<Language>, NoLanguages>>,
     pub(super) search: TextEdit,
     chosen: Option<Language>,
+    /// "More languages" was pressed.
+    more: bool,
 }
 
 struct Run {
+    first: bool,
     meeting: String,
     language: &'static str,
     handle: Handle,
@@ -43,6 +48,7 @@ struct Run {
 #[derive(Default)]
 pub(in crate::ui) struct TranscribeUi {
     pub(super) picker: Option<Picker>,
+    pub(in crate::ui) status: Option<(String, retranscribe::TranscriptStatus)>,
     run: Option<Run>,
     restoring: bool,
     finished: VecDeque<String>,
@@ -55,6 +61,13 @@ pub enum Msg {
 }
 
 impl State {
+    pub(in crate::ui) fn refresh_transcript_status(&mut self) {
+        self.transcribe.status = self
+            .current()
+            .filter(|m| m.device.is_none())
+            .map(|m| (m.id.clone(), retranscribe::transcript_status(&m.id)));
+    }
+
     fn transcribe_work(&self, work: impl FnOnce() -> Msg + Send + 'static) -> bool {
         let (events, waker) = (self.events_tx.clone(), self.waker.clone());
         thread::Builder::new()
@@ -69,7 +82,9 @@ impl State {
     }
 
     fn transcribe_busy(&self) -> Option<&'static str> {
-        if self.transcribe.run.is_some() {
+        if self.transcribe.run.as_ref().is_some_and(|run| run.first) {
+            Some("A meeting is being transcribed")
+        } else if self.transcribe.run.is_some() {
             Some("A meeting is being transcribed again")
         } else if self.transcribe.restoring {
             Some("Restoring\u{2026}")
@@ -90,6 +105,7 @@ impl State {
             languages: None,
             search,
             chosen: None,
+            more: false,
         });
         if !self.transcribe_work(|| Msg::Languages(retranscribe::available_languages())) {
             self.transcribe_message(Msg::Languages(Err(NoLanguages::Unknown)));
@@ -100,7 +116,7 @@ impl State {
         let Some(picker) = &self.transcribe.picker else {
             return;
         };
-        let Some(language) = chosen(picker) else {
+        let Some(language) = chosen(picker, &listed(picker).0) else {
             return;
         };
         if let Some(reason) = self.transcribe_busy() {
@@ -112,19 +128,25 @@ impl State {
             .iter()
             .find(|m| m.id == picker.meeting)
             .cloned();
+        let first = picker.trigger == "meeting-transcribe";
         self.transcribe.picker = None;
         let Some(meeting) = meeting else {
             return;
         };
         let handle = Handle::default();
         self.transcribe.run = Some(Run {
+            first,
             meeting: meeting.id.clone(),
             language: language.name,
             handle: handle.clone(),
             shown: 0,
         });
         tx.announce(
-            format!("Transcribing again in {}", language.name),
+            if first {
+                format!("Transcribing in {}", language.name)
+            } else {
+                format!("Transcribing again in {}", language.name)
+            },
             rune::LiveRegion::Polite,
         );
         let started = self.transcribe_work(move || {
@@ -168,19 +190,32 @@ impl State {
                 };
                 match result {
                     Ok(complete) => {
-                        let mut words = format!("Transcribed again in {}.", run.language);
+                        let mut words = if run.first {
+                            format!("Transcribed in {}.", run.language)
+                        } else {
+                            format!("Transcribed again in {}.", run.language)
+                        };
                         if !complete {
                             words.push_str(" Some audio could not be transcribed.");
                         }
-                        if self
-                            .meetings
-                            .iter()
-                            .any(|m| m.id == run.meeting && m.has_summary())
+                        if !run.first
+                            && self
+                                .meetings
+                                .iter()
+                                .any(|m| m.id == run.meeting && m.has_summary())
                         {
                             words.push_str(" The summary still uses the old transcript.");
                         }
                         words
                     }
+                    Err(Failure::Cancelled) if run.first => "Stopped.".into(),
+                    Err(Failure::Failed(words)) if run.first => words
+                        .replace(" The transcript has not changed.", "")
+                        .replace(" Its transcript has not changed.", "")
+                        .replace("transcribe this meeting again", "transcribe this meeting")
+                        .replace("transcribed again", "transcribed")
+                        .replace("transcribe it again", "transcribe it")
+                        .replace("Transcribe it again", "Transcribe it"),
                     Err(Failure::Cancelled) => "Stopped. The transcript has not changed.".into(),
                     Err(Failure::Failed(words)) => words,
                 }
@@ -218,23 +253,81 @@ impl State {
     }
 }
 
-fn matching(picker: &Picker) -> impl Iterator<Item = Language> {
-    let wanted = picker.search.text.trim().to_lowercase();
-    picker
+/// The languages on show, and those waiting behind "More languages". A search looks through all
+/// of them, and a picked language never waits.
+fn listed(picker: &Picker) -> (Vec<Language>, Vec<Language>) {
+    let place = |language: &Language| USUAL.iter().position(|code| *code == language.code);
+    let mut all: Vec<Language> = picker
         .languages
         .iter()
         .flatten()
         .flatten()
         .copied()
-        .filter(move |language| language.name.to_lowercase().contains(&wanted))
+        .collect();
+    all.sort_by_key(|language| place(language).unwrap_or(USUAL.len()));
+    let wanted = sidenote::core::normalize_search_text(&picker.search.text);
+    if !wanted.is_empty() {
+        all.retain(|language| {
+            sidenote::core::normalize_search_text(language.name).contains(&wanted)
+        });
+        return (all, Vec::new());
+    }
+    if picker.more || !all.iter().any(|language| place(language).is_some()) {
+        return (all, Vec::new());
+    }
+    all.into_iter()
+        .partition(|language| place(language).is_some() || picker.chosen == Some(*language))
 }
 
-/// The picked language while the search still shows it, or the only one the search leaves.
-fn chosen(picker: &Picker) -> Option<Language> {
-    let mut found = matching(picker);
-    matching(picker)
-        .find(|language| picker.chosen == Some(*language))
-        .or_else(|| found.next().filter(|_| found.next().is_none()))
+/// The picked language while it is on show, or the only one a search leaves.
+fn chosen(picker: &Picker, shown: &[Language]) -> Option<Language> {
+    let picked = picker.chosen.filter(|language| shown.contains(language));
+    picked.or(match shown {
+        [only] if !picker.search.text.trim().is_empty() => Some(*only),
+        _ => None,
+    })
+}
+
+pub(in crate::ui) fn needs_check(m: &Meeting) -> bool {
+    m.device.is_none() && m.interrupted && m.lines.is_empty()
+}
+
+/// Whether notes must wait: the saved words are still being checked, or there are none to use.
+pub(in crate::ui) fn notes_blocked(s: &State, m: &Meeting) -> bool {
+    needs_check(m) && !words_saved(s, m)
+}
+
+/// Whether the check found words in the recording's folder, even when the page has no lines.
+pub(super) fn words_saved(s: &State, m: &Meeting) -> bool {
+    matches!(&s.transcribe.status, Some((id, status)) if id == &m.id && status.saved_words)
+}
+
+pub(in crate::ui) fn missing_reason(s: &State, m: &Meeting) -> Option<&'static str> {
+    if !needs_check(m) || s.selected.as_ref() != Some(&m.id) {
+        return None;
+    }
+    match &s.transcribe.status {
+        Some((id, status)) if id == &m.id => status.interruption,
+        _ => Some("Checking the recording…"),
+    }
+}
+
+pub(super) fn missing_notice(s: &State, m: &Meeting, message: &'static str, p: Palette) -> El {
+    let mut notice = col().items_start().pt(Space::X16).gap(Space::X8).child(
+        roles::SMALL
+            .wrap(message, p.ink)
+            .key("meeting-missing-transcript"),
+    );
+    if message == core::notes::queue::MISSING_TEXT {
+        let id = m.id.clone();
+        notice = notice.child(
+            button("Transcribe meeting", ButtonVariant::Neutral, p)
+                .key("meeting-transcribe")
+                .disabled(s.transcribe_busy().is_some())
+                .on_press(move |s: &mut State| s.pick_language(&id, "meeting-transcribe")),
+        );
+    }
+    notice
 }
 
 pub(super) fn menu_rows(s: &State, m: &Meeting, p: Palette) -> Vec<El> {
@@ -248,7 +341,7 @@ pub(super) fn menu_rows(s: &State, m: &Meeting, p: Palette) -> Vec<El> {
         }
     };
     let mut rows = Vec::new();
-    if retranscribe::has_audio(m) {
+    if missing_reason(s, m).is_none() && retranscribe::has_audio(m) {
         let (id, trigger) = (m.id.clone(), format!("more-meeting-{}-button", m.id));
         rows.push(
             entry("Transcribe in another language", "transcribe-again")
@@ -312,12 +405,18 @@ fn field(s: &mut State) -> &mut TextEdit {
     }
 }
 
+fn language_key(language: Language) -> String {
+    format!("transcribe-language-{}", language.code)
+}
+
 pub(in crate::ui) fn overlay(s: &State, k: &DialogKit, p: Palette, layer: &mut Vec<El>) {
     let Some(picker) = &s.transcribe.picker else {
         return;
     };
-    let chosen = chosen(picker);
-    let rows: Vec<_> = matching(picker)
+    let (shown, waiting) = listed(picker);
+    let chosen = chosen(picker, &shown);
+    let rows: Vec<_> = shown
+        .into_iter()
         .map(|language| {
             let on = chosen == Some(language);
             menu_item(
@@ -328,7 +427,7 @@ pub(in crate::ui) fn overlay(s: &State, k: &DialogKit, p: Palette, layer: &mut V
                 false,
                 p,
             )
-            .key(format!("transcribe-language-{}", language.code))
+            .key(language_key(language))
             .role("radio")
             .focus_selected(on)
             .hover(p.chip)
@@ -373,18 +472,38 @@ pub(in crate::ui) fn overlay(s: &State, k: &DialogKit, p: Palette, layer: &mut V
             })
             .children(rows),
     };
+    let more = waiting.first().map(|&first| {
+        row().child(
+            button("More languages", ButtonVariant::Ghost, p)
+                .key("transcribe-more")
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if let Some(picker) = &mut s.transcribe.picker {
+                        picker.more = true;
+                        tx.focus(language_key(first), true);
+                    }
+                }),
+        )
+    });
     let mut go = button("Transcribe", ButtonVariant::Primary, p)
         .key("transcribe-start")
         .on_press(|s: &mut State, tx: &mut Tx| s.start_transcribing(tx));
     if chosen.is_none() {
         go = go.disabled(true).focusable(false).layer_opacity(0.5);
     }
-    let body = [
-        roles::SECTION.wrap("Transcribe in another language", p.ink),
-        roles::SMALL.wrap(
+    let (title, description) = if picker.trigger == "meeting-transcribe" {
+        (
+            "Transcribe meeting",
+            "Choose the recording’s language. Sidenote transcribes the audio on this device.",
+        )
+    } else {
+        (
+            "Transcribe in another language",
             "Reads the saved audio again on this device. Your notes stay as they are, and you can restore the current transcript.",
-            p.soft,
-        ),
+        )
+    };
+    let top = [
+        roles::SECTION.wrap(title, p.ink),
+        roles::SMALL.wrap(description, p.soft),
         dialog_field(
             &picker.search,
             (FIELD, "Search languages"),
@@ -394,23 +513,19 @@ pub(in crate::ui) fn overlay(s: &State, k: &DialogKit, p: Palette, layer: &mut V
             p,
         ),
         list,
-        row()
-            .gap(Space::X8)
-            .justify_end()
-            .child(
-                button("Cancel", ButtonVariant::Ghost, p)
-                    .key("transcribe-close")
-                    .on_press(close),
-            )
-            .child(go),
     ];
+    let actions = row()
+        .gap(Space::X8)
+        .justify_end()
+        .child(
+            button("Cancel", ButtonVariant::Ghost, p)
+                .key("transcribe-close")
+                .on_press(close),
+        )
+        .child(go);
     dialog(
-        (
-            "transcribe-dialog",
-            "Transcribe in another language",
-            &picker.trigger,
-        ),
-        body,
+        ("transcribe-dialog", title, &picker.trigger),
+        top.into_iter().chain(more).chain([actions]),
         close,
         p,
         layer,
@@ -424,6 +539,7 @@ pub(in crate::ui) fn scene(s: &mut State, running: bool) {
     };
     if running {
         s.transcribe.run = Some(Run {
+            first: false,
             meeting: id,
             language: "Hindi",
             handle: Handle::default(),
@@ -448,6 +564,7 @@ pub(in crate::ui) fn scene(s: &mut State, running: bool) {
         languages: Some(Ok(languages.into())),
         search: TextEdit::new(""),
         chosen: Some(languages[4]),
+        more: false,
     });
 }
 

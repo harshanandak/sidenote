@@ -409,7 +409,7 @@ fn freshness_queue_receipts_require_successful_publication() {
             let (mut saved, errors) =
                 crate::core::scan_catalog(&root.0, meetings, &root.0.join("peers"));
             assert!(errors.is_empty(), "{errors:?}");
-            saved.pop().unwrap().notes_freshness
+            saved.pop().unwrap()
         };
         fs::write(&source_path, raw("old")).unwrap();
         sweep();
@@ -424,7 +424,7 @@ fn freshness_queue_receipts_require_successful_publication() {
         drain(&root.0, &settings, &mut fake);
         fs::write(&source_path, raw("new revision")).unwrap();
         sweep();
-        assert_eq!(loaded().english_transcript, NotKnownStale);
+        assert_eq!(loaded().notes_freshness.english_transcript, NotKnownStale);
         sweep();
         let snapshot = || {
             fs::read_dir(&folder)
@@ -436,16 +436,59 @@ fn freshness_queue_receipts_require_successful_publication() {
                 .collect::<std::collections::BTreeMap<_, _>>()
         };
         let before = snapshot();
-        let freshness = loaded();
+        let meeting = loaded();
+        let notice = "These notes were made before the transcript changed.";
+        assert_eq!(
+            crate::core::export::notes_markdown(&meeting).contains(notice),
+            !script_wins
+        );
+        let freshness = meeting.notes_freshness;
         assert_eq!(snapshot(), before);
         assert_eq!(freshness.english_transcript, stale);
-        assert_eq!(freshness.summary, NotKnownStale);
+        if script_wins {
+            assert_eq!(freshness.summary, NotKnownStale);
+        } else {
+            assert_eq!(freshness.summary, stale);
+        }
         let receipt = root.0.join(format!("local/notes-receipts-v1/{ID}.json"));
         let mut recorded: serde_json::Value =
             serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+        if script_wins {
+            assert!(recorded[1].is_null());
+        } else {
+            let summary_path = folder.join("english-summary.json");
+            let bytes = fs::read(&summary_path).unwrap();
+            let mut legacy = recorded.clone();
+            legacy[1] = serde_json::Value::Null;
+            crate::core::store_io::write(&receipt, &legacy).unwrap();
+            let old = loaded().notes_freshness;
+            assert_eq!(old.english_transcript, stale);
+            assert_eq!(old.summary, NotKnownStale);
+            crate::core::store_io::write(&receipt, &recorded).unwrap();
+            let path = folder.join("english-transcript.md");
+            let (english, stamp) =
+                crate::core::meeting_router::inputs::Snapshot::read_stamped(&path, 4096).unwrap();
+            freshness::record(&root.0, &folder, ID, &english, "invalid", stamp);
+            let meeting = loaded();
+            assert!(crate::core::export::notes_markdown(&meeting).contains(notice));
+            let updated = meeting.notes_freshness;
+            assert_eq!(updated.english_transcript, NotKnownStale);
+            assert_eq!(updated.summary, stale);
+            crate::core::store_io::atomic_write(&summary_path, &bytes).unwrap();
+            assert_eq!(loaded().notes_freshness.summary, NotKnownStale);
+            let mut edited: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            edited["title"] = "Northwind".into();
+            store_io::write(&summary_path, &edited).unwrap();
+            let (_, stamp) =
+                crate::core::meeting_router::inputs::Snapshot::read_stamped(&summary_path, 4096)
+                    .unwrap();
+            recorded[1]["stamp"] = stamp.into();
+            store_io::write(&receipt, &recorded).unwrap();
+            assert_eq!(loaded().notes_freshness.summary, NotKnownStale);
+        }
         for malformed in [b"{".to_vec(), vec![b' '; 4097]] {
             fs::write(&receipt, malformed).unwrap();
-            assert_eq!(loaded().english_transcript, NotKnownStale);
+            assert_eq!(loaded().notes_freshness.english_transcript, NotKnownStale);
         }
         let path = folder.join("english-transcript.md");
         let loaded_text = fs::read_to_string(&path).unwrap();
@@ -1008,14 +1051,16 @@ fn timeout_and_missing_helper_do_not_retry_automatically() {
 }
 #[test]
 fn empty_transcript_is_terminal() {
-    let root = Temp::new();
-    meeting(&root.0, "");
-    let s = settings_fixture();
-    enqueue(&root.0, &s, None);
-    let mut fake = Fake::new(vec![]);
-    drain(&root.0, &s, &mut fake);
-    assert_eq!(state(&root.0), JobState::Empty);
-    assert!(fake.calls.is_empty());
+    for request in [None, Some(Request::MakeNotes), Some(Request::TryAgain)] {
+        let root = Temp::new();
+        meeting(&root.0, "");
+        let s = settings_fixture();
+        enqueue(&root.0, &s, request);
+        let mut fake = Fake::new(vec![]);
+        drain(&root.0, &s, &mut fake);
+        assert_eq!(state(&root.0), JobState::Empty, "{request:?}");
+        assert!(fake.calls.is_empty());
+    }
 }
 #[test]
 fn privacy_failure_logs_never_include_meeting_or_helper_output() {
@@ -1492,6 +1537,137 @@ fn failed_redo_keeps_original_summary_and_overrides() {
         original
     );
     assert_eq!(state(&root.0), JobState::BadOutput);
+}
+
+fn write_two_row_redo_capture(folder: &Path) -> (String, String) {
+    let first_text = format!("first synthetic capture {}", vec!["word"; 25].join(" "));
+    let second_text = "second synthetic capture marker";
+    let first =
+        serde_json::json!({"start_ms":1000,"end_ms":2000,"source":"microphone","text":first_text});
+    let second =
+        serde_json::json!({"start_ms":2000,"end_ms":3000,"source":"system","text":second_text});
+    fs::write(
+        folder.join("transcript.ndjson"),
+        format!("{first}\n{second}\n"),
+    )
+    .unwrap();
+    (first_text, second_text.into())
+}
+
+fn redo_defers_after_capture_change(routing: bool, change: fn(&Path)) {
+    let root = Temp::new();
+    let folder = meeting(&root.0, PRIVATE);
+    let mut config: crate::core::Config = store_io::read(&root.0.join("config.json")).unwrap();
+    config.labs.after_stop_language_routing = routing;
+    store_io::write(&root.0.join("config.json"), &config).unwrap();
+    write_two_row_redo_capture(&folder);
+    fs::write(folder.join("english-summary.json"), summary()).unwrap();
+    let s = settings_fixture();
+    enqueue(&root.0, &s, Some(Request::RedoTasks));
+    let transcript = folder.join("transcript.ndjson");
+    queue::AFTER_JOB_INPUT.set(Some(Box::new(move || change(&transcript))));
+    let mut fake = Fake::new(vec![
+        Ok(serde_json::json!({"todo":[{"title":"Synthetic redo task"}]}).to_string()),
+        Ok(sorted()),
+    ]);
+    drain(&root.0, &s, &mut fake);
+    assert!(
+        fake.calls.is_empty(),
+        "changed capture reached the helper prompt: {:?}",
+        fake.calls
+    );
+    let job = queue::read(&root.0, ID).unwrap().unwrap();
+    assert_eq!(job.state, JobState::Queued);
+}
+
+fn cut_second_row(transcript: &Path) {
+    let bytes = fs::read(transcript).unwrap();
+    let second_row = bytes.iter().position(|byte| *byte == b'\n').unwrap() + 1;
+    let cut = second_row + (bytes.len() - second_row) / 2;
+    fs::write(transcript, &bytes[..cut]).unwrap();
+}
+
+#[test]
+fn redo_defers_when_capture_is_cut_after_classification() {
+    redo_defers_after_capture_change(true, cut_second_row);
+}
+
+#[test]
+fn redo_defers_when_capture_is_cut_with_routing_off() {
+    redo_defers_after_capture_change(false, cut_second_row);
+}
+
+#[test]
+fn redo_defers_when_capture_is_unreadable_after_classification() {
+    for routing in [true, false] {
+        redo_defers_after_capture_change(routing, |transcript| {
+            fs::remove_file(transcript).unwrap()
+        });
+    }
+}
+
+#[test]
+fn redo_uses_unchanged_capture_with_all_rows() {
+    let root = Temp::new();
+    let folder = meeting(&root.0, PRIVATE);
+    let (first_text, second_text) = write_two_row_redo_capture(&folder);
+    fs::write(folder.join("english-summary.json"), summary()).unwrap();
+    let s = settings_fixture();
+    enqueue(&root.0, &s, Some(Request::RedoTasks));
+    let mut fake = Fake::new(vec![
+        Ok(serde_json::json!({"todo":[{"title":"Synthetic redo task"}]}).to_string()),
+        Ok(sorted()),
+    ]);
+    drain(&root.0, &s, &mut fake);
+    assert!(matches!(
+        state(&root.0),
+        JobState::Done {
+            tasks_failed: false,
+            ..
+        }
+    ));
+    assert_eq!(fake.calls.len(), 2);
+    assert!(fake.calls[0].0.contains(&first_text));
+    assert!(fake.calls[0].0.contains(&second_text));
+}
+
+#[test]
+fn kept_short_original_does_not_block_the_job_behind_it() {
+    let root = Temp::new();
+    let folder = meeting(&root.0, PRIVATE);
+    let second_id = "1793946600001-123";
+    let second = root.0.join("meetings").join(second_id);
+    fs::create_dir_all(&second).unwrap();
+    for name in ["manifest.json", "transcript.ndjson", "quick-title.json"] {
+        fs::copy(folder.join(name), second.join(name)).unwrap();
+    }
+    fs::write(
+        folder.join("transcript.ndjson"),
+        serde_json::json!({"start_ms":1000,"end_ms":2000,"source":"microphone","text":"kept short synthetic capture"}).to_string(),
+    )
+    .unwrap();
+    crate::core::recording_guard::keep_in(&root.0, ID).unwrap();
+    let s = settings_fixture();
+    enqueue(&root.0, &s, None);
+    queue::enqueue_in(&root.0, &root.0.join("meetings"), second_id, None, &s).unwrap();
+    let mut fake = Fake::new(vec![
+        Ok(summary()),
+        Ok(sorted()),
+        Ok(summary()),
+        Ok(sorted()),
+    ]);
+    drain(&root.0, &s, &mut fake);
+    assert_eq!(fake.calls.len(), 4);
+    assert!(fake.calls[0].0.contains("kept short synthetic capture"));
+    for id in [ID, second_id] {
+        assert!(matches!(
+            queue::read(&root.0, id).unwrap().unwrap().state,
+            JobState::Done {
+                tasks_failed: false,
+                ..
+            }
+        ));
+    }
 }
 
 #[test]
@@ -2137,3 +2313,349 @@ fn resume_while_notes_are_queued_keeps_the_requested_snapshot() {
 }
 
 mod edited_summary;
+
+#[test]
+fn next_retry_at_includes_transiently_deferred_job() {
+    let root = Temp::new();
+    meeting(&root.0, PRIVATE);
+    let s = settings_fixture();
+    enqueue(&root.0, &s, None);
+    queue::PROCESS_ERROR.set(Some(std::io::ErrorKind::Interrupted));
+    let mut fake = Fake::new(vec![]);
+    drain(&root.0, &s, &mut fake);
+    let job = queue::read(&root.0, ID).unwrap().unwrap();
+    assert_eq!(job.state, JobState::Queued);
+    assert_eq!(job.transient_deferrals, 1);
+    let due = job.next_try_at.unwrap();
+    assert_eq!(queue::next_retry_at(&root.0, due - 1), Some(due));
+    assert_eq!(queue::next_retry_at(&root.0, due), Some(due));
+    assert_eq!(
+        queue::next_retry_at(&root.0, due + 1_000),
+        Some(due + 1_000)
+    );
+}
+
+#[test]
+fn transient_process_error_defers_with_backoff_then_terminal_backend_error() {
+    let root = Temp::new();
+    meeting(&root.0, PRIVATE);
+    let s = settings_fixture();
+    enqueue(&root.0, &s, None);
+
+    for (expected_deferrals, delay) in [(1, Some(15 * 60_000)), (2, Some(60 * 60_000)), (3, None)] {
+        queue::PROCESS_ERROR.set(Some(if expected_deferrals == 2 {
+            std::io::ErrorKind::TimedOut
+        } else {
+            std::io::ErrorKind::Interrupted
+        }));
+        let before = chrono::Utc::now().timestamp_millis();
+        let mut fake = Fake::new(vec![]);
+        drain(&root.0, &s, &mut fake);
+        let after = chrono::Utc::now().timestamp_millis();
+        let mut job = queue::read(&root.0, ID).unwrap().unwrap();
+        match delay {
+            Some(delay) => {
+                assert_eq!(job.state, JobState::Queued);
+                assert_eq!(job.transient_deferrals, expected_deferrals);
+                let due = job.next_try_at.unwrap();
+                assert!((before + delay..=after + delay).contains(&due));
+
+                queue::PROCESS_ERROR.set(Some(std::io::ErrorKind::Interrupted));
+                drain(&root.0, &s, &mut fake);
+                assert_eq!(
+                    queue::PROCESS_ERROR.take(),
+                    Some(std::io::ErrorKind::Interrupted)
+                );
+                assert_eq!(
+                    queue::read(&root.0, ID).unwrap().unwrap().next_try_at,
+                    Some(due)
+                );
+
+                job.next_try_at = Some(0);
+                store_io::write(&queue::job_path(&root.0, ID), &job).unwrap();
+            }
+            None => {
+                assert_eq!(
+                    job.state,
+                    JobState::BackendError {
+                        next_try_ms: None,
+                        exit: None,
+                    }
+                );
+                assert_eq!(job.next_try_at, None);
+            }
+        }
+    }
+}
+
+#[test]
+fn transient_timeout_after_publication_resumes_task_sorting() {
+    let root = Temp::new();
+    let folder = meeting(&root.0, PRIVATE);
+    let s = settings_fixture();
+    enqueue(&root.0, &s, None);
+    queue::AFTER_PUBLISH_ERROR.set(Some(std::io::ErrorKind::TimedOut));
+    let mut fake = Fake::new(vec![Ok(summary())]);
+    drain(&root.0, &s, &mut fake);
+
+    assert_eq!(fake.calls.len(), 1);
+    assert_eq!(fake.calls[0].1, helper::NOTES_TIMEOUT);
+    assert!(folder.join("english-summary.json").is_file());
+    assert!(!folder.join("tasks.json").exists());
+    let mut job = queue::read(&root.0, ID).unwrap().unwrap();
+    assert_eq!(job.state, JobState::Queued);
+    assert_eq!(job.transient_deferrals, 1);
+    assert!(job.sorting_pending);
+
+    job.next_try_at = Some(0);
+    store_io::write(&queue::job_path(&root.0, ID), &job).unwrap();
+    fake.replies.push_back(Ok(sorted()));
+    drain(&root.0, &s, &mut fake);
+
+    assert_eq!(fake.calls.len(), 2);
+    assert_eq!(fake.calls[1].1, helper::TASKS_TIMEOUT);
+    assert!(folder.join("tasks.json").exists());
+    let done = queue::read(&root.0, ID).unwrap().unwrap();
+    assert!(matches!(
+        done.state,
+        JobState::Done {
+            tasks_failed: false,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn non_transient_process_error_fails_immediately_without_deferring() {
+    let root = Temp::new();
+    meeting(&root.0, PRIVATE);
+    let s = settings_fixture();
+    enqueue(&root.0, &s, None);
+    queue::PROCESS_ERROR.set(Some(std::io::ErrorKind::InvalidData));
+    let mut fake = Fake::new(vec![]);
+    drain(&root.0, &s, &mut fake);
+    let job = queue::read(&root.0, ID).unwrap().unwrap();
+    assert_eq!(
+        job.state,
+        JobState::BackendError {
+            next_try_ms: None,
+            exit: None,
+        }
+    );
+    assert_eq!(job.transient_deferrals, 0);
+    assert_eq!(job.next_try_at, None);
+}
+
+struct ReadFaultGuard;
+
+impl Drop for ReadFaultGuard {
+    fn drop(&mut self) {
+        queue::JOB_READ_ERROR.set(None);
+        queue::RETRY_METADATA_READ_ERROR.set(None);
+    }
+}
+
+fn transient_retry_path(root: &Path) -> PathBuf {
+    root.join("local/notes-jobs/transient-retry.json")
+}
+
+fn read_retry_json(root: &Path) -> serde_json::Value {
+    let bytes = fs::read(transient_retry_path(root)).unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+fn make_retry_due(root: &Path, id: &str) {
+    let mut entries = read_retry_json(root);
+    entries[id]["next_at"] = serde_json::json!(0);
+    fs::write(
+        transient_retry_path(root),
+        serde_json::to_vec(&entries).unwrap(),
+    )
+    .unwrap();
+}
+
+fn quarantined_count(path: &Path) -> usize {
+    fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .filter(|entry| {
+            entry
+                .path()
+                .extension()
+                .is_some_and(|ext| ext == "quarantined")
+        })
+        .count()
+}
+
+#[test]
+fn transient_job_read_error_recovers_without_quarantine_while_parse_error_quarantines() {
+    let _guard = ReadFaultGuard;
+    let root = Temp::new();
+    meeting(&root.0, PRIVATE);
+    let s = settings_fixture();
+    enqueue(&root.0, &s, None);
+    let path = queue::job_path(&root.0, ID);
+
+    queue::JOB_READ_ERROR.set(Some(std::io::ErrorKind::Interrupted));
+    let before = chrono::Utc::now().timestamp_millis();
+    let mut fake = Fake::new(vec![]);
+    drain(&root.0, &s, &mut fake);
+    let after = chrono::Utc::now().timestamp_millis();
+
+    assert!(path.exists());
+    assert_eq!(quarantined_count(&path), 0);
+    assert_eq!(
+        queue::read(&root.0, ID).unwrap().unwrap().state,
+        JobState::Queued
+    );
+
+    let marker = transient_retry_path(&root.0);
+    assert!(marker.is_file());
+    let entries = read_retry_json(&root.0);
+    assert_eq!(entries[ID]["failures"].as_u64(), Some(1));
+    let wake_at = entries[ID]["next_at"].as_i64().unwrap();
+    let delay = 15 * 60_000;
+    assert!((before + delay..=after + delay).contains(&wake_at));
+    assert_eq!(queue::next_retry_at(&root.0, before), Some(wake_at));
+    assert_eq!(queue::next_retry_at(&root.0, wake_at), Some(wake_at));
+    assert_eq!(
+        queue::next_retry_at(&root.0, wake_at + 1_000),
+        Some(wake_at + 1_000)
+    );
+
+    queue::JOB_READ_ERROR.set(None);
+    let mut fake = Fake::new(vec![Ok(summary()), Ok(sorted())]);
+    drain(&root.0, &s, &mut fake);
+    let done = queue::read(&root.0, ID).unwrap().unwrap();
+    assert!(matches!(done.state, JobState::Done { .. }));
+    assert_eq!(quarantined_count(&path), 0);
+    assert_eq!(queue::next_retry_at(&root.0, wake_at), None);
+    assert!(!marker.exists());
+
+    let bad_root = Temp::new();
+    let bad_path = queue::job_path(&bad_root.0, ID);
+    fs::create_dir_all(bad_path.parent().unwrap()).unwrap();
+    fs::write(&bad_path, "{not json").unwrap();
+    let mut fake = Fake::new(vec![]);
+    drain(&bad_root.0, &s, &mut fake);
+    assert!(!bad_path.exists());
+    assert_eq!(quarantined_count(&bad_path), 1);
+}
+
+#[test]
+fn persistent_transient_job_read_error_quarantines_after_bound() {
+    let _guard = ReadFaultGuard;
+    let root = Temp::new();
+    meeting(&root.0, PRIVATE);
+    let s = settings_fixture();
+    enqueue(&root.0, &s, None);
+    let path = queue::job_path(&root.0, ID);
+    let marker = transient_retry_path(&root.0);
+
+    queue::JOB_READ_ERROR.set(Some(std::io::ErrorKind::Interrupted));
+    for (expected_failures, delay) in [(1, 15 * 60_000), (2, 60 * 60_000)] {
+        let before = chrono::Utc::now().timestamp_millis();
+        let mut fake = Fake::new(vec![]);
+        drain(&root.0, &s, &mut fake);
+        let after = chrono::Utc::now().timestamp_millis();
+        assert!(path.exists());
+        assert_eq!(quarantined_count(&path), 0);
+        let entries = read_retry_json(&root.0);
+        assert_eq!(entries[ID]["failures"].as_u64(), Some(expected_failures));
+        let wake_at = entries[ID]["next_at"].as_i64().unwrap();
+        assert!((before + delay..=after + delay).contains(&wake_at));
+
+        let mut fake = Fake::new(vec![]);
+        drain(&root.0, &s, &mut fake);
+        let unchanged = read_retry_json(&root.0);
+        assert_eq!(unchanged[ID]["failures"].as_u64(), Some(expected_failures));
+        assert_eq!(unchanged[ID]["next_at"].as_i64(), Some(wake_at));
+
+        make_retry_due(&root.0, ID);
+    }
+
+    let mut fake = Fake::new(vec![]);
+    drain(&root.0, &s, &mut fake);
+    assert!(!path.exists());
+    assert_eq!(quarantined_count(&path), 1);
+    assert!(!marker.exists());
+}
+
+#[test]
+fn failed_retry_metadata_read_preserves_count_and_deadline() {
+    let _guard = ReadFaultGuard;
+    let root = Temp::new();
+    meeting(&root.0, PRIVATE);
+    let s = settings_fixture();
+    enqueue(&root.0, &s, None);
+    let path = queue::job_path(&root.0, ID);
+    let marker = transient_retry_path(&root.0);
+
+    queue::JOB_READ_ERROR.set(Some(std::io::ErrorKind::Interrupted));
+    let mut fake = Fake::new(vec![]);
+    drain(&root.0, &s, &mut fake);
+    let before_bytes = fs::read(&marker).unwrap();
+    let before_entries = read_retry_json(&root.0);
+    assert_eq!(before_entries[ID]["failures"].as_u64(), Some(1));
+
+    queue::RETRY_METADATA_READ_ERROR.set(Some(std::io::ErrorKind::TimedOut));
+    let mut fake = Fake::new(vec![]);
+    drain(&root.0, &s, &mut fake);
+    assert!(path.exists());
+    assert_eq!(quarantined_count(&path), 0);
+    assert_eq!(fs::read(&marker).unwrap(), before_bytes);
+
+    queue::RETRY_METADATA_READ_ERROR.set(None);
+    assert_eq!(
+        queue::next_retry_at(&root.0, 0),
+        before_entries[ID]["next_at"].as_i64()
+    );
+    assert_eq!(fs::read(&marker).unwrap(), before_bytes);
+}
+
+#[test]
+fn listener_reads_do_not_modify_retry_metadata_and_worker_prunes_stale_entries() {
+    let _guard = ReadFaultGuard;
+    let root = Temp::new();
+    meeting(&root.0, PRIVATE);
+    let s = settings_fixture();
+    enqueue(&root.0, &s, None);
+    let marker = transient_retry_path(&root.0);
+    let missing_id = "9999999999-999";
+    let due = chrono::Utc::now().timestamp_millis() + 10 * 60_000;
+    let seeded = serde_json::json!({
+        ID: { "failures": 1, "next_at": due },
+        missing_id: { "failures": 2, "next_at": due }
+    });
+    fs::write(&marker, serde_json::to_vec(&seeded).unwrap()).unwrap();
+    let before_bytes = fs::read(&marker).unwrap();
+
+    assert_eq!(queue::next_retry_at(&root.0, 0), None);
+    assert_eq!(fs::read(&marker).unwrap(), before_bytes);
+
+    queue::JOB_READ_ERROR.set(Some(std::io::ErrorKind::Interrupted));
+    assert_eq!(queue::next_retry_at(&root.0, 0), Some(due));
+    let mut launched = false;
+    queue::start_worker_in(&root.0, &root.0.join("meetings"), due - 1, || {
+        launched = true;
+        Ok(())
+    })
+    .unwrap();
+    assert!(!launched);
+    assert_eq!(fs::read(&marker).unwrap(), before_bytes);
+
+    queue::start_worker_in(&root.0, &root.0.join("meetings"), due, || {
+        launched = true;
+        Ok(())
+    })
+    .unwrap();
+    assert!(launched);
+    assert_eq!(fs::read(&marker).unwrap(), before_bytes);
+
+    let mut fake = Fake::new(vec![]);
+    drain(&root.0, &s, &mut fake);
+    let pruned = read_retry_json(&root.0);
+    assert!(pruned.get(missing_id).is_none());
+    assert_eq!(pruned[ID]["failures"].as_u64(), Some(1));
+    assert_eq!(pruned[ID]["next_at"].as_i64(), Some(due));
+}

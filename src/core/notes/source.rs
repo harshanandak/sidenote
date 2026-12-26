@@ -36,6 +36,15 @@ pub(super) fn capture(
     folder: &Path,
     id: &str,
 ) -> io::Result<(Vec<u8>, Option<String>)> {
+    capture_with(state, folder, id, || super::transcript::captured(folder))
+}
+
+pub(super) fn capture_with<B: AsRef<[u8]>>(
+    state: &Path,
+    folder: &Path,
+    id: &str,
+    read: impl FnOnce() -> io::Result<B>,
+) -> io::Result<(B, Option<String>)> {
     let keys = || -> io::Result<_> {
         let live = file(&folder.join("transcript.ndjson"))?;
         let original = file(&folder.join("hex-original/transcript.ndjson"))?;
@@ -45,7 +54,7 @@ pub(super) fn capture(
         ))
     };
     let before = keys();
-    let bytes = super::transcript::captured(folder)?;
+    let bytes = read()?;
     let accepted = (|| {
         let (key, manifest_key) = before.ok()?;
         let raw = Snapshot::read_file(&path(state, id), 4096).ok()?;
@@ -54,7 +63,7 @@ pub(super) fn capture(
             && record.candidate.is_none()
             && record.key == key
             && record.manifest_key == manifest_key
-            && record.revision == revision(&bytes)
+            && record.revision == revision(bytes.as_ref())
             && keys().ok()? == (key, manifest_key))
             .then_some(record.revision)
     })();

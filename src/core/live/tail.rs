@@ -2,13 +2,52 @@ use super::{
     LiveLine, ManifestStamp, ROLLING_FILE, ROLLING_MAX_BYTES, Read, SpeakerNames, Stamp,
     manifest_file_stamp, parse_raw_line,
 };
-use crate::core::{meeting_router::inputs::Snapshot, speakers};
+use crate::core::{
+    meeting_router::inputs::{Snapshot, retry_changed},
+    speakers,
+};
 use serde_json::Value;
 use std::{
     io,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
+
+const PARSED_CACHE_SLOTS: usize = 8;
+type ParsedEntry = (PathBuf, Arc<Transcript>);
+type ParsedCache = Mutex<Vec<ParsedEntry>>;
+static PARSED_CACHE: ParsedCache = Mutex::new(Vec::new());
+
+pub(super) fn parse_cached(folder: &Path, bytes: &[u8]) -> (Vec<LiveLine>, usize) {
+    parse_cached_in(&PARSED_CACHE, folder, bytes)
+}
+
+fn parse_cached_in(parsed: &ParsedCache, folder: &Path, bytes: &[u8]) -> (Vec<LiveLine>, usize) {
+    let previous = parsed
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(path, _)| path == folder)
+        .map(|(_, transcript)| Arc::clone(transcript));
+    let (next, records_parsed, _) = Transcript::parse(bytes, previous.as_ref(), true);
+    {
+        let mut cache = parsed.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pos) = cache.iter().position(|(path, _)| path == folder) {
+            cache.remove(pos);
+        } else if cache.len() >= PARSED_CACHE_SLOTS {
+            cache.remove(0);
+        }
+        cache.push((folder.to_path_buf(), Arc::clone(&next)));
+    }
+    let mut rows = next.raw_rows.clone();
+    if !next.incomplete.is_empty()
+        && let Some(tail_line) = parse_raw_line(&String::from_utf8_lossy(&next.incomplete))
+    {
+        let at = rows.partition_point(|row| row.seconds <= tail_line.seconds);
+        rows.insert(at, tail_line);
+    }
+    (rows, records_parsed)
+}
 
 #[derive(Default)]
 pub struct RollingReader {
@@ -37,8 +76,12 @@ impl RollingReader {
     }
 
     pub fn read(&self, folder: &Path) -> io::Result<Candidate> {
+        retry_changed(|| self.read_once(folder))
+    }
+
+    fn read_once(&self, folder: &Path) -> io::Result<Candidate> {
         let path = folder.join(ROLLING_FILE);
-        let (meta, revision) = match Snapshot::open_file(&path) {
+        let (meta, revision) = match Snapshot::open_file_live(&path) {
             Ok(file) => (file.metadata()?, Snapshot::stamp(&file)?),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return Ok(Candidate {
@@ -54,7 +97,7 @@ impl RollingReader {
         let manifest = speakers::manifest(folder).ok();
         let names = SpeakerNames::from_manifest(manifest.as_ref().unwrap_or(&Value::Null), true);
         let same_mapping = accepted.is_some_and(|c| c.names.same_labels(&names));
-        let (bytes, current) = Snapshot::read_stamped(&path, ROLLING_MAX_BYTES)?;
+        let (bytes, current) = Snapshot::read_file_live(&path, ROLLING_MAX_BYTES)?;
         if current != revision {
             return Err(io::ErrorKind::WouldBlock.into());
         }
@@ -159,7 +202,7 @@ fn parse_suffix(incomplete: &mut Vec<u8>, suffix: &[u8], rows: &mut Vec<LiveLine
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::meeting_router::inputs::FIXED_FILE_STAMP;
+    use crate::core::meeting_router::inputs::{AFTER_FILE_READ, FIXED_FILE_STAMP};
     use std::{fs, io::Write as _};
 
     fn lines(candidate: &Candidate) -> &[LiveLine] {
@@ -210,6 +253,35 @@ mod tests {
                 .collect();
             assert_eq!(text, ["late", "first", "\u{e9}"]);
         }
+    }
+
+    #[test]
+    fn a_line_added_during_a_read_is_delivered_whole_and_once() {
+        fn add(path: &Path, text: &[u8]) {
+            let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+            file.write_all(text).unwrap();
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path();
+        let path = folder.join(ROLLING_FILE);
+        fs::write(&path, b"{\"text\":\"first\"}\n").unwrap();
+        let mut reader = RollingReader::default();
+        reader.commit(reader.read(folder).unwrap().cursor);
+        AFTER_FILE_READ.set(Some(|path| {
+            add(path, b"{\"text\":\"second\"}\n{\"text\":\"th");
+        }));
+        let during = reader.read(folder).unwrap();
+        assert!(AFTER_FILE_READ.take().is_none());
+        let texts = |candidate: &Candidate| -> Vec<String> {
+            let rows = lines(candidate).iter();
+            rows.map(|line| line.text.to_string()).collect()
+        };
+        assert_eq!(texts(&during), ["first", "second"]);
+        reader.commit(during.cursor);
+        add(&path, b"ird\"}\n");
+        let after = reader.read(folder).unwrap();
+        assert_eq!(texts(&after), ["first", "second", "third"]);
+        assert_eq!(after.records_parsed, 1);
     }
 
     #[test]
@@ -316,5 +388,67 @@ mod tests {
         let extended = [extended.as_slice(), b"{\"text\":\"new suffix\"}\n"].concat();
         replace(&path, extended);
         assert_eq!(reader.read(folder).unwrap().records_parsed, 1);
+    }
+
+    fn rolling_fixture(base_lines: usize, appends: usize) -> (String, Vec<String>) {
+        let mut buf = String::with_capacity((base_lines + appends) * 96);
+        buf.push_str("{\"covered_ms\":{\"system\":1000,\"microphone\":1000}}\n");
+        for i in 0..base_lines {
+            let ms = i as u64 * 1_000;
+            let src = if i % 3 == 0 { "microphone" } else { "system" };
+            buf.push_str(&format!(
+                "{{\"source\":\"{src}\",\"speaker\":\"s2\",\"start_ms\":{ms},\"text\":\"Synthetic rolling line {i} discussing budget roadmap.\"}}\n"
+            ));
+        }
+        let mut snapshots = Vec::with_capacity(appends);
+        let mut grow = buf.clone();
+        for step in 0..appends {
+            let i = base_lines + step;
+            let ms = i as u64 * 1_000;
+            grow.push_str(&format!(
+                "{{\"source\":\"system\",\"speaker\":\"s2\",\"start_ms\":{ms},\"text\":\"Appended live line {i} confirming next steps.\"}}\n"
+            ));
+            snapshots.push(grow.clone());
+        }
+        (buf, snapshots)
+    }
+
+    #[test]
+    fn parse_cached_matches_full_parse_and_avoids_reparsing_long_rolling_transcripts() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path();
+        let cache = ParsedCache::default();
+
+        let no_nl = br#"{"source":"system","start_ms":2000,"text":"second"}
+{"source":"microphone","start_ms":1000,"text":"first"}"#;
+        let (rows_no_nl, _) = parse_cached_in(&cache, folder, no_nl);
+        let expected_no_nl: Vec<_> = rows_no_nl
+            .iter()
+            .map(|r| (r.seconds, r.you, r.text.as_str()))
+            .collect();
+        assert_eq!(expected_no_nl, [(1, true, "first"), (2, false, "second")]);
+
+        let (buf, snapshots) = rolling_fixture(3_000, 60);
+        let (seed_rows, seed_parsed) = parse_cached_in(&cache, folder, buf.as_bytes());
+        assert_eq!(seed_rows.len(), 3_000);
+        assert_eq!(seed_parsed, 3_000);
+
+        let names = SpeakerNames::default();
+        let expected_last = super::super::parse_named_rolling(snapshots.last().unwrap(), &names);
+        let mut total_parsed = 0usize;
+        let mut actual_last = Vec::new();
+        for snap in &snapshots {
+            let (rows, parsed) = parse_cached_in(&cache, folder, snap.as_bytes());
+            total_parsed += parsed;
+            actual_last = rows.into_iter().map(|l| l.label(&names)).collect();
+        }
+        assert_eq!(total_parsed, 60);
+        assert_eq!(actual_last, expected_last);
+
+        let header_bumped = snapshots.last().unwrap().replacen("1000", "999999", 1);
+        let (bumped_rows, bumped_parsed) =
+            parse_cached_in(&cache, folder, header_bumped.as_bytes());
+        assert_eq!(bumped_parsed, 0);
+        assert_eq!(bumped_rows.len(), 3_060);
     }
 }

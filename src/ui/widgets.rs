@@ -3,19 +3,17 @@ mod page;
 mod pane;
 pub(super) mod state;
 pub(super) use page::{
-    home_page_shell, home_screen_header, page_shell, reading_screen_header,
-    reading_screen_header_gutter, screen_header, screen_header_gutter, shell_is_wide,
+    home_page_shell, home_page_shell_with_outset, home_screen_header, page_shell,
+    reading_screen_header, reading_screen_header_gutter, screen_header, screen_header_gutter,
     wide_page_shell, wide_page_shell_with_outset,
 };
-pub(super) use pane::{
-    ASK_HEIGHT, ORDINARY_ASK_WIDTH, PANE_WIDTH, pane_edge, pane_layout, pane_open,
-};
+pub(super) use pane::{ASK_HEIGHT, ORDINARY_ASK_WIDTH, pane_edge, pane_layout, pane_open};
 #[cfg(test)]
 pub use pane::{PaneLayout, PaneRect};
 
 use super::{
     State, icons, roles,
-    theme::{BODY, BODY_LH, Palette},
+    theme::{BODY_LH, Palette},
 };
 use rune::{
     Align, Color, Cursor, El, Icon, Key, Link, LinkPaint, ScrollSpec, Side, Span, TextStyle, col,
@@ -56,7 +54,10 @@ pub fn chip(s: impl Into<String>, p: Palette) -> El {
 }
 
 pub fn pressable(e: El) -> El {
-    e.role("button").focusable(true).cursor(Cursor::Pointer)
+    e.role("button")
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
 }
 
 pub(super) fn plain_enter(
@@ -160,6 +161,50 @@ pub fn menu_separator(p: Palette) -> El {
     super::kit::menu::menu_separator(p)
 }
 
+pub(super) fn scope_list_row(
+    name: String,
+    kind: &str,
+    date: Option<&str>,
+    icon: &'static Icon,
+    selected: bool,
+    ink: Color,
+    p: Palette,
+) -> El {
+    use super::kit::tokens::{Radius, Space};
+    let role = if selected {
+        roles::COMPACT_SECTION
+    } else {
+        roles::COMPACT_SECTION.regular()
+    };
+    let title = role.choice_name(&name, ink);
+    let content = if let Some(date) = date {
+        col()
+            .gap(Space::X1)
+            .child(title)
+            .child(roles::META.line(format!("{kind} · {date}"), p.faint))
+    } else {
+        title
+    };
+    pressable(
+        row()
+            .w_full()
+            .h(Space::X32)
+            .items_center()
+            .px(Space::X10)
+            .gap(Space::X10)
+            .child(icons::draw(icon, icons::ROW, p.soft).a11y_hidden())
+            .child(content.grow(1.0).shrink().min_w(Space::X0).a11y_hidden())
+            .children(
+                (date.is_none() && !kind.is_empty())
+                    .then(|| roles::META.line(kind, p.faint).a11y_hidden()),
+            ),
+    )
+    .role("option")
+    .checked(selected)
+    .radius(Radius::ROW)
+    .hover(p.chip)
+}
+
 pub fn menu_row(
     name: impl Into<String>,
     p: Palette,
@@ -180,53 +225,6 @@ pub(super) fn menu_row_base(
     super::kit::menu::menu_item(name, detail, icon, shortcut, false, p)
 }
 
-#[derive(Clone, Copy)]
-pub enum HelpHint {
-    Model,
-}
-
-impl HelpHint {
-    pub fn build(self, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
-        let (key, topic, explanation) = match self {
-            Self::Model => (
-                "help-hint-model",
-                "the Ask model",
-                "Choose the model for your next question.",
-            ),
-        };
-        let surface = roles::META
-            .line(explanation, p.faint)
-            .key(format!("{key}-tip"))
-            .px(8.0)
-            .py(4.0)
-            .radius(8.0)
-            .fill(p.raised)
-            .border(1.0, p.line)
-            .inert()
-            .group_opacity(0.0, 1.0);
-        layer.push(rune_kit::popover::anchored(
-            k,
-            row().hover_group_shared(key).child(surface),
-            key,
-            rune_kit::Placement::Top,
-            4.0,
-        ));
-        pressable(row().items_center().justify_center().child(icons::draw(
-            &icons::INFO,
-            13.0,
-            p.faint,
-        )))
-        .key(key)
-        .label(format!("About {topic}"))
-        .description(explanation)
-        .size(24.0, 24.0)
-        .min_w(24.0)
-        .radius(8.0)
-        .hover_group_shared(key)
-        .on_press(move |_: &mut State, tx: &mut rune::Tx| tx.focus(key, true))
-    }
-}
-
 /// Disabled push controls retain their role but never take pointer or keyboard input.
 pub trait ButtonDisabled {
     fn button_disabled(self, disabled: bool) -> Self;
@@ -234,7 +232,7 @@ pub trait ButtonDisabled {
 impl ButtonDisabled for El {
     fn button_disabled(self, disabled: bool) -> Self {
         if disabled {
-            self.disabled(true).dim(0.5).inert()
+            super::kit::button::disabled_look(self)
         } else {
             self
         }
@@ -243,7 +241,13 @@ impl ButtonDisabled for El {
 
 /// A text link with a quiet hover.
 pub fn link(s: impl Into<String>, p: Palette) -> El {
-    pressable(roles::CONTROL.icon_label(s, p.ink).px(4.0).radius(5.0)).hover(p.chip)
+    pressable(
+        roles::CONTROL
+            .icon_label(s, p.ink)
+            .px(4.0)
+            .radius(crate::ui::kit::tokens::corner(5.0)),
+    )
+    .hover(p.chip)
 }
 
 /// Drill-down navigation has one parent and one current item.
@@ -254,7 +258,7 @@ pub fn breadcrumb(
     p: Palette,
     back: impl Fn(&mut State) + 'static,
 ) -> El {
-    let style = TextStyle::new(13.0, 400.0).lh(20.0);
+    let style = roles::text_style(TextStyle::new(13.0, 400.0).lh(20.0));
     row()
         .key(key)
         .role("navigation")
@@ -284,7 +288,10 @@ pub fn breadcrumb(
         ))
         .child(
             text(current)
-                .font(TextStyle::new(13.0, 500.0).lh(20.0))
+                .font(TextStyle {
+                    weight: 500.0,
+                    ..style
+                })
                 .color(p.ink)
                 .truncate()
                 .min_w(0.0)
@@ -505,20 +512,23 @@ pub fn scroll(content: El, key: &str) -> El {
 fn bullet(kind: &str, number: Option<usize>, p: Palette) -> El {
     let glyph = |g: &str, ink: Color, weight: f32| {
         text(g.to_string())
-            .font(TextStyle::new(14.0, weight).lh(BODY_LH))
+            .font(roles::text_style(TextStyle::new(14.0, weight).lh(BODY_LH)))
             .color(ink)
     };
+    let line = roles::READ.style().line_height;
+    let icon =
+        |icon, ink| super::icons::draw(icon, 16.0, ink).mt(((line - BODY_LH) / 2.0).max(0.0));
     let mark = match (number, kind) {
         (Some(n), _) => glyph(&format!("{n}."), p.ok, 600.0),
-        (None, "decided") => super::icons::draw(&super::icons::FLAG, 16.0, p.ok),
-        (None, "concern") => super::icons::draw(&super::icons::WARNING, 16.0, p.warn),
-        (None, "open") => super::icons::draw(&super::icons::HELP, 16.0, p.open),
+        (None, "decided") => icon(&super::icons::FLAG, p.ok),
+        (None, "concern") => icon(&super::icons::WARNING, p.warn),
+        (None, "open") => icon(&super::icons::HELP, p.open),
         (None, "response") => el()
             .size(6.0, 6.0)
             .radius(3.0)
             .border(1.3, p.faint)
-            .mt(11.0),
-        _ => el().size(5.0, 5.0).radius(2.5).fill(p.mark).mt(11.0),
+            .mt(line / 2.0),
+        _ => el().size(5.0, 5.0).radius(2.5).fill(p.mark).mt(line / 2.0),
     };
     col().w(22.0).items_center().child(mark)
 }
@@ -543,7 +553,7 @@ pub fn stamp(at: &[String], origin: &str, p: Palette) -> Option<El> {
             .help("Time in the recording. Open the transcript.")
             .px(5.0)
             .py(1.0)
-            .radius(4.0)
+            .radius(crate::ui::kit::tokens::corner(4.0))
             .hover(p.chip)
             .on_press(move |s: &mut State, tx: &mut rune::Tx| s.jump(&first, origin.clone(), tx)),
     )
@@ -571,7 +581,7 @@ pub fn point_row(pt: &Point, key: String, number: Option<usize>, from: bool, p: 
         spans.push(
             Span::new(start, content.len())
                 .weight(400.0)
-                .size(roles::META.size)
+                .size(roles::META.style().size)
                 .color(p.faint),
         );
     }
@@ -583,7 +593,13 @@ pub fn point_row(pt: &Point, key: String, number: Option<usize>, from: bool, p: 
         .min_w(0.0)
         .child(
             text(content)
-                .font(TextStyle::new(BODY, weight).lh(BODY_LH))
+                .font(
+                    roles::Role {
+                        weight,
+                        ..roles::READ
+                    }
+                    .style(),
+                )
                 .color(ink)
                 .wrap()
                 .spans(spans)
@@ -614,7 +630,7 @@ pub fn point_row(pt: &Point, key: String, number: Option<usize>, from: bool, p: 
         .gap(8.0)
         .py(3.0)
         .pr(6.0)
-        .radius(8.0)
+        .radius(crate::ui::kit::tokens::corner(8.0))
         .child(bullet(&pt.kind, number, p))
         .child(body);
     if pt.kind == "response" {
@@ -664,6 +680,34 @@ pub fn notice_bar(note: &str, p: Palette) -> El {
     )
 }
 
+/// The key of the strips above a page and the gap below them, for pages that measure the room left.
+pub const PAGE_NOTICES: &str = "page-notices";
+
+/// The strips above a page, in order, with one gap below the last. Nothing without a strip.
+/// The gap has no fill, so it shows the page behind it.
+pub fn page_notices(strips: impl IntoIterator<Item = El>) -> Option<El> {
+    let mut strips = strips.into_iter().peekable();
+    strips.peek().is_some().then(|| {
+        col()
+            .key(PAGE_NOTICES)
+            .w_full()
+            .pb(super::kit::tokens::Space::X12)
+            .children(strips)
+    })
+}
+
+/// The rect of the page's dismissible strip.
+#[cfg(test)]
+pub(in crate::ui) fn notice_bounds<S: 'static>(rt: &rune::Runtime<S>) -> [f32; 4] {
+    let elements = rt.elements();
+    let dismiss = elements
+        .iter()
+        .find(|el| !el.exiting && el.key.as_deref() == Some("notice-dismiss"))
+        .expect("a dismissible strip");
+    let (strip, _) = dismiss.path.rsplit_once('/').unwrap();
+    elements.iter().find(|el| el.path == strip).unwrap().rect
+}
+
 /// A small rounded label on a tint: a status, a kind of change.
 pub fn badge(s: impl Into<String>, ink: Color, bg: Option<Color>) -> El {
     let s: String = s.into();
@@ -700,6 +744,30 @@ pub fn split_geometry(s: &State, panel_open: bool) -> (f32, f32, bool) {
 
 /// The panel's top strip: a caption, the way back on a narrow window, and the close button.
 pub fn panel_top(title: &str, back: &str, overlay: bool, close: fn(&mut State), p: Palette) -> El {
+    panel_top_with(title, back, overlay, close, |control| control, p)
+}
+
+/// `panel_top` for a panel opened beside Ask: its mouse presses leave the caret in the question box.
+pub(super) fn panel_top_beside_ask(
+    s: &State,
+    title: &str,
+    back: &str,
+    overlay: bool,
+    close: fn(&mut State),
+    p: Palette,
+) -> El {
+    let keep = |control| super::ask::keep_caret(s, control);
+    panel_top_with(title, back, overlay, close, keep, p)
+}
+
+fn panel_top_with(
+    title: &str,
+    back: &str,
+    overlay: bool,
+    close: fn(&mut State),
+    control: impl Fn(El) -> El,
+    p: Palette,
+) -> El {
     let shut = icon_button(
         &super::icons::X,
         "Close the panel (Escape)",
@@ -709,12 +777,12 @@ pub fn panel_top(title: &str, back: &str, overlay: bool, close: fn(&mut State), 
     )
     .on_press(move |s: &mut State, tx: &mut rune::Tx| {
         close(s);
-        tx.blur();
+        super::ask::blur_other(tx);
     });
     let top = row().w_full().h(48.0).pr(12.0).gap(8.0).items_center();
     let top = if overlay {
         top.pl(12.0)
-            .child(
+            .child(control(
                 pressable(
                     roles::CONTROL
                         .medium()
@@ -724,19 +792,19 @@ pub fn panel_top(title: &str, back: &str, overlay: bool, close: fn(&mut State), 
                 .label(format!("Back to {back} (Escape)"))
                 .px(10.0)
                 .py(4.0)
-                .radius(8.0)
+                .radius(crate::ui::kit::tokens::corner(8.0))
                 .hover(p.chip)
                 .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     close(s);
-                    tx.blur();
+                    super::ask::blur_other(tx);
                 }),
-            )
+            ))
             .child(el().grow(1.0))
     } else {
         top.pl(24.0)
             .child(roles::META.line(title, p.faint).grow(1.0))
     };
-    top.child(shut)
+    top.child(control(shut))
 }
 
 /// A panel's frame: top strip, scrolling body, hairline, footer.
@@ -754,12 +822,21 @@ pub fn panel_frame(key: &str, top: El, viewport: El, foot: El, p: Palette) -> El
 }
 
 /// The list and panel side by side, or the panel alone when it covers the list.
-pub fn list_and_panel(list: El, panel: Option<El>, panel_w: f32, overlay: bool, p: Palette) -> El {
+pub fn list_and_panel(
+    list: El,
+    panel: Option<El>,
+    panel_w: f32,
+    overlay: bool,
+    column: &str,
+    p: Palette,
+) -> El {
     let body = row().w_full().grow(1.0).min_h(0.0).min_w(0.0);
     match panel {
         None => body.child(list),
         Some(panel) if overlay => body.child(panel.grow(1.0)),
-        Some(panel) => body.child(list).child(pane_edge(panel, p).w(panel_w)),
+        Some(panel) => body
+            .child(list)
+            .child(pane_edge(panel, p, column).w(panel_w)),
     }
 }
 
@@ -769,7 +846,7 @@ pub fn keycap(s: impl Into<String>, p: Palette) -> El {
         .wrap(s, p.faint)
         .px(6.0)
         .py(1.0)
-        .radius(5.0)
+        .radius(crate::ui::kit::tokens::corner(5.0))
         .border(1.0, p.line)
 }
 
@@ -786,7 +863,6 @@ pub fn toast(
     p: Palette,
     on_toast: Palette,
 ) -> El {
-    const STYLE: rune::TextStyle = rune::TextStyle::new(12.5, 500.0).lh(18.0);
     const MAX_TEXT: f32 = 420.0;
     const GUTTERS: f32 = 24.0;
     const PADDING: f32 = 28.0;
@@ -798,7 +874,8 @@ pub fn toast(
         0.0
     };
     let room = (window_w - GUTTERS - PADDING - MARK_AND_GAP - action_w).clamp(80.0, MAX_TEXT);
-    let message = rune::text::measure_line_metrics(text_, STYLE, Some(room))
+    let style = roles::text_style(TextStyle::new(12.5, 500.0).lh(18.0));
+    let message = rune::text::measure_line_metrics(text_, style, Some(room))
         .into_iter()
         .map(|line| text_[line.range].trim_end())
         .collect::<Vec<_>>()
@@ -820,6 +897,130 @@ pub fn toast(
 #[cfg(test)]
 mod tests {
     use super::recording_time;
+
+    #[test]
+    fn points_and_their_labels_follow_the_text_settings() {
+        use super::{Point, breadcrumb, point_row, roles};
+        use crate::ui::theme;
+        use rune::{Cx, El, Env, Runtime, col, text::TextSystem};
+        use sidenote::core::{
+            AppFont, DEFAULT_LINE_HEIGHT_TENTHS, DEFAULT_TEXT_SIZE_TENTHS, MAX_LINE_HEIGHT_TENTHS,
+            MAX_TEXT_SIZE_TENTHS,
+        };
+
+        const KINDS: [(&str, Option<usize>); 4] = [
+            ("fact", None),
+            ("decided", None),
+            ("open", None),
+            ("decided", Some(1)),
+        ];
+        fn view(_: &(), _: &mut Cx<()>) -> El {
+            let p = theme::palette(false);
+            col()
+                .children(KINDS.iter().enumerate().map(|(i, (kind, number))| {
+                    let point = Point {
+                        kind: (*kind).into(),
+                        text: format!("Point {i}"),
+                        ..Default::default()
+                    };
+                    point_row(&point, format!("row-{i}"), *number, false, p)
+                }))
+                .child(breadcrumb("Notes", "Current page", "crumb", p, |_| {}))
+        }
+        let measure = || {
+            let mut rt = Runtime::with_text(
+                (),
+                view,
+                (480.0, 400.0),
+                Env::default(),
+                TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+            );
+            rt.frame(0.0);
+            let elements = rt.elements();
+            ["Point 0", "Point 1", "Point 2", "Point 3", "Notes", "1."].map(|words| {
+                elements
+                    .iter()
+                    .find(|e| e.text.as_deref() == Some(words))
+                    .expect(words)
+                    .rect
+            })
+        };
+        let before = measure();
+        roles::set_text_prefs(
+            AppFont::Figtree,
+            MAX_TEXT_SIZE_TENTHS,
+            MAX_LINE_HEIGHT_TENTHS,
+        );
+        let larger = measure();
+        roles::set_text_prefs(
+            AppFont::Inter,
+            DEFAULT_TEXT_SIZE_TENTHS,
+            DEFAULT_LINE_HEIGHT_TENTHS,
+        );
+        let inter = measure();
+        for i in 0..before.len() {
+            assert!(larger[i][2] > before[i][2], "text {i} keeps its size");
+            assert!(
+                larger[i][3] > before[i][3],
+                "text {i} keeps its line height"
+            );
+            if i < 5 {
+                assert_ne!(inter[i][2], before[i][2], "text {i} keeps its font");
+            }
+        }
+    }
+
+    #[test]
+    fn page_strips_share_one_gap_and_no_strip_leaves_the_page_in_place() {
+        use super::{PAGE_NOTICES, notice_bar, notice_bounds, page_notices, status_notice};
+        use crate::ui::{icons, theme};
+        use rune::{Color, Cx, El, Env, Runtime, col, el};
+        fn view(count: &usize, _: &mut Cx<usize>) -> El {
+            let p = theme::palette(false);
+            let strips = [
+                notice_bar("The example was not saved.", p),
+                status_notice("The example is out of date.", &icons::FLAG, p).key("status"),
+            ];
+            col()
+                .w_full()
+                .h_full()
+                .fill(p.bg)
+                .children(page_notices(strips.into_iter().take(*count)))
+                .child(el().key("page").w_full().grow(1.0))
+        }
+        let rect = |rt: &Runtime<usize>, key: &str| rt.presented(key).expect(key).0;
+        let near = |a: f32, b: f32| (a - b).abs() < 0.1;
+
+        let settle = |rt: &mut Runtime<usize>| {
+            rt.frame(0.0);
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+
+        let mut rt = Runtime::new(0, view, (480.0, 400.0), Env::default());
+        settle(&mut rt);
+        assert!(rt.find(PAGE_NOTICES).is_none());
+        assert_eq!(rect(&rt, "page")[1], 0.0);
+
+        rt.update(|count, _| *count = 1);
+        settle(&mut rt);
+        let [_, y, _, h] = notice_bounds(&rt);
+        assert_eq!(y, 0.0);
+        assert!(near(rect(&rt, "page")[1] - (y + h), 12.0));
+        let elements = rt.elements();
+        let strips = elements
+            .iter()
+            .find(|el| el.key.as_deref() == Some(PAGE_NOTICES))
+            .unwrap();
+        assert_eq!(strips.fill, Color::TRANSPARENT);
+
+        rt.update(|count, _| *count = 2);
+        settle(&mut rt);
+        let [_, y, _, h] = notice_bounds(&rt);
+        let [_, second, _, second_h] = rect(&rt, "status");
+        assert!(near(second, y + h));
+        assert!(near(rect(&rt, "page")[1] - (second + second_h), 12.0));
+    }
 
     #[test]
     fn disabled_buttons_reject_pointer_and_keyboard_even_with_a_handler() {
@@ -876,6 +1077,94 @@ mod tests {
         runtime.pointer_up(x, y);
         runtime.frame(1.0 / 60.0);
         assert_eq!(runtime.state.count, 1);
+    }
+
+    #[test]
+    fn enter_and_space_each_press_a_focused_button_once() {
+        use super::{group_button, notice_action, pressable};
+        use crate::ui::{
+            kit::nav_item::{NavItemState, nav_item},
+            theme,
+        };
+        use rune::{Cx, El, Env, Key, Runtime, col, text};
+        #[derive(Default)]
+        struct Presses {
+            count: usize,
+            window_enter: usize,
+        }
+        fn view(_: &Presses, _: &mut Cx<Presses>) -> El {
+            let p = theme::palette(false);
+            let press = |s: &mut Presses| s.count += 1;
+            let nav = nav_item("Northwind", None, None, NavItemState::Rest, false, p);
+            col()
+                .child(pressable(text("Open")).key("row").on_press(press))
+                .child(
+                    pressable(text("Done"))
+                        .key("tick")
+                        .role("checkbox")
+                        .on_press(press),
+                )
+                .child(nav.key("nav").on_press(press))
+                .child(notice_action("Retry", p).key("notice").on_press(press))
+                .child(group_button("group", "Group".into(), false, p).on_press(press))
+        }
+        for key in ["row", "tick", "nav", "notice", "group"] {
+            let mut rt = Runtime::new(Presses::default(), view, (400.0, 400.0), Env::default());
+            rt.on_key = Some(|s, event, _| {
+                let enter = event.key == Key::Enter;
+                s.window_enter += usize::from(enter);
+                enter
+            });
+            rt.frame(0.0);
+            rt.update(|_, tx| tx.focus(key, true));
+            rt.frame(0.0);
+            rt.repeat_key(Key::Enter.into());
+            rt.frame(0.0);
+            assert_eq!(rt.state.count, 0, "{key} pressed on key repeat");
+            rt.key(Key::Enter.into());
+            rt.frame(0.0);
+            assert_eq!(rt.state.count, 1, "{key} on Enter");
+            rt.key(Key::Text(" ".into()).into());
+            rt.frame(0.0);
+            assert_eq!(rt.state.count, 2, "{key} on Space");
+            assert_eq!(rt.state.window_enter, 0, "{key} let Enter reach the window");
+        }
+    }
+
+    #[test]
+    fn link_enter_and_space_each_activate_once() {
+        use super::link;
+        use rune::{Cx, El, Env, Key, KeyEvent, Mods, Runtime};
+        #[derive(Default)]
+        struct Clicks {
+            count: usize,
+            window_enter: usize,
+        }
+        fn view(_: &Clicks, _: &mut Cx<Clicks>) -> El {
+            link("Open Tasks", crate::ui::theme::palette(false))
+                .key("open-tasks")
+                .on_press(|s: &mut Clicks| s.count += 1)
+        }
+        let mut runtime = Runtime::new(Clicks::default(), view, (180.0, 80.0), Env::default());
+        runtime.on_key = Some(|s, event, _| {
+            if event.key == Key::Enter {
+                s.window_enter += 1;
+                return true;
+            }
+            false
+        });
+        runtime.frame(0.0);
+        runtime.update(|_, tx| tx.focus("open-tasks", true));
+        runtime.frame(0.0);
+        for key in [Key::Enter, Key::Text(" ".into())] {
+            runtime.key(KeyEvent {
+                key,
+                mods: Mods::default(),
+            });
+            runtime.frame(0.0);
+        }
+        assert_eq!(runtime.state.count, 2);
+        assert_eq!(runtime.state.window_enter, 0);
     }
 
     #[test]

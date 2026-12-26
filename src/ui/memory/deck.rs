@@ -1,7 +1,7 @@
 use super::*;
 use crate::ui::{
     icons,
-    kit::tokens::{Elevation, Radius, Size, Space},
+    kit::tokens::{Elevation, Radius, Size, Space, corner, row_height},
     theme::display,
     widgets::{ButtonDisabled, keycap},
 };
@@ -81,8 +81,7 @@ pub(super) fn note_title_in(meetings: &[sidenote::core::Meeting], id: &str) -> S
         meetings
             .iter()
             .find(|meeting| meeting.id == id)
-            .map_or(id, |meeting| meeting.title.as_str())
-            .into()
+            .map_or_else(|| id.into(), |meeting| flat(&meeting.title))
     }
 }
 
@@ -96,7 +95,7 @@ pub(super) fn note_date(meetings: &[sidenote::core::Meeting], id: &str) -> Strin
 }
 
 fn conflicts_count(m: &MemState) -> usize {
-    let query = m.search.text.trim().to_lowercase();
+    let query = m.search_query();
     m.shown_proposals(m.kind)
         .filter(|pp| {
             let pr = &pp.proposal;
@@ -105,8 +104,8 @@ fn conflicts_count(m: &MemState) -> usize {
                     .as_ref()
                     .is_none_or(|p| pr.project.as_ref() == Some(p))
                 && (query.is_empty()
-                    || pr.text.to_lowercase().contains(&query)
-                    || pr.rationale.to_lowercase().contains(&query))
+                    || normalize_search_text(&pr.text).contains(&query)
+                    || normalize_search_text(&pr.rationale).contains(&query))
         })
         .count()
 }
@@ -126,11 +125,11 @@ fn queue_row(
     };
     let mut shell = row()
         .w_full()
-        .h(QUEUE_ROW_H)
+        .h(row_height(QUEUE_ROW_H))
         .px(Space::X8)
         .gap(Space::X6)
         .items_center()
-        .radius(Radius::ROW)
+        .radius(corner(Radius::ROW))
         .hover(p.chip);
     if selected {
         shell = shell.fill(p.sel);
@@ -158,32 +157,13 @@ fn selected_pair(s: &State) -> Option<(Vec<&PendingProposal>, usize)> {
     Some((waiting, index))
 }
 
-pub(super) fn current_proposal(s: &State) -> Option<(PendingProposal, String)> {
-    if !layout::pending_only(s.memory.tab) || !layout::shows_deck(&s.memory) {
-        return None;
-    }
-    let (waiting, index) = selected_pair(s)?;
-    let next = waiting[(index + 1) % waiting.len()];
-    Some((waiting[index].clone(), next.proposal.id.clone()))
-}
-
-pub(super) fn act_selected(
-    s: &mut State,
-    pp: &PendingProposal,
-    next: &str,
-    accept: bool,
-    tx: &mut Tx,
-) {
-    act(s, pp, next, if accept { "a" } else { "d" }, tx);
-}
-
-pub(super) fn body(s: &State, lay: Lay, width: f32, p: Palette) -> El {
+pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
     let m = &s.memory;
     if !layout::pending_only(m.tab) {
-        return proposal_list(s, lay, p);
+        return proposal_list(s, p);
     }
     let Some((waiting, index)) = selected_pair(s) else {
-        return proposal_list(s, lay, p);
+        return proposal_list(s, p);
     };
     let pp = waiting[index];
     let next = waiting[(index + 1) % waiting.len()];
@@ -356,7 +336,7 @@ pub(super) fn body(s: &State, lay: Lay, width: f32, p: Palette) -> El {
 fn sheet(inset: f32, top: f32, bottom: f32, opacity: f32, key: &str, p: Palette) -> El {
     el().key(key)
         .pin(Some(inset), Some(top), Some(inset), Some(bottom))
-        .radius(Radius::CARD)
+        .radius(corner(Radius::CARD))
         .fill(p.card)
         .border(Elevation::RING_SPREAD, p.line)
         .opacity(opacity)
@@ -432,7 +412,7 @@ fn compared_block(s: &State, pp: &PendingProposal, p: Palette) -> El {
                 .w_full()
                 .px(Space::X12)
                 .py(Space::X10)
-                .radius(Radius::ROW)
+                .radius(corner(Radius::ROW))
                 .fill(p.warnbg)
                 .child(roles::SMALL.wrap(comparison, p.ink).selectable(true))
         }
@@ -530,7 +510,7 @@ fn card(s: &State, pp: &PendingProposal, next: &str, p: Palette) -> El {
         .px(X24)
         .pb(Space::X18)
         .gap(Space::X12)
-        .radius(Radius::CARD)
+        .radius(corner(Radius::CARD))
         .fill(p.card);
     for shadow in Elevation::card(p.line, p.shadow) {
         shell = shell.box_shadow(shadow);
@@ -600,7 +580,12 @@ fn card(s: &State, pp: &PendingProposal, next: &str, p: Palette) -> El {
                 .map(|error| roles::SMALL.wrap(error, p.warn).role("alert")),
         )
         .child(hairline(p));
-    let actions = row().w_full().flex_wrap().gap(Space::X8).items_center();
+    let actions = row()
+        .key(format!("memory-deck-actions-{}", pr.id))
+        .w_full()
+        .flex_wrap()
+        .gap(Space::X8)
+        .items_center();
     let mut actions = actions;
     for (name, action) in ACTIONS {
         let visible = match (review, name) {
@@ -655,15 +640,32 @@ fn act(s: &mut State, pp: &PendingProposal, next: &str, action: &str, tx: &mut T
     if s.block_comment_change(None) {
         return;
     }
+    let Some(current) = s
+        .memory
+        .proposals
+        .iter()
+        .find(|item| item.proposal.id == *id)
+        .cloned()
+    else {
+        if action == "s" {
+            s.memory.cancel_comment();
+            s.close_record();
+            s.memory.cursor = Some(next.to_owned());
+            tx.focus_when_shown("memory-deck-card", tx.focus_visible());
+            return;
+        }
+        s.memory.notice = Some("That proposal is no longer waiting for review.".into());
+        return;
+    };
     match action {
         "e" => {
             s.open_record(id);
             s.memory.comment_for = Some(id.clone());
-            s.memory.comment = TextEdit::new(pp.comment.as_deref().unwrap_or_default());
+            s.memory.comment = TextEdit::new(current.comment.as_deref().unwrap_or_default());
             tx.focus_when_shown("memory-comment-input", true);
             return;
         }
-        "a" if !unapplied_comment(pp) => s.proposal_accept(pp, AcceptChoice::Shown),
+        "a" if !unapplied_comment(&current) => s.proposal_accept(pp, AcceptChoice::Shown),
         "d" => s.proposal_reject(id),
         "s" => {}
         _ => return,

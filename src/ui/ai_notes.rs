@@ -1,10 +1,10 @@
 //! AI notes controls. Disk access and helper calls return through one worker mailbox.
 use super::{Event, State, area::button, roles, theme::Palette};
 use super::{
-    cards,
     hex::settings,
     widgets::{ButtonRole, row_action},
 };
+use crate::ui::kit::line_input::LineInput;
 use rune::{El, TextEdit, col, row};
 use rune_kit::{Kit, Switch, TextInput};
 use sidenote::core::{
@@ -30,7 +30,7 @@ const SETUP_STEPS: &str =
     "1. Install Claude Code. 2. Open a terminal, type claude, and sign in. 3. Press Check again.";
 pub const LOAD_ERROR: &str = "Sidenote could not load Meeting summary settings. Press Reload agent status. If it fails again, restart Sidenote.";
 pub const SAVE_ERROR: &str = "Sidenote could not save your instructions. Your text is still here. Try Save instructions again. If it fails twice, copy the text and restart Sidenote.";
-const SWITCH_CONFIRM: &str = "Built-in summaries use only the saved transcript. The extra Telugu and Hindi passes and the translation step from your scripts do not run yet. If your scripts also run from somewhere else, such as a scheduled task, turn that off, or both will write meeting summaries.";
+pub(in crate::ui) const SWITCH_CONFIRM: &str = "Built-in summaries use only the saved transcript. The extra Telugu and Hindi passes and the translation step from your scripts do not run yet. If your scripts also run from somewhere else, such as a scheduled task, turn that off, or both will write meeting summaries.";
 
 pub fn helper_fallback_message(helper: Helper) -> String {
     format!(
@@ -39,7 +39,7 @@ pub fn helper_fallback_message(helper: Helper) -> String {
     )
 }
 
-fn summary_agent(settings: &NotesSettings) -> Option<Helper> {
+pub(in crate::ui) fn summary_agent(settings: &NotesSettings) -> Option<Helper> {
     settings
         .effective_helper()
         .filter(|_| settings.engine == "app" && settings.enabled_at_ms.is_some())
@@ -148,6 +148,9 @@ impl Editor {
         self.text.text != self.saved
     }
 }
+/// The key of the agent choices on Settings > Models and agents.
+pub(super) const AGENT_LIST: &str = "agent-list";
+
 pub struct AiNotes {
     pub settings: Option<NotesSettings>,
     pub found: Vec<(Helper, bool)>,
@@ -256,6 +259,7 @@ pub enum Completion {
     Conflict(usize, Option<instructions::Entry>, Retry),
     Tested(usize, Result<std::time::Duration, String>),
     Requested(String, notes::Submission),
+    MissingTranscript(String, &'static str),
 }
 enum Work {
     Load,
@@ -326,7 +330,15 @@ fn run(root: &Path, work: Work) -> Result<Completion, String> {
             notes::test_helper(HELPERS[index], &model),
         )),
         Work::Request(id, mode) => {
-            let submission = notes::submit(&id, mode).map_err(|_| "Could not queue a meeting summary. Choose an installed agent in Meeting summary settings, then try again.".to_string())?;
+            let submission = match notes::submit(&id, mode) {
+                Ok(submission) => submission,
+                Err(error) => {
+                    if let Some(message) = notes::queue::interruption_error(&error) {
+                        return Ok(Completion::MissingTranscript(id, message));
+                    }
+                    return Err("Could not queue a meeting summary. Choose an installed agent in Meeting summary settings, then try again.".into());
+                }
+            };
             Ok(Completion::Requested(id, submission))
         }
     }
@@ -415,8 +427,12 @@ impl State {
     pub(super) fn load_ai_notes(&mut self) {
         self.notes_work(Work::Load, "Loading Meeting summary...");
     }
+    pub(in crate::ui) fn test_helper(&mut self, index: usize) {
+        let model = self.ai_notes.models[index].text.clone();
+        self.notes_work(Work::Test(index, model), "Testing fixed sample text...");
+    }
     #[cfg(windows)]
-    fn open_notes_install_page(&mut self) {
+    pub(in crate::ui) fn open_notes_install_page(&mut self) {
         if self.ai_notes.scene {
             return;
         }
@@ -440,7 +456,7 @@ impl State {
         }
     }
     #[cfg(not(windows))]
-    fn open_notes_install_page(&mut self) {
+    pub(in crate::ui) fn open_notes_install_page(&mut self) {
         self.ai_notes.error = Some(format!("Open {INSTALL_URL} to install Claude Code."));
     }
     pub fn open_ai_notes(&mut self) {
@@ -453,10 +469,14 @@ impl State {
         self.hex.section = super::hex::Section::Connect;
         self.hex.filter = TextEdit::default();
         self.nav_done();
-        super::scene_scroll(self, "ai-notes-settings");
+        super::scene_scroll(self, AGENT_LIST);
         if self.ai_notes.settings.is_none() {
             self.refresh_ai_notes();
         }
+    }
+    /// [`Self::open_ai_notes`] from a page that Back should return to where it was scrolled.
+    pub(in crate::ui) fn open_ai_notes_from_page(&mut self, tx: &mut rune::Tx) {
+        super::hex::settings::open_from_page(self, tx, Self::open_ai_notes);
     }
     pub fn notes_finished(&mut self, generation: u64, result: Result<Completion, String>) {
         if generation != self.ai_notes.generation {
@@ -474,6 +494,7 @@ impl State {
             Ok(Completion::Loaded(snapshot)) => {
                 let s = &mut self.ai_notes;
                 s.error = instructions_warning(&snapshot.store);
+                let degraded = s.error.is_some();
                 s.fallback = snapshot
                     .settings
                     .helper
@@ -500,6 +521,7 @@ impl State {
                         false,
                     );
                 }
+                self.meeting_ui.instructions_pending = degraded;
             }
             Ok(Completion::Settings(config)) => {
                 let keep_draft = self.ai_notes.helper_save
@@ -546,6 +568,9 @@ impl State {
                 };
                 self.ai_notes.test_results.insert(index, text);
             }
+            Ok(Completion::MissingTranscript(id, message)) => {
+                self.hex.notes_error.insert(id, message);
+            }
             Ok(Completion::Requested(id, submission)) => {
                 self.apply_notes_admission(&id, submission);
             }
@@ -559,19 +584,26 @@ impl State {
                 if self.selected.is_none() {
                     self.notice = Some(SUMMARY_NOT_QUEUED.into());
                 }
-                self.hex.notes_error = Some((id.into(), SUMMARY_NOT_QUEUED));
+                self.hex.notes_error.insert(id.into(), SUMMARY_NOT_QUEUED);
                 return;
             }
         };
         if let Some(job) = notes::status_record(&self.store.root, id)
             && job.generation.as_ref() == expected
         {
-            self.hex.notes_error.take_if(|(meeting, message)| {
-                meeting.as_str() == id
-                    && matches!(*message, SUMMARY_NOT_QUEUED | SUMMARY_WAKE_FAILED)
-            });
+            if self.hex.notes_error.get(id).is_some_and(|message| {
+                matches!(
+                    *message,
+                    SUMMARY_NOT_QUEUED
+                        | SUMMARY_WAKE_FAILED
+                        | notes::queue::MISSING_AUDIO
+                        | notes::queue::MISSING_TEXT
+                )
+            }) {
+                self.hex.notes_error.remove(id);
+            }
             if submission.wake.is_err() && job.state == notes::JobState::Queued {
-                self.hex.notes_error = Some((id.into(), SUMMARY_WAKE_FAILED));
+                self.hex.notes_error.insert(id.into(), SUMMARY_WAKE_FAILED);
             }
             self.ai_notes.jobs.insert(id.into(), job);
             self.ai_notes.dismissed.remove(id);
@@ -589,6 +621,7 @@ impl State {
         own: bool,
     ) {
         if index == 0 {
+            self.meeting_ui.instructions_pending = false;
             self.meeting_ui.custom = entry.is_some();
         }
         let editor = &mut self.ai_notes.editors[index];
@@ -725,7 +758,7 @@ pub(super) fn test_error(message: &str) -> String {
         "The sample failed. Claude Code did not answer. Open a terminal, type claude, sign in, then press Send a sample.".into()
     }
 }
-fn needs_sign_in(found: bool, sample: Option<&str>) -> bool {
+pub(in crate::ui) fn needs_sign_in(found: bool, sample: Option<&str>) -> bool {
     found
         && !sample.is_some_and(|result| {
             result.starts_with("Worked in ") || result.starts_with("Claude Code replied")
@@ -760,22 +793,21 @@ pub(super) fn edit_time(time: Option<&str>) -> String {
 pub enum Part {
     Identity,
     Summaries,
-    Helpers,
     Advanced,
     Scripts,
     Privacy,
 }
-/// `extras` are lines inside the same card, under the picker: a status, a save in progress or
-/// a failed save.
-pub fn summary_model(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, extras: Vec<El>) -> El {
-    let Some(helper) = s
+pub(in crate::ui) fn summary_model_row(
+    s: &State,
+    k: &Kit,
+    p: Palette,
+    layer: &mut Vec<El>,
+) -> Option<El> {
+    let helper = s
         .ai_notes
         .settings
         .as_ref()
-        .and_then(NotesSettings::effective_helper)
-    else {
-        return rune::el();
-    };
+        .and_then(NotesSettings::effective_helper)?;
     let index = HELPERS.iter().position(|h| *h == helper).unwrap();
     let models = helper.models();
     let current = &s.ai_notes.models[index].text;
@@ -815,7 +847,7 @@ pub fn summary_model(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, extras
                         .on_edit(move |s: &mut State| &mut s.ai_notes.models[index])
                         .build(k)
                         .key("notes-model-other")
-                        .radius(7.0)
+                        .radius(crate::ui::kit::tokens::corner(7.0))
                         .w(205.0),
                 )
                 .child(
@@ -832,7 +864,7 @@ pub fn summary_model(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, extras
     } else if custom {
         control = control.child(roles::META.wrap(current, p.soft));
     }
-    let row = super::hex::settings::setting_row(
+    Some(super::hex::settings::setting_row(
         s,
         "notes-model-0",
         "Summary model",
@@ -840,51 +872,21 @@ pub fn summary_model(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, extras
         control,
         true,
         p,
-    );
-    let mut card = super::hex::settings::panel(p)
-        .key("notes-model-card")
-        .child(row);
-    for extra in extras {
-        card = card.child(extra);
-    }
-    card
+    ))
 }
 
-pub fn section(s: &State, k: &Kit, p: Palette, part: Part) -> El {
+pub(in crate::ui) fn summary_banners(s: &State, p: Palette) -> El {
     let a = &s.ai_notes;
-    let mut c = col()
-        .key("ai-notes-settings")
-        .fill(super::hex::settings::group_highlight(
-            s,
-            "ai-notes-settings",
-            p,
-        ))
-        .w_full()
-        .gap(if part == Part::Helpers { 10.0 } else { 16.0 })
-        .mt(12.0)
-        .children((part != Part::Helpers).then(|| {
-            roles::GROUP.wrap(
-                match part {
-                    Part::Privacy => "Sidenote · Summary requests",
-                    Part::Identity => "You",
-                    Part::Helpers => "Models and agents",
-                    Part::Advanced => "Agent diagnostics",
-                    Part::Summaries => "Meeting summary",
-                    Part::Scripts => "Summary engine",
-                },
-                p.soft,
-            )
-        }));
-    if let Some(pending) = a.pending {
-        c = c.child(roles::SMALL.wrap(pending, p.soft).role("status"));
-    }
-    let inline_model_error = part == Part::Helpers
-        && a.other_model
+    let inline_model_error = a.other_model
         && a.helper_save
         && a.settings
             .as_ref()
             .and_then(NotesSettings::effective_helper)
             .is_some();
+    let mut c = col().w_full().gap(crate::ui::kit::tokens::Space::X8);
+    if let Some(pending) = a.pending {
+        c = c.child(roles::SMALL.wrap(pending, p.soft).role("status"));
+    }
     if let Some(error) = &a.error
         && a.editor_target.is_none()
         && !inline_model_error
@@ -899,6 +901,63 @@ pub fn section(s: &State, k: &Kit, p: Palette, part: Part) -> El {
     if let Some(notice) = &a.notice {
         c = c.child(roles::SMALL.wrap(notice, p.ok).role("status"));
     }
+    if let Some(settings) = &a.settings {
+        if let Some(helper) = a.fallback.or(settings
+            .helper
+            .filter(|_| settings.helper_reason().is_some()))
+        {
+            c = c.child(super::widgets::banner(
+                "Saved choice not available",
+                helper_fallback_message(helper),
+                super::widgets::BannerKind::Info,
+                p,
+            ));
+        }
+        if let Some((id, job)) = a
+            .jobs
+            .iter()
+            .filter(|(_, j)| super::notes_status::is_failure(&j.state))
+            .max_by_key(|(_, j)| j.updated_at)
+        {
+            c = c.child(
+                super::widgets::banner(
+                    "Last summary problem",
+                    super::notes_status::message(job, settings.helper),
+                    super::widgets::BannerKind::Problem,
+                    p,
+                )
+                .children(super::notes_status::use_codex_button(
+                    s,
+                    id,
+                    job,
+                    "settings-use-codex",
+                    p,
+                )),
+            );
+        }
+    }
+    c
+}
+
+pub fn section(s: &State, k: &Kit, p: Palette, part: Part) -> El {
+    let a = &s.ai_notes;
+    let mut c = col()
+        .key("ai-notes-settings")
+        .fill(super::hex::settings::highlight(s, "ai-notes-settings", p))
+        .w_full()
+        .gap(16.0)
+        .mt(12.0)
+        .child(super::hex::settings::group_title(
+            match part {
+                Part::Privacy => "Sidenote · Summary requests",
+                Part::Identity => "You",
+                Part::Advanced => "Agent diagnostics",
+                Part::Summaries => "Meeting summary",
+                Part::Scripts => "Summary engine",
+            },
+            p,
+        ))
+        .child(summary_banners(s, p));
     if part == Part::Advanced || a.settings.is_none() {
         c = c.child(
             button("Reload agent status", "ai-notes-reload", p)
@@ -909,17 +968,6 @@ pub fn section(s: &State, k: &Kit, p: Palette, part: Part) -> El {
     let Some(settings) = &a.settings else {
         return c;
     };
-    if let Some(helper) = a.fallback.or(settings
-        .helper
-        .filter(|_| settings.helper_reason().is_some()))
-    {
-        c = c.child(super::widgets::banner(
-            "Saved choice not available",
-            helper_fallback_message(helper),
-            super::widgets::BannerKind::Info,
-            p,
-        ));
-    }
     let agent = summary_agent(settings);
     let scripts = uses_summary_script(settings);
     let summaries_on = agent.is_some() || scripts;
@@ -945,30 +993,8 @@ pub fn section(s: &State, k: &Kit, p: Palette, part: Part) -> El {
                 .self_start()
                 .px(10.0)
                 .py(6.0)
-                .radius(6.0)
+                .radius(crate::ui::kit::tokens::corner(6.0))
                 .fill(p.chip),
-        );
-    }
-    if let Some((id, job)) = a
-        .jobs
-        .iter()
-        .filter(|(_, j)| super::notes_status::is_failure(&j.state))
-        .max_by_key(|(_, j)| j.updated_at)
-    {
-        c = c.child(
-            super::widgets::banner(
-                "Last summary problem",
-                super::notes_status::message(job, settings.helper),
-                super::widgets::BannerKind::Problem,
-                p,
-            )
-            .children(super::notes_status::use_codex_button(
-                s,
-                id,
-                job,
-                "settings-use-codex",
-                p,
-            )),
         );
     }
 
@@ -1011,9 +1037,10 @@ pub fn section(s: &State, k: &Kit, p: Palette, part: Part) -> El {
                 "Edit the instructions used to write meeting summaries.",
                 row_action("Edit", "summary-template-edit", p)
                     .label("Edit Meeting summary instructions")
-                    .on_press(|s: &mut State| {
-                        s.hex.section = super::hex::Section::PromptLibrary;
-                        super::scene_scroll(s, "agent-instructions");
+                    .on_press(|_: &mut State, tx: &mut rune::Tx| {
+                        super::hex::settings::follow_link_to(tx, |s| {
+                            super::prompt_library::show(s, "meeting-summary");
+                        });
                     }),
                 false,
                 p,
@@ -1030,9 +1057,11 @@ pub fn section(s: &State, k: &Kit, p: Palette, part: Part) -> El {
                     ButtonRole::Secondary,
                     p,
                 )
-                .on_press(|s: &mut State| {
-                    s.hex.section = super::hex::Section::Privacy;
-                    super::scene_scroll(s, "notes-privacy");
+                .on_press(|_: &mut State, tx: &mut rune::Tx| {
+                    super::hex::settings::follow_link_to(tx, |s| {
+                        s.hex.section = super::hex::Section::Privacy;
+                        super::scene_scroll(s, "notes-privacy");
+                    });
                 }),
             )
             .children(summaries_on.then(|| {
@@ -1089,41 +1118,7 @@ pub fn section(s: &State, k: &Kit, p: Palette, part: Part) -> El {
         }
         c = c.child(super::hex::settings::panel(p).child(privacy));
     }
-    if matches!(part, Part::Helpers | Part::Advanced) {
-        if part == Part::Helpers {
-            c = c.child(
-                row()
-                    .w_full()
-                    .flex_wrap()
-                    .gap(10.0)
-                    .child(
-                        TextInput::new(&s.hex.shell.helper_query)
-                            .placeholder("Search agents")
-                            .label("Search agents")
-                            .height(34.0)
-                            .on_edit(|s: &mut State| &mut s.hex.shell.helper_query)
-                            .build(k)
-                            .key("helper-search")
-                            .grow(1.0),
-                    )
-                    .child(
-                        button(
-                            if s.hex.shell.recommended {
-                                "Recommended \u{2713}"
-                            } else {
-                                "Recommended"
-                            },
-                            "helper-recommended",
-                            p,
-                        )
-                        .on_press(|s: &mut State| {
-                            s.hex.shell.recommended = !s.hex.shell.recommended
-                        }),
-                    ),
-            );
-        }
-
-        let mut helper_list = col().w_full();
+    if part == Part::Advanced {
         for (index, h) in HELPERS.iter().copied().enumerate() {
             let found = a.found.contains(&(h, true));
             let offered = h.offered();
@@ -1138,87 +1133,6 @@ pub fn section(s: &State, k: &Kit, p: Palette, part: Part) -> El {
                     ),
                     p.ink,
                 ));
-            if part == Part::Helpers {
-                let query = s.hex.shell.helper_query.text.to_lowercase();
-                if !h.name().to_lowercase().contains(query.trim())
-                    || (s.hex.shell.recommended && index != 0)
-                {
-                    continue;
-                }
-                let help = if h == Helper::OpenCode {
-                    "Answers Ask."
-                } else {
-                    "Writes your meeting summaries and answers Ask."
-                };
-                let title = row()
-                    .items_center()
-                    .flex_wrap()
-                    .gap(8.0)
-                    .child(cards::settings_title(h.name(), p))
-                    .children((index == 0).then(|| roles::META.line("Recommended", p.ink)));
-                let info = cards::settings_copy_with_title(title)
-                    .child(roles::META.wrap(help, p.soft))
-                    .child(roles::META.wrap(
-                        if found {
-                            "Detected on this PC. Sign-in has not been checked."
-                        } else {
-                            "Not on this PC."
-                        },
-                        p.soft,
-                    ));
-                let action = if !offered {
-                    roles::CONTROL
-                        .line("Ask only", p.soft)
-                        .key(format!("notes-ask-only-{index}"))
-                } else if selected {
-                    roles::CONTROL
-                        .line("In use", p.ok)
-                        .key(format!("notes-use-{index}"))
-                } else if !found {
-                    row_action("Set up", "notes-install-page", p)
-                        .on_press(|s: &mut State| s.open_notes_install_page())
-                } else {
-                    row_action(
-                        format!("Use {}", h.name()),
-                        &format!("notes-use-{index}"),
-                        p,
-                    )
-                    .on_press(move |s: &mut State| s.choose_notes_helper(index))
-                };
-                r = cards::settings_row(true)
-                    .key(format!("notes-helper-{index}"))
-                    .fill(p.card)
-                    .child(info)
-                    .child(action);
-                helper_list = helper_list.child(r);
-                if a.switch_confirm == Some(h) {
-                    c = c.child(
-                        card(p)
-                            .child(roles::SMALL.wrap(SWITCH_CONFIRM, p.warn))
-                            .child(
-                                row()
-                                    .flex_wrap()
-                                    .gap(8.0)
-                                    .child(
-                                        button(
-                                            "Switch to built-in meeting summaries",
-                                            "notes-confirm-switch",
-                                            p,
-                                        )
-                                        .on_press(
-                                            move |s: &mut State| s.choose_notes_helper(index),
-                                        ),
-                                    )
-                                    .child(
-                                        button("Keep scripts", "notes-cancel-switch", p).on_press(
-                                            |s: &mut State| s.ai_notes.switch_confirm = None,
-                                        ),
-                                    ),
-                            ),
-                    );
-                }
-                continue;
-            }
             if !offered {
                 r = r.child(roles::SMALL.wrap("Coming in a later version", p.soft));
                 c = c.child(r);
@@ -1330,9 +1244,6 @@ pub fn section(s: &State, k: &Kit, p: Palette, part: Part) -> El {
             }
             c = c.child(r);
         }
-        if part == Part::Helpers {
-            c = c.child(super::hex::settings::panel(p).child(helper_list));
-        }
     }
     if part == Part::Scripts && settings.script.is_some() {
         c = c.child(
@@ -1377,7 +1288,7 @@ pub fn section(s: &State, k: &Kit, p: Palette, part: Part) -> El {
             .items_center()
             .child(
                 field(&a.name, "Your name")
-                    .on_edit(|s: &mut State| &mut s.ai_notes.name)
+                    .on_line_edit(|s: &mut State| &mut s.ai_notes.name)
                     .build(k)
                     .key("notes-name")
                     .grow(1.0)
@@ -1402,8 +1313,11 @@ pub fn setup_visible(s: &State) -> bool {
         && !s.on_memory()
         && !s.on_check()
         && !s.on_live()
-        && (s.on_hex() || s.filter == super::nav::Filter::All)
-        && (s.on_hex() || s.search.text.trim().is_empty())
+        && (s.on_hex()
+            || !matches!(
+                s.filter,
+                super::nav::Filter::Area(_) | super::nav::Filter::Areas
+            ))
         && s.ai_notes.settings.as_ref().is_some_and(|settings| {
             summary_agent(settings).is_none() && !uses_summary_script(settings)
         })
@@ -1441,16 +1355,25 @@ pub fn setup_card(s: &State, p: Palette) -> Option<El> {
                 "today-notes-setup",
                 p,
             )
-            .on_press(|s: &mut State| s.open_ai_notes()),
+            .on_press(State::open_ai_notes_from_page),
         )
-        .child(
-            button("What is sent", "today-notes-privacy", p).on_press(|s: &mut State| {
-                s.open_hex();
-                s.hex.section = super::hex::Section::Privacy;
-                s.ai_notes.privacy_open = true;
-                super::scene_scroll(s, "notes-privacy");
-            }),
-        );
+        .child(button("What is sent", "today-notes-privacy", p).on_press(
+            |s: &mut State, tx: &mut rune::Tx| {
+                let open = |s: &mut State| {
+                    s.hex.section = super::hex::Section::Privacy;
+                    s.ai_notes.privacy_open = true;
+                    super::scene_scroll(s, "notes-privacy");
+                };
+                if s.on_hex() {
+                    super::hex::settings::follow_link_to(tx, open);
+                } else {
+                    super::hex::settings::open_from_page(s, tx, |s| {
+                        s.open_hex();
+                        open(s);
+                    });
+                }
+            },
+        ));
     let consent = "After you turn on Meeting summary, meeting text is sent through your selected agent account.";
     let setup = if installed {
         empty_state(
@@ -1476,6 +1399,53 @@ pub fn setup_card(s: &State, p: Palette) -> Option<El> {
 mod tests {
     use super::*;
     use crate::ui::isolated_process;
+
+    #[test]
+    fn preview_draws_before_saved_instructions_arrive() {
+        let _paths = crate::test_paths::scoped();
+        let root = sidenote::core::state_dir();
+        instructions::save(&root, Agent::Notes, "List next steps.").unwrap();
+        let mut state = State::new_in_preview(
+            None,
+            true,
+            Some(sidenote::core::launch_snapshot::Snapshot::empty()),
+        );
+        state.ai_notes.pending = Some("Loading Meeting summary...");
+        let mut rt = rune::Runtime::new(
+            state,
+            crate::ui::view,
+            crate::ui::DEFAULT_SIZE,
+            rune::Env::default(),
+        );
+        rt.frame(0.0);
+        assert!(!rt.state.meeting_ui.custom);
+        assert!(rt.state.meeting_ui.instructions_pending);
+        let snapshot = Snapshot {
+            settings: NotesSettings::default(),
+            found: Vec::new(),
+            store: instructions::load(&root).unwrap(),
+        };
+        rt.state
+            .notes_finished(0, Ok(Completion::Loaded(Box::new(snapshot))));
+        assert!(rt.state.meeting_ui.custom);
+        assert!(!rt.state.meeting_ui.instructions_pending);
+    }
+
+    #[test]
+    fn failed_preview_instructions_remain_unavailable_with_an_error() {
+        let _paths = crate::test_paths::scoped();
+        let mut state = State::new_in_preview(
+            None,
+            true,
+            Some(sidenote::core::launch_snapshot::Snapshot::empty()),
+        );
+        state.notes_finished(0, Err(INSTRUCTIONS_LOAD_ERROR.into()));
+        assert_eq!(
+            state.ai_notes.error.as_deref(),
+            Some(INSTRUCTIONS_LOAD_ERROR)
+        );
+        assert!(state.meeting_ui.instructions_pending);
+    }
 
     #[test]
     fn summary_switch_and_privacy_report_the_same_saved_setting() {
@@ -1629,7 +1599,7 @@ mod tests {
             |s, cx| {
                 let p = super::super::theme::palette(cx.system_dark());
                 let k = super::super::theme::kit(&p);
-                summary_model(s, &k, p, &mut Vec::new(), Vec::new())
+                summary_model_row(s, &k, p, &mut Vec::new()).unwrap_or_else(rune::el)
             },
             (1334.0, 900.0),
             rune::Env::default(),

@@ -101,6 +101,43 @@ fn multi_domain_orgs_normalize_deduplicate_and_preserve_unknown_fields() -> io::
 }
 
 #[test]
+fn internationalized_domains_canonicalize_match_and_deduplicate() -> io::Result<()> {
+    assert_eq!(normalize_domain("société.fr")?, "xn--socit-esab.fr");
+    assert_eq!(normalize_domain("@XN--SOCIT-ESAB.FR")?, "xn--socit-esab.fr");
+    for invalid in [
+        "not a domain",
+        "example",
+        "-bad.example",
+        "bad-.example",
+        "xn--.example",
+    ] {
+        assert!(normalize_domain(invalid).is_err(), "{invalid}");
+    }
+
+    let root = tempfile::tempdir()?;
+    write_device(root.path(), &device(1))?;
+    let store = TaskStore::new(root.path().to_path_buf());
+    store.update_org("org-idn", |org| {
+        org.name = "Société".into();
+        org.domains = vec![
+            "société.fr".into(),
+            "XN--SOCIT-ESAB.FR".into(),
+            "Example.COM".into(),
+        ];
+    })?;
+
+    let snapshot = store.orgs_snapshot()?;
+    assert_eq!(
+        snapshot.orgs["org-idn"].data.domains,
+        vec!["xn--socit-esab.fr", "example.com"]
+    );
+    for raw in ["société.fr", "SOCIÉTÉ.FR", "XN--SOCIT-ESAB.FR"] {
+        assert_eq!(snapshot.find_by_domain(raw), vec!["org-idn"], "{raw}");
+    }
+    Ok(())
+}
+
+#[test]
 fn legacy_companies_edits_cannot_touch_or_tombstone_organizations() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     write_device(root.path(), &device(1))?;
@@ -238,6 +275,38 @@ fn undo_survives_compaction_and_refuses_stale_redirect_versions() -> io::Result<
 }
 
 #[test]
+fn an_edit_of_a_company_merged_elsewhere_is_refused_and_writes_nothing() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    write_device(root.path(), &device(1))?;
+    let store = TaskStore::new(root.path().to_path_buf());
+    store.update_org("gone", |o| o.name = "Gone Co".into())?;
+    store.update_org("keep", |o| o.name = "Keep Co".into())?;
+    let op = store.merge_orgs("gone", "keep")?;
+    let before = super::super::sync_state::load::<Store>(root.path(), ORGS_STORE)?;
+
+    let err = store
+        .update_org("gone", |o| o.notes = "Typed late".into())
+        .unwrap_err();
+    assert_eq!(
+        super::super::validation_message(&err),
+        Some(COMPANY_CHANGED)
+    );
+    store.update_org("gone", |_| {})?;
+    assert_eq!(
+        super::super::sync_state::load::<Store>(root.path(), ORGS_STORE)?,
+        before
+    );
+
+    store.update_org("keep", |o| o.notes = "Kept".into())?;
+    store.undo_org_merge(&op)?;
+    store.update_org("gone", |o| o.notes = "Back".into())?;
+    let snap = store.orgs_snapshot()?;
+    assert_eq!(snap.orgs["keep"].data.notes, "Kept");
+    assert_eq!(snap.orgs["gone"].data.notes, "Back");
+    Ok(())
+}
+
+#[test]
 fn concurrent_offline_merge_cycle_resolves_deterministically_and_reports_conflict() -> io::Result<()>
 {
     let zero = device(0);
@@ -339,6 +408,38 @@ fn malformed_registers_unreadable_peer_journals_and_invalid_inputs_are_handled()
     assert!(!snap.orgs.contains_key("bad"));
     assert!(snap.problems.iter().any(|p| p.contains("org:bad")));
     assert!(snap.problems.iter().any(|p| p.contains(ORGS_STORE)));
+    Ok(())
+}
+
+#[test]
+fn own_journal_damaged_errors_on_orgs_load_while_peer_damage_stays_readable() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    write_device(root.path(), &device(1))?;
+    let store = TaskStore::new(root.path().to_path_buf());
+    store.update_org("good", |o| o.name = "Good".into())?;
+
+    let store_hash = blake3::hash(ORGS_STORE.as_bytes()).to_hex().to_string();
+    let peer_dir = root.path().join("state").join(device(2)).join(&store_hash);
+    fs::create_dir_all(&peer_dir)?;
+    fs::write(peer_dir.join("corrupt.json"), b"{")?;
+
+    let peer_snap = store.orgs_snapshot()?;
+    assert!(peer_snap.orgs.contains_key("good"));
+    assert!(peer_snap.problems.iter().any(|p| p.contains(ORGS_STORE)));
+
+    let own_dir = root.path().join("state").join(device(1)).join(&store_hash);
+    fs::create_dir_all(&own_dir)?;
+    fs::write(own_dir.join("corrupt-own.json"), b"{")?;
+
+    let err = store.orgs_snapshot().unwrap_err();
+    assert!(
+        err.to_string().contains("Own journal is unreadable"),
+        "unexpected error: {err}"
+    );
+
+    let lenient = OrgsSnapshot::load_lenient(root.path())?;
+    assert!(lenient.orgs.contains_key("good"));
+    assert!(lenient.problems.iter().any(|p| p.contains(ORGS_STORE)));
     Ok(())
 }
 

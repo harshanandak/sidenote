@@ -15,7 +15,9 @@ use std::{
     time::SystemTime,
 };
 
+mod since;
 mod tail;
+pub use since::{BAD_CURSOR, Limit, Part, Since, TOO_LARGE, cursor_is_for, read_since};
 pub use tail::{Candidate, Cursor, RollingReader};
 
 /// Where the user's own notes live, beside Hex's files. It syncs like other meeting text.
@@ -57,6 +59,8 @@ pub const ROLLING_MAX_BYTES: u64 = 24 * 1024 * 1024;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiveLine {
     pub seconds: u64,
+    /// Milliseconds within the second when the source provides them; `None` for whole-second sources.
+    pub subsec_ms: Option<u16>,
     pub you: bool,
     pub speaker: Option<String>,
     pub text: String,
@@ -77,6 +81,7 @@ fn parse_raw_line(line: &str) -> Option<LiveLine> {
     let you = raw.source.as_deref() == Some("microphone");
     (!text.is_empty()).then_some(LiveLine {
         seconds: raw.start_ms.unwrap_or(0) / 1000,
+        subsec_ms: raw.start_ms.map(|ms| (ms % 1000) as u16),
         you,
         speaker: match raw.speaker {
             serde_json::Value::String(id) if !you => Some(id),
@@ -144,8 +149,15 @@ fn manifest_file_stamp(folder: &Path) -> Option<FileStamp> {
 
 #[cfg(any(test, all(windows, feature = "desktop")))]
 pub fn read_rolling_text(folder: &Path) -> io::Result<Vec<LiveLine>> {
-    let raw = super::file_reads::read(&folder.join(ROLLING_FILE), ROLLING_MAX_BYTES)?;
-    Ok(parse_rolling(&String::from_utf8_lossy(&raw)))
+    let raw = super::file_reads::read_live(&folder.join(ROLLING_FILE), ROLLING_MAX_BYTES)?;
+    let (rows, _) = tail::parse_cached(folder, &raw);
+    Ok(rows
+        .into_iter()
+        .map(|mut line| {
+            line.speaker = None;
+            line
+        })
+        .collect())
 }
 
 pub fn read_rolling(folder: &Path, last: Option<Stamp>) -> io::Result<Read> {
@@ -176,11 +188,12 @@ pub fn read_rolling(folder: &Path, last: Option<Stamp>) -> io::Result<Read> {
             return Ok(Read::Same);
         }
     }
-    let raw = super::file_reads::read(&path, ROLLING_MAX_BYTES)?;
+    let raw = super::file_reads::read_live(&path, ROLLING_MAX_BYTES)?;
     let names =
         SpeakerNames::from_manifest(manifest.as_ref().unwrap_or(&serde_json::Value::Null), true);
+    let (rows, _) = tail::parse_cached(folder, &raw);
     Ok(Read::Lines(
-        parse_named_rolling(&String::from_utf8_lossy(&raw), &names),
+        rows.into_iter().map(|line| line.label(&names)).collect(),
         stamp,
     ))
 }
@@ -213,14 +226,50 @@ pub(crate) fn recording_matches(root: &Path, id: &str, start_ms: i64) -> bool {
         .is_some_and(|folder| folder.file_name().and_then(|name| name.to_str()) == Some(id))
 }
 
-pub fn recovery_part(root: &Path, start_ms: i64) -> Option<(String, [Option<u64>; 2])> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecoveryAudioSample {
+    pub id: (u64, [u8; 16]),
+    pub len: u64,
+}
+
+#[cfg(unix)]
+fn audio_sample(path: &Path) -> Option<RecoveryAudioSample> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = super::file_reads::checked_metadata(path).ok()?;
+    Some(RecoveryAudioSample {
+        id: (meta.dev(), u128::from(meta.ino()).to_le_bytes()),
+        len: meta.len(),
+    })
+}
+
+#[cfg(windows)]
+fn audio_sample(path: &Path) -> Option<RecoveryAudioSample> {
+    use std::os::windows::fs::OpenOptionsExt;
+    super::file_reads::checked_metadata(path).ok()?;
+    let file = fs::OpenOptions::new()
+        .access_mode(0)
+        .share_mode(7)
+        .custom_flags(0x0020_0000)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !super::file_reads::regular(&meta) {
+        return None;
+    }
+    let id = super::meeting_router::inputs::file_id(&file).ok()?;
+    Some(RecoveryAudioSample {
+        id,
+        len: meta.len(),
+    })
+}
+
+pub fn recovery_part(
+    root: &Path,
+    start_ms: i64,
+) -> Option<(String, [Option<RecoveryAudioSample>; 2])> {
     let folder = find_recording(root, start_ms, FolderMatch::Recovery)?;
     let id = folder.file_name()?.to_str()?.to_owned();
-    let audio = ["microphone.wav", "system.wav"].map(|name| {
-        super::file_reads::checked_metadata(&folder.join(name))
-            .ok()
-            .map(|meta| meta.len())
-    });
+    let audio = ["microphone.wav", "system.wav"].map(|name| audio_sample(&folder.join(name)));
     Some((id, audio))
 }
 
@@ -545,6 +594,7 @@ fn log_save_failure(route: &str, kind: io::ErrorKind) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::meeting_router::inputs::AFTER_FILE_READ;
 
     const NOW_MS: i64 = 1_800_000_120_000;
     const START_MS: i64 = NOW_MS - 120_000;
@@ -827,10 +877,19 @@ mod tests {
         );
         let lines = parse_rolling(raw);
         assert_eq!(lines.len(), 2);
-        assert_eq!((lines[0].seconds, lines[0].you), (1, true));
+        assert_eq!(
+            (lines[0].seconds, lines[0].subsec_ms, lines[0].you),
+            (1, Some(0), true)
+        );
         assert_eq!(lines[0].text, "First line");
-        assert_eq!((lines[1].seconds, lines[1].you), (5, false));
+        assert_eq!(
+            (lines[1].seconds, lines[1].subsec_ms, lines[1].you),
+            (5, Some(200), false)
+        );
         assert_eq!(lines[1].text, "Second line");
+        let untimed = parse_rolling("{\"source\":\"system\",\"text\":\"Untimed\"}\n");
+        assert_eq!(untimed.len(), 1);
+        assert_eq!((untimed[0].seconds, untimed[0].subsec_ms), (0, None));
     }
 
     const NAMED_ROLLING: &str = r#"{"source":"system","speaker":"s2","text":"Synthetic words"}
@@ -906,6 +965,153 @@ mod tests {
             panic!("expected a refresh after the manifest recovered");
         };
         assert_eq!(lines[0].speaker.as_deref(), Some("Alice"));
+    }
+
+    fn rolling_row(second: u64, text: &str) -> String {
+        let at = second * 1000;
+        format!("{{\"source\":\"system\",\"start_ms\":{at},\"end_ms\":{at},\"text\":\"{text}\"}}\n")
+    }
+
+    fn add(path: &Path, bytes: impl AsRef<[u8]>) {
+        use std::io::Write as _;
+        let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+        file.write_all(bytes.as_ref()).unwrap();
+    }
+
+    fn read_lines(folder: &Path, last: Option<Stamp>) -> (Vec<String>, Stamp) {
+        let Read::Lines(lines, stamp) = read_rolling(folder, last).unwrap() else {
+            panic!("expected rolling lines");
+        };
+        (lines.into_iter().map(|line| line.text).collect(), stamp)
+    }
+
+    #[test]
+    fn read_rolling_lets_a_line_be_added_while_the_file_is_open() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path();
+        fs::write(folder.join(ROLLING_FILE), rolling_row(1, "first")).unwrap();
+        AFTER_FILE_READ.set(Some(|path| add(path, rolling_row(2, "second"))));
+        let (during, stamp) = read_lines(folder, None);
+        assert!(AFTER_FILE_READ.take().is_none());
+        assert_eq!(during, ["first"]);
+        let (after, stamp) = read_lines(folder, Some(stamp));
+        assert_eq!(after, ["first", "second"]);
+        assert_eq!(read_rolling(folder, Some(stamp)).unwrap(), Read::Same);
+        AFTER_FILE_READ.set(Some(|path| add(path, rolling_row(3, "third"))));
+        assert_eq!(read_rolling_text(folder).unwrap().len(), 2);
+        assert!(AFTER_FILE_READ.take().is_none());
+        assert_eq!(read_rolling_text(folder).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn read_rolling_keeps_whole_lines_when_one_is_added_mid_read() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path();
+        let path = folder.join(ROLLING_FILE);
+        fs::write(&path, rolling_row(1, "first")).unwrap();
+        AFTER_FILE_READ.set(Some(|path| {
+            add(
+                path,
+                rolling_row(2, "second") + &rolling_row(3, "third")[..20],
+            );
+        }));
+        let (during, stamp) = read_lines(folder, None);
+        assert!(AFTER_FILE_READ.take().is_none());
+        assert_eq!(during, ["first"]);
+        let (torn, stamp) = read_lines(folder, Some(stamp));
+        assert_eq!(torn, ["first", "second"]);
+        add(&path, &rolling_row(3, "third")[20..]);
+        let (after, _) = read_lines(folder, Some(stamp));
+        assert_eq!(after, ["first", "second", "third"]);
+    }
+
+    #[test]
+    fn read_rolling_returns_whole_lines_when_the_file_grows_on_every_try() {
+        fn grow(path: &Path) {
+            let row = rolling_row(2, "more");
+            add(path, row[20..].to_owned() + &row[..20]);
+            AFTER_FILE_READ.set(Some(grow));
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path();
+        let torn = rolling_row(1, "first") + &rolling_row(2, "more")[..20];
+        fs::write(folder.join(ROLLING_FILE), torn).unwrap();
+        AFTER_FILE_READ.set(Some(grow));
+        let reads = [(); 3].map(|()| read_lines(folder, None).0);
+        AFTER_FILE_READ.set(None);
+        assert_eq!(reads[0], ["first"]);
+        assert_eq!(reads[1], ["first", "more"]);
+        assert_eq!(reads[2], ["first", "more", "more"]);
+    }
+
+    #[test]
+    fn read_rolling_still_refuses_a_file_that_shrinks() {
+        fn shrink(path: &Path) {
+            let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+            file.set_len(file.metadata().unwrap().len() - 1).unwrap();
+            AFTER_FILE_READ.set(Some(shrink));
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path();
+        let path = folder.join(ROLLING_FILE);
+        let rows = rolling_row(1, "first") + &rolling_row(2, "second");
+        fs::write(&path, &rows).unwrap();
+        AFTER_FILE_READ.set(Some(shrink));
+        let error = read_rolling(folder, None).unwrap_err();
+        AFTER_FILE_READ.set(None);
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(fs::metadata(&path).unwrap().len(), rows.len() as u64 - 5);
+        assert_eq!(read_lines(folder, None).0, ["first"]);
+    }
+
+    #[test]
+    fn read_rolling_reads_again_when_the_file_is_replaced() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path();
+        fs::write(folder.join(ROLLING_FILE), rolling_row(1, "old")).unwrap();
+        AFTER_FILE_READ.set(Some(|path| {
+            fs::rename(path, path.with_extension("old")).unwrap();
+            fs::write(path, rolling_row(1, "newer")).unwrap();
+        }));
+        assert_eq!(read_lines(folder, None).0, ["newer"]);
+        assert!(AFTER_FILE_READ.take().is_none());
+    }
+
+    #[test]
+    fn a_meeting_in_parts_reads_its_live_text_while_a_line_is_added() {
+        use crate::core::meeting_parts::{Meeting, Part, Phase};
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("100-1");
+        fs::create_dir(&folder).unwrap();
+        let path = folder.join(ROLLING_FILE);
+        fs::write(&path, rolling_row(1, "first")).unwrap();
+        let meeting = Meeting {
+            id: "100-1".into(),
+            parts: vec![Part {
+                id: "100-1".into(),
+                started_ms: 100,
+                duration_ms: 0,
+            }],
+            phase: Phase::Recording,
+            ..Default::default()
+        };
+        let texts = || -> Vec<String> {
+            let text = meeting.view_text(temp.path()).unwrap();
+            let lines = crate::core::parse_transcript(&text);
+            lines.into_iter().map(|line| line.text).collect()
+        };
+        AFTER_FILE_READ.set(Some(|path| {
+            let row = rolling_row(3, "\u{e9}t\u{e9}");
+            let cut = row.find('\u{e9}').unwrap() + 1;
+            add(path, rolling_row(2, "second"));
+            add(path, &row.as_bytes()[..cut]);
+        }));
+        assert_eq!(texts(), ["first"]);
+        assert!(AFTER_FILE_READ.take().is_none());
+        assert_eq!(texts(), ["first", "second"]);
+        let row = rolling_row(3, "\u{e9}t\u{e9}");
+        add(&path, &row.as_bytes()[row.find('\u{e9}').unwrap() + 1..]);
+        assert_eq!(texts(), ["first", "second", "\u{e9}t\u{e9}"]);
     }
 
     #[test]
@@ -1197,5 +1403,41 @@ mod tests {
         assert_eq!(read_notes(&previous), "meeting A notes");
         assert_eq!(read_notes(&current), "meeting B draft");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn recovery_part_reads_identity_and_length_with_exclusive_writer_open() {
+        use std::io::Write;
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let start_ms: i64 = 1_765_262_401_000;
+        let id = format!("{start_ms}-1");
+        let folder = temp.path().join(&id);
+        fs::create_dir_all(&folder).unwrap();
+        let manifest = serde_json::json!({
+            "id": id,
+            "status": "recording",
+            "created_at_ms": start_ms,
+        });
+        fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
+
+        let mic = folder.join("microphone.wav");
+        let mut writer = fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .share_mode(0)
+            .open(&mic)
+            .unwrap();
+        writer.write_all(&[0; 48]).unwrap();
+        writer.flush().unwrap();
+
+        let (found_id, audio) = recovery_part(temp.path(), start_ms).unwrap();
+        assert_eq!(found_id, id);
+        let sample = audio[0].expect("microphone.wav sample should be readable with access 0");
+        assert_eq!(sample.len, 48);
+        assert_eq!(audio[1], None);
     }
 }

@@ -91,7 +91,7 @@ impl Visit {
             .children(glow.then(|| {
                 el().key(format!("section-glow-{}", self.pulse))
                     .pin(Some(-4.0), Some(-2.0), Some(0.0), Some(-2.0))
-                    .radius(4.0)
+                    .radius(crate::ui::kit::tokens::corner(4.0))
                     .fill(p.ink.alpha(0.06))
                     .sequence(Sequence::new(GLOW))
                     .a11y_hidden()
@@ -175,10 +175,16 @@ impl Visit {
 }
 
 fn jump(s: &mut State, tx: &mut Tx, section: &Section) {
-    let mut visit = s.meeting_ui.sections.borrow_mut();
-    if !s.current().is_some_and(|m| visit.matches(m, s.meeting_tab)) {
+    let valid = s.current().is_some_and(|m| {
+        s.meeting_ui
+            .sections
+            .borrow()
+            .matches(m, super::main_tab(s, m))
+    });
+    if !valid {
         return;
     }
+    let mut visit = s.meeting_ui.sections.borrow_mut();
     visit.selected = Some(section.clone());
     visit.pulse += 1;
     tx.scroll_key_to(&section.key, 12.0);

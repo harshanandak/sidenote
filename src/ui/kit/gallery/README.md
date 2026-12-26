@@ -12,7 +12,7 @@ Scenes: `kit-button`, `kit-card`, `kit-list-row`, `kit-nav-item`, `kit-settings-
 python -I src/ui/kit/gallery/benchmark_report.py
 ```
 
-The runner must be Windows, matching `render.yml`: `windows-latest`, `stable-x86_64-pc-windows-gnu`, and a MinGW bin directory on `PATH`. The shared renderer uses `target/x86_64-pc-windows-gnu/debug/sidenote.exe` unless `--exe` points elsewhere.
+The runner must be Windows, matching `render.yml`: `windows-latest`, `1.101.0-x86_64-pc-windows-gnu`, and a MinGW bin directory on `PATH`. The shared renderer uses `target/x86_64-pc-windows-gnu/debug/sidenote.exe` unless `--exe` points elsewhere.
 
 ## Local
 

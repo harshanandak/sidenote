@@ -4,6 +4,22 @@ The few things an agent otherwise gets wrong in this repo. Every flag below
 is used in `tools/render_settings_build.py`, `tools/perf/README.md`, or
 `src/desktop.rs`; check there before inventing a new one.
 
+## Mini-workflows
+
+Use these before hand-writing remote build or preflight commands
+([runbook](docs/workflows/README.md)).
+
+| Need | Command |
+| --- | --- |
+| Check changed Rust files and Linux boundaries | `node tools/workflows/quick-check.mjs` (add `--fix` to format) |
+| Linux `cargo check` on the box | `node tools/workflows/rust-check.mjs` |
+| Add clippy or library tests | `... --clippy`, `... --test <filter>` |
+| Gate a committed branch before push | `node tools/workflows/pr-preflight.mjs` |
+
+**Discover → Script → Register:** put any recurring friction or more than 2x
+speedup into `tools/workflows/`, its runbook entry and this table together in a
+PR of their own, not an unrelated PR.
+
 ## Render one scene headless
 
 List the scenes the binary knows:
@@ -12,12 +28,14 @@ List the scenes the binary knows:
 sidenote --list-scenes
 ```
 
+Each `--scene` launch requires an isolated `--data-dir` to keep fixture writes out of your profile.
+
 Render one scene offscreen (no desktop window). `--snap`/`--tree` are
 headless args, so they bypass the desktop lock and reconciliation
 (`src/desktop.rs`, `headless_args`):
 
 ```
-sidenote --scene settings-general --snap a.png --tree a.json --theme dark --size 1280x900
+sidenote --data-dir "$(mktemp -d)" --scene settings-general --snap a.png --tree a.json --theme dark --size 1280x900
 ```
 
 `--theme` takes `dark` or `light`; `--size` is `WIDTHxHEIGHT`. The batch
@@ -26,7 +44,7 @@ renderer passes the same exe flags plus `--scale 1`
 events file and a marker, as the perf loop does:
 
 ```
-sidenote --scene perf-home --script tools/perf/home.json --at mark:end --fps 60 --scale 1
+sidenote --data-dir "$(mktemp -d)" --scene perf-home --script tools/perf/home.json --at mark:end --fps 60 --scale 1
 ```
 
 ## Snap a set of scenes

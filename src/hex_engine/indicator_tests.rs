@@ -152,12 +152,10 @@ fn hide_indicator_contracts_through_hex_settings_api() {
         return;
     }
     let root = tempfile::tempdir().unwrap();
+    let current = std::thread::current();
+    let test = current.name().unwrap();
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "hex_engine::indicator_tests::hide_indicator_contracts_through_hex_settings_api",
-            "--nocapture",
-        ])
+        .args(["--exact", test, "--nocapture"])
         .env("SIDENOTE_INDICATOR_TEST", "1")
         .env("SIDENOTE_DATA_DIR", root.path().join("data"))
         .spawn()

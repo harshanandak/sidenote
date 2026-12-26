@@ -1,22 +1,29 @@
-use super::{Side, avatar_sized, company_name, list, plain_enter, roster, side_control};
+use super::{
+    CONFIRM_ICON, Side, answer_person, avatar_sized, company_name, confirm_button, confirm_reason,
+    confirm_side_key, list, plain_enter, roster, side_control,
+};
 use crate::ui::{
     State, ask, companies, icons,
     kit::{
         ask_pill::ask_pill,
         chip::{ChipVariant, chip as kit_chip},
         list_row::{ListRowState, ListRowVariant, list_row},
-        tokens::{Radius, Size, Space},
+        tokens::{Elevation, Radius, Size, Space, corner, row_height},
     },
+    list::flat,
     nav, roles, tasks, teams,
     theme::Palette,
-    widgets::{ButtonDisabled, ButtonRole, button, pane_edge, pane_layout, pressable},
+    widgets::{
+        ButtonDisabled, ButtonRole, button, notice_bar, pane_edge, pane_layout, pressable,
+        state::error_state,
+    },
 };
 use chrono::{Datelike, NaiveDate};
 use rune::{Color, El, TextEdit, Tx, col, row};
 use rune_kit::Kit;
 use sidenote::core::{
     Meeting, TaskItem, TaskStatus, Teams,
-    people::{Person, key},
+    people::{Affiliations, Person, key},
 };
 use std::collections::HashMap;
 
@@ -55,7 +62,45 @@ pub(in crate::ui) fn close_detail(s: &mut State, tx: &mut Tx) -> bool {
     true
 }
 
-fn person_meetings<'a>(meetings: &'a [Meeting], teams: &Teams, id: &str) -> Vec<&'a Meeting> {
+/// Keeps the open card through a refresh whose list cannot be trusted.
+pub(in crate::ui) fn hold_detail(s: &mut State) {
+    let Some(id) = s.people.detail.as_deref() else {
+        return;
+    };
+    let person = roster(s).into_iter().find(|person| key(&person.name) == id);
+    if person.is_some() {
+        s.people.held = person;
+    }
+}
+
+/// Closes the open card when a trusted list no longer has its person.
+pub(in crate::ui) fn close_vanished_detail(s: &mut State) {
+    s.people.held = None;
+    let Some(id) = s.people.detail.as_deref() else {
+        return;
+    };
+    if !roster(s).iter().any(|person| key(&person.name) == id) {
+        s.people.detail = None;
+    }
+}
+
+/// Moves focus to the search box unless it is somewhere that outlives the person `id`.
+pub(in crate::ui) fn focus_search_after(s: &State, id: &str, tx: &mut Tx) {
+    let kept = tx.focused_path().is_some()
+        && !tx.focus_within("people-panel")
+        && !tx.focus_within(&format!("person-{id}"));
+    if s.page() == nav::Page::People && !kept {
+        tx.focus("people-search", tx.focus_visible());
+        tx.scroll_into_view_in("people-scroll", "people-search");
+    }
+}
+
+fn person_meetings<'a>(
+    meetings: &'a [Meeting],
+    affiliations: &Affiliations,
+    teams: &Teams,
+    id: &str,
+) -> Vec<&'a Meeting> {
     let mut history: Vec<_> = meetings
         .iter()
         .filter(|m| {
@@ -65,11 +110,11 @@ fn person_meetings<'a>(meetings: &'a [Meeting], teams: &Teams, id: &str) -> Vec<
                 !matches!(normalized.as_str(), "" | "you" | "me" | "them" | "unknown")
                     && !normalized.starts_with("speaker ")
                     && !normalized.starts_with("them-")
-                    && key(&teams.owner_name(name)) == id
+                    && key(&affiliations.owner_name(name, teams)) == id
             })
         })
         .collect();
-    history.sort_by_key(|m| std::cmp::Reverse(m.started));
+    history.sort_by(|a, b| Meeting::cmp_newest_first(a, b));
     history
 }
 
@@ -85,7 +130,7 @@ fn recurring_meeting(history: &[&Meeting]) -> Option<String> {
     // Use the latest repeated title and count its other recorded occurrences.
     titles.into_iter().find_map(|title| {
         let count = counts[&key(title)];
-        (count > 1).then(|| format!("{title} +{}", count - 1))
+        (count > 1).then(|| format!("{} +{}", flat(title), count - 1))
     })
 }
 
@@ -93,7 +138,7 @@ pub(super) fn short_day(date: NaiveDate, today: NaiveDate) -> String {
     match (today - date).num_days() {
         0 => "Today".to_string(),
         1 => "Yesterday".to_string(),
-        2..=7 => date.format("%a %-d").to_string(),
+        2..=7 => date.format("%a %-d %b").to_string(),
         _ if date.year() == today.year() => date.format("%-d %b").to_string(),
         _ => date.format("%-d %b %Y").to_string(),
     }
@@ -124,23 +169,31 @@ fn property_row(label: &str, value: El, p: Palette) -> El {
 #[derive(Default)]
 pub(super) struct HistoryPages {
     person: Option<String>,
-    shown: [usize; 2],
+    shown: [usize; 3],
 }
 
 enum History {
     Tasks,
     Meetings,
+    Pictures,
 }
 
 fn history_section(
     history: History,
-    shown: [usize; 2],
+    shown: [usize; 3],
     rows: impl ExactSizeIterator<Item = El>,
     p: Palette,
 ) -> Option<El> {
     let (title, noun, control, initial, slot) = match history {
-        History::Tasks => ("Open tasks", "tasks", "person-more-tasks", 2, 0),
-        History::Meetings => ("Recent meetings", "meetings", "person-more-meetings", 4, 1),
+        History::Tasks => ("Open tasks", "tasks", "people-pane-more-tasks", 2, 0),
+        History::Meetings => (
+            "Recent meetings",
+            "meetings",
+            "people-pane-more-meetings",
+            4,
+            1,
+        ),
+        History::Pictures => ("Pictures", "pictures", "people-pane-more-pictures", 3, 2),
     };
     let total = rows.len();
     let visible = shown[slot].max(initial);
@@ -159,11 +212,13 @@ fn history_section(
         };
         let show = move |s: &mut State, tx: &mut Tx| {
             s.people.history_pages.get_mut().shown[slot] = next;
-            tx.focus(control, tx.by_keys() || tx.focus_visible());
             if more == 0 {
+                tx.focus(control, tx.by_keys() || tx.focus_visible());
                 tx.scroll_into_view_in(DETAIL_SCROLL, control);
             } else {
-                tx.scroll_key_to(format!("{DETAIL_SCROLL}/{}", row_key(visible)), 0.0);
+                let first_new = row_key(visible);
+                tx.focus(first_new.clone(), tx.by_keys() || tx.focus_visible());
+                tx.scroll_key_to(format!("{DETAIL_SCROLL}/{first_new}"), 0.0);
             }
         };
         button(label, control, ButtonRole::Ghost, p)
@@ -195,6 +250,7 @@ fn wrap(role: roles::Role, text: impl Into<String>, ink: Color) -> El {
 }
 
 fn task_row(task: &TaskItem, p: Palette) -> El {
+    let title = flat(&task.title);
     let (mark, status_ink) = match (task.done, task.status) {
         (true, _) => (&icons::DONE, p.ok),
         (_, TaskStatus::Todo) => (&icons::CIRCLE, p.faint),
@@ -216,7 +272,7 @@ fn task_row(task: &TaskItem, p: Palette) -> El {
     if !task.manual && !task.meeting_title.is_empty() {
         meta = meta
             .child(roles::META.line("·", p.faint))
-            .child(roles::META.line(task.meeting_title.clone(), p.soft));
+            .child(roles::META.line(flat(&task.meeting_title), p.soft));
     }
     let id = task.meeting_id.clone();
     let index = task.index;
@@ -233,7 +289,7 @@ fn task_row(task: &TaskItem, p: Palette) -> El {
                     .min_w(0.0)
                     .grow(1.0)
                     .gap(2.0)
-                    .child(wrap(roles::SMALL.medium(), &task.title, p.ink))
+                    .child(wrap(roles::SMALL.medium(), title.as_str(), p.ink))
                     .child(meta),
             ],
             ListRowVariant::Tall,
@@ -242,7 +298,7 @@ fn task_row(task: &TaskItem, p: Palette) -> El {
         )
         .px(Space::X0),
     )
-    .label(format!("Open the task: {}", task.title))
+    .label(format!("Open the task: {title}"))
     .focus_ring(1.0, 0.0, p.line)
     .hover(p.chip)
     .focus_fill(p.chip)
@@ -252,18 +308,18 @@ fn task_row(task: &TaskItem, p: Palette) -> El {
 
 fn meeting_row(meeting: &Meeting, today: NaiveDate, p: Palette) -> El {
     let id = meeting.id.clone();
-    let full = meeting.diary_title.clone();
+    let full = flat(&meeting.diary_title);
     let open = move |s: &mut State, tx: &mut Tx| s.select(&id, tx);
     let date = meeting.started.map(|d| short_day(d.date_naive(), today));
     pressable(
         row()
-            .min_h(Size::NAV)
+            .min_h(row_height(Size::NAV))
             .gap(Space::X8)
             .items_center()
             .px(Space::X10)
             .mx(-Space::X10)
-            .radius(Radius::ROW)
-            .children(date.map(|date| roles::META.line(date, p.soft).w(56.0)))
+            .radius(corner(Radius::ROW))
+            .children(date.map(|date| roles::META.line(date, p.soft).w(72.0)))
             .child(
                 roles::SMALL
                     .line(full.clone(), p.ink)
@@ -295,33 +351,89 @@ fn prefill_ask(question: String) -> impl Fn(&mut State, &mut Tx) + Clone + 'stat
     }
 }
 
-fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2]) -> El {
+fn confirm_box(
+    s: &State,
+    person: &Person,
+    evidence: &sidenote::core::people::SuggestionEvidence,
+    p: Palette,
+) -> El {
+    let name = person.name.clone();
+    let reason = confirm_reason(evidence);
+    let next = "people-panel-close";
+    row()
+        .key("people-pane-confirm-box")
+        .w_full()
+        .gap(Space::X10)
+        .items_start()
+        .px(Space::X12)
+        .py(Space::X10)
+        .radius(corner(Radius::CARD))
+        .fill(p.card)
+        .border(Elevation::RING_SPREAD, p.line)
+        .role("group")
+        .label(format!("Our team? for {}", person.name))
+        .focusable(true)
+        .focus_ring(2.0, 1.0, p.accent)
+        .child(icons::draw(&CONFIRM_ICON, 15.0, p.warn).a11y_hidden())
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(Space::X0)
+                .gap(Space::X2)
+                .child(roles::CONTROL.medium().line("Our team?", p.ink))
+                .child(roles::META.wrap(reason, p.faint))
+                .child(
+                    row()
+                        .flex_wrap()
+                        .gap(Space::X6)
+                        .mt(Space::X6)
+                        .child(confirm_button(
+                            s,
+                            person,
+                            "pane-confirm",
+                            Side::OurTeam,
+                            next,
+                            p,
+                        ))
+                        .child(confirm_button(
+                            s,
+                            person,
+                            "pane-confirm",
+                            Side::External,
+                            next,
+                            p,
+                        )),
+                ),
+        )
+        .on_key(move |s: &mut State, event, tx| {
+            if s.edit_busy || tx.key_repeat() {
+                return false;
+            }
+            let Some(side) = confirm_side_key(event) else {
+                return false;
+            };
+            answer_person(s, tx, &name, side, next);
+            true
+        })
+}
+
+fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 3]) -> El {
     let id = key(&person.name);
-    let links = &s.companies.data.catalog.people;
     let teams = &s.tasks.teams;
-    let alias_email = || {
-        person
-            .aliases
-            .iter()
-            .filter(|name| key(&teams.owner_name(name)) == id)
-            .filter_map(|name| links.get(&key(name))?.email.as_deref())
-            .find(|email| !email.trim().is_empty())
-    };
-    let canonical = links.get(&id);
-    let email = canonical.map_or_else(alias_email, |link| link.email.as_deref());
-    let email = email.map(str::trim).filter(|email| !email.is_empty());
-    let history = person_meetings(&s.meetings, teams, &id);
-    let tasks: Vec<_> = s
+    let affiliations = &s.people.affiliations;
+    let email = companies::person_email(s, &person.name);
+    let history = person_meetings(&s.meetings, affiliations, teams, &id);
+    let own_tasks: Vec<_> = s
         .tasks
         .all
         .iter()
         .filter(|task| {
             let owner = task.owner.as_deref();
             s.config.features.tasks
-                && !task.done
-                && owner.is_some_and(|owner| key(&teams.owner_name(owner)) == id)
+                && owner.is_some_and(|owner| key(&affiliations.owner_name(owner, teams)) == id)
         })
         .collect();
+    let tasks: Vec<_> = own_tasks.iter().copied().filter(|t| !t.done).collect();
     let today = chrono::Local::now().date_naive();
     let meetings = match person.last_seen {
         Some(date) => format!("{}, last seen {}", person.meetings, short_day(date, today)),
@@ -373,7 +485,6 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
                 .min_w(Space::X0)
         }));
     let name = person.name.clone();
-    let company_label = format!("Choose company for {name}");
     let edit_company = move |s: &mut State, _: &mut Tx| s.edit_person_company(&name);
     let (company_text, company_palette) = match company_name(s, person) {
         Some(company) => (company.to_string(), p),
@@ -383,18 +494,56 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
             ("No company".to_string(), faint)
         }
     };
+    let company_label = format!(
+        "Choose company for {}. Current company: {company_text}",
+        person.name
+    );
     let company = button(
-        company_text,
+        company_text.clone(),
         "person-card-company",
         ButtonRole::Ghost,
         company_palette,
     )
     .label(company_label)
+    .help(company_text)
     .button_disabled(s.company_edit_blocked())
     .on_press(edit_company.clone())
     .on_key(plain_enter(edit_company));
     let title = wrap(roles::TITLE.bold(), &person.name, p.ink).w_full();
     let address = email.map(|email| wrap(roles::META, email, p.soft).key("person-email-address"));
+    let mut picture_refs = Vec::new();
+    for task in &own_tasks {
+        if let Some(reference) = s.task_picture_ref(task) {
+            picture_refs.push(reference);
+        }
+    }
+    if s.config.features.annotations {
+        let mut memories: Vec<_> = s
+            .memory
+            .records
+            .iter()
+            .filter(|r| {
+                r.status == sidenote::core::memory::RecordStatus::Active
+                    && r.people
+                        .iter()
+                        .any(|name| key(&affiliations.owner_name(name, teams)) == id)
+            })
+            .collect();
+        memories.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        for record in memories {
+            for src in &record.sources {
+                if let Some(reference) = src.annotation_ref() {
+                    picture_refs.push(reference);
+                }
+            }
+        }
+    }
+    let picture_refs = State::unique_picture_refs(picture_refs);
+    let picture_rows: Vec<El> = picture_refs
+        .into_iter()
+        .enumerate()
+        .map(|(i, reference)| s.picture_link_row(reference, format!("person-picture-{i}"), p))
+        .collect();
     let task_rows = tasks.into_iter().map(|task| task_row(task, p));
     let meeting_rows = history
         .into_iter()
@@ -448,6 +597,28 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
                 ),
         )
         .child(row().w_full().gap(Space::X6).flex_wrap().children(chips))
+        .children(
+            person
+                .suggestion
+                .as_ref()
+                .filter(|_| s.config.ask_when_unsure)
+                .map(|evidence| confirm_box(s, person, evidence, p)),
+        )
+        .children(
+            s.people
+                .notice
+                .as_deref()
+                .filter(|_| s.people.notice_in_card())
+                .map(|message| error_state("Could not update People", message, None, p)),
+        )
+        .children(
+            s.meeting_ui
+                .memory_warning
+                .as_deref()
+                .filter(|warning| s.notice.as_deref() == Some(*warning))
+                .map(|note| notice_bar(note, p).key("person-to-close-notice")),
+        )
+        .children(crate::ui::meeting::to_close::for_person(s, &person.name, p))
         .child(
             col()
                 .key("person-properties")
@@ -484,20 +655,27 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
         )
         .children(history_section(History::Tasks, shown, task_rows, p))
         .children(history_section(History::Meetings, shown, meeting_rows, p))
+        .children(history_section(
+            History::Pictures,
+            shown,
+            picture_rows.into_iter(),
+            p,
+        ))
 }
 
 pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
-    let people = roster(s);
-    let person = s
-        .people
-        .detail
-        .as_ref()
-        .and_then(|id| people.iter().find(|person| key(&person.name) == *id));
+    let people = super::cached_roster(s);
+    let person = s.people.detail.as_ref().and_then(|id| {
+        people
+            .iter()
+            .chain(&s.people.held)
+            .find(|person| key(&person.name) == *id)
+    });
     let mut pages = s.people.history_pages.borrow_mut();
     let selected = person.and(s.people.detail.as_deref());
     if pages.person.as_deref() != selected {
         pages.person = selected.map(str::to_owned);
-        pages.shown = [0; 2];
+        pages.shown = [0; 3];
     }
     let shown = pages.shown;
     let team = s.people.team_editor_visible();
@@ -512,24 +690,32 @@ pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &
     let layout = pane_layout(width, s.app_h.get(), narrow, body.is_some());
     let covering = layout.list.is_none();
     s.people.covering.set(covering);
-    let list_w = layout.list.map_or(width, |list| list.width);
+    let held = pane_layout(width, s.app_h.get(), narrow, true)
+        .list
+        .map(|list| {
+            let left = ((width - Size::PAGE_MAX) / 2.0).max(0.0);
+            list.width - left - 2.0 * Size::PAGE_GUTTER
+        });
     let mut hidden_menus = Vec::new();
     let list_layer = if covering {
         &mut hidden_menus
     } else {
         &mut *layer
     };
-    let list = list(s, k, p, list_w, &people, card_edit, list_layer);
+    let list = list(
+        s,
+        k,
+        p,
+        (width, held, body.is_some()),
+        &people,
+        card_edit,
+        list_layer,
+    );
     let list = if covering {
         // Keep the list's scroll and focus targets mounted beneath the covering detail.
         list.opacity(0.0).inert().a11y_hidden()
     } else {
         list
-    };
-    let scroll = if covering {
-        DETAIL_SCROLL
-    } else {
-        "people-scroll"
     };
     let primary = col()
         .key("people-primary")
@@ -537,7 +723,7 @@ pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &
         .min_h(0.0)
         .min_w(0.0)
         .child(list)
-        .child(ask::overlay(s, k, p, scroll, layer));
+        .child(ask::overlay(s, k, p, layer));
     let detail = layout.detail.zip(body).map(|(detail, body)| {
         let close_action = |s: &mut State, tx: &mut Tx| {
             if !close_detail(s, tx) {
@@ -571,7 +757,7 @@ pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &
                 .label("Back to People (Escape)")
                 .px(Space::X8)
                 .py(Space::X4)
-                .radius(Radius::ROW)
+                .radius(corner(Radius::ROW))
                 .hover(p.chip)
                 .on_press(close_action)
                 .on_key(plain_enter(close_action))
@@ -579,8 +765,7 @@ pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &
                 roles::META.line(if team { "Team" } else { "Person" }, p.faint)
             })
             .child(close_btn);
-        let scroll = ask::detail_scroll(s, body, DETAIL_SCROLL, covering);
-        // A new person gets a fresh viewport without changing the Ask scroll scope.
+        let scroll = crate::ui::widgets::scroll(body, DETAIL_SCROLL);
         let person_key = selected.unwrap_or("team-editor");
         let viewport = col().key(person_key).grow(1.0).min_h(0.0);
         let panel = col()
@@ -597,7 +782,9 @@ pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &
                 rune::memo::layout_with("people-scroll", |rect| rect[3]).unwrap_or_default();
             panel.w_full().h(height).absolute(0.0, 0.0)
         } else {
-            pane_edge(panel, p).w(detail.width).fill(p.card)
+            pane_edge(panel, p, "people-roster")
+                .w(detail.width)
+                .fill(p.card)
         }
     });
     let page = row()

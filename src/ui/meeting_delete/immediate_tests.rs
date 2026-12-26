@@ -44,6 +44,7 @@ fn saved_more_orders_its_actions_and_keeps_gated_delete_visible() {
         "Copy summary",
         "Copy transcript",
         "Write an email",
+        "Summary template",
         "Export as Markdown",
         "Open meeting folder",
         "Delete meeting",
@@ -104,7 +105,6 @@ fn paused_or_resumable_meeting_opened_from_notes_requires_confirmation() {
         session.save(&root).unwrap();
         let mut rt = runtime(State::new());
         tap(&mut rt, &format!("meeting-{id}"));
-        tap(&mut rt, "notes-inspector-open");
         assert_eq!(rt.state.current().unwrap().folder, folder);
         assert!(!rt.state.on_live());
         open_more(&mut rt, &id);
@@ -165,6 +165,33 @@ fn saved_page_delete_moves_without_a_confirm_and_offers_eight_second_undo() {
 }
 
 #[test]
+fn deleting_open_meeting_drops_its_ask_draft_and_restores_shared_draft() {
+    if in_parent("deleting_open_meeting_drops_its_ask_draft_and_restores_shared_draft") {
+        return;
+    }
+    let (id, mut rt) = fixture();
+    let shared = "Shared Ask draft";
+    rt.update(|s, _| s.question = rune::TextEdit::new(shared));
+    saved_page(&mut rt, &id);
+    assert!(rt.state.question.text.is_empty());
+    rt.update(|s, _| s.question = rune::TextEdit::new("Open meeting draft"));
+    let hex = hex_status("idle", &id);
+    delete(&mut rt, &id);
+    wait_recycle(&mut rt);
+    hex.join().unwrap();
+    assert!(rt.state.selected.is_none());
+    assert_eq!(rt.state.question.text, shared);
+    assert!(rt.state.question.anchor <= shared.len());
+    assert!(rt.state.question.focus <= shared.len());
+    assert!(
+        !rt.state
+            .ask_settings
+            .question_drafts
+            .contains_key(&crate::ui::ask_settings::QuestionOwner::Meeting(id))
+    );
+}
+
+#[test]
 fn immediate_delete_refuses_busy_unknown_and_unsaved_targets() {
     if in_parent("immediate_delete_refuses_busy_unknown_and_unsaved_targets") {
         return;
@@ -173,7 +200,14 @@ fn immediate_delete_refuses_busy_unknown_and_unsaved_targets() {
     saved_page(&mut rt, &id);
     let root = rt.state.store.root.clone();
     let hash = hex_hash(&id);
-    let processing = reason(DeleteError::Refused(Eligibility::Processing));
+    let stopping_notes = reason_for(
+        DeleteError::RefusedBusy(DeleteStage::JobState.error(io::Error::from_raw_os_error(32))),
+        None,
+    );
+    let processing = reason_for(
+        DeleteError::RefusedBusy(DeleteStage::Queue.error(io::Error::from_raw_os_error(32))),
+        None,
+    );
     let assert_refused = |rt: &Runtime<State>, message: &str| {
         assert_eq!(rt.state.notice.as_deref(), Some(message));
         assert_announcement(rt, message, Live::Assertive);
@@ -201,16 +235,21 @@ fn immediate_delete_refuses_busy_unknown_and_unsaved_targets() {
         hex.join().unwrap();
         assert_refused(&rt, &reason(DeleteError::Refused(refusal)));
     }
-    for path in ["notes-jobs", "router-queue"] {
+    for (path, expected, replies) in [
+        ("notes-jobs", &stopping_notes, 2),
+        ("router-queue", &processing, 1),
+    ] {
         let lock = root.join(format!("local/{path}/{id}.lock"));
         fs::create_dir_all(lock.parent().unwrap()).unwrap();
         let file = fs::File::create(lock).unwrap();
         file.lock().unwrap();
-        let hex = hex_status("idle", &id);
+        let reply = json!({"status": "status", "version": sidenote::hex_engine::PROTOCOL,
+            "meeting": {"state": "idle", "id": id}});
+        let hex = hex_replies(vec![("status", reply); replies]);
         delete(&mut rt, &id);
         wait_recycle(&mut rt);
         hex.join().unwrap();
-        assert_refused(&rt, &processing);
+        assert_refused(&rt, expected);
     }
     let _claim = core::meeting_delete::writer_claim(&root, &id).unwrap();
     delete(&mut rt, &id);

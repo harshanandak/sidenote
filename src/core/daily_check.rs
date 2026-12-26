@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    fs::{self, OpenOptions},
+    fs,
     io::{self, Read, Write},
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
@@ -672,7 +672,7 @@ fn report_prompt(
     for meeting in meetings {
         let summary = || {
             if meeting.has_summary() {
-                serde_json::from_str::<Value>(&meeting.summary_raw)
+                serde_json::from_str::<Value>(meeting.selected_summary_raw())
             } else {
                 Ok(Value::Null)
             }
@@ -775,6 +775,33 @@ fn source_exists(source: &str, meetings: &[Meeting], kb: &Path) -> bool {
         });
     }
     safe_kb_path(source) && kb.join(source).is_file()
+}
+/// Whether `text` mentions a number label such as "Speaker 1", which means nothing outside its
+/// own meeting.
+fn mentions_number_label(text: &str) -> bool {
+    let words: Vec<_> = text
+        .split(|c: char| c.is_whitespace() || c == '_')
+        .filter(|word| !word.is_empty())
+        .collect();
+    words.windows(2).any(|pair| {
+        let label = pair[0].trim_start_matches(|c: char| !c.is_alphanumeric());
+        let after = pair[1].trim_start_matches(char::is_numeric);
+        let number = &pair[1][..pair[1].len() - after.len()];
+        !number.is_empty()
+            && !after.starts_with(char::is_alphabetic)
+            && super::speakers::is_number_label(&format!("{label} {number}"))
+    })
+}
+/// A memory outlives its meeting, so none may be about a voice known only by its number.
+/// Proposals that confirm or retire a saved memory add nothing and stay.
+fn drop_numbered_memories(proposals: &mut Vec<MemoryProposal>) {
+    proposals.retain(|p| {
+        !matches!(
+            p.op,
+            memory::ProposalOp::Add | memory::ProposalOp::Supersede
+        ) || !(mentions_number_label(&p.text)
+            || p.people.iter().any(|name| mentions_number_label(name)))
+    });
 }
 fn validate_content(
     content: &mut CheckContent,
@@ -890,6 +917,7 @@ fn validate_content(
             return Err("CHECK_OUTPUT_RESOLUTION");
         }
     }
+    drop_numbered_memories(&mut content.memory_proposals);
     for proposal in &mut content.memory_proposals {
         for source in &mut proposal.sources {
             if !source_exists(source.reference(), meetings, &kb.path) {
@@ -1028,17 +1056,11 @@ fn daily_codex_validator_rejects_ignored_user_config() {
     assert!(super::runners::validate(&runner).is_err());
 }
 fn log_line(message: &str) {
-    let path = super::log_path();
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(
-            file,
-            "{} daily-check: {message}",
-            Local::now().format("%Y-%m-%dT%H:%M:%S")
-        );
-    }
+    let line = format!(
+        "{} daily-check: {message}\n",
+        Local::now().format("%Y-%m-%dT%H:%M:%S")
+    );
+    let _ = crate::listener::append_log(super::log_path(), line);
 }
 fn parse_report(
     answer: &str,
@@ -1358,6 +1380,7 @@ mod reliability_tests {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            interrupted: false,
             notes_freshness: Default::default(),
             notes: String::new(),
             lines: Default::default(),
@@ -1365,7 +1388,7 @@ mod reliability_tests {
             minutes: None,
             export_path: None,
             tags: Vec::new(),
-            search: String::new(),
+            search: Default::default(),
         }
     }
     fn prompt_data(summaries: &[(&str, &str)]) -> io::Result<(Value, PromptCounts)> {
@@ -1516,6 +1539,38 @@ mod reliability_tests {
         normalize_day_summary(&mut content, today);
         check_v2::prepare_content(&mut content, today, &[], kb, true)?;
         Ok(content)
+    }
+    #[test]
+    fn a_proposed_memory_never_names_a_numbered_voice() {
+        for text in [
+            "Speaker 1 owns the launch",
+            "The launch is (speaker 12's) job",
+            "Ask **Speaker_3**, not Mira",
+        ] {
+            assert!(mentions_number_label(text), "{text}");
+        }
+        for text in [
+            "Mira is the speaker. 3 people came",
+            "Speaker 1a is a model name",
+            "Speaker Johnson owns 2 tasks",
+            "",
+        ] {
+            assert!(!mentions_number_label(text), "{text}");
+        }
+        let proposal = |op: &str, text: &str, person: &str| -> MemoryProposal {
+            serde_json::from_value(json!({"op":op,"target_id":null,"text":text,
+                "project":null,"people":[person],"sources":[],"rationale":"Synthetic"}))
+            .unwrap()
+        };
+        let mut proposals = vec![
+            proposal("add", "Speaker 1 owns the launch", "Mira"),
+            proposal("supersede", "The launch has an owner", "Speaker 2"),
+            proposal("retire", "Speaker 1 owns the launch", "Mira"),
+            proposal("add", "Mira owns the launch", "Mira"),
+        ];
+        let kept = proposals[2..].to_vec();
+        drop_numbered_memories(&mut proposals);
+        assert_eq!(proposals, kept);
     }
     #[test]
     fn fake_runner_retries_each_invalid_shape_once_with_content_free_codes() {

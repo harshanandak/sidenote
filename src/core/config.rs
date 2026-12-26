@@ -1,7 +1,13 @@
 //! Device-local user choices. Only state/** is synchronized.
 use super::{CHANNEL, Channel, StateStore, TaskStore, memory::MemoryStore, state_dir, store_io};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, io, path::Path, sync::Mutex, time::Instant};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::Instant,
+};
 
 fn operation<T>(result: io::Result<T>, operation: &str, path_kind: &str) -> io::Result<T> {
     let log_busy = if path_kind == "relay_profile" {
@@ -50,7 +56,7 @@ pub(super) fn read(root: &Path) -> io::Result<Vec<u8>> {
     })
 }
 
-pub(super) fn lock(root: &Path) -> io::Result<std::fs::File> {
+pub(super) fn lock(root: &Path) -> io::Result<store_io::LockGuard> {
     operation(
         store_io::lock(&root.join("local/config.lock")).map_err(|error| {
             if cfg!(windows) && matches!(store_io::os_code(&error), Some(32 | 33)) {
@@ -375,8 +381,31 @@ pub struct Config {
     /// Hex hides its floating recording pill once Sidenote records; the owner may turn it back on.
     #[serde(default)]
     pub hex_recording_indicator_hidden: bool,
+    /// Looks for calls and offers to record them. Never copied from Hex.
+    #[serde(default)]
+    pub offer_to_record_calls: bool,
+    /// Asks to stop a recording begun from such an offer once its call seems
+    /// over. Nothing to ask about while offers are off.
+    #[serde(default = "ask_to_stop_default")]
+    pub ask_to_stop_when_call_ends: bool,
     #[serde(default)]
     pub knowledge_base: KnowledgeBase,
+    #[serde(default)]
+    pub team_domains: Vec<String>,
+    #[serde(default = "default_ask_when_unsure")]
+    pub ask_when_unsure: bool,
+    /// Agents on this PC may read a meeting while it is being recorded.
+    #[serde(default)]
+    pub live_transcript_for_agents: bool,
+    /// Tell the remote voices of a finished recording apart, when the voice model is installed.
+    #[serde(default)]
+    pub label_speakers: bool,
+    /// Limit built-in recorder automatic language detection to these BCP 47 codes; empty means unrestricted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_languages: Vec<String>,
+    /// SideNote's own word list for the built-in recorder; empty means none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vocabulary: Vec<String>,
     #[serde(default)]
     pub pipeline: super::meeting_router::RoutingConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -387,7 +416,70 @@ pub struct Config {
     baseline: Option<serde_json::Value>,
 }
 
+/// Most languages the built-in recorder's automatic detection may be limited to.
+pub const MAX_ALLOWED_LANGUAGES: usize = 16;
+
+/// Most vocabulary entries kept for the built-in recorder.
+pub const MAX_VOCABULARY_ENTRIES: usize = 1_000;
+
+/// Most characters kept in one vocabulary entry.
+pub const MAX_VOCABULARY_CHARS: usize = 200;
+
+/// Keeps at most [`MAX_VOCABULARY_ENTRIES`] trimmed entries of up to [`MAX_VOCABULARY_CHARS`]
+/// characters, dropping control characters, blanks, and case-insensitive repeats while
+/// keeping the first spelling and original order.
+fn normalize_vocabulary(terms: &[String]) -> Vec<String> {
+    let mut kept = Vec::new();
+    let mut seen = BTreeSet::new();
+    for raw in terms {
+        if kept.len() == MAX_VOCABULARY_ENTRIES {
+            break;
+        }
+        let cleaned: String = raw.chars().filter(|ch| !ch.is_control()).collect();
+        let entry: String = cleaned.trim().chars().take(MAX_VOCABULARY_CHARS).collect();
+        let entry = entry.trim().to_owned();
+        if entry.is_empty() {
+            continue;
+        }
+        if seen.insert(entry.to_lowercase()) {
+            kept.push(entry);
+        }
+    }
+    kept
+}
+
+/// Keeps at most [`MAX_ALLOWED_LANGUAGES`] valid BCP 47 primary subtags (2 or 3 ASCII letters),
+/// lowercased and deduplicated, ignoring anything else.
+fn normalize_allowed_languages(codes: &[String]) -> Vec<String> {
+    let mut kept = Vec::new();
+    for raw in codes {
+        if kept.len() == MAX_ALLOWED_LANGUAGES {
+            break;
+        }
+        let primary = raw
+            .trim()
+            .split(['-', '_'])
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let valid = (2..=3).contains(&primary.len())
+            && primary.bytes().all(|byte| byte.is_ascii_lowercase());
+        if valid && !kept.contains(&primary) {
+            kept.push(primary);
+        }
+    }
+    kept
+}
+
 fn meeting_icon_default() -> bool {
+    true
+}
+
+fn ask_to_stop_default() -> bool {
+    true
+}
+
+fn default_ask_when_unsure() -> bool {
     true
 }
 
@@ -401,7 +493,15 @@ impl Default for Config {
             meeting_icon_in_captures: false,
             meeting_icon_enabled: meeting_icon_default(),
             hex_recording_indicator_hidden: false,
+            offer_to_record_calls: false,
+            ask_to_stop_when_call_ends: ask_to_stop_default(),
             knowledge_base: KnowledgeBase::default(),
+            team_domains: Vec::new(),
+            ask_when_unsure: default_ask_when_unsure(),
+            live_transcript_for_agents: false,
+            label_speakers: false,
+            allowed_languages: Vec::new(),
+            vocabulary: Vec::new(),
             pipeline: super::meeting_router::RoutingConfig::default(),
             notes: None,
             baseline: None,
@@ -453,7 +553,11 @@ impl Config {
                 }
                 if !read_only {
                     operation(
-                        store_io::write(&root.join("config.json"), &migrated),
+                        store_io::write_settings(
+                            &root.join("config.json"),
+                            &migrated,
+                            "config.json",
+                        ),
                         "migration_write",
                         "config.json",
                     )?;
@@ -501,6 +605,44 @@ impl Config {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
         }
+    }
+
+    /// Languages the built-in recorder may choose from when detecting automatically, read from
+    /// disk each time. A missing, unreadable, or empty setting means unrestricted.
+    pub fn allowed_languages(root: &Path) -> Vec<String> {
+        match Self::read_config(root) {
+            Ok(Some(config)) => normalize_allowed_languages(&config.allowed_languages),
+            Ok(None) | Err(_) => Vec::new(),
+        }
+    }
+
+    /// SideNote's own word list for the built-in recorder, read from disk each time.
+    /// A missing, unreadable, or empty setting means none.
+    pub fn vocabulary(root: &Path) -> Vec<String> {
+        match Self::read_config(root) {
+            Ok(Some(config)) => normalize_vocabulary(&config.vocabulary),
+            Ok(None) | Err(_) => Vec::new(),
+        }
+    }
+
+    /// Reads the saved setting from disk each time. A missing or unreadable file means off.
+    pub fn live_transcript_allowed(root: &Path) -> bool {
+        matches!(Self::read_config(root), Ok(Some(config)) if config.live_transcript_for_agents)
+    }
+
+    /// The state folder whose voice model labels speakers, or `None` when the setting is off:
+    /// `pipeline.model_state_dir`, or `root` when that is empty. Reads the saved settings from
+    /// disk each time. A missing or unreadable file means off.
+    pub fn speaker_model_state(root: &Path) -> Option<PathBuf> {
+        let config = Self::read_config(root).ok()??;
+        let configured = config.pipeline.model_state_dir;
+        config.label_speakers.then(|| {
+            if configured.as_os_str().is_empty() {
+                root.to_owned()
+            } else {
+                configured
+            }
+        })
     }
 
     fn decode(bytes: &[u8]) -> serde_json::Result<Self> {
@@ -589,7 +731,7 @@ impl Config {
         let mut saved: Self = serde_json::from_value(latest.clone())?;
         saved.overlay_profile(root)?;
         saved.baseline = Some(serde_json::to_value(&saved)?);
-        store_io::write(&path, &latest)?;
+        store_io::write_settings(&path, &latest, "config.json")?;
         *self = saved;
         Ok(())
     }
@@ -747,7 +889,7 @@ impl Config {
             notes.your_name = original;
         }
         config.notes = Some(notes);
-        store_io::write(&path, &config)
+        store_io::write_settings(&path, &config, "config.json")
     }
 }
 
@@ -1131,6 +1273,80 @@ mod tests {
         );
         let legacy: Config = serde_json::from_str(r#"{"version":1,"features":{}}"#).unwrap();
         assert!(!legacy.hex_recording_indicator_hidden);
+    }
+
+    #[test]
+    fn call_preferences_default_for_old_files_and_round_trip() {
+        let old: Config = serde_json::from_str(r#"{"version":1,"features":{}}"#).unwrap();
+        assert!(!old.offer_to_record_calls);
+        assert!(old.ask_to_stop_when_call_ends);
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let mut config = Config::load_in(root).unwrap();
+        assert!(!config.offer_to_record_calls);
+        assert!(config.ask_to_stop_when_call_ends);
+        config.offer_to_record_calls = true;
+        config.ask_to_stop_when_call_ends = false;
+        config.save(root).unwrap();
+        let saved = Config::load_in(root).unwrap();
+        assert!(saved.offer_to_record_calls);
+        assert!(!saved.ask_to_stop_when_call_ends);
+    }
+
+    #[test]
+    fn live_transcript_setting_defaults_off_and_is_read_from_disk() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        assert!(!Config::live_transcript_allowed(root));
+        let path = root.join("config.json");
+        std::fs::write(&path, r#"{"version":1,"features":{}}"#).unwrap();
+        assert!(!Config::live_transcript_allowed(root));
+        for on in [true, false, true] {
+            let mut config = Config::load_in(root).unwrap();
+            assert_eq!(config.live_transcript_for_agents, !on);
+            config.live_transcript_for_agents = on;
+            config.save(root).unwrap();
+            assert_eq!(Config::live_transcript_allowed(root), on);
+        }
+        for unreadable in [
+            r#"{"version":1,"features":{},"live_transcript_for_agents":"true"}"#,
+            r#"{"version":2,"features":{},"live_transcript_for_agents":true}"#,
+            r#"{"version":1,"features":{},"live_transcript_for_agents":true"#,
+            "",
+        ] {
+            std::fs::write(&path, unreadable).unwrap();
+            assert!(!Config::live_transcript_allowed(root));
+        }
+    }
+
+    #[test]
+    fn label_speakers_defaults_off_and_is_read_from_disk() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        assert_eq!(Config::speaker_model_state(root), None);
+        let path = root.join("config.json");
+        std::fs::write(&path, r#"{"version":1,"features":{}}"#).unwrap();
+        assert_eq!(Config::speaker_model_state(root), None);
+        for on in [true, false, true] {
+            let mut config = Config::load_in(root).unwrap();
+            assert_eq!(config.label_speakers, !on);
+            config.label_speakers = on;
+            config.save(root).unwrap();
+            assert_eq!(
+                Config::speaker_model_state(root),
+                on.then(|| root.to_owned())
+            );
+        }
+        for unreadable in [
+            r#"{"version":1,"features":{},"label_speakers":"true"}"#,
+            r#"{"version":2,"features":{},"label_speakers":true}"#,
+            r#"{"version":1,"features":{},"label_speakers":true"#,
+            "",
+        ] {
+            std::fs::write(&path, unreadable).unwrap();
+            assert_eq!(Config::speaker_model_state(root), None);
+        }
     }
 
     #[test]
@@ -1541,6 +1757,62 @@ mod tests {
         assert_eq!(config.baseline, baseline);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn config_save_counts_as_saved_once_the_new_file_is_in_place() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let mut config = load_fixture(root).unwrap();
+        config.features.tasks = !config.features.tasks;
+        config.save(root).unwrap();
+        let saved = config.features.tasks;
+
+        config.features.tasks = !saved;
+        let baseline = config.baseline.clone();
+        let before = std::fs::read(root.join("config.json")).unwrap();
+        if let Some(result) = store_io::with_read_only_folder(root, || config.save(root)) {
+            assert!(!store_io::is_written_not_durable(&result.unwrap_err()));
+            assert_eq!(config.features.tasks, !saved);
+            assert_eq!(config.baseline, baseline);
+            assert_eq!(std::fs::read(root.join("config.json")).unwrap(), before);
+        }
+
+        store_io::with_failed_final_flush(|| config.save(root)).unwrap();
+        let disk = Config::load_existing(root).unwrap();
+        assert_eq!(disk.features.tasks, !saved);
+        assert_eq!(config.baseline, disk.baseline);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn config_migration_counts_as_saved_once_the_new_file_is_in_place() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        store_io::write(&root.join("config.json"), &Config::default()).unwrap();
+        let config = store_io::with_failed_final_flush(|| load_fixture(root)).unwrap();
+        let disk = Config::load_existing(root).unwrap();
+        assert_eq!(config.baseline, disk.baseline);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn notes_save_counts_as_saved_once_the_new_file_is_in_place() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let baseline = load_fixture(root).unwrap().notes.unwrap();
+        let mut edited = baseline.clone();
+        edited.model = "synthetic-model".into();
+        let save = || Config::save_notes(root, &baseline, &edited);
+        let model = || Config::load_existing(root).unwrap().notes.unwrap().model;
+
+        if let Some(result) = store_io::with_read_only_folder(root, save) {
+            assert!(!store_io::is_written_not_durable(&result.unwrap_err()));
+            assert_eq!(model(), baseline.model);
+        }
+        store_io::with_failed_final_flush(save).unwrap();
+        assert_eq!(model(), "synthetic-model");
+    }
+
     #[test]
     fn missing_or_retyped_parent_receives_only_edited_leaves() {
         let before = json!({"knowledge_base": {"repo_path": "E:/example/kb", "revision": "origin/main", "company_name": "Example company"}});
@@ -1597,5 +1869,95 @@ mod tests {
             kb.revision = revision.into();
             assert!(kb.validate().is_err());
         }
+    }
+
+    #[test]
+    fn old_config_without_people_settings_loads_with_defaults() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("config.json"),
+            r#"{"version":1,"features":{"tasks":true,"people":true}}"#,
+        )
+        .unwrap();
+        let config = Config::load_in(root.path()).unwrap();
+        assert!(config.team_domains.is_empty());
+        assert!(config.ask_when_unsure);
+        assert!(config.allowed_languages.is_empty());
+    }
+
+    #[test]
+    fn allowed_languages_defaults_empty_ignores_bad_and_caps_at_limit() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(Config::allowed_languages(root.path()).is_empty());
+        let path = root.path().join("config.json");
+        std::fs::write(&path, r#"{"version":1,"features":{}}"#).unwrap();
+        assert!(Config::allowed_languages(root.path()).is_empty());
+        let mut config = Config::load_in(root.path()).unwrap();
+        config.allowed_languages = vec![
+            "EN-us".into(),
+            "".into(),
+            "e1".into(),
+            "toolong".into(),
+            "a".into(),
+            "hi_IN".into(),
+            "en".into(),
+            "te".into(),
+        ];
+        config.save(root.path()).unwrap();
+        assert_eq!(
+            Config::allowed_languages(root.path()),
+            vec!["en", "hi", "te"]
+        );
+        let many: Vec<String> = (b'a'..=b't')
+            .map(|letter| format!("e{}", letter as char))
+            .collect();
+        assert_eq!(
+            normalize_allowed_languages(&many).len(),
+            MAX_ALLOWED_LANGUAGES
+        );
+        std::fs::write(
+            &path,
+            r#"{"version":1,"features":{},"allowed_languages":"en"}"#,
+        )
+        .unwrap();
+        assert!(Config::allowed_languages(root.path()).is_empty());
+    }
+
+    #[test]
+    fn vocabulary_defaults_empty_cleans_preserves_order_and_caps() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(Config::vocabulary(root.path()).is_empty());
+        let path = root.path().join("config.json");
+        std::fs::write(&path, r#"{"version":1,"features":{}}"#).unwrap();
+        assert!(Config::vocabulary(root.path()).is_empty());
+        let mut config = Config::load_in(root.path()).unwrap();
+        config.vocabulary = vec![
+            "  SideNote  ".into(),
+            "".into(),
+            "\x07\n".into(),
+            "sidenote".into(),
+            "Atlas\x00Db".into(),
+            "  Meera ".into(),
+            "ATLASDB".into(),
+        ];
+        config.save(root.path()).unwrap();
+        assert_eq!(
+            Config::vocabulary(root.path()),
+            vec!["SideNote", "AtlasDb", "Meera"]
+        );
+        let long = "a".repeat(MAX_VOCABULARY_CHARS + 50);
+        assert_eq!(
+            normalize_vocabulary(&[long])[0].chars().count(),
+            MAX_VOCABULARY_CHARS
+        );
+        let many: Vec<String> = (0..MAX_VOCABULARY_ENTRIES + 25)
+            .map(|i| format!("term-{i}"))
+            .collect();
+        let capped = normalize_vocabulary(&many);
+        assert_eq!(capped.len(), MAX_VOCABULARY_ENTRIES);
+        assert_eq!(capped[0], "term-0");
+        assert_eq!(capped[MAX_VOCABULARY_ENTRIES - 1], "term-999");
+        std::fs::write(&path, r#"{"version":1,"features":{},"vocabulary":"oops"}"#).unwrap();
+        assert!(Config::vocabulary(root.path()).is_empty());
     }
 }

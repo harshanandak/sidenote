@@ -1,7 +1,8 @@
 //! The locked segmented-control primitive: the `.seg` track and segment, plus the
 //! compact `.k-seg` pair from the same benchmark sheet.
 use super::motion;
-use super::tokens::{Elevation, Radius, Size, Space};
+use super::tokens::{Elevation, Radius, Size, Space, corner};
+use crate::ui::roles;
 use crate::ui::theme::Palette;
 use rune::{Cursor, El, IntoTextStr, TextStyle, row, text};
 
@@ -63,7 +64,7 @@ pub fn segmented_track(
         .h(look.height)
         .padding(Space::X2)
         .gap(look.track_gap)
-        .radius(look.track_radius)
+        .radius(corner(look.track_radius))
         .fill(p.chip)
         .children(segments)
 }
@@ -80,12 +81,13 @@ pub fn segment(
     p: Palette,
 ) -> El {
     let look = look(variant);
+    let item_radius = corner(look.item_radius);
     let mut segment = row()
         .h(look.item_height)
         .px(look.item_px)
         .gap(Space::X6)
         .items_center()
-        .radius(look.item_radius)
+        .radius(item_radius)
         .role("radio")
         .focusable(true)
         .cursor(Cursor::Pointer)
@@ -95,7 +97,7 @@ pub fn segment(
     }
     if selected {
         let fill = (look.selected_fill)(p);
-        segment = motion::selected_with(segment, group, look.item_radius, fill, |pill| {
+        segment = motion::selected_with(segment, group, item_radius, fill, |pill| {
             pill.box_shadow(Elevation::drop(p.shadow))
         });
     }
@@ -113,9 +115,8 @@ pub fn segment_label(
     let look = look(variant);
     let weight = if selected { 600.0 } else { 400.0 };
     let ink = if selected { p.ink } else { p.soft };
-    text(label)
-        .font(TextStyle::new(look.font_size, weight).lh(look.font_lh))
-        .color(ink)
+    let style = roles::control_style(TextStyle::new(look.font_size, weight).lh(look.font_lh));
+    text(label).font(style).color(ink)
 }
 
 #[cfg(test)]
@@ -200,6 +201,41 @@ mod tests {
                 .expect("track");
             assert_eq!(element.radius, radius, "{variant:?}");
             assert_eq!(element.fill, p.chip, "{variant:?}");
+        }
+    }
+
+    #[test]
+    fn labels_follow_the_text_size_inside_the_same_track() {
+        use sidenote::core::{
+            AppFont, DEFAULT_LINE_HEIGHT_TENTHS, DEFAULT_TEXT_SIZE_TENTHS, MAX_LINE_HEIGHT_TENTHS,
+            MAX_TEXT_SIZE_TENTHS,
+        };
+        for view in [
+            regular as fn(&Palette, &mut Cx<Palette>) -> El,
+            compact as fn(&Palette, &mut Cx<Palette>) -> El,
+        ] {
+            let measure = || {
+                let p = theme::palette(false);
+                let mut rt =
+                    Runtime::with_text(p, view, (320.0, 120.0), Env::default(), text_system());
+                rt.frame(0.0);
+                let rect = |key: &str| rt.presented(key).expect(key).0;
+                (rect("track")[3], rect("segment-on")[2])
+            };
+            let (height, width) = measure();
+            roles::set_text_prefs(
+                AppFont::Figtree,
+                MAX_TEXT_SIZE_TENTHS,
+                MAX_LINE_HEIGHT_TENTHS,
+            );
+            let (large_height, large_width) = measure();
+            roles::set_text_prefs(
+                AppFont::Figtree,
+                DEFAULT_TEXT_SIZE_TENTHS,
+                DEFAULT_LINE_HEIGHT_TENTHS,
+            );
+            assert_eq!(large_height, height);
+            assert!(large_width > width);
         }
     }
 

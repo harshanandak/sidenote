@@ -10,7 +10,10 @@ use std::{
     os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::Command,
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 use velopack::{
@@ -686,8 +689,15 @@ pub fn init_activity() {
     }
 }
 
+fn update_in_progress() -> io::Error {
+    io::Error::new(io::ErrorKind::WouldBlock, "An update is being installed")
+}
+
 /// Shared readers represent work. Apply needs an exclusive writer of the same file.
 pub fn activity(kind: ActivityKind) -> io::Result<Option<ActivityGuard>> {
+    if matches!(kind, ActivityKind::ListenerPipeline) && RESTART_REPAIR.load(Ordering::Acquire) {
+        return Err(update_in_progress());
+    }
     #[cfg(test)]
     if let Some(rooted) = activity::stage_tests::acquire(kind) {
         return rooted.map(Some);
@@ -696,10 +706,7 @@ pub fn activity(kind: ActivityKind) -> io::Result<Option<ActivityGuard>> {
         return Ok(None);
     }
     if listener_stopping() {
-        return Err(io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "An update is being installed",
-        ));
+        return Err(update_in_progress());
     }
     activity_at(
         &directory(),
@@ -715,10 +722,7 @@ fn activity_at(
     writer: Option<&activity::Writer>,
 ) -> io::Result<ActivityGuard> {
     if activity_draining(root) {
-        return Err(io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "An update is being installed",
-        ));
+        return Err(update_in_progress());
     }
     fs::create_dir_all(root)?;
     let path = root.join("update-activity.lock");
@@ -736,16 +740,24 @@ fn activity_at(
         .map(|file| ActivityGuard::new(file, writer, kind))
 }
 fn recording_idle() -> Result<(), String> {
-    recording_idle_with(HexEngine::new().status(), crate::platform::hex_running)
+    recording_idle_with(
+        crate::recorder::native_recording_capturing(),
+        HexEngine::new().status(),
+        crate::platform::hex_running,
+    )
 }
 
 fn recording_idle_with(
+    native_capturing: bool,
     status: hex_engine::Result<EngineState>,
     hex_running: impl FnOnce() -> io::Result<bool>,
 ) -> Result<(), String> {
+    if native_capturing {
+        return Err(RECORDING_BUSY.into());
+    }
     match status {
         Ok(s) if s.recording.is_none() && s.dictating == Some(false) && s.meeting_state == "idle" => Ok(()),
-        Ok(_) => Err("Finish recording before installing the update.".into()),
+        Ok(_) => Err(RECORDING_BUSY.into()),
         Err(error) => match hex_running() {
             Ok(false) => Ok(()),
             Ok(true) if matches!(error, HexError::Unsupported(_)) => {
@@ -754,6 +766,18 @@ fn recording_idle_with(
             _ => Err("Hex is running but its recording status cannot be read. Treat it as recording and try again later.".into()),
         },
     }
+}
+
+fn committed_recording_guard(
+    gate: &crate::recorder::HandoffGate,
+    native_capturing: impl FnOnce() -> bool,
+    hex_idle: impl FnOnce() -> Result<(), String>,
+) -> Result<crate::recorder::HandoffGuard, String> {
+    let guard = gate
+        .handoff_guard(native_capturing)
+        .ok_or_else(|| RECORDING_STARTED.to_owned())?;
+    hex_idle().map_err(|_| RECORDING_STARTED.to_owned())?;
+    Ok(guard)
 }
 fn task() -> Result<String, String> {
     let name = crate::env_var("SIDENOTE_LISTENER_TASK")
@@ -1281,20 +1305,24 @@ impl From<io::Error> for WindowLockError {
         }
     }
 }
-pub fn window_lock() -> Result<Option<File>, WindowLockError> {
+pub(crate) fn window_lock() -> Result<Option<crate::core::store_io::LockGuard>, WindowLockError> {
     if !installed() {
         return Ok(None);
     }
     exclusive("update-window.lock")
-        .map(Some)
+        .map(|file| Some(crate::core::store_io::LockGuard::from_locked(file)))
         .map_err(Into::into)
 }
 
-pub fn listener_lock() -> io::Result<Option<File>> {
+pub struct ListenerLock {
+    _file: File,
+}
+
+pub fn listener_lock() -> io::Result<Option<ListenerLock>> {
     if !installed() {
         return Ok(None);
     }
-    exclusive("update-listener.lock").map(Some)
+    exclusive("update-listener.lock").map(|_file| Some(ListenerLock { _file }))
 }
 pub fn ensure_listener() -> Result<(), String> {
     if !installed() {
@@ -1345,7 +1373,7 @@ pub fn probe_listener() -> Option<ListenerStatus> {
     }
     Some(finish_listener(&result))
 }
-fn listener_probe(mut probe: impl FnMut() -> io::Result<Option<File>>) -> Result<(), String> {
+fn listener_probe<T>(mut probe: impl FnMut() -> io::Result<Option<T>>) -> Result<(), String> {
     match probe() {
         Ok(lock) => {
             drop(lock);
@@ -1355,9 +1383,9 @@ fn listener_probe(mut probe: impl FnMut() -> io::Result<Option<File>>) -> Result
         Err(_) => Err("Could not check whether the listener is running.".into()),
     }
 }
-fn wait_for_listener(
+fn wait_for_listener<T>(
     deadline: Instant,
-    mut probe: impl FnMut() -> io::Result<Option<File>>,
+    mut probe: impl FnMut() -> io::Result<Option<T>>,
     mut wait: impl FnMut(Duration),
 ) -> Result<(), String> {
     loop {
@@ -1413,12 +1441,25 @@ fn prepare_listener() -> Result<(), String> {
     Ok(())
 }
 /// Runs on the window's worker, including recovery after a failed asynchronous apply.
+/// `admit` runs just before the handoff; a refusal leaves the update for the next start.
 pub fn window_start(
     publish: impl Fn(Phase),
     publish_listener: impl Fn(ListenerStatus),
+    admit: impl FnOnce() -> bool,
 ) -> Result<(), String> {
+    let resume_apply = with_restart_repair(|| prepare_window(publish_listener))?;
+    apply_at_startup(
+        resume_apply,
+        publish,
+        |intent, from_window, args, publish| {
+            apply_with_intent(intent, from_window, args, publish, admit)
+        },
+    )
+}
+
+fn prepare_window(publish_listener: impl Fn(ListenerStatus)) -> Result<bool, String> {
     if !installed() {
-        return Ok(());
+        return Ok(false);
     }
     let prepared = |result| {
         publish_listener(listener_status());
@@ -1426,12 +1467,18 @@ pub fn window_start(
     };
     let directory = directory();
     let started = Instant::now();
-    let resume_apply = start_installed(
+    start_installed(
         &directory,
         started,
         |guard, started| prepared(reconcile_startup(guard, started)),
         |guard| prepared(prepare_startup_listener(guard)),
-        install_pipeline_scripts,
+        |run| {
+            if listener_stopping() {
+                Ok(PipelineCompletion::Deferred)
+            } else {
+                install_pipeline_scripts(run)
+            }
+        },
         || {
             let channel = channel();
             !listener_stopping()
@@ -1441,11 +1488,16 @@ pub fn window_start(
                     .is_some()
         },
         report,
-    )?;
-    // Apply acquires the check lock first, so startup must release its guard.
-    apply_pending(resume_apply, |intent| {
-        apply_with_intent(intent, true, Vec::new(), publish)
-    })
+    )
+}
+
+/// Startup always applies as the window, automatically and with no extra restart arguments.
+fn apply_at_startup<P>(
+    pending: bool,
+    publish: P,
+    apply: impl FnOnce(ApplyIntent, bool, Vec<String>, P) -> Result<(), String>,
+) -> Result<(), String> {
+    apply_pending(pending, |intent| apply(intent, true, Vec::new(), publish))
 }
 
 fn apply_pending(
@@ -1486,9 +1538,7 @@ fn start_installed(
     let prepared = prepare(&guard);
     finish_window_start(
         activation.and_then(|()| {
-            prepared.as_ref().map_or(Ok(()), |_| {
-                complete_pipeline_install(&guard, || install(&guard.pipeline), &make_report)
-            })
+            complete_pipeline_install(&guard, || install(&guard.pipeline), &make_report).map(|_| ())
         }),
         |error| {
             let _ = guard.save(
@@ -1529,7 +1579,7 @@ fn complete_pipeline_install(
     guard: &InstallGuard<'_>,
     install: impl FnOnce() -> Result<PipelineCompletion, String>,
     make_report: impl FnOnce(&Status) -> serde_json::Value,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let directory = guard.directory;
     let completed = install_pending_pipeline(guard, install, || {
         let mut status = read_saved_status(directory);
@@ -1548,7 +1598,7 @@ fn complete_pipeline_install(
     if completed && !guard.listener_pending() {
         guard.publish_completion_receipt()?;
     }
-    Ok(())
+    Ok(completed)
 }
 
 fn pipeline_members() -> [(&'static str, &'static str); 15] {
@@ -1694,6 +1744,7 @@ fn wait_for_pipeline_installer(
                 Ok(PipelineCompletion::NotConfigured) => {
                     Detail("child_exit", "not_configured", "-", None)
                 }
+                Ok(PipelineCompletion::Deferred) => Detail("child_exit", "deferred", "-", None),
                 Err(_) => diagnostic
                     .as_ref()
                     .and_then(|dir| {
@@ -2064,7 +2115,7 @@ fn reconcile_install(
     if guard.listener_pending() {
         guard.finish_reconciliation(
             matches!(listener, Ok(ListenerCompletion::Ready)),
-            matches!(pipeline, Ok(Some(()))),
+            matches!(pipeline, Ok(Some(true))),
         )?;
     }
     Ok(Reconciliation {
@@ -2090,8 +2141,53 @@ fn after_update_status(status: Status, directory: &Path) -> Status {
     };
     pipeline_status(status, directory)
 }
+static RESTART_REPAIR: AtomicBool = AtomicBool::new(false);
+
+struct RestartRepair;
+
+impl Drop for RestartRepair {
+    fn drop(&mut self) {
+        RESTART_REPAIR.store(false, Ordering::Release);
+    }
+}
+
+fn with_restart_repair(run: impl FnOnce() -> Result<bool, String>) -> Result<bool, String> {
+    let _repair = RestartRepair;
+    run()
+}
+
+fn defer_restart(directory: &Path, args: &[std::ffi::OsString]) -> bool {
+    cfg!(feature = "desktop")
+        && args.chunks(2).all(|pair| {
+            matches!(pair, [flag, path]
+                if matches!(flag.to_str(), Some("--data-dir" | "--meetings-dir" | "--peers-dir"))
+                    && !path.is_empty() && !path.to_string_lossy().starts_with("--"))
+        })
+        && install_state::listener_pending(directory)
+        && install_state::pipeline_deferred(directory)
+}
+
 pub fn restarted() {
-    let _ = after_update();
+    if !installed() {
+        return;
+    }
+    restart_with(
+        &directory(),
+        &std::env::args_os().skip(1).collect::<Vec<_>>(),
+        after_update,
+    );
+}
+
+fn restart_with(
+    directory: &Path,
+    args: &[std::ffi::OsString],
+    repair: impl FnOnce() -> Result<(), String>,
+) {
+    if defer_restart(directory, args) {
+        RESTART_REPAIR.store(true, Ordering::Release);
+    } else {
+        let _ = repair();
+    }
 }
 fn restart_listener(guard: &InstallGuard<'_>, recover: impl FnOnce() -> Result<(), String>) {
     if guard.listener_pending() {
@@ -2112,7 +2208,13 @@ pub fn apply(
     restart_args: Vec<String>,
     publish: impl FnMut(Phase),
 ) -> Result<(), String> {
-    apply_with_intent(ApplyIntent::Manual, from_window, restart_args, publish)
+    apply_with_intent(
+        ApplyIntent::Manual,
+        from_window,
+        restart_args,
+        publish,
+        || true,
+    )
 }
 
 fn apply_with_intent(
@@ -2120,6 +2222,7 @@ fn apply_with_intent(
     from_window: bool,
     mut restart_args: Vec<String>,
     mut publish: impl FnMut(Phase),
+    admit: impl FnOnce() -> bool,
 ) -> Result<(), String> {
     if !installed() {
         return Ok(());
@@ -2133,7 +2236,7 @@ fn apply_with_intent(
     }) {
         restart_args.extend(pair.iter().cloned());
     }
-    let result = apply_install_attempt(intent, from_window, restart_args, &mut publish);
+    let result = apply_install_attempt(intent, from_window, restart_args, &mut publish, admit);
     deferred_when_busy(intent, result)
 }
 
@@ -2142,6 +2245,7 @@ fn apply_install_attempt(
     from_window: bool,
     restart_args: Vec<String>,
     publish: &mut dyn FnMut(Phase),
+    admit: impl FnOnce() -> bool,
 ) -> Result<(), String> {
     // A recording refuses at once; the drain wait is only for routine work.
     recording_idle()?;
@@ -2151,6 +2255,9 @@ fn apply_install_attempt(
         listener_stopping,
         report,
         move |guard| {
+            if !admit() {
+                return Ok(());
+            }
             let outcome = apply_ready(
                 from_window,
                 publish,
@@ -2171,18 +2278,28 @@ fn deferred_when_busy(intent: ApplyIntent, result: Result<(), String>) -> Result
             ApplyIntent::Automatic => BACKGROUND_LATER.into(),
             ApplyIntent::Manual => BACKGROUND_TRY_AGAIN.into(),
         }),
+        Err(error)
+            if intent == ApplyIntent::Automatic
+                && (error == RECORDING_BUSY || error == RECORDING_STARTED) =>
+        {
+            Ok(())
+        }
         other => other,
     }
 }
 
 fn exit_after_handoff(outcome: ApplyOutcome, exit: impl FnOnce()) {
     if outcome == ApplyOutcome::HandedOff {
+        #[cfg(feature = "desktop")]
+        crate::desktop::startup::flush();
         exit();
     }
 }
 
 const ACTIVITY_DRAIN_WAIT: Duration = Duration::from_secs(8);
 const ACTIVITY_DRAIN_POLL: Duration = Duration::from_millis(100);
+const RECORDING_BUSY: &str = "Finish recording before installing the update.";
+const RECORDING_STARTED: &str = "Recording started. Try again when it is finished.";
 const BACKGROUND_FINISHING: &str = "Sidenote is finishing background work.";
 const BACKGROUND_TRY_AGAIN: &str =
     "Sidenote is finishing background work. Choose Install again in a minute.";
@@ -2283,7 +2400,7 @@ fn admit_for_install(
         }
     }
 }
-fn wait_for_listener_stop() -> Result<Option<File>, &'static str> {
+fn wait_for_listener_stop() -> Result<Option<ListenerLock>, &'static str> {
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
         if let Ok(lock) = listener_lock() {
@@ -2358,6 +2475,7 @@ fn launch_update(
 ) -> Result<ApplyOutcome, String> {
     let version = asset.Version.parse().ok();
     let event = |phase, code| log_writer::event(phase, version.as_ref(), code, false);
+    let handoff_gate = crate::recorder::update_handoff_gate();
     let prepare = || {
         verify(&asset).inspect_err(|_| event("handoff_verification_failed", None))?;
         recording_idle().inspect_err(|_| event("handoff_recording_busy", None))?;
@@ -2373,10 +2491,19 @@ fn launch_update(
         })?;
         let listener =
             wait_for_listener_stop().inspect_err(|_| event("handoff_listener_busy", None))?;
-        recording_idle().map_err(|_| {
-            event("handoff_recording_busy", None);
-            "Recording started. Try again when it is finished."
-        })?;
+        let handoff = committed_recording_guard(
+            &handoff_gate,
+            crate::recorder::native_recording_capturing,
+            || {
+                recording_idle_with(
+                    false,
+                    HexEngine::new().status(),
+                    crate::platform::hex_running,
+                )
+            },
+        )
+        .inspect_err(|_| event("handoff_recording_busy", None))?;
+        crate::recorder::cancel_speaker_passes(Duration::from_secs(3));
         write_json(
             &guard.directory.join(crate::updates::CONFIRMATION_TARGET),
             &asset.Version,
@@ -2385,9 +2512,9 @@ fn launch_update(
             event("handoff_confirmation_failed", error.raw_os_error());
             "Could not save the update confirmation target."
         })?;
-        Ok(listener)
+        Ok((listener, handoff))
     };
-    let launch = |_listener| {
+    let launch = |(_listener, handoff): (Option<ListenerLock>, crate::recorder::HandoffGuard)| {
         mgr.wait_exit_then_apply_updates(&asset, true, true, restart_args)
             .map_err(|error| {
                 let code = match error {
@@ -2409,6 +2536,7 @@ fn launch_update(
                 event("handoff_listener_marker_failed", error.raw_os_error());
             });
         }
+        handoff.keep();
         log_writer::event("handoff_started", version.as_ref(), None, true);
         Ok(())
     };
@@ -2447,7 +2575,7 @@ fn finish_cli(status: &Status, make_report: impl FnOnce(&Status) -> serde_json::
 
 pub fn cli(args: &[std::ffi::OsString]) -> i32 {
     let result = if args.iter().any(|a| a == "--update-window-start") {
-        window_start(|_| {}, |_| {}).map(|_| load())
+        window_start(|_| {}, |_| {}, || true).map(|_| load())
     } else if args.iter().any(|a| a == "--update-probe") {
         recording_idle().map(|_| load())
     } else if args.iter().any(|a| a == "--update-apply") {
@@ -2506,6 +2634,34 @@ mod window_lock_tests {
             .open(path)
             .map(Some)
     }
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn listener_completion_logs_the_ready_stage() {
+        const CHILD: &str = "SIDENOTE_LISTENER_STAGE_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    std::thread::current().name().unwrap(),
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(String::from_utf8_lossy(&output.stdout).contains("listener stage recorded"));
+            return;
+        }
+        let state = crate::test_home().join("state");
+        assert_eq!(crate::core::log_path(), state.join("sidenote.log"));
+        assert!(crate::desktop::start_interactive(Instant::now(), false));
+        assert!(finish_listener(&Ok(())).ready);
+        crate::desktop::startup::flush();
+        let log = std::fs::read_to_string(state.join("sidenote.log")).unwrap();
+        assert!(log.contains("startup stage=listener_ready "), "{log}");
+        println!("listener stage recorded");
+    }
+
     #[test]
     fn window_probe_releases_its_handle_before_waiting() {
         let root = tempfile::tempdir().unwrap();
@@ -2585,7 +2741,27 @@ mod tests {
     #[test]
     fn recording_gate_allows_idle_hex() {
         assert_eq!(
-            recording_idle_with(Ok(idle_hex_status()), || panic!("status is readable")),
+            recording_idle_with(false, Ok(idle_hex_status()), || panic!(
+                "status is readable"
+            )),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn recording_gate_refuses_while_native_recorder_captures() {
+        assert_eq!(
+            recording_idle_with(true, Err(HexError::HexNotRunning), || Ok(false)),
+            Err(RECORDING_BUSY.into())
+        );
+        assert_eq!(
+            recording_idle_with(true, Ok(idle_hex_status()), || panic!(
+                "native recorder already refused"
+            )),
+            Err(RECORDING_BUSY.into())
+        );
+        assert_eq!(
+            recording_idle_with(false, Err(HexError::HexNotRunning), || Ok(false)),
             Ok(())
         );
     }
@@ -2597,15 +2773,15 @@ mod tests {
             ..idle_hex_status()
         };
         assert_eq!(
-            recording_idle_with(Ok(status), || panic!("status is readable")),
-            Err("Finish recording before installing the update.".into())
+            recording_idle_with(false, Ok(status), || panic!("status is readable")),
+            Err(RECORDING_BUSY.into())
         );
     }
 
     #[test]
     fn recording_gate_tells_user_to_quit_running_hex_on_unsupported_protocol() {
         assert_eq!(
-            recording_idle_with(Err(unsupported_hex_protocol()), || Ok(true)),
+            recording_idle_with(false, Err(unsupported_hex_protocol()), || Ok(true)),
             Err(
                 "Quit Hex, then choose Install and restart. Reopen Hex after Sidenote restarts."
                     .into()
@@ -2617,13 +2793,13 @@ mod tests {
     fn recording_gate_keeps_generic_message_for_unreadable_hex_state() {
         let expected = Err("Hex is running but its recording status cannot be read. Treat it as recording and try again later.".into());
         assert_eq!(
-            recording_idle_with(Err(HexError::Timeout), || Ok(true)),
+            recording_idle_with(false, Err(HexError::Timeout), || Ok(true)),
             expected
         );
         assert_eq!(
-            recording_idle_with(Err(unsupported_hex_protocol()), || Err(io::Error::other(
-                "process check failed"
-            ))),
+            recording_idle_with(false, Err(unsupported_hex_protocol()), || Err(
+                io::Error::other("process check failed")
+            )),
             expected
         );
     }
@@ -2631,7 +2807,7 @@ mod tests {
     #[test]
     fn recording_gate_allows_install_if_hex_is_confirmed_closed() {
         for error in [unsupported_hex_protocol(), HexError::Timeout] {
-            assert_eq!(recording_idle_with(Err(error), || Ok(false)), Ok(()));
+            assert_eq!(recording_idle_with(false, Err(error), || Ok(false)), Ok(()));
         }
     }
 
@@ -2662,11 +2838,8 @@ mod tests {
         let latest = "0.1.1-dev.10.main.7";
         let root = tempfile::tempdir().unwrap();
         let path = root.path();
-        for (name, versions) in [
-            ("stable", [stable, "0.0.1-dev.47"]),
-            ("dev", ["0.1.1-dev.9", dev]),
-            ("latest", ["0.1.1-dev.10.main.6", latest]),
-        ] {
+        let newer_dev = "0.1.1-dev.11";
+        let write_feed = |name: &str, versions: [&str; 2]| {
             let assets = versions.map(|version| VelopackAsset {
                 PackageId: "sidenote".into(),
                 FileName: format!("sidenote-{version}-full.nupkg"),
@@ -2680,7 +2853,10 @@ mod tests {
                 serde_json::to_vec(&serde_json::json!({"Assets": assets})).unwrap(),
             )
             .unwrap();
-        }
+        };
+        write_feed("stable", [stable, "0.0.1-dev.47"]);
+        write_feed("dev", ["0.1.1-dev.9", dev]);
+        write_feed("latest", ["0.1.1-dev.10.main.6", latest]);
         let locator = VelopackLocatorConfig {
             ManifestPath: path.join("app.nuspec"),
             UpdateExePath: path.join("Update.exe"),
@@ -2698,7 +2874,11 @@ mod tests {
             ("0.0.1-dev.47", Dev, Some(Stable), Some(stable)),
             (dev, Dev, Some(Latest), Some(latest)),
             (latest, Latest, Some(Dev), None),
+            (latest, Latest, Some(Dev), Some(newer_dev)),
         ] {
+            if expected == Some(newer_dev) {
+                write_feed("dev", [dev, newer_dev]);
+            }
             fs::write(
                 &locator.ManifestPath,
                 format!("<package><metadata><id>sidenote</id><version>{installed}</version><mainExe>sidenote.exe</mainExe><channel>{}</channel></metadata></package>", channel_name(default)),

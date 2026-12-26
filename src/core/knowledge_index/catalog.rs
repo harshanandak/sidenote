@@ -10,7 +10,7 @@ use std::{
 };
 
 /// Bump when the payload a builder writes changes shape, so old rows are rewritten.
-pub const PAYLOAD_VERSION: &str = "2";
+pub const PAYLOAD_VERSION: &str = "3";
 pub const ALL_KINDS: [Kind; 5] = [
     Kind::Meeting,
     Kind::Task,

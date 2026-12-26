@@ -198,7 +198,7 @@ fn a_refresh_panic_keeps_data_and_the_next_read_continues() {
     assert!(failed.overrides.is_none());
     assert_eq!(failed.retained.len(), 2);
     assert_eq!(failed.errors, vec!["Refresh hit a problem and will retry"]);
-    let (next, panicked) = read_caught_with(|| failed);
+    let (next, panicked) = read_caught_with(std::panic::AssertUnwindSafe(|| failed));
     assert!(!panicked);
     assert!(next.overrides.is_none());
     let mut retry = Retry::default();

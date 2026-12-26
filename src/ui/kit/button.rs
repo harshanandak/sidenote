@@ -62,7 +62,8 @@ pub(crate) fn stateful_shell(
         .hover(paint.hover)
         .press(paint.pressed)
         .press_scale(Motion::PRESS)
-        .focus_ring(2.0, 2.0, p.accent);
+        .focus_ring(2.0, 2.0, p.accent)
+        .press_on_return();
     if let Some(border) = paint.border {
         e = e.border(Elevation::RING_SPREAD, border);
     }
@@ -79,10 +80,19 @@ pub(crate) fn stateful_shell(
         );
     }
     match state {
-        ControlState::Disabled => e.disabled(true).inert().dim(0.5),
+        ControlState::Disabled => disabled_look(e),
         ControlState::Focus => e.outline(2.0, 2.0, p.accent),
         _ => e,
     }
+}
+
+/// How much of a disabled button still shows. Its label stays readable in every theme.
+pub(crate) const DISABLED_OPACITY: f32 = 0.8;
+
+/// Fades a control as one layer, so its label never fades into its own fill. It keeps its colour:
+/// a grey filter brings a bright accent and its label to the same grey.
+pub(crate) fn disabled_look(e: El) -> El {
+    e.disabled(true).inert().layer_opacity(DISABLED_OPACITY)
 }
 
 pub fn button(label: impl Into<String>, variant: ButtonVariant, p: Palette) -> El {
@@ -117,7 +127,15 @@ pub(crate) fn button_with_state(
 mod tests {
     use super::*;
     use crate::ui::theme;
-    use rune::{Cx, Env, Runtime, col, text::TextSystem};
+    use rune::{Cx, Env, Key, KeyEvent, Mods, Runtime, col, text::TextSystem};
+
+    #[derive(Default)]
+    struct Counts {
+        presses: usize,
+        window_enter: usize,
+        aria_disabled: bool,
+        with_plain_enter: bool,
+    }
 
     fn text_system() -> TextSystem {
         TextSystem::new(theme::fonts(), (theme::SANS, "Inter"))
@@ -128,6 +146,109 @@ mod tests {
         col()
             .items_start()
             .child(button("Save", ButtonVariant::Neutral, p).key("button"))
+    }
+
+    fn button_fixture(s: &Counts, _: &mut Cx<Counts>) -> El {
+        let p = theme::palette(false);
+        let mut control = button("Save", ButtonVariant::Neutral, p)
+            .key("button")
+            .aria_disabled(s.aria_disabled)
+            .on_press(|s: &mut Counts| s.presses += 1);
+        if s.with_plain_enter {
+            control = control.on_key(|s: &mut Counts, event, tx| {
+                let enter = event.key == Key::Enter && event.mods == Mods::default();
+                if enter && !tx.key_repeat() {
+                    s.presses += 1;
+                }
+                enter
+            });
+        }
+        col().items_start().child(control)
+    }
+
+    fn mount_focused(state: Counts) -> Runtime<Counts> {
+        let mut rt = Runtime::new(state, button_fixture, (180.0, 80.0), Env::default());
+        rt.on_key = Some(|s, event, _| {
+            if event.key == Key::Enter {
+                s.window_enter += 1;
+                return true;
+            }
+            false
+        });
+        rt.frame(0.0);
+        rt.update(|_, tx| tx.focus("button", true));
+        rt.frame(0.0);
+        rt
+    }
+
+    fn send_key(rt: &mut Runtime<Counts>, key: Key, mods: Mods) {
+        rt.key(KeyEvent { key, mods });
+        rt.frame(0.0);
+    }
+
+    #[test]
+    fn a_disabled_label_stays_readable_in_every_theme() {
+        use sidenote::core::{DarkTheme, LightTheme};
+
+        let faded = |colour: Color, page: Color| {
+            let colour = theme::color_to_rgb(colour).map(f32::from);
+            let page = theme::color_to_rgb(page).map(f32::from);
+            theme::accent_color(std::array::from_fn(|i| {
+                (colour[i] * DISABLED_OPACITY + page[i] * (1.0 - DISABLED_OPACITY)).round() as u8
+            }))
+        };
+        let pages = theme::builtin_palettes().map(|(page, _)| page);
+        let custom = [[255, 0, 0], [118, 118, 118], [0, 128, 255], [255, 255, 0]]
+            .into_iter()
+            .flat_map(|accent| {
+                [false, true].map(|dark| {
+                    theme::palette_for_overrides(
+                        dark,
+                        LightTheme::default(),
+                        DarkTheme::default(),
+                        Some(accent),
+                        &std::collections::BTreeMap::new(),
+                    )
+                })
+            });
+        for (index, p) in pages.chain(custom).enumerate() {
+            for (name, variant) in [
+                ("primary", ButtonVariant::Primary),
+                ("neutral", ButtonVariant::Neutral),
+                ("danger", ButtonVariant::Danger),
+                ("ghost", ButtonVariant::Ghost),
+            ] {
+                let paint = paint(variant, p);
+                for bg in [p.bg, p.card, p.raised] {
+                    let fill = if paint.fill.a == 0.0 { bg } else { paint.fill };
+                    let contrast = theme::contrast_ratio(faded(paint.ink, bg), faded(fill, bg));
+                    assert!(contrast >= 3.0, "theme {index} {name}: {contrast:.2}:1");
+                }
+                if variant == ButtonVariant::Ghost {
+                    let contrast =
+                        theme::contrast_ratio(faded(paint.ink, p.bg), faded(p.chip, p.bg));
+                    assert!(contrast >= 3.0, "theme {index} New note: {contrast:.2}:1");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_disabled_button_fades_as_one_layer() {
+        fn view(_: &(), _: &mut Cx<()>) -> El {
+            let p = theme::palette(false);
+            button_with_state("Save", ButtonVariant::Primary, ControlState::Disabled, p)
+                .key("button")
+        }
+        let mut rt = Runtime::with_text((), view, (180.0, 80.0), Env::default(), text_system());
+        rt.frame(0.0);
+        let items = rt.elements();
+        let button = items
+            .iter()
+            .find(|item| item.key.as_deref() == Some("button"))
+            .unwrap();
+        assert_eq!(button.layer_opacity, DISABLED_OPACITY);
+        assert_eq!(button.fill, theme::palette(false).button_fill);
     }
 
     #[test]
@@ -148,5 +269,69 @@ mod tests {
             .find(|e| e.text.as_deref() == Some("Save"))
             .expect("label");
         assert_eq!(text.rect[0] - element.rect[0], Space::X12);
+    }
+
+    #[test]
+    fn enter_and_space_each_activate_focused_button_once() {
+        let mut rt = mount_focused(Counts::default());
+        send_key(&mut rt, Key::Enter, Mods::default());
+        assert_eq!(rt.state.presses, 1);
+        assert_eq!(rt.state.window_enter, 0);
+        send_key(&mut rt, Key::Text(" ".into()), Mods::default());
+        assert_eq!(rt.state.presses, 2);
+        assert_eq!(rt.state.window_enter, 0);
+    }
+
+    #[test]
+    fn repeat_and_modified_enter_do_nothing() {
+        let mut rt = mount_focused(Counts::default());
+        rt.repeat_key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default(),
+        });
+        rt.frame(0.0);
+        for mods in [
+            Mods {
+                ctrl: true,
+                ..Mods::default()
+            },
+            Mods {
+                alt: true,
+                ..Mods::default()
+            },
+            Mods {
+                shift: true,
+                ..Mods::default()
+            },
+            Mods {
+                logo: true,
+                ..Mods::default()
+            },
+        ] {
+            send_key(&mut rt, Key::Enter, mods);
+        }
+        assert_eq!(rt.state.presses, 0);
+    }
+
+    #[test]
+    fn aria_disabled_button_ignores_enter_and_blocks_window_on_key() {
+        let mut rt = mount_focused(Counts {
+            aria_disabled: true,
+            ..Counts::default()
+        });
+        send_key(&mut rt, Key::Enter, Mods::default());
+        assert_eq!(rt.state.presses, 0);
+        assert_eq!(rt.state.window_enter, 0);
+    }
+
+    #[test]
+    fn caller_plain_enter_runs_once() {
+        let mut rt = mount_focused(Counts {
+            with_plain_enter: true,
+            ..Counts::default()
+        });
+        send_key(&mut rt, Key::Enter, Mods::default());
+        assert_eq!(rt.state.presses, 1);
+        assert_eq!(rt.state.window_enter, 0);
     }
 }

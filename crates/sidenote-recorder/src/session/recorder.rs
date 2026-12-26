@@ -10,6 +10,7 @@ use std::{
 
 use super::lock;
 use super::sources::{SourceFactory, device_capture_availability, open_default_sources};
+use super::speakers::{ChoosePass, SpeakerPass, SpeakerRuns};
 use super::state::{Active, FinishFailure, FinishingShared, PendingFinish, StartingShared, State};
 use crate::backend::{
     Availability, BackendKind, Levels, RecorderBackend, RecorderError, RecorderStatus, RecordingId,
@@ -49,9 +50,19 @@ pub struct NativeRecorder {
     /// `join_timeout` so a slow transcriber never costs the captured audio.
     pub(super) transcription_join_timeout: Duration,
     pub(super) capture_clock: Option<CaptureClock>,
+    pub(super) diagnostic: fn(&str),
+    pub(super) speaker_pass: Option<ChoosePass>,
+    pub(super) speaker_runs: SpeakerRuns,
 }
 
 impl NativeRecorder {
+    /// Receives content-free recording failure diagnostics.
+    #[must_use]
+    pub fn with_diagnostic(mut self, diagnostic: fn(&str)) -> Self {
+        self.diagnostic = diagnostic;
+        self
+    }
+
     /// A recorder whose transcriber is built by the caller, once per meeting:
     /// `transcriber` is handed to the first recording's worker thread, so a
     /// second recording on this recorder preserves its audio while
@@ -136,6 +147,9 @@ impl NativeRecorder {
             join_timeout: DEFAULT_JOIN_TIMEOUT,
             transcription_join_timeout: DEFAULT_JOIN_TIMEOUT,
             capture_clock: None,
+            diagnostic: |_| {},
+            speaker_pass: None,
+            speaker_runs: SpeakerRuns::default(),
         }
     }
 
@@ -145,6 +159,27 @@ impl NativeRecorder {
     #[must_use]
     pub fn with_capture_clock(mut self, now_us: CaptureClock) -> Self {
         self.capture_clock = Some(now_us);
+        self
+    }
+
+    /// Numbers the remote voices of later recordings with the pass `choose` returns.
+    /// `choose` is asked as each recording finishes, inside [`RecorderBackend::stop`], so
+    /// it must be quick. Without a pass, `stop` completes the recording itself and saves
+    /// the whole remote side as one speaker.
+    ///
+    /// With one, `stop` saves the ordinary transcript and returns while the recording is
+    /// still [`MeetingStatus::Transcribing`](crate::folder::MeetingStatus). The pass then
+    /// runs at most once, on its own thread, and the recording completes when it ends,
+    /// without numbers if it failed or was cancelled. Dropping the recorder does not stop
+    /// it. A start on any recorder sharing `runs` cancels it, and so can the owner of `runs`.
+    #[must_use]
+    pub fn with_speaker_pass(
+        mut self,
+        choose: impl Fn() -> Option<SpeakerPass> + Send + Sync + 'static,
+        runs: SpeakerRuns,
+    ) -> Self {
+        self.speaker_pass = Some(Arc::new(choose));
+        self.speaker_runs = runs;
         self
     }
 
@@ -351,6 +386,8 @@ impl RecorderBackend for NativeRecorder {
                     return Ok(StopReport {
                         id: id.clone(),
                         duration_ms,
+                        capture_interrupted: false,
+                        capture_unclosed: false,
                         no_speech: false,
                     });
                 }
@@ -373,6 +410,29 @@ impl RecorderBackend for NativeRecorder {
             }
             _ => false,
         }
+    }
+
+    fn saving_progress(&self, id: &RecordingId) -> Option<(u64, bool)> {
+        match &*lock(&self.state) {
+            State::Recording { active } if active.id == *id => {
+                let progress = &active.capture_progress;
+                Some((
+                    progress.displayed_ms(),
+                    progress.failed.load(Ordering::Acquire),
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    fn capture_reconnecting(&self, id: &RecordingId) -> bool {
+        matches!(&*lock(&self.state), State::Recording { active }
+            if active.id == *id && active.capture_progress.reconnecting.load(Ordering::Acquire))
+    }
+
+    fn capture_ended(&self, id: &RecordingId) -> bool {
+        matches!(&*lock(&self.state), State::Recording { active }
+            if active.id == *id && lock(&active.capture_progress.state).stage != super::CaptureStage::Capturing)
     }
 
     fn status(&self) -> Result<RecorderStatus, RecorderError> {
@@ -405,7 +465,11 @@ impl RecorderBackend for NativeRecorder {
     fn warning(&self) -> Option<TrackWarning> {
         match &*lock(&self.state) {
             State::Recording { active } if !active.paused.load(Ordering::Acquire) => {
-                active.levels.warnings.live()
+                if active.capture_progress.mic_stalled.load(Ordering::Acquire) {
+                    Some(TrackWarning::DigitalSilence)
+                } else {
+                    active.levels.warnings.live()
+                }
             }
             _ => None,
         }

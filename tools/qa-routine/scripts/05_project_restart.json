@@ -1,0 +1,6 @@
+{
+  "events": [
+    { "t": 0.2, "type": "tap", "key": "nav-all-projects" },
+    { "t": 0.6, "type": "mark", "name": "end" }
+  ]
+}

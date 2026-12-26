@@ -100,6 +100,31 @@ fn plain_accept_refuses_a_source_hidden_since_the_card_loaded() {
 }
 
 #[test]
+fn accept_refuses_a_target_whose_own_source_is_hidden() {
+    let store = fixture();
+    let before = store.load().unwrap();
+    let mut file = before.clone();
+    file.records[0].sources = vec![MemorySource::Meeting {
+        reference: "[[1800000000001-1@00:05]]".into(),
+    }];
+    store.save(&before, &file).unwrap();
+    let receipt = store
+        .root
+        .join("local/recording-guard/1800000000001-1.json");
+    fs::create_dir_all(receipt.parent().unwrap()).unwrap();
+    fs::write(receipt, "unreadable synthetic receipt").unwrap();
+    let id = &file.proposals[0].proposal.id;
+    let error = store.accept_proposal(id).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "The saved memory this refers to is not visible"
+    );
+    let after = store.load().unwrap();
+    assert_eq!(after.proposals[0].status, ProposalStatus::Pending);
+    assert_eq!(after.records[0].status, RecordStatus::Active);
+}
+
+#[test]
 fn revision_preserves_the_first_reply_for_the_current_pending_comment() {
     let store = fixture();
     let id = store.load().unwrap().proposals[0].proposal.id.clone();

@@ -6,7 +6,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 TARGET, FEATURES = 'x86_64-unknown-linux-gnu', 'desktop,asr-runtime'
 GIT_ENV = dict(PATH='/usr/bin:/bin', GIT_NO_REPLACE_OBJECTS='1', GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1', GIT_OPTIONAL_LOCKS='0', GIT_ALLOW_PROTOCOL='file')
-NOTICES = ['LICENSE', 'THIRD_PARTY.md', 'assets/fonts/Inter-LICENSE.txt', 'assets/licenses/webpki-roots-CDLA-Permissive-2.0.txt', 'assets/licenses/lucide-LICENSE.txt', 'assets/licenses/solar-LICENSE.txt']
+NOTICES = ['LICENSE', 'THIRD_PARTY.md', 'assets/fonts/Inter-LICENSE.txt', 'assets/licenses/webpki-roots-CDLA-Permissive-2.0.txt', 'assets/licenses/lucide-LICENSE.txt', 'assets/licenses/solar-LICENSE.txt', 'assets/licenses/lobehub-icons-LICENSE.txt']
 
 def run(args, **kw):
     if 'cargo' in args: subprocess.run(['timeout', '--kill-after=10s', '2700s', 'bash', '-c', 'while pgrep -x cargo >/dev/null; do sleep 1; done'], env=GIT_ENV, check=True)
@@ -216,8 +216,8 @@ def package(sha, output):
     if git(REPO, 'for-each-ref', 'refs/replace'): raise ValueError('replacement refs refused')
     if git(REPO, 'status', '--porcelain', '--untracked-files=all'): raise ValueError('source tree must be clean')
     tree = git(REPO, 'rev-parse', 'HEAD^{tree}').decode().strip()
-    rust_bin = Path(os.environ.get('SIDENOTE_RUST_BIN', Path(os.environ.get('RUSTUP_HOME', Path.home() / '.rustup')) / f'toolchains/stable-{TARGET}/bin')).resolve()
-    if not (rust_bin / 'cargo').is_file() or not (rust_bin / 'rustc').is_file(): raise ValueError('set SIDENOTE_RUST_BIN to the installed stable toolchain bin')
+    rust_bin = Path(os.environ.get('SIDENOTE_RUST_BIN', Path(os.environ.get('RUSTUP_HOME', Path.home() / '.rustup')) / f'toolchains/1.101.0-{TARGET}/bin')).resolve()
+    if not (rust_bin / 'cargo').is_file() or not (rust_bin / 'rustc').is_file(): raise ValueError('set SIDENOTE_RUST_BIN to the installed pinned toolchain bin')
     no_links(Path('/tmp'))
     if not shutil.rmtree.avoids_symlink_attacks: raise ValueError('fd-safe cleanup required')
     parent = os.open('/tmp', os.O_DIRECTORY | os.O_NOFOLLOW)

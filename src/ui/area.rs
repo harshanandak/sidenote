@@ -1,12 +1,16 @@
 use super::{
     State,
     area_editor::{self, Editor},
+    list::flat,
     nav::Filter,
     roles,
     theme::Palette,
     widgets::pressable,
 };
-use crate::ui::widgets::ButtonDisabled;
+use crate::ui::{
+    kit::tokens::{corner, row_height},
+    widgets::ButtonDisabled,
+};
 use rune::{El, col, row};
 use rune_kit::Kit;
 use sidenote::core::{
@@ -41,6 +45,8 @@ pub struct AreaUi {
     pub refresh_generation: u64,
     pub refresh_pending: bool,
     pub(super) refresh_failed: bool,
+    /// The project store could not be read and nothing was recovered from it.
+    pub(super) projects_unreadable: bool,
     pub refresh_again: bool,
     pub alias_names: std::collections::BTreeSet<String>,
     pub own_device: String,
@@ -56,7 +62,7 @@ pub struct AreaUi {
 }
 impl AreaUi {
     pub(super) fn has_projects_snapshot(&self) -> bool {
-        self.has_snapshot && self.snapshot_projects_enabled
+        self.has_snapshot && self.snapshot_projects_enabled && !self.projects_unreadable
     }
 
     fn apply_snapshot(&mut self, diary_enabled: bool) -> bool {
@@ -78,6 +84,7 @@ pub struct Snapshot {
     task_notice: Option<String>,
     mutation_generation: u64,
     projects_enabled: bool,
+    projects_unreadable: bool,
     revision: String,
     inventory: Option<core::area_ops::Inventory>,
     undo_available: std::collections::BTreeSet<String>,
@@ -104,6 +111,85 @@ enum Job {
     Undo(String),
 }
 impl State {
+    /// Fills cached meeting-to-project entries and activity for newly arrived meetings before the
+    /// next Areas snapshot finishes so nav counts and Home agree with `self.meetings` without disk
+    /// I/O. The first snapshot covers every meeting, so nothing is filled before it lands.
+    pub(super) fn sync_new_meeting_projects(&mut self) {
+        if !self.areas.has_snapshot {
+            return;
+        }
+        let missing: Vec<_> = self
+            .meetings
+            .iter()
+            .filter(|m| !self.areas.meeting_projects.contains_key(&m.id))
+            .cloned()
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let tasks = core::build_tasks(
+            &missing,
+            &self.tasks.pipeline,
+            &self.tasks.projects,
+            &self.tasks.overrides,
+            &self.tasks.checked,
+        );
+        let mut cached = super::project::cache(
+            &self.tasks.projects,
+            &self.tasks.pipeline,
+            &self.tasks.overrides,
+            &tasks,
+            &missing,
+        );
+        if self.config.features.projects {
+            let running: std::collections::BTreeSet<_> = self
+                .asks
+                .iter()
+                .filter(|(_, r)| r.live)
+                .map(|(id, _)| id.clone())
+                .collect();
+            let Ok(activity) = core::areas::activity(
+                &self.tasks.projects,
+                &missing,
+                &self.tasks.pipeline,
+                &tasks,
+                &running,
+                chrono::Utc::now(),
+            ) else {
+                return;
+            };
+            for (id, target) in &activity.meetings {
+                if let Some(chip) = cached.get_mut(id) {
+                    chip.name = target.project_id.as_ref().and_then(|pid| {
+                        self.areas
+                            .catalog
+                            .projects
+                            .get(pid)
+                            .map(|p| p.name.clone())
+                            .or_else(|| chip.name.clone())
+                    });
+                }
+            }
+            self.areas.activity.projects.extend(activity.projects);
+            self.areas.activity.areas.extend(activity.areas);
+            self.areas.activity.meetings.extend(activity.meetings);
+        }
+        for (id, value) in cached {
+            if value.name.as_deref().is_some_and(|name| {
+                let norm = core::project_merge::normalized_name(name);
+                self.areas
+                    .catalog
+                    .legacy_aliases
+                    .keys()
+                    .any(|alias| core::project_merge::normalized_name(alias) == norm)
+            }) {
+                continue;
+            }
+            self.areas.meeting_projects.insert(id, value);
+        }
+        self.rebuild_nav();
+    }
+
     pub fn refresh_areas(&mut self) {
         if self.areas.refresh_pending {
             self.areas.refresh_again = true;
@@ -138,13 +224,14 @@ impl State {
                     routed: None,
                     routed_revision: String::new(),
                     summary_language: None,
+                    interrupted: false,
                     notes_freshness: Default::default(),
                     notes: String::new(),
                     lines: Default::default(),
                     minutes: m.minutes,
                     export_path: None,
                     tags: m.tags.clone(),
-                    search: String::new(),
+                    search: Default::default(),
                 })
                 .collect::<Vec<_>>(),
             self.tasks.pipeline.clone(),
@@ -201,6 +288,9 @@ impl State {
                         )
                         .collect();
                     let own_device = core::DeviceSettings::load()?.id;
+                    let projects_unreadable = projects_enabled
+                        && projects == core::Projects::default()
+                        && core::areas::projects_store_unreadable(&store.root);
                     let mut checked = checked;
                     let tick_store = core::StateStore::new(store.root.clone());
                     for m in &meetings {
@@ -298,6 +388,7 @@ impl State {
                     Ok(Completion::Refreshed(Box::new(Snapshot {
                         mutation_generation,
                         projects_enabled,
+                        projects_unreadable,
                         revision: blake3::hash(&serde_json::to_vec(&projects)?)
                             .to_hex()
                             .to_string(),
@@ -350,6 +441,7 @@ impl State {
         if result.is_err() {
             self.areas.refresh_pending = false;
             self.areas.refresh_failed = true;
+            self.areas.open_task_after_refresh = None;
             self.task_detail_response_time = None;
             super::response_time::failed(std::mem::take(&mut self.tasks_response_time));
             if self.areas.error.is_none() || self.areas.error_is_refresh {
@@ -572,6 +664,7 @@ impl State {
                     snapshot.task_items
                 };
                 self.tasks.items_changed();
+                self.tasks.cancel_hidden_rename();
                 // This snapshot is newer than every save made here. With nothing left to save it
                 // already shows the moves, so the cards stop being drawn over it.
                 if self.edit_queue.is_idle() {
@@ -580,6 +673,7 @@ impl State {
                 self.tasks.names = snapshot.task_names;
                 self.tasks.counts = snapshot.task_counts;
                 self.areas.snapshot_projects_enabled = snapshot.projects_enabled;
+                self.areas.projects_unreadable = snapshot.projects_unreadable;
                 self.areas.meeting_projects = snapshot.meeting_projects;
                 self.areas.project_labels = snapshot.project_labels;
                 self.areas.alias_names = snapshot.alias_names;
@@ -598,9 +692,14 @@ impl State {
                 self.areas.receipts = snapshot.receipts;
                 self.rebuild_nav();
                 self.refresh_list();
+                self.finder_refresh();
                 if let Some((id, index, expected)) = self.areas.open_task_after_refresh.take() {
                     let timing = self.task_detail_response_time.take().unwrap_or_default();
-                    self.open_task_timed(&id, index, expected, timing);
+                    if self.view == super::tasks::View::Tasks {
+                        self.open_task_timed(&id, index, expected, timing);
+                    } else {
+                        super::response_time::superseded(timing.defer());
+                    }
                 }
                 if self.view == super::tasks::View::Tasks {
                     super::response_time::ready(std::mem::take(&mut self.tasks_response_time));
@@ -662,6 +761,7 @@ impl State {
             }
             Err(error) => {
                 if refresh {
+                    self.areas.open_task_after_refresh = None;
                     self.task_detail_response_time = None;
                     super::response_time::failed(std::mem::take(&mut self.tasks_response_time));
                 }
@@ -846,7 +946,13 @@ pub fn project_tools(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> Opt
     Some(
         content
             .children(area_editor::panel(s, k, p, layer))
-            .child(notices(s, p)),
+            .child(notices(s, p))
+            .children(super::meeting::to_close::for_project(
+                s,
+                &project.name,
+                "area-move",
+                p,
+            )),
     )
 }
 fn project_rows(s: &State, area: Option<&str>, p: Palette) -> El {
@@ -875,7 +981,7 @@ fn project_rows(s: &State, area: Option<&str>, p: Palette) -> El {
     let keys = ids.clone();
     col()
         .w_full()
-        .h((projects.len() as f32 * 58.0).min(300.0))
+        .h((projects.len() as f32 * row_height(58.0)).min(300.0))
         .min_h(0.0)
         .scroll(rune::ScrollSpec {
             stick_bottom: false,
@@ -886,7 +992,7 @@ fn project_rows(s: &State, area: Option<&str>, p: Palette) -> El {
                 .growth(rune::GrowthSpec::default())
                 .virtual_rows(
                     ids.len(),
-                    58.0,
+                    row_height(58.0),
                     move |_: &State, i| {
                         keys.get(i)
                             .cloned()
@@ -906,7 +1012,7 @@ fn project_rows(s: &State, area: Option<&str>, p: Palette) -> El {
                                 .w_full()
                                 .gap(12.0)
                                 .items_center()
-                                .py(12.0)
+                                .py(row_height(24.0) / 2.0)
                                 .child(roles::NAME.line(&project.name, p.ink).grow(1.0))
                                 .child(
                                     roles::META
@@ -915,7 +1021,7 @@ fn project_rows(s: &State, area: Option<&str>, p: Palette) -> El {
                         )
                         .key(format!("area-project-{}", project.id))
                         .hover(p.chip)
-                        .radius(6.0)
+                        .radius(corner(6.0))
                         .px(8.0)
                         .on_press(move |s: &mut State| s.set_filter(Filter::Project(name.clone())))
                     },
@@ -942,7 +1048,7 @@ fn area_tasks(s: &State, area: &str, p: Palette) -> El {
     let keys = indices.clone();
     col()
         .w_full()
-        .h((indices.len() as f32 * 76.0).min(320.0))
+        .h((indices.len() as f32 * row_height(76.0)).min(320.0))
         .min_h(0.0)
         .scroll(rune::ScrollSpec {
             stick_bottom: false,
@@ -953,7 +1059,7 @@ fn area_tasks(s: &State, area: &str, p: Palette) -> El {
                 .growth(rune::GrowthSpec::default())
                 .virtual_rows(
                     indices.len(),
-                    76.0,
+                    row_height(76.0),
                     move |s: &State, i| {
                         keys.get(i)
                             .and_then(|j| s.tasks.all.get(*j))
@@ -968,12 +1074,12 @@ fn area_tasks(s: &State, area: &str, p: Palette) -> El {
                         pressable(
                             col()
                                 .w_full()
-                                .py(9.0)
+                                .py(row_height(18.0) / 2.0)
                                 .gap(2.0)
-                                .child(
-                                    roles::SMALL
-                                        .wrap(&task.task, if task.done { p.faint } else { p.ink }),
-                                )
+                                .child(roles::SMALL.wrap(
+                                    flat(&task.task),
+                                    if task.done { p.faint } else { p.ink },
+                                ))
                                 .child(
                                     roles::META.wrap(
                                         if task.done { "Done" } else { "Open task" },
@@ -1011,7 +1117,7 @@ fn area_meetings(s: &State, area: &str, p: Palette) -> El {
     let keys = ids.clone();
     col()
         .w_full()
-        .h((ids.len() as f32 * 56.0).min(280.0))
+        .h((ids.len() as f32 * row_height(56.0)).min(280.0))
         .min_h(0.0)
         .scroll(rune::ScrollSpec {
             stick_bottom: false,
@@ -1022,7 +1128,7 @@ fn area_meetings(s: &State, area: &str, p: Palette) -> El {
                 .growth(rune::GrowthSpec::default())
                 .virtual_rows(
                     ids.len(),
-                    56.0,
+                    row_height(56.0),
                     move |s: &State, i| {
                         keys.get(i)
                             .and_then(|j| s.meetings.get(*j))
@@ -1035,8 +1141,8 @@ fn area_meetings(s: &State, area: &str, p: Palette) -> El {
                             return col();
                         };
                         let id = m.id.clone();
-                        pressable(roles::SMALL.wrap(&m.title, p.ink))
-                            .py(10.0)
+                        pressable(roles::SMALL.wrap(flat(&m.title), p.ink))
+                            .py(row_height(20.0) / 2.0)
                             .hover(p.chip)
                             .on_press(move |s: &mut State, tx: &mut rune::Tx| s.select(&id, tx))
                     },
@@ -1160,7 +1266,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                     pressable(
                         col()
                             .w_full()
-                            .py(12.0)
+                            .py(row_height(24.0) / 2.0)
                             .gap(3.0)
                             .child(roles::TITLE.wrap(&area.name, p.ink))
                             .child(roles::META.wrap(
@@ -1208,12 +1314,11 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .min_w(0.0)
         .min_h(0.0)
         .fill(p.bg)
-        .child(super::ask::page_scroll(
-            s,
+        .child(super::widgets::scroll(
             col().w_full().items_center().child(doc),
             "area-scroll",
         ))
-        .child(super::ask::overlay(s, k, p, "area-scroll", layer))
+        .child(super::ask::overlay(s, k, p, layer))
 }
 
 #[cfg(test)]
@@ -1337,6 +1442,767 @@ mod refresh_error_tests {
         assert_eq!(
             s.areas.error.as_deref(),
             Some("Could not finish the area change. Your data was kept. Reload and try again.")
+        );
+    }
+}
+
+#[cfg(test)]
+mod to_close_tests {
+    use super::*;
+    use crate::ui::{memory, theme, view};
+    use rune::{Env, Runtime, TextEdit, text::TextSystem};
+    use sidenote::core::memory::{
+        MemoryFile, MemoryProposal, MemoryRecord, MemorySource, MemoryStore, MigrationInfo,
+        PendingProposal, ProposalOp, ProposalStatus, RecordStatus, RecordType,
+    };
+    use std::path::Path;
+
+    fn project_proposal(
+        id: &str,
+        text: &str,
+        project: Option<&str>,
+        op: ProposalOp,
+    ) -> PendingProposal {
+        PendingProposal {
+            proposal: MemoryProposal {
+                id: id.into(),
+                op,
+                target_id: None,
+                text: text.into(),
+                record_type: RecordType::Decision,
+                project: project.map(str::to_owned),
+                people: Vec::new(),
+                sources: vec![MemorySource::Meeting {
+                    reference: "[[1760000000000-1@00:01]]".into(),
+                }],
+                rationale: "Discussed in a project meeting.".into(),
+                target_updated_at: None,
+            },
+            status: ProposalStatus::Pending,
+            created_at: "2026-12-01T10:00:00Z".into(),
+            decided_at: None,
+            comment: None,
+            revision: None,
+        }
+    }
+
+    fn saved_record(id: &str, text: &str) -> MemoryRecord {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "type": "decision",
+            "text": text,
+            "project": null,
+            "sources": [],
+            "first_seen": null,
+            "last_confirmed": null,
+            "status": "active",
+            "basis": "owner_confirmed",
+            "supersedes": null,
+            "updated_at": "2026-12-01T00:00:00Z",
+            "source_fingerprint": "test"
+        }))
+        .unwrap()
+    }
+
+    fn write_memory_file(
+        root: &Path,
+        proposals: Vec<PendingProposal>,
+        records: Vec<MemoryRecord>,
+    ) -> MemoryStore {
+        let file = MemoryFile {
+            records,
+            proposals,
+            events: Vec::new(),
+            migration: Some(MigrationInfo {
+                version: 1,
+                source_path: "local/memory/company.legacy.md".into(),
+                fingerprint: "test".into(),
+                accepted_at: "2026-12-01T00:00:00Z".into(),
+            }),
+            ..MemoryFile::default()
+        };
+        let path = root.join("memory/records.json");
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, serde_json::to_vec(&file).unwrap()).unwrap();
+        MemoryStore::new(root.to_owned())
+    }
+
+    fn open_project_rt(
+        root: &Path,
+        project_name: &str,
+        size: (f32, f32),
+        proposals: Vec<PendingProposal>,
+        records: Vec<MemoryRecord>,
+    ) -> Runtime<State> {
+        write_memory_file(root, proposals.clone(), records.clone());
+        let mut state = State::new_in(Some(core::StateStore::new(root.to_owned())), false);
+        crate::ui::area_scene::wait(&mut state);
+        state.go_home();
+        state.config.features.projects = true;
+        state.config.features.memory = true;
+        state.memory.migrated = true;
+        state.memory.proposals = proposals;
+        state.memory.records = records;
+        state.tasks.projects.projects.push(project_name.to_owned());
+        state.areas.catalog.projects.insert(
+            "proj-atlas".into(),
+            core::areas::Project {
+                schema_version: 1,
+                id: "proj-atlas".into(),
+                name: project_name.to_owned(),
+                area_id: None,
+                status: core::areas::Status::Active,
+                converted_to: None,
+                extra: BTreeMap::new(),
+            },
+        );
+        state.set_filter(Filter::Project(project_name.to_owned()));
+        let mut rt = Runtime::with_text(
+            state,
+            view,
+            size,
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.on_key = Some(crate::ui::on_key);
+        rt.frame(0.0);
+        memory::wait_for_workers(&mut rt);
+        rt.settle_all();
+        rt.frame(0.0);
+        rt
+    }
+
+    fn count_key(rt: &Runtime<State>, key: &str) -> usize {
+        rt.elements()
+            .into_iter()
+            .filter(|el| !el.exiting && el.key.as_deref() == Some(key))
+            .count()
+    }
+
+    fn press_key(rt: &mut Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("Missing {key}"));
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    fn settle_workers(rt: &mut Runtime<State>) {
+        memory::wait_for_workers(rt);
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    #[test]
+    fn project_page_to_close_filters_by_project_and_memory_flag() {
+        let root = tempfile::tempdir().unwrap();
+        let mut accepted = project_proposal(
+            "accepted",
+            "Already saved",
+            Some("Invented Atlas"),
+            ProposalOp::Add,
+        );
+        accepted.status = ProposalStatus::Accepted;
+        let proposals = vec![
+            project_proposal(
+                "mine",
+                "Ship Atlas v1",
+                Some("Invented Atlas"),
+                ProposalOp::Add,
+            ),
+            project_proposal(
+                "other",
+                "Other project item",
+                Some("Other Project"),
+                ProposalOp::Add,
+            ),
+            project_proposal(
+                "case",
+                "Unsure case match",
+                Some("invented atlas"),
+                ProposalOp::Add,
+            ),
+            accepted,
+        ];
+        let mut rt = open_project_rt(
+            root.path(),
+            "Invented Atlas",
+            (1280.0, 820.0),
+            proposals,
+            Vec::new(),
+        );
+        assert_eq!(count_key(&rt, "project-to-close"), 1);
+        assert_eq!(count_key(&rt, "project-to-close-row-mine"), 1);
+        assert_eq!(count_key(&rt, "project-to-close-row-other"), 0);
+        assert_eq!(count_key(&rt, "project-to-close-row-case"), 0);
+        assert_eq!(count_key(&rt, "project-to-close-row-accepted"), 0);
+
+        rt.update(|s, _| s.config.features.memory = false);
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(count_key(&rt, "project-to-close"), 0);
+    }
+
+    #[test]
+    fn project_page_to_close_caps_at_three_and_more_filters_memory_and_clears_others() {
+        let root = tempfile::tempdir().unwrap();
+        let proposals = vec![
+            project_proposal("p1", "First item", Some("Invented Atlas"), ProposalOp::Add),
+            project_proposal("p2", "Second item", Some("Invented Atlas"), ProposalOp::Add),
+            project_proposal("p3", "Third item", Some("Invented Atlas"), ProposalOp::Add),
+            project_proposal("p4", "Fourth item", Some("Invented Atlas"), ProposalOp::Add),
+        ];
+        let mut rt = open_project_rt(
+            root.path(),
+            "Invented Atlas",
+            (1280.0, 820.0),
+            proposals,
+            Vec::new(),
+        );
+        assert_eq!(count_key(&rt, "project-to-close"), 1);
+        assert_eq!(count_key(&rt, "project-to-close-row-p1"), 1);
+        assert_eq!(count_key(&rt, "project-to-close-row-p3"), 1);
+        assert_eq!(count_key(&rt, "project-to-close-row-p4"), 0);
+        assert_eq!(count_key(&rt, "project-to-close-more"), 1);
+
+        rt.update(|s, _| {
+            s.memory.person = Some("Leftover Person".into());
+            s.memory.meeting = Some("1760000000000-9".into());
+            s.memory.kind = Some(RecordType::Decision);
+            s.memory.search = TextEdit::new("stale");
+        });
+        press_key(&mut rt, "project-to-close-more");
+        assert!(rt.state.on_memory());
+        assert_eq!(rt.state.memory.tab, memory::Tab::Review);
+        assert_eq!(rt.state.memory.project.as_deref(), Some("Invented Atlas"));
+        assert!(rt.state.memory.person.is_none());
+        assert!(rt.state.memory.meeting.is_none());
+        assert!(rt.state.memory.kind.is_none());
+        assert!(rt.state.memory.search.text.is_empty());
+    }
+
+    #[test]
+    fn project_page_to_close_accept_dismiss_and_focus() {
+        let root = tempfile::tempdir().unwrap();
+        let p1 = project_proposal(
+            "p1",
+            "Lock Q1 scope",
+            Some("Invented Atlas"),
+            ProposalOp::Add,
+        );
+        let p2 = project_proposal(
+            "p2",
+            "Drop beta flag",
+            Some("Invented Atlas"),
+            ProposalOp::Add,
+        );
+        let store = MemoryStore::new(root.path().to_owned());
+
+        let mut rt = open_project_rt(
+            root.path(),
+            "Invented Atlas",
+            (1280.0, 820.0),
+            vec![p1, p2],
+            Vec::new(),
+        );
+        press_key(&mut rt, "project-to-close-accept-p1");
+        assert!(rt.state.memory.errors.is_empty());
+        rt.update(|_, tx| assert_eq!(tx.focused(), Some("project-to-close-accept-p2")));
+        settle_workers(&mut rt);
+        assert_eq!(rt.state.memory.last_decision.len(), 1);
+        let after_accept = store.load().unwrap();
+        assert!(after_accept.records.iter().any(|r| {
+            r.status == RecordStatus::Active && r.text.as_deref() == Some("Lock Q1 scope")
+        }));
+        assert_eq!(count_key(&rt, "project-to-close-row-p1"), 0);
+
+        rt.update(|s, _| s.memory_undo_last());
+        settle_workers(&mut rt);
+        assert_eq!(count_key(&rt, "project-to-close-row-p1"), 1);
+        assert_eq!(
+            store
+                .load()
+                .unwrap()
+                .proposals
+                .iter()
+                .find(|p| p.proposal.id == "p1")
+                .map(|p| p.status),
+            Some(ProposalStatus::Pending)
+        );
+
+        press_key(&mut rt, "project-to-close-dismiss-p2");
+        rt.update(|_, tx| assert_eq!(tx.focused(), Some("project-to-close-dismiss-p1")));
+        settle_workers(&mut rt);
+        let after_dismiss = store.load().unwrap();
+        assert_eq!(
+            after_dismiss
+                .proposals
+                .iter()
+                .find(|p| p.proposal.id == "p2")
+                .map(|p| p.status),
+            Some(ProposalStatus::Rejected)
+        );
+        press_key(&mut rt, "project-to-close-dismiss-p1");
+        rt.update(|_, tx| assert_eq!(tx.focused(), Some("area-move")));
+        settle_workers(&mut rt);
+        assert_eq!(count_key(&rt, "project-to-close"), 0);
+    }
+
+    #[test]
+    fn project_page_to_close_failed_save_keeps_row_and_shows_error() {
+        let root = tempfile::tempdir().unwrap();
+        let mut stale = project_proposal(
+            "s1",
+            "Confirm deleted fact",
+            Some("Invented Atlas"),
+            ProposalOp::Confirm,
+        );
+        stale.proposal.target_id = Some("missing-record".into());
+
+        let mut rt = open_project_rt(
+            root.path(),
+            "Invented Atlas",
+            (1280.0, 820.0),
+            vec![stale],
+            Vec::new(),
+        );
+        rt.update(|s, _| {
+            s.memory.records = vec![saved_record("missing-record", "Confirm deleted fact")];
+        });
+        press_key(&mut rt, "project-to-close-accept-s1");
+        assert!(rt.state.memory.errors.contains_key("s1"));
+        assert_eq!(count_key(&rt, "project-to-close-row-s1"), 1);
+        assert_eq!(count_key(&rt, "project-to-close-error-s1"), 1);
+    }
+
+    #[test]
+    fn project_page_to_close_unseen_wording_opens_memory_without_writing() {
+        let root = tempfile::tempdir().unwrap();
+        let mut other = project_proposal(
+            "other",
+            "Atlas ships in April",
+            Some("Invented Atlas"),
+            ProposalOp::Confirm,
+        );
+        other.proposal.target_id = Some("saved-record".into());
+        let record = saved_record("saved-record", "Atlas ships in March");
+        let store = MemoryStore::new(root.path().to_owned());
+
+        let mut rt = open_project_rt(
+            root.path(),
+            "Invented Atlas",
+            (1280.0, 820.0),
+            vec![other],
+            vec![record],
+        );
+        press_key(&mut rt, "project-to-close-accept-other");
+        assert!(rt.state.on_memory());
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("other"));
+        settle_workers(&mut rt);
+        assert_eq!(
+            store.load().unwrap().proposals[0].status,
+            ProposalStatus::Pending
+        );
+    }
+
+    #[test]
+    fn project_page_shows_failed_memory_export_until_one_works() {
+        let root = tempfile::tempdir().unwrap();
+        let p1 = project_proposal(
+            "p1",
+            "Atlas starts in May",
+            Some("Invented Atlas"),
+            ProposalOp::Add,
+        );
+        let p2 = project_proposal(
+            "p2",
+            "Atlas demo is on Friday",
+            Some("Invented Atlas"),
+            ProposalOp::Add,
+        );
+        let store = MemoryStore::new(root.path().to_owned());
+        let mut rt = open_project_rt(
+            root.path(),
+            "Invented Atlas",
+            (1280.0, 820.0),
+            vec![p1, p2],
+            Vec::new(),
+        );
+        let export = root.path().join("local/memory/company.md");
+        let _ = std::fs::remove_file(&export);
+        std::fs::create_dir_all(&export).unwrap();
+        press_key(&mut rt, "project-to-close-accept-p1");
+        assert!(
+            rt.state
+                .notice
+                .as_deref()
+                .is_some_and(|note| note.contains("export failed")),
+            "{:?}",
+            rt.state.notice
+        );
+        assert_eq!(count_key(&rt, "notice-dismiss"), 1);
+
+        settle_workers(&mut rt);
+        assert_eq!(
+            store.load().unwrap().proposals[0].status,
+            ProposalStatus::Accepted
+        );
+        rt.update(|s, _| {
+            s.memory.notice = None;
+            s.memory.comment_for = Some("another-suggestion".into());
+        });
+        std::fs::remove_dir(&export).unwrap();
+        press_key(&mut rt, "project-to-close-accept-p2");
+        assert!(export.is_file());
+        assert_eq!(rt.state.notice, None);
+        assert_eq!(rt.state.memory.notice, None);
+        assert_eq!(count_key(&rt, "notice-dismiss"), 0);
+
+        settle_workers(&mut rt);
+        assert_eq!(
+            store.load().unwrap().proposals[1].status,
+            ProposalStatus::Accepted
+        );
+    }
+
+    #[test]
+    fn project_page_to_close_fits_at_390_and_1280_in_light_and_dark() {
+        let root = tempfile::tempdir().unwrap();
+        let long = "Confirm the extended pilot schedule, courier pickup window, and revised pricing sheet before Friday noon";
+        let proposal = project_proposal("l1", long, Some("Invented Atlas"), ProposalOp::Add);
+        let mut rt = open_project_rt(
+            root.path(),
+            "Invented Atlas",
+            (1280.0, 820.0),
+            vec![proposal],
+            Vec::new(),
+        );
+        for mode in [core::ThemeMode::Light, core::ThemeMode::Dark] {
+            for width in [390.0_f32, 1280.0_f32] {
+                rt.set_viewport((width, 820.0), 1.0);
+                rt.update(|s, _| {
+                    s.theme_mode = mode;
+                    s.narrow.set(width < 600.0);
+                    s.app_w.set(width);
+                });
+                rt.frame(0.0);
+                rt.settle_all();
+                rt.frame(0.0);
+                let warnings = rt.overflow_warnings();
+                assert!(warnings.is_empty(), "{mode:?} {width}: {warnings:?}");
+                let row_rect = rt.presented("project-to-close-row-l1").unwrap().0;
+                assert!(
+                    row_rect[0] >= -0.5 && row_rect[0] + row_rect[2] <= width + 0.5,
+                    "row overflows at {mode:?} {width}: {row_rect:?}"
+                );
+            }
+        }
+    }
+
+    fn settle_page(rt: &mut Runtime<State>) {
+        rt.frame(0.0);
+        for _ in 0..200 {
+            if !rt.elements().iter().any(|el| el.exiting) {
+                break;
+            }
+            rt.frame(0.05);
+        }
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    fn open_project_page_rt(
+        root: &Path,
+        id: &str,
+        proposals: Vec<PendingProposal>,
+    ) -> Runtime<State> {
+        let mut rt = open_project_rt(
+            root,
+            "Invented Atlas",
+            (1280.0, 820.0),
+            proposals,
+            Vec::new(),
+        );
+        rt.update(|s, _| {
+            s.areas
+                .catalog
+                .redirects
+                .insert("merged-old-id".into(), "proj-atlas".into());
+            s.open_project_detail(Some(id.to_owned()));
+        });
+        settle_page(&mut rt);
+        assert_eq!(count_key(&rt, "project-workspace"), 1);
+        assert_eq!(count_key(&rt, "area-move"), 0);
+        rt
+    }
+
+    #[test]
+    fn project_detail_to_close_shows_only_this_project_and_more_opens_memory() {
+        let root = tempfile::tempdir().unwrap();
+        let mut proposals = vec![project_proposal(
+            "other",
+            "Other project item",
+            Some("Other Project"),
+            ProposalOp::Add,
+        )];
+        proposals.extend(["p1", "p2", "p3", "p4"].map(|id| {
+            project_proposal(id, "Ship Atlas v1", Some("Invented Atlas"), ProposalOp::Add)
+        }));
+        let mut rt = open_project_page_rt(root.path(), "merged-old-id", proposals);
+        assert_eq!(count_key(&rt, "project-to-close"), 1);
+        assert_eq!(count_key(&rt, "project-to-close-row-p1"), 1);
+        assert_eq!(count_key(&rt, "project-to-close-row-p3"), 1);
+        assert_eq!(count_key(&rt, "project-to-close-row-p4"), 0);
+        assert_eq!(count_key(&rt, "project-to-close-row-other"), 0);
+
+        press_key(&mut rt, "project-to-close-more");
+        assert!(rt.state.on_memory());
+        assert_eq!(rt.state.memory.project.as_deref(), Some("Invented Atlas"));
+    }
+
+    #[test]
+    fn project_detail_to_close_accept_saves_undoes_and_focuses_overview() {
+        let root = tempfile::tempdir().unwrap();
+        let proposal = project_proposal(
+            "p1",
+            "Lock Q1 scope",
+            Some("Invented Atlas"),
+            ProposalOp::Add,
+        );
+        let store = MemoryStore::new(root.path().to_owned());
+        let mut rt = open_project_page_rt(root.path(), "proj-atlas", vec![proposal]);
+        press_key(&mut rt, "project-to-close-accept-p1");
+        assert!(rt.state.memory.errors.is_empty());
+        rt.update(|_, tx| assert_eq!(tx.focused(), Some("project-tab-overview")));
+        settle_workers(&mut rt);
+        assert_eq!(count_key(&rt, "project-to-close"), 0);
+        assert!(store.load().unwrap().records.iter().any(|r| {
+            r.status == RecordStatus::Active && r.text.as_deref() == Some("Lock Q1 scope")
+        }));
+
+        rt.update(|s, _| s.memory_undo_last());
+        settle_workers(&mut rt);
+        assert_eq!(count_key(&rt, "project-to-close-row-p1"), 1);
+        assert_eq!(
+            store.load().unwrap().proposals[0].status,
+            ProposalStatus::Pending
+        );
+    }
+
+    #[test]
+    fn project_detail_shows_failed_memory_export_once() {
+        let root = tempfile::tempdir().unwrap();
+        let proposal = project_proposal(
+            "p1",
+            "Atlas starts in May",
+            Some("Invented Atlas"),
+            ProposalOp::Add,
+        );
+        let store = MemoryStore::new(root.path().to_owned());
+        let mut rt = open_project_page_rt(root.path(), "proj-atlas", vec![proposal]);
+        let export = root.path().join("local/memory/company.md");
+        let _ = std::fs::remove_file(&export);
+        std::fs::create_dir_all(&export).unwrap();
+        press_key(&mut rt, "project-to-close-accept-p1");
+        assert_eq!(count_key(&rt, "project-notice"), 1);
+        let shown = rt
+            .elements()
+            .into_iter()
+            .filter(|el| !el.exiting)
+            .filter_map(|el| el.text)
+            .filter(|text| text.contains("export failed"))
+            .count();
+        assert_eq!(shown, 1, "{:?}", rt.state.notice);
+
+        settle_workers(&mut rt);
+        assert_eq!(
+            store.load().unwrap().proposals[0].status,
+            ProposalStatus::Accepted
+        );
+    }
+
+    #[test]
+    fn project_detail_to_close_fits_at_390_and_1280_in_light_and_dark() {
+        let root = tempfile::tempdir().unwrap();
+        let long = "Confirm the extended pilot schedule, courier pickup window, and revised pricing sheet before Friday noon";
+        let proposal = project_proposal("l1", long, Some("Invented Atlas"), ProposalOp::Add);
+        let mut rt = open_project_page_rt(root.path(), "proj-atlas", vec![proposal]);
+        for mode in [core::ThemeMode::Light, core::ThemeMode::Dark] {
+            for width in [390.0_f32, 1280.0_f32] {
+                rt.set_viewport((width, 820.0), 1.0);
+                rt.update(|s, _| {
+                    s.theme_mode = mode;
+                    s.narrow.set(width < 600.0);
+                    s.app_w.set(width);
+                });
+                settle_page(&mut rt);
+                let mut warnings = rt.overflow_warnings();
+                warnings.retain(|warning| warning.path.contains("project-to-close"));
+                assert!(warnings.is_empty(), "{mode:?} {width}: {warnings:?}");
+                let page = rt.presented("project-workspace").unwrap().0;
+                let row = rt.presented("project-to-close-row-l1").unwrap().0;
+                assert!(
+                    page[0] >= -0.5
+                        && page[0] + page[2] <= width + 0.5
+                        && row[0] >= page[0] - 0.5
+                        && row[0] + row[2] <= page[0] + page[2] + 0.5,
+                    "row overflows at {mode:?} {width}: {row:?} vs {page:?}"
+                );
+            }
+        }
+    }
+
+    fn area_lists(s: &State, _: &mut rune::Cx<State>) -> El {
+        crate::ui::kit::tokens::set_shape_prefs(s.corners, s.row_height);
+        let p = theme::palette(false);
+        let projects = project_rows(s, None, p);
+        let tasks = area_tasks(s, "area-a", p);
+        let meetings = area_meetings(s, "area-a", p);
+        col()
+            .w_full()
+            .child(col().w_full().key("probe-projects").child(projects))
+            .child(col().w_full().key("probe-tasks").child(tasks))
+            .child(col().w_full().key("probe-meetings").child(meetings))
+    }
+
+    /// Fills the three area lists with `count` rows each.
+    fn seed_area_lists(state: &mut State, count: usize) {
+        let fixture = core::Meeting::load(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tools/ui-fixtures/screens/meetings/1793955600000-1"),
+        )
+        .unwrap();
+        state.areas.catalog.projects.clear();
+        state.meetings.clear();
+        for n in 0..count {
+            let id = format!("proj-{n:02}");
+            state.areas.activity.projects.insert(id.clone());
+            state.areas.catalog.projects.insert(
+                id.clone(),
+                core::areas::Project {
+                    schema_version: 1,
+                    id,
+                    name: format!("Project {n:02}"),
+                    area_id: None,
+                    status: core::areas::Status::Active,
+                    converted_to: None,
+                    extra: BTreeMap::new(),
+                },
+            );
+            let mut meeting = fixture.clone();
+            meeting.id = format!("meet-{n:02}");
+            meeting.title = format!("Meeting {n:02}");
+            state.areas.activity.meetings.insert(
+                meeting.id.clone(),
+                core::areas::Target {
+                    area_id: "area-a".into(),
+                    project_id: None,
+                },
+            );
+            state.meetings.push(meeting);
+        }
+        let tasks = &mut state.tasks;
+        tasks.overrides.manual = (0..count)
+            .map(|n| core::ManualTask {
+                id: format!("task-{n:02}"),
+                task: format!("Task {n:02}"),
+                ..core::ManualTask::default()
+            })
+            .collect();
+        tasks.all = core::build_tasks(
+            &[],
+            &tasks.pipeline,
+            &tasks.projects,
+            &tasks.overrides,
+            &tasks.checked,
+        );
+        for task in &mut tasks.all {
+            task.area_id = Some("area-a".into());
+        }
+    }
+
+    #[test]
+    fn area_lists_fit_their_rows_and_reveal_the_last_one() {
+        use sidenote::core::{DEFAULT_CORNERS, RowHeight};
+
+        for (choice, count, heights) in [
+            (RowHeight::Compact, 2, [108.0, 144.0, 104.0]),
+            (RowHeight::Normal, 2, [116.0, 152.0, 112.0]),
+            (RowHeight::Roomy, 2, [128.0, 164.0, 124.0]),
+            (RowHeight::Roomy, 20, [300.0, 320.0, 280.0]),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let store = core::StateStore::new(root.path().to_owned());
+            let mut state = State::new_in(Some(store), false);
+            crate::ui::area_scene::wait(&mut state);
+            state.row_height = choice;
+            seed_area_lists(&mut state, count);
+            let last = count - 1;
+            let labels = ["Project", "Task", "Meeting"].map(|kind| format!("{kind} {last:02}"));
+            let last_task = state
+                .tasks
+                .all
+                .iter()
+                .find(|t| t.task == labels[1])
+                .map(core::areas::task_key)
+                .unwrap();
+            let mut rt = Runtime::with_text(
+                state,
+                area_lists,
+                (800.0, 1000.0),
+                Env::default(),
+                TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+            );
+            rt.settle_all();
+            rt.frame(0.0);
+            for key in [
+                format!("proj-{last:02}"),
+                last_task,
+                format!("meet-{last:02}"),
+            ] {
+                rt.update(|_, tx| tx.scroll_into_view(key));
+                rt.settle_all();
+                rt.frame(0.0);
+            }
+            let elements = rt.elements();
+            let probes = ["probe-projects", "probe-tasks", "probe-meetings"];
+            for ((key, label), height) in probes.into_iter().zip(&labels).zip(heights) {
+                let view = rt.presented(key).unwrap().0;
+                assert_eq!(view[3], height, "{key} with {count} at {choice:?}");
+                let line = elements
+                    .iter()
+                    .find(|e| e.text.as_deref() == Some(label.as_str()))
+                    .unwrap_or_else(|| panic!("missing {label}"))
+                    .rect;
+                assert!(
+                    line[1] >= view[1] - 0.5 && line[1] + line[3] <= view[1] + view[3] + 0.5,
+                    "{label} at {choice:?}: {line:?} in {view:?}"
+                );
+            }
+        }
+        crate::ui::kit::tokens::set_shape_prefs(DEFAULT_CORNERS, RowHeight::Normal);
+    }
+
+    #[test]
+    fn area_meetings_put_the_title_on_one_line() {
+        use crate::ui::list::{TITLED_MEETING, assert_titles_on_one_line};
+        assert_titles_on_one_line(
+            &["Supplier catch up"],
+            |s| {
+                s.areas.activity.meetings.insert(
+                    TITLED_MEETING.into(),
+                    core::areas::Target {
+                        area_id: "area-a".into(),
+                        project_id: None,
+                    },
+                );
+            },
+            |s, _| area_meetings(s, "area-a", theme::palette(true)),
         );
     }
 }

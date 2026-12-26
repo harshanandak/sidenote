@@ -186,6 +186,11 @@ impl TaskStore {
             return Ok(r);
         }
         let companies = Companies::migrate(&self.root)?;
+        if companies.degraded {
+            return Err(store_io::invalid(
+                "Companies could not be read completely. Try again after the synced file is repaired.",
+            ));
+        }
         let bytes = serde_json::to_vec(&companies.catalog)?;
         let (stamp, mut planned) = (now(), BTreeMap::new());
         for c in companies.catalog.records.values() {

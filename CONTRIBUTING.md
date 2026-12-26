@@ -24,41 +24,45 @@ Not yet verified on a clean machine: the prerequisites, first build and first ru
 come from the CI workflow and the repo's build files, not from a fresh install.
 
 Both platforms need Git and Rust installed with [rustup](https://rustup.rs).
+Local builds, CI and releases use the Rust version in `rust-toolchain.toml`. Raise it in a pull
+request of its own; `tools/ci_cache_contract.py` lists the files that must name the same version.
 Python 3 is needed for the tool checks. Bun 1.4.4 is needed for work in `relay/` and to install Wrangler before running Windows relay integration tests.
 
-**Windows.** The repo pins the `stable-x86_64-pc-windows-gnu` toolchain
+**Windows.** The repo pins the `1.101.0-x86_64-pc-windows-gnu` toolchain
 (`rust-toolchain.toml`), so you also need a full MinGW GNU toolchain. CI uses MSYS2:
 
 ```powershell
-rustup toolchain install stable-x86_64-pc-windows-gnu
-rustup component add rustfmt clippy --toolchain stable-x86_64-pc-windows-gnu
+rustup toolchain install 1.101.0-x86_64-pc-windows-gnu --profile minimal --component rustfmt --component clippy
 ```
+
+Run this again whenever the pinned version changes. Until that version is installed, every `cargo`
+command in the repo stops with "target tuple in channel name".
 
 Install [MSYS2](https://www.msys2.org), run `pacman -S mingw-w64-x86_64-toolchain` in its
 shell, then add `<msys2 folder>\mingw64\bin` to PATH (or set `RUST_GNU_BIN` to it).
 `as.exe` and `dlltool.exe` must be found.
 
-**Ubuntu.** Install the native build packages and the stable toolchain:
+**Ubuntu.** Install the native build packages and the pinned toolchain:
 
 ```sh
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev
-rustup toolchain install stable --component rustfmt --component clippy
+rustup toolchain install 1.101.0 --component rustfmt --component clippy
 ```
 
 Opening the window also needs a graphical session and Vulkan drivers (Mesa's software driver works).
 
 ## First build
 
-**Windows** (PowerShell, from the repo root): run `./build.ps1`. It runs
-`cargo +stable-x86_64-pc-windows-gnu build --workspace --locked --bins --target x86_64-pc-windows-gnu`.
+**Windows** (PowerShell, from the repo root): run `./build.ps1`. It builds
+every workspace binary with `--locked` for `x86_64-pc-windows-gnu`.
 The app is `target/x86_64-pc-windows-gnu/debug/sidenote.exe`.
 
 **Ubuntu.** The checked-in Cargo config targets Windows, so override the toolchain
 and target in each shell. The app is `target/x86_64-unknown-linux-gnu/debug/sidenote`.
 
 ```sh
-export RUSTUP_TOOLCHAIN=stable
+export RUSTUP_TOOLCHAIN=1.101.0
 export CARGO_BUILD_TARGET=x86_64-unknown-linux-gnu
 cargo build --no-default-features --features desktop --target x86_64-unknown-linux-gnu --bin sidenote
 ```

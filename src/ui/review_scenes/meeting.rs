@@ -78,6 +78,7 @@ fn saved_meeting(s: &mut State, raw: &'static str) {
         routed: None,
         routed_revision: String::new(),
         summary_language: None,
+        interrupted: false,
         notes_freshness: Default::default(),
         notes: String::new(),
         lines: Default::default(),
@@ -86,7 +87,7 @@ fn saved_meeting(s: &mut State, raw: &'static str) {
         minutes: Some(22),
         export_path: None,
         tags: Vec::new(),
-        search: String::new(),
+        search: Default::default(),
     });
     hex::scene(s, false);
     scene_agents(s, ALL_AGENTS);
@@ -97,6 +98,7 @@ fn saved_meeting(s: &mut State, raw: &'static str) {
     s.selected = Some(ID.into());
     s.meeting_tab = meeting::Tab::Summary;
     s.meeting_ui.tabs = false;
+    s.meeting_ui.side_panel_open = true;
     s.sidebar_open.set(true);
     s.sidebar_sized.set(false);
     s.refresh_areas();
@@ -174,6 +176,10 @@ mod tests {
                 let key = e["key"].as_str().unwrap();
                 assert!(shown(key), "{key} must be visible at {width}");
             }
+            assert!(
+                !shown("meeting-duration"),
+                "meeting-duration must be absent at {width}"
+            );
             assert!(shown("meeting-sections") != desktop);
             assert!(shown("sidebar-divider") == desktop);
             assert!(shown("meeting-rail-scroll") == desktop);
@@ -201,7 +207,7 @@ mod tests {
                 focus[3],
             ];
             assert_eq!(height - field[1] - field[3], 20.0);
-            assert_eq!(height - focus[1] - focus[3], 16.0);
+            assert_eq!(height - focus[1] - focus[3], 20.0);
             let bounds = |rt: &Runtime<State>, key, expect: [f32; 4]| {
                 let actual = rt
                     .presented(key)
@@ -261,6 +267,18 @@ mod tests {
         );
         rt.settle_all();
         rt.frame(0.0);
+        assert!(rt.find("meeting-tasks-column").is_some());
+        let people_toggle = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("meeting-people-toggle"))
+            .expect("meeting-people-toggle");
+        assert_eq!(people_toggle.label.as_deref(), Some("People"));
+        assert_eq!(people_toggle.expanded, Some(false));
+        let mut people = Vec::new();
+        rt.update(|s, _| people = std::mem::take(&mut s.meetings[0].summary.people));
+        rt.settle_all();
+        rt.frame(0.0);
         assert!(rt.find("meeting-tasks-column").is_none());
         let rect = |key| {
             rt.presented(key)
@@ -268,7 +286,7 @@ mod tests {
                 .0
         };
         let (pane, grid) = (rect("meeting-pane"), rect("meeting-grid"));
-        assert_eq!(grid[2], 1014.0);
+        assert_eq!(grid[2], 678.0);
         let (left, right) = (
             grid[0] + 38.0 - pane[0],
             pane[0] + pane[2] - grid[0] - grid[2],
@@ -288,7 +306,17 @@ mod tests {
         });
         rt.settle_all();
         rt.frame(0.0);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("sec-open-questions"))
+        );
+        assert!(rt.find("meeting-tasks-column").is_none());
+        rt.update(|s, _| s.meetings[0].summary.people = people);
+        rt.settle_all();
+        rt.frame(0.0);
         assert!(rt.find("meeting-tasks-column").is_some());
+        assert_eq!(rt.presented("meeting-grid").unwrap().0[2], 1014.0);
         isolated_process::acknowledge_pass();
     }
 }

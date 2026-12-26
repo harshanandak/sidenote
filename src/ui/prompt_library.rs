@@ -191,6 +191,14 @@ pub fn select(s: &mut State, index: usize) {
         refresh_shared(s);
     }
 }
+/// Goes to the Prompts page in Settings with this prompt open.
+pub fn show(s: &mut State, id: &str) {
+    s.hex.section = super::hex::Section::PromptLibrary;
+    if let Some(index) = library::catalog().iter().position(|entry| entry.id == id) {
+        select(s, index);
+    }
+    super::scene_scroll(s, "agent-instructions");
+}
 fn back(s: &mut State) {
     s.ai_notes.library.selected = None;
     s.ai_notes.library.changes = false;
@@ -397,7 +405,7 @@ fn list(s: &State, p: Palette) -> El {
                     entry.purpose,
                     if open { " Open." } else { "" }
                 ))
-                .radius(8.0)
+                .radius(crate::ui::kit::tokens::corner(8.0))
                 .fill(if open { p.sel } else { Color::TRANSPARENT })
                 .hover(p.chip)
                 .focus_ring(2.0, 1.0, p.soft)
@@ -792,7 +800,7 @@ fn input(s: &State, entry: &Entry, ei: usize, e: &Editor, d: &Derived, p: Palett
         .py(12.0)
         .fill(p.bg)
         .border(1.0, if valid { p.line } else { p.warn })
-        .radius(8.0);
+        .radius(crate::ui::kit::tokens::corner(8.0));
     let field = if editable { field } else { field.dim(0.6) };
     col()
         .w_full()
@@ -840,8 +848,8 @@ fn diff_rows(diff: &DiffCache, p: Palette) -> El {
     let mut rows = col()
         .w_full()
         .py(4.0)
-        .radius(8.0)
-        .clip_rounded(8.0)
+        .radius(crate::ui::kit::tokens::corner(8.0))
+        .clip_rounded(crate::ui::kit::tokens::corner(8.0))
         .border(1.0, p.line)
         .fill(p.bg);
     for chunk in &diff.chunks {
@@ -921,7 +929,7 @@ fn fixed_block(text: String, p: Palette) -> El {
         .w_full()
         .px(14.0)
         .py(12.0)
-        .radius(8.0)
+        .radius(crate::ui::kit::tokens::corner(8.0))
         .fill(p.bg)
         .border(1.0, p.line)
         .child(
@@ -991,7 +999,7 @@ fn fixed_footer(s: &State, entry: &Entry, p: Palette) -> El {
             .key(format!("prompt-fixed-{i}"))
             .label(format!("{} (read only)", part.label))
             .expanded(open)
-            .radius(6.0)
+            .radius(crate::ui::kit::tokens::corner(6.0))
             .border(1.0, p.line)
             .hover(p.chip)
             .focus_ring(2.0, 1.0, p.soft)
@@ -1151,6 +1159,36 @@ mod tests {
         }
         slots.sort_unstable();
         assert_eq!(slots, (0..Agent::ALL.len()).collect::<Vec<_>>());
+    }
+
+    fn index_of(id: &str) -> usize {
+        library::catalog().iter().position(|e| e.id == id).unwrap()
+    }
+
+    fn press(rt: &mut rune::Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    #[test]
+    fn settings_summary_template_edit_opens_the_summary_prompt() {
+        let _scoped = crate::test_paths::scoped();
+        let mut state = State::new();
+        state.ai_notes.settings = Some(sidenote::core::notes::settings().unwrap());
+        state.open_hex();
+        state.hex.section = crate::ui::hex::Section::AiNotes;
+        select(&mut state, index_of("memory-proposals"));
+        let mut rt = crate::ui::hex::settings::tests::settings_runtime(state, (1280.0, 2400.0));
+        press(&mut rt, "summary-template-edit");
+        assert_eq!(
+            rt.state.ai_notes.library.selected,
+            Some(index_of("meeting-summary"))
+        );
+        assert!(rt.find("prompt-panel-meeting-summary").is_some());
     }
 
     #[test]

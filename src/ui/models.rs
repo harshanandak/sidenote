@@ -1,4 +1,5 @@
 use super::{Event, State, hex, roles, theme::Palette, widgets::pressable};
+use crate::ui::kit::line_input::LineInput;
 use rune::{El, col, row};
 use rune_kit::{Kit, TextInput};
 use sidenote::core::model_catalog::{self, ModelStore, Phase, Progress, Role, Runtime, SizeTier};
@@ -18,6 +19,8 @@ const CPU_DOWNLOAD_KEY: &str = "download-cpu-language-packs";
 const CPU_DOWNLOAD_LABEL: &str = "Download Hindi and Telugu (567 MB)";
 const RECORDING_LINE: &str = "A meeting is recording. Start the download after it ends.";
 const UNKNOWN_LINE: &str = "Could not check for a recording. Try again.";
+/// Tells the other voices in a recording apart. It is not in the catalog of speech models.
+const VOICE_MODEL_ID: &str = "campplus-speaker-embedding";
 
 /// Runs at the start of every install worker (each click and each pack of the 4-pack queue),
 /// and before removing a built-in GGUF speech model.
@@ -76,6 +79,8 @@ struct Job {
 #[derive(Default)]
 pub struct Models {
     store: ModelStore,
+    /// Where the recorder looks for the voice model. Other models can live elsewhere.
+    voice_store: ModelStore,
     languages: Vec<String>,
     installed: HashSet<&'static str>,
     /// Catalog GGUF ids available read-only in Hex's models folder; removing one never touches Hex's folder.
@@ -90,7 +95,7 @@ pub struct Models {
     preference_error: Option<String>,
     scene: bool,
 }
-const LANGUAGES: &[(&str, &str)] = &[
+pub(in crate::ui) const LANGUAGES: &[(&str, &str)] = &[
     ("en", "English"),
     ("hi", "Hindi"),
     ("bn", "Bengali"),
@@ -106,6 +111,13 @@ fn hex_gguf_speech_models() -> HashSet<&'static str> {
         .collect()
 }
 impl Models {
+    fn store_of(&self, id: &str) -> &ModelStore {
+        if id == VOICE_MODEL_ID {
+            &self.voice_store
+        } else {
+            &self.store
+        }
+    }
     pub fn has_local_files(&self, id: &str) -> bool {
         self.installed.contains(id) || self.partial.contains(id)
     }
@@ -147,27 +159,39 @@ impl Models {
                 Some(format!("Could not read meeting languages: {e}")),
             ),
         };
-        let model_root = if cfg!(all(windows, feature = "asr-runtime"))
-            && !config.pipeline.model_state_dir.as_os_str().is_empty()
-        {
-            config.pipeline.model_state_dir.clone()
+        let configured = &config.pipeline.model_state_dir;
+        let voice_root: &Path = if configured.as_os_str().is_empty() {
+            root
         } else {
-            root.to_owned()
+            configured
         };
-        let store = ModelStore::new(model_root);
-        let installed: HashSet<_> = model_catalog::catalog()
-            .iter()
-            .filter(|m| store.installed_paths(m.id).ok().flatten().is_some())
-            .map(|m| m.id)
+        let model_root = if cfg!(all(windows, feature = "asr-runtime")) {
+            voice_root
+        } else {
+            root
+        };
+        let store = ModelStore::new(model_root.to_owned());
+        let voice_store = ModelStore::new(voice_root.to_owned());
+        let (speech_in, voice_in) = (&store, &voice_store);
+        let held = || {
+            let voice = model_catalog::model(VOICE_MODEL_ID).ok();
+            let speech = model_catalog::catalog().iter().map(move |m| (m, speech_in));
+            speech.chain(voice.map(move |m| (m, voice_in)))
+        };
+        let installed: HashSet<_> = held()
+            .filter(|(m, store)| store.installed_paths(m.id).ok().flatten().is_some())
+            .map(|(m, _)| m.id)
             .collect();
-        let partial = model_catalog::catalog()
-            .iter()
-            .filter(|m| !installed.contains(m.id) && store.stored_bytes(m.id).unwrap_or(0) > 0)
-            .map(|m| m.id)
+        let partial = held()
+            .filter(|(m, store)| {
+                !installed.contains(m.id) && store.stored_bytes(m.id).unwrap_or(0) > 0
+            })
+            .map(|(m, _)| m.id)
             .collect();
         let hex_gguf = hex_gguf_speech_models();
         Self {
             store,
+            voice_store,
             languages,
             installed,
             hex_gguf,
@@ -202,7 +226,7 @@ impl Models {
                     }
                 }
                 self.progress.remove(id);
-                let store = &self.store;
+                let store = self.store_of(id).clone();
                 if store.installed_paths(id).ok().flatten().is_some() {
                     self.installed.insert(id);
                 } else {
@@ -238,7 +262,7 @@ impl Models {
     ) {
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = cancel.clone();
-        let store = self.store.clone();
+        let store = self.store_of(id).clone();
         #[cfg(test)]
         let install_fixture = self.install_fixture.clone();
         self.errors.remove(id);
@@ -639,6 +663,8 @@ fn dev40_prompt_queues_exactly_four_manual_installs() {
 
 #[cfg(all(test, feature = "asr-runtime"))]
 mod recording_tests;
+#[cfg(test)]
+mod voice_model_tests;
 
 #[cfg(all(feature = "asr-runtime", test))]
 fn settings_models_runtime(state: State) -> rune::Runtime<State> {
@@ -702,20 +728,14 @@ fn language_column(s: &State, k: &Kit, p: Palette) -> El {
             .placeholder("Search languages")
             .label("Search languages")
             .height(34.0)
-            .on_edit(|s: &mut State| &mut s.hex.shell.language_query)
+            .on_line_edit(|s: &mut State| &mut s.hex.shell.language_query)
             .build(k)
             .key("language-search")
             .w_full(),
     );
     for &(id, name) in LANGUAGES {
-        if !name.to_lowercase().contains(
-            s.hex
-                .shell
-                .language_query
-                .text
-                .trim()
-                .to_lowercase()
-                .as_str(),
+        if !sidenote::core::normalize_search_text(name).contains(
+            &sidenote::core::normalize_search_text(&s.hex.shell.language_query.text),
         ) {
             continue;
         }
@@ -783,7 +803,7 @@ fn catalog_view(s: &State, p: Palette, routing: El, advanced: bool) -> El {
                             .placeholder("Search speech models")
                             .label("Search speech models")
                             .height(34.0)
-                            .on_edit(|s: &mut State| &mut s.hex.shell.model_query)
+                            .on_line_edit(|s: &mut State| &mut s.hex.shell.model_query)
                             .build(&k)
                             .key("model-search")
                             .grow(1.0)
@@ -843,11 +863,9 @@ fn catalog_view(s: &State, p: Palette, routing: El, advanced: bool) -> El {
             if m.role == model_catalog::Role::LanguageId && !cpu_language {
                 return false;
             }
-            if !m
-                .name
-                .to_lowercase()
-                .contains(s.hex.shell.model_query.text.trim().to_lowercase().as_str())
-            {
+            if !sidenote::core::normalize_search_text(m.name).contains(
+                &sidenote::core::normalize_search_text(&s.hex.shell.model_query.text),
+            ) {
                 return false;
             }
             if s.hex.shell.model_recommended
@@ -899,7 +917,7 @@ fn catalog_view(s: &State, p: Palette, routing: El, advanced: bool) -> El {
                 p.soft,
             ))
             .child(model_facts(m, p));
-        let mut card = col().gap(6.0).max_w(230.0);
+        let mut card = controls();
         if m.runtime == Runtime::Hex {
             card = card.child(roles::CONTROL.line("In Hex. In use", p.ok));
         } else {
@@ -932,47 +950,7 @@ fn catalog_view(s: &State, p: Palette, routing: El, advanced: bool) -> El {
                 continue;
             }
             if let Some(progress) = models.progress.get(id) {
-                if models
-                    .jobs
-                    .get(id)
-                    .is_some_and(|job| job.action == Action::Remove)
-                {
-                    card = card.child(
-                        roles::CONTROL
-                            .wrap("Removing downloaded files...", p.soft)
-                            .role("status"),
-                    );
-                } else {
-                    let cancelling = models
-                        .jobs
-                        .get(id)
-                        .is_some_and(|job| job.cancel.load(Ordering::Relaxed));
-                    let phase = if cancelling {
-                        "Cancelling"
-                    } else if matches!(progress.phase, Phase::Verifying) {
-                        "Verifying checksum"
-                    } else {
-                        "Downloading"
-                    };
-                    card = card
-                        .child(
-                            roles::CONTROL
-                                .wrap(
-                                    format!(
-                                        "{phase}: {:.1} / {:.1} MB",
-                                        progress.downloaded as f64 / 1_000_000.0,
-                                        progress.total as f64 / 1_000_000.0
-                                    ),
-                                    p.ink,
-                                )
-                                .role("status"),
-                        )
-                        .child(
-                            crate::ui::widgets::action("Cancel download", p)
-                                .key(format!("model-cancel-{id}"))
-                                .on_press(move |s: &mut State| s.models.cancel(id)),
-                        );
-                }
+                card = card.children(transfer(models, id, progress, p));
             } else if cpu_language_pack(id) && !models.pack_queue.is_empty() {
                 card = card.child(roles::CONTROL.wrap(
                     if models.installed.contains(id) {
@@ -1055,6 +1033,107 @@ fn catalog_view(s: &State, p: Palette, routing: El, advanced: bool) -> El {
     )
 }
 
+/// The column that holds a model's state and buttons.
+fn controls() -> El {
+    col().gap(6.0).max_w(230.0)
+}
+
+/// What a running download or removal shows: how far it is, and Cancel for a download.
+fn transfer(models: &Models, id: &'static str, progress: &Progress, p: Palette) -> Vec<El> {
+    let job = models.jobs.get(id);
+    if job.is_some_and(|job| job.action == Action::Remove) {
+        return vec![
+            roles::CONTROL
+                .wrap("Removing downloaded files...", p.soft)
+                .role("status"),
+        ];
+    }
+    let phase = if job.is_some_and(|job| job.cancel.load(Ordering::Relaxed)) {
+        "Cancelling"
+    } else if matches!(progress.phase, Phase::Verifying) {
+        "Verifying checksum"
+    } else {
+        "Downloading"
+    };
+    vec![
+        roles::CONTROL
+            .wrap(
+                format!(
+                    "{phase}: {:.1} / {:.1} MB",
+                    progress.downloaded as f64 / 1_000_000.0,
+                    progress.total as f64 / 1_000_000.0
+                ),
+                p.ink,
+            )
+            .role("status"),
+        crate::ui::widgets::action("Cancel download", p)
+            .key(format!("model-cancel-{id}"))
+            .on_press(move |s: &mut State| s.models.cancel(id)),
+    ]
+}
+
+/// The voice model's size, state and buttons, under the switch that needs it. With the switch
+/// off it shows only while there is something to cancel or remove.
+pub(super) fn voice_model_row(s: &State, p: Palette) -> Option<El> {
+    let id = VOICE_MODEL_ID;
+    let models = &s.models;
+    let progress = models.progress.get(id);
+    if !s.config.label_speakers && progress.is_none() && !models.has_local_files(id) {
+        return None;
+    }
+    let size = model_catalog::model(id).map_or(0, |m| m.bytes()) as f64 / 1_000_000.0;
+    let installed = models.is_installed(id);
+    let partial = models.has_partial(id);
+    let help = if installed {
+        format!("Downloaded. Uses {size:.0} MB on this PC.")
+    } else if progress.is_some() {
+        format!("Needed to tell speakers apart. {size:.0} MB.")
+    } else if partial {
+        format!(
+            "Needed to tell speakers apart. The copy on this PC is incomplete or damaged. Download it again, {size:.0} MB. Until then, the other side is called Them."
+        )
+    } else {
+        format!(
+            "Needed to tell speakers apart. Not downloaded, {size:.0} MB. Until then, the other side is called Them."
+        )
+    };
+    let remove = || {
+        crate::ui::widgets::action("Remove", p)
+            .key(format!("model-remove-{id}"))
+            .label("Remove the voice model")
+            .on_press(move |s: &mut State| s.model_download(id, true))
+    };
+    let mut control = controls();
+    if let Some(progress) = progress {
+        control = control.children(transfer(models, id, progress, p));
+    } else if installed {
+        control = control.child(remove());
+    } else {
+        let again = partial || models.errors.contains_key(id);
+        let name = if again { "Download again" } else { "Download" };
+        control = control
+            .child(
+                crate::ui::widgets::action(format!("{name} ({size:.0} MB)"), p)
+                    .key(format!("model-download-{id}"))
+                    .label(format!("{name} the voice model, {size:.0} MB"))
+                    .on_press(move |s: &mut State| s.model_download(id, false)),
+            )
+            .children(partial.then(remove));
+    }
+    if let Some(error) = models.errors.get(id) {
+        control = control.child(roles::SMALL.medium().wrap(error, p.warn).role("alert"));
+    }
+    Some(hex::settings::setting_row(
+        s,
+        "voice-model-row",
+        "Voice model",
+        &help,
+        control,
+        true,
+        p,
+    ))
+}
+
 /// A model's facts on one quiet line: languages, licence, tier, download size and memory.
 fn model_facts(m: &model_catalog::Model, p: Palette) -> El {
     let langs = if m.languages.len() > 4 {
@@ -1093,6 +1172,7 @@ pub fn scene(s: &mut State, name: &str) {
     s.hex.section = hex::Section::MeetingModels;
     s.models = Models {
         store: ModelStore::new(s.store.root.clone()),
+        voice_store: ModelStore::new(s.store.root.clone()),
         languages: vec!["en".into(), "hi".into()],
         scene: true,
         installed: HashSet::new(),
@@ -1162,5 +1242,86 @@ mod tests {
         models.hex_gguf.insert("parakeet_v2");
         assert!(models.any_gguf_installed());
         assert!(models.gguf_shared_from_hex());
+    }
+
+    /// Shift+Tab reveals the text line inside the search box, so without room around it the page
+    /// stopped with the top of the box and of the button beside it scrolled out of view.
+    #[cfg(feature = "asr-runtime")]
+    #[test]
+    fn the_model_search_row_is_whole_on_opening_and_after_tabbing_back_to_it() {
+        use crate::ui::hex::settings::{Page, navigate, tests::settings_runtime};
+        use rune::{Key, KeyEvent, Mods};
+
+        fn shown(rt: &rune::Runtime<State>, key: &str) -> rune::ElementInfo {
+            rt.elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+        }
+        fn whole(e: &rune::ElementInfo) -> bool {
+            e.rect
+                .iter()
+                .zip(e.visible)
+                .all(|(full, seen)| (full - seen).abs() <= 0.5)
+        }
+        fn assert_whole(rt: &rune::Runtime<State>, when: &str) {
+            let top = shown(rt, "hex-scroll").rect[1];
+            for key in ["model-search", "model-recommended"] {
+                let e = shown(rt, key);
+                assert!(
+                    whole(&e),
+                    "{key} is cut off {when}: {:?} shows {:?}",
+                    e.rect,
+                    e.visible
+                );
+                assert!(
+                    e.rect[1] >= top + 4.0,
+                    "{key} has no room for its focus ring {when}"
+                );
+            }
+        }
+        fn settle(rt: &mut rune::Runtime<State>) {
+            rt.frame(0.2);
+            rt.settle_all();
+            rt.frame(0.0);
+        }
+
+        for size in [(1280.0, 900.0), (390.0, 844.0)] {
+            let _scoped = crate::test_paths::scoped();
+            let mut state = State::new();
+            scene(&mut state, "empty");
+            state.config.features.indic_engine = true;
+            state.models.languages = LANGUAGES.iter().map(|(id, _)| (*id).to_owned()).collect();
+            navigate(&mut state, Page::Helpers, 1);
+            let mut rt = settings_runtime(state, size);
+            assert_whole(&rt, &format!("on opening at {size:?}"));
+
+            rt.update(|_, tx| tx.focus("model-recommended", true));
+            settle(&mut rt);
+            let [x, y, w, h] = shown(&rt, "hex-scroll").rect;
+            rt.wheel(x + w / 2.0, y + h / 2.0, -5000.0);
+            settle(&mut rt);
+            assert!(
+                !whole(&shown(&rt, "model-search")),
+                "the page did not scroll at {size:?}"
+            );
+
+            rt.key(KeyEvent {
+                key: Key::Tab,
+                mods: Mods {
+                    shift: true,
+                    ..Mods::default()
+                },
+            });
+            settle(&mut rt);
+            let search = shown(&rt, "model-search").path;
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| e.focused && e.path.starts_with(&search)),
+                "Shift+Tab did not reach the search box at {size:?}"
+            );
+            assert_whole(&rt, &format!("after Shift+Tab at {size:?}"));
+        }
     }
 }

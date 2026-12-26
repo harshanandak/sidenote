@@ -8,10 +8,25 @@ use meetings_domain::{PERSONAL_WORKSPACE_ID, entity::Register};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap, collections::BTreeSet, fs, io, path::Path, path::PathBuf, sync::Arc,
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
+static READ_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Monotonic read sequence shared across foreground and background company/org reads.
+pub fn next_read_seq() -> u64 {
+    READ_SEQ.fetch_add(1, Ordering::Relaxed)
+}
+
 pub const ORGS_STORE: &str = "organizations.json";
+pub const COMPANY_CHANGED: &str =
+    "This company changed while you were editing. Reopen the editor, then try saving again.";
 const ORG_PREFIX: &str = "org:";
 const MERGE_PREFIX: &str = "org_merge:";
 const OP_PREFIX: &str = "org_op:";
@@ -81,6 +96,7 @@ pub struct OrgsSnapshot {
     pub ops: BTreeMap<String, Register<OrgOp>>,
     pub merge_conflicts: Vec<Vec<String>>,
     pub problems: Vec<String>,
+    pub read_seq: u64,
 }
 
 fn ensure(ok: bool, msg: &str) -> io::Result<()> {
@@ -97,7 +113,10 @@ fn hash_hex(bytes: &[u8]) -> String {
 }
 
 pub fn normalize_domain(raw: &str) -> io::Result<String> {
-    let d = raw.trim().trim_start_matches('@').to_ascii_lowercase();
+    let raw = raw.trim().trim_start_matches('@');
+    let ascii = idna::domain_to_ascii_cow(raw.as_bytes(), idna::AsciiDenyList::EMPTY)
+        .map_err(|_| store_io::invalid("Organization domain is invalid"))?;
+    let d = ascii.as_ref();
     let label = |l: &str| {
         let ch = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
         let ends = !l.starts_with('-') && !l.ends_with('-');
@@ -105,7 +124,7 @@ pub fn normalize_domain(raw: &str) -> io::Result<String> {
     };
     let ok = !d.is_empty() && d.len() <= 253 && d.contains('.') && d.split('.').all(label);
     ensure(ok, "Organization domain is invalid")?;
-    Ok(d)
+    Ok(d.to_owned())
 }
 
 fn normalize_org(org: &mut Organization) -> io::Result<()> {
@@ -234,7 +253,22 @@ fn has_non_cyclic_later_merge(store: &Store, from: &str, into: &str) -> io::Resu
 
 impl OrgsSnapshot {
     pub fn load(root: &Path) -> io::Result<Arc<Self>> {
-        let (store, incomplete): (Store, bool) = sync_state::load_report(root, ORGS_STORE)?;
+        Self::load_inner(root, true)
+    }
+    /// Loads readable organizations even when this device's own journal is damaged,
+    /// reporting the damage in `problems`. Use only for read-only agent tools.
+    pub fn load_lenient(root: &Path) -> io::Result<Arc<Self>> {
+        Self::load_inner(root, false)
+    }
+    fn load_inner(root: &Path, reject_own_bad: bool) -> io::Result<Arc<Self>> {
+        let read_seq = next_read_seq();
+        let (store, incomplete, own_bad): (Store, bool, bool) =
+            sync_state::load_report_detail(root, ORGS_STORE)?;
+        if reject_own_bad && own_bad {
+            return Err(store_io::invalid(
+                "Own journal is unreadable; refusing to edit or import",
+            ));
+        }
         let mut problems = Vec::new();
         if incomplete {
             problems.push(format!("Incomplete synced records in {ORGS_STORE}"));
@@ -249,6 +283,7 @@ impl OrgsSnapshot {
             ops: read_prefix(&store, OP_PREFIX, &mut problems),
             merge_conflicts: Vec::new(),
             problems,
+            read_seq,
         };
         let cycles: BTreeSet<_> = snap.merges.keys().filter_map(|k| snap.walk(k).1).collect();
         snap.merge_conflicts = cycles.into_iter().collect();
@@ -336,6 +371,7 @@ impl TaskStore {
     pub fn orgs_snapshot(&self) -> io::Result<Arc<OrgsSnapshot>> {
         OrgsSnapshot::load(&self.root)
     }
+    /// Refuses to change a company that was merged into another one, where the edit would be hidden.
     pub fn update_org(
         &self,
         org_id: &str,
@@ -355,6 +391,11 @@ impl TaskStore {
             change(&mut reg.data);
             normalize_org(&mut reg.data)?;
             if !(existed && reg.data == before) {
+                let merges = OrgsSnapshot {
+                    merges: read_prefix(state, MERGE_PREFIX, &mut Vec::new()),
+                    ..Default::default()
+                };
+                ensure(merges.resolve_org_id(org_id).0 == org_id, COMPANY_CHANGED)?;
                 state.insert(key.clone(), stamped(&reg, &now())?);
             }
             Ok(())

@@ -172,6 +172,98 @@ fn transcript_slice_is_scoped_fail_closed() {
     assert_eq!(agent_tools::transcript_slice_loads() - before, 1);
 }
 
+#[test]
+fn scoped_get_meeting_loads_one_meeting_and_matches_the_catalog_result() {
+    let _tmp = fixture();
+    let access = Access::scoped(ToolScope::Project(sidenote::core::areas::project_id(
+        "Launch",
+    )));
+    let args = json!({"id":"100-1"});
+    let parts = sidenote::core::state_dir().join("local/meeting-parts/100-1.json");
+    write(&parts, "{");
+    let cataloged = call_json("get_meeting", args.clone(), &access).unwrap();
+    fs::remove_file(&parts).unwrap();
+    let meetings_before = agent_tools::get_meeting_loads();
+    let catalogs_before = agent_tools::catalog_loads();
+    let direct = call_json("get_meeting", args, &access).unwrap();
+    assert_eq!(agent_tools::get_meeting_loads() - meetings_before, 1);
+    assert_eq!(agent_tools::catalog_loads() - catalogs_before, 0);
+    assert_eq!(direct, cataloged);
+}
+
+#[test]
+fn scoped_get_meeting_out_of_scope_and_unknown_ids_are_indistinguishable() {
+    let _tmp = fixture();
+    let access = Access::scoped(ToolScope::Project(sidenote::core::areas::project_id(
+        "Launch",
+    )));
+    let missing = "Meeting not found. Use search_meetings or list_meetings to obtain an id.";
+    for id in ["200-1", "missing"] {
+        let error = call_json("get_meeting", json!({"id":id}), &access).unwrap_err();
+        assert_eq!(error, missing);
+    }
+}
+
+#[test]
+fn scoped_get_meeting_deleted_meeting_keeps_not_found_and_scope_errors() {
+    let _tmp = fixture();
+    write(
+        &sidenote::core::state_dir().join("local/deleted-meeting-ids.json"),
+        r#"{"100-1":"test"}"#,
+    );
+    let other = Access::scoped(ToolScope::Meeting("200-1".into()));
+    let missing = "Meeting not found. Use search_meetings or list_meetings to obtain an id.";
+    for id in ["100-1", "missing"] {
+        let error = call_json("get_meeting", json!({"id":id}), &other).unwrap_err();
+        assert_eq!(error, missing);
+    }
+    let own = Access::scoped(ToolScope::Meeting("100-1".into()));
+    let error = call_json("get_meeting", json!({"id":"100-1"}), &own).unwrap_err();
+    assert_eq!(error, "That scope could not be found.");
+}
+
+#[test]
+fn scoped_get_meeting_merged_meeting_keeps_the_catalog_result() {
+    let _tmp = fixture();
+    let state = sidenote::core::state_dir();
+    let folder = state.join("local/meeting-inputs/300-1");
+    meeting(&folder, "Split", "split", None);
+    write(&state.join("local/meeting-parts/300-1.json"),&json!({"id":"300-1","parts":[{"id":"100-1","started_ms":1767225600000_i64,"duration_ms":180000}]}).to_string());
+    let access = Access::scoped(ToolScope::Meeting("300-1".into()));
+    let meetings_before = agent_tools::get_meeting_loads();
+    let catalogs_before = agent_tools::catalog_loads();
+    let result = call_json("get_meeting", json!({"id":"300-1"}), &access).unwrap();
+    assert_eq!(data(&result)["id"], "300-1");
+    assert_eq!(data(&result)["summary"]["title"], "Split");
+    assert_eq!(agent_tools::get_meeting_loads() - meetings_before, 0);
+    assert_eq!(agent_tools::catalog_loads() - catalogs_before, 1);
+}
+
+#[test]
+fn scoped_get_meeting_peer_meeting_loads_it_with_peer_metadata() {
+    let _tmp = fixture();
+    meeting(
+        &sidenote::core::peers_dir().join("peer-device/400-1"),
+        "Peer review",
+        "CANARY_PEER",
+        None,
+    );
+    let access = Access::scoped(ToolScope::Meeting("400-1".into()));
+    let args = json!({"id":"400-1"});
+    let parts = sidenote::core::state_dir().join("local/meeting-parts/400-1.json");
+    write(&parts, "{");
+    let cataloged = call_json("get_meeting", args.clone(), &access).unwrap();
+    fs::remove_file(&parts).unwrap();
+    let meetings_before = agent_tools::get_meeting_loads();
+    let catalogs_before = agent_tools::catalog_loads();
+    let result = call_json("get_meeting", args, &access).unwrap();
+    assert_eq!(data(&result)["metadata"]["peer"], true);
+    assert_eq!(data(&result)["metadata"]["device"], "peer-device");
+    assert_eq!(agent_tools::get_meeting_loads() - meetings_before, 1);
+    assert_eq!(agent_tools::catalog_loads() - catalogs_before, 0);
+    assert_eq!(result, cataloged);
+}
+
 /// Bare meeting ids fetch as meetings.
 #[test]
 fn search_and_fetch_roundtrip_across_kinds() {
@@ -685,6 +777,17 @@ fn catalog_outputs_validate_on_first_and_conditional_reads() {
             assert!(data(&fetched)["card"].is_object());
         }
     }
+    write(
+        &state.join("config.json"),
+        r#"{"version":1,"features":{"memory":true,"daily_check":true,"people":true,"projects":true,"tasks":true},"notes":{},"live_transcript_for_agents":true}"#,
+    );
+    let live = sidenote::core::meetings_dir().join("1800000000000-1");
+    write(&live.join("manifest.json"), r#"{"status":"recording"}"#);
+    write(
+        &live.join("transcript.rolling.ndjson"),
+        "{\"start_ms\":1000,\"text\":\"Synthetic live line\"}\n",
+    );
+    check("live_transcript", json!({"last_seconds":60}));
     assert_eq!(seen.len(), catalog.len());
     assert!(agent_tools::call("card", json!({"kind":"meeting","id":"person:100-1"})).is_err());
 }
@@ -1174,4 +1277,165 @@ fn undone_proposal_decision_advances_since() {
     std::thread::sleep(std::time::Duration::from_millis(15));
     store.undo_event(&decision.record_id, &decision.at).unwrap();
     assert_eq!(data(&read())["items"][0]["id"], id);
+}
+
+fn meeting_with_people(folder: &Path, title: &str, people: &[&str]) {
+    fs::create_dir_all(folder).unwrap();
+    write(
+        &folder.join("manifest.json"),
+        r#"{"status":"complete","created_at_ms":1767225600000,"ended_at_ms":1767229200000}"#,
+    );
+    write(
+        &folder.join("english-summary.json"),
+        &json!({"title":title,"people":people,"context":[],"topics":[],"todo":[]}).to_string(),
+    );
+    write(&folder.join("english-transcript.md"), "");
+    write(&folder.join("notes.md"), "Synthetic typed notes\n");
+}
+
+#[test]
+fn person_card_resolves_local_teams_alias_company_email_and_meetings() {
+    let _tmp = common::scoped();
+    let state = sidenote::core::state_dir();
+    let meetings = sidenote::core::meetings_dir();
+    write(
+        &state.join("config.json"),
+        r#"{"version":1,"features":{"memory":false,"daily_check":true,"people":true,"projects":true,"tasks":true},"notes":{}}"#,
+    );
+    write(
+        &state.join("teams.json"),
+        r#"{"teams":[{"name":"Core","members":["Sam Knight"],"aliases":{"Sam K":"Sam Knight"}}]}"#,
+    );
+    meeting_with_people(&meetings.join("300-1"), "Alpha", &["Sam Knight"]);
+    meeting_with_people(&meetings.join("400-1"), "Beta", &["Sam K"]);
+    sidenote::core::TaskStore::new(state.clone())
+        .update_org("org-1", |org| {
+            org.name = "Acme".into();
+        })
+        .unwrap();
+    let companies_path = state.join("companies.json");
+    write(
+        &companies_path,
+        &json!({
+            "catalog": {
+                "records": {
+                    "org-1": {"id":"org-1","name":"Acme","domain":null,"aliases":[],"notes":""}
+                },
+                "people": {
+                    sidenote::core::people::key("Sam K"): {"company_id":"org-1","email":"sam@acme.example"}
+                },
+                "migrated": true
+            },
+            "undo": null
+        })
+        .to_string(),
+    );
+    let before_bytes = fs::read(&companies_path).unwrap();
+
+    let knight = agent_tools::call(
+        "card",
+        json!({"kind":"person","id":sidenote::core::people::key("Sam Knight")}),
+    )
+    .unwrap();
+    let card = data(&knight);
+    assert_eq!(card["id"], "sam knight", "{knight}");
+    assert_eq!(card["name"], "Sam Knight", "{knight}");
+    assert_eq!(card["organization"], "Acme", "{knight}");
+    assert_eq!(card["email"], "sam@acme.example", "{knight}");
+    assert_eq!(card["counts"]["meetings"], 2, "{knight}");
+
+    let alias = agent_tools::call(
+        "card",
+        json!({"kind":"person","id":sidenote::core::people::key("Sam K")}),
+    )
+    .unwrap();
+    let alias_card = data(&alias);
+    assert_eq!(alias_card["id"], "sam knight", "{alias}");
+    assert_eq!(alias_card["name"], "Sam Knight", "{alias}");
+    assert_eq!(alias_card["organization"], "Acme", "{alias}");
+    assert_eq!(alias_card["email"], "sam@acme.example", "{alias}");
+    assert_eq!(alias_card["counts"]["meetings"], 2, "{alias}");
+
+    assert_eq!(fs::read(&companies_path).unwrap(), before_bytes);
+}
+
+#[test]
+fn person_card_scoped_and_alias_only_round_trip() {
+    let _tmp = common::scoped();
+    let state = sidenote::core::state_dir();
+    let meetings = sidenote::core::meetings_dir();
+    write(
+        &state.join("config.json"),
+        r#"{"version":1,"features":{"memory":false,"daily_check":true,"people":true,"projects":true,"tasks":true},"notes":{}}"#,
+    );
+    write(
+        &state.join("teams.json"),
+        r#"{"teams":[{"name":"Core","members":["Sam Knight"],"aliases":{"Sam K":"Sam Knight"}}]}"#,
+    );
+    meeting_with_people(&meetings.join("300-1"), "Alpha", &["Sam K"]);
+    sidenote::core::TaskStore::new(state.clone())
+        .update_org("org-1", |org| {
+            org.name = "Acme".into();
+        })
+        .unwrap();
+    write(
+        &state.join("companies.json"),
+        &json!({
+            "catalog": {
+                "records": {
+                    "org-1": {"id":"org-1","name":"Acme","domain":null,"aliases":[],"notes":""}
+                },
+                "people": {
+                    sidenote::core::people::key("Sam K"): {"company_id":"org-1","email":"sam@acme.example"}
+                },
+                "migrated": true
+            },
+            "undo": null
+        })
+        .to_string(),
+    );
+
+    let by_alias = agent_tools::call("card", json!({"kind":"person","id":"sam k"})).unwrap();
+    let returned_id = data(&by_alias)["id"].as_str().unwrap().to_owned();
+    assert_eq!(returned_id, "sam knight", "{by_alias}");
+    let by_returned_id =
+        agent_tools::call("card", json!({"kind":"person","id":returned_id})).unwrap();
+    assert_eq!(data(&by_returned_id), data(&by_alias));
+
+    sidenote::core::TaskStore::new(state.clone())
+        .update_org("org-2", |org| {
+            org.name = "Beta".into();
+        })
+        .unwrap();
+    write(
+        &state.join("companies.json"),
+        &json!({
+            "catalog": {
+                "records": {
+                    "org-1": {"id":"org-1","name":"Acme","domain":null,"aliases":[],"notes":""},
+                    "org-2": {"id":"org-2","name":"Beta","domain":null,"aliases":[],"notes":""}
+                },
+                "people": {
+                    sidenote::core::people::key("Sam K"): {"company_id":"org-1","email":"sam@acme.example"},
+                    sidenote::core::people::key("Sam Knight"): {"company_id":"org-2","email":"secret@beta.example"}
+                },
+                "migrated": true
+            },
+            "undo": null
+        })
+        .to_string(),
+    );
+
+    let scoped = Access::scoped(ToolScope::Meeting("300-1".into()));
+    let hidden =
+        agent_tools::call_with_access("card", json!({"kind":"person","id":"sam k"}), &scoped)
+            .unwrap();
+    assert_eq!(data(&hidden)["id"], "sam k", "{hidden}");
+    assert_eq!(data(&hidden)["name"], "Sam K", "{hidden}");
+    assert_eq!(data(&hidden)["organization"], "Acme", "{hidden}");
+    assert_eq!(data(&hidden)["email"], "sam@acme.example", "{hidden}");
+    let again =
+        agent_tools::call_with_access("card", json!({"kind":"person","id":"sam k"}), &scoped)
+            .unwrap();
+    assert_eq!(data(&again), data(&hidden));
 }

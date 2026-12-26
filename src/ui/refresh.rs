@@ -10,7 +10,7 @@ use sidenote::{
     desktop::startup,
 };
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -19,6 +19,93 @@ use std::{
     },
     time::{Duration, Instant, SystemTime},
 };
+#[cfg(test)]
+thread_local! {
+    static RAW_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Scans replace raw text as a unit. A live transcript edit replaces the parsed
+/// lines too, invalidating the stamp. The notes editor invalidates its row on save.
+#[derive(Default)]
+pub(super) struct TextStamps(HashMap<String, TextStamp>);
+
+struct TextStamp {
+    hash: blake3::Hash,
+    lines: std::sync::Weak<[core::Line]>,
+}
+
+impl TextStamps {
+    pub(super) fn invalidate(&mut self, id: &str) {
+        self.0.remove(id);
+    }
+
+    pub(super) fn read(meetings: &[Meeting]) -> Self {
+        Self(
+            meetings
+                .iter()
+                .map(|m| {
+                    let mut hash = blake3::Hasher::new();
+                    for text in [
+                        m.summary_raw.as_str(),
+                        m.summary.edited_raw.as_deref().unwrap_or_default(),
+                        &m.draft_raw,
+                        &m.transcript_raw,
+                        &m.notes,
+                    ] {
+                        hash.update(&text.len().to_le_bytes());
+                        hash.update(text.as_bytes());
+                    }
+                    (
+                        m.id.clone(),
+                        TextStamp {
+                            hash: hash.finalize(),
+                            lines: Arc::downgrade(&m.lines),
+                        },
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    fn get(&self, m: &Meeting) -> Option<blake3::Hash> {
+        let stamp = self.0.get(&m.id)?;
+        Arc::ptr_eq(&stamp.lines.upgrade()?, &m.lines).then_some(stamp.hash)
+    }
+
+    pub(super) fn same(&self, old: &[Meeting], incoming: &mut Self, new: &[Meeting]) -> bool {
+        let same = old.len() == new.len()
+            && old.iter().zip(new).all(|(x, y)| {
+                x.id == y.id
+                    && x.folder == y.folder
+                    && x.device == y.device
+                    && x.started == y.started
+                    && x.title == y.title
+                    && x.minutes == y.minutes
+                    && x.routed_revision == y.routed_revision
+                    && match (self.get(x), incoming.get(y)) {
+                        (Some(a), Some(b)) => a == b,
+                        _ => {
+                            #[cfg(test)]
+                            RAW_COMPARISONS.with(|count| count.set(count.get() + 1));
+                            x.summary_raw == y.summary_raw
+                                && x.summary.edited_raw == y.summary.edited_raw
+                                && x.draft_raw == y.draft_raw
+                                && x.transcript_raw == y.transcript_raw
+                                && x.notes == y.notes
+                        }
+                    }
+            });
+        if same {
+            for m in old {
+                if let Some(stamp) = incoming.0.get_mut(&m.id) {
+                    stamp.lines = Arc::downgrade(&m.lines);
+                }
+            }
+        }
+        same
+    }
+}
+
 static FIRST_FRAME: AtomicBool = AtomicBool::new(false);
 /// The first refresh of a launch preview runs while the window is still being created.
 static LAUNCHING: AtomicBool = AtomicBool::new(false);
@@ -102,6 +189,7 @@ fn unused_search_candidates_do_not_drop_on_the_caller() {
         {
             let data = if stale {
                 *handle.slot.lock().unwrap() = Some(Result {
+                    transcript: None,
                     generation: u64::MAX,
                     options: Options::default(),
                     data: Some(Box::new(data)),
@@ -208,6 +296,45 @@ const EVERY: Duration = Duration::from_secs(10);
 const MEETINGS_EVERY: Duration = Duration::from_secs(1);
 const RECENT_MEETINGS: usize = 8;
 type Watched = [Option<String>; 2];
+
+pub(super) struct TranscriptRead {
+    meeting: String,
+    part: Option<String>,
+    generation: u64,
+    status: core::retranscribe::TranscriptStatus,
+}
+
+impl TranscriptRead {
+    fn read(
+        [meeting, part]: Watched,
+        generation: u64,
+        read: impl FnOnce(&str) -> core::retranscribe::TranscriptStatus,
+    ) -> Option<Self> {
+        let meeting = meeting?;
+        let status = read(&meeting);
+        Some(Self {
+            meeting,
+            part,
+            generation,
+            status,
+        })
+    }
+
+    pub(super) fn apply(self, state: &mut super::State) {
+        if state
+            .scan_tx
+            .as_ref()
+            .is_some_and(|handle| handle.watched.lock().unwrap().1 == self.generation)
+            && state
+                .current()
+                .is_some_and(|m| m.device.is_none() && m.id == self.meeting)
+            && super::hex::recording_id(state) == self.part
+        {
+            state.transcribe.status = Some((self.meeting, self.status));
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Options {
     pub check_date: Option<chrono::NaiveDate>,
@@ -326,6 +453,7 @@ pub struct ChatsIndex {
 
 pub(super) struct HubResult {
     pub(super) generation: u64,
+    pub(super) read_seq: u64,
     pub(super) options: Options,
     pub(super) graph: Option<Arc<core::graph::GraphSnapshot>>,
     pub(super) orgs: Option<Arc<core::orgs::OrgsSnapshot>>,
@@ -334,6 +462,7 @@ pub(super) struct HubResult {
 
 impl HubResult {
     pub(super) fn read(root: &Path, generation: u64, options: Options) -> Self {
+        let read_seq = core::orgs::next_read_seq();
         let graph = options
             .people
             .then(|| loaded(core::graph::GraphSnapshot::load(root)))
@@ -360,6 +489,7 @@ impl HubResult {
         });
         Self {
             generation,
+            read_seq,
             options,
             graph,
             orgs,
@@ -370,10 +500,13 @@ impl HubResult {
 
 pub(super) struct Data {
     pub meetings: Vec<Meeting>,
+    pub text_stamps: TextStamps,
+    pub note_catalog_read: Option<NoteCatalogRead>,
     // Candidate for these exact rows. The receiver must check the catalog after retention/deletion.
     pub search_index: Option<SearchCandidate>,
     pub short_recordings: Option<Vec<core::recording_guard::ShortRecording>>,
     pub recent_meeting: Option<(i64, core::ask_options::LiveSource)>,
+    pub pending_sessions: Option<std::collections::HashSet<String>>,
     pub notes_jobs: std::collections::BTreeMap<String, super::notes_status::Job>,
     pub retained: Vec<PathBuf>,
     pub temporary: bool,
@@ -382,6 +515,7 @@ pub(super) struct Data {
     pub shared: Option<bool>,
     pub projects: Option<core::Projects>,
     pub companies: Option<core::companies::Companies>,
+    pub companies_read_seq: u64,
     pub overrides: Option<core::Overrides>,
     pub cutoff: Option<Option<chrono::NaiveDate>>,
     pub saved: HashMap<String, Saved>,
@@ -389,10 +523,155 @@ pub(super) struct Data {
     pub check: Option<check::Refresh>,
 }
 pub(crate) struct Result {
+    pub(super) transcript: Option<TranscriptRead>,
     pub(super) generation: u64,
     pub(super) options: Options,
     pub(super) data: Option<Box<Data>>,
 }
+pub(super) struct NoteCatalogRead {
+    captures: Vec<core::annotations::Capture>,
+    capture_errors: bool,
+    unreadable_roots: Vec<PathBuf>,
+    scanned_roots: Vec<PathBuf>,
+    notebooks: std::io::Result<Vec<core::annotations::notebook::Notebook>>,
+}
+
+#[cfg(test)]
+pub(super) fn note_catalog_read_for_test(
+    captures: Vec<core::annotations::Capture>,
+    capture_errors: bool,
+    scanned_roots: Vec<PathBuf>,
+) -> NoteCatalogRead {
+    NoteCatalogRead {
+        captures,
+        capture_errors,
+        unreadable_roots: Vec::new(),
+        scanned_roots,
+        notebooks: Ok(Vec::new()),
+    }
+}
+
+#[derive(Default)]
+pub(super) struct RetainedNoteSources {
+    captures: Vec<core::annotations::Capture>,
+    scanned_roots: Vec<PathBuf>,
+    notebooks: Vec<core::annotations::notebook::Notebook>,
+}
+
+impl RetainedNoteSources {
+    pub(super) fn build(
+        &mut self,
+        meetings: &[Meeting],
+        incoming: NoteCatalogRead,
+    ) -> core::note_catalog::Catalog {
+        let captures_unavailable = incoming.capture_errors || !incoming.unreadable_roots.is_empty();
+        let mut next_captures = incoming.captures;
+        if captures_unavailable {
+            core::annotations::keep_unread(
+                &mut next_captures,
+                &self.captures,
+                &incoming.unreadable_roots,
+                incoming.capture_errors,
+            );
+        }
+        self.captures = next_captures;
+        self.scanned_roots = incoming.scanned_roots;
+        let (notebooks_unavailable, notebooks) = match incoming.notebooks {
+            Ok(books) => {
+                self.notebooks = books.clone();
+                (false, books)
+            }
+            Err(_) => (true, self.notebooks.clone()),
+        };
+        let mut catalog = core::note_catalog::catalog(meetings, &self.captures, Ok(notebooks));
+        catalog.notebooks_unavailable = notebooks_unavailable;
+        catalog.captures_unavailable = captures_unavailable;
+        catalog
+    }
+
+    pub(super) fn capture(&self, catalog_id: &str) -> Option<&core::annotations::Capture> {
+        matches!(
+            core::note_catalog::parse(catalog_id),
+            Some(
+                core::note_catalog::NoteRef::Capture(_)
+                    | core::note_catalog::NoteRef::CapturePath(_)
+            )
+        )
+        .then(|| {
+            self.captures
+                .iter()
+                .find(|c| core::note_catalog::capture_id(c) == catalog_id)
+        })
+        .flatten()
+    }
+
+    pub(super) fn captures(&self) -> &[core::annotations::Capture] {
+        &self.captures
+    }
+
+    pub(super) fn scanned_roots(&self) -> &[PathBuf] {
+        &self.scanned_roots
+    }
+
+    #[cfg(test)]
+    pub(super) fn notebook(&self, raw_id: &str) -> Option<&core::annotations::notebook::Notebook> {
+        self.notebooks.iter().find(|b| b.id == raw_id)
+    }
+
+    #[cfg(test)]
+    pub(super) fn seed(
+        &mut self,
+        captures: Vec<core::annotations::Capture>,
+        notebooks: Vec<core::annotations::notebook::Notebook>,
+    ) {
+        self.captures = captures;
+        self.notebooks = notebooks;
+    }
+}
+
+fn read_note_catalog_sources(state: &Path, capture_roots: &[PathBuf]) -> NoteCatalogRead {
+    let mut readable = Vec::new();
+    let mut unreadable_roots = Vec::new();
+    for root in capture_roots {
+        if matches!(
+            std::fs::read_dir(root),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound
+        ) {
+            unreadable_roots.push(root.clone());
+            continue;
+        }
+        readable.push(root.clone());
+    }
+    let scan = core::annotations::scan_roots(&readable);
+    let notebooks = core::annotations::notebook::list(state);
+    NoteCatalogRead {
+        captures: scan.captures,
+        capture_errors: !scan.errors.is_empty(),
+        unreadable_roots,
+        scanned_roots: capture_roots.to_vec(),
+        notebooks,
+    }
+}
+fn normalized_capture_roots(roots: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut seen = BTreeSet::new();
+    roots
+        .into_iter()
+        .filter(|root| seen.insert((*root).clone()))
+        .collect()
+}
+
+pub(super) fn same_capture_roots(a: &[PathBuf], b: &[PathBuf]) -> bool {
+    a.iter().collect::<BTreeSet<_>>() == b.iter().collect()
+}
+
+pub(super) fn capture_roots_change(
+    current: &[PathBuf],
+    reported: Vec<PathBuf>,
+) -> Option<Vec<PathBuf>> {
+    let reported = normalized_capture_roots(reported);
+    (!same_capture_roots(current, &reported)).then_some(reported)
+}
+
 fn loaded<T>(result: std::io::Result<T>) -> Option<T> {
     result
         .inspect_err(|e| {
@@ -402,6 +681,10 @@ fn loaded<T>(result: std::io::Result<T>) -> Option<T> {
 }
 impl Data {
     pub(super) fn read(options: Options) -> Self {
+        Self::read_in(options, &core::annotations::annotation_roots())
+    }
+
+    fn read_in(options: Options, capture_roots: &[PathBuf]) -> Self {
         let scope = core::file_reads::Scope::begin();
         let device = core::DeviceSettings::load();
         let shared = device.as_ref().ok().and_then(|d| {
@@ -420,15 +703,18 @@ impl Data {
         });
         let device_error = device.is_err();
         let (meetings, mut errors) = core::scan();
+        let note_catalog_read = Some(read_note_catalog_sources(&core::state_dir(), capture_roots));
         let short_recordings = loaded(core::recording_guard::short_recordings(
             &core::state_dir(),
             &core::meetings_dir(),
         ));
         let shared = shared.map(|seen| seen || meetings.iter().any(|m| m.device.is_some()));
+        let pending_sessions = super::notes_status::pending_sessions(&core::state_dir());
         let notes_jobs = super::notes_status::read(&core::state_dir(), &meetings);
         let pipeline = core::load_pipeline(&meetings);
         let store = core::TaskStore::default();
         let saved_store = core::StateStore::default();
+        let companies_read_seq = core::orgs::next_read_seq();
         let companies = options
             .people
             .then(|| loaded(core::companies::Companies::load(&core::state_dir())))
@@ -443,12 +729,16 @@ impl Data {
             .chain(orgs.iter().flat_map(|o| o.orgs.keys()))
             .map(|id| core::company_ask_key(id))
             .collect();
-        let saved = meetings
-            .iter()
-            .map(|m| m.id.as_str())
-            .chain(std::iter::once(core::ALL_KEY))
-            .chain(company_threads.iter().map(String::as_str))
-            .filter_map(|id| loaded(saved_store.load(id)).map(|s| (id.to_string(), s)))
+        let saved = saved_store
+            .load_many(
+                meetings
+                    .iter()
+                    .map(|m| m.id.as_str())
+                    .chain(std::iter::once(core::ALL_KEY))
+                    .chain(company_threads.iter().map(String::as_str)),
+            )
+            .into_iter()
+            .filter_map(|(id, result)| loaded(result).map(|s| (id.to_string(), s)))
             .collect();
         let profile = loaded(core::relay_preview::profile(&store.root));
         let projects = loaded(store.load_projects());
@@ -481,9 +771,12 @@ impl Data {
                 &core::meetings_dir(),
                 chrono::Utc::now().timestamp_millis(),
             ),
+            text_stamps: TextStamps::read(&meetings),
             meetings,
+            note_catalog_read,
             search_index: None,
             short_recordings,
+            pending_sessions,
             notes_jobs,
             retained: scope.failed(),
             temporary: reads.temporary,
@@ -492,21 +785,52 @@ impl Data {
             shared,
             projects,
             companies,
+            companies_read_seq,
             overrides,
             cutoff,
             saved,
             profile,
             check,
         };
+        let draft_entries =
+            match core::file_reads::entries(&core::state_dir().join("local/draft-summaries")) {
+                Ok(entries) => Some(entries),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
+                Err(_) => None,
+            };
         drop(scope);
-        for meeting in &data.meetings {
-            if meeting.has_summary()
-                && meeting
-                    .folder
-                    .parent()
-                    .is_some_and(|p| p == core::meetings_dir())
-            {
-                core::notes::draft::discard_final(&core::state_dir(), &meeting.folder, &meeting.id);
+        if draft_entries
+            .as_ref()
+            .is_none_or(|entries| !entries.is_empty())
+        {
+            for meeting in &data.meetings {
+                if meeting.has_summary()
+                    && meeting
+                        .folder
+                        .parent()
+                        .is_some_and(|p| p == core::meetings_dir())
+                    && draft_entries.as_ref().is_none_or(|entries| {
+                        let expected = format!("{}.json", meeting.id);
+                        entries.iter().any(|e| {
+                            #[cfg(windows)]
+                            {
+                                e.file_name()
+                                    .to_string_lossy()
+                                    .eq_ignore_ascii_case(&expected)
+                            }
+                            #[cfg(not(windows))]
+                            {
+                                e.file_name() == expected.as_str()
+                            }
+                        })
+                    })
+                {
+                    core::notes::draft::discard_final(
+                        &core::state_dir(),
+                        &meeting.folder,
+                        &meeting.id,
+                    );
+                }
             }
         }
         data
@@ -544,7 +868,7 @@ fn retain_catalog_in(
             incoming.push(old.clone());
         }
     }
-    incoming.sort_by(|a, b| b.started.cmp(&a.started).then(b.id.cmp(&a.id)));
+    incoming.sort_by(core::Meeting::cmp_newest_first);
     true
 }
 #[derive(Default, PartialEq, Eq)]
@@ -632,7 +956,14 @@ fn walk_checked(path: &Path, out: &mut Metadata, depth: usize, watched: Option<&
                 .is_some_and(|e| matches!(e.to_str(), Some("json" | "md" | "ndjson")))
                 || path
                     .file_name()
-                    .is_some_and(|n| n == "sidenote-part-baselines.bin"))
+                    .is_some_and(|n| n == "sidenote-part-baselines.bin")
+                || (path.extension().is_some_and(|e| e == "blob")
+                    && path.parent().and_then(Path::parent).is_some_and(|dir| {
+                        dir.file_name().is_some_and(|name| name == "retained-v1")
+                            && dir.parent().is_some_and(|state| {
+                                state.file_name().is_some_and(|n| n == "state")
+                            })
+                    })))
         {
             out.files.push((path, m.len(), m.modified().ok()));
         } else if !m.is_file() {
@@ -644,6 +975,52 @@ fn walk_checked(path: &Path, out: &mut Metadata, depth: usize, watched: Option<&
         walk_checked(&folder, out, depth + 1, None);
     }
 }
+#[test]
+fn point_edit_changes_background_metadata_and_only_its_meeting_stamp() {
+    use core::summary_edits::{Field, Store};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let local = root.join("meetings");
+    let peers = root.join("peers");
+    for id in ["100-200", "101-200"] {
+        let folder = local.join(id);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("english-summary.json"),
+            br#"{"title":"Northwind","topics":[{"points":[{"text":"Original"}]}]}"#,
+        )
+        .unwrap();
+    }
+    let read = || {
+        let _scope = core::file_reads::Scope::begin();
+        let (meetings, errors) = core::scan_catalog(root, &local, &peers);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(meetings.len(), 2);
+        let stamps = TextStamps::read(&meetings);
+        (
+            meetings,
+            stamps,
+            background_metadata_in(root, &local, &peers, &[]),
+        )
+    };
+    let (before, stamps, metadata) = read();
+    let folder = local.join("100-200");
+    let store = Store::new(root, &folder, "100-200");
+    let point = Field::Point(0, 0);
+    store
+        .save(point, &store.current(point).unwrap(), "Updated")
+        .unwrap();
+    let (after, mut incoming, updated) = read();
+    assert!(metadata != updated);
+    for (a, b) in before.iter().zip(&after) {
+        assert_eq!(a.id, b.id);
+        assert_eq!(a.summary_raw, b.summary_raw);
+        assert_eq!(stamps.get(a) != incoming.get(b), a.id == "100-200");
+    }
+    assert!(!stamps.same(&before, &mut incoming, &after));
+    assert!(!TextStamps::default().same(&before, &mut incoming, &after));
+}
+
 #[cfg(test)]
 fn meeting_metadata(watched: &Watched) -> Metadata {
     meeting_metadata_in(&core::state_dir(), &core::meetings_dir(), watched)
@@ -730,7 +1107,12 @@ fn prepared_baselines_invalidate_notes_status_on_damage_and_repair() {
     }
 }
 
-fn background_metadata_in(root: &Path, meetings: &Path, peers: &Path) -> Metadata {
+fn background_metadata_in(
+    root: &Path,
+    meetings: &Path,
+    peers: &Path,
+    capture_roots: &[PathBuf],
+) -> Metadata {
     let mut out = Metadata {
         relay_revision: core::relay_preview::revision(root).ok().flatten(),
         ..Metadata::default()
@@ -739,9 +1121,13 @@ fn background_metadata_in(root: &Path, meetings: &Path, peers: &Path) -> Metadat
         root.join("state"),
         root.join("memory"),
         root.join("checks"),
+        root.join("annotations/notebooks"),
         peers.to_path_buf(),
         meetings.to_path_buf(),
-    ] {
+    ]
+    .into_iter()
+    .chain(capture_roots.iter().cloned())
+    {
         walk(&folder, &mut out, None);
     }
     if let Ok(entries) = core::file_reads::entries(root) {
@@ -771,6 +1157,7 @@ pub(super) fn metadata() -> (Metadata, Metadata) {
             &core::state_dir(),
             &core::meetings_dir(),
             &core::peers_dir(),
+            &core::annotations::annotation_roots(),
         ),
     )
 }
@@ -798,7 +1185,9 @@ pub(super) struct Handle {
     partial_target: Arc<Mutex<Option<PartialTarget>>>,
     partial_slot: Arc<Mutex<Option<PartialUpdate>>>,
     dirty: Arc<AtomicBool>,
-    watched: Arc<Mutex<Watched>>,
+    watched: Arc<Mutex<(Watched, u64)>>,
+    #[cfg(test)]
+    company_read_requests: Arc<AtomicU64>,
 }
 impl Handle {
     pub(super) fn watch_partial(&self, target: Option<PartialTarget>) {
@@ -814,13 +1203,25 @@ impl Handle {
         self.partial_slot.lock().unwrap().take()
     }
 
+    /// A new selection can return to the same meeting between two frame polls.
+    pub(super) fn invalidate_transcript(&self) {
+        let mut guard = self.watched.lock().unwrap();
+        guard.1 = guard.1.wrapping_add(1);
+    }
+
     pub(super) fn watch(&self, ids: [Option<&str>; 2]) {
-        let mut watched = self.watched.lock().unwrap();
+        let mut guard = self.watched.lock().unwrap();
+        let (watched, generation) = &mut *guard;
         for (current, id) in watched.iter_mut().zip(ids) {
             if current.as_deref() != id {
+                *generation = generation.wrapping_add(1);
                 *current = id.map(str::to_owned);
             }
         }
+    }
+
+    pub(super) fn update_capture_roots(&self, roots: Vec<PathBuf>) {
+        let _ = self.tx.send(Trigger::CaptureRoots(roots));
     }
 
     #[cfg(any(test, all(windows, feature = "idle-cpu-proof")))]
@@ -880,12 +1281,31 @@ impl Handle {
         drop(current);
         let _ = self.tx.send(Trigger::Request);
     }
-    pub fn invalidate(&self) {
+    pub fn request_company_read(&self, options: Options, migrate: bool) {
+        #[cfg(test)]
+        self.company_read_requests.fetch_add(1, Ordering::AcqRel);
+        let mut current = self.options.lock().unwrap();
+        if *current != options {
+            *current = options;
+            self.dirty.store(true, Ordering::Release);
+        }
+        drop(current);
+        self.force_scan();
+        let _ = self.tx.send(Trigger::CompanyRead(migrate));
+    }
+    #[cfg(test)]
+    pub(super) fn company_read_requests(&self) -> u64 {
+        self.company_read_requests.load(Ordering::Acquire)
+    }
+    fn force_scan(&self) {
         self.dirty.store(true, Ordering::Release);
         self.scheduled
             .lock()
             .unwrap()
             .event(Instant::now(), Hint::AllRoots);
+    }
+    pub fn invalidate(&self) {
+        self.force_scan();
         let _ = self.tx.send(Trigger::Watch);
     }
     pub fn take(&self) -> Option<Result> {
@@ -981,10 +1401,11 @@ impl Retry {
     }
 }
 static PANICS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-fn read_caught(options: Options) -> (Data, bool) {
-    read_caught_with(|| Data::read(options))
+fn read_caught(options: Options, capture_roots: &[PathBuf]) -> (Data, bool) {
+    read_caught_with(|| Data::read_in(options, capture_roots))
 }
 fn read_caught_with(read: impl FnOnce() -> Data + std::panic::UnwindSafe) -> (Data, bool) {
+    let companies_read_seq = core::orgs::next_read_seq();
     match std::panic::catch_unwind(read) {
         Ok(data) => (data, false),
         Err(_) => {
@@ -994,7 +1415,10 @@ fn read_caught_with(read: impl FnOnce() -> Data + std::panic::UnwindSafe) -> (Da
                     recent_meeting: None,
                     short_recordings: None,
                     meetings: vec![],
+                    note_catalog_read: None,
+                    text_stamps: Default::default(),
                     search_index: None,
+                    pending_sessions: None,
                     notes_jobs: Default::default(),
                     retained: vec![core::meetings_dir(), core::peers_dir()],
                     temporary: false,
@@ -1003,6 +1427,7 @@ fn read_caught_with(read: impl FnOnce() -> Data + std::panic::UnwindSafe) -> (Da
                     shared: None,
                     projects: None,
                     companies: None,
+                    companies_read_seq,
                     overrides: None,
                     cutoff: None,
                     saved: HashMap::new(),
@@ -1014,11 +1439,18 @@ fn read_caught_with(read: impl FnOnce() -> Data + std::panic::UnwindSafe) -> (Da
         }
     }
 }
+fn migrate_company_read(root: &Path) {
+    if std::panic::catch_unwind(|| core::companies::Companies::migrate(root)).is_err() {
+        PANICS.fetch_add(1, Ordering::Relaxed);
+    }
+}
 enum Trigger {
     Request,
+    CompanyRead(bool),
     Watch,
     WatchFailed,
     Partial,
+    CaptureRoots(Vec<PathBuf>),
 }
 
 #[derive(Clone, Copy)]
@@ -1212,6 +1644,26 @@ fn start_worker(
     watcher_source: WatcherSource,
     recover: impl FnOnce() + Send + 'static,
 ) -> Handle {
+    start_worker_with_reader(
+        waker,
+        initial,
+        ready,
+        roots,
+        watcher_source,
+        recover,
+        core::retranscribe::recording_status,
+    )
+}
+
+fn start_worker_with_reader(
+    waker: Waker,
+    initial: Options,
+    ready: impl Fn() -> bool + Send + 'static,
+    roots: watch::Roots,
+    watcher_source: WatcherSource,
+    recover: impl FnOnce() + Send + 'static,
+    mut read_status: impl FnMut(&str) -> core::retranscribe::TranscriptStatus + Send + 'static,
+) -> Handle {
     let (tx, rx) = mpsc::channel();
     let tx = Arc::new(tx);
     let tx_weak = Arc::downgrade(&tx);
@@ -1247,9 +1699,10 @@ fn start_worker(
     let worker_partial_slot = partial_slot.clone();
     let dirty = Arc::new(AtomicBool::new(true));
     let worker_dirty = dirty.clone();
-    let watched = Arc::new(Mutex::new(Watched::default()));
+    let watched = Arc::new(Mutex::new((Watched::default(), 0_u64)));
     let worker_watched = watched.clone();
     std::thread::spawn(move || {
+        let mut roots = roots;
         recover();
         let reclaim = reclaimer(drop).ok();
         let (mut active_watch, mut watcher_active) =
@@ -1268,6 +1721,7 @@ fn start_worker(
         let mut first_iteration = true;
         let mut ready_now = true;
         let mut not_ready_at = start;
+        let mut company_migration = false;
         loop {
             let wake_at = if first_iteration {
                 Some(Instant::now())
@@ -1302,17 +1756,45 @@ fn start_worker(
             let mut requested = false;
             let mut watcher_failed = false;
             let mut partial_triggered = false;
+            let mut capture_roots_update = None;
             for trigger in first.into_iter().chain(rx.try_iter()) {
                 match trigger {
                     Trigger::Request => requested = true,
+                    Trigger::CompanyRead(migrate) => {
+                        requested = true;
+                        company_migration |= migrate;
+                    }
                     Trigger::Watch => {}
                     Trigger::WatchFailed => watcher_failed = true,
                     Trigger::Partial => partial_triggered = true,
+                    Trigger::CaptureRoots(updated) => capture_roots_update = Some(updated),
                 }
             }
             let now = Instant::now();
+            let roots_changed = if let Some(reported) = capture_roots_update
+                .and_then(|reported| capture_roots_change(&roots.captures, reported))
+            {
+                roots.captures = reported;
+                drop(active_watch.take());
+                let (watch, active) =
+                    start_watch(watcher_source, &roots, &worker_scheduled, &tx_weak);
+                active_watch = watch;
+                watcher_active = active;
+                #[cfg(all(test, target_os = "linux"))]
+                worker_watcher_active.store(active, Ordering::Release);
+                watcher_failed = !active;
+                worker_dirty.store(true, Ordering::Release);
+                worker_scheduled
+                    .lock()
+                    .unwrap()
+                    .event(now, Hint::Root(roots.state.clone()));
+                true
+            } else {
+                false
+            };
             let mut failed_now = watcher_failed;
-            if !failed_now
+            if !roots_changed
+                && !failed_now
                 && let Some((watcher, registry)) = active_watch.as_mut()
                 && registry.sync(watcher, &roots).is_err()
             {
@@ -1390,31 +1872,41 @@ fn start_worker(
             if !scan_meetings && !scan_background {
                 continue;
             }
-            let generation = core::mutation_generation();
             let options = *worker_options.lock().unwrap();
+            if std::mem::take(&mut company_migration) && options.people {
+                migrate_company_read(&roots.state);
+            }
+            let generation = core::mutation_generation();
             let force = worker_dirty.swap(false, Ordering::AcqRel);
-            let watched = worker_watched.lock().unwrap().clone();
+            let (watched, watch_generation) = worker_watched.lock().unwrap().clone();
             let mut changed = false;
             let mut temporary = false;
-            if scan_meetings {
-                let meetings = meeting_metadata_in(&roots.state, &roots.meetings, &watched);
-                changed |= previous_meetings.as_ref() != Some(&meetings);
-                temporary |= meetings.temporary;
-                previous_meetings = Some(meetings);
+            {
+                let _meta_scope = core::file_reads::Scope::begin();
+                if scan_meetings {
+                    let meetings = meeting_metadata_in(&roots.state, &roots.meetings, &watched);
+                    changed |= previous_meetings.as_ref() != Some(&meetings);
+                    temporary |= meetings.temporary;
+                    previous_meetings = Some(meetings);
+                }
+                if scan_background {
+                    let background = background_metadata_in(
+                        &roots.state,
+                        &roots.meetings,
+                        &roots.peers,
+                        &roots.captures,
+                    );
+                    changed |= previous_background.as_ref() != Some(&background);
+                    temporary |= background.temporary;
+                    previous_background = Some(background);
+                }
+                #[cfg(test)]
+                worker_metadata_scans.fetch_add(1, Ordering::AcqRel);
             }
-            if scan_background {
-                let background =
-                    background_metadata_in(&roots.state, &roots.meetings, &roots.peers);
-                changed |= previous_background.as_ref() != Some(&background);
-                temporary |= background.temporary;
-                previous_background = Some(background);
-            }
-            #[cfg(test)]
-            worker_metadata_scans.fetch_add(1, Ordering::AcqRel);
             let mut scan_failure = None;
             let data = if refresh_needed(force, changed, &retry) {
                 startup::observe(startup::REFRESH_READ_BEGIN, Instant::now());
-                let (mut data, panicked) = read_caught(options);
+                let (mut data, panicked) = read_caught(options, &roots.captures);
                 startup::observe_meetings(
                     startup::REFRESH_READ_END,
                     Instant::now(),
@@ -1437,6 +1929,7 @@ fn start_worker(
             let shared = data.as_ref().and_then(|data| data.shared);
             if data.is_some() || requested || background_timer {
                 let result = Result {
+                    transcript: TranscriptRead::read(watched, watch_generation, &mut read_status),
                     generation,
                     options,
                     data,
@@ -1620,6 +2113,8 @@ fn start_worker(
         partial_slot,
         dirty,
         watched,
+        #[cfg(test)]
+        company_read_requests: Default::default(),
     }
 }
 
@@ -1645,6 +2140,7 @@ pub(super) fn observing_handle() -> (Handle, Arc<AtomicBool>) {
             partial_slot: Arc::new(Mutex::new(None)),
             dirty: dirty.clone(),
             watched: Default::default(),
+            company_read_requests: Default::default(),
         },
         dirty,
     )
@@ -1677,6 +2173,7 @@ mod worker_tests {
             state: base.join("state"),
             meetings: base.join("meetings"),
             peers: base.join("peers"),
+            captures: vec![base.join("missing-captures")],
         };
         for path in [
             roots.state.join("local/meeting-inputs"),
@@ -1697,6 +2194,184 @@ mod worker_tests {
             );
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    fn wait_for_completed_scans(handle: &Handle, count: u64, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        while handle.completed_scans() < count {
+            assert!(
+                Instant::now() < deadline,
+                "worker completed scan count did not reach {count}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn repeat_company_read_triggers_coalesce_into_one_worker_scan() {
+        let temp = tempfile::tempdir().unwrap();
+        let roots = roots(temp.path());
+        let (release_tx, release_rx) = mpsc::channel();
+        let handle = start_worker(
+            Arc::new(|| {}),
+            options(),
+            || true,
+            roots,
+            WatcherSource::External,
+            move || {
+                release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            },
+        );
+        handle.request_company_read(options(), false);
+        handle.request_company_read(options(), false);
+        release_tx.send(()).unwrap();
+
+        wait_for_completed_scans(&handle, 1, Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(350));
+        assert_eq!(handle.metadata_scans(), 1);
+    }
+
+    #[test]
+    fn company_read_trigger_runs_legacy_migration_on_the_worker() {
+        let temp = tempfile::tempdir().unwrap();
+        let roots = roots(temp.path());
+        std::fs::write(roots.state.join("local/ui.json"), "{}").unwrap();
+        std::fs::write(
+            roots.state.join("people.json"),
+            r#"{"people":[{"name":"Tamsin Vale","company":"Cedar"}]}"#,
+        )
+        .unwrap();
+        let people_options = Options {
+            people: true,
+            ..options()
+        };
+        let handle = start_worker(
+            Arc::new(|| {}),
+            people_options,
+            || true,
+            roots.clone(),
+            WatcherSource::External,
+            || {},
+        );
+        wait_for_scans(&handle, 1, Duration::from_secs(10));
+        assert!(
+            !core::companies::Companies::load(&roots.state)
+                .unwrap()
+                .catalog
+                .migrated
+        );
+
+        handle.request_company_read(people_options, true);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !core::companies::Companies::load(&roots.state)
+            .map(|data| data.catalog.migrated)
+            .unwrap_or(false)
+        {
+            assert!(
+                Instant::now() < deadline,
+                "company read trigger did not migrate the legacy catalog"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn paused_worker_keeps_company_read_migration_pending() {
+        let temp = tempfile::tempdir().unwrap();
+        let roots = roots(temp.path());
+        std::fs::write(roots.state.join("local/ui.json"), "{}").unwrap();
+        std::fs::write(
+            roots.state.join("people.json"),
+            r#"{"people":[{"name":"Tamsin Vale","company":"Cedar"}]}"#,
+        )
+        .unwrap();
+        let people_options = Options {
+            people: true,
+            ..options()
+        };
+        let paused = Arc::new(AtomicBool::new(true));
+        let ready_calls = Arc::new(AtomicU64::new(0));
+        let worker_paused = paused.clone();
+        let worker_ready_calls = ready_calls.clone();
+        let scoped_roots = roots.clone();
+        let handle = start_worker(
+            Arc::new(|| {}),
+            people_options,
+            move || {
+                worker_ready_calls.fetch_add(1, Ordering::AcqRel);
+                !worker_paused.load(Ordering::Acquire)
+            },
+            roots.clone(),
+            WatcherSource::External,
+            move || {
+                core::set_test_scoped_paths((
+                    Some(scoped_roots.state.clone()),
+                    Some(scoped_roots.meetings.clone()),
+                    Some(scoped_roots.peers.clone()),
+                ));
+            },
+        );
+        assert!(
+            !core::companies::Companies::load(&roots.state)
+                .unwrap()
+                .catalog
+                .migrated
+        );
+
+        handle.request_company_read(people_options, true);
+        for ready_count in 1..=2 {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while ready_calls.load(Ordering::Acquire) < ready_count {
+                assert!(
+                    Instant::now() < deadline,
+                    "paused worker pass {ready_count} did not run"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if ready_count == 1 {
+                handle.request(people_options);
+            }
+        }
+        paused.store(false, Ordering::Release);
+        handle.request(people_options);
+
+        wait_for_completed_scans(&handle, 1, Duration::from_secs(5));
+        let result = handle.take().expect("migration scan was not published");
+        let data = result.data.expect("migration scan had no data");
+        assert!(
+            data.companies
+                .as_ref()
+                .expect("migration scan had no companies")
+                .catalog
+                .migrated
+        );
+        assert!(
+            core::companies::Companies::load(&roots.state)
+                .unwrap()
+                .catalog
+                .migrated
+        );
+    }
+
+    #[test]
+    fn capture_parent_hint_scans_background_without_meetings() {
+        let roots = watch::Roots {
+            state: PathBuf::from("/state"),
+            meetings: PathBuf::from("/meetings"),
+            peers: PathBuf::from("/peers"),
+            captures: vec![PathBuf::from("/capture-parent/captures")],
+        };
+        let root = match watch::event_hint(Path::new("/capture-parent"), &roots) {
+            Some(Hint::Root(root)) => root,
+            _ => panic!("capture parent did not produce a scoped hint"),
+        };
+        let dirty = DirtyRoots::Roots(BTreeSet::from([root]));
+        assert_eq!(dirty_scope(&dirty, &roots), (false, true));
+        assert!(matches!(
+            watch::event_hint(Path::new("/meetings/1/manifest.json"), &roots),
+            Some(Hint::AllRoots)
+        ));
+        assert_eq!(dirty_scope(&DirtyRoots::All, &roots), (true, true));
     }
 
     #[test]
@@ -1726,6 +2401,79 @@ mod worker_tests {
             handle.metadata_scans(),
             before + 1,
             "a filesystem burst was not coalesced into one worker scan"
+        );
+    }
+
+    #[test]
+    fn change_written_without_watcher_after_initial_read_is_detected() {
+        fn write_meeting(meetings_root: &Path, id: &str, title: &str) {
+            let folder = meetings_root.join(id);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(
+                folder.join("manifest.json"),
+                format!(r#"{{"title":"{title}","status":"complete"}}"#),
+            )
+            .unwrap();
+            std::fs::write(
+                folder.join("english-summary.json"),
+                format!(r#"{{"title":"{title}"}}"#),
+            )
+            .unwrap();
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let roots = roots(temp.path());
+        write_meeting(&roots.meetings, "1793955600001-1", "Before launch");
+
+        let injected = Arc::new(AtomicBool::new(false));
+        let injected_waker = injected.clone();
+        let meetings_for_waker = roots.meetings.clone();
+        let scoped_roots = roots.clone();
+        let ready_gate = Arc::new(AtomicBool::new(false));
+        let worker_ready = ready_gate.clone();
+
+        let handle = start_worker(
+            Arc::new(move || {
+                if !injected_waker.swap(true, Ordering::AcqRel) {
+                    write_meeting(&meetings_for_waker, "1793955600002-1", "During gap");
+                }
+            }),
+            options(),
+            move || worker_ready.load(Ordering::Acquire),
+            roots.clone(),
+            WatcherSource::Fail,
+            move || {
+                core::set_test_scoped_paths((
+                    Some(scoped_roots.state.clone()),
+                    Some(scoped_roots.meetings.clone()),
+                    Some(scoped_roots.peers.clone()),
+                ));
+            },
+        );
+        ready_gate.store(true, Ordering::Release);
+        handle.request(options());
+
+        wait_for_completed_scans(&handle, 1, Duration::from_secs(10));
+        assert!(injected.load(Ordering::Acquire));
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut latest_ids = Vec::new();
+        while Instant::now() < deadline {
+            if let Some(result) = handle.take()
+                && let Some(data) = result.data
+            {
+                latest_ids = data.meetings.iter().map(|m| m.id.clone()).collect();
+                latest_ids.sort_unstable();
+                if latest_ids == ["1793955600001-1", "1793955600002-1"] {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            latest_ids,
+            ["1793955600001-1", "1793955600002-1"],
+            "change written without watcher after initial read was missed"
         );
     }
 
@@ -1834,7 +2582,7 @@ mod worker_tests {
             || {},
         );
         wait_for_scans(&handle, 1, Duration::from_secs(10));
-        for root in roots.all() {
+        for root in [&roots.state, &roots.meetings, &roots.peers] {
             for _ in std::fs::read_dir(root).unwrap() {}
         }
         let before = handle.metadata_scans();
@@ -1973,5 +2721,525 @@ mod recycle_tests {
         ));
         assert_eq!(incoming.len(), 1);
         assert_eq!(incoming[0].folder, readable.folder);
+    }
+}
+
+#[cfg(test)]
+mod note_catalog_tests {
+    use super::*;
+    use serde_json::json;
+    use std::fs;
+
+    fn write_meeting(meetings: &Path, id: &str, started_ms: i64) {
+        let folder = meetings.join(id);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(
+            folder.join("manifest.json"),
+            json!({"created_at_ms": started_ms, "duration_ms": 60_000}).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            folder.join("english-summary.json"),
+            r#"{"title":"Planning sync"}"#,
+        )
+        .unwrap();
+    }
+
+    fn write_capture(root: &Path, name: &str, id: &str, at_ms: i64) -> PathBuf {
+        let folder = root.join(format!("{name}.scrawl"));
+        fs::create_dir_all(&folder).unwrap();
+        let manifest = folder.join("scrawl.json");
+        fs::write(
+            &manifest,
+            json!({
+                "id": id,
+                "createdAtMs": at_ms,
+                "durationMs": 90_000,
+                "target": {"windowTitle": name},
+                "marks": [],
+                "keyframes": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+        folder
+    }
+
+    fn write_notebook(state: &Path, id: &str, title: &str) -> PathBuf {
+        let dir = state.join("annotations/notebooks");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{id}.json"));
+        let mut book = core::annotations::notebook::Notebook::new(title);
+        book.id = id.into();
+        fs::write(&path, serde_json::to_vec(&book).unwrap()).unwrap();
+        path
+    }
+
+    fn worker_roots(base: &Path, captures: Vec<PathBuf>) -> watch::Roots {
+        let roots = watch::Roots {
+            state: base.join("state"),
+            meetings: base.join("meetings"),
+            peers: base.join("peers"),
+            captures,
+        };
+        for path in [
+            roots.state.join("local/meeting-inputs"),
+            roots.meetings.clone(),
+            roots.peers.clone(),
+        ] {
+            fs::create_dir_all(path).unwrap();
+        }
+        roots
+    }
+
+    fn worker_options() -> Options {
+        Options {
+            check_date: None,
+            people: false,
+            memory: false,
+            check: false,
+            relay_enabled: false,
+        }
+    }
+
+    fn wait_for_completed_scans(handle: &Handle, count: u64) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while handle.completed_scans() < count {
+            assert!(
+                Instant::now() < deadline,
+                "completed scan count did not reach {count}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn repeated_capture_root_does_not_duplicate_rows_or_schedule_a_reload() {
+        let first = PathBuf::from("first-captures");
+        let second = PathBuf::from("second-captures");
+        let normalized =
+            normalized_capture_roots(vec![first.clone(), first.clone(), second.clone()]);
+        assert_eq!(normalized, vec![first.clone(), second.clone()]);
+        assert_eq!(
+            capture_roots_change(
+                std::slice::from_ref(&first),
+                vec![first.clone(), first.clone()]
+            ),
+            None
+        );
+        assert_eq!(
+            capture_roots_change(
+                &[first.clone(), second.clone()],
+                vec![second.clone(), first.clone()]
+            ),
+            None
+        );
+        assert_eq!(
+            capture_roots_change(&[], vec![first.clone(), first.clone()]),
+            Some(vec![first.clone()])
+        );
+
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let captures = temp.path().join("captures");
+        fs::create_dir_all(&state).unwrap();
+        fs::create_dir_all(&captures).unwrap();
+        write_capture(&captures, "Once", "cap-once", 1_000);
+        let mut sources = RetainedNoteSources::default();
+        let catalog = sources.build(
+            &[],
+            read_note_catalog_sources(&state, &[captures.clone(), captures]),
+        );
+        assert_eq!(catalog.rows.len(), 1);
+        assert_eq!(catalog.annotations, 1);
+    }
+
+    #[test]
+    fn engine_reported_capture_root_loads_in_the_combined_list() {
+        let temp = tempfile::tempdir().unwrap();
+        let missing = temp.path().join("missing-captures");
+        let roots = worker_roots(temp.path(), vec![missing]);
+        let reported = temp.path().join("engine-reported");
+        write_capture(&reported, "Engine", "cap-engine", 1_000);
+        let handle = start_worker(
+            Arc::new(|| {}),
+            worker_options(),
+            || true,
+            roots,
+            WatcherSource::External,
+            || {},
+        );
+        wait_for_completed_scans(&handle, 1);
+        assert!(handle.take().is_some());
+
+        let completed = handle.completed_scans();
+        handle.update_capture_roots(vec![reported.clone()]);
+        wait_for_completed_scans(&handle, completed + 1);
+        let result = handle.take().expect("updated scan was not published");
+        let data = result.data.expect("updated scan did not reload data");
+        let read = data
+            .note_catalog_read
+            .expect("updated scan did not read note sources");
+        let mut sources = RetainedNoteSources::default();
+        let catalog = sources.build(&data.meetings, read);
+        assert!(
+            catalog
+                .rows
+                .iter()
+                .any(|row| row.id == "capture:cap-engine")
+        );
+
+        let completed = handle.completed_scans();
+        handle.update_capture_roots(vec![reported.clone(), reported]);
+        handle.request(worker_options());
+        wait_for_completed_scans(&handle, completed + 1);
+        let unchanged = handle.take().expect("unchanged request was not published");
+        assert!(unchanged.data.is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reported_capture_folder_created_afterwards_is_picked_up() {
+        let temp = tempfile::tempdir().unwrap();
+        let missing = temp.path().join("missing-captures");
+        let roots = worker_roots(temp.path(), vec![missing]);
+        let reported = temp.path().join("reported-captures");
+        let handle = start_worker(
+            Arc::new(|| {}),
+            worker_options(),
+            || true,
+            roots,
+            WatcherSource::Native,
+            || {},
+        );
+        wait_for_completed_scans(&handle, 1);
+        assert!(handle.take().is_some());
+
+        let completed = handle.completed_scans();
+        handle.update_capture_roots(vec![reported.clone()]);
+        wait_for_completed_scans(&handle, completed + 1);
+        assert!(handle.take().is_some());
+
+        let completed = handle.completed_scans();
+        write_capture(&reported, "Created", "cap-created", 1_000);
+        wait_for_completed_scans(&handle, completed + 1);
+        let result = handle
+            .take()
+            .expect("created capture scan was not published");
+        let data = result
+            .data
+            .expect("created capture scan did not reload data");
+        let read = data
+            .note_catalog_read
+            .expect("created capture scan did not read note sources");
+        let mut sources = RetainedNoteSources::default();
+        let catalog = sources.build(&data.meetings, read);
+        assert!(
+            catalog
+                .rows
+                .iter()
+                .any(|row| row.id == "capture:cap-created")
+        );
+        assert!(handle.watcher_active());
+    }
+
+    #[test]
+    fn mixed_catalog_loads_meetings_captures_and_notebooks_newest_first() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let meetings_dir = temp.path().join("meetings");
+        let peers_dir = temp.path().join("peers");
+        let captures_dir = temp.path().join("captures");
+        for dir in [&state, &meetings_dir, &peers_dir, &captures_dir] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        write_meeting(&meetings_dir, "100-1", 1_000);
+        write_capture(&captures_dir, "Sketch", "cap-1", 2_000);
+        write_notebook(&state, "3000000000-1-1", "Field guide");
+
+        let (meetings, errors) = core::scan_catalog(&state, &meetings_dir, &peers_dir);
+        assert!(errors.is_empty(), "{errors:?}");
+        let mut sources = RetainedNoteSources::default();
+        let catalog = sources.build(
+            &meetings,
+            read_note_catalog_sources(&state, &[captures_dir]),
+        );
+        let ids: Vec<_> = catalog.rows.iter().map(|row| row.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["notebook:3000000000-1-1", "capture:cap-1", "meeting:100-1"]
+        );
+        assert_eq!((catalog.meetings, catalog.annotations), (1, 2));
+        assert!(!catalog.notebooks_unavailable);
+    }
+
+    #[test]
+    fn damaged_capture_keeps_previous_row_while_good_new_capture_appears_and_deleted_goes() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let captures_dir = temp.path().join("captures");
+        fs::create_dir_all(&state).unwrap();
+        fs::create_dir_all(&captures_dir).unwrap();
+        let roots = std::slice::from_ref(&captures_dir);
+        let mut sources = RetainedNoteSources::default();
+
+        let cap_keep = write_capture(&captures_dir, "Keep", "cap-keep", 1_000);
+        let cap_del = write_capture(&captures_dir, "Gone", "cap-del", 2_000);
+        let first = sources.build(&[], read_note_catalog_sources(&state, roots));
+        assert_eq!(first.annotations, 2);
+
+        fs::write(cap_keep.join("scrawl.json"), b"{").unwrap();
+        fs::remove_dir_all(&cap_del).unwrap();
+        write_capture(&captures_dir, "New", "cap-new", 3_000);
+
+        let second = sources.build(&[], read_note_catalog_sources(&state, roots));
+        let ids: Vec<_> = second.rows.iter().map(|row| row.id.as_str()).collect();
+        assert_eq!(ids, ["capture:cap-new", "capture:cap-keep"]);
+        assert_eq!(second.annotations, 2);
+    }
+
+    #[test]
+    fn unreadable_meeting_does_not_block_new_capture_and_failed_notebooks_keep_rows() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let meetings_dir = temp.path().join("meetings");
+        let peers_dir = temp.path().join("peers");
+        let captures_dir = temp.path().join("captures");
+        for dir in [&state, &meetings_dir, &peers_dir, &captures_dir] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        write_meeting(&meetings_dir, "100-1", 1_000);
+        write_notebook(&state, "3000000000-1-1", "Guide");
+        let (initial_meetings, _) = core::scan_catalog(&state, &meetings_dir, &peers_dir);
+        let mut sources = RetainedNoteSources::default();
+        let first = sources.build(
+            &initial_meetings,
+            read_note_catalog_sources(&state, std::slice::from_ref(&captures_dir)),
+        );
+        assert_eq!((first.meetings, first.annotations), (1, 1));
+        assert!(!first.notebooks_unavailable);
+
+        let mut incoming_meetings = Vec::new();
+        assert!(retain_catalog_in(
+            &state,
+            &initial_meetings,
+            &mut incoming_meetings,
+            &[meetings_dir.join("100-1")],
+        ));
+        write_capture(&captures_dir, "Fresh", "cap-fresh", 2_000);
+        let notebook_dir = state.join("annotations/notebooks");
+        fs::write(notebook_dir.join("broken.json"), b"{").unwrap();
+
+        let second = sources.build(
+            &incoming_meetings,
+            read_note_catalog_sources(&state, std::slice::from_ref(&captures_dir)),
+        );
+        let ids: Vec<_> = second.rows.iter().map(|row| row.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "notebook:3000000000-1-1",
+                "capture:cap-fresh",
+                "meeting:100-1"
+            ]
+        );
+        assert_eq!((second.meetings, second.annotations), (1, 2));
+        assert!(second.notebooks_unavailable);
+
+        fs::remove_dir_all(&notebook_dir).unwrap();
+        fs::create_dir_all(&notebook_dir).unwrap();
+        let cleared = sources.build(
+            &[],
+            read_note_catalog_sources(&state, std::slice::from_ref(&captures_dir)),
+        );
+        assert!(!cleared.notebooks_unavailable);
+        let ids: Vec<_> = cleared.rows.iter().map(|row| row.id.as_str()).collect();
+        assert_eq!(ids, ["capture:cap-fresh"]);
+    }
+
+    #[test]
+    fn duplicate_capture_id_prefers_legacy_scrawl_when_hex_root_is_first() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let hex_root = temp.path().join("hex");
+        let legacy_root = temp.path().join("scrawl");
+        for dir in [&state, &hex_root, &legacy_root] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let hex_folder = hex_root.join("dup.hexannotation");
+        fs::create_dir_all(&hex_folder).unwrap();
+        fs::write(
+            hex_folder.join("annotation.json"),
+            json!({
+                "formatVersion": 1,
+                "annotation": {
+                    "id": "duplicate",
+                    "createdAtMs": 1_000,
+                    "durationMs": 60_000,
+                    "target": {"windowTitle": "Hex copy"},
+                    "marks": [],
+                    "keyframes": []
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        write_capture(&legacy_root, "Legacy copy", "duplicate", 2_000);
+
+        let mut sources = RetainedNoteSources::default();
+        let catalog = sources.build(
+            &[],
+            read_note_catalog_sources(&state, &[hex_root, legacy_root]),
+        );
+        assert_eq!(catalog.rows.len(), 1);
+        let row = &catalog.rows[0];
+        assert_eq!(row.id, "capture:duplicate");
+        assert_eq!(row.title, "Legacy copy");
+        assert_eq!(row.at.unwrap().timestamp_millis(), 2_000);
+    }
+
+    #[test]
+    fn missing_capture_folder_is_harmless() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let missing = temp.path().join("does-not-exist");
+        fs::create_dir_all(&state).unwrap();
+        let mut sources = RetainedNoteSources::default();
+        let catalog = sources.build(&[], read_note_catalog_sources(&state, &[missing]));
+        assert!(catalog.rows.is_empty());
+        assert!(!catalog.notebooks_unavailable);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn capture_change_triggers_refresh_with_native_watcher_active() {
+        let temp = tempfile::tempdir().unwrap();
+        let captures = temp.path().join("captures");
+        fs::create_dir_all(&captures).unwrap();
+        let roots = watch::Roots {
+            state: temp.path().join("state"),
+            meetings: temp.path().join("meetings"),
+            peers: temp.path().join("peers"),
+            captures: vec![captures.clone()],
+        };
+        for path in [
+            roots.state.join("local/meeting-inputs"),
+            roots.meetings.clone(),
+            roots.peers.clone(),
+        ] {
+            fs::create_dir_all(path).unwrap();
+        }
+        let handle = start_worker(
+            Arc::new(|| {}),
+            Options {
+                check_date: None,
+                people: false,
+                memory: false,
+                check: false,
+                relay_enabled: false,
+            },
+            || true,
+            roots,
+            WatcherSource::Native,
+            || {},
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while handle.metadata_scans() < 1 {
+            assert!(Instant::now() < deadline, "initial worker scan timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let before = handle.metadata_scans();
+        write_capture(&captures, "Live", "cap-live", 1_000);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while handle.metadata_scans() <= before {
+            assert!(
+                Instant::now() < deadline,
+                "capture change did not trigger a worker scan"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(handle.watcher_active());
+    }
+
+    #[test]
+    fn capture_and_notebook_changes_invalidate_background_metadata() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let meetings = temp.path().join("meetings");
+        let peers = temp.path().join("peers");
+        let captures = temp.path().join("captures");
+        for dir in [&state, &meetings, &peers, &captures] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let meta =
+            || background_metadata_in(&state, &meetings, &peers, std::slice::from_ref(&captures));
+
+        let mut previous = meta();
+
+        let cap_folder = write_capture(&captures, "First", "cap-1", 1_000);
+        let current = meta();
+        assert!(refresh_needed(
+            false,
+            current != previous,
+            &Retry::default()
+        ));
+        previous = current;
+
+        let cap_manifest = cap_folder.join("scrawl.json");
+        fs::write(
+            &cap_manifest,
+            json!({
+                "id": "cap-1",
+                "createdAtMs": 1_000,
+                "durationMs": 120_000,
+                "target": {"windowTitle": "First updated"},
+                "marks": [],
+                "keyframes": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let current = meta();
+        assert!(refresh_needed(
+            false,
+            current != previous,
+            &Retry::default()
+        ));
+        previous = current;
+
+        fs::remove_dir_all(&cap_folder).unwrap();
+        let current = meta();
+        assert!(refresh_needed(
+            false,
+            current != previous,
+            &Retry::default()
+        ));
+        previous = current;
+
+        let notebook_path = write_notebook(&state, "3000000000-1-1", "Guide");
+        let current = meta();
+        assert!(refresh_needed(
+            false,
+            current != previous,
+            &Retry::default()
+        ));
+        previous = current;
+
+        write_notebook(&state, "3000000000-1-1", "Guide updated with longer title");
+        let current = meta();
+        assert!(refresh_needed(
+            false,
+            current != previous,
+            &Retry::default()
+        ));
+        previous = current;
+
+        fs::remove_file(&notebook_path).unwrap();
+        let current = meta();
+        assert!(refresh_needed(
+            false,
+            current != previous,
+            &Retry::default()
+        ));
     }
 }

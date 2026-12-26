@@ -7,7 +7,7 @@
 # Zone 1 (port) holds code adapted from Hex and must not depend on zone 3.
 # Zone 2 (interop) reads Hex's folders or talks to Hex. Zone 3 is the product.
 [zones]
-port = ["crates/sidenote-asr/src", "crates/sidenote-recorder/src"]
+port = ["crates/sidenote-asr/src", "crates/sidenote-recorder/src", "crates/sidenote-speakers/src"]
 interop = ["src/core/recording_source", "src/hex_engine", "src/recorder"]
 product = ["src/core", "src/ui"]
 
@@ -41,6 +41,10 @@ upstream = [
 ported = ["3c39a2ef3de40048088335c9e22f86084e57ce4b", "45ae4612f3d34b67ee81744c0e331bb43a25a3f2", "fdc7ac86d009f8409d1b6aff4608352504299d1b", "72201b8eca2e214882930a2ad0ae55121fe57161", "8117450117a5c82285ace985caad0cef6aaefd16", "1f5d25fc44916e5a769a2a5aad0308e532bf74f1"]
 
 [[files]]
+local = "crates/sidenote-asr/src/vulkan.rs"
+upstream = ["src/windows/vulkan.rs@348ae39e87df45aac808ca6317e5a9f9b75da1b8"]
+
+[[files]]
 local = "crates/sidenote-asr/src/vad.rs"
 upstream = ["src/transcription/speech_detector.rs@68f866e9c77bfd86b2b4b6d32f6a9fc207768a78"]
 ported = ["5e3f3926ad275954b0c79d9a9be47893a16bd729", "d16e36e3d63243a7a71fd75f665efd687c94a945"]
@@ -52,6 +56,14 @@ upstream = ["src/meeting/transcript/announcements.rs@80b2f786e4b040e903d80ce06b9
 [[files]]
 local = "crates/sidenote-recorder/src/artifacts.rs"
 upstream = ["src/transcription/artifacts.rs"]
+
+[[files]]
+local = "crates/sidenote-recorder/src/call_apps.rs"
+upstream = [
+  "src/microphone_activity.rs@26e54a836bad1398b825bccd436b67eb573004b5",
+  "src/microphone_activity/catalog.rs@26e54a836bad1398b825bccd436b67eb573004b5",
+  "src/microphone_activity/windows.rs@26e54a836bad1398b825bccd436b67eb573004b5",
+]
 
 [[files]]
 local = "crates/sidenote-recorder/src/capture/loopback.rs"
@@ -100,8 +112,28 @@ local = "crates/sidenote-recorder/src/delta.rs"
 upstream = ["src/meeting/delta.rs"]
 
 [[files]]
+local = "crates/sidenote-recorder/src/detection.rs"
+upstream = [
+  "src/meeting/detection.rs@26e54a836bad1398b825bccd436b67eb573004b5",
+  "src/meeting/detection/catalog.rs@26e54a836bad1398b825bccd436b67eb573004b5",
+  "src/meeting/detection/detector.rs@26e54a836bad1398b825bccd436b67eb573004b5",
+]
+
+[[files]]
+local = "crates/sidenote-recorder/src/detection/end.rs"
+upstream = [
+  "src/meeting/detection.rs@26e54a836bad1398b825bccd436b67eb573004b5",
+  "src/meeting/watcher.rs@26e54a836bad1398b825bccd436b67eb573004b5",
+  "src/meeting/watcher/call_end.rs@26e54a836bad1398b825bccd436b67eb573004b5",
+]
+
+[[files]]
 local = "crates/sidenote-recorder/src/chunk_level.rs"
 upstream = ["src/meeting/chunk_level.rs@220f9d4fbff3b10371851949fc669e64920e4824"]
+
+[[files]]
+local = "crates/sidenote-recorder/src/downmix.rs"
+upstream = ["src/audio/downmix.rs@0eb6f16ea3774efe4401636a7a73725791433b60"]
 
 [[files]]
 local = "crates/sidenote-recorder/src/dsp.rs"
@@ -155,6 +187,10 @@ local = "crates/sidenote-recorder/src/models.rs"
 upstream = ["src/transcription/models.rs", "src/transcription/artifacts.rs"]
 
 [[files]]
+local = "crates/sidenote-recorder/src/noisy_speech.rs"
+upstream = ["src/transcription/noisy_speech.rs@38b50f12f08f5245d22a863f802443af088918dd"]
+
+[[files]]
 local = "crates/sidenote-recorder/src/pause_seams.rs"
 upstream = [
   "src/transcription/engine/pause_seams.rs@3bc50603791ad9423d657a30753b5a5d62a83677",
@@ -197,6 +233,10 @@ upstream = ["src/meeting.rs", "src/meeting/audio_writer.rs@b09efa75e0becc094ecad
 ported = ["b09efa75e0becc094ecad1067b54ea73dd21279e", "f6c628d5cca4f8017a814e4b93229b817ac5b8fd"]
 
 [[files]]
+local = "crates/sidenote-recorder/src/vocabulary.rs"
+upstream = ["src/dictation/vocabulary.rs@b39767204ab35f83eedd8cc7ea58f3f65ef8c56e"]
+
+[[files]]
 local = "crates/sidenote-recorder/src/warning.rs"
 upstream = ["src/meeting/warning.rs"]
 ported = ["e117dbe0cd5ede6228cc2d2734a7cb2fe8fbab3a", "8bdcb94c685670062095a827eaaf2e9fc9091450"]
@@ -205,3 +245,47 @@ ported = ["e117dbe0cd5ede6228cc2d2734a7cb2fe8fbab3a", "8bdcb94c685670062095a827e
 local = "crates/sidenote-recorder/src/watcher.rs"
 upstream = ["src/meeting/runtime.rs", "src/meeting/watcher.rs"]
 ported = ["12157b471d555c0759861efa61a71453dfcd537d"]
+
+[[files]]
+local = "crates/sidenote-speakers/src/cache.rs"
+upstream = ["src/meeting/speakers/voiceprints/cache.rs@26e54a836bad1398b825bccd436b67eb573004b5"]
+
+[[files]]
+local = "crates/sidenote-speakers/src/call_tests.rs"
+upstream = ["src/meeting/speakers/diarize/tests.rs@26e54a836bad1398b825bccd436b67eb573004b5"]
+
+[[files]]
+local = "crates/sidenote-speakers/src/campplus.rs"
+upstream = ["src/meeting/speakers/campplus.rs@26e54a836bad1398b825bccd436b67eb573004b5"]
+
+[[files]]
+local = "crates/sidenote-speakers/src/cluster.rs"
+upstream = ["src/meeting/speakers/diarize/cluster.rs@26e54a836bad1398b825bccd436b67eb573004b5"]
+
+[[files]]
+local = "crates/sidenote-speakers/src/diarize.rs"
+upstream = ["src/meeting/speakers/diarize/mod.rs@26e54a836bad1398b825bccd436b67eb573004b5"]
+
+[[files]]
+local = "crates/sidenote-speakers/src/evidence.rs"
+upstream = ["src/meeting/speakers/evidence.rs@26e54a836bad1398b825bccd436b67eb573004b5"]
+
+[[files]]
+local = "crates/sidenote-speakers/src/fbank.rs"
+upstream = ["src/meeting/speakers/fbank.rs@26e54a836bad1398b825bccd436b67eb573004b5"]
+
+[[files]]
+local = "crates/sidenote-speakers/src/scoring.rs"
+upstream = ["src/meeting/speakers/diarize/resegment.rs@26e54a836bad1398b825bccd436b67eb573004b5"]
+
+[[files]]
+local = "crates/sidenote-speakers/src/seeds.rs"
+upstream = ["src/meeting/speakers/diarize/seeds.rs@26e54a836bad1398b825bccd436b67eb573004b5"]
+
+[[files]]
+local = "crates/sidenote-speakers/src/testing.rs"
+upstream = ["src/meeting/speakers/diarize/tests.rs@26e54a836bad1398b825bccd436b67eb573004b5"]
+
+[[files]]
+local = "crates/sidenote-speakers/src/wav.rs"
+upstream = ["src/meeting/speakers/voiceprints/wav.rs@26e54a836bad1398b825bccd436b67eb573004b5"]

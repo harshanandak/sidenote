@@ -71,7 +71,7 @@ type Sessions = BTreeMap<String, Session>;
 static INTAKE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub(crate) struct IntakeLock {
     // Fields drop in this order. Keep the mutex held until the file lock is gone.
-    _file: std::fs::File,
+    _file: store_io::LockGuard,
     #[cfg(all(test, feature = "asr-runtime"))]
     _trace: crate::service::speech::proofs::IntakeTrace,
     _thread: std::sync::MutexGuard<'static, ()>,

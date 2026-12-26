@@ -24,6 +24,20 @@ pub struct Part {
     pub started_ms: i64,
     pub duration_ms: u64,
 }
+/// The process that first saved a pending start. It applies only to that start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingStartSaver {
+    pub start_ms: i64,
+    pub pid: u32,
+}
+impl PendingStartSaver {
+    fn current(start_ms: i64) -> Self {
+        Self {
+            start_ms,
+            pid: std::process::id(),
+        }
+    }
+}
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Meeting {
@@ -36,6 +50,10 @@ pub struct Meeting {
     pub pending_start_ms: Option<i64>,
     #[serde(default)]
     pub pending_start_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_start_pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_start_saver: Option<PendingStartSaver>,
     pub requested_parts: usize,
 }
 fn valid(id: &str) -> bool {
@@ -52,7 +70,10 @@ fn path(root: &Path, id: &str) -> io::Result<PathBuf> {
 }
 pub fn read(root: &Path, id: &str) -> io::Result<Option<Meeting>> {
     let path = path(root, id)?;
-    read_record(id, file_reads::read(&path, file_reads::SUMMARY_MAX))
+    read_record(
+        id,
+        file_reads::read_published(&path, file_reads::SUMMARY_MAX),
+    )
 }
 fn read_locked(record: &Path, id: &str) -> io::Result<Option<Meeting>> {
     use super::meeting_router::inputs::Snapshot;
@@ -83,6 +104,8 @@ fn read_record(id: &str, raw: io::Result<impl AsRef<[u8]>>) -> io::Result<Option
 thread_local! {
     static BEFORE_END_RECORD_LOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::Cell::new(None) };
+    static BETWEEN_HELD_IN_SCANS: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// Return the saved terminal record, or None if the observation no longer applies.
@@ -100,7 +123,7 @@ pub fn end_in_hex(root: &Path, id: &str, expected_part: &str) -> io::Result<Opti
     if let Some(hook) = BEFORE_END_RECORD_LOCK.take() {
         hook();
     }
-    let _lock = store_io::lock(&record.with_extension("lock"))?;
+    let _lock = super::meeting_delete::MeetingClaim::lock(&record.with_extension("lock"))?;
     let Some(mut saved) = read(root, id)? else {
         return Ok(None);
     };
@@ -142,7 +165,8 @@ pub fn pause_failed_submission(
     };
     let _claim = meeting.claim(root)?;
     let path = path(root, id)?;
-    let _lock = store_io::lock(&path.with_extension("lock")).map_err(record_busy)?;
+    let _lock = super::meeting_delete::MeetingClaim::lock(&path.with_extension("lock"))
+        .map_err(record_busy)?;
     let Some(mut saved) = read_locked(&path, id)? else {
         return Ok(None);
     };
@@ -167,6 +191,31 @@ pub fn pause_failed_submission(
 }
 
 pub fn list(root: &Path) -> io::Result<Vec<Meeting>> {
+    list_with(root, Err)
+}
+
+/// [`list`] without the records whose own content is damaged, and whether there were any.
+/// A folder or file that cannot be read now is still an error, so callers can try again.
+/// Never use it to decide that a recording is unowned or safe to delete.
+pub fn list_undamaged(root: &Path) -> io::Result<(Vec<Meeting>, bool)> {
+    let mut damaged = false;
+    let meetings = list_with(root, |error| {
+        if !matches!(
+            error.kind(),
+            io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+        ) {
+            return Err(error);
+        }
+        damaged = true;
+        Ok(())
+    })?;
+    Ok((meetings, damaged))
+}
+
+fn list_with(
+    root: &Path,
+    mut unreadable: impl FnMut(io::Error) -> io::Result<()>,
+) -> io::Result<Vec<Meeting>> {
     let directory = root.join("local/meeting-parts");
     let entries = match file_reads::dir_iter(&directory) {
         Ok(entries) => entries,
@@ -178,8 +227,10 @@ pub fn list(root: &Path) -> io::Result<Vec<Meeting>> {
         let p = entry?.path();
         if p.extension().is_some_and(|e| e == "json") {
             let id = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            if let Some(m) = read(root, id)? {
-                result.push(m);
+            match read(root, id) {
+                Ok(Some(m)) => result.push(m),
+                Ok(None) => {}
+                Err(error) => unreadable(error)?,
             }
         }
     }
@@ -205,7 +256,7 @@ pub fn mark_restore_skipped(root: &Path, id: &str) -> io::Result<bool> {
         return Err(store_io::invalid("Invalid meeting id"));
     }
     let path = restore_skips_path(root);
-    let _lock = store_io::lock(&path.with_extension("lock"))?;
+    let _lock = super::meeting_delete::MeetingClaim::lock(&path.with_extension("lock"))?;
     let mut skipped = restore_skips(root);
     if !skipped.insert(id.to_owned()) {
         return Ok(false);
@@ -217,31 +268,58 @@ pub fn owner(root: &Path, part: &str) -> io::Result<Option<Meeting>> {
     scan_owner(root, part, true)
 }
 
+struct OwnerScan {
+    owner: Option<Meeting>,
+    can_create: bool,
+}
+
 fn scan_owner(root: &Path, part: &str, require_unique: bool) -> io::Result<Option<Meeting>> {
+    scan_owner_details(root, part, require_unique).map(|scan| scan.owner)
+}
+
+fn scan_owner_details(root: &Path, part: &str, require_unique: bool) -> io::Result<OwnerScan> {
     let directory = root.join("local/meeting-parts");
     if !file_reads::directory(&directory) {
         return if directory.try_exists()? {
             Err(store_io::invalid("Unsafe meeting parts folder"))
         } else {
-            Ok(None)
+            Ok(OwnerScan {
+                owner: None,
+                can_create: true,
+            })
         };
     }
     // Ownership is read directly from disk, even inside a catalog refresh scope.
     let mut entries = std::fs::read_dir(&directory)?;
     let mut owner = None;
+    let mut count = 0;
     for entry in entries.by_ref().take(file_reads::ENTRIES_MAX) {
+        count += 1;
         let path = entry?.path();
-        if path.extension().is_some_and(|e| e == "json") {
-            let id = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            if let Some(meeting) = read_locked(&path, id)?
-                && meeting.parts.iter().any(|p| p.id == part)
-            {
-                if !require_unique {
-                    return Ok(Some(meeting));
-                }
-                if owner.replace(meeting).is_some() {
-                    return Err(store_io::invalid("Recording part has multiple owners"));
-                }
+        if !path.extension().is_some_and(|e| e == "json") {
+            continue;
+        }
+        let id = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        if !valid(id) {
+            continue;
+        }
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if file_reads::regular(&meta) => {}
+            Ok(_) => continue,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        }
+        if let Some(meeting) = read_locked(&path, id)?
+            && meeting.parts.iter().any(|p| p.id == part)
+        {
+            if !require_unique {
+                return Ok(OwnerScan {
+                    owner: Some(meeting),
+                    can_create: false,
+                });
+            }
+            if owner.replace(meeting).is_some() {
+                return Err(store_io::invalid("Recording part has multiple owners"));
             }
         }
     }
@@ -250,7 +328,24 @@ fn scan_owner(root: &Path, part: &str, require_unique: bool) -> io::Result<Optio
             "Meeting parts folder entry limit exceeded",
         ));
     }
-    Ok(owner)
+    let can_create = count + 2 <= file_reads::ENTRIES_MAX;
+    Ok(OwnerScan { owner, can_create })
+}
+
+fn with_part_owner_scan<T>(
+    root: &Path,
+    part: &str,
+    write: impl FnOnce(OwnerScan) -> io::Result<T>,
+) -> io::Result<T> {
+    path(root, part)?;
+    let lock = root
+        .join("local/meeting-part-owners")
+        .join(format!("{part}.lock"));
+    let _part = super::meeting_delete::MeetingClaim::lock(&lock).map_err(record_busy)?;
+    // Undo takes the exclusive recycle claim for each part before restoring its record.
+    let _recycle =
+        super::meeting_delete::claim_write(root, part)?.ok_or(io::ErrorKind::NotFound)?;
+    write(scan_owner_details(root, part, true)?)
 }
 
 fn with_part_owner<T>(
@@ -258,15 +353,7 @@ fn with_part_owner<T>(
     part: &str,
     write: impl FnOnce(Option<Meeting>) -> io::Result<T>,
 ) -> io::Result<T> {
-    path(root, part)?;
-    let lock = root
-        .join("local/meeting-part-owners")
-        .join(format!("{part}.lock"));
-    let _part = store_io::lock(&lock).map_err(record_busy)?;
-    // Undo takes the exclusive recycle claim for each part before restoring its record.
-    let _recycle =
-        super::meeting_delete::claim_write(root, part)?.ok_or(io::ErrorKind::NotFound)?;
-    write(owner(root, part)?)
+    with_part_owner_scan(root, part, |scan| write(scan.owner))
 }
 pub enum Draft {
     Empty,
@@ -287,7 +374,7 @@ pub fn discard_pending(root: &Path, id: &str, draft: Draft) -> io::Result<bool> 
         .unwrap_or_else(|e| e.into_inner());
     let record = path(root, id)?;
     let _claim = super::meeting_delete::claim_write(root, id)?.ok_or(io::ErrorKind::NotFound)?;
-    let _lock = store_io::lock(&record.with_extension("lock"))?;
+    let _lock = super::meeting_delete::MeetingClaim::lock(&record.with_extension("lock"))?;
     let Some(m) = read(root, id)? else {
         return Ok(false);
     };
@@ -316,7 +403,7 @@ pub fn retire_start(
     let Some(_claim) = super::meeting_delete::claim_write(root, id)? else {
         return Ok(None);
     };
-    let _lock = store_io::lock(&record.with_extension("lock"))?;
+    let _lock = super::meeting_delete::MeetingClaim::lock(&record.with_extension("lock"))?;
     let Some(mut m) = read(root, id)? else {
         return Ok(None);
     };
@@ -331,6 +418,8 @@ pub fn retire_start(
     }
     m.pending_start_ms = None;
     m.pending_start_id = None;
+    m.pending_start_pid = None;
+    m.pending_start_saver = None;
     store_io::write(&record, &m)?;
     Ok(Some(m))
 }
@@ -350,30 +439,66 @@ fn discard_empty_record(
             "The primary notes file is missing",
         ));
     }
-    if remove_empty_inputs(&folder, &m.view_manifest()).unwrap_or(false) {
+    if remove_empty_inputs(&folder, &m).unwrap_or(false) {
         return std::fs::remove_file(record);
     }
-    if m.pending_start_ms.take().is_some() | m.pending_start_id.take().is_some()
+    if m.pending_start_ms.take().is_some()
+        | m.pending_start_id.take().is_some()
+        | m.pending_start_pid.take().is_some()
         || m.phase != Phase::Ended
     {
         m.phase = Phase::Ended;
+        m.pending_start_saver = None;
         store_io::write(record, &m)?;
     }
     Ok(())
 }
 
-fn generated_empty_manifest(path: &Path, expected: &serde_json::Value) -> io::Result<bool> {
+fn generated_empty_manifest(path: &Path, meeting: &Meeting) -> io::Result<bool> {
     if !file_reads::regular(&std::fs::symlink_metadata(path)?) {
         return Ok(false);
     }
     let raw = file_reads::read(path, file_reads::SUMMARY_MAX)?;
-    Ok(serde_json::from_slice::<serde_json::Value>(raw.as_ref())
-        .is_ok_and(|value| &value == expected))
+    Ok(
+        serde_json::from_slice::<serde_json::Value>(raw.as_ref()).is_ok_and(|value| {
+            value == meeting.empty_view_manifest() || value == meeting.view_manifest()
+        }),
+    )
 }
 
 #[cfg(test)]
-static RESTORE_EMPTY_LOCK_HOOK: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>> =
+struct RestoreEmptyLockHook {
+    waiting: std::sync::mpsc::Sender<()>,
+    release: std::sync::mpsc::Receiver<()>,
+}
+
+#[cfg(test)]
+static RESTORE_EMPTY_LOCK_HOOK: std::sync::Mutex<Option<RestoreEmptyLockHook>> =
     std::sync::Mutex::new(None);
+
+/// Discard an unstarted meeting with no pending start when closing its page.
+/// Return the current meeting when it has parts or a pending start.
+pub fn discard_empty(root: &Path, id: &str, draft: Draft) -> io::Result<Option<Meeting>> {
+    let _write = super::live::NOTES_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let record = path(root, id)?;
+    let Some(_claim) = super::meeting_delete::claim_write(root, id)? else {
+        return Ok(None);
+    };
+    let _lock = super::meeting_delete::MeetingClaim::lock(&record.with_extension("lock"))?;
+    let Some(m) = read(root, id)? else {
+        return Ok(None);
+    };
+    if m.phase == Phase::Ended {
+        return Ok(None);
+    }
+    if !m.parts.is_empty() || m.pending_start_ms.is_some() {
+        return Ok(Some(m));
+    }
+    discard_empty_record(root, &record, m, draft)?;
+    Ok(None)
+}
 
 /// Restore-time cleanup for one empty record. The returned meeting is a fresh non-empty record.
 pub fn restore_empty(root: &Path, id: &str) -> io::Result<Option<Meeting>> {
@@ -383,10 +508,15 @@ pub fn restore_empty(root: &Path, id: &str) -> io::Result<Option<Meeting>> {
     let record = path(root, id)?;
     let _claim = super::meeting_delete::claim_write(root, id)?.ok_or(io::ErrorKind::NotFound)?;
     #[cfg(test)]
-    if let Some(hook) = &*RESTORE_EMPTY_LOCK_HOOK.lock().unwrap() {
-        let _ = hook.send(());
+    let release = RESTORE_EMPTY_LOCK_HOOK.lock().unwrap().take().map(|hook| {
+        let _ = hook.waiting.send(());
+        hook.release
+    });
+    #[cfg(test)]
+    if let Some(release) = release {
+        let _ = release.recv();
     }
-    let _lock = store_io::lock(&record.with_extension("lock"))?;
+    let _lock = super::meeting_delete::MeetingClaim::lock(&record.with_extension("lock"))?;
     let Some(mut m) = read(root, id)? else {
         return Ok(None);
     };
@@ -396,7 +526,7 @@ pub fn restore_empty(root: &Path, id: &str) -> io::Result<Option<Meeting>> {
     if !m.is_empty() {
         return Ok(Some(m));
     }
-    if remove_empty_inputs(&inputs(root).join(id), &m.view_manifest())? {
+    if remove_empty_inputs(&inputs(root).join(id), &m)? {
         std::fs::remove_file(&record)?;
     } else {
         m.phase = Phase::Ended;
@@ -406,35 +536,61 @@ pub fn restore_empty(root: &Path, id: &str) -> io::Result<Option<Meeting>> {
 }
 
 /// Only a generated view can be removed from an otherwise empty inputs directory.
-fn remove_empty_inputs(folder: &Path, expected: &serde_json::Value) -> io::Result<bool> {
+fn remove_empty_inputs(folder: &Path, meeting: &Meeting) -> io::Result<bool> {
     match std::fs::symlink_metadata(folder) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
         Err(error) => return Err(error),
         Ok(meta) if !meta.is_dir() || crate::platform::linked(&meta) => return Ok(false),
         Ok(_) => {}
     }
-    let entries = std::fs::read_dir(folder)?
-        .take(2)
-        .collect::<io::Result<Vec<_>>>()?;
-    let manifest = match entries.as_slice() {
-        [] => None,
-        [entry] if entry.file_name() == "manifest.json" => {
-            let manifest = entry.path();
-            if !generated_empty_manifest(&manifest, expected)? {
+    let mut manifest = None;
+    let mut empty_notes = None;
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let path = entry.path();
+        if name == "manifest.json" && manifest.is_none() {
+            if !generated_empty_manifest(&path, meeting)? {
                 return Ok(false);
             }
-            std::fs::remove_file(&manifest)?;
-            Some(manifest)
+            manifest = Some(path);
+        } else if name == super::live::NOTES_FILE && empty_notes.is_none() {
+            let meta = std::fs::symlink_metadata(&path)?;
+            if !file_reads::regular(&meta) || meta.len() != 0 {
+                return Ok(false);
+            }
+            empty_notes = Some(path);
+        } else {
+            return Ok(false);
         }
-        _ => return Ok(false),
-    };
+    }
+    if let Some(path) = &manifest {
+        std::fs::remove_file(path)?;
+    }
+    if let Some(path) = &empty_notes
+        && let Err(error) = std::fs::remove_file(path)
+    {
+        if let Some(manifest) = manifest {
+            let _ = store_io::publish(
+                &manifest,
+                &serde_json::to_vec_pretty(&meeting.empty_view_manifest())?,
+            );
+        }
+        return Err(error);
+    }
     if let Err(error) = std::fs::remove_dir(folder) {
         if error.kind() == io::ErrorKind::NotFound {
             return Ok(true);
         }
         if let Some(manifest) = manifest {
             // Another file or a lock can stop removal. Restore only our view, without replacing anything.
-            let _ = store_io::publish(&manifest, &serde_json::to_vec_pretty(expected)?);
+            let _ = store_io::publish(
+                &manifest,
+                &serde_json::to_vec_pretty(&meeting.empty_view_manifest())?,
+            );
+        }
+        if let Some(notes) = empty_notes {
+            let _ = store_io::publish(&notes, &[]);
         }
         return Err(error);
     }
@@ -452,7 +608,7 @@ pub fn source(root: &Path, hex: &Path, id: &str) -> PathBuf {
     }
 }
 impl Meeting {
-    pub(crate) fn ended_in_hex(&self) -> bool {
+    pub fn ended_in_hex(&self) -> bool {
         self.phase == Phase::Ended
             && self.terminal_reason == Some(TerminalReason::EndedInHex)
             && self.pending_start_ms.is_none()
@@ -470,6 +626,7 @@ impl Meeting {
             && self.requested_parts == 0
             && self.pending_start_ms.is_none()
             && self.pending_start_id.is_none()
+            && self.pending_start_pid.is_none()
     }
 
     pub fn start_ms(&self) -> Option<i64> {
@@ -500,7 +657,7 @@ impl Meeting {
     pub fn write_view(&self, root: &Path) -> io::Result<()> {
         let _claim = self.claim(root)?;
         let record = path(root, &self.id)?;
-        let _lock = store_io::lock(&record.with_extension("lock"))?;
+        let _lock = super::meeting_delete::MeetingClaim::lock(&record.with_extension("lock"))?;
         if read_locked(&record, &self.id)?.is_some_and(|saved| saved.requested_parts > 0) {
             return Ok(());
         }
@@ -510,7 +667,7 @@ impl Meeting {
     fn repair_missing_view(&self, root: &Path) -> io::Result<Self> {
         let _claim = self.claim(root)?;
         let record = path(root, &self.id)?;
-        let _lock = store_io::lock(&record.with_extension("lock"))?;
+        let _lock = super::meeting_delete::MeetingClaim::lock(&record.with_extension("lock"))?;
         let saved = read_locked(&record, &self.id)?.ok_or(io::ErrorKind::NotFound)?;
         let view = inputs(root).join(&saved.id).join("manifest.json");
         match std::fs::symlink_metadata(view) {
@@ -525,6 +682,11 @@ impl Meeting {
     fn view_manifest(&self) -> serde_json::Value {
         serde_json::json!({"schema_version":1,
         "status":"complete","created_at_ms":self.parts.first().map(|p|p.started_ms).or(self.pending_start_ms),"duration_ms":self.elapsed_ms()})
+    }
+
+    fn empty_view_manifest(&self) -> serde_json::Value {
+        serde_json::json!({"schema_version":1,
+        "status":"complete","created_at_ms":self.start_ms(),"duration_ms":self.elapsed_ms()})
     }
 
     fn write_view_claimed(&self, root: &Path) -> io::Result<()> {
@@ -549,11 +711,12 @@ impl Meeting {
 
     fn save_record(&self, root: &Path, resumed: Option<&str>) -> io::Result<Self> {
         let path = path(root, &self.id)?;
-        let _lock = store_io::lock(&path.with_extension("lock"))?;
+        let _lock = super::meeting_delete::MeetingClaim::lock(&path.with_extension("lock"))?;
         self.save_record_locked(&path, resumed)
     }
     fn save_record_locked(&self, path: &Path, resumed: Option<&str>) -> io::Result<Self> {
         let mut next = self.clone();
+        let mut same_start = None;
         if let Some(saved) = read_locked(path, &self.id)? {
             let new_recording = resumed.is_some_and(|id| saved.parts.iter().all(|p| p.id != id));
             if !new_recording && (saved.terminal_reason.is_some() || next.terminal_reason.is_some())
@@ -572,10 +735,28 @@ impl Meeting {
                     {
                         next.pending_start_id = saved.pending_start_id.clone();
                     }
+                    if next.pending_start_ms != saved.pending_start_ms
+                        || next.pending_start_pid.is_none()
+                    {
+                        next.pending_start_pid = saved.pending_start_pid;
+                    }
                     next.pending_start_ms = saved.pending_start_ms;
                 }
                 next.terminal_reason = saved.terminal_reason;
             }
+            if next.pending_start_ms.is_none() {
+                next.pending_start_pid = None;
+            } else if next.pending_start_ms == saved.pending_start_ms {
+                if next.pending_start_pid.is_none() {
+                    next.pending_start_pid = saved.pending_start_pid;
+                }
+            } else if saved.pending_start_ms.is_some()
+                && next.pending_start_pid == saved.pending_start_pid
+            {
+                next.pending_start_pid = None;
+            }
+            same_start = (next.pending_start_ms == saved.pending_start_ms)
+                .then_some(saved.pending_start_saver);
             let mut parts = saved.parts;
             for part in &next.parts {
                 if let Some(old) = parts.iter_mut().find(|p| p.id == part.id) {
@@ -588,6 +769,15 @@ impl Meeting {
             next.notes_parts = next.notes_parts.max(saved.notes_parts);
             next.requested_parts = next.requested_parts.max(saved.requested_parts);
         }
+        next.pending_start_saver = match (next.pending_start_ms, same_start) {
+            (None, _) => None,
+            (Some(_), Some(saver)) => saver,
+            (Some(start_ms), None) => Some(
+                next.pending_start_saver
+                    .filter(|saver| saver.start_ms == start_ms)
+                    .unwrap_or_else(|| PendingStartSaver::current(start_ms)),
+            ),
+        };
         store_io::write(path, &next)?;
         Ok(next)
     }
@@ -601,7 +791,7 @@ impl Meeting {
     ) -> io::Result<()> {
         let _claim = self.claim(root)?;
         let record = path(root, &self.id)?;
-        let _lock = store_io::lock(&record.with_extension("lock"))?;
+        let _lock = super::meeting_delete::MeetingClaim::lock(&record.with_extension("lock"))?;
         let mut saved = read(root, &self.id)?.ok_or(io::ErrorKind::NotFound)?;
         let same_request = saved.requested_parts == self.requested_parts;
         let mut changed = false;
@@ -630,6 +820,7 @@ impl Meeting {
         let m = Self {
             id,
             pending_start_ms: Some(started_ms),
+            pending_start_saver: Some(PendingStartSaver::current(started_ms)),
             ..Default::default()
         };
         // Publish the view before the record so a failed view write leaves no
@@ -637,7 +828,7 @@ impl Meeting {
         // writes; the record uses create-only publication.
         let _claim = m.claim(root)?;
         let record = path(root, &m.id)?;
-        let _lock = store_io::lock(&record.with_extension("lock"))?;
+        let _lock = super::meeting_delete::MeetingClaim::lock(&record.with_extension("lock"))?;
         if read(root, &m.id)?.is_some() {
             return Err(io::Error::from(io::ErrorKind::AlreadyExists));
         }
@@ -670,12 +861,17 @@ impl Meeting {
         started_ms: i64,
         external_start: Option<i64>,
     ) -> io::Result<Option<Self>> {
-        let meeting = with_part_owner(root, id, |owner| {
-            if owner.is_some() {
-                return Ok(owner);
+        let meeting = with_part_owner_scan(root, id, |scan| {
+            if scan.owner.is_some() {
+                return Ok(scan.owner);
+            }
+            if !scan.can_create {
+                return Err(store_io::invalid(
+                    "Meeting parts folder entry limit exceeded",
+                ));
             }
             if let Some(at) = external_start
-                && pending_at(root, at)?.next().is_some()
+                && pending_at(root, at, id)?.next().is_some()
             {
                 return Ok(None);
             }
@@ -694,6 +890,8 @@ impl Meeting {
                 notes_parts: 0,
                 pending_start_ms: None,
                 pending_start_id: None,
+                pending_start_pid: None,
+                pending_start_saver: None,
                 requested_parts: 0,
             };
             m.save(root)?;
@@ -737,7 +935,7 @@ impl Meeting {
         next.resume_part(id, started_ms);
         let _claim = next.claim(root)?;
         let record = path(root, &self.id)?;
-        let _lock = store_io::lock(&record.with_extension("lock"))?;
+        let _lock = super::meeting_delete::MeetingClaim::lock(&record.with_extension("lock"))?;
         let Some(mut saved) = read_locked(&record, &self.id)? else {
             return Ok(false);
         };
@@ -768,6 +966,53 @@ impl Meeting {
         self.phase = Phase::Recording;
         self.pending_start_ms = None;
         self.pending_start_id = None;
+        self.pending_start_pid = None;
+        self.pending_start_saver = None;
+    }
+    /// Record the process that sent the Start for this exact pending attempt.
+    /// Leaves other saved fields untouched and never overwrites a different start.
+    pub fn record_pending_start_pid(
+        &mut self,
+        root: &Path,
+        pending_ms: i64,
+        pid: u32,
+    ) -> io::Result<bool> {
+        let _claim = self.claim(root)?;
+        let record = path(root, &self.id)?;
+        let _lock = super::meeting_delete::MeetingClaim::lock(&record.with_extension("lock"))?;
+        let Some(mut saved) = read_locked(&record, &self.id)? else {
+            return Ok(false);
+        };
+        if saved.pending_start_ms != Some(pending_ms) {
+            return Ok(false);
+        }
+        if saved.pending_start_pid == Some(pid) {
+            self.pending_start_pid = Some(pid);
+            return Ok(true);
+        }
+        saved.pending_start_pid = Some(pid);
+        store_io::write(&record, &saved)?;
+        self.pending_start_pid = Some(pid);
+        Ok(true)
+    }
+    /// Whether `id` can belong to this meeting's pending Start.
+    /// A record without a saved pid keeps the legacy time-only behavior.
+    /// Until a Start is sent, the process that saved it decides, once that process is gone.
+    fn pending_start_accepts(&self, id: &str) -> bool {
+        let saver = self
+            .pending_start_saver
+            .filter(|saver| Some(saver.start_ms) == self.pending_start_ms)
+            .map(|saver| saver.pid)
+            .filter(|pid| *pid != std::process::id());
+        let Some(pid) = self.pending_start_pid.or(saver) else {
+            return true;
+        };
+        if self.pending_start_id.as_deref() == Some(id) {
+            return true;
+        }
+        id.rsplit_once('-')
+            .and_then(|(_, suffix)| suffix.parse::<u32>().ok())
+            == Some(pid)
     }
     /// Remembers the id a confirmed Start reply names so a later status poll
     /// can adopt the part once its manifest lands. Persists with the pending
@@ -815,6 +1060,26 @@ impl Meeting {
         }
         super::notes::queue::input_finished(root, &folder, &self.id)
     }
+    /// Whether a saved summary or job already covers every part, not only those before a resume.
+    pub fn notes_settled(&self, root: &Path, hex: &Path) -> io::Result<bool> {
+        let folder = inputs(root);
+        if self.requested_parts == 0 && self.parts.len() == 1 {
+            return Ok(
+                super::meeting_job::preserve_summary(&folder.join(&self.id), false)
+                    || super::meeting_job::preserve_summary(&hex.join(&self.id), false)
+                    || super::notes::queue::has_job(root, &self.id)?,
+            );
+        }
+        if self.requested_parts != self.parts.len() {
+            return Ok(false);
+        }
+        match super::notes::queue::accepted(root, &folder, &self.id) {
+            Ok(true) => Ok(true),
+            Ok(false) => self.notes_ready(root),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
     pub fn stale(&self) -> bool {
         self.notes_parts > 0 && self.parts.len() > self.notes_parts
     }
@@ -833,7 +1098,9 @@ impl Meeting {
     ) -> impl Iterator<Item = io::Result<serde_json::Value>> + 'a {
         self.parts.iter_mut().map(move |part| {
             let m = super::speakers::manifest(&hex.join(&part.id))?;
-            if let Some(duration) = m["duration_ms"]
+            if let Some(duration) = super::meetings::interrupted_audio_ms(&m) {
+                part.duration_ms = duration;
+            } else if let Some(duration) = m["duration_ms"]
                 .as_f64()
                 .filter(|d| d.is_finite() && *d >= 0.0)
             {
@@ -868,7 +1135,7 @@ impl Meeting {
         let Some(since) = self.pending_start_ms else {
             return Ok(false);
         };
-        let Ok(Some(candidate)) = adoption_candidate(hex, since, &self.parts) else {
+        let Ok(Some(candidate)) = adoption_candidate(root, hex, since, self) else {
             return Ok(false);
         };
         if active && wire.is_none() {
@@ -897,7 +1164,7 @@ impl Meeting {
         let Some(since) = self.pending_start_ms else {
             return Some("no pending start".to_owned());
         };
-        let (id, at, manifest) = match adoption_candidate(hex, since, &self.parts) {
+        let (id, at, manifest) = match adoption_candidate(root, hex, since, self) {
             Err(error) => {
                 return Some(format!("adoption scan rejected the manifests: {error}"));
             }
@@ -932,7 +1199,7 @@ impl Meeting {
             Ok(_) => {}
             Err(error) => return Some(format!("owner lookup for part {id} failed: {error}")),
         }
-        match pending_at(root, at) {
+        match pending_at(root, at, &id) {
             Ok(contenders) => {
                 if let Some(other) = contenders.into_iter().find(|m| m.id != self.id) {
                     return Some(format!(
@@ -968,7 +1235,7 @@ impl Meeting {
         }
         with_part_owner(root, &id, |owner| {
             if owner.is_some_and(|m| m.id != self.id)
-                || pending_at(root, at)?.any(|m| m.id != self.id)
+                || pending_at(root, at, &id)?.any(|m| m.id != self.id)
             {
                 return Ok(false);
             }
@@ -986,7 +1253,7 @@ impl Meeting {
     pub fn recover_recording(&mut self, root: &Path, hex: &Path, part: &str) -> io::Result<bool> {
         let _claim = self.claim(root)?;
         let record = path(root, &self.id)?;
-        let _lock = store_io::lock(&record.with_extension("lock"))?;
+        let _lock = super::meeting_delete::MeetingClaim::lock(&record.with_extension("lock"))?;
         let mut saved = read_locked(&record, &self.id)?.ok_or(io::ErrorKind::NotFound)?;
         if !saved.can_recover_recording(part) {
             return Ok(false);
@@ -1038,6 +1305,22 @@ impl Meeting {
         self.restore_view(root, hex)
     }
 
+    fn pending_start_owned_by_other(&self, root: &Path, hex: &Path, since: i64) -> bool {
+        let Ok(found) = window_manifests(root, hex, since, self) else {
+            return false;
+        };
+        if found.is_empty() {
+            return false;
+        }
+        let Ok(held) = held_ids(root) else {
+            return false;
+        };
+        found.iter().all(|(id, _, _)| held.contains(id))
+            && found
+                .iter()
+                .all(|(id, _, _)| owner(root, id).is_ok_and(|m| m.is_some_and(|m| m.id != self.id)))
+    }
+
     /// Only a complete scan with no candidate can report an unmatched attempt.
     pub fn recover_pending_start(
         &mut self,
@@ -1047,23 +1330,31 @@ impl Meeting {
         let Some(since) = self.pending_start_ms else {
             return Ok(PendingStartRecovery::Waiting);
         };
-        Ok(match adoption_candidate(hex, since, &self.parts) {
+        Ok(match adoption_candidate(root, hex, since, self) {
             Ok(Some(candidate)) => {
                 if self.adopt_candidate(root, None, false, candidate)? {
                     PendingStartRecovery::Adopted
+                } else if self.pending_start_owned_by_other(root, hex, since) {
+                    PendingStartRecovery::Unmatched
                 } else {
                     PendingStartRecovery::Waiting
                 }
             }
             Ok(None) => PendingStartRecovery::Unmatched,
-            _ => PendingStartRecovery::Waiting,
+            Err(_) => {
+                if self.pending_start_owned_by_other(root, hex, since) {
+                    PendingStartRecovery::Unmatched
+                } else {
+                    PendingStartRecovery::Waiting
+                }
+            }
         })
     }
 
     pub fn restore_view(mut self, root: &Path, hex: &Path) -> io::Result<Self> {
         let _claim = self.claim(root)?;
         let record = path(root, &self.id)?;
-        let _lock = store_io::lock(&record.with_extension("lock"))?;
+        let _lock = super::meeting_delete::MeetingClaim::lock(&record.with_extension("lock"))?;
         self = read_locked(&record, &self.id)?.ok_or(io::ErrorKind::NotFound)?;
         self.refresh(hex)?;
         if self.phase == Phase::Recording {
@@ -1171,10 +1462,16 @@ fn in_window(since: i64, at: i64) -> bool {
     (since..=since.saturating_add(25_000)).contains(&at)
 }
 
-fn pending_at(root: &Path, at: i64) -> io::Result<impl Iterator<Item = Meeting>> {
-    Ok(list(root)?
-        .into_iter()
-        .filter(move |m| m.pending_start_ms.is_some_and(|since| in_window(since, at))))
+fn pending_at(
+    root: &Path,
+    at: i64,
+    recording_id: &str,
+) -> io::Result<impl Iterator<Item = Meeting>> {
+    let recording_id = recording_id.to_owned();
+    Ok(list(root)?.into_iter().filter(move |m| {
+        m.pending_start_ms.is_some_and(|since| in_window(since, at))
+            && m.pending_start_accepts(&recording_id)
+    }))
 }
 
 pub fn unclaimed_for_recovery(root: &Path, hex: &Path, id: &str) -> io::Result<bool> {
@@ -1187,16 +1484,18 @@ pub fn unclaimed_for_recovery(root: &Path, hex: &Path, id: &str) -> io::Result<b
         let at = manifest["created_at_ms"]
             .as_i64()
             .ok_or_else(|| store_io::invalid("Recording manifest has no start time"))?;
-        Ok(pending_at(root, at)?.next().is_none())
+        Ok(pending_at(root, at, id)?.next().is_none())
     })
 }
 
 /// Every unowned recording manifest inside the Resume window.
 fn window_manifests(
+    root: &Path,
     hex: &Path,
     since: i64,
-    owned: &[Part],
+    meeting: &Meeting,
 ) -> io::Result<Vec<(String, i64, serde_json::Value)>> {
+    let suppressed = super::meeting_delete::suppressed_ids(root)?;
     let mut entries = file_reads::dir_iter(hex)?;
     let mut found = Vec::new();
     for entry in entries.by_ref().take(file_reads::ENTRIES_MAX) {
@@ -1205,7 +1504,11 @@ fn window_manifests(
             continue;
         }
         let id = entry.file_name().to_string_lossy().into_owned();
-        if !valid(&id) || owned.iter().any(|p| p.id == id) {
+        if !valid(&id)
+            || suppressed.contains(&id)
+            || meeting.parts.iter().any(|p| p.id == id)
+            || !meeting.pending_start_accepts(&id)
+        {
             continue;
         }
         let raw = file_reads::read(&entry.path().join("manifest.json"), 1024 * 1024)?;
@@ -1229,17 +1532,26 @@ fn window_manifests(
 }
 
 fn adoption_candidate(
+    root: &Path,
     hex: &Path,
     since: i64,
-    owned: &[Part],
+    meeting: &Meeting,
 ) -> io::Result<Option<(String, i64, serde_json::Value)>> {
-    let mut found = window_manifests(hex, since, owned)?;
+    let mut found = window_manifests(root, hex, since, meeting)?;
     match found.len() {
         0 => Ok(None),
         1 => Ok(found.pop()),
-        _ => Err(store_io::invalid(
-            "Could not identify the resumed recording",
-        )),
+        _ => {
+            let held = held_ids(root)?;
+            found.retain(|(id, _, _)| !held.contains(id));
+            if found.len() == 1 {
+                Ok(found.pop())
+            } else {
+                Err(store_io::invalid(
+                    "Could not identify the resumed recording",
+                ))
+            }
+        }
     }
 }
 
@@ -1249,7 +1561,7 @@ fn retire_completed_pair(meeting: &Meeting, root: &Path, hex: &Path) -> io::Resu
     let Some(since) = meeting.pending_start_ms else {
         return Ok(false);
     };
-    let Ok(found) = window_manifests(hex, since, &meeting.parts) else {
+    let Ok(found) = window_manifests(root, hex, since, meeting) else {
         return Ok(false);
     };
     if found.len() < 2 || found.iter().any(|(_, _, m)| m["status"] != "complete") {
@@ -1266,12 +1578,16 @@ pub fn held_in(root: &Path, hex: &Path, id: &str) -> io::Result<bool> {
         return Ok(true);
     }
     if !list(root)?.iter().any(|m| m.pending_start_ms.is_some()) {
+        #[cfg(test)]
+        if let Some(hook) = BETWEEN_HELD_IN_SCANS.take() {
+            hook();
+        }
         return held(root, id);
     }
     let raw = file_reads::read(&hex.join(id).join("manifest.json"), 1024 * 1024)?;
     let manifest: serde_json::Value = serde_json::from_slice(&raw)?;
     if let Some(at) = manifest["created_at_ms"].as_i64() {
-        let mut contenders = pending_at(root, at)?;
+        let mut contenders = pending_at(root, at, id)?;
         if let Some(mut meeting) = contenders.next() {
             if contenders.next().is_none() {
                 if meeting.adopt_part(root, hex, Some(id), false)? {

@@ -8,14 +8,16 @@ use super::{
     kit::{
         button::{ButtonVariant, button as kit_button},
         notice::{NoticeVariant, notice_surface},
-        tokens::{Elevation, Radius, Size, Space},
+        tokens::{Elevation, Radius, Size, Space, corner},
     },
+    list::flat,
     roles, rows,
     tasks::{button, prop_row},
     theme::{PAGE_TITLE, Palette, display},
     widgets::{
-        ButtonDisabled, COLUMN, badge, dot, hairline, list_and_panel, notice_bar, page_shell,
-        panel_frame, panel_top, pressable, screen_header, spaced_caps, split_geometry,
+        ButtonDisabled, COLUMN, badge, dot, hairline, list_and_panel, notice_bar, page_notices,
+        page_shell, panel_frame, panel_top_beside_ask, pressable, screen_header, spaced_caps,
+        split_geometry,
         state::{empty_state, error_state, loading_state},
         wide_page_shell,
     },
@@ -23,10 +25,13 @@ use super::{
 use chrono::{DateTime, Local, NaiveDate};
 use rune::{El, Key, KeyEvent, TextEdit, Transition, Tx, col, el, row, text};
 use rune_kit::{Kit, Menu, MenuItem, Placement, TextArea, TextInput};
-use sidenote::core::memory::{
-    AcceptChoice, Basis, HistoryRow, MemoryEvent, MemoryFile, MemoryRecord, MemorySource,
-    MemoryStore, MigrationCandidate, MigrationPreview, PendingProposal, ProposalOp, RecordStatus,
-    RecordType, RevisionRequest,
+use sidenote::core::{
+    memory::{
+        AcceptChoice, Basis, HistoryRow, MemoryEvent, MemoryFile, MemoryRecord, MemorySource,
+        MemoryStore, MigrationCandidate, MigrationPreview, PendingProposal, ProposalOp,
+        RecordStatus, RecordType, RevisionRequest,
+    },
+    normalize_search_text,
 };
 use std::{
     cell::RefCell,
@@ -72,6 +77,24 @@ pub enum Scope {
     Retired,
 }
 
+impl Scope {
+    fn saved_name(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::NeedsReview => "review",
+            Self::Retired => "retired",
+        }
+    }
+}
+
+/// What an automatic tab goes by when the next snapshot lands.
+#[derive(Clone, Copy, Default)]
+pub(super) enum AutoTab {
+    #[default]
+    Open,
+    Diary(Option<NaiveDate>),
+}
+
 /// Before migration: the old text, or the claims that would be imported.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Before {
@@ -106,7 +129,6 @@ pub struct MemState {
     pub last_decision: Vec<(String, String)>,
     pub bulk_pending_toast: Option<(String, bool)>,
     pub bulk_toast_action: bool,
-    pub browse: bool,
     diary_claim_only: bool,
     pub person: Option<String>,
     pub(super) person_menu: bool,
@@ -114,9 +136,13 @@ pub struct MemState {
     ledger_cursor: usize,
     ledger_cache: RefCell<Option<ledger::CachedLedger>>,
     teams: sidenote::core::Teams,
+    affiliations: sidenote::core::people::Affiliations,
+    more_open: bool,
     pub filter_menu: bool,
     filters_loaded: bool,
     collapsed: Vec<RecordType>,
+    kept_collapsed: Vec<KeptGroup>,
+    history_open: bool,
     pub(super) comment_for: Option<String>,
     pub(super) comment: TextEdit,
     rewrites: HashMap<String, Rewrite>,
@@ -140,6 +166,8 @@ pub struct MemState {
     pub preview_running: bool,
     pub legacy: String,
     pub tab: Tab,
+    pub(super) tab_auto: bool,
+    pub(super) auto_tab: AutoTab,
     pub(super) kind: Option<RecordType>,
     pub scope: Scope,
     pub before: Before,
@@ -147,6 +175,7 @@ pub struct MemState {
     pub project: Option<String>,
     pub project_menu: bool,
     pub cursor: Option<String>,
+    pub(super) inbox_choice: Option<(String, usize)>,
     pub keyboard: bool,
     pub panel: bool,
     pub editing: bool,
@@ -172,6 +201,11 @@ pub struct MemState {
     pub today: NaiveDate,
 }
 
+pub(super) struct CitationView {
+    pub settle_all: bool,
+    pub settle_meeting: Option<String>,
+}
+
 struct Rewrite {
     cancel: sidenote::core::ask::Cancel,
     next: Option<RevisionRequest>,
@@ -192,7 +226,6 @@ impl Default for MemState {
             last_decision: Vec::new(),
             bulk_pending_toast: None,
             bulk_toast_action: false,
-            browse: false,
             diary_claim_only: false,
             person: None,
             person_menu: false,
@@ -200,9 +233,13 @@ impl Default for MemState {
             ledger_cursor: 0,
             ledger_cache: RefCell::new(None),
             teams: sidenote::core::Teams::default(),
+            affiliations: sidenote::core::people::Affiliations::default(),
+            more_open: false,
             filter_menu: false,
             filters_loaded: false,
             collapsed: vec![],
+            kept_collapsed: vec![],
+            history_open: false,
             comment_for: None,
             comment: TextEdit::default(),
             rewrites: HashMap::new(),
@@ -225,6 +262,8 @@ impl Default for MemState {
             preview_running: false,
             legacy: String::new(),
             tab: Tab::All,
+            tab_auto: false,
+            auto_tab: AutoTab::Open,
             kind: None,
             scope: Scope::Active,
             before: Before::Text,
@@ -232,6 +271,7 @@ impl Default for MemState {
             project: None,
             project_menu: false,
             cursor: None,
+            inbox_choice: None,
             keyboard: false,
             panel: false,
             editing: false,
@@ -342,6 +382,39 @@ const KINDS: [RecordType; 6] = [
     RecordType::Story,
 ];
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum KeptGroup {
+    Decisions,
+    Plans,
+    Facts,
+    People,
+}
+
+const KEPT_GROUPS: [KeptGroup; 4] = [
+    KeptGroup::Decisions,
+    KeptGroup::Plans,
+    KeptGroup::Facts,
+    KeptGroup::People,
+];
+
+fn kept_group(t: RecordType) -> KeptGroup {
+    match t {
+        RecordType::Decision => KeptGroup::Decisions,
+        RecordType::Commitment => KeptGroup::Plans,
+        RecordType::Person => KeptGroup::People,
+        RecordType::Project | RecordType::Story | RecordType::Question => KeptGroup::Facts,
+    }
+}
+
+fn kept_group_label(g: KeptGroup) -> &'static str {
+    match g {
+        KeptGroup::Decisions => "Decisions",
+        KeptGroup::Plans => "Plans",
+        KeptGroup::Facts => "Facts",
+        KeptGroup::People => "People",
+    }
+}
+
 fn basis_name(b: Basis) -> &'static str {
     match b {
         Basis::OwnerConfirmed => "You confirmed it",
@@ -358,15 +431,6 @@ fn status_name(s: RecordStatus) -> &'static str {
         RecordStatus::Superseded => "Replaced",
         RecordStatus::Retired => "Retired",
         RecordStatus::Forgotten => "Forgotten",
-    }
-}
-
-fn op_name(op: ProposalOp) -> &'static str {
-    match op {
-        ProposalOp::Add => "Add",
-        ProposalOp::Confirm => "Confirm",
-        ProposalOp::Supersede => "Replace",
-        ProposalOp::Retire => "Retire",
     }
 }
 
@@ -495,12 +559,18 @@ impl MemState {
         self.teams = snapshot.teams;
         self.invalidate_filter_counts();
         self.project = self.project.as_deref().map(|n| self.projects.resolve(n));
-        self.person = self.person.as_deref().map(|n| self.teams.owner_name(n));
+        self.person = self.person.as_deref().map(|n| self.owner_name(n));
         self.apply_file(snapshot.file);
         self.preview = snapshot.preview;
         self.legacy = snapshot.legacy;
         if !self.migrated {
             self.tab = Tab::All;
+        } else if std::mem::take(&mut self.tab_auto) {
+            self.tab = match self.auto_tab {
+                AutoTab::Diary(day) => super::diary::link_tab(&self.proposals, day),
+                AutoTab::Open if self.proposals.is_empty() => Tab::Accepted,
+                AutoTab::Open => Tab::Review,
+            };
         }
         if !self.editing && self.cursor.as_ref().is_some_and(|c| !self.has_target(c)) {
             self.cursor = None;
@@ -593,12 +663,23 @@ impl MemState {
         *self.ledger_cache.get_mut() = None;
     }
 
+    /// Copies the roster the app already loaded, so a Memory read never waits for Git.
+    pub(super) fn set_affiliations(&mut self, affiliations: sidenote::core::people::Affiliations) {
+        self.affiliations = affiliations;
+        self.bulk_ask = None;
+        self.invalidate_filter_counts();
+    }
+
+    pub(super) fn owner_name(&self, name: &str) -> String {
+        self.affiliations.owner_name(name, &self.teams)
+    }
+
     pub(super) fn person_matches(&self, people: &[String]) -> bool {
         self.person.as_ref().is_none_or(|chosen| {
-            let key = sidenote::core::people::key(&self.teams.owner_name(chosen));
+            let key = sidenote::core::people::key(&self.owner_name(chosen));
             people
                 .iter()
-                .any(|name| sidenote::core::people::key(&self.teams.owner_name(name)) == key)
+                .any(|name| sidenote::core::people::key(&self.owner_name(name)) == key)
         })
     }
 
@@ -703,18 +784,25 @@ impl MemState {
         }
         self.meeting.as_ref().is_none_or(|id| sources.iter().any(|s| matches!(s,MemorySource::Meeting{reference} if reference == &format!("[[{id}]]") || reference.starts_with(&format!("[[{id}@")))))
     }
+    fn search_query(&self) -> String {
+        normalize_search_text(&self.search.text)
+    }
+
     fn matches_query(&self, r: &MemoryRecord, q: &str) -> bool {
         q.is_empty()
             || r.text
                 .as_deref()
-                .is_some_and(|text| text.to_lowercase().contains(q))
-            || r.project
-                .as_deref()
-                .is_some_and(|p| self.projects.project_matches_query(p, q))
-            || r.people.iter().any(|p| p.to_lowercase().contains(q))
+                .is_some_and(|text| normalize_search_text(text).contains(q))
+            || r.project.as_deref().is_some_and(|p| {
+                self.projects
+                    .project_matches_query(p, self.search.text.trim())
+            })
+            || r.people
+                .iter()
+                .any(|p| normalize_search_text(p).contains(q))
     }
 
-    /// The ids of the rows on screen, in order.
+    #[cfg(test)]
     pub fn shown_ids(&self) -> Vec<String> {
         self.shown_ids_in(&[])
     }
@@ -736,20 +824,25 @@ impl MemState {
             waiting
         };
         let mut ids: Vec<_> = waiting.iter().map(|pp| pp.proposal.id.clone()).collect();
-        if (!deck && !layout::pending_only(self.tab)) || (deck && self.tab == Tab::Accepted) {
+        if !layout::pending_only(self.tab) {
             ids.extend(
                 self.sorted_records()
                     .iter()
-                    .filter(|r| !self.collapsed.contains(&r.record_type))
+                    .filter(|r| {
+                        if self.tab == Tab::Accepted {
+                            !self.kept_collapsed.contains(&kept_group(r.record_type))
+                        } else {
+                            !self.collapsed.contains(&r.record_type)
+                        }
+                    })
                     .map(|r| r.id.clone()),
             );
         }
         ids
     }
 
-    /// Rows grouped by kind of claim, each group in the order of the file.
     fn sorted_records(&self) -> Vec<&MemoryRecord> {
-        let query = self.search.text.trim().to_lowercase();
+        let query = self.search_query();
         let mut v: Vec<&MemoryRecord> = self
             .records
             .iter()
@@ -757,7 +850,15 @@ impl MemState {
                 self.record_matches_tab(r, self.tab) && self.record_matches_filters(r, &query)
             })
             .collect();
-        v.sort_by_key(|r| KINDS.iter().position(|k| *k == r.record_type));
+        if self.tab == Tab::Accepted {
+            v.sort_by_key(|r| {
+                KEPT_GROUPS
+                    .iter()
+                    .position(|g| *g == kept_group(r.record_type))
+            });
+        } else {
+            v.sort_by_key(|r| KINDS.iter().position(|k| *k == r.record_type));
+        }
         v
     }
 
@@ -846,7 +947,44 @@ impl State {
             && std::mem::take(&mut self.memory.prepare_after_refresh)
             && self.on_memory()
         {
+            self.select_initial_proposal();
             self.migration_prepare(false);
+        }
+    }
+
+    fn select_initial_proposal(&mut self) {
+        let (_, _, overlay) = split_geometry(self, true);
+        let m = &mut self.memory;
+        if overlay
+            || !m.migrated
+            || m.tab != Tab::Review
+            || m.layout() != layout::EffectiveLayout::List
+            || m.panel
+            || m.editing
+            || m.dirty_proposal().is_some()
+            || m.keyboard
+            || m.settle_all
+        {
+            return;
+        }
+        let selected = layout::proposals(m, m.kind)
+            .find(|pp| {
+                let pr = &pp.proposal;
+                if let Some(id) = &m.cursor {
+                    return &pr.id == id;
+                }
+                !unapplied_comment(pp)
+                    && (pr.op == ProposalOp::Add
+                        || pr
+                            .target_id
+                            .as_deref()
+                            .and_then(|id| m.record(id))
+                            .is_some_and(|r| pr.matches_target_version(r)))
+            })
+            .map(|pp| pp.proposal.id.clone());
+        if let Some(id) = selected {
+            m.cursor = Some(id);
+            m.panel = true;
         }
     }
 
@@ -854,7 +992,18 @@ impl State {
         self.memory_open && self.view.is_base() && self.selected.is_none()
     }
 
+    pub(super) fn memory_citation_view(&self) -> CitationView {
+        CitationView {
+            settle_all: self.memory.settle_all,
+            settle_meeting: self.memory.settle_meeting.clone(),
+        }
+    }
+
     pub fn open_memory(&mut self) {
+        self.open_memory_with(None);
+    }
+
+    pub(super) fn open_memory_with(&mut self, restore: Option<CitationView>) {
         if !self.config.features.memory {
             return;
         }
@@ -862,11 +1011,20 @@ impl State {
         self.memory_open = true;
         if !self.memory.filters_loaded {
             let prefs = sidenote::core::UiPrefs::load(&self.store.root);
-            self.memory.tab = if prefs.memory_pending {
-                Tab::Review
+            if prefs.memory_pending {
+                self.memory.tab = Tab::Review;
+                self.memory.tab_auto = false;
+            } else if self.memory.snapshot_loaded {
+                self.memory.tab = if self.memory.proposals.is_empty() {
+                    Tab::Accepted
+                } else {
+                    Tab::Review
+                };
+                self.memory.tab_auto = false;
             } else {
-                Tab::All
-            };
+                self.memory.tab = Tab::Accepted;
+                self.memory.tab_auto = true;
+            }
             self.memory.kind = prefs.memory_kind;
             self.memory.scope = match prefs.memory_scope.as_str() {
                 "review" => Scope::NeedsReview,
@@ -877,41 +1035,34 @@ impl State {
             self.memory.meeting = prefs.memory_meeting;
             self.memory.filters_loaded = true;
         }
-        self.memory.browse = false;
+        self.memory.more_open = false;
         self.memory.bulk_ask = None;
         self.memory.diary_claim_only = false;
         self.memory.settle_all = false;
         self.memory.settle_meeting = None;
-        self.memory.panel = self.memory.editing;
+        if let Some(view) = restore {
+            match view.settle_meeting {
+                Some(id) if self.meetings.iter().any(|m| m.id == id) => {
+                    self.memory.settle_all = view.settle_all;
+                    self.memory.settle_meeting = Some(id);
+                }
+                Some(_) => {}
+                None => self.memory.settle_all = view.settle_all,
+            }
+        }
+        self.memory.panel = self.memory.editing || self.memory.dirty_proposal().is_some();
+        if self.memory.snapshot_loaded {
+            self.select_initial_proposal();
+        }
         self.memory.prepare_after_refresh = true;
         self.memory.warm_open = self.memory.snapshot_loaded;
         self.refresh_memory(true);
     }
 
-    fn save_memory_filters(&mut self) {
-        self.write_memory_filters(false);
-    }
-
-    fn write_memory_filters(&mut self, save_kind: bool) {
+    /// Saves only the fields `set` writes, so filters a Diary link set for this visit stay unsaved.
+    fn save_memory_choice(&mut self, set: impl FnOnce(&mut sidenote::core::UiPrefs)) {
         let mut prefs = sidenote::core::UiPrefs::load(&self.store.root);
-        if save_kind {
-            prefs.memory_kind = self.memory.kind;
-        }
-        if matches!(self.memory.tab, Tab::All | Tab::Review) {
-            prefs.memory_pending = self.memory.tab == Tab::Review;
-        }
-        prefs.memory_scope = match self.memory.scope {
-            Scope::Active => "active",
-            Scope::NeedsReview => "review",
-            Scope::Retired => "retired",
-        }
-        .into();
-        prefs.memory_project = self.memory.project.clone();
-        prefs.memory_meeting = self.memory.meeting.clone();
-        self.save_memory_prefs(prefs);
-    }
-
-    fn save_memory_prefs(&mut self, prefs: sidenote::core::UiPrefs) {
+        set(&mut prefs);
         if prefs.save(&self.store.root).is_err() {
             self.memory.notice = Some("Could not remember filters on this PC.".into());
         }
@@ -920,9 +1071,31 @@ impl State {
     fn set_memory_kind(&mut self, kind: Option<RecordType>) {
         if self.change_memory_filters(|m| m.kind = kind) {
             self.close_record();
-            let mut prefs = sidenote::core::UiPrefs::load(&self.store.root);
-            prefs.memory_kind = kind;
-            self.save_memory_prefs(prefs);
+            self.save_memory_choice(|prefs| prefs.memory_kind = kind);
+        }
+    }
+
+    fn set_memory_project(&mut self, project: Option<String>) {
+        if self.change_memory_filters(|m| m.project.clone_from(&project)) {
+            self.save_memory_choice(|prefs| prefs.memory_project = project);
+        }
+    }
+
+    fn clear_memory_meeting(&mut self) {
+        if self.change_memory_filters(|m| m.meeting = None) {
+            self.save_memory_choice(|prefs| prefs.memory_meeting = None);
+        }
+    }
+
+    fn set_memory_scope(&mut self, scope: Scope) {
+        if self.change_memory_filters(|m| {
+            m.tab = Tab::All;
+            m.scope = scope;
+        }) {
+            self.save_memory_choice(|prefs| {
+                prefs.memory_pending = false;
+                prefs.memory_scope = scope.saved_name().into();
+            });
         }
     }
 
@@ -942,17 +1115,36 @@ impl State {
     }
 
     pub(super) fn set_memory_view(&mut self, tab: Tab) {
+        self.memory.tab_auto = false;
         let unchanged = self.memory.tab == tab && !self.memory.diary_claim_only;
         if (unchanged || self.change_memory_filters(|m| m.tab = tab))
-            && matches!(tab, Tab::All | Tab::Review)
+            && matches!(tab, Tab::All | Tab::Review | Tab::Accepted)
         {
-            self.save_memory_filters();
+            self.save_memory_choice(|prefs| prefs.memory_pending = tab == Tab::Review);
         }
     }
 
-    fn apply_memory_filter(&mut self, change: impl FnOnce(&mut MemState)) {
-        if self.change_memory_filters(change) {
-            self.save_memory_filters();
+    /// Switches to `tab` with everything in it listed, whatever filters were left on.
+    pub(super) fn show_memory_unfiltered(&mut self, tab: Tab) {
+        let clear_kind = self.memory.kind.is_some();
+        if self.change_memory_filters(|m| {
+            m.tab = tab;
+            m.kind = None;
+            m.project = None;
+            m.meeting = None;
+            m.person = None;
+            m.search = TextEdit::default();
+        }) {
+            self.save_memory_choice(|prefs| {
+                if tab != Tab::Conflicts {
+                    prefs.memory_pending = tab == Tab::Review;
+                }
+                if clear_kind {
+                    prefs.memory_kind = None;
+                }
+                prefs.memory_project = None;
+                prefs.memory_meeting = None;
+            });
         }
     }
 
@@ -966,6 +1158,7 @@ impl State {
             return false;
         }
         self.memory.diary_claim_only = false;
+        self.memory.tab_auto = false;
         change(&mut self.memory);
         self.reconcile_memory_selection();
         true
@@ -1015,7 +1208,12 @@ impl State {
             return false;
         }
         self.memory.editor_generation += 1;
+        self.memory.tab_auto = false;
         self.memory.diary_claim_only = diary_claim;
+        if self.memory.cursor.as_deref() != Some(id) {
+            self.memory.inbox_choice = None;
+            self.memory.history_open = false;
+        }
         self.memory.cursor = Some(id.to_string());
         self.memory.panel = true;
         self.memory.editing = false;
@@ -1205,6 +1403,7 @@ impl State {
                     .export_error
                     .map(|err| format!("Saved decision; company.md export failed: {err}"));
                 if self.memory_done(id, Ok(())) {
+                    self.memory.inbox_choice = None;
                     bulk::remember(&mut self.memory, out.undo);
                 } else {
                     self.refresh_memory(false);
@@ -1391,15 +1590,22 @@ fn row_shell(
     id: String,
     p: Palette,
 ) -> El {
+    let proposal = key.starts_with("mprop-");
     let mut line = pressable(content)
         .key(key)
         .label(name)
         .w_full()
-        .px(Space::X8)
-        .radius(Radius::ROW)
+        .px(if proposal { Space::X0 } else { Space::X8 })
+        .radius(corner(Radius::ROW))
         .hover(p.chip)
-        .on_press(move |s: &mut State| s.open_memory_detail(&id, s.memory.diary_claim_only));
-    if selected {
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            if s.try_open_memory_detail(&id, s.memory.diary_claim_only) {
+                super::ask::blur_other(tx);
+            }
+        });
+    if selected && proposal {
+        line = line.fill(p.sel);
+    } else if selected {
         line = line
             .fill(p.sel)
             .child(el().w(Space::X2).h(18.0).radius(1.0).fill(p.ink).pin(
@@ -1415,6 +1621,11 @@ fn row_shell(
     }
     line
 }
+
+const KEPT_META: roles::Role = roles::Role {
+    lh: roles::CAPTION.lh,
+    ..roles::SMALL
+};
 
 fn record_row(m: &MemState, r: &MemoryRecord, width: f32, edit_busy: bool, p: Palette) -> El {
     let at_cursor = m.cursor.as_deref() == Some(r.id.as_str());
@@ -1440,6 +1651,57 @@ fn record_row(m: &MemState, r: &MemoryRecord, width: f32, edit_busy: bool, p: Pa
         details.push(plural(r.sources.len(), "source", "sources"));
     }
     let id = r.id.clone();
+    if m.tab == Tab::Accepted && !m.errors.contains_key(&id) {
+        let when = r
+            .last_confirmed
+            .as_deref()
+            .and_then(parse_day)
+            .map_or_else(String::new, |d| d.format("%-d %b").to_string());
+        let bg = match cursor {
+            rows::Cursor::Selected | rows::Cursor::Keyboard | rows::Cursor::Hover => p.sel,
+            rows::Cursor::Rest => rune::Color::TRANSPARENT,
+        };
+        let row_el = row()
+            .mx(-Space::X10)
+            .h(Size::MEMORY_KEPT_ROW)
+            .pl(Space::X32)
+            .pr(Space::X10)
+            .gap(Space::X10)
+            .items_center()
+            .radius(corner(Radius::ROW))
+            .fill(bg)
+            .child(
+                roles::CAPTION
+                    .regular()
+                    .line(
+                        &claim,
+                        if matches!(cursor, rows::Cursor::Selected) {
+                            p.ink
+                        } else {
+                            p.body
+                        },
+                    )
+                    .grow(1.0)
+                    .shrink()
+                    .help_when_truncated(&claim),
+            )
+            .children((!when.is_empty()).then(|| KEPT_META.line(when, p.faint)));
+        let row_el = if matches!(cursor, rows::Cursor::Keyboard) {
+            row_el.outline(Elevation::RING_SPREAD, 0.0, p.line)
+        } else {
+            row_el
+        };
+        return pressable(row_el)
+            .focus_ring(Elevation::RING_SPREAD, 0.0, p.line)
+            .key(format!("mrow-{id}"))
+            .label(format!("Open the claim: {claim}"))
+            .hover(p.sel)
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                if s.try_open_memory_detail(&id, s.memory.diary_claim_only) {
+                    super::ask::blur_other(tx);
+                }
+            });
+    }
     let save = if let Some(error) = m.errors.get(&id) {
         if m.editing && at_cursor && edit_busy && m.edit_sent.is_some() {
             rows::Save::Retrying
@@ -1462,53 +1724,84 @@ fn record_row(m: &MemState, r: &MemoryRecord, width: f32, edit_busy: bool, p: Pa
         .on_press(move |s: &mut State| s.open_memory_detail(&id, s.memory.diary_claim_only))
 }
 
-fn proposal_row(s: &State, pp: &PendingProposal, lay: Lay, p: Palette) -> El {
+fn inbox_copy(claim: &str, day: Option<NaiveDate>) -> (Option<&str>, &str) {
+    let mut shown = claim.trim();
+    if let Some(day) = day {
+        for format in ["%Y-%m-%d", "%-d %b %Y", "%-d %b", "%B %-d, %Y"] {
+            let prefix = day.format(format).to_string();
+            if let Some(rest) = shown.strip_prefix(&prefix)
+                && rest.starts_with([' ', ':', '—', '–'])
+            {
+                if format == "%-d %b"
+                    && rest
+                        .trim_start()
+                        .bytes()
+                        .take_while(u8::is_ascii_digit)
+                        .count()
+                        == 4
+                {
+                    continue;
+                }
+                let rest = rest.trim_start_matches([' ', ':', '—', '–', '-']);
+                if !rest.is_empty() {
+                    shown = rest;
+                    break;
+                }
+            }
+        }
+    }
+    for separator in ["\n", ": ", " — ", " – "] {
+        if let Some((subject, question)) = shown.split_once(separator)
+            && !subject.trim().is_empty()
+            && question.trim().ends_with('?')
+        {
+            return (Some(subject.trim()), question.trim());
+        }
+    }
+    (None, shown)
+}
+
+fn proposal_row(s: &State, pp: &PendingProposal, p: Palette) -> El {
     let m = &s.memory;
     let pr = &pp.proposal;
     let selected = m.panel && m.cursor.as_deref() == Some(pr.id.as_str());
     let at_cursor = m.keyboard && m.cursor.as_deref() == Some(pr.id.as_str()) && !selected;
-    let claim = plain(pp.revision_text().unwrap_or(&pr.text));
-    let project = pr.project.clone().unwrap_or_default();
-    let sources = plural(pr.sources.len(), "source", "sources");
-    let date = parse_day(&pp.created_at).map_or(String::new(), |d| d.format("%-d %b").to_string());
-    let mut meta_parts = vec![kind_one(pr.record_type).to_string()];
-    if pp.revision_text().is_some() {
-        meta_parts.push("Revised".to_string());
-    }
-    if !project.is_empty() {
-        meta_parts.push(project);
-    }
-    meta_parts.push(sources);
-    if !date.is_empty() {
-        meta_parts.push(date);
-    }
-    let meta = meta_parts.join(" \u{b7} ");
-    let op_tone = if pr.op == ProposalOp::Supersede {
-        (p.warn, Some(p.warnbg))
-    } else {
-        (p.ink, Some(p.chip))
+    let claim = plain_multiline(pp.revision_text().unwrap_or(&pr.text));
+    let day = parse_day(&pp.created_at);
+    let (subject, question) = inbox_copy(&claim, day);
+    let when = day.map_or(String::new(), |d| d.format("%-d %b").to_string());
+    let copy = roles::Role {
+        weight: 400.0,
+        ..roles::COMPACT_SECTION
     };
-    let content = col()
+    let time = roles::Role {
+        lh: copy.lh,
+        ..roles::SMALL
+    };
+    let circle = el()
+        .size(Space::X14, Space::X14)
+        .radius(Radius::PILL)
+        .border(1.4, p.faint)
+        .a11y_hidden();
+    let content = row()
         .w_full()
-        .min_w(0.0)
-        .py(Space::X8)
-        .gap(Space::X4)
+        .min_w(Space::X0)
+        .h(Size::MEMORY_ROW)
+        .px(Space::X10)
+        .gap(Space::X10)
+        .items_center()
+        .child(circle)
+        .children(subject.map(|name| copy.bold().line(name, p.ink).shrink()))
         .child(
-            row()
-                .w_full()
-                .gap(Space::X8)
-                .items_center()
-                .child(badge(op_name(pr.op), op_tone.0, op_tone.1))
-                .child(
-                    roles::SMALL
-                        .medium()
-                        .line(&claim, p.ink)
-                        .grow(1.0)
-                        .min_w(0.0),
-                ),
+            copy.line(
+                question.replace('\n', " "),
+                if subject.is_some() { p.soft } else { p.ink },
+            )
+            .grow(1.0)
+            .min_w(Space::X0),
         )
-        .child(roles::META.line(meta, p.faint));
-    let main_row = row_shell(
+        .children((!when.is_empty()).then(|| time.line(when, p.faint)));
+    row_shell(
         content,
         format!("mprop-{}", pr.id),
         format!("Open the proposal: {claim}"),
@@ -1516,35 +1809,11 @@ fn proposal_row(s: &State, pp: &PendingProposal, lay: Lay, p: Palette) -> El {
         at_cursor,
         pr.id.clone(),
         p,
-    );
-    if !m.migrated
-        || unapplied_comment(pp)
-        || pp.revision_text().is_some()
-        || pr.op == ProposalOp::Supersede
-        || lay.compact
-    {
-        return main_row;
-    }
-    let shown = pp.clone();
-    let reject_id = pr.id.clone();
-    row()
-        .w_full()
-        .items_center()
-        .gap(Space::X6)
-        .pr(Space::X8)
-        .child(main_row.grow(1.0).min_w(0.0))
-        .child(
-            kit_button("Accept", ButtonVariant::Primary, p)
-                .key(format!("mprop-accept-{}", pr.id))
-                .label(format!("Accept suggestion: {claim}"))
-                .on_press(move |s: &mut State| s.proposal_accept(&shown, AcceptChoice::Shown)),
-        )
-        .child(
-            kit_button("Dismiss", ButtonVariant::Neutral, p)
-                .key(format!("mprop-reject-{}", pr.id))
-                .label(format!("Dismiss suggestion: {claim}"))
-                .on_press(move |s: &mut State| s.proposal_reject(&reject_id)),
-        )
+    )
+    .min_w(Space::X0)
+    .on_key(move |s: &mut State, event, tx| {
+        selected && event.key == Key::Enter && on_key(s, event, tx)
+    })
 }
 
 fn candidate_row(
@@ -1739,7 +2008,7 @@ fn memory_guide(p: Palette) -> El {
         ),
         (
             "You stay in control",
-            "New suggestions wait in To review so you can approve, edit, or dismiss them before anything is saved.",
+            "New suggestions wait in To close so you can approve, edit, or dismiss them before anything is saved.",
         ),
         (
             "Used when you ask",
@@ -1774,7 +2043,7 @@ fn record_list(s: &State, width: f32, p: Palette) -> El {
         if m.search.text.trim().is_empty()
             && m.records.is_empty()
             && m.proposals.is_empty()
-            && m.tab == Tab::All
+            && matches!(m.tab, Tab::All | Tab::Accepted)
         {
             return col()
                 .w_full()
@@ -1794,7 +2063,7 @@ fn record_list(s: &State, width: f32, p: Palette) -> El {
         } else if m.records.is_empty() {
             (
                 "No saved memories yet",
-                "Approve suggestions in To review to build your saved memory.",
+                "Approve suggestions in To close to build your saved memory.",
             )
         } else if m.tab == Tab::All && m.scope == Scope::NeedsReview {
             (
@@ -1810,6 +2079,67 @@ fn record_list(s: &State, width: f32, p: Palette) -> El {
         return memory_empty(head, body, p);
     }
     let mut out = col().w_full();
+    if m.tab == Tab::Accepted {
+        for group in KEPT_GROUPS {
+            let of: Vec<&&MemoryRecord> = recs
+                .iter()
+                .filter(|r| kept_group(r.record_type) == group)
+                .collect();
+            if of.is_empty() {
+                continue;
+            }
+            let collapsed = m.kept_collapsed.contains(&group);
+            let chevron = if collapsed {
+                &icons::CHEVRON_RIGHT
+            } else {
+                &icons::CHEVRON_DOWN
+            };
+            let label = kept_group_label(group);
+            let header = pressable(
+                row()
+                    .w_full()
+                    .h(Size::MEMORY_KEPT_ROW)
+                    .gap(Space::X10)
+                    .items_center()
+                    .child(icons::draw(chevron, Space::X12, p.soft))
+                    .child(roles::CAPTION.wrap(label, p.ink))
+                    .child(KEPT_META.wrap(of.len().to_string(), p.faint)),
+            )
+            .key(format!("memory-collapse-{group:?}"))
+            .label(format!(
+                "{} {}, {}",
+                if collapsed { "Expand" } else { "Collapse" },
+                label,
+                of.len()
+            ))
+            .w_full()
+            .radius(corner(Radius::ROW))
+            .hover(p.chip)
+            .expanded(!collapsed)
+            .on_press(move |s: &mut State| {
+                if s.memory.kept_collapsed.contains(&group) {
+                    s.memory.kept_collapsed.retain(|value| *value != group);
+                } else {
+                    s.memory.kept_collapsed.push(group);
+                }
+            });
+            let mut g = col().w_full().mt(Space::X10).child(header);
+            if collapsed {
+                out = out.child(g);
+                continue;
+            }
+            let mut rows = col().w_full().key(format!("memory-group-{group:?}"));
+            for r in of {
+                rows = rows.child(super::ask::keep_caret(
+                    s,
+                    record_row(m, r, width, s.edit_busy, p),
+                ));
+            }
+            g = g.child(rows);
+            out = out.child(g);
+        }
+        return out;
+    }
     for kind in KINDS {
         let of: Vec<&&MemoryRecord> = recs.iter().filter(|r| r.record_type == kind).collect();
         if of.is_empty() {
@@ -1840,7 +2170,7 @@ fn record_list(s: &State, width: f32, p: Palette) -> El {
             of.len()
         ))
         .w_full()
-        .radius(Radius::ROW)
+        .radius(corner(Radius::ROW))
         .hover(p.chip)
         .expanded(!collapsed)
         .on_press(move |s: &mut State| {
@@ -1864,7 +2194,10 @@ fn record_list(s: &State, width: f32, p: Palette) -> El {
             if index > 0 {
                 rows = rows.child(rows::Density::Rail.separator(width, p));
             }
-            rows = rows.child(record_row(m, r, width, s.edit_busy, p));
+            rows = rows.child(super::ask::keep_caret(
+                s,
+                record_row(m, r, width, s.edit_busy, p),
+            ));
         }
         g = g.child(rows);
         out = out.child(g);
@@ -1872,14 +2205,17 @@ fn record_list(s: &State, width: f32, p: Palette) -> El {
     out
 }
 
-fn proposal_list(s: &State, lay: Lay, p: Palette) -> El {
+fn proposal_list(s: &State, p: Palette) -> El {
     let m = &s.memory;
     let proposals: Vec<_> = layout::proposals(m, m.kind).collect();
     if proposals.is_empty() {
         if !layout::pending_only(m.tab) || !m.can_show_empty() {
             return el();
         }
-        if !m.proposals.is_empty() {
+        if m.proposals
+            .iter()
+            .any(|pp| m.tab == Tab::Review || proposal_tab(pp) == m.tab)
+        {
             return memory_empty(
                 "No suggestions match these filters",
                 "Clear a filter to see other suggestions waiting for review.",
@@ -1899,50 +2235,14 @@ fn proposal_list(s: &State, lay: Lay, p: Palette) -> El {
             p,
         );
     }
-    let count = proposals.len();
-    let mut header = row()
-        .w_full()
-        .px(Space::X4)
-        .gap(Space::X8)
-        .items_center()
-        .child(roles::GROUP.wrap("Waiting for your approval", p.ink))
-        .child(badge(count.to_string(), p.ink, Some(p.sel)))
-        .child(el().grow(1.0));
-    if m.migrated && count > 1 {
-        let target_tab = if proposals.iter().any(|pp| proposal_tab(pp) == Tab::Review) {
-            Tab::Review
-        } else {
-            Tab::Conflicts
-        };
-        header = header.child(
-            kit_button("Review cards", ButtonVariant::Ghost, p)
-                .key("memory-review-cards")
-                .on_press(move |s: &mut State| {
-                    if !layout::pending_only(s.memory.tab) {
-                        s.set_memory_view(target_tab);
-                    }
-                    s.set_memory_layout(layout::LayoutChoice::Deck);
-                }),
-        );
+    let mut g = col().w_full().mt(Space::X6);
+    if m.tab == Tab::Review && m.panel && !split_geometry(s, true).2 {
+        g = g.max_w(560.0);
     }
-    let mut card = cards::panel(p).w_full().py(Space::X4);
-    for (i, pp) in proposals.into_iter().enumerate() {
-        if i > 0 {
-            card = card.child(hairline(p));
-        }
-        card = card.child(proposal_row(s, pp, lay, p));
+    for pp in proposals {
+        g = g.child(super::ask::keep_caret(s, proposal_row(s, pp, p)));
     }
-    let mut g = col().w_full().mt(Space::X10).gap(Space::X8).child(header);
-    if !m.migrated {
-        g = g.child(roles::SMALL.medium().wrap(
-            "Upgrade your saved memory above before approving suggestions.",
-            p.warn,
-        ));
-    }
-    g.child(card).child(roles::META.wrap(
-        "Nothing is saved until you approve. Dismissing leaves your memory unchanged.",
-        p.faint,
-    ))
+    g
 }
 
 fn candidate_list(s: &State, lay: Lay, p: Palette) -> El {
@@ -1985,7 +2285,7 @@ fn candidate_list(s: &State, lay: Lay, p: Palette) -> El {
             .gap(1.0)
             .child(group_head(&name, of.len(), p));
         for c in of {
-            g = g.child(candidate_row(s, c, lay, p));
+            g = g.child(super::ask::keep_caret(s, candidate_row(s, c, lay, p)));
         }
         out = out.child(g);
     }
@@ -2007,7 +2307,6 @@ fn list_column(
     // Before layout is available, use the cap and gutters of the rail-free page shell.
     let page_width = rune::memo::layout_with("memory-top", |rect| rect[2])
         .unwrap_or((list_w - 2.0 * 16.0).clamp(0.0, COLUMN));
-    let width = page_width.min(COLUMN);
     let view_width = if s.app_w.get() > 0.0 {
         s.app_w.get()
     } else {
@@ -2033,7 +2332,10 @@ fn list_column(
         (m.snapshot_loaded || !m.records.is_empty() || !m.proposals.is_empty())
             .then(|| landing::count(s, p, &counts))
     });
-    let mut doc = col().key("memory-top").pt(Space::X20 + Space::X2).pb(56.0);
+    let mut doc = col()
+        .key("memory-top")
+        .pt(Space::X20 + Space::X2)
+        .pb(super::ask::FADE_CLEAR);
     if !m.migrated {
         doc = doc.child(screen_header(
             text("Memory").key("memory-title"),
@@ -2078,7 +2380,7 @@ fn list_column(
                         .flex_wrap()
                         .gap(Space::X8)
                         .items_center()
-                        .child(layout::layout_control(s, narrow, p))
+                        .child(layout::layout_control(s, k, p, layer))
                         .child(landing::search(s, k, p).grow(1.0).min_w(Size::SEARCH_W)),
                 )
         } else {
@@ -2091,7 +2393,7 @@ fn list_column(
                     col()
                         .key("screen-header")
                         .grow(1.0)
-                        .min_w(Space::X0)
+                        .min_w(Size::SEARCH_W)
                         .child(title_text())
                         .children(subtitle.map(|meta| meta.mt(Space::X4))),
                 )
@@ -2100,12 +2402,12 @@ fn list_column(
                         .flex_wrap()
                         .gap(Space::X8)
                         .items_center()
-                        .child(layout::layout_control(s, narrow, p))
+                        .child(layout::layout_control(s, k, p, layer))
                         .child(landing::search(s, k, p).w(Size::SEARCH_W)),
                 )
         };
         doc = doc.child(head.key("memory-head")).child(
-            layout::toolbar(s, k, p, layer, &counts, narrow)
+            layout::toolbar(s, p, &counts)
                 .key("memory-toolbar")
                 .mt(Space::X14)
                 .mb(Space::X6),
@@ -2114,41 +2416,30 @@ fn list_column(
             layout::EffectiveLayout::Ledger => ledger::body(s, page_width, p),
             layout::EffectiveLayout::Deck => {
                 if layout::pending_only(m.tab) {
-                    deck::body(s, lay, page_width, p)
-                } else if m.tab == Tab::Accepted {
-                    col().w_full().max_w(COLUMN).child(record_list(s, width, p))
-                } else if layout::proposals(m, m.kind).next().is_some() {
-                    proposal_list(s, lay, p)
-                } else if m.can_show_empty() {
-                    if m.proposals.is_empty() {
-                        memory_empty(
-                            "All caught up",
-                            "When SideNote spots new facts, decisions, or commitments in your meetings, they wait here for your approval.",
-                            p,
-                        )
-                    } else {
-                        memory_empty(
-                            "No suggestions match these filters",
-                            "Clear a filter to see other suggestions waiting for review.",
-                            p,
-                        )
-                    }
+                    deck::body(s, page_width, p)
                 } else {
-                    el()
+                    col()
+                        .w_full()
+                        .max_w(COLUMN)
+                        .child(proposal_list(s, p))
+                        .child(record_list(s, page_width.min(COLUMN), p))
                 }
             }
             layout::EffectiveLayout::Matrix => matrix::body(s, page_width, p),
             layout::EffectiveLayout::List => {
-                let mut list = col()
-                    .w_full()
-                    .child(proposal_list(s, lay, p).key("memory-proposals-section"));
+                let list = col().w_full();
+                let list = if m.tab == Tab::Review {
+                    list.items_start()
+                } else {
+                    list
+                };
+                let mut list = list.child(proposal_list(s, p).key("memory-proposals-section"));
                 if !layout::pending_only(m.tab) {
                     list = list.child(
                         col()
                             .key("memory-records-section")
                             .w_full()
-                            .max_w(COLUMN)
-                            .child(record_list(s, width, p)),
+                            .child(record_list(s, page_width, p)),
                     );
                     let forgotten = m
                         .records
@@ -2179,14 +2470,15 @@ fn list_column(
         && m.search.text.trim().is_empty()
         && (!m.migrated || m.layout() == layout::EffectiveLayout::List)
     {
-        doc = doc.child(landing::history(s, p).key("memory-history"));
+        let history = landing::history(s, p).key("memory-history");
+        doc = doc.child(history);
     }
     let shell = if m.migrated {
         wide_page_shell(narrow, doc, p)
     } else {
         page_shell(doc, None, p)
     };
-    let viewport = super::ask::page_scroll(s, shell, "memory-scroll");
+    let viewport = super::widgets::scroll(shell, "memory-scroll");
     let pane = col().key("memory-landing");
     pane.grow(1.0).min_w(0.0).min_h(0.0).child(viewport)
 }
@@ -2213,6 +2505,55 @@ fn legacy_text(s: &State, k: &Kit, p: Palette) -> El {
 
 // ---- the panel -----------------------------------------------------------------------------
 
+/// The row for a picture step an annotation memory came from, or `None` for any other source.
+fn annotation_source_row(s: &State, src: &MemorySource, key: &str, p: Palette) -> Option<El> {
+    let reference = src.annotation_ref()?;
+    let title = s
+        .annotation_capture_title(&reference.capture_id)
+        .unwrap_or("Annotation note")
+        .to_string();
+    let label = row().gap(6.0).items_center().child(
+        text(title.clone())
+            .font(roles::CONTROL.style())
+            .color(p.ink)
+            .truncate()
+            .min_w(0.0)
+            .shrink(),
+    );
+    if !s.config.features.annotations {
+        return Some(label.w_full());
+    }
+    Some(
+        pressable(label)
+            .key(format!("{key}-annotation"))
+            .label(format!("Open the annotation note: {title}"))
+            .help("Open the note at this step")
+            .w_full()
+            .on_press(move |s: &mut State, _tx: &mut Tx| s.open_annotation_step(reference.clone())),
+    )
+}
+
+fn kb_source_row(
+    s: &State,
+    src: &MemorySource,
+    path: &str,
+    revision: Option<&str>,
+    key: String,
+    p: Palette,
+) -> El {
+    annotation_source_row(s, src, &key, p).unwrap_or_else(|| {
+        let revision = match revision {
+            Some(r) => format!("KB revision {}", r.chars().take(7).collect::<String>()),
+            None => "KB revision not recorded".to_string(),
+        };
+        col()
+            .w_full()
+            .gap(Space::X0)
+            .child(copy_row(s, path, format!("{key}-kb"), p))
+            .child(roles::META.wrap(revision, p.faint))
+    })
+}
+
 /// A source row's hover fill reaches past its text, so each row shifts left to line up its text.
 fn source_block(s: &State, sources: &[MemorySource], key: &str, p: Palette) -> El {
     let mut c = col()
@@ -2236,21 +2577,14 @@ fn source_block(s: &State, sources: &[MemorySource], key: &str, p: Palette) -> E
         match src {
             MemorySource::Meeting { .. } => {}
             MemorySource::Kb { path, revision } => {
-                c = c.child(
-                    col()
-                        .w_full()
-                        .gap(0.0)
-                        .child(copy_row(s, path, format!("{key}-kb-{n}"), p))
-                        .child(roles::META.wrap(
-                            match revision {
-                                Some(r) => {
-                                    format!("KB revision {}", r.chars().take(7).collect::<String>())
-                                }
-                                None => "KB revision not recorded".to_string(),
-                            },
-                            p.faint,
-                        )),
-                );
+                c = c.child(kb_source_row(
+                    s,
+                    src,
+                    path,
+                    revision.as_deref(),
+                    format!("{key}-{n}"),
+                    p,
+                ));
             }
         }
     }
@@ -2346,6 +2680,238 @@ fn history_block(s: &State, r: &MemoryRecord, p: Palette) -> El {
     c
 }
 
+fn short_day(at: &str) -> Option<String> {
+    parse_day(at).map(|d| d.format("%-d %b").to_string())
+}
+
+fn kept_decided_line(m: &MemState, r: &MemoryRecord) -> Option<String> {
+    let when_phrase = |at: &str| {
+        if parse_day(at) == Some(m.today) {
+            "today".to_string()
+        } else {
+            format!("on {}", day_text(at))
+        }
+    };
+    let latest_owner_event = m.history.iter().rev().find(|e| {
+        e.record_id == r.id
+            && !e.undone
+            && matches!(
+                e.operation.as_str(),
+                "accept_proposal" | "confirm" | "edit" | "accept_migration"
+            )
+    });
+    if let Some(e) = latest_owner_event {
+        let when = when_phrase(&e.at);
+        return match e.operation.as_str() {
+            "accept_proposal" => Some(format!("You decided this {when}.")),
+            "confirm" => Some(format!("You confirmed this {when}.")),
+            "edit" => Some(format!("You edited this {when}.")),
+            "accept_migration" => Some(format!("Imported from memory {when}.")),
+            _ => None,
+        };
+    }
+    if r.basis == Basis::OwnerConfirmed {
+        return Some(match r.last_confirmed.as_deref() {
+            Some(at) => format!("You confirmed this {}.", when_phrase(at)),
+            None => "You confirmed this.".into(),
+        });
+    }
+    if let Some(at) = r.last_confirmed.as_deref() {
+        return Some(format!("Confirmed {}.", when_phrase(at)));
+    }
+    r.first_seen
+        .as_deref()
+        .map(|at| format!("First seen {}.", when_phrase(at)))
+}
+
+fn kept_source_block(s: &State, sources: &[MemorySource], key: &str, p: Palette) -> El {
+    let mut c = col()
+        .key("mem-kept-sources")
+        .w_full()
+        .gap(Space::X4)
+        .child(spaced_caps("Where it came from", p).mb(Space::X2));
+    if sources.is_empty() {
+        return c.child(roles::META.wrap("No source recorded.", p.faint));
+    }
+    let mut seen_meetings = Vec::new();
+    for (i, src) in sources.iter().enumerate() {
+        match src {
+            MemorySource::Meeting { reference } => {
+                let Some((id, stamp)) = deck::meeting_parts(reference) else {
+                    continue;
+                };
+                if seen_meetings.contains(&id) {
+                    continue;
+                }
+                seen_meetings.push(id);
+                let row_key = format!("{key}-src-{i}");
+                let Some(meeting) = s.meetings.iter().find(|m| m.id == id) else {
+                    c = c.child(
+                        roles::META
+                            .wrap(format!("Meeting {id} is not in the list"), p.faint)
+                            .key(row_key),
+                    );
+                    continue;
+                };
+                let title = meeting.title.clone();
+                let date = meeting
+                    .started
+                    .map(|started| started.format("%-d %b").to_string())
+                    .unwrap_or_default();
+                let target = match stamp {
+                    Some(at) => format!("{id}@{at}"),
+                    None => id.to_string(),
+                };
+                let origin = row_key.clone();
+                let line = row()
+                    .w_full()
+                    .min_w(Space::X0)
+                    .min_h(Size::CONTROL)
+                    .px(Space::X4)
+                    .gap(Space::X8)
+                    .items_center()
+                    .radius(corner(Radius::ROW))
+                    .child(icons::draw(&icons::DIARY, icons::INLINE, p.faint))
+                    .child(roles::SMALL.line(&title, p.ink).grow(1.0).min_w(Space::X0))
+                    .children((!date.is_empty()).then(|| roles::META.line(date, p.faint)));
+                c = c.child(
+                    pressable(line)
+                        .key(row_key)
+                        .label(format!("Open {title}"))
+                        .w_full()
+                        .radius(corner(Radius::ROW))
+                        .hover(p.sel)
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            s.open_check_citation(&target, origin.clone(), tx)
+                        }),
+                );
+            }
+            MemorySource::Kb { path, revision } => {
+                c = c.child(kb_source_row(
+                    s,
+                    src,
+                    path,
+                    revision.as_deref(),
+                    format!("{key}-{i}"),
+                    p,
+                ));
+            }
+        }
+    }
+    c
+}
+
+fn kept_used_in_block(s: &State, r: &MemoryRecord, p: Palette) -> Option<El> {
+    let project = r
+        .project
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())?;
+    let line = row()
+        .w_full()
+        .min_w(Space::X0)
+        .min_h(Size::CONTROL)
+        .px(Space::X4)
+        .gap(Space::X8)
+        .items_center()
+        .radius(corner(Radius::ROW))
+        .child(icons::draw(&icons::FOLDER, icons::INLINE, p.faint))
+        .child(roles::SMALL.line(project, p.ink).grow(1.0).min_w(Space::X0));
+    let item = if s.config.features.projects {
+        let project_id = s
+            .areas
+            .catalog
+            .project(&s.tasks.projects, project)
+            .map_or_else(
+                || sidenote::core::areas::project_id(project),
+                |found| found.id.clone(),
+            );
+        pressable(line)
+            .key("mem-kept-used-project")
+            .label(format!("Open project {project}"))
+            .w_full()
+            .radius(corner(Radius::ROW))
+            .hover(p.sel)
+            .on_press(move |s: &mut State| s.open_project_detail(Some(project_id.clone())))
+    } else {
+        line.key("mem-kept-used-project")
+    };
+    Some(
+        col()
+            .key("mem-kept-used-in")
+            .w_full()
+            .gap(Space::X4)
+            .child(spaced_caps("Used in", p).mb(Space::X2))
+            .child(item),
+    )
+}
+
+fn kept_before_block(m: &MemState, r: &MemoryRecord, p: Palette) -> Option<El> {
+    let prev_id = r.supersedes.as_deref()?;
+    let (label, date) = match m.records.iter().find(|x| x.id == prev_id) {
+        Some(prev) if prev.status == RecordStatus::Forgotten => (
+            "Earlier item was forgotten.".to_string(),
+            short_day(&prev.updated_at),
+        ),
+        Some(prev) => {
+            let text_ = prev
+                .text
+                .as_deref()
+                .map(plain)
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| "Earlier item has no text recorded.".to_string());
+            (text_, short_day(&prev.updated_at))
+        }
+        None => ("Earlier item is no longer available.".to_string(), None),
+    };
+    Some(
+        col()
+            .key("mem-kept-before")
+            .w_full()
+            .gap(Space::X4)
+            .child(spaced_caps("Before", p).mb(Space::X2))
+            .child(
+                row()
+                    .w_full()
+                    .min_w(Space::X0)
+                    .gap(Space::X8)
+                    .items_start()
+                    .child(roles::SMALL.wrap(label, p.soft).grow(1.0).min_w(Space::X0))
+                    .children(date.map(|d| roles::META.line(d, p.faint))),
+            ),
+    )
+}
+
+fn kept_history_disclosure(s: &State, r: &MemoryRecord, p: Palette) -> El {
+    let open = s.memory.history_open;
+    let chevron = if open {
+        &icons::CHEVRON_DOWN
+    } else {
+        &icons::CHEVRON_RIGHT
+    };
+    let toggle = pressable(
+        row()
+            .w_full()
+            .min_h(Size::CONTROL)
+            .gap(Space::X6)
+            .items_center()
+            .child(icons::draw(chevron, icons::INLINE, p.soft))
+            .child(spaced_caps("History", p)),
+    )
+    .key("mem-history-toggle")
+    .label(if open { "Hide history" } else { "Show history" })
+    .w_full()
+    .radius(corner(Radius::ROW))
+    .hover(p.sel)
+    .expanded(open)
+    .on_press(|s: &mut State| s.memory.history_open = !s.memory.history_open);
+    col()
+        .w_full()
+        .gap(Space::X6)
+        .child(toggle)
+        .children(open.then(|| history_block(s, r, p)))
+}
+
 fn edit_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if e.key == Key::Escape {
         s.close_record();
@@ -2360,29 +2926,37 @@ fn record_panel(s: &State, k: &Kit, r: &MemoryRecord, overlay: bool, p: Palette)
     let id = r.id.clone();
     let text_ = r.text.clone().unwrap_or_default();
     let review = needs_review(r, m.today);
-    let badges = row()
-        .flex_wrap()
-        .gaps(6.0, 6.0)
-        .items_center()
-        .child(badge(kind_one(r.record_type), p.soft, Some(p.chip)))
-        .child(status_badge(r.status, p));
     let mut body = col()
         .w_full()
-        .gap(16.0)
-        .px(20.0)
-        .pt(4.0)
-        .pb(24.0)
-        .child(badges);
+        .gap(Space::X16)
+        .px(Space::X20)
+        .pt(Space::X4)
+        .pb(if overlay {
+            super::ask::FADE_CLEAR
+        } else {
+            Space::X20 + Space::X4
+        });
+    if m.tab != Tab::Accepted {
+        body = body.child(
+            row()
+                .flex_wrap()
+                .gaps(Space::X6, Space::X6)
+                .items_center()
+                .child(badge(kind_one(r.record_type), p.soft, Some(p.chip)))
+                .child(status_badge(r.status, p)),
+        );
+    }
     if m.editing {
         body = body.child(
             TextArea::new(&m.edit)
                 .label("Memory text")
                 .auto_grow(5, 14)
                 .on_edit(|s: &mut State| &mut s.memory.edit)
+                .read_only(s.updates.applying)
                 .on_key(edit_key)
                 .build(k)
                 .key("mem-edit")
-                .radius(Radius::ROW)
+                .radius(corner(Radius::ROW))
                 .fill(p.bg)
                 .border(
                     Elevation::RING_SPREAD,
@@ -2392,74 +2966,86 @@ fn record_panel(s: &State, k: &Kit, r: &MemoryRecord, overlay: bool, p: Palette)
                         p.field_line
                     },
                 )
-                .min_w(0.0),
+                .min_w(Space::X0),
         );
     } else {
         body = body.child(prose(s, k, p, &text_, &format!("mrow-{}", r.id), 15.0));
     }
-    let mut props = col().w_full().gap(6.0);
-    if let Some(pr) = &r.project {
-        props = props.child(prop_row(
-            "Project",
-            row()
-                .gap(8.0)
-                .items_center()
-                .min_h(24.0)
-                .child(dot(7.0, p.soft))
-                .child(roles::CONTROL.wrap(pr, p.ink)),
-            p,
-        ));
+    if m.tab == Tab::Accepted {
+        if let Some(decided) = kept_decided_line(m, r) {
+            body = body.child(roles::SMALL.wrap(decided, p.soft).key("mem-kept-decided"));
+        }
+        body = body
+            .child(kept_source_block(s, &r.sources, &format!("mp-{}", r.id), p))
+            .children(kept_used_in_block(s, r, p))
+            .children(kept_before_block(m, r, p))
+            .child(hairline(p))
+            .child(kept_history_disclosure(s, r, p));
+    } else {
+        let mut props = col().w_full().gap(6.0);
+        if let Some(pr) = &r.project {
+            props = props.child(prop_row(
+                "Project",
+                row()
+                    .gap(8.0)
+                    .items_center()
+                    .min_h(24.0)
+                    .child(dot(7.0, p.soft))
+                    .child(roles::CONTROL.wrap(pr, p.ink)),
+                p,
+            ));
+        }
+        if !r.people.is_empty() {
+            props = props.child(prop_row(
+                "People",
+                roles::SMALL.wrap(r.people.join(", "), p.ink).mt(2.0),
+                p,
+            ));
+        }
+        props = props
+            .child(prop_row(
+                "Basis",
+                roles::SMALL.wrap(basis_name(r.basis), p.ink).mt(2.0),
+                p,
+            ))
+            .child(prop_row(
+                "First seen",
+                roles::META
+                    .wrap(
+                        r.first_seen
+                            .as_deref()
+                            .map_or_else(|| "Not recorded".to_string(), day_text),
+                        if r.first_seen.is_some() {
+                            p.ink
+                        } else {
+                            p.faint
+                        },
+                    )
+                    .mt(2.0),
+                p,
+            ))
+            .child(prop_row(
+                "Confirmed",
+                if review { roles::NAME } else { roles::SMALL }
+                    .wrap(
+                        r.last_confirmed
+                            .as_deref()
+                            .map_or_else(|| "Not confirmed yet".to_string(), day_text),
+                        if review { p.open } else { p.ink },
+                    )
+                    .mt(2.0),
+                p,
+            ));
+        body = body.child(props);
+        if review && r.status == RecordStatus::Active {
+            body = body.child(roles::META.wrap("Suggested for review: it has not been confirmed in the last 90 days. Age does not make a claim wrong.", p.soft));
+        }
+        body = body
+            .child(hairline(p))
+            .child(source_block(s, &r.sources, &format!("mp-{}", r.id), p))
+            .child(hairline(p))
+            .child(history_block(s, r, p));
     }
-    if !r.people.is_empty() {
-        props = props.child(prop_row(
-            "People",
-            roles::SMALL.wrap(r.people.join(", "), p.ink).mt(2.0),
-            p,
-        ));
-    }
-    props = props
-        .child(prop_row(
-            "Basis",
-            roles::SMALL.wrap(basis_name(r.basis), p.ink).mt(2.0),
-            p,
-        ))
-        .child(prop_row(
-            "First seen",
-            roles::META
-                .wrap(
-                    r.first_seen
-                        .as_deref()
-                        .map_or_else(|| "Not recorded".to_string(), day_text),
-                    if r.first_seen.is_some() {
-                        p.ink
-                    } else {
-                        p.faint
-                    },
-                )
-                .mt(2.0),
-            p,
-        ))
-        .child(prop_row(
-            "Confirmed",
-            if review { roles::NAME } else { roles::SMALL }
-                .wrap(
-                    r.last_confirmed
-                        .as_deref()
-                        .map_or_else(|| "Not confirmed yet".to_string(), day_text),
-                    if review { p.open } else { p.ink },
-                )
-                .mt(2.0),
-            p,
-        ));
-    body = body.child(props);
-    if review && r.status == RecordStatus::Active {
-        body = body.child(roles::META.wrap("Suggested for review: it has not been confirmed in the last 90 days. Age does not make a claim wrong.", p.soft));
-    }
-    body = body
-        .child(hairline(p))
-        .child(source_block(s, &r.sources, &format!("mp-{}", r.id), p))
-        .child(hairline(p))
-        .child(history_block(s, r, p));
     if let Some(e) = m.errors.get(&r.id) {
         let retry_id = id.clone();
         body = body
@@ -2550,34 +3136,43 @@ fn record_panel(s: &State, k: &Kit, r: &MemoryRecord, overlay: bool, p: Palette)
         None => {
             let mut buttons = row().w_full().gap(Space::X8).items_center().flex_wrap();
             if r.status == RecordStatus::Active {
-                let (a, b) = (id.clone(), id.clone());
-                let confirm_variant = if review {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Neutral
-                };
-                let edit_variant = if review {
-                    ButtonVariant::Neutral
-                } else {
-                    ButtonVariant::Primary
-                };
-                buttons = buttons
-                    .child(
-                        kit_button("Confirm", confirm_variant, p)
-                            .key("mem-confirm")
-                            .label("Confirm that this is still true")
-                            .on_press(move |s: &mut State| s.memory_confirm(&a)),
-                    )
-                    .child(
-                        kit_button("Edit", edit_variant, p)
+                let b = id.clone();
+                if m.tab == Tab::Accepted {
+                    buttons = buttons.child(
+                        kit_button("Edit", ButtonVariant::Neutral, p)
                             .key("mem-edit")
                             .on_press(move |s: &mut State| s.memory_edit_start(&b)),
-                    )
-                    .child(
-                        kit_button("Retire", ButtonVariant::Neutral, p)
-                            .key("mem-retire")
-                            .on_press(|s: &mut State| s.memory.ask = Some(Ask::Retire)),
                     );
+                } else {
+                    let a = id.clone();
+                    let confirm_variant = if review {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Neutral
+                    };
+                    let edit_variant = if review {
+                        ButtonVariant::Neutral
+                    } else {
+                        ButtonVariant::Primary
+                    };
+                    buttons = buttons
+                        .child(
+                            kit_button("Confirm", confirm_variant, p)
+                                .key("mem-confirm")
+                                .label("Confirm that this is still true")
+                                .on_press(move |s: &mut State| s.memory_confirm(&a)),
+                        )
+                        .child(
+                            kit_button("Edit", edit_variant, p)
+                                .key("mem-edit")
+                                .on_press(move |s: &mut State| s.memory_edit_start(&b)),
+                        )
+                        .child(
+                            kit_button("Retire", ButtonVariant::Neutral, p)
+                                .key("mem-retire")
+                                .on_press(|s: &mut State| s.memory.ask = Some(Ask::Retire)),
+                        );
+                }
             } else {
                 buttons = buttons.child(roles::META.wrap(
                     format!("{}. Its text stays here as history.", status_name(r.status)),
@@ -2595,14 +3190,15 @@ fn record_panel(s: &State, k: &Kit, r: &MemoryRecord, overlay: bool, p: Palette)
     }
     panel_frame(
         "memory-panel",
-        panel_top(
+        panel_top_beside_ask(
+            s,
             kind_one(r.record_type),
             "Memory",
             overlay,
             |s| s.close_record(),
             p,
         ),
-        super::ask::detail_scroll(s, body, "memory-panel-scroll", overlay),
+        super::widgets::scroll(body, "memory-panel-scroll"),
         foot,
         p,
     )
@@ -2617,7 +3213,7 @@ fn before_after_block(before: Option<(&str, String)>, after: (&str, String), p: 
                 .gap(Space::X4)
                 .px(Space::X12)
                 .py(Space::X10)
-                .radius(Radius::ROW)
+                .radius(corner(Radius::ROW))
                 .fill(p.chip)
                 .child(spaced_caps(name, p))
                 .child(roles::SMALL.wrap(text_, p.soft).selectable(true)),
@@ -2629,7 +3225,7 @@ fn before_after_block(before: Option<(&str, String)>, after: (&str, String), p: 
             .gap(Space::X4)
             .px(Space::X12)
             .py(Space::X10)
-            .radius(Radius::ROW)
+            .radius(corner(Radius::ROW))
             .fill(p.okbg)
             .child(spaced_caps(after.0, p))
             .child(roles::CONTROL.wrap(after.1, p.ink).selectable(true)),
@@ -2719,82 +3315,347 @@ fn proposal_comment(s: &State, pp: &PendingProposal, p: Palette) -> Option<El> {
     Some(copy)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InboxAction {
+    AcceptShown,
+    AcceptOriginal,
+    RejectCurrent,
+}
+
+fn has_original_choice(pp: &PendingProposal) -> bool {
+    pp.can_rewrite() && pp.comment.is_some()
+}
+
+fn proposal_has_second_choice(pp: &PendingProposal, target: Option<&MemoryRecord>) -> bool {
+    has_original_choice(pp) || (pp.proposal.op != ProposalOp::Add && target.is_some())
+}
+
+fn resolve_inbox_choice(m: &MemState, pp: &PendingProposal) -> (InboxAction, usize) {
+    let target = pp.proposal.target_id.as_deref().and_then(|id| m.record(id));
+    let has_second = proposal_has_second_choice(pp, target);
+    let chosen = match &m.inbox_choice {
+        Some((id, idx)) if has_second && id == &pp.proposal.id => (*idx).min(1),
+        _ => 0,
+    };
+    let action = if chosen == 1 && has_original_choice(pp) {
+        InboxAction::AcceptOriginal
+    } else if chosen == 1 {
+        InboxAction::RejectCurrent
+    } else {
+        InboxAction::AcceptShown
+    };
+    (action, chosen)
+}
+
+fn visible_panel_proposal(s: &State) -> Option<PendingProposal> {
+    let m = &s.memory;
+    if !m.migrated || !(layout::pending_only(m.tab) || m.tab == Tab::All) || !m.panel {
+        return None;
+    }
+    let id = m.cursor.as_deref()?;
+    if !m.shown_ids_in(&s.meetings).iter().any(|shown| shown == id) {
+        return None;
+    }
+    m.proposals.iter().find(|pp| pp.proposal.id == id).cloned()
+}
+
+fn apply_inbox_choice(s: &mut State, pp: &PendingProposal) {
+    let (action, _) = resolve_inbox_choice(&s.memory, pp);
+    let can_run =
+        s.memory.migrated && (action == InboxAction::AcceptOriginal || !unapplied_comment(pp));
+    if !can_run {
+        return;
+    }
+    match action {
+        InboxAction::RejectCurrent => s.proposal_reject(&pp.proposal.id),
+        InboxAction::AcceptOriginal => s.proposal_accept(pp, AcceptChoice::Original),
+        InboxAction::AcceptShown => s.proposal_accept(pp, AcceptChoice::Shown),
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ChoiceEvidence {
+    quote: Option<String>,
+    source_label: Option<String>,
+    source_target: Option<String>,
+}
+
+fn choice_evidence(
+    sources: &[MemorySource],
+    meetings: &[sidenote::core::Meeting],
+) -> ChoiceEvidence {
+    let mut best: Option<ChoiceEvidence> = None;
+    for source in sources {
+        let MemorySource::Meeting { reference } = source else {
+            continue;
+        };
+        let Some((id, stamp)) = deck::meeting_parts(reference) else {
+            continue;
+        };
+        let Some(meeting) = meetings.iter().find(|m| m.id == id) else {
+            continue;
+        };
+        let title = flat(&meeting.title);
+        let date = meeting
+            .started
+            .map(|started| started.format("%-d %b").to_string());
+        let source_label = if title.is_empty() {
+            None
+        } else {
+            Some(match date {
+                Some(d) => format!("{title}, {d}"),
+                None => title,
+            })
+        };
+        let source_target = source_label
+            .as_ref()
+            .map(|_| stamp.map_or_else(|| id.to_string(), |at| format!("{id}@{at}")));
+        let quote = stamp.and_then(|at| {
+            let line = meeting.lines.get(meeting.target(at)?)?;
+            let text = line.text.trim();
+            if text.is_empty() {
+                return None;
+            }
+            let who = line.who.trim();
+            Some(if who.is_empty() {
+                format!("\u{201c}{text}\u{201d}")
+            } else {
+                format!("{who}: \u{201c}{text}\u{201d}")
+            })
+        });
+        let candidate = ChoiceEvidence {
+            quote,
+            source_label,
+            source_target,
+        };
+        if candidate.quote.is_some() {
+            return candidate;
+        }
+        if best.is_none() && candidate.source_label.is_some() {
+            best = Some(candidate);
+        }
+    }
+    best.unwrap_or_default()
+}
+
+struct ChoiceCard<'a> {
+    digit: &'a str,
+    title: &'a str,
+    detail: Option<&'a str>,
+    evidence: ChoiceEvidence,
+    effect: &'a str,
+    selected: bool,
+    target: (String, usize),
+}
+
+fn choice_card(spec: ChoiceCard<'_>, p: Palette) -> El {
+    let border_w = if spec.selected {
+        1.5
+    } else {
+        Elevation::RING_SPREAD
+    };
+    let border_col = if spec.selected { p.ink } else { p.line };
+    let bg = if spec.selected {
+        p.card
+    } else {
+        rune::Color::TRANSPARENT
+    };
+    let source_el = spec
+        .evidence
+        .source_label
+        .zip(spec.evidence.source_target)
+        .map(|(label, cite_target)| {
+            let src_key = format!("prop-choice-{}-source", spec.digit);
+            let on_key_target = cite_target.clone();
+            let on_key_origin = src_key.clone();
+            let a11y = format!("Open source meeting: {label}");
+            pressable(
+                roles::META
+                    .line(label.as_str(), p.faint)
+                    .min_w(Space::X0)
+                    .shrink(),
+            )
+            .key(src_key.clone())
+            .label(a11y)
+            .hover(p.chip)
+            .radius(corner(Radius::ROW))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                s.open_check_citation(&cite_target, src_key.clone(), tx);
+            })
+            .on_key(move |s: &mut State, event, tx| {
+                if event.key == Key::Enter
+                    && event.mods == rune::Mods::default()
+                    && !tx.key_repeat()
+                {
+                    s.open_check_citation(&on_key_target, on_key_origin.clone(), tx);
+                    true
+                } else {
+                    false
+                }
+            })
+        });
+    let card = col()
+        .w_full()
+        .px(Space::X14)
+        .py(Space::X12)
+        .gap(Space::X4)
+        .radius(corner(Radius::CARD))
+        .fill(bg)
+        .border(border_w, border_col)
+        .child(
+            row()
+                .w_full()
+                .gap(Space::X8)
+                .items_center()
+                .child(super::widgets::keycap(spec.digit, p))
+                .child(
+                    roles::SMALL
+                        .bold()
+                        .wrap(spec.title, p.ink)
+                        .grow(1.0)
+                        .min_w(Space::X0),
+                ),
+        )
+        .children(
+            spec.detail
+                .filter(|text| !text.trim().is_empty())
+                .map(|text| roles::SMALL.wrap(text, p.body)),
+        )
+        .children(spec.evidence.quote.map(|quote| {
+            roles::SMALL
+                .wrap(quote, p.body)
+                .key(format!("prop-choice-{}-quote", spec.digit))
+        }))
+        .children(source_el)
+        .child(roles::META.wrap(spec.effect, p.soft).mt(Space::X4));
+    let target = spec.target;
+    let press_target = target.clone();
+    pressable(card)
+        .key(format!("prop-choice-{}", spec.digit))
+        .label(format!("Choice {}: {}", spec.digit, spec.title))
+        .hover(p.sel)
+        .on_press(move |s: &mut State| s.memory.inbox_choice = Some(press_target.clone()))
+        .on_key(move |s: &mut State, event, tx| {
+            if event.key == Key::Enter && event.mods == rune::Mods::default() && !tx.key_repeat() {
+                if s.memory.inbox_choice.as_ref() == Some(&target) {
+                    if let Some(pp) = visible_panel_proposal(s) {
+                        apply_inbox_choice(s, &pp);
+                    }
+                } else {
+                    s.memory.inbox_choice = Some(target.clone());
+                }
+                true
+            } else {
+                false
+            }
+        })
+}
+
 fn proposal_panel(s: &State, k: &Kit, pp: &PendingProposal, overlay: bool, p: Palette) -> El {
     let m = &s.memory;
     let pr = &pp.proposal;
     let target = pr.target_id.as_deref().and_then(|id| m.record(id));
     let target_text = target.and_then(|t| t.text.clone()).unwrap_or_default();
-    let title = match pr.op {
-        ProposalOp::Add => "Add a new memory",
-        ProposalOp::Confirm => "Confirm a saved memory",
-        ProposalOp::Supersede => "Update a saved memory",
-        ProposalOp::Retire => "Retire a saved memory",
+    let (action, selected_choice) = resolve_inbox_choice(m, pp);
+    let claim = plain_multiline(pp.revision_text().unwrap_or(&pr.text));
+    let (_, heading) = inbox_copy(&claim, parse_day(&pp.created_at));
+    let primary_effect = match pr.op {
+        ProposalOp::Add => "Saves this to Memory",
+        ProposalOp::Confirm => "Confirms with the new source",
+        ProposalOp::Supersede => "Replaces the saved version",
+        ProposalOp::Retire => "Moves to retired history",
     };
-    let diff = match (pr.op, pp.revision_text()) {
-        (ProposalOp::Add | ProposalOp::Supersede, Some(_)) => el(),
-        (ProposalOp::Add, _) => before_after_block(None, ("Suggested memory", pr.text.clone()), p),
-        (ProposalOp::Confirm, _) => before_after_block(
-            Some(("Currently saved", target_text.clone())),
-            (
-                "After approval",
-                format!(
-                    "Kept as saved memory, confirmed {}, with the new source below.",
-                    m.today.format("%-d %b %Y")
-                ),
-            ),
-            p,
-        ),
-        (ProposalOp::Supersede, _) => before_after_block(
-            Some(("Currently saved", target_text.clone())),
-            ("Suggested update", pr.text.clone()),
-            p,
-        ),
-        (ProposalOp::Retire, _) => before_after_block(
-            Some(("Currently saved", target_text.clone())),
-            (
-                "After approval",
-                "Retired. Its text stays in history.".to_string(),
-            ),
-            p,
-        ),
+    let primary_label = match pr.op {
+        ProposalOp::Add => "Keep",
+        ProposalOp::Confirm => "Confirm",
+        ProposalOp::Supersede => "Update",
+        ProposalOp::Retire => "Retire",
     };
-    let current_sources = target.map(|claim| {
-        col()
-            .child(spaced_caps("Currently saved", p))
-            .children(
-                pp.revision_text()
-                    .map(|_| roles::SMALL.wrap(&target_text, p.soft).selectable(true)),
-            )
-            .child(source_block(s, &claim.sources, "proposal-current", p))
-    });
+    let show_original_choice = has_original_choice(pp);
+    let (choice_one_ev, choice_two_ev) = if show_original_choice {
+        let ev = choice_evidence(&pr.sources, &s.meetings);
+        (ev.clone(), ev)
+    } else {
+        (
+            choice_evidence(&pr.sources, &s.meetings),
+            target
+                .map(|claim| choice_evidence(&claim.sources, &s.meetings))
+                .unwrap_or_default(),
+        )
+    };
+    let choice_one = choice_card(
+        ChoiceCard {
+            digit: "1",
+            title: if pp.revision_text().is_some() {
+                "Use revised wording"
+            } else {
+                primary_label
+            },
+            detail: Some(pp.revision_text().unwrap_or(&pr.text)),
+            evidence: choice_one_ev,
+            effect: primary_effect,
+            selected: selected_choice == 0,
+            target: (pr.id.clone(), 0),
+        },
+        p,
+    );
+    let choice_two = if show_original_choice {
+        Some(choice_card(
+            ChoiceCard {
+                digit: "2",
+                title: "Use original wording",
+                detail: Some(&pr.text),
+                evidence: choice_two_ev,
+                effect: "Saves the original suggestion without your comment",
+                selected: selected_choice == 1,
+                target: (pr.id.clone(), 1),
+            },
+            p,
+        ))
+    } else if pr.op != ProposalOp::Add && target.is_some() {
+        Some(choice_card(
+            ChoiceCard {
+                digit: "2",
+                title: "Keep current version",
+                detail: Some(&target_text),
+                evidence: choice_two_ev,
+                effect: "Rejects this update and leaves memory unchanged",
+                selected: selected_choice == 1,
+                target: (pr.id.clone(), 1),
+            },
+            p,
+        ))
+    } else {
+        None
+    };
     let mut body = col()
         .w_full()
-        .gap(Space::X16)
+        .gap(Space::X12)
         .px(Space::X20)
         .pt(Space::X4)
-        .pb(Space::X20 + Space::X4)
-        .child(roles::SECTION.wrap(title, p.ink).w_full())
-        .child(
-            row()
-                .flex_wrap()
-                .gaps(Space::X6, Space::X6)
-                .child(badge(op_name(pr.op), p.ink, Some(p.chip)))
-                .child(badge(kind_one(pr.record_type), p.soft, Some(p.chip)))
-                .child(match &pr.project {
-                    Some(n) => badge(n.clone(), p.soft, Some(p.chip)),
-                    None => el(),
-                }),
-        )
-        .child(diff)
-        .children(current_sources)
-        .children(proposal_comment(s, pp, p))
-        .child(
-            col()
-                .w_full()
-                .gap(Space::X4)
-                .child(spaced_caps("Why SideNote suggested this", p))
-                .child(roles::SMALL.wrap(&pr.rationale, p.ink)),
-        );
+        .pb(if overlay {
+            super::ask::FADE_CLEAR
+        } else {
+            Space::X20 + Space::X4
+        })
+        .child(roles::SECTION.wrap(heading, p.ink).w_full())
+        .child(roles::SMALL.wrap(&pr.rationale, p.soft))
+        .child(choice_one)
+        .children(choice_two)
+        .children(proposal_comment(s, pp, p));
+    if let Some(claim) = target {
+        if show_original_choice && !target_text.is_empty() {
+            body = body.child(
+                col()
+                    .w_full()
+                    .gap(Space::X4)
+                    .child(spaced_caps("Saved now", p))
+                    .child(roles::SMALL.wrap(&target_text, p.soft).selectable(true))
+                    .key("proposal-saved-now"),
+            );
+        }
+        body = body.child(source_block(s, &claim.sources, "proposal-current", p));
+    }
     let stale = target.is_some_and(|t| !pr.matches_target_version(t));
     if pr.op != ProposalOp::Add && target.is_none() {
         body = body.child(roles::SMALL.medium().wrap(
@@ -2802,7 +3663,10 @@ fn proposal_panel(s: &State, k: &Kit, pp: &PendingProposal, overlay: bool, p: Pa
             p.warn,
         ));
     } else if stale {
-        body = body.child(roles::SMALL.medium().wrap("This claim changed after the check suggested the update. Accepting will refuse. Reject it and let the next check look again.", p.warn));
+        body = body.child(roles::SMALL.medium().wrap(
+            "This claim changed after the check suggested the update. Accepting will refuse. Reject it and let the next check look again.",
+            p.warn,
+        ));
     }
     body = body
         .child(hairline(p))
@@ -2820,12 +3684,26 @@ fn proposal_panel(s: &State, k: &Kit, pp: &PendingProposal, overlay: bool, p: Pa
         ));
     }
     let shown = pp.clone();
-    let accept = if m.migrated && !unapplied_comment(pp) {
-        kit_button("Accept", ButtonVariant::Primary, p)
+    let (btn_text, btn_a11y) = match action {
+        InboxAction::AcceptShown => (primary_label, "Accept this change to memory"),
+        InboxAction::AcceptOriginal => ("Use original", "Use the original wording"),
+        InboxAction::RejectCurrent => (
+            "Keep current",
+            "Keep the current version and reject this update",
+        ),
+    };
+    let can_run = m.migrated && (action == InboxAction::AcceptOriginal || !unapplied_comment(pp));
+    let accept = if can_run {
+        kit_button(btn_text, ButtonVariant::Primary, p)
             .key("prop-accept")
-            .on_press(move |s: &mut State| s.proposal_accept(&shown, AcceptChoice::Shown))
+            .child(super::widgets::keycap("\u{21b5}", p).a11y_hidden())
+            .on_press(move |s: &mut State| match action {
+                InboxAction::RejectCurrent => s.proposal_reject(&shown.proposal.id),
+                InboxAction::AcceptOriginal => s.proposal_accept(&shown, AcceptChoice::Original),
+                InboxAction::AcceptShown => s.proposal_accept(&shown, AcceptChoice::Shown),
+            })
     } else {
-        kit_button("Accept", ButtonVariant::Neutral, p)
+        kit_button(btn_text, ButtonVariant::Neutral, p)
             .key("prop-accept")
             .dim(0.5)
     };
@@ -2834,25 +3712,31 @@ fn proposal_panel(s: &State, k: &Kit, pp: &PendingProposal, overlay: bool, p: Pa
             .flex_wrap()
             .gap(Space::X8)
             .items_center()
-            .child(accept.label("Accept this change to memory"))
-            .children(original_button(m, pp, "prop-accept-original".into(), p))
-            .child(
-                kit_button("Dismiss", ButtonVariant::Neutral, p)
+            .child(accept.label(btn_a11y))
+            .child({
+                let reject_key = id2.clone();
+                kit_button("Reject", ButtonVariant::Neutral, p)
                     .key("prop-reject")
-                    .label("Dismiss this suggestion")
-                    .on_press(move |s: &mut State| s.proposal_reject(&id2)),
-            )
-            .child(
-                roles::META
-                    .wrap("Nothing is saved until you approve.", p.faint)
-                    .grow(1.0)
-                    .min_w(0.0),
-            ),
+                    .child(super::widgets::keycap("X", p).a11y_hidden())
+                    .label("Reject this suggestion")
+                    .on_press(move |s: &mut State| s.proposal_reject(&id2))
+                    .on_key(move |s: &mut State, event, tx| {
+                        if event.key == Key::Enter
+                            && event.mods == rune::Mods::default()
+                            && !tx.key_repeat()
+                        {
+                            s.proposal_reject(&reject_key);
+                            true
+                        } else {
+                            false
+                        }
+                    })
+            }),
     );
     panel_frame(
         "memory-panel",
-        panel_top("Suggestion", "Memory", overlay, |s| s.close_record(), p),
-        super::ask::detail_scroll(s, body, "memory-panel-scroll", overlay),
+        panel_top_beside_ask(s, "Decision", "Memory", overlay, |s| s.close_record(), p),
+        super::widgets::scroll(body, "memory-panel-scroll"),
         foot,
         p,
     )
@@ -2928,8 +3812,8 @@ fn candidate_panel(
     ));
     panel_frame(
         "memory-panel",
-        panel_top("Candidate", "Memory", overlay, |s| s.close_record(), p),
-        super::ask::detail_scroll(s, body, "memory-panel-scroll", overlay),
+        panel_top_beside_ask(s, "Candidate", "Memory", overlay, |s| s.close_record(), p),
+        super::widgets::scroll(body, "memory-panel-scroll"),
         foot,
         p,
     )
@@ -2983,13 +3867,6 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         PanelTarget::Proposal(proposal) => proposal_panel(s, k, proposal, overlay, p),
         PanelTarget::Record(record) => record_panel(s, k, record, overlay, p),
     });
-    let ask_scroll = if overlay && shown.is_some() {
-        "memory-panel-scroll"
-    } else if m.settle_all {
-        "settle-all-scroll"
-    } else {
-        "memory-scroll"
-    };
     let mut pane = col()
         .key("memory-pane")
         .focusable(true)
@@ -3010,18 +3887,19 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             .px(16.0);
         pane = pane.child(state_message(loading, "memory-loading"));
     }
-    if let Some(note) = &m.notice {
+    let strip = if let Some(note) = &m.notice {
         let dismiss = super::widgets::action("Dismiss", p)
             .key("memory-notice-dismiss")
             .on_press(|s: &mut State| s.memory.notice = None);
-        pane = pane.child(
+        Some(
             super::widgets::status_notice(note, &super::icons::FLAG, p)
                 .key("memory-notice")
                 .child(dismiss),
-        );
-    } else if let Some(note) = &s.notice {
-        pane = pane.child(notice_bar(note, p));
-    }
+        )
+    } else {
+        s.notice.as_ref().map(|note| notice_bar(note, p))
+    };
+    pane = pane.children(page_notices(strip));
     if let Some(result) = &m.result {
         pane = pane.child(
             col().w_full().px(Space::X16).pt(Space::X8).child(
@@ -3043,15 +3921,19 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             ),
         );
     }
-    pane.child(list_and_panel(
-        list_column(s, k, p, narrow, list_w, layer),
-        shown,
-        panel_w,
-        overlay,
-        p,
-    ))
+    pane.child(
+        list_and_panel(
+            list_column(s, k, p, narrow, list_w, layer),
+            shown,
+            panel_w,
+            overlay,
+            "memory-top",
+            p,
+        )
+        .key("memory-columns"),
+    )
     .children(bulk::bar(s, p))
-    .child(super::ask::overlay(s, k, p, ask_scroll, layer))
+    .child(super::ask::overlay(s, k, p, layer))
 }
 
 // ---- the keyboard --------------------------------------------------------------------------
@@ -3071,7 +3953,7 @@ fn move_cursor(s: &mut State, delta: isize, tx: &mut Tx) {
         .and_then(|c| ids.iter().position(|i| i == c));
     let deck = layout::pending_only(s.memory.tab) && layout::shows_deck(&s.memory);
     let next = match at {
-        Some(i) if s.memory.keyboard => {
+        Some(i) if s.memory.keyboard || s.memory.panel => {
             (i as isize + delta).clamp(0, ids.len() as isize - 1) as usize
         }
         Some(i) => i,
@@ -3081,6 +3963,9 @@ fn move_cursor(s: &mut State, delta: isize, tx: &mut Tx) {
     };
     s.memory.keyboard = true;
     let id = ids[next].clone();
+    if s.memory.cursor.as_deref() != Some(id.as_str()) {
+        s.memory.inbox_choice = None;
+    }
     let prefix = if !s.memory.migrated {
         "mcand"
     } else if s.memory.proposals.iter().any(|pp| pp.proposal.id == id) {
@@ -3089,6 +3974,9 @@ fn move_cursor(s: &mut State, delta: isize, tx: &mut Tx) {
         "mrow"
     };
     tx.scroll_into_view(format!("{prefix}-{id}"));
+    if !s.memory.typing() {
+        tx.blur();
+    }
     if s.memory.panel {
         s.open_memory_detail(&id, s.memory.diary_claim_only);
     } else {
@@ -3096,7 +3984,7 @@ fn move_cursor(s: &mut State, delta: isize, tx: &mut Tx) {
     }
 }
 
-/// The Memory page's keys. Letters only count while no text box has the keyboard.
+/// The Memory page's keys. Letters only count while no text box has the keyboard and no draft is dirty.
 pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if s.memory.bulk_ask.is_some() && e.key == Key::Escape {
         s.bulk_cancel();
@@ -3108,22 +3996,49 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if ledger::page_key(s, e, tx) {
         return true;
     }
+    let inbox_keys_ok = !s.memory.typing()
+        && !s.memory.has_unsaved_draft()
+        && !s.memory.editing
+        && !s.memory.bulk_busy
+        && s.memory.bulk_ask.is_none();
+    let plain = !(e.mods.cmd || e.mods.ctrl || e.mods.alt || e.mods.logo);
+    let plain_letter = plain && !e.mods.shift;
+    let active_proposal = visible_panel_proposal(s);
     if let Key::Text(t) = &e.key {
-        let plain = !(e.mods.cmd || e.mods.ctrl || e.mods.alt || e.mods.logo || e.mods.shift);
-        if plain && (t == "z" || t == "Z") && bulk::keys_ok(&s.memory) {
+        if plain_letter && (t == "z" || t == "Z") && inbox_keys_ok {
             s.memory_undo_last();
             return true;
         }
-        if plain
-            && !tx.key_repeat()
-            && !s.memory.typing()
-            && !s.memory.panel
-            && s.memory.bulk_ask.is_none()
-        {
-            if t.eq_ignore_ascii_case("a") && layout::trigger_selected(s, true, tx) {
+        if plain && !tx.key_repeat() && inbox_keys_ok {
+            if t == "1" {
+                if let Some(pp) = &active_proposal {
+                    tx.blur();
+                    s.memory.inbox_choice = Some((pp.proposal.id.clone(), 0));
+                    return true;
+                }
+            } else if t == "2" {
+                if let Some(pp) = &active_proposal {
+                    let target = pp
+                        .proposal
+                        .target_id
+                        .as_deref()
+                        .and_then(|id| s.memory.record(id));
+                    if proposal_has_second_choice(pp, target) {
+                        tx.blur();
+                        s.memory.inbox_choice = Some((pp.proposal.id.clone(), 1));
+                        return true;
+                    }
+                }
+            } else if t.eq_ignore_ascii_case("x") {
+                if let Some(pp) = &active_proposal {
+                    s.proposal_reject(&pp.proposal.id);
+                    return true;
+                }
+            } else if t.eq_ignore_ascii_case("j") {
+                move_cursor(s, 1, tx);
                 return true;
-            }
-            if t.eq_ignore_ascii_case("d") && layout::trigger_selected(s, false, tx) {
+            } else if t.eq_ignore_ascii_case("k") {
+                move_cursor(s, -1, tx);
                 return true;
             }
         }
@@ -3131,12 +4046,37 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     match &e.key {
         Key::Down => move_cursor(s, 1, tx),
         Key::Up => move_cursor(s, -1, tx),
-        Key::Enter => match s.memory.cursor.clone() {
-            Some(id) if s.memory.keyboard && s.memory.shown_ids().contains(&id) => {
-                s.open_memory_detail(&id, s.memory.diary_claim_only);
+        Key::Enter if plain && !tx.key_repeat() && inbox_keys_ok => {
+            let enter_allowed =
+                match tx.focused() {
+                    None
+                    | Some(
+                        "memory-pane"
+                        | "memory-panel"
+                        | "memory-panel-scroll"
+                        | "memory-deck-card"
+                        | "prop-accept",
+                    ) => true,
+                    Some(key) => s.memory.cursor.as_deref().is_some_and(|id| {
+                        key == format!("mprop-{id}") || key == format!("mrow-{id}")
+                    }),
+                };
+            if !enter_allowed {
+                return false;
             }
-            _ => return false,
-        },
+            if let Some(pp) = active_proposal {
+                apply_inbox_choice(s, &pp);
+                return true;
+            }
+            match s.memory.cursor.clone() {
+                Some(id)
+                    if s.memory.keyboard && s.memory.shown_ids_in(&s.meetings).contains(&id) =>
+                {
+                    s.open_memory_detail(&id, s.memory.diary_claim_only);
+                }
+                _ => return false,
+            }
+        }
         Key::Escape => {
             if s.block_comment_change(None) {
                 return true;
@@ -3164,8 +4104,6 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
                 s.go_home();
             }
         }
-        Key::Text(t) if t == "j" => move_cursor(s, 1, tx),
-        Key::Text(t) if t == "k" => move_cursor(s, -1, tx),
         _ => return false,
     }
     true
@@ -3185,7 +4123,10 @@ pub(super) fn sample_proposal() -> PendingProposal {
 /// Waits for Memory workers' own events so a slow runner cannot fail on a clock.
 #[cfg(test)]
 pub(super) fn wait_for_workers(rt: &mut rune::Runtime<State>) {
-    while rt.state.memory.refresh_pending || rt.state.memory.preview_running {
+    while rt.state.memory.refresh_pending
+        || rt.state.memory.preview_running
+        || rt.state.memory.bulk_busy
+    {
         let event = rt.state.events_rx.recv().unwrap();
         rt.update(|s, _| s.apply_event(event));
     }
@@ -3228,6 +4169,41 @@ mod refresh_tests {
         rt.presented(key)
             .unwrap_or_else(|| panic!("Missing {key}"))
             .0
+    }
+
+    #[test]
+    fn annotation_source_row_opens_the_note_at_the_step() {
+        let root = tempfile::tempdir().unwrap();
+        let store = sidenote::core::StateStore::new(root.path().to_path_buf());
+        let mut s = State::new_in(Some(store), false);
+        s.config.features.annotations = true;
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        s.annotations.captures =
+            sidenote::core::annotations::scan(&fixtures.join("tests/fixtures/annotations"))
+                .captures;
+        s.annotations.open = true;
+        let mut rt = Runtime::with_text(
+            s,
+            |s, _| {
+                let p = theme::palette(false);
+                let capture = &s.annotations.captures[0];
+                let source = MemorySource::from_annotation_frame(capture, 2).unwrap();
+                col().child(source_block(s, std::slice::from_ref(&source), "test", p))
+            },
+            (640.0, 400.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        click_memory_key(&mut rt, "test-0-annotation");
+        let folder = rt.state.annotations.captures[0].folder.clone();
+        assert_eq!(rt.state.annotations.selected.as_ref(), Some(&folder));
+        assert_eq!(rt.state.annotations.filmstrip_step, 1);
+
+        rt.update(|s, _| s.config.features.annotations = false);
+        rt.frame(0.0);
+        assert!(rt.find("test-0-annotation").is_none());
     }
 
     fn memory_key(rt: &mut Runtime<State>, key: Key) {
@@ -3325,12 +4301,16 @@ mod refresh_tests {
     }
 
     fn assert_memory_page_geometry(scoped: bool) {
-        let widths = [1320.0_f32, 900.0, 820.0, 640.0, 360.0];
+        let widths = [
+            1650.0_f32, 1440.0, 1320.0, 1280.0, 900.0, 820.0, 640.0, 390.0, 360.0,
+        ];
         for (width, docked) in widths.into_iter().flat_map(|w| [(w, true), (w, false)]) {
             let sidebar = if docked && width >= 820.0 { 205.0 } else { 0.0 };
             let mut state = memory_page_state(true);
             super::super::scene_sidebar(&mut state, docked);
             let mut record = synthetic_record("sample", RecordType::Decision, "Synthetic workshop");
+            record.text =
+                Some("The invented lighthouse team will catalogue the northern islands".into());
             if scoped {
                 state.memory.meeting = Some("synthetic-workshop".into());
                 record.sources.push(MemorySource::Meeting {
@@ -3345,6 +4325,10 @@ mod refresh_tests {
             rt.settle_all();
             rt.frame(0.0);
             assert_eq!(rt.state.sidebar_docked(), sidebar > 0.0);
+            let title_width = rt
+                .text
+                .measure("Memory", display(PAGE_TITLE).lh(32.0), 1.0)
+                .0;
             let rect = |key| page_rect(&rt, key);
             let shell = rect("page-shell");
             let frame = rect("page-frame");
@@ -3359,11 +4343,23 @@ mod refresh_tests {
             assert_eq!(title[0], frame[0] + gutter);
             assert_eq!(title[3], 32.0);
             assert!(title[2] <= content_w);
+            assert!(title[2] + 1.0 >= title_width, "Memory at {width}");
+            assert!(
+                meta[2] >= Size::SEARCH_W.min(content_w),
+                "subtitle at {width}"
+            );
             assert_eq!(meta[1] - (title[1] + title[3]), 4.0);
-            let pills = rect("memory-view-All");
+            let pills = rect("memory-views");
             let record = rect("mrow-sample");
             assert_eq!((pills[0], record[0]), (title[0], title[0]));
-            assert_eq!(record[2], content_w.min(640.0));
+            assert_eq!(record[2], content_w);
+            let view = rect("memory-layout");
+            for line in [title, meta] {
+                assert!(
+                    line[0] + line[2] <= view[0] || line[1] + line[3] <= view[1],
+                    "header at {width}"
+                );
+            }
             let search = rect("mem-search");
             assert!(
                 search[0] >= frame[0] + gutter
@@ -3373,6 +4369,104 @@ mod refresh_tests {
             assert_eq!(title[0] + content_w, frame[0] + frame[2] - gutter);
             let [_, _, ask_w, ask_h] = rect("ask-pill");
             assert_eq!([ask_w, ask_h], [640.0_f32.min(shell[2] - 32.0), 48.0]);
+        }
+    }
+
+    #[test]
+    fn memory_overflow_keyboard_opens_each_view_and_picker() {
+        for width in [360.0, 1320.0] {
+            let state = memory_page_state(true);
+            state.sidebar_open.set(width > 1000.0);
+            let mut rt = render_memory_page(state, width);
+            for (suffix, choice) in [
+                ("Deck", layout::LayoutChoice::Deck),
+                ("Matrix", layout::LayoutChoice::Matrix),
+                ("Ledger", layout::LayoutChoice::Ledger),
+                ("List", layout::LayoutChoice::List),
+            ] {
+                press_memory_button(&mut rt, "memory-layout");
+                let key = format!("memory-layout-{suffix}");
+                let [x, _, w, _] = page_rect(&rt, &key);
+                assert!(x >= 0.0 && x + w <= width);
+                press_memory_button(&mut rt, &key);
+                assert_eq!(rt.state.memory.layout_choice, choice);
+                assert!(!rt.state.memory.more_open);
+            }
+            press_memory_button(&mut rt, "memory-layout");
+            press_memory_button(&mut rt, "memory-person-pill");
+            assert!(rt.find("memory-person-search").is_some());
+            select_memory_item(&mut rt, "All people");
+            press_memory_button(&mut rt, "memory-layout");
+            press_memory_button(&mut rt, "memory-filter");
+            assert!(has_text(&rt, "Type"));
+        }
+    }
+
+    #[test]
+    fn choosing_a_memory_layout_keeps_the_switcher_and_tabs_in_place() {
+        for width in [1536.0, 900.0, 390.0] {
+            for tab in [Tab::Review, Tab::Accepted] {
+                let mut state = memory_page_state(true);
+                state.sidebar_open.set(width > 1000.0);
+                state.memory.tab = tab;
+                state.memory.records = vec![synthetic_record(
+                    "sample",
+                    RecordType::Decision,
+                    "Synthetic workshop",
+                )];
+                state.memory.layout_choice = layout::LayoutChoice::List;
+                let mut rt = render_memory_page(state, width);
+                let place = |rt: &Runtime<State>| {
+                    [
+                        "memory-layout",
+                        "memory-view-Accepted",
+                        "memory-view-Pending",
+                        "mem-search",
+                    ]
+                    .map(|key| page_rect(rt, key))
+                };
+                let before = place(&rt);
+                for key in ["Deck", "Matrix", "Ledger", "List"] {
+                    click_memory_key(&mut rt, "memory-layout");
+                    click_memory_key(&mut rt, &format!("memory-layout-{key}"));
+                    let now = place(&rt);
+                    assert!(
+                        now.iter()
+                            .flatten()
+                            .zip(before.iter().flatten())
+                            .all(|(now, before)| (now - before).abs() < 1.0),
+                        "{key} at {width}: {now:?} was {before:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn kept_cards_show_saved_memory_and_never_the_to_close_text() {
+        for tab in [Tab::Accepted, Tab::All] {
+            let mut state = memory_page_state(true);
+            state.memory.tab = tab;
+            state.memory.layout_choice = layout::LayoutChoice::Deck;
+            state.memory.apply_snapshot(migrated_snapshot());
+            let mut rt = render_memory_page(state, 1320.0);
+            assert!(!has_text(&rt, "All caught up"));
+            assert!(has_text(&rt, "No memories saved yet"));
+            assert!(has_text(
+                &rt,
+                "New suggestions wait in To close so you can approve, edit, or dismiss them before anything is saved."
+            ));
+            rt.update(|s, _| {
+                s.memory.records = vec![synthetic_record(
+                    "sample",
+                    RecordType::Decision,
+                    "Synthetic workshop",
+                )];
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+            assert!(rt.find("mrow-sample").is_some());
+            assert_eq!(rt.state.memory.shown_ids(), ["sample"]);
         }
     }
 
@@ -3425,7 +4519,7 @@ mod refresh_tests {
         assert!(rt.find("memory-browse").is_none() && rt.find("memory-breadcrumb").is_none());
         assert!(rt.find(&format!("mrow-{ID}")).is_some());
         assert!(rt.elements().iter().any(|el| {
-            el.key.as_deref() == Some("memory-view-All")
+            el.key.as_deref() == Some("memory-view-Accepted")
                 && el.path.split('/').any(|key| key == "memory-landing")
         }));
         let pill = page_rect(&rt, "ask-pill");
@@ -3537,11 +4631,37 @@ mod refresh_tests {
     }
 
     #[test]
+    fn empty_proposal_hint_depends_on_hidden_work_in_this_tab() {
+        let _paths = crate::test_paths::scoped();
+        for (tab, query, expected) in [
+            (Tab::Conflicts, "", "No conflicts"),
+            (Tab::Conflicts, "northwind", "No conflicts"),
+            (
+                Tab::Review,
+                "northwind-unmatched",
+                "No suggestions match these filters",
+            ),
+        ] {
+            let mut state = memory_page_state(true);
+            state.memory.snapshot_loaded = true;
+            state.memory.tab = tab;
+            state.memory.proposals = vec![sample_proposal()];
+            state.memory.search = TextEdit::new(query);
+            let rt = render_memory_page(state, 1320.0);
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| !e.exiting && e.text.as_deref() == Some(expected))
+            );
+        }
+    }
+
+    #[test]
     fn memory_renders_pending_failed_empty_and_populated_reads() {
         const ERROR: &str = "Reopen Memory or Diary to try again.";
         for (tab, empty, row_key) in [
             (Tab::All, "No memories saved yet", "mrow-sample"),
-            (Tab::Review, "All caught up", "memory-deck-card"),
+            (Tab::Review, "All caught up", "mprop-sample"),
         ] {
             let mut state = memory_page_state(true);
             state.memory.tab = tab;
@@ -3623,6 +4743,119 @@ mod refresh_tests {
     }
 
     #[test]
+    fn memory_search_ignores_extra_spaces_in_every_layout() {
+        crate::test_paths::isolate();
+        let claims = |state: &mut State| {
+            for (id, text, person, project) in [
+                (
+                    "hit",
+                    "Northwind  site\nvisit",
+                    "Avery  Reed",
+                    "Contoso  rollout",
+                ),
+                ("miss", "Fabrikam launch", "Blake Bell", "Workshop"),
+            ] {
+                let mut record = synthetic_record(id, RecordType::Decision, project);
+                record.text = Some(text.into());
+                record.people = vec![person.into()];
+                state.memory.records.push(record);
+                let mut waiting = sample_proposal();
+                waiting.proposal.id = format!("new-{id}");
+                waiting.proposal.text = text.into();
+                waiting.proposal.rationale = format!("Heard in  {project}");
+                waiting.proposal.people = vec![person.into()];
+                state.memory.proposals.push(waiting);
+            }
+        };
+        let search = |rt: &mut Runtime<State>, typed: &str| {
+            rt.update(|s, _| s.memory.search = TextEdit::new(typed));
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+        let shown = |rt: &Runtime<State>, key: &str| {
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+        };
+        let tab_label = |rt: &Runtime<State>, label: &str| {
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.label.as_deref() == Some(label))
+        };
+        let rows = ["mrow-hit", "mprop-new-hit"];
+        let other_rows = ["mrow-miss", "mprop-new-miss"];
+        for (choice, hits, misses) in [
+            (layout::LayoutChoice::List, rows, other_rows),
+            (layout::LayoutChoice::Deck, rows, other_rows),
+            (
+                layout::LayoutChoice::Matrix,
+                ["memory-matrix-fact-hit", "memory-matrix-fact-new-hit"],
+                ["memory-matrix-fact-miss", "memory-matrix-fact-new-miss"],
+            ),
+            (
+                layout::LayoutChoice::Ledger,
+                ["memory-ledger-fact-hit", "memory-ledger-fact-new-hit"],
+                ["memory-ledger-person-blake-bell"; 2],
+            ),
+        ] {
+            let mut state = memory_page_state(true);
+            state.memory.tab = Tab::All;
+            state.memory.layout_choice = choice;
+            claims(&mut state);
+            let mut rt = render_memory_page(state, 1320.0);
+            for (typed, all) in [
+                (" northwind site", false),
+                ("Northwind   site visit", false),
+                ("   ", true),
+            ] {
+                search(&mut rt, typed);
+                for key in hits {
+                    assert!(shown(&rt, key), "{key} {typed:?}");
+                }
+                for key in misses {
+                    assert_eq!(shown(&rt, key), all, "{key} {typed:?}");
+                }
+                let count = if all { 2 } else { 1 };
+                assert!(tab_label(&rt, &format!("Kept {count}")), "{typed:?}");
+                assert!(tab_label(&rt, &format!("To close {count}")), "{typed:?}");
+            }
+            for (typed, ids) in [
+                (" contoso   rollout", vec!["new-hit", "hit"]),
+                ("avery reed", vec!["hit"]),
+            ] {
+                search(&mut rt, typed);
+                assert_eq!(rt.state.memory.shown_ids(), ids, "{typed:?}");
+            }
+        }
+
+        let mut state = memory_page_state(true);
+        state.memory.tab = Tab::Review;
+        state.memory.layout_choice = layout::LayoutChoice::Deck;
+        claims(&mut state);
+        let mut clash = state.memory.proposals[0].clone();
+        clash.proposal.id = "clash".into();
+        clash.proposal.op = ProposalOp::Supersede;
+        state.memory.proposals.push(clash);
+        let mut rt = render_memory_page(state, 1320.0);
+        search(&mut rt, " northwind site");
+        assert!(shown(&rt, "memory-deck-conflicts"));
+
+        let mut state = memory_page_state(false);
+        claims(&mut state);
+        let mut rt = render_memory_page(state, 1320.0);
+        search(&mut rt, " northwind site");
+        let suggests = |text: &str| {
+            rt.elements().iter().any(|e| {
+                e.text
+                    .as_deref()
+                    .is_some_and(|t| normalize_search_text(t).starts_with(text))
+            })
+        };
+        assert!(suggests("suggested: northwind site"));
+        assert!(!suggests("suggested: fabrikam launch"));
+    }
+
+    #[test]
     fn memory_skim_shows_a_completed_preview_with_no_importable_claims() {
         let root = tempfile::tempdir().unwrap();
         let store = MemoryStore::new(root.path().to_path_buf());
@@ -3684,6 +4917,135 @@ mod refresh_tests {
     }
 
     #[test]
+    fn a_memory_strip_leaves_a_gap_and_no_strip_leaves_the_page_in_place() {
+        let mut state = memory_page_state(true);
+        state.memory.snapshot_loaded = true;
+        let mut rt = render_memory_page(state, 1320.0);
+        let top = page_rect(&rt, "memory-pane")[1];
+        assert_eq!(page_rect(&rt, "memory-landing")[1], top);
+        let settle = |rt: &mut Runtime<State>| {
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+
+        rt.update(|s, _| s.memory.notice = Some("The example was not saved.".into()));
+        settle(&mut rt);
+        let [_, strip, _, height] = page_rect(&rt, "memory-notice");
+        assert_eq!(strip, top);
+        let page = page_rect(&rt, "memory-landing")[1];
+        assert!((page - strip - height - 12.0).abs() < 0.1);
+
+        rt.update(|s, _| {
+            s.memory.notice = None;
+            s.notice = Some("The example was not saved.".into());
+        });
+        settle(&mut rt);
+        let [_, strip, _, height] = super::super::widgets::notice_bounds(&rt);
+        assert_eq!(strip, top);
+        let page = page_rect(&rt, "memory-landing")[1];
+        assert!((page - strip - height - 12.0).abs() < 0.1);
+
+        rt.update(|s, _| s.notice = None);
+        settle(&mut rt);
+        assert_eq!(page_rect(&rt, "memory-landing")[1], top);
+    }
+
+    #[test]
+    fn memory_notice_keeps_scroll_position() {
+        let mut state = memory_page_state(true);
+        state.memory.snapshot_loaded = true;
+        state.memory.tab = Tab::All;
+        state.memory.layout_choice = layout::LayoutChoice::List;
+        state.memory.records = (0..40)
+            .map(|i| {
+                synthetic_record(
+                    &format!("rec-{i:02}"),
+                    RecordType::Decision,
+                    &format!("Harbor {i}"),
+                )
+            })
+            .collect();
+        let mut rt = render_memory_page(state, 1320.0);
+        let settle = |rt: &mut Runtime<State>| {
+            for _ in 0..4 {
+                rt.frame(0.2);
+            }
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+        settle(&mut rt);
+
+        rt.update(|_, tx| tx.scroll_to_instant("memory-scroll", 0.0, 240.0));
+        settle(&mut rt);
+        let scrolled = rt.scroll_offset_f64("memory-scroll").unwrap().1;
+        assert!(scrolled > 0.0, "memory page did not scroll");
+
+        rt.update(|s, _| s.memory.notice = Some("Synthetic memory notice.".into()));
+        settle(&mut rt);
+        assert!(
+            rt.elements().iter().any(
+                |e| !e.exiting && e.key.as_deref() == Some(super::super::widgets::PAGE_NOTICES)
+            )
+        );
+        assert_eq!(
+            rt.scroll_offset_f64("memory-scroll").unwrap().1,
+            scrolled,
+            "showing a notice reset memory scroll"
+        );
+
+        let (x, y) = rt
+            .find("memory-notice-dismiss")
+            .expect("memory-notice-dismiss");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        assert!(rt.state.memory.notice.is_none());
+        assert!(
+            !rt.elements().iter().any(
+                |e| !e.exiting && e.key.as_deref() == Some(super::super::widgets::PAGE_NOTICES)
+            )
+        );
+        assert_eq!(
+            rt.scroll_offset_f64("memory-scroll").unwrap().1,
+            scrolled,
+            "dismissing a notice reset memory scroll"
+        );
+
+        rt.update(|s, _| s.memory.result = Some("Synthetic memory result.".into()));
+        settle(&mut rt);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("memory-result"))
+        );
+        assert_eq!(
+            rt.scroll_offset_f64("memory-scroll").unwrap().1,
+            scrolled,
+            "showing a result strip reset memory scroll"
+        );
+
+        let (x, y) = rt
+            .find("memory-result-dismiss")
+            .expect("memory-result-dismiss");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        assert!(rt.state.memory.result.is_none());
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("memory-result"))
+        );
+        assert_eq!(
+            rt.scroll_offset_f64("memory-scroll").unwrap().1,
+            scrolled,
+            "dismissing a result strip reset memory scroll"
+        );
+    }
+
+    #[test]
     fn memory_draws_one_shared_divider_on_the_desktop_pane() {
         let mut state = memory_page_state(true);
         state.memory.tab = Tab::All;
@@ -3723,13 +5085,20 @@ mod refresh_tests {
             let layout_box = page_rect(&rt, "memory-layout");
             let search_box = page_rect(&rt, "mem-search");
             let controls_w = (search_box[0] + search_box[2]) - layout_box[0];
-            assert_eq!(
-                page_rect(&rt, "screen-header")[2],
-                frame - gutters - controls_w - 12.0
-            );
+            let header = page_rect(&rt, "screen-header");
+            let remaining = frame - gutters - controls_w - Space::X12;
+            if remaining < Size::SEARCH_W {
+                assert_eq!(header[2], frame - gutters);
+                assert!(layout_box[1] >= header[1] + header[3] + Space::X12);
+            } else {
+                assert_eq!(header[2], remaining);
+            }
             page_rect(&rt, "mprop-sample")[3]
         });
-        assert_eq!(heights, [54.0, 54.0, 54.0]);
+        assert_eq!(
+            heights,
+            [Size::MEMORY_ROW, Size::MEMORY_ROW, Size::MEMORY_ROW]
+        );
         let mut narrow = memory_page_state(true);
         narrow.sidebar_open.set(false);
         narrow.memory.tab = Tab::All;
@@ -3737,7 +5106,7 @@ mod refresh_tests {
         narrow.memory.proposals = vec![sample_proposal()];
         assert_eq!(
             page_rect(&render_memory_page(narrow, 640.0), "mprop-sample")[3],
-            54.0
+            Size::MEMORY_ROW
         );
     }
 
@@ -3762,6 +5131,7 @@ mod refresh_tests {
                 routed: None,
                 routed_revision: String::new(),
                 summary_language: None,
+                interrupted: false,
                 notes_freshness: Default::default(),
                 notes: String::new(),
                 lines: Default::default(),
@@ -3769,7 +5139,7 @@ mod refresh_tests {
                 minutes: None,
                 export_path: None,
                 tags: Vec::new(),
-                search: String::new(),
+                search: Default::default(),
             }];
             let rt = render_memory_page(state, width);
             let header = page_rect(&rt, "screen-header");
@@ -3913,16 +5283,17 @@ mod refresh_tests {
         state.store.root = root.path().to_owned();
         state.memory = memory;
         let mut rt = render_memory_page(state, 1320.0);
+        click_memory_key(&mut rt, "memory-layout");
         click_memory_key(&mut rt, "memory-filter");
         select_memory_item(&mut rt, "Decisions (2)");
         assert_eq!(rt.state.memory.kind, Some(RecordType::Decision));
         click_memory_key(&mut rt, "memory-view-Pending");
         assert_eq!(rt.state.memory.tab, Tab::Review);
         assert_eq!(rt.state.memory.shown_ids(), ["sample"]);
-        assert!(
-            rt.find("memory-deck-card").is_some()
-                && has_text(&rt, "The synthetic workshop will use the library entrance.")
-        );
+        assert!(has_text(
+            &rt,
+            "The synthetic workshop will use the library entrance."
+        ));
         assert!(!has_text(&rt, "Synthetic person proposal"));
         let assert_reopens = |tab| {
             let prefs = sidenote::core::UiPrefs::load(root.path());
@@ -3931,13 +5302,18 @@ mod refresh_tests {
             let mut state = memory_page_state(false);
             state.store.root = root.path().to_owned();
             state.open_memory();
+            let expected_tab = if tab == Tab::Review {
+                Tab::Review
+            } else {
+                Tab::Accepted
+            };
             assert_eq!(
                 (state.memory.tab, state.memory.kind),
-                (tab, Some(RecordType::Decision))
+                (expected_tab, Some(RecordType::Decision))
             );
         };
         assert_reopens(Tab::Review);
-        press_memory_button(&mut rt, "memory-deck-Edit");
+        click_memory_key(&mut rt, "mprop-sample");
         assert!(rt.find("memory-panel").is_some());
         click_memory_key(&mut rt, "memory-view-Accepted");
         assert_eq!(rt.state.memory.shown_ids(), ["decision"]);
@@ -3948,9 +5324,12 @@ mod refresh_tests {
             s.memory.keyboard = true;
             assert!(!on_key(s, &Key::Enter.into(), tx) && !s.memory.panel);
         });
-        assert_reopens(Tab::Review);
+        assert_reopens(Tab::Accepted);
         click_memory_key(&mut rt, "memory-view-Pending");
-        click_memory_key(&mut rt, "memory-view-All");
+        rt.update(|s, _| s.set_memory_view(Tab::All));
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
         assert_eq!(rt.state.memory.shown_ids(), ["sample", "decision"]);
         assert_reopens(Tab::All);
         rt.update(|s, _| {
@@ -3959,6 +5338,7 @@ mod refresh_tests {
             s.memory.edit = TextEdit::new("Synthetic draft");
         });
         click_memory_key(&mut rt, "memory-view-Pending");
+        click_memory_key(&mut rt, "memory-layout");
         click_memory_key(&mut rt, "memory-filter");
         select_memory_item(&mut rt, "Retired and superseded");
         assert_eq!(rt.state.memory.tab, Tab::All);
@@ -3973,6 +5353,7 @@ mod refresh_tests {
             ("Retired and superseded", "retired"),
         ] {
             click_memory_key(&mut rt, "memory-view-Pending");
+            click_memory_key(&mut rt, "memory-layout");
             click_memory_key(&mut rt, "memory-filter");
             assert_checked_state(&rt, None);
             select_memory_item(&mut rt, label);
@@ -3985,15 +5366,19 @@ mod refresh_tests {
             let prefs = sidenote::core::UiPrefs::load(root.path());
             assert!(!prefs.memory_pending);
             assert_eq!(prefs.memory_kind, Some(RecordType::Decision));
+            click_memory_key(&mut rt, "memory-layout");
             click_memory_key(&mut rt, "memory-filter");
             assert_checked_state(&rt, Some(label));
-            click_memory_key(&mut rt, "memory-filter");
+            click_memory_key(&mut rt, "memory-layout");
         }
         assert!(rt.find("memory-clear-state").is_some());
         click_memory_key(&mut rt, "memory-view-Pending");
         assert!(rt.find("memory-clear-state").is_none());
         assert!(rt.state.memory.scope == Scope::Retired);
-        click_memory_key(&mut rt, "memory-view-All");
+        rt.update(|s, _| s.set_memory_view(Tab::All));
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
         assert!(rt.find("memory-clear-state").is_some());
         assert_eq!(rt.state.memory.shown_ids(), ["retired"]);
     }
@@ -4012,7 +5397,6 @@ mod refresh_tests {
             render_memory_page(state, 1320.0)
         };
         let mut rt = launch();
-        let saved_all = sidenote::core::UiPrefs::load(root.path());
         rt.update(|s, _| {
             s.go_home();
             s.check_open = true;
@@ -4022,36 +5406,211 @@ mod refresh_tests {
         press_memory_button(&mut rt, "memory-view-Pending");
         assert!(sidenote::core::UiPrefs::load(root.path()).memory_pending);
         assert_eq!(launch().state.memory.tab, Tab::Review);
-        saved_all.save(root.path()).unwrap();
+        let mut other_window = sidenote::core::UiPrefs::load(root.path());
+        other_window.memory_pending = false;
+        other_window.save(root.path()).unwrap();
+        press_memory_button(&mut rt, "memory-layout");
         press_memory_button(&mut rt, "memory-filter");
-        select_memory_item(&mut rt, "Decisions (1)");
+        select_memory_item(&mut rt, "Decisions (2)");
         let prefs = sidenote::core::UiPrefs::load(root.path());
         assert!(!prefs.memory_pending);
         assert_eq!(prefs.memory_kind, Some(RecordType::Decision));
-        for (name, tab) in [("Pending", Tab::Review), ("All", Tab::All)] {
-            let mut rt = launch();
-            press_memory_button(&mut rt, &format!("memory-view-{name}"));
-            assert!(!has_text(&rt, "Auto · Deck") && !has_text(&rt, "Auto · List"));
-            assert_eq!(
-                sidenote::core::UiPrefs::load(root.path()).memory_pending,
-                tab == Tab::Review,
-            );
-            assert_eq!(launch().state.memory.tab, tab);
-        }
         let mut rt = launch();
-        press_memory_button(&mut rt, "memory-view-Review");
-        assert!(!has_text(&rt, "Auto · Deck"));
-        assert_eq!(rt.state.memory.shown_ids(), ["conflict"]);
-        assert!(rt.find("memory-deck-card").is_some());
-        assert_eq!(launch().state.memory.tab, Tab::All);
-
-        press_memory_button(&mut rt, "memory-view-All");
+        press_memory_button(&mut rt, "memory-view-Pending");
+        assert!(!has_text(&rt, "Auto · Deck") && !has_text(&rt, "Auto · List"));
+        assert!(sidenote::core::UiPrefs::load(root.path()).memory_pending);
+        assert_eq!(launch().state.memory.tab, Tab::Review);
+        let mut rt = launch();
+        rt.update(|s, _| s.set_memory_view(Tab::All));
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
         assert!(rt.find("mprop-sample").is_some() && rt.find("memory-deck-card").is_none());
+        press_memory_button(&mut rt, "memory-layout");
         assert!(rt.find("memory-layout-List").is_some());
         press_memory_button(&mut rt, "memory-layout-Matrix");
         assert!(rt.find("memory-matrix").is_some());
+        press_memory_button(&mut rt, "memory-layout");
         press_memory_button(&mut rt, "memory-layout-List");
         assert!(rt.find("mprop-sample").is_some());
+    }
+
+    fn open_diary(rt: &mut Runtime<State>) {
+        rt.update(|s, _| s.open_check());
+        rt.frame(0.0);
+        wait_memory(rt);
+    }
+
+    fn press_diary_day_link(rt: &mut Runtime<State>, at: &str, link: &str) {
+        let date = parse_day(at).unwrap();
+        press_memory_button(rt, &format!("diary-fold-{date}:outcomes"));
+        press_memory_button(rt, &format!("diary-{link}-{date}"));
+    }
+
+    fn dated_proposal(id: &str, op: ProposalOp, at: &str) -> PendingProposal {
+        let mut pending = sample_proposal();
+        pending.proposal.id = id.into();
+        pending.proposal.op = op;
+        pending.created_at = at.into();
+        pending
+    }
+
+    #[test]
+    fn memory_view_buttons_leave_diary_filters_unsaved() {
+        const AT: &str = "2026-11-01T12:00:00Z";
+        let day = parse_day(AT).unwrap();
+        for from_claim in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let mut file = migrated_snapshot().file.file;
+            file.records = vec![synthetic_record("claim", RecordType::Decision, "Northwind")];
+            file.events = vec![MemoryEvent {
+                record_id: "claim".into(),
+                operation: "accept_proposal".into(),
+                at: AT.into(),
+                proposal_id: None,
+                undo: None,
+                undone_at: None,
+                decision: None,
+            }];
+            file.proposals = vec![dated_proposal("add", ProposalOp::Add, AT)];
+            seed_memory(root.path(), &file);
+            let before = sidenote::core::UiPrefs {
+                memory_scope: "retired".into(),
+                memory_project: Some("Contoso".into()),
+                memory_meeting: Some("synthetic-meeting".into()),
+                ..Default::default()
+            };
+            before.save(root.path()).unwrap();
+            let saved = || {
+                let prefs = sidenote::core::UiPrefs::load(root.path());
+                (
+                    prefs.memory_pending,
+                    prefs.memory_scope,
+                    prefs.memory_project,
+                    prefs.memory_meeting,
+                )
+            };
+            let expected = |pending, project: &str| {
+                (
+                    pending,
+                    "retired".to_string(),
+                    Some(project.to_string()),
+                    Some("synthetic-meeting".to_string()),
+                )
+            };
+
+            let mut rt = open_memory_fixture(root.path());
+            assert_eq!(rt.state.memory.project.as_deref(), Some("Contoso"));
+            open_diary(&mut rt);
+            if from_claim {
+                press_memory_button(&mut rt, &format!("diary-fold-{day}:outcomes"));
+                press_memory_button(&mut rt, &format!("diary-memory-{day}-claim"));
+                assert_eq!(rt.state.memory.scope, Scope::Active);
+            } else {
+                press_memory_button(&mut rt, "diary-memory-all");
+            }
+            wait_memory(&mut rt);
+            assert!(rt.state.on_memory());
+            assert!(rt.state.memory.project.is_none() && rt.state.memory.meeting.is_none());
+            press_memory_button(&mut rt, "memory-view-Pending");
+            assert_eq!(saved(), expected(true, "Contoso"));
+            press_memory_button(&mut rt, "memory-view-Accepted");
+            assert_eq!(saved(), expected(false, "Contoso"));
+            press_memory_button(&mut rt, "memory-view-Pending");
+
+            press_memory_button(&mut rt, "memory-layout");
+            press_memory_button(&mut rt, "memory-filter");
+            select_memory_item(&mut rt, "Northwind (1)");
+            assert_eq!(saved(), expected(true, "Northwind"));
+
+            let reopened = open_memory_fixture(root.path());
+            let memory = &reopened.state.memory;
+            assert_eq!((memory.tab, memory.scope), (Tab::Review, Scope::Retired));
+            assert_eq!(memory.project.as_deref(), Some("Northwind"));
+            assert_eq!(memory.meeting.as_deref(), Some("synthetic-meeting"));
+        }
+    }
+
+    #[test]
+    fn diary_day_link_picks_the_tab_from_that_day() {
+        const REVIEW_DAY: &str = "2026-11-01T12:00:00Z";
+        const PENDING_DAY: &str = "2026-11-03T12:00:00Z";
+        const MIXED_DAY: &str = "2026-11-05T12:00:00Z";
+        let root = tempfile::tempdir().unwrap();
+        let mut file = migrated_snapshot().file.file;
+        file.proposals = vec![
+            dated_proposal("review-only", ProposalOp::Supersede, REVIEW_DAY),
+            dated_proposal("pending-only", ProposalOp::Add, PENDING_DAY),
+            dated_proposal("mixed-review", ProposalOp::Supersede, MIXED_DAY),
+            dated_proposal("mixed-pending", ProposalOp::Add, MIXED_DAY),
+        ];
+        seed_memory(root.path(), &file);
+        let mut rt = open_memory_fixture(root.path());
+        for (at, tab, id) in [
+            (REVIEW_DAY, Tab::Conflicts, "review-only"),
+            (PENDING_DAY, Tab::Review, "pending-only"),
+            (MIXED_DAY, Tab::Review, "mixed-pending"),
+        ] {
+            open_diary(&mut rt);
+            press_diary_day_link(&mut rt, at, "proposals");
+            assert_eq!(rt.state.memory.tab, tab, "{id} on arrival");
+            wait_memory(&mut rt);
+            assert_eq!(rt.state.memory.tab, tab, "{id} after the refresh");
+            assert!(rt.state.memory.shown_ids().iter().any(|shown| shown == id));
+        }
+    }
+
+    #[test]
+    fn diary_link_picks_the_tab_again_until_the_person_chooses_one() {
+        const REVIEW_DAY: &str = "2026-11-01T12:00:00Z";
+        const PENDING_DAY: &str = "2026-11-03T12:00:00Z";
+        for (day_link, rejected, chosen, arrival, landed) in [
+            (false, "add", None, Tab::Review, Tab::Conflicts),
+            (true, "review", None, Tab::Conflicts, Tab::Review),
+            (
+                false,
+                "add",
+                Some("memory-view-Pending"),
+                Tab::Review,
+                Tab::Review,
+            ),
+            (
+                true,
+                "review",
+                Some("memory-view-Accepted"),
+                Tab::Conflicts,
+                Tab::Accepted,
+            ),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let mut file = migrated_snapshot().file.file;
+            file.proposals = vec![
+                dated_proposal("review", ProposalOp::Supersede, REVIEW_DAY),
+                dated_proposal("add", ProposalOp::Add, PENDING_DAY),
+            ];
+            let store = seed_memory(root.path(), &file);
+            let mut rt = open_memory_fixture(root.path());
+            open_diary(&mut rt);
+            store.reject_proposal(rejected).unwrap();
+            let poll = rt.poll.take();
+            if day_link {
+                press_diary_day_link(&mut rt, REVIEW_DAY, "proposals");
+            } else {
+                press_memory_button(&mut rt, "diary-memory-all");
+            }
+            assert!(rt.state.memory.refresh_pending);
+            assert_eq!(rt.state.memory.tab, arrival);
+            if let Some(key) = chosen {
+                press_memory_button(&mut rt, key);
+            }
+            rt.poll = poll;
+            wait_memory(&mut rt);
+            assert_eq!(rt.state.memory.proposals.len(), 1);
+            assert_eq!(rt.state.memory.tab, landed, "{rejected} then {chosen:?}");
+            if chosen.is_none() {
+                assert_eq!(rt.state.memory.shown_ids().len(), 1);
+            }
+        }
     }
 
     #[test]
@@ -4096,6 +5655,9 @@ mod refresh_tests {
         seed_memory(root.path(), &file);
         let mut rt = open_memory_fixture(root.path());
         press_memory_button(&mut rt, "memory-view-Pending");
+        rt.update(|s, _| s.set_memory_layout(layout::LayoutChoice::Deck));
+        rt.settle_all();
+        rt.frame(0.0);
         let sheet = page_rect(&rt, "memory-deck-sheet-1");
         let accept_rest = page_rect(&rt, "memory-deck-accept-rest");
         assert!(accept_rest[1] >= sheet[1] + sheet[3]);
@@ -4112,25 +5674,179 @@ mod refresh_tests {
         rt.poll = poll;
         wait_memory(&mut rt);
 
-        rt.update(|_, tx| tx.focus("memory-selected-accept", true));
+        rt.update(|s, _| {
+            s.memory.tab = Tab::Review;
+            s.memory.panel = true;
+            s.memory.cursor = Some("p-1".into());
+        });
         rt.frame(0.0);
-        memory_key(&mut rt, Key::Text("d".into()));
+        memory_key(&mut rt, Key::Text("x".into()));
         wait_memory(&mut rt);
         assert_eq!(rt.state.memory.proposals.len(), 2);
 
         rt.update(|s, _| {
-            s.set_memory_view(Tab::All);
+            s.set_memory_view(Tab::Review);
             s.set_memory_layout(layout::LayoutChoice::List);
             s.memory.cursor = Some("p-2".into());
+            s.memory.panel = false;
         });
         rt.frame(0.0);
         rt.settle_all();
         rt.frame(0.0);
-        assert!(rt.find("memory-selected-pill").is_some());
         memory_key(&mut rt, Key::Text("a".into()));
+        memory_key(&mut rt, Key::Text("d".into()));
+        wait_memory(&mut rt);
+        assert_eq!(rt.state.memory.proposals.len(), 2);
+
+        click_memory_key(&mut rt, "mprop-p-2");
+        memory_key(&mut rt, Key::Enter);
         wait_memory(&mut rt);
         assert_eq!(rt.state.memory.proposals.len(), 1);
         assert_eq!(rt.state.memory.records.len(), 1);
+    }
+
+    #[test]
+    fn tab_then_j_or_click_and_enter_accepts_and_reject_button_rejects() {
+        let root_a = tempfile::tempdir().unwrap();
+        let mut p1 = sample_proposal();
+        p1.proposal.id = "flow-1".into();
+        p1.proposal.text = "Flow one.".into();
+        let mut p2 = sample_proposal();
+        p2.proposal.id = "flow-2".into();
+        p2.proposal.text = "Flow two.".into();
+        let mut file = migrated_snapshot().file.file;
+        file.proposals = vec![p1.clone(), p2.clone()];
+        seed_memory(root_a.path(), &file);
+
+        let mut rt = open_memory_fixture(root_a.path());
+        press_memory_button(&mut rt, "memory-view-Pending");
+        click_memory_key(&mut rt, "mprop-flow-1");
+        press_memory_button(&mut rt, "memory-view-Pending");
+        memory_key(&mut rt, Key::Text("j".into()));
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("flow-2"));
+        memory_key(&mut rt, Key::Enter);
+        wait_memory(&mut rt);
+        assert!(
+            !rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "flow-2")
+        );
+        assert!(
+            rt.state
+                .memory
+                .records
+                .iter()
+                .any(|r| r.id == "memory-flow-2")
+        );
+
+        let root_b = tempfile::tempdir().unwrap();
+        let mut file_b = migrated_snapshot().file.file;
+        file_b.proposals = vec![p1.clone(), p2.clone()];
+        seed_memory(root_b.path(), &file_b);
+        let mut rt = open_memory_fixture(root_b.path());
+        press_memory_button(&mut rt, "memory-view-Pending");
+        click_memory_key(&mut rt, "mprop-flow-2");
+        memory_key(&mut rt, Key::Enter);
+        wait_memory(&mut rt);
+        assert!(
+            !rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "flow-2")
+        );
+        assert!(
+            rt.state
+                .memory
+                .records
+                .iter()
+                .any(|r| r.id == "memory-flow-2")
+        );
+
+        let root_c = tempfile::tempdir().unwrap();
+        let mut file_c = migrated_snapshot().file.file;
+        file_c.proposals = vec![p1, p2];
+        seed_memory(root_c.path(), &file_c);
+        let mut rt = open_memory_fixture(root_c.path());
+        press_memory_button(&mut rt, "memory-view-Pending");
+        click_memory_key(&mut rt, "mprop-flow-1");
+        rt.update(|_, tx| tx.focus("prop-reject", true));
+        rt.frame(0.0);
+        memory_key(&mut rt, Key::Enter);
+        wait_memory(&mut rt);
+        assert!(
+            !rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "flow-1")
+        );
+        assert!(rt.state.memory.records.is_empty());
+    }
+
+    #[test]
+    fn kept_clears_saved_to_close_choice() {
+        let root = tempfile::tempdir().unwrap();
+        let mut file = migrated_snapshot().file.file;
+        seed_memory(root.path(), &file);
+        let mut rt = open_memory_fixture(root.path());
+        press_memory_button(&mut rt, "memory-view-Pending");
+        assert!(sidenote::core::UiPrefs::load(root.path()).memory_pending);
+        press_memory_button(&mut rt, "memory-view-Accepted");
+        assert!(!sidenote::core::UiPrefs::load(root.path()).memory_pending);
+
+        let mut empty_launch = memory_page_state(false);
+        empty_launch.store.root = root.path().to_owned();
+        empty_launch.open_memory();
+        let mut empty_snap = migrated_snapshot();
+        empty_snap.file.file.proposals.clear();
+        empty_launch.memory.apply_snapshot(empty_snap);
+        assert_eq!(empty_launch.memory.tab, Tab::Accepted);
+
+        file.proposals = vec![sample_proposal()];
+        let mut pending_launch = memory_page_state(false);
+        pending_launch.store.root = root.path().to_owned();
+        pending_launch.open_memory();
+        let mut pending_snap = migrated_snapshot();
+        pending_snap.file.file = file;
+        pending_launch.memory.apply_snapshot(pending_snap);
+        assert_eq!(pending_launch.memory.tab, Tab::Review);
+    }
+
+    #[test]
+    fn deck_accept_button_accepts_pending_proposal_by_id() {
+        let root = tempfile::tempdir().unwrap();
+        let mut proposal = sample_proposal();
+        proposal.proposal.id = "deck-sample".into();
+        proposal.proposal.text = "Deck accept claim text.".into();
+        let mut file = migrated_snapshot().file.file;
+        file.proposals = vec![proposal];
+        seed_memory(root.path(), &file);
+        let mut rt = open_memory_fixture(root.path());
+        rt.update(|s, _| {
+            s.set_memory_view(Tab::Review);
+            s.set_memory_layout(layout::LayoutChoice::Deck);
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.find("memory-deck-card").is_some());
+        assert!(rt.find("memory-deck-Accept").is_some());
+        press_memory_button(&mut rt, "memory-deck-Accept");
+        wait_memory(&mut rt);
+        assert!(
+            !rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "deck-sample")
+        );
+        assert!(rt.state.memory.records.iter().any(|r| {
+            r.id == "memory-deck-sample"
+                && r.text.as_deref() == Some("Deck accept claim text.")
+                && r.status == RecordStatus::Active
+        }));
     }
 
     #[test]
@@ -4182,17 +5898,17 @@ mod refresh_tests {
             .iter()
             .find(|el| el.role == "tablist" && el.label.as_deref() == Some("Memory sections"))
             .expect("Memory sections tablist");
-        assert_eq!(
+        assert!(
             elements
                 .iter()
                 .filter(|el| el.role == "tab" && el.path.starts_with(group.path.as_str()))
-                .count(),
-            4
+                .count()
+                == 2
         );
         assert!(
             elements
                 .iter()
-                .any(|el| el.key.as_deref() == Some("memory-view-All") && el.item_selected)
+                .any(|el| el.key.as_deref() == Some("memory-view-Accepted") && el.item_selected)
         );
         rt.update(|_, tx| tx.focus("memory-view-Pending", true));
         rt.frame(0.0);
@@ -4200,23 +5916,26 @@ mod refresh_tests {
         assert!(
             rt.elements()
                 .iter()
-                .any(|el| el.focused && el.key.as_deref() == Some("memory-view-Review"))
+                .any(|el| el.focused && el.key.as_deref() == Some("memory-view-Accepted"))
         );
         memory_key(&mut rt, Key::Enter);
-        assert_eq!(rt.state.memory.tab, Tab::Conflicts);
+        assert_eq!(rt.state.memory.tab, Tab::Accepted);
         rt.update(|s, _| s.memory.tab = Tab::All);
         rt.frame(0.0);
         rt.settle_all();
         rt.frame(0.0);
+        click_memory_key(&mut rt, "memory-layout");
         click_memory_key(&mut rt, "memory-filter");
         for section in ["Type", "State", "Project"] {
             assert!(has_text(&rt, section), "Missing section {section}");
         }
         select_memory_item(&mut rt, "Decisions (2)");
         assert_eq!(rt.state.memory.kind, Some(RecordType::Decision));
+        click_memory_key(&mut rt, "memory-layout");
         click_memory_key(&mut rt, "memory-filter");
         select_memory_item(&mut rt, "Not recently confirmed");
         assert_eq!(rt.state.memory.scope, Scope::NeedsReview);
+        click_memory_key(&mut rt, "memory-layout");
         click_memory_key(&mut rt, "memory-filter");
         select_memory_item(&mut rt, "Workshop (2)");
         assert_eq!(rt.state.memory.project.as_deref(), Some("Workshop"));
@@ -4226,6 +5945,7 @@ mod refresh_tests {
     #[test]
     fn pending_deck_groups_waiting_proposals_by_note() {
         let mut state = memory_page_state(true);
+        state.memory.layout_choice = layout::LayoutChoice::Deck;
         state.memory.tab = Tab::Review;
         state.memory.proposals = [
             ("first", "First synthetic fact", "note-a@00:10"),
@@ -4279,6 +5999,7 @@ mod refresh_tests {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            interrupted: false,
             notes_freshness: Default::default(),
             notes: String::new(),
             lines: Default::default(),
@@ -4288,7 +6009,7 @@ mod refresh_tests {
             minutes: None,
             export_path: None,
             tags: Vec::new(),
-            search: String::new(),
+            search: Default::default(),
         }
     }
 
@@ -4307,6 +6028,7 @@ mod refresh_tests {
     #[test]
     fn pending_deck_orders_notes_by_date_and_keyboard_follows_the_queue() {
         let mut state = memory_page_state(true);
+        state.memory.layout_choice = layout::LayoutChoice::Deck;
         state.memory.tab = Tab::Review;
         state.meetings = vec![
             synthetic_meeting("note-old", "Old note", "2026-11-01T10:00:00Z"),
@@ -4340,6 +6062,7 @@ mod refresh_tests {
     #[test]
     fn review_deck_uses_choice_labels_and_warn_comparison() {
         let mut state = memory_page_state(true);
+        state.memory.layout_choice = layout::LayoutChoice::Deck;
         state.memory.tab = Tab::Conflicts;
         let mut remembered = synthetic_record("remembered", RecordType::Decision, "Workshop");
         remembered.text = Some("the old wording".into());
@@ -4372,6 +6095,7 @@ mod refresh_tests {
     #[test]
     fn deck_marks_an_untimed_source_unclear() {
         let mut state = memory_page_state(true);
+        state.memory.layout_choice = layout::LayoutChoice::Deck;
         state.memory.tab = Tab::Review;
         state.meetings = vec![synthetic_meeting(
             "note-a",
@@ -4387,6 +6111,7 @@ mod refresh_tests {
     #[test]
     fn deck_names_the_kb_revision_behind_a_suggestion() {
         let mut state = memory_page_state(true);
+        state.memory.layout_choice = layout::LayoutChoice::Deck;
         state.memory.tab = Tab::Review;
         let mut pp = noted_proposal("sample", "note-a", "Documented fact");
         pp.proposal.sources.push(MemorySource::Kb {
@@ -4402,6 +6127,7 @@ mod refresh_tests {
     fn deck_sheet_count_follows_waiting_items() {
         for (items, first, second) in [(1, false, false), (2, true, false), (3, true, true)] {
             let mut state = memory_page_state(true);
+            state.memory.layout_choice = layout::LayoutChoice::Deck;
             state.memory.tab = Tab::Review;
             state.memory.proposals = (0..items)
                 .map(|n| noted_proposal(&format!("item-{n}"), "note-a", "Synthetic fact"))
@@ -4432,6 +6158,7 @@ mod refresh_tests {
     #[test]
     fn narrow_deck_stays_inside_the_page() {
         let mut state = memory_page_state(true);
+        state.memory.layout_choice = layout::LayoutChoice::Deck;
         state.memory.tab = Tab::Review;
         state.memory.proposals = vec![
             noted_proposal("sample", "note-a", "Narrow synthetic fact"),
@@ -4461,6 +6188,7 @@ mod refresh_tests {
         other.proposal.id = "other".into();
         other.proposal.text = "Alternate synthetic proposal".into();
         state.memory.tab = Tab::Review;
+        state.memory.layout_choice = layout::LayoutChoice::Deck;
         state.memory.proposals = vec![sample_proposal(), other];
         render_memory_page(state, 1320.0)
     }
@@ -4502,6 +6230,20 @@ mod refresh_tests {
     }
 
     #[test]
+    fn fresh_memory_open_shows_the_first_proposal_without_deciding_it() {
+        let root = tempfile::tempdir().unwrap();
+        let mut file = migrated_snapshot().file.file;
+        file.proposals = vec![sample_proposal()];
+        seed_memory(root.path(), &file);
+        let rt = open_memory_fixture(root.path());
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("sample"));
+        assert_eq!(rt.state.memory.proposals, file.proposals);
+        assert_eq!(page_rect(&rt, "memory-panel")[2], 372.0);
+        assert_eq!(page_rect(&rt, "mprop-sample")[2], 560.0);
+        assert!(rt.find("prop-accept").is_some());
+    }
+
+    #[test]
     fn reopening_memory_with_a_warm_snapshot_renders_items_on_the_first_frame() {
         let root = tempfile::tempdir().unwrap();
         let mut file = migrated_snapshot().file.file;
@@ -4509,7 +6251,7 @@ mod refresh_tests {
         file.proposals = vec![sample_proposal()];
         seed_memory(root.path(), &file);
         let mut rt = open_memory_fixture(root.path());
-        force_list(&mut rt);
+        press_memory_button(&mut rt, "memory-view-Accepted");
         assert!(rt.find("mrow-sample").is_some());
         click_memory_key(&mut rt, "nav-home");
         assert!(!rt.state.memory_open);
@@ -4548,7 +6290,7 @@ mod refresh_tests {
     }
 
     fn type_proposal_comment(rt: &mut Runtime<State>, id: &str, text: &str) {
-        if rt.state.memory.tab == Tab::Review {
+        if rt.state.memory.tab == Tab::Review && layout::shows_deck(&rt.state.memory) {
             press_memory_button(rt, "memory-deck-Edit");
             assert_eq!(rt.state.memory.comment_for.as_deref(), Some(id));
         } else {
@@ -4596,7 +6338,7 @@ mod refresh_tests {
         wait_memory(&mut rt);
         assert!(rt.state.memory.comment_for.is_none() && !rt.state.memory.comment.focused);
         assert!(rt.state.memory.cursor.is_none());
-        for (key, id) in [(Key::Down, ids[3]), (Key::Down, ids[3]), (Key::Up, ids[2])] {
+        for (key, id) in [(Key::Down, ids[2]), (Key::Down, ids[3]), (Key::Up, ids[2])] {
             memory_key(&mut rt, key);
             assert_eq!(rt.state.memory.cursor.as_deref(), Some(id));
         }
@@ -4734,7 +6476,7 @@ mod refresh_tests {
             );
             if id == "revised" {
                 assert!(pane_has_text(&rt, REVISED));
-                assert!(!pane_has_text(&rt, ORIGINAL));
+                assert!(pane_has_text(&rt, ORIGINAL));
                 press_memory_button(&mut rt, "memory-earlier-guard-source-revised");
                 assert!(pane_has_text(&rt, CURRENT) && pane_has_text(&rt, ORIGINAL));
             }
@@ -4777,6 +6519,7 @@ mod refresh_tests {
         let root = tempfile::tempdir().unwrap();
         let mut state = memory_page_state(true);
         state.store.root = root.path().to_owned();
+        state.memory.layout_choice = layout::LayoutChoice::Deck;
         state.memory.tab = Tab::Review;
         state.memory.snapshot_loaded = true;
         state.memory.meeting = Some("synthetic-workshop".into());
@@ -4791,6 +6534,7 @@ mod refresh_tests {
             assert!(on_key(s, &Key::Up.into(), tx));
         });
         assert_eq!(rt.state.memory.cursor.as_deref(), Some("people-proposal"));
+        click_memory_key(&mut rt, "memory-layout");
         click_memory_key(&mut rt, "memory-filter");
         assert!(has_text(&rt, "People (1)") && has_text(&rt, "All types (2)"));
         select_memory_item(&mut rt, "Decisions (1)");
@@ -4801,6 +6545,9 @@ mod refresh_tests {
             assert!(!on_key(s, &Key::Enter.into(), tx));
             assert!(!s.memory.panel);
             assert!(on_key(s, &Key::Down.into(), tx));
+        });
+        rt.frame(0.0);
+        rt.update(|s, tx| {
             assert!(on_key(s, &Key::Enter.into(), tx));
         });
         assert_eq!(rt.state.memory.cursor.as_deref(), Some("sample"));
@@ -4957,6 +6704,106 @@ mod refresh_tests {
     }
 
     #[test]
+    fn selected_person_resolves_through_knowledge_base_aliases() {
+        let config = sidenote::core::Config::default();
+        let roster = "\
+| Person | Role | Aliases |
+| --- | --- | --- |
+| Avery Reed | Lead | Avery R / Avery |
+| Avery Patel | Eng | Avery |
+";
+        let mut snap = migrated_snapshot();
+        let mut alias_record = synthetic_record("saved", RecordType::Decision, "note-a");
+        alias_record.people = vec!["Avery R".into()];
+        let mut full_record = synthetic_record("full", RecordType::Decision, "note-a");
+        full_record.people = vec!["Avery Reed".into()];
+        let mut ambiguous_record = synthetic_record("ambiguous", RecordType::Decision, "note-a");
+        ambiguous_record.people = vec!["Avery".into()];
+        snap.file.file.records = vec![alias_record, full_record, ambiguous_record];
+
+        let mut state = memory_page_state(true);
+        state.memory.person = Some("Avery R".into());
+        state
+            .memory
+            .set_affiliations(sidenote::core::people::Affiliations::with_roster(
+                &config, roster,
+            ));
+        state.memory.apply_snapshot(snap);
+
+        assert_eq!(state.memory.person.as_deref(), Some("Avery Reed"));
+        assert!(state.memory.person_matches(&["Avery R".into()]));
+        assert!(state.memory.person_matches(&["Avery Reed".into()]));
+        assert!(!state.memory.person_matches(&["Avery".into()]));
+        assert_eq!(state.memory.records[0].people, vec!["Avery R".to_string()]);
+        assert_eq!(
+            state.memory.records[1].people,
+            vec!["Avery Reed".to_string()]
+        );
+        assert_eq!(state.memory.records[2].people, vec!["Avery".to_string()]);
+
+        state.memory.person = Some("Avery R".into());
+        assert!(state.memory.person_matches(&["Avery Reed".into()]));
+        assert!(state.memory.person_matches(&["Avery R".into()]));
+        assert!(!state.memory.person_matches(&["Avery".into()]));
+    }
+
+    #[test]
+    fn a_roster_change_drops_an_open_bulk_question() {
+        let mut memory = MemState {
+            bulk_ask: Some(bulk::Request {
+                accept: false,
+                items: vec![],
+                label: "Avery R".into(),
+                staying: 0,
+                from_key: false,
+            }),
+            ..Default::default()
+        };
+        memory.set_affiliations(Default::default());
+        assert!(memory.bulk_ask.is_none());
+    }
+
+    #[test]
+    fn reading_memory_does_not_migrate_settings() {
+        let root = tempfile::tempdir().unwrap();
+        let store = MemoryStore::new(root.path().to_path_buf());
+        Snapshot::read(&store, true).unwrap();
+        assert!(!root.path().join("config.json").exists());
+    }
+
+    #[test]
+    fn local_team_alias_wins_over_knowledge_base() {
+        let config = sidenote::core::Config::default();
+        let roster = "\
+| Person | Role | Aliases |
+| --- | --- | --- |
+| Avery Reed | Lead | Avery R |
+";
+        let mut snap = migrated_snapshot();
+        snap.teams.teams.push(sidenote::core::Team {
+            id: "t".into(),
+            name: "Team".into(),
+            members: vec!["Avery Local".into()],
+            aliases: [("Avery R".to_string(), "Avery Local".to_string())]
+                .into_iter()
+                .collect(),
+        });
+        let mut state = memory_page_state(true);
+        state.memory.person = Some("Avery R".into());
+        state
+            .memory
+            .set_affiliations(sidenote::core::people::Affiliations::with_roster(
+                &config, roster,
+            ));
+        state.memory.apply_snapshot(snap);
+
+        assert_eq!(state.memory.person.as_deref(), Some("Avery Local"));
+        assert!(state.memory.person_matches(&["Avery R".into()]));
+        assert!(state.memory.person_matches(&["Avery Local".into()]));
+        assert!(!state.memory.person_matches(&["Avery Reed".into()]));
+    }
+
+    #[test]
     fn ledger_deck_fallback_uses_deck_navigation() {
         let mut state = memory_page_state(true);
         state.memory.layout_choice = layout::LayoutChoice::Ledger;
@@ -5027,8 +6874,9 @@ mod refresh_tests {
         let mut rt = open_memory_fixture(root);
         force_list(&mut rt);
 
-        assert!(rt.find("mprop-accept-plain-add").is_some());
-        assert!(rt.find("mprop-reject-plain-add").is_some());
+        assert!(rt.find("mprop-accept-plain-add").is_none());
+        assert!(rt.find("mprop-reject-plain-add").is_none());
+        assert!(rt.find("mprop-plain-add").is_some());
         assert!(has_text(&rt, REVISED));
         assert!(!has_text(&rt, ORIGINAL));
         assert!(rt.find("mprop-accept-rewritten-add").is_none());
@@ -5036,9 +6884,9 @@ mod refresh_tests {
     }
 
     #[test]
-    fn review_cards_button_opens_conflicts_tab_when_only_conflicts_exist() {
+    fn to_close_includes_conflicts_without_review_cards_button() {
         let mut state = memory_page_state(true);
-        state.memory.tab = Tab::All;
+        state.memory.tab = Tab::Review;
         let mut c1 = sample_proposal();
         c1.proposal.id = "c-1".into();
         c1.proposal.op = ProposalOp::Supersede;
@@ -5046,10 +6894,1729 @@ mod refresh_tests {
         c2.proposal.id = "c-2".into();
         c2.proposal.op = ProposalOp::Supersede;
         state.memory.proposals = vec![c1, c2];
+        let rt = render_memory_page(state, 1320.0);
+        assert!(rt.find("memory-review-cards").is_none());
+        assert!(rt.find("mprop-c-1").is_some());
+        assert!(rt.find("mprop-c-2").is_some());
+        assert_eq!(rt.state.memory.layout(), layout::EffectiveLayout::List);
+    }
+
+    #[test]
+    fn inbox_keys_navigate_pick_accept_reject_undo() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let mut file = migrated_snapshot().file.file;
+        let target = synthetic_record("inbox-target", RecordType::Decision, "Workshop");
+        file.records.push(target.clone());
+        let mut p1 = sample_proposal();
+        p1.proposal.id = "inbox-1".into();
+        p1.proposal.text = "First inbox decision.".into();
+        let mut p2 = sample_proposal();
+        p2.proposal.id = "inbox-2".into();
+        p2.proposal.text = "Second inbox decision.".into();
+        let mut p3 = sample_proposal();
+        p3.proposal.id = "inbox-3".into();
+        p3.proposal.text = "Third inbox decision.".into();
+        p3.proposal.op = ProposalOp::Supersede;
+        p3.proposal.target_id = Some(target.id.clone());
+        p3.proposal.target_updated_at = Some(target.updated_at.clone());
+        file.proposals = vec![p1, p2, p3];
+        let _store = seed_memory(root, &file);
+
+        let mut rt = open_memory_fixture(root);
+        rt.update(|s, _| {
+            s.memory.tab = Tab::Review;
+            s.memory.panel = true;
+            s.memory.cursor = Some("inbox-1".into());
+            s.memory.keyboard = true;
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+
+        memory_key(&mut rt, Key::Text("j".into()));
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("inbox-2"));
+        memory_key(&mut rt, Key::Text("k".into()));
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("inbox-1"));
+
+        memory_key(&mut rt, Key::Enter);
+        wait_for_workers(&mut rt);
+        assert!(
+            !rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "inbox-1")
+        );
+
+        memory_key(&mut rt, Key::Text("z".into()));
+        wait_for_workers(&mut rt);
+        assert!(
+            rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "inbox-1")
+        );
+
+        rt.update(|s, _| {
+            s.memory.cursor = Some("inbox-3".into());
+            s.memory.panel = true;
+            s.memory.inbox_choice = None;
+        });
+        rt.frame(0.0);
+        memory_key(&mut rt, Key::Text("2".into()));
+        assert_eq!(
+            rt.state.memory.inbox_choice.as_ref(),
+            Some(&("inbox-3".into(), 1))
+        );
+        memory_key(&mut rt, Key::Text("1".into()));
+        assert_eq!(
+            rt.state.memory.inbox_choice.as_ref(),
+            Some(&("inbox-3".into(), 0))
+        );
+
+        memory_key(&mut rt, Key::Text("x".into()));
+        wait_for_workers(&mut rt);
+        assert!(
+            !rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "inbox-3")
+        );
+    }
+
+    #[test]
+    fn x_on_kept_tab_does_nothing() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let mut file = migrated_snapshot().file.file;
+        let mut p1 = sample_proposal();
+        p1.proposal.id = "hidden-kept".into();
+        file.proposals = vec![p1];
+        let _store = seed_memory(root, &file);
+
+        let mut rt = open_memory_fixture(root);
+        rt.update(|s, _| {
+            s.memory.tab = Tab::Accepted;
+            s.memory.panel = true;
+            s.memory.cursor = Some("hidden-kept".into());
+            s.memory.keyboard = true;
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+
+        memory_key(&mut rt, Key::Text("x".into()));
+        wait_for_workers(&mut rt);
+        assert!(
+            rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "hidden-kept")
+        );
+    }
+
+    #[test]
+    fn x_on_filtered_out_proposal_does_nothing() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let mut file = migrated_snapshot().file.file;
+        let mut p1 = sample_proposal();
+        p1.proposal.id = "filtered-out".into();
+        p1.proposal.record_type = RecordType::Person;
+        file.proposals = vec![p1];
+        let _store = seed_memory(root, &file);
+
+        let mut rt = open_memory_fixture(root);
+        rt.update(|s, _| {
+            s.memory.tab = Tab::Review;
+            s.memory.kind = Some(RecordType::Decision);
+            s.memory.panel = true;
+            s.memory.cursor = Some("filtered-out".into());
+            s.memory.keyboard = true;
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+
+        memory_key(&mut rt, Key::Text("x".into()));
+        wait_for_workers(&mut rt);
+        assert!(
+            rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "filtered-out")
+        );
+    }
+
+    #[test]
+    fn enter_with_panel_closed_opens_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let mut file = migrated_snapshot().file.file;
+        let mut p1 = sample_proposal();
+        p1.proposal.id = "open-only".into();
+        file.proposals = vec![p1];
+        let _store = seed_memory(root, &file);
+
+        let mut rt = open_memory_fixture(root);
+        rt.update(|s, _| {
+            s.memory.tab = Tab::Review;
+            s.memory.panel = false;
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+
+        memory_key(&mut rt, Key::Down);
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("open-only"));
+        memory_key(&mut rt, Key::Enter);
+        wait_for_workers(&mut rt);
+        assert!(rt.state.memory.panel);
+        assert!(
+            rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "open-only")
+        );
+    }
+
+    #[test]
+    fn picking_two_on_one_proposal_does_not_carry_to_next_click() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let mut file = migrated_snapshot().file.file;
+        let rec_a = synthetic_record("rec-a", RecordType::Decision, "Workshop");
+        let second_record = MemoryRecord {
+            id: "rec-b".into(),
+            text: Some("Original claim B.".into()),
+            ..rec_a.clone()
+        };
+        file.records = vec![rec_a.clone(), second_record.clone()];
+        let mut a = sample_proposal();
+        a.proposal.id = "prop-a".into();
+        a.proposal.op = ProposalOp::Supersede;
+        a.proposal.target_id = Some(rec_a.id.clone());
+        a.proposal.target_updated_at = Some(rec_a.updated_at.clone());
+        let mut b = sample_proposal();
+        b.proposal.id = "prop-b".into();
+        b.proposal.op = ProposalOp::Supersede;
+        b.proposal.text = "Updated claim B.".into();
+        b.proposal.target_id = Some(second_record.id.clone());
+        b.proposal.target_updated_at = Some(second_record.updated_at.clone());
+        file.proposals = vec![a, b];
+        let _store = seed_memory(root, &file);
+
+        let mut rt = open_memory_fixture(root);
+        rt.update(|s, _| {
+            s.memory.tab = Tab::Review;
+            s.memory.panel = true;
+            s.memory.cursor = Some("prop-a".into());
+            s.memory.keyboard = true;
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+
+        memory_key(&mut rt, Key::Text("2".into()));
+        assert_eq!(
+            rt.state.memory.inbox_choice.as_ref(),
+            Some(&("prop-a".into(), 1))
+        );
+
+        click_memory_key(&mut rt, "mprop-prop-b");
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("prop-b"));
+        assert!(rt.state.memory.inbox_choice.is_none());
+
+        memory_key(&mut rt, Key::Enter);
+        wait_for_workers(&mut rt);
+        assert!(
+            !rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "prop-b")
+        );
+        assert!(
+            rt.state
+                .memory
+                .records
+                .iter()
+                .any(|r| r.text.as_deref() == Some("Updated claim B.")
+                    && r.status == RecordStatus::Active)
+        );
+    }
+
+    #[test]
+    fn open_memory_chooses_tab_when_snapshot_arrives_without_saving_pref() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s_with_pending = memory_page_state(false);
+        s_with_pending.store.root = root.path().to_owned();
+        s_with_pending.memory.snapshot_loaded = false;
+        s_with_pending.open_memory();
+        assert_eq!(s_with_pending.memory.tab, Tab::Accepted);
+        assert!(s_with_pending.memory.tab_auto);
+        let mut snap = migrated_snapshot();
+        snap.file.file.proposals = vec![sample_proposal()];
+        s_with_pending.memory.apply_snapshot(snap);
+        assert_eq!(s_with_pending.memory.tab, Tab::Review);
+        assert!(!s_with_pending.memory.tab_auto);
+        assert!(!sidenote::core::UiPrefs::load(root.path()).memory_pending);
+
+        let mut s_empty = memory_page_state(false);
+        s_empty.store.root = root.path().to_owned();
+        s_empty.memory.snapshot_loaded = false;
+        s_empty.open_memory();
+        assert_eq!(s_empty.memory.tab, Tab::Accepted);
+        assert!(s_empty.memory.tab_auto);
+        let mut snap_empty = migrated_snapshot();
+        snap_empty.file.file.proposals.clear();
+        s_empty.memory.apply_snapshot(snap_empty);
+        assert_eq!(s_empty.memory.tab, Tab::Accepted);
+        assert!(!s_empty.memory.tab_auto);
+        assert!(!sidenote::core::UiPrefs::load(root.path()).memory_pending);
+
+        s_with_pending.memory.tab = Tab::Accepted;
+        assert!(s_with_pending.memory.shown_ids().is_empty());
+    }
+
+    #[test]
+    fn clicking_or_entering_kept_on_cold_open_disables_auto_tab() {
+        let cold_state = |root: &Path| {
+            let mut s = memory_page_state(true);
+            s.store.root = root.to_owned();
+            s.memory.snapshot_loaded = false;
+            s.open_memory();
+            let mut rt = render_memory_page(s, 1320.0);
+            rt.on_key = Some(super::super::on_key);
+            assert_eq!(rt.state.memory.tab, Tab::Accepted);
+            assert!(rt.state.memory.tab_auto);
+            rt
+        };
+        let pending_snap = || {
+            let mut snap = migrated_snapshot();
+            snap.file.file.proposals = vec![sample_proposal()];
+            snap
+        };
+
+        let root_click = tempfile::tempdir().unwrap();
+        let mut rt = cold_state(root_click.path());
+        click_memory_key(&mut rt, "memory-view-Accepted");
+        assert!(!rt.state.memory.tab_auto);
+        rt.update(|s, _| s.memory.apply_snapshot(pending_snap()));
+        assert_eq!(rt.state.memory.tab, Tab::Accepted);
+
+        let root_key = tempfile::tempdir().unwrap();
+        let mut rt = cold_state(root_key.path());
+        rt.update(|_, tx| tx.focus("memory-view-Accepted", true));
+        rt.frame(0.0);
+        memory_key(&mut rt, Key::Enter);
+        assert!(!rt.state.memory.tab_auto);
+        rt.update(|s, _| s.memory.apply_snapshot(pending_snap()));
+        assert_eq!(rt.state.memory.tab, Tab::Accepted);
+
+        let root_auto = tempfile::tempdir().unwrap();
+        let mut rt = cold_state(root_auto.path());
+        rt.update(|s, _| s.memory.apply_snapshot(pending_snap()));
+        assert_eq!(rt.state.memory.tab, Tab::Review);
+        assert!(!rt.state.memory.tab_auto);
+    }
+
+    #[test]
+    fn failed_rewrite_requires_explicit_choice_two_for_original() {
+        let make_fixture = |root: &Path| {
+            let mut file = migrated_snapshot().file.file;
+            let mut pp = sample_proposal();
+            pp.proposal.id = "failed-rw".into();
+            pp.proposal.text = "Original wording from check.".into();
+            pp.comment = Some("Please clarify".into());
+            file.proposals = vec![pp];
+            seed_memory(root, &file);
+            let mut rt = open_memory_fixture(root);
+            rt.update(|s, _| {
+                s.memory.tab = Tab::Review;
+                s.memory.panel = true;
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+            rt
+        };
+
+        let temp_key = tempfile::tempdir().unwrap();
+        let mut rt = make_fixture(temp_key.path());
+        memory_key(&mut rt, Key::Down);
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("failed-rw"));
+        assert!(rt.find("prop-choice-2").is_some());
+        memory_key(&mut rt, Key::Enter);
+        wait_for_workers(&mut rt);
+        assert!(
+            rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "failed-rw")
+        );
+        memory_key(&mut rt, Key::Text("2".into()));
+        rt.frame(0.0);
+        memory_key(&mut rt, Key::Enter);
+        wait_for_workers(&mut rt);
+        assert!(
+            !rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "failed-rw")
+        );
+        assert!(
+            rt.state
+                .memory
+                .records
+                .iter()
+                .any(|r| r.text.as_deref() == Some("Original wording from check."))
+        );
+
+        let temp_btn = tempfile::tempdir().unwrap();
+        let mut rt = make_fixture(temp_btn.path());
+        memory_key(&mut rt, Key::Down);
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("failed-rw"));
+        click_memory_key(&mut rt, "prop-choice-2");
+        rt.frame(0.0);
+        press_memory_button(&mut rt, "prop-accept");
+        wait_for_workers(&mut rt);
+        assert!(
+            !rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "failed-rw")
+        );
+        assert!(
+            rt.state
+                .memory
+                .records
+                .iter()
+                .any(|r| r.text.as_deref() == Some("Original wording from check."))
+        );
+    }
+
+    #[test]
+    fn supersede_shows_saved_text_exactly_once() {
+        const SAVED: &str = "Saved workshop baseline text.";
+        let count_saved = |rt: &Runtime<State>| {
+            rt.elements()
+                .iter()
+                .filter(|el| el.text.as_deref() == Some(SAVED))
+                .count()
+        };
+
+        let temp_plain = tempfile::tempdir().unwrap();
+        let mut file = migrated_snapshot().file.file;
+        let mut base = synthetic_record("sup-base", RecordType::Decision, "Workshop");
+        base.text = Some(SAVED.into());
+        file.records.push(base.clone());
+        let mut plain = sample_proposal();
+        plain.proposal.id = "sup-plain".into();
+        plain.proposal.op = ProposalOp::Supersede;
+        plain.proposal.text = "New workshop wording.".into();
+        plain.proposal.target_id = Some(base.id.clone());
+        plain.proposal.target_updated_at = Some(base.updated_at.clone());
+        file.proposals = vec![plain];
+        seed_memory(temp_plain.path(), &file);
+        let mut rt = open_memory_fixture(temp_plain.path());
+        rt.update(|s, _| {
+            s.memory.tab = Tab::Review;
+            s.memory.panel = true;
+            s.memory.cursor = Some("sup-plain".into());
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(count_saved(&rt), 1);
+
+        let temp_rw = tempfile::tempdir().unwrap();
+        let mut file = migrated_snapshot().file.file;
+        let mut base = synthetic_record("sup-rw-base", RecordType::Decision, "Workshop");
+        base.text = Some(SAVED.into());
+        file.records.push(base.clone());
+        let mut rw = sample_proposal();
+        rw.proposal.id = "sup-rw".into();
+        rw.proposal.op = ProposalOp::Supersede;
+        rw.proposal.text = "Original update wording.".into();
+        rw.proposal.target_id = Some(base.id.clone());
+        rw.proposal.target_updated_at = Some(base.updated_at.clone());
+        rw.comment = Some("Shorten it".into());
+        file.proposals = vec![rw.clone()];
+        let store = seed_memory(temp_rw.path(), &file);
+        let request = rw.revision_request().unwrap();
+        assert!(
+            store
+                .save_revision(&request, "Revised update wording.")
+                .unwrap()
+        );
+        let mut rt = open_memory_fixture(temp_rw.path());
+        rt.update(|s, _| {
+            s.memory.tab = Tab::Review;
+            s.memory.panel = true;
+            s.memory.cursor = Some("sup-rw".into());
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.find("proposal-saved-now").is_some());
+        assert_eq!(count_saved(&rt), 1);
+    }
+
+    #[test]
+    fn initial_inbox_selection_respects_width_filters_links_and_drafts() {
+        let mut s = memory_page_state(true);
+        s.memory.tab = Tab::Review;
+        s.app_w.set(1320.0);
+        s.select_initial_proposal();
+        assert!(!s.memory.panel);
+        let mut other = sample_proposal();
+        other.proposal.id = "other".into();
+        other.proposal.project = Some("Other".into());
+        s.memory.proposals = vec![sample_proposal(), other];
+        s.memory.project = Some("Other".into());
+        s.app_w.set(360.0);
+        s.select_initial_proposal();
+        assert!(!s.memory.panel);
+        s.app_w.set(1320.0);
+        s.select_initial_proposal();
+        assert_eq!(s.memory.cursor.as_deref(), Some("other"));
+        assert!(s.memory.panel && !s.memory.keyboard);
+        s.memory.project = None;
+        s.memory.panel = false;
+        s.select_initial_proposal();
+        assert!(s.memory.panel);
+        assert_eq!(s.memory.cursor.as_deref(), Some("other"));
+        s.open_record("other");
+        s.select_initial_proposal();
+        assert_eq!(s.memory.cursor.as_deref(), Some("other"));
+        s.memory.panel = false;
+        s.memory.cursor = None;
+        s.memory.comment_for = Some("other".into());
+        s.memory.comment.text = "Draft".into();
+        s.select_initial_proposal();
+        assert!(s.memory.cursor.is_none());
+        assert_eq!(s.memory.comment.text, "Draft");
+    }
+
+    #[test]
+    fn open_memory_lands_on_to_close_when_pending_else_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let mut with_pending = memory_page_state(true);
+        with_pending.store.root = root.path().to_owned();
+        with_pending.memory.snapshot_loaded = true;
+        with_pending.memory.proposals = vec![sample_proposal()];
+        with_pending.open_memory();
+        assert_eq!(with_pending.memory.tab, Tab::Review);
+
+        let mut empty = memory_page_state(true);
+        empty.store.root = root.path().to_owned();
+        empty.memory.snapshot_loaded = true;
+        empty.open_memory();
+        assert_eq!(empty.memory.tab, Tab::Accepted);
+    }
+
+    #[test]
+    fn inbox_keys_ignored_while_typing_or_dirty_draft() {
+        let root = tempfile::tempdir().unwrap();
+        let mut state = memory_page_state(true);
+        state.store.root = root.path().to_owned();
+        state.memory.tab = Tab::Review;
+        state.memory.panel = true;
+        let mut p1 = sample_proposal();
+        p1.proposal.id = "guard-1".into();
+        let mut p2 = sample_proposal();
+        p2.proposal.id = "guard-2".into();
+        state.memory.proposals = vec![p1, p2];
+        state.memory.cursor = Some("guard-1".into());
+        state.memory.keyboard = true;
+        state.memory.last_decision = vec![("rec-1".into(), "2026-01-01T00:00:00Z".into())];
         let mut rt = render_memory_page(state, 1320.0);
-        press_memory_button(&mut rt, "memory-review-cards");
-        assert_eq!(rt.state.memory.tab, Tab::Conflicts);
-        assert_eq!(rt.state.memory.layout(), layout::EffectiveLayout::Deck);
-        assert!(rt.find("memory-deck-card").is_some());
+
+        rt.update(|s, _| s.memory.search.focused = true);
+        for key in [
+            Key::Text("j".into()),
+            Key::Text("k".into()),
+            Key::Text("1".into()),
+            Key::Text("2".into()),
+            Key::Text("x".into()),
+            Key::Text("z".into()),
+            Key::Enter,
+        ] {
+            memory_key(&mut rt, key);
+        }
+        assert_eq!(rt.state.memory.search.text, "jk12xz");
+        assert_eq!(rt.state.memory.proposals.len(), 2);
+        assert_eq!(rt.state.memory.last_decision.len(), 1);
+
+        rt.update(|s, _| {
+            s.memory.search.focused = false;
+            s.memory.search = TextEdit::default();
+            s.memory.cursor = Some("guard-1".into());
+            s.memory.comment_for = Some("guard-1".into());
+            s.memory.comment = TextEdit::new("unsaved comment");
+        });
+        for key in [
+            Key::Text("j".into()),
+            Key::Text("x".into()),
+            Key::Text("z".into()),
+            Key::Enter,
+        ] {
+            memory_key(&mut rt, key);
+        }
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("guard-1"));
+        assert_eq!(rt.state.memory.proposals.len(), 2);
+        assert_eq!(rt.state.memory.last_decision.len(), 1);
+    }
+
+    #[test]
+    fn inbox_failed_save_shows_error_and_keeps_proposal() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let mut file = migrated_snapshot().file.file;
+        let stale_target = synthetic_record("stale-target", RecordType::Decision, "Workshop");
+        file.records.push(stale_target.clone());
+        let mut stale = sample_proposal();
+        stale.proposal.id = "stale-1".into();
+        stale.proposal.op = ProposalOp::Supersede;
+        stale.proposal.target_id = Some(stale_target.id);
+        stale.proposal.target_updated_at = Some("2020-01-01T00:00:00Z".into());
+        file.proposals = vec![stale];
+        let _store = seed_memory(root, &file);
+
+        let mut rt = open_memory_fixture(root);
+        rt.update(|s, _| {
+            s.memory.tab = Tab::Review;
+            s.memory.panel = true;
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+
+        memory_key(&mut rt, Key::Down);
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("stale-1"));
+        memory_key(&mut rt, Key::Enter);
+        wait_for_workers(&mut rt);
+        assert!(rt.state.memory.errors.contains_key("stale-1"));
+        assert!(
+            rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "stale-1")
+        );
+    }
+
+    #[test]
+    fn memory_last_row_scrolls_clear_of_ask() {
+        crate::test_paths::isolate();
+        let make_state = |tab: Tab, panel: bool| {
+            let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+            let mut s = memory_page_state(true);
+            crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
+            crate::ui::scene_agents(&mut s, &["codex"]);
+            s.memory.snapshot_loaded = true;
+            s.memory.tab = tab;
+            s.memory.panel = panel;
+            s.memory.proposals = (1..=40)
+                .map(|i| {
+                    let mut pp = sample_proposal();
+                    pp.proposal.id = format!("p-{i}");
+                    pp.proposal.text = format!("Proposal {i}");
+                    pp
+                })
+                .collect();
+            let base_rec = synthetic_record("scroll-base", RecordType::Decision, "Workshop");
+            s.memory.records = (1..=40)
+                .map(|i| MemoryRecord {
+                    id: format!("r-{i}"),
+                    text: Some(format!("Kept memory {i}")),
+                    status: RecordStatus::Active,
+                    ..base_rec.clone()
+                })
+                .collect();
+            s
+        };
+
+        for (tab, last_key) in [(Tab::Review, "mprop-p-40"), (Tab::Accepted, "mrow-r-40")] {
+            let mut rt = render_memory_page(make_state(tab, false), 390.0);
+            rt.update(|_, tx| tx.scroll_to_y("memory-scroll", 10_000.0));
+            rt.frame(0.016);
+            let [_, ask_top, _, _] = page_rect(&rt, "ask-overlay");
+            let [_, list_top, _, _] = page_rect(&rt, "memory-scroll");
+            let [_, last_top, _, last_height] = page_rect(&rt, last_key);
+            assert!(
+                last_top >= list_top && last_top + last_height <= ask_top + 1.0,
+                "last row {last_key} on {tab:?} must scroll clear above the Ask bar"
+            );
+        }
+
+        let mut overlay_state = make_state(Tab::Review, true);
+        overlay_state.memory.cursor = Some("p-1".into());
+        overlay_state.memory.proposals[0].proposal.rationale = "Long rationale line.\n".repeat(40);
+        let mut rt = render_memory_page(overlay_state, 390.0);
+        rt.update(|_, tx| tx.scroll_to_y("memory-panel-scroll", 10_000.0));
+        rt.frame(0.016);
+        let [_, ask_top, _, _] = page_rect(&rt, "ask-overlay");
+        let [_, panel_top, _, _] = page_rect(&rt, "memory-panel-scroll");
+        let [_, last_top, _, last_h] = page_rect(&rt, "memory-comment-p-1");
+        assert!(
+            last_top >= panel_top && last_top + last_h <= ask_top + 1.0,
+            "last content in overlay panel must scroll clear above the Ask bar"
+        );
+    }
+
+    #[test]
+    fn inbox_keys_work_on_all_tab_and_ignore_filtered_out() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut file = migrated_snapshot().file.file;
+        let all_target = synthetic_record("all-target", RecordType::Decision, "Workshop");
+        file.records.push(all_target.clone());
+        let mut vis = sample_proposal();
+        vis.proposal.id = "all-vis".into();
+        vis.proposal.op = ProposalOp::Supersede;
+        vis.proposal.record_type = RecordType::Decision;
+        vis.proposal.target_id = Some(all_target.id.clone());
+        vis.proposal.target_updated_at = Some(all_target.updated_at.clone());
+        let mut hidden = sample_proposal();
+        hidden.proposal.id = "all-hidden".into();
+        hidden.proposal.record_type = RecordType::Person;
+        file.proposals = vec![vis, hidden];
+        seed_memory(temp.path(), &file);
+
+        let mut rt = open_memory_fixture(temp.path());
+        rt.update(|s, _| {
+            s.memory.tab = Tab::All;
+            s.memory.kind = Some(RecordType::Decision);
+            s.memory.panel = true;
+            s.memory.cursor = Some("all-hidden".into());
+            s.memory.keyboard = true;
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+
+        memory_key(&mut rt, Key::Text("2".into()));
+        assert!(rt.state.memory.inbox_choice.is_none());
+        memory_key(&mut rt, Key::Text("x".into()));
+        wait_for_workers(&mut rt);
+        assert!(
+            rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "all-hidden")
+        );
+
+        rt.update(|s, _| {
+            s.memory.cursor = Some("all-vis".into());
+            s.memory.inbox_choice = None;
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+
+        memory_key(&mut rt, Key::Text("2".into()));
+        assert_eq!(
+            rt.state.memory.inbox_choice.as_ref(),
+            Some(&("all-vis".into(), 1))
+        );
+        memory_key(&mut rt, Key::Text("1".into()));
+        assert_eq!(
+            rt.state.memory.inbox_choice.as_ref(),
+            Some(&("all-vis".into(), 0))
+        );
+        memory_key(&mut rt, Key::Text("x".into()));
+        wait_for_workers(&mut rt);
+        assert!(
+            !rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "all-vis")
+        );
+    }
+
+    #[test]
+    fn enter_on_every_other_focusable_control_does_not_decide_proposal() {
+        let make_rt = |root: &Path| {
+            let mut file = migrated_snapshot().file.file;
+            let target = synthetic_record("fg-target", RecordType::Decision, "Workshop");
+            file.records.push(target.clone());
+            let mut pp = sample_proposal();
+            pp.proposal.id = "focus-guard-1".into();
+            pp.proposal.op = ProposalOp::Supersede;
+            pp.proposal.target_id = Some(target.id.clone());
+            pp.proposal.target_updated_at = Some(target.updated_at.clone());
+            pp.comment = Some("Draft comment".into());
+            file.proposals = vec![pp];
+            seed_memory(root, &file);
+            let mut rt = open_memory_fixture(root);
+            press_memory_button(&mut rt, "memory-view-Pending");
+            click_memory_key(&mut rt, "mprop-focus-guard-1");
+            rt
+        };
+        let probe_root = tempfile::tempdir().unwrap();
+        let probe = make_rt(probe_root.path());
+        let allowed = [
+            "prop-accept",
+            "prop-reject",
+            "mprop-focus-guard-1",
+            "memory-pane",
+            "memory-panel",
+            "memory-panel-scroll",
+            "memory-deck-card",
+        ];
+        let controls: Vec<String> = probe
+            .elements()
+            .into_iter()
+            .filter(|el| el.focusable && el.path.split('/').any(|seg| seg == "memory-pane"))
+            .filter_map(|el| el.key)
+            .filter(|key| !allowed.contains(&key.as_str()))
+            .collect();
+        assert!(!controls.is_empty());
+        for key in controls {
+            let root = tempfile::tempdir().unwrap();
+            let mut rt = make_rt(root.path());
+            let records_before = rt.state.memory.records.clone();
+            rt.update(|_, tx| tx.focus(&key, true));
+            rt.frame(0.0);
+            memory_key(&mut rt, Key::Enter);
+            wait_memory(&mut rt);
+            assert!(
+                rt.state
+                    .memory
+                    .proposals
+                    .iter()
+                    .any(|p| p.proposal.id == "focus-guard-1"),
+                "Enter on focused {key} must not accept or reject focus-guard-1"
+            );
+            assert_eq!(
+                rt.state.memory.records, records_before,
+                "Enter on focused {key} must not change saved records"
+            );
+        }
+    }
+
+    #[test]
+    fn enter_on_focused_accept_accepts_once() {
+        let root = tempfile::tempdir().unwrap();
+        let mut file = migrated_snapshot().file.file;
+        let mut pp = sample_proposal();
+        pp.proposal.id = "acc-once".into();
+        pp.proposal.text = "Accept once claim.".into();
+        file.proposals = vec![pp];
+        seed_memory(root.path(), &file);
+        let mut rt = open_memory_fixture(root.path());
+        press_memory_button(&mut rt, "memory-view-Pending");
+        click_memory_key(&mut rt, "mprop-acc-once");
+        rt.update(|_, tx| tx.focus("prop-accept", true));
+        rt.frame(0.0);
+        memory_key(&mut rt, Key::Enter);
+        wait_memory(&mut rt);
+        assert!(rt.state.memory.proposals.is_empty());
+        assert_eq!(rt.state.memory.records.len(), 1);
+        assert_eq!(rt.state.memory.records[0].id, "memory-acc-once");
+    }
+
+    #[test]
+    fn enter_on_the_open_proposal_row_still_accepts_it() {
+        let root = tempfile::tempdir().unwrap();
+        let mut file = migrated_snapshot().file.file;
+        let mut pp = sample_proposal();
+        pp.proposal.id = "row-enter".into();
+        file.proposals = vec![pp];
+        seed_memory(root.path(), &file);
+        let mut rt = open_memory_fixture(root.path());
+        press_memory_button(&mut rt, "memory-view-Pending");
+        click_memory_key(&mut rt, "mprop-row-enter");
+        rt.update(|_, tx| tx.focus("mprop-row-enter", true));
+        rt.frame(0.0);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|el| el.focused && el.key.as_deref() == Some("mprop-row-enter"))
+        );
+        memory_key(&mut rt, Key::Enter);
+        wait_memory(&mut rt);
+        assert!(rt.state.memory.proposals.is_empty());
+        assert_eq!(rt.state.memory.records.len(), 1);
+    }
+
+    #[test]
+    fn enter_on_dimmed_accept_does_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let mut file = migrated_snapshot().file.file;
+        let mut pp = sample_proposal();
+        pp.proposal.id = "acc-dim".into();
+        pp.comment = Some("Unapplied rewrite comment".into());
+        file.proposals = vec![pp];
+        seed_memory(root.path(), &file);
+        let mut rt = open_memory_fixture(root.path());
+        press_memory_button(&mut rt, "memory-view-Pending");
+        click_memory_key(&mut rt, "mprop-acc-dim");
+        rt.update(|_, tx| tx.focus("prop-accept", true));
+        rt.frame(0.0);
+        memory_key(&mut rt, Key::Enter);
+        wait_memory(&mut rt);
+        assert!(
+            rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "acc-dim")
+        );
+        assert!(rt.state.memory.records.is_empty());
+    }
+
+    #[test]
+    fn click_choice_two_then_enter_executes_choice_two() {
+        let root = tempfile::tempdir().unwrap();
+        let mut file = migrated_snapshot().file.file;
+        let target = synthetic_record("c2-target", RecordType::Decision, "Workshop");
+        file.records.push(target.clone());
+        let mut pp = sample_proposal();
+        pp.proposal.id = "c2-prop".into();
+        pp.proposal.op = ProposalOp::Supersede;
+        pp.proposal.target_id = Some(target.id.clone());
+        pp.proposal.target_updated_at = Some(target.updated_at.clone());
+        file.proposals = vec![pp];
+        seed_memory(root.path(), &file);
+        let mut rt = open_memory_fixture(root.path());
+        press_memory_button(&mut rt, "memory-view-Pending");
+        click_memory_key(&mut rt, "mprop-c2-prop");
+        click_memory_key(&mut rt, "prop-choice-2");
+        assert_eq!(
+            rt.state.memory.inbox_choice.as_ref(),
+            Some(&("c2-prop".into(), 1))
+        );
+        memory_key(&mut rt, Key::Enter);
+        wait_memory(&mut rt);
+        assert!(
+            !rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "c2-prop")
+        );
+        assert_eq!(rt.state.memory.records.len(), 1);
+        assert_eq!(rt.state.memory.records[0].id, target.id);
+    }
+
+    #[test]
+    fn tab_to_unselected_choice_and_enter_only_selects_it() {
+        let root = tempfile::tempdir().unwrap();
+        let mut file = migrated_snapshot().file.file;
+        let target = synthetic_record("unsel-target", RecordType::Decision, "Workshop");
+        file.records.push(target.clone());
+        let mut pp = sample_proposal();
+        pp.proposal.id = "unsel-prop".into();
+        pp.proposal.op = ProposalOp::Supersede;
+        pp.proposal.target_id = Some(target.id.clone());
+        pp.proposal.target_updated_at = Some(target.updated_at.clone());
+        file.proposals = vec![pp];
+        seed_memory(root.path(), &file);
+        let mut rt = open_memory_fixture(root.path());
+        press_memory_button(&mut rt, "memory-view-Pending");
+        click_memory_key(&mut rt, "mprop-unsel-prop");
+        assert!(rt.state.memory.inbox_choice.is_none());
+
+        rt.update(|_, tx| tx.focus("prop-choice-1", true));
+        rt.frame(0.0);
+        memory_key(&mut rt, Key::Enter);
+        wait_memory(&mut rt);
+        assert_eq!(
+            rt.state.memory.inbox_choice.as_ref(),
+            Some(&("unsel-prop".into(), 0))
+        );
+        assert!(
+            rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "unsel-prop")
+        );
+
+        rt.update(|_, tx| tx.focus("prop-choice-2", true));
+        rt.frame(0.0);
+        memory_key(&mut rt, Key::Enter);
+        wait_memory(&mut rt);
+        assert_eq!(
+            rt.state.memory.inbox_choice.as_ref(),
+            Some(&("unsel-prop".into(), 1))
+        );
+        assert!(
+            rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "unsel-prop")
+        );
+    }
+
+    #[test]
+    fn sidebar_open_then_two_and_enter_applies_choice_two() {
+        let root = tempfile::tempdir().unwrap();
+        let mut file = migrated_snapshot().file.file;
+        let target = synthetic_record("sb-target", RecordType::Decision, "Workshop");
+        file.records.push(target.clone());
+        let mut pp = sample_proposal();
+        pp.proposal.id = "sb-c2-prop".into();
+        pp.proposal.op = ProposalOp::Supersede;
+        pp.proposal.target_id = Some(target.id.clone());
+        pp.proposal.target_updated_at = Some(target.updated_at.clone());
+        file.proposals = vec![pp];
+        seed_memory(root.path(), &file);
+        let mut rt = open_memory_fixture(root.path());
+        rt.update(|s, _| {
+            s.memory.tab = Tab::Review;
+            s.memory.panel = true;
+            s.memory.cursor = Some("sb-c2-prop".into());
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        memory_key(&mut rt, Key::Text("2".into()));
+        assert_eq!(
+            rt.state.memory.inbox_choice.as_ref(),
+            Some(&("sb-c2-prop".into(), 1))
+        );
+        memory_key(&mut rt, Key::Enter);
+        wait_memory(&mut rt);
+        assert!(
+            !rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "sb-c2-prop")
+        );
+        assert_eq!(rt.state.memory.records.len(), 1);
+        assert_eq!(rt.state.memory.records[0].id, target.id);
+    }
+
+    fn synthetic_meeting_with_line(
+        id: &str,
+        title: &str,
+        started_rfc3339: Option<&str>,
+        who: &str,
+        line_text: &str,
+    ) -> sidenote::core::Meeting {
+        sidenote::core::Meeting {
+            source_device_id: None,
+            folder: Default::default(),
+            device: None,
+            id: id.into(),
+            title: title.into(),
+            diary_title: String::new(),
+            summary: Default::default(),
+            summary_raw: String::new(),
+            draft_raw: String::new(),
+            transcript_raw: String::new(),
+            routed: None,
+            routed_revision: String::new(),
+            summary_language: None,
+            interrupted: false,
+            notes_freshness: Default::default(),
+            notes: String::new(),
+            lines: vec![sidenote::core::Line {
+                at: "00:01:00".into(),
+                seconds: Some(60),
+                who: who.into(),
+                language: String::new(),
+                text: line_text.into(),
+            }]
+            .into(),
+            started: started_rfc3339
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                .map(|dt| dt.with_timezone(&Local)),
+            minutes: None,
+            export_path: None,
+            tags: Vec::new(),
+            search: Default::default(),
+        }
+    }
+
+    #[test]
+    fn proposal_choices_show_quote_speaker_source_and_effect() {
+        let m1 = synthetic_meeting_with_line(
+            "m-march",
+            "Workshop planning",
+            Some("2026-11-25T12:00:00Z"),
+            "Ravi",
+            "The pilot rate is the same until March.",
+        );
+        let m2 = synthetic_meeting_with_line(
+            "m-feb",
+            "Courier options review",
+            Some("2026-11-24T12:00:00Z"),
+            "Sam",
+            "The courier contract runs to the end of February.",
+        );
+
+        let mut update_state = memory_page_state(true);
+        update_state.memory.tab = Tab::Review;
+        update_state.meetings = vec![m1, m2];
+        let mut target = synthetic_record("pilot-end", RecordType::Decision, "Pilot");
+        target.text = Some("The pilot ends in February.".into());
+        target.sources = vec![MemorySource::Meeting {
+            reference: "[[m-feb@00:01:00]]".into(),
+        }];
+        let mut pp = sample_proposal();
+        pp.proposal.id = "pilot-update".into();
+        pp.proposal.op = ProposalOp::Supersede;
+        pp.proposal.target_id = Some(target.id.clone());
+        pp.proposal.target_updated_at = Some(target.updated_at.clone());
+        pp.proposal.text = "The pilot ends in March.".into();
+        pp.proposal.sources = vec![MemorySource::Meeting {
+            reference: "[[m-march@00:01:00]]".into(),
+        }];
+        update_state.memory.records = vec![target];
+        update_state.memory.proposals = vec![pp];
+        update_state.memory.panel = true;
+        update_state.memory.cursor = Some("pilot-update".into());
+
+        let mut rt = render_memory_page(update_state, 1320.0);
+        assert!(has_text(
+            &rt,
+            "Ravi: \u{201c}The pilot rate is the same until March.\u{201d}"
+        ));
+        assert!(has_text(
+            &rt,
+            "Sam: \u{201c}The courier contract runs to the end of February.\u{201d}"
+        ));
+        assert!(has_text(&rt, "Workshop planning, 25 Nov"));
+        assert!(has_text(&rt, "Courier options review, 24 Nov"));
+        assert!(has_text(&rt, "Replaces the saved version"));
+        assert!(has_text(
+            &rt,
+            "Rejects this update and leaves memory unchanged"
+        ));
+        assert!(rt.find("proposal-saved-now").is_none());
+
+        click_memory_key(&mut rt, "prop-choice-1-source");
+        assert_eq!(rt.state.selected.as_deref(), Some("m-march"));
+        assert!(rt.state.memory_back);
+
+        let mut add_state = memory_page_state(true);
+        add_state.memory.tab = Tab::Review;
+        let mut add_pp = sample_proposal();
+        add_pp.proposal.id = "pilot-add".into();
+        add_pp.proposal.op = ProposalOp::Add;
+        add_pp.proposal.text = "Third clinic opens on Thursdays.".into();
+        add_state.memory.proposals = vec![add_pp];
+        add_state.memory.panel = true;
+        add_state.memory.cursor = Some("pilot-add".into());
+        let add_rt = render_memory_page(add_state, 1320.0);
+        assert!(has_text(&add_rt, "Saves this to Memory"));
+        assert!(add_rt.find("prop-choice-2").is_none());
+    }
+
+    #[test]
+    fn proposal_choice_omits_missing_speaker_quote_or_meeting() {
+        let no_speaker = synthetic_meeting_with_line(
+            "m-anon",
+            "Anon review",
+            None,
+            "",
+            "Rate stays fixed until March.",
+        );
+        let empty_quote = synthetic_meeting_with_line(
+            "m-empty",
+            "Empty quote note",
+            Some("2026-11-22T12:00:00Z"),
+            "Priya",
+            "   ",
+        );
+        let meetings = [no_speaker, empty_quote];
+
+        let ev_no_speaker = choice_evidence(
+            &[MemorySource::Meeting {
+                reference: "[[m-anon@00:01:00]]".into(),
+            }],
+            &meetings,
+        );
+        assert_eq!(
+            ev_no_speaker.quote.as_deref(),
+            Some("\u{201c}Rate stays fixed until March.\u{201d}")
+        );
+        assert_eq!(ev_no_speaker.source_label.as_deref(), Some("Anon review"));
+
+        let ev_empty_quote = choice_evidence(
+            &[MemorySource::Meeting {
+                reference: "[[m-empty@00:01:00]]".into(),
+            }],
+            &meetings,
+        );
+        assert_eq!(ev_empty_quote.quote, None);
+        assert_eq!(
+            ev_empty_quote.source_label.as_deref(),
+            Some("Empty quote note, 22 Nov")
+        );
+
+        let ev_unknown = choice_evidence(
+            &[MemorySource::Meeting {
+                reference: "[[missing@00:01:00]]".into(),
+            }],
+            &meetings,
+        );
+        assert_eq!(ev_unknown, ChoiceEvidence::default());
+
+        let mut state = memory_page_state(true);
+        state.memory.tab = Tab::Review;
+        state.meetings = meetings.to_vec();
+        let mut pp = sample_proposal();
+        pp.proposal.id = "no-speaker-prop".into();
+        pp.proposal.op = ProposalOp::Add;
+        pp.proposal.sources = vec![MemorySource::Meeting {
+            reference: "[[m-anon@00:01:00]]".into(),
+        }];
+        state.memory.proposals = vec![pp];
+        state.memory.panel = true;
+        state.memory.cursor = Some("no-speaker-prop".into());
+        let rt = render_memory_page(state, 1320.0);
+        assert!(rt.find("prop-choice-1-quote").is_some());
+        assert!(rt.find("prop-choice-1-source").is_some());
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|el| el.text.as_deref().is_some_and(|t| t.starts_with(": ")))
+        );
+
+        let mut missing_state = memory_page_state(true);
+        missing_state.memory.tab = Tab::Review;
+        let mut missing_pp = sample_proposal();
+        missing_pp.proposal.id = "missing-meeting-prop".into();
+        missing_pp.proposal.op = ProposalOp::Add;
+        missing_pp.proposal.sources = vec![MemorySource::Meeting {
+            reference: "[[missing@00:01:00]]".into(),
+        }];
+        missing_state.memory.proposals = vec![missing_pp];
+        missing_state.memory.panel = true;
+        missing_state.memory.cursor = Some("missing-meeting-prop".into());
+        let missing_rt = render_memory_page(missing_state, 1320.0);
+        assert!(missing_rt.find("prop-choice-1-quote").is_none());
+        assert!(missing_rt.find("prop-choice-1-source").is_none());
+    }
+
+    #[test]
+    fn inbox_copy_only_uses_supplied_content_and_repeated_dates() {
+        let day = NaiveDate::from_ymd_opt(2026, 11, 1);
+        assert_eq!(
+            inbox_copy("2026-11-01 — Pilot: March or February?", day),
+            (Some("Pilot"), "March or February?")
+        );
+        assert_eq!(
+            inbox_copy("Pickup\nAt 09:00?", None),
+            (Some("Pickup"), "At 09:00?")
+        );
+        for claim in [
+            "",
+            "2026-11-01",
+            "2026-11-02: Workshop starts.",
+            "1 Nov 2025: Workshop starts",
+            "Pickup at 09:00.",
+            "Who owns it?",
+        ] {
+            assert_eq!(inbox_copy(claim, day), (None, claim));
+        }
+    }
+
+    #[test]
+    fn to_close_row_stays_on_one_line_wide_and_narrow() {
+        let long_question = "Should we keep the pilot discount fixed until March across every clinic in the northern region and extend the courier pickup schedule? ".repeat(4);
+        for (width, sidebar_open) in [
+            (1320.0, true),
+            (1280.0, true),
+            (390.0, false),
+            (360.0, false),
+        ] {
+            let mut state = memory_page_state(true);
+            state.sidebar_open.set(sidebar_open);
+            state.memory.tab = Tab::Review;
+            let mut pp = sample_proposal();
+            pp.proposal.id = "long-row".into();
+            pp.proposal.project = Some("Northern Clinic Operations Pilot".into());
+            pp.proposal.text = long_question.clone();
+            state.memory.proposals = vec![pp];
+            let rt = render_memory_page(state, width);
+            let row_rect = page_rect(&rt, "mprop-long-row");
+            assert_eq!(row_rect[3], Size::MEMORY_ROW, "at {width}px");
+            assert!(
+                row_rect[0] + row_rect[2] <= width,
+                "row overflows frame at {width}px: {row_rect:?}"
+            );
+            let row_texts: Vec<_> = rt
+                .elements()
+                .into_iter()
+                .filter(|el| {
+                    el.text.is_some() && el.path.split('/').any(|seg| seg == "mprop-long-row")
+                })
+                .collect();
+            assert!(!row_texts.is_empty(), "at {width}px");
+            for el in row_texts {
+                assert!(
+                    el.rect[3] <= roles::COMPACT_SECTION.lh + 0.5,
+                    "text wrapped in mprop-long-row at {width}px: {:?} rect={:?}",
+                    el.text,
+                    el.rect
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn kept_rows_align_with_the_group_and_reserve_the_date() {
+        use sidenote::core::ThemeMode;
+
+        crate::test_paths::isolate();
+        let long = "Save the workshop schedule for the next planning session. ".repeat(12);
+        let long = long.trim_end();
+        for width in [1320.0, 360.0] {
+            for dark in [false, true] {
+                let mut state = memory_page_state(true);
+                state.sidebar_open.set(false);
+                state.theme_mode = if dark {
+                    ThemeMode::Dark
+                } else {
+                    ThemeMode::Light
+                };
+                let m = &mut state.memory;
+                m.snapshot_loaded = true;
+                m.tab = Tab::Accepted;
+                let opened = width > 360.0;
+                m.panel = opened;
+                m.keyboard = !opened;
+                m.cursor = Some("chosen".into());
+                m.kept_collapsed.push(KeptGroup::Plans);
+                let mut dated = synthetic_record("dated", RecordType::Decision, "Workshop");
+                dated.text = Some(long.into());
+                dated.last_confirmed = Some("2026-03-12T12:00:00Z".into());
+                let date = parse_day(dated.last_confirmed.as_deref().unwrap())
+                    .unwrap()
+                    .format("%-d %b")
+                    .to_string();
+                m.records = vec![
+                    dated,
+                    synthetic_record("chosen", RecordType::Decision, "Workshop"),
+                    synthetic_record("hidden", RecordType::Commitment, "Workshop"),
+                ];
+                let rt = render_memory_page(state, width);
+                let elements: Vec<_> = rt.elements().into_iter().filter(|e| !e.exiting).collect();
+                let keyed = |key: &str| {
+                    elements
+                        .iter()
+                        .find(|e| e.key.as_deref() == Some(key))
+                        .unwrap()
+                };
+                let within = |key: &str, label: &str| {
+                    elements
+                        .iter()
+                        .find(|e| {
+                            e.path.split('/').any(|part| part == key)
+                                && e.text.as_deref() == Some(label)
+                        })
+                        .unwrap()
+                };
+                let [left, _, viewport, _] = keyed("memory-scroll").rect;
+                let [x, y, w, h] = keyed("memory-collapse-Decisions").rect;
+                let first = keyed("mrow-dated");
+                let second = keyed("mrow-chosen");
+                assert_eq!(h, 34.0);
+                assert_eq!(first.rect, [x - 10.0, y + h, w + 20.0, 34.0]);
+                assert_eq!(second.rect, [x - 10.0, y + h + 34.0, w + 20.0, 34.0]);
+                assert!(
+                    second.rect[0] >= left && second.rect[0] + second.rect[2] <= left + viewport
+                );
+                assert_eq!(
+                    keyed("memory-collapse-Plans").rect[1],
+                    second.rect[1] + 44.0
+                );
+                assert!(
+                    !elements
+                        .iter()
+                        .any(|e| e.key.as_deref() == Some("mrow-hidden"))
+                );
+                let label = within("memory-collapse-Decisions", "Decisions");
+                let claim = within("mrow-dated", long);
+                let when = within("mrow-dated", &date);
+                let chosen = within("mrow-chosen", "Synthetic workshop reference");
+                assert_eq!(label.rect[0], x + 22.0);
+                assert_eq!(claim.rect[0], label.rect[0]);
+                assert!(claim.text_cut && !claim.wrap && !when.text_cut);
+                assert_eq!(claim.help.as_deref(), Some(long));
+                assert!(claim.rect[0] + claim.rect[2] + 10.0 <= when.rect[0] + 0.5);
+                assert!((when.rect[0] + when.rect[2] - x - w).abs() <= 0.5);
+                let p = theme::palette(dark);
+                assert_eq!(second.fill, p.sel);
+                assert_eq!(second.radius, 8.0);
+                for (el, size, color) in [
+                    (claim, 13.0, p.body),
+                    (chosen, 13.0, if opened { p.ink } else { p.body }),
+                    (when, 12.0, p.faint),
+                ] {
+                    let style = el.text_style.as_ref().unwrap();
+                    assert_eq!(
+                        (style.size, style.weight, style.line_height),
+                        (size, 400.0, 20.0)
+                    );
+                    assert_eq!(el.text_color, Some(color));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn kept_tab_groups_all_record_types_and_filters_counts() {
+        let make = |id: &str, kind: RecordType, text: &str| {
+            let mut r = synthetic_record(id, kind, "Pilot");
+            r.text = Some(text.into());
+            r
+        };
+        let mut state = memory_page_state(true);
+        state.memory.tab = Tab::Accepted;
+        state.memory.records = vec![
+            make("p1", RecordType::Person, "Sam leads the courier rollout"),
+            make(
+                "pr1",
+                RecordType::Project,
+                "Courier rollout covers two sites",
+            ),
+            make(
+                "q1",
+                RecordType::Question,
+                "Does Saturday pickup cost extra",
+            ),
+            make("s1", RecordType::Story, "Pilot invoices go out monthly"),
+            make("d1", RecordType::Decision, "Pilot ends on 31 March"),
+            make(
+                "c1",
+                RecordType::Commitment,
+                "Board sees results on 14 April",
+            ),
+        ];
+
+        assert_eq!(kept_group(RecordType::Decision), KeptGroup::Decisions);
+        assert_eq!(kept_group(RecordType::Commitment), KeptGroup::Plans);
+        assert_eq!(kept_group(RecordType::Person), KeptGroup::People);
+        assert_eq!(kept_group(RecordType::Project), KeptGroup::Facts);
+        assert_eq!(kept_group(RecordType::Story), KeptGroup::Facts);
+        assert_eq!(kept_group(RecordType::Question), KeptGroup::Facts);
+
+        assert_eq!(
+            state.memory.shown_ids(),
+            vec!["d1", "c1", "pr1", "q1", "s1", "p1"]
+        );
+
+        let rt = render_memory_page(state, 1320.0);
+        let label_of = |key: &str| {
+            rt.elements()
+                .iter()
+                .find(|el| el.key.as_deref() == Some(key))
+                .and_then(|el| el.label.clone())
+        };
+        assert_eq!(
+            label_of("memory-collapse-Decisions").as_deref(),
+            Some("Collapse Decisions, 1")
+        );
+        assert_eq!(
+            label_of("memory-collapse-Plans").as_deref(),
+            Some("Collapse Plans, 1")
+        );
+        assert_eq!(
+            label_of("memory-collapse-Facts").as_deref(),
+            Some("Collapse Facts, 3")
+        );
+        assert_eq!(
+            label_of("memory-collapse-People").as_deref(),
+            Some("Collapse People, 1")
+        );
+        assert!(
+            page_rect(&rt, "memory-collapse-Decisions")[1]
+                < page_rect(&rt, "memory-collapse-Plans")[1]
+        );
+        assert!(
+            page_rect(&rt, "memory-collapse-Plans")[1] < page_rect(&rt, "memory-collapse-Facts")[1]
+        );
+        assert!(
+            page_rect(&rt, "memory-collapse-Facts")[1]
+                < page_rect(&rt, "memory-collapse-People")[1]
+        );
+
+        let mut filtered = memory_page_state(true);
+        filtered.memory.tab = Tab::Accepted;
+        filtered.memory.records = vec![
+            make("p1", RecordType::Person, "Sam leads the courier rollout"),
+            make(
+                "pr1",
+                RecordType::Project,
+                "Courier rollout covers two sites",
+            ),
+            make("d1", RecordType::Decision, "Pilot ends on 31 March"),
+            make(
+                "c1",
+                RecordType::Commitment,
+                "Board sees results on 14 April",
+            ),
+        ];
+        filtered.memory.search = TextEdit::new("courier");
+        let rt_filtered = render_memory_page(filtered, 1320.0);
+        assert!(rt_filtered.find("memory-collapse-Decisions").is_none());
+        assert!(rt_filtered.find("memory-collapse-Plans").is_none());
+        assert_eq!(
+            rt_filtered
+                .elements()
+                .iter()
+                .find(|el| el.key.as_deref() == Some("memory-collapse-Facts"))
+                .and_then(|el| el.label.as_deref()),
+            Some("Collapse Facts, 1")
+        );
+        assert_eq!(
+            rt_filtered
+                .elements()
+                .iter()
+                .find(|el| el.key.as_deref() == Some("memory-collapse-People"))
+                .and_then(|el| el.label.as_deref()),
+            Some("Collapse People, 1")
+        );
+        assert_eq!(rt_filtered.state.memory.shown_ids(), vec!["pr1", "p1"]);
+    }
+
+    #[test]
+    fn used_in_opens_a_renamed_project_by_its_kept_id() {
+        let root = tempfile::tempdir().unwrap();
+        let mut state = memory_page_state(true);
+        state.config.features.projects = true;
+        state.tasks.store = sidenote::core::TaskStore::new(root.path().into());
+        state.tasks.store.add_project("Vendor pilot").unwrap();
+        state.tasks.projects = state
+            .tasks
+            .store
+            .rename_project("Vendor pilot", "Supplier pilot")
+            .unwrap();
+        state.areas.catalog = state.tasks.projects.area_catalog().unwrap();
+        state.memory.tab = Tab::Accepted;
+        state.memory.panel = true;
+        state.memory.cursor = Some("cur".into());
+        state.memory.records = vec![synthetic_record(
+            "cur",
+            RecordType::Decision,
+            "Supplier pilot",
+        )];
+        let mut rt = render_memory_page(state, 1320.0);
+        click_memory_key(&mut rt, "mem-kept-used-project");
+        assert_eq!(
+            rt.state.hub.project_id,
+            Some(sidenote::core::areas::project_id("Vendor pilot"))
+        );
+    }
+
+    #[test]
+    fn kept_summary_skips_an_undone_change() {
+        let row = |operation: &str, at: &str, undone| HistoryRow {
+            record_id: "cur".into(),
+            operation: operation.into(),
+            at: at.into(),
+            decision: None,
+            comment_label: None,
+            can_undo: false,
+            undone,
+        };
+        let mut state = memory_page_state(true);
+        let record = synthetic_record("cur", RecordType::Decision, "Vendor pilot");
+        let accepted = || row("accept_proposal", "2026-11-03T09:00:00Z", false);
+        let changed_at = "2026-11-25T11:00:00Z";
+        let decided = Some(format!(
+            "You decided this on {}.",
+            day_text("2026-11-03T09:00:00Z")
+        ));
+        for operation in ["confirm", "edit"] {
+            state.memory.history = vec![accepted(), row(operation, changed_at, false)];
+            assert_ne!(kept_decided_line(&state.memory, &record), decided);
+            state.memory.history = vec![accepted(), row(operation, changed_at, true)];
+            assert_eq!(kept_decided_line(&state.memory, &record), decided);
+        }
+    }
+
+    #[test]
+    fn accepted_and_recent_memories_open_the_annotation_step() {
+        crate::test_paths::isolate();
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let captures =
+            sidenote::core::annotations::scan(&fixtures.join("tests/fixtures/annotations"))
+                .captures;
+        let source = MemorySource::from_annotation_frame(&captures[0], 2).unwrap();
+        let folder = captures[0].folder.clone();
+
+        let mut state = memory_page_state(true);
+        state.config.features.annotations = true;
+        state.annotations.captures = captures.clone();
+        state.memory.tab = Tab::Accepted;
+        state.memory.panel = true;
+        state.memory.cursor = Some("cur".into());
+        let mut record = synthetic_record("cur", RecordType::Decision, "Vendor pilot");
+        record.sources = vec![source];
+        state.memory.records = vec![record.clone()];
+        let mut rt = render_memory_page(state, 1320.0);
+        assert!(!has_text(&rt, "KB revision not recorded"));
+        assert!(!rt.state.annotations.open);
+        click_memory_key(&mut rt, "mp-cur-0-annotation");
+        assert!(rt.state.annotations.open);
+
+        let mut s = memory_page_state(true);
+        s.config.features.annotations = true;
+        s.annotations.captures = captures;
+        s.annotations.open = true;
+        s.memory.records = vec![record];
+        let mut rt = Runtime::with_text(
+            s,
+            |s, _| {
+                let p = theme::palette(false);
+                landing::sources(s, &s.memory.records[0].sources, "recent-0", p)
+            },
+            (640.0, 400.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        click_memory_key(&mut rt, "recent-0-source-0-annotation");
+        assert_eq!(rt.state.annotations.selected.as_ref(), Some(&folder));
+        assert_eq!(rt.state.annotations.filmstrip_step, 1);
+    }
+
+    #[test]
+    fn kept_panel_orders_sections_opens_source_and_handles_before_states() {
+        let mut state = memory_page_state(true);
+        state.memory.tab = Tab::Accepted;
+        state.memory.panel = true;
+        state.memory.cursor = Some("cur".into());
+        state.meetings = vec![synthetic_meeting(
+            "m-src",
+            "Workshop planning",
+            "2026-11-25T10:00:00Z",
+        )];
+
+        let mut prev = synthetic_record("old", RecordType::Decision, "Vendor pilot");
+        prev.text = Some("Pilot runs to March".into());
+        prev.status = RecordStatus::Superseded;
+        prev.updated_at = "2026-11-03T09:00:00Z".into();
+
+        let mut cur = synthetic_record("cur", RecordType::Decision, "Vendor pilot");
+        cur.text = Some("The pilot ends on 31 March".into());
+        cur.basis = Basis::OwnerConfirmed;
+        cur.last_confirmed = Some("2026-11-25T11:00:00Z".into());
+        cur.supersedes = Some("old".into());
+        cur.sources = vec![MemorySource::Meeting {
+            reference: "[[m-src@00:01:00]]".into(),
+        }];
+
+        state.memory.records = vec![prev, cur];
+        let mut rt = render_memory_page(state, 1320.0);
+        rt.on_key = Some(super::super::on_key);
+        let y_decided = page_rect(&rt, "mem-kept-decided")[1];
+        let y_sources = page_rect(&rt, "mem-kept-sources")[1];
+        let y_used = page_rect(&rt, "mem-kept-used-in")[1];
+        let y_before = page_rect(&rt, "mem-kept-before")[1];
+        let y_history = page_rect(&rt, "mem-history-toggle")[1];
+        assert!(y_decided < y_sources);
+        assert!(y_sources < y_used);
+        assert!(y_used < y_before);
+        assert!(y_before < y_history);
+        assert!(has_text(&rt, "WHERE IT CAME FROM"));
+        assert!(has_text(&rt, "Workshop planning"));
+        assert!(has_text(&rt, "25 Nov"));
+        assert!(has_text(&rt, "USED IN"));
+        assert!(has_text(&rt, "Vendor pilot"));
+        assert!(has_text(&rt, "BEFORE"));
+        assert!(has_text(&rt, "Pilot runs to March"));
+        assert!(has_text(&rt, "3 Nov"));
+        assert!(rt.find("mem-edit").is_some());
+        assert!(rt.find("mem-forget").is_some());
+        assert!(!rt.state.memory.history_open);
+
+        click_memory_key(&mut rt, "mp-cur-src-0");
+        assert_eq!(rt.state.selected.as_deref(), Some("m-src"));
+
+        let mut no_before = memory_page_state(true);
+        no_before.memory.tab = Tab::Accepted;
+        no_before.memory.panel = true;
+        no_before.memory.cursor = Some("solo".into());
+        let mut solo = synthetic_record("solo", RecordType::Decision, "");
+        solo.project = None;
+        solo.text = Some("Solo decision".into());
+        no_before.memory.records = vec![solo];
+        let rt_solo = render_memory_page(no_before, 1320.0);
+        assert!(rt_solo.find("mem-kept-before").is_none());
+        assert!(rt_solo.find("mem-kept-used-in").is_none());
+
+        let mut missing_before = memory_page_state(true);
+        missing_before.memory.tab = Tab::Accepted;
+        missing_before.memory.panel = true;
+        missing_before.memory.cursor = Some("cur".into());
+        let mut cur_missing = synthetic_record("cur", RecordType::Decision, "Pilot");
+        cur_missing.supersedes = Some("gone".into());
+        missing_before.memory.records = vec![cur_missing];
+        let rt_missing = render_memory_page(missing_before, 1320.0);
+        assert!(rt_missing.find("mem-kept-before").is_some());
+        assert!(has_text(
+            &rt_missing,
+            "Earlier item is no longer available."
+        ));
+
+        let mut forgotten_before = memory_page_state(true);
+        forgotten_before.memory.tab = Tab::Accepted;
+        forgotten_before.memory.panel = true;
+        forgotten_before.memory.cursor = Some("cur".into());
+        let mut dead = synthetic_record("dead", RecordType::Decision, "Pilot");
+        dead.status = RecordStatus::Forgotten;
+        dead.text = None;
+        let mut cur_dead = synthetic_record("cur", RecordType::Decision, "Pilot");
+        cur_dead.supersedes = Some("dead".into());
+        forgotten_before.memory.records = vec![dead, cur_dead];
+        let rt_dead = render_memory_page(forgotten_before, 1320.0);
+        assert!(rt_dead.find("mem-kept-before").is_some());
+        assert!(has_text(&rt_dead, "Earlier item was forgotten."));
+    }
+
+    #[test]
+    fn kept_keyboard_edit_forget_and_narrow_390() {
+        let mut state = memory_page_state(true);
+        state.sidebar_open.set(false);
+        state.memory.tab = Tab::Accepted;
+        let mut d = synthetic_record("d1", RecordType::Decision, "Pilot");
+        d.text = Some("Decision one".into());
+        let mut c = synthetic_record("c1", RecordType::Commitment, "Pilot");
+        c.text = Some("Plan one".into());
+        let mut p = synthetic_record("p1", RecordType::Person, "Pilot");
+        p.text = Some("Person one".into());
+        state.memory.records = vec![p, c, d];
+        let mut rt = render_memory_page(state, 390.0);
+        rt.on_key = Some(super::super::on_key);
+        let row_rect = page_rect(&rt, "mrow-d1");
+        assert_eq!(row_rect[3], Size::MEMORY_KEPT_ROW);
+        assert!(row_rect[0] + row_rect[2] <= 390.0);
+
+        memory_key(&mut rt, Key::Down);
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("d1"));
+        memory_key(&mut rt, Key::Down);
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("c1"));
+        memory_key(&mut rt, Key::Down);
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("p1"));
+        memory_key(&mut rt, Key::Up);
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("c1"));
+
+        click_memory_key(&mut rt, "mrow-c1");
+        assert!(rt.state.memory.panel);
+        let panel_rect = page_rect(&rt, "memory-panel");
+        assert!(panel_rect[0] + panel_rect[2] <= 390.0);
+
+        click_memory_key(&mut rt, "mem-edit");
+        assert!(rt.state.memory.editing);
+        assert!(rt.find("mem-edit-save").is_some());
+        click_memory_key(&mut rt, "mem-edit-cancel");
+        assert!(!rt.state.memory.editing);
+
+        click_memory_key(&mut rt, "mem-forget");
+        assert!(matches!(rt.state.memory.ask, Some(Ask::Forget)));
+        assert!(rt.find("mem-forget-go").is_some());
+        click_memory_key(&mut rt, "mem-ask-cancel");
+        assert!(rt.state.memory.ask.is_none());
     }
 }

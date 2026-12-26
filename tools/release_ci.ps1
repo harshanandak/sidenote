@@ -414,7 +414,7 @@ try {
         . (Join-Path $PSScriptRoot 'release_version.ps1')
         Set-SourceVersion $root $build.Version
     }
-    & cargo +stable-x86_64-pc-windows-gnu fetch --locked --target x86_64-pc-windows-gnu
+    & cargo +1.101.0-x86_64-pc-windows-gnu fetch --locked --target x86_64-pc-windows-gnu
     if ($LASTEXITCODE -ne 0) { throw 'Could not fetch the locked Windows GNU dependencies.' }
     & (Join-Path $PSScriptRoot 'pack_release.ps1') -Feed $feed.FullName -Channel $build.Channel
     $assets = @(Get-ReleaseAssets $feed.FullName $build.Version $build.Channel)

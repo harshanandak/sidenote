@@ -23,6 +23,7 @@ pub mod operations;
 pub mod platform;
 pub mod recorder;
 pub mod response_time;
+pub mod screen;
 #[cfg(target_os = "linux")]
 pub mod server_models;
 pub mod service;

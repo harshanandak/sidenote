@@ -13,13 +13,13 @@ sudo apt-get update
 sudo apt-get install -y --no-install-recommends build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev
 ```
 
-Build on Linux with Rust stable, a native C linker, libxkbcommon development files
+Build on Linux with Rust 1.101.0, a native C linker, libxkbcommon development files
 and libxkbcommon-x11 for X11 sessions. Mesa Vulkan drivers provide software rendering
 for Xvfb qualification:
 
 ```sh
-RUSTUP_TOOLCHAIN=stable cargo build --no-default-features --features desktop --target x86_64-unknown-linux-gnu --bin sidenote
-RUSTUP_TOOLCHAIN=stable cargo clippy --no-default-features --features desktop --target x86_64-unknown-linux-gnu -- -D warnings
+RUSTUP_TOOLCHAIN=1.101.0 cargo build --no-default-features --features desktop --target x86_64-unknown-linux-gnu --bin sidenote
+RUSTUP_TOOLCHAIN=1.101.0 cargo clippy --no-default-features --features desktop --target x86_64-unknown-linux-gnu -- -D warnings
 ```
 
 The compositor/window manager places the Linux window; Rune's portable center request

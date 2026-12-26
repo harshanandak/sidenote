@@ -3,31 +3,65 @@ use serde::{Serialize, de::DeserializeOwned};
 #[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
 #[cfg(target_os = "linux")]
+use std::{cell::Cell, marker::PhantomData, rc::Rc, sync::Mutex};
 use std::{
-    cell::Cell,
-    marker::PhantomData,
-    rc::Rc,
-    sync::{
-        Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Instant,
+    fs, io,
+    io::Write,
+    path::Path,
+    time::{Duration, Instant},
 };
-use std::{fs, io, io::Write, path::Path, time::Duration};
 
-const LOCK_RETRIES: usize = 4;
-const LOCK_RETRY_DELAY: Duration = Duration::from_millis(50);
+/// Longest wait for a busy lock, by the clock because short sleeps can overrun. It is short because
+/// the wait may be on the UI thread.
+const LOCK_WAIT: Duration = Duration::from_millis(200);
+/// Longest wait off the UI thread. The writer ahead flushes to disk while it holds the lock, which
+/// can outlast [`LOCK_WAIT`] on a busy disk; a save that gives up then loses the user's change.
+const BACKGROUND_LOCK_WAIT: Duration = Duration::from_secs(5);
+/// Time between tries. A free lock stays unused until the writer whose turn it is looks again.
+const LOCK_STEP: Duration = Duration::from_millis(5);
 
-pub(crate) fn lock(path: &Path) -> io::Result<fs::File> {
-    lock_with(path, false, LOCK_RETRIES)
+/// OS-released store lock guard that explicitly unlocks on Unix drop so forked children cannot hold it.
+#[derive(Debug)]
+#[must_use]
+pub(crate) struct LockGuard(fs::File);
+
+impl LockGuard {
+    #[cfg(any(windows, feature = "desktop"))]
+    pub(crate) fn from_locked(file: fs::File) -> Self {
+        Self(file)
+    }
 }
 
-pub(crate) fn shared_lock(path: &Path) -> io::Result<fs::File> {
-    lock_with(path, true, LOCK_RETRIES)
+impl std::ops::Deref for LockGuard {
+    type Target = fs::File;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
 }
 
-pub(crate) fn try_lock(path: &Path) -> io::Result<fs::File> {
-    lock_with(path, false, 0)
+#[cfg(unix)]
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+pub(crate) fn lock(path: &Path) -> io::Result<LockGuard> {
+    lock_with(path, false, Some(LOCK_WAIT))
+}
+
+/// [`lock`] for saves that never run on the UI thread. Inside a [`UiLockBudget`] that budget wins.
+pub(crate) fn background_lock(path: &Path) -> io::Result<LockGuard> {
+    lock_with(path, false, Some(BACKGROUND_LOCK_WAIT))
+}
+
+pub(crate) fn shared_lock(path: &Path) -> io::Result<LockGuard> {
+    lock_with(path, true, Some(LOCK_WAIT))
+}
+
+pub(crate) fn try_lock(path: &Path) -> io::Result<LockGuard> {
+    lock_with(path, false, None)
 }
 
 #[cfg(target_os = "linux")]
@@ -35,12 +69,15 @@ thread_local! {
     static UI_LOCK_DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
-/// Armed by UI tests to observe the shared writer-lock budget structurally:
-/// while armed, each lock records the budget it observed instead of the test
-/// asserting wall time. Process-wide so a helper thread can release the first
-/// lock as soon as the retire under test starts waiting on it.
 #[cfg(target_os = "linux")]
-static UI_LOCK_PROOF_ARMED: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    /// Armed by UI tests to observe the shared writer-lock budget structurally:
+    /// while armed, each lock records the budget it observed instead of the test
+    /// asserting wall time. Per thread, so another thread's locks are not recorded.
+    static UI_LOCK_PROOF_ARMED: Cell<bool> = const { Cell::new(false) };
+}
+/// Process-wide so a helper thread can release the first lock as soon as the
+/// retire under test starts waiting on it.
 #[cfg(target_os = "linux")]
 static UI_LOCK_PROOF_LOG: Mutex<Vec<LockProof>> = Mutex::new(Vec::new());
 
@@ -67,7 +104,7 @@ pub struct LockProof {
 #[cfg(target_os = "linux")]
 impl UiLockBudget {
     /// Total wait every writer lock in one synchronous Linux UI action shares.
-    pub const TOTAL: Duration = LOCK_RETRY_DELAY.saturating_mul(LOCK_RETRIES as u32);
+    pub const TOTAL: Duration = LOCK_WAIT;
 
     pub fn begin() -> Self {
         Self(
@@ -79,13 +116,13 @@ impl UiLockBudget {
         )
     }
 
-    /// Arm structural proof recording; each writer lock then records the
+    /// Arm structural proof recording; each writer lock on this thread then records the
     /// remaining shared budget it observed at entry.
     pub fn start_proof() {
         if let Ok(mut log) = UI_LOCK_PROOF_LOG.lock() {
             log.clear();
         }
-        UI_LOCK_PROOF_ARMED.store(true, Ordering::SeqCst);
+        UI_LOCK_PROOF_ARMED.set(true);
     }
 
     /// Number of locks that have requested a wait; lets a helper thread
@@ -103,7 +140,7 @@ impl UiLockBudget {
 
     /// Take the recorded per-lock observations and disarm recording.
     pub fn take_proof() -> Vec<LockProof> {
-        UI_LOCK_PROOF_ARMED.store(false, Ordering::SeqCst);
+        UI_LOCK_PROOF_ARMED.set(false);
         UI_LOCK_PROOF_LOG
             .lock()
             .map(|mut log| std::mem::take(&mut *log))
@@ -112,7 +149,7 @@ impl UiLockBudget {
 
     /// Record one lock's view of the shared budget when proof is armed.
     pub(crate) fn observe(path: &Path, deadline: Option<Instant>) -> Option<usize> {
-        if !UI_LOCK_PROOF_ARMED.load(Ordering::SeqCst) {
+        if !UI_LOCK_PROOF_ARMED.get() {
             return None;
         }
         if let Ok(mut log) = UI_LOCK_PROOF_LOG.lock() {
@@ -218,8 +255,49 @@ pub(crate) fn os_code(error: &io::Error) -> Option<i32> {
     error
         .raw_os_error()
         .or_else(|| error.get_ref()?.downcast_ref::<OpError>()?.os_code)
-        .or_else(|| error.get_ref()?.downcast_ref::<io::Error>()?.raw_os_error())
+        .or_else(|| os_code(error.get_ref()?.downcast_ref::<io::Error>()?))
+        .or_else(|| os_code(&error.get_ref()?.downcast_ref::<WrittenNotDurable>()?.0))
         .or_else(|| error.get_ref()?.downcast_ref::<RelayFailure>()?.1)
+}
+
+#[derive(Debug)]
+struct WrittenNotDurable(io::Error);
+impl std::fmt::Display for WrittenNotDurable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl std::error::Error for WrittenNotDurable {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+/// The new file is in place, but the flush after the rename failed.
+pub(crate) fn written_not_durable(error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), WrittenNotDurable(error))
+}
+pub(crate) fn is_written_not_durable(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|e| e.is::<WrittenNotDurable>())
+}
+
+const LINKED_PATH_MESSAGE: &str = "Linked state paths are not supported";
+
+#[derive(Debug)]
+struct LinkedPath;
+impl std::fmt::Display for LinkedPath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(LINKED_PATH_MESSAGE)
+    }
+}
+impl std::error::Error for LinkedPath {}
+pub(crate) fn linked_path() -> io::Error {
+    linked_path_with_kind(io::ErrorKind::InvalidData)
+}
+pub(crate) fn linked_path_with_kind(kind: io::ErrorKind) -> io::Error {
+    io::Error::new(kind, LinkedPath)
+}
+pub(crate) fn is_linked_path(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|e| e.is::<LinkedPath>())
 }
 
 #[derive(Debug)]
@@ -234,10 +312,14 @@ pub(crate) fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, UserMessage(message.into()))
 }
 pub(crate) fn message(error: &io::Error) -> Option<&str> {
-    error
-        .get_ref()?
-        .downcast_ref::<UserMessage>()
-        .map(|m| m.0.as_str())
+    let inner = error.get_ref()?;
+    if let Some(m) = inner.downcast_ref::<UserMessage>() {
+        Some(m.0.as_str())
+    } else if inner.is::<LinkedPath>() {
+        Some(LINKED_PATH_MESSAGE)
+    } else {
+        None
+    }
 }
 
 /// Contended settings are deferred without replacing the last known state.
@@ -300,11 +382,14 @@ fn open_parent(path: &Path, create: bool) -> io::Result<Parent> {
         let m = file
             .metadata()
             .map_err(|e| op_error("open_parent metadata", p, e))?;
-        if !m.is_dir() || m.file_attributes() & 0x400 != 0 {
+        if !m.is_dir() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "Unsafe target directory",
             ));
+        }
+        if m.file_attributes() & 0x400 != 0 {
+            return Err(linked_path_with_kind(io::ErrorKind::PermissionDenied));
         }
         pins.push(file);
     }
@@ -313,35 +398,170 @@ fn open_parent(path: &Path, create: bool) -> io::Result<Parent> {
         _pins: pins,
     })
 }
+/// How a lock file is opened. A turn file marks a waiting writer and is deleted when released.
+#[derive(Clone, Copy, PartialEq)]
+enum Take {
+    Writer,
+    Reader,
+    Turn,
+    TurnIfPresent,
+}
+
 #[cfg(windows)]
-fn lock_with(path: &Path, shared: bool, retries: usize) -> io::Result<fs::File> {
-    let _parent = checked_parent(path)?;
-    for attempt in 0..=retries {
-        match fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .share_mode(if shared { 3 } else { 0 })
-            .custom_flags(0x00200000)
-            .open(path)
-        {
-            Err(e) if matches!(e.raw_os_error(), Some(32 | 33)) && attempt < retries => {
-                std::thread::sleep(LOCK_RETRY_DELAY)
-            }
-            Ok(file) => {
-                if !super::file_reads::regular(&file.metadata()?) {
-                    return Err(invalid("Unsafe lock file"));
-                }
-                return Ok(file);
-            }
-            Err(e) => return Err(e),
-        }
+fn open_lock(path: &Path, take: Take) -> io::Result<LockGuard> {
+    let turn = matches!(take, Take::Turn | Take::TurnIfPresent);
+    let mut options = fs::OpenOptions::new();
+    options
+        .create(take != Take::TurnIfPresent)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .share_mode(if take == Take::Reader { 3 } else { 0 })
+        .custom_flags(if turn { 0x04200000 } else { 0x00200000 });
+    if turn {
+        options.access_mode(0xC0010000);
     }
-    unreachable!()
+    let file = options.open(path)?;
+    if !super::file_reads::regular(&file.metadata()?) {
+        return Err(invalid("Unsafe lock file"));
+    }
+    Ok(LockGuard(file))
+}
+
+fn lock_is_busy(error: &io::Error) -> bool {
+    if cfg!(windows) {
+        matches!(error.raw_os_error(), Some(32 | 33))
+    } else {
+        error.kind() == io::ErrorKind::WouldBlock
+    }
+}
+
+/// Places for waiting writers, enough for the app, the listener and the MCP process to contend.
+const TURNS: usize = 2;
+
+struct Turn {
+    #[cfg(unix)]
+    path: std::path::PathBuf,
+    _file: LockGuard,
+}
+
+/// Unlinks before unlocking, so a place exists only while someone holds it.
+#[cfg(unix)]
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// A writer's place among those waiting for `target`. It only decides order: the lock on `target`
+/// alone keeps writers apart, so a place that cannot be opened is treated as free.
+struct Line<'a> {
+    target: &'a Path,
+    ahead: usize,
+    held: Option<Turn>,
+}
+
+impl Line<'_> {
+    /// Moves to the front, or fails as busy behind a writer that came first. Each place is kept
+    /// until the next one is held, so a later writer cannot overtake.
+    fn advance(&mut self, take: Take) -> io::Result<()> {
+        while self.ahead > 0 {
+            let mut name = self.target.file_name().unwrap_or_default().to_os_string();
+            name.push(format!(".turn{}.lock", self.ahead));
+            let path = self.target.with_file_name(name);
+            match open_lock(&path, take) {
+                Ok(file) => {
+                    self.held = Some(Turn {
+                        #[cfg(unix)]
+                        path,
+                        _file: file,
+                    });
+                }
+                Err(error) if lock_is_busy(&error) => return Err(error),
+                Err(_) => {}
+            }
+            self.ahead -= 1;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+type BeforeWait = Box<dyn FnOnce()>;
+#[cfg(test)]
+thread_local! {
+    /// Runs once on this thread when a lock is busy, after it takes a place and before it sleeps.
+    static BEFORE_WAIT: std::cell::Cell<Option<BeforeWait>> = const { std::cell::Cell::new(None) };
+}
+
+/// Writers that may wait queue in turn files, so one that saves repeatedly cannot pass a waiting
+/// one. Readers and `try_lock` go straight to the lock.
+fn lock_with(path: &Path, shared: bool, wait: Option<Duration>) -> io::Result<LockGuard> {
+    let parent = checked_parent(path)?;
+    let name = path.file_name().ok_or_else(|| invalid("Missing name"))?;
+    let target = parent.path.join(name);
+    let queues = !shared && wait.is_some();
+    let mut line = Line {
+        target: &target,
+        ahead: if queues { TURNS } else { 0 },
+        held: None,
+    };
+    let take = if shared { Take::Reader } else { Take::Writer };
+    let deadline = Instant::now() + wait.unwrap_or_default();
+    #[cfg(target_os = "linux")]
+    let shared_deadline = UI_LOCK_DEADLINE.with(|slot| slot.get());
+    #[cfg(target_os = "linux")]
+    let deadline = shared_deadline.unwrap_or(deadline);
+    #[cfg(target_os = "linux")]
+    let proof = UiLockBudget::observe(path, shared_deadline);
+    let mut turn = Take::TurnIfPresent;
+    loop {
+        let error = match line.advance(turn).and_then(|()| open_lock(&target, take)) {
+            Ok(guard) => return Ok(guard),
+            Err(error) => error,
+        };
+        if !lock_is_busy(&error) || wait.is_none() {
+            return Err(error);
+        }
+        let delay = LOCK_STEP.min(deadline.saturating_duration_since(Instant::now()));
+        #[cfg(target_os = "linux")]
+        UiLockBudget::record_delay(proof, delay);
+        if delay.is_zero() {
+            return Err(error);
+        }
+        turn = Take::Turn;
+        if queues && line.held.is_none() {
+            line.ahead = TURNS;
+            let _ = line.advance(turn);
+        }
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_WAIT.take() {
+            hook();
+        }
+        std::thread::sleep(delay);
+    }
 }
 pub(crate) fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
     atomic_write(path, &serde_json::to_vec_pretty(value)?)
+}
+/// Saves a settings file. Once the new file is in place it counts as saved, even if the last
+/// flush failed, so memory and disk agree. The log names only the file kind.
+pub(crate) fn write_settings(
+    path: &Path,
+    value: &impl Serialize,
+    path_kind: &str,
+) -> io::Result<()> {
+    match write(path, value) {
+        Err(error) if is_written_not_durable(&error) => {
+            crate::listener::log(&format!(
+                "settings operation=write path_kind={path_kind} kind={:?} os={:?} status=written_not_durable",
+                error.kind(),
+                os_code(&error)
+            ));
+            Ok(())
+        }
+        result => result,
+    }
 }
 struct Temp {
     path: std::path::PathBuf,
@@ -441,8 +661,37 @@ fn stage_write(
 #[cfg(all(test, target_os = "linux"))]
 type BindingParentSync = Box<dyn FnOnce(&fs::File) -> io::Result<()>>;
 #[cfg(all(test, target_os = "linux"))]
+type ReplaceParentSync = Box<dyn FnOnce(&Path) -> io::Result<()>>;
+#[cfg(all(test, target_os = "linux"))]
 thread_local! {
     pub(super) static BINDING_PARENT_SYNC: Cell<Option<BindingParentSync>> = const { Cell::new(None) };
+    pub(crate) static REPLACE_PARENT_SYNC: Cell<Option<ReplaceParentSync>> = const { Cell::new(None) };
+}
+
+/// Fails the folder flush after the next replacement on this thread, and checks that it was reached.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn with_failed_final_flush<T>(run: impl FnOnce() -> T) -> T {
+    REPLACE_PARENT_SYNC.set(Some(Box::new(|_| {
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    })));
+    let result = run();
+    assert!(REPLACE_PARENT_SYNC.take().is_none());
+    result
+}
+
+/// Runs `run` while no file can be created or replaced directly in `folder`.
+/// Returns None for root, which ignores folder permissions.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn with_read_only_folder<T>(folder: &Path, run: impl FnOnce() -> T) -> Option<T> {
+    use std::os::unix::fs::PermissionsExt;
+    if unsafe { libc::geteuid() } == 0 {
+        return None;
+    }
+    let original = fs::metadata(folder).unwrap().permissions();
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o500)).unwrap();
+    let result = run();
+    fs::set_permissions(folder, original).unwrap();
+    Some(result)
 }
 
 #[cfg(all(test, any(windows, target_os = "linux")))]
@@ -477,6 +726,10 @@ pub(super) fn publish_rename_checked(
         }
         Err(error) => return Err(error),
     };
+    #[cfg(target_os = "linux")]
+    if !published {
+        let _ = fs::remove_file(&temp.path);
+    }
     #[cfg(target_os = "linux")]
     BINDING_PARENT_SYNC
         .take()
@@ -525,8 +778,18 @@ pub(super) fn fingerprint(parts: impl IntoIterator<Item = impl AsRef<str>>) -> S
 }
 
 /// Publish a flushed immutable file with a write-through rename that refuses replacement.
-pub(super) fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
     publish_artifact(path, bytes, false, false).map(drop)
+}
+
+#[cfg(unix)]
+pub(crate) fn sync_parent(path: &Path) -> io::Result<()> {
+    fs::File::open(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?.sync_all()
+}
+
+#[cfg(not(unix))]
+pub(crate) fn sync_parent(_path: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 pub(super) fn publish_artifact(
@@ -536,8 +799,6 @@ pub(super) fn publish_artifact(
     stamped: bool,
 ) -> io::Result<Option<String>> {
     use super::meeting_router::inputs::Snapshot;
-    #[cfg(windows)]
-    use super::meeting_router::inputs::file_id;
     let mut temp = temporary(path, bytes, &mut |_| Ok(()), checked_parent(path)?)?;
     #[cfg(windows)]
     let target = path.to_owned();
@@ -547,13 +808,9 @@ pub(super) fn publish_artifact(
         .path
         .join(path.file_name().ok_or_else(|| invalid("Missing name"))?);
     #[cfg(windows)]
-    let staged_id = if stamped {
-        Snapshot::open_file(&temp.path)
-            .and_then(|file| file_id(&file))
-            .ok()
-    } else {
-        None
-    };
+    if stamped {
+        temp.file = Snapshot::open_file_live(&temp.path).ok();
+    }
     if replace {
         crate::platform::replace_file(&temp.path, &target)?;
     } else {
@@ -563,21 +820,8 @@ pub(super) fn publish_artifact(
         #[cfg(test)]
         publish_fault::fail_after_link(path)?;
     }
-    #[cfg(windows)]
-    let stamp = staged_id.and_then(|id| {
-        // Rename changes ChangeTime. Sample the final name only if it still names our file.
-        let published = Snapshot::open_file(&target).ok()?;
-        if file_id(&published).ok()? != id {
-            return None;
-        }
-        Snapshot::stamp(&published).ok()
-    });
     let staged = temp.file.take();
     drop(temp);
-    #[cfg(windows)]
-    drop(staged);
-    // Unix rename and link cleanup change ctime. Read it from the original descriptor.
-    #[cfg(unix)]
     let stamp = staged
         .filter(|_| stamped)
         .and_then(|file| Snapshot::stamp(&file).ok());
@@ -601,6 +845,16 @@ pub(super) mod publish_fault {
         FAULT.set(Some(Fault::BeforeLink));
     }
     fn targeted(path: &Path) -> bool {
+        let retained_blob = path.extension().is_some_and(|name| name == "blob")
+            && path.parent().and_then(Path::parent).is_some_and(|dir| {
+                dir.file_name().is_some_and(|name| name == "retained-v1")
+                    && dir
+                        .parent()
+                        .is_some_and(|state| state.file_name().is_some_and(|name| name == "state"))
+            });
+        if retained_blob {
+            return true;
+        }
         if path.extension().is_none_or(|name| name != "json") {
             return false;
         }
@@ -665,7 +919,7 @@ pub(super) fn reject_reparse(path: &Path) -> io::Result<()> {
         }
         match fs::symlink_metadata(part) {
             Ok(meta) if crate::platform::linked(&meta) => {
-                return Err(invalid("Linked state paths are not supported"));
+                return Err(linked_path());
             }
             Ok(_) => super::file_reads::mark_reparse_ok(part),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -754,52 +1008,38 @@ fn open_parent(path: &Path, create: bool) -> io::Result<Parent> {
         _pins: pins,
     })
 }
+/// A turn unlinked between open and flock no longer holds a place, so it counts as busy.
 #[cfg(unix)]
-fn lock_with(path: &Path, shared: bool, retries: usize) -> io::Result<fs::File> {
-    use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
-    let parent = checked_parent(path)?;
+fn open_lock(path: &Path, take: Take) -> io::Result<LockGuard> {
+    use std::os::{
+        fd::AsRawFd,
+        unix::fs::{MetadataExt, OpenOptionsExt},
+    };
     let file = fs::OpenOptions::new()
-        .create(true)
+        .create(take != Take::TurnIfPresent)
         .truncate(false)
         .read(true)
         .write(true)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(
-            parent
-                .path
-                .join(path.file_name().ok_or_else(|| invalid("Missing name"))?),
-        )?;
+        .open(path)?;
     if !file.metadata()?.is_file() {
         return Err(invalid("Unsafe lock file"));
     }
-    let mode = if shared { libc::LOCK_SH } else { libc::LOCK_EX };
-    #[cfg(target_os = "linux")]
-    let deadline = UI_LOCK_DEADLINE.with(|slot| slot.get());
-    #[cfg(target_os = "linux")]
-    let proof = UiLockBudget::observe(path, deadline);
-    for attempt in 0..=retries {
-        if unsafe { libc::flock(file.as_raw_fd(), mode | libc::LOCK_NB) } == 0 {
-            return Ok(file);
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::WouldBlock || attempt == retries {
-            return Err(error);
-        }
-        #[cfg(target_os = "linux")]
-        let delay = deadline.map_or(LOCK_RETRY_DELAY, |deadline| {
-            LOCK_RETRY_DELAY.min(deadline.saturating_duration_since(Instant::now()))
-        });
-        #[cfg(not(target_os = "linux"))]
-        let delay = LOCK_RETRY_DELAY;
-        #[cfg(target_os = "linux")]
-        UiLockBudget::record_delay(proof, delay);
-        if delay.is_zero() {
-            return Err(error);
-        }
-        std::thread::sleep(delay);
+    let mode = if take == Take::Reader {
+        libc::LOCK_SH
+    } else {
+        libc::LOCK_EX
+    };
+    if unsafe { libc::flock(file.as_raw_fd(), mode | libc::LOCK_NB) } != 0 {
+        return Err(io::Error::last_os_error());
     }
-    unreachable!()
+    let guard = LockGuard(file);
+    let turn = matches!(take, Take::Turn | Take::TurnIfPresent);
+    if turn && guard.metadata()?.nlink() == 0 {
+        return Err(io::Error::from_raw_os_error(libc::EWOULDBLOCK));
+    }
+    Ok(guard)
 }
 #[cfg(unix)]
 fn temporary(
@@ -872,6 +1112,59 @@ mod unix_tests {
         assert!(start.elapsed() >= super::UiLockBudget::TOTAL);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn lock_proof_leaves_out_locks_taken_by_other_threads() {
+        use super::UiLockBudget;
+
+        let root = tempfile::tempdir().unwrap();
+        let (own, other) = (root.path().join("own.lock"), root.path().join("other.lock"));
+        UiLockBudget::start_proof();
+        std::thread::scope(|scope| {
+            scope.spawn(|| drop(super::lock(&other).unwrap()));
+        });
+        drop(super::lock(&own).unwrap());
+        let proof = UiLockBudget::take_proof();
+        assert_eq!(
+            proof.iter().map(|p| p.lock.as_str()).collect::<Vec<_>>(),
+            ["own.lock"]
+        );
+    }
+
+    #[test]
+    fn guard_drop_releases_lock_while_a_process_is_starting() {
+        use std::{
+            io::{Read, Write},
+            os::unix::{net::UnixStream, process::CommandExt},
+            process::Command,
+        };
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("writer.lock");
+        let guard = super::lock(&path).unwrap();
+        let (mut forked, child_forked) = UnixStream::pair().unwrap();
+        let (mut finish, child_finish) = UnixStream::pair().unwrap();
+        let starting = std::thread::spawn(move || {
+            let mut command = Command::new("true");
+            unsafe {
+                command.pre_exec(move || {
+                    (&child_forked).write_all(&[1])?;
+                    (&child_finish).read_exact(&mut [0])
+                });
+            }
+            command.status().unwrap()
+        });
+        forked.read_exact(&mut [0]).unwrap();
+        drop(guard);
+        let reacquired = super::try_lock(&path);
+        finish.write_all(&[1]).unwrap();
+        assert!(starting.join().unwrap().success());
+        assert!(
+            reacquired.is_ok(),
+            "lock must be released on guard drop even while a forked child holds the fd"
+        );
+    }
+
     #[test]
     fn parent_traversal_is_rejected_before_opening_directories() {
         let error = super::checked_parent(std::path::Path::new(
@@ -881,11 +1174,164 @@ mod unix_tests {
         .expect("parent traversal must be rejected");
         assert_eq!(super::message(&error), Some("INVALID_STATE_PATH"));
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn write_marks_parent_sync_failure_after_rename_with_kind_and_os_code() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        super::write(&path, &serde_json::json!({ "value": "old" })).unwrap();
+
+        super::REPLACE_PARENT_SYNC.set(Some(Box::new(|_| {
+            Err(std::io::Error::from_raw_os_error(libc::EIO))
+        })));
+        let error = super::write(&path, &serde_json::json!({ "value": "new" }))
+            .expect_err("parent sync failure must still be reported as an error");
+
+        assert!(super::REPLACE_PARENT_SYNC.take().is_none());
+        assert!(super::is_written_not_durable(&error));
+        assert_eq!(
+            error.kind(),
+            std::io::Error::from_raw_os_error(libc::EIO).kind()
+        );
+        assert_eq!(super::os_code(&error), Some(libc::EIO));
+        let saved: serde_json::Value = super::read(&path).unwrap();
+        assert_eq!(saved["value"], "new");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn write_does_not_mark_failure_before_rename() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        std::fs::create_dir(&path).unwrap();
+
+        let error = super::write(&path, &serde_json::json!({ "value": "new" }))
+            .expect_err("renaming a file over a directory must fail");
+
+        assert!(!super::is_written_not_durable(&error));
+        assert!(path.is_dir());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn publish_rename_checked_unlinks_staged_file_before_parent_sync_on_matching_occupant() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("marker");
+        std::fs::write(&path, b"matching").unwrap();
+        let observed = root.path().to_path_buf();
+        let (sync_seen, rx) = std::sync::mpsc::channel();
+        super::BINDING_PARENT_SYNC.set(Some(Box::new(move |_| {
+            let mut entries = std::fs::read_dir(&observed)?
+                .map(|entry| Ok(entry?.file_name()))
+                .collect::<std::io::Result<Vec<_>>>()?;
+            entries.sort();
+            sync_seen.send(entries).unwrap();
+            Ok(())
+        })));
+
+        super::publish_rename_checked(
+            &path,
+            b"matching",
+            64,
+            |_| Ok(()),
+            |current| {
+                assert_eq!(current, b"matching");
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        assert!(super::BINDING_PARENT_SYNC.take().is_none());
+        assert_eq!(rx.recv().unwrap(), vec![std::ffi::OsString::from("marker")]);
+        assert_eq!(std::fs::read(&path).unwrap(), b"matching");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn publish_rename_checked_keeps_parent_sync_error_on_matching_occupant() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("marker");
+        std::fs::write(&path, b"matching").unwrap();
+        let observed = root.path().to_path_buf();
+        super::BINDING_PARENT_SYNC.set(Some(Box::new(move |_| {
+            let entries = std::fs::read_dir(&observed)?
+                .map(|entry| Ok(entry?.file_name()))
+                .collect::<std::io::Result<Vec<_>>>()?;
+            assert_eq!(entries, vec![std::ffi::OsString::from("marker")]);
+            Err(std::io::Error::from_raw_os_error(libc::EIO))
+        })));
+
+        let error = super::publish_rename_checked(
+            &path,
+            b"matching",
+            64,
+            |_| Ok(()),
+            |current| {
+                assert_eq!(current, b"matching");
+                Ok(())
+            },
+        )
+        .expect_err("parent sync failure must be returned");
+
+        assert!(super::BINDING_PARENT_SYNC.take().is_none());
+        assert_eq!(error.raw_os_error(), Some(libc::EIO));
+        assert_eq!(
+            error.kind(),
+            std::io::Error::from_raw_os_error(libc::EIO).kind()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"matching");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn publish_rename_checked_leaves_mismatching_occupant_untouched() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("marker");
+        std::fs::write(&path, b"existing").unwrap();
+        super::BINDING_PARENT_SYNC.set(Some(Box::new(|_| {
+            panic!("parent sync must not run when occupant does not match")
+        })));
+
+        let error = super::publish_rename_checked(
+            &path,
+            b"replacement",
+            64,
+            |_| Ok(()),
+            |current| {
+                assert_eq!(current, b"existing");
+                Err(super::invalid("mismatch"))
+            },
+        )
+        .expect_err("mismatching occupant must fail");
+
+        assert!(super::BINDING_PARENT_SYNC.take().is_some());
+        assert_eq!(super::message(&error), Some("mismatch"));
+        let entries = std::fs::read_dir(root.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>();
+        assert_eq!(entries, vec![std::ffi::OsString::from("marker")]);
+        assert_eq!(std::fs::read(&path).unwrap(), b"existing");
+    }
 }
 
 #[cfg(test)]
 mod retry_tests {
     use super::*;
+    #[test]
+    fn guard_drop_releases_lock() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("guard.lock");
+        let guard = super::lock(&path).unwrap();
+        let err = super::try_lock(&path).expect_err("held lock must reject try_lock");
+        assert!(
+            err.kind() == io::ErrorKind::WouldBlock
+                || (cfg!(windows) && matches!(err.raw_os_error(), Some(32 | 33)))
+        );
+        drop(guard);
+        let _reacquired = super::try_lock(&path).expect("try_lock must succeed after guard drop");
+    }
     #[test]
     fn busy_defers_but_other_settings_errors_propagate() {
         assert_eq!(defer_busy(Ok(true)).unwrap(), Some(true));
@@ -913,6 +1359,29 @@ mod retry_tests {
             assert_eq!(attempts, if matches!(code, 32 | 33) { 5 } else { 1 });
         }
     }
+    #[test]
+    fn linked_path_preserves_message_and_kind() {
+        let error = linked_path();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(is_linked_path(&error));
+        assert_eq!(
+            message(&error),
+            Some("Linked state paths are not supported")
+        );
+
+        let denied = linked_path_with_kind(io::ErrorKind::PermissionDenied);
+        assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
+        assert!(is_linked_path(&denied));
+        assert_eq!(
+            message(&denied),
+            Some("Linked state paths are not supported")
+        );
+
+        let plain = invalid("Other error");
+        assert!(!is_linked_path(&plain));
+        assert_eq!(message(&plain), Some("Other error"));
+    }
+
     #[test]
     fn sharing_retry_returns_the_first_success_after_a_released_handle() {
         // Deterministic replacement for a thread that released a real handle after 75 ms,
@@ -949,6 +1418,9 @@ mod retry_tests {
         let outer_text = outer.to_string();
         assert!(outer_text.contains("MoveFileExW replace"));
         assert!(!outer_text.contains("outer stage"));
+        let published = written_not_durable(outer);
+        assert!(is_written_not_durable(&published));
+        assert_eq!(os_code(&published), Some(5));
     }
     #[test]
     fn sharing_retry_handles_wrapped_op_errors() {
@@ -981,5 +1453,220 @@ mod retry_tests {
         assert_eq!(attempts, 1);
         assert_eq!(os_code(&err), Some(5));
         assert!(err.to_string().contains("replace_open_file rename"));
+    }
+}
+
+#[cfg(test)]
+mod turn_tests {
+    use super::*;
+    use std::{
+        io::{BufRead, BufReader},
+        process::{Command, Stdio},
+        sync::{Mutex, mpsc},
+        thread,
+    };
+
+    const CHILD_LOCK: &str = "SIDENOTE_TURN_CHILD_LOCK";
+
+    fn before_wait(hook: impl FnOnce() + 'static) {
+        BEFORE_WAIT.set(Some(Box::new(hook)));
+    }
+
+    /// Runs `action` and fails if this thread had to wait for a lock.
+    fn without_waiting<T>(action: impl FnOnce() -> T) -> T {
+        before_wait(|| panic!("the lock waited"));
+        let result = action();
+        assert!(BEFORE_WAIT.take().is_some());
+        result
+    }
+
+    /// The holder lets go only once the save has found the lock busy after [`LOCK_WAIT`] ran out.
+    #[test]
+    fn a_background_save_outlasts_a_writer_slower_than_the_ui_wait() {
+        use crate::core::note_pictures::{LOCK_REL, NotePicturesStore};
+
+        let root = tempfile::tempdir().unwrap();
+        let store = NotePicturesStore::new(root.path().to_owned());
+        store.link("first", "meeting:a").unwrap();
+        let held = lock(&root.path().join(LOCK_REL)).unwrap();
+        before_wait(move || {
+            thread::sleep(LOCK_WAIT);
+            before_wait(move || drop(held));
+        });
+        store.link("second", "meeting:b").unwrap();
+        assert!(BEFORE_WAIT.take().is_none());
+        let saved = store.load().unwrap();
+        assert_eq!(saved.note_of("first"), Some("meeting:a"));
+        assert_eq!(saved.note_of("second"), Some("meeting:b"));
+    }
+
+    fn files(root: &Path) -> Vec<String> {
+        fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect()
+    }
+
+    /// Every waiter stops just before its first sleep until it is told to go on, so signals alone
+    /// order the threads. The lock is free when the holder asks again: without a queue it gets the
+    /// lock at once, ahead of the last waiter.
+    #[test]
+    fn waiting_writers_go_before_a_holder_that_asks_again() {
+        for waiters in 1..=TURNS {
+            let root = tempfile::tempdir().unwrap();
+            let path = &root.path().join("writer.lock");
+            let order = &Mutex::new(Vec::new());
+            let held = lock(path).unwrap();
+            thread::scope(|scope| {
+                let mut waiting = Vec::new();
+                for waiter in 1..=waiters {
+                    let (ready, is_ready) = mpsc::channel();
+                    let (go, may_go) = mpsc::channel::<()>();
+                    let (done, is_done) = mpsc::channel();
+                    scope.spawn(move || {
+                        before_wait(move || {
+                            ready.send(()).unwrap();
+                            let _ = may_go.recv();
+                        });
+                        let guard = lock(path).unwrap();
+                        order.lock().unwrap().push(waiter);
+                        drop(guard);
+                        let _ = done.send(());
+                    });
+                    is_ready.recv().unwrap();
+                    waiting.push((go, is_done));
+                }
+                drop(held);
+                let (last_go, last_done) = waiting.pop().unwrap();
+                for (go, is_done) in waiting {
+                    go.send(()).unwrap();
+                    is_done.recv().unwrap();
+                }
+                before_wait(move || {
+                    last_go.send(()).unwrap();
+                    let _ = last_done.recv();
+                });
+                let again = lock(path).unwrap();
+                order.lock().unwrap().push(0);
+                drop(again);
+                drop(BEFORE_WAIT.take());
+            });
+            let expected: Vec<_> = (1..=waiters).chain([0]).collect();
+            assert_eq!(*order.lock().unwrap(), expected);
+            assert_eq!(files(root.path()), ["writer.lock"]);
+        }
+    }
+
+    /// Does nothing unless the test below starts it as a second process.
+    #[test]
+    fn waiting_child() {
+        let Some(path) = std::env::var_os(CHILD_LOCK) else {
+            return;
+        };
+        before_wait(|| {
+            println!("child is waiting");
+            io::stdin().read_line(&mut String::new()).unwrap();
+        });
+        drop(lock(Path::new(&path)).unwrap());
+        println!("child was served");
+    }
+
+    #[test]
+    fn a_waiting_process_goes_before_a_holder_that_asks_again() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("writer.lock");
+        let held = lock(&path).unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "core::store_io::turn_tests::waiting_child",
+                "--nocapture",
+            ])
+            .env(CHILD_LOCK, &path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        assert!(lines.any(|line| line.unwrap().contains("child is waiting")));
+        drop(held);
+        before_wait(move || {
+            input.write_all(b"go\n").unwrap();
+            assert!(lines.any(|line| line.unwrap().contains("child was served")));
+            for line in lines {
+                line.unwrap();
+            }
+        });
+        let again = lock(&path).unwrap();
+        let passed_the_child = BEFORE_WAIT.take().is_some();
+        drop(again);
+        let status = child.wait().unwrap();
+        assert!(!passed_the_child);
+        assert!(status.success());
+    }
+
+    #[test]
+    fn try_lock_and_readers_never_wait_behind_a_waiting_writer() {
+        let root = tempfile::tempdir().unwrap();
+        let path = &root.path().join("writer.lock");
+        let first = shared_lock(path).unwrap();
+        thread::scope(|scope| {
+            let (ready, is_ready) = mpsc::channel();
+            let (go, may_go) = mpsc::channel::<()>();
+            let writer = scope.spawn(move || {
+                before_wait(move || {
+                    ready.send(()).unwrap();
+                    let _ = may_go.recv();
+                });
+                lock(path).map(drop)
+            });
+            is_ready.recv().unwrap();
+            without_waiting(|| {
+                let second = shared_lock(path).unwrap();
+                assert!(lock_is_busy(&try_lock(path).unwrap_err()));
+                drop((first, second));
+                drop(try_lock(path).unwrap());
+            });
+            go.send(()).unwrap();
+            writer.join().unwrap().unwrap();
+        });
+    }
+
+    #[test]
+    fn a_writer_that_gives_up_leaves_no_place_behind() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("writer.lock");
+        let held = lock(&path).unwrap();
+        assert!(lock_is_busy(&lock(&path).unwrap_err()));
+        assert_eq!(files(root.path()), ["writer.lock"]);
+        drop(held);
+        drop(without_waiting(|| lock(&path).unwrap()));
+    }
+
+    #[test]
+    fn a_place_left_by_a_crash_is_free_and_an_unusable_one_is_ignored() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("writer.lock");
+        fs::write(root.path().join("writer.lock.turn2.lock"), []).unwrap();
+        drop(without_waiting(|| lock(&path).unwrap()));
+        assert_eq!(files(root.path()), ["writer.lock"]);
+        fs::create_dir(root.path().join("writer.lock.turn1.lock")).unwrap();
+        let held = without_waiting(|| lock(&path).unwrap());
+        assert!(lock_is_busy(&lock(&path).unwrap_err()));
+        drop(held);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_that_takes_no_new_files_still_locks() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("writer.lock");
+        drop(lock(&path).unwrap());
+        let _ = with_read_only_folder(root.path(), || {
+            let held = without_waiting(|| lock(&path).unwrap());
+            assert!(lock_is_busy(&lock(&path).unwrap_err()));
+            drop(held);
+        });
     }
 }

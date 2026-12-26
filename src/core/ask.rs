@@ -55,6 +55,10 @@ pub struct Prompt {
     pub(super) stable: String,
     pub(super) live_notes: Option<String>,
     pub(super) live_transcript: Option<String>,
+    pub(super) coverage: super::ask_all::inline::Coverage,
+    /// Saved lines picked for the last question only. They stay out of the stable hash, and every
+    /// turn sends its own.
+    pub(super) matching_lines: Option<String>,
     pub(super) history: Vec<Message>,
     pub(super) left_out: usize,
 }
@@ -69,6 +73,8 @@ impl From<String> for Prompt {
             stable,
             live_notes: None,
             live_transcript: None,
+            coverage: Default::default(),
+            matching_lines: None,
             history: Vec::new(),
             left_out: 0,
         }
@@ -80,6 +86,8 @@ impl Prompt {
             stable,
             live_notes: None,
             live_transcript: None,
+            coverage: Default::default(),
+            matching_lines: None,
             left_out: left_out(history),
             history: history.to_vec(),
         }
@@ -114,6 +122,11 @@ impl Prompt {
             out.push_str("\n<live_transcript>\n");
             out.push_str(transcript);
             out.push_str("\n</live_transcript>\n");
+        }
+        if let Some(lines) = &self.matching_lines {
+            out.push_str("\n<matching_lines>\n");
+            out.push_str(lines);
+            out.push_str("\n</matching_lines>\n");
         }
         out
     }
@@ -175,6 +188,11 @@ impl Prompt {
                 (None, None) => {}
             }
             out.push_str("\n</live_transcript>");
+        }
+        if let Some(lines) = &self.matching_lines {
+            out.push_str("\n\n<matching_lines>\n");
+            out.push_str(lines);
+            out.push_str("\n</matching_lines>");
         }
         out.push_str("\n\nYou:");
         out
@@ -333,7 +351,8 @@ fn meeting_prompt(rules: &str, meeting: &Meeting, messages: &[Message]) -> Promp
 Conversation so far (answer the last message from Me):
 
 ",
-            meeting.summary_raw, meeting.transcript_raw
+            meeting.selected_summary_raw(),
+            meeting.transcript_raw
         ),
         messages,
     )

@@ -234,6 +234,33 @@ fn io_error(e: std::io::Error) -> HexError {
         _ => failed("local transport failed; details suppressed"),
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AnnotationState {
+    Idle,
+    Recording,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AnnotationStage {
+    Done,
+    Failed,
+    Cancelled,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct AnnotationOutcome {
+    pub bundle: PathBuf,
+    pub stage: AnnotationStage,
+}
+/// Hex's `scrawl-capture` reply. `last` is the newest settled capture, which may be an older one.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct AnnotationStatus {
+    pub state: AnnotationState,
+    pub bundle: Option<PathBuf>,
+    pub elapsed_ms: Option<u64>,
+    pub finishing: Vec<PathBuf>,
+    pub last: Option<AnnotationOutcome>,
+}
 #[derive(Deserialize)]
 pub struct Discovery {
     pub port: u16,
@@ -537,6 +564,12 @@ fn read_http_reply(
 
 fn check_control_error(response: &Value) -> Result<()> {
     if response["status"] == "error" {
+        if !supports_protocol(&response["version"]) {
+            return Err(CompatibilityDetail::from_reply(
+                CompatibilityReason::ResponseVersion,
+                response,
+            ));
+        }
         let code = response["code"].as_str().unwrap_or("");
         return Err(match code {
             "not-running" => HexError::HexNotRunning,
@@ -1443,19 +1476,45 @@ impl HexEngine {
             }
             Ok(reply)
         };
-        let scoped = !expected_id.is_empty()
-            && cached.get(&Feature::RecorderScopedStop) == Some(&Support::Supported);
-        let scoped_stop = || {
-            let reply = request(json!({"command":"meeting-stop","id":expected_id}))?;
+        let send_stop = |command: Value| {
+            let reply = request(command).map_err(|error| match error {
+                HexError::Unsupported(detail) => {
+                    use CompatibilityReason::*;
+                    match detail.reason {
+                        ResponseVersion | StopResponseVersion | Http404 => {
+                            refused("stop-unconfirmed")
+                        }
+                        ServerUnsupported
+                        | ServerUnknownCommand
+                        | ServerVersionMismatch
+                        | MeetingsSetupUnavailable
+                        | CommandUnavailable
+                        | CliMissing
+                        | FeatureInventory
+                        | RecordStartCapability
+                        | RecordStopCapability
+                        | MeetingsCapabilityFalse
+                        | AudioRetentionUnavailable
+                        | NotesRequestUnavailable => HexError::Unsupported(detail),
+                    }
+                }
+                other => other,
+            })?;
             if reply["status"] != "done" {
                 return Err(refused("stop-unconfirmed"));
             }
+            if reply["changed"] == false {
+                return Err(refused("not-recording"));
+            }
             // Only an explicit `changed: true` proves this recording stopped.
             if reply["changed"] != true {
-                return Err(refused("not-recording"));
+                return Err(refused("stop-unconfirmed"));
             }
             Ok(())
         };
+        let scoped = !expected_id.is_empty()
+            && cached.get(&Feature::RecorderScopedStop) == Some(&Support::Supported);
+        let scoped_stop = || send_stop(json!({"command":"meeting-stop","id":expected_id}));
         if scoped && !matches!(scope, StopScope::RestoredPart(_)) {
             return scoped_stop();
         }
@@ -1517,14 +1576,7 @@ impl HexEngine {
             return scoped_stop();
         }
         // This is the legacy status-check fallback, not a recorder-enforced scoped Stop.
-        let reply = request(json!({"command":"meeting-stop"}))?;
-        if reply["status"] != "done" {
-            return Err(refused("stop-unconfirmed"));
-        }
-        if reply["changed"] == false {
-            return Err(refused("not-recording"));
-        }
-        Ok(())
+        send_stop(json!({"command":"meeting-stop"}))
     }
     pub fn dictation_stop(&self) -> Result<()> {
         self.change(
@@ -1557,6 +1609,20 @@ impl HexEngine {
             STATUS_TIMEOUT,
         )?;
         bundles_from_list(v)
+    }
+    /// What Hex's screen annotation recorder is doing now.
+    pub fn annotation_status(&self) -> Result<AnnotationStatus> {
+        annotation_report(control(
+            json!({"command":"scrawl-capture","action":"status"}),
+            STATUS_TIMEOUT,
+        )?)
+    }
+    /// Stops the running annotation. Hex answers the same way when nothing is recording.
+    pub fn annotation_stop(&self) -> Result<AnnotationStatus> {
+        annotation_report(control(
+            json!({"command":"scrawl-capture","action":"stop"}),
+            CALL_TIMEOUT,
+        )?)
     }
     pub fn settings_get(&self, key: &str) -> Result<Vec<Setting>> {
         let v = self.call(
@@ -1636,6 +1702,20 @@ fn bundles_from_list(v: Value) -> Result<Vec<PathBuf>> {
     }
     let rows: Vec<Row> = decode(v, "captures")?;
     Ok(rows.into_iter().map(|row| row.bundle).collect())
+}
+fn annotation_report(v: Value) -> Result<AnnotationStatus> {
+    let nullable = ["bundle", "elapsed_ms", "last"];
+    if v["status"] != "scrawl-capture" || nullable.iter().any(|key| v.get(key).is_none()) {
+        return Err(failed("unexpected control reply; values suppressed"));
+    }
+    let status: AnnotationStatus =
+        serde_json::from_value(v).map_err(|_| failed("invalid control data; values suppressed"))?;
+    if status.state == AnnotationState::Recording
+        && (status.bundle.is_none() || status.elapsed_ms.is_none())
+    {
+        return Err(failed("incomplete control data; values suppressed"));
+    }
+    Ok(status)
 }
 fn lab_settings(key: &str) -> Result<Vec<Setting>> {
     if let Ok(v) = control(json!({"command":"settings-get", "key":key}), STATUS_TIMEOUT)
@@ -1979,3 +2059,55 @@ mod start_tests;
 
 #[cfg(test)]
 mod meeting_levels_tests;
+
+#[cfg(test)]
+mod annotation_report_tests {
+    use super::*;
+
+    fn reply(state: &str) -> Value {
+        json!({"version": 6, "status": "scrawl-capture", "changed": false, "state": state,
+            "bundle": "/synthetic/5-a.hexannotation", "elapsed_ms": 42_000,
+            "finishing": ["/synthetic/4-b.hexannotation"],
+            "last": {"bundle": "/synthetic/3-c.hexannotation", "stage": "cancelled",
+                     "words": null, "gaps": null}})
+    }
+
+    #[test]
+    fn a_full_reply_is_read() {
+        let status = annotation_report(reply("recording")).unwrap();
+        assert_eq!(status.state, AnnotationState::Recording);
+        assert_eq!(status.elapsed_ms, Some(42_000));
+        assert_eq!(status.finishing.len(), 1);
+        assert_eq!(status.last.unwrap().stage, AnnotationStage::Cancelled);
+        let mut idle = reply("idle");
+        for key in ["bundle", "elapsed_ms", "last"] {
+            idle[key] = Value::Null;
+        }
+        assert_eq!(annotation_report(idle).unwrap().last, None);
+    }
+
+    #[test]
+    fn an_unknown_state_or_a_missing_field_is_a_failed_reply() {
+        assert!(annotation_report(reply("paused")).is_err());
+        for key in [
+            "status",
+            "state",
+            "bundle",
+            "elapsed_ms",
+            "finishing",
+            "last",
+        ] {
+            let mut missing = reply("recording");
+            missing.as_object_mut().unwrap().remove(key);
+            assert!(annotation_report(missing).is_err(), "{key}");
+        }
+        for key in ["bundle", "elapsed_ms"] {
+            let mut empty = reply("recording");
+            empty[key] = Value::Null;
+            assert!(annotation_report(empty).is_err(), "{key}");
+        }
+        let mut stage = reply("idle");
+        stage["last"]["stage"] = json!("writing");
+        assert!(annotation_report(stage).is_err());
+    }
+}

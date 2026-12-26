@@ -1,6 +1,7 @@
 //! Meeting data and background work, with no Rune or other UI dependencies.
 pub mod agent_instructions;
 pub mod annotations;
+pub(crate) mod app_log;
 pub mod area_ops;
 pub mod area_version;
 pub mod areas;
@@ -25,6 +26,7 @@ pub mod graph_version;
 pub mod growing_wav;
 #[cfg(any(windows, test))]
 pub(crate) mod hex_pin;
+pub mod highlights;
 pub mod home_rows;
 pub(crate) mod idle_pass;
 pub mod import;
@@ -47,6 +49,7 @@ pub mod relay_preview;
 pub mod retranscribe;
 pub mod speaker_labels;
 mod speakers;
+pub use speakers::is_number_label;
 #[cfg(windows)]
 pub mod speech_host;
 pub use config::{Capability, Config, Feature, Features};
@@ -56,6 +59,7 @@ pub mod diary;
 pub mod memory;
 pub mod note_catalog;
 pub mod note_edit_tool;
+pub mod note_pictures;
 pub mod notes;
 pub mod orgs;
 mod paths;
@@ -65,6 +69,7 @@ pub mod project_merge;
 pub mod project_meta;
 pub mod prompt_library;
 pub mod settle;
+pub mod short_answers;
 #[cfg(target_os = "linux")]
 pub mod speech_jobs;
 #[cfg(target_os = "linux")]
@@ -72,7 +77,7 @@ pub mod speech_sessions;
 #[cfg(windows)]
 pub(crate) mod tls12;
 pub use paths::{
-    TestScopedPaths, configure_paths, is_proof_path, restore_test_scoped_paths,
+    TestScopedPaths, configure_paths, is_proof_path, restore_test_scoped_paths, scene_isolated,
     set_test_scoped_paths,
 };
 pub mod agent_tools;
@@ -99,6 +104,7 @@ mod runner_process;
 pub mod runners;
 mod search;
 mod tasks;
+pub mod theme_file;
 mod ui_prefs;
 pub use ask::{ask, ask_with_progress};
 pub use grouping::*;
@@ -110,7 +116,13 @@ pub use runner_process::run_runner;
 pub use runners::{AskProgress, Runner, last_used_runner, list_runners};
 pub use search::*;
 pub use tasks::*;
-pub use ui_prefs::{MemoryLayout, SidebarMode, TasksLayout, ThemeMode, ThemePreset, UiPrefs};
+pub use ui_prefs::{
+    AppFont, DEFAULT_CORNERS, DEFAULT_LINE_HEIGHT_TENTHS, DEFAULT_SIDEBAR_WIDTH,
+    DEFAULT_TEXT_SIZE_TENTHS, DarkTheme, IconLines, LightTheme, MAX_CORNERS,
+    MAX_LINE_HEIGHT_TENTHS, MAX_SIDEBAR_WIDTH, MAX_TEXT_SIZE_TENTHS, MIN_CORNERS,
+    MIN_LINE_HEIGHT_TENTHS, MIN_SIDEBAR_WIDTH, MIN_TEXT_SIZE_TENTHS, MemoryLayout, MovementMode,
+    RowHeight, SidebarMode, TasksLayout, ThemeMode, ThemePreset, TitleFont, UiPrefs,
+};
 
 pub mod model_catalog;
 mod model_catalog_data;

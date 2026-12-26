@@ -9,7 +9,6 @@ use std::{collections::VecDeque, time::Duration};
 
 #[cfg(windows)]
 mod app_scope;
-#[cfg(windows)]
 pub mod app_sessions;
 pub mod audio_source;
 #[cfg(windows)]
@@ -22,6 +21,10 @@ pub mod process_loopback;
 pub mod supervisor;
 #[cfg(windows)]
 pub mod wasapi;
+
+/// How long a source may take over its final zero-wait read. The recorder waits
+/// a little longer than this for system audio, so a slow last check loses nothing.
+pub(crate) const FINAL_READ_LIMIT: Duration = Duration::from_secs(1);
 
 /// One block of captured audio.
 #[derive(Clone, Debug, PartialEq)]
@@ -62,6 +65,16 @@ pub trait AudioSource: Send {
     /// Waits up to `timeout` for the next event. A zero wait is the last read
     /// before a stop, so a source returns everything it still holds.
     fn recv(&mut self, timeout: Duration) -> SourceEvent;
+    /// Whether the last timeout came from an open stream.
+    fn stream_open(&self) -> bool {
+        true
+    }
+    /// Whether the last event answers the final zero-wait read, not an earlier wait.
+    fn final_read_done(&self) -> bool {
+        true
+    }
+    /// Requests a fresh stream on sources that own a device factory.
+    fn restart_capture(&mut self) {}
     /// Stops capture and releases the device. Later calls to `recv` return `Ended`.
     fn stop(&mut self);
     /// A problem with this track the user should know about right now.

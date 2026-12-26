@@ -30,10 +30,36 @@ pub struct Scrawl {
     pub target: Target,
     #[serde(deserialize_with = "null_default")]
     pub transcript: Transcript,
+    #[serde(deserialize_with = "lenient_text")]
+    pub note: Option<String>,
+    #[serde(deserialize_with = "lenient_text")]
+    pub no_screen: Option<String>,
+    #[serde(deserialize_with = "lenient_text")]
+    pub source: Option<String>,
+    #[serde(deserialize_with = "lenient_option")]
+    pub device: Option<DeviceInfo>,
     #[serde(deserialize_with = "null_default")]
     pub marks: Vec<Mark>,
     #[serde(deserialize_with = "null_default")]
     pub keyframes: Vec<Keyframe>,
+    /// The recording's file name in the capture folder. Never written back, so an approved copy
+    /// cannot name a video it does not hold.
+    #[serde(skip_serializing, deserialize_with = "lenient_text")]
+    pub video: Option<String>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DeviceInfo {
+    #[serde(deserialize_with = "lenient_text")]
+    pub name: Option<String>,
+    #[serde(deserialize_with = "lenient_text")]
+    pub model: Option<String>,
+    #[serde(deserialize_with = "lenient_text")]
+    pub system: Option<String>,
+    #[serde(deserialize_with = "lenient_text")]
+    pub app: Option<String>,
+    #[serde(deserialize_with = "lenient_text")]
+    pub app_short_version: Option<String>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -52,6 +78,16 @@ pub struct Transcript {
     pub segments: Vec<Word>,
     #[serde(deserialize_with = "null_default")]
     pub words: Vec<Word>,
+    #[serde(deserialize_with = "lenient_option")]
+    pub missing: Option<MissingTranscript>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MissingTranscript {
+    #[serde(deserialize_with = "lenient_text")]
+    pub reason: Option<String>,
+    #[serde(deserialize_with = "lenient_option")]
+    pub retry: Option<bool>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -98,10 +134,169 @@ struct HexPackage {
     #[serde(default)]
     annotation: serde_json::Value,
 }
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct CropMeta {
+    #[serde(deserialize_with = "null_default")]
+    target: TargetMeta,
+    #[serde(deserialize_with = "null_default")]
+    autocrop: Option<AutocropMeta>,
+}
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct TargetMeta {
+    frame: Option<TargetFrameMeta>,
+}
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct TargetFrameMeta {
+    width: f64,
+    height: f64,
+}
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct AutocropMeta {
+    #[serde(deserialize_with = "null_default")]
+    crops: Vec<KeyframeCropMeta>,
+}
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct KeyframeCropMeta {
+    index: u64,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+const MIN_MARK_SIZE: f64 = 0.01;
+const EDGE_EPS: f64 = 1e-6;
+fn find_frame<'a>(keyframes: &'a [Keyframe], reference: Option<&FrameRef>) -> Option<&'a Keyframe> {
+    match reference? {
+        FrameRef::Index(index) => keyframes.iter().find(|f| f.index == *index),
+        FrameRef::File(file) => keyframes.iter().find(|f| {
+            f.file.as_ref().is_some_and(|name| {
+                name.replace('\\', "/") == file.replace('\\', "/")
+                    || Path::new(&name.replace('\\', "/")).file_name()
+                        == Path::new(&file.replace('\\', "/")).file_name()
+            })
+        }),
+    }
+}
+fn is_full_frame(frame: &Keyframe) -> bool {
+    frame.file.as_deref().is_some_and(|file| {
+        let normalized = file.replace('\\', "/");
+        matches!(
+            Path::new(&normalized).components().next(),
+            Some(Component::Normal(part)) if part == "frames-full"
+        )
+    })
+}
+fn convert_mark_box(
+    raw: [f32; 4],
+    crop: Option<(&KeyframeCropMeta, &TargetFrameMeta)>,
+) -> Option<[f32; 4]> {
+    if !raw.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let (mut x0, mut y0) = (f64::from(raw[0].min(raw[2])), f64::from(raw[1].min(raw[3])));
+    let (mut x1, mut y1) = (f64::from(raw[0].max(raw[2])), f64::from(raw[1].max(raw[3])));
+    if x1 < 0.0 || x0 > 1.0 || y1 < 0.0 || y0 > 1.0 {
+        return None;
+    }
+    x0 = x0.clamp(0.0, 1.0);
+    y0 = y0.clamp(0.0, 1.0);
+    x1 = x1.clamp(0.0, 1.0);
+    y1 = y1.clamp(0.0, 1.0);
+    if let Some((crop, target)) = crop {
+        let valid_target = target.width.is_finite()
+            && target.height.is_finite()
+            && target.width > 0.0
+            && target.height > 0.0;
+        let valid_crop = crop.x.is_finite()
+            && crop.y.is_finite()
+            && crop.width.is_finite()
+            && crop.height.is_finite()
+            && crop.width > 0.0
+            && crop.height > 0.0;
+        if valid_target && valid_crop {
+            let cx0 = crop.x / target.width;
+            let cy0 = crop.y / target.height;
+            let cw = crop.width / target.width;
+            let ch = crop.height / target.height;
+            let cx1 = cx0 + cw;
+            let cy1 = cy0 + ch;
+            if cx0.is_finite()
+                && cy0.is_finite()
+                && cx1.is_finite()
+                && cy1.is_finite()
+                && cw > 0.0
+                && ch > 0.0
+            {
+                let outside = (x1 < cx0 - EDGE_EPS
+                    || (x1 <= cx0 + EDGE_EPS && x0 < cx0 - EDGE_EPS))
+                    || (x0 > cx1 + EDGE_EPS || (x0 >= cx1 - EDGE_EPS && x1 > cx1 + EDGE_EPS))
+                    || (y1 < cy0 - EDGE_EPS || (y1 <= cy0 + EDGE_EPS && y0 < cy0 - EDGE_EPS))
+                    || (y0 > cy1 + EDGE_EPS || (y0 >= cy1 - EDGE_EPS && y1 > cy1 + EDGE_EPS));
+                if outside {
+                    return None;
+                }
+                x0 = ((x0 - cx0) / cw).clamp(0.0, 1.0);
+                y0 = ((y0 - cy0) / ch).clamp(0.0, 1.0);
+                x1 = ((x1 - cx0) / cw).clamp(0.0, 1.0);
+                y1 = ((y1 - cy0) / ch).clamp(0.0, 1.0);
+            }
+        }
+    }
+    let mut x = x0;
+    let mut y = y0;
+    let mut w = (x1 - x0).max(0.0);
+    let mut h = (y1 - y0).max(0.0);
+    if w < MIN_MARK_SIZE {
+        let center = (x0 + x1) * 0.5;
+        w = MIN_MARK_SIZE;
+        x = (center - w * 0.5).clamp(0.0, 1.0 - w);
+    }
+    if h < MIN_MARK_SIZE {
+        let center = (y0 + y1) * 0.5;
+        h = MIN_MARK_SIZE;
+        y = (center - h * 0.5).clamp(0.0, 1.0 - h);
+    }
+    Some([x as f32, y as f32, w as f32, h as f32])
+}
+fn normalize_mark_boxes(mut data: Scrawl, meta: &CropMeta) -> Scrawl {
+    let target = meta.target.frame.as_ref();
+    let crops = meta.autocrop.as_ref().map(|a| a.crops.as_slice());
+    for mark in &mut data.marks {
+        let Some(raw) = mark.box_norm else {
+            continue;
+        };
+        let crop = target.zip(crops).and_then(|(target, crops)| {
+            let frame = find_frame(&data.keyframes, mark.frame.as_ref())?;
+            if is_full_frame(frame) {
+                return None;
+            }
+            crops
+                .iter()
+                .find(|c| c.index == frame.index)
+                .map(|c| (c, target))
+        });
+        mark.box_norm = convert_mark_box(raw, crop);
+    }
+    data
+}
 fn null_default<'de, D: serde::Deserializer<'de>, T: Deserialize<'de> + Default>(
     d: D,
 ) -> Result<T, D::Error> {
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+fn lenient_option<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(T::deserialize(value).ok())
+}
+fn lenient_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(lenient_option::<_, String>(d)?.filter(|s| !s.trim().is_empty()))
 }
 impl Capture {
     pub fn app(&self) -> &str {
@@ -128,16 +323,7 @@ impl Capture {
         }
     }
     pub fn frame_for_mark(&self, mark: &Mark) -> Option<&Keyframe> {
-        match mark.frame.as_ref()? {
-            FrameRef::Index(index) => self.data.keyframes.iter().find(|f| f.index == *index),
-            FrameRef::File(file) => self.data.keyframes.iter().find(|f| {
-                f.file.as_ref().is_some_and(|name| {
-                    name.replace('\\', "/") == file.replace('\\', "/")
-                        || Path::new(&name.replace('\\', "/")).file_name()
-                            == Path::new(&file.replace('\\', "/")).file_name()
-                })
-            }),
-        }
+        find_frame(&self.data.keyframes, mark.frame.as_ref())
     }
     pub fn words_for_mark(&self, mark: &Mark) -> Vec<&Word> {
         let start = (mark.t0 - WORD_WINDOW_SECONDS).max(0.0);
@@ -174,6 +360,22 @@ impl Capture {
             .filter(|w| w.t1 >= start && w.t0 <= end && w.t1 <= end && w.t1 >= w.t0)
             .collect()
     }
+    /// Where the capture's video should be. Only a plain `.mp4` name inside the capture folder
+    /// counts; anything else is treated as no video. Does not touch the disk.
+    pub fn video_path(&self) -> Option<PathBuf> {
+        let name = self.data.video.as_deref()?;
+        let relative = Path::new(name);
+        let mut parts = relative.components();
+        let plain = matches!(
+            (parts.next(), parts.next()),
+            (Some(Component::Normal(_)), None)
+        ) && !name.contains(['/', '\\', ':'])
+            && !name.chars().any(char::is_control);
+        let mp4 = relative
+            .extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case("mp4"));
+        (plain && mp4).then(|| self.folder.join(relative))
+    }
     /// Only PNGs below the frame directories may reach the image decoder.
     pub fn frame_path(&self, frame: &Keyframe) -> io::Result<PathBuf> {
         let file = frame
@@ -202,10 +404,15 @@ impl Capture {
         Ok(path)
     }
 }
+/// Whether a video is a regular file reached without links. Reads its metadata only.
+pub fn check_video(path: &Path) -> io::Result<()> {
+    file_reads::checked_metadata(path).map(drop)
+}
 #[derive(Default)]
 pub struct Scan {
     pub captures: Vec<Capture>,
     pub errors: Vec<String>,
+    pub unreadable_roots: Vec<PathBuf>,
 }
 pub fn captures_dir() -> Option<PathBuf> {
     // Overrides also keep headless renders away from the owner's captures.
@@ -291,7 +498,7 @@ pub fn discovered_roots(listed: Option<Vec<PathBuf>>) -> Vec<PathBuf> {
         .unwrap_or_default();
     merge_roots(annotation_roots(), live)
 }
-fn merge_roots(mut roots: Vec<PathBuf>, live: Vec<PathBuf>) -> Vec<PathBuf> {
+pub fn merge_roots(mut roots: Vec<PathBuf>, live: Vec<PathBuf>) -> Vec<PathBuf> {
     for root in live {
         if !roots.iter().any(|known| same_root(known, &root)) {
             roots.push(root);
@@ -308,7 +515,7 @@ fn same_root(a: &Path, b: &Path) -> bool {
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
-fn bundle_size(folder: &Path) -> io::Result<u64> {
+fn bundle_size(folder: &Path, max: u64) -> io::Result<u64> {
     if !file_reads::directory(folder) {
         return Err(invalid("Bundle is not a regular folder"));
     }
@@ -333,7 +540,7 @@ fn bundle_size(folder: &Path) -> io::Result<u64> {
                 pending.push((entry.path(), depth + 1));
             } else if meta.is_file() {
                 size = size.saturating_add(meta.len());
-                if size > BUNDLE_MAX_BYTES {
+                if size > max {
                     return Err(invalid("Bundle exceeds 2 GB and was skipped"));
                 }
             }
@@ -376,6 +583,13 @@ fn hex_times(mut data: Scrawl) -> Scrawl {
     }
     data
 }
+pub(super) fn to_corner_boxes(data: &mut Scrawl) {
+    for mark in &mut data.marks {
+        if let Some([x, y, w, h]) = mark.box_norm {
+            mark.box_norm = Some([x, y, x + w, y + h]);
+        }
+    }
+}
 fn read_manifest(folder: &Path) -> io::Result<(std::sync::Arc<[u8]>, Scrawl)> {
     if is_hex_package(folder) {
         let bytes = file_reads::read(&folder.join("annotation.json"), HEX_MANIFEST_MAX_BYTES)?;
@@ -390,17 +604,133 @@ fn read_manifest(folder: &Path) -> io::Result<(std::sync::Arc<[u8]>, Scrawl)> {
         if package.format_version != 1 {
             return Err(invalid("annotation.json formatVersion must be 1"));
         }
+        let crop_meta = CropMeta::deserialize(&package.annotation)
+            .ok()
+            .unwrap_or_default();
         let data: Scrawl = serde_json::from_value(package.annotation)
             .map_err(|_| invalid("Could not parse annotation.json"))?;
-        return Ok((bytes, hex_times(data)));
+        return Ok((bytes, normalize_mark_boxes(hex_times(data), &crop_meta)));
     }
     let bytes = file_reads::read(&folder.join("scrawl.json"), MANIFEST_MAX_BYTES)?;
+    let crop_meta: CropMeta = serde_json::from_slice(&bytes).ok().unwrap_or_default();
     let data: Scrawl =
         serde_json::from_slice(&bytes).map_err(|_| invalid("Could not parse scrawl.json"))?;
-    Ok((bytes, data))
+    Ok((bytes, normalize_mark_boxes(data, &crop_meta)))
 }
+const SCREEN_STORE_DIR: &str = "sidenote-screen";
+const SCREEN_SAVED_DIR: &str = "saved";
+const SCREEN_BUNDLE_NAME: &str = "clip.hexannotation";
+
+fn valid_screen_id(id: &str) -> bool {
+    id.starts_with("sn-")
+        && (4..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn private_screen_dir(path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.is_dir() || crate::platform::linked(&meta) {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid has no preconditions.
+        if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
+            return false;
+        }
+    }
+    true
+}
+
+fn own_screen_root() -> Option<PathBuf> {
+    let local = crate::platform::local_home();
+    if local.as_os_str().is_empty() || !plain_local(&local) {
+        return None;
+    }
+    let root = local.join(SCREEN_STORE_DIR);
+    (root.ancestors().all(file_reads::directory) && private_screen_dir(&root)).then_some(root)
+}
+
+fn own_screen_bundle_id(folder: &Path, own_root: &Path) -> Option<String> {
+    if !plain_local(folder) || !plain_local(own_root) {
+        return None;
+    }
+    let folder_parts: Vec<_> = folder.components().collect();
+    let root_parts: Vec<_> = own_root.components().collect();
+    if folder_parts.len() != root_parts.len() + 3 {
+        return None;
+    }
+    let prefix_matches = folder_parts[..root_parts.len()]
+        .iter()
+        .zip(&root_parts)
+        .all(|(x, y)| {
+            x == y || (cfg!(windows) && x.as_os_str().eq_ignore_ascii_case(y.as_os_str()))
+        });
+    if !prefix_matches {
+        return None;
+    }
+    let (
+        Some(Component::Normal(id)),
+        Some(Component::Normal(saved)),
+        Some(Component::Normal(leaf)),
+    ) = (
+        folder_parts.get(root_parts.len()),
+        folder_parts.get(root_parts.len() + 1),
+        folder_parts.get(root_parts.len() + 2),
+    )
+    else {
+        return None;
+    };
+    let (Some(id), Some(saved), Some(leaf)) = (id.to_str(), saved.to_str(), leaf.to_str()) else {
+        return None;
+    };
+    if !valid_screen_id(id) || saved != SCREEN_SAVED_DIR || leaf != SCREEN_BUNDLE_NAME {
+        return None;
+    }
+    let slot = own_root.join(id);
+    let saved_dir = slot.join(SCREEN_SAVED_DIR);
+    let bundle_dir = saved_dir.join(SCREEN_BUNDLE_NAME);
+    (own_root.ancestors().all(file_reads::directory)
+        && private_screen_dir(own_root)
+        && private_screen_dir(&slot)
+        && private_screen_dir(&saved_dir)
+        && private_screen_dir(&bundle_dir))
+    .then(|| id.to_owned())
+}
+
+/// Reads an own screen recording without the 2 GiB import cap, and every other bundle with it.
+pub(crate) fn read_capture_for_source(folder: &Path) -> io::Result<Capture> {
+    let root = own_screen_root();
+    read_capture_for_root(folder, root.as_deref())
+}
+
+pub(crate) fn read_capture_for_root(folder: &Path, own_root: Option<&Path>) -> io::Result<Capture> {
+    if let Some(id) = own_root.and_then(|root| own_screen_bundle_id(folder, root)) {
+        let capture = read_own_capture(folder)?;
+        if capture.data.id != id {
+            return Err(invalid("Screen capture id does not match its folder"));
+        }
+        return Ok(capture);
+    }
+    read_capture(folder)
+}
+
 pub fn read_capture(folder: &Path) -> io::Result<Capture> {
-    bundle_size(folder)?;
+    read_capture_within(folder, BUNDLE_MAX_BYTES)
+}
+
+/// A recording made on this PC. It can be longer than an import may be.
+pub(crate) fn read_own_capture(folder: &Path) -> io::Result<Capture> {
+    read_capture_within(folder, u64::MAX)
+}
+
+fn read_capture_within(folder: &Path, max: u64) -> io::Result<Capture> {
+    bundle_size(folder, max)?;
     let (_, mut data) = read_manifest(folder)?;
     // Sort the frames, never the marks: mark numbers are their stable capture order.
     data.keyframes
@@ -418,6 +748,7 @@ pub fn scan(folder: &Path) -> Scan {
         Err(_) => {
             scan.errors
                 .push("Could not read the Hex captures folder.".into());
+            scan.unreadable_roots.push(folder.to_owned());
             return scan;
         }
     };
@@ -435,7 +766,7 @@ pub fn scan(folder: &Path) -> Scan {
         {
             continue;
         }
-        match read_capture(&path) {
+        match read_capture_for_source(&path) {
             Ok(capture) => scan.captures.push(capture),
             Err(e) if hex && e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => scan
@@ -453,7 +784,7 @@ fn preferred(candidate: &Capture, existing: &Capture) -> bool {
     (!candidate_hex && existing_hex)
         || (candidate_hex == existing_hex && candidate.folder < existing.folder)
 }
-pub(super) fn valid_capture_id(id: &str) -> bool {
+pub fn valid_capture_id(id: &str) -> bool {
     !id.is_empty() && id.chars().nth(128).is_none() && !id.chars().any(char::is_control)
 }
 fn dedupe(captures: Vec<Capture>) -> Vec<Capture> {
@@ -484,12 +815,35 @@ fn newest_first(captures: &mut [Capture]) {
             .then(a.folder.cmp(&b.folder))
     });
 }
+/// Keeps earlier captures that a scan could not read, so a failed read never looks like a deletion.
+pub fn keep_unread(
+    captures: &mut Vec<Capture>,
+    previous: &[Capture],
+    unreadable_roots: &[PathBuf],
+    had_errors: bool,
+) {
+    for prev in previous {
+        let id = super::note_catalog::capture_id(prev);
+        let present = captures
+            .iter()
+            .any(|c| c.folder == prev.folder || super::note_catalog::capture_id(c) == id);
+        let unread = unreadable_roots
+            .iter()
+            .any(|root| prev.folder.starts_with(root))
+            || (had_errors && prev.folder.exists());
+        if !present && unread {
+            captures.push(prev.clone());
+        }
+    }
+    newest_first(captures);
+}
 pub fn scan_roots(roots: &[PathBuf]) -> Scan {
     let mut merged = Scan::default();
     for root in roots {
         let mut scan = scan(root);
         merged.captures.append(&mut scan.captures);
         merged.errors.append(&mut scan.errors);
+        merged.unreadable_roots.append(&mut scan.unreadable_roots);
     }
     merged.captures = dedupe(std::mem::take(&mut merged.captures));
     newest_first(&mut merged.captures);

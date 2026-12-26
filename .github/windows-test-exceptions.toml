@@ -1,0 +1,26 @@
+# Compiled Windows tests that no Linux or Windows CI job runs, by Cargo target.
+# CI Gate fails for a missing test without an entry here, and for an entry that is not needed.
+# Name each test in full and say why it does not run. Patterns are not supported.
+
+["sidenote/lib/sidenote"]
+"core::asr::onnx::indic_tests::indic_s45_hindi_parity" = "ignored: needs the pinned local S45 Hindi pack, a public clip and the runtime DLL"
+"core::asr::onnx::indic_tests::indic_s45_telugu_parity" = "ignored: needs the pinned local S45 Telugu pack, a public clip and the runtime DLL"
+"core::meeting_router::jobs::r1_tests::labs_off_locked_normalization_clock_still_publishes_compatibility" = "ignored: needs a public fixture and a built SIDENOTE_ROUTING_R1_BIN"
+"core::meeting_router::jobs::r1_tests::labs_on_locked_normalization_clock_keeps_production_output" = "ignored: needs a public fixture and a built SIDENOTE_ROUTING_R1_BIN"
+"core::meeting_router::jobs::r1_tests::production_discarded_fleurs_english_keeps_full_hex_baseline_and_reason" = "ignored: needs the public FLEURS source, real VAD and LID models and a built production CLI"
+"core::meeting_router::jobs::r1_tests::production_fresh_output_commits_receipts_and_empty_track_origin" = "ignored: needs a public fixture and a built production CLI"
+"core::meeting_router::jobs::r1_tests::production_native_adapter_emits_owned_sample_bounds" = "ignored: needs a public fixture and a built production CLI with native ASR"
+"core::meeting_router::jobs::r1_tests::production_worker_obeys_inner_batch_budget" = "ignored: needs a public fixture and a built production CLI"
+"core::meeting_router::production::regression::production_planner_owns_real_speech_across_piece_seams" = "ignored: needs public audio and the pinned Silero model"
+"core::meeting_router::production::regression::production_planner_persists_uncertain_interval_reasons" = "ignored: needs the SIDENOTE_ROUTING_R1_FIXTURE audio and model"
+"core::meeting_router::production::regression::production_retry_repairs_damaged_derived_pcm" = "ignored: needs the SIDENOTE_ROUTING_R1_FIXTURE audio and model"
+"core::search::index_tests::measure_search_index" = "#1809: benchmark, run by hand"
+"core::search::index_tests::measure_short_query_index" = "#1809: benchmark, run by hand"
+
+["sidenote/bin/sidenote"]
+"ui::idle_cpu::measurement::idle_cpu_real_thirty_seconds" = "ignored: a fixed 30 s processor sample of a release build"
+"ui::notes_status::tests::production_corruption_status_remains_visible_after_success" = "#1809: needs notes-job receipts that another run produces"
+"ui::notes_status::tests::queue_translation_refusal_remains_visible_after_done" = "#1809: needs a translation receipt that another run produces"
+
+["sidenote/test/public_cpu_audio"]
+"default_cpu_passes_route_public_hindi_and_telugu" = "ignored: run once per Windows release build with the public CPU ASR bundle"

@@ -48,6 +48,7 @@ fn synthetic(id: &str, title: &str, started: Option<chrono::DateTime<chrono::Loc
         routed: None,
         routed_revision: String::new(),
         summary_language: None,
+        interrupted: false,
         notes_freshness: Default::default(),
         notes: String::new(),
         lines: Default::default(),
@@ -55,7 +56,7 @@ fn synthetic(id: &str, title: &str, started: Option<chrono::DateTime<chrono::Loc
         minutes: Some(42),
         export_path: None,
         tags: Vec::new(),
-        search: title.to_lowercase(),
+        search: title.to_lowercase().into(),
     }
 }
 

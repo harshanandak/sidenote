@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{collections::HashSet, fmt, str::FromStr};
+
+pub mod store;
 
 pub const PERSONAL_NOTE_MAX_BYTES: usize = 1024 * 1024;
 
@@ -39,6 +42,16 @@ impl TryFrom<String> for PersonalNoteId {
 impl fmt::Display for PersonalNoteId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
+    }
+}
+
+impl PersonalNoteId {
+    pub(crate) fn uuid(&self) -> &str {
+        self.0.strip_prefix("personal:").unwrap_or(&self.0)
+    }
+
+    pub(crate) fn file_name(&self) -> String {
+        format!("{}.json", self.uuid())
     }
 }
 
@@ -82,6 +95,8 @@ pub enum CodecError {
     InvalidUtf8,
     Json(serde_json::Error),
     UnsupportedVersion(u64),
+    InvalidShape,
+    UnknownField,
     InvalidId,
     DuplicateBlockId,
     InvalidReference,
@@ -94,6 +109,8 @@ impl fmt::Display for CodecError {
             Self::InvalidUtf8 => f.write_str("invalid UTF-8"),
             Self::Json(error) => error.fmt(f),
             Self::UnsupportedVersion(v) => write!(f, "unsupported personal note version {v}"),
+            Self::InvalidShape => f.write_str("damaged personal note"),
+            Self::UnknownField => f.write_str("personal note has fields this version would drop"),
             Self::InvalidId => f.write_str("invalid note or block ID"),
             Self::DuplicateBlockId => f.write_str("duplicate block ID"),
             Self::InvalidReference => f.write_str("invalid catalogue reference"),
@@ -133,11 +150,59 @@ pub fn encode(note: &PersonalNote) -> Result<Vec<u8>, CodecError> {
     Ok(bytes)
 }
 
+fn reject_unknown_fields(value: &Value) -> Result<(), CodecError> {
+    const NOTE_FIELDS: [&str; 7] = [
+        "version",
+        "id",
+        "title",
+        "created_at_ms",
+        "updated_at_ms",
+        "revision",
+        "blocks",
+    ];
+    let Some(object) = value.as_object() else {
+        return Ok(());
+    };
+    if object
+        .keys()
+        .any(|key| !NOTE_FIELDS.contains(&key.as_str()))
+    {
+        return Err(CodecError::UnknownField);
+    }
+    let Some(blocks) = object.get("blocks").and_then(Value::as_array) else {
+        return Ok(());
+    };
+    for value in blocks {
+        let Some(block) = value.as_object() else {
+            continue;
+        };
+        let fields: &[&str] = match block.get("kind").and_then(Value::as_str) {
+            Some("text") => &["id", "kind", "text"],
+            Some("checklist") => &["id", "kind", "text", "checked"],
+            Some("reference") => &["id", "kind", "target", "caption"],
+            _ => &["id", "kind"],
+        };
+        if block.keys().any(|key| !fields.contains(&key.as_str())) {
+            return Err(CodecError::UnknownField);
+        }
+    }
+    Ok(())
+}
+
 pub fn decode(bytes: &[u8]) -> Result<PersonalNote, CodecError> {
     if bytes.len() > PERSONAL_NOTE_MAX_BYTES {
         return Err(CodecError::TooLarge);
     }
     let json = std::str::from_utf8(bytes).map_err(|_| CodecError::InvalidUtf8)?;
+    let value: Value = serde_json::from_str(json).map_err(CodecError::Json)?;
+    let version = value
+        .get("version")
+        .and_then(Value::as_u64)
+        .ok_or(CodecError::InvalidShape)?;
+    if version != 1 {
+        return Err(CodecError::UnsupportedVersion(version));
+    }
+    reject_unknown_fields(&value)?;
     let note = serde_json::from_str(json).map_err(CodecError::Json)?;
     validate(&note)?;
     Ok(note)
@@ -283,5 +348,39 @@ mod tests {
     fn refuses_invalid_utf8_and_malformed_json() {
         assert!(matches!(decode(&[0xff]), Err(CodecError::InvalidUtf8)));
         assert!(matches!(decode(b"{"), Err(CodecError::Json(_))));
+    }
+
+    #[test]
+    fn rejects_duplicate_keys_at_top_level_and_inside_blocks() {
+        let base = format!(
+            r#"{{"version":1,"id":"{ID}","title":"t","created_at_ms":1,"updated_at_ms":2,"revision":1,"blocks":[{{"id":"b1","kind":"text","text":"hello"}}]}}"#
+        );
+        let id_field = format!(r#""id":"{ID}""#);
+        let id_dup = format!(r#""id":"{ID}","id":"{ID}""#);
+        assert!(decode(base.as_bytes()).is_ok());
+        for (old, new) in [
+            (r#""title":"t""#, r#""title":"first","title":"second""#),
+            (
+                r#""blocks":[{"id":"b1","kind":"text","text":"hello"}]"#,
+                r#""blocks":[{"id":"b1","kind":"text","text":"first"}],"blocks":[{"id":"b1","kind":"text","text":"second"}]"#,
+            ),
+            (id_field.as_str(), id_dup.as_str()),
+            (
+                r#""id":"b1","kind":"text","text":"hello""#,
+                r#""id":"b1","id":"b1","kind":"text","text":"hello""#,
+            ),
+            (
+                r#""kind":"text","text":"hello""#,
+                r#""kind":"checklist","kind":"text","text":"hello""#,
+            ),
+            (r#""text":"hello""#, r#""text":"first","text":"second""#),
+        ] {
+            let duplicate = base.replacen(old, new, 1);
+            assert_ne!(duplicate, base);
+            assert!(
+                matches!(decode(duplicate.as_bytes()), Err(CodecError::Json(_))),
+                "{duplicate}"
+            );
+        }
     }
 }

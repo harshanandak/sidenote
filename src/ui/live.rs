@@ -8,7 +8,7 @@ use super::{
     roles,
     theme::Palette,
     widgets::{
-        dot, label, link, quiet_button,
+        dot, label, link, notice_bar, page_notices, quiet_button,
         state::{empty_state, error_state},
     },
 };
@@ -29,6 +29,9 @@ use std::{
     thread,
     time::{Duration, Instant, SystemTime},
 };
+
+#[cfg(windows)]
+pub(super) use recording_control::nub;
 
 type Work = Box<dyn FnOnce() + Send>;
 
@@ -342,6 +345,7 @@ static NEXT_RECORDING_ID: AtomicU64 = AtomicU64::new(1);
 
 pub struct Live {
     pub(super) session: Option<sidenote::core::meeting_parts::Meeting>,
+    highlights: recording_control::highlights::Known,
     // Set only by Hex's accepted Stop reply for this live session.
     pub(super) generate_after_pause: bool,
     pause_save_pending: bool,
@@ -353,6 +357,8 @@ pub struct Live {
     recovery_in_flight: bool,
     audio_recovered_part: Option<String>,
     parts_checked: Option<Instant>,
+    progress: parts::ProgressWriter,
+    transcript_work: parts::TranscriptWork,
     adopted_duration: Option<AdoptedDuration>,
     // Session-local recording identity; never included in timing records.
     pub(super) recording_id: u64,
@@ -579,6 +585,7 @@ impl Live {
             source_seen: false,
             began: Instant::now(),
             session: None,
+            highlights: Default::default(),
             generate_after_pause: false,
             pause_save_pending: false,
             notes_visible_at_external_stop: false,
@@ -589,6 +596,8 @@ impl Live {
             recovery_in_flight: false,
             audio_recovered_part: None,
             parts_checked: None,
+            progress: Default::default(),
+            transcript_work: Default::default(),
             adopted_duration: None,
             stopped: (phase == Phase::Making).then(Instant::now),
             wall_start: Local::now(),
@@ -674,6 +683,13 @@ impl Live {
         }) || !self.known.contains(id) && self.meeting_id().as_deref() == Some(id)
     }
 
+    #[cfg(test)]
+    pub(in crate::ui) fn with_session(session: sidenote::core::meeting_parts::Meeting) -> Self {
+        let mut live = Self::new(Phase::Recording, HashSet::new());
+        live.session = Some(session);
+        live
+    }
+
     pub fn scene_pending(mut self, id: &str) -> Self {
         self.folder = Some(PathBuf::from(id));
         self
@@ -691,6 +707,7 @@ impl Live {
                 .iter()
                 .map(|(seconds, you, text)| LiveLine {
                     seconds: *seconds,
+                    subsec_ms: None,
                     you: *you,
                     speaker: None,
                     text: (*text).to_string(),
@@ -712,6 +729,11 @@ impl Live {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    #[cfg(test)]
+    pub(in crate::ui) fn test_set_quick_title(&self, title: &str) {
+        *self.quick_title.lock().unwrap_or_else(|e| e.into_inner()) = Some(title.into());
     }
 }
 
@@ -806,16 +828,11 @@ impl State {
     }
 
     fn live_close_after(&mut self, wait: Duration) -> bool {
-        self.live_close_after_with(wait, |text, path| {
-            feed_io::preserve_notes(None, text, path).is_ok()
-        })
+        self.live_close_after_with(wait, write_recovery)
     }
 
-    fn live_close_after_with(
-        &mut self,
-        wait: Duration,
-        write_recovery: impl FnOnce(&str, &Path) -> bool + Send + 'static,
-    ) -> bool {
+    /// Saves the typed notes and waits up to `wait` for the write to finish.
+    fn live_flush_and_wait(&mut self, wait: Duration) {
         if self
             .live_writer
             .as_ref()
@@ -831,6 +848,30 @@ impl State {
         if drained {
             self.live_writer = None;
         }
+    }
+
+    fn live_close_after_with(
+        &mut self,
+        wait: Duration,
+        write_recovery: impl FnOnce(&str, &Path) -> bool + Send + 'static,
+    ) -> bool {
+        let safe = self.live_try_close(wait, write_recovery);
+        if !safe {
+            self.go_home();
+            self.live_open = true;
+        }
+        safe
+    }
+
+    /// Like [`Self::live_close`], but notes that could not be saved are not
+    /// brought on screen.
+    fn live_try_close(
+        &mut self,
+        wait: Duration,
+        write_recovery: impl FnOnce(&str, &Path) -> bool + Send + 'static,
+    ) -> bool {
+        self.finish_progress();
+        self.live_flush_and_wait(wait);
         let wake = self.waker.clone();
         let safe = self.live.as_mut().is_none_or(|live| {
             let text = &self.live_notes.text;
@@ -842,14 +883,9 @@ impl State {
             }
             safe
         });
-        if safe {
-            // Pending-part cleanup takes the same write lock a stalled save may hold.
-            if self.live_writer.is_none() {
-                self.parts_drop_unstarted(true);
-            }
-        } else {
-            self.go_home();
-            self.live_open = true;
+        // Pending-part cleanup takes the same write lock a stalled save may hold.
+        if safe && self.live_writer.is_none() {
+            self.parts_drop_unstarted(true);
         }
         safe
     }
@@ -877,7 +913,10 @@ impl State {
             return Some(Eligibility::Recording);
         }
         if let Some(live) = &self.live {
-            if live.phase == Phase::Starting && !live.start_failed {
+            if live.phase == Phase::Starting
+                && !live.start_failed
+                && (live.session.is_none() || live.matches_delete_id(&meeting.id))
+            {
                 return Some(Eligibility::Recording);
             }
             if live.matches_delete_id(&meeting.id) {
@@ -885,8 +924,7 @@ impl State {
                     if self.hex_record_busy() || self.pending_recording_start() {
                         return Some(Eligibility::Recording);
                     }
-                    return (live.pause_save_pending || live.notes_request.strong_count() > 0)
-                        .then_some(Eligibility::Processing);
+                    return live.pause_save_pending.then_some(Eligibility::Processing);
                 }
                 if live.needs_save(&self.live_notes.text)
                     || !live.queued.is_empty()
@@ -919,17 +957,14 @@ impl State {
     /// Why a Making kept page still has work for this meeting, if it does.
     fn making_delete_running(
         &self,
-        id: &str,
+        _id: &str,
     ) -> Option<sidenote::core::meeting_delete::Eligibility> {
         use sidenote::core::meeting_delete::Eligibility;
         if self.hex_record_busy() || self.pending_recording_start() {
             return Some(Eligibility::Recording);
         }
         let live = self.live.as_ref()?;
-        if live.pause_save_pending || live.notes_request.strong_count() > 0 {
-            return Some(Eligibility::Processing);
-        }
-        if meeting_state::derive(self, Some(id)).state == meeting_state::MeetingState::Generating {
+        if live.pause_save_pending {
             return Some(Eligibility::Processing);
         }
         None
@@ -972,7 +1007,7 @@ impl State {
         self.deferred_notes_failures
             .retain(|id, _| !ids.contains(id));
         self.hex.summary_refusal.take_if(|(id, _)| ids.contains(id));
-        self.hex.notes_error.take_if(|(id, _)| ids.contains(id));
+        self.hex.notes_error.retain(|id, _| !ids.contains(id));
         self.live_ready.take_if(|id| ids.contains(id));
         if self
             .live
@@ -1017,9 +1052,15 @@ impl State {
 
     /// Starts a live page with empty notes and, while a recording runs, the reader thread.
     fn live_begin(&mut self, phase: Phase, known: HashSet<String>) -> bool {
-        if !self.live_close() {
-            return false;
+        let closed = self.live_close();
+        if closed {
+            self.live_replace(phase, known);
         }
+        closed
+    }
+
+    /// Puts a new live meeting in place of the last one, which was closed.
+    fn live_replace(&mut self, phase: Phase, known: HashSet<String>) {
         let live = Live::new(phase, known);
         self.live_notes = TextEdit::new("");
         if let Some(waker) = self.waker.clone() {
@@ -1033,32 +1074,197 @@ impl State {
                 .spawn(move || feed_loop(&feed, &cancel, &watching, &waker, feed_io::read_rolling));
         }
         self.live = Some(live);
-        true
+    }
+
+    #[cfg(test)]
+    pub(in crate::ui) fn test_pending_start(&mut self) -> (u64, String) {
+        assert!(self.live_begin(Phase::Starting, self.known_ids()));
+        let root = sidenote::core::state_dir();
+        let meeting = sidenote::core::meeting_parts::Meeting::pending(
+            &root,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .expect("pending start meeting");
+        let id = meeting.id.clone();
+        let live = self.live.as_mut().expect("pending start live page");
+        live.folder = Some(sidenote::core::meeting_parts::inputs(&root).join(&id));
+        let recording = live.recording_id;
+        live.session = Some(meeting);
+        self.live_open = true;
+        (recording, id)
     }
 
     /// The New meeting button: start a recording and show the live page.
     pub fn new_meeting(&mut self) {
+        self.start_meeting(true);
+    }
+
+    /// Starts a recording like New meeting. Without `show`, the open page and
+    /// everything typed there stay as they are.
+    pub(super) fn start_meeting(&mut self, show: bool) {
         if !self.updates.applying && self.hex.connection.begin_action() {
-            self.new_meeting_continue();
+            self.start_meeting_continue(show);
         }
     }
-    pub(super) fn new_meeting_continue(&mut self) {
+
+    /// The error-bar Retry: record into the open failed note, or start a new meeting if none is open.
+    pub(super) fn retry_failed_start(&mut self) {
+        if !self.updates.applying && self.hex.connection.begin_action() {
+            self.retry_failed_start_continue();
+        }
+    }
+
+    fn retry_flush_notes(&mut self) -> bool {
+        let needs_flush = self.live.as_ref().is_some_and(|live| {
+            live.needs_save(&self.live_notes.text) || matches!(live.saving, Saving::Failed(_))
+        });
+        if !needs_flush {
+            return true;
+        }
+        self.live_flush_and_wait(CLOSE_WAIT);
+        let Some(live) = self.live.as_mut() else {
+            return true;
+        };
+        let text = &self.live_notes.text;
+        let saved = !live.needs_save(text)
+            && live.queued.is_empty()
+            && !matches!(live.saving, Saving::Failed(_));
+        if !saved && !matches!(live.saving, Saving::Failed(_)) {
+            live.saving = Saving::Failed("Could not save the latest notes.".into());
+        }
+        saved
+    }
+
+    fn retry_failed_start_continue(&mut self) {
+        let has_failed_note = self
+            .live
+            .as_ref()
+            .is_some_and(|live| live.start_failed && live.session.is_some());
+        if !has_failed_note {
+            self.new_meeting_continue();
+            return;
+        }
         if self.pending_recording_start() {
             self.hex.connection.finish_action();
             self.open_live();
+            return;
+        }
+        if self.hex_start_refused() {
+            self.hex.connection.finish_action();
+            return;
+        }
+        if !self.generate_paused_before_new() {
+            self.hex.connection.finish_action();
             return;
         }
         if hex::start_blocked(self).is_some() {
             self.hex.connection.finish_action();
             return;
         }
-        if !self.live_begin(Phase::Starting, self.known_ids()) {
+        if !self.retry_flush_notes() {
+            self.hex.connection.finish_action();
+            return;
+        }
+        let root = sidenote::core::state_dir();
+        let Some(live) = self.live.as_mut() else {
+            self.hex.connection.finish_action();
+            return;
+        };
+        let Some(m) = live.session.as_mut() else {
+            self.hex.connection.finish_action();
+            return;
+        };
+        if m.pending_start_ms.is_some() {
+            self.hex.connection.finish_action();
+            return;
+        }
+        m.pending_start_ms = Some(chrono::Utc::now().timestamp_millis());
+        m.pending_start_id = None;
+        if m.save(&root).is_err() {
+            m.pending_start_ms = None;
+            self.hex.error = Some("Could not save meeting before recording.");
+            self.hex.connection.finish_action();
+            return;
+        }
+        live.recording_id = NEXT_RECORDING_ID.fetch_add(1, Ordering::Relaxed);
+        live.start_failed = false;
+        live.phase = Phase::Starting;
+        live.began = Instant::now();
+        live.adopted_duration = None;
+        self.go_home();
+        self.live_open = true;
+        self.probe_annotation_recording();
+        self.hex_record_start();
+        self.nav_done();
+    }
+    pub(in crate::ui) fn paused_live_id(s: &State) -> Option<String> {
+        s.live
+            .as_ref()
+            .and_then(|live| live.session.as_ref())
+            .map(|session| session.id.clone())
+            .filter(|id| {
+                meeting_state::derive(s, Some(id)).state == meeting_state::MeetingState::Paused
+                    && !s.hex_has_finishing(id)
+            })
+    }
+
+    /// A paused meeting must not be left behind or end silently when another one starts:
+    /// it gets its notes first, through the same path as its Generate notes button.
+    /// Returns whether the new meeting may start now.
+    fn generate_paused_before_new(&mut self) -> bool {
+        let Some(id) = Self::paused_live_id(self) else {
+            return true;
+        };
+        let held = self.native_recording_active() || self.hex_recording();
+        self.meeting_generate_for(&id);
+        if held {
+            self.hex.new_meeting_after_generate = self.hex_stop_pending();
+            return false;
+        }
+        self.pending_notes_submissions.contains_key(&id)
+    }
+
+    pub(super) fn new_meeting_continue(&mut self) {
+        self.start_meeting_continue(true);
+    }
+
+    fn start_meeting_continue(&mut self, show: bool) {
+        if self.pending_recording_start() {
+            self.hex.connection.finish_action();
+            if show {
+                self.open_live();
+            }
+            return;
+        }
+        if self.hex_start_refused() {
+            self.hex.connection.finish_action();
+            return;
+        }
+        if !self.generate_paused_before_new() {
+            self.hex.connection.finish_action();
+            return;
+        }
+        if hex::start_blocked(self).is_some() {
+            self.hex.connection.finish_action();
+            return;
+        }
+        let (known, live_open) = (self.known_ids(), self.live_open);
+        let closed = if show {
+            self.live_close()
+        } else {
+            self.live_try_close(CLOSE_WAIT, write_recovery)
+        };
+        if !closed {
             self.hex.error = Some("Save these notes before starting another meeting.");
             self.hex.connection.finish_action();
             return;
         }
-        self.go_home();
-        self.live_open = true;
+        self.live_replace(Phase::Starting, known);
+        if show {
+            self.go_home();
+        }
+        self.live_open = show || live_open;
+        self.probe_annotation_recording();
         match sidenote::core::meeting_parts::Meeting::pending(
             &sidenote::core::state_dir(),
             chrono::Utc::now().timestamp_millis(),
@@ -1079,7 +1285,9 @@ impl State {
             }
         }
         self.hex_record_start();
-        self.nav_done();
+        if show {
+            self.nav_done();
+        }
     }
 
     /// Back to the live page: from the top-right pill, or the sidebar's status line.
@@ -1093,6 +1301,7 @@ impl State {
         }
         self.go_home();
         self.live_open = true;
+        self.probe_annotation_recording();
         self.nav_done();
     }
 
@@ -1166,6 +1375,14 @@ impl State {
 
     /// Called after each Hex sample and each scan: moves the page along its three phases.
     pub fn live_sync(&mut self) {
+        if self.hex.new_meeting_after_generate
+            && !self.hex_stop_pending()
+            && !self.hex_record_busy()
+            && !self.native_recording_active()
+        {
+            self.hex.new_meeting_after_generate = false;
+            self.new_meeting();
+        }
         if self.hex_expire_start()
             || self.hex_stop_pending()
             || self.live_delete_running()
@@ -1374,6 +1591,7 @@ impl State {
             .map(|m| (m.id.clone(), m.folder.clone()));
         if let Some((id, folder)) = found {
             let timing_matched = live.folder.as_ref() == Some(&folder);
+            self.finish_progress();
             if let Some(m) = self.live.as_mut().and_then(|l| l.session.as_mut()) {
                 let _ = m.save_progress(&sidenote::core::state_dir(), true, None);
             }
@@ -1387,7 +1605,7 @@ impl State {
             if !self.live_close() {
                 return;
             }
-            if let Ok(fresh) = sidenote::core::Meeting::load(&folder)
+            if let Ok(fresh) = sidenote::core::Meeting::load_generated(&folder)
                 && let Some(meeting) = self.meetings.iter_mut().find(|m| m.id == id)
             {
                 *meeting = fresh;
@@ -1411,6 +1629,11 @@ impl State {
 }
 
 // ---- the live transcript and the notes -------------------------------------------------------
+
+/// Keeps notes that could not be saved in a file of their own.
+fn write_recovery(text: &str, path: &Path) -> bool {
+    feed_io::preserve_notes(None, text, path).is_ok()
+}
 
 /// Reads while the page is shown or a stopped meeting still needs a summary outcome.
 fn feed_loop(
@@ -1562,6 +1785,17 @@ impl State {
     /// Called on every poll. Hands the reader thread its hint and whether to read, adopts the
     /// meeting folder, and saves the notes 2 s after the last key. True when the page changed.
     pub(super) fn live_tick_tx(&mut self, tx: &mut Tx) -> bool {
+        #[cfg(windows)]
+        {
+            static INIT: std::sync::Once = std::sync::Once::new();
+            INIT.call_once(|| {
+                sidenote::platform::meeting_shortcut::initialize(|| {
+                    if let Some(app) = super::window::handle() {
+                        app.update(super::nav::meeting_shortcut);
+                    }
+                });
+            });
+        }
         let changed = self.live_tick();
         self.publish_transcript_error(tx) || changed
     }
@@ -1595,6 +1829,7 @@ impl State {
         if self.live_delete_running() {
             return false;
         }
+        let list_rev = self.list_rev;
         if self.live.as_ref().is_some_and(|l| {
             !l.scene
                 && !(l.close_failed || l.source_lost)
@@ -1603,17 +1838,17 @@ impl State {
         }) {
             self.parts_sync();
         }
-        let saved = self.live_saved();
+        let saved = (self.list_rev != list_rev) | self.live_saved() | self.poll_transcript(false);
         let stopping = self.hex_stop_pending();
         let visible = self.on_live() && hex::window_shown();
         let hint = hex::recording_id(self);
         let start_ms = hex::recording_start(self).map(|(at, _)| at.timestamp_millis());
         let explicit_only = self.hex_explicit_id_only();
         let Some(live) = self.live.as_mut() else {
-            return false;
+            return saved;
         };
         if live.scene {
-            return false;
+            return saved;
         }
         let mut changed = saved;
         live.watching.store(
@@ -1817,78 +2052,184 @@ enum TranscriptBody {
     Rows,
 }
 
+#[cfg(test)]
+thread_local! {
+    static TRANSCRIPT_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Prefers sub-second start so a growing rolling turn keeps its key; falls back to content for whole-second rows.
+fn transcript_keys(lines: &[LiveLine]) -> Vec<String> {
+    let mut occurrences = HashMap::<_, usize>::new();
+    lines
+        .iter()
+        .map(|line| {
+            let gap = line.text == "Recording resumed";
+            let (source, turn) = match line.subsec_ms {
+                Some(ms) => ("ms", u64::from(ms)),
+                None => {
+                    let mut hash = super::theme::Fnv::new();
+                    hash.text(line.speaker.as_deref().unwrap_or_default());
+                    hash.text(&line.text);
+                    ("text", hash.finish())
+                }
+            };
+            let occurrence = occurrences
+                .entry((line.seconds, line.you, gap, source, turn))
+                .or_default();
+            let id = format!(
+                "live-line-{}-{}-{gap}-{source}{turn}-{occurrence}",
+                line.seconds, line.you
+            );
+            *occurrence += 1;
+            id
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod transcript_key_tests {
+    use super::{LiveLine, feed_io, transcript_keys};
+
+    #[test]
+    fn rolling_turn_keeps_its_key_across_insert_drop_and_growth() {
+        let mut rows = feed_io::parse_rolling(
+            r#"{"source":"microphone","start_ms":3100,"text":"First"}
+{"source":"microphone","start_ms":3800,"text":"Second"}"#,
+        );
+        let initial = transcript_keys(&rows);
+        assert_ne!(initial[0], initial[1]);
+        assert_eq!(initial[0], "live-line-3-true-false-ms100-0");
+        assert_eq!(initial[1], "live-line-3-true-false-ms800-0");
+
+        rows.insert(
+            0,
+            feed_io::parse_rolling(r#"{"source":"microphone","start_ms":3050,"text":"Earlier"}"#)
+                .pop()
+                .unwrap(),
+        );
+        assert_eq!(transcript_keys(&rows)[2], initial[1]);
+
+        rows.remove(0);
+        rows.remove(0);
+        assert_eq!(transcript_keys(&rows)[0], initial[1]);
+
+        rows[0].text = "Second words still growing".into();
+        assert_eq!(transcript_keys(&rows)[0], initial[1]);
+    }
+
+    #[test]
+    fn markdown_rows_use_content_and_suffix_only_identical_duplicates() {
+        let line = |speaker: Option<&str>, text: &str| LiveLine {
+            seconds: 3,
+            subsec_ms: None,
+            you: speaker.is_none(),
+            speaker: speaker.map(str::to_owned),
+            text: text.into(),
+        };
+        let mut rows = vec![line(None, "First"), line(None, "Second")];
+        let initial = transcript_keys(&rows);
+        assert_ne!(initial[0], initial[1]);
+
+        rows.insert(0, line(None, "Earlier"));
+        assert_eq!(transcript_keys(&rows)[2], initial[1]);
+
+        rows.remove(0);
+        rows.remove(0);
+        assert_eq!(transcript_keys(&rows)[0], initial[1]);
+
+        rows.push(line(None, "Second"));
+        let dupes = transcript_keys(&rows);
+        assert!(dupes[0].ends_with("-0"));
+        assert!(dupes[1].ends_with("-1"));
+        assert_eq!(dupes[0].strip_suffix('0'), dupes[1].strip_suffix('1'));
+
+        let speakers = transcript_keys(&[line(Some("Alice"), "Yes"), line(Some("Bob"), "Yes")]);
+        assert_ne!(speakers[0], speakers[1]);
+    }
+}
+
 fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
-    let colors = (p.ink, p.link, p.faint, p.body);
+    let look = super::theme::palette_epoch(&p);
+    let highlights = live.highlight_times();
     memo(
         "live-tx-rows",
-        (live.recording_id, feed.version, colors),
+        (live.recording_id, feed.version, look, &highlights),
         || {
             let time_role = roles::Role {
                 lh: 21.0,
                 ..roles::TIME.medium()
             };
             let time_width = transcript_time_width(feed, time_role);
-            let row_context = (live.recording_id, colors, time_width as u32);
+            let row_context = (live.recording_id, look, time_width as u32);
             let speaker_role = roles::Role {
                 lh: 21.0,
                 ..roles::NAME.bold()
             };
-            let mut occurrences = HashMap::<_, usize>::new();
+            let marked = recording_control::highlights::lines(&highlights, &feed.lines);
+            let keys = std::rc::Rc::new(transcript_keys(&feed.lines));
+            let ids = keys.clone();
+            let lines = feed.lines.clone();
             col()
                 .w_full()
                 .pb(8.0)
-                .children(feed.lines.iter().map(|line| {
-                    let gap = line.text == "Recording resumed";
-                    // The feed exposes seconds and speaker. Distinguish repeated rows within that slot.
-                    let occurrence = occurrences
-                        .entry((line.seconds, line.you, gap))
-                        .or_default();
-                    let id = format!(
-                        "live-line-{}-{}-{}-{occurrence}",
-                        line.seconds, line.you, gap
-                    );
-                    *occurrence += 1;
-                    let speaker =
-                        line.speaker
-                            .as_deref()
-                            .unwrap_or(if line.you { "You" } else { "Others" });
-                    memo(id, (row_context, &line.text, speaker), || {
-                        if gap {
-                            return row()
+                .growth(rune::GrowthSpec::default())
+                .virtual_rows(
+                    lines.len(),
+                    35.0,
+                    move |_: &State, at| keys[at].clone().into(),
+                    move |_: &State, at| {
+                        #[cfg(test)]
+                        TRANSCRIPT_BUILDS.with(|n| n.set(n.get() + 1));
+                        let line = &lines[at];
+                        let id = &ids[at];
+                        let gap = line.text == "Recording resumed";
+                        let marked = marked.contains(&at);
+                        let speaker = line.speaker.as_deref().unwrap_or(if line.you {
+                            "You"
+                        } else {
+                            "Others"
+                        });
+                        memo(id, (row_context, &line.text, speaker, marked), || {
+                            if gap {
+                                return row()
+                                    .w_full()
+                                    .justify_center()
+                                    .py(8.0)
+                                    .child(roles::META.line("Recording resumed", p.faint));
+                            }
+                            let elapsed = elapsed_stamp(line.seconds);
+                            row()
                                 .w_full()
-                                .justify_center()
-                                .py(8.0)
-                                .child(roles::META.line("Recording resumed", p.faint));
-                        }
-                        let elapsed = elapsed_stamp(line.seconds);
-                        row()
-                            .w_full()
-                            .gap(14.0)
-                            .items_start()
-                            .py(7.0)
-                            .child(
-                                time_role
-                                    .line(elapsed, p.link.unwrap_or(p.ink))
-                                    .w(time_width)
-                                    .key("live-transcript-time"),
-                            )
-                            .child(
-                                speaker_role
-                                    .line(speaker, p.ink)
-                                    .help_when_truncated(speaker)
-                                    .w(78.0)
-                                    .key("live-transcript-speaker"),
-                            )
-                            .child(
-                                roles::COMPACT_READ
-                                    .wrap(&line.text, p.body)
-                                    .wrap_anywhere()
-                                    .grow(1.0)
-                                    .min_w(0.0)
-                                    .key("live-transcript-words"),
-                            )
-                    })
-                }))
+                                .gap(14.0)
+                                .items_start()
+                                .py(7.0)
+                                .child(
+                                    time_role
+                                        .line(elapsed, p.link.unwrap_or(p.ink))
+                                        .w(time_width)
+                                        .key("live-transcript-time"),
+                                )
+                                .child(
+                                    speaker_role
+                                        .line(speaker, p.ink)
+                                        .help_when_truncated(speaker)
+                                        .w(78.0)
+                                        .key("live-transcript-speaker"),
+                                )
+                                .child(
+                                    roles::COMPACT_READ
+                                        .wrap(&line.text, p.body)
+                                        .wrap_anywhere()
+                                        .grow(1.0)
+                                        .min_w(0.0)
+                                        .key("live-transcript-words"),
+                                )
+                                .children(marked.then(|| recording_control::highlights::mark(p)))
+                        })
+                    },
+                )
+                .virtual_rows_version((live.recording_id, feed.version))
+                .virtual_fill(rune::VirtualFill::Eager)
         },
     )
 }
@@ -1967,7 +2308,6 @@ fn live_transcript(s: &State, live: &Live, p: Palette) -> El {
 /// Reads everything it needs from `s` before locking the feed: the meeting's state locks it too.
 fn transcript_section(s: &State, live: &Live, p: Palette) -> El {
     let region_height = transcript_height(s);
-    let meeting_scoped = s.ask_current_live() || s.ask_meeting_id().is_some();
     let stopped = live.phase == Phase::Making || s.hex_stop_pending();
     let mut feed = live.feed.lock().unwrap_or_else(|e| e.into_inner());
     let (kind, region_label, content) = if let Some(error) = &live.transcript_error {
@@ -2096,11 +2436,7 @@ fn transcript_section(s: &State, live: &Live, p: Palette) -> El {
     if kind == TranscriptBody::Rows {
         let (words, speakers, minutes) = transcript_stats(&mut feed, live.recording_id);
         surface
-            .child(meeting::transcript_intro(
-                (words, speakers, minutes),
-                meeting_scoped,
-                p,
-            ))
+            .child(meeting::transcript_intro((words, speakers, minutes), p))
             .child(body)
     } else {
         surface.child(body)
@@ -2283,12 +2619,21 @@ fn notes_view(s: &State, k: &Kit, p: Palette, narrow: bool, more: Option<El>) ->
         }
         _ => notes_min_h,
     };
+    let listening = matches!(
+        RecordingStatus::for_live(s, s.live.as_ref()),
+        RecordingStatus::Starting | RecordingStatus::Recording
+    );
+    let placeholder = if listening {
+        "\u{2009}Write here, or just talk"
+    } else {
+        "\u{2009}Write notes\u{2026}"
+    };
     let field = rune::text_input(&s.live_notes, roles::READ.style())
         .key("live-notes-input")
         .w_full()
         .min_h(notes_h)
         .color(p.body)
-        .placeholder("\u{2009}Write notes\u{2026}", p.faint)
+        .placeholder(placeholder, p.faint)
         .caret(p.ink, k.selection())
         .label("Your notes");
     let field = if s.updates.applying || s.live_delete_running() {
@@ -2325,7 +2670,7 @@ fn notes_view(s: &State, k: &Kit, p: Palette, narrow: bool, more: Option<El>) ->
                 .on_focus_within_change(notes_focus_changed)
                 .w_full()
                 .padding(16.0)
-                .radius(10.0)
+                .radius(crate::ui::kit::tokens::corner(10.0))
                 .border(1.0, p.warn)
                 .fill(p.warnbg)
                 .gap(12.0)
@@ -2473,11 +2818,18 @@ fn live_header_with_back(
     back: El,
 ) -> El {
     let frame = meeting::MeetingFrame::new(s);
+    let mark = crate::ui::list::mark_screen_button(s, "live-mark-screen", p);
+    let title_action = match (mark, more) {
+        (Some(mark), Some(more)) => row().gap(Space::X4).items_center().child(mark).child(more),
+        (Some(mark), None) => mark,
+        (None, Some(more)) => more,
+        (None, None) => el(),
+    };
     let head = NoteFrame {
         key_prefix: "live",
         title,
         back,
-        title_action: more.unwrap_or_else(el),
+        title_action,
         align_action_to_top: frame.phone,
         back_overhang: frame.back_overhang,
         reading_rhythm: true,
@@ -2713,7 +3065,7 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
 fn plain_notes(notes: &str, p: Palette) -> El {
     col().w_full().children(notes.lines().map(|line| {
         if line.trim().is_empty() {
-            el().h(roles::READ.lh)
+            el().h(roles::READ.style().line_height)
         } else {
             roles::READ.wrap(line, p.body)
         }
@@ -2824,7 +3176,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         let alert = roles::SMALL.wrap(error, p.warn).role("alert");
         doc = doc.child(meeting_frame.wrap(alert.key("live-save-failed"), "live-alert-grid"));
     }
-    doc = doc.child(body);
+    doc = doc.child(body.key("live-body"));
     let mut pane = col()
         .key("live-pane")
         .focus_return("meeting-pane")
@@ -2832,8 +3184,11 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .min_w(0.0)
         .min_h(0.0)
         .w_full()
-        .fill(p.bg)
-        .child(ask::page_scroll(s, doc, "live-scroll"));
+        .fill(p.bg);
+    pane = pane.children(page_notices(
+        s.notice.as_ref().map(|note| notice_bar(note, p)),
+    ));
+    pane = pane.child(super::widgets::scroll(doc, "live-scroll"));
     // An external stop can arrive while the user is typing in Ask.
     if live_ask_bar_mounted(s)
         || (!stopping
@@ -2842,14 +3197,14 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                 || s.ask_settings.scope_open
                 || s.runner_open))
     {
-        pane = pane.child(bar(s, k, p, layer).pr(meeting_frame.rail_slot()));
+        pane = pane.child(bar(s, k, p, layer).pr(meeting_frame.rail_slot(false)));
         if let Some(pill) = generate_pill(s, p) {
             pane = pane.child(
                 col()
                     .key("live-generate-pill")
                     .pin(Some(0.0), None, Some(0.0), Some(0.0))
                     .items_center()
-                    .pr(meeting_frame.rail_slot())
+                    .pr(meeting_frame.rail_slot(false))
                     .pb(GENERATE_BOTTOM)
                     .child(pill),
             );
@@ -3059,7 +3414,7 @@ mod writer_tests {
         state.ai_notes.jobs.insert(ID.into(), job(JobState::Queued));
         assert_eq!(
             state.live_delete_refusal(&meeting),
-            Some(Eligibility::Processing),
+            None,
             "notes job queued"
         );
 
@@ -3070,7 +3425,7 @@ mod writer_tests {
             .insert(ID.into(), job(JobState::Running));
         assert_eq!(
             state.live_delete_refusal(&meeting),
-            Some(Eligibility::Processing),
+            None,
             "notes job running"
         );
 
@@ -3080,7 +3435,7 @@ mod writer_tests {
             .insert(ID.into(), (Arc::new(()), 1));
         assert_eq!(
             state.live_delete_refusal(&meeting),
-            Some(Eligibility::Processing),
+            None,
             "pending notes submission"
         );
 
@@ -3089,7 +3444,7 @@ mod writer_tests {
         state.live.as_mut().unwrap().notes_request = Arc::downgrade(&request);
         assert_eq!(
             state.live_delete_refusal(&meeting),
-            Some(Eligibility::Processing),
+            None,
             "live notes request"
         );
 
@@ -3211,13 +3566,11 @@ mod writer_tests {
                 .join("artifacts")
                 .join(format!("live-timeline-{}", std::process::id()));
             fs::create_dir_all(&root).unwrap();
+            let thread = std::thread::current();
+            let test = thread.name().unwrap();
             let mut command = Command::new(std::env::current_exe().unwrap());
             command
-                .args([
-                    "--exact",
-                    "ui::live::writer_tests::restart_and_late_summary_preserve_live_notes",
-                    "--nocapture",
-                ])
+                .args(["--exact", test, "--nocapture"])
                 .env("SIDENOTE_LIVE_TIMELINE_CHILD", "1")
                 .env("APPDATA", root.join("appdata"))
                 .env("LOCALAPPDATA", root.join("localappdata"))
@@ -3304,6 +3657,7 @@ mod writer_tests {
             let options = state.refresh_options();
             state.apply_event(super::super::Event::Refreshed(
                 super::super::refresh::Result {
+                    transcript: None,
                     generation: core::mutation_generation(),
                     options,
                     data: Some(Box::new(super::super::refresh::Data::read(options))),
@@ -3522,6 +3876,7 @@ mod writer_tests {
                         let mut feed = live.feed.lock().unwrap();
                         feed.lines = vec![LiveLine {
                             seconds: 1,
+                            subsec_ms: None,
                             you: true,
                             speaker: None,
                             text: "Invented words".into(),
@@ -3673,6 +4028,26 @@ mod writer_tests {
             assert_eq!(state.live_notes.text, "The latest draft");
             assert!(state.live_writer.is_none());
         }
+    }
+
+    #[test]
+    fn a_quiet_close_that_fails_keeps_the_notes_and_the_page() {
+        let (root, mut state) = close_fixture();
+        std::fs::write(root.path().join("unsaved-notes"), "blocked").unwrap();
+        let (tx, rx) = mpsc::channel();
+        drop(rx);
+        state.live_writer = Some(NoteWriter {
+            tx,
+            stopped: Arc::new(AtomicBool::new(false)),
+        });
+        state.selected = Some("synthetic".into());
+        state.question = TextEdit::new("A synthetic question");
+        assert!(!state.live_try_close(Duration::ZERO, write_recovery));
+        assert!(state.live.as_ref().unwrap().close_failed);
+        assert_eq!(state.live_notes.text, "The latest draft");
+        assert_eq!(state.selected.as_deref(), Some("synthetic"));
+        assert_eq!(state.question.text, "A synthetic question");
+        assert!(!state.live_open);
     }
 
     #[test]
@@ -4006,6 +4381,273 @@ mod writer_tests {
             "an unreadable meeting-parts folder must not cancel the wait"
         );
     }
+
+    #[test]
+    fn empty_editor_placeholder_matches_benchmark() {
+        use super::super::view;
+        for (phase, start_failed, evidenced, expected) in [
+            (
+                Phase::Starting,
+                false,
+                false,
+                "\u{2009}Write here, or just talk",
+            ),
+            (
+                Phase::Recording,
+                false,
+                true,
+                "\u{2009}Write here, or just talk",
+            ),
+            (Phase::Paused, false, false, "\u{2009}Write notes\u{2026}"),
+            (Phase::Starting, true, false, "\u{2009}Write notes\u{2026}"),
+        ] {
+            let (_root, mut state) = close_fixture();
+            state.live_notes = TextEdit::new("");
+            state.live_open = true;
+            if let Some(live) = state.live.as_mut() {
+                live.phase = phase;
+                live.scene = false;
+                live.start_failed = start_failed;
+                if evidenced {
+                    let mut feed = live.feed.lock().unwrap();
+                    feed.lines = vec![LiveLine {
+                        seconds: 1,
+                        subsec_ms: None,
+                        you: true,
+                        speaker: None,
+                        text: "Listening".into(),
+                    }];
+                    feed.last_words = Some(Instant::now());
+                }
+            }
+            let mut rt = rune::Runtime::new(state, view, (1280.0, 900.0), rune::Env::default());
+            rt.settle_all();
+            rt.frame(0.0);
+            let tree = rt.accessibility_tree();
+            let placeholder = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.author_id() == Some("live-notes-input"))
+                .and_then(|(_, node)| node.placeholder());
+            assert_eq!(
+                placeholder,
+                Some(expected),
+                "{phase:?} failed={start_failed}"
+            );
+        }
+    }
+
+    #[test]
+    fn start_failure_keeps_unsaved_text_without_recording_state() {
+        use super::super::view;
+        use sidenote::core::meeting_parts::Meeting;
+        let (_root, mut state) = close_fixture();
+        let draft = "Notes written before microphone error";
+        state.live_notes = TextEdit::new(draft);
+        state.live_open = true;
+        let meeting = Meeting {
+            id: "1890000000000-42".into(),
+            pending_start_ms: Some(123),
+            ..Default::default()
+        };
+        if let Some(live) = state.live.as_mut() {
+            live.phase = Phase::Starting;
+            live.scene = false;
+            live.saved.clear();
+            live.session = Some(meeting);
+        }
+        let reason = "No microphone found";
+        state.hex_retire_start(reason);
+        let mut rt = rune::Runtime::new(state, view, (1280.0, 900.0), rune::Env::default());
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.on_live());
+        assert_eq!(rt.state.live_notes.text, draft);
+        assert_eq!(rt.state.hex.error, Some(reason));
+        assert_eq!(
+            RecordingStatus::for_live(&rt.state, rt.state.live.as_ref()),
+            RecordingStatus::StartFailed
+        );
+        assert_eq!(
+            derive(&rt.state, Some("1890000000000-42")).state,
+            MeetingState::Idle
+        );
+        assert!(rt.find("meeting-pause").is_none());
+        assert!(rt.find("recording-pill-time").is_none());
+    }
+
+    #[test]
+    fn ctrl_n_twice_and_while_recording_keeps_active_live() {
+        use super::super::{nav, view};
+        for phase in [Phase::Starting, Phase::Recording] {
+            let (_root, mut state) = close_fixture();
+            crate::ui::updates::settings_fixture(&mut state);
+            let draft = "Keep this active recording";
+            state.live_notes = TextEdit::new(draft);
+            state.live_open = true;
+            if let Some(live) = state.live.as_mut() {
+                live.phase = phase;
+                live.scene = false;
+            }
+            let before_id = state.live.as_ref().map(|live| live.recording_id);
+            let mut rt = rune::Runtime::new(state, view, (1280.0, 900.0), rune::Env::default());
+            rt.settle_all();
+            rt.frame(0.0);
+            rt.update(nav::start_meeting_key);
+            assert_eq!(
+                rt.state.live.as_ref().map(|live| live.recording_id),
+                before_id
+            );
+            assert_eq!(rt.state.live.as_ref().map(|live| live.phase), Some(phase));
+            assert_eq!(rt.state.live_notes.text, draft);
+            assert!(rt.state.toast.is_some());
+        }
+    }
+
+    #[test]
+    fn mark_screen_button_on_live_and_paused() {
+        use super::super::view;
+        fn element(rt: &rune::Runtime<State>, key: &str) -> rune::ElementInfo {
+            rt.elements()
+                .into_iter()
+                .find(|el| !el.exiting && el.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+        }
+        for phase in [Phase::Recording, Phase::Paused] {
+            for width in [390.0, 1280.0] {
+                for dark in [false, true] {
+                    let (_root, mut state) = close_fixture();
+                    crate::ui::updates::settings_fixture(&mut state);
+                    state.live_open = true;
+                    state.config.features.annotations = true;
+                    state.hex.status =
+                        Some(Ok(crate::ui::ask_switch_tests::hex_engine_recording()));
+                    state.annotation_recording_available(true);
+                    if let Some(live) = state.live.as_mut() {
+                        live.phase = phase;
+                        live.scene = false;
+                    }
+                    let mut rt =
+                        rune::Runtime::new(state, view, (width, 820.0), rune::Env::default());
+                    rt.set_system_dark(dark);
+                    rt.settle_all();
+                    rt.frame(0.0);
+                    let mark = element(&rt, "live-mark-screen");
+                    assert_eq!(mark.label.as_deref(), Some("Mark the screen"));
+                    assert_eq!(mark.help.as_deref(), Some("Mark the screen"));
+                    let back = element(&rt, "live-back").rect;
+                    assert!(back[0] + back[2] <= mark.rect[0]);
+                    assert!(mark.rect[0] + mark.rect[2] <= width);
+                }
+            }
+        }
+        let (_root, mut state) = close_fixture();
+        crate::ui::updates::settings_fixture(&mut state);
+        state.live_open = true;
+        state.config.features.annotations = false;
+        state.hex.status = Some(Ok(crate::ui::ask_switch_tests::hex_engine_recording()));
+        state.annotation_recording_available(true);
+        let mut rt = rune::Runtime::new(state, view, (1280.0, 820.0), rune::Env::default());
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.find("live-mark-screen").is_none());
+        rt.update(|s, _| {
+            s.config.features.annotations = true;
+            s.hex.status = None;
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.find("live-mark-screen").is_none());
+        rt.update(|s, _| {
+            s.hex.status = Some(Ok(crate::ui::ask_switch_tests::hex_engine_recording()));
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(!rt.state.annotation_record_busy());
+        rt.click("live-mark-screen");
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.annotation_record_busy());
+        assert!(element(&rt, "live-mark-screen").disabled);
+        for key in [rune::Key::Enter, rune::Key::Text(" ".into())] {
+            rt.update(|s, _| {
+                s.apply_event(crate::ui::Event::Annotations(
+                    crate::ui::annotations::Msg::Recording(Ok(())),
+                ));
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+            assert!(!rt.state.annotation_record_busy());
+            rt.update(|_, tx| tx.focus("live-mark-screen", true));
+            rt.frame(0.0);
+            assert!(element(&rt, "live-mark-screen").focused);
+            rt.key(rune::KeyEvent {
+                key,
+                mods: rune::Mods::default(),
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+            assert!(rt.state.annotation_record_busy());
+            assert!(element(&rt, "live-mark-screen").disabled);
+        }
+    }
+
+    #[test]
+    fn mark_screen_button_times_and_stops_a_recording() {
+        use super::super::view;
+        fn element(rt: &rune::Runtime<State>, key: &str) -> rune::ElementInfo {
+            rt.elements()
+                .into_iter()
+                .find(|el| !el.exiting && el.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+        }
+        fn show(rt: &mut rune::Runtime<State>, elapsed_ms: Option<u64>) -> rune::ElementInfo {
+            rt.update(|s, _| s.annotation_capture_fixture(elapsed_ms));
+            rt.settle_all();
+            rt.frame(0.0);
+            element(rt, "live-mark-screen")
+        }
+        for width in [390.0, 1280.0] {
+            for dark in [false, true] {
+                let (_root, mut state) = close_fixture();
+                crate::ui::updates::settings_fixture(&mut state);
+                state.live_open = true;
+                state.config.features.annotations = true;
+                state.hex.status = None;
+                if let Some(live) = state.live.as_mut() {
+                    live.scene = false;
+                }
+                let mut rt = rune::Runtime::new(state, view, (width, 820.0), rune::Env::default());
+                rt.set_system_dark(dark);
+                let first = show(&mut rt, Some(42_000));
+                assert!(!rt.state.can_start_annotation());
+                assert_eq!(first.label.as_deref(), Some("Stop marking the screen"));
+                assert_eq!(first.role, "button");
+                assert!(
+                    rt.elements()
+                        .iter()
+                        .any(|e| e.text.as_deref() == Some("0:42"))
+                );
+                for elapsed_ms in [43_000, 611_000, 3_661_000] {
+                    let later = show(&mut rt, Some(elapsed_ms));
+                    assert_eq!(later.rect, first.rect);
+                    assert_eq!(later.label, first.label);
+                }
+                let back = element(&rt, "live-back").rect;
+                assert!(back[0] + back[2] <= first.rect[0]);
+                assert!(first.rect[0] + first.rect[2] <= width);
+                rt.click("live-mark-screen");
+                assert_eq!(rt.state.annotation_capture_requests(), [true]);
+
+                let saving = show(&mut rt, None);
+                assert_eq!(saving.label.as_deref(), Some("Saving the pictures…"));
+                assert_eq!(saving.role, "status");
+                assert!(saving.disabled);
+                assert!(back[0] + back[2] <= saving.rect[0]);
+                assert!(saving.rect[0] + saving.rect[2] <= width);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -4026,8 +4668,13 @@ pub(super) use parts_scene::{
 mod recording_control;
 #[cfg(test)]
 pub(super) use meeting_state::recording_elapsed_secs;
+#[cfg(test)]
+pub(super) use meeting_state::{Control, MeetingState, controls, derive, saved_elapsed_ms};
 pub(super) use parts_scene::scene as parts_scene;
+pub(super) fn paused_live_id(s: &State) -> Option<String> {
+    State::paused_live_id(s)
+}
 pub(super) use recording_control::{
     RecordingStatus, generate_pill, generate_pill_in_stack, generate_pill_shown,
-    live_ask_bar_mounted, live_status_line, parts_control, recording_note, status as parts_status,
+    live_ask_bar_mounted, live_status_line, parts_control, status as parts_status,
 };

@@ -1,7 +1,7 @@
 {
   "version": 1,
   "scene_summary_sha256": "1e7acb605a272f3046c34f381cc7ccd6a98028787d6dcfbf4cb4d79ea0176aa1",
-  "focused_ask_wrap": {"1320": [262, 714, 648, 90], "390": [12, 674, 366, 90]},
+  "focused_ask_wrap": {"1320": [266, 752, 640, 48], "390": [16, 712, 358, 48]},
   "provenance": "The Saved Meeting frames supply the desktop and stacked layouts. The approved Ask frame resolution uses a 20-point dock inset on both. Scroll and rail offsets are app-specific. Nested bounds are layout-only. The scene test checks visibility. Open-answer geometry is unspecified.",
   "cases": [
     {
@@ -14,12 +14,12 @@
         {"key": "meeting-pane", "layout_rect": [204, 48, 1116, 772]},
         {"key": "ask-field", "layout_rect": [266, 752, 640, 48]},
         {"key": "meeting-title", "props": {"help": "Planning the bibliothèque open house: volunteer shifts, route maps and the welcome desk for our neighborhood partners"}},
-        {"key": "meeting-facts", "props": {"role": "text"}}, {"key": "meeting-duration", "props": {"role": "group"}},
+        {"key": "meeting-facts", "props": {"role": "text"}}, {"key": "meeting-date", "props": {"role": "group"}},
         {"key": "segment0", "props": {"label": "Summary", "itemSelected": true}},
         {"key": "ctx-0", "props": {"text": "Review the route maps and the café welcome desk before the open house. स्वागत!"}},
         {"key": "sec-next-steps", "props": {"text": "Next steps"}},
         {"key": "meeting-next-step-title-0", "props": {"text": "Share the revised map"}},
-        {"key": "meeting-task-count", "props": {"label": "Tasks"}}, {"key": "input", "props": {"label": "Ask about this meeting"}},
+        {"key": "meeting-everyone-toggle", "props": {"label": "Everyone else"}}, {"key": "input", "props": {"label": "Ask about this meeting"}},
         {"key": "sidebar-divider", "props": {"role": "group"}}, {"key": "meeting-rail-scroll", "props": {"role": "group"}}
       ],
       "relationships": [
@@ -41,12 +41,12 @@
         {"key": "meeting-pane", "layout_rect": [204, 48, 1116, 772]},
         {"key": "ask-field", "layout_rect": [266, 752, 640, 48]},
         {"key": "meeting-title", "props": {"help": "Planning the bibliothèque open house: volunteer shifts, route maps and the welcome desk for our neighborhood partners"}},
-        {"key": "meeting-facts", "props": {"role": "text"}}, {"key": "meeting-duration", "props": {"role": "group"}},
+        {"key": "meeting-facts", "props": {"role": "text"}}, {"key": "meeting-date", "props": {"role": "group"}},
         {"key": "segment0", "props": {"label": "Summary", "itemSelected": true}},
         {"key": "ctx-0", "props": {"text": "Review the route maps and the café welcome desk before the open house. स्वागत!"}},
         {"key": "sec-next-steps", "props": {"text": "Next steps"}},
         {"key": "meeting-next-step-title-0", "props": {"text": "Share the revised map"}},
-        {"key": "meeting-task-count", "props": {"label": "Tasks"}}, {"key": "input", "props": {"label": "Ask about this meeting"}},
+        {"key": "meeting-everyone-toggle", "props": {"label": "Everyone else"}}, {"key": "input", "props": {"label": "Ask about this meeting"}},
         {"key": "sidebar-divider", "props": {"role": "group"}}, {"key": "meeting-rail-scroll", "props": {"role": "group"}}
       ],
       "relationships": [
@@ -68,12 +68,12 @@
         {"key": "meeting-pane", "layout_rect": [204, 48, 1116, 772]},
         {"key": "ask-field", "layout_rect": [266, 752, 640, 48]},
         {"key": "meeting-title", "props": {"help": "Planning the bibliothèque open house: volunteer shifts, route maps and the welcome desk for our neighborhood partners"}},
-        {"key": "meeting-facts", "props": {"role": "text"}}, {"key": "meeting-duration", "props": {"role": "group"}},
+        {"key": "meeting-facts", "props": {"role": "text"}}, {"key": "meeting-date", "props": {"role": "group"}},
         {"key": "segment0", "props": {"label": "Summary", "itemSelected": true}},
         {"key": "ctx-0", "props": {"text": "Review the route maps and the café welcome desk before the open house. स्वागत!"}},
         {"key": "sec-next-steps", "props": {"text": "Next steps"}},
         {"key": "meeting-next-step-title-0", "props": {"text": "Share the revised map"}},
-        {"key": "meeting-task-count", "props": {"label": "Tasks"}}, {"key": "input", "props": {"label": "Ask about this meeting"}},
+        {"key": "meeting-everyone-toggle", "props": {"label": "Everyone else"}}, {"key": "input", "props": {"label": "Ask about this meeting"}},
         {"key": "sidebar-divider", "props": {"role": "group"}}, {"key": "meeting-rail-scroll", "props": {"role": "group"}}
       ],
       "relationships": [
@@ -95,12 +95,12 @@
         {"key": "meeting-pane", "layout_rect": [204, 48, 1116, 772]},
         {"key": "ask-field", "layout_rect": [266, 752, 640, 48]},
         {"key": "meeting-title", "props": {"help": "Planning the bibliothèque open house: volunteer shifts, route maps and the welcome desk for our neighborhood partners"}},
-        {"key": "meeting-facts", "props": {"role": "text"}}, {"key": "meeting-duration", "props": {"role": "group"}},
+        {"key": "meeting-facts", "props": {"role": "text"}}, {"key": "meeting-date", "props": {"role": "group"}},
         {"key": "segment0", "props": {"label": "Summary", "itemSelected": true}},
         {"key": "ctx-0", "props": {"text": "Review the route maps and the café welcome desk before the open house. स्वागत!"}},
         {"key": "sec-next-steps", "props": {"text": "Next steps"}},
         {"key": "meeting-next-step-title-0", "props": {"text": "Share the revised map"}},
-        {"key": "meeting-task-count", "props": {"label": "Tasks"}}, {"key": "input", "props": {"label": "Ask about this meeting"}},
+        {"key": "meeting-everyone-toggle", "props": {"label": "Everyone else"}}, {"key": "input", "props": {"label": "Ask about this meeting"}},
         {"key": "sidebar-divider", "props": {"role": "group"}}, {"key": "meeting-rail-scroll", "props": {"role": "group"}}
       ],
       "relationships": [
@@ -122,12 +122,12 @@
         {"key": "meeting-pane", "layout_rect": [0, 48, 390, 732]},
         {"key": "ask-field", "layout_rect": [16, 712, 358, 48]},
         {"key": "meeting-title", "props": {"help": "Planning the bibliothèque open house: volunteer shifts, route maps and the welcome desk for our neighborhood partners"}},
-        {"key": "meeting-facts", "props": {"role": "text"}}, {"key": "meeting-duration", "props": {"role": "group"}},
+        {"key": "meeting-facts", "props": {"role": "text"}}, {"key": "meeting-date", "props": {"role": "group"}},
         {"key": "segment0", "props": {"label": "Summary", "itemSelected": true}},
         {"key": "ctx-0", "props": {"text": "Review the route maps and the café welcome desk before the open house. स्वागत!"}},
         {"key": "sec-next-steps", "props": {"text": "Next steps"}},
         {"key": "meeting-next-step-title-0", "props": {"text": "Share the revised map"}},
-        {"key": "meeting-task-count", "props": {"label": "Tasks"}}, {"key": "input", "props": {"label": "Ask about this meeting"}},
+        {"key": "meeting-everyone-toggle", "props": {"label": "Everyone else"}}, {"key": "input", "props": {"label": "Ask about this meeting"}},
         {"key": "meeting-sections", "props": {"label": "Sections"}}
       ],
       "relationships": [
@@ -148,12 +148,12 @@
         {"key": "meeting-pane", "layout_rect": [0, 48, 390, 732]},
         {"key": "ask-field", "layout_rect": [16, 712, 358, 48]},
         {"key": "meeting-title", "props": {"help": "Planning the bibliothèque open house: volunteer shifts, route maps and the welcome desk for our neighborhood partners"}},
-        {"key": "meeting-facts", "props": {"role": "text"}}, {"key": "meeting-duration", "props": {"role": "group"}},
+        {"key": "meeting-facts", "props": {"role": "text"}}, {"key": "meeting-date", "props": {"role": "group"}},
         {"key": "segment0", "props": {"label": "Summary", "itemSelected": true}},
         {"key": "ctx-0", "props": {"text": "Review the route maps and the café welcome desk before the open house. स्वागत!"}},
         {"key": "sec-next-steps", "props": {"text": "Next steps"}},
         {"key": "meeting-next-step-title-0", "props": {"text": "Share the revised map"}},
-        {"key": "meeting-task-count", "props": {"label": "Tasks"}}, {"key": "input", "props": {"label": "Ask about this meeting"}},
+        {"key": "meeting-everyone-toggle", "props": {"label": "Everyone else"}}, {"key": "input", "props": {"label": "Ask about this meeting"}},
         {"key": "meeting-sections", "props": {"label": "Sections"}}
       ],
       "relationships": [
@@ -174,12 +174,12 @@
         {"key": "meeting-pane", "layout_rect": [0, 48, 390, 732]},
         {"key": "ask-field", "layout_rect": [16, 712, 358, 48]},
         {"key": "meeting-title", "props": {"help": "Planning the bibliothèque open house: volunteer shifts, route maps and the welcome desk for our neighborhood partners"}},
-        {"key": "meeting-facts", "props": {"role": "text"}}, {"key": "meeting-duration", "props": {"role": "group"}},
+        {"key": "meeting-facts", "props": {"role": "text"}}, {"key": "meeting-date", "props": {"role": "group"}},
         {"key": "segment0", "props": {"label": "Summary", "itemSelected": true}},
         {"key": "ctx-0", "props": {"text": "Review the route maps and the café welcome desk before the open house. स्वागत!"}},
         {"key": "sec-next-steps", "props": {"text": "Next steps"}},
         {"key": "meeting-next-step-title-0", "props": {"text": "Share the revised map"}},
-        {"key": "meeting-task-count", "props": {"label": "Tasks"}}, {"key": "input", "props": {"label": "Ask about this meeting"}},
+        {"key": "meeting-everyone-toggle", "props": {"label": "Everyone else"}}, {"key": "input", "props": {"label": "Ask about this meeting"}},
         {"key": "meeting-sections", "props": {"label": "Sections"}}
       ],
       "relationships": [
@@ -200,12 +200,12 @@
         {"key": "meeting-pane", "layout_rect": [0, 48, 390, 732]},
         {"key": "ask-field", "layout_rect": [16, 712, 358, 48]},
         {"key": "meeting-title", "props": {"help": "Planning the bibliothèque open house: volunteer shifts, route maps and the welcome desk for our neighborhood partners"}},
-        {"key": "meeting-facts", "props": {"role": "text"}}, {"key": "meeting-duration", "props": {"role": "group"}},
+        {"key": "meeting-facts", "props": {"role": "text"}}, {"key": "meeting-date", "props": {"role": "group"}},
         {"key": "segment0", "props": {"label": "Summary", "itemSelected": true}},
         {"key": "ctx-0", "props": {"text": "Review the route maps and the café welcome desk before the open house. स्वागत!"}},
         {"key": "sec-next-steps", "props": {"text": "Next steps"}},
         {"key": "meeting-next-step-title-0", "props": {"text": "Share the revised map"}},
-        {"key": "meeting-task-count", "props": {"label": "Tasks"}}, {"key": "input", "props": {"label": "Ask about this meeting"}},
+        {"key": "meeting-everyone-toggle", "props": {"label": "Everyone else"}}, {"key": "input", "props": {"label": "Ask about this meeting"}},
         {"key": "meeting-sections", "props": {"label": "Sections"}}
       ],
       "relationships": [

@@ -1,0 +1,9 @@
+{
+  "events": [
+    { "t": 0.2, "type": "tap", "key": "nav-home" },
+    { "t": 0.5, "type": "key", "name": "k", "cmd": true },
+    { "t": 0.8, "type": "tap", "key": "finder-input" },
+    { "t": 1.0, "paste": "QA Atlas" },
+    { "t": 1.3, "type": "mark", "name": "end" }
+  ]
+}

@@ -14,6 +14,8 @@ const RESTARTING: &str = "Restarting to install the update…";
 const CONFIRMATION_NOTICE: &str = "update-confirmation";
 pub(super) const READY: &str = "Sidenote tries each update automatically at most once. Choose Install and restart to install or retry.";
 
+pub(super) type InstallRun = Box<dyn FnOnce(&dyn Fn(Phase)) -> Result<(), String> + Send>;
+
 pub struct Updates {
     pub status: Status,
     channel: Channel,
@@ -286,12 +288,21 @@ impl State {
         let events = self.events_tx.clone();
         let wake = self.waker.clone();
         self.start_pending_update(move |publish| {
-            updates::window_start(publish, |status| {
-                let _ = events.send(Event::ListenerStartupStatus(status));
+            let send = |event| {
+                let _ = events.send(event);
                 if let Some(wake) = &wake {
                     wake();
                 }
-            })
+            };
+            updates::window_start(
+                publish,
+                |status| send(Event::ListenerStartupStatus(status)),
+                || {
+                    let (answer, admitted) = std::sync::mpsc::channel();
+                    send(Event::InstallAsked(answer));
+                    admitted.recv().unwrap_or(false)
+                },
+            )
         });
     }
     pub(super) fn listener_startup_status(&mut self, status: updates::ListenerStatus) {
@@ -346,12 +357,17 @@ impl State {
         })
     }
     pub fn update_status(&mut self, status: Status) {
-        if status
-            .channel
-            .as_deref()
-            .is_some_and(|name| !name.eq_ignore_ascii_case(channel_label(self.updates.channel)))
+        self.update_status_with_channel(status, updates::channel);
+    }
+    fn update_status_with_channel(&mut self, status: Status, selected: impl FnOnce() -> Channel) {
+        if let Some(name) = status.channel.as_deref()
+            && !name.eq_ignore_ascii_case(channel_label(self.updates.channel))
         {
-            return;
+            let current = selected();
+            if !name.eq_ignore_ascii_case(channel_label(current)) {
+                return;
+            }
+            self.updates.channel = current;
         }
         let preparing = applying_phase(&status.phase);
         if self.updates.applying && !preparing {
@@ -531,6 +547,10 @@ impl State {
         {
             return None;
         }
+        let next = super::tasks::AfterSave::Install(Box::new(run));
+        let Some(super::tasks::AfterSave::Install(run)) = self.drafts_settled(next) else {
+            return None;
+        };
         self.updates.applying = true;
         self.updates.status.phase = Phase::Preparing;
         self.updates.status.error = None;
@@ -541,7 +561,8 @@ impl State {
             Some("Sidenote is getting the update ready to install.")
         } else if self.hex_record_busy() || self.hex_start_unresolved(None) {
             Some("Waiting for the recording command.")
-        } else if self.hex_recording() {
+        } else if self.hex_recording() || (self.native_recording_active() && !self.native_paused())
+        {
             Some("Stop the recording before installing.")
         } else if let Some(reason) = self.live_install_blocker() {
             Some(reason)
@@ -985,7 +1006,7 @@ pub fn notice(s: &State, p: Palette) -> Option<El> {
                     .items_center()
                     .px(16.0)
                     .py(8.0)
-                    .radius(8.0)
+                    .radius(crate::ui::kit::tokens::corner(8.0))
                     .fill(p.card)
                     .border(1.0, p.line)
                     .shadow(4.0, 16.0, p.shadow)
@@ -1046,14 +1067,15 @@ pub(super) fn listener_preparing(s: &State) -> bool {
         }
 }
 
+/// Sits in the title bar, which always has the room, so it never moves the page.
 pub(super) fn listener_wait_notice(s: &State, p: Palette) -> Option<El> {
     listener_preparing(s).then(|| {
         roles::SMALL
-            .wrap("Checking the meeting listener…", p.soft)
+            .line("Checking the meeting listener…", p.soft)
             .key("listener-startup-status")
             .role("status")
-            .px(24.0)
-            .py(6.0)
+            .shrink()
+            .min_w(0.0)
     })
 }
 
@@ -1166,8 +1188,13 @@ pub fn listener_preparing_scene(s: &mut State) {
 
 pub(in crate::ui) const LISTENER_DOWN: &str =
     "Recording is unavailable. Restart Sidenote to retry.";
+pub(in crate::ui) const LISTENER_UNSUPPORTED_LINUX: &str =
+    "Recording is not available on Linux yet.";
 
-pub fn listener_start_blocked(s: &State) -> Option<&'static str> {
+pub(in crate::ui) fn listener_start_blocked_for_platform(
+    s: &State,
+    listener_unsupported: bool,
+) -> Option<&'static str> {
     if s.updates.applying && applying_phase(&s.updates.status.phase) {
         return Some("Wait for Sidenote to finish installing the update.");
     }
@@ -1179,7 +1206,9 @@ pub fn listener_start_blocked(s: &State) -> Option<&'static str> {
     if status.preparing {
         Some("Checking the meeting listener")
     } else if !status.ready {
-        Some(if s.updates.listener_heal_unfinished() {
+        Some(if listener_unsupported {
+            LISTENER_UNSUPPORTED_LINUX
+        } else if s.updates.listener_heal_unfinished() {
             LISTENER_HEAL_STARTING
         } else {
             LISTENER_DOWN
@@ -1187,6 +1216,10 @@ pub fn listener_start_blocked(s: &State) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+pub fn listener_start_blocked(s: &State) -> Option<&'static str> {
+    listener_start_blocked_for_platform(s, cfg!(target_os = "linux"))
 }
 
 pub fn listener_ready(s: &State) -> bool {
@@ -1581,6 +1614,34 @@ mod listener_tests {
         }
     }
     #[test]
+    fn lost_channel_finishes_check_but_a_previous_channels_reply_is_ignored() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        let fallback = Channel::DEFAULT_UPDATE;
+        let choice = if fallback == Channel::Dev {
+            Channel::Stable
+        } else {
+            Channel::Dev
+        };
+        state.updates.channel = choice;
+        state.updates.status.phase = Phase::Checking;
+        let reply = || Status {
+            channel: Some(channel_label(fallback).to_ascii_lowercase()),
+            phase: Phase::Idle,
+            ..Status::default()
+        };
+
+        state.update_status_with_channel(reply(), || choice);
+        assert_eq!(state.updates.channel, choice);
+        assert_eq!(state.updates.status.phase, Phase::Checking);
+
+        state.update_status_with_channel(reply(), || fallback);
+        assert_eq!(state.updates.channel, fallback);
+        assert_eq!(state.updates.status.phase, Phase::Idle);
+        assert!(!busy(&state.updates.status));
+    }
+
+    #[test]
     fn channel_row_names_the_local_feed_override() {
         let folder = std::path::Path::new("E:/Sidenote updates");
         let title = channel_row_title(Some(folder), Channel::Dev);
@@ -1650,6 +1711,45 @@ mod listener_tests {
     }
 
     #[test]
+    fn listener_down_copy_reflects_platform_support() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.updates.scene = true;
+        state.updates.status.phase = Phase::Idle;
+        state.updates.listener = updates::ListenerStatus {
+            ready: false,
+            preparing: false,
+            error: Some("Synthetic listener down".into()),
+        };
+        let linux =
+            listener_start_blocked_for_platform(&state, true).expect("listener blocks start");
+        assert_eq!(linux, LISTENER_UNSUPPORTED_LINUX);
+        assert!(!linux.contains("Restart"), "{linux}");
+        assert_eq!(
+            listener_start_blocked_for_platform(&state, false),
+            Some(LISTENER_DOWN),
+            "a transient listener failure keeps the restart guidance"
+        );
+        let current_platform = if cfg!(target_os = "linux") {
+            LISTENER_UNSUPPORTED_LINUX
+        } else {
+            LISTENER_DOWN
+        };
+        assert_eq!(listener_start_blocked(&state), Some(current_platform));
+        state.updates.arm_listener_heal_for_tests();
+        assert_eq!(
+            listener_start_blocked_for_platform(&state, true),
+            Some(LISTENER_UNSUPPORTED_LINUX),
+            "platform support takes precedence over a futile retry"
+        );
+        assert_eq!(
+            listener_start_blocked_for_platform(&state, false),
+            Some(LISTENER_HEAL_STARTING)
+        );
+        while state.events_rx.try_recv().is_ok() {}
+    }
+
+    #[test]
     fn listener_failure_arms_the_heal_before_the_next_probe() {
         crate::test_paths::isolate();
         let mut state = State::new();
@@ -1663,10 +1763,16 @@ mod listener_tests {
         assert!(state.updates.listener_heal_unfinished());
         assert!(state.updates.heal_armed());
         state.updates.scene = true;
-        assert_eq!(listener_start_blocked(&state), Some(LISTENER_HEAL_STARTING));
+        assert_eq!(
+            listener_start_blocked_for_platform(&state, false),
+            Some(LISTENER_HEAL_STARTING)
+        );
         state.updates.spend_listener_heal_for_tests(false);
         assert!(state.updates.heal_exhausted());
-        assert_eq!(listener_start_blocked(&state), Some(LISTENER_DOWN));
+        assert_eq!(
+            listener_start_blocked_for_platform(&state, false),
+            Some(LISTENER_DOWN)
+        );
         while state.events_rx.try_recv().is_ok() {}
     }
 
@@ -1982,6 +2088,7 @@ pub(super) mod install_tests {
 
     #[test]
     fn persisted_summary_states_yield_to_the_worker_lifetime() {
+        let _scoped = crate::test_paths::scoped();
         let mut rt = ready_card();
         let dir = rt.state.store.root.join("local/notes-jobs");
         std::fs::create_dir_all(&dir).unwrap();
@@ -2011,6 +2118,7 @@ pub(super) mod install_tests {
 
     #[test]
     fn failed_start_and_retained_meeting_page_allow_install_when_safe() {
+        let _scoped = crate::test_paths::scoped();
         let mut rt = ready_card();
         rt.state.live = Some(Live::scene(LivePhase::Starting, None));
         assert_install(
@@ -2054,11 +2162,20 @@ pub(super) mod install_tests {
         use sidenote::hex_engine::{Feature, Support, sample_status};
 
         let mut s = ready_card().state;
+        (s.events_tx, s.events_rx) = std::sync::mpsc::channel();
         let status = hex::notes_stop_tests::status(false);
         let caps = [(Feature::RecordStart, Support::Supported)].into();
         s.hex_apply(hex::Msg::Caps(status.version.clone(), Ok(caps)));
         s.live = Some(Live::scene(LivePhase::Paused, None));
         s.hex_apply(hex::Msg::ObservedStatus(sample_status(|| Ok(status))));
+        struct NativeReady;
+        impl Drop for NativeReady {
+            fn drop(&mut self) {
+                sidenote::recorder::set_native_ready_for_tests(None);
+            }
+        }
+        sidenote::recorder::set_native_ready_for_tests(Some(true));
+        let _native_ready = NativeReady;
         assert!(hex::start_blocked(&s).is_none());
         s.live_open = true;
         s.live.as_mut().unwrap().generate_after_pause = true;
@@ -2139,5 +2256,91 @@ pub(super) mod install_tests {
                 .iter()
                 .any(|e| e.text.as_deref() == Some(message))
         );
+    }
+
+    #[test]
+    fn install_blocker_refuses_while_native_recorder_captures_and_allows_idle_or_paused() {
+        struct FakeNativeRecorder {
+            status: std::sync::Mutex<sidenote_recorder::RecorderStatus>,
+            paused: std::sync::atomic::AtomicBool,
+        }
+
+        impl sidenote_recorder::RecorderBackend for FakeNativeRecorder {
+            fn kind(&self) -> sidenote_recorder::BackendKind {
+                sidenote_recorder::BackendKind::Native
+            }
+
+            fn availability(&self) -> sidenote_recorder::Availability {
+                sidenote_recorder::Availability::Ready
+            }
+
+            fn start(
+                &self,
+                _request: &sidenote_recorder::StartRequest,
+            ) -> Result<sidenote_recorder::RecordingId, sidenote_recorder::RecorderError>
+            {
+                Err(sidenote_recorder::RecorderError::NotRecording)
+            }
+
+            fn stop(
+                &self,
+                _id: &sidenote_recorder::RecordingId,
+            ) -> Result<sidenote_recorder::StopReport, sidenote_recorder::RecorderError>
+            {
+                Err(sidenote_recorder::RecorderError::NotRecording)
+            }
+
+            fn is_paused(&self, _id: &sidenote_recorder::RecordingId) -> bool {
+                self.paused.load(std::sync::atomic::Ordering::Acquire)
+            }
+
+            fn status(
+                &self,
+            ) -> Result<sidenote_recorder::RecorderStatus, sidenote_recorder::RecorderError>
+            {
+                Ok(self
+                    .status
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .clone())
+            }
+
+            fn levels(
+                &self,
+            ) -> Result<Option<sidenote_recorder::Levels>, sidenote_recorder::RecorderError>
+            {
+                Ok(None)
+            }
+        }
+
+        let id = sidenote_recorder::RecordingId::new("100-1").unwrap();
+        let fake = std::sync::Arc::new(FakeNativeRecorder {
+            status: std::sync::Mutex::new(sidenote_recorder::RecorderStatus::Idle),
+            paused: std::sync::atomic::AtomicBool::new(false),
+        });
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = ready_card();
+        rt.state.hex.native_recorder = Some(fake.clone());
+        assert_ne!(
+            rt.state.install_blocker(),
+            Some("Stop the recording before installing.")
+        );
+
+        *fake.status.lock().unwrap() = sidenote_recorder::RecorderStatus::Recording {
+            id: id.clone(),
+            started_at_ms: 100,
+        };
+        assert_eq!(
+            rt.state.install_blocker(),
+            Some("Stop the recording before installing.")
+        );
+
+        fake.paused
+            .store(true, std::sync::atomic::Ordering::Release);
+        assert_ne!(
+            rt.state.install_blocker(),
+            Some("Stop the recording before installing.")
+        );
+        assert_eq!(rt.state.install_blocker(), None);
     }
 }

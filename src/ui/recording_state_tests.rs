@@ -12,6 +12,15 @@ const OTHER: &str = "1800000000002-2";
 /// Relaunches the named test in a child process; true in the parent, which has then checked it.
 fn in_parent(name: &str) -> bool {
     const FLAG: &str = "SIDENOTE_RECORDING_STATE_TEST";
+    let thread = std::thread::current();
+    let test = thread.name().unwrap();
+    let suffix = test
+        .strip_prefix("ui::recording_state_tests::")
+        .unwrap_or(test);
+    assert_eq!(
+        name, suffix,
+        "isolated recording-state test name does not match"
+    );
     if std::env::var(FLAG).ok().as_deref() == Some(name) {
         return false;
     }
@@ -136,53 +145,20 @@ fn hex_records(rt: &mut Runtime<State>) {
     rt.frame(0.2);
 }
 
-const NOTE: &str = "Recording. These notes update when you pause.";
-
-/// The texts inside the line over the notes; empty when the page has no such line.
-fn note_texts(rt: &Runtime<State>) -> Vec<String> {
-    let Some(root) = rt
-        .elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some("meeting-recording-note"))
-        .map(|e| e.path)
-    else {
-        return Vec::new();
-    };
-    rt.elements()
-        .into_iter()
-        .filter(|e| e.path.starts_with(&format!("{root}/")))
-        .filter_map(|e| e.text)
-        .collect()
-}
-
 #[test]
-fn the_notes_say_they_update_on_pause_only_while_recording() {
-    if in_parent("the_notes_say_they_update_on_pause_only_while_recording") {
+fn recording_badge_stays_hidden_across_recording_paused_and_ended() {
+    if in_parent("recording_badge_stays_hidden_across_recording_paused_and_ended") {
         return;
     }
     let mut rt = page(SavedPhase::Recording, DEFAULT_SIZE);
     hex_records(&mut rt);
     rt.settle_all();
     rt.frame(0.0);
-    // The line is the first thing in the notes: 16 above the Context heading, in its column.
-    assert_eq!(note_texts(&rt), [NOTE]);
-    let (note, context) = (
-        element(&rt, "meeting-recording-note").rect,
-        element(&rt, "sec-context").rect,
+    assert!(
+        rt.find("meeting-recording-note").is_none(),
+        "top Recording badge should be absent while recording"
     );
-    assert_eq!(context[1] - (note[1] + note[3]), 16.0);
-    assert_eq!(note[0], context[0]);
-    let dot = rt
-        .elements()
-        .into_iter()
-        .find(|e| {
-            e.path
-                .starts_with(&element(&rt, "meeting-recording-note").path)
-                && e.radius == 4.0
-        })
-        .expect("the live dot");
-    assert_eq!(dot.fill, theme::palette(true).danger);
-    // Pause finishes: the same page, a moment later, has no line.
+    assert!(rt.find("sec-context").is_some());
     rt.update(|s, _| s.parts_paused());
     rt.frame(0.2);
     assert!(
@@ -190,7 +166,6 @@ fn the_notes_say_they_update_on_pause_only_while_recording() {
         "still shown after Pause"
     );
     assert!(rt.find("sec-context").is_some());
-    // A meeting that has ended never shows it either.
     rt.update(|s, _| {
         let live = s.live.as_mut().unwrap();
         live.session.as_mut().unwrap().phase = SavedPhase::Ended;
@@ -200,10 +175,8 @@ fn the_notes_say_they_update_on_pause_only_while_recording() {
         rt.find("meeting-recording-note").is_none(),
         "shown for an ended meeting"
     );
-    // At 390 wide the line stays inside the page.
     let rt = page(SavedPhase::Recording, (390.0, 900.0));
-    let note = element(&rt, "meeting-recording-note").rect;
-    assert!(note[0] >= 0.0 && note[0] + note[2] <= 390.0, "{note:?}");
+    assert!(rt.find("meeting-recording-note").is_none());
 }
 
 /// The caption under the meta row (or the live page's header), joined; None when it is absent.
@@ -227,9 +200,8 @@ fn saved_caption_and_live_pill_show_recording_and_pause_in_their_own_headers() {
     if in_parent("saved_caption_and_live_pill_show_recording_and_pause_in_their_own_headers") {
         return;
     }
-    // The pill already shows the clock, so the meeting page says "recording" in two places only.
     let mut rt = page(SavedPhase::Recording, DEFAULT_SIZE);
-    assert!(rt.find("meeting-recording-note").is_some());
+    assert!(rt.find("meeting-recording-note").is_none());
     assert_eq!(
         caption(&rt),
         None,
@@ -328,7 +300,7 @@ fn recording_clock_stays_visible_on_the_live_page() {
     );
     let elsewhere = element(&rt, "recording-elsewhere-pill");
     assert_eq!(elsewhere.label.as_deref(), Some("Open the active meeting"));
-    assert_eq!(elsewhere.rect[3], 48.0);
+    assert_eq!(elsewhere.rect[3], 32.0);
     assert!(rt.find("meeting-pause").is_none());
     assert!(rt.find("meeting-resume").is_none());
     assert!(rt.find("hex-pause").is_none());
@@ -459,7 +431,7 @@ fn pause_icon_is_distinct_from_stop_and_works_by_mouse_and_keyboard() {
     let mut rt = page(SavedPhase::Recording, DEFAULT_SIZE);
     hex_records(&mut rt);
     let pause = element(&rt, "meeting-pause");
-    assert_eq!((pause.rect[2], pause.rect[3]), (32.0, 48.0));
+    assert_eq!((pause.rect[2], pause.rect[3]), (32.0, 32.0));
     assert_eq!(
         (pause.role, pause.label.as_deref(), pause.help.as_deref()),
         ("button", Some("Pause recording"), Some("Pause"))

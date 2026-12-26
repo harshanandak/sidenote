@@ -37,7 +37,7 @@ impl DeviceSettings {
             return Err(store_io::invalid("Invalid local device id"));
         }
         settings.role = role;
-        store_io::write(&path, &settings)
+        store_io::write_settings(&path, &settings, "device.json")
     }
 
     /// The name other devices show. Same rule as pairing: 1 to 80 characters, no control characters.
@@ -63,7 +63,7 @@ impl DeviceSettings {
             return Err(store_io::invalid("Invalid local device id"));
         }
         settings.name = name;
-        store_io::write(&path, &settings)
+        store_io::write_settings(&path, &settings, "device.json")
     }
 
     /// No identity creation or lock-file writes for agent read requests.
@@ -90,7 +90,7 @@ impl DeviceSettings {
             settings = store_io::read(&path)?;
             if settings.id.is_empty() {
                 settings.id = random_id()?;
-                store_io::write(&path, &settings)?;
+                store_io::write_settings(&path, &settings, "device.json")?;
             }
         }
         if !valid_id(&settings.id) {
@@ -156,6 +156,24 @@ mod tests {
         }
         assert_eq!(DeviceSettings::read_in(root.path())?.name, "Studio PC");
         assert!(DeviceSettings::valid_name(&"y".repeat(80)).is_some());
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn device_save_counts_as_saved_once_the_new_file_is_in_place() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        DeviceSettings::load_in(root)?;
+        DeviceSettings::set_name_in(root, "Studio PC")?;
+        let rename = || DeviceSettings::set_name_in(root, "Desk PC");
+
+        if let Some(result) = store_io::with_read_only_folder(root, rename) {
+            assert!(!store_io::is_written_not_durable(&result.unwrap_err()));
+            assert_eq!(DeviceSettings::read_in(root)?.name, "Studio PC");
+        }
+        store_io::with_failed_final_flush(rename)?;
+        assert_eq!(DeviceSettings::read_in(root)?.name, "Desk PC");
         Ok(())
     }
 }

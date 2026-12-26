@@ -60,7 +60,18 @@ fn overlap<R: Send>(operation: impl FnOnce(Pause) -> R + Send, compete: impl FnO
 }
 
 fn assert_writer_busy(f: &Fixture) {
-    let Err(DeleteError::RefusedBusy(failure)) = f.recycle(false, idle) else {
+    let result = super::super::recycle_meeting_with_wait(
+        &f.state,
+        &f.hex,
+        (FIRST, "Synthetic meeting".into()),
+        false,
+        &f.notes_lock,
+        || Some(idle()),
+        &mut None,
+        std::time::Duration::ZERO,
+        std::time::Duration::ZERO,
+    );
+    let Err(DeleteError::RefusedBusy(failure)) = result else {
         panic!("expected an active meeting writer to refuse recycle");
     };
     assert_eq!(
@@ -116,8 +127,11 @@ fn running_notes_keeps_the_writer_claim_through_publication() {
         } else {
             overlap(
                 |pause| {
+                    let mut pause = Some(pause);
                     f.recycle(false, || {
-                        pause();
+                        if let Some(pause) = pause.take() {
+                            pause();
+                        }
                         idle()
                     })
                 },
@@ -212,8 +226,11 @@ fn resume_save_and_recycle_have_one_winner() {
 
     overlap(
         |pause| {
+            let mut pause = Some(pause);
             f.recycle(false, || {
-                pause();
+                if let Some(pause) = pause.take() {
+                    pause();
+                }
                 idle()
             })
         },

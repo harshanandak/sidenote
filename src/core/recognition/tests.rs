@@ -112,6 +112,65 @@ fn denylists_reject_shared_mailboxes_and_80_plus_freemail_domains() {
         denylists::org_domain("<Priya.Nair@Northwind.IO>").as_deref(),
         Some("northwind.io")
     );
+    assert_eq!(
+        denylists::canonical_email("Ana@société.fr").as_deref(),
+        Some("ana@xn--socit-esab.fr")
+    );
+    for raw in ["Ana@société.fr", "ANA@SOCIÉTÉ.FR", "ana@xn--socit-esab.fr"] {
+        assert_eq!(
+            denylists::org_domain(raw).as_deref(),
+            Some("xn--socit-esab.fr"),
+            "{raw}"
+        );
+    }
+    assert_eq!(
+        denylists::canonical_email("Ana@foo_bar.example").as_deref(),
+        Some("ana@foo_bar.example")
+    );
+    assert_eq!(denylists::email_match_key("NOT-AN-EMAIL"), "not-an-email");
+}
+
+#[test]
+fn unicode_stored_email_resolves_a_punycode_email_only_signal() {
+    let root = tempfile::tempdir().unwrap();
+    let m = make_meeting(root.path(), "200-1");
+    let mut graph = GraphSnapshot::default();
+    graph.person_emails.insert(
+        "p-idn:e1".into(),
+        reg(PersonEmail {
+            address_norm: "ana@société.fr".into(),
+            source: "calendar".into(),
+            primary: true,
+            active: true,
+            locked: false,
+            updated_at: String::new(),
+        }),
+    );
+    let aff = Affiliations::default();
+    let domains = BTreeMap::new();
+    let orgs = OrgsSnapshot::default();
+    let ctx = SignalContext {
+        graph: &graph,
+        affiliations: &aff,
+        org_domains: &domains,
+        orgs: &orgs,
+    };
+
+    let rows = score_meeting(
+        &m,
+        &[sig(
+            "hex_manifest",
+            DecisionKind::SpeakerTurn,
+            SignalKind::TrustedSpeakerEmail,
+            Some("s1"),
+            None,
+            Some("ana@xn--socit-esab.fr"),
+        )],
+        &ctx,
+    );
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].candidate_person_id.as_deref(), Some("p-idn"));
+    assert_eq!(rows[0].score, 95);
 }
 
 #[test]
@@ -407,6 +466,48 @@ fn make_full_meeting(
     let mut m = Meeting::load(&folder).unwrap();
     m.source_device_id = Some("dev-local".into());
     m
+}
+
+#[test]
+fn number_labels_are_never_candidates() {
+    let root = tempfile::tempdir().unwrap();
+    let m = make_full_meeting(
+        root.path(),
+        "310-1",
+        r#"{"status":"complete","attendees":["Speaker 3","Asha Rao"],"speakers":[
+            {"id":"s1","name":"Speaker 1","from":"call_app"},
+            {"id":"s2","name":"Mira Fennick","from":"user"}]}"#,
+        "[00:00:01.000] s1 (English): Hi, I'm Speaker 1.\n\
+         [00:00:02.000] s1 (English): Ask Speaker_1 about it.\n\
+         [00:00:03.000] s1 (English): Hello, I'm Asha Rao.\n",
+        r#"{"people":["Speaker 1","Speaker_1","speaker 12","Mira Fennick"],
+            "todo":[{"owner":"Speaker_1"},{"owner":"Mira Fennick"}],
+            "to_settle":[{"question":"When?","waits_on":"speaker 12"}]}"#,
+    );
+    let graph = GraphSnapshot::default();
+    let roster = "| Person | Role |\n|---|---|\n| Mira Fennick | Engineer |\n| Speaker_1 | Guest |";
+    let aff = Affiliations::with_roster(&Default::default(), roster);
+    let domains = BTreeMap::new();
+    let orgs = OrgsSnapshot::default();
+    let ctx = SignalContext {
+        graph: &graph,
+        affiliations: &aff,
+        org_domains: &domains,
+        orgs: &orgs,
+    };
+    let names = |source: &dyn ParticipantSignalSource| -> std::collections::BTreeSet<String> {
+        let signals = source.extract(&m, &ctx);
+        signals
+            .into_iter()
+            .filter_map(|s| s.candidate_name)
+            .collect()
+    };
+    let only = |name: &str| std::collections::BTreeSet::from([name.to_owned()]);
+    assert_eq!(names(&HexManifestSignalSource), only("Mira Fennick"));
+    assert_eq!(names(&CalendarAndImportSource), only("Asha Rao"));
+    assert_eq!(names(&TranscriptCueScanner), only("Asha Rao"));
+    assert_eq!(names(&SummaryAndTaskSource), only("Mira Fennick"));
+    assert_eq!(names(&MarkdownRosterSource), only("Mira Fennick"));
 }
 
 #[test]
@@ -1056,6 +1157,74 @@ fn merged_source_dismissal_suppresses_canonical_candidate() {
     assert_eq!(rows[0].candidate_person_id.as_deref(), Some("p1"));
     assert!(rows[0].score >= 55);
     assert_eq!(rows[0].band, ActionBand::Suppressed);
+}
+
+#[test]
+fn load_meeting_reuses_stat_validated_cache_and_tracks_disk_changes() {
+    let root = tempfile::tempdir().unwrap();
+    let mut cache = RecognitionCache::default();
+    for i in 0..177 {
+        let id = format!("179395560{i:04}-1");
+        cache.meetings.insert(
+            id.clone(),
+            vec![ScoredSuggestion {
+                decision: DecisionKind::SpeakerTurn,
+                target_speaker: Some("s2".into()),
+                candidate_key: format!("person-{i}"),
+                candidate_person_id: Some(format!("p-{i}")),
+                candidate_name: Some(format!("Person {i}")),
+                candidate_email: Some(format!("person{i}@example.com")),
+                candidate_org: Some("Example".into()),
+                score: 90,
+                band: ActionBand::Suggest,
+                sources: vec!["calendar".into()],
+                evidence: vec!["Calendar attendee".into()],
+            }],
+        );
+    }
+    assert!(cache.save_if_changed(root.path()).unwrap());
+
+    let target = "1793955600000-1";
+    let scope_uncached = crate::core::file_reads::Scope::begin();
+    for _ in 0..40 {
+        let loaded = RecognitionCache::load(root.path()).unwrap();
+        assert_eq!(loaded.meetings[target].len(), 1);
+    }
+    let stats_uncached = scope_uncached.stats();
+    drop(scope_uncached);
+
+    let (warm_rows, warm_hash) = RecognitionCache::load_meeting(root.path(), target).unwrap();
+    assert_eq!(warm_rows.len(), 1);
+    assert!(!warm_hash.is_empty());
+
+    let scope_cached = crate::core::file_reads::Scope::begin();
+    for _ in 0..40 {
+        let (rows, hash) = RecognitionCache::load_meeting(root.path(), target).unwrap();
+        assert_eq!(rows, warm_rows);
+        assert_eq!(hash, warm_hash);
+    }
+    let stats_cached = scope_cached.stats();
+    drop(scope_cached);
+    assert_eq!(stats_cached.reads, 0);
+    assert_eq!(stats_uncached.reads, 1);
+
+    let stale_scope = crate::core::file_reads::Scope::begin();
+    let _seed_stale = RecognitionCache::load(root.path()).unwrap();
+    cache.meetings.remove(target);
+    assert!(cache.save_if_changed(root.path()).unwrap());
+    let (after_remove, new_hash) = RecognitionCache::load_meeting(root.path(), target).unwrap();
+    drop(stale_scope);
+    assert!(after_remove.is_empty());
+    assert_ne!(new_hash, warm_hash);
+
+    let path = root.path().join(CACHE_REL);
+    fs::write(&path, b"{not json").unwrap();
+    assert!(RecognitionCache::load_meeting(root.path(), target).is_err());
+
+    fs::remove_file(&path).unwrap();
+    let (after_delete, empty_hash) = RecognitionCache::load_meeting(root.path(), target).unwrap();
+    assert!(after_delete.is_empty());
+    assert!(empty_hash.is_empty());
 }
 
 #[path = "calibration_tests.rs"]

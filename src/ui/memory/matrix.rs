@@ -1,6 +1,6 @@
 use super::ledger::{Fact, PANE_AT, PANE_W, fact_row};
 use super::*;
-use crate::ui::kit::tokens::{Radius, Space};
+use crate::ui::kit::tokens::{Radius, Space, corner, row_height};
 use chrono::NaiveDate;
 use std::collections::HashMap;
 
@@ -13,7 +13,6 @@ const ALL_W: f32 = 48.0;
 const ROW_H: f32 = 40.0;
 const HEADER_H: f32 = 34.0;
 const TOP_NOTES: usize = 8;
-const COMPACT_AT: f32 = 700.0;
 const MIX_BASE: f32 = 0.15;
 const MIX_SPREAD: f32 = 0.30;
 const GROUP_ROWS: usize = 6;
@@ -113,7 +112,7 @@ fn compute_counts(m: &MemState) -> Counts {
         }
     }
     if !layout::pending_only(m.tab) {
-        let query = m.search.text.trim().to_lowercase();
+        let query = m.search_query();
         for record in &m.records {
             if !(m.record_matches_tab(record, m.tab) && m.record_matches_filters(record, &query)) {
                 continue;
@@ -374,7 +373,7 @@ fn cell_facts<'a>(
     let waiting = layout::matching_proposals(m, m.kind, Some(m.tab))
         .filter(|pp| pp.proposal.record_type == kind && in_row(deck::note(pp)))
         .collect();
-    let query = m.search.text.trim().to_lowercase();
+    let query = m.search_query();
     let remembered = if layout::pending_only(m.tab) {
         Vec::new()
     } else {
@@ -400,6 +399,7 @@ fn cell_accepts(m: &MemState, waiting: &[&PendingProposal]) -> Vec<PendingPropos
 }
 
 fn fact_group(
+    s: &State,
     line: &MatrixRow,
     kind: RecordType,
     name: &str,
@@ -419,7 +419,7 @@ fn fact_group(
             facts
                 .iter()
                 .take(GROUP_ROWS)
-                .map(|fact| fact_row(fact, "memory-matrix-fact", p)),
+                .map(|fact| fact_row(s, fact, "memory-matrix-fact", p)),
         );
     if more > 0 {
         group = group.child(
@@ -531,8 +531,15 @@ fn cell_pane(s: &State, data: &MatrixData, at: (usize, usize), p: Palette) -> El
                     p.soft,
                 )),
         )
-        .children(fact_group(line, kind, "Waiting", &waiting_facts, p))
-        .children(fact_group(line, kind, "Remembered", &remembered_facts, p))
+        .children(fact_group(s, line, kind, "Waiting", &waiting_facts, p))
+        .children(fact_group(
+            s,
+            line,
+            kind,
+            "Remembered",
+            &remembered_facts,
+            p,
+        ))
         .children(
             (dismiss_count > 0)
                 .then(|| col().w_full().pt(Space::X4).child(hairline(p)).child(foot)),
@@ -555,9 +562,13 @@ pub(super) fn open_cell(s: &mut State, note: &str, kind: RecordType, folded: boo
     }
     s.memory.layout_choice = layout::LayoutChoice::List;
     s.memory.kind = Some(kind);
-    s.memory.meeting = (!folded).then(|| note.to_owned());
+    let meeting = (!folded).then(|| note.to_owned());
+    s.memory.meeting.clone_from(&meeting);
     s.reconcile_memory_selection();
-    s.write_memory_filters(true);
+    s.save_memory_choice(|prefs| {
+        prefs.memory_kind = Some(kind);
+        prefs.memory_meeting = meeting;
+    });
 }
 
 fn handle_key(s: &mut State, event: &KeyEvent, tx: &mut Tx, include_enter: bool) -> bool {
@@ -601,8 +612,10 @@ fn handle_key(s: &mut State, event: &KeyEvent, tx: &mut Tx, include_enter: bool)
     true
 }
 
+/// Enter opens the selected cell only from the grid itself, so a focused button inside keeps it.
 fn grid_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
-    handle_key(s, event, tx, true)
+    let on_grid = tx.focused() == Some("memory-matrix");
+    handle_key(s, event, tx, on_grid)
 }
 
 /// Keys pressed elsewhere on the page, with Up and Down also from the search box. Focus follows, so Enter then opens the selected cell.
@@ -643,7 +656,7 @@ fn cell_el(
     let kind = data.columns[col_index];
     let cell = line.cells[col_index];
     if cell.total() == 0 {
-        return el().w(cell_w).h(CELL_H).radius(Radius::ROW);
+        return el().w(cell_w).h(CELL_H).radius(corner(Radius::ROW));
     }
     let mut content = row()
         .w_full()
@@ -667,7 +680,7 @@ fn cell_el(
         .checked(is_selected)
         .w(cell_w)
         .h(CELL_H)
-        .radius(Radius::ROW)
+        .radius(corner(Radius::ROW))
         .fill(cell_fill(cell, data.max_waiting, p))
         .on_press(move |s: &mut State| {
             if wide {
@@ -688,14 +701,7 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
     let data = data(m, &s.meetings);
     if data.is_empty() {
         return if layout::pending_only(m.tab) {
-            deck::body(
-                s,
-                Lay {
-                    compact: width < COMPACT_AT,
-                },
-                width,
-                p,
-            )
+            deck::body(s, width, p)
         } else {
             record_list(s, width, p)
         };
@@ -764,7 +770,7 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
                 .w(Space::X16)
                 .h(Space::X16)
                 .center()
-                .radius(Space::X4)
+                .radius(corner(Space::X4))
                 .fill(fill)
                 .border(Space::X1, border)
                 .children(selected.then(|| roles::META.bold().line("\u{2713}", p.button_ink)));
@@ -794,7 +800,7 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
             );
         let mut line = row()
             .w_full()
-            .h(ROW_H)
+            .h(row_height(ROW_H))
             .px(Space::X8)
             .gap(Space::X6)
             .items_center()
@@ -884,7 +890,7 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
             .mt(Space::X8)
             .px(Space::X12)
             .py(Space::X8)
-            .radius(Radius::ROW)
+            .radius(corner(Radius::ROW))
             .fill(p.chip)
             .items_center()
             .child(roles::SMALL.wrap(summary, p.ink).grow(1.0).min_w(Space::X0))
@@ -904,7 +910,7 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
         .label(format!(
             "Memory matrix. Arrow keys move. Enter opens. {selected_label}"
         ))
-        .focus_return("memory-layout-List")
+        .focus_return("memory-layout")
         .on_key(grid_key)
         .child(roles::META.wrap(
             "Memories by meeting and category. Select any cell to inspect or approve.",
@@ -978,6 +984,7 @@ mod tests {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            interrupted: false,
             notes_freshness: Default::default(),
             notes: String::new(),
             lines: Default::default(),
@@ -987,7 +994,7 @@ mod tests {
             minutes: None,
             export_path: None,
             tags: Vec::new(),
-            search: String::new(),
+            search: Default::default(),
         }
     }
 
@@ -1213,7 +1220,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut rt = render(page_state(root.path()), 1320.0);
         assert!(rt.find("memory-matrix").is_some());
+        press(&mut rt, "memory-layout");
         assert!(rt.find("memory-layout-Matrix").is_some());
+        press(&mut rt, "memory-layout-Matrix");
         rt.update(|_, tx| tx.focus("memory-matrix", true));
         rt.frame(0.0);
         rt.key(Key::Right.into());
@@ -1228,11 +1237,15 @@ mod tests {
         assert_eq!(rt.state.memory.layout_choice, layout::LayoutChoice::List);
         assert_eq!(rt.state.memory.kind, Some(RecordType::Decision));
         assert_eq!(rt.state.memory.meeting.as_deref(), Some("note-b"));
+        press(&mut rt, "memory-layout");
         press(&mut rt, "memory-layout-Deck");
-        press(&mut rt, "memory-view-All");
+        rt.update(|s, _| s.set_memory_view(Tab::All));
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
         assert_eq!(rt.state.memory.layout(), layout::EffectiveLayout::Deck);
         assert!(rt.find("mprop-p-b1").is_some());
-        assert!(rt.find("mrow-r-b").is_none());
+        assert!(rt.find("mrow-r-b").is_some());
         assert!(rt.find("memory-matrix").is_none());
     }
 
@@ -1251,8 +1264,10 @@ mod tests {
         state.memory.layout_choice = layout::LayoutChoice::Deck;
         assert_eq!(
             state.memory.shown_ids(),
-            ["p-b1", "p-b2", "p-b3", "p-a1"],
-            "a forced deck shows proposals only"
+            [
+                "p-b1", "p-b2", "p-b3", "p-a1", "r-a1", "r-a2", "r-b", "r-none", "r-story"
+            ],
+            "Kept in Cards lists saved memory after the suggestions"
         );
     }
 
@@ -1260,7 +1275,7 @@ mod tests {
     fn arrows_from_filters_and_search_move_focus_to_the_matrix() {
         let root = tempfile::tempdir().unwrap();
         let mut rt = render(page_state(root.path()), 1320.0);
-        for start in ["memory-view-All", "mem-search"] {
+        for start in ["memory-view-Pending", "mem-search"] {
             rt.update(|s, tx| {
                 s.memory.layout_choice = layout::LayoutChoice::Matrix;
                 s.memory.kind = None;
@@ -1316,6 +1331,21 @@ mod tests {
         rt.state.memory.matrix_notes.insert("hidden-folded".into());
         rt.frame(0.0);
         assert!(rt.find("memory-matrix-multi").is_none());
+    }
+
+    #[test]
+    fn enter_on_a_row_checkbox_selects_it_and_opens_no_cell() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = render(page_state(root.path()), 1320.0);
+        rt.update(|_, tx| tx.focus("memory-matrix-check-0", true));
+        rt.frame(0.0);
+        rt.repeat_key(Key::Enter.into());
+        rt.frame(0.0);
+        assert!(rt.state.memory.matrix_notes.is_empty());
+        rt.key(Key::Enter.into());
+        rt.frame(0.0);
+        assert_eq!(rt.state.memory.matrix_notes.len(), 1);
+        assert_eq!(rt.state.memory.layout_choice, layout::LayoutChoice::Matrix);
     }
 
     fn click(rt: &mut Runtime<State>, key: &str) {

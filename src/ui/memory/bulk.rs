@@ -1,5 +1,5 @@
 use super::*;
-use crate::ui::kit::tokens::Radius;
+use crate::ui::kit::tokens::{Radius, corner};
 use crate::ui::widgets::ButtonDisabled;
 use sidenote::core::memory::ProposalStatus;
 
@@ -278,7 +278,7 @@ pub(super) fn bar(s: &State, p: Palette) -> Option<El> {
         .flex_wrap()
         .px(Space::X12)
         .py(Space::X8)
-        .radius(Radius::ROW)
+        .radius(corner(Radius::ROW))
         .fill(p.chip)
         .role("group")
         .label(text.clone())

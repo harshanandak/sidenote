@@ -22,9 +22,9 @@ thread_local! {static BODY_READS: std::cell::Cell<usize> = const { std::cell::Ce
 thread_local! {
     pub(crate) static FIXED_FILE_STAMP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 thread_local! {
-    static AFTER_FILE_READ: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+    pub(crate) static AFTER_FILE_READ: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
 }
 #[cfg(test)]
 pub(crate) fn body_reads() -> usize {
@@ -34,11 +34,46 @@ pub(crate) fn body_reads() -> usize {
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "UNSAFE_MEETING_INPUT")
 }
+const REPLACED: &str = "MEETING_INPUT_REPLACED";
+const REPLACED_TRIES: usize = 8;
+/// Saving renames a new file over the old one, which leaves an open old file with no links.
+/// More than one link means the file is shared with another path, which is refused.
+#[cfg(unix)]
+fn link_error(links: u64) -> io::Error {
+    if links == 0 {
+        io::Error::new(io::ErrorKind::WouldBlock, REPLACED)
+    } else {
+        invalid()
+    }
+}
+/// Opens the path again when the file was replaced, and gives up after a few tries.
+fn retry_replaced<T>(mut read: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    for _ in 1..REPLACED_TRIES {
+        match read() {
+            Err(e) if e.get_ref().is_some_and(|e| e.to_string() == REPLACED) => {}
+            result => return result,
+        }
+    }
+    read()
+}
+const CHANGED_TRIES: usize = 5;
+/// Reads again when a writer changed the file during the read, and gives up after a few tries.
+pub(crate) fn retry_changed<T>(mut read: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    for _ in 1..CHANGED_TRIES {
+        match read() {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            result => return result,
+        }
+    }
+    read()
+}
 fn stamp(file: &fs::File, directory: bool) -> io::Result<String> {
     let m = file.metadata()?;
     #[cfg(unix)]
     if !directory && m.nlink() != 1 {
-        return Err(invalid());
+        return Err(link_error(m.nlink()));
     }
     #[cfg(test)]
     if !directory && FIXED_FILE_STAMP.get() {
@@ -106,6 +141,13 @@ fn open(parent: &fs::File, name: &std::ffi::OsStr, directory: bool) -> io::Resul
     }
     Ok(unsafe { fs::File::from_raw_fd(fd) })
 }
+/// What Windows lets others do to a file while it is open here. Unix never locks it.
+#[derive(Clone, Copy)]
+enum Sharing {
+    Read,
+    /// Also write, rename and delete, for the live transcript.
+    Live,
+}
 struct Directory {
     #[cfg(windows)]
     path: PathBuf,
@@ -162,17 +204,33 @@ impl Directory {
     }
 
     fn open_file(&mut self, relative: &str, required: bool) -> io::Result<Option<fs::File>> {
-        let file = self.open_regular(relative, required)?;
+        retry_replaced(|| self.open_once(relative, required, Sharing::Read))
+    }
+
+    fn open_once(
+        &mut self,
+        relative: &str,
+        required: bool,
+        sharing: Sharing,
+    ) -> io::Result<Option<fs::File>> {
+        let file = self.open_regular(relative, required, sharing)?;
         #[cfg(unix)]
         if let Some(m) = file.as_ref().map(fs::File::metadata).transpose()?
             && m.nlink() != 1
         {
-            return Err(invalid());
+            return Err(link_error(m.nlink()));
         }
         Ok(file)
     }
 
-    fn open_regular(&mut self, relative: &str, required: bool) -> io::Result<Option<fs::File>> {
+    fn open_regular(
+        &mut self,
+        relative: &str,
+        required: bool,
+        sharing: Sharing,
+    ) -> io::Result<Option<fs::File>> {
+        #[cfg(unix)]
+        let _ = sharing;
         let parts: Vec<_> = Path::new(relative).components().collect();
         if parts.is_empty() || parts.iter().any(|p| !matches!(p, Component::Normal(_))) {
             return Err(invalid());
@@ -198,7 +256,14 @@ impl Directory {
                     .map_err(|e| {
                         crate::core::store_io::op_error("inputs::open_regular parent", &parent, e)
                     })?;
-                if !f.metadata()?.is_dir() || f.metadata()?.file_attributes() & 0x400 != 0 {
+                let metadata = f.metadata().map_err(|e| {
+                    crate::core::store_io::op_error(
+                        "inputs::open_regular parent metadata",
+                        &parent,
+                        e,
+                    )
+                })?;
+                if !metadata.is_dir() || metadata.file_attributes() & 0x400 != 0 {
                     return Err(invalid());
                 }
                 self._pins.push(f);
@@ -206,7 +271,10 @@ impl Directory {
             let target = self.path.join(relative);
             fs::OpenOptions::new()
                 .read(true)
-                .share_mode(1)
+                .share_mode(match sharing {
+                    Sharing::Read => 1,
+                    Sharing::Live => 7,
+                })
                 .custom_flags(0x00200000)
                 .open(&target)
                 .map_err(|e| {
@@ -256,7 +324,7 @@ pub(crate) fn copy_fixture(source: &Path, destination: &Path) -> io::Result<()> 
                 let name = name.to_str().ok_or_else(invalid)?;
                 let input = scan
                     .directory
-                    .open_regular(name, true)?
+                    .open_regular(name, true, Sharing::Read)?
                     .ok_or_else(invalid)?;
                 if input.metadata()?.len() > FILE_LIMIT {
                     return Err(invalid());
@@ -365,6 +433,15 @@ pub(in crate::core) fn file_id(file: &fs::File) -> io::Result<(u64, [u8; 16])> {
     }
     Ok((info.VolumeSerialNumber, info.FileId.Identifier))
 }
+fn same_file(left: &fs::File, right: &fs::File) -> io::Result<bool> {
+    #[cfg(windows)]
+    return Ok(file_id(left)? == file_id(right)?);
+    #[cfg(unix)]
+    {
+        let (left, right) = (left.metadata()?, right.metadata()?);
+        Ok((left.dev(), left.ino()) == (right.dev(), right.ino()))
+    }
+}
 pub(crate) struct Snapshot {
     directory: Directory,
     files: Vec<Input>,
@@ -437,18 +514,62 @@ impl Snapshot {
     }
 
     pub(crate) fn open_file(path: &Path) -> io::Result<fs::File> {
+        retry_replaced(|| Self::open_once(path, Sharing::Read))
+    }
+    /// Opens the live transcript without stopping the recorder from adding to it.
+    pub(crate) fn open_file_live(path: &Path) -> io::Result<fs::File> {
+        retry_replaced(|| Self::open_once(path, Sharing::Live))
+    }
+    fn open_once(path: &Path, sharing: Sharing) -> io::Result<fs::File> {
         let mut directory = Directory::open(path.parent().ok_or_else(invalid)?)?;
         let name = path
             .file_name()
             .and_then(|n| n.to_str())
             .ok_or_else(invalid)?;
-        directory.open_file(name, true)?.ok_or_else(invalid)
+        directory
+            .open_once(name, true, sharing)?
+            .ok_or_else(invalid)
     }
     pub(crate) fn read_file(path: &Path, cap: u64) -> io::Result<Vec<u8>> {
-        Self::read_with(path, cap, || Self::open_file(path)).map(|(bytes, _, _)| bytes)
+        Self::read_with(path, cap, || Self::open_once(path, Sharing::Read))
+            .map(|(bytes, _, _)| bytes)
     }
     pub(crate) fn read_stamped(path: &Path, cap: u64) -> io::Result<(Vec<u8>, String)> {
-        let (bytes, file, stamp) = Self::read_with(path, cap, || Self::open_file(path))?;
+        Self::read_stamped_as(path, cap, Sharing::Read)
+    }
+    /// Like `read_stamped`, through [`Self::open_file_live`]. A change during the read is `WouldBlock`.
+    pub(crate) fn read_file_live(path: &Path, cap: u64) -> io::Result<(Vec<u8>, String)> {
+        Self::read_stamped_as(path, cap, Sharing::Live)
+    }
+    /// Reads a file that others may add to meanwhile, up to its size when opened, so the last
+    /// line can be cut. A file that shrinks or is replaced is read again, then `WouldBlock`.
+    pub(crate) fn read_file_growing(path: &Path, cap: u64) -> io::Result<Vec<u8>> {
+        retry_changed(|| {
+            let mut read = crate::core::idle_pass::Span::begin("file_reads");
+            let mut file = Self::open_file_live(path)?;
+            let size = file.metadata()?.len();
+            if size > cap {
+                return Err(invalid());
+            }
+            let mut bytes = Vec::new();
+            (&mut file).take(size).read_to_end(&mut bytes)?;
+            read.bytes(bytes.len());
+            #[cfg(test)]
+            if let Some(hook) = AFTER_FILE_READ.take() {
+                hook(path);
+            }
+            let now = Self::open_file_live(path)?;
+            if bytes.len() as u64 != size
+                || now.metadata()?.len() < size
+                || !same_file(&file, &now)?
+            {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            Ok(bytes)
+        })
+    }
+    fn read_stamped_as(path: &Path, cap: u64, sharing: Sharing) -> io::Result<(Vec<u8>, String)> {
+        let (bytes, file, stamp) = Self::read_with(path, cap, || Self::open_once(path, sharing))?;
         #[cfg(unix)]
         drop(file);
         #[cfg(windows)]
@@ -467,9 +588,16 @@ impl Snapshot {
         .map(|(bytes, _, _)| bytes)
     }
     fn read_with(
+        path: &Path,
+        cap: u64,
+        open: impl Fn() -> io::Result<fs::File>,
+    ) -> io::Result<(Vec<u8>, fs::File, String)> {
+        retry_replaced(|| Self::read_once(path, cap, &open))
+    }
+    fn read_once(
         _path: &Path,
         cap: u64,
-        open: impl FnOnce() -> io::Result<fs::File>,
+        open: impl Fn() -> io::Result<fs::File>,
     ) -> io::Result<(Vec<u8>, fs::File, String)> {
         let mut read = crate::core::idle_pass::Span::begin("file_reads");
         let mut file = open()?;
@@ -483,7 +611,7 @@ impl Snapshot {
         if bytes.len() as u64 > cap {
             return Err(invalid());
         }
-        #[cfg(all(test, target_os = "linux"))]
+        #[cfg(test)]
         if let Some(hook) = AFTER_FILE_READ.take() {
             hook(_path);
         }
@@ -742,6 +870,22 @@ pub(in crate::core) mod windows_tests {
     }
 
     #[test]
+    fn only_a_live_read_lets_others_write_the_open_file() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("live.ndjson");
+        fs::write(&path, b"one\n").unwrap();
+        let append = || fs::OpenOptions::new().append(true).open(&path);
+        let held = Snapshot::open_file(&path).unwrap();
+        assert_eq!(append().unwrap_err().raw_os_error(), Some(32));
+        drop(held);
+        let held = Snapshot::open_file_live(&path).unwrap();
+        append().unwrap().write_all(b"two\n").unwrap();
+        let (bytes, _) = Snapshot::read_file_live(&path, 100).unwrap();
+        assert_eq!(bytes, b"one\ntwo\n");
+        drop(held);
+    }
+
+    #[test]
     fn stamp_detects_same_size_rewrite_with_restored_modified_time() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("input.txt");
@@ -787,6 +931,92 @@ mod tests {
             Snapshot::read_file(&path, 1).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
+    }
+    #[test]
+    fn a_file_replaced_during_the_read_is_read_again() {
+        let (_root, folder) = fixture();
+        let path = folder.join("transcript.ndjson");
+        AFTER_FILE_READ.set(Some(|path| {
+            let next = path.with_extension("next");
+            fs::write(&next, b"replacement").unwrap();
+            fs::rename(next, path).unwrap();
+        }));
+        assert_eq!(
+            Snapshot::read_file(&path, JSON_MAX).unwrap(),
+            b"replacement"
+        );
+        AFTER_FILE_READ.set(Some(|path| fs::remove_file(path).unwrap()));
+        assert_eq!(
+            Snapshot::read_file(&path, JSON_MAX).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+    }
+    #[test]
+    fn a_file_replaced_during_every_read_is_busy_after_the_last_try() {
+        fn replace(path: &Path) {
+            let mut tries = fs::read(path).unwrap();
+            tries.push(b'x');
+            let next = path.with_extension("next");
+            fs::write(&next, tries).unwrap();
+            fs::rename(next, path).unwrap();
+            AFTER_FILE_READ.set(Some(replace));
+        }
+        let (_root, folder) = fixture();
+        let path = folder.join("transcript.ndjson");
+        fs::write(&path, b"").unwrap();
+        AFTER_FILE_READ.set(Some(replace));
+        let error = Snapshot::read_file(&path, JSON_MAX).unwrap_err();
+        AFTER_FILE_READ.set(None);
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(fs::read(&path).unwrap().len(), REPLACED_TRIES);
+    }
+    #[test]
+    fn an_open_file_with_no_links_is_busy_and_a_hard_link_is_unsafe() {
+        let (root, folder) = fixture();
+        let path = folder.join("transcript.ndjson");
+        let file = Snapshot::open_file(&path).unwrap();
+        fs::hard_link(&path, root.path().join("second")).unwrap();
+        for error in [
+            Snapshot::stamp(&file).unwrap_err(),
+            Snapshot::open_file(&path).unwrap_err(),
+            Snapshot::read_file(&path, JSON_MAX).unwrap_err(),
+        ] {
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        }
+        fs::remove_file(root.path().join("second")).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert_eq!(
+            Snapshot::stamp(&file).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+    }
+    #[test]
+    fn replaced_files_are_retried_a_bounded_number_of_times() {
+        let mut tries = 0;
+        let read = retry_replaced(|| {
+            tries += 1;
+            if tries < 3 {
+                return Err(link_error(0));
+            }
+            Ok(tries)
+        });
+        assert_eq!(read.unwrap(), 3);
+        let mut tries = 0;
+        let error = retry_replaced(|| -> io::Result<()> {
+            tries += 1;
+            Err(link_error(0))
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(tries, REPLACED_TRIES);
+        let mut tries = 0;
+        let error = retry_replaced(|| -> io::Result<()> {
+            tries += 1;
+            Err(link_error(2))
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(tries, 1);
     }
     #[test]
     fn stamps_key_defers_when_a_file_changes_between_stamp_passes() {

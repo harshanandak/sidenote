@@ -125,6 +125,11 @@ impl TaskStore {
             r.team_merge_suggestions = suggestions;
             return Ok(r);
         }
+        if companies.degraded {
+            return Err(store_io::invalid(
+                "Companies could not be read completely. Try again after the synced file is repaired.",
+            ));
+        }
         let capture = serde_json::to_vec(&json!({
             "teams": &teams, "people_sides": &profile.people_sides,
             "people_companies": &ui_cos, "people_emails": &ui_emails,

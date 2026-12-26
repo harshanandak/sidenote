@@ -338,3 +338,411 @@ fn pipeline_diagnostic_writer_failure_preserves_install_result() {
     let expected = "stage=child_exit reason=diagnostic_unavailable target=- exit=1 os_error=-";
     assert!(run.explain(error).contains(expected));
 }
+
+#[test]
+fn window_start_retries_pipeline_when_listener_prepare_fails() {
+    let report = |_: &Status| serde_json::Value::Null;
+    for succeeds in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let updates = root.path();
+        let marker = updates.join("pipeline-install.pending");
+        fs::write(&marker, VERSION).unwrap();
+        write_json(
+            &updates.join("updates.json"),
+            &serde_json::json!({
+                "phase": "Error",
+                "version": VERSION,
+                "error": PIPELINE_INSTALL_ERROR,
+            }),
+        )
+        .unwrap();
+        let listener_error = "synthetic listener preparation failure";
+        let installed = std::cell::Cell::new(false);
+        let result = start_installed(
+            updates,
+            Instant::now(),
+            |_, _| panic!("no listener resume marker"),
+            |_| Err(listener_error.into()),
+            |_| {
+                installed.set(true);
+                if succeeds {
+                    Ok(PipelineCompletion::Complete)
+                } else {
+                    Err(PIPELINE_INSTALL_ERROR.into())
+                }
+            },
+            || panic!("failed listener preparation must not resume auto-apply"),
+            report,
+        );
+        assert!(installed.get());
+        assert_eq!(result.unwrap_err(), listener_error);
+        if succeeds {
+            assert!(!install_state::pipeline_pending(updates));
+            assert_eq!(
+                install_state::completion_receipt_version(updates).as_deref(),
+                Some(VERSION)
+            );
+            assert!(read_saved_status(updates).error.is_none());
+        } else {
+            assert_eq!(fs::read(&marker).unwrap(), VERSION.as_bytes());
+            assert!(install_state::completion_receipt_version(updates).is_none());
+            let status = read_saved_status(updates);
+            assert_eq!(status.phase, Phase::Error);
+            assert_eq!(status.error.as_deref(), Some(PIPELINE_INSTALL_ERROR));
+        }
+    }
+}
+
+#[test]
+fn window_start_repairs_truncated_semver_prefix_marker() {
+    let report = |_: &Status| serde_json::Value::Null;
+    let base = VERSION
+        .split_once('-')
+        .map(|(core, _)| core)
+        .expect("prerelease VERSION required for semver prefix fixture");
+    assert!(semver::Version::parse(base).is_ok());
+    assert!(base.len() < VERSION.len() && VERSION.starts_with(base));
+
+    let root = tempfile::tempdir().unwrap();
+    let updates = root.path();
+    let marker = updates.join("pipeline-install.pending");
+    fs::write(&marker, base).unwrap();
+
+    let installed = std::cell::Cell::new(false);
+    let result = start_installed(
+        updates,
+        Instant::now(),
+        |_, _| panic!("no listener resume marker"),
+        |_| Ok(()),
+        |_| {
+            assert_eq!(fs::read(&marker).unwrap(), VERSION.as_bytes());
+            installed.set(true);
+            Err(PIPELINE_INSTALL_ERROR.into())
+        },
+        || false,
+        report,
+    );
+    assert!(!result.unwrap());
+    assert!(installed.get());
+    assert_eq!(fs::read(&marker).unwrap(), VERSION.as_bytes());
+    assert!(install_state::completion_receipt_version(updates).is_none());
+
+    installed.set(false);
+    let result = start_installed(
+        updates,
+        Instant::now(),
+        |_, _| panic!("no listener resume marker"),
+        |_| Ok(()),
+        |_| {
+            installed.set(true);
+            Ok(PipelineCompletion::Complete)
+        },
+        || false,
+        report,
+    );
+    assert!(!result.unwrap());
+    assert!(installed.get());
+    assert!(!install_state::pipeline_pending(updates));
+    assert_eq!(
+        install_state::completion_receipt_version(updates).as_deref(),
+        Some(VERSION)
+    );
+}
+
+#[test]
+fn window_start_rejects_foreign_semver_pipeline_marker() {
+    let report = |_: &Status| serde_json::Value::Null;
+    for foreign in ["0.1.0-dev.4", "9.9.9"] {
+        assert_ne!(foreign, VERSION);
+        assert!(!VERSION.starts_with(foreign));
+        assert!(semver::Version::parse(foreign).is_ok());
+
+        let root = tempfile::tempdir().unwrap();
+        let updates = root.path();
+        let marker = updates.join("pipeline-install.pending");
+        fs::write(&marker, foreign).unwrap();
+
+        let result = start_installed(
+            updates,
+            Instant::now(),
+            |_, _| panic!("no listener resume marker"),
+            |_| Ok(()),
+            |_| panic!("foreign version marker reached installer"),
+            || false,
+            report,
+        );
+        assert!(!result.unwrap());
+        assert_eq!(fs::read_to_string(&marker).unwrap(), foreign);
+        assert!(install_state::completion_receipt_version(updates).is_none());
+        let status = read_saved_status(updates);
+        assert_eq!(status.phase, Phase::Error);
+        assert_eq!(status.error.as_deref(), Some(PIPELINE_INSTALL_ERROR));
+    }
+}
+
+#[test]
+fn window_start_skips_pipeline_when_listener_stopping() {
+    let root = tempfile::tempdir().unwrap();
+    let updates = root.path();
+    let marker = updates.join("pipeline-install.pending");
+    fs::write(&marker, VERSION).unwrap();
+    let saved = serde_json::json!({
+        "phase": "Error",
+        "version": VERSION,
+        "error": PIPELINE_INSTALL_ERROR,
+    });
+    write_json(&updates.join("updates.json"), &saved).unwrap();
+    let before = fs::read(updates.join("updates.json")).unwrap();
+    let listener_error = "Sidenote is updating its meeting listener. Wait for the update to finish, then reopen Sidenote.";
+    let result = start_installed(
+        updates,
+        Instant::now(),
+        |_, _| panic!("no listener resume marker"),
+        |_| Err(listener_error.into()),
+        |_| Ok(PipelineCompletion::Deferred),
+        || panic!("stopping listener must not resume auto-apply"),
+        |_| panic!("stopping listener must not save status"),
+    );
+    assert_eq!(result.unwrap_err(), listener_error);
+    assert_eq!(fs::read(&marker).unwrap(), VERSION.as_bytes());
+    assert_eq!(fs::read(updates.join("updates.json")).unwrap(), before);
+    assert!(install_state::completion_receipt_version(updates).is_none());
+}
+
+#[test]
+fn missing_pipeline_marker_is_not_an_error() {
+    let root = tempfile::tempdir().unwrap();
+    let guard = InstallGuard::acquire(root.path()).unwrap();
+    let result = install_pending_pipeline(
+        &guard,
+        || panic!("missing marker reached the installer"),
+        || panic!("missing marker cleared status"),
+    );
+    assert_eq!(result, Ok(false));
+    let error = guard.pipeline.explain(PIPELINE_INSTALL_ERROR.into());
+    assert_eq!(error, PIPELINE_INSTALL_ERROR);
+}
+
+/// Windows refuses to read a directory (5) and to look inside an invalid folder name (123).
+#[test]
+fn unreadable_pipeline_marker_is_recorded_and_kept() {
+    let root = tempfile::tempdir().unwrap();
+    let marker = root.path().join("pipeline-install.pending");
+    fs::create_dir(&marker).unwrap();
+    let invalid = root.path().join("invalid|name");
+    for (directory, code) in [(root.path(), 5), (invalid.as_path(), 123)] {
+        let guard = InstallGuard {
+            _lock: tempfile::tempfile().unwrap(),
+            directory,
+            pipeline: Run::new("startup", Instant::now()),
+        };
+        let error = install_pending_pipeline(
+            &guard,
+            || panic!("unreadable marker reached the installer"),
+            || panic!("unreadable marker cleared status"),
+        )
+        .unwrap_err();
+        assert_eq!(error, PIPELINE_INSTALL_ERROR);
+        let expected = format!(
+            "stage=pending_read reason=diagnostic_unavailable \
+            target=updates/pipeline-pending exit=- os_error={code})"
+        );
+        let diagnostic = guard.pipeline.explain(error);
+        assert!(diagnostic.ends_with(&expected), "{diagnostic}");
+    }
+    assert!(marker.is_dir());
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+fn restart_requires_both_current_markers_and_window_arguments() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let resume = root.join("update-listener.resume");
+    let pending = root.join("pipeline-install.pending");
+    let deferred = format!("{VERSION}\ndeferred");
+    fs::write(&pending, &deferred).unwrap();
+    assert!(!defer_restart(root, &[]));
+    fs::write(&resume, "resume").unwrap();
+    fs::remove_file(&pending).unwrap();
+    assert!(!defer_restart(root, &[]));
+    for marker in ["0.0.0-other\ndeferred", VERSION] {
+        fs::write(&pending, marker).unwrap();
+        assert!(!defer_restart(root, &[]));
+    }
+    fs::write(&pending, deferred).unwrap();
+    assert!(defer_restart(root, &[]));
+    assert!(defer_restart(
+        root,
+        &[
+            "--data-dir",
+            "state",
+            "--meetings-dir",
+            "meetings",
+            "--peers-dir",
+            "peers"
+        ]
+        .map(Into::into)
+    ));
+    for flag in [
+        "--mcp",
+        "--service",
+        "--export-chats",
+        "--listen",
+        "--listener-isolated",
+        "--listener-status",
+        "--update-status",
+        "--update-check",
+        "--update-window-start",
+        "--update-apply",
+        "--update-probe",
+        "--scene",
+        "--snap",
+        "--tree",
+        "--script",
+        "--frames",
+        "--strip",
+        "--video",
+        "--list-scenes",
+        "--help",
+        "--sync-control",
+        "--task-proposals",
+        "--discover-runners",
+        "--response-times",
+        "--notebook-benchmark",
+        "--notebook-live-proof",
+        "--data-dir",
+        "--future-flag",
+    ] {
+        assert!(!defer_restart(root, &[flag.into()]), "{flag}");
+        assert!(
+            !defer_restart(root, &["--data-dir".into(), flag.into()]),
+            "{flag}"
+        );
+        assert!(!defer_restart(
+            root,
+            &[flag.into(), "value".into(), "--unknown".into()]
+        ));
+    }
+    fs::write(root.join("pipeline-install.activation-failed"), "").unwrap();
+    assert!(!defer_restart(root, &[]));
+}
+
+#[cfg(feature = "desktop")]
+pub(super) fn restart_repair_fixture() {
+    use crate::core::{self, recording_guard};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fast_hook(root).unwrap();
+    let defer = || restart_with(root, &[], || panic!("blocking repair"));
+    let admitted = || assert!(activity(ActivityKind::ListenerPipeline).is_ok());
+    defer();
+    assert!(std::panic::catch_unwind(|| with_restart_repair(|| panic!("closed"))).is_err());
+    admitted();
+    assert!(install_state::listener_pending(root));
+    assert!(install_state::pipeline_deferred(root));
+    let start = |preflight: Result<(), String>| {
+        with_restart_repair(|| {
+            start_installed(
+                root,
+                Instant::now(),
+                |guard, _| {
+                    reconcile_and_save(
+                        guard,
+                        || preflight,
+                        Some(|| Ok(PipelineCompletion::Complete)),
+                        || Ok(ListenerCompletion::Ready),
+                        |_| serde_json::Value::Null,
+                    )
+                    .and_then(|work| work.listener)
+                },
+                |_| panic!("skipped recovery"),
+                |_| panic!("retry only"),
+                || false,
+                |_| serde_json::Value::Null,
+            )
+        })
+    };
+    assert!(!start(Ok(())).unwrap());
+    assert!(!install_state::listener_pending(root));
+    assert!(!install_state::pipeline_pending(root));
+    assert_eq!(
+        install_state::completion_receipt_version(root).as_deref(),
+        Some(VERSION)
+    );
+
+    fast_hook(root).unwrap();
+    defer();
+    assert!(start(Err(ListenerTaskError::OtherUser.message())).is_err());
+    assert_eq!(read_status(root).phase, Phase::Error);
+    assert!(read_status(root).error.is_some());
+    admitted();
+
+    fast_hook(root).unwrap();
+    defer();
+    let (entered, ready) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(move || {
+            with_restart_repair(|| {
+                entered.send(()).unwrap();
+                wait.recv_timeout(Duration::from_secs(30)).unwrap();
+                Ok(false)
+            })
+        });
+        ready.recv().unwrap();
+        let Err(error) = activity(ActivityKind::ListenerPipeline) else {
+            panic!("admitted during repair")
+        };
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(error.to_string(), "An update is being installed");
+        assert!(activity(ActivityKind::ListenerCatchUp).is_ok());
+        let state = core::state_dir();
+        let meetings = core::meetings_dir();
+        let id = "1793946600000-4";
+        let folder = meetings.join(id);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(
+            folder.join("manifest.json"),
+            br#"{"status":"complete","duration_ms":20000,"created_at_ms":1793946600000}"#,
+        )
+        .unwrap();
+        fs::write(folder.join("transcript.ndjson"), br#"{"text":"synthetic"}"#).unwrap();
+        let mut config = core::Config::load_in(&state).unwrap();
+        config.notes = Some(core::notes::NotesSettings {
+            engine: "scripts".into(),
+            script: Some(root.join("synthetic.ps1")),
+            ..Default::default()
+        });
+        config.save(&state).unwrap();
+        assert_eq!(
+            recording_guard::eligibility(&state, &meetings, id).unwrap(),
+            recording_guard::Eligibility::Short
+        );
+        assert_eq!(
+            recording_guard::keep(id).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        let receipt = read_json(
+            state
+                .join("local/recording-guard")
+                .join(format!("{id}.json")),
+        );
+        assert_eq!(receipt["kept"], true);
+        assert_eq!(receipt["work_queued"], false);
+        assert_eq!(
+            recording_guard::eligibility(&state, &meetings, id).unwrap(),
+            recording_guard::Eligibility::Eligible
+        );
+        release.send(()).unwrap();
+        worker.join().unwrap().unwrap();
+    });
+    admitted();
+    start(Ok(())).unwrap();
+    assert!(!install_state::listener_pending(root));
+    assert!(!install_state::pipeline_pending(root));
+    assert_eq!(
+        install_state::completion_receipt_version(root).as_deref(),
+        Some(VERSION)
+    );
+}

@@ -468,3 +468,68 @@ fn ended_in_hex_aggregate_accepts_automatic_admission() {
     assert!(matches!(admission, Admission::Queued(_)));
     assert!(queue::read(&root.0, ID).unwrap().unwrap().request.is_none());
 }
+
+#[test]
+fn short_override_restores_prior_job_when_keep_in_fails() {
+    let root = Temp::new();
+    let inputs = prepared_aggregate(&root.0, false);
+    let settings = settings_fixture();
+    let path = queue::job_path(&root.0, ID);
+    queue::enqueue_request(
+        &root.0,
+        &inputs,
+        ID,
+        Some(Request::MakeNotes),
+        &settings,
+        false,
+    )
+    .unwrap();
+    let mut job = queue::read(&root.0, ID).unwrap().unwrap();
+    job.state = JobState::HelperLimit { exit: Some(1) };
+    job.attempts = 2;
+    job.transient_deferrals = 1;
+    job.next_try_at = Some(1_793_946_900_000);
+    job.helper = Some(Helper::Claude);
+    job.model = "claude-test".into();
+    job.instructions = "Prior instructions".into();
+    job.updated_at = 1_793_946_700_000;
+    job.message = "Claude limit reached".into();
+    job.sorting_pending = true;
+    job.transcript_revision = Some("prior-transcript-rev".into());
+    job.replace_summary = true;
+    store_io::write(&path, &job).unwrap();
+    let before = serde_json::to_value(&job).unwrap();
+
+    let guard_path = root
+        .0
+        .join("local/recording-guard")
+        .join(format!("{ID}.json"));
+    fs::create_dir_all(guard_path.parent().unwrap()).unwrap();
+    fs::write(&guard_path, b"invalid").unwrap();
+
+    let error = queue::enqueue_short(&root.0, ID, &settings).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    let after = queue::read(&root.0, ID).unwrap().unwrap();
+    assert_eq!(serde_json::to_value(&after).unwrap(), before);
+}
+
+#[test]
+fn short_override_removes_new_job_when_keep_in_fails_without_prior_row() {
+    let root = Temp::new();
+    prepared_aggregate(&root.0, false);
+    let settings = settings_fixture();
+    let path = queue::job_path(&root.0, ID);
+    assert!(!path.exists());
+
+    let guard_path = root
+        .0
+        .join("local/recording-guard")
+        .join(format!("{ID}.json"));
+    fs::create_dir_all(guard_path.parent().unwrap()).unwrap();
+    fs::write(&guard_path, b"invalid").unwrap();
+
+    let error = queue::enqueue_short(&root.0, ID, &settings).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    assert!(!path.exists());
+    assert!(queue::read(&root.0, ID).unwrap().is_none());
+}

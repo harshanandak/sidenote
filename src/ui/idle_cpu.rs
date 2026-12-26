@@ -178,6 +178,8 @@ fn idle_cpu_unchanged_refresh_does_not_rebuild() {
         return;
     }
     let (mut rt, receive) = refreshed_runtime();
+    #[cfg(test)]
+    drain_background_workers(&mut rt);
     let before = rt.stats.commits;
     let handle = rt.state.scan_tx.as_ref().unwrap();
     // A real scan request, with no filesystem mutation.
@@ -491,32 +493,22 @@ fn idle_cpu_hidden_window_live_ask_does_not_repaint() {
 }
 
 /// A runtime on one of the tooling perf scenes (`tools/perf`), for the
-/// motion gate cells below.
+/// motion gate cells below. The startup workers finish before the scene is applied, so a late
+/// refresh from the empty disk cannot replace its tasks.
 #[cfg(test)]
 fn motion_runtime(setup: fn(&mut State)) -> Runtime<State> {
     crate::test_paths::isolate();
-    let mut state = State::new();
-    setup(&mut state);
     let mut rt = Runtime::with_text(
-        state,
+        State::new(),
         view,
         DEFAULT_SIZE,
         Env::default(),
         TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
     );
     rt.poll = Some(poll);
+    drain_background_workers(&mut rt);
+    rt.update(|s, _| setup(s));
     rt
-}
-
-#[cfg(test)]
-fn motion_home_expand() -> rune::motion_gate::Recording {
-    use rune::motion_gate::Run;
-    let mut run = Run::new(motion_runtime(scene_perf_home), 60.0);
-    run.idle(0.5);
-    run.step();
-    run.act("expand the brief", |rt| Run::tap(rt, "home-brief-more"));
-    run.play(2.0);
-    run.rec
 }
 
 #[cfg(test)]
@@ -546,10 +538,10 @@ fn motion_meeting_scroll() -> rune::motion_gate::Recording {
     run.rec
 }
 
-/// Rune's motion gate over the main scenes this lane touches: expanding the
-/// Home brief, typing in Ask over a long thread, and scrolling a large
-/// meeting summary. Findings that are the interaction itself (an input
-/// landing outside an `act`) fail the gate; anything allowed here names why.
+/// Rune's motion gate over the main scenes this lane touches: typing in Ask
+/// over a long thread and scrolling a large meeting summary. Findings that are
+/// the interaction itself (an input landing outside an `act`) fail the gate;
+/// anything allowed here names why.
 #[cfg_attr(test, test)]
 fn idle_cpu_motion_gate_main_scenes() {
     #[cfg(test)]
@@ -559,38 +551,18 @@ fn idle_cpu_motion_gate_main_scenes() {
     use rune::motion_gate::{AllowRow, Job};
     rune::motion_gate::gate_rows(
         vec![
-            (
-                "home-brief-expand".into(),
-                Box::new(motion_home_expand) as Job,
-            ),
             ("ask-type".into(), Box::new(motion_ask_type) as Job),
             (
                 "meeting-scroll".into(),
                 Box::new(motion_meeting_scroll) as Job,
             ),
         ],
-        &[
-            AllowRow::new(
-                "jerk",
-                "home-cards",
-                "home-brief-expand",
-                "the brief expands instantly by design",
-            )
-            .max(1),
-            AllowRow::new(
-                "flash",
-                "ask-wrap",
-                "ask-type",
-                "the Ask card springs its fill in on focus, by design",
-            )
-            .max(1),
-            AllowRow::new(
-                "jerk",
-                "ask-more-prompts",
-                "ask-type",
-                "the prompt chip row slides as typing begins, by design",
-            )
-            .max(1),
-        ],
+        &[AllowRow::new(
+            "flash",
+            "ask-wrap",
+            "ask-type",
+            "the Ask card springs its fill in on focus, by design",
+        )
+        .max(1)],
     );
 }

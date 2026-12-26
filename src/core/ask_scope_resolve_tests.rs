@@ -46,6 +46,7 @@ fn mk_meeting(id: &str, title: &str, summary_canary: &str, transcript_canary: &s
         routed: None,
         routed_revision: String::new(),
         summary_language: None,
+        interrupted: false,
         notes_freshness: Default::default(),
         notes: String::new(),
         lines: Vec::new().into(),
@@ -53,7 +54,7 @@ fn mk_meeting(id: &str, title: &str, summary_canary: &str, transcript_canary: &s
         minutes: Some(15),
         export_path: None,
         tags: Vec::new(),
-        search: String::new(),
+        search: Default::default(),
     }
 }
 

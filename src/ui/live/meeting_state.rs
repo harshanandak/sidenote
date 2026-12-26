@@ -107,6 +107,19 @@ fn owns_recorder_snapshot(s: &State, m: &Meeting, live: Option<&Live>) -> bool {
     live.is_some_and(|live| live.owns_observation(s))
 }
 
+pub(in crate::ui) fn saved_elapsed_ms(s: &State, m: &Meeting) -> Option<u64> {
+    let snapshot = s.native_live_snapshot()?;
+    let id = snapshot.recording_id.as_deref()?;
+    let prior = if let Some(part) = m.parts.last().filter(|part| part.id == id) {
+        m.elapsed_ms().saturating_sub(part.duration_ms)
+    } else if m.pending_start_id.as_deref() == Some(id) {
+        m.elapsed_ms()
+    } else {
+        return None;
+    };
+    Some(prior.saturating_add(snapshot.saved_ms?))
+}
+
 fn elapsed_for(
     s: &State,
     m: Option<&Meeting>,
@@ -115,6 +128,9 @@ fn elapsed_for(
 ) -> Option<Duration> {
     match (m, state) {
         (Some(m), MeetingState::Recording | MeetingState::Paused | MeetingState::Ended) => {
+            if let Some(ms) = saved_elapsed_ms(s, m) {
+                return Some(Duration::from_millis(ms));
+            }
             let seconds = live.map_or_else(
                 || m.elapsed_ms() / 1000,
                 |live| recording_elapsed_secs(live, m),
@@ -192,9 +208,9 @@ pub(in crate::ui) fn derive(s: &State, id: Option<&str>) -> MeetingView {
     let notes_ready =
         (paused || ended) && (counted_ready || m.notes_ready(&core::state_dir()).unwrap_or(false));
 
-    let state = if m.pending_start_ms.is_some()
-        || (live_matches
-            && live.is_some_and(|live| live.phase == Phase::Starting && !live.start_failed))
+    let state = if live.is_none_or(|live| !live.start_failed)
+        && (m.pending_start_ms.is_some()
+            || (live_matches && live.is_some_and(|live| live.phase == Phase::Starting)))
     {
         MeetingState::Starting
     } else if recording {
@@ -430,6 +446,7 @@ mod tests {
 
     #[test]
     fn derive_covers_every_state_in_precedence_order() {
+        let _scoped = crate::test_paths::scoped();
         let mut s = state();
         let root = core::state_dir();
 
@@ -680,6 +697,7 @@ mod tests {
         if feed.lines.is_empty() {
             feed.lines.push(sidenote::core::live::LiveLine {
                 seconds: 1,
+                subsec_ms: None,
                 you: false,
                 speaker: None,
                 text: "An invented transcript line".into(),
@@ -690,7 +708,8 @@ mod tests {
     }
 
     #[cfg(feature = "tear-model")]
-    fn tear_fixture() -> TearFixture {
+    fn tear_fixture() -> (crate::test_paths::Scoped, TearFixture) {
+        let scoped = crate::test_paths::scoped();
         let mut s = state();
         let ids = tear_ids();
         let now_ms = chrono::Local::now().timestamp_millis();
@@ -706,11 +725,14 @@ mod tests {
         s.live = Some(live);
         s.selected = Some(ids[0].clone());
         tear_hex_recording(&mut s, None);
-        TearFixture {
-            s,
-            ids,
-            last_elapsed: [None, None],
-        }
+        (
+            scoped,
+            TearFixture {
+                s,
+                ids,
+                last_elapsed: [None, None],
+            },
+        )
     }
 
     #[cfg(feature = "tear-model")]
@@ -1077,7 +1099,7 @@ mod tests {
                 5..=9 => "medium",
                 _ => "long",
             });
-            let mut fx = tear_fixture();
+            let (_scoped, mut fx) = tear_fixture();
             tear_check(&mut fx, 0);
             for (step, act) in acts.iter().enumerate() {
                 let stale_press = matches!(act, TearAct::PressPause(_) | TearAct::PressResume(_));
@@ -1105,7 +1127,7 @@ mod tests {
     #[cfg(feature = "tear-model")]
     #[test]
     fn tear_resume_does_not_count_paused_time() {
-        let mut fx = tear_fixture();
+        let (_scoped, mut fx) = tear_fixture();
         let id = fx.ids[0].clone();
         tear_apply(&mut fx, &TearAct::Start(0));
         tear_apply(&mut fx, &TearAct::Adopt(0, 0));

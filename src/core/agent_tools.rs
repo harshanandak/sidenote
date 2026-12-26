@@ -1,6 +1,6 @@
 //! Transport-independent local agent operations. No runners, Hex control, or UI calls.
 use super::knowledge_index::{
-    Kind, Source,
+    Kind, KnowledgeIndex, Row, Source,
     catalog::{Built, Roots, View, recorder, with_fresh},
 };
 use super::{memory::*, *};
@@ -11,7 +11,7 @@ use meetings_tools::{
 };
 use serde_json::{Value, json};
 use std::cell::Cell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
@@ -32,9 +32,25 @@ struct Catalog {
     overrides_changed: StoreChange,
     local_device: String,
 }
+thread_local! { static CATALOG_LOADS: Cell<u64> = const { Cell::new(0) }; }
+thread_local! { static GET_MEETING_LOADS: Cell<u64> = const { Cell::new(0) }; }
+/// Total number of full catalogs loaded on this thread.
+pub fn catalog_loads() -> u64 {
+    CATALOG_LOADS.get()
+}
+
+/// Total number of meetings get_meeting has loaded directly on this thread.
+pub fn get_meeting_loads() -> u64 {
+    GET_MEETING_LOADS.get()
+}
+
 impl Catalog {
     fn load() -> Result<Self, String> {
-        let (meetings, mut warnings) = scan();
+        CATALOG_LOADS.set(catalog_loads() + 1);
+        let (meetings, warnings) = scan();
+        Self::from_meetings(meetings, warnings)
+    }
+    fn from_meetings(meetings: Vec<Meeting>, mut warnings: Vec<String>) -> Result<Self, String> {
         let store = TaskStore::default();
         let projects = read(store.load_projects())?;
         let mut ticks = HashMap::new();
@@ -111,7 +127,7 @@ impl Catalog {
                     self.projects
                         .projects
                         .iter()
-                        .any(|known| self.projects.resolve(known).eq_ignore_ascii_case(p))
+                        .any(|known| super::is_project(&self.projects.resolve(known), p))
                 })
         })
     }
@@ -242,6 +258,13 @@ impl Catalog {
                     people.push((key, name.clone(), vec![m.id.clone()]));
                 }
             }
+            let speakers = m
+                .lines
+                .iter()
+                .map(|line| line.who.as_str())
+                .filter(|who| !who.is_empty())
+                .collect::<BTreeSet<_>>()
+                .into_iter();
             sources.push(
                 IndexRow {
                     kind: Kind::Meeting,
@@ -255,6 +278,7 @@ impl Catalog {
                     fields: std::iter::once(("title", m.title.clone()))
                         .chain(m.summary.texts().map(|text| ("summary", text.to_owned())))
                         .chain([("notes", notes), ("transcript", m.transcript_raw.clone())])
+                        .chain(speakers.map(|who| ("transcript", who.to_owned())))
                         .collect(),
                 }
                 .source(),
@@ -372,10 +396,23 @@ impl Catalog {
         }
         let projects =
             serde_json::to_string(&self.projects).map_err(|_| "Could not serialize projects")?;
+        let mut search_project_names = project_names(&self.projects, &self.all_tasks);
+        search_project_names.extend(self.meetings.iter().filter_map(|m| self.project(m)));
+        search_project_names.sort();
+        search_project_names.dedup();
+        let project_names = serde_json::to_string(&search_project_names)
+            .map_err(|_| "Could not serialize projects")?;
+        let ticks: BTreeMap<_, _> = self.ticks.iter().collect();
+        let meeting_ticks =
+            serde_json::to_string(&ticks).map_err(|_| "Could not serialize task ticks")?;
         Ok(Built {
             sources,
             warnings,
-            meta: vec![("projects".into(), projects)],
+            meta: vec![
+                ("projects".into(), projects),
+                ("project_names".into(), project_names),
+                ("meeting_ticks".into(), meeting_ticks),
+            ],
         })
     }
 }
@@ -538,7 +575,7 @@ fn authorize(access: &Access, catalog: &Catalog) -> Result<Option<Authorized>, S
     let memory = read(MemoryStore::default().list_records())?;
     let suppressed = read(meeting_delete::suppressed_ids(&state_dir()))?;
     let graph = read(graph::GraphSnapshot::load(&state_dir()))?;
-    let orgs = read(orgs::OrgsSnapshot::load(&state_dir()))?;
+    let orgs = read(orgs::OrgsSnapshot::load_lenient(&state_dir()))?;
     let request = ask_scope::ScopeRequest {
         workspace_id: access.workspace,
         thread_id: "mcp-tools".into(),
@@ -658,6 +695,7 @@ impl ToolBackend for LocalBackend {
             ToolRequest::ProposeMemory(a) => propose_memory_data(&a, access),
             ToolRequest::ProposeTask(a) => propose_task_data(&a, access),
             ToolRequest::TranscriptSlice(a) => transcript_slice_data(&a, access),
+            ToolRequest::LiveTranscript(a) => live_transcript_data(&a, access),
             ToolRequest::Card(a) => {
                 let catalog = Catalog::load()?;
                 let authorized = authorize(access, &catalog)?;
@@ -726,6 +764,33 @@ fn not_suppressed(id: &str) -> ToolResult<bool> {
     let suppressed = meeting_delete::suppressed_ids(&state_dir())
         .map_err(|_| ToolError::new("Could not read merged app state. Check folder permissions and incomplete or corrupt local journals, then retry."))?;
     Ok(!suppressed.contains(id))
+}
+
+/// Loads one unmerged local or peer meeting when scan-independent folder lookup can find it.
+/// Any uncertain case returns None so the caller can use the exact catalog path.
+fn scoped_meeting(id: &str) -> Option<Meeting> {
+    if meeting_delete::suppressed_ids(&state_dir())
+        .ok()?
+        .contains(id)
+    {
+        return None;
+    }
+    let parts = super::meeting_parts::list(&state_dir()).ok()?;
+    if parts
+        .iter()
+        .any(|s| s.id == id || s.parts.iter().any(|p| p.id == id))
+    {
+        return None;
+    }
+    let folder = meeting_folder(id)?;
+    let peers = peers_dir();
+    let device = folder
+        .parent()
+        .filter(|parent| parent.parent() == Some(peers.as_path()))
+        .and_then(|parent| parent.file_name())
+        .map(|name| name.to_string_lossy().into_owned());
+    GET_MEETING_LOADS.set(get_meeting_loads() + 1);
+    super::meetings::load_scanned(&state_dir(), &folder, device.is_none(), device.as_deref())
 }
 
 /// Newest modification time across the files that make up one meeting's content.
@@ -912,6 +977,11 @@ fn find_task<'a>(catalog: &'a Catalog, id: &str) -> Option<&'a TaskItem> {
         })
 }
 
+/// Whether a key in the people store can be a person; loaded meetings are already filtered.
+fn is_person_key(key: &str) -> bool {
+    !key.trim().is_empty() && !super::speakers::is_number_label(key)
+}
+
 /// People mentioned as participants in authorized meetings or listed in the people store.
 ///
 /// Store keys are normalized, so participant names supply display names when available.
@@ -936,7 +1006,7 @@ fn people_index(catalog: &Catalog, authorized: Option<&Authorized>) -> BTreeSet<
                 .catalog
                 .people
                 .into_keys()
-                .filter(|key| !key.trim().is_empty() && !participants.contains(key)),
+                .filter(|key| is_person_key(key) && !participants.contains(key)),
         );
     }
     names
@@ -946,29 +1016,64 @@ fn person_card(
     catalog: &Catalog,
     authorized: Option<&Authorized>,
     name: &str,
+    teams: &Teams,
+    affiliations: &people::Affiliations,
 ) -> ToolResult<Value> {
-    let key = people::key(name);
+    let raw_key = people::key(name);
+    let canonical = affiliations.owner_name(name, teams);
+    let canonical_key = people::key(&canonical);
+    let allows_key = |key: &str| authorized.is_none_or(|auth| auth.people.contains(key));
+    let (card_name, key) = if allows_key(&canonical_key) {
+        (canonical.as_str(), canonical_key.clone())
+    } else {
+        (name, raw_key.clone())
+    };
     let companies = companies::Companies::load(&state_dir()).unwrap_or_default();
-    let link = companies.catalog.people.get(&key);
-    let orgs = read(orgs::OrgsSnapshot::load(&state_dir()))?;
-    let organization = link
-        .and_then(|link| link.company_id.as_ref())
-        .map(|id| orgs.resolve_org_id(id))
+    let orgs = read(orgs::OrgsSnapshot::load_lenient(&state_dir()))?;
+    let organization = affiliations
+        .resolve_by_name(&canonical, teams, |k| {
+            if !allows_key(k) {
+                return None;
+            }
+            let link = companies.catalog.people.get(k)?;
+            (link.explicitly_unlinked || link.company_id.is_some()).then(|| {
+                link.company_id
+                    .as_deref()
+                    .filter(|_| !link.explicitly_unlinked)
+                    .map(|id| orgs.resolve_org_id(id))
+            })
+        })
+        .flatten()
         .filter(|(_, conflict)| !conflict)
         .and_then(|(id, _)| orgs.orgs.get(&id))
         .map(|org| org.data.name.clone());
-    let email = link.and_then(|link| link.email.clone());
+    let email = affiliations
+        .resolve_by_name(&canonical, teams, |k| {
+            if !allows_key(k) {
+                return None;
+            }
+            let link = companies.catalog.people.get(k)?;
+            let email = link
+                .email
+                .as_deref()
+                .map(str::trim)
+                .filter(|email| !email.is_empty())
+                .map(str::to_owned);
+            (k == canonical_key || email.is_some()).then_some(email)
+        })
+        .flatten();
     let mut meetings = Vec::new();
     for meeting in &catalog.meetings {
         if authorized.is_some_and(|auth| !auth.meeting(&meeting.id)) {
             continue;
         }
-        if meeting
-            .summary
-            .people
-            .iter()
-            .any(|person| people::key(person) == key)
-        {
+        if meeting.summary.people.iter().any(|person| {
+            let person_key = people::key(person);
+            person_key == key
+                || (allows_key(&raw_key)
+                    && allows_key(&person_key)
+                    && people::key(&affiliations.owner_name(person, teams)) == canonical_key)
+        }) {
             meetings.push(json!({"id": meeting.id, "title": meeting.title,
                 "date": meeting.started.map(|d| d.to_rfc3339()),
                 "citation": format!("[[{}]]", meeting.id)}));
@@ -982,7 +1087,7 @@ fn person_card(
     let count = meetings.len();
     meetings.truncate(5);
     Ok(
-        json!({"kind": "person", "id": key, "name": name, "organization": organization,
+        json!({"kind": "person", "id": key, "name": card_name, "organization": organization,
         "email": email, "counts": {"meetings": count}, "recentMeetings": meetings}),
     )
 }
@@ -1000,7 +1105,7 @@ fn organization_card(
     let companies = companies::Companies::load(&state_dir()).map_err(|_| {
         ToolError::new("Could not read merged app state. Check folder permissions and retry.")
     })?;
-    let orgs = read(orgs::OrgsSnapshot::load(&state_dir()))?;
+    let orgs = read(orgs::OrgsSnapshot::load_lenient(&state_dir()))?;
     let key = people::key(id);
     let source = if orgs.orgs.contains_key(id) || orgs.merges.contains_key(id) {
         id
@@ -1024,6 +1129,7 @@ fn organization_card(
         .catalog
         .people
         .iter()
+        .filter(|(key, _)| is_person_key(key))
         .filter(|(key, _)| authorized.is_none_or(|auth| auth.people.contains(*key)))
         .filter(|(_, link)| {
             link.company_id
@@ -1164,16 +1270,33 @@ fn card_data(
             meeting_card(catalog, m)
         }
         "person" => {
-            feature_on(Feature::People, "Settings > Experimental features")?;
-            let name = people_index(catalog, authorized)
-                .into_iter()
+            let config = Config::load_in(&state_dir())
+                .map_err(|e| ToolError::new(format!("Could not read feature settings: {e}")))?;
+            if !config.features.enabled(Feature::People) {
+                return Err(ToolError::new(format!(
+                    "{} is off. Turn it on in Settings > Experimental features.",
+                    Feature::People.name()
+                )));
+            }
+            let teams = read(TaskStore::default().load_teams())?;
+            let affiliations = people::Affiliations::load(&config);
+            let indexed = people_index(catalog, authorized);
+            let name = indexed
+                .iter()
                 .find(|name| people::key(name) == id || *name == id)
+                .or_else(|| {
+                    authorized.is_none().then(|| {
+                        indexed
+                            .iter()
+                            .find(|name| people::key(&affiliations.owner_name(name, &teams)) == id)
+                    })?
+                })
                 .ok_or_else(|| {
                     ToolError::new(
                         "Person not found. Use search with kinds [\"person\"] to obtain an id.",
                     )
                 })?;
-            person_card(catalog, authorized, &name)?
+            person_card(catalog, authorized, name, &teams, &affiliations)?
         }
         "organization" => {
             feature_on(Feature::People, "Settings > Experimental features")?;
@@ -1192,9 +1315,298 @@ fn card_data(
     Ok(data)
 }
 
+const INDEX_READ_ERROR: &str = "Could not read the knowledge index. Retry.";
+
+struct IndexedMeeting {
+    row: Row,
+    payload: Value,
+    changed: Change,
+    participants: Vec<String>,
+}
+
+fn indexed_meeting(row: Row) -> Result<IndexedMeeting, String> {
+    let payload: Value =
+        serde_json::from_str(&row.payload).map_err(|_| INDEX_READ_ERROR.to_owned())?;
+    let changed: Change = serde_json::from_value(
+        payload
+            .get("changed")
+            .ok_or_else(|| INDEX_READ_ERROR.to_owned())?
+            .clone(),
+    )
+    .map_err(|_| INDEX_READ_ERROR.to_owned())?;
+    let participants: Vec<String> = serde_json::from_value(
+        payload
+            .get("participants")
+            .ok_or_else(|| INDEX_READ_ERROR.to_owned())?
+            .clone(),
+    )
+    .map_err(|_| INDEX_READ_ERROR.to_owned())?;
+    Ok(IndexedMeeting {
+        row,
+        payload,
+        changed,
+        participants,
+    })
+}
+
+fn indexed_meetings(index: &KnowledgeIndex) -> Result<Vec<IndexedMeeting>, String> {
+    index
+        .list(Kind::Meeting)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(indexed_meeting)
+        .collect()
+}
+
+fn required_meta<T: serde::de::DeserializeOwned>(
+    index: &KnowledgeIndex,
+    key: &str,
+) -> Result<T, String> {
+    let value = index
+        .meta(key)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| INDEX_READ_ERROR.to_owned())?;
+    serde_json::from_str(&value).map_err(|_| INDEX_READ_ERROR.to_owned())
+}
+
+fn payload_str<'a>(payload: &'a Value, key: &str) -> Result<&'a str, String> {
+    payload
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| INDEX_READ_ERROR.to_owned())
+}
+
+fn live_overrides_changed() -> Result<StoreChange, String> {
+    Ok(store_changed("task-overrides.json")?
+        .max(store_changed("projects.json")?)
+        .max(store_changed("teams.json")?))
+}
+
+fn search_rows_indexed(
+    a: &meetings_tools::Search,
+    access: &Access,
+    view: View<'_>,
+    since: Option<DateTime<FixedOffset>>,
+    start_time: DateTime<chrono::Utc>,
+) -> Result<BackendResponse, String> {
+    let index = view.index;
+    let query = a.query.trim();
+    let kinds: BTreeSet<&str> = a
+        .kinds
+        .as_ref()
+        .map(|kinds| kinds.iter().map(String::as_str).collect())
+        .unwrap_or_else(|| {
+            ["meeting", "person", "organization", "project", "task"]
+                .into_iter()
+                .collect()
+        });
+    let config = Config::load_in(&state_dir())
+        .map_err(|e| format!("Could not read feature settings: {e}"))?;
+    let people_on = config.features.enabled(Feature::People);
+    let projects_on = config.features.enabled(Feature::Projects);
+    let tasks_on = config.features.enabled(Feature::Tasks);
+    let people_requested = people_on && kinds.contains("person");
+    let projects_requested = projects_on && kinds.contains("project");
+    let meetings = if people_requested || projects_requested {
+        indexed_meetings(index)?
+    } else {
+        Vec::new()
+    };
+    let mut rows: Vec<(String, Value)> = Vec::new();
+    let mut newest = None;
+    if kinds.contains("meeting") {
+        let found = if query.is_empty() {
+            index.list(Kind::Meeting).map_err(|e| e.to_string())?
+        } else {
+            index
+                .search_filtered(query, &[Kind::Meeting], access.allows_transcripts())
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .map(|hit| hit.row)
+                .collect()
+        };
+        for row in found {
+            let meeting = indexed_meeting(row)?;
+            let date = meeting
+                .payload
+                .get("metadata")
+                .and_then(|metadata| metadata.get("date"))
+                .ok_or_else(|| INDEX_READ_ERROR.to_owned())?
+                .clone();
+            let changed = meeting.changed;
+            if !changed_after(changed, since) {
+                continue;
+            }
+            newest = newest.max(changed);
+            rows.push((
+                format!("meeting:{}", meeting.row.key),
+                json!({"id": format!("meeting:{}", meeting.row.key), "kind": "meeting",
+                    "title": meeting.row.title, "date": date,
+                    "uri": format!("meeting://{}", meeting.row.key)}),
+            ));
+        }
+    }
+    if people_requested {
+        let mut names = BTreeSet::new();
+        for meeting in &meetings {
+            for person in &meeting.participants {
+                if !person.trim().is_empty() {
+                    names.insert(person.trim().to_owned());
+                }
+            }
+        }
+        if let Ok(companies) = companies::Companies::load(&state_dir()) {
+            let participants: BTreeSet<_> = names.iter().map(|name| people::key(name)).collect();
+            names.extend(
+                companies
+                    .catalog
+                    .people
+                    .into_keys()
+                    .filter(|key| is_person_key(key) && !participants.contains(key)),
+            );
+        }
+        for name in names {
+            if super::search::match_ranges(&name, query).is_empty() {
+                continue;
+            }
+            let changed = meetings
+                .iter()
+                .filter(|m| m.participants.iter().any(|p| p.trim() == name))
+                .filter_map(|m| m.changed)
+                .max();
+            let key = people::key(&name);
+            if !changed_after(changed, since) {
+                continue;
+            }
+            newest = newest.max(changed);
+            rows.push((
+                format!("person:{key}"),
+                json!({"id": format!("person:{key}"), "kind": "person", "title": name,
+                    "uri": format!("person://{key}")}),
+            ));
+        }
+    }
+    if people_on
+        && kinds.contains("organization")
+        && let Ok(_companies) = companies::Companies::load(&state_dir())
+        && let Ok(orgs) = orgs::OrgsSnapshot::load_lenient(&state_dir())
+    {
+        let changed = store_changed(orgs::ORGS_STORE)?.time();
+        for (id, record) in &orgs.orgs {
+            let (canonical, conflict) = orgs.resolve_org_id(id);
+            if conflict || canonical != *id {
+                continue;
+            }
+            let company = &record.data;
+            let text = std::iter::once(company.name.clone())
+                .chain(orgs.effective_domains(id))
+                .chain(orgs.effective_aliases(id))
+                .chain(std::iter::once(company.notes.clone()))
+                .collect::<Vec<_>>()
+                .join("\n");
+            if super::search::match_ranges(&text, query).is_empty() {
+                continue;
+            }
+            if !changed_after(changed, since) {
+                continue;
+            }
+            newest = newest.max(changed);
+            rows.push((
+                format!("organization:{id}"),
+                json!({"id": format!("organization:{id}"), "kind": "organization",
+                        "title": company.name, "uri": format!("organization://{id}")}),
+            ));
+        }
+    }
+    if projects_requested {
+        let names: Vec<String> = required_meta(index, "x:project_names")?;
+        let meeting_changed = meetings.iter().filter_map(|m| m.changed).max();
+        let changed = live_overrides_changed()?
+            .max(StoreChange::Folder(meeting_changed))
+            .time();
+        for name in names {
+            if super::search::match_ranges(&name, query).is_empty() {
+                continue;
+            }
+            if !changed_after(changed, since) {
+                continue;
+            }
+            newest = newest.max(changed);
+            rows.push((
+                format!("project:{name}"),
+                json!({"id": format!("project:{name}"), "kind": "project", "title": name,
+                    "uri": format!("project://{name}")}),
+            ));
+        }
+    }
+    if tasks_on && kinds.contains("task") {
+        let ticks: HashMap<String, Change> = required_meta(index, "x:meeting_ticks")?;
+        let overrides = live_overrides_changed()?;
+        for hit in index
+            .search(query, &[Kind::Task])
+            .map_err(|e| e.to_string())?
+        {
+            let payload: Value =
+                serde_json::from_str(&hit.row.payload).map_err(|_| INDEX_READ_ERROR.to_owned())?;
+            let title = payload_str(&payload, "title")?;
+            let task = payload_str(&payload, "task")?;
+            let description = payload_str(&payload, "description")?;
+            let text = format!("{title}\n{task}\n{description}");
+            if super::search::match_ranges(&text, query).is_empty() {
+                continue;
+            }
+            let meeting_id = payload_str(&payload, "meeting_id")?;
+            let meeting_changed = match index
+                .get(Kind::Meeting, meeting_id)
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .next()
+            {
+                Some(row) => indexed_meeting(row)?.changed,
+                None => None,
+            };
+            let tick = ticks.get(meeting_id).copied().flatten();
+            let changed = overrides
+                .max(StoreChange::Folder(meeting_changed.max(tick)))
+                .time();
+            if !changed_after(changed, since) {
+                continue;
+            }
+            newest = newest.max(changed);
+            let id = payload_str(&payload, "id")?;
+            rows.push((
+                format!("task:{id}"),
+                json!({"id": format!("task:{id}"), "kind": "task", "title": title,
+                    "meeting_id": meeting_id, "uri": format!("task://{id}")}),
+            ));
+        }
+    }
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    rows.dedup_by(|a, b| a.0 == b.0);
+    Ok(BackendResponse::Rows {
+        rows,
+        warnings: view.warnings,
+        next_since: next_since(newest, since, start_time),
+    })
+}
+
 fn search_rows(a: &meetings_tools::Search, access: &Access) -> ToolResult<BackendResponse> {
     let start_time = chrono::Utc::now();
     let since = meetings_tools::since_time(a.since.as_deref())?;
+    if matches!(access.scope, ToolScope::AllMeetings) {
+        return Ok(indexed(|view| {
+            search_rows_indexed(a, access, view, since, start_time)
+        })?);
+    }
+    search_rows_catalog(a, access, since, start_time)
+}
+
+fn search_rows_catalog(
+    a: &meetings_tools::Search,
+    access: &Access,
+    since: Option<DateTime<FixedOffset>>,
+    start_time: DateTime<chrono::Utc>,
+) -> ToolResult<BackendResponse> {
     let catalog = Catalog::load()?;
     let authorized = authorize(access, &catalog)?;
     let warnings = catalog.warnings.clone();
@@ -1263,7 +1675,7 @@ fn search_rows(a: &meetings_tools::Search, access: &Access) -> ToolResult<Backen
     if config.features.enabled(Feature::People)
         && kinds.contains("organization")
         && let Ok(companies) = companies::Companies::load(&state_dir())
-        && let Ok(orgs) = orgs::OrgsSnapshot::load(&state_dir())
+        && let Ok(orgs) = orgs::OrgsSnapshot::load_lenient(&state_dir())
     {
         let changed = match authorized {
             Some(_) => None,
@@ -1367,6 +1779,51 @@ fn search_rows(a: &meetings_tools::Search, access: &Access) -> ToolResult<Backen
 
 fn fetch_data(a: &meetings_tools::Fetch, access: &Access) -> ToolResult<BackendResponse> {
     let (kind, id) = entity_id(&a.id).unwrap_or(("meeting", &a.id));
+    if kind == "meeting" && matches!(access.scope, ToolScope::AllMeetings) {
+        return Ok(indexed(|view| {
+            let index = view.index;
+            let row = index
+                .get(Kind::Meeting, id)
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .next()
+                .ok_or(
+                    "Meeting not found. Use search_meetings or list_meetings to obtain an id.",
+                )?;
+            let payload: Value =
+                serde_json::from_str(&row.payload).map_err(|_| INDEX_READ_ERROR.to_owned())?;
+            let summary: Summary = serde_json::from_value(
+                payload
+                    .get("summary")
+                    .ok_or_else(|| INDEX_READ_ERROR.to_owned())?
+                    .clone(),
+            )
+            .map_err(|_| INDEX_READ_ERROR.to_owned())?;
+            let text = |field: &str| -> Result<String, String> {
+                Ok(index
+                    .field(Kind::Meeting, &row.key, &row.recorder, field)
+                    .map_err(|e| e.to_string())?
+                    .unwrap_or_default())
+            };
+            let summary_text = summary.texts().collect::<Vec<_>>().join("\n");
+            let text = if access.allows_transcripts() {
+                format!(
+                    "{}\n{}\n{}\n{}",
+                    row.title,
+                    summary_text,
+                    text("notes")?,
+                    text("transcript")?
+                )
+            } else {
+                format!("{}\n{}\n{}", row.title, summary_text, text("notes")?)
+            };
+            Ok(BackendResponse::Data {
+                data: json!({"id": format!("meeting:{}", row.key), "kind": "meeting",
+                    "title": row.title, "uri": format!("meeting://{}", row.key), "text": text}),
+                warnings: view.warnings,
+            })
+        })?);
+    }
     let catalog = Catalog::load()?;
     let authorized = authorize(access, &catalog)?;
     let warnings = catalog.warnings.clone();
@@ -1501,6 +1958,193 @@ fn transcript_slice_data(
         data: json!({"id": meeting.id, "from_ms": a.from_ms, "to_ms": a.to_ms,
             "lines": lines, "truncated": truncated}),
         warnings,
+    })
+}
+
+const LIVE_OFF: &str = "Live reading is off. The owner can turn it on in Sidenote Settings.";
+const LIVE_MISSING: &str =
+    "No live meeting found. Leave out meeting_id to read the meeting being recorded now.";
+/// Newest recording folders searched for one that is being recorded.
+const LIVE_FOLDERS: usize = 32;
+
+struct LiveMeeting {
+    id: String,
+    state: &'static str,
+    started_ms: i64,
+    /// Has a saved parts record, which the catalog lists without the short-recording check.
+    joined: bool,
+    parts: Vec<live::Part>,
+}
+
+impl LiveMeeting {
+    /// A pause can end the current part, so the record decides between paused and ended.
+    fn joined(record: &super::meeting_parts::Meeting) -> Option<Self> {
+        use super::meeting_parts::Phase;
+        let last = record.parts.last()?;
+        let mut offset_ms = 0_u64;
+        let mut parts = Vec::new();
+        for part in &record.parts {
+            parts.push(live::Part {
+                folder: meetings_dir().join(&part.id),
+                offset_ms,
+            });
+            offset_ms = offset_ms.saturating_add(part.duration_ms);
+        }
+        let capturing = || live_folder_state(&last.id) == Some("recording");
+        Some(Self {
+            id: record.id.clone(),
+            state: match record.phase {
+                Phase::Ended => "ended",
+                Phase::Recording if capturing() => "recording",
+                Phase::Recording | Phase::Paused => "paused",
+            },
+            started_ms: last.started_ms,
+            joined: true,
+            parts,
+        })
+    }
+
+    fn single(id: &str) -> Option<Self> {
+        Some(Self {
+            id: id.into(),
+            state: live_folder_state(id)?,
+            started_ms: folder_start_ms(id).unwrap_or(0),
+            joined: false,
+            parts: vec![live::Part {
+                folder: meetings_dir().join(id),
+                offset_ms: 0,
+            }],
+        })
+    }
+
+    fn owns(&self, cursor: Option<&str>) -> bool {
+        cursor.is_some_and(|cursor| {
+            self.parts
+                .iter()
+                .any(|part| live::cursor_is_for(cursor, &part.folder))
+        })
+    }
+
+    /// Anything that cannot be checked counts as not visible, so no refusal tells one from another.
+    fn visible(&self, access: &Access) -> bool {
+        let parts = self.parts.iter().filter_map(|part| part.folder.file_name());
+        let mut ids = parts.filter_map(|id| id.to_str()).chain([self.id.as_str()]);
+        if !ids.all(|id| not_suppressed(id).unwrap_or(false)) {
+            return false;
+        }
+        let folder = &self.parts[0].folder;
+        if !self.joined && super::recording_guard::hidden(&state_dir(), folder, &self.id) {
+            return false;
+        }
+        match &access.scope {
+            ToolScope::AllMeetings => true,
+            ToolScope::Meeting(id) => *id == self.id,
+            _ => Catalog::load()
+                .and_then(|catalog| authorize(access, &catalog))
+                .is_ok_and(|scope| scope.is_none_or(|scope| scope.meeting(&self.id))),
+        }
+    }
+}
+
+fn folder_start_ms(id: &str) -> Option<i64> {
+    id.split_once('-')?.0.parse().ok()
+}
+
+fn live_folder_state(id: &str) -> Option<&'static str> {
+    let folder = live::find_folder_explicit(&meetings_dir(), id)?;
+    let folder = super::meetings::listed_folder(folder).ok()??;
+    let manifest = super::speakers::manifest(&folder).ok()?;
+    Some(match manifest["status"].as_str()? {
+        "starting" | "recording" => "recording",
+        _ => "ended",
+    })
+}
+
+/// A meeting being recorded comes first, then the one the cursor belongs to, then a paused one.
+fn live_meetings(
+    records: &[super::meeting_parts::Meeting],
+    cursor: Option<&str>,
+) -> Vec<LiveMeeting> {
+    let in_record = |id: &str| {
+        let mut parts = records.iter().flat_map(|record| &record.parts);
+        parts.any(|part| part.id == id)
+    };
+    let mut folders: Vec<(i64, String)> = super::file_reads::dir_iter(&meetings_dir())
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter_map(|id| Some((folder_start_ms(&id)?, id)))
+        .collect();
+    folders.sort_unstable_by(|a, b| b.cmp(a));
+    folders.truncate(LIVE_FOLDERS);
+    let mut found: Vec<_> = records.iter().filter_map(LiveMeeting::joined).collect();
+    let folders = folders.iter().filter(|(_, id)| !in_record(id));
+    found.extend(folders.filter_map(|(_, id)| LiveMeeting::single(id)));
+    found.retain(|m| m.state != "ended" || m.owns(cursor));
+    found.sort_by_cached_key(|m| {
+        let newest = std::cmp::Reverse(m.started_ms);
+        (m.state != "recording", !m.owns(cursor), newest)
+    });
+    found
+}
+
+/// Reads the lines written since the cursor. The switch is read from disk before anything about a
+/// meeting, so turning it off stops the next call.
+fn live_transcript_data(
+    a: &meetings_tools::LiveTranscript,
+    access: &Access,
+) -> ToolResult<BackendResponse> {
+    if !access.allows_transcripts() {
+        return Err("MCP_ACCESS_DENIED".into());
+    }
+    if !Config::live_transcript_allowed(&state_dir()) {
+        return Err(LIVE_OFF.into());
+    }
+    let cursor = a.cursor.as_deref();
+    let records = read(super::meeting_parts::list(&state_dir()))?;
+    let found: Vec<_> = match &a.meeting_id {
+        Some(id) => records
+            .iter()
+            .find(|record| record.id == *id || record.parts.iter().any(|part| part.id == *id))
+            .map_or_else(|| LiveMeeting::single(id), LiveMeeting::joined)
+            .into_iter()
+            .collect(),
+        None => live_meetings(&records, cursor),
+    };
+    let mut found = found.into_iter();
+    let meeting = found.find(|m| m.visible(access)).ok_or(LIVE_MISSING)?;
+    let mut data = json!({"id": meeting.id, "state": meeting.state, "lines": [],
+        "nextCursor": null, "truncated": false, "reset": false});
+    if meeting.state != "ended" {
+        let limit = live::Limit {
+            lines: meetings_tools::MAX_RESULTS,
+            bytes: meetings_tools::TEXT_BYTES,
+        };
+        let new =
+            live::read_since(&meeting.parts, cursor, limit, a.last_seconds).map_err(|error| {
+                match error.to_string().as_str() {
+                    live::BAD_CURSOR => live::BAD_CURSOR,
+                    live::TOO_LARGE => live::TOO_LARGE,
+                    _ => "Could not read the live transcript. Retry.",
+                }
+            })?;
+        let mut lines = Vec::new();
+        for line in new.lines {
+            let at = line.seconds;
+            let (h, m, s) = (at / 3600, at / 60 % 60, at % 60);
+            let other = line.speaker.as_deref().unwrap_or("Them");
+            lines.push(json!({"at_ms": at * 1000,
+                "speaker": if line.you { "You" } else { other }, "text": line.text,
+                "citation": format!("[[{}@{h:02}:{m:02}:{s:02}]]", meeting.id)}));
+        }
+        data["lines"] = lines.into();
+        data["nextCursor"] = json!(new.next);
+        data["truncated"] = json!(new.truncated);
+        data["reset"] = json!(new.reset);
+    }
+    Ok(BackendResponse::Data {
+        data,
+        warnings: Vec::new(),
     })
 }
 
@@ -1733,8 +2377,20 @@ fn meeting_data(a: &meetings_tools::GetMeeting, access: &Access) -> ToolResult<B
             })
         })?);
     }
-    let catalog = Catalog::load()?;
-    let authorized = authorize(access, &catalog)?;
+    let scoped = scoped_meeting(&a.id).and_then(|meeting| {
+        let catalog = Catalog::from_meetings(vec![meeting], Vec::new()).ok()?;
+        let authorized = authorize(access, &catalog).ok().flatten();
+        let allowed = authorized.as_ref().is_some_and(|auth| auth.meeting(&a.id));
+        allowed.then_some((catalog, authorized))
+    });
+    let (catalog, authorized) = match scoped {
+        Some(scoped) => scoped,
+        None => {
+            let catalog = Catalog::load()?;
+            let authorized = authorize(access, &catalog)?;
+            (catalog, authorized)
+        }
+    };
     let m = catalog
         .meetings
         .iter()
@@ -2400,6 +3056,7 @@ mod tests {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            interrupted: false,
             notes_freshness: Default::default(),
             notes: "Typed-only caf\u{e9} notes".into(),
             lines: Default::default(),
@@ -2732,5 +3389,498 @@ mod tests {
             );
             assert!(require_tool_enabled(root, name).is_ok(), "{name}");
         }
+    }
+    struct ScopedState {
+        root: tempfile::TempDir,
+        previous: Option<crate::core::TestScopedPaths>,
+    }
+
+    impl ScopedState {
+        fn new() -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let state = root.path().join("state");
+            let meetings = root.path().join("meetings");
+            let peers = root.path().join("peers");
+            for folder in [&state, &meetings, &peers] {
+                std::fs::create_dir_all(folder).unwrap();
+            }
+            let previous =
+                crate::core::set_test_scoped_paths((Some(state), Some(meetings), Some(peers)));
+            Self { root, previous }
+        }
+    }
+
+    impl Drop for ScopedState {
+        fn drop(&mut self) {
+            crate::core::restore_test_scoped_paths(self.previous.take());
+        }
+    }
+
+    fn write_fixture(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn kb_roster_repo(root: &Path, markdown: &str) -> PathBuf {
+        let repo = root.join("kb-repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new(if cfg!(windows) { "git.exe" } else { "git" })
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "Synthetic"]);
+        git(&["config", "user.email", "fixture@example.invalid"]);
+        std::fs::write(repo.join("people.md"), markdown).unwrap();
+        git(&["add", "people.md"]);
+        git(&["commit", "-qm", "roster"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        repo
+    }
+
+    fn write_kb_config(state: &Path, repo: &Path) {
+        write_fixture(
+            &state.join("config.json"),
+            &json!({
+                "version": 1,
+                "features": {"memory": true, "daily_check": true, "people": true, "projects": true, "tasks": true},
+                "knowledge_base": {
+                    "repo_path": repo.to_string_lossy(),
+                    "revision": "origin/main",
+                    "people_roster_source": "people.md"
+                },
+                "notes": {}
+            })
+            .to_string(),
+        );
+    }
+
+    fn write_meeting(folder: &Path, title: &str, people: &[&str]) {
+        std::fs::create_dir_all(folder).unwrap();
+        write_fixture(
+            &folder.join("manifest.json"),
+            r#"{"status":"complete","created_at_ms":1767225600000,"ended_at_ms":1767229200000}"#,
+        );
+        write_fixture(
+            &folder.join("english-summary.json"),
+            &json!({"title":title,"people":people,"context":[],"topics":[],"todo":[]}).to_string(),
+        );
+        write_fixture(&folder.join("english-transcript.md"), "");
+        write_fixture(&folder.join("notes.md"), "Synthetic typed notes\n");
+    }
+
+    #[test]
+    fn number_labels_are_not_people_in_agent_tools() {
+        let _scoped = ScopedState::new();
+        let state = state_dir();
+        write_fixture(
+            &state.join("config.json"),
+            r#"{"version":1,"features":{"people":true,"tasks":true},"notes":{}}"#,
+        );
+        let folder = meetings_dir().join("300-1");
+        write_meeting(&folder, "Planning", &[]);
+        let summary = folder.join("english-summary.json");
+        let saved = json!({
+            "title": "Planning",
+            "people": ["Speaker 1", "Speaker_1", "speaker 12", "Mira Fennick"],
+            "todo": [{"id": "first", "title": "Send it", "owner": "Speaker 1"}],
+        })
+        .to_string();
+        write_fixture(&summary, &saved);
+        TaskStore::new(state.clone())
+            .update_org("org-1", |org| org.name = "Acme".into())
+            .unwrap();
+        write_fixture(
+            &state.join("companies.json"),
+            &json!({
+                "catalog": {
+                    "records": {"org-1": {"id":"org-1","name":"Acme","domain":null,"aliases":[],"notes":""}},
+                    "people": {
+                        "speaker 2": {"company_id":"org-1","email":null},
+                        "mira fennick": {"company_id":"org-1","email":null}
+                    },
+                    "migrated": true
+                },
+                "undo": null
+            })
+            .to_string(),
+        );
+
+        let catalog = Catalog::load().unwrap();
+        assert_eq!(
+            people_index(&catalog, None),
+            BTreeSet::from(["Mira Fennick".to_owned()])
+        );
+        assert_eq!(catalog.all_tasks[0].owner.as_deref(), Some("Speaker 1"));
+        let built = catalog.sources().unwrap();
+        let indexed: Vec<_> = built
+            .sources
+            .iter()
+            .filter(|source| source.kind == Kind::Person)
+            .map(|source| source.title.as_str())
+            .collect();
+        assert_eq!(indexed, ["Mira Fennick"]);
+
+        for id in ["speaker 1", "speaker_1", "speaker 2"] {
+            assert!(
+                call("card", json!({"kind":"person","id":id})).is_err(),
+                "{id}"
+            );
+        }
+        let mira = call("card", json!({"kind":"person","id":"mira fennick"})).unwrap();
+        assert_eq!(mira["data"]["counts"]["meetings"], 1, "{mira}");
+        let org = call("card", json!({"kind":"organization","id":"org-1"})).unwrap();
+        assert_eq!(org["data"]["counts"]["people"], 1, "{org}");
+        assert_eq!(std::fs::read_to_string(&summary).unwrap(), saved);
+    }
+
+    #[test]
+    fn person_card_resolves_kb_alias_company_email_and_meetings() {
+        let scoped = ScopedState::new();
+        let state = state_dir();
+        let meetings = meetings_dir();
+        let repo = kb_roster_repo(
+            scoped.root.path(),
+            "# Team\n\n| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R, AR |\n| Blake Bell | Designer | AR |\n",
+        );
+        write_kb_config(&state, &repo);
+        write_fixture(&state.join("teams.json"), r#"{"teams":[]}"#);
+        write_meeting(&meetings.join("300-1"), "Planning", &["Avery Reed"]);
+        write_meeting(&meetings.join("400-1"), "Design sync", &["Avery R"]);
+        write_meeting(&meetings.join("500-1"), "Ambiguous sync", &["AR"]);
+        TaskStore::new(state.clone())
+            .update_org("org-1", |org| {
+                org.name = "Acme".into();
+            })
+            .unwrap();
+        TaskStore::new(state.clone())
+            .update_org("org-2", |org| {
+                org.name = "Beta".into();
+            })
+            .unwrap();
+        let companies_path = state.join("companies.json");
+        write_fixture(
+            &companies_path,
+            &json!({
+                "catalog": {
+                    "records": {
+                        "org-1": {"id":"org-1","name":"Acme","domain":null,"aliases":[],"notes":""},
+                        "org-2": {"id":"org-2","name":"Beta","domain":null,"aliases":[],"notes":""}
+                    },
+                    "people": {
+                        people::key("Avery R"): {"company_id":"org-1","email":"avery@acme.example"},
+                        people::key("AR"): {"company_id":"org-2","email":"ar@beta.example"}
+                    },
+                    "migrated": true
+                },
+                "undo": null
+            })
+            .to_string(),
+        );
+        let before_bytes = std::fs::read(&companies_path).unwrap();
+
+        let avery = call(
+            "card",
+            json!({"kind":"person","id":people::key("Avery Reed")}),
+        )
+        .unwrap();
+        let card = &avery["data"];
+        assert_eq!(card["id"], "avery reed", "{avery}");
+        assert_eq!(card["name"], "Avery Reed", "{avery}");
+        assert_eq!(card["organization"], "Acme", "{avery}");
+        assert_eq!(card["email"], "avery@acme.example", "{avery}");
+        assert_eq!(card["counts"]["meetings"], 2, "{avery}");
+
+        let alias = call("card", json!({"kind":"person","id":people::key("Avery R")})).unwrap();
+        let alias_card = &alias["data"];
+        assert_eq!(alias_card["id"], "avery reed", "{alias}");
+        assert_eq!(alias_card["name"], "Avery Reed", "{alias}");
+        assert_eq!(alias_card["organization"], "Acme", "{alias}");
+        assert_eq!(alias_card["email"], "avery@acme.example", "{alias}");
+        assert_eq!(alias_card["counts"]["meetings"], 2, "{alias}");
+
+        let ambiguous = call("card", json!({"kind":"person","id":people::key("AR")})).unwrap();
+        let amb_card = &ambiguous["data"];
+        assert_eq!(amb_card["id"], "ar", "{ambiguous}");
+        assert_eq!(amb_card["name"], "AR", "{ambiguous}");
+        assert_eq!(amb_card["organization"], "Beta", "{ambiguous}");
+        assert_eq!(amb_card["email"], "ar@beta.example", "{ambiguous}");
+        assert_eq!(amb_card["counts"]["meetings"], 1, "{ambiguous}");
+
+        assert_eq!(std::fs::read(&companies_path).unwrap(), before_bytes);
+    }
+
+    #[test]
+    fn person_card_respects_unlink_and_conflicting_alias_values() {
+        let scoped = ScopedState::new();
+        let state = state_dir();
+        let meetings = meetings_dir();
+        let repo = kb_roster_repo(
+            scoped.root.path(),
+            "# Team\n\n| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R, Av R |\n| Casey Morgan | Product | Casey M |\n| Dana Park | Ops | Dana P |\n",
+        );
+        write_kb_config(&state, &repo);
+        write_fixture(&state.join("teams.json"), r#"{"teams":[]}"#);
+        write_meeting(&meetings.join("300-1"), "Planning", &["Avery Reed"]);
+        write_meeting(&meetings.join("400-1"), "Review", &["Casey Morgan"]);
+        write_meeting(&meetings.join("500-1"), "Ops sync", &["Dana Park"]);
+        TaskStore::new(state.clone())
+            .update_org("org-1", |org| {
+                org.name = "Acme".into();
+            })
+            .unwrap();
+        TaskStore::new(state.clone())
+            .update_org("org-2", |org| {
+                org.name = "Beta".into();
+            })
+            .unwrap();
+        write_fixture(
+            &state.join("companies.json"),
+            &json!({
+                "catalog": {
+                    "records": {
+                        "org-1": {"id":"org-1","name":"Acme","domain":null,"aliases":[],"notes":""},
+                        "org-2": {"id":"org-2","name":"Beta","domain":null,"aliases":[],"notes":""}
+                    },
+                    "people": {
+                        people::key("Avery R"): {"company_id":"org-1","email":"avery1@acme.example"},
+                        people::key("Av R"): {"company_id":"org-2","email":"avery2@beta.example"},
+                        people::key("Casey Morgan"): {"company_id":null,"explicitly_unlinked":true,"email":null},
+                        people::key("Casey M"): {"company_id":"org-1","email":"casey@acme.example"},
+                        people::key("Dana P"): {"company_id":"org-1","email":"dana@acme.example"}
+                    },
+                    "migrated": true
+                },
+                "undo": null
+            })
+            .to_string(),
+        );
+
+        let dana = call(
+            "card",
+            json!({"kind":"person","id":people::key("Dana Park")}),
+        )
+        .unwrap();
+        assert_eq!(dana["data"]["organization"], "Acme", "{dana}");
+        assert_eq!(dana["data"]["email"], "dana@acme.example", "{dana}");
+
+        let avery = call(
+            "card",
+            json!({"kind":"person","id":people::key("Avery Reed")}),
+        )
+        .unwrap();
+        let card = &avery["data"];
+        assert!(card["organization"].is_null(), "{avery}");
+        assert!(card["email"].is_null(), "{avery}");
+        assert_eq!(card["counts"]["meetings"], 1, "{avery}");
+
+        let casey = call(
+            "card",
+            json!({"kind":"person","id":people::key("Casey Morgan")}),
+        )
+        .unwrap();
+        let card = &casey["data"];
+        assert!(card["organization"].is_null(), "{casey}");
+        assert!(card["email"].is_null(), "{casey}");
+        assert_eq!(card["counts"]["meetings"], 1, "{casey}");
+    }
+
+    #[test]
+    fn person_card_prefers_local_teams_alias_over_kb_alias() {
+        let scoped = ScopedState::new();
+        let state = state_dir();
+        let meetings = meetings_dir();
+        let repo = kb_roster_repo(
+            scoped.root.path(),
+            "# Team\n\n| Person | Role | Aliases |\n|---|---|---|\n| Sam King | Engineer | Sam K |\n",
+        );
+        write_kb_config(&state, &repo);
+        write_fixture(
+            &state.join("teams.json"),
+            r#"{"teams":[{"name":"Core","members":["Sam Knight"],"aliases":{"Sam K":"Sam Knight"}}]}"#,
+        );
+        write_meeting(&meetings.join("300-1"), "Alpha", &["Sam Knight"]);
+        write_meeting(&meetings.join("400-1"), "Beta", &["Sam K"]);
+        write_meeting(&meetings.join("500-1"), "Gamma", &["Sam King"]);
+
+        let knight = call(
+            "card",
+            json!({"kind":"person","id":people::key("Sam Knight")}),
+        )
+        .unwrap();
+        assert_eq!(knight["data"]["counts"]["meetings"], 2, "{knight}");
+
+        let king = call(
+            "card",
+            json!({"kind":"person","id":people::key("Sam King")}),
+        )
+        .unwrap();
+        assert_eq!(king["data"]["counts"]["meetings"], 1, "{king}");
+    }
+    #[test]
+    fn person_card_round_trips_returned_canonical_id_when_only_alias_is_indexed() {
+        let scoped = ScopedState::new();
+        let state = state_dir();
+        let meetings = meetings_dir();
+        let repo = kb_roster_repo(
+            scoped.root.path(),
+            "# Team\n\n| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R |\n",
+        );
+        write_kb_config(&state, &repo);
+        write_fixture(&state.join("teams.json"), r#"{"teams":[]}"#);
+        write_meeting(&meetings.join("300-1"), "Planning", &["Avery R"]);
+        TaskStore::new(state.clone())
+            .update_org("org-1", |org| {
+                org.name = "Acme".into();
+            })
+            .unwrap();
+        write_fixture(
+            &state.join("companies.json"),
+            &json!({
+                "catalog": {
+                    "records": {
+                        "org-1": {"id":"org-1","name":"Acme","domain":null,"aliases":[],"notes":""}
+                    },
+                    "people": {
+                        people::key("Avery R"): {"company_id":"org-1","email":"avery@acme.example"}
+                    },
+                    "migrated": true
+                },
+                "undo": null
+            })
+            .to_string(),
+        );
+
+        let by_alias = call("card", json!({"kind":"person","id":people::key("Avery R")})).unwrap();
+        let returned_id = by_alias["data"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(returned_id, "avery reed", "{by_alias}");
+        assert_eq!(by_alias["data"]["name"], "Avery Reed", "{by_alias}");
+        assert_eq!(by_alias["data"]["organization"], "Acme", "{by_alias}");
+        assert_eq!(
+            by_alias["data"]["email"], "avery@acme.example",
+            "{by_alias}"
+        );
+
+        let by_returned_id = call("card", json!({"kind":"person","id":returned_id})).unwrap();
+        assert_eq!(by_returned_id["data"], by_alias["data"]);
+    }
+
+    #[test]
+    fn person_card_scoped_hides_out_of_scope_canonical_and_merges_when_both_in_scope() {
+        let scoped = ScopedState::new();
+        let state = state_dir();
+        let meetings = meetings_dir();
+        let repo = kb_roster_repo(
+            scoped.root.path(),
+            "# Team\n\n| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R |\n",
+        );
+        write_kb_config(&state, &repo);
+        write_fixture(&state.join("teams.json"), r#"{"teams":[]}"#);
+        write_meeting(&meetings.join("300-1"), "Alias only", &["Avery R"]);
+        write_meeting(&meetings.join("400-1"), "Canonical only", &["Avery Reed"]);
+        write_meeting(
+            &meetings.join("500-1"),
+            "Both names",
+            &["Avery Reed", "Avery R"],
+        );
+        TaskStore::new(state.clone())
+            .update_org("org-1", |org| {
+                org.name = "Acme".into();
+            })
+            .unwrap();
+        write_fixture(
+            &state.join("companies.json"),
+            &json!({
+                "catalog": {
+                    "records": {
+                        "org-1": {"id":"org-1","name":"Acme","domain":null,"aliases":[],"notes":""}
+                    },
+                    "people": {
+                        people::key("Avery Reed"): {"company_id":"org-1","email":"reed@acme.example"}
+                    },
+                    "migrated": true
+                },
+                "undo": null
+            })
+            .to_string(),
+        );
+
+        let limited = Access::scoped(ToolScope::Meeting("300-1".into()));
+        let hidden =
+            call_with_access("card", json!({"kind":"person","id":"avery r"}), &limited).unwrap();
+        assert_eq!(hidden["data"]["id"], "avery r", "{hidden}");
+        assert_eq!(hidden["data"]["name"], "Avery R", "{hidden}");
+        assert!(hidden["data"]["organization"].is_null(), "{hidden}");
+        assert!(hidden["data"]["email"].is_null(), "{hidden}");
+        assert_eq!(hidden["data"]["counts"]["meetings"], 1, "{hidden}");
+        let again = call_with_access(
+            "card",
+            json!({"kind":"person","id":hidden["data"]["id"]}),
+            &limited,
+        )
+        .unwrap();
+        assert_eq!(again["data"], hidden["data"]);
+        assert!(
+            call_with_access("card", json!({"kind":"person","id":"avery reed"}), &limited,)
+                .is_err()
+        );
+
+        let both = Access::scoped(ToolScope::Meeting("500-1".into()));
+        let merged =
+            call_with_access("card", json!({"kind":"person","id":"avery r"}), &both).unwrap();
+        assert_eq!(merged["data"]["id"], "avery reed", "{merged}");
+        assert_eq!(merged["data"]["name"], "Avery Reed", "{merged}");
+        assert_eq!(merged["data"]["organization"], "Acme", "{merged}");
+        assert_eq!(merged["data"]["email"], "reed@acme.example", "{merged}");
+        assert_eq!(merged["data"]["counts"]["meetings"], 1, "{merged}");
+        let merged_again = call_with_access(
+            "card",
+            json!({"kind":"person","id":merged["data"]["id"]}),
+            &both,
+        )
+        .unwrap();
+        assert_eq!(merged_again["data"], merged["data"]);
+    }
+
+    #[test]
+    fn organization_card_stays_readable_when_own_journal_is_damaged() {
+        let scoped = ScopedState::new();
+        let state = state_dir();
+        let repo = kb_roster_repo(
+            scoped.root.path(),
+            "# Team\n\n| Person | Role | Aliases |\n|---|---|---|\n",
+        );
+        write_kb_config(&state, &repo);
+        let own = DeviceSettings::load_in(&state).unwrap().id;
+        TaskStore::new(state.clone())
+            .update_org("org-1", |org| {
+                org.name = "Acme".into();
+            })
+            .unwrap();
+        let store_hash = blake3::hash(orgs::ORGS_STORE.as_bytes())
+            .to_hex()
+            .to_string();
+        let own_dir = state.join("state").join(own).join(store_hash);
+        std::fs::create_dir_all(&own_dir).unwrap();
+        std::fs::write(own_dir.join("corrupt-own.json"), b"{").unwrap();
+
+        assert!(orgs::OrgsSnapshot::load(&state).is_err());
+
+        let result = call_with_access(
+            "card",
+            json!({"kind":"organization","id":"org-1"}),
+            &Access::local_all(),
+        )
+        .unwrap();
+        assert_eq!(result["data"]["name"], "Acme", "{result}");
     }
 }

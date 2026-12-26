@@ -27,7 +27,26 @@ pub(crate) struct Cache {
     stats: Stats,
     failed: Vec<PathBuf>,
 }
-thread_local! {static CACHE:RefCell<Option<Cache>>=const {RefCell::new(None)};}
+thread_local! {
+    static CACHE: RefCell<Option<Cache>> = const { RefCell::new(None) };
+    static UNCACHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+/// Bypasses the refresh cache on this thread until dropped.
+pub(crate) struct Uncached(std::marker::PhantomData<std::rc::Rc<()>>);
+impl Uncached {
+    pub(crate) fn begin() -> Self {
+        UNCACHED.with(|depth| depth.set(depth.get() + 1));
+        Self(Default::default())
+    }
+}
+impl Drop for Uncached {
+    fn drop(&mut self) {
+        UNCACHED.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}
+fn uncached() -> bool {
+    UNCACHED.with(|depth| depth.get() > 0)
+}
 pub struct Scope(std::marker::PhantomData<std::rc::Rc<()>>);
 impl Scope {
     pub fn begin() -> Self {
@@ -148,9 +167,8 @@ pub fn checked_metadata(path: &Path) -> io::Result<fs::Metadata> {
         }
         match fs::symlink_metadata(parent) {
             Ok(m) if crate::platform::linked(&m) => {
-                return Err(io::Error::new(
+                return Err(super::store_io::linked_path_with_kind(
                     io::ErrorKind::PermissionDenied,
-                    "Reparse directory",
                 ));
             }
             Ok(_) => mark_reparse_ok(parent),
@@ -171,6 +189,30 @@ pub(crate) fn read_fresh(path: &Path, cap: u64) -> io::Result<Arc<[u8]>> {
 }
 
 pub fn read(path: &Path, cap: u64) -> io::Result<Arc<[u8]>> {
+    read_with(path, cap, read_fresh)
+}
+/// A Windows publisher can still hold write and delete access while flushing the renamed file.
+pub(super) fn read_published(path: &Path, cap: u64) -> io::Result<Arc<[u8]>> {
+    read_with(path, cap, |path, cap| {
+        super::meeting_router::inputs::Snapshot::read_file_live(path, cap)
+            .map(|(bytes, _)| Arc::<[u8]>::from(bytes))
+    })
+}
+/// Like `read`, for the live transcript: the recorder can add to it meanwhile, so the last
+/// line can be cut.
+pub fn read_live(path: &Path, cap: u64) -> io::Result<Arc<[u8]>> {
+    read_with(path, cap, |path, cap| {
+        super::meeting_router::inputs::Snapshot::read_file_growing(path, cap).map(Arc::<[u8]>::from)
+    })
+}
+fn read_with(
+    path: &Path,
+    cap: u64,
+    fresh: fn(&Path, u64) -> io::Result<Arc<[u8]>>,
+) -> io::Result<Arc<[u8]>> {
+    if uncached() {
+        return fresh(path, cap);
+    }
     if let Some(cached) =
         CACHE.with(|c| c.borrow().as_ref().and_then(|c| c.files.get(path).cloned()))
     {
@@ -184,8 +226,7 @@ pub fn read(path: &Path, cap: u64) -> io::Result<Arc<[u8]>> {
                 }
             });
     }
-    let result =
-        super::meeting_router::inputs::Snapshot::read_file(path, cap).map(Arc::<[u8]>::from);
+    let result = fresh(path, cap);
     CACHE.with(|c| {
         if let Some(c) = c.borrow_mut().as_mut() {
             if let Ok(b) = &result {
@@ -221,6 +262,16 @@ pub fn text(path: &Path, cap: u64) -> io::Result<String> {
     String::from_utf8(read(path, cap)?.to_vec())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Invalid text"))
 }
+/// Like `text`, through [`read_live`]. Leaves out a character that is cut at the end.
+pub fn text_live(path: &Path, cap: u64) -> io::Result<String> {
+    let mut bytes = read_live(path, cap)?.to_vec();
+    if let Err(error) = std::str::from_utf8(&bytes)
+        && error.error_len().is_none()
+    {
+        bytes.truncate(error.valid_up_to());
+    }
+    String::from_utf8(bytes).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Invalid text"))
+}
 /// Forget a failed read and the listing that named the file, so both can be tried again.
 pub(super) fn forget(path: &Path) {
     CACHE.with(|c| {
@@ -236,8 +287,10 @@ pub(super) fn forget(path: &Path) {
 /// List a folder. When an entry disappears meanwhile, start again, because its replacement may be
 /// absent from this listing. Every restart needs another missing name, so this always ends.
 pub fn entries(path: &Path) -> io::Result<Vec<Arc<fs::DirEntry>>> {
-    if let Some(cached) =
-        CACHE.with(|c| c.borrow().as_ref().and_then(|c| c.dirs.get(path).cloned()))
+    let uncached = uncached();
+    if !uncached
+        && let Some(cached) =
+            CACHE.with(|c| c.borrow().as_ref().and_then(|c| c.dirs.get(path).cloned()))
     {
         return Ok(cached);
     }
@@ -281,13 +334,18 @@ pub fn entries(path: &Path) -> io::Result<Vec<Arc<fs::DirEntry>>> {
         Ok(out)
     })();
     match &result {
-        Ok(out) => CACHE.with(|c| {
-            if let Some(c) = c.borrow_mut().as_mut() {
-                c.stats.entries += out.len();
-                c.dirs.insert(path.into(), out.clone());
+        Ok(out) => {
+            if !uncached {
+                CACHE.with(|c| {
+                    if let Some(c) = c.borrow_mut().as_mut() {
+                        c.stats.entries += out.len();
+                        c.dirs.insert(path.into(), out.clone());
+                    }
+                });
             }
-        }),
-        Err(e) => error(path, e),
+        }
+        Err(e) if !uncached => error(path, e),
+        Err(_) => {}
     }
     result
 }
@@ -295,7 +353,6 @@ pub fn dir_iter(path: &Path) -> io::Result<impl Iterator<Item = io::Result<Arc<f
     Ok(entries(path)?.into_iter().map(Ok))
 }
 
-#[cfg(not(windows))]
 pub(crate) fn nofollow(path: &Path) -> io::Result<fs::File> {
     super::meeting_router::inputs::Snapshot::open_file(path)
 }

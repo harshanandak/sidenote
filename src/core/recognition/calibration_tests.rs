@@ -1,5 +1,8 @@
 use super::*;
-use crate::core::recognition::{apply::eligible, refresh_cache};
+use crate::core::recognition::{
+    apply::{eligible, unique_owner},
+    refresh_cache,
+};
 use SignalKind::*;
 
 fn catalog() -> GraphSnapshot {
@@ -54,6 +57,28 @@ fn count(cache: &RecognitionCache) -> usize {
 fn score_floor() {
     assert!(!eligible(TrustedSpeakerEmail, 91, 0, false));
     assert!(eligible(TrustedSpeakerEmail, 92, 0, false));
+}
+
+#[test]
+fn ownership_matches_unicode_punycode_and_legacy_fallback_addresses() {
+    let mut graph = catalog();
+    graph
+        .person_emails
+        .get_mut("p2:work")
+        .unwrap()
+        .data
+        .address_norm = "ana@société.fr".into();
+    assert!(unique_owner(&graph, "ana@xn--socit-esab.fr", "p2"));
+    assert!(unique_owner(&graph, "ANA@SOCIÉTÉ.FR", "p2"));
+    assert!(!unique_owner(&graph, "ana@xn--socit-esab.fr", "p1"));
+
+    graph
+        .person_emails
+        .get_mut("p2:work")
+        .unwrap()
+        .data
+        .address_norm = "ana@foo_bar.example".into();
+    assert!(unique_owner(&graph, "ANA@foo_bar.example", "p2"));
 }
 
 #[test]

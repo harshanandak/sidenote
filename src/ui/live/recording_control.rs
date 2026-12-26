@@ -4,13 +4,10 @@ use super::meeting_state::recording_elapsed_secs;
 use super::*;
 use crate::ui::{
     ask::DOCK_BUTTON,
-    kit::{
-        motion::AMBIENT_FPS,
-        tokens::{Size, Space},
-    },
-    widgets::{ButtonDisabled, ButtonRole, button, dot},
+    kit::tokens::{Size, Space},
+    widgets::{ButtonDisabled, ButtonRole, button},
 };
-use rune_motion::{Beat, Easing, Sequence};
+use rune_motion::{Beat, Easing, Sequence, StepPosition};
 use sidenote::core::{
     self,
     live::{RECOVERY_START_TOLERANCE_MS, STOP_START_TOLERANCE_MS},
@@ -18,6 +15,12 @@ use sidenote::core::{
     notes::JobState,
 };
 
+#[path = "recording_control/highlights.rs"]
+pub(super) mod highlights;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+#[path = "recording_control/nub.rs"]
+pub(in crate::ui) mod nub;
 #[path = "pill.rs"]
 mod pill;
 
@@ -157,29 +160,6 @@ fn session(s: &State) -> Option<meeting_parts::Meeting> {
                 .and_then(|id| meeting_parts::read(&core::state_dir(), id).ok().flatten())
         })
 }
-fn is_recording(s: &State, m: &Option<meeting_parts::Meeting>) -> bool {
-    m.as_ref().is_some_and(|m| m.phase == SavedPhase::Recording)
-        || (s.selected.is_none() && s.live.as_ref().is_some_and(|l| l.phase == Phase::Recording))
-}
-/// Level E: the line over the notes of the meeting that is recording. The notes are written when
-/// it pauses, so until then they are the last ones.
-pub(in crate::ui) fn recording_note(s: &State, p: Palette) -> Option<El> {
-    is_recording(s, &session(s)).then(|| {
-        let unknown = RecordingStatus::for_live(s, s.live.as_ref()) == RecordingStatus::Unknown;
-        let words = if unknown {
-            RecordingStatus::Unknown.label()
-        } else {
-            "Recording. These notes update when you pause."
-        };
-        row()
-            .key("meeting-recording-note")
-            .gap(8.0)
-            .items_center()
-            .mb(16.0)
-            .child(dot(8.0, if unknown { p.warn } else { p.danger }))
-            .child(roles::SMALL.wrap(words, p.faint))
-    })
-}
 /// Whether `pane` mounts the live page's Ask bar, which carries the
 /// recording nub: it stays while the transcript finishes, except on the page
 /// that asks to save notes first. While Making it needs a focused question or
@@ -213,14 +193,42 @@ fn meeting_views(
     (shown, other)
 }
 
+fn page_controls(
+    s: &State,
+    shown: &meeting_state::MeetingView,
+    elsewhere: Option<&meeting_state::MeetingView>,
+) -> Vec<meeting_state::Control> {
+    let mut controls = meeting_state::controls(shown, elsewhere);
+    if matches!(
+        shown.state,
+        meeting_state::MeetingState::Idle
+            | meeting_state::MeetingState::NotesReady { stale: false }
+    ) && let Some(id) = &shown.id
+        && s.meetings
+            .iter()
+            .any(|m| &m.id == id && crate::ui::meeting::reading::saved_generate_offered(s, m))
+    {
+        controls.push(meeting_state::Control::Generate(id.clone()));
+    }
+    controls
+}
+
 fn generate_control_blocked(s: &State, control: &meeting_state::Control) -> bool {
     let meeting_state::Control::Generate(id) = control else {
         return false;
     };
-    let Some(saved) = s.meetings.iter().find(|m| &m.id == id) else {
-        return false;
-    };
-    if saved.device.is_some() || crate::ui::meeting::reading::summary_pane_generates(s, saved) {
+    if s.notes_blocked_by_parts(id)
+        || s.current().is_some_and(|m| {
+            &m.id == id && crate::ui::meeting::transcribe_again::notes_blocked(s, m)
+        })
+    {
+        return true;
+    }
+    if let Some(saved) = s.meetings.iter().find(|m| &m.id == id)
+        && (saved.device.is_some()
+            || s.selected.as_ref() == Some(id)
+                && crate::ui::meeting::reading::banner_generates(s, saved))
+    {
         return true;
     }
     s.on_live()
@@ -269,50 +277,133 @@ fn open_live_timer(s: &State, view: &meeting_state::MeetingView) -> pill::TimeTa
 }
 
 /// The capsule's logo without the button's own fill and edge, so the capsule
-/// reads as one shape beside the Ask bar. Its hover follows the capsule's end.
+/// reads as one shape inside the Ask bar. Its hover follows the capsule's end.
 fn flat_logo(logo: El) -> El {
-    const END: f32 = crate::ui::kit::tokens::Radius::ASK;
+    const END: f32 = crate::ui::kit::tokens::Radius::LIVE_PILL;
     logo.fill(rune::Color::TRANSPARENT)
         .border(0.0, rune::Color::TRANSPARENT)
         .corners([END, 0.0, 0.0, END])
 }
 
-/// One smooth breath of the recording wave. Reduced motion holds the first pose.
-const WAVE_PULSE: &[Beat] = &[
-    Beat::new(0.0),
-    Beat::new(0.45)
-        .scale(0.80)
-        .opacity(0.78)
-        .easing(Easing::EASE_IN_OUT),
-    Beat::new(0.95)
-        .scale(1.06)
-        .opacity(1.0)
-        .easing(Easing::EASE_IN_OUT),
-    Beat::new(1.4).easing(Easing::EASE_IN_OUT),
-];
+const STEP: Easing = Easing::Steps(1, StepPosition::End);
 
-/// The recording mark on its own keyed layer so the wave animates smoothly while
-/// the capsule, hover surface, and focus ring hold still.
-fn wave_graphic(p: Palette, status: RecordingStatus) -> El {
-    /// The middle of the 22 px mark, which sits 8 px into its 32 px box.
-    const MARK_CENTER: f32 = 19.0 / Size::LIVE_PILL;
-    let graphic = pill::held_logo(p, status)
-        .key("recording-pill-wave-motion")
-        .a11y_hidden()
-        .inert()
-        .origin(MARK_CENTER, 0.5);
-    if status == RecordingStatus::Recording {
-        graphic.sequence(Sequence::new(WAVE_PULSE).repeating().fps(AMBIENT_FPS))
+const WAVE_FPS: f32 = 25.0;
+const WAVE_STEP: f64 = 1.0 / WAVE_FPS as f64;
+const WAVE_CYCLE: f64 = frame_time(pill::WAVE_FRAME_COUNT);
+
+const fn frame_time(i: usize) -> f64 {
+    (i as f64) * WAVE_STEP
+}
+
+/// Both sides of a handoff use the same 40 ms interval so Rune rounds
+/// their step progress identically, including the last-to-first handoff.
+const fn wave_beats(i: usize) -> [Beat; 5] {
+    let off = Beat::new(WAVE_CYCLE).opacity(0.0).easing(STEP);
+    if i == 0 {
+        [
+            Beat::new(0.0).opacity(1.0),
+            Beat::new(frame_time(1)).opacity(0.0).easing(STEP),
+            Beat::new(frame_time(pill::WAVE_FRAME_COUNT - 1)).opacity(0.0),
+            Beat::new(WAVE_CYCLE).opacity(1.0).easing(STEP),
+            off,
+        ]
     } else {
-        graphic
+        [
+            Beat::new(0.0).opacity(0.0),
+            Beat::new(frame_time(i - 1)).opacity(0.0),
+            Beat::new(frame_time(i)).opacity(1.0).easing(STEP),
+            Beat::new(frame_time(i + 1)).opacity(0.0).easing(STEP),
+            off,
+        ]
     }
 }
 
-/// [`pill::logo`]'s pause button, with the graphic as its own layer so the wave
-/// can move while the button, its hover and its focus ring keep still.
-fn pause_logo(p: Palette, status: RecordingStatus) -> El {
-    let graphic =
-        wave_graphic(p, status).absolute(0.0, (pill::CAPSULE_HEIGHT - Size::LIVE_PILL) / 2.0);
+const fn build_wave_beats() -> [[Beat; 5]; pill::WAVE_FRAME_COUNT] {
+    let mut table = [wave_beats(0); pill::WAVE_FRAME_COUNT];
+    let mut i = 1;
+    while i < pill::WAVE_FRAME_COUNT {
+        table[i] = wave_beats(i);
+        i += 1;
+    }
+    table
+}
+
+static WAVE_FRAME_BEATS: [[Beat; 5]; pill::WAVE_FRAME_COUNT] = build_wave_beats();
+
+fn wave_sequence(i: usize) -> Sequence {
+    let start = usize::from(i == 1);
+    let end = if i == 0 || i == pill::WAVE_FRAME_COUNT - 1 {
+        4
+    } else {
+        5
+    };
+    Sequence::new(&WAVE_FRAME_BEATS[i][start..end])
+        .repeating()
+        .fps(WAVE_FPS)
+}
+
+const TIP_PULSE: &[Beat] = &[
+    Beat::new(0.0).opacity(0.55),
+    Beat::new(0.72).opacity(1.0).easing(Easing::EASE_IN_OUT),
+    Beat::new(2.4).opacity(0.55).easing(Easing::EASE_IN_OUT),
+];
+
+/// The recording mark on its own keyed layer so only the wave frames travel
+/// across the benchmark 2.4 s cycle while the capsule, hover surface, and focus
+/// ring hold still. Reduced motion and `Unknown` hold frame 0.
+fn wave_graphic(p: Palette, status: RecordingStatus, reduced_motion: bool) -> El {
+    if !matches!(
+        status,
+        RecordingStatus::Recording | RecordingStatus::Unknown
+    ) {
+        return pill::held_logo(p, status).a11y_hidden().inert();
+    }
+    let animate = status == RecordingStatus::Recording && !reduced_motion;
+    let mut wave = el()
+        .key("recording-pill-wave-motion")
+        .size(pill::MARK_SIZE, pill::MARK_SIZE)
+        .a11y_hidden()
+        .inert();
+    if animate {
+        for i in 0..pill::WAVE_FRAME_COUNT {
+            let icon = pill::wave_frame(i, p, status)
+                .sequence(wave_sequence(i))
+                .absolute(0.0, 0.0);
+            wave = wave.child(icon);
+        }
+    } else {
+        wave = wave.child(pill::wave_icon(p, status).absolute(0.0, 0.0));
+    }
+    let tip = pill::tip_icon(p, status);
+    let tip = if animate {
+        tip.sequence(Sequence::new(TIP_PULSE).repeating().fps(WAVE_FPS))
+    } else {
+        tip
+    };
+    el().size(Size::LIVE_PILL, Size::LIVE_PILL)
+        .a11y_hidden()
+        .inert()
+        .child(
+            el().key("recording-pill-mark")
+                .size(pill::MARK_SIZE, pill::MARK_SIZE)
+                .a11y_hidden()
+                .inert()
+                .child(wave.absolute(0.0, 0.0))
+                .child(tip.absolute(0.0, 0.0))
+                .absolute(pill::LEADING, (Size::LIVE_PILL - pill::MARK_SIZE) / 2.0),
+        )
+}
+
+/// [`pill::logo`]'s pause button: shows the wave at rest and swaps to filled
+/// pause bars in the same space when pointing at the capsule.
+fn pause_logo(p: Palette, status: RecordingStatus, reduced_motion: bool) -> El {
+    let graphic = wave_graphic(p, status, reduced_motion)
+        .group_opacity(1.0, 0.0)
+        .absolute(0.0, (pill::CAPSULE_HEIGHT - Size::LIVE_PILL) / 2.0);
+    let hover_pause = pill::pause_bars(p).group_opacity(0.0, 1.0).absolute(
+        pill::LEADING,
+        (pill::CAPSULE_HEIGHT - pill::MARK_SIZE) / 2.0,
+    );
     button("", "meeting-pause", ButtonRole::Ghost, p)
         .size(Size::LIVE_PILL, pill::CAPSULE_HEIGHT)
         .px(Space::X0)
@@ -320,17 +411,24 @@ fn pause_logo(p: Palette, status: RecordingStatus) -> El {
         .help("Pause")
         .help_above()
         .child(graphic)
+        .child(hover_pause)
 }
 
 fn pause_capsule(s: &State, p: Palette, view: &meeting_state::MeetingView, id: String) -> El {
     let status = control_status(s, view);
+    let reduced = s.ask_settings.reduced_motion.get();
     let wire_id = crate::ui::hex::recording_id(s);
     let start_ms = crate::ui::hex::recording_start_ms(s);
-    let pause = flat_logo(pause_logo(p, status)).focus_return("live-title");
+    let pause = flat_logo(pause_logo(p, status, reduced)).focus_return("live-title");
     let unavailable = if s.native_backend_owns() {
         super::super::hex::stop_blocked(s)
     } else {
         super::super::hex::stop_blocked(s).filter(|_| !s.hex_running() && !s.hex_recording())
+    };
+    let pause = if status == RecordingStatus::Unknown {
+        pause.description(RecordingStatus::Unknown.label())
+    } else {
+        pause
     };
     let pause = if let Some(reason) = unavailable {
         pause.help_row(reason).button_disabled(true)
@@ -349,6 +447,7 @@ fn pause_capsule(s: &State, p: Palette, view: &meeting_state::MeetingView, id: S
         pause,
         open_live_timer(s, view),
     )
+    .hover_group()
 }
 
 fn resume_capsule(
@@ -365,6 +464,7 @@ fn resume_capsule(
         )
     });
     let resume = flat_logo(pill::logo(p, true, RecordingStatus::Paused));
+    let can_resume = !another_records && !view.busy;
     let resume = if another_records {
         resume
             .help_row("Another meeting is recording")
@@ -380,13 +480,11 @@ fn resume_capsule(
                 s.meeting_resume_for(Some(rendered_id.as_str()));
             })
     };
-    pill::view(
-        p,
-        RecordingStatus::Paused,
-        elapsed_text(view),
-        resume,
-        open_live_timer(s, view),
-    )
+    let tap = match open_live_timer(s, view) {
+        pill::TimeTap::KeepFocus if can_resume => pill::TimeTap::Resume(id),
+        other => other,
+    };
+    pill::view(p, RecordingStatus::Paused, elapsed_text(view), resume, tap)
 }
 
 fn held_capsule(s: &State, p: Palette, view: &meeting_state::MeetingView) -> El {
@@ -395,13 +493,21 @@ fn held_capsule(s: &State, p: Palette, view: &meeting_state::MeetingView) -> El 
     } else {
         control_status(s, view)
     };
-    pill::view(
+    let capsule = pill::view(
         p,
         status,
         elapsed_text(view),
-        wave_graphic(p, status),
+        wave_graphic(p, status, s.ask_settings.reduced_motion.get()),
         open_live_timer(s, view),
-    )
+    );
+    if status == RecordingStatus::Unknown {
+        capsule
+            .label(RecordingStatus::Unknown.label())
+            .help(RecordingStatus::Unknown.label())
+            .help_above()
+    } else {
+        capsule
+    }
 }
 
 fn writing_capsule(s: &State, p: Palette, view: &meeting_state::MeetingView) -> El {
@@ -418,7 +524,12 @@ fn start_capsule(p: Palette) -> El {
     )
 }
 
-fn elsewhere_capsule(p: Palette, view: &meeting_state::MeetingView, id: String) -> El {
+fn elsewhere_capsule(
+    p: Palette,
+    view: &meeting_state::MeetingView,
+    id: String,
+    reduced_motion: bool,
+) -> El {
     use crate::ui::widgets::pressable;
     let starting = view.state == meeting_state::MeetingState::Starting;
     let is_recording = matches!(
@@ -440,7 +551,7 @@ fn elsewhere_capsule(p: Palette, view: &meeting_state::MeetingView, id: String) 
         p,
         status,
         elapsed,
-        wave_graphic(p, status),
+        wave_graphic(p, status, reduced_motion),
         pill::TimeTap::PassThrough,
     )))
     .key("recording-elsewhere-pill")
@@ -504,7 +615,7 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
         widgets::{ButtonRole, icon_button},
     };
     let (shown, elsewhere) = meeting_views(s);
-    let controls = meeting_state::controls(&shown, elsewhere.as_ref());
+    let controls = page_controls(s, &shown, elsewhere.as_ref());
     let foreign_stop = foreign_stop_shown(s, &shown);
     let icons_only = matches!(
         shown.state,
@@ -560,7 +671,12 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
                     .as_ref()
                     .filter(|other| other.id.as_deref() == Some(id.as_str()))
                 {
-                    other_capsule = Some(elsewhere_capsule(p, other, id));
+                    other_capsule = Some(elsewhere_capsule(
+                        p,
+                        other,
+                        id,
+                        s.ask_settings.reduced_motion.get(),
+                    ));
                 }
             }
             item @ (meeting_state::Control::Generate(_) | meeting_state::Control::Update(_))
@@ -633,7 +749,7 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
 
 fn next_step(s: &State) -> Option<(meeting_state::MeetingView, meeting_state::Control)> {
     let (shown, elsewhere) = meeting_views(s);
-    meeting_state::controls(&shown, elsewhere.as_ref())
+    page_controls(s, &shown, elsewhere.as_ref())
         .into_iter()
         .find_map(|control| {
             if matches!(
@@ -739,16 +855,11 @@ fn generate_pressed(s: &mut State, id: &str) {
     if !s.on_live() {
         return;
     }
-    let refused = s
-        .hex
-        .notes_error
-        .take_if(|(meeting, _)| meeting == id)
-        .map(|(_, error)| error)
-        .or_else(|| {
-            s.hex
-                .error
-                .take_if(|error| Some(*error) != earlier && *error != hex::stop::FINISHING)
-        });
+    let refused = s.hex.notes_error.remove(id).or_else(|| {
+        s.hex
+            .error
+            .take_if(|error| Some(*error) != earlier && *error != hex::stop::FINISHING)
+    });
     if let Some(live) = s.live.as_mut() {
         live.generate_refused = refused;
     }
@@ -919,20 +1030,7 @@ pub(in crate::ui) fn live_status_line(s: &State, p: Palette) -> El {
                     .key("live-microphone-silent")
                     .role("status"),
             ),
-            meeting_state::MeetingState::Recording => {
-                let label = match elapsed {
-                    Some(seconds) if seconds > 0 => {
-                        format!("Recording \u{b7} {}", stamp(seconds))
-                    }
-                    _ => "Recording".to_owned(),
-                };
-                Some(
-                    roles::SMALL
-                        .wrap(label, p.soft)
-                        .key("live-status-text")
-                        .role("status"),
-                )
-            }
+            meeting_state::MeetingState::Recording => None,
             meeting_state::MeetingState::Paused => Some(
                 roles::SMALL
                     .wrap(with_time("Paused"), p.soft)
@@ -1066,7 +1164,7 @@ mod tests {
 
     #[test]
     fn live_document_uses_the_shared_shell_and_keeps_ask_at_the_bottom() {
-        crate::test_paths::isolate();
+        let _scoped = crate::test_paths::scoped();
         let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
         crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
@@ -1140,9 +1238,9 @@ mod tests {
                     } else {
                         side.min(38.0)
                     };
-                    let rail_slot = if wide { 336.0 } else { 0.0 };
+                    let rail_slot = 0.0;
                     let body_x = if strip {
-                        pane[0] + (pane_w - 640.0 - rail_slot) / 2.0
+                        pane[0] + (pane_w - 640.0) / 2.0
                     } else {
                         pane[0] + side
                     };
@@ -1150,6 +1248,14 @@ mod tests {
                     assert_eq!(header[2], column_w + lead, "{context}");
                     assert_eq!(notes[0], body_x, "{context}");
                     assert_eq!(notes[2], column_w, "{context}");
+                    if strip {
+                        let pane_center = pane[0] + pane_w / 2.0;
+                        let notes_center = notes[0] + notes[2] / 2.0;
+                        assert_eq!(
+                            notes_center, pane_center,
+                            "{context}: note column truly centred"
+                        );
+                    }
                     assert!(ask[2] <= (pane[2] - 32.0).min(640.0), "{context}");
                     assert!(rt.find("live-transcript-surface").is_none(), "{context}");
                     assert!(
@@ -1160,6 +1266,10 @@ mod tests {
                             <= 1.0,
                         "{context}: ask {ask:?} pane {pane:?}"
                     );
+                    if strip {
+                        assert_eq!(ask[0], notes[0], "{context}: Ask bar shares left edge");
+                        assert_eq!(ask[2], notes[2], "{context}: Ask bar shares right edge");
+                    }
                     assert!(
                         (pane[1] + pane[3] - ask[1] - ask[3] - 20.0).abs() <= 1.0,
                         "{context}"
@@ -1333,6 +1443,14 @@ mod tests {
         rt.frame(0.0);
     }
 
+    /// Plays a second of real frames. `settle_all` sends a list that follows its end back to it,
+    /// so it cannot be used once a reader has scrolled away.
+    fn play_second(rt: &mut Runtime<State>) {
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
     fn tabbed_live(lines: &[(u64, bool, &str)]) -> Runtime<State> {
         crate::test_paths::isolate();
         let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
@@ -1349,6 +1467,7 @@ mod tests {
             Env::default(),
             TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
+        rt.frame(0.0);
         rt.settle_all();
         rt.frame(0.0);
         rt
@@ -1393,7 +1512,7 @@ mod tests {
             assert_eq!(surface.fill, rune::Color::TRANSPARENT);
             assert!(rt.find("live-panel").is_none());
             assert!(rt.find("live-panel-title").is_none());
-            assert!(rt.find("transcript-ask-hint").is_some());
+            assert!(rt.find("transcript-ask-hint").is_none());
             assert!(
                 rt.elements()
                     .iter()
@@ -1419,6 +1538,18 @@ mod tests {
             let scroll = transcript_element(&rt, TRANSCRIPT_SCROLL).rect;
             assert!((scroll[1] + scroll[3] - page[1] - page[3] + 88.0).abs() <= 1.0);
         }
+    }
+
+    #[test]
+    fn live_transcript_rows_follow_a_new_text_size_without_new_lines() {
+        let mut rt = tabbed_live(&[(64, false, "Short body.")]);
+        click(&mut rt, "live-view-transcript");
+        settle_transcript(&mut rt);
+        let height = |rt: &Runtime<State>| transcript_element(rt, "live-transcript-words").rect[3];
+        let before = height(&rt);
+        rt.update(|s, _| s.text_size_tenths = sidenote::core::MAX_TEXT_SIZE_TENTHS);
+        settle_transcript(&mut rt);
+        assert!(height(&rt) > before);
     }
 
     #[test]
@@ -1455,6 +1586,7 @@ mod tests {
         let mut feed = Feed {
             lines: vec![LiveLine {
                 seconds: 4,
+                subsec_ms: None,
                 you: true,
                 speaker: None,
                 text: "one two".into(),
@@ -1495,6 +1627,90 @@ mod tests {
             "empty region was {}",
             region.rect[3]
         );
+    }
+
+    #[test]
+    fn long_live_transcript_builds_a_window_and_follows_only_at_bottom() {
+        let wrapped = "An invented sentence about a blue garden gate. ".repeat(9);
+        let lines = (0..4000)
+            .map(|i| {
+                (
+                    i,
+                    true,
+                    if i % 3 == 0 {
+                        wrapped.as_str()
+                    } else {
+                        "Short."
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut rt = tabbed_live(&lines);
+        rt.update(|_, tx| tx.scroll_into_view("live-view-transcript"));
+        settle_transcript(&mut rt);
+        TRANSCRIPT_BUILDS.set(0);
+        click(&mut rt, "live-view-transcript");
+        let builds = TRANSCRIPT_BUILDS.get();
+        assert!((1..512).contains(&builds), "{builds} row builds");
+        let append = |rt: &mut Runtime<State>| {
+            rt.update(|s, _| {
+                let live = s.live.as_mut().unwrap();
+                let mut feed = live.feed.lock().unwrap();
+                let seconds = feed.lines.len() as u64;
+                feed.lines.push(LiveLine {
+                    seconds,
+                    subsec_ms: Some(0),
+                    you: true,
+                    speaker: None,
+                    text: format!("New words at {seconds}"),
+                });
+                feed.version += 1;
+                live.shown_version = feed.version;
+            });
+        };
+        assert_eq!(rt.scroll_at_bottom(TRANSCRIPT_SCROLL), Some(true));
+        append(&mut rt);
+        play_second(&mut rt);
+        assert_eq!(rt.scroll_at_bottom(TRANSCRIPT_SCROLL), Some(true));
+        let last = transcript_element(&rt, "live-line-4000-true-false-ms0-0");
+        assert!(last.visible[3] >= last.rect[3] - 0.5 && last.rect[3] > 0.0);
+        rt.update(|_, tx| tx.focus(TRANSCRIPT_SCROLL, true));
+        settle_transcript(&mut rt);
+        for wheel in [false, true] {
+            rt.update(|_, tx| tx.scroll_to_bottom_instant(TRANSCRIPT_SCROLL));
+            settle_transcript(&mut rt);
+            assert_eq!(rt.scroll_pinned(TRANSCRIPT_SCROLL), Some(true));
+            if wheel {
+                let [x, y, w, h] = transcript_element(&rt, TRANSCRIPT_SCROLL).visible;
+                rt.wheel(x + w / 2.0, y + h / 2.0, 300.0);
+            } else {
+                rt.key(rune::Key::PageUp.into());
+            }
+            play_second(&mut rt);
+            assert_eq!(
+                rt.scroll_pinned(TRANSCRIPT_SCROLL),
+                Some(false),
+                "wheel {wheel}"
+            );
+            assert_eq!(rt.scroll_at_bottom(TRANSCRIPT_SCROLL), Some(false));
+            let anchor = rt
+                .elements()
+                .into_iter()
+                .find(|el| {
+                    !el.exiting
+                        && el.visible[3] > 0.0
+                        && el
+                            .key
+                            .as_deref()
+                            .is_some_and(|k| k.starts_with("live-line-"))
+                })
+                .unwrap();
+            append(&mut rt);
+            play_second(&mut rt);
+            assert_eq!(rt.scroll_at_bottom(TRANSCRIPT_SCROLL), Some(false));
+            let after = transcript_element(&rt, anchor.key.as_deref().unwrap());
+            assert!((after.rect[1] - anchor.rect[1]).abs() < 0.5);
+        }
     }
 
     #[test]
@@ -1574,7 +1790,7 @@ mod tests {
             assert!(rt.find("live-facts-row").is_none());
             assert!(rt.find("live-title").is_some());
             assert!(rt.find("meeting-pause").is_none());
-            assert_eq!(rt.find("recording-pill-line").is_some(), docked);
+            assert_eq!(rt.find("recording-pill-play").is_some(), docked);
             assert_eq!(rt.find("ask-pill").is_some(), docked);
         };
         assert_facts(&rt, true);
@@ -1735,6 +1951,7 @@ mod tests {
                 if feed.lines.is_empty() {
                     feed.lines.push(LiveLine {
                         seconds: 1,
+                        subsec_ms: None,
                         you: true,
                         speaker: None,
                         text: "An invented transcript line. ".repeat(12),
@@ -1776,7 +1993,7 @@ mod tests {
     fn live_transcript_error_scrolls_recovery_copy_in_the_region() {
         const SCROLL: &str = TRANSCRIPT_SCROLL;
 
-        crate::test_paths::isolate();
+        let _scoped = crate::test_paths::scoped();
         let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
         crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
@@ -1988,8 +2205,8 @@ mod tests {
             let el = |key| transcript_element(&rt, key);
             let pill = el("recording-logo-pill");
             let [x, _, w, h] = pill.rect;
-            assert_eq!((w, h, pill.radius), (77.0, 48.0, 24.0));
-            assert_eq!(el("meeting-pause").rect[2..], [32.0, 48.0]);
+            assert_eq!((w, h, pill.radius), (77.0, 32.0, 16.0));
+            assert_eq!(el("meeting-pause").rect[2..], [32.0, 32.0]);
             assert_eq!(el("recording-pill-mark").rect[2..], [22.0, 22.0]);
             let timer = el("recording-pill-time");
             assert_eq!(timer.text.as_deref(), Some("12:40"));
@@ -2033,6 +2250,13 @@ mod tests {
         settle_transcript(&mut rt);
         let pause = transcript_element(&rt, "meeting-pause");
         assert!(!pause.focusable);
+        assert_eq!(pause.label.as_deref(), Some("Pause recording"));
+        assert!(
+            pause
+                .description
+                .as_deref()
+                .is_some_and(|d| d.contains("Checking the recording\u{2026}"))
+        );
         let help = pause.help.unwrap();
         assert_eq!(help.lines().next(), Some("Pause"));
         assert!(help.contains("Checking the recording\u{2026}"));
@@ -2046,7 +2270,7 @@ mod tests {
             return;
         }
         for (scene, hidden) in [("writing", true), ("paused", false)] {
-            let mut state = isolated_state();
+            let (_scoped, mut state) = isolated_state();
             // The writing scene is the meeting-parts-writing render: the live
             // phase is Making while the session still holds the parts.
             super::super::parts_scene(&mut state, scene);
@@ -2099,7 +2323,7 @@ mod tests {
     #[test]
     fn generate_pill_floats_above_the_bar_on_the_live_page() {
         for size in [(1320.0, 900.0), (360.0, 800.0)] {
-            let mut state = isolated_state();
+            let (_scoped, mut state) = isolated_state();
             super::super::parts_scene(&mut state, "paused");
             assert!(
                 state.on_live(),
@@ -2132,17 +2356,10 @@ mod tests {
                 (pane[1] + pane[3] - y - h - 78.0).abs() <= 1.0,
                 "generate pill bottom at {size:?}: {pill:?} pane {pane:?}"
             );
-            if let Some((row, _)) = rt.presented("ask-bar-row") {
-                assert!(
-                    (x + w / 2.0 - row[0] - row[2] / 2.0).abs() <= 1.0,
-                    "generate pill centre at {size:?}: {pill:?} row {row:?} ask {ask:?}"
-                );
-            } else {
-                assert!(
-                    (x + w / 2.0 - ask[0] - ask[2] / 2.0).abs() <= 1.0,
-                    "generate pill centre at {size:?}: {pill:?} ask {ask:?}"
-                );
-            }
+            assert!(
+                (x + w / 2.0 - ask[0] - ask[2] / 2.0).abs() <= 1.0,
+                "generate pill centre at {size:?}: {pill:?} ask {ask:?}"
+            );
             assert!(
                 y + h <= ask[1],
                 "generate pill inside the bar at {size:?}: {pill:?} ask {ask:?}"
@@ -2203,7 +2420,7 @@ mod tests {
         let mut places = Vec::new();
         for (reduced, dark) in [(false, false), (false, true), (true, false), (true, true)] {
             for scene in ["recording", "paused", "resumed"] {
-                let mut rt = render_live_scene(scene);
+                let (_scoped, mut rt) = render_live_scene(scene);
                 rt.set_system_dark(dark);
                 rt.set_system_reduced_motion(reduced);
                 for open in [false, true] {
@@ -2213,23 +2430,114 @@ mod tests {
                     let capsule = transcript_element(&rt, "recording-logo-pill");
                     let ask = transcript_element(&rt, "ask-pill");
                     let (c, a) = (capsule.rect, ask.rect);
-                    assert_eq!((c[1], c[3]), (a[1], a[3]), "{context}");
-                    assert_eq!(capsule.radius, ask.radius, "{context}");
-                    assert!((a[0] - c[0] - c[2] - 12.0).abs() <= 0.5, "{context}");
-                    let (logo, mark) = if scene == "paused" {
-                        ("meeting-resume", "recording-pill-line")
+                    let pane = transcript_element(&rt, "live-pane").rect;
+                    let notes = transcript_element(&rt, "live-notes").rect;
+                    assert_eq!((a[2], a[3]), (640.0, 48.0), "{context}");
+                    assert_eq!(a[0], notes[0], "{context}");
+                    assert!((a[0] + a[2] / 2.0 - pane[0] - pane[2] / 2.0).abs() <= 0.5);
+                    assert_eq!((c[3], capsule.radius), (32.0, 16.0), "{context}");
+                    assert!(
+                        c[0] >= a[0] && c[0] + c[2] <= a[0] + a[2],
+                        "{context}: capsule {c:?} outside bar {a:?} horizontally"
+                    );
+                    assert!(
+                        c[1] >= a[1] && c[1] + c[3] <= a[1] + a[3],
+                        "{context}: capsule {c:?} outside bar {a:?} vertically"
+                    );
+                    assert!(
+                        ((c[1] + c[3] / 2.0) - (a[1] + a[3] / 2.0)).abs() <= 0.5,
+                        "{context}: capsule {c:?} not centered in bar {a:?}"
+                    );
+                    let logo = if scene == "paused" {
+                        "meeting-resume"
                     } else {
-                        ("meeting-pause", "recording-pill-wave")
+                        "meeting-pause"
                     };
                     let logo = transcript_element(&rt, logo);
                     assert_eq!(logo.fill, rune::Color::TRANSPARENT, "{context}");
-                    let mark = transcript_element(&rt, mark);
+                    let mark = transcript_element(&rt, "recording-pill-mark");
+                    if scene == "paused" {
+                        let play = transcript_element(&rt, "recording-pill-play");
+                        assert_eq!(play.rect[2], 14.0, "{context}: play width");
+                        assert_eq!(play.rect[3], 14.0, "{context}: play height");
+                        assert_eq!(
+                            play.rect[0],
+                            mark.rect[0] + (mark.rect[2] - play.rect[2]) / 2.0,
+                            "{context}: play x centered"
+                        );
+                        assert_eq!(
+                            play.rect[1],
+                            mark.rect[1] + (mark.rect[3] - play.rect[3]) / 2.0,
+                            "{context}: play y centered"
+                        );
+                    }
                     places.push((context, [c, a, logo.rect, mark.rect]));
                 }
             }
         }
         for (context, place) in &places {
             assert_eq!(*place, places[0].1, "{context} moved");
+        }
+    }
+
+    fn active_wave_frame(rt: &Runtime<State>, context: &str) -> usize {
+        assert_eq!(
+            rt.presented_pose("recording-pill-mark").unwrap().scale(),
+            1.0,
+            "{context}: mark never scales"
+        );
+        let elements = rt.elements();
+        let mut active = Vec::new();
+        for i in 0..pill::WAVE_FRAME_COUNT {
+            let key = if i == 0 {
+                "recording-pill-wave".to_owned()
+            } else {
+                format!("recording-pill-wave-{i}")
+            };
+            if let Some(el) = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key.as_str()))
+            {
+                assert!(
+                    el.opacity == 0.0 || el.opacity == 1.0,
+                    "{context} {key} opacity={} (must be 0 or 1)",
+                    el.opacity
+                );
+                if el.opacity == 1.0 {
+                    active.push(i);
+                }
+            }
+        }
+        assert_eq!(active.len(), 1, "{context} active frames={active:?}");
+        active[0]
+    }
+
+    #[test]
+    fn wave_handoffs_cover_the_cycle_once_in_order() {
+        use rune_motion::{LoopSpec, LoopTrack};
+        let tracks: Vec<_> = (0..pill::WAVE_FRAME_COUNT)
+            .map(|i| LoopTrack::new(LoopSpec::sequence(wave_sequence(i)), 0.0))
+            .collect();
+        assert_eq!(tracks.len(), 60);
+        assert_eq!(tracks[0].frame_interval(), Some(0.04));
+        let check = |at: f64, expected: usize| {
+            for (i, track) in tracks.iter().enumerate() {
+                let opacity = track.pose(at, false).unwrap().opacity;
+                assert_eq!(
+                    opacity,
+                    if i == expected { 1.0 } else { 0.0 },
+                    "t={at} frame={i}"
+                );
+            }
+        };
+        for ms in 0..=2400 {
+            check(ms as f64 / 1000.0, ms / 40 % 60);
+        }
+        for i in 1..=60 {
+            let edge = frame_time(i);
+            check(edge - 1e-8, i - 1);
+            check(edge.next_down(), i % 60);
+            check(edge.next_up(), i % 60);
         }
     }
 
@@ -2242,12 +2550,13 @@ mod tests {
             ("recording", false, Unknown),
             ("paused", false, Paused),
         ] {
-            let mut state = isolated_state();
+            let (_scoped, mut state) = isolated_state();
             super::super::parts_scene(&mut state, scene);
             if status == Recording {
                 let mut seen = crate::ui::ask_switch_tests::hex_engine_recording();
                 let session = state.live.as_ref().unwrap().session.clone().unwrap();
                 seen.recording.as_mut().unwrap().id = Some(session.parts[0].id.clone());
+                seen.recording.as_mut().unwrap().elapsed_seconds = Some(754);
                 state.hex.status = Some(Ok(seen));
             }
             assert_eq!(status_of(&state), status);
@@ -2257,21 +2566,77 @@ mod tests {
             let place = |rt: &Runtime<State>| {
                 ["recording-logo-pill", "ask-pill"].map(|key| rt.presented(key).unwrap())
             };
-            let (still, mut low) = (place(&rt), f32::MAX);
-            for _ in 0..28 {
-                rt.frame(0.05);
-                low = low.min(rt.presented_pose("recording-pill-mark").unwrap().scale());
-                assert_eq!(place(&rt), still, "{status:?}");
+            let (still, still_mark) = (place(&rt), rt.presented("recording-pill-mark").unwrap());
+            let mut seen_frames = std::collections::BTreeSet::new();
+            let mut first_frame = None;
+            let mut last_frame = None;
+            for step in 0..73 {
+                if step > 0 {
+                    rt.frame(1.0 / 30.0);
+                }
+                assert_eq!(
+                    rt.presented_pose("recording-pill-mark").unwrap().scale(),
+                    1.0,
+                    "mark never scales"
+                );
+                assert_eq!(
+                    rt.presented("recording-pill-mark").unwrap(),
+                    still_mark,
+                    "{status:?} mark moved"
+                );
+                assert_eq!(place(&rt), still, "{status:?} capsule moved");
+                if status == Paused {
+                    assert!(rt.find("recording-pill-wave-motion").is_none());
+                    assert!(rt.find("recording-pill-wave").is_none());
+                    assert!(rt.find("recording-pill-play").is_some());
+                    continue;
+                }
+                let frame = active_wave_frame(&rt, &format!("{status:?} step={step}"));
+                if step == 30 && status == Recording && !reduced {
+                    let timer = "recording-pill-time";
+                    let before = transcript_element(&rt, timer).text;
+                    rt.update(|s, _| {
+                        let session = s.live.as_mut().unwrap().session.as_mut().unwrap();
+                        session.parts[0].duration_ms = 755_000;
+                    });
+                    rt.frame(0.0);
+                    assert_ne!(before, transcript_element(&rt, timer).text);
+                    assert_eq!(active_wave_frame(&rt, "timer tick"), frame);
+                }
+                seen_frames.insert(frame);
+                if step == 0 {
+                    first_frame = Some(frame);
+                }
+                if step == 72 {
+                    last_frame = Some(frame);
+                }
             }
-            let moves = status == Recording && !reduced;
-            let seen = (low < 0.86, low == 1.0);
-            assert_eq!(seen, (moves, !moves), "{status:?} {reduced} {low}");
+            if status == Paused {
+                continue;
+            }
+            if status == Recording && !reduced {
+                assert!(
+                    seen_frames.len() >= 48,
+                    "expected >=48 distinct frames across 2.4s at 1/30s, got {}",
+                    seen_frames.len()
+                );
+                assert_eq!(
+                    first_frame, last_frame,
+                    "loop did not return to first frame"
+                );
+            } else {
+                assert_eq!(
+                    seen_frames.into_iter().collect::<Vec<_>>(),
+                    vec![0],
+                    "{status:?} reduced={reduced} should stay on frame 0"
+                );
+            }
         }
     }
 
     #[test]
     fn refused_generate_stays_beside_the_meeting_status() {
-        let mut rt = render_live_scene("paused");
+        let (_scoped, mut rt) = render_live_scene("paused");
         let p = theme::palette(Env::default().system_dark);
         assert_eq!(
             transcript_element(&rt, "meeting-generate").fill,
@@ -2289,7 +2654,7 @@ mod tests {
 
     #[test]
     fn generate_pill_follows_what_ask_draws_above_the_dock() {
-        let mut state = isolated_state();
+        let (_scoped, mut state) = isolated_state();
         super::super::parts_scene(&mut state, "paused");
         let mut rt = Runtime::with_text(
             state,
@@ -2368,7 +2733,7 @@ mod tests {
 
     #[test]
     fn paused_live_page_shows_the_paused_status_text() {
-        let rt = render_live_scene("paused");
+        let (_scoped, rt) = render_live_scene("paused");
         assert!(rt.state.on_live(), "the live page is not mounted");
         let status = transcript_element(&rt, "meeting-recorded-time");
         let text = status.text.as_deref().unwrap_or_default();
@@ -2392,7 +2757,7 @@ mod tests {
             s.ask_settings.fallback_notice = None;
         }
         for size in [(1320.0, 900.0), (360.0, 800.0)] {
-            let mut state = isolated_state();
+            let (_scoped, mut state) = isolated_state();
             super::super::parts_scene(&mut state, "paused");
             let mut rt = Runtime::with_text(
                 state,
@@ -2494,7 +2859,7 @@ mod tests {
         }
         const LIVE_ID: &str = "1800000000000-1";
         const SAVED_ID: &str = "1800000000002-7";
-        let mut state = isolated_state();
+        let (_scoped, mut state) = isolated_state();
         // Meeting A stops and writes notes: the live phase is Making while its
         // session still holds the recorded parts.
         super::super::parts_scene(&mut state, "writing");
@@ -2528,6 +2893,7 @@ mod tests {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            interrupted: false,
             notes_freshness: Default::default(),
             notes: String::new(),
             lines: Default::default(),
@@ -2535,7 +2901,7 @@ mod tests {
             minutes: None,
             export_path: None,
             tags: Vec::new(),
-            search: String::new(),
+            search: Default::default(),
         });
         // Selecting B leaves the live page but keeps A's Making session: the
         // gate's exact shape.
@@ -2594,7 +2960,7 @@ mod tests {
         }
         const SAVED_ID: &str = "1800000000002-7";
         const GEN_ID: &str = "1800000000003-9";
-        let mut state = isolated_state();
+        let (_scoped, mut state) = isolated_state();
         super::super::parts_scene(&mut state, "recording");
         let active_id = state
             .live
@@ -2641,6 +3007,7 @@ mod tests {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            interrupted: false,
             notes_freshness: Default::default(),
             notes: String::new(),
             lines: Default::default(),
@@ -2648,7 +3015,7 @@ mod tests {
             minutes: None,
             export_path: None,
             tags: Vec::new(),
-            search: String::new(),
+            search: Default::default(),
         });
         state.select(SAVED_ID, &mut rune::Tx::default());
         assert!(!state.on_live());
@@ -2677,16 +3044,15 @@ mod tests {
         assert_eq!(capsule_counts(&rt), (1, 1), "one capsule before clicking");
         assert!(rt.find("recording-elsewhere-pill").is_some());
         assert!(rt.find("recording-pill-wave").is_some());
-        let (mut low_before, mut high_before) = (f32::MAX, 0.0f32);
-        for _ in 0..28 {
+        let mut seen_before = std::collections::BTreeSet::new();
+        for step in 0..28 {
             rt.frame(0.05);
-            let scale = rt.presented_pose("recording-pill-mark").unwrap().scale();
-            low_before = low_before.min(scale);
-            high_before = high_before.max(scale);
+            seen_before.insert(active_wave_frame(&rt, &format!("before step={step}")));
         }
         assert!(
-            low_before < 0.86 && high_before > 1.01,
-            "elsewhere active recording wave animates: {low_before}..{high_before}"
+            seen_before.len() >= 10,
+            "elsewhere active recording wave advances through distinct frames: {}",
+            seen_before.len()
         );
 
         click(&mut rt, "recording-elsewhere-pill");
@@ -2708,19 +3074,18 @@ mod tests {
         assert!(rt.find("meeting-pause").is_some());
         assert!(rt.find("recording-pill-wave").is_some());
 
-        let (mut low_after, mut high_after) = (f32::MAX, 0.0f32);
+        let mut seen_after = std::collections::BTreeSet::new();
         for step in 0..28 {
             if step == 10 {
                 rt.update(|s, _| s.ask_open = false);
             }
             rt.frame(0.05);
-            let scale = rt.presented_pose("recording-pill-mark").unwrap().scale();
-            low_after = low_after.min(scale);
-            high_after = high_after.max(scale);
+            seen_after.insert(active_wave_frame(&rt, &format!("after step={step}")));
         }
         assert!(
-            low_after < 0.86 && high_after > 1.01,
-            "active meeting wave animates smoothly after clicking Open the active meeting: {low_after}..{high_after}"
+            seen_after.len() >= 10,
+            "active meeting wave advances through distinct frames after clicking Open the active meeting: {}",
+            seen_after.len()
         );
         isolated_process::acknowledge_pass();
     }
@@ -2733,7 +3098,7 @@ mod tests {
             return;
         }
         for size in [(1320.0, 900.0), (360.0, 900.0)] {
-            let mut state = isolated_state();
+            let (_scoped, mut state) = isolated_state();
             super::super::parts_scene(&mut state, "paused");
             assert!(
                 state.on_live(),
@@ -2871,7 +3236,7 @@ mod tests {
         if run_isolated("writing_notes_without_recorded_time_draws_no_capsule") {
             return;
         }
-        let mut state = isolated_state();
+        let (_scoped, mut state) = isolated_state();
         super::super::parts_scene(&mut state, "writing");
         state.live.as_mut().unwrap().session.as_mut().unwrap().parts[0].duration_ms = 0;
         let mut rt = Runtime::with_text(
@@ -2908,7 +3273,7 @@ mod tests {
         if run_isolated("writing_notes_capsule_shows_on_its_own_saved_page") {
             return;
         }
-        let mut state = isolated_state();
+        let (_scoped, mut state) = isolated_state();
         super::super::parts_scene(&mut state, "writing");
         let session = state.live.as_ref().unwrap().session.clone().unwrap();
         let id = session.id.clone();
@@ -2928,6 +3293,7 @@ mod tests {
                 routed: None,
                 routed_revision: String::new(),
                 summary_language: None,
+                interrupted: false,
                 notes_freshness: Default::default(),
                 notes: String::new(),
                 lines: Default::default(),
@@ -2935,7 +3301,7 @@ mod tests {
                 minutes: None,
                 export_path: None,
                 tags: Vec::new(),
-                search: String::new(),
+                search: Default::default(),
             });
         }
         state.select(&id, &mut rune::Tx::default());
@@ -2997,16 +3363,27 @@ mod tests {
         ];
         lines.extend((5..517).map(|i| (i, true, "An invented transcript line")));
         let mut rt = navigate_to_live(Live::scene(Phase::Recording, None).scene_feed(&lines));
-        rt.update(|s, _| s.live.as_mut().unwrap().tab = LiveTab::Transcript);
+        rt.update(|s, _| {
+            let live = s.live.as_mut().unwrap();
+            live.tab = LiveTab::Transcript;
+            let mut feed = live.feed.lock().unwrap();
+            feed.lines[0].subsec_ms = Some(800);
+            feed.version += 1;
+        });
         settle_transcript(&mut rt);
+        rt.update(|_, tx| tx.focus(TRANSCRIPT_SCROLL, true));
+        settle_transcript(&mut rt);
+        rt.key(rune::Key::Home.into());
+        play_second(&mut rt);
+        let path_of = |rt: &Runtime<State>, text: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|el| !el.exiting && el.text.as_deref() == Some(text))
+                .unwrap_or_else(|| panic!("missing {text}"))
+                .path
+        };
         let paths = |rt: &Runtime<State>| {
-            ["First retained line", "Second retained line"].map(|text| {
-                rt.elements()
-                    .into_iter()
-                    .find(|el| el.text.as_deref() == Some(text))
-                    .unwrap()
-                    .path
-            })
+            ["First retained line", "Second retained line"].map(|text| path_of(rt, text))
         };
         let before = paths(&rt);
         rt.update(|s, _| {
@@ -3015,6 +3392,7 @@ mod tests {
                 0,
                 LiveLine {
                     seconds: 1,
+                    subsec_ms: None,
                     you: true,
                     speaker: None,
                     text: "An earlier line".into(),
@@ -3022,13 +3400,84 @@ mod tests {
             );
             feed.version += 1;
         });
-        settle_transcript(&mut rt);
+        play_second(&mut rt);
+        assert!(transcript_element(&rt, TRANSCRIPT_SCROLL).focused);
         assert_eq!(paths(&rt), before);
         assert!(
             rt.elements()
                 .iter()
-                .any(|el| el.text.as_deref() == Some("An earlier line"))
+                .any(|el| !el.exiting && el.text.as_deref() == Some("An earlier line"))
         );
+        rt.update(|s, _| {
+            let mut feed = s.live.as_ref().unwrap().feed.lock().unwrap();
+            feed.lines.insert(
+                1,
+                LiveLine {
+                    seconds: 3,
+                    subsec_ms: Some(100),
+                    you: true,
+                    speaker: None,
+                    text: "Same second earlier".into(),
+                },
+            );
+            feed.version += 1;
+        });
+        play_second(&mut rt);
+        assert_eq!(paths(&rt), before);
+        rt.update(|s, _| {
+            let mut feed = s.live.as_ref().unwrap().feed.lock().unwrap();
+            feed.lines.remove(1);
+            feed.version += 1;
+        });
+        play_second(&mut rt);
+        assert_eq!(paths(&rt), before);
+        rt.update(|s, _| {
+            let mut feed = s.live.as_ref().unwrap().feed.lock().unwrap();
+            feed.lines[1].text = "First retained line grown".into();
+            feed.version += 1;
+        });
+        play_second(&mut rt);
+        assert_eq!(path_of(&rt, "First retained line grown"), before[0]);
+        assert_eq!(path_of(&rt, "Second retained line"), before[1]);
+        rt.update(|s, _| {
+            let mut feed = s.live.as_ref().unwrap().feed.lock().unwrap();
+            feed.lines.insert(
+                1,
+                LiveLine {
+                    seconds: 3,
+                    subsec_ms: None,
+                    you: true,
+                    speaker: None,
+                    text: "Markdown survivor".into(),
+                },
+            );
+            feed.version += 1;
+        });
+        play_second(&mut rt);
+        let md_survivor = path_of(&rt, "Markdown survivor");
+        rt.update(|s, _| {
+            let mut feed = s.live.as_ref().unwrap().feed.lock().unwrap();
+            feed.lines.insert(
+                1,
+                LiveLine {
+                    seconds: 3,
+                    subsec_ms: None,
+                    you: true,
+                    speaker: None,
+                    text: "Markdown earlier".into(),
+                },
+            );
+            feed.version += 1;
+        });
+        play_second(&mut rt);
+        assert_eq!(path_of(&rt, "Markdown survivor"), md_survivor);
+        rt.update(|s, _| {
+            let mut feed = s.live.as_ref().unwrap().feed.lock().unwrap();
+            feed.lines.remove(1);
+            feed.version += 1;
+        });
+        play_second(&mut rt);
+        assert_eq!(path_of(&rt, "Markdown survivor"), md_survivor);
         isolated_process::acknowledge_pass();
     }
 
@@ -3201,7 +3650,7 @@ mod tests {
         rt.key(rune::Key::Text(" ".into()).into());
         settle_transcript(&mut rt);
         assert!(rt.state.ask_settings.scope_open);
-        assert!(rt.find("ask-options-scope").is_some());
+        assert!(rt.find("ask-options-model").is_some());
         rt.update(|s, tx| s.toggle_ask_hidden(tx));
         settle_transcript(&mut rt);
         assert!(rt.find("ask-input").is_none());
@@ -3353,6 +3802,7 @@ mod tests {
             .lines
             .push(LiveLine {
                 seconds: 1,
+                subsec_ms: None,
                 you: false,
                 speaker: None,
                 text: "An invented transcript line".into(),
@@ -3496,6 +3946,7 @@ mod tests {
                 .lines
                 .push(LiveLine {
                     seconds: 1,
+                    subsec_ms: None,
                     you: false,
                     speaker: None,
                     text: "An invented transcript line".into(),
@@ -3511,6 +3962,97 @@ mod tests {
             secs > 42,
             "the timer keeps advancing from the adopted 42s after a probe miss, got {secs}s"
         );
+    }
+
+    fn recording_status_with_start(
+        id: Option<&str>,
+        started_ms: i64,
+        elapsed_seconds: u64,
+    ) -> sidenote::hex_engine::EngineState {
+        let mut status = crate::ui::ask_switch_tests::hex_engine_recording();
+        let recording = status.recording.as_mut().unwrap();
+        recording.id = id.map(str::to_owned);
+        recording.since = Some(
+            std::time::SystemTime::UNIX_EPOCH
+                + Duration::from_millis(u64::try_from(started_ms).unwrap()),
+        );
+        recording.elapsed_seconds = Some(elapsed_seconds);
+        status
+    }
+
+    #[test]
+    fn parts_sync_advances_idless_recording_when_start_matches() {
+        let mut state = recording_live(60, 10_000);
+        let started_ms = state.live.as_ref().unwrap().session.as_ref().unwrap().parts[0].started_ms;
+        state.hex.status = Some(Ok(recording_status_with_start(None, started_ms, 60)));
+        state.parts_sync();
+        let live = state.live.as_ref().unwrap();
+        let meeting = live.session.as_ref().unwrap();
+        let duration_ms = meeting.parts[0].duration_ms;
+        assert!(
+            duration_ms > 10_000,
+            "matching id-less recording advances saved duration, got {duration_ms}ms"
+        );
+        let adopted = live
+            .adopted_duration
+            .as_ref()
+            .expect("matching id-less recording adopts its duration");
+        assert_eq!(adopted.part_id, "1800000000000-1");
+        assert_eq!(adopted.base_ms, duration_ms);
+        let secs = recording_elapsed_secs(live, meeting);
+        assert!(
+            secs > 10,
+            "matching id-less recording advances the dock timer, got {secs}s"
+        );
+    }
+
+    #[test]
+    fn parts_sync_ignores_idless_recording_outside_start_tolerance() {
+        let mut state = recording_live(60, 10_000);
+        let started_ms = state.live.as_ref().unwrap().session.as_ref().unwrap().parts[0].started_ms;
+        let offset = i64::try_from(STOP_START_TOLERANCE_MS).unwrap() + 5_000;
+        state.hex.status = Some(Ok(recording_status_with_start(
+            None,
+            started_ms - offset,
+            65,
+        )));
+        state.parts_sync();
+        let live = state.live.as_ref().unwrap();
+        let meeting = live.session.as_ref().unwrap();
+        assert_eq!(meeting.parts[0].duration_ms, 10_000);
+        assert!(live.adopted_duration.is_none());
+        assert_eq!(recording_elapsed_secs(live, meeting), 10);
+    }
+
+    #[test]
+    fn parts_sync_ignores_recording_with_different_id() {
+        let mut state = recording_live(60, 10_000);
+        let started_ms = state.live.as_ref().unwrap().session.as_ref().unwrap().parts[0].started_ms;
+        state.hex.status = Some(Ok(recording_status_with_start(
+            Some("other-meeting"),
+            started_ms,
+            60,
+        )));
+        state.parts_sync();
+        let live = state.live.as_ref().unwrap();
+        let meeting = live.session.as_ref().unwrap();
+        assert_eq!(meeting.parts[0].duration_ms, 10_000);
+        assert!(live.adopted_duration.is_none());
+        assert_eq!(recording_elapsed_secs(live, meeting), 10);
+    }
+
+    #[test]
+    fn parts_sync_ignores_idless_recording_when_paused() {
+        let mut state = recording_live(60, 10_000);
+        let started_ms = state.live.as_ref().unwrap().session.as_ref().unwrap().parts[0].started_ms;
+        state.live.as_mut().unwrap().phase = Phase::Paused;
+        state.hex.status = Some(Ok(recording_status_with_start(None, started_ms, 60)));
+        state.parts_sync();
+        let live = state.live.as_ref().unwrap();
+        let meeting = live.session.as_ref().unwrap();
+        assert_eq!(meeting.parts[0].duration_ms, 10_000);
+        assert!(live.adopted_duration.is_none());
+        assert_eq!(recording_elapsed_secs(live, meeting), 10);
     }
 
     #[test]
@@ -3559,7 +4101,7 @@ mod tests {
 
     #[test]
     fn stopped_transcribing_renders_calm_in_page_status_without_banner() {
-        crate::test_paths::isolate();
+        let _scoped = crate::test_paths::scoped();
         let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
         crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
@@ -3607,7 +4149,7 @@ mod tests {
 
         rt.update(|s, _| {
             s.hex.error = None;
-            s.hex.notes_error = Some((
+            s.hex.notes_error.insert(
                 s.live
                     .as_ref()
                     .unwrap()
@@ -3617,7 +4159,7 @@ mod tests {
                     .id
                     .clone(),
                 super::super::PART_FINISHING_WAIT,
-            ));
+            );
         });
         rt.settle_all();
         rt.frame(0.0);
@@ -3635,17 +4177,17 @@ mod tests {
             .any(|el| el.key.as_deref() == Some(key))
     }
 
-    fn isolated_state() -> State {
-        crate::test_paths::isolate();
+    fn isolated_state() -> (crate::test_paths::Scoped, State) {
+        let scoped = crate::test_paths::scoped();
         let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
         crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
         crate::ui::scene_agents(&mut state, &["codex"]);
-        state
+        (scoped, state)
     }
 
-    fn finishing_scene() -> (State, String) {
-        let mut state = isolated_state();
+    fn finishing_scene() -> (crate::test_paths::Scoped, State, String) {
+        let (scoped, mut state) = isolated_state();
         super::super::parts_scene(&mut state, "finishing");
         let id = state
             .live
@@ -3656,13 +4198,13 @@ mod tests {
             .unwrap()
             .id
             .clone();
-        (state, id)
+        (scoped, state, id)
     }
 
-    fn render_live_scene(scene: &str) -> Runtime<State> {
-        let mut state = isolated_state();
+    fn render_live_scene(scene: &str) -> (crate::test_paths::Scoped, Runtime<State>) {
+        let (scoped, mut state) = isolated_state();
         super::super::parts_scene(&mut state, scene);
-        render_finishing(state)
+        (scoped, render_finishing(state))
     }
 
     fn render_finishing(state: State) -> Runtime<State> {
@@ -3689,7 +4231,7 @@ mod tests {
 
     #[test]
     fn missing_recorder_shows_the_alert_without_an_inert_relaunch() {
-        let (mut state, id) = finishing_scene();
+        let (_scoped, mut state, id) = finishing_scene();
         dead_recorder(&mut state);
         state.hex.installation = sidenote::hex_install::Installation::Missing;
         assert!(state.hex_finishing_failed(&id));
@@ -3706,7 +4248,7 @@ mod tests {
 
     #[test]
     fn finishing_calm_does_not_persist_after_recorder_death() {
-        let (mut state, id) = finishing_scene();
+        let (_scoped, mut state, id) = finishing_scene();
         assert!(state.hex_finishing_transcript(&id));
         // The recorder dies after Stop.
         dead_recorder(&mut state);
@@ -3735,7 +4277,7 @@ mod tests {
 
     #[test]
     fn slow_status_keeps_the_finishing_calm() {
-        let (mut state, id) = finishing_scene();
+        let (_scoped, mut state, id) = finishing_scene();
         // A slow answer is not a dead recorder: Hex never said it stopped.
         state.hex.status = Some(Err(sidenote::hex_engine::HexError::Timeout));
         assert!(!state.hex.connection.stopped());
@@ -3754,7 +4296,7 @@ mod tests {
 
     #[test]
     fn stale_connection_keeps_the_finishing_calm() {
-        let (mut state, id) = finishing_scene();
+        let (_scoped, mut state, id) = finishing_scene();
         // The window hid and polling paused past the freshness bound, but the
         // last answer was Ok: nothing said the recorder stopped.
         state.hex_expire_connection_for_tests();
@@ -3774,7 +4316,7 @@ mod tests {
 
     #[test]
     fn dead_recorder_flags_only_the_finishing_meeting() {
-        let (mut state, id) = finishing_scene();
+        let (_scoped, mut state, id) = finishing_scene();
         dead_recorder(&mut state);
         assert!(state.hex_finishing_failed(&id));
         assert!(!state.hex_finishing_transcript(&id));
@@ -3784,7 +4326,10 @@ mod tests {
         assert!(!state.hex_has_finishing(other));
         assert!(!state.hex_finishing_failed(other));
         assert!(!state.hex_finishing_transcript(other));
-        state.hex.notes_error = Some((other.into(), super::super::PART_FINISHING_WAIT));
+        state
+            .hex
+            .notes_error
+            .insert(other.into(), super::super::PART_FINISHING_WAIT);
         assert!(state.hex_finishing_failed(other));
         let rt = render_finishing(state);
         assert_eq!(
@@ -3799,7 +4344,7 @@ mod tests {
 
     #[test]
     fn finishing_calm_returns_when_the_recorder_recovers() {
-        let (mut state, id) = finishing_scene();
+        let (_scoped, mut state, id) = finishing_scene();
         let healthy = state
             .hex
             .status
@@ -3826,7 +4371,7 @@ mod tests {
 
     #[test]
     fn failed_finishing_offers_no_recorder_restart() {
-        let (mut state, id) = finishing_scene();
+        let (_scoped, mut state, id) = finishing_scene();
         dead_recorder(&mut state);
         assert!(state.hex_finishing_failed(&id));
         let rt = render_finishing(state);
@@ -3848,8 +4393,8 @@ mod tests {
         );
     }
 
-    fn stuck_making_scene(own: bool) -> (Runtime<State>, String) {
-        let mut state = isolated_state();
+    fn stuck_making_scene(own: bool) -> (crate::test_paths::Scoped, Runtime<State>, String) {
+        let (scoped, mut state) = isolated_state();
         super::super::scene_making(&mut state, "transcribing");
         // The making page has no session; the live meeting is named by the feed.
         let live = state
@@ -3866,12 +4411,12 @@ mod tests {
         crate::ui::hex::stop::scene_finishing(&mut state, &write);
         state.live.as_mut().unwrap().phase = Phase::Making;
         dead_recorder(&mut state);
-        (render_finishing(state), live)
+        (scoped, render_finishing(state), live)
     }
 
     #[test]
     fn making_page_escalates_only_for_the_live_meeting() {
-        let (rt, id) = stuck_making_scene(true);
+        let (_scoped, rt, id) = stuck_making_scene(true);
         assert!(rt.state.hex_finishing_failed(&id));
         assert!(
             shown(&rt, "meeting-finishing-failed"),
@@ -3891,7 +4436,7 @@ mod tests {
 
     #[test]
     fn making_page_stays_calm_when_another_meeting_is_stuck() {
-        let (rt, live_id) = stuck_making_scene(false);
+        let (_scoped, rt, live_id) = stuck_making_scene(false);
         assert!(!rt.state.hex_finishing_failed(&live_id));
         assert!(
             rt.elements()

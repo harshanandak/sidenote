@@ -59,6 +59,7 @@ fn meeting_page(
         routed: None,
         routed_revision: String::new(),
         summary_language: None,
+        interrupted: false,
         notes_freshness: Default::default(),
         notes: String::new(),
         lines: lines.into(),
@@ -66,7 +67,7 @@ fn meeting_page(
         minutes: None,
         export_path: None,
         tags: Vec::new(),
-        search: String::new(),
+        search: Default::default(),
     }];
     state.selected = Some(ID.into());
     state.load_saved();
@@ -97,14 +98,15 @@ fn element(rt: &Runtime<State>, key: &str) -> ElementInfo {
     rt.elements()
         .into_iter()
         .find(|e| {
-            e.key.as_deref() == Some(key)
+            !e.exiting
+                && e.key.as_deref() == Some(key)
                 && (ancestor.is_empty() || e.path.split('/').any(|part| part == ancestor))
         })
         .unwrap_or_else(|| panic!("missing {key} under {ancestor:?}"))
 }
 
 fn timestamp_width(rt: &mut Runtime<State>, stamp: &str) -> f32 {
-    let style = rune::TextStyle::new(11.5, 500.0).features("'tnum' 1");
+    let style = rune::TextStyle::new(TURN_TIME_SIZE, 400.0).features("'tnum' 1");
     rt.text.measure(stamp, style, 1.0).0
 }
 
@@ -225,31 +227,27 @@ fn desktop_transcript_aligns_time_speaker_and_text_columns() {
     let lines = vec![
         line(Some(12), &long, "Print the map."),
         line(Some(15), "You", "Add the route."),
-        line(None, "Unknown speaker", "Check the labels."),
+        line(None, "Speaker 1", "Check the labels."),
         line(None, "", "Bring a spare."),
         line(Some(60_000), "Guest", "Wrap up."),
+        line(Some(60_003), "Them", "Done."),
     ];
     assert_eq!(roles::COMPACT_READ.size, 13.0);
     for dark in [false, true] {
-        let mut rt = page(lines.clone(), (1320.0, 820.0), dark);
+        let rt = page(lines.clone(), (1320.0, 820.0), dark);
         let p = theme::palette(dark);
         let [left, _, width, _] = element(&rt, "transcript-scroll").rect;
         let panel = element(&rt, "transcript-panel");
         assert_eq!(panel.fill, p.bg);
-        let tag = element(&rt, "transcript-ask-tag");
-        assert_eq!((tag.fill, tag.radius, tag.rect[3]), (p.chip, 6.0, 20.0));
-        assert_eq!(tag.rect[0], left);
-        assert_eq!(tag.rect[1], panel.rect[1] + 2.0);
-        assert_eq!(tag.visible, tag.rect);
-        assert_eq!(
-            element(&rt, "transcript-example").text.as_deref(),
-            Some("Try “when did we talk about the courier window?”")
-        );
-        let [hint_x, hint_y, hint_w, _] = element(&rt, "transcript-ask-hint").rect;
-        let [example_x, example_y, ..] = element(&rt, "transcript-example").rect;
-        assert_eq!(example_y, hint_y);
-        assert!(example_x >= hint_x + hint_w + 4.0);
-        assert!(element(&rt, "transcript-time-toggle").rect[3] <= 28.0);
+        for key in [
+            "transcript-ask-tag",
+            "transcript-ask-hint",
+            "transcript-example",
+        ] {
+            assert!(rt.find(key).is_none(), "unexpected {key}");
+        }
+        assert!(rt.find("transcript-time-toggle").is_none());
+        assert!(element(&rt, "transcript-counts").rect[3] <= 28.0);
         for key in [
             "transcript-top-rule",
             "transcript-bottom-rule",
@@ -261,46 +259,128 @@ fn desktop_transcript_aligns_time_speaker_and_text_columns() {
             element(&rt, "transcript-scroll").rect[1] + element(&rt, "transcript-scroll").rect[3]
                 <= element(&rt, "ask-pill").rect[1]
         );
-        let time_width = timestamp_width(&mut rt, "1000:00").ceil().max(42.0);
-        let text_x = left + time_width + 106.0;
+        let text_x = left + TURN_AVATAR_SIZE + Space::X12;
         for (i, line) in lines.iter().enumerate() {
             let key = format!("line-{i}");
             let row = element(&rt, &key);
-            let time = element(&rt, &format!("{key}/transcript-time"));
-            let speaker = element(&rt, &format!("{key}/transcript-speaker"));
             let body = element(&rt, &format!("{key}/transcript-words"));
-            let [x, y, w, h] = row.rect;
-            assert_eq!((x, w, h), (left, width, 35.0));
-            assert_eq!((time.rect[0], time.rect[2]), (x, time_width), "{}", line.at);
-            assert_eq!(
-                (speaker.rect[0], speaker.rect[2]),
-                (x + time_width + 14.0, 78.0)
-            );
-            assert_eq!(body.rect, [text_x, y + 7.0, x + w - text_x, 21.0]);
+            assert_eq!((row.rect[0], row.rect[2]), (left, width));
+            assert_eq!(body.rect[0], text_x);
+            assert_eq!(body.rect[2], width - (TURN_AVATAR_SIZE + Space::X12));
             assert_eq!(body.text_color, Some(p.body));
-            assert_eq!(time.text.as_deref(), line.seconds.map(|_| line.at.as_str()));
-            assert_eq!(
-                speaker.text.as_deref(),
-                (!line.who.is_empty()).then_some(line.who.as_str())
-            );
-            if line.seconds.is_some() {
-                assert_eq!(time.text_color, Some(p.link.unwrap_or(p.ink)));
-                assert_eq!(time.rect[1], body.rect[1]);
-            }
             if !line.who.is_empty() {
-                assert_eq!(speaker.text_color, Some(p.ink));
-                assert_eq!(speaker.rect[1], body.rect[1]);
+                let avatar = element(&rt, &format!("{key}/transcript-avatar"));
+                let speaker = element(&rt, &format!("{key}/transcript-speaker"));
+                let expected_ink = person_color(&line.who, p);
+                let expected_fill = if is_unnamed_speaker(&core::people::key(&line.who)) {
+                    p.chip
+                } else {
+                    mix_over(p.bg, expected_ink, AVATAR_TINT)
+                };
+                assert_eq!((avatar.rect[2], avatar.rect[3]), (24.0, 24.0));
+                assert_eq!(avatar.fill, expected_fill);
+                assert_eq!(avatar.radius, Radius::PILL);
+                assert_eq!(speaker.text.as_deref(), Some(line.who.as_str()));
+                assert_eq!(speaker.text_color, Some(expected_ink));
+                assert_eq!(speaker.rect[0], text_x);
+                assert!(body.rect[1] >= speaker.rect[1] + speaker.rect[3] - 0.5);
+                if line.seconds.is_some() {
+                    let time = element(&rt, &format!("{key}/transcript-time"));
+                    assert_eq!(time.text.as_deref(), Some(line.at.as_str()));
+                    assert_eq!(time.text_color, Some(p.faint));
+                    assert!(time.rect[0] >= speaker.rect[0] + speaker.rect[2]);
+                }
             }
             assert_eq!((row.fill, row.radius), (Color::TRANSPARENT, 0.0));
-            let prefix = format!("{}/", row.path);
-            for child in rt.elements().iter().filter(|e| e.path.starts_with(&prefix)) {
-                assert_eq!((child.fill, child.radius), (Color::TRANSPARENT, 0.0));
-            }
         }
+        assert_eq!(
+            element(&rt, "line-1/transcript-speaker").text_color,
+            Some(p.people[5])
+        );
+        assert_eq!(
+            element(&rt, "line-2/transcript-speaker").text_color,
+            Some(p.people[0])
+        );
         let speaker = element(&rt, "line-0/transcript-speaker");
         assert_eq!(speaker.help.as_deref(), Some(long.as_str()));
     }
     isolated_process::acknowledge_pass();
+}
+
+#[test]
+fn person_keeps_same_colour_across_meetings_with_different_speaking_order() {
+    let p = theme::palette(false);
+    assert_ne!(person_color("You", p), person_color("Them", p));
+    assert_eq!(person_color("Me", p), person_color("You", p));
+    assert_eq!(person_color(" them ", p), person_color("Them", p));
+    let first = [
+        line(Some(10), "Ravi Kumar", "Hello."),
+        line(Some(20), "Priya Nair", "Hi."),
+    ];
+    let second = [
+        line(Some(10), "Priya Nair", "Hi."),
+        line(Some(20), "ravi  kumar", "Hello again."),
+    ];
+    assert_eq!(
+        person_color(&first[0].who, p),
+        person_color(&second[1].who, p)
+    );
+    assert_eq!(
+        person_color(&first[1].who, p),
+        person_color(&second[0].who, p)
+    );
+    let fill_a = mix_over(p.bg, person_color(&first[0].who, p), AVATAR_TINT);
+    let fill_b = mix_over(p.bg, person_color(&first[1].who, p), AVATAR_TINT);
+    assert_ne!(fill_a, fill_b);
+    assert_eq!(
+        fill_a,
+        mix_over(p.bg, person_color(&second[1].who, p), AVATAR_TINT)
+    );
+    assert_eq!(person_color("You", p), p.people[5]);
+    let voices: Vec<_> = (1..=p.people.len())
+        .map(|n| person_color(&format!("Speaker {n}"), p))
+        .collect();
+    assert_eq!(voices, p.people);
+    assert_eq!(person_color("speaker_2", p), voices[1]);
+    assert_eq!(person_color("Speaker", p), p.soft);
+    assert_eq!(person_color("Speaker A", p), p.soft);
+    assert_eq!(person_color("Them", p), p.people[4]);
+}
+
+#[test]
+fn consecutive_lines_by_one_person_show_one_name_and_avatar() {
+    if isolated() {
+        return;
+    }
+    let lines = vec![
+        line(Some(0), "Ravi", "First point."),
+        line(Some(45), "ravi", "Second point after a pause."),
+        line(Some(60), "Priya", "Next speaker."),
+    ];
+    let rt = page(lines, (1320.0, 820.0), false);
+    assert!(rt.find("line-0/transcript-speaker").is_some());
+    assert!(rt.find("line-0/transcript-avatar").is_some());
+    assert!(rt.find("line-1/transcript-speaker").is_none());
+    assert!(rt.find("line-1/transcript-avatar").is_none());
+    assert!(rt.find("line-2/transcript-speaker").is_some());
+    assert!(rt.find("line-2/transcript-avatar").is_some());
+    assert_eq!(
+        element(&rt, "line-0/transcript-words").rect[0],
+        element(&rt, "line-1/transcript-words").rect[0]
+    );
+    let window = rt.state.meeting_ui.transcript_window.borrow();
+    assert_eq!(window.as_ref().unwrap().speakers, 2);
+    isolated_process::acknowledge_pass();
+}
+
+#[test]
+fn reading_counts_handles_singular_plural_and_missing_duration() {
+    assert_eq!(reading_counts(1, Some(12)), "1 person \u{b7} 12 min");
+    assert_eq!(reading_counts(4, Some(62)), "4 people \u{b7} 62 min");
+    assert_eq!(reading_counts(2, None), "2 people");
+    assert_eq!(reading_counts(1, None), "1 person");
+    assert_eq!(reading_counts(0, Some(5)), "5 min");
+    assert_eq!(reading_counts(0, None), "");
 }
 
 #[test]
@@ -360,23 +440,90 @@ fn phone_transcript_stacks_speaker_and_time_above_text() {
     for size in [(390.0, 780.0), (360.0, 480.0)] {
         let mut rt = page(lines.clone(), size, false);
         let row = element(&rt, "line-0").rect;
+        let avatar = element(&rt, "transcript-avatar").rect;
         let speaker = element(&rt, "transcript-speaker");
         let time = element(&rt, "transcript-time").rect;
         let words = element(&rt, "transcript-words");
         let [x, y, w, h] = row;
-        assert_eq!((speaker.rect[0], speaker.rect[1]), (x, y + 6.0));
+        let text_x = x + TURN_AVATAR_SIZE + Space::X12;
+        assert_eq!((avatar[0], avatar[1]), (x, y + Space::X8));
+        assert_eq!((avatar[2], avatar[3]), (24.0, 24.0));
+        assert_eq!(speaker.rect[0], text_x);
         assert_eq!(speaker.help.as_deref(), Some(long.as_str()));
-        assert_eq!(time[0], speaker.rect[0] + speaker.rect[2] + 6.0);
-        assert_eq!(time[1], speaker.rect[1]);
+        assert!(time[0] >= speaker.rect[0] + speaker.rect[2]);
         assert!(time[2] >= timestamp_width(&mut rt, &lines[0].at));
-        assert!(time[0] + time[2] <= x + w);
+        assert!(time[0] + time[2] <= x + w + 0.5);
         let [body_x, body_y, body_w, body_h] = words.rect;
-        assert_eq!((body_x, body_w), (x, w));
-        assert_eq!(body_y, time[1] + time[3]);
-        assert_eq!(body_y + body_h + 6.0, y + h);
-        assert!(body_h >= 40.0 && body_h % 20.0 == 0.0);
+        assert_eq!(
+            (body_x, body_w),
+            (text_x, w - (TURN_AVATAR_SIZE + Space::X12))
+        );
+        assert!(body_y >= speaker.rect[1] + speaker.rect[3] - 0.5);
+        assert_eq!(body_y + body_h + Space::X7, y + h);
+        assert!(body_h >= 42.0 && body_h % 21.0 == 0.0);
         assert_eq!(words.visible, words.rect);
         assert_eq!(words.text.as_deref(), Some(lines[0].text.as_str()));
+    }
+    isolated_process::acknowledge_pass();
+}
+
+#[test]
+fn wrapped_turns_align_timestamps_and_scroll_to_the_last_line() {
+    if isolated() {
+        return;
+    }
+    let words = "Trace the blue route around the northern harbor. ".repeat(4);
+    for width in [1320.0, 360.0] {
+        let lines = (0..80)
+            .map(|i| {
+                let who = if i % 2 == 0 { "Guide" } else { "Mapper" };
+                line(Some(i), who, &words)
+            })
+            .collect();
+        let mut rt = page(lines, (width, 900.0), false);
+        let speaker = element(&rt, "line-0/transcript-speaker");
+        let time = element(&rt, "line-0/transcript-time");
+        let baseline = |e: &ElementInfo, style| {
+            e.rect[1]
+                + rune::text::measure_line_metrics(e.text.as_deref().unwrap(), style, None)[0]
+                    .baseline
+        };
+        let name_y = baseline(&speaker, roles::COMPACT_SECTION.style());
+        let time_y = baseline(&time, reading_time_style());
+        assert!(
+            (name_y - time_y).abs() <= 1.0,
+            "{width}: {name_y} vs {time_y}"
+        );
+        assert!((time.rect[0] - speaker.rect[0] - speaker.rect[2] - Space::X8).abs() <= 0.5);
+        let body = element(&rt, "line-0/transcript-words");
+        assert_eq!(body.text_style.as_ref().unwrap().size, 13.5);
+        assert!(body.rect[3] >= 42.0);
+        assert!(body.rect[1] + body.rect[3] <= element(&rt, "line-1").rect[1]);
+        rt.update(|_, tx| {
+            tx.scroll_center_in_instant("transcript-scroll", "line-79/transcript-words");
+        });
+        settle(&mut rt);
+        assert_fully_visible(&element(&rt, "line-79/transcript-words"), "last turn");
+    }
+    isolated_process::acknowledge_pass();
+}
+
+#[test]
+fn saved_transcript_words_follow_the_line_height_setting() {
+    if isolated() {
+        return;
+    }
+    for (size, usual, tallest) in [((1320.0, 820.0), 21.0, 26.0), ((390.0, 780.0), 21.0, 26.0)] {
+        let mut rt = page(vec![line(Some(12), "Guide", "Print the map.")], size, false);
+        assert_eq!(element(&rt, "transcript-words").rect[3], usual, "{size:?}");
+        rt.update(|s, _| s.line_height_tenths = core::MAX_LINE_HEIGHT_TENTHS);
+        rt.frame(0.0);
+        settle(&mut rt);
+        assert_eq!(
+            element(&rt, "transcript-words").rect[3],
+            tallest,
+            "{size:?}"
+        );
     }
     isolated_process::acknowledge_pass();
 }
@@ -509,5 +656,74 @@ fn meeting_ask_timestamp_returns_to_the_answer() {
     assert!(rt.state.back.is_none());
     assert_eq!(rt.state.pending_thread.as_ref().unwrap().key, "msg-0");
     assert!(element(&rt, "msg-0").visible[3] > 0.0);
+    isolated_process::acknowledge_pass();
+}
+
+#[test]
+fn transcript_time_menu_requires_times_and_returns_focus() {
+    if isolated() {
+        return;
+    }
+    let trigger = format!("more-meeting-{ID}-button");
+    let item = "transcript-time-toggle";
+    for dark in [false, true] {
+        for width in [360.0, 1320.0] {
+            let size = (width, 820.0);
+            let mut untimed = page(vec![line(None, "Guide", "Ready.")], size, dark);
+            press(&mut untimed, &trigger);
+            assert!(element(&untimed, &format!("more-meeting-{ID}-menu")).visible[3] > 0.0);
+            assert!(untimed.find(item).is_none());
+            for keyboard in [false, true] {
+                let mut rt = page(vec![line(Some(6), "Guide", "Ready.")], size, dark);
+                assert_fully_visible(&element(&rt, "transcript-counts"), "counts");
+                for cancel in [true, false] {
+                    assert!(rt.find("transcript-jump").is_none());
+                    for key in [trigger.as_str(), item] {
+                        assert_fully_visible(&element(&rt, key), key);
+                        if keyboard {
+                            rt.update(|_, tx| tx.focus(key, true));
+                            settle(&mut rt);
+                            assert!(element(&rt, key).focused);
+                            rt.key(Key::Enter.into());
+                            settle(&mut rt);
+                        } else {
+                            press(&mut rt, key);
+                        }
+                    }
+                    let field = element(&rt, "transcript-jump");
+                    assert_fully_visible(&field, "time field");
+                    let editor_focused = |rt: &Runtime<State>| {
+                        let prefix = format!("{}/", element(rt, "transcript-jump").path);
+                        rt.state.transcript_jump.focused
+                            && rt.elements().iter().any(|e| {
+                                !e.exiting
+                                    && e.focused
+                                    && e.path.starts_with(&prefix)
+                                    && e.label.as_deref() == Some("Go to a time")
+                            })
+                    };
+                    assert!(editor_focused(&rt));
+                    if cancel {
+                        rt.key(Key::Escape.into());
+                    } else {
+                        for ch in "0:09".chars() {
+                            rt.key(Key::Text(ch.to_string()).into());
+                        }
+                        rt.key(Key::Enter.into());
+                        settle(&mut rt);
+                        assert_eq!(rt.state.notice.as_deref(), Some(JUMP_NOTICE));
+                        assert!(editor_focused(&rt));
+                        rt.key(Key::Backspace.into());
+                        rt.key(Key::Text("6".into()).into());
+                        rt.key(Key::Enter.into());
+                    }
+                    settle(&mut rt);
+                    assert_eq!(rt.state.highlight, (!cancel).then_some(0));
+                    assert!(rt.find("transcript-jump").is_none());
+                    assert!(element(&rt, &trigger).focused);
+                }
+            }
+        }
+    }
     isolated_process::acknowledge_pass();
 }

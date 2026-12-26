@@ -15,6 +15,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use sidenote_recorder::ASR_SAMPLE_RATE;
+use sidenote_recorder::noisy_speech;
 use sidenote_recorder::segment::{FRAME_SAMPLES, SpeechFrames};
 use transcribe_cpp::{
     Backend, Capabilities, DeviceType, Error, Feature, Model, ModelOptions,
@@ -92,29 +93,77 @@ fn job_cancel() -> Option<transcribe_cpp::CancelToken> {
 /// Backend chosen when transcribe.cpp's backends were first registered.
 static BACKEND: OnceLock<Backend> = OnceLock::new();
 
+/// Whether the automatic backend set may start. On x64 Windows with Vulkan
+/// compiled in, a loader that lists no usable GPU makes ggml's device
+/// enumeration retry forever (Hex #4173), so the worker must choose the CPU
+/// before registering or enumerating backends.
+#[cfg(all(target_os = "windows", target_arch = "x86_64", feature = "vulkan"))]
+fn vulkan_gpu_probe() -> bool {
+    crate::vulkan::lists_a_gpu()
+}
+
+/// Non-Windows builds and builds without Vulkan have no Vulkan probe to make.
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64", feature = "vulkan")))]
+fn vulkan_gpu_probe() -> bool {
+    true
+}
+
+/// Registers the automatic backend set and enumerates its devices, unless the
+/// platform probe already rules GPU use out. The boolean is `false` only for
+/// that probe; backend registration errors remain errors.
+fn init_auto_backend_with<E>(
+    vulkan_gpu: impl FnOnce() -> bool,
+    init_default: impl FnOnce() -> Result<(), E>,
+    enumerate_devices: impl FnOnce(),
+) -> Result<bool, E> {
+    if !vulkan_gpu() {
+        return Ok(false);
+    }
+    init_default()?;
+    enumerate_devices();
+    Ok(true)
+}
+
+fn init_cpu_backend() -> Result<(), Error> {
+    transcribe_cpp::init_backends_with(
+        None::<&Path>,
+        transcribe_cpp::BackendMask::for_backend(Backend::Cpu),
+    )
+}
+
+/// Resolves the backend after automatic initialization. Any automatic failure
+/// or negative GPU probe falls back to the CPU alone, as Hex does.
+fn backend_after_auto<E>(
+    auto: Result<bool, E>,
+    init_cpu: impl FnOnce() -> Result<(), E>,
+) -> Result<Backend, E> {
+    match auto {
+        Ok(true) => Ok(Backend::Auto),
+        Ok(false) | Err(_) => {
+            init_cpu()?;
+            Ok(Backend::Cpu)
+        }
+    }
+}
+
 /// Registers transcribe.cpp's backends once per process, adapted from Hex's
-/// `init_backends`: register everything and enumerate the devices so every
-/// backend starts now; if that fails, register the CPU alone. Unlike Hex the
-/// worker has no settings-driven CPU choice or crash marker, and the `gpu`
-/// flag on each load selects the requested backend afterwards.
+/// `init_backends`: probe a Windows Vulkan loader before it can hang ggml,
+/// register everything and enumerate the devices so every backend starts now;
+/// if either step fails or no usable GPU exists, register the CPU alone.
+/// Unlike Hex the worker has no settings-driven CPU choice or crash marker,
+/// and the `gpu` flag on each load selects the requested backend afterwards.
 pub(crate) fn ensure_backends() -> Result<Backend, Error> {
     if let Some(backend) = BACKEND.get() {
         return Ok(*backend);
     }
     transcribe_cpp::init_logging();
-    match transcribe_cpp::init_backends_default() {
-        Ok(()) => {
-            drop(transcribe_cpp::devices());
-            Ok(*BACKEND.get_or_init(|| Backend::Auto))
-        }
-        Err(_) => {
-            transcribe_cpp::init_backends_with(
-                None::<&Path>,
-                transcribe_cpp::BackendMask::for_backend(Backend::Cpu),
-            )?;
-            Ok(*BACKEND.get_or_init(|| Backend::Cpu))
-        }
-    }
+    let auto = init_auto_backend_with(
+        vulkan_gpu_probe,
+        transcribe_cpp::init_backends_default,
+        || drop(transcribe_cpp::devices()),
+    );
+    let backend = backend_after_auto(auto, init_cpu_backend)?;
+    Ok(*BACKEND.get_or_init(|| backend))
 }
 
 /// Compute backends to report on `Ready`: `"vulkan"` only when a Vulkan device
@@ -200,6 +249,29 @@ fn primary_subtag(tag: &str) -> String {
         None => trimmed.len(),
     };
     trimmed[..end].to_ascii_lowercase()
+}
+
+/// Allowed primary subtags for one run: `None` when a forced language is set or no requested
+/// code is supported by the loaded model.
+fn allowed_languages_for(
+    model_languages: &[String],
+    forced: Option<&str>,
+    requested: &[String],
+) -> Option<Vec<String>> {
+    if forced.is_some() {
+        return None;
+    }
+    let mut kept = Vec::new();
+    for tag in requested {
+        let primary = primary_subtag(tag);
+        if primary.is_empty() || primary == "auto" {
+            continue;
+        }
+        if supports_language(model_languages, &primary) && !kept.contains(&primary) {
+            kept.push(primary);
+        }
+    }
+    (!kept.is_empty()).then_some(kept)
 }
 
 /// How a session feeds its model the vocabulary handed to `Load`.
@@ -424,11 +496,17 @@ impl OfflineGgufSession {
         let chunk = max_audio_samples
             .map_or(RUN_CHUNK_SAMPLES, |max| max.min(RUN_CHUNK_SAMPLES))
             .max(1);
+        let ranges = chunk_ranges(samples, chunk);
+        let at_least = if ranges.len() > 1 {
+            noisy_speech::CLIP
+        } else {
+            noisy_speech::PIECE
+        };
         let mut timed = ChunkedTranscript::default();
         let mut texts = Vec::new();
         let mut confidence_sum = 0.0_f32;
         let mut confidence_count = 0.0_f32;
-        for range in chunk_ranges(samples, chunk) {
+        for range in ranges {
             let offset_ms = sample_offset_ms(range.start);
             let part = &samples[range];
             if job_cancel().is_some_and(|cancel| cancel.is_cancelled()) {
@@ -438,7 +516,7 @@ impl OfflineGgufSession {
                 });
             }
             let unheard = detector_heard_nothing(part, vad.as_deref_mut());
-            if !worth_decoding(unheard, part) {
+            if !worth_decoding(unheard, part, at_least) {
                 continue;
             }
             let padded: Cow<[f32]> = if self.parakeet && part.len() < PREWARM_SAMPLES {
@@ -460,7 +538,7 @@ impl OfflineGgufSession {
                 },
             };
             timed.salvaged |= part_salvaged;
-            if unheard && sidenote_recorder::silence_phrase::is_silence_phrase(&transcript.text) {
+            if sidenote_recorder::silence_phrase::discard_decoded_part(unheard, &transcript.text) {
                 continue;
             }
             drop_subtitle_credit(&mut transcript);
@@ -510,16 +588,14 @@ impl OfflineGgufSession {
     }
 }
 
-/// Whether one chunk of a long clip goes to the model. Without a detector
-/// every chunk runs.
+/// On missing or failed detection reuse the recorder's -60 dBFS gate per
+/// part. A single 20 ms frame above the floor preserves a quiet syllable.
 fn chunk_may_hold_speech(samples: &[f32], vad: Option<&mut SpeechDetector>) -> bool {
-    match vad {
-        Some(detector) => detector.contains_speech(samples) != Some(false),
-        None => true,
-    }
+    vad.and_then(|detector| detector.contains_speech(samples))
+        .unwrap_or_else(|| !sidenote_recorder::asr_client::silent(samples))
 }
 
-/// Whether the speech detector ran and heard no speech in `samples`, so the
+/// Whether the detector or fallback found no speech in `samples`, so the
 /// piece reaches the decoder only by its level ([`worth_decoding`]).
 /// Adapted from Hex `detector_heard_nothing` (MIT, #3502).
 fn detector_heard_nothing(samples: &[f32], vad: Option<&mut SpeechDetector>) -> bool {
@@ -532,11 +608,16 @@ fn detector_heard_nothing(samples: &[f32], vad: Option<&mut SpeechDetector>) -> 
 /// skipped tail drops them from the transcript. Audio with a voiced run at
 /// speech level ([`VOICED_RUN_FRAMES`]) is decoded; only a piece that is quiet
 /// by both measures is skipped. A key click in a quiet room lasts a frame or
-/// two, and decoding it alone lets a model invent text.
-/// Adapted from Hex `worth_decoding` (MIT, #3502, #4098); `unheard` is
+/// two, and decoding it alone lets a model invent text. Speech only a few dB
+/// over steady background noise reaches neither measure, so a piece with a
+/// voiced run over its own raised steady floor is decoded too (#4284):
+/// `at_least` is [`noisy_speech::PIECE`] for a pause piece and
+/// [`noisy_speech::CLIP`] for one chunk of a long clip, as upstream gates
+/// pause chunks and long-clip chunks.
+/// Adapted from Hex `worth_decoding` (MIT, #3502, #4098, #4285); `unheard` is
 /// [`detector_heard_nothing`] for the same samples.
-fn worth_decoding(unheard: bool, samples: &[f32]) -> bool {
-    !unheard || speech_level(samples)
+fn worth_decoding(unheard: bool, samples: &[f32], at_least: Duration) -> bool {
+    !unheard || speech_level(samples) || noisy_speech::voiced(samples, at_least)
 }
 
 /// Consecutive 20 ms speech-level frames (100 ms) a piece the detector heard
@@ -1052,12 +1133,15 @@ impl AsrEngine {
         &mut self,
         samples: &[f32],
         language: Option<&str>,
+        allowed_languages: &[String],
         vad: Option<&mut SpeechDetector>,
     ) -> Result<ChunkedTranscript, TranscribeFailure> {
         let hint = self.language_hint(language)?;
+        let allowed = allowed_languages_for(&self.languages, hint.as_deref(), allowed_languages);
         let options = RunOptions {
             timestamps: self.finest_timestamps,
             language: hint,
+            allowed_languages: allowed,
             ..self.base_options.clone()
         };
         let cancel = transcribe_cpp::CancelToken::new();
@@ -1073,6 +1157,91 @@ impl AsrEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cpu_fallback_probes_vulkan_before_backend_work() {
+        use std::cell::RefCell;
+
+        let steps = RefCell::new(Vec::new());
+        let auto = init_auto_backend_with(
+            || {
+                steps.borrow_mut().push("probe");
+                false
+            },
+            || {
+                steps.borrow_mut().push("register");
+                Ok::<(), &'static str>(())
+            },
+            || steps.borrow_mut().push("enumerate"),
+        );
+        let backend = backend_after_auto(auto, || {
+            steps.borrow_mut().push("cpu");
+            Ok::<(), &'static str>(())
+        })
+        .unwrap();
+        assert_eq!(backend, Backend::Cpu);
+        assert_eq!(
+            steps.borrow().as_slice(),
+            ["probe", "cpu"].as_slice(),
+            "GPU registration and device enumeration must not run once the probe rules them out"
+        );
+    }
+
+    #[test]
+    fn automatic_backend_registration_enumerates_after_registering() {
+        use std::cell::RefCell;
+
+        let steps = RefCell::new(Vec::new());
+        let auto = init_auto_backend_with(
+            || {
+                steps.borrow_mut().push("probe");
+                true
+            },
+            || {
+                steps.borrow_mut().push("register");
+                Ok::<(), &'static str>(())
+            },
+            || steps.borrow_mut().push("enumerate"),
+        );
+        let backend = backend_after_auto(auto, || {
+            steps.borrow_mut().push("cpu");
+            Ok::<(), &'static str>(())
+        })
+        .unwrap();
+        assert_eq!(backend, Backend::Auto);
+        assert_eq!(
+            steps.borrow().as_slice(),
+            ["probe", "register", "enumerate"].as_slice()
+        );
+    }
+
+    #[test]
+    fn cpu_fallback_follows_failed_automatic_registration() {
+        use std::cell::RefCell;
+
+        let steps = RefCell::new(Vec::new());
+        let auto = init_auto_backend_with(
+            || {
+                steps.borrow_mut().push("probe");
+                true
+            },
+            || {
+                steps.borrow_mut().push("register");
+                Err::<(), &'static str>("registration failed")
+            },
+            || steps.borrow_mut().push("enumerate"),
+        );
+        let backend = backend_after_auto(auto, || {
+            steps.borrow_mut().push("cpu");
+            Ok::<(), &'static str>(())
+        })
+        .unwrap();
+        assert_eq!(backend, Backend::Cpu);
+        assert_eq!(
+            steps.borrow().as_slice(),
+            ["probe", "register", "cpu"].as_slice()
+        );
+    }
 
     #[test]
     fn gpu_sessions_bound_decoder_threads_and_cpu_sessions_keep_library_default() {
@@ -1488,22 +1657,144 @@ mod tests {
     }
 
     #[test]
+    fn missing_detector_skips_silent_and_low_noise_parts() {
+        for part in [vec![0.0; 16_000], noise(1000, -68.0, &mut 7)] {
+            let unheard = detector_heard_nothing(&part, None);
+            assert!(!worth_decoding(unheard, &part, noisy_speech::PIECE));
+        }
+    }
+
+    #[test]
+    fn noise_above_the_fallback_floor_requires_thanks_in_every_language() {
+        let part = noise(1000, -48.0, &mut 7);
+        let unheard = detector_heard_nothing(&part, None);
+        assert!(!unheard);
+        assert!(worth_decoding(unheard, &part, noisy_speech::PIECE));
+        let discard = |segments: &[&str]| {
+            sidenote_recorder::silence_phrase::discard_decoded_part(
+                unheard,
+                &transcript(segments).text,
+            )
+        };
+        assert!(discard(&["Thank you.", "Gracias.", "Спасибо."]));
+        assert!(discard(&["Thank you. Thank you. Спасибо. Gracias."]));
+        assert!(!discard(&["Thank you. Thank you. Thank you."]));
+        assert!(!discard(&["Okay.", "Thank you.", "Bye."]));
+        assert!(!discard(&["Gracias.", "Thank you.", "Bye bye."]));
+        assert!(!discard(&["Thank you."]));
+        assert!(!discard(&["Thank you very much.", "Bye bye."]));
+        assert!(!discard(&["Thank you. Gracias. Спасибо for the update."]));
+    }
+
+    #[test]
+    fn quiet_syllables_preserve_spoken_thanks_without_a_detector() {
+        let mut part = noise(500, -72.0, &mut 7);
+        part.extend(hum(120, -54.0));
+        part.extend(noise(100, -72.0, &mut 8));
+        part.extend(hum(160, -56.0));
+        let unheard = detector_heard_nothing(&part, None);
+        assert!(worth_decoding(unheard, &part, noisy_speech::PIECE));
+        assert_eq!(
+            sidenote_recorder::silence_phrase::drop_silence_phrase(unheard, "Thank you".into()),
+            "Thank you"
+        );
+    }
+
+    /// A steady mains hum at 120 Hz and `level_db` dBFS.
+    fn hum(duration_ms: usize, level_db: f32) -> Vec<f32> {
+        let amplitude = 10f32.powf(level_db / 20.0) * 2f32.sqrt();
+        (0..duration_ms * 16)
+            .map(|index| {
+                amplitude * (index as f32 * 120.0 * std::f32::consts::TAU / 16_000.0).sin()
+            })
+            .collect()
+    }
+
+    /// `count` 40 ms clicks at -10 dBFS, `every_ms` apart, over `floor_db`.
+    fn clicks(floor_db: f32, every_ms: usize, count: usize, seed: &mut u32) -> Vec<f32> {
+        let mut audio = noise(500, floor_db, seed);
+        for _ in 0..count {
+            audio.extend(noise(40, -10.0, seed));
+            audio.extend(noise(every_ms - 40, floor_db, seed));
+        }
+        audio.extend(noise(500, floor_db, seed));
+        audio
+    }
+
+    #[test]
     fn a_last_word_the_detector_misses_is_still_decoded() {
         let mut seed = 5;
         let mut tail = noise(300, -60.0, &mut seed);
         tail.extend(noise(250, -30.0, &mut seed));
         tail.extend(noise(200, -60.0, &mut seed));
         assert!(speech_level(&tail));
-        assert!(worth_decoding(true, &tail));
+        assert!(worth_decoding(true, &tail, noisy_speech::PIECE));
         assert!(!speech_level(&noise(800, -60.0, &mut seed)));
-        assert!(!worth_decoding(true, &noise(800, -60.0, &mut seed)));
+        assert!(!worth_decoding(
+            true,
+            &noise(800, -60.0, &mut seed),
+            noisy_speech::PIECE
+        ));
         let mut clicks = noise(300, -60.0, &mut seed);
         for _ in 0..3 {
             clicks.extend(noise(40, -30.0, &mut seed));
             clicks.extend(noise(100, -60.0, &mut seed));
         }
-        assert!(!worth_decoding(true, &clicks), "key clicks are not speech");
-        assert!(worth_decoding(false, &noise(800, -60.0, &mut seed)));
+        assert!(
+            !worth_decoding(true, &clicks, noisy_speech::PIECE),
+            "key clicks are not speech"
+        );
+        assert!(worth_decoding(
+            false,
+            &noise(800, -60.0, &mut seed),
+            noisy_speech::PIECE
+        ));
+    }
+
+    #[test]
+    fn a_last_phrase_a_few_db_over_steady_noise_is_still_decoded() {
+        let mut seed = 9;
+        let mut tail = noise(800, -27.0, &mut seed);
+        tail.extend(noise(600, -22.0, &mut seed));
+        tail.extend(noise(1_500, -27.0, &mut seed));
+        assert!(worth_decoding(true, &tail, noisy_speech::PIECE));
+    }
+
+    #[test]
+    fn steady_noise_hum_key_clicks_and_silence_stay_skipped() {
+        let mut seed = 21;
+        assert!(!worth_decoding(
+            true,
+            &noise(4_000, -27.0, &mut seed),
+            noisy_speech::PIECE
+        ));
+        assert!(!worth_decoding(
+            true,
+            &hum(4_000, -27.0),
+            noisy_speech::PIECE
+        ));
+        assert!(!worth_decoding(
+            true,
+            &clicks(-27.0, 100, 30, &mut seed),
+            noisy_speech::PIECE
+        ));
+        let silence = vec![0.0; 4_000 * 16];
+        assert!(!worth_decoding(true, &silence, noisy_speech::PIECE));
+    }
+
+    #[test]
+    fn a_chunk_of_a_long_clip_needs_a_second_of_voiced_audio() {
+        let mut seed = 17;
+        let mut short = noise(800, -27.0, &mut seed);
+        short.extend(noise(500, -22.0, &mut seed));
+        short.extend(noise(1_500, -27.0, &mut seed));
+        assert!(worth_decoding(true, &short, noisy_speech::PIECE));
+        assert!(!worth_decoding(true, &short, noisy_speech::CLIP));
+        let mut long = noise(800, -27.0, &mut seed);
+        long.extend(noise(1_200, -22.0, &mut seed));
+        long.extend(noise(1_500, -27.0, &mut seed));
+        assert!(worth_decoding(true, &long, noisy_speech::PIECE));
+        assert!(worth_decoding(true, &long, noisy_speech::CLIP));
     }
 
     #[test]
@@ -1514,5 +1805,32 @@ mod tests {
         assert!(supports_language(&["en".into(), "hi".into()], "hi"));
         assert!(supports_language(&["*".into()], "hi"));
         assert!(!supports_language(&["en".into()], "hi"));
+    }
+
+    #[test]
+    fn allowed_languages_filter_to_supported_and_yield_to_forced() {
+        let model = vec!["en".into(), "hi".into(), "te".into()];
+        let requested = vec![
+            "EN-us".into(),
+            "fr".into(),
+            "hi_IN".into(),
+            "en".into(),
+            "auto".into(),
+            "".into(),
+        ];
+        assert_eq!(
+            allowed_languages_for(&model, None, &requested),
+            Some(vec!["en".into(), "hi".into()])
+        );
+        assert_eq!(
+            allowed_languages_for(&model, None, &["fr".into(), "de".into()]),
+            None
+        );
+        assert_eq!(allowed_languages_for(&model, Some("te"), &requested), None);
+        assert_eq!(allowed_languages_for(&model, None, &[]), None);
+        assert_eq!(
+            allowed_languages_for(&[], None, &["en-GB".into(), "te".into()]),
+            Some(vec!["en".into(), "te".into()])
+        );
     }
 }

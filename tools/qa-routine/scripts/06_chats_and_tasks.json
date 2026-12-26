@@ -1,0 +1,13 @@
+{
+  "events": [
+    { "t": 0.2, "type": "tap", "key": "nav-mode-chats" },
+    { "t": 0.4, "type": "tap", "key": "nav-all-chats" },
+    { "t": 0.6, "type": "tap", "key": "view-tasks" },
+    { "t": 0.9, "type": "tap", "key": "task-add" },
+    { "t": 1.2, "type": "tap", "key": "add-title" },
+    { "t": 1.4, "paste": "QA Followup Task" },
+    { "t": 1.7, "type": "tap", "key": "add-save" },
+    { "t": 2.1, "type": "mark", "name": "task_added" },
+    { "t": 2.4, "type": "mark", "name": "end" }
+  ]
+}

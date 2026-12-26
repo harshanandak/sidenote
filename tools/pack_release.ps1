@@ -96,7 +96,7 @@ try {
     $previousDefaultChannel = $env:SIDENOTE_DEFAULT_CHANNEL
     try {
         $env:SIDENOTE_DEFAULT_CHANNEL = if ($Channel -eq 'latest') { 'latest' } else { $null }
-        & cargo +stable-x86_64-pc-windows-gnu build --release --workspace --locked --bins --target x86_64-pc-windows-gnu --features $features
+        & cargo +1.101.0-x86_64-pc-windows-gnu build --release --workspace --locked --bins --target x86_64-pc-windows-gnu --features $features
         if ($LASTEXITCODE) { throw 'Release build failed.' }
     } finally { $env:SIDENOTE_DEFAULT_CHANNEL = $previousDefaultChannel }
     New-Item -ItemType Directory -Force -Path $feedPath | Out-Null
@@ -114,7 +114,7 @@ try {
         'assets/fonts/Fraunces-LICENSE.txt', 'assets/fonts/Figtree-LICENSE.txt',
         'assets/fonts/NotoSansDevanagari-LICENSE.txt', 'assets/fonts/NotoSansTelugu-LICENSE.txt',
         'assets/licenses/webpki-roots-CDLA-Permissive-2.0.txt', 'assets/licenses/lucide-LICENSE.txt',
-        'assets/licenses/solar-LICENSE.txt')
+        'assets/licenses/solar-LICENSE.txt', 'assets/licenses/lobehub-icons-LICENSE.txt')
     foreach ($notice in $notices) {
         $destination = Join-Path $stage $notice
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Out-Null

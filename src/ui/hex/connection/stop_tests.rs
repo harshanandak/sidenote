@@ -4,9 +4,12 @@ use sidenote::hex_engine::CompatibilityReason;
 mod api;
 mod external_end;
 mod finishing;
+mod native_pause;
+mod pause_navigation;
 #[cfg(windows)]
 mod recovery;
 mod restart;
+mod retry_same_note;
 mod start_resolution;
 #[cfg(windows)]
 mod summary_admission;
@@ -35,6 +38,15 @@ fn attach_owned_recording(state: &mut State, id: &str) {
 }
 
 fn isolated_api_test(name: &str) -> bool {
+    let thread = std::thread::current();
+    let test = thread.name().unwrap();
+    let suffix = test
+        .strip_prefix("ui::hex::connection::stop_tests::")
+        .unwrap_or(test);
+    assert_eq!(
+        name, suffix,
+        "isolated Hex API test name does not match the running test"
+    );
     if std::env::var("SIDENOTE_HEX_API_TEST").as_deref() == Ok(name) {
         return false;
     }
@@ -1111,7 +1123,7 @@ fn owned_ask_pill_pause_dispatches_the_stop_for_the_active_part() {
     assert!(!disabled.focusable);
 
     let [x, y, width, height] = disabled.rect;
-    assert_eq!((width, height), (32.0, 48.0));
+    assert_eq!((width, height), (32.0, 32.0));
     let (x, y) = (x + width / 2.0, y + height / 2.0);
     ui.pointer_move(x, y);
     ui.pointer_down(x, y);
@@ -1354,6 +1366,7 @@ fn summary_fixture() -> (Fixture, State) {
     use std::fs;
 
     let (api, mut state, _) = Fixture::start_idle();
+    state.config.features.annotations = false;
     let root = core::state_dir();
     let hex = core::meetings_dir();
     for id in ["100-1", "101-1", "200-2", "201-2"] {
@@ -1562,7 +1575,7 @@ fn pending_generate_refuses_summary_writes_until_its_reply() {
     let saved = meeting_parts::read(&root, id).unwrap().unwrap();
     assert_eq!(saved.phase, meeting_parts::Phase::Paused);
     assert_eq!(
-        state.hex.notes_error.as_ref().map(|(_, msg)| *msg),
+        state.hex.notes_error.get(id).copied(),
         Some("Notes could not start. Check the notes engine and try Generate notes again.")
     );
     assert_eq!(notes::status(id), None);
@@ -1633,7 +1646,7 @@ fn pending_generate_allows_other_meetings_and_task_only_requests() {
         state.apply_event(reply);
         assert_eq!(notes::status(id), Some(notes::JobState::Queued));
         assert!(state.pending_notes_submissions.contains_key(alpha));
-        assert!(state.hex.notes_error.is_none());
+        assert!(state.hex.notes_error.is_empty());
     }
 }
 
@@ -1650,7 +1663,7 @@ fn refused_summary_preserves_another_meetings_error() {
     capture_summary(&mut state, beta)();
     state.apply_event(receive_summary_failure(&state, beta));
     let failure = "Notes could not start. Check the notes engine and try Generate notes again.";
-    let expected = Some((beta.into(), failure));
+    let expected = std::collections::HashMap::from([(beta.into(), failure)]);
     assert_eq!(state.hex.notes_error, expected);
 
     state.select(alpha, &mut Tx::default());
@@ -2015,6 +2028,8 @@ fn stop_and_pause_reach_hex_while_notes_are_busy() {
             r#"{"state":"running","attempts":1,"updated_at":0,"model":"","instructions":"default","message":""}"#,
         )
         .unwrap();
+        let claim = std::fs::File::create(jobs.join("100-1.lock")).unwrap();
+        claim.lock().unwrap();
         assert_eq!(notes::status("100-1"), Some(notes::JobState::Running));
         control(pause, &mut state);
         finish_control(&mut state);
@@ -2245,6 +2260,7 @@ fn finished_refresh_view(view: &str) {
     let apply = |state: &mut State| {
         let options = state.refresh_options();
         state.apply_event(Event::Refreshed(refresh::Result {
+            transcript: None,
             generation: core::mutation_generation(),
             options,
             data: Some(Box::new(refresh::Data::read(options))),
@@ -2521,7 +2537,7 @@ fn assert_blocked_record_row(runtime: &mut rune::Runtime<State>, reason: &str) {
         .unwrap();
     assert!(button.focusable);
     assert_eq!(button.help.as_deref(), Some(reason));
-    assert_eq!(button.label, Some(format!("New meeting ({reason})")));
+    assert_eq!(button.label, Some(format!("New note ({reason})")));
     let tree = runtime.accessibility_tree();
     let disabled = tree
         .nodes
@@ -2603,8 +2619,8 @@ fn titlebar_new_meeting_preserves_listener_recovery_and_start_guards() {
     rt.settle_all();
     rt.frame(0.0);
     assert!(control(&rt).focusable);
-    assert_eq!(control(&rt).label.as_deref(), Some("New meeting"));
-    assert_eq!(control(&rt).help.as_deref(), Some("New meeting (Ctrl+N)"));
+    assert_eq!(control(&rt).label.as_deref(), Some("New note"));
+    assert_eq!(control(&rt).help.as_deref(), Some("New note (Ctrl+N)"));
 
     rt.update(|s, _| s.listener_finished(Err("Synthetic listener error".into())));
     rt.frame(0.0);
@@ -2765,9 +2781,10 @@ fn paused_meeting_keeps_its_status_when_hex_expires() {
                 || element.key.as_deref() != Some("live-recorded-duration"))
         );
         assert_eq!(keyed("recording-pill-time").text.as_deref(), Some("12:34"));
-        assert_eq!(
-            keyed("transcript-ask-hint").text.as_deref(),
-            Some("To search this transcript, ask below.")
+        assert!(
+            elements
+                .iter()
+                .all(|e| e.exiting || e.key.as_deref() != Some("transcript-ask-hint"))
         );
         assert!(keyed("live-tx-scroll").visible[3] > 0.0);
         assert!(
@@ -2776,7 +2793,14 @@ fn paused_meeting_keeps_its_status_when_hex_expires() {
                 .all(|e| e.key.as_deref() != Some("live-panel-hide"))
         );
         ui.update(|s, _| s.go_meetings());
-        assert_blocked_record_row(&mut ui, "Finish the paused meeting first");
+        assert_eq!(
+            crate::ui::nav::start_meeting_block(&ui.state).map(|(reason, _)| reason),
+            start_blocked(&ui.state),
+        );
+        assert_ne!(
+            crate::ui::nav::start_meeting_block(&ui.state).map(|(reason, _)| reason),
+            Some("Finish the paused meeting first"),
+        );
         ui.update(|s, _| s.open_live());
     }
 }

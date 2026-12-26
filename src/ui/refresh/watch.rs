@@ -11,6 +11,7 @@ pub(super) struct Roots {
     pub(super) state: PathBuf,
     pub(super) meetings: PathBuf,
     pub(super) peers: PathBuf,
+    pub(super) captures: Vec<PathBuf>,
 }
 
 impl Roots {
@@ -19,11 +20,19 @@ impl Roots {
             state: core::state_dir(),
             meetings: core::meetings_dir(),
             peers: core::peers_dir(),
+            captures: core::annotations::annotation_roots(),
         }
     }
 
-    pub(super) fn all(&self) -> [&Path; 3] {
-        [&self.state, &self.meetings, &self.peers]
+    pub(super) fn all(&self) -> Vec<&Path> {
+        [
+            self.state.as_path(),
+            self.meetings.as_path(),
+            self.peers.as_path(),
+        ]
+        .into_iter()
+        .chain(self.captures.iter().map(PathBuf::as_path))
+        .collect()
     }
 }
 
@@ -35,13 +44,16 @@ pub(super) struct Registry {
 
 impl Registry {
     pub(super) fn sync(&mut self, watcher: &mut impl Watcher, roots: &Roots) -> notify::Result<()> {
-        for root in roots.all() {
+        for (index, root) in roots.all().into_iter().enumerate() {
+            let optional = index >= 3;
             if core::file_reads::directory(root) {
                 if self.recursive.insert(root.to_path_buf())
                     && let Err(error) = watcher.watch(root, RecursiveMode::Recursive)
                 {
                     self.recursive.remove(root);
-                    return Err(error);
+                    if !optional {
+                        return Err(error);
+                    }
                 }
             } else if self.recursive.remove(root) {
                 let _ = watcher.unwatch(root);
@@ -58,7 +70,9 @@ impl Registry {
                 && let Err(error) = watcher.watch(&parent, RecursiveMode::NonRecursive)
             {
                 self.parents.remove(&parent);
-                return Err(error);
+                if !optional {
+                    return Err(error);
+                }
             }
         }
         Ok(())
@@ -73,14 +87,21 @@ fn existing_parent(root: &Path) -> Option<PathBuf> {
 }
 
 fn metadata_path(path: &Path, state: &Path) -> bool {
-    if relay_replica_path(path, state) {
+    if relay_replica_path(path, state) || retained_blob_path(path, state) {
         return true;
     }
     let Some(extension) = path.extension().and_then(|extension| extension.to_str()) else {
         return true;
     };
     matches!(extension, "json" | "md" | "ndjson")
+        || extension.eq_ignore_ascii_case("scrawl")
+        || extension.eq_ignore_ascii_case("hexannotation")
         || path.file_name() == Some(std::ffi::OsStr::new("sidenote-part-baselines.bin"))
+}
+
+pub(super) fn retained_blob_path(path: &Path, state: &Path) -> bool {
+    path.strip_prefix(state)
+        .is_ok_and(|relative| relative.starts_with("state/retained-v1"))
 }
 
 fn relay_replica_path(path: &Path, state: &Path) -> bool {
@@ -109,8 +130,14 @@ pub(super) fn is_partial_path(path: &Path, state: &Path) -> bool {
 }
 
 fn hint(path: &Path, roots: &Roots) -> Option<Hint> {
-    if roots.all().iter().any(|root| root.starts_with(path)) {
+    if roots.state.starts_with(path)
+        || roots.meetings.starts_with(path)
+        || roots.peers.starts_with(path)
+    {
         return Some(Hint::AllRoots);
+    }
+    if roots.captures.iter().any(|root| root.starts_with(path)) {
+        return Some(Hint::Root(roots.state.clone()));
     }
     if path.starts_with(&roots.meetings) {
         return Some(Hint::AllRoots);
@@ -121,7 +148,10 @@ fn hint(path: &Path, roots: &Roots) -> Option<Hint> {
     if meeting_state_path(path, &roots.state) {
         return Some(Hint::Root(roots.meetings.clone()));
     }
-    if path.starts_with(&roots.state) || path.starts_with(&roots.peers) {
+    if path.starts_with(&roots.state)
+        || path.starts_with(&roots.peers)
+        || roots.captures.iter().any(|root| path.starts_with(root))
+    {
         return Some(Hint::Root(roots.state.clone()));
     }
     None
@@ -153,6 +183,7 @@ mod tests {
             state: PathBuf::from("/state"),
             meetings: PathBuf::from("/meetings"),
             peers: PathBuf::from("/peers"),
+            captures: vec![PathBuf::from("/captures")],
         };
         assert!(matches!(
             event_hint(
@@ -184,6 +215,26 @@ mod tests {
             &roots.state
         ));
         assert!(metadata_path(
+            Path::new("/captures/one.scrawl"),
+            &roots.state
+        ));
+        assert!(metadata_path(
+            Path::new("/captures/two.hexannotation"),
+            &roots.state
+        ));
+        assert!(matches!(
+            event_hint(Path::new("/captures/one.scrawl/scrawl.json"), &roots),
+            Some(Hint::Root(ref root)) if root == &roots.state
+        ));
+        assert!(matches!(
+            event_hint(Path::new("/captures/one.scrawl"), &roots),
+            Some(Hint::Root(ref root)) if root == &roots.state
+        ));
+        assert!(matches!(
+            event_hint(Path::new("/captures"), &roots),
+            Some(Hint::Root(ref root)) if root == &roots.state
+        ));
+        assert!(metadata_path(
             Path::new("/state/local/meeting-inputs/1/sidenote-part-baselines.bin"),
             &roots.state
         ));
@@ -195,11 +246,46 @@ mod tests {
     }
 
     #[test]
+    fn capture_parent_events_scope_background_while_meeting_events_stay_full() {
+        let roots = Roots {
+            state: PathBuf::from("/state"),
+            meetings: PathBuf::from("/meetings"),
+            peers: PathBuf::from("/peers"),
+            captures: vec![PathBuf::from("/capture-parent/captures")],
+        };
+        for path in [
+            Path::new("/capture-parent"),
+            Path::new("/capture-parent/captures"),
+        ] {
+            assert!(
+                matches!(
+                    event_hint(path, &roots),
+                    Some(Hint::Root(ref root)) if root == &roots.state
+                ),
+                "{path:?} did not produce a background-only hint"
+            );
+        }
+        assert!(matches!(
+            event_hint(Path::new("/meetings"), &roots),
+            Some(Hint::AllRoots)
+        ));
+        assert!(matches!(
+            event_hint(Path::new("/meetings/1/manifest.json"), &roots),
+            Some(Hint::AllRoots)
+        ));
+        assert!(matches!(
+            event_hint(Path::new("/"), &roots),
+            Some(Hint::AllRoots)
+        ));
+    }
+
+    #[test]
     fn relay_replica_database_events_are_scoped_to_the_state_root() {
         let roots = Roots {
             state: PathBuf::from("/state"),
             meetings: PathBuf::from("/meetings"),
             peers: PathBuf::from("/peers"),
+            captures: vec![PathBuf::from("/captures")],
         };
         for file in ["replica.sqlite", "replica.sqlite-wal"] {
             let path = roots.state.join("local/relay").join(file);
@@ -223,5 +309,32 @@ mod tests {
                 "{path:?} unexpectedly produced a refresh hint"
             );
         }
+    }
+
+    #[test]
+    fn retained_blob_events_are_scoped_to_the_state_root() {
+        let roots = Roots {
+            state: PathBuf::from("/state"),
+            meetings: PathBuf::from("/meetings"),
+            peers: PathBuf::from("/peers"),
+            captures: vec![PathBuf::from("/captures")],
+        };
+        let hex = "0".repeat(64);
+        let blob = roots
+            .state
+            .join("state/retained-v1/ab")
+            .join(format!("{hex}.blob"));
+        assert!(metadata_path(&blob, &roots.state));
+        assert!(matches!(
+            event_hint(&blob, &roots),
+            Some(Hint::Root(ref root)) if root == &roots.state
+        ));
+        assert!(
+            event_hint(
+                &roots.state.join("state/other").join(format!("{hex}.blob")),
+                &roots
+            )
+            .is_none()
+        );
     }
 }

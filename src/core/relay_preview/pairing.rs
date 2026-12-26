@@ -273,6 +273,206 @@ pub fn start(
     ))
 }
 
+pub(super) fn token(key: &[u8; 32]) -> String {
+    key.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn put_names(doc: &mut Automerge, names: &[([u8; 32], &str)]) -> anyhow::Result<()> {
+    let mut tx = doc.transaction();
+    for (key, name) in names {
+        tx.put(
+            ROOT,
+            serde_json::to_string(&["$device", token(key).as_str()])?,
+            serde_json::to_string(name)?,
+        )?;
+    }
+    tx.commit();
+    Ok(())
+}
+
+/// The name a device published about itself in the shared document, if it is a valid one.
+fn shared_name(document: &Automerge, token: &str) -> Option<String> {
+    let key = serde_json::to_string(&["$device", token]).ok()?;
+    let value = document.get(ROOT, key).ok()??.0;
+    let name: String = serde_json::from_str(value.as_str()?).ok()?;
+    DeviceSettings::valid_name(&name).filter(|valid| *valid == name)
+}
+
+/// Renames this device: device.json first, then the shared document when relay sync is on.
+pub fn rename_device(root: &Path, name: &str) -> io::Result<()> {
+    let name = DeviceSettings::valid_name(name)
+        .ok_or_else(|| store_io::invalid("Use 1 to 80 characters, with no control characters"))?;
+    DeviceSettings::set_name_in(root, &name)?;
+    match get(root)? {
+        Some(preview) => preview.publish_name(&name),
+        None => Ok(()),
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub struct PairedDevice {
+    pub token: String,
+    /// Last 4 characters of the token: tells apart devices that share a name.
+    pub tag: String,
+    pub name: String,
+    pub local: bool,
+    pub unconfirmed: bool,
+    pub presence: Presence,
+}
+
+#[cfg(all(test, windows))]
+thread_local! {
+    static DEVICES_TASKS_LOAD: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+pub fn devices(root: &Path) -> io::Result<Vec<PairedDevice>> {
+    let Some(preview) = get(root)? else {
+        return Ok(Vec::new());
+    };
+    let (settings, group) = {
+        let _mode = store_io::lock(&root.join("local/relay/mode.lock"))?;
+        let settings = Settings::load(root)?;
+        let group = preview
+            .device
+            .store(|s| Group::load(s, &settings.room))
+            .map_err(failed)?;
+        (settings, group)
+    };
+    let local_name = super::super::DeviceSettings::read_in(root)?.name;
+    let document = preview
+        .device
+        .store(|s| {
+            #[cfg(all(test, windows))]
+            if let Some(hook) = DEVICES_TASKS_LOAD.with(|hook| hook.borrow_mut().take()) {
+                hook();
+            }
+            s.load("tasks")
+        })
+        .map_err(failed)?;
+    let presence = preview.presence();
+    Ok(group
+        .members()
+        .into_iter()
+        .map(|key| {
+            let local = key == preview.device.identity.public();
+            let token = token(&key);
+            // The device's own entry in the shared document is newest; the pairing-time name is the fallback.
+            let name = if local {
+                local_name.clone()
+            } else {
+                shared_name(&document, &token)
+                    .or_else(|| settings.peers.get(&token).cloned())
+                    .unwrap_or_else(|| "Paired device".into())
+            };
+            let unconfirmed = settings.unconfirmed.contains(&token);
+            PairedDevice {
+                tag: token[token.len().saturating_sub(4)..].to_owned(),
+                presence: if local {
+                    Presence::Online
+                } else {
+                    presence.get(&token).copied().unwrap_or(Presence::Unknown)
+                },
+                token,
+                name,
+                local,
+                unconfirmed,
+            }
+        })
+        .collect())
+}
+
+impl Preview {
+    fn adopt(&self, group: &Group, peer: &Confirmation, receipt: Receipt) -> anyhow::Result<()> {
+        self.online(false).context(Operation("stop sync session"))?;
+        self.device
+            .store(|s| s.check_compatible())
+            .map_err(failed)
+            .context(Operation("check replica database compatibility"))?;
+        let mut settings =
+            Settings::load(&self.root).context(Operation("read relay settings.json"))?;
+        if !settings.enabled {
+            return Err(store_io::invalid("Relay preview was turned off"))
+                .context(Operation("read relay settings.json"));
+        }
+        self.device
+            .store(|s| s.check_group_active(&group.room()))
+            .map_err(failed)
+            .context(Operation("read active group replica database"))?;
+        self.device
+            .merge_group(group)
+            .map_err(failed)
+            .context(Operation("merge membership replica database"))?;
+        settings.room = group.room();
+        self.device
+            .store(|s| {
+                s.configure_capabilities(&settings.room, super::operations::supported(&self.root))
+            })
+            .map_err(failed)
+            .context(Operation("publish capabilities replica database"))?;
+        settings
+            .peers
+            .insert(token(&peer.peer), peer.peer_name.clone());
+        if receipt == Receipt::Unknown {
+            settings.unconfirmed.insert(token(&peer.peer));
+        } else {
+            settings.unconfirmed.remove(&token(&peer.peer));
+        }
+        let local_name = super::super::DeviceSettings::read_in(&self.root)
+            .context(Operation("read device.json"))?
+            .name;
+        self.device
+            .store(|s| {
+                s.edit("tasks", |doc| {
+                    put_names(
+                        doc,
+                        &[
+                            (self.device.identity.public(), local_name.as_str()),
+                            (peer.peer, peer.peer_name.as_str()),
+                        ],
+                    )
+                })
+            })
+            .map_err(failed)
+            .context(Operation("persist peer names replica database"))?;
+        settings.save_authority(&self.root, &self.device)?;
+        self.online(true).context(Operation("start sync session"))
+    }
+    /// A rename made while relay sync was off lives only in device.json. When sync starts again,
+    /// publish it so the paired devices stop showing the old name. Best effort: the next start retries.
+    pub(super) fn reconcile_name(&self) {
+        let Ok(local) = DeviceSettings::read_in(&self.root) else {
+            return;
+        };
+        let Ok(document) = self.device.load("tasks") else {
+            return;
+        };
+        let published = shared_name(&document, &token(&self.device.identity.public()));
+        if published.is_some_and(|name| name != local.name) {
+            let _ = self.publish_name(&local.name);
+        }
+    }
+    /// Publishes this device's name in the shared document; paired devices learn it through sync.
+    pub fn publish_name(&self, name: &str) -> io::Result<()> {
+        let names = [(self.device.identity.public(), name)];
+        let connection = self.connection.lock().map_err(|_| failed("mutex"))?;
+        if let Some(connection) = connection.as_ref() {
+            connection
+                .client
+                .edit("tasks", |doc| put_names(doc, &names))
+                .map_err(failed)
+        } else {
+            self.device
+                .store(|s| s.edit("tasks", |doc| put_names(doc, &names)))
+                .map_err(failed)
+        }
+    }
+    pub fn remove_device(&self, _target: &str) -> io::Result<()> {
+        Err(store_io::invalid(
+            "Removing a device is not available in this preview",
+        ))
+    }
+}
+
 #[cfg(test)]
 mod security_tests {
     use super::*;
@@ -613,205 +813,5 @@ mod security_tests {
         disconnect(da.path())?;
         disconnect(db.path())?;
         Ok(())
-    }
-}
-
-pub(super) fn token(key: &[u8; 32]) -> String {
-    key.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn put_names(doc: &mut Automerge, names: &[([u8; 32], &str)]) -> anyhow::Result<()> {
-    let mut tx = doc.transaction();
-    for (key, name) in names {
-        tx.put(
-            ROOT,
-            serde_json::to_string(&["$device", token(key).as_str()])?,
-            serde_json::to_string(name)?,
-        )?;
-    }
-    tx.commit();
-    Ok(())
-}
-
-/// The name a device published about itself in the shared document, if it is a valid one.
-fn shared_name(document: &Automerge, token: &str) -> Option<String> {
-    let key = serde_json::to_string(&["$device", token]).ok()?;
-    let value = document.get(ROOT, key).ok()??.0;
-    let name: String = serde_json::from_str(value.as_str()?).ok()?;
-    DeviceSettings::valid_name(&name).filter(|valid| *valid == name)
-}
-
-/// Renames this device: device.json first, then the shared document when relay sync is on.
-pub fn rename_device(root: &Path, name: &str) -> io::Result<()> {
-    let name = DeviceSettings::valid_name(name)
-        .ok_or_else(|| store_io::invalid("Use 1 to 80 characters, with no control characters"))?;
-    DeviceSettings::set_name_in(root, &name)?;
-    match get(root)? {
-        Some(preview) => preview.publish_name(&name),
-        None => Ok(()),
-    }
-}
-
-#[derive(Clone, PartialEq)]
-pub struct PairedDevice {
-    pub token: String,
-    /// Last 4 characters of the token: tells apart devices that share a name.
-    pub tag: String,
-    pub name: String,
-    pub local: bool,
-    pub unconfirmed: bool,
-    pub presence: Presence,
-}
-
-#[cfg(all(test, windows))]
-thread_local! {
-    static DEVICES_TASKS_LOAD: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
-}
-
-pub fn devices(root: &Path) -> io::Result<Vec<PairedDevice>> {
-    let Some(preview) = get(root)? else {
-        return Ok(Vec::new());
-    };
-    let (settings, group) = {
-        let _mode = store_io::lock(&root.join("local/relay/mode.lock"))?;
-        let settings = Settings::load(root)?;
-        let group = preview
-            .device
-            .store(|s| Group::load(s, &settings.room))
-            .map_err(failed)?;
-        (settings, group)
-    };
-    let local_name = super::super::DeviceSettings::read_in(root)?.name;
-    let document = preview
-        .device
-        .store(|s| {
-            #[cfg(all(test, windows))]
-            if let Some(hook) = DEVICES_TASKS_LOAD.with(|hook| hook.borrow_mut().take()) {
-                hook();
-            }
-            s.load("tasks")
-        })
-        .map_err(failed)?;
-    let presence = preview.presence();
-    Ok(group
-        .members()
-        .into_iter()
-        .map(|key| {
-            let local = key == preview.device.identity.public();
-            let token = token(&key);
-            // The device's own entry in the shared document is newest; the pairing-time name is the fallback.
-            let name = if local {
-                local_name.clone()
-            } else {
-                shared_name(&document, &token)
-                    .or_else(|| settings.peers.get(&token).cloned())
-                    .unwrap_or_else(|| "Paired device".into())
-            };
-            let unconfirmed = settings.unconfirmed.contains(&token);
-            PairedDevice {
-                tag: token[token.len().saturating_sub(4)..].to_owned(),
-                presence: if local {
-                    Presence::Online
-                } else {
-                    presence.get(&token).copied().unwrap_or(Presence::Unknown)
-                },
-                token,
-                name,
-                local,
-                unconfirmed,
-            }
-        })
-        .collect())
-}
-
-impl Preview {
-    fn adopt(&self, group: &Group, peer: &Confirmation, receipt: Receipt) -> anyhow::Result<()> {
-        self.online(false).context(Operation("stop sync session"))?;
-        self.device
-            .store(|s| s.check_compatible())
-            .map_err(failed)
-            .context(Operation("check replica database compatibility"))?;
-        let mut settings =
-            Settings::load(&self.root).context(Operation("read relay settings.json"))?;
-        if !settings.enabled {
-            return Err(store_io::invalid("Relay preview was turned off"))
-                .context(Operation("read relay settings.json"));
-        }
-        self.device
-            .store(|s| s.check_group_active(&group.room()))
-            .map_err(failed)
-            .context(Operation("read active group replica database"))?;
-        self.device
-            .merge_group(group)
-            .map_err(failed)
-            .context(Operation("merge membership replica database"))?;
-        settings.room = group.room();
-        self.device
-            .store(|s| {
-                s.configure_capabilities(&settings.room, super::operations::supported(&self.root))
-            })
-            .map_err(failed)
-            .context(Operation("publish capabilities replica database"))?;
-        settings
-            .peers
-            .insert(token(&peer.peer), peer.peer_name.clone());
-        if receipt == Receipt::Unknown {
-            settings.unconfirmed.insert(token(&peer.peer));
-        } else {
-            settings.unconfirmed.remove(&token(&peer.peer));
-        }
-        let local_name = super::super::DeviceSettings::read_in(&self.root)
-            .context(Operation("read device.json"))?
-            .name;
-        self.device
-            .store(|s| {
-                s.edit("tasks", |doc| {
-                    put_names(
-                        doc,
-                        &[
-                            (self.device.identity.public(), local_name.as_str()),
-                            (peer.peer, peer.peer_name.as_str()),
-                        ],
-                    )
-                })
-            })
-            .map_err(failed)
-            .context(Operation("persist peer names replica database"))?;
-        settings.save_authority(&self.root, &self.device)?;
-        self.online(true).context(Operation("start sync session"))
-    }
-    /// A rename made while relay sync was off lives only in device.json. When sync starts again,
-    /// publish it so the paired devices stop showing the old name. Best effort: the next start retries.
-    pub(super) fn reconcile_name(&self) {
-        let Ok(local) = DeviceSettings::read_in(&self.root) else {
-            return;
-        };
-        let Ok(document) = self.device.load("tasks") else {
-            return;
-        };
-        let published = shared_name(&document, &token(&self.device.identity.public()));
-        if published.is_some_and(|name| name != local.name) {
-            let _ = self.publish_name(&local.name);
-        }
-    }
-    /// Publishes this device's name in the shared document; paired devices learn it through sync.
-    pub fn publish_name(&self, name: &str) -> io::Result<()> {
-        let names = [(self.device.identity.public(), name)];
-        let connection = self.connection.lock().map_err(|_| failed("mutex"))?;
-        if let Some(connection) = connection.as_ref() {
-            connection
-                .client
-                .edit("tasks", |doc| put_names(doc, &names))
-                .map_err(failed)
-        } else {
-            self.device
-                .store(|s| s.edit("tasks", |doc| put_names(doc, &names)))
-                .map_err(failed)
-        }
-    }
-    pub fn remove_device(&self, _target: &str) -> io::Result<()> {
-        Err(store_io::invalid(
-            "Removing a device is not available in this preview",
-        ))
     }
 }

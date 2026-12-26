@@ -89,8 +89,25 @@ impl Identity {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn corrupt_signal_for_test(&self, root: &Path) -> io::Result<()> {
+        let path = self.signal(root)?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(path, b"xx")
+    }
+
     pub fn cancelled(&self, root: &Path) -> io::Result<bool> {
-        match store_io::read_bounded(&self.signal(root)?, 1) {
+        let signal = self.signal(root)?;
+        if let Some(parent) = signal.parent() {
+            match fs::symlink_metadata(parent) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+                Err(error) => return Err(error),
+                Ok(_) => {}
+            }
+        }
+        match store_io::read_bounded(&signal, 1) {
             Ok(bytes) if bytes == b"1" => Ok(true),
             Ok(_) => Err(store_io::invalid("Invalid summary cancellation")),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -115,11 +132,8 @@ pub fn request_cancel(root: &Path, identity: &Identity) -> io::Result<bool> {
         return Ok(false);
     }
     let signal = identity.signal(root)?;
-    match store_io::publish(&signal, b"1") {
-        Ok(()) => {}
-        Err(error)
-            if error.kind() == io::ErrorKind::AlreadyExists && identity.cancelled(root)? => {}
-        Err(error) => return Err(error),
+    if !matches!(identity.cancelled(root), Ok(true)) {
+        store_io::atomic_write(&signal, b"1")?;
     }
     let current = active(root, &identity.meeting)?.as_ref() == Some(identity);
     if !current {
@@ -181,6 +195,42 @@ pub struct Attempt {
     budget: Budget,
 }
 
+thread_local! {
+    static CURRENT_CANCEL: std::cell::RefCell<Option<(PathBuf, Identity)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(in crate::core) fn cancel_requested() -> bool {
+    CURRENT_CANCEL.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|(root, identity)| identity.cancelled(root).unwrap_or(true))
+    })
+}
+
+pub(super) struct CancelGuard(Option<(PathBuf, Identity)>);
+
+impl Drop for CancelGuard {
+    fn drop(&mut self) {
+        CURRENT_CANCEL.with(|slot| {
+            *slot.borrow_mut() = self.0.take();
+        });
+    }
+}
+
+pub(super) fn spawn_with_cancel(
+    work: impl FnOnce() + Send + 'static,
+) -> std::thread::JoinHandle<()> {
+    let context = CURRENT_CANCEL.with(|slot| slot.borrow().clone());
+    std::thread::spawn(move || {
+        let _guard = context.map(|(root, identity)| {
+            let previous = CURRENT_CANCEL.with(|slot| slot.borrow_mut().replace((root, identity)));
+            CancelGuard(previous)
+        });
+        work();
+    })
+}
+
 impl Attempt {
     pub(super) fn start(root: &Path, meeting: &str, job: &queue::Job) -> io::Result<Option<Self>> {
         let started = Instant::now();
@@ -219,6 +269,14 @@ impl Attempt {
 
     pub(super) fn identity(&self) -> &Identity {
         &self.identity
+    }
+
+    pub(super) fn enter(&self) -> CancelGuard {
+        let previous = CURRENT_CANCEL.with(|slot| {
+            slot.borrow_mut()
+                .replace((self.root.clone(), self.identity.clone()))
+        });
+        CancelGuard(previous)
     }
 
     pub fn stop(&mut self, now: Instant) -> io::Result<Option<Stop>> {

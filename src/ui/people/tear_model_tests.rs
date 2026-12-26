@@ -55,7 +55,7 @@ fn fx() -> Fx {
 fn visible_ids(s: &State) -> Vec<String> {
     roster(s)
         .iter()
-        .filter(|person| on_tab(person, s.people.tab))
+        .filter(|person| on_tab(person, s.people.tab, s.config.ask_when_unsure))
         .map(|person| core::people::key(&person.name))
         .collect()
 }
@@ -64,7 +64,7 @@ fn query_visible_ids(s: &State) -> Vec<String> {
     let query = s.people.search.text.to_lowercase();
     roster(s)
         .iter()
-        .filter(|person| on_tab(person, s.people.tab))
+        .filter(|person| on_tab(person, s.people.tab, s.config.ask_when_unsure))
         .filter(|person| query.is_empty() || person.name.to_lowercase().contains(&query))
         .map(|person| core::people::key(&person.name))
         .collect()
@@ -116,7 +116,7 @@ fn apply(fx: &mut Fx, act: Act, step: usize) {
 fn check(fx: &Fx, step: usize) {
     let s = &fx.s;
     prop_assert!(
-        s.people.tab == 0 || s.people.tab == 1 || s.people.tab == EVERYONE,
+        matches!(s.people.tab, 0 | 1 | EVERYONE | TO_CONFIRM),
         "tab-valid step {step}: {}",
         s.people.tab
     );
@@ -145,15 +145,26 @@ fn check(fx: &Fx, step: usize) {
     on_tab_ids.sort();
     let mut side_ids: Vec<String> = people
         .iter()
-        .filter(|person| {
-            s.people.tab == EVERYONE || (person.side == Some(Side::OurTeam)) == (s.people.tab == 0)
+        .filter(|person| match s.people.tab {
+            EVERYONE => true,
+            TO_CONFIRM => person.suggested,
+            0 => person.side == Some(Side::OurTeam),
+            1 => person.side == Some(Side::External),
+            _ => unreachable!(),
         })
         .map(|person| core::people::key(&person.name))
         .collect();
     side_ids.sort();
     prop_assert_eq!(on_tab_ids, side_ids, "tab-membership step {step}");
     prop_assert!(
-        !query_visible_ids(s).is_empty() || !s.people.search.text.is_empty() || people.is_empty(),
+        !query_visible_ids(s).is_empty()
+            || !s.people.search.text.is_empty()
+            || people.is_empty()
+            || (s.people.tab == 1
+                && people
+                    .iter()
+                    .all(|person| person.side != Some(Side::External)))
+            || (s.people.tab == TO_CONFIRM && people.iter().all(|person| !person.suggested)),
         "way-forward step {step}"
     );
 }

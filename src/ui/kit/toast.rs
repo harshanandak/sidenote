@@ -1,5 +1,6 @@
 //! The locked toast primitive: ink ground, light text, underline action.
-use super::tokens::{Elevation, Radius, Space};
+use super::tokens::{Elevation, Radius, Space, corner};
+use crate::ui::roles;
 use crate::ui::theme::Palette;
 use rune::{El, IntoTextStr, TextStyle, row, text};
 
@@ -10,13 +11,13 @@ pub fn toast(message: impl IntoTextStr, mark: Option<El>, action: Option<El>, p:
         .py(Space::X9)
         .gap(Space::X16)
         .items_center()
-        .radius(Radius::TOAST)
+        .radius(corner(Radius::TOAST))
         .fill(p.ink)
         .box_shadow(Elevation::float_drop(p.shadow))
         .children(mark)
         .child(
             text(message)
-                .font(TextStyle::new(12.5, 500.0).lh(18.0))
+                .font(roles::text_style(TextStyle::new(12.5, 500.0).lh(18.0)))
                 .color(p.bg),
         );
     if let Some(action) = action {

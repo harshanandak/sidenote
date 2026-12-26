@@ -1,11 +1,16 @@
 use super::*;
 use crate::ui::{
     State,
+    call_detection::{NubPrompt, PromptState},
     hex::{self, Capabilities, Feature, HexState, InstallState, Installation, Msg, Support},
     theme,
 };
 use sidenote::hex_engine::sample_status;
+use sidenote_recorder::capture::app_sessions::{AudioSessions, Flow, RunningProcess};
+use sidenote_recorder::detection::{CallScanner, EndId, OfferId};
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 
 struct FakeControl {
     replies: VecDeque<Result<EngineState, HexError>>,
@@ -733,6 +738,228 @@ fn native_confirmed_start_binds_without_the_hex_cap() {
     let _ = std::fs::remove_file(record_dir.join(format!("{meeting_id}.json")));
     let _ = std::fs::remove_file(record_dir.join(format!("{meeting_id}.lock")));
     let _ = std::fs::remove_dir_all(root.join("local/meeting-inputs").join(&meeting_id));
+}
+
+fn write_recording_manifest(id: &str, created_at_ms: i64) {
+    let folder = sidenote::core::meetings_dir().join(id);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("manifest.json"),
+        serde_json::json!({
+            "id": id,
+            "created_at_ms": created_at_ms,
+            "status": "recording",
+            "duration_ms": 1000,
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn native_confirmed_start_binds_only_the_requesting_attempt() {
+    crate::test_paths::isolate();
+    let _scoped = crate::test_paths::scoped();
+    let (mut state, _client) = setup([], false);
+    let (_recording, _meeting) = state.test_pending_start();
+    let pending = state
+        .live
+        .as_ref()
+        .and_then(|live| live.session.as_ref())
+        .and_then(|session| session.pending_start_ms)
+        .unwrap();
+    let id = native_id();
+    write_recording_manifest(id.as_str(), pending);
+    let stub = std::sync::Arc::new(StartRecordingStub {
+        status: std::sync::Mutex::new(sidenote_recorder::RecorderStatus::Idle),
+        starts: std::sync::Mutex::new(Vec::new()),
+    });
+    state.hex.native_recorder = Some(stub.clone());
+    state.hex_record_start();
+    let sequence = state
+        .hex
+        .start_command
+        .as_ref()
+        .map(|command| command.sequence)
+        .unwrap();
+
+    state.apply_event(crate::ui::Event::Hex(Msg::StartDone(
+        sequence + 1,
+        super::super::map_native_start(Ok(id.clone())),
+    )));
+    assert!(state.hex.start_command.is_some());
+    assert!(state.hex.record_busy);
+    let session = state
+        .live
+        .as_ref()
+        .and_then(|live| live.session.as_ref())
+        .unwrap();
+    assert!(session.pending_start_ms.is_some());
+    assert_eq!(session.pending_start_id, None);
+    assert!(session.parts.is_empty());
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "native start never completed");
+        let event = state.events_rx.recv_timeout(left).unwrap();
+        let done = matches!(&event, crate::ui::Event::Hex(Msg::StartDone(..)));
+        state.apply_event(event);
+        if done {
+            break;
+        }
+    }
+
+    assert!(state.hex.start_command.is_none());
+    assert!(!state.hex.record_busy);
+    assert_eq!(
+        stub.starts
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .len(),
+        1
+    );
+    let live = state.live.as_ref().unwrap();
+    let session = live.session.as_ref().unwrap();
+    assert_eq!(session.pending_start_ms, None);
+    assert_eq!(session.pending_start_id, None);
+    assert_eq!(session.parts.len(), 1);
+    assert_eq!(session.parts[0].id, id.as_str());
+    assert_eq!(session.parts[0].started_ms, pending);
+    assert_eq!(live.phase, crate::ui::live::Phase::Recording);
+
+    state.parts_sync();
+    let session = state
+        .live
+        .as_ref()
+        .and_then(|live| live.session.as_ref())
+        .unwrap();
+    assert_eq!(session.parts.len(), 1);
+    assert_eq!(session.parts[0].id, id.as_str());
+    state.release_native_recorder();
+}
+
+#[test]
+fn refused_native_start_does_not_claim_a_recording() {
+    crate::test_paths::isolate();
+    let _scoped = crate::test_paths::scoped();
+    let (mut state, _client) = setup([], false);
+    let (_recording, meeting) = state.test_pending_start();
+    state.hex.native_recorder = Some(std::sync::Arc::new(StubBackend {
+        status: sidenote_recorder::RecorderStatus::Idle,
+    }));
+
+    state.hex_record_start();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "native start failure never completed");
+        let event = state.events_rx.recv_timeout(left).unwrap();
+        let done = matches!(&event, crate::ui::Event::Hex(Msg::StartDone(..)));
+        state.apply_event(event);
+        if done {
+            break;
+        }
+    }
+
+    assert!(state.hex.start_command.is_none());
+    assert!(!state.hex_record_busy());
+    assert_eq!(state.hex.error, Some("A recording is already active."));
+    let live = state.live.as_ref().unwrap();
+    assert!(live.start_failed);
+    let session = live.session.as_ref().unwrap();
+    assert_eq!(session.pending_start_ms, None);
+    assert_eq!(session.pending_start_id, None);
+    assert!(session.parts.is_empty());
+    let saved = sidenote::core::meeting_parts::read(&sidenote::core::state_dir(), &meeting)
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.pending_start_ms, None);
+    assert_eq!(saved.pending_start_id, None);
+    assert!(saved.parts.is_empty());
+}
+
+#[test]
+fn native_confirmed_start_ignores_a_different_active_recording() {
+    crate::test_paths::isolate();
+    let _scoped = crate::test_paths::scoped();
+    let (mut state, _client) = setup([], false);
+    let (_recording, _meeting) = state.test_pending_start();
+    let confirmed = native_id();
+    state.parts_confirm_start(confirmed.as_str());
+    let pending = state
+        .live
+        .as_ref()
+        .and_then(|live| live.session.as_ref())
+        .and_then(|session| session.pending_start_ms)
+        .unwrap();
+    write_recording_manifest(confirmed.as_str(), pending);
+    let other = sidenote_recorder::RecordingId::new("1765262400001-8").unwrap();
+    state.hex.native_recorder = Some(std::sync::Arc::new(StubBackend {
+        status: sidenote_recorder::RecorderStatus::Recording {
+            id: other,
+            started_at_ms: 1_765_262_400_000,
+        },
+    }));
+
+    state.parts_sync();
+
+    let session = state
+        .live
+        .as_ref()
+        .and_then(|live| live.session.as_ref())
+        .unwrap();
+    assert!(session.pending_start_ms.is_some());
+    assert!(session.parts.is_empty());
+    assert_eq!(
+        session.pending_start_id.as_deref(),
+        Some(confirmed.as_str())
+    );
+    state.release_native_recorder();
+}
+
+#[test]
+fn confirmed_native_stop_targets_the_pending_part_before_its_manifest() {
+    crate::test_paths::isolate();
+    let _scoped = crate::test_paths::scoped();
+    let (mut state, _client) = setup([], false);
+    let confirmed = native_id();
+    let stub = native_control_stub(sidenote_recorder::RecorderStatus::Recording {
+        id: confirmed.clone(),
+        started_at_ms: 1_765_262_400_000,
+    });
+    state.hex.native_recorder = Some(stub.clone());
+    let (_recording, _meeting) = state.test_pending_start();
+    state.parts_confirm_start(confirmed.as_str());
+    state
+        .hex
+        .caps
+        .as_mut()
+        .unwrap()
+        .insert(Feature::RecorderScopedStop, Support::Supported);
+    assert!(
+        state
+            .live
+            .as_ref()
+            .and_then(|live| live.session.as_ref())
+            .is_some_and(|session| session.parts.is_empty())
+    );
+
+    state.meeting_generate();
+    while stub.stop_calls().is_empty() {
+        let event = state.events_rx.recv_timeout(Duration::from_secs(5));
+        event.expect("the stop never ran");
+    }
+
+    assert_eq!(stub.stop_calls(), vec![confirmed.as_str().to_owned()]);
+    let session = state
+        .live
+        .as_ref()
+        .and_then(|live| live.session.as_ref())
+        .unwrap();
+    assert!(session.pending_start_ms.is_some());
+    assert!(session.parts.is_empty());
+    state.release_native_recorder();
 }
 
 #[test]
@@ -1480,4 +1707,559 @@ fn live_output_is_unchanged_without_a_native_recording() {
             crate::ui::live::RecordingStatus::Recording,
         )
     );
+}
+
+/// Zoom's microphone, with no sound playing. Each look takes ten seconds of the
+/// scanner's clock, the most it accepts between two scans.
+#[derive(Clone, Default)]
+struct CallSounds {
+    in_call: Arc<AtomicBool>,
+    seconds: Arc<AtomicU64>,
+    /// While a test holds this, a scan is stuck.
+    stuck: Arc<Mutex<()>>,
+}
+
+impl AudioSessions for CallSounds {
+    fn active_pids(&self, flow: Flow) -> Result<Vec<u32>, String> {
+        drop(self.stuck.lock());
+        if flow == Flow::Playback {
+            return Ok(Vec::new());
+        }
+        self.seconds.fetch_add(10, Ordering::Relaxed);
+        let in_call = self.in_call.load(Ordering::Relaxed);
+        Ok(if in_call { vec![10] } else { Vec::new() })
+    }
+
+    fn processes(&self) -> Result<Vec<RunningProcess>, String> {
+        Ok(vec![RunningProcess {
+            pid: 10,
+            parent: 4,
+            name: "zoom.exe".into(),
+            started: Some(1),
+        }])
+    }
+
+    fn started(&self, _pid: u32) -> Option<u64> {
+        None
+    }
+
+    fn app_id(&self, _pid: u32) -> Option<String> {
+        None
+    }
+
+    fn own_pid(&self) -> u32 {
+        9_000
+    }
+}
+
+fn no_scanner() -> Option<(CallScanner, mpsc::Receiver<()>)> {
+    panic!("no scanner may start here")
+}
+
+struct CallRig {
+    sounds: CallSounds,
+    wakes: mpsc::Receiver<()>,
+}
+
+impl CallRig {
+    /// A Zoom call is on, Hex is not installed, and the scanner runs.
+    fn new(state: &mut State) -> Self {
+        Self::with_hex(state, Installation::Missing)
+    }
+
+    fn with_hex(state: &mut State, installation: Installation) -> Self {
+        let sounds = CallSounds::default();
+        sounds.in_call.store(true, Ordering::Relaxed);
+        let (wake, wakes) = mpsc::channel();
+        state.waker = Some(Arc::new(move || {
+            let _ = wake.send(());
+        }));
+        state.hex.installation = installation;
+        let rig = Self { sounds, wakes };
+        state.update_call_detection(true, || rig.scanner(), Instant::now());
+        rig
+    }
+
+    fn scanner(&self) -> Option<(CallScanner, mpsc::Receiver<()>)> {
+        let (base, seconds) = (Instant::now(), self.sounds.seconds.clone());
+        let clock = move || base + Duration::from_secs(seconds.load(Ordering::Relaxed));
+        CallScanner::start_with(self.sounds.clone(), clock).ok()
+    }
+
+    fn seconds(&self) -> u64 {
+        self.sounds.seconds.load(Ordering::Relaxed)
+    }
+
+    fn woken(&self) {
+        let wake = self.wakes.recv_timeout(Duration::from_secs(10));
+        wake.expect("a wake");
+    }
+
+    fn offer(&self, state: &mut State) -> OfferId {
+        loop {
+            update_calls(state);
+            if let Some(NubPrompt::Offer { id, app, state, .. }) = state.call_detection.prompt {
+                assert_eq!((app, state), ("zoom.us", PromptState::Open));
+                return id;
+            }
+            self.woken();
+        }
+    }
+
+    /// The scanner's offer, which waits for Hex and is not shown.
+    fn held_offer(&self, state: &mut State) -> OfferId {
+        loop {
+            update_calls(state);
+            assert_eq!(state.call_detection.prompt, None);
+            if let Some(id) = scanned_offer(state) {
+                return id;
+            }
+            self.woken();
+        }
+    }
+
+    fn question(&self, state: &mut State) -> EndId {
+        self.sounds.in_call.store(false, Ordering::Relaxed);
+        loop {
+            update_calls(state);
+            if let Some(NubPrompt::CallOver { id, app, state, .. }) = state.call_detection.prompt {
+                assert_eq!((app, state), ("zoom.us", PromptState::Open));
+                return id;
+            }
+            self.woken();
+        }
+    }
+}
+
+fn update_calls(state: &mut State) {
+    state.update_call_detection(true, no_scanner, Instant::now());
+}
+
+fn scanned_offer(state: &State) -> Option<OfferId> {
+    let scanner = state.call_detection.scanner.as_ref()?;
+    scanner.prompts().offer.map(|(id, ..)| id)
+}
+
+/// Hex's status with its Meetings switch on, off or not reported.
+fn hex_status(client: &FakeControl, meetings: Option<bool>) -> EngineState {
+    let Some(Ok(status)) = client.replies.front() else {
+        panic!("setup queues one good reply first");
+    };
+    let mut status = status.clone();
+    status.meeting_state = "idle".into();
+    let answer = serde_json::json!({"features": {"meetings": meetings}, "labs": []});
+    *status.labs = sidenote::hex_labs::Snapshot::status(&answer);
+    status
+}
+
+fn offer_state(state: &State) -> Option<PromptState> {
+    match state.call_detection.prompt {
+        Some(NubPrompt::Offer { state, .. }) => Some(state),
+        _ => None,
+    }
+}
+
+fn accept_call(state: &mut State, id: OfferId) {
+    sidenote::recorder::set_native_ready_for_tests(Some(true));
+    state.accept_call_offer(id);
+    sidenote::recorder::set_native_ready_for_tests(None);
+}
+
+fn finish_call_start(state: &mut State) {
+    loop {
+        let event = state.events_rx.recv_timeout(Duration::from_secs(5));
+        let event = event.expect("the start never completed");
+        let done = matches!(&event, crate::ui::Event::Hex(Msg::StartDone(..)));
+        state.apply_event(event);
+        if done {
+            return;
+        }
+    }
+}
+
+fn start_recording_stub() -> Arc<StartRecordingStub> {
+    Arc::new(StartRecordingStub {
+        status: Mutex::new(sidenote_recorder::RecorderStatus::Idle),
+        starts: Mutex::new(Vec::new()),
+    })
+}
+
+fn recording_stub(id: sidenote_recorder::RecordingId) -> Arc<NativeControlStub> {
+    native_control_stub(sidenote_recorder::RecorderStatus::Recording {
+        id,
+        started_at_ms: 1_765_262_400_000,
+    })
+}
+
+#[test]
+fn calls_are_looked_for_only_when_asked_and_with_a_window() {
+    let (mut state, _client) = setup([], false);
+    assert!(!state.may_scan_for_calls(), "offers are off by default");
+    state.update_call_detection(false, no_scanner, Instant::now());
+    state.config.offer_to_record_calls = true;
+    assert!(state.waker.is_none(), "as in a headless scene");
+    assert!(!state.may_scan_for_calls());
+}
+
+#[test]
+fn hex_leaves_calls_only_when_it_is_known_not_to_ask() {
+    let (_state, client) = setup([], false);
+    let failed = HexError::Failed {
+        code: None,
+        stderr_summary: "synthetic",
+    };
+    let answers = [
+        (Ok(hex_status(&client, Some(false))), true),
+        (Err(HexError::HexNotRunning), true),
+        (Ok(hex_status(&client, Some(true))), false),
+        (Ok(hex_status(&client, None)), false),
+        (Err(HexError::Timeout), false),
+        (Err(failed), false),
+    ];
+    for (case, (status, ours)) in answers.iter().enumerate() {
+        assert_eq!(hex::leaves_calls_to_sidenote(status), *ours, "{case}");
+    }
+}
+
+#[test]
+fn an_offer_waits_for_one_fresh_answer_from_hex() {
+    for (last_seen, now) in [(true, false), (false, true)] {
+        let (mut state, client) = setup([], false);
+        let old = Some(Ok(hex_status(&client, Some(last_seen))));
+        state.hex.status = old.clone();
+        let rig = CallRig::with_hex(&mut state, Installation::Incomplete);
+        let id = rig.held_offer(&mut state);
+        update_calls(&mut state);
+        assert_eq!(state.call_detection.prompt, None);
+        loop {
+            let event = state.events_rx.recv_timeout(Duration::from_secs(20));
+            if let crate::ui::Event::Hex(Msg::CallOffer(asked, _)) = event.expect("a read") {
+                assert_eq!(asked, id);
+                break;
+            }
+        }
+
+        state.hex_apply(Msg::CallOffer(id, Ok(hex_status(&client, Some(now)))));
+        update_calls(&mut state);
+        let shown = (!now).then_some(PromptState::Open);
+        assert_eq!(offer_state(&state), shown, "only the new answer counts");
+        assert_eq!(scanned_offer(&state).is_some(), !now);
+        state.hex_apply(Msg::CallOffer(id, Err(HexError::Timeout)));
+        update_calls(&mut state);
+        assert_eq!(offer_state(&state), shown, "it was answered already");
+        let mut events = state.events_rx.try_iter();
+        assert!(!events.any(|event| matches!(event, crate::ui::Event::Hex(Msg::CallOffer(..)))));
+
+        assert!(state.hex.status == old, "the answer is for the offer alone");
+        assert!(!state.on_hex() && !state.hex.busy_keys.contains("meetings.enabled"));
+    }
+}
+
+#[test]
+fn hex_is_not_asked_without_an_offer_or_without_hex() {
+    let asked = |state: &State| {
+        let mut events = state.events_rx.try_iter();
+        events.any(|event| matches!(event, crate::ui::Event::Hex(Msg::CallOffer(..))))
+    };
+    let (mut state, _client) = setup([], false);
+    state.hex.installation = Installation::Incomplete;
+    state.update_call_detection(false, no_scanner, Instant::now());
+    assert!(!asked(&state));
+    let rig = CallRig::new(&mut state);
+    rig.offer(&mut state);
+    assert!(!asked(&state));
+}
+
+#[test]
+fn the_first_answer_closes_an_offer_everywhere() {
+    let _scoped = crate::test_paths::scoped();
+    let (mut state, _client) = setup([], false);
+    let rig = CallRig::new(&mut state);
+    let id = rig.offer(&mut state);
+    state.decline_call_offer(id);
+    assert_eq!(state.call_detection.prompt, None);
+    accept_call(&mut state, id);
+    update_calls(&mut state);
+    assert_eq!(state.call_detection.prompt, None);
+    assert!(state.hex.start_command.is_none());
+    assert!(state.live.is_none());
+
+    let (mut state, _client) = setup([], false);
+    let rig = CallRig::new(&mut state);
+    let id = rig.offer(&mut state);
+    state.hex.native_recorder = Some(start_recording_stub());
+    accept_call(&mut state, id);
+    let sequence = state.hex_start_sequence();
+    state.decline_call_offer(id);
+    accept_call(&mut state, id);
+    assert_eq!(offer_state(&state), Some(PromptState::Pending));
+    assert_eq!(state.hex_start_sequence(), sequence);
+    finish_call_start(&mut state);
+    assert_eq!(state.call_detection.recording, Some(native_id()));
+}
+
+#[test]
+fn a_status_read_after_an_accepted_offer_never_opens_the_hex_page() {
+    let _scoped = crate::test_paths::scoped();
+    let (mut state, client) = setup([], false);
+    let rig = CallRig::new(&mut state);
+    let id = rig.offer(&mut state);
+    state.hex.native_recorder = Some(start_recording_stub());
+    accept_call(&mut state, id);
+    let off = hex_status(&client, Some(false));
+    state.hex_status_at(Ok(off), client.now);
+    assert!(!state.hex.meetings_setup_checked);
+    assert!(!state.on_hex());
+    finish_call_start(&mut state);
+}
+
+/// Opens a page other than Home with an unfinished question, or with an
+/// annotation note being written.
+fn work_elsewhere(state: &mut State, annotation: bool) {
+    if annotation {
+        let mut other = State::new();
+        crate::ui::annotations::scene(&mut other, "annotation-drafting");
+        std::mem::swap(&mut state.annotations, &mut other.annotations);
+        assert!(state.annotations.open && state.annotations.working());
+    } else {
+        state.selected = Some("synthetic".into());
+    }
+    state.question = crate::ui::TextEdit::new("A synthetic question");
+    state.drawer_open.set(true);
+}
+
+fn assert_work_kept(state: &State, annotation: bool) {
+    assert_eq!(state.annotations.open, annotation);
+    assert_eq!(state.annotations.working(), annotation);
+    assert_eq!(state.selected.is_some(), !annotation);
+    assert_eq!(state.question.text, "A synthetic question");
+    assert!(state.drawer_open.get());
+    assert!(!state.live_open);
+}
+
+#[test]
+fn an_accepted_offer_records_without_changing_the_page() {
+    let _scoped = crate::test_paths::scoped();
+    for annotation in [false, true] {
+        let (mut state, _client) = setup([], false);
+        let rig = CallRig::new(&mut state);
+        let id = rig.offer(&mut state);
+        let stub = start_recording_stub();
+        state.hex.native_recorder = Some(stub.clone());
+        work_elsewhere(&mut state, annotation);
+        accept_call(&mut state, id);
+        assert_eq!(offer_state(&state), Some(PromptState::Pending));
+        assert_work_kept(&state, annotation);
+        finish_call_start(&mut state);
+        assert_work_kept(&state, annotation);
+        assert_eq!(state.call_detection.recording, Some(native_id()));
+        assert_eq!(stub.starts.lock().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn new_meeting_shows_the_live_page_while_an_offers_start_waits() {
+    let _scoped = crate::test_paths::scoped();
+    let (mut state, _client) = setup([], false);
+    let rig = CallRig::new(&mut state);
+    let id = rig.offer(&mut state);
+    let stub = start_recording_stub();
+    state.hex.native_recorder = Some(stub.clone());
+    work_elsewhere(&mut state, false);
+    accept_call(&mut state, id);
+    assert!(!state.on_live());
+    state.new_meeting();
+    assert!(state.on_live());
+    assert!(!state.drawer_open.get());
+    finish_call_start(&mut state);
+    assert!(state.on_live());
+    assert_eq!(state.call_detection.recording, Some(native_id()));
+    assert_eq!(stub.starts.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_waiting_new_meeting_goes_before_an_offer_and_shows_the_live_page() {
+    let _scoped = crate::test_paths::scoped();
+    let (mut state, _client) = setup([], false);
+    let rig = CallRig::new(&mut state);
+    let id = rig.offer(&mut state);
+    let stub = start_recording_stub();
+    state.hex.native_recorder = Some(stub.clone());
+    work_elsewhere(&mut state, false);
+    state.hex.new_meeting_after_generate = true;
+    accept_call(&mut state, id);
+    assert_eq!(offer_state(&state), Some(PromptState::Failed));
+    assert!(state.hex.start_command.is_none());
+    assert_work_kept(&state, false);
+
+    sidenote::recorder::set_native_ready_for_tests(Some(true));
+    state.live_sync();
+    sidenote::recorder::set_native_ready_for_tests(None);
+    assert!(!state.hex.new_meeting_after_generate);
+    assert!(state.on_live());
+    finish_call_start(&mut state);
+    assert_eq!(stub.starts.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn turning_offers_off_with_one_open_never_waits_for_a_stuck_scan() {
+    let (mut state, _client) = setup([], false);
+    let rig = CallRig::new(&mut state);
+    let id = rig.offer(&mut state);
+    let stuck = rig.sounds.stuck.lock().unwrap();
+    let before = rig.seconds();
+    let (changed, _) = state.update_call_detection(false, no_scanner, Instant::now());
+    assert!(changed);
+    assert_eq!(state.call_detection.prompt, None);
+    assert!(state.call_detection.scanner.is_none());
+    accept_call(&mut state, id);
+    assert!(state.hex.start_command.is_none());
+
+    let closed = state.call_detection.closed.clone().unwrap();
+    drop(stuck);
+    while !closed.load(Ordering::Acquire) {
+        rig.woken();
+    }
+    assert!(rig.seconds() <= before + 10, "only the stuck scan ended");
+    state.update_call_detection(true, || rig.scanner(), Instant::now());
+    assert!(state.call_detection.scanner.is_some());
+}
+
+#[test]
+fn a_second_scanner_waits_for_the_last_to_end() {
+    let (mut state, _client) = setup([], false);
+    state.call_detection.closed = Some(Arc::default());
+    update_calls(&mut state);
+    assert!(state.call_detection.scanner.is_none());
+}
+
+#[test]
+fn an_offer_runs_out_thirty_seconds_after_it_is_shown() {
+    let (mut state, _client) = setup([], false);
+    let rig = CallRig::new(&mut state);
+    let id = rig.offer(&mut state);
+    let shown = Instant::now() + Duration::from_secs(300);
+    let after = |seconds| shown + Duration::from_secs(seconds);
+    let (_, expires) = state.update_call_detection(true, no_scanner, shown);
+    assert_eq!(expires, None, "it was not shown yet");
+    state.call_offer_shown(id, shown);
+    state.call_offer_shown(id, after(20));
+    let (_, expires) = state.update_call_detection(true, no_scanner, after(29));
+    assert_eq!(expires, Some(Duration::from_secs(1)));
+    assert_eq!(offer_state(&state), Some(PromptState::Open));
+    let (changed, _) = state.update_call_detection(true, no_scanner, after(30));
+    assert!(changed);
+    assert_eq!(state.call_detection.prompt, None);
+    accept_call(&mut state, id);
+    state.decline_call_offer(id);
+    assert!(state.hex.start_command.is_none(), "an old offer is dead");
+}
+
+#[test]
+fn a_recording_begun_by_hand_withdraws_the_offer_and_outlives_detection() {
+    let (mut state, _client) = setup([], false);
+    let rig = CallRig::new(&mut state);
+    let id = rig.offer(&mut state);
+    let stub = recording_stub(native_id());
+    state.hex.native_recorder = Some(stub.clone());
+    accept_call(&mut state, id);
+    assert!(state.hex.start_command.is_none());
+    assert_eq!(state.call_detection.recording, Some(native_id()));
+    assert_eq!(state.call_detection.prompt, None);
+
+    state.update_call_detection(false, no_scanner, Instant::now());
+    assert!(state.native_recording_active());
+    assert!(stub.stop_calls().is_empty());
+}
+
+#[test]
+fn a_refused_start_fails_the_offer_once() {
+    let _scoped = crate::test_paths::scoped();
+    let (mut state, _client) = setup([], false);
+    let rig = CallRig::new(&mut state);
+    let id = rig.offer(&mut state);
+    let refuses = native_control_stub(sidenote_recorder::RecorderStatus::Idle);
+    state.hex.native_recorder = Some(refuses);
+    accept_call(&mut state, id);
+    assert_eq!(offer_state(&state), Some(PromptState::Pending));
+    finish_call_start(&mut state);
+    update_calls(&mut state);
+    assert_eq!(offer_state(&state), Some(PromptState::Failed));
+    accept_call(&mut state, id);
+    assert!(state.hex.start_command.is_none(), "it is not tried again");
+    state.decline_call_offer(id);
+    update_calls(&mut state);
+    assert_eq!(state.call_detection.prompt, None);
+}
+
+#[test]
+fn another_recording_is_never_taken_for_the_accepted_one() {
+    let _scoped = crate::test_paths::scoped();
+    let (mut state, _client) = setup([], false);
+    let rig = CallRig::new(&mut state);
+    let id = rig.offer(&mut state);
+    state.hex.native_recorder = Some(start_recording_stub());
+    accept_call(&mut state, id);
+    let sequence = state.hex_start_sequence().expect("a start");
+    let other = sidenote_recorder::RecordingId::new("1765262400000-9").unwrap();
+    let calls = &mut state.call_detection;
+    calls.start_confirmed(sequence + 1, other.as_str());
+    assert_eq!(offer_state(&state), Some(PromptState::Pending));
+
+    state.hex_detach_start_command();
+    state.hex.native_recorder = Some(recording_stub(other.clone()));
+    update_calls(&mut state);
+    assert_eq!(offer_state(&state), Some(PromptState::Failed));
+    assert_eq!(state.call_detection.recording, Some(other.clone()));
+    finish_call_start(&mut state);
+    assert_eq!(state.call_detection.recording, Some(other));
+}
+
+#[test]
+fn an_ended_call_stops_only_its_own_recording_and_only_if_confirmed() {
+    let _scoped = crate::test_paths::scoped();
+    let (mut state, _client) = setup([], false);
+    let rig = CallRig::new(&mut state);
+    let id = rig.offer(&mut state);
+    state.hex.native_recorder = Some(start_recording_stub());
+    accept_call(&mut state, id);
+    finish_call_start(&mut state);
+    assert_eq!(state.call_detection.prompt, None);
+    assert_eq!(state.call_detection.recording, Some(native_id()));
+    let stub = recording_stub(native_id());
+    state.hex.native_recorder = Some(stub.clone());
+    let begun = rig.seconds();
+    while rig.seconds() < begun + 20 {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let old = rig.question(&mut state);
+    let shown = state.call_detection.prompt;
+    rig.sounds.in_call.store(true, Ordering::Relaxed);
+    let scanner = state.call_detection.scanner.as_ref().unwrap();
+    while scanner.prompts().call_over.is_some() {
+        rig.woken();
+    }
+    assert_eq!(state.call_detection.prompt, shown);
+    state.stop_ended_call(old);
+    assert!(!state.hex_stop_pending(), "the call came back");
+
+    let new = rig.question(&mut state);
+    state.stop_ended_call(old);
+    state.keep_call_recording(old);
+    assert!(!state.hex_stop_pending());
+    state.stop_ended_call(new);
+    assert!(state.hex_stop_pending());
+    assert!(matches!(
+        state.call_detection.prompt,
+        Some(NubPrompt::CallOver {
+            state: PromptState::Pending,
+            ..
+        })
+    ));
+    while stub.stop_calls().is_empty() {
+        let event = state.events_rx.recv_timeout(Duration::from_secs(5));
+        state.apply_event(event.expect("the stop never ran"));
+    }
+    assert_eq!(stub.stop_calls(), [native_id().as_str()]);
 }

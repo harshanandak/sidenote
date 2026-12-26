@@ -94,13 +94,22 @@ impl Upload<'_> {
                 changes.push(Change::HostFailed)
             }
             Some("failed") if complete => changes.push(Change::HostFailed),
-            Some("done") if complete => changes.push(Change::Done(failures.clone())),
+            Some("done") if complete && failures.is_empty() => {
+                changes.push(Change::Done(failures.clone()))
+            }
+            Some("done") if complete => changes.push(Change::HostFailed),
             Some("lost") if journal.replacement() => changes.push(Change::HostFailed),
             Some("lost") => changes.push(Change::Lost),
             _ => {}
         }
         if reset {
             changes.push(Change::Cursor(0));
+        }
+        if changes.iter().any(|c| matches!(c, Change::Range(_))) {
+            journal.mark_range();
+        }
+        if changes.iter().any(|c| matches!(c, Change::Done(_))) {
+            journal.mark_done(&Value::Null);
         }
         journal.record(changes)
     }
@@ -157,10 +166,14 @@ impl Stream<'_> {
                 "range.result" => {
                     let key = journal.range(&value)?;
                     if !journal.ranges().contains_key(&key) {
+                        journal.mark_range();
                         changes.push(Change::Range(value));
                     }
                 }
                 "piece.done" | "piece.failed" => {
+                    if event == "piece.done" {
+                        journal.mark_done(&value);
+                    }
                     self.expected = value["ranges_ok"].as_u64();
                     self.terminal = true;
                 }

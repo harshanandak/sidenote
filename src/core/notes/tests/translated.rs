@@ -137,6 +137,88 @@ fn run_notes(root: &Path, s: &NotesSettings, damage: Damage) -> (Translator, Str
 }
 
 #[test]
+fn cancel_during_translation_ends_promptly_and_retry_translates_again() {
+    struct CancelOnTranslate {
+        root: PathBuf,
+        inner: Translator,
+        translate_calls: usize,
+        cancel_once: bool,
+        cancelled_ok: bool,
+        guard_saw_cancel: bool,
+    }
+    impl Run for CancelOnTranslate {
+        fn installed(&self, helper: Helper) -> bool {
+            self.inner.installed(helper)
+        }
+        fn run(&mut self, h: Helper, m: &str, p: String, t: Duration) -> Result<String, Failure> {
+            self.inner.run(h, m, p, t)
+        }
+        fn translate(
+            &mut self,
+            snapshot: &Snapshot,
+            prompt: String,
+            end: std::time::Instant,
+        ) -> Result<String, &'static str> {
+            self.translate_calls += 1;
+            if self.cancel_once {
+                self.cancel_once = false;
+                let active = super::super::attempt::active(&self.root, ID)
+                    .unwrap()
+                    .unwrap();
+                self.cancelled_ok =
+                    super::super::attempt::request_cancel(&self.root, &active).unwrap();
+                if self.cancelled_ok {
+                    self.guard_saw_cancel = super::super::attempt::cancel_requested();
+                }
+                return Err("helper_unqualified");
+            }
+            self.inner.translate(snapshot, prompt, end)
+        }
+    }
+    let (root, folder, settings) = meeting_with(&["hi"]);
+    enqueue(&root.0, &settings, None);
+    let mut runner = CancelOnTranslate {
+        root: root.0.clone(),
+        inner: Translator::new(None),
+        translate_calls: 0,
+        cancel_once: true,
+        cancelled_ok: false,
+        guard_saw_cancel: false,
+    };
+    drain(&root.0, &settings, &mut runner);
+    assert_eq!(runner.translate_calls, 1);
+    assert!(runner.cancelled_ok);
+    assert!(runner.guard_saw_cancel);
+    assert!(!folder.join("english-summary.json").exists());
+    let after_cancel = queue::read(&root.0, ID).unwrap().unwrap();
+    assert!(matches!(
+        after_cancel.state,
+        JobState::BackendError {
+            next_try_ms: None,
+            exit: None
+        }
+    ));
+    assert_eq!(
+        after_cancel.translation.as_ref().unwrap().reason,
+        "translation_pending"
+    );
+    let mut retry = after_cancel;
+    retry.state = JobState::Queued;
+    store_io::write(
+        &root.0.join("local/notes-jobs").join(format!("{ID}.json")),
+        &retry,
+    )
+    .unwrap();
+    drain(&root.0, &settings, &mut runner);
+    assert_eq!(runner.translate_calls, 2);
+    assert!(folder.join("english-summary.json").is_file());
+    assert!(matches!(
+        queue::read(&root.0, ID).unwrap().unwrap().state,
+        JobState::Done { .. }
+    ));
+}
+
+#[test]
 fn translated_text_reaches_notes() {
     let (root, _, settings) = meeting_with(&["en", "hi", "te"]);
     let (run, reason) = run_notes(&root.0, &settings, None);

@@ -3,6 +3,7 @@
 //!
 //! Adapted from Hex `src/meeting.rs` (MIT); see ADR 0011.
 
+use crate::protocol::MAX_VOICES;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
@@ -164,10 +165,19 @@ pub fn new_recording_id(created_at_ms: u64) -> crate::RecordingId {
 pub fn coalesce_transcript(
     entries: impl IntoIterator<Item = TranscriptEntry>,
 ) -> Vec<TranscriptEntry> {
-    let mut turns: Vec<TranscriptEntry> = Vec::new();
-    for entry in entries {
-        if let Some(turn) = turns.last_mut()
+    let rows = join_turns(entries.into_iter().map(|entry| (entry, None)));
+    rows.into_iter().map(|(entry, _)| entry).collect()
+}
+
+/// Joins neighbours of one source and one voice whose gap is short enough.
+fn join_turns(
+    entries: impl IntoIterator<Item = (TranscriptEntry, Option<usize>)>,
+) -> Vec<(TranscriptEntry, Option<usize>)> {
+    let mut turns: Vec<(TranscriptEntry, Option<usize>)> = Vec::new();
+    for (entry, voice) in entries {
+        if let Some((turn, turn_voice)) = turns.last_mut()
             && turn.source == entry.source
+            && *turn_voice == voice
             && entry.start_ms.saturating_sub(turn.end_ms) <= TRANSCRIPT_TURN_GAP_MS
         {
             if !turn.text.ends_with(char::is_whitespace) {
@@ -176,10 +186,84 @@ pub fn coalesce_transcript(
             turn.text.push_str(entry.text.trim());
             turn.end_ms = turn.end_ms.max(entry.end_ms);
         } else {
-            turns.push(entry);
+            turns.push((entry, voice));
         }
     }
     turns
+}
+
+/// One line of the final `transcript.ndjson`: an entry, and which numbered voice
+/// spoke it when that is known. Without one it is written exactly as the entry is.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct FinalRow {
+    /// What was said.
+    #[serde(flatten)]
+    pub entry: TranscriptEntry,
+    /// The ID of its row in the manifest's `speakers`, such as `s1`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<String>,
+}
+
+/// One row of the manifest's `speakers` for a voice known only by its number.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct NumberedSpeaker {
+    /// The ID the transcript rows carry, `s1` to `s12`.
+    pub id: String,
+    /// `Speaker 1` for `s1`: the only name readers accept for it.
+    pub name: String,
+    /// Where the row came from: always `diarization`.
+    pub from: &'static str,
+}
+
+/// The final transcript with its remote voices numbered.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NumberedTranscript {
+    /// The lines for [`MeetingFolder::finalize_transcript`].
+    pub rows: Vec<FinalRow>,
+    /// The manifest's `speakers`. When empty, leave that field out: an empty table
+    /// changes how readers take the names in older transcripts.
+    pub speakers: Vec<NumberedSpeaker>,
+}
+
+/// Joins entries into turns as [`coalesce_transcript`] does, but never across two
+/// voices, and numbers the voices from 1 in the order they are first heard.
+///
+/// `voices` has the voice of each entry, in the same order. A microphone entry, one
+/// without a voice, and any voice after the first [`MAX_VOICES`] get no number.
+pub fn number_transcript(
+    entries: impl IntoIterator<Item = TranscriptEntry>,
+    voices: &[Option<usize>],
+) -> NumberedTranscript {
+    let voices = voices.iter().copied().chain(std::iter::repeat(None));
+    let mut heard: Vec<usize> = Vec::new();
+    let numbered = entries.into_iter().zip(voices).map(|(entry, voice)| {
+        let voice = voice.filter(|_| entry.source == crate::Source::System);
+        let number = voice.and_then(|voice| {
+            let known = heard.iter().position(|other| *other == voice);
+            known.or_else(|| {
+                (heard.len() < MAX_VOICES).then(|| {
+                    heard.push(voice);
+                    heard.len() - 1
+                })
+            })
+        });
+        (entry, number.map(|index| index + 1))
+    });
+    let rows = join_turns(numbered)
+        .into_iter()
+        .map(|(entry, number)| FinalRow {
+            entry,
+            speaker: number.map(|number| format!("s{number}")),
+        })
+        .collect();
+    let speakers = (1..=heard.len())
+        .map(|number| NumberedSpeaker {
+            id: format!("s{number}"),
+            name: format!("Speaker {number}"),
+            from: "diarization",
+        })
+        .collect();
+    NumberedTranscript { rows, speakers }
 }
 
 /// Atomically replaces `to` with `from`. On Windows, Defender, the search
@@ -198,6 +282,34 @@ fn rename_atomic(from: &Path, to: &Path) -> io::Result<()> {
         }
     }
     fs::rename(from, to)
+}
+
+#[cfg(all(test, windows))]
+thread_local! {
+    static WHILE_LIVE_BLOCKED: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Opens the live transcript to add a line. On Windows another program can briefly
+/// hold it and fail the open with a sharing (32) or lock (33) violation, so those
+/// are retried, sleeping 170 ms in total at most. Nothing is written before it opens.
+fn open_live(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.create(true).read(true).append(true);
+    #[cfg(windows)]
+    for backoff_ms in [5, 10, 15, 20, 30, 40, 50] {
+        match options.open(path) {
+            Err(error) if matches!(error.raw_os_error(), Some(32 | 33)) => {
+                #[cfg(test)]
+                if let Some(hook) = WHILE_LIVE_BLOCKED.take() {
+                    hook();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(backoff_ms));
+            }
+            result => return result,
+        }
+    }
+    options.open(path)
 }
 
 fn sync_directory(directory: &Path) -> io::Result<()> {
@@ -238,6 +350,7 @@ fn validate_meeting_id(id: &str) -> io::Result<()> {
 /// A meeting folder on disk: `<root>/<id>/` holding the manifest, the live
 /// transcript, the final transcript, and the track WAVs.
 pub struct MeetingFolder {
+    _active: Option<File>,
     dir: PathBuf,
     write_lock: Mutex<()>,
 }
@@ -245,13 +358,52 @@ pub struct MeetingFolder {
 impl MeetingFolder {
     /// Creates `<root>/<manifest.id>` if needed and writes the initial manifest.
     pub fn create(root: &Path, manifest: &MeetingManifest) -> io::Result<Self> {
+        Self::create_inner(root, manifest, None)
+    }
+
+    pub(crate) fn start(
+        root: &Path,
+        manifest: &MeetingManifest,
+        log: fn(&str),
+    ) -> io::Result<Self> {
+        Self::create_inner(root, manifest, Some(log))
+    }
+
+    /// Takes the recording lock without waiting.
+    pub fn claim(dir: PathBuf) -> io::Result<Self> {
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join("active.lock"))?;
+        file.try_lock().map_err(io::Error::from)?;
+        Ok(Self {
+            dir,
+            _active: Some(file),
+            write_lock: Mutex::new(()),
+        })
+    }
+
+    fn create_inner(
+        root: &Path,
+        manifest: &MeetingManifest,
+        log: Option<fn(&str)>,
+    ) -> io::Result<Self> {
         validate_meeting_id(&manifest.id)?;
         let dir = root.join(&manifest.id);
         fs::create_dir_all(&dir)?;
-        let folder = Self {
-            dir,
-            write_lock: Mutex::new(()),
-        };
+        let folder = log
+            .and_then(|log| {
+                Self::claim(dir.clone())
+                    .map_err(|_| log("built-in recorder: active.lock unavailable"))
+                    .ok()
+            })
+            .unwrap_or_else(|| Self {
+                dir,
+                _active: None,
+                write_lock: Mutex::new(()),
+            });
         folder.write_manifest(manifest)?;
         Ok(folder)
     }
@@ -292,11 +444,7 @@ impl MeetingFolder {
     /// transcript reader already reads while a meeting records.
     pub fn append_live(&self, entry: &TranscriptEntry) -> io::Result<()> {
         let _guard = self.lock_writes();
-        let mut file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .append(true)
-            .open(self.dir.join(LIVE_FILE))?;
+        let mut file = open_live(&self.dir.join(LIVE_FILE))?;
         let len = file.metadata()?.len();
         if len > 0 {
             file.seek(SeekFrom::End(-1))?;
@@ -313,8 +461,8 @@ impl MeetingFolder {
     }
 
     /// Writes the final transcript atomically: temp file, sync, rename to
-    /// `transcript.ndjson`.
-    pub fn finalize_transcript(&self, entries: &[TranscriptEntry]) -> io::Result<()> {
+    /// `transcript.ndjson`. A line is a [`TranscriptEntry`] or a [`FinalRow`].
+    pub fn finalize_transcript(&self, entries: &[impl Serialize]) -> io::Result<()> {
         let _guard = self.lock_writes();
         let temporary = self.dir.join("transcript.ndjson.tmp");
         let final_path = self.dir.join("transcript.ndjson");
@@ -335,6 +483,42 @@ impl MeetingFolder {
 mod tests {
     use super::*;
     use crate::Source;
+
+    #[cfg(windows)]
+    #[test]
+    fn append_live_waits_for_a_locked_file_and_writes_the_line_once() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let folder = MeetingFolder::create(
+            root.path(),
+            &manifest("1700000000000-7".into(), MeetingStatus::Recording),
+        )
+        .unwrap();
+        let path = folder.path().join(LIVE_FILE);
+        let say = |text| folder.append_live(&entry(Source::System, 0, 1_000, text));
+        let texts = || -> Vec<String> {
+            let text = fs::read_to_string(&path).unwrap();
+            let rows = text.lines().map(serde_json::from_str::<TranscriptEntry>);
+            rows.map(|row| row.unwrap().text).collect()
+        };
+        let hold = || {
+            let mut options = OpenOptions::new();
+            options.read(true).share_mode(0).open(&path).unwrap()
+        };
+        say("One.").unwrap();
+
+        let held = hold();
+        WHILE_LIVE_BLOCKED.set(Some(Box::new(move || drop(held))));
+        say("Two.").unwrap();
+        assert!(WHILE_LIVE_BLOCKED.take().is_none(), "never blocked");
+        assert_eq!(texts(), ["One.", "Two."]);
+
+        let held = hold();
+        assert_eq!(say("Lost.").unwrap_err().raw_os_error(), Some(32));
+        drop(held);
+        say("Three.").unwrap();
+        assert_eq!(texts(), ["One.", "Two.", "Three."]);
+    }
 
     #[cfg(windows)]
     #[test]
@@ -478,6 +662,152 @@ mod tests {
         assert_eq!(turns[0].text, "First. Second.");
         assert_eq!(turns[1].text, "Reply.");
         assert_eq!(turns[2].text, "Later.");
+    }
+
+    /// The start, words and speaker of each row.
+    fn numbered(
+        entries: &[TranscriptEntry],
+        voices: &[Option<usize>],
+    ) -> Vec<(u64, String, Option<String>)> {
+        number_transcript(entries.iter().cloned(), voices)
+            .rows
+            .into_iter()
+            .map(|row| (row.entry.start_ms, row.entry.text, row.speaker))
+            .collect()
+    }
+
+    fn row(start_ms: u64, text: &str, speaker: Option<&str>) -> (u64, String, Option<String>) {
+        (start_ms, text.into(), speaker.map(str::to_owned))
+    }
+
+    #[test]
+    fn a_new_voice_or_an_unsure_entry_starts_a_row_within_the_join_gap() {
+        let entries = [
+            entry(Source::System, 0, 900, "One."),
+            entry(Source::System, 1_000, 1_900, "Two."),
+            entry(Source::System, 2_000, 2_900, "Three."),
+            entry(Source::System, 3_000, 3_900, "Four."),
+            entry(Source::System, 4_000, 4_900, "Five."),
+            entry(Source::System, 8_000, 8_900, "Six."),
+        ];
+        assert_eq!(
+            numbered(
+                &entries,
+                &[Some(4), Some(4), Some(2), None, Some(2), Some(2)]
+            ),
+            [
+                row(0, "One. Two.", Some("s1")),
+                row(2_000, "Three.", Some("s2")),
+                row(3_000, "Four.", None),
+                row(4_000, "Five.", Some("s2")),
+                row(8_000, "Six.", Some("s2")),
+            ]
+        );
+        let whole = number_transcript(entries.clone(), &[Some(1); 6]).rows;
+        assert_eq!((whole[0].entry.start_ms, whole[0].entry.end_ms), (0, 4_900));
+    }
+
+    #[test]
+    fn entries_that_start_together_keep_their_order_and_the_microphone_no_number() {
+        let entries = [
+            entry(Source::System, 1_000, 1_900, "One."),
+            entry(Source::System, 1_000, 1_800, "Two."),
+            entry(Source::Microphone, 1_000, 1_700, "Three."),
+            entry(Source::System, 1_000, 1_600, "Four."),
+        ];
+        assert_eq!(
+            numbered(&entries, &[Some(1), Some(0), Some(0), Some(1)]),
+            [
+                row(1_000, "One.", Some("s1")),
+                row(1_000, "Two.", Some("s2")),
+                row(1_000, "Three.", None),
+                row(1_000, "Four.", Some("s1")),
+            ]
+        );
+    }
+
+    #[test]
+    fn numbering_never_changes_the_words_or_their_order() {
+        let entries: Vec<_> = (0..200_u64)
+            .map(|n| {
+                let source = if n % 5 == 0 {
+                    Source::Microphone
+                } else {
+                    Source::System
+                };
+                let start_ms = n * 700 + (n % 7) * 900;
+                entry(source, start_ms, start_ms + 600, &format!("word{n}"))
+            })
+            .collect();
+        let voices: Vec<_> = (0..200_usize)
+            .map(|n| (n % 3 != 0).then_some(n / 4 % 5))
+            .collect();
+        let words = |texts: Vec<String>| texts.join(" ");
+        let before = words(entries.iter().map(|entry| entry.text.clone()).collect());
+        for voices in [&voices[..], &voices[..50], &[]] {
+            let rows = numbered(&entries, voices);
+            assert_eq!(words(rows.into_iter().map(|row| row.1).collect()), before);
+        }
+    }
+
+    #[test]
+    fn a_transcript_without_numbers_keeps_its_exact_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = MeetingFolder::create(
+            root.path(),
+            &manifest("1700000000000-7".into(), MeetingStatus::Complete),
+        )
+        .unwrap();
+        let written = || fs::read_to_string(folder.path().join("transcript.ndjson")).unwrap();
+        let entries = [
+            entry(Source::System, 0, 900, "One \"quoted\" \u{e9}."),
+            entry(Source::System, 1_000, 1_900, " Two."),
+            entry(Source::Microphone, 2_000, u64::MAX, "Three."),
+        ];
+        folder
+            .finalize_transcript(&coalesce_transcript(entries.clone()))
+            .unwrap();
+        let today = written();
+        for voices in [&[None; 0][..], &[None; 3], &[None, None, Some(0)]] {
+            let plain = number_transcript(entries.clone(), voices);
+            assert!(plain.speakers.is_empty());
+            folder.finalize_transcript(&plain.rows).unwrap();
+            assert_eq!(written(), today);
+        }
+
+        let voiced = number_transcript(entries, &[Some(3), Some(3), None]);
+        folder.finalize_transcript(&voiced.rows).unwrap();
+        assert_eq!(
+            written(),
+            concat!(
+                r#"{"source":"system","start_ms":0,"end_ms":1900,"text":"One \"quoted\" é. Two.","speaker":"s1"}"#,
+                "\n",
+                r#"{"source":"microphone","start_ms":2000,"end_ms":18446744073709551615,"text":"Three."}"#,
+                "\n",
+            )
+        );
+    }
+
+    /// Readers take a row only as `sN`, 1 to 12, named `Speaker N`, from
+    /// `diarization`; see `src/core/speakers.rs` in the app.
+    #[test]
+    fn every_number_has_the_one_speaker_row_readers_accept() {
+        let entries = (0..15_u64).map(|n| entry(Source::System, n * 1_000, n * 1_000 + 900, "x"));
+        let voices: Vec<_> = (0..15).rev().map(Some).collect();
+        let NumberedTranscript { rows, speakers } = number_transcript(entries, &voices);
+        let expected: Vec<_> = (1..=12)
+            .map(|n| {
+                serde_json::json!({
+                    "id": format!("s{n}"),
+                    "name": format!("Speaker {n}"),
+                    "from": "diarization",
+                })
+            })
+            .collect();
+        assert_eq!(serde_json::json!(speakers), serde_json::json!(expected));
+        let used: Vec<_> = rows.into_iter().filter_map(|row| row.speaker).collect();
+        let ids: Vec<_> = speakers.into_iter().map(|speaker| speaker.id).collect();
+        assert_eq!(used, ids);
     }
 
     #[test]

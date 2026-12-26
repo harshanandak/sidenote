@@ -1,5 +1,5 @@
 //! The locked menu primitive: the floating surface, its items and separators.
-use super::tokens::{Elevation, Radius, Size, Space};
+use super::tokens::{Elevation, Radius, Size, Space, corner};
 use crate::ui::{icons, roles, theme::Palette};
 use rune::{Cursor, El, Icon, col, el, row};
 
@@ -9,8 +9,8 @@ pub fn menu_surface(p: Palette) -> El {
     let mut surface = col()
         .min_h(0.0)
         .padding(Space::X5)
-        .radius(Radius::MENU)
-        .clip_rounded(Radius::MENU)
+        .radius(corner(Radius::MENU))
+        .clip_rounded(corner(Radius::MENU))
         .fill(p.raised);
     for shadow in Elevation::float(p.line, p.shadow) {
         surface = surface.box_shadow(shadow);
@@ -39,16 +39,34 @@ pub fn menu_item(
     let name = name.into();
     let ink = if danger { p.danger } else { p.ink };
     let glyph_ink = if danger { p.danger } else { p.soft };
+    let title = roles::NAV.line(&name, ink);
+    item_with_title(name, title, detail, icon, shortcut, glyph_ink, p)
+}
+
+pub(in crate::ui) fn choice_item(name: String, detail: Option<&str>, p: Palette) -> El {
+    let title = roles::NAV.choice_name(&name, p.ink);
+    item_with_title(name, title, detail, None, None, p.soft, p)
+}
+
+fn item_with_title(
+    name: String,
+    title: El,
+    detail: Option<&str>,
+    icon: Option<&'static Icon>,
+    shortcut: Option<&str>,
+    glyph_ink: rune::Color,
+    p: Palette,
+) -> El {
     let mut text = col()
         .grow(1.0)
         .shrink()
         .gap(Space::X1)
         .a11y_hidden()
-        .child(roles::NAV.line(name.clone(), ink).key("label"));
+        .child(title.key("label"));
     let mut entry = row()
         .role("menuitem")
         .label(name)
-        .radius(Radius::MENU_ITEM)
+        .radius(corner(Radius::MENU_ITEM))
         .px(Space::X10)
         .gap(Space::X9)
         .items_center()

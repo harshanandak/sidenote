@@ -5,6 +5,7 @@
 //! `src/audio/mix_format.rs`, and the `StreamingResampler` in
 //! `src/dictation.rs` (MIT); see ADR 0011.
 
+use crate::downmix::Downmix;
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Fft, FixedSync, Resampler as _, WindowFunction};
 use std::fmt;
@@ -174,10 +175,11 @@ impl MixFormat {
         self.sample_bytes().is_some()
     }
 
-    /// Averages each whole frame in `bytes` to one mono sample. Packed 24-bit
+    /// Mixes each whole frame in `bytes` to one mono sample through the
+    /// stream's `downmix`, which restarts if its channel count differs. Packed 24-bit
     /// and 32-bit containers keep the value in the high bits, so both scale
     /// from a full 32-bit word. A partial trailing frame is dropped.
-    pub fn decode_mono(&self, bytes: &[u8]) -> Vec<f32> {
+    pub fn decode_mono(&self, bytes: &[u8], downmix: &mut Downmix) -> Vec<f32> {
         let Some(width) = self.sample_bytes() else {
             return Vec::new();
         };
@@ -203,10 +205,14 @@ impl MixFormat {
                 }
             }
         };
-        bytes
-            .chunks_exact(width * channels)
-            .map(|frame| frame.chunks_exact(width).map(decode).sum::<f32>() / channels as f32)
-            .collect()
+        if downmix.channels() != channels {
+            *downmix = Downmix::new(channels, self.sample_rate);
+        }
+        let block = width * channels;
+        downmix.mix(bytes.len() / block, |frame, channel| {
+            let at = frame * block + channel * width;
+            decode(&bytes[at..at + width])
+        })
     }
 }
 
@@ -387,6 +393,11 @@ impl Resampler {
 mod tests {
     use super::*;
 
+    fn decode(format: &MixFormat, bytes: &[u8]) -> Vec<f32> {
+        let mut downmix = Downmix::new(usize::from(format.channels), format.sample_rate);
+        format.decode_mono(bytes, &mut downmix)
+    }
+
     /// The mix format the Intel Smart Sound microphone reported in #988.
     fn intel_smart_sound() -> Vec<u8> {
         let mut bytes = Vec::new();
@@ -448,13 +459,38 @@ mod tests {
     }
 
     #[test]
-    fn averages_float_frames_to_mono() {
+    fn mixes_float_frames_of_equal_power_to_their_average() {
         let format = MixFormat::parse(&intel_smart_sound()).unwrap();
-        let bytes: Vec<u8> = [0.5_f32, 0.25, -1.0, 1.0]
+        let bytes: Vec<u8> = [0.5_f32, 0.25, 0.25, 0.5]
             .iter()
             .flat_map(|sample| sample.to_le_bytes())
             .collect();
-        assert_eq!(format.decode_mono(&bytes), vec![0.375, 0.0]);
+        assert_eq!(decode(&format, &bytes), vec![0.375, 0.375]);
+    }
+
+    #[test]
+    fn one_live_input_of_six_keeps_its_level() {
+        let format = MixFormat::parse(&float_format_bytes(6, 48_000, 0)).unwrap();
+        let bytes: Vec<u8> = (0..480)
+            .flat_map(|_| [0.0_f32, 0.0, 0.25, 0.0, 0.0, 0.0])
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        let mut downmix = Downmix::new(6, 48_000);
+        format.decode_mono(&bytes, &mut downmix);
+        let mono = format.decode_mono(&bytes, &mut downmix);
+        assert_eq!(mono, vec![0.25; 480]);
+    }
+
+    #[test]
+    fn a_new_channel_count_restarts_the_downmix() {
+        let format = MixFormat::parse(&intel_smart_sound()).unwrap();
+        let bytes: Vec<u8> = [0.5_f32, 0.25, 0.25, 0.5]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        let mut downmix = Downmix::new(6, 48_000);
+        assert_eq!(format.decode_mono(&bytes, &mut downmix), vec![0.375, 0.375]);
+        assert_eq!(downmix.channels(), 2);
     }
 
     #[test]
@@ -473,11 +509,11 @@ mod tests {
             .iter()
             .flat_map(|sample| sample.to_le_bytes())
             .collect();
-        assert_eq!(pcm(16, 1).decode_mono(&sixteen), vec![0.5, -1.0]);
-        assert_eq!(pcm(24, 1).decode_mono(&[0x00, 0x00, 0x40]), vec![0.5]);
+        assert_eq!(decode(&pcm(16, 1), &sixteen), vec![0.5, -1.0]);
+        assert_eq!(decode(&pcm(24, 1), &[0x00, 0x00, 0x40]), vec![0.5]);
         let thirty_two = (i32::MIN / 2).to_le_bytes();
-        assert_eq!(pcm(32, 1).decode_mono(&thirty_two), vec![-0.5]);
-        assert_eq!(pcm(16, 2).decode_mono(&sixteen[..3]), Vec::<f32>::new());
+        assert_eq!(decode(&pcm(32, 1), &thirty_two), vec![-0.5]);
+        assert_eq!(decode(&pcm(16, 2), &sixteen[..3]), Vec::<f32>::new());
     }
 
     #[test]
@@ -485,7 +521,7 @@ mod tests {
         let mut format = MixFormat::parse(&intel_smart_sound()).unwrap();
         format.block_align = 6;
         assert!(!format.is_decodable());
-        assert!(format.decode_mono(&[0; 12]).is_empty());
+        assert!(decode(&format, &[0; 12]).is_empty());
     }
 
     #[test]

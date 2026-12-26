@@ -1,5 +1,6 @@
 //! The locked chip primitive.
 use super::tokens::{Elevation, Radius, Size, Space};
+use crate::ui::roles;
 use crate::ui::theme::Palette;
 use rune::{El, TextStyle, row, text};
 
@@ -23,7 +24,9 @@ pub fn chip(label: impl Into<String>, variant: ChipVariant, p: Palette) -> El {
         .fill(fill)
         .child(
             text(label.as_str())
-                .font(TextStyle::new(12.0, 500.0).lh(Size::CHIP))
+                .font(roles::control_style(
+                    TextStyle::new(12.0, 500.0).lh(Size::CHIP),
+                ))
                 .color(ink),
         )
         .label(label);

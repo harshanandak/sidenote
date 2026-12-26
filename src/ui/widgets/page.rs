@@ -10,6 +10,8 @@ pub(in crate::ui) const WIDE_GUTTER: f32 = Size::PAGE_GUTTER;
 pub(in crate::ui) const SIDE_GUTTER: f32 = 16.0;
 const STACK_GAP: f32 = 24.0;
 pub(in crate::ui) const WIDE_WIDTH: f32 = Size::PAGE_MAX;
+pub(in crate::ui) const HOME_COLUMN: f32 = 920.0;
+const HOME_FRAME_MAX: f32 = HOME_COLUMN + 2.0 * WIDE_GUTTER;
 pub(in crate::ui) const RAIL: f32 = WIDE_WIDTH - 2.0 * WIDE_GUTTER - RAIL_GAP - COLUMN;
 
 /// Whether the measured shell has room for both desktop gutters and the rail.
@@ -41,17 +43,29 @@ pub(in crate::ui) fn page_shell(body: El, rail: Option<El>, p: Palette) -> El {
     shell(frame, p)
 }
 
-/// Home uses the dashboard width and stacks the tiles when the pane is under 780 px.
+/// Home uses the 920 px reading width and stacks columns when the pane is under 780 px.
 pub(in crate::ui) fn home_page_shell(
     narrow: bool,
     body: impl FnOnce(bool) -> El,
     p: Palette,
 ) -> El {
+    home_page_shell_with_outset(narrow, body, p, 0.0)
+}
+
+/// [`home_page_shell`] with a body `outset` points wider on each side, for rows whose fill
+/// reaches past the text column. The body insets everything else by the same amount.
+pub(in crate::ui) fn home_page_shell_with_outset(
+    narrow: bool,
+    body: impl FnOnce(bool) -> El,
+    p: Palette,
+    outset: f32,
+) -> El {
     let wide = rune::memo::layout_with(SHELL_KEY, |rect| rect[2] >= 780.0).unwrap_or(!narrow);
+    let gutter = if wide { Size::PAGE_GUTTER } else { SIDE_GUTTER };
     let frame = col()
         .w_full()
-        .max_w(1000.0)
-        .px(if wide { Size::PAGE_GUTTER } else { SIDE_GUTTER })
+        .max_w(HOME_FRAME_MAX)
+        .px(gutter - outset)
         .child(body(wide).w_full());
     shell(frame, p)
 }
@@ -128,7 +142,7 @@ pub(in crate::ui) fn reading_screen_header_gutter(
 }
 
 pub(in crate::ui) fn home_screen_header(title: El, meta: El, p: Palette) -> El {
-    header(title, Some(meta), Vec::new(), [2.0, 8.0, 16.0], 0.0, p)
+    header(title, Some(meta), Vec::new(), [4.0, 8.0, 28.0], 0.0, p)
 }
 
 fn header(

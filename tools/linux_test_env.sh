@@ -26,7 +26,7 @@ key.write_bytes(bytes(range(32)))  # Public synthetic fixture; never an owner's 
 key.chmod(0o600)
 PY
 export PATH="$HOME/.cargo/bin:$PATH"
-export RUSTUP_TOOLCHAIN=stable CARGO_BUILD_JOBS=1
+export RUSTUP_TOOLCHAIN=1.101.0 CARGO_BUILD_JOBS=1
 export SIDENOTE_DATA_DIR="$root/state" SIDENOTE_HEX_DIR="$root/meetings" SIDENOTE_PEERS_DIR="$root/peers"
 export XDG_CONFIG_HOME="$root/config" XDG_DATA_HOME="$root/data" XDG_CACHE_HOME="$root/cache" XDG_STATE_HOME="$root/xdg-state"
 export CREDENTIALS_DIRECTORY="$root/public-test-key"

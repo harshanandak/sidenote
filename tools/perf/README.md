@@ -19,7 +19,7 @@ state in memory and never run outside a headless `--scene`:
 Build (release, frame profile):
 
 ```
-export PATH=/home/boxes/bin:$HOME/.cargo/bin:$PATH RUSTUP_TOOLCHAIN=stable \
+export PATH=/home/boxes/bin:$HOME/.cargo/bin:$PATH RUSTUP_TOOLCHAIN=1.101.0 \
   CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=/home/boxes/targets/w5-memo
 flock /home/boxes/box-check.lock cargo build --release --locked -j2 \
   --target x86_64-unknown-linux-gnu --features rune/frame-profile --bin sidenote

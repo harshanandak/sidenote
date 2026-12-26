@@ -1,0 +1,8 @@
+{
+  "events": [
+    { "t": 0.2, "type": "tap", "key": "nav-meetings" },
+    { "t": 0.5, "type": "tap", "key": "search" },
+    { "t": 0.7, "paste": "QA_MD_TOKEN_V2" },
+    { "t": 1.1, "type": "mark", "name": "end" }
+  ]
+}

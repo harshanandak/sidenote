@@ -9,15 +9,16 @@ use crate::ui::{
         tokens::Space,
     },
     roles,
+    tasks::AfterSave,
     theme::Palette,
 };
 use rune::{El, Tx, el, row};
 
 #[derive(Default)]
 pub(in crate::ui) struct CloseGuard {
-    pub(super) open: bool,
+    pub(in crate::ui) open: bool,
     pub(in crate::ui) saving: bool,
-    pub(super) ready_to_quit: bool,
+    pub(super) settled: bool,
     pub(super) error: Option<String>,
 }
 
@@ -25,7 +26,7 @@ impl CloseGuard {
     pub(super) fn reset(&mut self) {
         self.open = false;
         self.saving = false;
-        self.ready_to_quit = false;
+        self.settled = false;
         self.error = None;
     }
 }
@@ -46,7 +47,7 @@ impl MemState {
         (self.edit.text != saved).then_some(id)
     }
 
-    pub(super) fn has_unsaved_draft(&self) -> bool {
+    pub(in crate::ui) fn has_unsaved_draft(&self) -> bool {
         self.dirty_proposal().is_some() || self.dirty_edit().is_some()
     }
 }
@@ -69,6 +70,7 @@ impl State {
     }
 
     pub(in crate::ui) fn memory_close_stay(&mut self) {
+        self.tasks.closing = None;
         self.memory.close_guard.reset();
     }
 
@@ -83,7 +85,7 @@ impl State {
             self.cancel_memory_edit();
         }
         self.memory.close_guard.reset();
-        let _ = super::super::window::request_close(self, tx);
+        self.resume_after_draft(tx);
     }
 
     pub(in crate::ui) fn memory_close_save(&mut self, tx: &mut Tx) {
@@ -93,7 +95,7 @@ impl State {
         self.memory.close_guard.error = None;
         if !self.memory.has_unsaved_draft() {
             self.memory.close_guard.reset();
-            let _ = super::super::window::request_close(self, tx);
+            self.resume_after_draft(tx);
             return;
         }
         let comment = self
@@ -110,7 +112,7 @@ impl State {
                 let msg = "A claim needs some text.";
                 self.memory.edit_sent = None;
                 self.memory.errors.insert(id, msg.into());
-                self.memory.close_guard.error = Some(msg.into());
+                self.memory_close_failed(msg.into());
                 return;
             }
             let Some(base) = self
@@ -122,7 +124,7 @@ impl State {
             else {
                 let msg = "This item is no longer available. Your changes are kept.";
                 self.memory.errors.insert(id, msg.into());
-                self.memory.close_guard.error = Some(msg.into());
+                self.memory_close_failed(msg.into());
                 return;
             };
             if self.edit_busy && self.memory.edit_sent.as_deref() == Some(text.as_str()) {
@@ -162,8 +164,17 @@ impl State {
 
     pub(in crate::ui) fn memory_close_note_error(&mut self, error: String) {
         if self.memory.close_guard.saving {
-            self.memory.close_guard.saving = false;
-            self.memory.close_guard.error = Some(error);
+            self.memory_close_failed(error);
+        }
+    }
+
+    /// The prompt stays open with the error. A waiting install is dropped; a close goes on
+    /// once a later answer settles the text.
+    fn memory_close_failed(&mut self, error: String) {
+        self.memory.close_guard.saving = false;
+        self.memory.close_guard.error = Some(error);
+        if matches!(self.tasks.closing, Some(AfterSave::Install(_))) {
+            self.tasks.closing = None;
         }
     }
 
@@ -173,26 +184,22 @@ impl State {
         }
         if !self.memory.has_unsaved_draft() {
             self.memory.close_guard.reset();
-            self.memory.close_guard.ready_to_quit = true;
+            self.memory.close_guard.settled = true;
         } else if !self.edit_busy {
-            self.memory.close_guard.saving = false;
-            if self.memory.close_guard.error.is_none() {
-                self.memory.close_guard.error =
-                    Some("Could not save. Your changes are kept. Try again.".into());
-            }
+            self.memory_close_failed("Could not save. Your changes are kept. Try again.".into());
         }
     }
 
     pub(in crate::ui) fn memory_close_tick(&mut self, tx: &mut Tx) -> bool {
-        if std::mem::take(&mut self.memory.close_guard.ready_to_quit) {
-            let _ = super::super::window::request_close(self, tx);
+        if std::mem::take(&mut self.memory.close_guard.settled) {
+            self.resume_after_draft(tx);
             return true;
         }
         if self.memory.close_guard.open
             && !self.memory.close_guard.saving
             && !self.memory.has_unsaved_draft()
         {
-            self.memory.close_guard.reset();
+            self.memory_close_stay();
             return true;
         }
         false

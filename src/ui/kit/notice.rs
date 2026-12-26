@@ -1,7 +1,7 @@
 //! The locked notice primitive: a floating raised card with an optional mark,
 //! title, body and action. The in-page banner surface shares the same look in a
 //! column through `notice_surface`.
-use super::tokens::{Elevation, Radius, Space};
+use super::tokens::{Elevation, Radius, Space, corner};
 use crate::ui::{roles, theme::Palette};
 use rune::{El, col, row};
 
@@ -29,8 +29,8 @@ fn look(e: El, variant: NoticeVariant, p: Palette) -> El {
     let mut e = e
         .px(Space::X14)
         .py(Space::X12)
-        .radius(Radius::NOTICE)
-        .clip_rounded(Radius::NOTICE)
+        .radius(corner(Radius::NOTICE))
+        .clip_rounded(corner(Radius::NOTICE))
         .fill(fill(variant, p));
     for shadow in Elevation::card(ring(variant, p), p.shadow) {
         e = e.box_shadow(shadow);

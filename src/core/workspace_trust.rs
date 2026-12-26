@@ -14,6 +14,8 @@ use std::{
 
 /// Local-only directory holding trust state and the platform-protected device signing key.
 pub const TRUST_DIR: &str = "local/sync-trust";
+/// Content-addressed directory retaining exact bytes of revoked device journals.
+pub(super) const RETAINED_DIR: &str = "state/retained-v1";
 const PENDING_IDENTITY: &str = "local/sync-trust-pending/device-identity.bin";
 const TRUST_PATH: &str = "local/sync-trust/trust.json";
 const IDENTITY_PATH: &str = "local/sync-trust/device-identity.bin";
@@ -309,9 +311,14 @@ fn valid_pin_entry(target: Option<&str>, path: &str, digest: &str) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
-/// Acquires the local trust lock so publication observes concurrent enrollment or revocation.
-pub(super) fn trust_lock(root: &Path) -> io::Result<fs::File> {
+/// Acquires the exclusive local trust lock so trust mutations exclude publication and compaction.
+pub(super) fn trust_lock(root: &Path) -> io::Result<store_io::LockGuard> {
     store_io::lock(&root.join("local/locks/sync-trust.lock"))
+}
+
+/// Acquires the shared local trust lock so trust reads do not block other stores.
+pub(super) fn trust_read_lock(root: &Path) -> io::Result<store_io::LockGuard> {
+    store_io::shared_lock(&root.join("local/locks/sync-trust.lock"))
 }
 
 /// Validates a complete workspace roster chain from genesis.
@@ -609,6 +616,7 @@ pub fn scan_v2_pins(root: &Path) -> io::Result<BTreeMap<String, String>> {
 /// Opts this installation into a new unique workspace UUID with a signed roster and protected key.
 pub fn enroll(root: &Path) -> io::Result<Id<Workspace>> {
     let settings = DeviceSettings::load_in(root)?;
+    super::sync_state::recover_legacy_imports(root, &settings.id)?;
     let _lock = trust_lock(root)?;
     if is_enrolled(root)? {
         return Err(invalid("Workspace trust is already enrolled"));
@@ -699,6 +707,9 @@ pub fn create_pairing_invite(root: &Path) -> io::Result<PairingInvite> {
 fn read_bounded_uncached(path: &Path, cap: u64) -> io::Result<Vec<u8>> {
     use std::io::Read;
     store_io::reject_reparse(path)?;
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(invalid("Local journal entry is not a regular file"));
+    }
     let file = fs::File::open(path)?;
     if !file.metadata()?.is_file() {
         return Err(invalid("Local journal entry is not a regular file"));
@@ -774,12 +785,13 @@ fn reject_incompatible_local_state(
 
 /// Verifies an incoming pairing invite and produces a signed join request for this device.
 pub fn prepare_join_request(root: &Path, invite: &PairingInvite) -> io::Result<JoinRequest> {
+    let roster = verify_invite(invite)?;
+    let settings = DeviceSettings::load_in(root)?;
+    super::sync_state::recover_legacy_imports(root, &settings.id)?;
     let _lock = trust_lock(root)?;
     if is_enrolled(root)? {
         return Err(invalid("Already enrolled in a workspace"));
     }
-    let roster = verify_invite(invite)?;
-    let settings = DeviceSettings::load_in(root)?;
     reject_incompatible_local_state(root, &settings.id, &roster)?;
     let pending = root.join(PENDING_IDENTITY);
     let identity = if pending.try_exists()? {
@@ -881,12 +893,13 @@ pub fn accept_pairing_grant(
     invite: &PairingInvite,
     grant: &PairingGrant,
 ) -> io::Result<Id<Workspace>> {
+    let _ = verify_invite(invite)?;
+    let settings = DeviceSettings::load_in(root)?;
+    super::sync_state::recover_legacy_imports(root, &settings.id)?;
     let _lock = trust_lock(root)?;
     if is_enrolled(root)? {
         return Err(invalid("Already enrolled in a workspace"));
     }
-    let _ = verify_invite(invite)?;
-    let settings = DeviceSettings::load_in(root)?;
     let pending = root.join(PENDING_IDENTITY);
     let protected = store_io::read_bounded(&pending, MAX_IDENTITY_BYTES)
         .map_err(|_| invalid("Pending pairing identity is missing"))?;
@@ -919,6 +932,45 @@ pub fn accept_pairing_grant(
     Ok(grant.workspace_id)
 }
 
+/// Derives the content-addressed path under `state/retained-v1/` for a lowercase BLAKE3 hex digest.
+pub(super) fn retained_blob_path(root: &Path, digest: &str) -> io::Result<std::path::PathBuf> {
+    if digest.len() != 64
+        || !digest
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return Err(invalid("Invalid retained journal digest"));
+    }
+    Ok(root
+        .join(RETAINED_DIR)
+        .join(&digest[..2])
+        .join(format!("{digest}.blob")))
+}
+
+fn capture_retained_blob(root: &Path, digest: &str, bytes: &[u8]) -> io::Result<()> {
+    if bytes.len() as u64 > super::file_reads::JOURNAL_MAX {
+        return Err(invalid("Retained journal exceeds size limit"));
+    }
+    let path = retained_blob_path(root, digest)?;
+    let reused = if path.try_exists()? {
+        true
+    } else {
+        match store_io::publish(&path, bytes) {
+            Ok(()) => false,
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => true,
+            Err(err) => return Err(err),
+        }
+    };
+    let read_back = read_bounded_uncached(&path, super::file_reads::JOURNAL_MAX)?;
+    if read_back != bytes || blake3::hash(&read_back).to_hex().to_string() != digest {
+        return Err(invalid("Retained journal blob verification failed"));
+    }
+    if reused {
+        store_io::sync_parent(&path)?;
+    }
+    Ok(())
+}
+
 /// Revokes an active device and signs the exact pre-revocation v3 and genesis-pinned v2 hashes to preserve.
 pub fn revoke_device(root: &Path, target_device_id: &str) -> io::Result<Vec<RosterEvent>> {
     let _lock = trust_lock(root)?;
@@ -926,30 +978,15 @@ pub fn revoke_device(root: &Path, target_device_id: &str) -> io::Result<Vec<Rost
     if !trust.is_local_active() {
         return Err(invalid("Only an active device can revoke another device"));
     }
-    let target_key = *trust
-        .roster
-        .active
-        .get(target_device_id)
-        .ok_or_else(|| invalid("Target device is not active"))?;
-    let mut pinned_history = super::sync_state::collect_v3_pins_for_device(
-        root,
-        trust.file.workspace_id,
-        target_device_id,
-        &target_key,
-    )?;
-    let target_prefix = format!("state/{target_device_id}/");
-    for (rel, digest) in trust.roster.pinned_v2.clone() {
-        if !rel.starts_with(&target_prefix) {
-            continue;
-        }
-        let Ok(bytes) = store_io::read_bounded(&root.join(&rel), super::file_reads::JOURNAL_MAX)
-        else {
-            continue;
-        };
-        if blake3::hash(&bytes).to_hex().to_string() == digest {
-            pinned_history.insert(rel, digest);
-        }
+    if !trust.roster.active.contains_key(target_device_id) {
+        return Err(invalid("Target device is not active"));
     }
+    let pinned_history = super::sync_state::collect_v3_pins_for_device(
+        root,
+        &trust,
+        target_device_id,
+        |_, bytes, digest| capture_retained_blob(root, digest, bytes),
+    )?;
     let epoch = trust
         .roster
         .epoch

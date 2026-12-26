@@ -69,6 +69,25 @@ pub struct SpeechFrames {
 }
 
 impl SpeechFrames {
+    /// DC-removed frame energy in dBFS, independent of the adaptive streaming floor.
+    pub(crate) fn level_db(frame: &[f32]) -> f32 {
+        if frame.is_empty() {
+            return f32::NEG_INFINITY;
+        }
+        let count = frame.len() as f32;
+        let mean = frame.iter().sum::<f32>() / count;
+        let energy = frame
+            .iter()
+            .map(|sample| (sample - mean) * (sample - mean))
+            .sum::<f32>()
+            / count;
+        if energy.is_finite() {
+            10.0 * energy.max(1e-18).log10()
+        } else {
+            0.0
+        }
+    }
+
     /// Whether `frame`, the next frame of samples, is speech.
     pub fn is_speech(&mut self, frame: &[f32]) -> bool {
         self.classify(frame).speech
@@ -96,18 +115,7 @@ impl SpeechFrames {
         if frame.is_empty() {
             return (f32::NEG_INFINITY, self.floor_db.unwrap_or(LOWEST_FLOOR_DB));
         }
-        let count = frame.len() as f32;
-        let mean = frame.iter().sum::<f32>() / count;
-        let energy = frame
-            .iter()
-            .map(|sample| (sample - mean) * (sample - mean))
-            .sum::<f32>()
-            / count;
-        let level_db = if energy.is_finite() {
-            10.0 * energy.max(1e-18).log10()
-        } else {
-            0.0
-        };
+        let level_db = Self::level_db(frame);
         let floor_db = match self.floor_db {
             Some(floor_db) if level_db >= floor_db => floor_db + FLOOR_RISE_DB_PER_FRAME,
             _ => level_db.max(LOWEST_FLOOR_DB),

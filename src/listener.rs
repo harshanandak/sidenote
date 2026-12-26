@@ -2,7 +2,7 @@ use crate::core::failure::{AtStage, Stage};
 use serde::Deserialize;
 use std::{
     collections::BTreeSet,
-    fs::{self, OpenOptions},
+    fs,
     io::{self, BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpStream},
     path::PathBuf,
@@ -55,18 +55,26 @@ impl Problem {
         }
     }
 }
-/// Append a content-free diagnostic to the existing app log.
-pub fn log_process(message: &str) {
+fn process_details(message: &str) -> String {
     let role = if std::env::args_os().any(|arg| arg == "--listen") {
         "listener"
     } else {
         "ui"
     };
-    log(&format!("{message} role={role} pid={}", std::process::id()));
+    format!("{message} role={role} pid={}", std::process::id())
+}
+/// Append a content-free diagnostic to the existing app log.
+pub fn log_process(message: &str) {
+    log(&process_details(message));
 }
 
 /// Append a content-free diagnostic to the existing app log.
 pub fn log(message: &str) {
+    #[cfg(feature = "desktop")]
+    if crate::desktop::startup::on_window_thread() {
+        let _ = crate::desktop::startup::enqueue(None, message.to_owned());
+        return;
+    }
     #[cfg(target_os = "linux")]
     if crate::service::role() != crate::service::DeviceRole::Full || crate::service::active() {
         let _ = crate::operations::record(
@@ -132,17 +140,21 @@ fn native_service_tick() -> io::Result<()> {
     failure.map_or(Ok(()), Err)
 }
 pub(crate) fn log_at(path: &std::path::Path, message: &str) {
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-        let line = format!(
-            "{} listener: {message}\n",
-            chrono::Local::now().format("%Y-%m-%dT%H:%M:%S")
-        );
-        let _ = file.write_all(line.as_bytes());
-    }
+    let line = format!(
+        "{} listener: {message}\n",
+        chrono::Local::now().format("%Y-%m-%dT%H:%M:%S")
+    );
+    let _ = append_log(path.to_owned(), line);
 }
+
+pub(crate) fn append_log(path: PathBuf, line: String) -> io::Result<()> {
+    #[cfg(feature = "desktop")]
+    if crate::desktop::startup::on_window_thread() {
+        return crate::desktop::startup::enqueue(Some(path), line);
+    }
+    crate::core::app_log::append(&path, line.as_bytes())
+}
+
 pub(crate) fn pipeline(meeting_id: Option<&str>) -> io::Result<()> {
     let root = crate::core::state_dir();
     let hex = crate::core::meetings_dir();
@@ -197,6 +209,14 @@ fn generate_meeting_with_override(
             && let Some(meeting) = crate::core::meeting_parts::read(&crate::core::state_dir(), id)?
         {
             for part in meeting.parts.iter().take(meeting.requested_parts) {
+                if meeting.parts.len() == 1
+                    && !meeting.ended_in_hex()
+                    && crate::core::notes::queue::interrupted(
+                        &crate::core::meeting_parts::inputs(&crate::core::state_dir()).join(id),
+                    )
+                {
+                    continue;
+                }
                 crate::core::meeting_router::jobs::enqueue_automatic(&part.id)
                     .map_err(io::Error::other)?;
             }
@@ -630,7 +650,10 @@ impl Read for Body {
         Ok(n)
     }
 }
-fn listen(corpus: &crate::core::corpus_watch::CorpusWatch) -> Result<(), Problem> {
+fn listen(
+    corpus: &crate::core::corpus_watch::CorpusWatch,
+    mut recover: impl FnMut(bool),
+) -> Result<(), Problem> {
     let path = crate::core::meetings_dir()
         .parent()
         .ok_or(Problem::Value)?
@@ -656,9 +679,11 @@ fn listen(corpus: &crate::core::corpus_watch::CorpusWatch) -> Result<(), Problem
         },
         |connected| {
             if connected {
-                log("connected");
+                recover(true);
                 crate::hex_engine::meeting_event();
                 corpus.notify_full();
+            } else {
+                recover(false);
             }
             continue_after_pipeline(catch_up(), log);
         },
@@ -860,7 +885,7 @@ pub(crate) fn watch_update_stop() {
     });
 }
 
-pub(crate) fn acquire_lock() -> io::Result<Option<fs::File>> {
+pub(crate) fn acquire_lock() -> io::Result<Option<crate::updates::ListenerLock>> {
     retry_lock(crate::updates::listener_lock, std::thread::sleep, 30)
 }
 fn retry_lock<T>(
@@ -905,7 +930,7 @@ pub(crate) fn overlay_startup_fixture() -> bool {
     std::env::var_os("SIDENOTE_TEST_OVERLAY_STARTUP").is_some()
 }
 
-fn listener_startup() -> (Option<fs::File>, bool) {
+fn listener_startup() -> (Option<crate::updates::ListenerLock>, bool) {
     let instance = match acquire_lock() {
         Ok(lock) => lock,
         Err(error) => {
@@ -975,6 +1000,47 @@ fn run_full_listener_pass() {
             "catch-up: {}",
             Stage::CatchUpMeetings.error(error)
         ));
+    }
+}
+
+const RECONNECT_AFTER: Duration = Duration::from_secs(30);
+struct ReconnectLog<L> {
+    last: Option<String>,
+    log: L,
+}
+impl<L: FnMut(&str)> ReconnectLog<L> {
+    fn connected(&mut self) {
+        let recovered = self.last.take().is_some();
+        (self.log)(if recovered {
+            "hex connection recovered"
+        } else {
+            "connected"
+        });
+    }
+    fn problem(&mut self, problem: String) {
+        if self.last.as_deref() != Some(problem.as_str()) {
+            (self.log)(&format!("{problem}; retrying every 30 s"));
+            self.last = Some(problem);
+        }
+    }
+}
+fn reconnect_loop<L>(
+    mut attempt: impl FnMut(&mut ReconnectLog<L>) -> Result<(), Problem>,
+    mut wait: impl FnMut(Duration),
+    mut running: impl FnMut() -> bool,
+    log: L,
+) where
+    L: FnMut(&str),
+{
+    let mut recovery = ReconnectLog { last: None, log };
+    while running() {
+        let result = attempt(&mut recovery);
+        let problem = match result {
+            Ok(()) => "stream ended".into(),
+            Err(error) => error.message(),
+        };
+        recovery.problem(problem);
+        wait(RECONNECT_AFTER);
     }
 }
 
@@ -1060,18 +1126,19 @@ pub fn run() -> ! {
             }
         }
     });
-    let mut last = String::new();
-    loop {
-        let problem = match listen(&corpus) {
-            Ok(()) => "stream ended".into(),
-            Err(e) => e.message(),
-        };
-        if problem != last {
-            log(&format!("{problem}; retrying every 30 s"));
-            last = problem;
-        }
-        std::thread::sleep(Duration::from_secs(30));
-    }
+    reconnect_loop(
+        |recovery| {
+            listen(&corpus, |connected| {
+                if connected {
+                    recovery.connected();
+                }
+            })
+        },
+        std::thread::sleep,
+        || true,
+        log_process,
+    );
+    unreachable!()
 }
 
 #[cfg(not(windows))]
@@ -1104,18 +1171,18 @@ pub(crate) fn service_background() -> Background {
     let watcher = crate::core::meeting_watch::start_with_watch(log, corpus.clone());
     let events_corpus = corpus.clone();
     let events = std::thread::spawn(move || {
-        let mut last = String::new();
-        while !crate::service::stopping() {
-            let problem = match listen(&events_corpus) {
-                Ok(()) => "stream ended".into(),
-                Err(error) => error.message(),
-            };
-            if problem != last {
-                log(&format!("{problem}; retrying every 30 s"));
-                last = problem;
-            }
-            crate::service::pause(Duration::from_secs(30));
-        }
+        reconnect_loop(
+            |recovery| {
+                listen(&events_corpus, |connected| {
+                    if connected {
+                        recovery.connected();
+                    }
+                })
+            },
+            crate::service::pause,
+            || !crate::service::stopping(),
+            log_process,
+        );
     });
     Background {
         corpus,
@@ -1354,7 +1421,7 @@ mod pipeline_tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("listener.lock");
         let open = || {
-            OpenOptions::new()
+            fs::OpenOptions::new()
                 .create(true)
                 .truncate(false)
                 .read(true)

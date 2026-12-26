@@ -99,7 +99,7 @@ pub(super) fn run() {
     assert_eq!(api.data.lock().unwrap().starts, 0);
     assert_eq!(
         control.label.as_deref(),
-        Some("New meeting (Checking the meeting listener)")
+        Some("New note (Checking the meeting listener)")
     );
     assert!(control.focusable);
     let reason = "Checking the meeting listener";
@@ -132,7 +132,7 @@ pub(super) fn run() {
         .into_iter()
         .find(|e| e.key.as_deref() == Some(crate::ui::nav::TITLEBAR_NEW_MEETING))
         .unwrap();
-    assert_eq!(control.label.as_deref(), Some("New meeting"));
+    assert_eq!(control.label.as_deref(), Some("New note"));
     assert!(control.focusable);
     assert_eq!(api.data.lock().unwrap().starts, 0);
     std::fs::write(root.join("mismatch"), []).unwrap();

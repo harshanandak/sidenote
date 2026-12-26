@@ -46,6 +46,7 @@ pub(crate) fn fetch(name: &str, url: &str, sha: &str) -> Vec<u8> {
     let response = ureq::get(url)
         .config()
         .http_status_as_error(false)
+        .timeout_recv_body(Some(std::time::Duration::from_secs(300)))
         .build()
         .call()
         .unwrap_or_else(|e| panic!("download of {name} failed: {e}"));
@@ -56,17 +57,20 @@ pub(crate) fn fetch(name: &str, url: &str, sha: &str) -> Vec<u8> {
         .and_then(|value| value.to_str().ok())
         .unwrap_or("<missing>")
         .to_owned();
+    assert!(
+        status.is_success(),
+        "download of {name} returned response status {status}, content-type {content_type}"
+    );
     let bytes = response
         .into_body()
         .with_config()
         .limit(256 << 20)
         .read_to_vec()
-        .unwrap();
-    assert!(
-        status.is_success(),
-        "download of {name} returned response status {status}, content-type {content_type}, byte length {}",
-        bytes.len()
-    );
+        .unwrap_or_else(|e| {
+            panic!(
+                "download of {name} body read failed: status {status}, content-type {content_type}: {e}"
+            )
+        });
     assert_eq!(
         sha256(&bytes),
         sha,

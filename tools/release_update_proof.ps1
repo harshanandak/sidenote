@@ -758,7 +758,7 @@ try {
     Push-Location -LiteralPath $source
     try {
         $env:GITHUB_ACTIONS = $null # Disable ANSI in the pinned vpk help captured by the packer.
-        & cargo +stable-x86_64-pc-windows-gnu fetch --locked --target x86_64-pc-windows-gnu
+        & cargo +1.101.0-x86_64-pc-windows-gnu fetch --locked --target x86_64-pc-windows-gnu
         if ($LASTEXITCODE) { throw 'Could not fetch the locked Windows GNU dependencies.' }
         foreach ($version in $versions) {
             [IO.File]::WriteAllText($taskSource, $(if ($version -ceq $n) { $baselineChecker } else { $taskChecker }))

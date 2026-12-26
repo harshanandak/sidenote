@@ -1,5 +1,7 @@
 //! Tasks v2 resolution and edits. Source summaries remain owned by the notes engine.
-use super::{Overrides, Subtask, TaskItem, TaskOverride, TaskStore, Todo, WaitingOn};
+use super::{
+    Overrides, Subtask, TaskItem, TaskOverride, TaskStore, Todo, WaitingOn, memory::MemorySource,
+};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io};
 
@@ -54,6 +56,26 @@ impl TaskItem {
         )
     }
 }
+pub const MANUAL_PICTURE_SOURCE: &str = "picture_source";
+
+pub fn set_manual_picture_source(task: &mut super::ManualTask, source: &MemorySource) {
+    if source.annotation_ref().is_some() {
+        task.other.insert(
+            MANUAL_PICTURE_SOURCE.into(),
+            serde_json::Value::String(source.reference().into()),
+        );
+    }
+}
+
+pub fn manual_picture_source(task: &super::ManualTask) -> Option<MemorySource> {
+    let path = task.other.get(MANUAL_PICTURE_SOURCE)?.as_str()?;
+    let source = MemorySource::Kb {
+        path: path.into(),
+        revision: None,
+    };
+    source.annotation_ref().is_some().then_some(source)
+}
+
 pub fn task_tick_key(id: &str) -> String {
     format!("task:{id}")
 }
@@ -166,6 +188,11 @@ fn name(s: &str) -> String {
         .join(" ")
         .to_lowercase()
 }
+enum OwnerLookup<'a> {
+    Missing,
+    Unique(&'a str),
+    Ambiguous,
+}
 impl Teams {
     pub fn resolve(&self, owner: Option<&str>, suggested: Option<&str>) -> String {
         self.resolve_team(owner, suggested)
@@ -178,6 +205,7 @@ impl Teams {
         owner: Option<&str>,
         suggested: Option<&str>,
     ) -> Option<&Team> {
+        let owner = owner.filter(|owner| !super::speakers::is_number_label(owner));
         if let Some(owner) = owner.map(name).filter(|n| !n.is_empty()) {
             let matches: Vec<_> = self
                 .teams
@@ -196,22 +224,58 @@ impl Teams {
         }
         suggested.and_then(|s| self.teams.iter().find(|t| name(&t.name) == name(s)))
     }
-    pub fn owner_name(&self, owner: &str) -> String {
-        let mut matches = self.teams.iter().flat_map(|team| {
-            team.members.iter().filter(move |member| {
-                name(member) == name(owner)
-                    || team.aliases.iter().any(|(alias, target)| {
-                        name(alias) == name(owner) && name(target) == name(member)
-                    })
-            })
-        });
-        let Some(first) = matches.next() else {
-            return owner.to_string();
-        };
-        if matches.any(|other| name(other) != name(first)) {
-            owner.to_string()
+    /// A number label such as "Speaker 1" is a different voice in every meeting, so it stands
+    /// for nobody, even as an alias.
+    fn owner_lookup<'a>(&'a self, owner: &str) -> OwnerLookup<'a> {
+        if super::speakers::is_number_label(owner) {
+            return OwnerLookup::Ambiguous;
+        }
+        let owner_key = name(owner);
+        let mut first = None;
+        let mut ambiguous = false;
+        for team in &self.teams {
+            for member in &team.members {
+                let member_key = name(member);
+                let aliased = team
+                    .aliases
+                    .iter()
+                    .any(|(alias, target)| name(alias) == owner_key && name(target) == member_key);
+                if member_key != owner_key && !aliased {
+                    continue;
+                }
+                match first {
+                    Some(found) if name(found) != member_key => ambiguous = true,
+                    Some(_) => {}
+                    None => first = Some(member),
+                }
+            }
+        }
+        if ambiguous {
+            OwnerLookup::Ambiguous
+        } else if let Some(member) = first {
+            OwnerLookup::Unique(member)
         } else {
-            first.clone()
+            OwnerLookup::Missing
+        }
+    }
+    pub fn owner_name(&self, owner: &str) -> String {
+        match self.owner_lookup(owner) {
+            OwnerLookup::Unique(member) => member.to_owned(),
+            _ => owner.to_owned(),
+        }
+    }
+    pub(crate) fn owner_name_with_fallback<'a>(
+        &self,
+        owner: &str,
+        fallback: impl FnOnce(&str) -> Option<&'a str>,
+    ) -> String {
+        match self.owner_lookup(owner) {
+            OwnerLookup::Missing => match fallback(owner) {
+                Some(resolved) => self.owner_name(resolved),
+                None => owner.to_owned(),
+            },
+            OwnerLookup::Unique(member) => member.to_owned(),
+            OwnerLookup::Ambiguous => owner.to_owned(),
         }
     }
     pub fn apply(&self, tasks: &mut [TaskItem]) {
@@ -221,6 +285,7 @@ impl Teams {
             }
             t.team = self.resolve(t.owner.as_deref(), Some(&t.team));
             if let Some(owner) = &t.owner
+                && !super::speakers::is_number_label(owner)
                 && let Some(team) = self.teams.iter().find(|team| team.name == t.team)
                 && let Some(member) = team
                     .members
@@ -1002,6 +1067,71 @@ mod tests {
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].label, "Alex Chen");
         assert_eq!(groups[0].rows.len(), 2);
+
+        let mut numbered = teams.clone();
+        numbered.teams[0]
+            .aliases
+            .insert("Speaker 1".into(), "Alex Chen".into());
+        let fallback = |_: &str| Some("Alex Chen");
+        for label in ["Speaker 1", "speaker_1"] {
+            assert_eq!(numbered.owner_name(label), label);
+            assert_eq!(numbered.owner_name_with_fallback(label, fallback), label);
+            for team in ["Delivery", "Design"] {
+                tasks[0].owner = Some(label.into());
+                tasks[0].team = team.into();
+                numbered.apply(&mut tasks);
+                assert_eq!(tasks[0].owner.as_deref(), Some(label));
+                assert_eq!(tasks[0].team, team);
+            }
+        }
+    }
+    #[test]
+    fn fallback_owner_names_yield_to_local_claims_and_refuse_ambiguity() {
+        fn lookup<'a>(teams: &'a Teams) -> impl Fn(&str) -> Option<&'a str> {
+            move |owner: &str| match teams.owner_lookup(owner) {
+                OwnerLookup::Unique(member) => Some(member),
+                OwnerLookup::Missing | OwnerLookup::Ambiguous => None,
+            }
+        }
+        let local = Teams {
+            teams: vec![Team {
+                id: String::new(),
+                name: "Design".into(),
+                members: vec!["Avery Stone".into()],
+                aliases: BTreeMap::from([("Avery R".into(), "Avery Stone".into())]),
+            }],
+        };
+        let fallback = Teams {
+            teams: vec![
+                Team {
+                    id: String::new(),
+                    name: String::new(),
+                    members: vec!["Avery Reed".into()],
+                    aliases: BTreeMap::from([("Avery R".into(), "Avery Reed".into())]),
+                },
+                Team {
+                    id: String::new(),
+                    name: String::new(),
+                    members: vec!["Blake Bell".into()],
+                    aliases: BTreeMap::from([("Avery R".into(), "Blake Bell".into())]),
+                },
+            ],
+        };
+        let unique = Teams {
+            teams: vec![fallback.teams[0].clone()],
+        };
+        assert_eq!(
+            local.owner_name_with_fallback(" avery   r ", lookup(&fallback)),
+            "Avery Stone"
+        );
+        assert_eq!(
+            Teams::default().owner_name_with_fallback(" avery   r ", lookup(&unique)),
+            "Avery Reed"
+        );
+        assert_eq!(
+            Teams::default().owner_name_with_fallback("Avery R", lookup(&fallback)),
+            "Avery R"
+        );
     }
     #[test]
     fn each_grouping_keeps_subtasks_with_parent() {
@@ -1194,6 +1324,39 @@ mod tests {
                 .is_err()
         );
     }
+    #[test]
+    fn manual_task_picture_source_is_optional_and_round_trips() {
+        let old: core::ManualTask = serde_json::from_str(
+            r#"{"id":"old","task":"Print the cards","added":"2026-01-01","done":false}"#,
+        )
+        .unwrap();
+        assert!(manual_picture_source(&old).is_none());
+        let saved = serde_json::to_string(&old).unwrap();
+        assert!(!saved.contains("picture_source"));
+        let capture = core::annotations::Capture {
+            folder: std::path::PathBuf::from("cap.scrawl"),
+            data: serde_json::from_value(json!({
+                "id": "cap",
+                "keyframes": [{"index": 3, "t": 1.0}]
+            }))
+            .unwrap(),
+        };
+        let source = MemorySource::from_annotation_frame(&capture, 3).unwrap();
+        let mut task = core::ManualTask {
+            id: "new".into(),
+            task: "Check the review step".into(),
+            ..Default::default()
+        };
+        set_manual_picture_source(&mut task, &source);
+        let saved = serde_json::to_string(&task).unwrap();
+        let back: core::ManualTask = serde_json::from_str(&saved).unwrap();
+        let reference = manual_picture_source(&back)
+            .and_then(|source| source.annotation_ref())
+            .expect("picture source survives a save and load");
+        assert_eq!(reference.capture_id, "cap");
+        assert_eq!(reference.keyframe_index, 3);
+    }
+
     #[test]
     fn manual_tasks_have_status_and_independent_subtasks() {
         let f = Fixture::new(json!([]));

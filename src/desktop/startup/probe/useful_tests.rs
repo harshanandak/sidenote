@@ -89,6 +89,20 @@ fn view(state: &(u8, bool), _: &mut Cx<(u8, bool)>) -> El {
                 .child(useful(4, USEFUL.1)),
         ),
         3 => root.child(useful(3, if shown { USEFUL.1 } else { "" })),
+        6 => {
+            let root = root.child(useful(6, USEFUL.1));
+            if shown {
+                root.child(
+                    el().key("exiting-cover")
+                        .absolute(0.0, 0.0)
+                        .size(200.0, 100.0)
+                        .fill(Color::BLACK)
+                        .transition(rune::Transition::scale(0.9).fade_last(0.01)),
+                )
+            } else {
+                root
+            }
+        }
         _ => root.child(useful(mode, USEFUL.1)),
     }
 }
@@ -107,6 +121,14 @@ fn revealing() -> Runtime<(u8, bool)> {
 }
 fn exiting_runtime() -> Runtime<(u8, bool)> {
     let mut rt = runtime(5);
+    rt.state.1 = false;
+    rt.invalidate();
+    rt.frame(0.0);
+    rt.frame(0.05);
+    rt
+}
+fn exiting_overlay_runtime() -> Runtime<(u8, bool)> {
+    let mut rt = runtime(6);
     rt.state.1 = false;
     rt.invalidate();
     rt.frame(0.0);
@@ -181,4 +203,17 @@ fn covered_or_exiting_text_cannot_pass() {
     assert_eq!(useful_content(&revealing(), &expected), 0, "revealing");
     assert_eq!(useful_content(&exiting_runtime(), &expected), 0, "exiting");
     assert_eq!(useful_content(&runtime(5), &expected), 1);
+}
+#[test]
+fn exiting_scale_overlay_cannot_pass() {
+    let expected = vec![(USEFUL.0.into(), USEFUL.1.into())];
+    let rt = exiting_overlay_runtime();
+    let elements = rt.elements();
+    let cover = elements
+        .iter()
+        .find(|el| el.key.as_deref() == Some("exiting-cover"))
+        .expect("exiting overlay must still be presented");
+    assert!(cover.exiting);
+    assert!(cover.opacity >= 0.999);
+    assert_eq!(useful_content(&rt, &expected), 0, "exiting scale overlay");
 }

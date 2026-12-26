@@ -444,3 +444,28 @@ fn transcripts_read_allows_transcript_slice_only() {
         );
     });
 }
+
+#[test]
+fn no_grant_lists_or_serves_the_live_transcript() {
+    let all = ["meetings:read", "transcripts:read", "tasks:propose"];
+    with_capabilities(&all, |client| async move {
+        let config = r#"{"version":1,"features":{},"live_transcript_for_agents":true}"#;
+        fs::write(client.state.join("config.json"), config).unwrap();
+        let folder = client.state.with_file_name("meetings").join("200-2");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("manifest.json"), r#"{"status":"recording"}"#).unwrap();
+        let row = "{\"start_ms\":1000,\"text\":\"LIVE_CANARY\"}\n";
+        fs::write(folder.join("transcript.rolling.ndjson"), row).unwrap();
+        let list = client.result(client.modern("tools/list", params())).await;
+        let tools = list["tools"].as_array().unwrap();
+        assert!(tools.iter().any(|tool| tool["name"] == "transcript_slice"));
+        assert!(tools.iter().all(|tool| tool["name"] != "live_transcript"));
+        for args in [json!({}), json!({"meeting_id": "200-2"})] {
+            let reply = client.call_tool("live_transcript", args).await;
+            assert_eq!(reply["isError"], true);
+            let reply = reply.to_string();
+            assert!(reply.contains("MCP_ACCESS_DENIED"), "{reply}");
+            assert!(!reply.contains("LIVE_CANARY") && !reply.contains("200-2"));
+        }
+    });
+}

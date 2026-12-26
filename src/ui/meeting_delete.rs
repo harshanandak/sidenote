@@ -1,9 +1,11 @@
-use super::{Event, State, nav, roles, theme::Palette, widgets};
+use super::{Event, State, list::flat, nav, roles, theme::Palette, widgets};
 use chrono::{DateTime, Local, TimeDelta, Utc};
 use rune::{El, ScrollSpec, Tx, col, row};
 use sidenote::core::{
     self, Meeting,
-    meeting_delete::{DeleteError, DeleteStage, Eligibility, Phase, Receipt, Storage, busy},
+    meeting_delete::{
+        DeleteError, DeleteStage, Eligibility, Phase, Receipt, Storage, busy, is_linked_path,
+    },
     meeting_parts,
 };
 use std::{borrow::Cow, cmp::Reverse, io, path::Path, time::Duration};
@@ -26,6 +28,13 @@ enum Dialog {
         id: String,
         title: String,
         trigger: String,
+    },
+    Chat {
+        id: String,
+        title: String,
+        trigger: String,
+        /// The window's clock when it opened. See `confirm_chat_delete`.
+        opened: f64,
     },
     Deleted {
         rows: Vec<(String, Receipt)>,
@@ -150,6 +159,10 @@ fn restore_error(root: &Path, id: &str) -> &'static str {
 }
 
 fn reason(error: DeleteError) -> Cow<'static, str> {
+    reason_for(error, None)
+}
+
+fn reason_for(error: DeleteError, cause: Option<&'static str>) -> Cow<'static, str> {
     match error {
         DeleteError::Refused(Eligibility::Recording) => {
             "A recording is in progress. Stop that recording first, then try again."
@@ -158,7 +171,34 @@ fn reason(error: DeleteError) -> Cow<'static, str> {
             "The recorder's state could not be read. Check that the recorder is running, then try again."
         }
         DeleteError::Refused(Eligibility::Paused) => "End this paused meeting before deleting it.",
-        DeleteError::Refused(Eligibility::Processing) | DeleteError::RefusedBusy(_) => {
+        DeleteError::Refused(Eligibility::Processing) => match cause {
+            Some("status_processing" | "manifest_processing") => {
+                "This meeting's transcript is still finishing. Try again when it finishes."
+            }
+            Some("notes_stopping_timeout") => {
+                "Notes for this meeting are still stopping. Try again in a moment."
+            }
+            Some("job_active") => {
+                "Background work for this meeting is still running. Try again in a moment."
+            }
+            Some("final_pending") => {
+                "This meeting's notes are still finishing. Try again in a moment."
+            }
+            Some("notes_lock_unavailable") => {
+                "Another notes save is in progress. Try again in a moment."
+            }
+            Some("settle_pending") => {
+                "Task updates for this meeting are still finishing. Try again in a moment."
+            }
+            _ => "This meeting is still processing. Try again when it finishes.",
+        },
+        DeleteError::RefusedBusy(failure)
+            if cause == Some("notes_stopping_timeout")
+                || matches!(failure.stage, DeleteStage::JobState) =>
+        {
+            "Notes for this meeting are still stopping. Try again in a moment."
+        }
+        DeleteError::RefusedBusy(_) => {
             "This meeting is still processing. Try again when it finishes."
         }
         DeleteError::Refused(Eligibility::UnsavedNotes) => {
@@ -171,6 +211,9 @@ fn reason(error: DeleteError) -> Cow<'static, str> {
         }
         DeleteError::Failed(failure) => match failure.source.kind() {
             _ if busy(&failure.source) => "A meeting file is in use. Wait for it to close, then try again.",
+            _ if is_linked_path(&failure.source) => {
+                "A folder or file this meeting uses is a link to another place, so Sidenote did not delete it. Nothing was removed."
+            }
             io::ErrorKind::NotFound => "A required meeting file is missing. Refresh Notes and try again.",
             io::ErrorKind::InvalidData | io::ErrorKind::InvalidInput | io::ErrorKind::UnexpectedEof => {
                 "Sidenote could not verify this meeting's files. Nothing was deleted."
@@ -191,6 +234,24 @@ fn reason(error: DeleteError) -> Cow<'static, str> {
             }
         },
     }.into()
+}
+
+fn finish_recycle_attempt(
+    result: Result<String, DeleteError>,
+    cause: Option<&'static str>,
+) -> RecycleResult {
+    match result {
+        Ok(id) => RecycleResult::Deleted(id),
+        Err(error) => {
+            if cause.is_none() {
+                log_delete_failure(&error);
+            }
+            RecycleResult::Failed {
+                refresh: matches!(error, DeleteError::Partial { .. }),
+                message: reason_for(error, cause),
+            }
+        }
+    }
 }
 
 fn log_delete_failure(error: &DeleteError) {
@@ -265,13 +326,42 @@ impl State {
         }
     }
 
+    pub(super) fn ask_to_delete_chat(&mut self, id: &str, title: &str, trigger: &str, tx: &mut Tx) {
+        if self.delete_ui.pending.is_some() {
+            return;
+        }
+        self.delete_ui.error = None;
+        self.delete_ui.dialog = Some(Dialog::Chat {
+            id: id.into(),
+            title: title.into(),
+            trigger: trigger.into(),
+            opened: tx.clock(),
+        });
+    }
+
+    /// In a small window this button can open right under the pointer, so the second half of a
+    /// double-click on Delete is ignored.
+    fn confirm_chat_delete(&mut self, tx: &mut Tx) {
+        let Some(Dialog::Chat { id, opened, .. }) = &self.delete_ui.dialog else {
+            return;
+        };
+        if tx.press_clicks() > 0 && tx.clock() - opened < tx.double_click_interval() {
+            return;
+        }
+        let id = id.clone();
+        self.leave_delete_view();
+        self.delete_chat(&id);
+    }
+
     fn delete_target(&self, id: &str) -> Option<Cow<'_, Meeting>> {
         let cached = self.meetings.iter().find(|m| m.id == id);
         if cached.is_some() || self.paused_delete_id() != Some(id) {
             return cached.map(Cow::Borrowed);
         }
         let folder = core::meeting_parts::inputs(&self.store.root).join(id);
-        Meeting::load_pending(&folder).ok().map(Cow::Owned)
+        Meeting::load_pending_generated(&folder)
+            .ok()
+            .map(Cow::Owned)
     }
 
     pub(super) fn deleting_meeting(&self) -> Option<&str> {
@@ -463,17 +553,13 @@ impl State {
         let root = self.store.root.clone();
         let target = Some(meeting.id.clone());
         self.start_recycle(target, move || {
-            match std::fs::create_dir_all(root)
+            let (result, cause) = match std::fs::create_dir_all(root)
                 .map_err(|source| DeleteStage::Setup.error(source).into())
-                .and_then(|()| core::recycle_meeting(&meeting, false))
-                .inspect_err(log_delete_failure)
             {
-                Ok(id) => RecycleResult::Deleted(id),
-                Err(error) => RecycleResult::Failed {
-                    refresh: matches!(error, DeleteError::Partial { .. }),
-                    message: reason(error),
-                },
-            }
+                Ok(()) => core::recycle_meeting_diagnosed(&meeting, false),
+                Err(error) => (Err(error), None),
+            };
+            finish_recycle_attempt(result, cause)
         });
         Ok(())
     }
@@ -643,12 +729,20 @@ impl State {
         self.tasks.all.retain(keep);
         self.tasks.items.retain(keep);
         self.tasks.items_changed();
+        for id in hidden.iter().flatten() {
+            self.drop_unsaved_answer(id);
+            self.drop_question_draft(&super::ask_settings::QuestionOwner::Meeting(id.clone()));
+        }
         if self.selected.is_some() && self.current().is_none() {
+            let from = self.question_owner();
+            self.question.text.clear();
             if current {
                 self.reset_navigation();
             } else {
+                self.meeting_return = None;
                 self.selected = None;
                 self.saved = Default::default();
+                self.switch_question_draft(from, self.question_owner());
             }
         }
         self.update_after_recycle();
@@ -661,9 +755,7 @@ impl State {
         self.rebuild_nav();
         self.refresh_list();
         self.rebuild_tasks();
-        if self.finder.is_some() {
-            self.finder_changed();
-        }
+        self.finder_refresh();
         self.request_refresh();
     }
 
@@ -769,6 +861,32 @@ pub(super) fn undo_button(s: &State, id: &str, p: Palette) -> El {
     .on_press(move |s: &mut State| s.restore_deleted(&id))
 }
 
+fn confirm_body(
+    content: El,
+    title: &str,
+    lines: [&str; 2],
+    confirm: El,
+    busy: bool,
+    p: Palette,
+) -> El {
+    let [effect, kept] = lines;
+    content
+        .child(roles::SECTION.wrap(format!("Delete {title}?"), p.ink))
+        .child(roles::READ.wrap(effect, p.body))
+        .child(roles::SMALL.wrap(kept, p.soft))
+        .child(
+            row()
+                .gap(8.0)
+                .justify_end()
+                .child(
+                    widgets::quiet_button("Cancel", "delete-cancel", p)
+                        .disabled(busy)
+                        .on_press(State::close_delete_dialog),
+                )
+                .child(confirm),
+        )
+}
+
 pub(super) fn overlay(s: &State, p: Palette, layer: &mut Vec<El>) {
     let Some(dialog) = &s.delete_ui.dialog else {
         return;
@@ -780,15 +898,45 @@ pub(super) fn overlay(s: &State, p: Palette, layer: &mut Vec<El>) {
         Dialog::Confirm { title, trigger, .. } => (
             "Delete meeting",
             trigger.as_str(),
-            content
-                .child(roles::SECTION.wrap(format!("Delete {title}?"), p.ink))
-                .child(roles::READ.wrap("This meeting will leave Notes, search, tasks and Ask on this device. You can restore it for 30 days from Deleted notes. Folder sync may affect copies on other devices.", p.body))
-                .child(roles::SMALL.wrap("Original recordings, exports, earlier Ask answers, daily-check history and accepted memory are kept.", p.soft))
-                .child(row().gap(8.0).justify_end()
-                    .child(widgets::quiet_button("Cancel", "delete-cancel", p)
-                        .disabled(pending.is_some()).on_press(close))
-                    .child(widgets::row_button(pending.unwrap_or("Delete meeting"), "delete-confirm", widgets::ButtonRole::Destructive, p)
-                        .disabled(pending.is_some()).on_press(State::confirm_delete))),
+            confirm_body(
+                content,
+                &flat(title),
+                [
+                    "This meeting will leave Notes, search, tasks and Ask on this device. You can restore it for 30 days from Deleted notes. Folder sync may affect copies on other devices.",
+                    "Original recordings, exports, earlier Ask answers, daily-check history and accepted memory are kept.",
+                ],
+                widgets::row_button(
+                    pending.unwrap_or("Delete meeting"),
+                    "delete-confirm",
+                    widgets::ButtonRole::Destructive,
+                    p,
+                )
+                .disabled(pending.is_some())
+                .on_press(State::confirm_delete),
+                pending.is_some(),
+                p,
+            ),
+        ),
+        Dialog::Chat { title, trigger, .. } => (
+            "Delete chat",
+            trigger.as_str(),
+            confirm_body(
+                content,
+                title,
+                [
+                    "This chat will leave Chats, and you can't restore it. Folder sync may affect copies on other devices.",
+                    "Your notes, recordings and tasks are kept.",
+                ],
+                widgets::row_button(
+                    "Delete chat",
+                    "delete-confirm",
+                    widgets::ButtonRole::Destructive,
+                    p,
+                )
+                .on_press(State::confirm_chat_delete),
+                false,
+                p,
+            ),
         ),
         Dialog::Deleted { rows, incomplete } => (
             "Deleted notes",
@@ -796,28 +944,63 @@ pub(super) fn overlay(s: &State, p: Palette, layer: &mut Vec<El>) {
             // (old: the removed quiet button's key).
             "meetings-title-more",
             content
-                .child(row().gap(8.0).items_center()
-                    .child(roles::SECTION.wrap("Deleted notes", p.ink).grow(1.0))
-                    .child(widgets::quiet_button("Close", "deleted-close", p)
-                        .disabled(pending.is_some()).on_press(close)))
+                .child(
+                    row()
+                        .gap(8.0)
+                        .items_center()
+                        .child(roles::SECTION.wrap("Deleted notes", p.ink).grow(1.0))
+                        .child(
+                            widgets::quiet_button("Close", "deleted-close", p)
+                                .disabled(pending.is_some())
+                                .on_press(close),
+                        ),
+                )
                 .children(pending.map(|label| roles::SMALL.wrap(label, p.soft).role("status")))
-                .children((rows.is_empty() && !incomplete && s.delete_ui.error.is_none()).then(|| roles::SMALL.wrap("No deleted notes.", p.soft)))
-                .child(col().gap(8.0).max_h(420.0).scroll(ScrollSpec { stick_bottom: false })
-                    .children(rows.iter().map(|(id, receipt)| {
-                        let date = DateTime::from_timestamp_millis(receipt.deleted_ms)
-                            .map(|date| date.with_timezone(&Local).format("%-d %b %Y").to_string())
-                            .unwrap_or_default();
-                        let days = remaining_days(receipt);
-                        let id = id.clone();
-                        row().gap(12.0).items_center()
-                            .child(col().grow(1.0).min_w(0.0)
-                                .child(roles::TITLE.wrap(&receipt.title, p.ink))
-                                .child(roles::META.wrap(format!("Deleted {date} | {days} {} left", if days == 1 { "day" } else { "days" }), p.soft)))
-                            .child(widgets::quiet_button("Restore", &format!("restore-{id}"), p)
-                                .disabled(days == 0 || pending.is_some())
-                                .on_press(move |s: &mut State| s.restore_deleted(&id)))
-                    })))
-                .children(incomplete.then(|| roles::SMALL.wrap(INCOMPLETE_LIST, p.warn).role("status"))),
+                .children(
+                    (rows.is_empty() && !incomplete && s.delete_ui.error.is_none())
+                        .then(|| roles::SMALL.wrap("No deleted notes.", p.soft)),
+                )
+                .child(
+                    col()
+                        .gap(8.0)
+                        .max_h(420.0)
+                        .scroll(ScrollSpec {
+                            stick_bottom: false,
+                        })
+                        .children(rows.iter().map(|(id, receipt)| {
+                            let date = DateTime::from_timestamp_millis(receipt.deleted_ms)
+                                .map(|date| {
+                                    date.with_timezone(&Local).format("%-d %b %Y").to_string()
+                                })
+                                .unwrap_or_default();
+                            let days = remaining_days(receipt);
+                            let id = id.clone();
+                            row()
+                                .gap(12.0)
+                                .items_center()
+                                .child(
+                                    col()
+                                        .grow(1.0)
+                                        .min_w(0.0)
+                                        .child(roles::TITLE.wrap(flat(&receipt.title), p.ink))
+                                        .child(roles::META.wrap(
+                                            format!(
+                                                "Deleted {date} | {days} {} left",
+                                                if days == 1 { "day" } else { "days" }
+                                            ),
+                                            p.soft,
+                                        )),
+                                )
+                                .child(
+                                    widgets::quiet_button("Restore", &format!("restore-{id}"), p)
+                                        .disabled(days == 0 || pending.is_some())
+                                        .on_press(move |s: &mut State| s.restore_deleted(&id)),
+                                )
+                        })),
+                )
+                .children(
+                    incomplete.then(|| roles::SMALL.wrap(INCOMPLETE_LIST, p.warn).role("status")),
+                ),
         ),
     };
     layer.push(rune_kit::scrim("meeting-delete-scrim", close).fill(p.scrim));
@@ -1092,6 +1275,96 @@ mod tests {
                 reply(command, body);
             }
         })
+    }
+
+    /// A junction needs no privilege, unlike a Windows symlink, and is the case std misses.
+    #[cfg(windows)]
+    fn link_folder(link: &Path, target: &Path) {
+        let status = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "could not create the test junction");
+    }
+
+    #[cfg(unix)]
+    fn link_folder(link: &Path, target: &Path) {
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    #[test]
+    fn linked_meeting_folder_reports_link_message_and_removes_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("state");
+        let meetings = root.path().join("meetings");
+        let target = root.path().join("target");
+        fs::create_dir_all(&state).unwrap();
+        fs::create_dir_all(&meetings).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        let id = "100-1";
+        let target_manifest = target.join("manifest.json");
+        fs::write(&target_manifest, b"{}").unwrap();
+        let link = meetings.join(id);
+        link_folder(&link, &target);
+
+        let store = Storage::new(&meetings, &state).unwrap();
+        let error = store
+            .delete(id, TITLE.into(), 0, |_| Ok(Eligibility::Ready), |_| Ok(()))
+            .unwrap_err();
+        assert!(
+            matches!(&error, DeleteError::Failed(failure) if is_linked_path(&failure.source)),
+            "expected typed linked-path failure, got {error:?}"
+        );
+        let message = reason(error);
+        assert_eq!(
+            message,
+            "A folder or file this meeting uses is a link to another place, so Sidenote did not delete it. Nothing was removed."
+        );
+        assert!(
+            !message.contains(&root.path().to_string_lossy().into_owned()),
+            "visible message must not leak private paths: {message}"
+        );
+        assert!(fs::symlink_metadata(&link).is_ok(), "link was removed");
+        assert!(target.is_dir(), "target folder was removed");
+        assert!(target_manifest.is_file(), "target manifest was removed");
+        assert!(store.transactions().unwrap().is_empty());
+
+        let meetings_target = root.path().join("meetings-target");
+        let meetings_link = root.path().join("meetings-link");
+        fs::create_dir_all(meetings_target.join(id)).unwrap();
+        let meetings_target_manifest = meetings_target.join(id).join("manifest.json");
+        fs::write(&meetings_target_manifest, b"{}").unwrap();
+        link_folder(&meetings_link, &meetings_target);
+        let setup_error = Storage::new(&meetings_link, &state)
+            .err()
+            .expect("linked meetings folder must be refused");
+        assert!(
+            is_linked_path(&setup_error),
+            "expected typed linked-path failure for meetings folder, got {setup_error:?}"
+        );
+        assert_eq!(
+            reason(DeleteError::Failed(DeleteStage::Setup.error(setup_error))),
+            "A folder or file this meeting uses is a link to another place, so Sidenote did not delete it. Nothing was removed."
+        );
+        assert!(
+            fs::symlink_metadata(&meetings_link).is_ok(),
+            "meetings link was removed"
+        );
+        assert!(
+            meetings_target_manifest.is_file(),
+            "meetings target manifest was removed"
+        );
+
+        let denied = DeleteError::Failed(
+            DeleteStage::PhysicalManifest.error(io::ErrorKind::PermissionDenied.into()),
+        );
+        assert_eq!(
+            reason(denied),
+            "Sidenote could not access the meeting's files. Check folder permissions and try again."
+        );
     }
 
     #[test]
@@ -1440,6 +1713,73 @@ mod tests {
     }
 
     #[test]
+    fn reason_for_distinguishes_processing_causes_and_timeout_logs_once() {
+        if in_parent("reason_for_distinguishes_processing_causes_and_timeout_logs_once") {
+            return;
+        }
+        let (_id, _rt) = fixture();
+        assert_eq!(
+            reason_for(
+                DeleteError::Refused(Eligibility::Processing),
+                Some("status_processing")
+            ),
+            "This meeting's transcript is still finishing. Try again when it finishes."
+        );
+        assert_eq!(
+            reason_for(
+                DeleteError::Refused(Eligibility::Processing),
+                Some("notes_lock_unavailable")
+            ),
+            "Another notes save is in progress. Try again in a moment."
+        );
+        assert_eq!(
+            reason_for(
+                DeleteError::Refused(Eligibility::Processing),
+                Some("settle_pending")
+            ),
+            "Task updates for this meeting are still finishing. Try again in a moment."
+        );
+        assert_eq!(
+            reason_for(
+                DeleteError::Refused(Eligibility::Processing),
+                Some("job_active")
+            ),
+            "Background work for this meeting is still running. Try again in a moment."
+        );
+        assert_eq!(
+            reason_for(
+                DeleteError::RefusedBusy(
+                    DeleteStage::WriterClaims.error(io::Error::from_raw_os_error(32)),
+                ),
+                Some("notes_stopping_timeout")
+            ),
+            "Notes for this meeting are still stopping. Try again in a moment."
+        );
+        core::log_delete_refusal(
+            Eligibility::Processing,
+            "notes_stopping_timeout",
+            "target",
+            "core",
+        );
+        let result = finish_recycle_attempt(
+            Err(DeleteError::RefusedBusy(
+                DeleteStage::WriterClaims.error(io::Error::from_raw_os_error(32)),
+            )),
+            Some("notes_stopping_timeout"),
+        );
+        assert!(matches!(
+            result,
+            RecycleResult::Failed { refresh: false, .. }
+        ));
+        let logged = fs::read_to_string(core::log_path()).unwrap();
+        let count = logged
+            .lines()
+            .filter(|l| l.contains("meeting_delete failed "))
+            .count();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
     fn confirm_logs_unknown_status_unrelated_start_and_pending_inputs() {
         if in_parent("confirm_logs_unknown_status_unrelated_start_and_pending_inputs") {
             return;
@@ -1453,7 +1793,6 @@ mod tests {
         for (version, status, owner) in [
             (5, "idle", Some(id.as_str())),
             (6, "unknown", None),
-            (6, "starting", Some("100-7")),
             (6, "recording", None),
         ] {
             let reply = json!({"status":"status", "version":version,
@@ -1480,10 +1819,6 @@ mod tests {
         wait_recycle(&mut rt);
         session.pending_start_ms = None;
         session.pause(&root).unwrap();
-        core::meeting_parts::Meeting::pending(&root, 101).unwrap();
-        replies.push(hex_status("idle", &id));
-        rt.update(|s, _| s.confirm_delete());
-        wait_recycle(&mut rt);
         let mut meeting = rt.state.delete_target(&id).unwrap().into_owned();
         assert!(matches!(
             core::recycle_meeting(&meeting, true),
@@ -1500,12 +1835,10 @@ mod tests {
                 ("ui", "unsaved_notes", "edit_busy", "global"),
                 ("core", "recording", "protocol_mismatch", "unknown"),
                 ("core", "recording", "status_unknown", "unknown"),
-                ("core", "recording", "starting", "other"),
                 ("core", "recording", "recording", "unknown"),
                 ("core", "processing", "final_pending", "target"),
                 ("core", "recording", "saved_recording", "target"),
                 ("core", "recording", "pending_start", "target"),
-                ("core", "recording", "pending_start", "other"),
                 ("core", "unsaved_notes", "unsaved_notes", "target"),
                 ("core", "peer", "remote_meeting", "peer"),
             ],
@@ -1564,6 +1897,7 @@ mod tests {
 
         let options = rt.state.refresh_options();
         rt.state.apply_event(Event::Refreshed(refresh::Result {
+            transcript: None,
             generation: core::mutation_generation(),
             options,
             data: Some(Box::new(refresh::Data::read(options))),
@@ -1721,6 +2055,7 @@ mod tests {
         assert!(rt.find("delete-undo").is_some());
         hex.join().unwrap();
         rt.state.apply_event(Event::Refreshed(refresh::Result {
+            transcript: None,
             generation,
             options,
             data: Some(Box::new(data)),
@@ -1874,6 +2209,7 @@ mod tests {
         poll_recycle_event(
             &mut rt,
             Event::Refreshed(refresh::Result {
+                transcript: None,
                 generation: core::mutation_generation(),
                 options,
                 data: Some(Box::new(data)),
@@ -1914,5 +2250,47 @@ mod tests {
         rt.frame(0.0);
         assert!(has_text(&rt, "Accepted 2."));
         assert!(rt.find("memory-bulk-toast-undo").is_some());
+    }
+
+    #[test]
+    fn delete_dialog_and_receipt_put_the_title_on_one_line() {
+        use crate::ui::list::{TITLED_MEETING, assert_titles_on_one_line};
+        let draw: fn(&State, &mut rune::Cx<State>) -> El = |s, _| {
+            let mut layer = Vec::new();
+            overlay(s, theme::palette(true), &mut layer);
+            col().w(900.0).h(700.0).children(layer)
+        };
+        assert_titles_on_one_line(
+            &["Delete Supplier catch up?"],
+            |s| {
+                s.delete_ui.dialog = Some(Dialog::Confirm {
+                    id: TITLED_MEETING.into(),
+                    title: s.meetings[0].title.clone(),
+                    trigger: "row".into(),
+                });
+            },
+            draw,
+        );
+        assert_titles_on_one_line(
+            &["Supplier catch up"],
+            |s| {
+                let receipt = serde_json::from_value(json!({
+                    "title": s.meetings[0].title,
+                    "ids": [],
+                    "deleted_ms": 1_700_000_000_000_i64,
+                    "phase": "Deleted",
+                    "transaction": "receipt",
+                    "members": [],
+                    "hex_inputs": [],
+                    "moved": []
+                }))
+                .unwrap();
+                s.delete_ui.dialog = Some(Dialog::Deleted {
+                    rows: vec![("receipt".into(), receipt)],
+                    incomplete: false,
+                });
+            },
+            draw,
+        );
     }
 }

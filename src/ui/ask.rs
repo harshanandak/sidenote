@@ -2,9 +2,11 @@
 //!
 //! The panel and thread use Rune's shared motion tokens and follow the system's reduced motion setting.
 use super::ask_settings::{AskOptionsSection, PickerGroup, local_picker, picker_groups};
-use super::kit::tokens::Space;
+use super::kit::line_input::LineInput;
+use super::kit::tokens::{Space, corner};
 use super::{
     AskRun, State, icons,
+    list::flat,
     meeting::{self, COLUMN},
     nav::Page,
     roles,
@@ -17,19 +19,29 @@ use super::{
 };
 use regex::{Captures, Regex};
 use rune::{
-    Align, Anim, El, Key, KeyEvent, Shadow, Side, Spring, SpringPair, Transition, Tx, col, el, row,
+    Align, Color, El, Key, KeyEvent, Shadow, Side, Spring, SpringPair, Transition, Tx, col, el, row,
 };
 use rune_kit::{Kit, Markdown, MarkdownStyle, TextInput};
-use rune_motion::tokens::{CSS_ENTER, SNAP, pair};
+use rune_motion::tokens::{SNAP, pair};
 use sidenote::core::{
-    self, Meeting, Message, ask::SUGGESTIONS, ask_all, ask_options::Thinking, runners::discovery,
+    self, Meeting, Message, ask::SUGGESTIONS, ask_all, ask_options::Thinking, ask_scope::AskScope,
+    runners::discovery,
 };
-use std::{cell::Cell, rc::Rc, sync::LazyLock};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::LazyLock,
+};
 
 #[cfg(test)]
 mod dock_tests;
 #[cfg(test)]
+mod isolated_process_tests;
+#[cfg(test)]
 mod scroll_tests;
+mod unsaved;
+#[cfg(test)]
+mod unsaved_tests;
 
 static STAMP: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\[((?:\d{1,2}:)?\d{1,2}:\d{2})\]").expect("stamp pattern"));
@@ -62,7 +74,7 @@ const CITE_TITLE: usize = 26;
 
 /// A title short enough for a link, with the characters Markdown would act on escaped.
 pub(super) fn short_title(title: &str) -> String {
-    let title = title.trim();
+    let title = flat(title);
     let cut = if title.chars().count() > CITE_TITLE {
         let head: String = title.chars().take(CITE_TITLE).collect();
         let head = head.rsplit_once(' ').map_or(head.as_str(), |(h, _)| h);
@@ -71,7 +83,7 @@ pub(super) fn short_title(title: &str) -> String {
             head.trim_end_matches([',', ';', ':', '-', ' '])
         )
     } else {
-        title.to_string()
+        title
     };
     let mut out = String::new();
     for c in cut.chars() {
@@ -86,9 +98,22 @@ pub(super) fn short_title(title: &str) -> String {
 /// Turns the home Ask's citations into Markdown links the thread can press: the short meeting
 /// title, then the time when there is one. An id that is not a known meeting stays plain text.
 pub(super) fn link_citations(answer: &str, meetings: &[Meeting]) -> String {
+    resolve_citations(answer, |id| meetings.iter().find(|m| m.id == id))
+}
+
+fn thread_citations(s: &State, answer: &str) -> String {
+    if s.page() != Page::Meetings || s.selected.is_some() {
+        return link_citations(answer, &s.meetings);
+    }
+    resolve_citations(answer, |id| {
+        s.list_meetings.get(id).and_then(|&i| s.meetings.get(i))
+    })
+}
+
+fn resolve_citations<'a>(answer: &str, lookup: impl Fn(&str) -> Option<&'a Meeting>) -> String {
     CITE.replace_all(answer, |c: &Captures| {
         let id = &c[1];
-        let Some(m) = meetings.iter().find(|m| m.id == id) else {
+        let Some(m) = lookup(id) else {
             return c[0].to_string();
         };
         let title = short_title(&m.title);
@@ -104,6 +129,8 @@ pub(super) fn link_citations(answer: &str, meetings: &[Meeting]) -> String {
     .into_owned()
 }
 
+/// One message. An answer past the saved ones exists only in memory, so its text can be selected
+/// and copied.
 fn message(s: &State, k: &Kit, i: usize, m: &Message, p: Palette) -> El {
     let key = s.msg_key(i);
     let user = m.role == "user";
@@ -113,7 +140,7 @@ fn message(s: &State, k: &Kit, i: usize, m: &Message, p: Palette) -> El {
         let origin = key.clone();
         let all = s.ask_meeting_id().is_none() && !s.ask_current_live();
         Markdown::new(if all {
-            link_citations(&m.text, &s.meetings)
+            thread_citations(s, &m.text)
         } else {
             linkify(&m.text)
         })
@@ -124,6 +151,7 @@ fn message(s: &State, k: &Kit, i: usize, m: &Message, p: Palette) -> El {
                 .link(p.ink)
                 .body_font(roles::READ.style()),
         )
+        .selectable(i >= s.saved.messages.len())
         .on_link_tx(move |s: &mut State, url, tx| {
             if let Some(stamp) = url.strip_prefix("stamp:") {
                 s.jump(stamp, origin.clone(), tx);
@@ -149,7 +177,7 @@ fn message_shell(s: &State, i: usize, m: &Message, p: Palette, body: El) -> El {
         .pt(if user { 14.0 } else { 4.0 })
         .pb(if user { 2.0 } else { 14.0 })
         .px(8.0)
-        .radius(8.0)
+        .radius(corner(8.0))
         .fill(if from { p.hit } else { p.card })
         .transition(if user {
             slide(8.0, pair::GLIDE)
@@ -266,7 +294,7 @@ fn streaming_message(s: &State, k: &Kit, p: Palette, run: &super::AskRun, citati
                 ),
                 || {
                     Markdown::new(if all {
-                        link_citations(head, &s.meetings)
+                        thread_citations(s, head)
                     } else {
                         linkify(head)
                     })
@@ -282,7 +310,7 @@ fn streaming_message(s: &State, k: &Kit, p: Palette, run: &super::AskRun, citati
                 },
             );
             let live = Markdown::new(if all {
-                link_citations(tail, &s.meetings)
+                thread_citations(s, tail)
             } else {
                 linkify(tail)
             })
@@ -298,7 +326,7 @@ fn streaming_message(s: &State, k: &Kit, p: Palette, run: &super::AskRun, citati
             col().w_full().child(done).child(live)
         }
         None => Markdown::new(if all {
-            link_citations(&run.text, &s.meetings)
+            thread_citations(s, &run.text)
         } else {
             linkify(&run.text)
         })
@@ -343,8 +371,6 @@ pub(super) fn answer_label(s: &State, m: &Message) -> Option<String> {
 #[derive(Clone, Copy)]
 struct AskMotion {
     card: Spring,
-    chip_fade: Anim,
-    chip_delay: f32,
     paint: Spring,
 }
 
@@ -352,15 +378,11 @@ fn motion_policy(s: &State) -> AskMotion {
     if s.ask_settings.reduced_motion.get() {
         return AskMotion {
             card: Spring::NONE,
-            chip_fade: Anim::INSTANT,
-            chip_delay: 0.0,
             paint: Spring::NONE,
         };
     }
     AskMotion {
         card: pair::SNAP.enter,
-        chip_fade: CSS_ENTER.into(),
-        chip_delay: 0.06,
         paint: pair::SNAP.exit,
     }
 }
@@ -381,6 +403,18 @@ fn keep_question_focus(s: &mut State, tx: &mut Tx) {
     tx.focus_when_shown("ask-input", tx.focus_visible());
 }
 
+/// While the question box has the caret, a mouse press on `control` leaves it there.
+pub(super) fn keep_caret(s: &State, control: El) -> El {
+    control.preserve_focus_on_press(s.question.focused)
+}
+
+/// Drops focus, unless the question box still has the caret.
+pub(super) fn blur_other(tx: &mut Tx) {
+    if !tx.focus_within("ask-input") {
+        tx.blur();
+    }
+}
+
 fn submit(s: &mut State, question: &str, tx: &mut Tx) {
     s.send(question);
     keep_question_focus(s, tx);
@@ -391,8 +425,21 @@ fn type_in_question(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     let typing = matches!(&e.key, Key::Text(t) if t != " ") && !((e.mods.cmd || e.mods.ctrl) && (cfg!(target_os = "macos") || !e.mods.alt)); // Space presses the focused row.
     if typing { s.ask_settings.scope_open = false; s.question.key(e, None); keep_question_focus(s, tx); } typing }
 
+fn focus_in_ask(s: &State, tx: &Tx) -> bool {
+    s.question.focused
+        || tx.focused().is_some_and(|key| {
+            matches!(
+                key,
+                "ask-endpoint-settings" | "ask-options" | "ask-send" | "ask-stop"
+            ) || matches!(key, "meeting-pause" | "meeting-resume")
+                || key.starts_with("ask-options-")
+                || key.starts_with("ask-model-picker-")
+        })
+}
+
 pub(super) fn focus_open(s: &mut State, tx: &mut Tx) -> bool {
     if (s.runner_open || s.ask_settings.scope_open)
+        && s.page() != Page::Chats
         && no_agent(s, s.asks.contains_key(&s.ask_key()))
     {
         // The card renders its no-agent branch, which builds neither menu's anchor:
@@ -403,21 +450,7 @@ pub(super) fn focus_open(s: &mut State, tx: &mut Tx) -> bool {
         s.ask_settings.scope_open = false;
         tx.focus(no_agent_focus_key(s), true);
     }
-    let open = s.question.focused
-        || tx.focused().is_some_and(|key| {
-            matches!(
-                key,
-                "ask-endpoint-settings" | "ask-options" | "ask-send" | "ask-stop"
-            ) || matches!(key, "meeting-pause" | "meeting-resume")
-                || key.starts_with("ask-options-")
-                || key.starts_with("ask-quick-")
-                || matches!(key, "ask-more-prompts" | "ask-history")
-                || key.starts_with("ask-model-picker-")
-        });
-    if s.ask_settings.scope_open && !open {
-        s.ask_settings.scope_open = false;
-        keep_question_focus(s, tx);
-    }
+    let open = focus_in_ask(s, tx);
     if open != s.ask_open {
         // Focus is reported by a later poll, after the input event that caused it.
         let reduced = s.ask_settings.reduced_motion.get();
@@ -537,19 +570,76 @@ pub(super) fn raised(e: El, p: Palette) -> El {
         .shadow(8.0, 28.0, p.shadow)
 }
 
+fn ask_pending(s: &State, id: &str) -> bool {
+    match s.active_scoped_thread_id() {
+        Some(tid) => s.chats.running.as_ref().is_some_and(|r| r.thread_id == tid),
+        None if s.active_scoped_ask().is_some() => false,
+        None => s.asks.contains_key(id),
+    }
+}
+
 /// What follows the saved messages in a thread: the running reply (or its
 /// progress placeholder), the unanswered notice, an error card and the
 /// endpoint details, each when present.
 fn thread_tail(s: &State, k: &Kit, id: &str, p: Palette, citations: u64) -> Vec<El> {
     let mut out = Vec::new();
+    let pending = ask_pending(s, id);
+    let unsaved = s.unsaved_answer(id);
+    if let Some(answer) = unsaved {
+        out.extend(unsaved::tail(s, k, id, answer, p));
+    }
     if let Some(run) = s.asks.get(id) {
         out.push(if run.text.is_empty() {
             progress(run, s, p)
         } else {
             streaming_message(s, k, p, run, citations)
         });
+    } else if pending
+        && let Some(tid) = s.active_scoped_thread_id()
+        && let Some(run) = s.chats.running.as_ref().filter(|r| r.thread_id == tid)
+    {
+        if run.text.is_empty() {
+            out.push(
+                row()
+                    .key("ask-progress")
+                    .w_full()
+                    .px(8.0)
+                    .pt(4.0)
+                    .pb(14.0)
+                    .child(loading_state(
+                        &elapsed(run.started.elapsed().as_secs()),
+                        s,
+                        p,
+                    )),
+            );
+        } else {
+            let key = s.msg_key(s.saved.messages.len());
+            let origin = key.clone();
+            out.push(
+                Markdown::new(thread_citations(s, &run.text))
+                    .style(
+                        MarkdownStyle::from_kit(k)
+                            .text(p.ink)
+                            .muted(p.soft)
+                            .link(p.ink)
+                            .body_font(roles::READ.style()),
+                    )
+                    .on_link_tx(move |s: &mut State, url, tx| {
+                        if let Some(target) = url.strip_prefix("cite:") {
+                            s.open_citation(target, origin.clone(), tx);
+                        }
+                    })
+                    .build(k)
+                    .key(key)
+                    .px(8.0)
+                    .pt(4.0)
+                    .pb(14.0)
+                    .role("status"),
+            );
+        }
     }
-    let unanswered = !s.asks.contains_key(id)
+    let unanswered = !pending
+        && unsaved.is_none()
         && !s.ask_errors.contains_key(id)
         && s.saved.messages.last().is_some_and(|m| m.role == "user");
     if unanswered {
@@ -579,11 +669,13 @@ fn thread_tail(s: &State, k: &Kit, id: &str, p: Palette, citations: u64) -> Vec<
 /// stays exact, which estimated virtual row heights miss at this Rune pin.
 fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
     let run = s.asks.get(id);
+    let pending = ask_pending(s, id);
     let error = s.ask_errors.get(id);
-    if s.saved.messages.is_empty() && run.is_none() && error.is_none() {
+    let unsaved = s.unsaved_answer(id).is_some();
+    if s.saved.messages.is_empty() && !pending && error.is_none() && !unsaved {
         return None;
     }
-    let hidden = s.thread_hidden && run.is_none();
+    let hidden = s.thread_hidden && !pending;
     if !hidden {
         super::response_time::visible_operation(
             run.map_or(s.ask_frame_response_time, |r| r.response_time),
@@ -593,16 +685,18 @@ fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
         quiet_button(if hidden { "Show" } else { "Hide" }, "ask-toggle", p)
             .on_press(|s: &mut State| s.thread_hidden = !s.thread_hidden),
     );
-    if run.is_none() {
+    if !pending {
         actions = actions.child(
             quiet_button("Clear", "ask-clear", p).on_press(|s: &mut State| s.clear_thread()),
         );
     }
     let asked = s.saved.messages.iter().filter(|m| m.role == "user").count();
-    let about = if s.ask_meeting_id().is_some() || s.ask_current_live() {
-        "this meeting"
+    let about = if let Some(scope) = s.active_scoped_ask() {
+        scoped_display_name(s, scope)
+    } else if s.ask_meeting_id().is_some() || s.ask_current_live() {
+        "this meeting".into()
     } else {
-        "all your meetings"
+        "all your meetings".into()
     };
     let title = if s.ask_current_live() {
         "Asked about this meeting".into()
@@ -636,20 +730,22 @@ fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
         col()
             .key("ask-thread")
             .w_full()
-            .radius(22.0)
+            .radius(corner(22.0))
             .transition(slide(12.0, pair::GLIDE))
             .child(header),
         p,
     );
     let panel = if s.on_live() {
-        panel.min_h(0.0).shrink().clip_rounded(22.0)
+        panel.min_h(0.0).shrink().clip_rounded(corner(22.0))
     } else {
         panel
     };
     if hidden {
         return Some(panel);
     }
-    let citations = {
+    let citations = if s.page() == Page::Meetings && s.selected.is_none() {
+        s.list_rev
+    } else {
         let mut hash = super::theme::Fnv::new();
         for meeting in &s.meetings {
             hash.text(&meeting.id);
@@ -659,16 +755,18 @@ fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
     };
     let saved_count = s.saved.messages.len();
     let messages = if saved_count > 32 {
-        let unanswered = run.is_none()
+        let unanswered = !pending
             && error.is_none()
             && s.saved.messages.last().is_some_and(|m| m.role == "user");
-        let has_tail = run.is_some()
+        let has_tail = pending
             || error.is_some()
             || unanswered
+            || unsaved
             || s.ask_settings.connection.labels.contains_key(id);
         let version = (
             saved_count,
             has_tail,
+            unsaved,
             citations,
             s.ask_meeting_id().is_some(),
             s.ask_current_live(),
@@ -738,6 +836,7 @@ fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
             stick_bottom: false,
         })
         .child(messages);
+    let list = keep_thread_place(s, list);
     let list = if matches!(s.page(), Page::Check | Page::Memory) {
         list.scroll_anchor()
     } else {
@@ -804,7 +903,7 @@ fn answer_error(s: &State, id: &str, error: &str, p: Palette) -> El {
         return frame
             .py(4.0)
             .gap(6.0)
-            .radius(10.0)
+            .radius(corner(10.0))
             .fill(p.warnbg)
             .child(
                 roles::META
@@ -930,7 +1029,38 @@ impl AskMenu {
 }
 
 fn ask_menu_row(name: impl Into<String>, p: Palette, detail: Option<&str>) -> El {
-    ask_menu_focus(menu_row(name, p, detail, None, None), p)
+    let row = super::kit::menu::choice_item(name.into(), detail, p).focus_highlight(p.chip);
+    ask_menu_focus(row, p)
+}
+
+/// Keep long model IDs on one line and expose the full ID to assistive tech and tooltips.
+fn ask_model_row(name: impl Into<String>, p: Palette, detail: &str) -> El {
+    use crate::ui::kit::tokens::{Radius, Size, Space};
+    let name = name.into();
+    let text = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(Space::X0)
+        .gap(Space::X1)
+        .a11y_hidden()
+        .child(roles::NAV.line(name.clone(), p.ink).key("label"))
+        .child(roles::META.choice_name(detail, p.faint).key("description"));
+    let entry = row()
+        .role("menuitem")
+        .label(name)
+        .description(detail)
+        .radius(corner(Radius::MENU_ITEM))
+        .px(Space::X10)
+        .py(Space::X5)
+        .gap(Space::X9)
+        .min_h(Size::ROW)
+        .min_w(Space::X0)
+        .items_center()
+        .focusable(true)
+        .no_focus_ring()
+        .cursor(rune::Cursor::Pointer)
+        .child(text);
+    ask_menu_focus(entry, p).focus_highlight(p.chip)
 }
 
 fn ask_menu_focus(row: El, p: Palette) -> El {
@@ -954,6 +1084,14 @@ fn ask_menu_disabled(row: El) -> El {
     row.disabled(true).focusable(false).layer_opacity(0.5)
 }
 
+fn menu_scroll(k: &Kit, id: &str, rows: El) -> El {
+    let scroll = rune_kit::popover::fit_scroll(rows);
+    rune_kit::scroll_bar(k, id, "scroll", scroll)
+        .w_full()
+        .shrink()
+        .min_h(0.0)
+}
+
 fn mount_ask_menu(
     s: &State,
     k: &Kit,
@@ -968,12 +1106,12 @@ fn mount_ask_menu(
     } else {
         Transition::opacity().springs(pair::SNAP)
     };
-    let return_to = if key == "ask-prompts" {
-        "ask-input"
+    let return_to = OPTIONS_KEY;
+    let preferred: f32 = if key == PICKER_KEY || key == OPTIONS_KEY {
+        240.0
     } else {
-        OPTIONS_KEY
+        300.0
     };
-    let preferred: f32 = if key == PICKER_KEY { 240.0 } else { 300.0 };
     let width = preferred.min((s.app_w.get() - 16.0).max(0.0));
     let width = if menu.agents.is_some() { 424.0 } else { width };
     let rows = col()
@@ -990,7 +1128,6 @@ fn mount_ask_menu(
     } else {
         rows
     };
-    let scroll = rune_kit::popover::fit_scroll(rows);
     let surface = col()
         .key(format!("{key}-menu"))
         .w(width)
@@ -998,14 +1135,9 @@ fn mount_ask_menu(
         .role("menu")
         .label(label.to_owned())
         .focus_group()
-        .radius(10.0)
+        .radius(corner(10.0))
         .fill(p.raised)
-        .child(
-            rune_kit::scroll_bar(k, &format!("{key}-scroll-area"), "scroll", scroll)
-                .w_full()
-                .shrink()
-                .min_h(0.0),
-        )
+        .child(menu_scroll(k, &format!("{key}-scroll-area"), rows))
         .shadow(8.0, 24.0, p.shadow)
         .box_shadow(Shadow {
             spread: 1.0,
@@ -1020,6 +1152,7 @@ fn mount_ask_menu(
             hide_toggle_key(s, e, tx)
                 || match key {
                     PICKER_KEY => picker_key(s, e, tx),
+                    _ if s.page() == Page::Chats => false,
                     _ => type_in_question(s, e, tx),
                 }
         })
@@ -1033,9 +1166,11 @@ fn prompts_open(s: &State) -> bool {
     s.ask_settings.scope_open && matches!(s.ask_settings.options_section, Some(Prompts))
 }
 
-fn mount_ask_menus(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, shown: usize) {
+pub(super) fn mount_ask_menus(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) {
     // The no-agent branch does not build the options trigger.
-    let no_agent = no_agent(s, s.asks.contains_key(&s.ask_key()));
+    let chat = s.page() == Page::Chats;
+    let anchor = if chat { "chat-composer" } else { "ask-pill" };
+    let no_agent = !chat && no_agent(s, s.asks.contains_key(&s.ask_key()));
     if s.runner_open
         && !no_agent
         && (!s.ask_settings.connection.settings.enabled || local_picker::configured(s))
@@ -1046,26 +1181,18 @@ fn mount_ask_menus(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, shown: u
             p,
             layer,
             runner_choice(s, p),
-            (PICKER_KEY, "Ask model", "ask-wrap", 8.0),
+            (PICKER_KEY, "Ask model", anchor, 8.0),
             close_model_picker_keep_refresh,
         );
-    } else if s.ask_settings.scope_open && !no_agent && (card_open(s) || s.on_live()) {
+    } else if s.ask_settings.scope_open && !no_agent {
         let placement = if prompts_open(s) {
-            ("ask-prompts", "Saved prompts", "ask-wrap", 8.0)
+            ("ask-prompts", "Saved prompts", anchor, 8.0)
         } else {
-            (OPTIONS_KEY, "Ask options", "ask-pill", 8.0)
+            (OPTIONS_KEY, "Ask options", anchor, 8.0)
         };
-        mount_ask_menu(
-            s,
-            k,
-            p,
-            layer,
-            options_choices(s, p, shown),
-            placement,
-            |s| {
-                s.ask_settings.scope_open = false;
-            },
-        );
+        mount_ask_menu(s, k, p, layer, options_choices(s, p), placement, |s| {
+            s.ask_settings.scope_open = false;
+        });
     }
 }
 
@@ -1075,52 +1202,180 @@ fn prompt_list(s: &State) -> Vec<&'static str> {
         .chain(more.iter().copied().filter(|p| *p != prompt))
         .collect()
 }
-/// How many prompts fit whole in a chip row `width` wide, and whether the menu button must
-/// shorten to "More" for even the first one to fit.
-fn quick_chip_fit(s: &State, reading: bool, width: f32) -> (usize, bool) {
-    let narrow = reading || s.app_w.get() - super::nav::width(s) < 652.0;
-    let most = 3 - usize::from(narrow) - usize::from(s.app_w.get() < 390.0);
-    let text = |label: &str| {
-        rune::text::measure(label, &[], roles::CONTROL.style(), None)
-            .0
-            .ceil()
-    };
-    let prompts = prompt_list(s);
-    let chip = |prompt: &str| CHIP_PAD[0] + text(prompt) + CHIP_PAD[1] + CHIP_GAP;
-    let fixed = CHIP_ROW_PAD[0] + CHIP_ROW_PAD[1] + 2.0 * CHIP_GAP + HISTORY_SIZE;
-    let more = MORE_PAD[0] + text(MORE_PROMPTS) + MORE_GAP + icons::INLINE + MORE_PAD[1];
-    let room = width - fixed - more;
-    let mut used = 0.0;
-    let fit = prompts
+
+fn ask_menu_separator(p: Palette) -> El {
+    el().h(1.0).w_full().fill(p.line).my(4.0).a11y_hidden()
+}
+
+fn current_agent_name(s: &State) -> Option<&'static str> {
+    let name = s.ask_runner_name()?;
+    s.runners
         .iter()
-        .take(most)
-        .take_while(|prompt| {
-            used += chip(prompt);
-            used <= room
-        })
-        .count();
-    (fit.max(1), fit == 0)
+        .find(|r| r.name == name)
+        .map(core::ask_options::agent_name)
 }
-fn shown_quick_chips(s: &State, pending: bool, count: usize) -> usize {
-    let empty = s.question.text.trim().is_empty();
-    if no_agent(s, pending) {
-        return 0;
+
+fn first_options_focus_key(s: &State) -> String {
+    if s.ask_settings.connection.settings.enabled {
+        let agent = if local_picker::configured(s) {
+            "Local"
+        } else {
+            "Cloud"
+        };
+        return format!("{OPTIONS_KEY}-agent-{agent}");
     }
-    if !card_open(s) || !empty || pending {
-        return 0;
+    if let Some(group) = picker_groups(s).first() {
+        return format!("{OPTIONS_KEY}-agent-{}", group.0);
     }
-    count.min(prompt_list(s).len())
+    if let Some(name) = missing_agents(s).first() {
+        return format!("{OPTIONS_KEY}-agent-{name}");
+    }
+    format!("{OPTIONS_KEY}-agent-Local")
 }
-fn options_choices(s: &State, p: Palette, shown: usize) -> AskMenu {
-    use AskOptionsSection::{Mode, Prompts, Scope};
-    let mut menu = AskMenu::default();
-    let scope_item = if s.companies.open {
-        "ask-options-this-company"
-    } else if s.ask_current_live() || s.ask_meeting_id().is_some() {
-        "ask-options-this-meeting"
+
+/// The model choices. A saved connection answers every question while it is on, so the agents are
+/// left out, and one that is not on this PC shows its host.
+fn unified_model_rows(s: &State, p: Palette, menu: &mut AskMenu) {
+    let connection = &s.ask_settings.connection.settings;
+    if connection.enabled {
+        if !local_picker::configured(s) {
+            let host = connection
+                .endpoint()
+                .ok()
+                .and_then(|url| url.host_str().map(str::to_owned));
+            menu.item(
+                ask_menu_checked(
+                    ask_menu_focus(
+                        menu_row_base(
+                            host.as_deref().unwrap_or("Connection"),
+                            p,
+                            None,
+                            Some(icons::provider_mark(options_provider(s))),
+                            None,
+                        )
+                        .gap(Space::X10)
+                        .hover(p.chip)
+                        .h(DOCK_BUTTON),
+                        p,
+                    ),
+                    p,
+                    true,
+                )
+                .key(format!("{OPTIONS_KEY}-agent-Cloud"))
+                .autofocus()
+                .on_press(|s: &mut State| {
+                    s.ask_settings.scope_open = false;
+                    s.open_connection_settings();
+                }),
+            );
+        }
     } else {
-        "ask-options-all-meetings"
+        agent_rows(s, p, menu);
+    }
+    local_row(s, p, menu);
+}
+
+fn agent_rows(s: &State, p: Palette, menu: &mut AskMenu) {
+    let active_agent = current_agent_name(s);
+    let mut first = true;
+    for (agent, runner, models, _) in picker_groups(s) {
+        let checked = active_agent == Some(agent);
+        let default_model = models.first().and_then(|(_, id)| id.clone());
+        let provider = agent_provider(agent);
+        let item = ask_menu_checked(
+            ask_menu_focus(
+                menu_row_base(agent, p, None, Some(icons::provider_mark(provider)), None)
+                    .gap(Space::X10)
+                    .hover(p.chip)
+                    .h(DOCK_BUTTON),
+                p,
+            ),
+            p,
+            checked,
+        )
+        .key(format!("{OPTIONS_KEY}-agent-{agent}"));
+        let item = if first {
+            first = false;
+            item.autofocus()
+        } else {
+            item
+        };
+        menu.item(item.on_press(move |s: &mut State, tx: &mut Tx| {
+            s.ask_settings.scope_open = false;
+            s.choose_ask_pick_with_feedback(runner.clone(), default_model.clone(), tx);
+        }));
+    }
+    for agent in missing_agents(s) {
+        let provider = agent_provider(agent);
+        let item = ask_menu_focus(
+            menu_row_base(
+                agent,
+                p,
+                Some("Not installed"),
+                Some(icons::provider_mark(provider)),
+                None,
+            )
+            .gap(Space::X10)
+            .hover(p.chip)
+            .h(DOCK_BUTTON),
+            p,
+        )
+        .key(format!("{OPTIONS_KEY}-agent-{agent}"))
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            s.ask_settings.scope_open = false;
+            open_model_picker(s, tx);
+            open_picker_models(s, tx, agent, 0);
+        });
+        let item = if first {
+            first = false;
+            item.autofocus()
+        } else {
+            item
+        };
+        menu.item(item);
+    }
+}
+
+fn local_row(s: &State, p: Palette, menu: &mut AskMenu) {
+    let first = menu.rows.is_empty();
+    let local_item = ask_menu_checked(
+        ask_menu_focus(
+            menu_row_base(
+                "On this PC",
+                p,
+                None,
+                Some(icons::provider_mark("local")),
+                None,
+            )
+            .gap(Space::X10)
+            .hover(p.chip)
+            .h(DOCK_BUTTON),
+            p,
+        ),
+        p,
+        local_picker::configured(s),
+    )
+    .key(format!("{OPTIONS_KEY}-agent-Local"))
+    .on_press(|s: &mut State, tx: &mut Tx| {
+        s.ask_settings.scope_open = false;
+        if s.ask_settings.connection.settings.enabled && !local_picker::configured(s) {
+            s.open_connection_settings();
+        } else {
+            open_model_picker(s, tx);
+            open_picker_models(s, tx, "Local", 0);
+        }
+    });
+    let local_item = if first {
+        local_item.autofocus()
+    } else {
+        local_item
     };
+    menu.item(local_item);
+}
+
+fn options_choices(s: &State, p: Palette) -> AskMenu {
+    use AskOptionsSection::{Mode, Prompts};
+    let mut menu = AskMenu::default();
     let open = |section, first| {
         move |s: &mut State, tx: &mut Tx| {
             s.ask_settings.options_section = Some(section);
@@ -1128,24 +1383,21 @@ fn options_choices(s: &State, p: Palette, shown: usize) -> AskMenu {
         }
     };
     match s.ask_settings.options_section {
-        Some(Scope) => scope_choices(s, p, &mut menu),
-        Some(Prompts) => prompt_choices(s, p, shown, &mut menu),
+        Some(Prompts) => prompt_choices(s, p, &mut menu),
         Some(Mode) => menu.item(
             ask_menu_checked(ask_menu_row("Read only", p, None), p, true)
                 .key("ask-options-read-only")
                 .on_press(|s: &mut State| s.ask_settings.scope_open = false),
         ),
         None => {
-            menu.item(
-                ask_menu_row("Scope", p, Some(scope_text(s)))
-                    .key("ask-options-scope")
-                    .h(42.0)
-                    .autofocus()
-                    .on_press(open(Scope, scope_item)),
-            );
-            let model = ask_menu_row("Model", p, Some(&picker_label(s)))
-                .key("ask-options-model")
-                .h(42.0);
+            unified_model_rows(s, p, &mut menu);
+            menu.item(ask_menu_separator(p));
+            if s.page() != Page::Chats {
+                menu.section("Ask about", p);
+                scope_choices(s, p, &mut menu);
+                menu.item(ask_menu_separator(p));
+            }
+            let model = ask_model_row("More models", p, &picker_label(s)).key("ask-options-model");
             let connected = s.ask_settings.connection.settings.enabled;
             menu.item(if connected && s.asks.contains_key(&s.ask_key()) {
                 ask_menu_disabled(model)
@@ -1159,19 +1411,524 @@ fn options_choices(s: &State, p: Palette, shown: usize) -> AskMenu {
                     }
                 })
             });
+            if s.page() == Page::Chats {
+                return menu;
+            }
             menu.item(
                 ask_menu_row("Mode", p, Some("Read only"))
                     .key("ask-options-mode")
-                    .h(42.0)
                     .on_press(open(Mode, "ask-options-read-only")),
             );
+            let first_prompt = prompt_list(s)
+                .first()
+                .map(|prompt| format!("{OPTIONS_KEY}-prompt-{prompt}"))
+                .unwrap_or_else(|| "ask-options-all-prompts".to_owned());
+            menu.item(
+                ask_menu_row("Prompts", p, Some("Saved prompts"))
+                    .key("ask-options-prompts")
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        s.ask_settings.options_section = Some(Prompts);
+                        tx.focus_when_shown(first_prompt.clone(), tx.by_keys());
+                    }),
+            );
+            let history = ask_menu_row("History", p, Some("Past chats")).key("ask-options-history");
+            menu.item(if s.saved.messages.is_empty() {
+                ask_menu_disabled(history)
+            } else {
+                history.on_press(|s: &mut State, tx: &mut rune::Tx| {
+                    s.ask_settings.scope_open = false;
+                    s.thread_hidden = false;
+                    keep_question_focus(s, tx);
+                })
+            });
         }
     }
     menu
 }
 
-fn prompt_choices(s: &State, p: Palette, shown: usize, menu: &mut AskMenu) {
-    for prompt in prompt_list(s).into_iter().skip(shown) {
+fn open_prompt_library(s: &mut State, tx: &mut Tx) {
+    s.ask_settings.scope_open = false;
+    s.open_hex();
+    s.hex.section = super::hex::Section::PromptLibrary;
+    super::scene_scroll(s, "agent-instructions");
+    let focus_key =
+        if super::prompt_library::single_pane(s) && s.ai_notes.library.selected.is_some() {
+            "prompt-back"
+        } else {
+            "prompt-row-meeting-summary"
+        };
+    tx.focus_when_shown(focus_key, tx.by_keys());
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InputMenuAction {
+    Pick,
+    Handled,
+}
+
+fn input_menu_key(
+    e: &KeyEvent,
+    index: &Cell<usize>,
+    total: usize,
+    enabled: bool,
+    tab_picks: bool,
+    dismissed: &Cell<bool>,
+) -> Option<InputMenuAction> {
+    if e.mods != rune::Mods::default() {
+        return None;
+    }
+    match e.key {
+        Key::Down if enabled => {
+            index.set((index.get() + 1).min(total - 1));
+            Some(InputMenuAction::Handled)
+        }
+        Key::Up if enabled => {
+            index.set(index.get().saturating_sub(1));
+            Some(InputMenuAction::Handled)
+        }
+        Key::Enter if enabled => Some(InputMenuAction::Pick),
+        Key::Tab if enabled && tab_picks => Some(InputMenuAction::Pick),
+        Key::Escape => {
+            dismissed.set(true);
+            Some(InputMenuAction::Handled)
+        }
+        _ => None,
+    }
+}
+
+fn input_menu_width(s: &State) -> f32 {
+    280.0_f32.min((s.app_w.get() - Space::X16).max(Space::X0))
+}
+
+fn input_menu_row(
+    key: String,
+    label: impl Into<String>,
+    icon: &'static rune::Icon,
+    ink: Color,
+    active: bool,
+    p: Palette,
+    on_press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    let label = label.into();
+    super::widgets::scope_list_row(label.clone(), "", None, icon, active, ink, p)
+        .key(key)
+        .label(label)
+        .focus_selected(active)
+        .fill(if active { p.sel } else { p.raised })
+        .preserve_focus_on_press(true)
+        .focusable(false)
+        .on_press(on_press)
+}
+
+fn input_menu_surface(
+    key: &'static str,
+    label: &'static str,
+    scroll: &str,
+    rows: El,
+    width: f32,
+    k: &Kit,
+    p: Palette,
+) -> El {
+    col()
+        .key(key)
+        .w(width)
+        .min_h(Space::X0)
+        .role("listbox")
+        .label(label)
+        .radius(corner(crate::ui::kit::tokens::Radius::NOTICE))
+        .fill(p.raised)
+        .child(menu_scroll(k, scroll, rows))
+        .shadow(10.0, 28.0, p.shadow)
+        .box_shadow(Shadow {
+            spread: 1.0,
+            color: p.line,
+            ..Shadow::default()
+        })
+        .anchored_fit("ask-pill", Side::Top, Align::Start, Space::X8)
+}
+
+fn slash_query(text: &str) -> Option<&str> {
+    text.strip_prefix('/')
+}
+
+const SLASH_PROMPTS: [&str; 4] = [
+    "Follow-up email",
+    "My tasks",
+    "What did we decide?",
+    "Prep my next meeting",
+];
+
+fn slash_icon(prompt: &str) -> &'static rune::Icon {
+    match prompt {
+        "Follow-up email" => &icons::ANNOTATIONS,
+        "My tasks" => &icons::LIST_TODO,
+        "What did we decide?" => &icons::MESSAGE_SQUARE,
+        "Prep my next meeting" => &icons::CALENDAR_CHECK,
+        _ => &icons::PROMPTS,
+    }
+}
+
+fn slash_matches(s: &State) -> Vec<&'static str> {
+    let Some(query) = slash_query(&s.question.text) else {
+        return Vec::new();
+    };
+    let needle = query.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return SLASH_PROMPTS.to_vec();
+    }
+    SLASH_PROMPTS
+        .into_iter()
+        .chain(
+            prompt_list(s)
+                .into_iter()
+                .filter(|prompt| !SLASH_PROMPTS.contains(prompt)),
+        )
+        .filter(|prompt| prompt.to_ascii_lowercase().contains(&needle))
+        .collect()
+}
+
+fn slash_menu_open(s: &State) -> bool {
+    s.question.focused
+        && slash_query(&s.question.text).is_some()
+        && !s.ask_scroll.slash_dismissed.get()
+        && !no_agent(s, s.asks.contains_key(&s.ask_key()))
+        && !s.runner_open
+        && !s.ask_settings.scope_open
+}
+
+fn mount_slash_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) {
+    if slash_query(&s.question.text).is_none() {
+        s.ask_scroll.slash_dismissed.set(false);
+        s.ask_scroll.slash_index.set(0);
+        return;
+    }
+    if !slash_menu_open(s) {
+        return;
+    }
+    let matches = slash_matches(s);
+    let total = if matches.is_empty() {
+        1
+    } else {
+        matches.len() + 1
+    };
+    let selected = s.ask_scroll.slash_index.get().min(total - 1);
+    s.ask_scroll.slash_index.set(selected);
+    let mut rows = col().padding(Space::X6).items_stretch();
+    if matches.is_empty() {
+        rows = rows.child(
+            roles::META
+                .line("No matching prompts", p.faint)
+                .key("ask-slash-empty")
+                .role("status")
+                .px(Space::X10)
+                .py(Space::X6),
+        );
+    } else {
+        for (idx, prompt) in matches.iter().copied().enumerate() {
+            rows = rows.child(input_menu_row(
+                format!("ask-slash-{idx}"),
+                prompt,
+                slash_icon(prompt),
+                p.ink,
+                idx == selected,
+                p,
+                move |s: &mut State, tx: &mut Tx| {
+                    submit(s, prompt, tx);
+                },
+            ));
+        }
+    }
+    rows = rows.child(ask_menu_separator(p));
+    let lib_active = !matches.is_empty() && selected == matches.len();
+    rows = rows.child(input_menu_row(
+        "ask-slash-library".into(),
+        "Prompt library",
+        &icons::PROMPTS,
+        p.soft,
+        lib_active,
+        p,
+        |s: &mut State, tx: &mut Tx| {
+            s.question.clear();
+            open_prompt_library(s, tx);
+        },
+    ));
+    layer.push(input_menu_surface(
+        "ask-slash-menu",
+        "Saved prompts",
+        "ask-slash-scroll-area",
+        rows,
+        input_menu_width(s),
+        k,
+        p,
+    ));
+}
+
+fn at_query(edit: &rune::TextEdit) -> Option<(usize, usize, &str)> {
+    let (start_sel, end_sel) = edit.range();
+    if start_sel != end_sel {
+        return None;
+    }
+    let before = &edit.text[..end_sel];
+    let start = before
+        .char_indices()
+        .rev()
+        .find(|(_, c)| c.is_whitespace())
+        .map_or(0, |(index, c)| index + c.len_utf8());
+    let query = before[start..end_sel].strip_prefix('@')?;
+    Some((start, end_sel, query))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AtScopeEntry {
+    scope: AskScope,
+    name: String,
+    kind: Option<&'static str>,
+    disambig: Option<String>,
+}
+
+impl AtScopeEntry {
+    fn id(&self) -> Option<&str> {
+        match &self.scope {
+            AskScope::Project(id) | AskScope::Person(id) | AskScope::Team(id) => Some(id.as_str()),
+            _ => None,
+        }
+    }
+
+    fn display_name(&self) -> String {
+        match &self.disambig {
+            Some(hint) => format!("{} \u{b7} {hint}", self.name),
+            None => self.name.clone(),
+        }
+    }
+
+    fn a11y_label(&self) -> String {
+        match self.kind {
+            Some(kind) => format!("{}, {kind}", self.display_name()),
+            None => self.name.clone(),
+        }
+    }
+
+    fn icon(&self) -> &'static rune::Icon {
+        match &self.scope {
+            AskScope::AllMeetings => &icons::MEMORY,
+            AskScope::Meeting(_) => &icons::MEETINGS,
+            AskScope::Project(_) => &icons::FOLDER,
+            AskScope::Person(_) => &icons::USER,
+            AskScope::Team(_) => &icons::PEOPLE,
+            _ => &icons::MEMORY,
+        }
+    }
+}
+
+fn short_id_hint(id: &str) -> String {
+    let clean: String = id.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    let tail: String = clean
+        .chars()
+        .rev()
+        .take(6)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    if tail.is_empty() {
+        id.chars().take(6).collect()
+    } else {
+        tail
+    }
+}
+
+fn scoped_display_name(s: &State, scope: &AskScope) -> String {
+    let ws = meetings_domain::PERSONAL_WORKSPACE_ID;
+    match scope {
+        AskScope::Project(id) => super::projects_page::project_entries(s)
+            .into_iter()
+            .find(|p| p.id == *id)
+            .map(|p| p.name)
+            .unwrap_or_else(|| "Deleted project".into()),
+        AskScope::Person(id) => s
+            .graph
+            .people
+            .get(id)
+            .filter(|r| r.workspace_id == ws && !r.data.hidden)
+            .map(|_| {
+                s.graph
+                    .person_names
+                    .get(id)
+                    .map(|r| r.data.display_name.trim())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or("Unnamed person")
+                    .to_owned()
+            })
+            .unwrap_or_else(|| "Deleted person".into()),
+        AskScope::Team(id) => s
+            .graph
+            .teams
+            .get(id)
+            .filter(|r| r.workspace_id == ws && !r.data.archived)
+            .map(|r| r.data.name.trim())
+            .filter(|n| !n.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| "Deleted team".into()),
+        AskScope::AllMeetings => "All notes".into(),
+        AskScope::Meeting(_) => "This meeting".into(),
+        AskScope::Organization(id) => id.clone(),
+        AskScope::None => "No scope".into(),
+    }
+}
+
+fn scoped_choice_name(s: &State, scope: &AskScope) -> String {
+    ask_scope_entries(s)
+        .into_iter()
+        .find(|entry| entry.scope == *scope)
+        .map_or_else(
+            || scoped_display_name(s, scope),
+            |entry| entry.display_name(),
+        )
+}
+
+fn at_menu_row(
+    idx: usize,
+    entry: &AtScopeEntry,
+    active: bool,
+    p: Palette,
+    on_press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    super::widgets::scope_list_row(
+        entry.display_name(),
+        entry.kind.unwrap_or_default(),
+        None,
+        entry.icon(),
+        active,
+        p.ink,
+        p,
+    )
+    .key(format!("ask-at-{idx}"))
+    .label(entry.a11y_label())
+    .focus_selected(active)
+    .fill(if active { p.sel } else { p.raised })
+    .preserve_focus_on_press(true)
+    .focusable(false)
+    .on_press(on_press)
+}
+
+fn at_matches(s: &State) -> Vec<AtScopeEntry> {
+    let Some((_, _, query)) = at_query(&s.question) else {
+        return Vec::new();
+    };
+    let needle = query.trim().to_ascii_lowercase();
+    ask_scope_entries(s)
+        .into_iter()
+        .filter(|entry| {
+            needle.is_empty()
+                || entry.name.to_ascii_lowercase().contains(&needle)
+                || entry.display_name().to_ascii_lowercase().contains(&needle)
+                || entry
+                    .kind
+                    .is_some_and(|k| k.to_ascii_lowercase().contains(&needle))
+        })
+        .collect()
+}
+
+fn at_menu_open(s: &State) -> bool {
+    s.question.focused
+        && at_query(&s.question).is_some()
+        && !s.ask_scroll.at_dismissed.get()
+        && slash_query(&s.question.text).is_none()
+        && !s.companies.open
+        && !no_agent(s, s.asks.contains_key(&s.ask_key()))
+        && !s.runner_open
+        && !s.ask_settings.scope_open
+}
+
+fn remove_at_query(s: &mut State) {
+    let Some((mut start, caret)) = at_query(&s.question).map(|(start, caret, _)| (start, caret))
+    else {
+        return;
+    };
+    let mut end = s.question.text[caret..]
+        .char_indices()
+        .find(|(_, c)| c.is_whitespace())
+        .map_or(s.question.text.len(), |(index, _)| caret + index);
+    if end == s.question.text.len() && start > 0 {
+        start -= s.question.text[..start]
+            .chars()
+            .next_back()
+            .filter(|c| c.is_whitespace())
+            .map_or(0, |c| c.len_utf8());
+    } else {
+        end += s.question.text[end..]
+            .chars()
+            .next()
+            .filter(|c| c.is_whitespace())
+            .map_or(0, |c| c.len_utf8());
+    }
+    s.question.set_selection(start, end);
+    s.question.insert("");
+}
+
+fn pick_at_scope(s: &mut State, scope: AskScope, tx: &mut Tx) {
+    remove_at_query(s);
+    s.set_ask_target(scope);
+    s.ask_scroll.at_index.set(0);
+    s.ask_scroll.at_dismissed.set(false);
+    keep_question_focus(s, tx);
+}
+
+fn mount_at_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) {
+    let query = at_query(&s.question);
+    if !matches!(query, Some((0, _, _))) {
+        s.ask_scroll.options_at_suffix.take();
+    }
+    if query.is_none() {
+        s.ask_scroll.at_dismissed.set(false);
+        s.ask_scroll.at_index.set(0);
+        return;
+    }
+    if !at_menu_open(s) {
+        return;
+    }
+    let matches = at_matches(s);
+    let selected = if matches.is_empty() {
+        0
+    } else {
+        s.ask_scroll.at_index.get().min(matches.len() - 1)
+    };
+    s.ask_scroll.at_index.set(selected);
+    let mut rows = col().padding(Space::X6).items_stretch();
+    if matches.is_empty() {
+        rows = rows.child(
+            roles::META
+                .line("No matching scopes", p.faint)
+                .key("ask-at-empty")
+                .role("status")
+                .px(Space::X10)
+                .py(Space::X6),
+        );
+    } else {
+        for (idx, entry) in matches.iter().enumerate() {
+            let scope = entry.scope.clone();
+            rows = rows.child(at_menu_row(
+                idx,
+                entry,
+                idx == selected,
+                p,
+                move |s: &mut State, tx: &mut Tx| pick_at_scope(s, scope.clone(), tx),
+            ));
+        }
+    }
+    layer.push(input_menu_surface(
+        "ask-at-menu",
+        "Ask scopes",
+        "ask-at-scroll-area",
+        rows,
+        input_menu_width(s),
+        k,
+        p,
+    ));
+}
+
+fn prompt_choices(s: &State, p: Palette, menu: &mut AskMenu) {
+    for prompt in prompt_list(s) {
         menu.item(
             ask_menu_row(prompt, p, None)
                 .key(format!("{OPTIONS_KEY}-prompt-{prompt}"))
@@ -1184,43 +1941,224 @@ fn prompt_choices(s: &State, p: Palette, shown: usize, menu: &mut AskMenu) {
     menu.item(
         ask_menu_row("All prompts", p, None)
             .key("ask-options-all-prompts")
-            .on_press(|s: &mut State, tx: &mut rune::Tx| {
-                s.ask_settings.scope_open = false;
-                s.open_hex();
-                s.hex.section = super::hex::Section::PromptLibrary;
-                super::scene_scroll(s, "agent-instructions");
-                let focus_key = if super::prompt_library::single_pane(s)
-                    && s.ai_notes.library.selected.is_some()
-                {
-                    "prompt-back"
-                } else {
-                    "prompt-row-meeting-summary"
-                };
-                tx.focus_when_shown(focus_key, tx.by_keys());
-            }),
+            .on_press(open_prompt_library),
     );
+}
+
+fn scope_label(all: bool) -> &'static str {
+    if all { "All notes" } else { "This meeting" }
+}
+
+fn current_scope_all(s: &State) -> bool {
+    !(s.ask_current_live() || s.ask_meeting_id().is_some())
+}
+
+fn ask_scope_entries(s: &State) -> Vec<AtScopeEntry> {
+    let mut entries = Vec::new();
+    if s.selected.is_some() || s.live_scope_available() {
+        entries.push(AtScopeEntry {
+            scope: AskScope::Meeting(
+                s.selected
+                    .clone()
+                    .unwrap_or_else(|| s.ask_settings.live_chat.clone()),
+            ),
+            name: "This meeting".into(),
+            kind: None,
+            disambig: None,
+        });
+    }
+    for project in super::projects_page::project_entries(s) {
+        entries.push(AtScopeEntry {
+            scope: AskScope::Project(project.id),
+            name: project.name,
+            kind: Some("Project"),
+            disambig: None,
+        });
+    }
+    let ws = meetings_domain::PERSONAL_WORKSPACE_ID;
+    let mut people: Vec<(String, String)> = s
+        .graph
+        .people
+        .iter()
+        .filter(|(id, r)| {
+            r.workspace_id == ws
+                && !r.data.hidden
+                && s.graph.resolve_person_id(id) == ((*id).clone(), false)
+        })
+        .map(|(id, _)| {
+            let name = s
+                .graph
+                .person_names
+                .get(id)
+                .map(|r| r.data.display_name.trim())
+                .filter(|n| !n.is_empty())
+                .unwrap_or("Unnamed person")
+                .to_owned();
+            (id.clone(), name)
+        })
+        .collect();
+    people.sort_by(|a, b| {
+        a.1.to_ascii_lowercase()
+            .cmp(&b.1.to_ascii_lowercase())
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    for (id, name) in people {
+        entries.push(AtScopeEntry {
+            scope: AskScope::Person(id),
+            name,
+            kind: Some("Person"),
+            disambig: None,
+        });
+    }
+    let mut teams: Vec<(String, String)> = s
+        .graph
+        .teams
+        .iter()
+        .filter(|(_, r)| r.workspace_id == ws && !r.data.archived)
+        .map(|(id, r)| (id.clone(), r.data.name.clone()))
+        .collect();
+    teams.sort_by(|a, b| {
+        a.1.to_ascii_lowercase()
+            .cmp(&b.1.to_ascii_lowercase())
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    for (id, name) in teams {
+        entries.push(AtScopeEntry {
+            scope: AskScope::Team(id),
+            name,
+            kind: Some("Team"),
+            disambig: None,
+        });
+    }
+    entries.push(AtScopeEntry {
+        scope: AskScope::AllMeetings,
+        name: "All notes".into(),
+        kind: None,
+        disambig: None,
+    });
+    let mut counts: std::collections::HashMap<(Option<&'static str>, String), usize> =
+        std::collections::HashMap::new();
+    for entry in &entries {
+        if entry.kind.is_some() {
+            *counts
+                .entry((entry.kind, entry.name.to_ascii_lowercase()))
+                .or_insert(0) += 1;
+        }
+    }
+    for entry in &mut entries {
+        if entry.kind.is_some()
+            && counts
+                .get(&(entry.kind, entry.name.to_ascii_lowercase()))
+                .copied()
+                .unwrap_or(0)
+                > 1
+            && let Some(id) = entry.id()
+        {
+            entry.disambig = Some(short_id_hint(id));
+        }
+    }
+    entries
+}
+
+fn page_scope_all(s: &State) -> bool {
+    !(s.selected.is_some() || s.live_scope_available())
+}
+
+fn scope_token_all(s: &State) -> Option<bool> {
+    if s.active_scoped_ask().is_some() {
+        return None;
+    }
+    let page = page_scope_all(s);
+    let current = current_scope_all(s);
+    (!s.companies.open && current != page).then_some(current)
+}
+
+fn open_scope_search(s: &mut State, tx: &mut Tx) {
+    s.ask_settings.scope_open = false;
+    if at_query(&s.question).is_none() || s.question.text.starts_with('/') {
+        let prefix = if s.question.text.is_empty() {
+            "@"
+        } else {
+            "@ "
+        };
+        s.question.set_selection(0, 0);
+        s.question.insert(prefix);
+        s.question.set_selection(1, 1);
+        s.ask_scroll
+            .options_at_suffix
+            .replace(Some(s.question.text[1..].to_owned()));
+    }
+    s.ask_scroll.at_index.set(0);
+    s.ask_scroll.at_dismissed.set(false);
+    keep_question_focus(s, tx);
 }
 
 fn scope_choices(s: &State, p: Palette, menu: &mut AskMenu) {
     if !s.companies.open {
-        let this = s.ask_current_live() || s.ask_meeting_id().is_some();
-        let this_meeting = ask_menu_checked(ask_menu_row("This meeting", p, None), p, this)
-            .key("ask-options-this-meeting");
-        let this_meeting = if s.selected.is_none() && !s.live_scope_available() {
-            ask_menu_disabled(this_meeting)
-        } else {
-            this_meeting.on_press(|s: &mut State| s.set_ask_scope(false))
-        };
-        menu.item(this_meeting);
+        let scoped = s.active_scoped_ask();
+        let this = scoped.is_none() && (s.ask_current_live() || s.ask_meeting_id().is_some());
+        if s.selected.is_some() || s.live_scope_available() {
+            menu.item(
+                ask_menu_checked(
+                    ask_menu_focus(
+                        menu_row("This meeting", p, None, Some(&icons::MEETINGS), None),
+                        p,
+                    ),
+                    p,
+                    this,
+                )
+                .key("ask-options-this-meeting")
+                .gap(Space::X10)
+                .h(DOCK_BUTTON)
+                .on_press(|s: &mut State| s.set_ask_scope(false)),
+            );
+        }
+        if let Some(scope) = scoped {
+            let name = scoped_choice_name(s, scope);
+            let kind = match scope {
+                AskScope::Project(_) => Some("Project"),
+                AskScope::Person(_) => Some("Person"),
+                AskScope::Team(_) => Some("Team"),
+                _ => None,
+            };
+            menu.item(
+                ask_menu_checked(ask_menu_row(name, p, kind), p, true)
+                    .key("ask-options-scoped")
+                    .h(DOCK_BUTTON)
+                    .on_press(|s: &mut State| s.ask_settings.scope_open = false),
+            );
+        }
         menu.item(
-            ask_menu_checked(ask_menu_row("All notes", p, None), p, !this)
-                .key("ask-options-all-meetings")
-                .on_press(|s: &mut State| s.set_ask_scope(true)),
+            ask_menu_checked(
+                ask_menu_focus(
+                    menu_row("All notes", p, None, Some(&icons::MEMORY), None),
+                    p,
+                ),
+                p,
+                scoped.is_none() && !this,
+            )
+            .key("ask-options-all-meetings")
+            .gap(Space::X10)
+            .h(DOCK_BUTTON)
+            .on_press(|s: &mut State| s.set_ask_scope(true)),
         );
+        if !no_agent(s, s.asks.contains_key(&s.ask_key())) {
+            menu.item(
+                ask_menu_focus(
+                    menu_row("Something else", p, None, Some(&icons::SEARCH), Some("@")),
+                    p,
+                )
+                .key("ask-options-something-else")
+                .gap(Space::X10)
+                .h(DOCK_BUTTON)
+                .on_press(open_scope_search),
+            );
+        }
     } else {
         menu.item(
             ask_menu_checked(ask_menu_row("This company", p, None), p, true)
                 .key("ask-options-this-company")
+                .h(DOCK_BUTTON)
                 .on_press(|s: &mut State| s.ask_settings.scope_open = false),
         );
     }
@@ -1366,73 +2304,64 @@ fn agent_provider(agent: &str) -> &'static str {
 }
 
 fn options_provider(s: &State) -> &'static str {
-    if s.ask_settings.connection.settings.enabled {
-        return "auto";
+    let connection = &s.ask_settings.connection.settings;
+    if connection.enabled {
+        return match connection.endpoint() {
+            Ok(url) if core::provider::is_local(&url) => "local",
+            Ok(url) if url.host_str() == Some("openrouter.ai") => "openrouter",
+            Ok(_) => "chat-completions",
+            Err(_) => "auto",
+        };
     }
-    let pick = if s.ask_live_meeting() {
-        s.ask_settings.meeting_override.as_ref()
-    } else {
-        s.ask_settings.pick.as_ref()
-    };
-    let Some((name, _)) = pick else {
-        return "auto";
-    };
-    s.runners
-        .iter()
-        .find(|r| r.name == *name)
-        .map(|r| agent_provider(core::ask_options::agent_name(r)))
-        .unwrap_or("auto")
+    current_agent_name(s).map_or("auto", agent_provider)
 }
 
-fn options_button(s: &State, k: &Kit, p: Palette, icon_only: bool, layer: &mut Vec<El>) -> El {
-    let scope = scope_text(s);
-    let label = roles::CONTROL.line(scope, p.soft).key("ask-scope");
-    let hint = super::widgets::HelpHint::Model.build(k, p, layer);
+pub(super) fn options_button(s: &State, p: Palette) -> El {
+    let scope = if s.page() == Page::Chats {
+        s.chats
+            .active
+            .as_ref()
+            .map(|t| super::chats::scope_short_label(&t.meta.scope).to_owned())
+            .unwrap_or_default()
+    } else {
+        scope_text(s)
+    };
+    let model = picker_label(s);
     let toggle = |s: &mut State, tx: &mut Tx| {
-        let settings = &mut s.ask_settings;
-        settings.scope_open = !settings.scope_open;
-        settings.options_section = None;
-        if settings.scope_open {
-            tx.focus_when_shown("ask-options-scope", tx.by_keys());
+        s.ask_settings.scope_open = !s.ask_settings.scope_open;
+        s.ask_settings.options_section = None;
+        if s.ask_settings.scope_open {
+            tx.focus_when_shown(first_options_focus_key(s), tx.by_keys());
         }
     };
     pressable(
-        row()
-            .items_center()
-            .gap(6.0)
-            .child(
-                icons::draw(
-                    icons::provider_mark(options_provider(s)),
-                    icons::INLINE,
-                    p.soft,
-                )
-                .key("ask-options-provider")
-                .a11y_hidden(),
+        row().items_center().justify_center().child(
+            icons::draw(
+                icons::provider_mark(options_provider(s)),
+                icons::ROW,
+                p.soft,
             )
-            .children((!icon_only).then_some(label))
-            .children((!icon_only).then(|| {
-                icons::draw(&icons::CHEVRON_DOWN, 11.0, p.soft)
-                    .key("ask-options-chevron")
-                    .a11y_hidden()
-            })),
+            .key("ask-options-provider")
+            .a11y_hidden(),
+        ),
     )
     .key(OPTIONS_KEY)
-    .label("Ask options")
-    .description(scope)
-    .h(32.0)
-    .pl(10.0)
-    .pr(8.0)
-    .radius(16.0)
+    .fill(if s.ask_settings.scope_open {
+        p.sel
+    } else {
+        Color::TRANSPARENT
+    })
+    .label(format!("Ask model: {model}"))
+    .description(scope.clone())
+    .help(format!("{model} \u{b7} {scope}"))
+    .help_above()
+    .size(DOCK_BUTTON, DOCK_BUTTON)
+    .radius(DOCK_BUTTON / 2.0)
     .hover(p.button_hover)
     .preserve_focus_on_press(true)
+    .tab_always(true)
     .expanded(s.ask_settings.scope_open)
     .focus_ring(1.0, 0.0, p.line)
-    .hover_group_shared("help-hint-model")
-    .child(
-        hint.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .inert()
-            .dim(0.0),
-    )
     .on_press(toggle)
     .on_key(move |s, event, tx| {
         if event.key != Key::Enter || event.mods != rune::Mods::default() {
@@ -1490,6 +2419,15 @@ pub(super) fn picker_label(s: &State) -> String {
         return short_model(s);
     }
     let current = choice_label(s, s.ask_runner_name(), s.ask_model().as_deref());
+    if s.page() == Page::Chats {
+        return if s.runners.iter().any(|r| {
+            Some(r.name.as_str()) == s.ask_runner_name() && core::ask_options::supports_thinking(r)
+        }) {
+            format!("{current} · {}", s.ask_thinking().label())
+        } else {
+            current
+        };
+    }
     match s.asks.get(&s.ask_key()) {
         Some(run)
             if Some(run.runner.as_str()) != s.ask_runner_name() || run.model != s.ask_model() =>
@@ -1517,22 +2455,19 @@ pub(super) fn choice_label(s: &State, name: Option<&str>, model: Option<&str>) -
 
 fn picker_choice(name: &str, p: Palette, detail: Option<&str>, checked: bool) -> El {
     // The pointer can still be over a row when the options menu becomes the picker.
-    let row = menu_row_base(name, p, detail, None, None)
-        .hover(p.chip)
-        .focus_within_flat();
+    let row = menu_row_base(name, p, detail, None, None).hover(p.chip);
     ask_menu_checked(ask_menu_focus(row, p), p, checked)
 }
 
 pub(super) fn picker_model_row(label: &str, p: Palette, chosen: bool) -> El {
     // Rune checks truncation on the help element itself. Let the row draw its label.
     let row = roles::NAV
-        .line(label, p.ink)
+        .choice_name(label, p.ink)
         .label(label)
-        .help_when_truncated(label)
         .h(30.0)
         .px(8.0)
         .py(5.0)
-        .radius(6.0)
+        .radius(corner(6.0))
         .focusable(true)
         .no_focus_ring()
         .hover(p.chip)
@@ -1647,6 +2582,11 @@ fn picker_agents(s: &State, p: Palette, selected: Option<&str>) -> AskMenu {
         choice_label(s, default_runner.as_deref(), default_model.as_deref())
     };
     let auto = picker_choice("Auto", p, Some(&default), !overridden);
+    let auto = if overridden {
+        auto
+    } else {
+        auto.focus_within_flat()
+    };
     let initial = selected.is_none();
     let auto = if initial { auto.autofocus() } else { auto };
     menu.item(
@@ -1715,6 +2655,7 @@ fn runner_choice(s: &State, p: Palette) -> AskMenu {
             let fill = if selected { p.sel } else { p.button_hover };
             menu.item(
                 picker_choice(level.label(), p, Some(detail), selected)
+                    .focus_within_flat()
                     .hover(fill)
                     .focus_fill(fill)
                     .key(effort_key(level))
@@ -1760,9 +2701,10 @@ fn runner_choice(s: &State, p: Palette) -> AskMenu {
         for (index, (label, id)) in models.into_iter().enumerate() {
             let chosen = s.ask_runner_name() == Some(runner.as_str()) && current == id;
             #[cfg(test)]
-            let label = dock_tests::FIRST_MODEL_LABEL
+            let label = dock_tests::MODEL_LABELS
                 .get()
-                .filter(|_| index == 0)
+                .get(index)
+                .copied()
                 .map_or(label, str::to_owned);
             let row = picker_model_row(&label, p, chosen);
             let row = if thinks {
@@ -1845,13 +2787,92 @@ pub(super) const DOCK_BUTTON: f32 = 32.0;
 const CAPSULE_GAP: f32 = Space::X12;
 pub(super) const FADE_CLEAR: f32 = 190.0;
 
-fn scope_text(s: &State) -> &'static str {
-    if s.companies.open {
-        "This company"
-    } else if s.ask_current_live() || s.ask_meeting_id().is_some() {
-        "This meeting"
+const TOKEN_H: f32 = Space::X20 + Space::X4;
+const TOKEN_CLOSE: f32 = Space::X20;
+const TOKEN_CHROME: f32 = Space::X8 + Space::X4 + Space::X20 + Space::X4;
+
+fn scope_token(s: &State, p: Palette, max_width: f32) -> Option<El> {
+    let scope = if let Some(scoped) = s.active_scoped_ask() {
+        scoped_choice_name(s, scoped)
     } else {
-        "All notes"
+        scope_label(scope_token_all(s)?).to_owned()
+    };
+    let label = format!("@{scope}");
+    let close_label = format!("Remove {scope} scope");
+    let text_width = (max_width - TOKEN_CHROME).max(Space::X32);
+    let close = pressable(
+        row()
+            .size(TOKEN_CLOSE, TOKEN_CLOSE)
+            .center()
+            .child(icons::draw(&icons::X, icons::INLINE, p.soft).a11y_hidden()),
+    )
+    .key("ask-scope-token-clear")
+    .role("button")
+    .label(close_label.clone())
+    .help(close_label)
+    .radius(TOKEN_CLOSE / 2.0)
+    .hover(p.chip)
+    .preserve_focus_on_press(true)
+    .focusable(false)
+    .on_press(|s: &mut State, tx: &mut Tx| {
+        s.set_ask_scope(page_scope_all(s));
+        keep_question_focus(s, tx);
+    });
+    Some(
+        row()
+            .key("ask-scope-token")
+            .role("group")
+            .label(format!("Ask scope: {scope}"))
+            .h(TOKEN_H)
+            .max_w(max_width)
+            .shrink()
+            .pl(Space::X8)
+            .pr(Space::X4)
+            .gap(Space::X4)
+            .items_center()
+            .radius(crate::ui::kit::tokens::Radius::CARD)
+            .fill(p.sel)
+            .child(
+                roles::NAV
+                    .medium()
+                    .line(label, p.ink)
+                    .max_w(text_width)
+                    .a11y_hidden(),
+            )
+            .child(close),
+    )
+}
+
+fn scope_text(s: &State) -> String {
+    if s.companies.open {
+        "This company".into()
+    } else if let Some(scope) = s.active_scoped_ask() {
+        scoped_display_name(s, scope)
+    } else {
+        scope_label(current_scope_all(s)).into()
+    }
+}
+
+/// The single source for the Ask input's placeholder and accessibility label, matching
+/// the scope `send_question` and `all_context` actually send.
+fn ask_context_label(s: &State) -> String {
+    if s.companies.open {
+        s.companies
+            .selected
+            .as_ref()
+            .and_then(|id| s.orgs.orgs.get(&s.orgs.resolve_org_id(id).0))
+            .map(|org| org.data.name.trim())
+            .filter(|name| !name.is_empty())
+            .map(|name| format!("Ask about {name}"))
+            .unwrap_or_else(|| "Ask about this company".into())
+    } else if let Some(scope) = s.active_scoped_ask() {
+        format!("Ask about {}", scoped_display_name(s, scope))
+    } else if s.ask_current_live() || s.ask_meeting_id().is_some() {
+        "Ask about this meeting".into()
+    } else if s.on_memory() {
+        "Ask about Memory".into()
+    } else {
+        "Ask anything".into()
     }
 }
 
@@ -1866,57 +2887,78 @@ pub(super) fn thread_shown(s: &State) -> bool {
         return false;
     }
     let id = s.ask_key();
-    !s.saved.messages.is_empty() || s.asks.contains_key(&id) || s.ask_errors.contains_key(&id)
+    !s.saved.messages.is_empty()
+        || ask_pending(s, &id)
+        || s.ask_errors.contains_key(&id)
+        || s.unsaved_answer(&id).is_some()
 }
 
-#[derive(Default)]
-pub(super) struct DockScroll {
-    observed: Rc<Cell<Option<&'static str>>>,
-    shown: Option<&'static str>,
+/// Where the reader left the Ask thread. The thread mounts again on every page, so the place is
+/// kept here, for one conversation at a time.
+struct ThreadPlace {
+    key: ThreadKey,
+    y: f32,
+    /// The reader scrolled to the end, so the thread opens at its end even if it has grown.
+    end: bool,
 }
 
-fn dock_scroll_key(s: &State, key: &'static str) -> &'static str {
-    match key {
-        "check-scroll" if !s.check.report_open => "diary-feed",
-        "memory-scroll" if !s.memory.browse => "memory-landing",
-        _ => key,
-    }
+/// The Ask scope, its chat and that chat's first message.
+type ThreadKey = (String, Option<String>, Option<String>);
+
+fn thread_key(s: &State) -> ThreadKey {
+    (
+        s.ask_key(),
+        s.active_scoped_thread_id().map(str::to_string),
+        s.saved.messages.first().and_then(|m| m.id.clone()),
+    )
 }
 
-pub(super) fn track_page_scroll(s: &State, viewport: El, key: &'static str) -> El {
-    let key = dock_scroll_key(s, key);
-    let observed = s.ask_scroll.observed.clone();
-    let waker = s.waker.clone();
-    viewport.chain_scroll_offset(move |at| {
-        let remained_short = observed.get() == Some(key) && at.offset[1] >= 8.0;
-        let short = (remained_short || at.offset[1] > 24.0).then_some(key);
-        if observed.replace(short) != short
-            && let Some(wake) = &waker
-        {
-            wake();
+fn keep_thread_place(s: &State, list: El) -> El {
+    let place = s.ask_scroll.thread.clone();
+    let key = thread_key(s);
+    list.chain_scroll_offset(move |at| {
+        if at.source == rune::ScrollSource::None {
+            return;
+        }
+        let (y, max) = (at.offset[1], at.max[1]);
+        let mut place = place.borrow_mut();
+        let by_reader = at.source != rune::ScrollSource::Programmatic;
+        let was_end = place.as_ref().is_some_and(|p| p.end && p.key == key);
+        *place = Some(ThreadPlace {
+            key: key.clone(),
+            y,
+            end: max > 0.0 && y >= max - 1.0 && (by_reader || was_end),
+        });
+    })
+    .on_mount(|s: &mut State, tx: &mut Tx| {
+        if s.pending_thread.is_some() {
+            return;
+        }
+        let key = thread_key(s);
+        match &*s.ask_scroll.thread.borrow() {
+            Some(place) if place.key == key && place.end => {
+                tx.scroll_to_bottom_instant("thread-scroll");
+            }
+            Some(place) if place.key == key && place.y > 0.0 => {
+                tx.scroll_to_instant("thread-scroll", 0.0, place.y);
+            }
+            _ => {}
         }
     })
 }
 
-pub(super) fn page_scroll(s: &State, content: El, key: &'static str) -> El {
-    track_page_scroll(s, super::widgets::scroll(content, key), key)
+#[derive(Default)]
+pub(super) struct DockScroll {
+    thread: Rc<RefCell<Option<ThreadPlace>>>,
+    slash_index: Cell<usize>,
+    slash_dismissed: Cell<bool>,
+    at_index: Cell<usize>,
+    at_dismissed: Cell<bool>,
+    options_at_suffix: RefCell<Option<String>>,
 }
 
-pub(super) fn detail_scroll(s: &State, content: El, key: &'static str, covers: bool) -> El {
-    if covers {
-        page_scroll(s, content, key)
-    } else {
-        super::widgets::scroll(content, key)
-    }
-}
-
-pub(super) fn poll_scroll(s: &mut State, tx: &mut Tx) -> bool {
-    let shown = s.ask_scroll.observed.get();
-    let changed = std::mem::replace(&mut s.ask_scroll.shown, shown) != shown;
-    if changed {
-        tx.animated();
-    }
-    local_picker::poll(s, tx) || changed
+pub(super) fn forget_thread_place(s: &State) {
+    s.ask_scroll.thread.take();
 }
 
 /// Where focus goes when the menus close because the card renders its no-agent branch:
@@ -1930,114 +2972,6 @@ fn no_agent_focus_key(s: &State) -> &'static str {
     }
 }
 
-fn focus_layer_button(e: El, p: Palette, choose: fn(&mut State, &mut Tx)) -> El {
-    pressable(e)
-        .hover(p.button_hover)
-        .focus_ring(1.0, -1.0, p.accent)
-        .preserve_focus_on_press(true)
-        .help_above()
-        .on_press(choose)
-        .on_key(move |s, e, tx| {
-            if e.key != Key::Enter || e.mods != rune::Mods::default() {
-                return false;
-            }
-            if !tx.key_repeat() {
-                choose(s, tx);
-            }
-            true
-        })
-}
-
-const CHIP_GAP: f32 = 6.0;
-const CHIP_PAD: [f32; 2] = [9.0, 11.0];
-const CHIP_ROW_PAD: [f32; 2] = [8.0, 4.0];
-const MORE_PROMPTS: &str = "More prompts";
-const MORE_GAP: f32 = 3.0;
-const MORE_PAD: [f32; 2] = [10.0, 6.0];
-const HISTORY_SIZE: f32 = 28.0;
-
-fn more_prompts(s: &State, p: Palette, short: bool) -> El {
-    focus_layer_button(
-        row()
-            .items_center()
-            .gap(MORE_GAP)
-            .child(roles::CONTROL.line(if short { "More" } else { MORE_PROMPTS }, p.ink))
-            .child(icons::draw(&icons::CHEVRON_RIGHT, icons::INLINE, p.soft).a11y_hidden()),
-        p,
-        |s, tx| {
-            s.ask_settings.options_section = Some(AskOptionsSection::Prompts);
-            s.ask_settings.scope_open = true;
-            tx.focus_when_shown("ask-options-all-prompts", tx.by_keys());
-        },
-    )
-    .key("ask-more-prompts")
-    .label(MORE_PROMPTS)
-    .help("Saved prompts")
-    .h(26.0)
-    .radius(13.0)
-    .pl(MORE_PAD[0])
-    .pr(MORE_PAD[1])
-    .expanded(prompts_open(s))
-}
-
-fn history(s: &State, p: Palette) -> El {
-    let button = focus_layer_button(
-        row()
-            .items_center()
-            .justify_center()
-            .child(icons::draw(&icons::CLOCK, icons::ROW, p.soft).a11y_hidden()),
-        p,
-        |s, tx| {
-            s.ask_settings.scope_open = false;
-            s.thread_hidden = false;
-            keep_question_focus(s, tx);
-        },
-    )
-    .key("ask-history")
-    .label("History")
-    .help("Past chats")
-    .size(HISTORY_SIZE, HISTORY_SIZE)
-    .radius(HISTORY_SIZE / 2.0);
-    if s.saved.messages.is_empty() {
-        ask_menu_disabled(button)
-    } else {
-        button
-    }
-}
-
-#[rustfmt::skip]
-fn quick_chips(s: &State, p: Palette, (count, short): (usize, bool), motion: AskMotion, height: f32, pending: bool) -> El {
-    let open = height > 0.0;
-    let shown = open && s.question.text.trim().is_empty() && !pending;
-    let mut fade = motion.chip_fade;
-    fade.delay = if shown { motion.chip_delay } else { 0.0 };
-    let chip = |e: El| {
-        let e = pressable(e)
-            .h(26.0).pl(CHIP_PAD[0]).pr(CHIP_PAD[1]).min_w(0.0).shrink()
-            .radius(13.0).clip_rounded(13.0)
-            .opacity(if shown { 1.0 } else { 0.0 }).opacity_motion(fade)
-            .motion(motion.paint).transition(Transition::none())
-            .hover(p.button_hover).preserve_focus_on_press(true);
-        if shown { e } else { e.w(0.0).px(0.0).inert().a11y_hidden() }
-    };
-    let chips = prompt_list(s).into_iter().take(count).enumerate().map(|(index, prompt)| {
-        chip(row().items_center().child(roles::CONTROL.line(prompt, p.ink)))
-            .key(format!("ask-quick-{index}")).label(format!("Ask: {prompt}"))
-            .fill(p.sel).on_press(move |s: &mut State, tx: &mut rune::Tx| submit(s, prompt, tx))
-    });
-    row().key("ask-chip-row").w_full()
-        .h(height)
-        .pl(CHIP_ROW_PAD[0]).pr(CHIP_ROW_PAD[1])
-        .items_center().gap(if open { CHIP_GAP } else { 0.0 })
-        .clip_rounded(0.0).motion(motion.card).transition(Transition::none())
-        .children(chips)
-        .children((open && s.ask_open).then(|| [more_prompts(s, p, short), el().grow(1.0).a11y_hidden(), history(s, p)]).into_iter().flatten())
-        .on_key(|_s: &mut State, e, tx| {
-            if e.key != Key::Escape { return false; }
-            tx.blur();
-            true
-        })
-}
 const VOICE_INPUT_AVAILABLE: bool = false;
 
 static MICROPHONE: rune::Icon = rune::Icon {
@@ -2205,15 +3139,9 @@ pub(super) fn recording_dock(s: &State, p: Palette) -> Option<El> {
 /// The recording pill rides beside the bar on every page (issue 1175, rule 3),
 /// gated on a live session, a selected meeting or the recorder running so idle
 /// pages neither build it nor read a meeting file for it.
-pub fn overlay(
-    s: &State,
-    k: &Kit,
-    p: Palette,
-    scroll: impl Into<Option<&'static str>>,
-    layer: &mut Vec<El>,
-) -> El {
+pub fn overlay(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let lead = super::live::parts_control(s, p);
-    overlay_at(s, k, p, layer, lead, None, (None, scroll.into()))
+    overlay_at(s, k, p, layer, lead, None, None)
 }
 
 /// The bar with room for more: `lead` sits beside the pill, and
@@ -2226,13 +3154,12 @@ pub fn overlay_with(
     lead: Option<El>,
     above: Option<El>,
 ) -> El {
-    overlay_at(s, k, p, layer, lead, above, (None, Some("live-scroll")))
+    overlay_at(s, k, p, layer, lead, above, None)
 }
 
 pub(super) struct ReadingPlacement {
     pub gutter: f32,
     pub yield_thread: bool,
-    pub scroll: &'static str,
 }
 
 const SAVED_MEETING_ASK_INSET: f32 = 20.0;
@@ -2252,35 +3179,8 @@ pub(super) fn reading_overlay(
     lead: Option<El>,
     placement: ReadingPlacement,
 ) -> El {
-    let scroll = placement.scroll;
     let above = super::live::generate_pill_in_stack(s, p);
-    overlay_at(s, k, p, layer, lead, above, (Some(placement), Some(scroll)))
-}
-
-/// Places `lead` in its own capsule beside `bar` at wider widths, bottoms
-/// aligned, or returns `bar` alone when `lead` rides inside the bar. An open card reaches
-/// `side_pad` past the pill on each side; the inset and the smaller gap keep both in place.
-fn with_capsule(
-    lead: Option<El>,
-    bar: El,
-    outside: bool,
-    width: f32,
-    (side_pad, bottom_pad): (f32, f32),
-) -> El {
-    if outside {
-        row()
-            .key("ask-bar-row")
-            .w_full()
-            .max_w(width)
-            .self_center()
-            .gap(CAPSULE_GAP - side_pad)
-            .pl(side_pad)
-            .items_end()
-            .children(lead.map(|lead| lead.pb(bottom_pad)))
-            .child(bar.grow(1.0).min_w(0.0))
-    } else {
-        bar
-    }
+    overlay_at(s, k, p, layer, lead, above, Some(placement))
 }
 
 fn overlay_at(
@@ -2290,7 +3190,7 @@ fn overlay_at(
     layer: &mut Vec<El>,
     lead: Option<El>,
     above: Option<El>,
-    (reading, _scroll): (Option<ReadingPlacement>, Option<&'static str>),
+    reading: Option<ReadingPlacement>,
 ) -> El {
     if s.ask_hidden {
         let bottom_inset = if reading.is_some() || s.on_live() {
@@ -2314,7 +3214,7 @@ fn overlay_at(
         return hidden_bar(s, p, lead, gutter, bottom_inset);
     }
     let id = s.ask_key();
-    let pending = s.asks.contains_key(&id);
+    let pending = ask_pending(s, &id);
     let pane_width = s.app_w.get() - super::nav::width(s);
     let compact = pane_width < 600.0;
     let page = s.page();
@@ -2363,9 +3263,7 @@ fn overlay_at(
         stack = stack.child(
             row().w_full().justify_end().child(
                 super::widgets::button(
-                    if s.check_back {
-                        "\u{2039} Back to the check"
-                    } else if s.returns_to_answer() {
+                    if s.returns_to_answer() {
                         "\u{2039} Back to your answer"
                     } else {
                         "\u{2191} Back to the summary point"
@@ -2416,7 +3314,7 @@ fn overlay_at(
                 .w_full()
                 .px(14.0)
                 .py(8.0)
-                .radius(10.0)
+                .radius(corner(10.0))
                 .fill(p.card)
                 .border(1.0, p.line),
         );
@@ -2424,7 +3322,6 @@ fn overlay_at(
     let no_agent = no_agent(s, pending);
     let open = !no_agent && card_open(s);
     let empty = s.question.text.trim().is_empty();
-    let reading_dock = reading.is_some() && !s.meeting_ui.tabs;
     let paused_live = s.on_live()
         && s.live
             .as_ref()
@@ -2436,40 +3333,43 @@ fn overlay_at(
     } else {
         80.0
     };
-    let compact_lead = open && compact && lead.is_some();
-    let capsule_outside = lead.is_some() && !compact;
+    let compact_lead = compact && lead.is_some();
     let (left, right, gap) = if no_agent {
-        let capsule_inside = compact && lead.is_some();
-        let left = if capsule_inside {
+        let left = if lead.is_some() {
             Space::X8
         } else {
             Space::X16
         };
         (left, Space::X8, Space::X8)
     } else if compact_lead {
-        (3.0, 3.0, 1.0)
-    } else if compact && !open {
-        (8.0, 6.0, 1.0)
+        (Space::X8, Space::X8, Space::X4)
     } else if compact {
-        (18.0, 8.0, 6.0)
+        (Space::X16, Space::X8, Space::X4)
+    } else if lead.is_some() {
+        (Space::X8, Space::X8, Space::X8)
     } else {
         (20.0, 8.0, 4.0)
     };
     let show_mic = VOICE_INPUT_AVAILABLE && open && empty && !pending;
-    let show_options = open || s.on_live();
-    let options_icon_only = compact && lead.is_some();
+    let mic_room = if show_mic { DOCK_BUTTON + gap } else { 0.0 };
     let editor_min = if compact_lead {
-        let mic_room = if show_mic { DOCK_BUTTON + gap } else { 0.0 };
         let field_overhead = left + right + 3.0 * gap + DOCK_BUTTON + mic_room;
         let room = ask_width.min(pane_width - 2.0 * gutter) - lead_width - field_overhead;
         (room - DOCK_BUTTON).clamp(0.0, 90.0)
     } else {
         0.0
     };
-    let layer_pad = if open { 4.0 } else { 0.0 };
-    let layer_bottom_pad = if reading.is_some() { layer_pad } else { 0.0 };
-    let chip_row_height = if open { 42.0 - layer_bottom_pad } else { 0.0 };
-    let wrap_radius = if open { 28.0 } else { ASK_HEIGHT / 2.0 };
+    let lead_room = if lead.is_some() {
+        lead_width + gap
+    } else {
+        0.0
+    };
+    let input_room = ask_width.min(pane_width - 2.0 * gutter)
+        - left
+        - right
+        - lead_room
+        - mic_room
+        - 2.0 * (gap + DOCK_BUTTON);
     let motion = motion_policy(s);
     let field = row()
         .key("ask-field")
@@ -2479,50 +3379,19 @@ fn overlay_at(
         .pl(left)
         .pr(right)
         .motion(motion.card);
-    let capsule_room = if capsule_outside {
-        lead_width + CAPSULE_GAP
-    } else {
-        0.0
-    };
-    let chip_room = ask_width.min(pane_width - 2.0 * gutter) - capsule_room;
-    let chip_fit = quick_chip_fit(s, reading_dock, chip_room);
-    let chips = quick_chips(s, p, chip_fit, motion, chip_row_height, pending);
-    let top_slot = col()
-        .key("ask-top-slot")
+    let wrap = col()
+        .key("ask-wrap")
         .w_full()
-        .motion(motion.card)
-        .child(chips);
-    let wrap = if capsule_outside {
-        col()
-            .key("ask-wrap")
-            .px(layer_pad)
-            .pb(layer_bottom_pad)
-            .radius(wrap_radius)
-            .motion(motion.card)
-            .child(top_slot)
-    } else {
-        col()
-            .key("ask-wrap")
-            .w_full()
-            .max_w(ask_width + 2.0 * layer_pad)
-            .self_center()
-            .px(layer_pad)
-            .pb(layer_bottom_pad)
-            .radius(wrap_radius)
-            .motion(motion.card)
-            .child(top_slot)
-    };
+        .max_w(ask_width)
+        .self_center()
+        .radius(ASK_HEIGHT / 2.0)
+        .motion(motion.card);
     let pill = col()
         .key("ask-pill")
         .w_full()
         .radius(crate::ui::kit::tokens::Radius::ASK)
         .pixel_snap(false);
-    // The focus surface extends below the field without moving the field.
-    let dock = col()
-        .key("ask-controls")
-        .self_stretch()
-        .mx(-layer_pad)
-        .mb(-layer_bottom_pad);
+    let dock = col().key("ask-controls").self_stretch();
     let bottom_inset = if reading.is_some() || s.on_live() {
         SAVED_MEETING_ASK_INSET
     } else if s.companies.open {
@@ -2532,13 +3401,11 @@ fn overlay_at(
     } else {
         14.0
     };
-    mount_ask_menus(s, k, p, layer, shown_quick_chips(s, pending, chip_fit.0));
+    mount_ask_menus(s, k, p, layer);
+    mount_slash_menu(s, k, p, layer);
+    mount_at_menu(s, k, p, layer);
     if no_agent {
-        let (field, capsule_lead) = if capsule_outside {
-            (field, lead)
-        } else {
-            (field.children(lead), None)
-        };
+        let field = field.children(lead);
         let field = if super::ai_notes::setup_visible(s) && !s.ai_notes.ask_setup_open {
             field.child(
                 super::widgets::action("Ask anything", p)
@@ -2562,55 +3429,142 @@ fn overlay_at(
                         .on_press(|s: &mut State| s.refresh_ai_notes()),
                 )
         };
-        let pill = raised(pill.child(field), p);
-        let wrap = wrap.box_shadow(crate::ui::kit::tokens::Elevation::edge_fade(p.bg));
-        let bar = with_capsule(
-            capsule_lead,
-            wrap.child(pill),
-            capsule_outside,
-            ask_width + 2.0 * layer_pad,
-            (layer_pad, layer_bottom_pad),
-        );
-        let dock = dock.child(bar);
+        let pill = pill
+            .fill(p.card)
+            .border(1.0, p.line)
+            .shadow(2.0, 12.0, p.shadow)
+            .child(field);
+        let dock = dock.child(wrap.child(pill));
         return place(s, stack.child(dock), bottom_inset);
     }
+    let mut ask_label = ask_context_label(s);
+    let input_style = || roles::control_style(rune::TextStyle::new(13.5, 400.0).lh(20.0));
+    let token_width = (input_room.max(0.0) / 3.0).min(ORDINARY_ASK_WIDTH / 4.0);
+    let scoped = s.active_scoped_ask();
+    let has_token = scoped.is_some() || scope_token_all(s).is_some();
+    let fits = |label: &str, room: f32| {
+        rune::text::measure_line_metrics(label, input_style(), Some(room.max(1.0))).len() == 1
+    };
+    let room = input_room - Space::X12;
+    let (pill, input_token) = if has_token && !fits(&ask_label, room - token_width) {
+        if !fits(&ask_label, room) {
+            ask_label = match scoped {
+                Some(AskScope::Project(_)) => "Ask about this project",
+                _ => "Ask here",
+            }
+            .into();
+        }
+        let token_row = row()
+            .w_full()
+            .pl(left)
+            .pr(right)
+            .pt(Space::X8)
+            .children(scope_token(s, p, input_room.max(0.0)));
+        (pill.child(token_row), None)
+    } else {
+        (pill, scope_token(s, p, token_width))
+    };
+    let placeholder =
+        if lead.is_some() && (s.ask_current_live() || has_token) && !fits(&ask_label, room) {
+            "Ask here"
+        } else {
+            ask_label.as_str()
+        };
     let input = TextInput::new(&s.question)
         .plain()
-        .placeholder(if s.companies.open {
-            s.companies
-                .selected
-                .as_ref()
-                .and_then(|id| s.companies.data.catalog.records.get(id))
-                .map(|c| format!("Ask about {}", c.name))
-                .unwrap_or_else(|| "Ask about this company".into())
-        } else {
-            "\u{2009}Ask anything".into()
-        })
-        .label(if s.companies.open {
-            "Ask about this company"
-        } else if s.ask_meeting_id().is_some() || s.ask_current_live() {
-            "Ask about this meeting"
-        } else {
-            "Ask about your meetings"
-        })
+        .placeholder(format!("\u{2009}{placeholder}"))
+        .label(ask_label)
         .height(DOCK_BUTTON)
         .animate_edit_layout()
-        .text_style(rune::TextStyle::new(13.5, 400.0).lh(20.0))
-        .on_edit(|s: &mut State| &mut s.question)
+        .text_style(input_style())
+        .on_line_edit(|s: &mut State| &mut s.question)
+        .on_change(|s: &mut State, tx| {
+            if at_menu_open(s) {
+                s.ask_scroll.at_index.set(0);
+                tx.scroll_into_view_in("ask-at-scroll-area", "ask-at-0");
+            }
+            if slash_menu_open(s) {
+                s.ask_scroll.slash_index.set(0);
+                tx.scroll_into_view_in("ask-slash-scroll-area", "ask-slash-0");
+            }
+        })
         .on_submit(|s: &mut State, tx| {
             let q = s.question.text.clone();
             submit(s, &q, tx);
         })
         .on_key(|s: &mut State, e: &KeyEvent, tx: &mut Tx| {
-            if e.key == Key::Tab && e.mods == rune::Mods::default() {
-                if card_open(s) || s.on_live() {
-                    tx.focus(OPTIONS_KEY, true);
-                } else if !s.question.text.trim().is_empty() && !s.asks.contains_key(&s.ask_key()) {
-                    tx.focus("ask-send", true);
-                } else {
-                    return false;
-                }
+            if e.key == Key::Backspace
+                && e.mods == rune::Mods::default()
+                && (s.active_scoped_ask().is_some() || scope_token_all(s).is_some())
+                && s.question.range() == (0, 0)
+            {
+                s.set_ask_scope(page_scope_all(s));
                 return true;
+            }
+            if at_menu_open(s) {
+                let matches = at_matches(s);
+                if let Some(action) = input_menu_key(
+                    e,
+                    &s.ask_scroll.at_index,
+                    matches.len(),
+                    !matches.is_empty(),
+                    true,
+                    &s.ask_scroll.at_dismissed,
+                ) {
+                    if action == InputMenuAction::Pick {
+                        let selected = s.ask_scroll.at_index.get().min(matches.len() - 1);
+                        pick_at_scope(s, matches[selected].scope.clone(), tx);
+                    } else if e.key == Key::Escape
+                        && let Some(suffix) = s.ask_scroll.options_at_suffix.take()
+                        && matches!(at_query(&s.question), Some((0, _, _)))
+                        && s.question
+                            .text
+                            .trim_start_matches(|c: char| !c.is_whitespace())
+                            == suffix
+                    {
+                        remove_at_query(s);
+                        keep_question_focus(s, tx);
+                    } else if matches!(e.key, Key::Up | Key::Down) {
+                        let selected = s.ask_scroll.at_index.get();
+                        tx.scroll_into_view_in("ask-at-scroll-area", format!("ask-at-{selected}"));
+                    }
+                    return true;
+                }
+            }
+            if slash_menu_open(s) {
+                let matches = slash_matches(s);
+                let total = if matches.is_empty() {
+                    1
+                } else {
+                    matches.len() + 1
+                };
+                if let Some(action) = input_menu_key(
+                    e,
+                    &s.ask_scroll.slash_index,
+                    total,
+                    !matches.is_empty(),
+                    false,
+                    &s.ask_scroll.slash_dismissed,
+                ) {
+                    if action == InputMenuAction::Pick {
+                        let selected = s.ask_scroll.slash_index.get().min(total - 1);
+                        if selected < matches.len() {
+                            submit(s, matches[selected], tx);
+                        } else {
+                            s.question.clear();
+                            open_prompt_library(s, tx);
+                        }
+                    } else if matches!(e.key, Key::Up | Key::Down) {
+                        let selected = s.ask_scroll.slash_index.get();
+                        let key = if selected == matches.len() {
+                            "ask-slash-library".into()
+                        } else {
+                            format!("ask-slash-{selected}")
+                        };
+                        tx.scroll_into_view_in("ask-slash-scroll-area", key);
+                    }
+                    return true;
+                }
             }
             if e.key != Key::Escape {
                 return false;
@@ -2624,56 +3578,40 @@ fn overlay_at(
                 tx.blur();
             }
             true
-        })
-        .build(k)
-        .key("ask-input")
-        .grow(1.0)
-        .min_w(editor_min);
+        });
+    let input = match input_token {
+        Some(token) => input.leading(token),
+        None => input,
+    };
+    let input = input.build(k).key("ask-input").grow(1.0).min_w(editor_min);
     let stack = stack.children(s.runner_error.as_ref().map(|error| {
         roles::META
             .wrap(format!("Could not load Ask models. {error}"), p.warn)
             .role("alert")
     }));
     let error = s.ask_errors.contains_key(&id);
-    let (fill, y, blur) = if open {
-        (p.raised, 12.0, 32.0)
-    } else {
-        (p.card, 2.0, 12.0)
-    };
     let pill = if error {
         pill.border(1.0, p.warn)
     } else {
         pill.focus_within_ring(1.5, -1.5, p.accent)
-    };
-    let (field, capsule_lead) = if capsule_outside {
-        (field, lead)
-    } else {
-        (field.children(lead), None)
+            .focus_within_flat()
     };
     let field = field
+        .children(lead)
         .child(input)
         .children(show_mic.then(|| microphone(p)))
-        .children(show_options.then(|| options_button(s, k, p, options_icon_only, layer)))
+        .child(options_button(s, p))
         .child(action(s, p, pending, empty));
     let pill = pill
-        .fill(fill)
-        .hover(if open { fill } else { p.chip })
+        .fill(p.card)
+        .shadow(2.0, 12.0, p.shadow)
+        .hover(if open { p.card } else { p.chip })
         .motion(motion.card)
         .child(field);
     let wrap = wrap
-        .fill(if open { fill } else { rune::Color::TRANSPARENT })
-        .shadow(y, blur, p.shadow)
-        .box_shadow(crate::ui::kit::tokens::Elevation::edge_fade(p.bg))
         .on_press(|_: &mut State, tx: &mut rune::Tx| tx.focus("ask-input", false))
         .child(pill);
-    let bar = with_capsule(
-        capsule_lead,
-        wrap,
-        capsule_outside,
-        ask_width + 2.0 * layer_pad,
-        (layer_pad, layer_bottom_pad),
-    );
-    place(s, stack.child(dock.child(bar)), bottom_inset)
+    place(s, stack.child(dock.child(wrap)), bottom_inset)
 }
 
 fn place(s: &State, stack: El, bottom_inset: f32) -> El {
@@ -2745,7 +3683,7 @@ mod meeting_agent_tests {
             state,
             |s: &State, _| {
                 let p = super::super::theme::palette(true);
-                overlay(s, &super::super::theme::kit(&p), p, None, &mut Vec::new())
+                overlay(s, &super::super::theme::kit(&p), p, &mut Vec::new())
             },
             (360.0, 900.0),
             rune::Env::default(),
@@ -2791,6 +3729,16 @@ mod meeting_agent_tests {
         );
     }
     #[test]
+    fn company_scope_offers_only_the_current_company() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.companies.open = true;
+        let mut menu = AskMenu::default();
+        scope_choices(&state, super::super::theme::palette(false), &mut menu);
+        assert_eq!(menu.rows.len(), 1);
+    }
+
+    #[test]
     fn options_provider_mark_follows_the_explicit_pick() {
         crate::test_paths::isolate();
         let mut state = State::new();
@@ -2800,10 +3748,20 @@ mod meeting_agent_tests {
         state.runners = runners;
         state.ask_settings.connection.settings.enabled = false;
 
+        state.runner = None;
         assert_eq!(options_provider(&state), "auto");
         state.ask_settings.pick = Some(("Codex".into(), Some("gpt-6.1-terra".into())));
         assert_eq!(options_provider(&state), "codex");
         state.ask_settings.pick = None;
+        assert_eq!(options_provider(&state), "auto");
+        state.runner = Some("Codex".into());
+        assert_eq!(options_provider(&state), "codex");
+        state.ask_settings.connection.settings = core::provider::Settings::openrouter();
+        state.ask_settings.connection.settings.enabled = true;
+        assert_eq!(options_provider(&state), "openrouter");
+        state.ask_settings.connection.settings.base_url = core::provider::LOCAL_URL.into();
+        assert_eq!(options_provider(&state), "local");
+        state.ask_settings.connection.settings.base_url.clear();
         assert_eq!(options_provider(&state), "auto");
     }
 
@@ -2819,6 +3777,218 @@ mod meeting_agent_tests {
         run.starting_codex = false;
         run.turn_started = true;
         assert!(status(&run).0.starts_with("Thinking,"));
+    }
+
+    #[test]
+    fn ask_tab_order_visits_more_prompts_and_history_and_reverses() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        let runners: Vec<core::Runner> =
+            serde_json::from_str(include_str!("../../default-runners.json")).unwrap();
+        state.runner_found = runners.iter().map(|r| r.name.clone()).collect();
+        state.runners = runners;
+        state.ask_open = true;
+        state.thread_hidden = true;
+        state.question = rune::TextEdit::new("");
+        state.question.focused = true;
+        state.saved.messages.push(core::Message {
+            role: "user".into(),
+            text: "hi".into(),
+            ..Default::default()
+        });
+        let mut runtime = rune::Runtime::new(
+            state,
+            |s: &State, _| {
+                let p = super::super::theme::palette(true);
+                col()
+                    .child(
+                        el().key("before-ask")
+                            .role("button")
+                            .label("Before")
+                            .size(80.0, 24.0)
+                            .focusable(true),
+                    )
+                    .child(overlay(
+                        s,
+                        &super::super::theme::kit(&p),
+                        p,
+                        &mut Vec::new(),
+                    ))
+                    .child(
+                        el().key("after-ask")
+                            .role("button")
+                            .label("After")
+                            .size(80.0, 24.0)
+                            .focusable(true),
+                    )
+            },
+            (1280.0, 900.0),
+            rune::Env::default(),
+        );
+        runtime.frame(0.0);
+        let elements = runtime.elements();
+        assert!(
+            elements
+                .iter()
+                .all(|e| e.key.as_deref() != Some("ask-chip-row")),
+            "prompt chip row must not render above the pill"
+        );
+        assert!(
+            elements
+                .iter()
+                .all(|e| e.key.as_deref() != Some("ask-more-prompts")
+                    && e.key.as_deref() != Some("ask-history")),
+            "prompt and history buttons belong inside the model menu"
+        );
+
+        let focused_key = |rt: &rune::Runtime<State>| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.focused)
+                .and_then(|e| e.key)
+        };
+        let shift_tab = KeyEvent {
+            key: Key::Tab,
+            mods: rune::Mods {
+                shift: true,
+                ..rune::Mods::default()
+            },
+        };
+        let tab = KeyEvent {
+            key: Key::Tab,
+            mods: rune::Mods::default(),
+        };
+
+        runtime.update(|_, tx| tx.focus("before-ask", true));
+        runtime.frame(0.0);
+        let mut forward = vec!["before-ask".to_owned()];
+        for _ in 0..12 {
+            runtime.key(tab.clone());
+            runtime.frame(0.0);
+            let key =
+                focused_key(&runtime).unwrap_or_else(|| panic!("focus dropped after {forward:?}"));
+            let done = key == "after-ask";
+            forward.push(key);
+            if done {
+                break;
+            }
+        }
+        assert_eq!(
+            forward.last().map(String::as_str),
+            Some("after-ask"),
+            "Tab from History must reach next control: {forward:?}"
+        );
+        let pos = |target: &str| {
+            forward
+                .iter()
+                .position(|k| k == target)
+                .unwrap_or_else(|| panic!("forward Tab skipped {target}: {forward:?}"))
+        };
+        let toggle_pos = pos("ask-toggle");
+        let clear_pos = pos("ask-clear");
+        let input_pos = pos("input");
+        let options_pos = pos("ask-options");
+        assert!(
+            toggle_pos < clear_pos && clear_pos < input_pos && input_pos < options_pos,
+            "Tab order violated: {forward:?}"
+        );
+
+        let mut backward = vec!["after-ask".to_owned()];
+        for _ in 0..12 {
+            runtime.key(shift_tab.clone());
+            runtime.frame(0.0);
+            let key = focused_key(&runtime)
+                .unwrap_or_else(|| panic!("focus dropped while reversing after {backward:?}"));
+            let done = key == "before-ask";
+            backward.push(key);
+            if done {
+                break;
+            }
+        }
+        backward.reverse();
+        assert_eq!(
+            backward, forward,
+            "Shift+Tab must be exact reverse of forward Tab"
+        );
+    }
+
+    #[test]
+    fn ask_options_model_row_truncates_256_byte_id_to_one_line() {
+        let model_id = format!("provider/{}", "m".repeat(247));
+        assert_eq!(model_id.len(), 256);
+        let text_system = rune::text::TextSystem::new(
+            super::super::theme::fonts(),
+            (super::super::theme::SANS, "Inter"),
+        );
+        let mut runtime = rune::Runtime::with_text(
+            model_id.clone(),
+            |id: &String, _| {
+                let p = super::super::theme::palette(false);
+                col().child(
+                    col().key("model-menu").w(200.0).child(
+                        ask_model_row("Model", p, id)
+                            .key("ask-options-model")
+                            .h(42.0),
+                    ),
+                )
+            },
+            (240.0, 200.0),
+            rune::Env::default(),
+            text_system,
+        );
+        runtime.frame(0.0);
+        let elements = runtime.elements();
+        let menu = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("model-menu"))
+            .unwrap();
+        let row = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("ask-options-model"))
+            .unwrap();
+        let desc = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("description"))
+            .unwrap();
+        assert_eq!(row.label.as_deref(), Some("Model"));
+        assert_eq!(row.description.as_deref(), Some(model_id.as_str()));
+        assert_eq!(desc.help.as_deref(), Some(model_id.as_str()));
+        assert_eq!(
+            menu.rect[2], 200.0,
+            "menu container widened beyond 200 px: {:?}",
+            menu.rect
+        );
+        assert!(
+            row.rect[2] <= menu.rect[2] + 0.5,
+            "row overflowed width: row={:?} menu={:?}",
+            row.rect,
+            menu.rect
+        );
+        assert_eq!(row.rect[3], 42.0, "row height changed: {:?}", row.rect);
+        assert!(
+            desc.rect[3] <= 18.0,
+            "long model id wrapped past one line: {:?}",
+            desc.rect
+        );
+        assert!(
+            desc.rect[0] + desc.rect[2] <= row.rect[0] + row.rect[2] + 0.5,
+            "description overflowed row horizontally: desc={:?} row={:?}",
+            desc.rect,
+            row.rect
+        );
+        assert!(
+            desc.rect[1] + desc.rect[3] <= row.rect[1] + row.rect[3] + 0.5,
+            "description overflowed row vertically: desc={:?} row={:?}",
+            desc.rect,
+            row.rect
+        );
+    }
+
+    #[test]
+    fn citation_links_put_the_meeting_title_on_one_line() {
+        for raw in crate::ui::list::BROKEN_TITLES {
+            assert_eq!(short_title(raw), "Supplier catch up", "{raw:?}");
+        }
     }
 }
 

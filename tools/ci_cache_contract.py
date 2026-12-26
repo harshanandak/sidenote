@@ -4,6 +4,7 @@ import argparse
 from copy import deepcopy
 from pathlib import Path
 import re
+import tomllib
 
 import yaml
 
@@ -34,10 +35,10 @@ SAVE = "actions/cache/save"
 UPLOAD = "actions/upload-artifact"
 DOWNLOAD = "actions/download-artifact"
 WRITER_SHARDS = {
-    "linux": "stable-asr",
-    "windows": "library-asr",
+    "linux": "matrix.shard == 'stable-asr'",
+    "windows": "matrix.entry.name == 'library-asr'",
 }
-RESTORE_ONLY = {"windows-checks", "windows-integration", "ui-kit"}
+RESTORE_ONLY = set()
 CARGO_JOBS = set(WRITER_SHARDS) | RESTORE_ONLY
 WINDOWS_WRITER_JOB = "windows"
 PATHS = [
@@ -52,7 +53,7 @@ ASR_JOB = "windows-asr-msvc"
 ASR_VULKAN_DIMENSION = "${{ env.VULKAN_SDK_VERSION }}"
 ASR_HASH_FILES = ("${{ hashFiles('source/crates/sidenote-asr/Cargo.lock', "
                   "'source/crates/sidenote-asr/Cargo.toml', 'source/crates/sidenote-recorder/Cargo.toml', "
-                  "'source/.cargo/config.toml') }}")
+                  "'source/crates/sidenote-speakers/Cargo.toml', 'source/.cargo/config.toml') }}")
 ASR_PATHS = [
     "~/.cargo/registry",
     "~/.cargo/git",
@@ -69,6 +70,33 @@ METADATA_WARMUP_COMMANDS = [
     "cargo clippy --workspace --locked --all-targets --features asr-runtime -- -D warnings",
     "cargo clippy --workspace --locked --all-targets --features dev,asr-runtime -- -D warnings",
 ]
+TOOLCHAIN_FILES = [
+    ".github/workflows/ci.yml",
+    ".github/workflows/release.yml",
+    ".github/workflows/render.yml",
+    "CONTRIBUTING.md",
+    "README.md",
+    "build.ps1",
+    "docs/linux-desktop.md",
+    "docs/linux-server.md",
+    "src/ui/kit/gallery/README.md",
+    "tests/linux_package.py",
+    "tools/check.py",
+    "tools/linux_test_env.sh",
+    "tools/local-build-tests.ps1",
+    "tools/pack_linux.py",
+    "tools/pack_release.ps1",
+    "tools/perf/README.md",
+    "tools/release_ci.ps1",
+    "tools/release_gate.ps1",
+    "tools/release_pack.ps1",
+    "tools/release_update_proof.ps1",
+    "tools/workflows/pr-preflight.mjs",
+    "tools/workflows/rust-check.mjs",
+]
+TOOLCHAIN_NAME = re.compile(
+    r"""(?:RUSTUP_TOOLCHAIN[ \t]*[:=]|\btoolchain:|--toolchain[ ]|toolchain[ ]install[ ]|toolchains/"""
+    r"""|cargo[ ]\+|\.ps1[ ]\+|'\+(?=\S+-x86_64)|`(?=[\w.]+-x86_64)|'\^(?=\S+-x86_64))[ \t]*["']?([\w.\\]+)""")
 SETUP_CACHE_INPUTS = {
     "msys2/setup-msys2": ("cache", "${{ " + MAIN_PUSH + " }}"),
     "oven-sh/setup-bun": ("no-cache", "${{ !(" + MAIN_PUSH + ") }}"),
@@ -130,7 +158,7 @@ def restore_key_prefix(runner_label, extra_dimensions=(), hash_files=ROOT_HASH_F
 
 
 def writer_save_if(job_id):
-    return SAVE_IF + f" && matrix.shard == '{WRITER_SHARDS[job_id]}'"
+    return SAVE_IF + f" && {WRITER_SHARDS[job_id]}"
 
 
 def run_commands(step):
@@ -156,6 +184,12 @@ def check_split_cargo_cache(job_id, job, *, paths, key, restore_prefix, save_if,
         require(save.get("with", {}).get("key") == SAVE_KEY, f"{job_id}: save must use the primary restore key")
         require(steps.index(save) == len(steps) - 1,
                 f"{job_id}: cache save must be the final step after the test steps")
+        prune = steps[-2]
+        python = "python3" if job_id == "linux" else "python"
+        require(prune.get("run") == f"{python} -I tools/ci_prune_cargo.py"
+                and expression(prune.get("if", "")) == save_if,
+                f"{job_id}: prune immediately before save under the same writer condition")
+        require_fatal(prune, f"{job_id}: pruning failures must block the save")
     restore_settings = restore.get("with", {})
     require(restore_settings.get("key") == key,
             f"{job_id}: cache key must include schema, runner, target, toolchain, manifests and config")
@@ -259,6 +293,24 @@ def check_asr_selection(jobs):
             "gate: WINDOWS_ASR_MSVC must use the asr output")
 
 
+def rust_channel():
+    return tomllib.loads(Path("rust-toolchain.toml").read_text(encoding="utf-8"))["toolchain"]["channel"]
+
+
+def check_toolchain_names(path, text):
+    version = rust_channel().partition("-")[0]
+    require(re.fullmatch(r"\d+\.\d+\.\d+", version), "rust-toolchain.toml must name an exact Rust version")
+    names = [name.replace("\\", "") for name in TOOLCHAIN_NAME.findall(text)]
+    require(names, f"{path}: expected a Rust toolchain name")
+    for name in names:
+        require(name == version, f"{path}: Rust toolchain {name} differs from {version} in rust-toolchain.toml")
+
+
+def check_toolchain_files():
+    for path in TOOLCHAIN_FILES:
+        check_toolchain_names(path, Path(path).read_text(encoding="utf-8"))
+
+
 def cargo_signature(job):
     rust = next(step for step in action_steps(job, "dtolnay/rust-toolchain") if step.get("id") == "rust")
     settings = rust.get("with", {})
@@ -272,6 +324,10 @@ def check_cargo_producers(jobs):
         if action_steps(job, SAVE):
             key = action_steps(job, RESTORE)[0].get("with", {}).get("key")
             producers.setdefault(key, []).append(job_id)
+    windows = jobs[WINDOWS_WRITER_JOB]
+    require(windows.get("runs-on") == "windows-latest"
+            and cargo_signature(windows) == ("x86_64-pc-windows-gnu", rust_channel(), "x86_64-pc-windows-gnu"),
+            f"{WINDOWS_WRITER_JOB}: cache key has no compatible cache-writer producer")
     for job_id in sorted(CARGO_JOBS):
         job = jobs[job_id]
         key = action_steps(job, RESTORE)[0].get("with", {}).get("key")
@@ -399,7 +455,16 @@ def self_test(workflow):
         writer_save(document, WINDOWS_WRITER_JOB)["if"] = "success()"
 
     def ui_kit_cache_writer(document):
-        add_cache_writer(document, "ui-kit")["if"] = "success()"
+        writer_save(document, WINDOWS_WRITER_JOB)["if"] = SAVE_IF + " && matrix.entry.name == 'ui-kit'"
+
+    def checks_cache_writer(document):
+        writer_save(document, WINDOWS_WRITER_JOB)["if"] = SAVE_IF + " && matrix.entry.name == 'checks'"
+
+    def integration_cache_writer(document):
+        writer_save(document, WINDOWS_WRITER_JOB)["if"] = SAVE_IF + " && matrix.entry.name == 'integration'"
+
+    def combined_entry_cache_writer(document):
+        writer_save(document, WINDOWS_WRITER_JOB)["if"] = SAVE_IF + " && contains(matrix.entry.parts, 'library-asr')"
 
     def main_cancellation(document):
         document["concurrency"]["cancel-in-progress"] = "true"
@@ -437,7 +502,7 @@ def self_test(workflow):
         writer_save(document, WINDOWS_WRITER_JOB)["if"] = SAVE_IF
 
     def windows_writer_wrong_shard(document):
-        writer_save(document, WINDOWS_WRITER_JOB)["if"] = SAVE_IF + " && matrix.shard == 'ui-asr'"
+        writer_save(document, WINDOWS_WRITER_JOB)["if"] = SAVE_IF + " && matrix.entry.name == 'ui-asr'"
 
     def windows_writer_second_shard(document):
         first = writer_save_if(WINDOWS_WRITER_JOB)
@@ -447,14 +512,8 @@ def self_test(workflow):
     def second_windows_cache_writer(document):
         add_cache_writer(document, WINDOWS_WRITER_JOB)
 
-    def linux_coverage_cache_writer(document):
-        add_cache_writer(document, "linux-coverage")["with"]["key"] = "shared-linux-cache"
-
-    def windows_coverage_cache_writer(document):
-        add_cache_writer(document, "windows-coverage")["with"]["key"] = "shared-windows-cache"
-
-    def windows_checks_cache_writer(document):
-        add_cache_writer(document, "windows-checks")
+    def gate_cache_writer(document):
+        add_cache_writer(document, "gate")["with"]["key"] = "shared-gate-cache"
 
     def writer_key_mismatch(document):
         job = document["jobs"][WINDOWS_WRITER_JOB]
@@ -466,7 +525,7 @@ def self_test(workflow):
     def writer_toolchain_mismatch(document):
         rust = next(step for step in action_steps(document["jobs"][WINDOWS_WRITER_JOB], "dtolnay/rust-toolchain")
                     if step.get("id") == "rust")
-        rust["with"]["toolchain"] = "stable-x86_64-pc-windows-msvc"
+        rust["with"]["toolchain"] = rust_channel().replace("-gnu", "-msvc")
 
     def windows_save_before_tests(document):
         job = document["jobs"][WINDOWS_WRITER_JOB]
@@ -474,6 +533,9 @@ def self_test(workflow):
         save = writer_save(document, WINDOWS_WRITER_JOB)
         steps.remove(save)
         steps.insert(steps.index(action_steps(job, RESTORE)[0]) + 1, save)
+
+    def optional_prune(document):
+        document["jobs"][WINDOWS_WRITER_JOB]["steps"][-2]["continue-on-error"] = True
 
     def windows_metadata_warmup_missing(document):
         steps = document["jobs"][WINDOWS_WRITER_JOB]["steps"]
@@ -509,21 +571,23 @@ def self_test(workflow):
     rejects(missing_merge_group, "CI triggers must be")
     rejects(extra_trigger, "CI triggers must be")
     rejects(pr_cache_write, "save must require")
-    rejects(ui_kit_cache_writer, "ui-kit must be restore-only")
+    rejects(ui_kit_cache_writer, "designated writer shard")
+    rejects(checks_cache_writer, "designated writer shard")
+    rejects(integration_cache_writer, "designated writer shard")
+    rejects(combined_entry_cache_writer, "designated writer shard")
     rejects(linux_writer_without_shard, "designated writer shard")
     rejects(linux_writer_wrong_shard, "designated writer shard")
     rejects(windows_writer_without_shard, "designated writer shard")
     rejects(windows_writer_wrong_shard, "designated writer shard")
     rejects(windows_writer_second_shard, "designated writer shard")
     rejects(second_windows_cache_writer, "expected one designated Cargo save")
-    rejects(linux_coverage_cache_writer, "unexpected cache action")
-    rejects(windows_coverage_cache_writer, "unexpected cache action")
-    rejects(windows_checks_cache_writer, "windows-checks must be restore-only")
+    rejects(gate_cache_writer, "unexpected cache action")
     rejects(writer_key_mismatch, "no compatible cache-writer producer")
     rejects(writer_toolchain_mismatch, "no compatible cache-writer producer")
     rejects(missing_restore_keys, "restore-keys must be exactly the compatibility prefix")
     rejects(broad_restore_key, "restore-keys must be exactly the compatibility prefix")
     rejects(included_incremental_directory, "exclude incremental directories")
+    rejects(optional_prune, "pruning failures must block the save")
     rejects(windows_save_before_tests, "final step after the test steps")
     rejects(windows_metadata_warmup_missing, "metadata warm-up")
     rejects(windows_metadata_warmup_wrong_condition, "metadata warm-up must use the writer cache condition")
@@ -642,6 +706,17 @@ def self_test(workflow):
                 settings["key"] = "-".join(dimensions[:index] + dimensions[index + 1:])
 
             rejects(missing_key_dimension, "cache key must include")
+
+    for path in TOOLCHAIN_FILES:
+        text = Path(path).read_text(encoding="utf-8")
+        for match in TOOLCHAIN_NAME.finditer(text):
+            for other in ("stable", "1.0.0"):
+                try:
+                    check_toolchain_names(path, text[:match.start(1)] + other + text[match.end(1):])
+                except ValueError as error:
+                    require(f"toolchain {other} differs from" in str(error), f"{path}: unexpected error: {error}")
+                else:
+                    raise ValueError(f"{path}: contract accepted Rust toolchain {other}")
     print("CI cache contract fixtures passed")
 
 
@@ -652,6 +727,7 @@ def main():
     args = parser.parse_args()
     try:
         workflow = yaml.load(args.workflow.read_text(encoding="utf-8"), Loader=WorkflowLoader)
+        check_toolchain_files()
         if args.self_test:
             self_test(workflow)
         else:

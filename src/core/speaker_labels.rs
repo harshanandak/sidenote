@@ -15,6 +15,8 @@ use std::{borrow::Cow, collections::BTreeMap, io, path::Path};
 pub(crate) const FILE: &str = "speaker-labels.json";
 const SCHEMA: u32 = 3;
 type Fps = BTreeMap<String, String>;
+#[cfg(test)]
+thread_local! {static PARSES:std::cell::Cell<usize>=const{std::cell::Cell::new(0)};}
 type SpLine = (u64, String);
 type Pairs<'a> = (&'a [SpLine], &'a [SpLine]);
 type LineEdit<'a> = (&'a RangeInclusive<u64>, Option<&'a str>, Option<&'a str>);
@@ -47,8 +49,13 @@ pub(crate) struct Labels {
 impl Labels {
     /// A missing or unreadable file leaves the recorded labels as they are.
     pub(crate) fn load(folder: &Path) -> Self {
-        let mut l = Self::read(folder).unwrap_or_default();
-        let pair = (!l.is_empty()).then(|| load_pair(folder)).flatten();
+        Self::read(folder)
+            .unwrap_or_default()
+            .with_pair(|| load_pair(folder))
+    }
+    fn with_pair(self, load: impl FnOnce() -> Option<Strs>) -> Self {
+        let mut l = self;
+        let pair = (!l.is_empty()).then(load).flatten();
         if let Some((raw, rec)) = pair.filter(|(r, _)| !r.is_empty()) {
             let orig = Box::new(l.clone());
             l.sync(&raw, &rec);
@@ -192,7 +199,8 @@ impl Labels {
             (diar && same(k)) || (!diar && !speakers::hex_id(k) && (new.contains_key(k) || emp))
         };
         let legacy = |k: &String| {
-            !speakers::hex_id(k) && new.contains_key(k) && !self.people.contains_key(k)
+            let number = speakers::hex_id(k) || speakers::is_number_label(k);
+            !number && new.contains_key(k) && !self.people.contains_key(k)
         };
         self.names.retain(|k, _| ok(k, old.is_empty()) || legacy(k));
         self.people.retain(|k, _| ok(k, false));
@@ -204,7 +212,12 @@ impl Labels {
         }
     }
     /// Keeps whole-speaker names and matching cluster `person_id` links; drops line overrides.
-    pub(crate) fn without_lines(dir: &Path, n: Option<&Strs>) -> io::Result<Option<Vec<u8>>> {
+    /// A speaker for whom `kept` is false loses both.
+    pub(crate) fn without_lines(
+        dir: &Path,
+        n: Option<&Strs>,
+        kept: impl Fn(&str) -> bool,
+    ) -> io::Result<Option<Vec<u8>>> {
         let mut l = Self::read(dir)?;
         l.check_legacy_tokens(|| {
             load_pair(dir)
@@ -219,6 +232,8 @@ impl Labels {
         let f = |(r, c): Strs| cluster_fps(&r, &c);
         let old = old.or_else(|| load_pair(dir).map(f)).unwrap_or_default();
         l.reconcile(&old, &new, false);
+        l.names.retain(|k, _| kept(k));
+        l.people.retain(|k, _| kept(k));
         l.words_fingerprint = n.map(|(r, _)| Words::of(r).hex());
         l.diarization_fingerprint = n.map(|(r, _)| Diarization::of(r).hex());
         l.cluster_fingerprints = new;
@@ -487,6 +502,8 @@ fn raw_at<'a>(al: Option<&'a [SpLine]>, i: usize, s: u64, r: &'a str) -> Option<
     speakers::hex_id(r).then_some(r).or_else(hit)
 }
 fn raw_lines(t: &str, div: u64) -> Vec<SpLine> {
+    #[cfg(test)]
+    PARSES.set(PARSES.get() + 1);
     let f = |l: &str| split_line(l).map(|(m, r)| (m / div, speakers::read_timed_label(&l[r])));
     t.split_inclusive('\n').filter_map(f).collect()
 }
@@ -685,6 +702,9 @@ pub fn person_id(d: &Path, sec: Option<u64>, r: Option<&str>, rec: &str) -> Opti
         return None;
     }
     let l = Labels::load(d);
+    linked_person(&l, sec, r, rec)
+}
+fn linked_person(l: &Labels, sec: Option<u64>, r: Option<&str>, rec: &str) -> Option<String> {
     let ks = [r.filter(|id| speakers::hex_id(id)), Some(rec)];
     let p = |nm: Option<&Fps>, pm: Option<&Fps>| {
         let has = |m: Option<&Fps>, k: &str| m.is_some_and(|x| x.contains_key(k));
@@ -701,6 +721,9 @@ pub fn bound_speakers(d: &Path) -> Vec<(String, String)> {
         return Vec::new();
     }
     let labels = Labels::load(d);
+    bound(&labels)
+}
+fn bound(labels: &Labels) -> Vec<(String, String)> {
     let recorded: std::collections::BTreeSet<_> = labels
         .disk
         .as_ref()
@@ -710,12 +733,13 @@ pub fn bound_speakers(d: &Path) -> Vec<(String, String)> {
         .collect();
     labels
         .people
-        .into_iter()
-        .filter(|(k, _)| speakers::hex_id(k) || recorded.contains(k))
+        .iter()
+        .filter(|(k, _)| speakers::hex_id(k) || recorded.contains(*k))
+        .map(|(k, v)| (k.clone(), v.clone()))
         .collect()
 }
 /// Held while the names, or the transcript they belong to, are written.
-pub(crate) fn lock(state: &Path, id: &str) -> io::Result<std::fs::File> {
+pub(crate) fn lock(state: &Path, id: &str) -> io::Result<store_io::LockGuard> {
     store_io::lock(&state.join(format!("local/speaker-labels/{id}.lock")))
 }
 /// Identifies a transcript by its times and words, whoever is named as saying them.
@@ -739,8 +763,11 @@ impl Words {
 pub struct Diarization(blake3::Hash);
 impl Diarization {
     pub fn of(raw_transcript: &str) -> Self {
+        Self::from_lines(&raw_lines(raw_transcript, 1000))
+    }
+    fn from_lines(lines: &[SpLine]) -> Self {
         let mut h = blake3::Hasher::new();
-        for (s, sp) in raw_lines(raw_transcript, 1000) {
+        for (s, sp) in lines {
             let (b, n) = (sp.as_bytes(), (sp.len() as u32).to_le_bytes());
             h.update(&s.to_le_bytes()).update(&n).update(b);
         }
@@ -850,42 +877,101 @@ pub fn speaker_name(raw: &str) -> Result<String, String> {
 }
 /// Seconds alone cannot distinguish overlapping clusters. Use the pressed line in the saved view.
 pub fn line_target(m: &Meeting, index: usize) -> Option<Target> {
-    let line = m.lines.get(index)?;
-    let state = super::state_dir();
-    let id = part_id(&m.folder, &state);
-    let ((raw, recorded), current) =
-        raw_and_recorded((&state, &super::meetings_dir()), &m.folder, id).ok()?;
-    let scope = if is_joined(m) {
-        let table = displayed_rows(m)?;
-        if id != Some(m.id.as_str()) || current.as_ref() != Some(table.as_ref()) {
+    m.lines.get(index)?;
+    SuggestionView::load(m, None)?.target(index)
+}
+
+/// A single disk revision, scoped to one suggestion pass.
+pub struct SuggestionView<'a> {
+    meeting: &'a Meeting,
+    labels: Labels,
+    table: Option<Arc<JoinedRows>>,
+    lines: Vec<SpLine>,
+    words: Words,
+    diarization: Diarization,
+}
+impl<'a> SuggestionView<'a> {
+    pub fn new(m: &'a Meeting, text: String) -> Option<Self> {
+        Self::load(m, Some(text))
+    }
+    fn load(m: &'a Meeting, text: Option<String>) -> Option<Self> {
+        let state = super::state_dir();
+        let id = part_id(&m.folder, &state);
+        let suggestions = text.is_some();
+        let ((raw, recorded), current) =
+            read_pair((&state, &super::meetings_dir()), &m.folder, id, text).ok()?;
+        let table = if id.is_some() || displayed_rows(m).is_some() {
+            let table = displayed_rows(m)?;
+            if id != Some(m.id.as_str()) || current.as_ref() != Some(table.as_ref()) {
+                return None;
+            }
+            Some(table)
+        } else {
+            None
+        };
+        let words = Words::of(&recorded);
+        let lines = raw_lines(&raw, 1000);
+        if words != Words::of(&m.transcript_raw) || lines.len() != m.lines.len() {
             return None;
         }
-        Some(table.scope(&m.id, index)?)
-    } else {
-        None
-    };
-    let words = Words::of(&recorded);
-    let lines = raw_lines(&raw, 1000);
-    let (sec, speaker) = lines.get(index)?;
-    if let Some(target) = &scope
-        && (target.row.second != *sec || target.row.raw != *speaker)
-    {
-        return None;
+        let diarization = Diarization::from_lines(&lines);
+        let labels = if suggestions {
+            Labels::read(&m.folder)
+                .unwrap_or_default()
+                .with_pair(|| Some((raw, recorded)))
+        } else {
+            Labels::default()
+        };
+        Some(Self {
+            meeting: m,
+            labels,
+            table,
+            lines,
+            words,
+            diarization,
+        })
     }
-    if words != Words::of(&m.transcript_raw)
-        || lines.len() != m.lines.len()
-        || Some(*sec) != line.seconds
-        || (scope.is_none() && !speakers::hex_id(speaker))
-    {
-        return None;
+    pub fn bound(&self) -> Vec<(String, String)> {
+        bound(&self.labels)
     }
-    Some(Target {
-        scope,
-        shown: line.who.clone(),
-        raw_speaker: speakers::hex_id(speaker).then(|| speaker.clone()),
-        words,
-        diarization: Some(Diarization::of(&raw)),
-    })
+    pub fn raw_speaker(&self, index: usize) -> Option<&str> {
+        self.lines.get(index).map(|(_, who)| who.as_str())
+    }
+    pub fn person(&self, second: u64, raw: &str, shown: &str) -> Option<String> {
+        linked_person(&self.labels, Some(second), Some(raw), shown)
+    }
+    pub fn target(&self, index: usize) -> Option<Target> {
+        let m = self.meeting;
+        let line = m.lines.get(index)?;
+        let scope = match &self.table {
+            Some(table) => Some(table.scope(&m.id, index)?),
+            None => None,
+        };
+        let lines = &self.lines;
+        let (sec, speaker) = lines.get(index)?;
+        if let Some(target) = &scope
+            && (target.row.second != *sec || target.row.raw != *speaker)
+        {
+            return None;
+        }
+        if Some(*sec) != line.seconds || (scope.is_none() && !speakers::hex_id(speaker)) {
+            return None;
+        }
+        Some(Target {
+            scope,
+            shown: line.who.clone(),
+            raw_speaker: speakers::hex_id(speaker).then(|| speaker.clone()),
+            words: self.words,
+            diarization: Some(self.diarization),
+        })
+    }
+}
+
+pub fn suggestion_disk_stamp(folder: &Path) -> Option<(String, String)> {
+    Some((
+        super::recording_source::revision::file(&folder.join("english-transcript.md")).ok()?,
+        super::recording_source::revision::file(&folder.join(FILE)).ok()?,
+    ))
 }
 
 fn load_pair(dir: &Path) -> Option<(String, String)> {
@@ -912,6 +998,14 @@ fn raw_and_recorded(
     dir: &Path,
     id: Option<&str>,
 ) -> io::Result<(Strs, Option<JoinedRows>)> {
+    read_pair((st, hex), dir, id, None)
+}
+fn read_pair(
+    (st, hex): Dirs<'_>,
+    dir: &Path,
+    id: Option<&str>,
+    text: Option<String>,
+) -> io::Result<(Strs, Option<JoinedRows>)> {
     let ses = id.map(|i| meeting_parts::read(st, i)).transpose()?;
     let ses = ses.flatten();
     if let Some(s) = ses.as_ref().filter(|s| s.shows_linked_text()) {
@@ -919,7 +1013,7 @@ fn raw_and_recorded(
         return Ok(((t.clone(), t), None));
     }
     let p = dir.join("english-transcript.md");
-    let r = match file_reads::text(&p, super::live::ROLLING_MAX_BYTES) {
+    let r = match text.map_or_else(|| file_reads::text(&p, super::live::ROLLING_MAX_BYTES), Ok) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
         raw => raw?,
     };
@@ -937,6 +1031,47 @@ mod tests {
 
     const RAW: &str = "[00:00:01.000] You (English): Hi\n[00:00:02.500] Them (English): Hello\n[00:00:09.000] Them (English): Bye\nstray Them (English): text\n";
 
+    fn compare(m: &Meeting) {
+        let view = file_reads::text(
+            &m.folder.join("english-transcript.md"),
+            super::super::live::ROLLING_MAX_BYTES,
+        )
+        .ok()
+        .and_then(|text| SuggestionView::new(m, text));
+        for (i, line) in m.lines.iter().enumerate() {
+            assert_eq!(view.as_ref().and_then(|v| v.target(i)), line_target(m, i));
+            if let (Some(v), Some(sec)) = (&view, line.seconds) {
+                assert_eq!(
+                    v.person(sec, &line.who, &line.who),
+                    person_id(&m.folder, Some(sec), Some(&line.who), &line.who)
+                );
+                assert_eq!(v.bound(), bound_speakers(&m.folder));
+            }
+        }
+    }
+    #[test]
+    fn refresh_tracks_disk_changes() {
+        let f = Fixture::new();
+        compare(&f.meeting);
+        let path = f.meeting.folder.join("english-transcript.md");
+        fs::write(&path, RAW.replace("Hi", "Changed")).unwrap();
+        compare(&f.meeting);
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        compare(&f.meeting);
+    }
+    #[test]
+    fn turns_reuse_parsed_rows() {
+        let raw = RAW.repeat(20);
+        let f = Fixture::with_transcript(&raw);
+        let view = SuggestionView::new(&f.meeting, raw).unwrap();
+        let before = PARSES.get();
+        for i in 0..f.meeting.lines.len() {
+            let _ = view.person(1, "You", "You");
+            let _ = view.target(i);
+        }
+        assert_eq!(before, PARSES.get());
+    }
     struct Fixture {
         root: tempfile::TempDir,
         meeting: Meeting,
@@ -995,6 +1130,24 @@ mod tests {
     }
 
     #[test]
+    fn a_name_on_a_number_goes_when_another_voice_gets_that_number() {
+        let pair = |at: &str| {
+            let line = |who: &str| format!("[00:00:{at}.000] {who} (English): Hello\n");
+            (line("s1"), line("Speaker_1"))
+        };
+        let (raw, recorded) = pair("02");
+        let mut labels = Labels {
+            names: Fps::from([("Speaker 1".into(), "Priya".into())]),
+            cluster_fingerprints: cluster_fps(&raw, &recorded),
+            ..Labels::default()
+        };
+        labels.sync(&raw, &recorded);
+        assert_eq!(labels.names["Speaker 1"], "Priya");
+        let (raw, recorded) = pair("07");
+        labels.sync(&raw, &recorded);
+        assert!(labels.names.is_empty());
+    }
+    #[test]
     fn legacy_recorded_override_survives_an_unrelated_edit_and_reload() {
         let raw = "[00:00:01] s1 (English): One\n[00:00:02] s1 (English): Two\n[00:00:03] s2 (English): Three";
         let mut f = Fixture::with_transcript(raw);
@@ -1028,7 +1181,7 @@ mod tests {
         );
         assert!(!labels.names.contains_key("jo smith"));
         let pair = load_pair(&folder).unwrap();
-        let bytes = Labels::without_lines(&folder, Some(&pair))
+        let bytes = Labels::without_lines(&folder, Some(&pair), |_| true)
             .unwrap()
             .unwrap();
         fs::write(folder.join(FILE), bytes).unwrap();
@@ -1052,7 +1205,7 @@ mod tests {
         assert_rollback_refuses_rename(&mut f);
         let folder = f.meeting.folder.clone();
         let pair = (raw.to_owned(), raw.to_owned());
-        let bytes = Labels::without_lines(&folder, Some(&pair))
+        let bytes = Labels::without_lines(&folder, Some(&pair), |_| true)
             .unwrap()
             .unwrap();
         fs::write(folder.join(FILE), bytes).unwrap();
@@ -1076,7 +1229,7 @@ mod tests {
                 .unwrap_err();
             assert!(err.contains("ambiguous legacy"));
             assert_eq!(
-                Labels::without_lines(&f.meeting.folder, None)
+                Labels::without_lines(&f.meeting.folder, None, |_| true)
                     .unwrap_err()
                     .kind(),
                 io::ErrorKind::InvalidData
@@ -1103,7 +1256,7 @@ mod tests {
         assert_ne!(expected["jo_smith"], cluster_fps(old, old)["jo smith"]);
         let mut synced = Labels::read(folder).unwrap();
         synced.sync(&next, &next);
-        let bytes = Labels::without_lines(folder, Some(&(next.clone(), next.clone())))
+        let bytes = Labels::without_lines(folder, Some(&(next.clone(), next.clone())), |_| true)
             .unwrap()
             .unwrap();
         let regenerated: Labels = serde_json::from_slice(&bytes).unwrap();
@@ -1688,10 +1841,13 @@ mod tests {
             Some("person-meera")
         );
 
-        let kept =
-            Labels::without_lines(&f.meeting.folder, Some(&(swapped.into(), swapped.into())))
-                .unwrap()
-                .unwrap();
+        let kept = Labels::without_lines(
+            &f.meeting.folder,
+            Some(&(swapped.into(), swapped.into())),
+            |_| true,
+        )
+        .unwrap()
+        .unwrap();
         let parsed: Labels = serde_json::from_slice(&kept).unwrap();
         assert_eq!(parsed.people.get("s1"), None);
         assert_eq!(parsed.people.get("s2"), None);
@@ -1706,6 +1862,7 @@ mod tests {
         let kept_same = Labels::without_lines(
             &f.meeting.folder,
             Some(&(same_clusters.into(), same_clusters.into())),
+            |_| true,
         )
         .unwrap()
         .unwrap();
@@ -2048,9 +2205,13 @@ mod tests {
             rendered,
             "[00:00:02.000] Ana_Silva (English): First\n[00:01:05.000] Ben_Lin (English): Second\n"
         );
-        let kept = Labels::without_lines(&f.meeting.folder, Some(&(raw.into(), prepared.into())))
-            .unwrap()
-            .unwrap();
+        let kept = Labels::without_lines(
+            &f.meeting.folder,
+            Some(&(raw.into(), prepared.into())),
+            |_| true,
+        )
+        .unwrap()
+        .unwrap();
         let parsed: Labels = serde_json::from_slice(&kept).unwrap();
         assert_eq!(
             parsed.people.get("Ana").map(String::as_str),
@@ -2597,9 +2758,10 @@ mod tests {
             r#"{"schema":1,"names":{"Them":"Asha"}}"#,
         )
         .unwrap();
-        let kept = Labels::without_lines(&f.meeting.folder, Some(&(new.into(), new.into())))
-            .unwrap()
-            .expect("the schema 1 name is kept");
+        let kept =
+            Labels::without_lines(&f.meeting.folder, Some(&(new.into(), new.into())), |_| true)
+                .unwrap()
+                .expect("the schema 1 name is kept");
         let parsed: Labels = serde_json::from_slice(&kept).unwrap();
         assert_eq!(parsed.names.get("Them").map(String::as_str), Some("Asha"));
         assert!(parsed.people.is_empty());
@@ -2784,6 +2946,7 @@ mod tests {
         joined_view(&[LEFT.len(), LEFT.len() + RIGHT.len()], |m| {
             let table = displayed_rows(m).unwrap();
             assert_eq!(table.rows.len(), m.lines.len());
+            compare(m);
             let left = line_target(m, 0).unwrap().scope.unwrap();
             let right = line_target(m, 1).unwrap().scope.unwrap();
             assert_eq!(left.row.part_id, "100-1");
@@ -2845,6 +3008,7 @@ mod tests {
                 fs::write(m.folder.join(FILE), saved.to_string()).unwrap();
                 assert_eq!(person_id(&m.folder, Some(2), Some("s1"), "Them"), None);
                 assert!(bound_speakers(&m.folder).is_empty());
+                compare(m);
                 assert!(line_target(m, 0).is_none());
                 assert!(line_target(m, 1).is_none());
             });

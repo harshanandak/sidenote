@@ -1,5 +1,6 @@
 use super::*;
-use crate::ui::kit::tokens::{Radius, Size, Space};
+use crate::ui::kit::line_input::LineInput;
+use crate::ui::kit::tokens::{Radius, Size, Space, corner, row_height};
 use crate::ui::widgets::ButtonDisabled;
 use chrono::NaiveDate;
 use std::collections::{BTreeSet, HashMap};
@@ -12,11 +13,12 @@ const MENU_W: f32 = 260.0;
 const WAIT_W: f32 = 84.0;
 const DIS_W: f32 = 84.0;
 const NAME_MIN_W: f32 = 64.0;
-const COMPACT_AT: f32 = 700.0;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct PersonRow {
     pub(super) name: String,
+    /// Names in saved items that resolve to this person, so search still finds them.
+    saved_as: BTreeSet<String>,
     pub(super) by_kind: [usize; 6],
     pub(super) waiting: usize,
     pub(super) remembered: usize,
@@ -26,6 +28,14 @@ pub(super) struct PersonRow {
 impl PersonRow {
     pub(super) fn total(&self) -> usize {
         self.waiting + self.remembered
+    }
+
+    fn matches_search(&self, query: &str) -> bool {
+        sidenote::core::normalize_search_text(&self.name).contains(query)
+            || self
+                .saved_as
+                .iter()
+                .any(|name| sidenote::core::normalize_search_text(name).contains(query))
     }
 }
 
@@ -59,7 +69,7 @@ fn slot(kind: RecordType) -> usize {
 }
 
 fn canonical_key(m: &MemState, name: &str) -> String {
-    sidenote::core::people::key(&m.teams.owner_name(name))
+    sidenote::core::people::key(&m.owner_name(name))
 }
 
 fn name_matches(m: &MemState, chosen: &str, people: &[String]) -> bool {
@@ -77,20 +87,16 @@ fn bump_all(
 ) {
     let mut seen: BTreeSet<String> = BTreeSet::new();
     for name in people {
-        let key = canonical_key(m, name);
-        if !seen.insert(key.clone()) {
-            continue;
+        let resolved = m.owner_name(name);
+        let key = sidenote::core::people::key(&resolved);
+        let entry = rows.entry(key.clone()).or_insert_with(|| PersonRow {
+            name: resolved,
+            ..Default::default()
+        });
+        if !entry.saved_as.contains(name) {
+            entry.saved_as.insert(name.clone());
         }
-        if !rows.contains_key(&key) {
-            rows.insert(
-                key.clone(),
-                PersonRow {
-                    name: m.teams.owner_name(name),
-                    ..Default::default()
-                },
-            );
-        }
-        if let Some(entry) = rows.get_mut(&key) {
+        if seen.insert(key) {
             entry.by_kind[slot(kind)] += 1;
             if waiting {
                 entry.waiting += 1;
@@ -117,7 +123,7 @@ fn compute_people(m: &MemState) -> Vec<PersonRow> {
         );
     }
     if !layout::pending_only(m.tab) {
-        let query = m.search.text.trim().to_lowercase();
+        let query = m.search_query();
         for record in &m.records {
             if record_matches(m, record, &query) {
                 bump_all(
@@ -291,7 +297,7 @@ fn person_row_el(
 ) -> El {
     let mut content = row()
         .w_full()
-        .h(ROW_H)
+        .h(row_height(ROW_H))
         .px(Space::X8)
         .gap(Space::X8)
         .items_center()
@@ -328,7 +334,7 @@ fn person_row_el(
             s.memory.ledger_cursor = index;
         });
     if chosen {
-        shell = shell.fill(p.sel).radius(Radius::ROW);
+        shell = shell.fill(p.sel).radius(corner(Radius::ROW));
     }
     shell
 }
@@ -417,7 +423,8 @@ fn conflict_box(s: &State, pp: &PendingProposal, p: Palette) -> El {
             .on_press(move |next: &mut State| next.proposal_reject(&reject_id)),
         );
     if needs_comment_detail {
-        actions = actions.child(
+        actions = actions.child(crate::ui::ask::keep_caret(
+            s,
             button(
                 "Review comment",
                 format!("memory-ledger-detail-{}", pr.id),
@@ -428,14 +435,14 @@ fn conflict_box(s: &State, pp: &PendingProposal, p: Palette) -> El {
             .on_press(move |next: &mut State| {
                 next.open_memory_detail(&detail_id, next.memory.diary_claim_only)
             }),
-        );
+        ));
     }
     let mut shell = col()
         .w_full()
         .px(Space::X12)
         .py(Space::X10)
         .gap(Space::X8)
-        .radius(Radius::ROW)
+        .radius(corner(Radius::ROW))
         .fill(p.warnbg)
         .child(roles::SMALL.wrap(comparison, p.ink).selectable(true))
         .child(roles::META.wrap(source, p.faint))
@@ -446,7 +453,7 @@ fn conflict_box(s: &State, pp: &PendingProposal, p: Palette) -> El {
     shell
 }
 
-pub(super) fn fact_row(fact: &Fact<'_>, key: &str, p: Palette) -> El {
+pub(super) fn fact_row(s: &State, fact: &Fact<'_>, key: &str, p: Palette) -> El {
     let id = fact.id().to_owned();
     let claim = fact.claim();
     let state_name = if fact.waiting() {
@@ -455,7 +462,7 @@ pub(super) fn fact_row(fact: &Fact<'_>, key: &str, p: Palette) -> El {
         "remembered"
     };
     let disagrees = matches!(fact, Fact::Waiting(pp) if pp.proposal.op == ProposalOp::Supersede);
-    pressable(
+    let line = pressable(
         col()
             .w_full()
             .gap(Space::X4)
@@ -476,9 +483,10 @@ pub(super) fn fact_row(fact: &Fact<'_>, key: &str, p: Palette) -> El {
     )
     .key(format!("{key}-{id}"))
     .label(format!("Open the claim: {claim}"))
-    .radius(Radius::ROW)
+    .radius(corner(Radius::ROW))
     .hover(p.chip)
-    .on_press(move |s: &mut State| s.open_memory_detail(&id, s.memory.diary_claim_only))
+    .on_press(move |s: &mut State| s.open_memory_detail(&id, s.memory.diary_claim_only));
+    crate::ui::ask::keep_caret(s, line)
 }
 
 fn pane(s: &State, entry: &PersonRow, p: Palette) -> El {
@@ -492,7 +500,7 @@ fn pane(s: &State, entry: &PersonRow, p: Palette) -> El {
         .copied()
         .filter(|pp| pp.proposal.op == ProposalOp::Supersede)
         .collect();
-    let query = m.search.text.trim().to_lowercase();
+    let query = m.search_query();
     let remembered: Vec<&MemoryRecord> = if layout::pending_only(m.tab) {
         Vec::new()
     } else {
@@ -603,7 +611,7 @@ fn pane(s: &State, entry: &PersonRow, p: Palette) -> El {
             col().w_full().children(
                 items
                     .iter()
-                    .map(|item| fact_row(item, "memory-ledger-fact", p)),
+                    .map(|item| fact_row(s, item, "memory-ledger-fact", p)),
             ),
         );
     }
@@ -706,15 +714,12 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
     let m = &s.memory;
     let rows = people(m);
     if rows.is_empty() {
-        let lay = Lay {
-            compact: width < COMPACT_AT,
-        };
         return if layout::pending_only(m.tab) {
-            deck::body(s, lay, width, p)
+            deck::body(s, width, p)
         } else {
             col()
                 .w_full()
-                .child(proposal_list(s, lay, p))
+                .child(proposal_list(s, p))
                 .child(record_list(s, width, p))
         };
     }
@@ -802,7 +807,7 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
             "Memory ledger. Arrow keys move between people. {}",
             person_label(&entry)
         ))
-        .focus_return("memory-layout-Ledger")
+        .focus_return("memory-layout")
         .on_key(key)
         .child(roles::META.wrap(
             "Memories grouped by person. Select someone to inspect or approve what SideNote remembers.",
@@ -826,28 +831,9 @@ pub(super) fn choose_person(s: &mut State, name: Option<String>) {
     }
 }
 
-pub(super) fn person_pill(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
+pub(super) fn person_menu(s: &State, k: &Kit, p: Palette, trigger: El, layer: &mut Vec<El>) -> El {
     let m = &s.memory;
     let open = m.person_menu;
-    let label = match &m.person {
-        Some(name) => format!("Person: {name} \u{25be}"),
-        None => "Person \u{25be}".to_string(),
-    };
-    let a11y = match &m.person {
-        Some(name) => format!("Person filter {name}. Change person filter"),
-        None => "Person filter".to_string(),
-    };
-    let toggle = !open;
-    let trigger = button(label, "memory-person-pill", m.person.is_some(), p)
-        .h(Size::CONTROL)
-        .expanded(open)
-        .label(a11y)
-        .on_press(move |next: &mut State, tx: &mut Tx| {
-            next.memory.person_menu = toggle;
-            if toggle {
-                tx.focus_when_shown("memory-person-search", true);
-            }
-        });
     let mut menu = Menu::new("memory-person-menu")
         .trigger(trigger)
         .open(open)
@@ -861,12 +847,12 @@ pub(super) fn person_pill(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -
         let search = TextInput::new(&m.person_query)
             .plain()
             .placeholder("Search people")
-            .on_edit(|next: &mut State| &mut next.memory.person_query)
+            .on_line_edit(|next: &mut State| &mut next.memory.person_query)
             .height(Size::CONTROL)
             .build(k)
             .key("memory-person-search")
             .border(Space::X1, p.line)
-            .radius(Radius::ROW)
+            .radius(corner(Radius::ROW))
             .fill(p.card)
             .min_w(Space::X0)
             .w_full();
@@ -876,10 +862,10 @@ pub(super) fn person_pill(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -
                 .checked(m.person.is_none())
                 .on_select(|next: &mut State| choose_person(next, None)),
         );
-        let query = m.person_query.text.trim().to_lowercase();
+        let query = sidenote::core::normalize_search_text(&m.person_query.text);
         let mut any = false;
         for entry in people(m) {
-            if !query.is_empty() && !entry.name.to_lowercase().contains(&query) {
+            if !query.is_empty() && !entry.matches_search(&query) {
                 continue;
             }
             any = true;
@@ -940,6 +926,7 @@ mod tests {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            interrupted: false,
             notes_freshness: Default::default(),
             notes: String::new(),
             lines: Default::default(),
@@ -949,7 +936,7 @@ mod tests {
             minutes: None,
             export_path: None,
             tags: Vec::new(),
-            search: String::new(),
+            search: Default::default(),
         }
     }
 
@@ -1049,6 +1036,149 @@ mod tests {
             layout::effective_layout(memory.layout_choice, memory.tab, false),
             layout::EffectiveLayout::List
         );
+    }
+
+    #[test]
+    fn ledger_merges_knowledge_base_alias_and_keeps_ambiguous_alias_separate() {
+        let config = sidenote::core::Config::default();
+        let roster = "\
+| Person | Role | Aliases |
+| --- | --- | --- |
+| Avery Reed | Lead | Avery R / Avery |
+| Avery Patel | Eng | Avery |
+";
+        let mut memory = MemState {
+            migrated: true,
+            tab: Tab::All,
+            affiliations: sidenote::core::people::Affiliations::with_roster(&config, roster),
+            ..Default::default()
+        };
+        memory.records.push(record(
+            "r1".into(),
+            RecordType::Decision,
+            "note-a",
+            &["Avery R"],
+        ));
+        memory.records.push(record(
+            "r2".into(),
+            RecordType::Person,
+            "note-a",
+            &["Avery Reed", "Avery R"],
+        ));
+        memory.records.push(record(
+            "r3".into(),
+            RecordType::Decision,
+            "note-a",
+            &["Avery"],
+        ));
+        let everyone = people(&memory);
+        assert_eq!(everyone.len(), 2);
+        let avery_reed = &everyone[0];
+        assert_eq!(avery_reed.name, "Avery Reed");
+        assert_eq!(avery_reed.remembered, 2);
+        assert_eq!(avery_reed.total(), 2);
+        assert_eq!(avery_reed.by_kind[slot(RecordType::Decision)], 1);
+        assert_eq!(avery_reed.by_kind[slot(RecordType::Person)], 1);
+        let ambiguous = &everyone[1];
+        assert_eq!(ambiguous.name, "Avery");
+        assert_eq!(ambiguous.remembered, 1);
+        assert_eq!(ambiguous.total(), 1);
+    }
+
+    #[test]
+    fn people_search_finds_a_person_by_the_saved_alias() {
+        let config = sidenote::core::Config::default();
+        let roster = "\
+| Person | Role | Aliases |
+| --- | --- | --- |
+| Avery Reed | Lead | Quill |
+";
+        let mut memory = MemState {
+            migrated: true,
+            tab: Tab::All,
+            ..Default::default()
+        };
+        memory.records.push(record(
+            "r1".into(),
+            RecordType::Decision,
+            "note-a",
+            &["Avery Reed", "Quill"],
+        ));
+        assert_eq!(people(&memory).len(), 2);
+        memory.set_affiliations(sidenote::core::people::Affiliations::with_roster(
+            &config, roster,
+        ));
+        let everyone = people(&memory);
+        assert_eq!(everyone.len(), 1);
+        assert_eq!(everyone[0].name, "Avery Reed");
+        assert_eq!(everyone[0].total(), 1);
+        assert!(everyone[0].matches_search("quill"));
+        assert!(everyone[0].matches_search("reed"));
+        assert!(!everyone[0].matches_search("patel"));
+    }
+
+    #[test]
+    fn people_search_finds_a_person_by_the_name_shown() {
+        let mut memory = MemState {
+            migrated: true,
+            tab: Tab::All,
+            ..Default::default()
+        };
+        memory.records.push(record(
+            "r1".into(),
+            RecordType::Decision,
+            "note-a",
+            &["Avery Reed"],
+        ));
+        let mut person = people(&memory).remove(0);
+        for name in ["Avery\nReed", "Avery\r\nReed", "Avery  Reed"] {
+            person.name = name.into();
+            assert!(person.matches_search("avery reed"), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn ledger_local_team_alias_wins_over_knowledge_base() {
+        let config = sidenote::core::Config::default();
+        let roster = "\
+| Person | Role | Aliases |
+| --- | --- | --- |
+| Avery Reed | Lead | Avery R |
+";
+        let mut teams = sidenote::core::Teams::default();
+        teams.teams.push(sidenote::core::Team {
+            id: "team".into(),
+            name: "Team".into(),
+            members: vec!["Avery Local".into()],
+            aliases: [("Avery R".to_string(), "Avery Local".to_string())]
+                .into_iter()
+                .collect(),
+        });
+        let mut memory = MemState {
+            migrated: true,
+            tab: Tab::All,
+            teams,
+            affiliations: sidenote::core::people::Affiliations::with_roster(&config, roster),
+            ..Default::default()
+        };
+        memory.records.push(record(
+            "r1".into(),
+            RecordType::Decision,
+            "note-a",
+            &["Avery R"],
+        ));
+        memory.records.push(record(
+            "r2".into(),
+            RecordType::Decision,
+            "note-a",
+            &["Avery Reed"],
+        ));
+        let everyone = people(&memory);
+        assert_eq!(everyone.len(), 2);
+        assert_eq!(everyone[0].name, "Avery Local");
+        assert_eq!(everyone[0].total(), 1);
+        assert_eq!(everyone[1].name, "Avery Reed");
+        assert_eq!(everyone[1].total(), 1);
     }
 
     fn page_state(root: &std::path::Path) -> State {
@@ -1202,5 +1332,30 @@ mod tests {
         rt.frame(0.0);
         assert!(rt.state.memory.panel);
         assert!(has_text(&rt, "Verify revised budget"));
+    }
+
+    #[test]
+    fn ledger_person_rows_follow_row_height_and_corners() {
+        use crate::ui::kit::tokens::set_shape_prefs;
+        use sidenote::core::{DEFAULT_CORNERS, RowHeight};
+
+        for (choice, expected_h) in [
+            (RowHeight::Compact, ROW_H - 4.0),
+            (RowHeight::Normal, ROW_H),
+            (RowHeight::Roomy, ROW_H + 6.0),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let mut state = page_state(root.path());
+            state.memory.person = None;
+            state.memory.layout_choice = layout::LayoutChoice::Ledger;
+            state.row_height = choice;
+            let rt = render(state, 1320.0);
+            let rect = rt
+                .presented("memory-ledger-person-hana")
+                .expect("hana row")
+                .0;
+            assert_eq!(rect[3], expected_h, "{choice:?}");
+        }
+        set_shape_prefs(DEFAULT_CORNERS, RowHeight::Normal);
     }
 }
