@@ -705,7 +705,7 @@ mod tests {
 
     #[test]
     fn repair_revalidates_after_rejection_is_cleared() {
-        use crate::hex_reconcile::tests::reconcile_fixture;
+        use crate::hex_reconcile::tests::{reconcile_fixture, reconcile_fixture_with_verifier};
         use hex_pin::Pending::{AwaitExit, Missing};
 
         let temp = tempfile::tempdir().unwrap();
