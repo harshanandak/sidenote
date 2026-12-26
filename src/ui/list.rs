@@ -804,7 +804,7 @@ fn home_row(
             )
             .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                 if setup {
-                    s.open_ai_notes();
+                    s.open_ai_notes_from_page(tx);
                 } else if needs_page {
                     s.select(&id, tx);
                 } else {
@@ -2953,6 +2953,96 @@ mod tests {
         assert!(rt.state.on_hex());
         tap(rt, "settings-back");
         assert!(!rt.state.on_hex());
+    }
+
+    fn scroll_y(rt: &rune::Runtime<State>, key: &str) -> f64 {
+        rt.scroll_offset_f64(key).unwrap().1
+    }
+
+    /// Two long meetings that need an AI tool, with the first scrolled to its setup button.
+    fn meeting_scrolled_to_its_setup() -> rune::Runtime<State> {
+        let mut state = turn_on_summary_state();
+        state.meetings[0].summary.topics = (0..20)
+            .map(|topic| core::Topic {
+                title: format!("Northwind topic {topic}"),
+                points: (0..4)
+                    .map(|_| core::Point {
+                        text: "Contoso and Fabrikam agreed the next delivery.".into(),
+                        ..Default::default()
+                    })
+                    .collect(),
+            })
+            .collect();
+        let mut other = state.meetings[0].clone();
+        other.id = "1793955600000-2".into();
+        state.meetings.push(other);
+        state.refresh_list();
+        let mut rt = render_home(state, 1320.0);
+        settle(&mut rt);
+        tap(&mut rt, "meeting-1793955600000-1");
+        rt.update(|_, tx| tx.scroll_to_bottom_instant("meeting-scroll"));
+        settle(&mut rt);
+        assert!(scroll_y(&rt, "meeting-scroll") > 0.0);
+        rt
+    }
+
+    #[test]
+    fn summary_setup_back_returns_to_where_the_meeting_was_scrolled() {
+        let mut rt = meeting_scrolled_to_its_setup();
+        let before = scroll_y(&rt, "meeting-scroll");
+        tap(&mut rt, "notes-state-setup");
+        assert!(rt.state.on_hex());
+        tap(&mut rt, "settings-back");
+        assert_eq!(rt.state.selected.as_deref(), Some("1793955600000-1"));
+        let after = scroll_y(&rt, "meeting-scroll");
+        assert!((after - before).abs() <= 1.0, "{after} is not {before}");
+    }
+
+    #[test]
+    fn summary_setup_scroll_is_not_used_for_another_meeting() {
+        let mut rt = meeting_scrolled_to_its_setup();
+        tap(&mut rt, "notes-state-setup");
+        assert!(rt.state.on_hex());
+        rt.update(|s, tx| s.select("1793955600000-2", tx));
+        settle(&mut rt);
+        assert_eq!(scroll_y(&rt, "meeting-scroll"), 0.0);
+        settings_and_back(&mut rt);
+        assert_eq!(rt.state.selected.as_deref(), Some("1793955600000-2"));
+        assert_eq!(scroll_y(&rt, "meeting-scroll"), 0.0);
+    }
+
+    #[test]
+    fn summary_setup_back_returns_to_where_the_notes_list_was_scrolled() {
+        crate::test_paths::isolate();
+        for (card, offset) in [(true, 40.0), (false, 120.0)] {
+            let meetings = (0..50)
+                .map(|i| synthetic_meeting(&format!("1793955600000-{i}"), "Northwind standup"))
+                .collect();
+            let mut state = home_state(meetings);
+            state.ai_notes.settings = card.then(Default::default);
+            let mut rt = render_home(state, 1320.0);
+            settle(&mut rt);
+            rt.update(|_, tx| tx.scroll_to_instant("list-scroll", 0.0, offset));
+            settle(&mut rt);
+            let before = scroll_y(&rt, "list-scroll");
+            assert!(before > 0.0);
+            let button = if card {
+                "today-notes-setup".to_owned()
+            } else {
+                rt.elements()
+                    .into_iter()
+                    .filter(|e| !e.exiting && (300.0..600.0).contains(&e.rect[1]))
+                    .filter_map(|e| e.key)
+                    .find(|key| key.starts_with("notes-list-action-"))
+                    .unwrap()
+            };
+            tap(&mut rt, &button);
+            assert!(rt.state.on_hex(), "{button}");
+            tap(&mut rt, "settings-back");
+            assert!(rt.state.page() == crate::ui::nav::Page::Meetings);
+            let after = scroll_y(&rt, "list-scroll");
+            assert!((after - before).abs() <= 1.0, "{after} is not {before}");
+        }
     }
 
     #[test]

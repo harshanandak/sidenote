@@ -349,7 +349,7 @@ fn phase_banner(s: &State, id: &str, phase: Phase, p: Palette) -> Option<Meeting
         }
         Phase::Off => Some(
             button("Meeting summary settings", "notes-state-settings", p)
-                .on_press(State::open_ai_notes),
+                .on_press(State::open_ai_notes_from_page),
         ),
         _ if failed => Some(request_button(
             "Try again",
@@ -595,7 +595,7 @@ fn banner_with(s: &State, id: &str, job: &Job, p: Palette, show_engine: bool) ->
                     ButtonRole::Secondary,
                     p,
                 )
-                .on_press(|s: &mut State| s.open_ai_notes()),
+                .on_press(State::open_ai_notes_from_page),
             )
         }
         JobState::NeedsClick => {
@@ -622,7 +622,7 @@ fn banner_with(s: &State, id: &str, job: &Job, p: Palette, show_engine: bool) ->
                     ButtonRole::Secondary,
                     p,
                 )
-                .on_press(|s: &mut State| s.open_ai_notes()),
+                .on_press(State::open_ai_notes_from_page),
             )
         }
         JobState::BadOutput => {
