@@ -1673,11 +1673,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let notes_size = rune::memo::layout_size("meeting-scroll-frame");
     let notes_content_h = rune::memo::layout_with("summary-top", |rect| rect[3]);
     let notes_frame = if let Some(doc) = doc {
-        Some(notes_frame.child(ask::page_scroll(
-            s,
-            doc.px(side).pb(bottom_pad),
-            "meeting-scroll",
-        )))
+        Some(notes_frame.child(scroll(doc.px(side).pb(bottom_pad), "meeting-scroll")))
     } else {
         notes_size.zip(notes_content_h).map(|([w, h], content_h)| {
             // Keep the viewport and its scroll extent while the transcript owns the rail controls.
@@ -1698,7 +1694,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         let surface = col()
             .key("meeting-transcript-surface")
             .w_full()
-            .child(transcript_panel(s, k, m, false, true, p));
+            .child(transcript_panel(s, k, m, false, p));
         let view = col()
             .key("meeting-transcript-view")
             .focus_return("meeting-transcript")
@@ -1706,8 +1702,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             .grow(1.0)
             .min_h(0.0);
         main = main.child(if stacked_transcript(s) {
-            view.child(ask::page_scroll(
-                s,
+            view.child(scroll(
                 col()
                     .w_full()
                     .px(side)
@@ -1732,11 +1727,6 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             ask::ReadingPlacement {
                 gutter: side,
                 yield_thread,
-                scroll: if transcript {
-                    "transcript-scroll"
-                } else {
-                    "meeting-scroll"
-                },
             },
         ));
     main = main.child(if overlay_thread {

@@ -1240,7 +1240,7 @@ fn unified_model_rows(s: &State, p: Palette, menu: &mut AskMenu) {
                             host.as_deref().unwrap_or("Connection"),
                             p,
                             None,
-                            Some(icons::provider_mark("auto")),
+                            Some(icons::provider_mark(options_provider(s))),
                             None,
                         )
                         .hover(p.chip)
@@ -1876,6 +1876,7 @@ fn pick_at_scope(s: &mut State, scope: AskScope, tx: &mut Tx) {
 
 fn mount_at_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) {
     if at_query(&s.question).is_none() {
+        s.ask_scroll.at_from_options.set(false);
         s.ask_scroll.at_dismissed.set(false);
         s.ask_scroll.at_index.set(0);
         return;
@@ -2069,6 +2070,24 @@ fn scope_token_all(s: &State) -> Option<bool> {
     (!s.companies.open && current != page).then_some(current)
 }
 
+fn open_scope_search(s: &mut State, tx: &mut Tx) {
+    s.ask_settings.scope_open = false;
+    if at_query(&s.question).is_none() || s.question.text.starts_with('/') {
+        let prefix = if s.question.text.is_empty() {
+            "@"
+        } else {
+            "@ "
+        };
+        s.question.set_selection(0, 0);
+        s.question.insert(prefix);
+        s.question.set_selection(1, 1);
+        s.ask_scroll.at_from_options.set(true);
+    }
+    s.ask_scroll.at_index.set(0);
+    s.ask_scroll.at_dismissed.set(false);
+    keep_question_focus(s, tx);
+}
+
 fn scope_choices(s: &State, p: Palette, menu: &mut AskMenu) {
     if !s.companies.open {
         let scoped = s.active_scoped_ask();
@@ -2106,6 +2125,14 @@ fn scope_choices(s: &State, p: Palette, menu: &mut AskMenu) {
             .h(DOCK_BUTTON)
             .on_press(|s: &mut State| s.set_ask_scope(true)),
         );
+        if !no_agent(s, s.asks.contains_key(&s.ask_key())) {
+            menu.item(
+                ask_menu_row("Something else", p, Some("@"))
+                    .key("ask-options-something-else")
+                    .h(DOCK_BUTTON)
+                    .on_press(open_scope_search),
+            );
+        }
     } else {
         menu.item(
             ask_menu_checked(ask_menu_row("This company", p, None), p, true)
@@ -2256,22 +2283,16 @@ fn agent_provider(agent: &str) -> &'static str {
 }
 
 fn options_provider(s: &State) -> &'static str {
-    if s.ask_settings.connection.settings.enabled {
-        return "auto";
+    let connection = &s.ask_settings.connection.settings;
+    if connection.enabled {
+        return match connection.endpoint() {
+            Ok(url) if core::provider::is_local(&url) => "local",
+            Ok(url) if url.host_str() == Some("openrouter.ai") => "openrouter",
+            Ok(_) => "chat-completions",
+            Err(_) => "auto",
+        };
     }
-    let pick = if s.ask_live_meeting() {
-        s.ask_settings.meeting_override.as_ref()
-    } else {
-        s.ask_settings.pick.as_ref()
-    };
-    let Some((name, _)) = pick else {
-        return "auto";
-    };
-    s.runners
-        .iter()
-        .find(|r| r.name == *name)
-        .map(|r| agent_provider(core::ask_options::agent_name(r)))
-        .unwrap_or("auto")
+    current_agent_name(s).map_or("auto", agent_provider)
 }
 
 pub(super) fn options_button(s: &State, p: Palette) -> El {
@@ -2899,60 +2920,15 @@ fn keep_thread_place(s: &State, list: El) -> El {
 #[derive(Default)]
 pub(super) struct DockScroll {
     thread: Rc<RefCell<Option<ThreadPlace>>>,
-    observed: Rc<Cell<Option<&'static str>>>,
-    shown: Option<&'static str>,
     slash_index: Cell<usize>,
     slash_dismissed: Cell<bool>,
     at_index: Cell<usize>,
     at_dismissed: Cell<bool>,
-}
-
-fn dock_scroll_key(s: &State, key: &'static str) -> &'static str {
-    match key {
-        "check-scroll" if !s.check.report_open => "diary-feed",
-        "memory-scroll" => "memory-landing",
-        _ => key,
-    }
-}
-
-pub(super) fn track_page_scroll(s: &State, viewport: El, key: &'static str) -> El {
-    let key = dock_scroll_key(s, key);
-    let observed = s.ask_scroll.observed.clone();
-    let waker = s.waker.clone();
-    viewport.chain_scroll_offset(move |at| {
-        let remained_short = observed.get() == Some(key) && at.offset[1] >= 8.0;
-        let short = (remained_short || at.offset[1] > 24.0).then_some(key);
-        if observed.replace(short) != short
-            && let Some(wake) = &waker
-        {
-            wake();
-        }
-    })
-}
-
-pub(super) fn page_scroll(s: &State, content: El, key: &'static str) -> El {
-    track_page_scroll(s, super::widgets::scroll(content, key), key)
-}
-
-pub(super) fn detail_scroll(s: &State, content: El, key: &'static str, covers: bool) -> El {
-    if covers {
-        page_scroll(s, content, key)
-    } else {
-        super::widgets::scroll(content, key)
-    }
+    at_from_options: Cell<bool>,
 }
 
 pub(super) fn forget_thread_place(s: &State) {
     s.ask_scroll.thread.take();
-}
-
-pub(super) fn poll_scroll(s: &mut State, tx: &mut Tx) -> bool {
-    let shown = s.ask_scroll.observed.get();
-    let changed = std::mem::replace(&mut s.ask_scroll.shown, shown) != shown;
-    if changed {
-        tx.animated();
-    }
-    local_picker::poll(s, tx) || changed
 }
 
 /// Where focus goes when the menus close because the card renders its no-agent branch:
@@ -3133,15 +3109,9 @@ pub(super) fn recording_dock(s: &State, p: Palette) -> Option<El> {
 /// The recording pill rides beside the bar on every page (issue 1175, rule 3),
 /// gated on a live session, a selected meeting or the recorder running so idle
 /// pages neither build it nor read a meeting file for it.
-pub fn overlay(
-    s: &State,
-    k: &Kit,
-    p: Palette,
-    scroll: impl Into<Option<&'static str>>,
-    layer: &mut Vec<El>,
-) -> El {
+pub fn overlay(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let lead = super::live::parts_control(s, p);
-    overlay_at(s, k, p, layer, lead, None, (None, scroll.into()))
+    overlay_at(s, k, p, layer, lead, None, None)
 }
 
 /// The bar with room for more: `lead` sits beside the pill, and
@@ -3154,13 +3124,12 @@ pub fn overlay_with(
     lead: Option<El>,
     above: Option<El>,
 ) -> El {
-    overlay_at(s, k, p, layer, lead, above, (None, Some("live-scroll")))
+    overlay_at(s, k, p, layer, lead, above, None)
 }
 
 pub(super) struct ReadingPlacement {
     pub gutter: f32,
     pub yield_thread: bool,
-    pub scroll: &'static str,
 }
 
 const SAVED_MEETING_ASK_INSET: f32 = 20.0;
@@ -3180,9 +3149,8 @@ pub(super) fn reading_overlay(
     lead: Option<El>,
     placement: ReadingPlacement,
 ) -> El {
-    let scroll = placement.scroll;
     let above = super::live::generate_pill_in_stack(s, p);
-    overlay_at(s, k, p, layer, lead, above, (Some(placement), Some(scroll)))
+    overlay_at(s, k, p, layer, lead, above, Some(placement))
 }
 
 fn overlay_at(
@@ -3192,7 +3160,7 @@ fn overlay_at(
     layer: &mut Vec<El>,
     lead: Option<El>,
     above: Option<El>,
-    (reading, _scroll): (Option<ReadingPlacement>, Option<&'static str>),
+    reading: Option<ReadingPlacement>,
 ) -> El {
     if s.ask_hidden {
         let bottom_inset = if reading.is_some() || s.on_live() {
@@ -3483,6 +3451,9 @@ fn overlay_at(
                     if action == InputMenuAction::Pick {
                         let selected = s.ask_scroll.at_index.get().min(matches.len() - 1);
                         pick_at_scope(s, matches[selected].scope.clone(), tx);
+                    } else if e.key == Key::Escape && s.ask_scroll.at_from_options.replace(false) {
+                        remove_at_query(s);
+                        keep_question_focus(s, tx);
                     } else if matches!(e.key, Key::Up | Key::Down) {
                         let selected = s.ask_scroll.at_index.get();
                         tx.scroll_into_view_in("ask-at-scroll-area", format!("ask-at-{selected}"));
@@ -3642,7 +3613,7 @@ mod meeting_agent_tests {
             state,
             |s: &State, _| {
                 let p = super::super::theme::palette(true);
-                overlay(s, &super::super::theme::kit(&p), p, None, &mut Vec::new())
+                overlay(s, &super::super::theme::kit(&p), p, &mut Vec::new())
             },
             (360.0, 900.0),
             rune::Env::default(),
@@ -3688,6 +3659,16 @@ mod meeting_agent_tests {
         );
     }
     #[test]
+    fn company_scope_offers_only_the_current_company() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.companies.open = true;
+        let mut menu = AskMenu::default();
+        scope_choices(&state, super::super::theme::palette(false), &mut menu);
+        assert_eq!(menu.rows.len(), 1);
+    }
+
+    #[test]
     fn options_provider_mark_follows_the_explicit_pick() {
         crate::test_paths::isolate();
         let mut state = State::new();
@@ -3697,10 +3678,20 @@ mod meeting_agent_tests {
         state.runners = runners;
         state.ask_settings.connection.settings.enabled = false;
 
+        state.runner = None;
         assert_eq!(options_provider(&state), "auto");
         state.ask_settings.pick = Some(("Codex".into(), Some("gpt-6.1-terra".into())));
         assert_eq!(options_provider(&state), "codex");
         state.ask_settings.pick = None;
+        assert_eq!(options_provider(&state), "auto");
+        state.runner = Some("Codex".into());
+        assert_eq!(options_provider(&state), "codex");
+        state.ask_settings.connection.settings = core::provider::Settings::openrouter();
+        state.ask_settings.connection.settings.enabled = true;
+        assert_eq!(options_provider(&state), "openrouter");
+        state.ask_settings.connection.settings.base_url = core::provider::LOCAL_URL.into();
+        assert_eq!(options_provider(&state), "local");
+        state.ask_settings.connection.settings.base_url.clear();
         assert_eq!(options_provider(&state), "auto");
     }
 
@@ -3751,7 +3742,6 @@ mod meeting_agent_tests {
                         s,
                         &super::super::theme::kit(&p),
                         p,
-                        None,
                         &mut Vec::new(),
                     ))
                     .child(
