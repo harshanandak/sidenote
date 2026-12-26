@@ -638,13 +638,21 @@ pub fn person_row(
             None => {}
         }
     }
-    let size = if on_people_page { 24.0 } else { 34.0 };
+    let avatar = if on_people_page {
+        avatar_sized(
+            person.name.split_whitespace().next().unwrap_or_default(),
+            24.0,
+            p,
+        )
+    } else {
+        avatar_sized(&person.name, 34.0, p)
+    };
     let identity = row()
         .min_w(if compact { 190.0 } else { PERSON_MIN })
         .grow(1.0)
         .gap(Space::X12)
         .items_center()
-        .child(avatar_sized(&person.name, size, p))
+        .child(avatar)
         .child(name);
     let date = person
         .last_seen
@@ -3219,6 +3227,10 @@ mod tests {
             .find(|e| e.path.starts_with(&prefix) && e.rect[2] == 24.0 && e.rect[3] == 24.0)
             .expect("first avatar");
         assert_eq!(avatar.rect[0], title_x);
+        let avatar_prefix = format!("{}/", avatar.path);
+        assert!(elements.iter().any(|e| {
+            !e.exiting && e.path.starts_with(&avatar_prefix) && e.text.as_deref() == Some("D")
+        }));
         let first = rect("person-delivery person 00");
         let second = rect("person-delivery person 01");
         assert_eq!(first[3], 36.0);
