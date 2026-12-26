@@ -71,9 +71,28 @@ pub(in crate::core) fn render(
     (out, coverage)
 }
 
+/// Splits lines longer than `max` characters, so one huge line still leaves something to keep.
+fn pieces(text: &str, max: usize) -> Vec<&str> {
+    let mut out = Vec::new();
+    for mut line in text.lines() {
+        while let Some((end, _)) = line.char_indices().nth(max) {
+            let cut = line[..end]
+                .rfind(' ')
+                .map(|space| space + 1)
+                .filter(|&cut| cut > end / 2)
+                .unwrap_or(end);
+            let (piece, rest) = line.split_at(cut);
+            out.push(piece);
+            line = rest;
+        }
+        out.push(line);
+    }
+    out
+}
+
 /// Start with one gap. Keeping a line replaces its gap with zero, one or two smaller gaps.
 fn select(text: &str, history: &[Message], budget: usize, out: &mut String) {
-    let lines: Vec<_> = text.lines().collect();
+    let lines = pieces(text, (budget / 8).max(1));
     let n = lines.len();
     let mut kept = vec![false; n];
     let mut used = GAP.len();

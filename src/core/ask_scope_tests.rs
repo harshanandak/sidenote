@@ -906,6 +906,38 @@ fn provider_splits_the_remainder_between_long_transcripts() {
     );
 }
 
+#[test]
+fn provider_keeps_parts_of_a_single_huge_line() {
+    let question = Message {
+        role: "user".into(),
+        text: "What was the Fabrikam decision?".into(),
+        ..Default::default()
+    };
+    for filler in ["planning details ", "ข้อมูล☕"] {
+        let transcript = format!(
+            "Opening {}Fabrikam approved {}Closing",
+            filler.repeat(20_000),
+            filler.repeat(20_000)
+        );
+        let items = [AuthorizedTranscript {
+            meeting_id: "1700000000160-1".into(),
+            transcript,
+        }];
+        let (inline, coverage) =
+            crate::core::ask_all::inline::render(&items, std::slice::from_ref(&question));
+        let count = inline.chars().count();
+        assert!(count > 40_000 && count <= 60_000);
+        for kept in ["Opening", "Fabrikam approved", "Closing", "[truncated]"] {
+            assert!(inline.contains(kept), "{kept}");
+        }
+        assert!(
+            coverage
+                .answer("Answer".into())
+                .ends_with(TRANSCRIPT_NOTICE)
+        );
+    }
+}
+
 const TRANSCRIPT_NOTICE: &str =
     "Some of the transcript was too long to include, so this answer may miss details.";
 
