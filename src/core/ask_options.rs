@@ -141,8 +141,14 @@ impl Options {
             return super::provider::chat(
                 settings.clone(),
                 prompt.full_for(Some(&target)),
-                progress,
-            );
+                &|event| match event {
+                    super::AskProgress::Text { text } => progress(super::AskProgress::Text {
+                        text: prompt.coverage.answer(text),
+                    }),
+                    other => progress(other),
+                },
+            )
+            .map(|text| prompt.coverage.answer(text));
         }
         let execute = |name: &str, options: &Self| {
             let runner = configured_runner(name, options.meeting_agent)?;

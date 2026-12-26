@@ -38,6 +38,8 @@ pub(super) struct Excerpts {
     pub(super) sections: BTreeMap<usize, String>,
     /// Some matching lines had no time to cite, so they were left out.
     pub(super) untimed: bool,
+    pub(super) included: usize,
+    pub(super) times: std::collections::HashMap<String, HashSet<u64>>,
 }
 
 /// Words with their combining marks, so Hindi and Telugu words stay whole.
@@ -202,12 +204,12 @@ fn lines(slot: &TranscriptSlot) -> impl Iterator<Item = &str> {
 
 /// Calls `each` with every line that has a term, and returns how many lines there are.
 fn scan<'a>(
-    slot: &'a TranscriptSlot,
+    source: impl Iterator<Item = &'a str>,
     question: &Question,
     mut each: impl FnMut(usize, &'a str, Option<u64>, Matched),
 ) -> usize {
     let mut total = 0;
-    for (index, raw) in lines(slot).enumerate() {
+    for (index, raw) in source.enumerate() {
         total += 1;
         let folded = fold(raw);
         if !question
@@ -263,7 +265,7 @@ fn plain(text: &str) -> String {
 struct Page<'a> {
     slots: &'a [TranscriptSlot],
     titles: BTreeMap<usize, String>,
-    rows: BTreeMap<(usize, usize), String>,
+    rows: BTreeMap<(usize, usize), (String, Option<u64>)>,
     chars: usize,
     bytes: usize,
 }
@@ -280,7 +282,7 @@ impl Page<'_> {
     }
 
     /// Adds a line with its citation, unless it is there already or does not fit.
-    fn add(&mut self, slot: usize, line: usize, at: u64, text: &str) {
+    fn add(&mut self, slot: usize, line: usize, at: u64, passage: Option<&str>) {
         if self.rows.contains_key(&(slot, line)) {
             return;
         }
@@ -290,9 +292,13 @@ impl Page<'_> {
         } else {
             format!("{hours:02}:{minutes:02}:{secs:02}")
         };
+        let text = passage.unwrap_or("(a matching line at this time is too long to include)");
         let row = format!("[[{}@{stamp}]] {}\n", self.slots[slot].id, plain(text));
         if self.take(&row) {
-            self.rows.insert((slot, line), row);
+            self.rows.insert(
+                (slot, line),
+                (row, passage.and_then(super::inline::start_ms)),
+            );
         }
     }
 
@@ -336,7 +342,7 @@ pub(super) fn select(
     let mut total = 0;
     let mut seen = vec![0usize; question.terms.len()];
     for &(_, slot) in &open {
-        total += scan(slot, &question, |_, _, at, matched| {
+        total += scan(lines(slot), &question, |_, _, at, matched| {
             if at.is_none() {
                 out.untimed = true;
                 return;
@@ -356,7 +362,7 @@ pub(super) fn select(
         let named_day = slot.day.is_some_and(|day| question.days.contains(&day));
         let boost = if named_day { 2.0 } else { 1.0 };
         let mut best: Vec<Hit> = Vec::with_capacity(MEETING_HITS + 1);
-        scan(slot, &question, |line, raw, at, matched| {
+        scan(lines(slot), &question, |line, raw, at, matched| {
             let Some(at) = at else { return };
             let hit = Hit {
                 slot: index,
@@ -385,12 +391,7 @@ pub(super) fn select(
         bytes: GUIDE_ROOM,
     };
     for hit in &hits {
-        let text = if fits(hit.raw) {
-            hit.raw
-        } else {
-            "(a matching line at this time is too long to include)"
-        };
-        page.add(hit.slot, hit.line, hit.at, text);
+        page.add(hit.slot, hit.line, hit.at, fits(hit.raw).then_some(hit.raw));
     }
     hits.retain(|hit| page.rows.contains_key(&(hit.slot, hit.line)));
     for hit in &hits {
@@ -406,13 +407,46 @@ pub(super) fn select(
             if let Some((at, _, _)) = parse(raw)
                 && fits(raw)
             {
-                page.add(hit.slot, line, at, raw);
+                page.add(hit.slot, line, at, Some(raw));
             }
         }
     }
     out.sections = page.titles;
-    for ((slot, _), row) in page.rows {
+    for ((slot, _), (row, at)) in page.rows {
+        if let Some(at) = at {
+            out.included += 1;
+            out.times
+                .entry(slots[slot].id.clone())
+                .or_default()
+                .insert(at);
+        }
         out.sections.entry(slot).or_default().push_str(&row);
     }
     out
+}
+
+pub(super) fn ranked(lines: &[&str], messages: &[Message]) -> Vec<usize> {
+    let Some(asked) = messages.iter().rev().find(|m| m.role == "user") else {
+        return Vec::new();
+    };
+    let question = Question::new(&asked.text);
+    if question.terms.is_empty() {
+        return Vec::new();
+    }
+    let mut counts = vec![0usize; question.terms.len()];
+    let mut hits = Vec::new();
+    scan(lines.iter().copied(), &question, |i, _, _, matched| {
+        for (index, count) in counts.iter_mut().enumerate() {
+            *count += usize::from(has(matched.terms, index));
+        }
+        hits.push((i, matched));
+    });
+    let weights: Vec<_> = counts
+        .into_iter()
+        .map(|n| (1.0 + lines.len() as f64 / n.max(1) as f64).ln())
+        .collect();
+    hits.sort_by_cached_key(|(_, matched)| {
+        std::cmp::Reverse(question.score(*matched, &weights).to_bits())
+    });
+    hits.into_iter().take(MAX_HITS).map(|(i, _)| i).collect()
 }
