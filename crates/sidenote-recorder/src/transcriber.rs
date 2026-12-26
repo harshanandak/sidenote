@@ -1,7 +1,7 @@
 //! The speech-to-text seam. Every engine Sidenote can route a chunk to implements
 //! [`Transcriber`]: the `sidenote-asr` worker (transcribe.cpp: Parakeet, Whisper,
-//! Hinglish), the app's ONNX Indic models (`ort`), and cloud ASR. Per-chunk language
-//! routing (ADR 0009) picks one implementation per chunk; it never depends on which.
+//! Hinglish) and cloud ASR. Per-chunk language routing (ADR 0009) picks one
+//! implementation per chunk; it never depends on which.
 //!
 //! Frozen during Wave 1 (ADR 0011): changing this file needs the lead.
 

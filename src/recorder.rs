@@ -1,5 +1,5 @@
-//! The app's side of the recorder seam (ADR 0011): the adapters that put the
-//! built-in recorder and the ONNX Indic models behind the `sidenote_recorder` traits.
+//! The app's side of the recorder seam (ADR 0011): the adapter that puts the
+//! built-in recorder behind the `sidenote_recorder` traits.
 //!
 //! The built-in recorder is [`sidenote_recorder::session::NativeRecorder`] over the
 //! real Windows or Linux capture sources and a `sidenote-asr` worker transcriber. It is the
@@ -8,8 +8,6 @@
 pub use sidenote_recorder::{BackendKind, RecorderBackend, Transcriber};
 
 pub mod hex_backend;
-#[cfg(feature = "asr-runtime")]
-pub mod onnx_transcriber;
 
 use sidenote_recorder::asr_client::WorkerTranscriber;
 use sidenote_recorder::backend::RecorderError;

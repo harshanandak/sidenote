@@ -7,7 +7,7 @@
 //! Two seams keep implementations swappable:
 //! - [`RecorderBackend`]: who records (the native recorder, or Hex as an opt-in backend).
 //! - [`Transcriber`]: who turns speech into text (the `sidenote-asr` worker running
-//!   transcribe.cpp, Sidenote's ONNX Indic models, or a cloud service).
+//!   transcribe.cpp, or a cloud service).
 //!
 //! Parts of this crate are adapted from Hex (<https://github.com/anomalyco/hex>, MIT);
 //! see `THIRD_PARTY_NOTICES.md` at the repository root.

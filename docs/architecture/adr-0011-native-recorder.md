@@ -75,9 +75,9 @@ a time (the backend setting picks it; both use the same ID format and folder roo
   (`src/recorder/hex_backend.rs`).
 - `Transcriber` (`src/transcriber.rs`): `id, supports(language), transcribe(&Chunk,
   &LanguageHint) -> Transcript`. Implemented by the `sidenote-asr` worker client
-  (`asr_client.rs`), the app's ONNX Indic adapter (`src/recorder/onnx_transcriber.rs`,
-  feature `asr-runtime`), and later cloud ASR. ADR 0009 per-chunk routing chooses a
-  `Transcriber` per chunk and never depends on which one.
+  (`asr_client.rs`), and later cloud ASR. The unused ONNX Indic adapter was removed.
+  ADR 0009 per-chunk routing chooses a `Transcriber` per chunk and never depends on
+  which one.
 
 Both files, `protocol.rs`, and `capture.rs` are frozen while Wave 1 runs.
 
@@ -122,9 +122,10 @@ a saved `local/ui.json` is ignored on load.
 
 ### D6. Multi-language specialists stay in the app
 
-Anuvani LID and IndicConformer (`ort`, `src/core/asr/onnx.rs`) stay where they are and
-gain a `Transcriber` adapter. Routing (ADR 0009) can send a Hindi chunk to IndicConformer
-and an English chunk to Parakeet in the same meeting.
+Anuvani LID and IndicConformer (`ort`, `src/core/asr/onnx.rs`) stay where they are.
+Routing (ADR 0009) can send a Hindi chunk to IndicConformer and an English chunk to
+Parakeet in the same meeting. The planned `Transcriber` adapter was never used and was
+removed.
 
 ## Module ownership (zero-overlap)
 
@@ -137,7 +138,7 @@ and an English chunk to Parakeet in the same meeting.
 | `src/capture/loopback.rs` | W4 |
 | `src/echo.rs` | W5 |
 | `crates/sidenote-asr/src/*` | W6 |
-| `src/asr_client.rs`, app `src/recorder/hex_backend.rs`, `src/recorder/onnx_transcriber.rs` | W7 |
+| `src/asr_client.rs`, app `src/recorder/hex_backend.rs` | W7 |
 | app `src/ui/live/pill.rs`, `src/ui/live/recording_control.rs`, `src/ui/ask.rs` | W8 (sidenote-214 B2) |
 | `src/session.rs`, app `src/ui/hex.rs` backend switch, settings | Wave 2 |
 
