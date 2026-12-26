@@ -202,6 +202,8 @@ pub struct TasksState {
     pub(super) checkbox_running: bool,
     pub(super) title_saving: bool,
     pending_open: Option<PendingOpen>,
+    /// The app closes once the running save ends.
+    closing: bool,
     /// Every task, cleared or not. Meeting views and Ask read this one.
     pub all: Vec<TaskItem>,
     /// The tasks the page lists: `all` without the cleared ones, unless `show_cleared`.
@@ -347,6 +349,7 @@ impl TasksState {
             checkbox_running: false,
             title_saving: false,
             pending_open: None,
+            closing: false,
             all: Vec::new(),
             items: Vec::new(),
             names: Vec::new(),
@@ -1444,6 +1447,9 @@ impl State {
         self.tasks.pending_open = None;
         self.areas.open_task_after_refresh = None;
         self.task_detail_response_time = None;
+        if std::mem::take(&mut self.tasks.closing) {
+            self.show_unsaved_task();
+        }
     }
 
     pub(super) fn finish_pending_task_open(&mut self, unchanged: bool) {
@@ -1708,22 +1714,63 @@ impl State {
         })
     }
 
+    /// The title as a save would store it.
+    fn typed_title(&self) -> String {
+        let raw = self.tasks.inputs.title.text.as_str();
+        if self.tasks.edit_title == raw {
+            raw.to_string()
+        } else if raw.contains(line_input::line_break) {
+            flat(raw)
+        } else {
+            raw.trim().to_string()
+        }
+    }
+
+    /// Saves the open task's title and description before the app closes. False while that
+    /// save runs, or when the draft needs the user.
+    pub(super) fn task_close(&mut self) -> bool {
+        let edited = matches!(self.tasks.panel, Some(Panel::Task(_)))
+            && (self.typed_title() != self.tasks.edit_title
+                || self.tasks.inputs.description.text != self.tasks.edit_description);
+        if !edited || self.commit_title() {
+            return true;
+        }
+        self.tasks.closing = self.edit_busy;
+        if !self.edit_busy {
+            self.show_unsaved_task();
+        }
+        false
+    }
+
+    pub(super) fn task_close_tick(&mut self, tx: &mut Tx) -> bool {
+        if self.edit_busy || !std::mem::take(&mut self.tasks.closing) {
+            return false;
+        }
+        super::window::request_close(self, tx);
+        true
+    }
+
+    /// Home shows the problem when the Tasks page is turned off.
+    fn show_unsaved_task(&mut self) {
+        if self.page() != super::nav::Page::Tasks {
+            self.set_view(View::Tasks);
+        }
+        if self.view != View::Tasks {
+            self.go_home();
+            let t = &self.tasks;
+            self.notice = t.ui.error.clone().or_else(|| t.notice.clone());
+        }
+    }
+
     /// Save display fields without changing the original identity text.
     fn flush_title(&mut self, close: bool) -> bool {
         let Some(t) = self.panel_task() else {
             return !self.tasks.edit_failed;
         };
         let (id, index) = (t.meeting_id.clone(), t.index);
+        let text = self.typed_title();
         let raw = self.tasks.inputs.title.text.as_str();
-        let edited_breaks = self.tasks.edit_title != raw && raw.contains(line_input::line_break);
-        let text = if self.tasks.edit_title == raw {
-            self.tasks.edit_title.clone()
-        } else if edited_breaks {
-            flat(raw)
-        } else {
-            raw.trim().to_string()
-        };
-        if edited_breaks && !text.is_empty() {
+        if text != raw && raw.contains(line_input::line_break) && !text.is_empty() {
             self.tasks.inputs.title = TextEdit::new(&text);
         }
         let description = self.tasks.inputs.description.text.clone();
@@ -8840,6 +8887,144 @@ mod tests {
         );
         assert_eq!(rt.state.tasks.panel, Some(Panel::Task((MEETING.into(), 0))));
         assert!(!rt.state.tasks.has_pending_open());
+    }
+
+    fn page_with_open_task(root: &Path, edit: fn(&mut State)) -> (rune::Runtime<State>, Instant) {
+        crate::ui::window::reset_close_accepted();
+        let (mut rt, hang_guard) = stored_tasks_page(root);
+        rt.poll = Some(crate::ui::poll);
+        tap_task_control(&mut rt, &format!("ttask-{MEETING}-id-first"));
+        rt.update(|s, _| edit(s));
+        rt.frame(0.2);
+        (rt, hang_guard)
+    }
+
+    fn close_app(rt: &mut rune::Runtime<State>, hang_guard: Instant) -> bool {
+        rt.update(|s, tx| {
+            crate::ui::window::request_close(s, tx);
+        });
+        drain_task_updates(rt, hang_guard);
+        rt.frame(0.2);
+        let closed = crate::ui::window::close_accepted();
+        crate::ui::window::reset_close_accepted();
+        closed
+    }
+
+    fn saved_task_text(root: &Path) -> (Option<String>, Option<String>) {
+        TaskStore::new(root.to_path_buf())
+            .load_overrides()
+            .unwrap()
+            .match_task(MEETING, "first", "Collect samples", 0)
+            .map(|saved| (saved.title.clone(), saved.description.clone()))
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn closing_the_app_from_tasks_saves_an_edited_title() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = page_with_open_task(root.path(), |s| {
+            s.tasks.inputs.title = TextEdit::new("Collect Northwind samples");
+        });
+
+        assert!(close_app(&mut rt, hang_guard));
+        assert_eq!(
+            saved_task_text(root.path()).0.as_deref(),
+            Some("Collect Northwind samples")
+        );
+    }
+
+    #[test]
+    fn closing_the_app_from_tasks_saves_a_typed_description() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = page_with_open_task(root.path(), |s| {
+            s.tasks.inputs.description = TextEdit::new("Contoso needs them by Friday");
+        });
+
+        assert!(close_app(&mut rt, hang_guard));
+        assert_eq!(
+            saved_task_text(root.path()),
+            (None, Some("Contoso needs them by Friday".into()))
+        );
+    }
+
+    #[test]
+    fn closing_the_app_from_home_saves_the_task_left_open() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = page_with_open_task(root.path(), |s| {
+            s.tasks.inputs.title = TextEdit::new("Collect Fabrikam samples");
+            s.go_home();
+        });
+
+        assert!(close_app(&mut rt, hang_guard));
+        assert_eq!(rt.state.view, View::Home);
+        assert_eq!(
+            saved_task_text(root.path()).0.as_deref(),
+            Some("Collect Fabrikam samples")
+        );
+    }
+
+    #[test]
+    fn a_failed_save_keeps_the_app_open_on_the_task_until_a_later_close_saves_it() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = page_with_open_task(root.path(), |s| {
+            s.tasks.inputs.title = TextEdit::new("Collect Northwind samples");
+            s.go_home();
+        });
+        let lock = block_task_store(root.path(), "task-overrides.json");
+
+        assert!(!close_app(&mut rt, hang_guard));
+        assert_eq!(rt.state.view, View::Tasks);
+        assert_eq!(rt.state.tasks.panel, Some(Panel::Task((MEETING.into(), 0))));
+        assert_eq!(
+            rt.state.tasks.inputs.title.text,
+            "Collect Northwind samples"
+        );
+        assert_kept_notice(&rt);
+
+        fs::remove_dir(lock).unwrap();
+        assert!(close_app(&mut rt, hang_guard));
+        assert_eq!(
+            saved_task_text(root.path()).0.as_deref(),
+            Some("Collect Northwind samples")
+        );
+    }
+
+    #[test]
+    fn closing_the_app_with_an_empty_title_opens_the_task_and_says_why() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = page_with_open_task(root.path(), |s| {
+            s.tasks.inputs.title = TextEdit::new("  ");
+            s.go_home();
+        });
+
+        assert!(!close_app(&mut rt, hang_guard));
+        assert_eq!(rt.state.view, View::Tasks);
+        assert_eq!(
+            rt.state.tasks.ui.error.as_deref(),
+            Some("A task needs some text.")
+        );
+        assert_eq!(saved_task_text(root.path()), (None, None));
+    }
+
+    #[test]
+    fn closing_the_app_never_adds_a_task_the_user_did_not_confirm() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = page_with_open_task(root.path(), |s| {
+            s.open_add();
+            s.tasks.inputs.title = TextEdit::new("Call Contoso");
+        });
+
+        assert!(close_app(&mut rt, hang_guard));
+        let saved = TaskStore::new(root.path().to_path_buf())
+            .load_overrides()
+            .unwrap();
+        assert_eq!(saved.manual.len(), 1);
     }
 
     #[test]

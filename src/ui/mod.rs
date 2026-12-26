@@ -3798,6 +3798,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     }
     changed |= s.apply_recycle_result(tx);
     changed |= s.memory_close_tick(tx);
+    changed |= s.task_close_tick(tx);
     changed |= s.hex_connection_tick(tx);
     changed |= s.call_detection_tick(tx);
     changed |= s.poll_screen_recording();
