@@ -9956,3 +9956,71 @@ fn palette_ask_your_agent_puts_its_question_in_the_bar() {
         assert!(rt.state.question.focused);
     }
 }
+
+#[test]
+fn meeting_switch_reads_off_thread_and_keeps_each_draft() {
+    if in_parent("meeting_switch_reads_off_thread_and_keeps_each_draft") {
+        return;
+    }
+    const OTHER: &str = "1800000000001-1";
+    let mut rt = page();
+    let mut other = rt.state.current().unwrap().clone();
+    other.id = OTHER.into();
+    other.folder = core::meetings_dir().join(OTHER);
+    rt.state.meetings.push(other);
+    let saved = Saved {
+        messages: vec![core::Message {
+            role: "assistant".into(),
+            text: "Second meeting answer".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    rt.state.store.save(OTHER, &saved).unwrap();
+    rt.state.question = TextEdit::new("First draft");
+    let wake = runner_refresh_wake(&mut rt);
+    rt.update(|s, tx| {
+        let reads = core::file_reads::Scope::begin();
+        s.select(OTHER, tx);
+        assert_eq!(reads.stats().reads, 0);
+        assert!(s.saved.messages.is_empty());
+        assert!(s.question.text.is_empty());
+        s.question = TextEdit::new("Second draft");
+    });
+    wake.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(rt.state.poll_meeting_switch());
+    assert_eq!(rt.state.saved.messages[0].text, "Second meeting answer");
+    assert_eq!(rt.state.question.text, "Second draft");
+    rt.update(|s, tx| s.select(MEETING, tx));
+    assert_eq!(rt.state.question.text, "First draft");
+    assert!(rt.state.saved.messages.is_empty());
+    wake.recv_timeout(Duration::from_secs(5)).unwrap();
+    rt.state.poll_meeting_switch();
+    assert_eq!(rt.state.question.text, "First draft");
+}
+
+#[test]
+fn meeting_switch_drops_late_answer_for_closed_meeting() {
+    if in_parent("meeting_switch_drops_late_answer_for_closed_meeting") {
+        return;
+    }
+    let mut rt = page();
+    let wake = runner_refresh_wake(&mut rt);
+    rt.state
+        .store
+        .save(
+            MEETING,
+            &Saved {
+                checked: ["Previous task".to_owned()].into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    rt.state.begin_meeting_switch(MEETING);
+    rt.state.selected = None;
+    rt.state.question = TextEdit::new("Home draft");
+    wake.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(!rt.state.poll_meeting_switch());
+    assert!(rt.state.saved.checked.is_empty());
+    assert_eq!(rt.state.question.text, "Home draft");
+}

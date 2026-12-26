@@ -38,6 +38,7 @@ mod live;
 mod mcp_connect;
 mod meeting;
 mod meeting_delete;
+mod meeting_switch;
 mod memory;
 pub(crate) mod models;
 mod more;
@@ -518,6 +519,7 @@ pub struct State {
     pub config: core::Config,
     pub feature_error: Option<String>,
     pub meetings: Vec<Meeting>,
+    text_stamps: refresh::TextStamps,
     pub note_catalog: core::note_catalog::Catalog,
     note_catalog_sources: refresh::RetainedNoteSources,
     pub scan_errors: Vec<String>,
@@ -542,6 +544,7 @@ pub struct State {
     hovered_meeting: Option<String>,
     pub store: StateStore,
     pub saved: Saved,
+    meeting_switch: meeting_switch::Switch,
     pub notice: Option<String>,
     annotation_start_notice: Option<String>,
     pub transcript_original: bool,
@@ -1114,6 +1117,8 @@ impl State {
             hovered_meeting: None,
             store,
             saved: Saved::default(),
+            text_stamps: Default::default(),
+            meeting_switch: Default::default(),
             notice: None,
             annotation_start_notice: None,
             transcript_original: false,
@@ -1293,6 +1298,7 @@ impl State {
     }
 
     fn load_saved(&mut self) {
+        self.meeting_switch.cancel();
         self.refresh_live_only();
         if let Some(scope) = self.active_scoped_ask().cloned() {
             let (key, saved) = self.load_scoped_ask_saved(&scope);
@@ -1977,7 +1983,7 @@ impl State {
         self.cancel_pending_task_open();
         self.companies.close_page();
         self.annotations.open = false;
-        self.leave_project_ask();
+        let restored_scope = self.restore_project_scope();
         self.hub.open = None;
         self.view = tasks::View::Meetings;
         self.check_open = false;
@@ -1989,6 +1995,9 @@ impl State {
         self.keyboard = false;
         if self.selected.as_deref() == Some(id) {
             self.switch_question_draft(from, self.question_owner());
+            if restored_scope {
+                self.begin_meeting_switch(id);
+            }
             response_time::superseded(timing.defer());
             return;
         }
@@ -1998,21 +2007,12 @@ impl State {
         self.sync_meeting_step_selection();
         self.probe_annotation_recording();
         self.ask_settings.saved_all = false;
-        self.refresh_speaker_suggestions();
+        self.meeting_ui.suggestions = Default::default();
         self.meeting_ui.rail = meeting::reading::RailVisit::default();
         self.meeting_ui.status_open = false;
         self.transcript_filter = TextEdit::new("");
         self.transcript_jump = TextEdit::new("");
-        self.meeting_tab = if self
-            .current()
-            .is_some_and(|m| !m.notes.is_empty() && !m.has_summary())
-            && core::meeting_parts::read(&core::state_dir(), id).is_ok_and(|m| {
-                m.is_some_and(|m| m.parts.is_empty() && m.pending_start_ms.is_none())
-            }) {
-            meeting::Tab::Notes
-        } else {
-            meeting::Tab::Summary
-        };
+        self.meeting_tab = meeting::Tab::Summary;
         self.more_menu = None;
         self.highlight = None;
         self.back = None;
@@ -2024,7 +2024,7 @@ impl State {
         self.close_project_form();
         self.thread_hidden = false;
         self.pending_scroll = None;
-        self.load_saved();
+        self.begin_meeting_switch(id);
         self.acknowledge_floating_draft();
         if let Some(n) = self.notes_row_position(id) {
             self.put_cursor(n);
@@ -3083,6 +3083,7 @@ impl State {
                 };
                 let refresh::Data {
                     mut meetings,
+                    mut text_stamps,
                     note_catalog_read,
                     short_recordings,
                     retained,
@@ -3109,7 +3110,11 @@ impl State {
                     }
                 }
                 self.cancel_missing_summary(known, &meetings, &retained);
-                let mut content_changed = !same_catalog(&self.meetings, &meetings);
+                let mut content_changed =
+                    !self
+                        .text_stamps
+                        .same(&self.meetings, &mut text_stamps, &meetings);
+                self.text_stamps = text_stamps;
                 observe_refreshed(RefreshedStage::Catalog);
                 if content_changed {
                     let previous = std::mem::replace(&mut self.meetings, meetings);
@@ -3299,6 +3304,7 @@ impl State {
                     let _speakers = perf::part(perf::Source::Speakers);
                     self.refresh_speaker_suggestions();
                 }
+                self.meeting_switch.remember(saved, result.generation);
                 observe_refreshed(RefreshedStage::Snapshot);
             }
             Event::ChatProgress {
@@ -3623,23 +3629,6 @@ fn observe_refreshed(part: RefreshedStage) {
     }
 }
 
-fn same_catalog(a: &[Meeting], b: &[Meeting]) -> bool {
-    a.len() == b.len()
-        && a.iter().zip(b).all(|(x, y)| {
-            x.id == y.id
-                && x.folder == y.folder
-                && x.device == y.device
-                && x.started == y.started
-                && x.title == y.title
-                && x.minutes == y.minutes
-                && x.summary_raw == y.summary_raw
-                && x.draft_raw == y.draft_raw
-                && x.transcript_raw == y.transcript_raw
-                && x.routed_revision == y.routed_revision
-                && x.notes == y.notes
-        })
-}
-
 fn setup(s: &mut State, waker: Waker) {
     if rune::tooling::headless_run().is_some() {
         return;
@@ -3723,6 +3712,7 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
     let visibility = *core::meeting_delete::read_visibility();
     let mut changed = !s.asks.is_empty() && s.cancel_stale_asks(visibility);
     changed |= s.chats.cancel_visibility_stale_run(visibility);
+    changed |= s.poll_meeting_switch();
     // Keep timing log writes outside the event drain's budget.
     s.recording_timing.deferred = Some(Vec::new());
     let deadline = Instant::now() + Duration::from_millis(4);
@@ -8227,6 +8217,7 @@ mod tasks_advanced_scene_tests {
             Box::new(refresh::Data {
                 meetings: vec![],
                 note_catalog_read: None,
+                text_stamps: Default::default(),
                 search_index: None,
                 short_recordings: None,
                 recent_meeting: None,

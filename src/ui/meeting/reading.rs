@@ -5208,6 +5208,9 @@ mod tests {
             rt.settle_all();
             rt.frame(0.0);
             press_visible(&mut rt, &format!("cite:{id}@00:27"));
+            rt.update(|s, _| s.finish_meeting_switch());
+            rt.settle_all();
+            rt.frame(0.0);
         } else {
             section_focus(&mut rt, "meeting-source-pt-0-0");
             section_key(&mut rt, Key::Text(" ".into()));
@@ -5304,7 +5307,10 @@ mod tests {
         if from_ask && !hide {
             assert!(rt.state.selected.is_none());
             assert!(rt.find(&format!("cite:{id}@00:27")).is_some());
-            rt.update(|s, tx| s.select(&id, tx));
+            rt.update(|s, tx| {
+                s.select(&id, tx);
+                s.finish_meeting_switch();
+            });
             rt.settle_all();
             rt.frame(0.0);
         }
