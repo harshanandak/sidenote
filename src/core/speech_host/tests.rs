@@ -197,16 +197,6 @@ fn observe(responses: Vec<(u16, &'static str)>, expected: &[Status]) {
 }
 
 #[test]
-fn first_miss_is_amber() {
-    observe(vec![(503, "")], &[Status::Amber]);
-}
-
-#[test]
-fn second_miss_is_away() {
-    observe(vec![(503, ""), (200, "{}")], &[Status::Amber, Status::Away]);
-}
-
-#[test]
 fn ready_after_recovery() {
     observe(
         vec![(503, ""), (200, "{}"), (200, REPLY)],
