@@ -168,13 +168,25 @@ pub fn enable_startup() {
     STARTUP_ENABLED.store(true, Ordering::Release);
 }
 
+fn startup_eligible(
+    enabled: bool,
+    args: impl FnOnce() -> Vec<OsString>,
+    portable: impl FnOnce() -> Option<bool>,
+) -> bool {
+    enabled && desktop_command(&args()) && portable() == Some(false)
+}
+
 pub fn startup() {
     use velopack::locator::{LocationContext, auto_locate_app_manifest};
-    if !STARTUP_ENABLED.swap(false, Ordering::AcqRel)
-        || !desktop_command(&std::env::args_os().skip(1).collect::<Vec<_>>())
-        || !auto_locate_app_manifest(LocationContext::FromCurrentExe)
-            .is_ok_and(|app| !app.get_is_portable())
-    {
+    if !startup_eligible(
+        STARTUP_ENABLED.swap(false, Ordering::AcqRel),
+        || std::env::args_os().skip(1).collect(),
+        || {
+            auto_locate_app_manifest(LocationContext::FromCurrentExe)
+                .ok()
+                .map(|app| app.get_is_portable())
+        },
+    ) {
         return;
     }
     let (Some(journal), Some(root)) = (hex_pin::root(), hex_install::install_root()) else {

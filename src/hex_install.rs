@@ -733,13 +733,127 @@ mod tests {
 
         let (pin, _) = verified_fixture(&root);
         assert!(!State::default().begin(&detector.detect_in(&journal, Some(&pin), raw)));
-        let phase = reconcile_fixture(&journal, raw()).unwrap();
+        let phase = reconcile_fixture_with_verifier(&journal, raw(), &mut |install| {
+            detector.verify_for_reconcile(install, Some(&pin), raw)
+        })
+        .unwrap();
         assert_eq!(phase, Phase::Pending(AwaitExit));
         assert_eq!(detector.detect_in(&journal, Some(&pin), raw), raw());
         let install = raw();
         let sample = Cell::new(Some(install.clone()));
         let cached = detector.detect_in(&journal, Some(&pin), || sample.take().unwrap());
         assert_eq!(cached, install);
+    }
+
+    #[test]
+    fn repair_and_reconcile_reject_same_length_tampered_files() {
+        use crate::hex_reconcile::tests::reconcile_fixture_with_verifier;
+        use hex_pin::Pending::AwaitExit;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("hex");
+        let journal = temp.path().join("journal");
+        let (pin, version) = verified_fixture(&root);
+        let raw = || detect_raw(&root);
+        let mut detector = Detector::default();
+
+        fs::write(version.join("hex.exe"), b"bad").unwrap();
+        assert_eq!(
+            detector.detect_in(&journal, Some(&pin), raw),
+            Installation::Incomplete
+        );
+        assert_eq!(
+            reconcile_fixture_with_verifier(&journal, raw(), &mut |install| {
+                detector.verify_for_reconcile(install, Some(&pin), raw)
+            }),
+            Ok(Phase::Failed(Failed::RejectedInstall))
+        );
+        assert!(detector.rejected);
+
+        fs::write(version.join("hex.exe"), b"def").unwrap();
+        fs::write(version.join("hex.com"), b"bad").unwrap();
+        assert_eq!(
+            reconcile_fixture_with_verifier(&journal, raw(), &mut |install| {
+                detector.verify_for_reconcile(install, Some(&pin), raw)
+            }),
+            Ok(Phase::Failed(Failed::RejectedInstall))
+        );
+        assert!(detector.rejected);
+        assert_eq!(
+            detector.detect_in(&journal, Some(&pin), raw),
+            Installation::Incomplete
+        );
+
+        fs::write(version.join("hex.com"), b"ghi").unwrap();
+        assert_eq!(
+            reconcile_fixture_with_verifier(&journal, raw(), &mut |install| {
+                detector.verify_for_reconcile(install, Some(&pin), raw)
+            }),
+            Ok(Phase::Pending(AwaitExit))
+        );
+        assert!(!detector.rejected);
+        assert_eq!(detector.detect_in(&journal, Some(&pin), raw), raw());
+    }
+
+    #[test]
+    fn repair_clears_in_memory_rejection_after_failed_save() {
+        use crate::hex_reconcile::tests::reconcile_fixture_with_verifier;
+        use hex_pin::Pending::AwaitExit;
+
+        for reconcile_while_bad in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join("hex");
+            let journal = temp.path().join("journal");
+            let (pin, version) = verified_fixture(&root);
+            let raw = || detect_raw(&root);
+            let mut detector = Detector::default();
+
+            fs::write(version.join("hex.exe"), b"bad").unwrap();
+            assert_eq!(
+                hex_pin::fail_save(1, || detector.detect_in(&journal, Some(&pin), raw)),
+                Installation::Incomplete
+            );
+            assert!(detector.rejected);
+            assert_eq!(Session::open(&journal).unwrap().phase(), Phase::Unmanaged);
+
+            if reconcile_while_bad {
+                assert_eq!(
+                    reconcile_fixture_with_verifier(&journal, raw(), &mut |install| {
+                        detector.verify_for_reconcile(install, Some(&pin), raw)
+                    }),
+                    Ok(Phase::Failed(Failed::RejectedInstall))
+                );
+                assert!(detector.rejected);
+                assert_eq!(
+                    detector.detect_in(&journal, Some(&pin), raw),
+                    Installation::Incomplete
+                );
+            }
+
+            fs::write(version.join("hex.exe"), b"def").unwrap();
+            assert_eq!(
+                detector.detect_in(&journal, Some(&pin), raw),
+                Installation::Incomplete
+            );
+            assert_eq!(
+                reconcile_fixture_with_verifier(&journal, raw(), &mut |install| {
+                    detector.verify_for_reconcile(install, Some(&pin), raw)
+                }),
+                Ok(Phase::Pending(AwaitExit))
+            );
+            assert!(!detector.rejected);
+            assert_eq!(
+                Session::open(&journal).unwrap().phase(),
+                Phase::Pending(AwaitExit)
+            );
+            let install = raw();
+            assert_eq!(detector.detect_in(&journal, Some(&pin), raw), install);
+            let sample = Cell::new(Some(install.clone()));
+            assert_eq!(
+                detector.detect_in(&journal, Some(&pin), || sample.take().unwrap()),
+                install
+            );
+        }
     }
 
     #[test]
