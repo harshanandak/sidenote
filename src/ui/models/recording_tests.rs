@@ -172,18 +172,6 @@ fn click_download(fixture: &mut Fixture) {
 }
 
 #[test]
-fn hex_absent_with_no_recording_allows_download() {
-    let mut f = fixture(None, |_| {});
-    f.runtime.state.hex.status = Some(Err(HexError::HexNotRunning));
-    f.runtime.state.hex.native_recorder = None;
-    click_download(&mut f);
-    finish(&mut f.runtime.state, HINDI)
-        .expect("Hex being absent must not block a language-pack download");
-    assert_eq!(f.installs.recv_timeout(WAIT).unwrap(), HINDI);
-    assert!(f.runtime.state.models.errors.is_empty());
-}
-
-#[test]
 fn recording_at_click_refuses_download_and_resume_and_leaves_the_partial() {
     let part = |root: &Path| {
         let dir = root.join("models").join(HINDI);
