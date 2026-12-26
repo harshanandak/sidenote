@@ -369,4 +369,68 @@ mod tests {
         );
         assert!(!root.join("local/joined-transcripts").join(id).exists());
     }
+
+    #[test]
+    fn pinned_reading_without_part_ends_uses_saved_meeting_record_for_guard() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let id = "100-1";
+        let folder = core::meeting_parts::inputs(root).join(id);
+        std::fs::create_dir_all(&folder).unwrap();
+        let record = core::meeting_parts::Meeting {
+            id: id.into(),
+            phase: core::meeting_parts::Phase::Ended,
+            parts: ["100-1", "200-2"]
+                .map(|part| Part {
+                    id: part.into(),
+                    started_ms: 0,
+                    duration_ms: 1000,
+                })
+                .into(),
+            ..Default::default()
+        };
+        record.save(root).unwrap();
+        let old_english = b"old-english\n";
+        let old_labels = br#"{"schema":99,"names":{},"lines":{}}"#;
+        std::fs::write(folder.join("english-transcript.md"), old_english).unwrap();
+        std::fs::write(folder.join(core::speaker_labels::FILE), old_labels).unwrap();
+        let text = "[00:00:02.000] s1 (English): New\n".to_owned();
+        let reading = Reading {
+            text: text.clone(),
+            reasons: Vec::new(),
+            parts: vec![("100-1".into(), "r1".into()), ("200-2".into(), "r2".into())],
+            part_ends: Vec::new(),
+            language: Some(Language::EnglishOnly),
+        };
+        let bytes = serde_json::to_vec(&reading).unwrap();
+        let pin = blake3::hash(&bytes).to_hex().to_string();
+        store_io::atomic_write(
+            &root
+                .join("local/joined-transcripts")
+                .join(id)
+                .join(format!("{pin}.json")),
+            &bytes,
+        )
+        .unwrap();
+        let stored = pinned(root, id, &pin).unwrap().unwrap();
+        assert!(stored.4.is_empty());
+        let err = core::speaker_labels::write_joined(
+            (root, &root.join("hex")),
+            id,
+            &folder,
+            stored.4.len(),
+            stored.1.as_bytes(),
+            || store_io::atomic_write(&folder.join("english-transcript.md"), stored.1.as_bytes()),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        assert_eq!(
+            std::fs::read(folder.join("english-transcript.md")).unwrap(),
+            old_english
+        );
+        assert_eq!(
+            std::fs::read(folder.join(core::speaker_labels::FILE)).unwrap(),
+            old_labels
+        );
+    }
 }

@@ -1711,7 +1711,14 @@ fn process(
         Input::Pinned(selection) => {
             if selection.transcript.is_none() {
                 let export = folder.join("english-transcript.md");
-                store_io::atomic_write(&export, selection.rendered.as_bytes())?;
+                core::speaker_labels::write_joined(
+                    (root, hex),
+                    id,
+                    &folder,
+                    selection.part_spans.len(),
+                    selection.rendered.as_bytes(),
+                    || store_io::atomic_write(&export, selection.rendered.as_bytes()),
+                )?;
             }
             (Some(*selection), None)
         }

@@ -1512,6 +1512,20 @@ fn bound(labels: &Labels) -> Vec<(String, String)> {
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect()
 }
+fn multipart_for_write(
+    state: &Path,
+    id: &str,
+    folder: &Path,
+    hinted_parts: usize,
+) -> io::Result<bool> {
+    if hinted_parts > 1 {
+        return Ok(true);
+    }
+    if part_id(folder, state).is_none() {
+        return Ok(false);
+    }
+    Ok(meeting_parts::read(state, id)?.is_some_and(|s| s.parts.len() > 1))
+}
 /// Runs a joined transcript write while migrating provable legacy names with crash recovery.
 pub(crate) fn write_joined<T>(
     (state, hex): Dirs<'_>,
@@ -1521,7 +1535,7 @@ pub(crate) fn write_joined<T>(
     target_transcript: &[u8],
     publish: impl FnOnce() -> io::Result<T>,
 ) -> io::Result<T> {
-    if part_count <= 1 {
+    if !multipart_for_write(state, id, folder, part_count)? {
         return publish();
     }
     let _lock = lock(state, id)?;
