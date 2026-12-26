@@ -225,8 +225,7 @@ pub fn all(s: &State, p: Palette, narrow: bool) -> El {
                 .is_none_or(|id| &row.entry.source_meeting_id == id)
         })
         .collect();
-    crate::ui::ask::page_scroll(
-        s,
+    crate::ui::widgets::scroll(
         col()
             .w_full()
             .max_w(940.0)
