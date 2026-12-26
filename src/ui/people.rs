@@ -104,6 +104,7 @@ pub struct TeamExpansion {
     folded: bool,
 }
 pub struct PeopleUi {
+    roster_cache: std::cell::RefCell<Option<Box<CachedRoster>>>,
     history_pages: std::cell::RefCell<pane::HistoryPages>,
     pub affiliations: core::people::Affiliations,
     pub tab: usize,
@@ -169,6 +170,7 @@ impl PeopleUi {
     ) -> Self {
         let notice = meetings.and_then(|meetings| freeze(root, meetings, prefs, config));
         Self {
+            roster_cache: Default::default(),
             history_pages: Default::default(),
             affiliations: core::people::Affiliations::identity(config),
             tab: prefs
@@ -1302,7 +1304,100 @@ pub(super) fn waiting_count(s: &State) -> usize {
     if !s.config.ask_when_unsure {
         return 0;
     }
-    roster(s).iter().filter(|person| person.suggested).count()
+    cached_roster(s)
+        .iter()
+        .filter(|person| person.suggested)
+        .count()
+}
+
+struct RosterMeeting {
+    id: String,
+    device: Option<String>,
+    started: Option<chrono::DateTime<chrono::Local>>,
+    people: Vec<String>,
+}
+
+struct CachedRoster {
+    meetings: Vec<RosterMeeting>,
+    owners: Vec<String>,
+    teams: Vec<core::Team>,
+    existing: Option<BTreeSet<String>>,
+    since: Option<i64>,
+    sides: BTreeMap<String, Side>,
+    affiliations: core::people::Affiliations,
+    domains: Vec<String>,
+    links: BTreeMap<String, core::companies::PersonLink>,
+    people: std::rc::Rc<[Person]>,
+}
+
+fn open_owners(s: &State) -> impl Iterator<Item = &String> {
+    s.tasks
+        .all
+        .iter()
+        .filter(|t| !t.done)
+        .filter_map(|t| t.owner.as_ref())
+}
+
+impl CachedRoster {
+    fn matches(&self, s: &State) -> bool {
+        let prefs = &s.people.prefs;
+        self.since == prefs.people_since_ms
+            && self.existing == prefs.people_existing_meetings
+            && self.sides == prefs.people_sides
+            && self.domains == s.config.team_domains
+            && self.links == s.companies.data.catalog.people
+            && self.teams == s.tasks.teams.teams
+            && self.affiliations == s.people.affiliations
+            && self.meetings.len() == s.meetings.len()
+            && self.meetings.iter().zip(&s.meetings).all(|(old, m)| {
+                old.id == m.id
+                    && old.device == m.device
+                    && old.started == m.started
+                    && old.started.map(|d| d.date_naive()) == m.started.map(|d| d.date_naive())
+                    && old.people == m.summary.people
+            })
+            && self.owners.iter().eq(open_owners(s))
+    }
+}
+
+fn cached_roster(s: &State) -> std::rc::Rc<[Person]> {
+    cached_roster_with(s, roster)
+}
+
+fn cached_roster_with(
+    s: &State,
+    build: impl FnOnce(&State) -> Vec<Person>,
+) -> std::rc::Rc<[Person]> {
+    let mut slot = s.people.roster_cache.borrow_mut();
+    if let Some(cache) = slot.as_ref()
+        && cache.matches(s)
+    {
+        return cache.people.clone();
+    }
+    let people: std::rc::Rc<[Person]> = build(s).into();
+    let prefs = &s.people.prefs;
+    *slot = Some(Box::new(CachedRoster {
+        meetings: s
+            .meetings
+            .iter()
+            .map(|m| RosterMeeting {
+                id: m.id.clone(),
+                device: m.device.clone(),
+                started: m.started,
+                people: m.summary.people.clone(),
+            })
+            .collect(),
+        owners: open_owners(s).cloned().collect(),
+        teams: s.tasks.teams.teams.clone(),
+        existing: prefs.people_existing_meetings.clone(),
+        since: prefs.people_since_ms,
+        sides: prefs.people_sides.clone(),
+        affiliations: s.people.affiliations.clone(),
+        domains: s.config.team_domains.clone(),
+        links: s.companies.data.catalog.people.clone(),
+        people: people.clone(),
+    }));
+    people
 }
 
 pub(super) fn roster_for(
