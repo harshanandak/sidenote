@@ -381,7 +381,11 @@ fn refusal(root: &Path) -> String {
 
 fn describe_refusal(live: &[Record]) -> String {
     let message = description(live);
-    log_writer::record(format!("phase=activity_refused {message}\n"), false);
+    let pids: Vec<_> = live.iter().take(3).map(|record| record.pid).collect();
+    log_writer::record(
+        format!("phase=activity_refused {message} pids={pids:?}\n"),
+        false,
+    );
     message
 }
 
