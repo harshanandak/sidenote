@@ -2482,11 +2482,11 @@ mod left_out_tests {
     }
 
     #[test]
-    fn short_banner_offers_generation_only_on_the_queue_engine() {
+    fn short_banner_offers_generation_unless_notes_are_off() {
         let _scope = crate::test_paths::scoped();
         let (mut state, _, _work) = skipped_short_state();
         state.ai_notes.settings = Some(core::notes::NotesSettings {
-            engine: "scripts".into(),
+            engine: "off".into(),
             script: Some("hex-meeting-watch.ps1".into()),
             ..Default::default()
         });
@@ -2500,10 +2500,12 @@ mod left_out_tests {
             .element
         };
         let mut rt = rune::Runtime::new(state, view, (360.0, 480.0), rune::Env::default());
-        for (time, offered) in [(0.0, false), (1.0, true)] {
-            if offered {
-                rt.update(|s, _| s.ai_notes.settings.as_mut().unwrap().engine = "app".into());
-            }
+        for (time, engine, offered) in [
+            (0.0, "off", false),
+            (1.0, "scripts", true),
+            (2.0, "app", true),
+        ] {
+            rt.update(|s, _| s.ai_notes.settings.as_mut().unwrap().engine = engine.into());
             rt.frame(time);
             assert!(
                 rt.elements()

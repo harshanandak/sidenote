@@ -522,3 +522,238 @@ fn legacy_comment_appears_until_the_owner_confirms_the_record() {
     store.confirm_record(&record).unwrap();
     assert!(store.comments_not_used(&store.load().unwrap()).is_empty());
 }
+
+fn unsourced_add(text: &str, rationale: &str) -> MemoryProposal {
+    let mut proposal = MemoryProposal {
+        id: String::new(),
+        op: ProposalOp::Add,
+        target_id: None,
+        text: text.into(),
+        record_type: RecordType::Decision,
+        project: None,
+        people: vec![],
+        sources: vec![],
+        rationale: rationale.into(),
+        target_updated_at: None,
+    };
+    proposal.id = proposal_id(&proposal);
+    proposal
+}
+
+fn sourced_add(text: &str, rationale: &str, references: &[&str]) -> MemoryProposal {
+    let mut proposal = unsourced_add(text, rationale);
+    proposal.sources = references
+        .iter()
+        .map(|reference| MemorySource::Meeting {
+            reference: (*reference).into(),
+        })
+        .collect();
+    proposal.id = proposal_id(&proposal);
+    proposal
+}
+
+#[test]
+fn forgetting_unsourced_record_keeps_unrelated_unsourced_proposal_and_clears_wording() {
+    let store = fixture();
+    let forgotten = unsourced_add("Synthetic secret claim.", "Synthetic secret rationale.");
+    let unrelated = unsourced_add("Unrelated pending claim.", "Unrelated pending rationale.");
+    let kept = unsourced_add("Unrelated kept claim.", "Unrelated kept rationale.");
+    store.stage_agent_proposal(&forgotten).unwrap();
+    store.stage_agent_proposal(&unrelated).unwrap();
+    store.stage_agent_proposal(&kept).unwrap();
+    store
+        .comment_proposal(&forgotten.id, "Synthetic secret comment.")
+        .unwrap();
+    store
+        .accept_shown(
+            &shown_proposal(&store, &forgotten.id),
+            AcceptChoice::Original,
+        )
+        .unwrap();
+    store.accept_proposal(&kept.id).unwrap();
+    let forgotten_record_id = format!("memory-{}", forgotten.id);
+    let kept_record_id = format!("memory-{}", kept.id);
+    let saved_before = serde_json::to_string(&store.load().unwrap()).unwrap();
+    assert!(saved_before.contains("Synthetic secret claim."));
+    assert!(saved_before.contains("Synthetic secret rationale."));
+    assert!(saved_before.contains("Synthetic secret comment."));
+
+    store.forget_record(&forgotten_record_id).unwrap();
+
+    let file = store.load().unwrap();
+    assert!(
+        file.proposals
+            .iter()
+            .any(|p| p.proposal.id == unrelated.id && p.status == ProposalStatus::Pending)
+    );
+    assert!(
+        file.events
+            .iter()
+            .any(|e| e.record_id == kept_record_id && e.undo.is_some() && e.decision.is_some())
+    );
+    let record = file
+        .records
+        .iter()
+        .find(|r| r.id == forgotten_record_id)
+        .unwrap();
+    assert_eq!(record.status, RecordStatus::Forgotten);
+    assert!(record.text.is_none());
+    assert!(file.proposals.iter().all(|p| p.proposal.id != forgotten.id));
+    assert!(
+        file.events
+            .iter()
+            .filter(|e| {
+                e.record_id == forgotten_record_id
+                    || e.proposal_id.as_deref() == Some(forgotten.id.as_str())
+            })
+            .all(|e| e.undo.is_none() && e.decision.is_none())
+    );
+    let saved_after = serde_json::to_string(&file).unwrap();
+    assert!(!saved_after.contains("Synthetic secret claim."));
+    assert!(!saved_after.contains("Synthetic secret rationale."));
+    assert!(!saved_after.contains("Synthetic secret comment."));
+    assert!(
+        !store
+            .company_memory()
+            .unwrap()
+            .contains("Synthetic secret claim.")
+    );
+
+    store.stage_agent_proposal(&forgotten).unwrap();
+    assert!(
+        store
+            .load()
+            .unwrap()
+            .proposals
+            .iter()
+            .all(|p| p.proposal.id != forgotten.id)
+    );
+
+    let later = unsourced_add("Later unrelated claim.", "Later unrelated rationale.");
+    store.stage_agent_proposal(&later).unwrap();
+    assert!(
+        store
+            .load()
+            .unwrap()
+            .proposals
+            .iter()
+            .any(|p| p.proposal.id == later.id && p.status == ProposalStatus::Pending)
+    );
+    store.accept_proposal(&later.id).unwrap();
+    assert!(
+        store
+            .load()
+            .unwrap()
+            .records
+            .iter()
+            .any(|r| r.id == format!("memory-{}", later.id) && r.status == RecordStatus::Active)
+    );
+}
+
+#[test]
+fn forgetting_sourced_record_keeps_unrelated_unsourced_proposal_and_blocks_same_source() {
+    let store = fixture();
+    let unsourced = unsourced_add("Unrelated pending claim.", "Unrelated pending rationale.");
+    let same_source = sourced_add(
+        "Another claim from the same meeting.",
+        "Same meeting.",
+        &["[[1800000000000-1@00:05]]"],
+    );
+    super::super::recording_guard::keep_in(&store.root, "1800000000001-1").unwrap();
+    super::super::recording_guard::keep_in(&store.root, "1800000000002-1").unwrap();
+    let multi = sourced_add(
+        "Claim backed by two meetings.",
+        "Two meetings.",
+        &["[[1800000000001-1@00:05]]", "[[1800000000002-1@00:05]]"],
+    );
+    let subset = sourced_add(
+        "Claim backed by one of those meetings.",
+        "Subset meeting.",
+        &["[[1800000000001-1@00:05]]"],
+    );
+    store.stage_agent_proposal(&unsourced).unwrap();
+    store
+        .stage_proposals(std::slice::from_ref(&same_source))
+        .unwrap();
+    store.stage_proposals(std::slice::from_ref(&multi)).unwrap();
+    store
+        .stage_proposals(std::slice::from_ref(&subset))
+        .unwrap();
+    store.accept_proposal(&multi.id).unwrap();
+
+    store.forget_record("demo-date").unwrap();
+    store
+        .forget_record(&format!("memory-{}", multi.id))
+        .unwrap();
+
+    let file = store.load().unwrap();
+    assert!(
+        file.proposals
+            .iter()
+            .any(|p| p.proposal.id == unsourced.id && p.status == ProposalStatus::Pending)
+    );
+    assert!(
+        file.proposals
+            .iter()
+            .all(|p| p.proposal.id != same_source.id && p.proposal.id != subset.id)
+    );
+
+    store
+        .stage_proposals(std::slice::from_ref(&same_source))
+        .unwrap();
+    store
+        .stage_proposals(std::slice::from_ref(&subset))
+        .unwrap();
+    let after_restage = store.load().unwrap();
+    assert!(
+        after_restage
+            .proposals
+            .iter()
+            .all(|p| p.proposal.id != same_source.id && p.proposal.id != subset.id)
+    );
+}
+
+#[test]
+fn old_forgotten_record_with_empty_source_fingerprint_does_not_block_unsourced_proposal() {
+    let store = fixture();
+    let before = store.load().unwrap();
+    let mut file = before.clone();
+    file.records.push(MemoryRecord {
+        assignment: None,
+        id: "old-forgotten".into(),
+        record_type: RecordType::Decision,
+        text: None,
+        project: None,
+        people: vec![],
+        sources: vec![],
+        first_seen: None,
+        last_confirmed: None,
+        status: RecordStatus::Forgotten,
+        basis: Basis::OwnerConfirmed,
+        supersedes: None,
+        updated_at: Local::now().to_rfc3339(),
+        source_fingerprint: source_fingerprint(&[]),
+        source_fingerprints: vec![],
+    });
+    store.save(&before, &file).unwrap();
+
+    let later = unsourced_add("New claim after old empty forget.", "Owner supplied.");
+    store.stage_agent_proposal(&later).unwrap();
+    assert!(
+        store
+            .load()
+            .unwrap()
+            .proposals
+            .iter()
+            .any(|p| p.proposal.id == later.id && p.status == ProposalStatus::Pending)
+    );
+    store.accept_proposal(&later.id).unwrap();
+    assert!(
+        store
+            .load()
+            .unwrap()
+            .records
+            .iter()
+            .any(|r| r.id == format!("memory-{}", later.id) && r.status == RecordStatus::Active)
+    );
+}

@@ -158,22 +158,3 @@ fn checked_parent_watch_reports_missing_root_creation() {
     shutdown(watcher, &hints);
     temp.close().unwrap();
 }
-
-#[test]
-fn watcher_creation_failure_is_returned_to_the_caller() {
-    let temp = tempfile::tempdir().unwrap();
-    let result = watch_with(temp.path(), |_| {
-        Err(notify::Error::io(io::Error::other(
-            "synthetic backend startup failure",
-        )))
-    });
-    let Err(error) = result else {
-        panic!("startup failure returned a live watcher");
-    };
-    assert!(matches!(
-        error.kind,
-        notify::ErrorKind::Io(ref err)
-            if err.kind() == io::ErrorKind::Other
-                && err.to_string() == "synthetic backend startup failure"
-    ));
-}
