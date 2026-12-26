@@ -584,6 +584,10 @@ impl State {
                 self.chats.active = None;
                 self.hub.chat_id = None;
             }
+            Err(_) if read.reconcile => {
+                self.chats.reconcile_pending = true;
+                return false;
+            }
             Err(error) => {
                 self.chats.error = Some(chat_error(&error, "Could not open the chat. Try again."));
             }
@@ -3881,6 +3885,28 @@ mod tests {
         state.open_chats(Some(id));
         settle_chat(&mut state);
         assert_eq!(state.chats.composer.text, "Keep this");
+    }
+
+    #[test]
+    fn failed_background_reload_keeps_the_open_chat_and_tries_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "4");
+        state.start_new_chat(ChatScope::AllMeetings);
+        let id = open_id(&state).unwrap();
+        let path = dir.path().join("device.json");
+        let original = std::fs::read(&path).unwrap();
+        std::fs::write(&path, b"{").unwrap();
+        assert!(state.reconcile_active_chat());
+        settle_chat(&mut state);
+        assert_eq!(open_id(&state), Some(id.clone()));
+        assert_eq!(state.chats.error, None);
+        assert!(state.chats.reconcile_pending);
+        std::fs::write(path, original).unwrap();
+        add_question(dir.path(), &id);
+        assert!(state.reconcile_active_chat());
+        settle_chat(&mut state);
+        assert_eq!(state.chats.active.as_ref().unwrap().messages.len(), 1);
+        assert!(!state.chats.reconcile_pending);
     }
 
     fn state_in(dir: &std::path::Path, device: &str) -> State {
