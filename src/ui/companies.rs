@@ -2298,6 +2298,13 @@ mod tests {
         rt.frame(0.0);
     }
 
+    fn tap_save(rt: &mut Runtime<State>) {
+        rt.update(|_, tx| tx.scroll_into_view("company-save"));
+        rt.settle_all();
+        rt.frame(0.0);
+        tap(rt, "company-save");
+    }
+
     fn shows(rt: &Runtime<State>, text: &str) -> bool {
         rt.elements()
             .iter()
@@ -4797,6 +4804,7 @@ mod tests {
                 key: rune::Key::Enter,
                 mods,
             });
+            rt.frame(0.0);
             drain(&mut rt);
             assert_eq!(
                 store.orgs_snapshot().unwrap().orgs["pt"].data.aliases,
@@ -5241,7 +5249,7 @@ mod tests {
                 s.companies.aliases = TextEdit::new(aliases);
             });
             rt.frame(0.0);
-            tap(rt, "company-save");
+            tap_save(rt);
             drain(rt);
             assert!(
                 rt.state.companies.notice.is_none(),
@@ -5288,7 +5296,7 @@ mod tests {
             s.companies.aliases = TextEdit::new("F.I.T.");
         });
         rt.frame(0.0);
-        tap(&mut rt, "company-save");
+        tap_save(&mut rt);
         assert!(!rt.state.edit_busy);
         assert!(rt.state.companies.editing);
         assert_eq!(
@@ -5454,7 +5462,7 @@ mod tests {
             s.companies.aliases = TextEdit::new("Northwind Traders, Inc.");
         });
         rt.frame(0.0);
-        tap(&mut rt, "company-save");
+        tap_save(&mut rt);
         drain(&mut rt);
         let northwind_id = rt.state.companies.new_company_id.clone().unwrap();
         assert!(rt.state.companies.notice.is_none());
@@ -5469,7 +5477,7 @@ mod tests {
             s.companies.aliases = TextEdit::new("Contoso Pharma, Inc.");
         });
         rt.frame(0.0);
-        tap(&mut rt, "company-save");
+        tap_save(&mut rt);
         drain(&mut rt);
         let contoso_id = rt.state.companies.new_company_id.clone().unwrap();
         assert_ne!(contoso_id, northwind_id);
@@ -5486,7 +5494,7 @@ mod tests {
         rt.paste("Fabrikam Retail, Inc.\nFabrikam Logistics, LLC");
         rt.settle_all();
         rt.frame(0.0);
-        tap(&mut rt, "company-save");
+        tap_save(&mut rt);
         drain(&mut rt);
         let fabrikam_id = rt.state.companies.new_company_id.clone().unwrap();
         assert_eq!(
@@ -5500,7 +5508,7 @@ mod tests {
             s.companies.aliases = TextEdit::new("Northwind Traders, Inc.");
         });
         rt.frame(0.0);
-        tap(&mut rt, "company-save");
+        tap_save(&mut rt);
         assert!(!rt.state.edit_busy);
         assert!(rt.state.companies.editing);
         assert_eq!(
