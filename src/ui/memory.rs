@@ -1706,6 +1706,16 @@ fn inbox_copy(claim: &str, day: Option<NaiveDate>) -> (Option<&str>, &str) {
             if let Some(rest) = shown.strip_prefix(&prefix)
                 && rest.starts_with([' ', ':', '—', '–'])
             {
+                if format == "%-d %b"
+                    && rest
+                        .trim_start()
+                        .bytes()
+                        .take_while(u8::is_ascii_digit)
+                        .count()
+                        == 4
+                {
+                    continue;
+                }
                 let rest = rest.trim_start_matches([' ', ':', '—', '–', '-']);
                 if !rest.is_empty() {
                     shown = rest;
@@ -8050,6 +8060,7 @@ mod refresh_tests {
             "",
             "2026-11-01",
             "2026-11-02: Workshop starts.",
+            "1 Nov 2025: Workshop starts",
             "Pickup at 09:00.",
             "Who owns it?",
         ] {
