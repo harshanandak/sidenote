@@ -2051,6 +2051,11 @@ enum TranscriptBody {
     Rows,
 }
 
+#[cfg(test)]
+thread_local! {
+    static TRANSCRIPT_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
     let look = super::theme::palette_epoch(&p);
     let highlights = live.highlight_times();
@@ -2070,13 +2075,11 @@ fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
             };
             let mut occurrences = HashMap::<_, usize>::new();
             let marked = recording_control::highlights::lines(&highlights, &feed.lines);
-            col()
-                .w_full()
-                .pb(8.0)
-                .children(feed.lines.iter().enumerate().map(|(at, line)| {
-                    let marked = marked.contains(&at);
+            let keys: Vec<_> = feed
+                .lines
+                .iter()
+                .map(|line| {
                     let gap = line.text == "Recording resumed";
-                    // The feed exposes seconds and speaker. Distinguish repeated rows within that slot.
                     let occurrence = occurrences
                         .entry((line.seconds, line.you, gap))
                         .or_default();
@@ -2085,48 +2088,73 @@ fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
                         line.seconds, line.you, gap
                     );
                     *occurrence += 1;
-                    let speaker =
-                        line.speaker
-                            .as_deref()
-                            .unwrap_or(if line.you { "You" } else { "Others" });
-                    memo(id, (row_context, &line.text, speaker, marked), || {
-                        if gap {
-                            return row()
+                    id
+                })
+                .collect();
+            let keys = std::rc::Rc::new(keys);
+            let ids = keys.clone();
+            let lines = feed.lines.clone();
+            col()
+                .w_full()
+                .pb(8.0)
+                .growth(rune::GrowthSpec::default())
+                .virtual_rows(
+                    lines.len(),
+                    35.0,
+                    move |_: &State, at| keys[at].clone().into(),
+                    move |_: &State, at| {
+                        #[cfg(test)]
+                        TRANSCRIPT_BUILDS.with(|n| n.set(n.get() + 1));
+                        let line = &lines[at];
+                        let id = &ids[at];
+                        let gap = line.text == "Recording resumed";
+                        let marked = marked.contains(&at);
+                        let speaker = line.speaker.as_deref().unwrap_or(if line.you {
+                            "You"
+                        } else {
+                            "Others"
+                        });
+                        memo(id, (row_context, &line.text, speaker, marked), || {
+                            if gap {
+                                return row()
+                                    .w_full()
+                                    .justify_center()
+                                    .py(8.0)
+                                    .child(roles::META.line("Recording resumed", p.faint));
+                            }
+                            let elapsed = elapsed_stamp(line.seconds);
+                            row()
                                 .w_full()
-                                .justify_center()
-                                .py(8.0)
-                                .child(roles::META.line("Recording resumed", p.faint));
-                        }
-                        let elapsed = elapsed_stamp(line.seconds);
-                        row()
-                            .w_full()
-                            .gap(14.0)
-                            .items_start()
-                            .py(7.0)
-                            .child(
-                                time_role
-                                    .line(elapsed, p.link.unwrap_or(p.ink))
-                                    .w(time_width)
-                                    .key("live-transcript-time"),
-                            )
-                            .child(
-                                speaker_role
-                                    .line(speaker, p.ink)
-                                    .help_when_truncated(speaker)
-                                    .w(78.0)
-                                    .key("live-transcript-speaker"),
-                            )
-                            .child(
-                                roles::COMPACT_READ
-                                    .wrap(&line.text, p.body)
-                                    .wrap_anywhere()
-                                    .grow(1.0)
-                                    .min_w(0.0)
-                                    .key("live-transcript-words"),
-                            )
-                            .children(marked.then(|| recording_control::highlights::mark(p)))
-                    })
-                }))
+                                .gap(14.0)
+                                .items_start()
+                                .py(7.0)
+                                .child(
+                                    time_role
+                                        .line(elapsed, p.link.unwrap_or(p.ink))
+                                        .w(time_width)
+                                        .key("live-transcript-time"),
+                                )
+                                .child(
+                                    speaker_role
+                                        .line(speaker, p.ink)
+                                        .help_when_truncated(speaker)
+                                        .w(78.0)
+                                        .key("live-transcript-speaker"),
+                                )
+                                .child(
+                                    roles::COMPACT_READ
+                                        .wrap(&line.text, p.body)
+                                        .wrap_anywhere()
+                                        .grow(1.0)
+                                        .min_w(0.0)
+                                        .key("live-transcript-words"),
+                                )
+                                .children(marked.then(|| recording_control::highlights::mark(p)))
+                        })
+                    },
+                )
+                .virtual_rows_version((live.recording_id, feed.version))
+                .virtual_fill(rune::VirtualFill::Eager)
         },
     )
 }

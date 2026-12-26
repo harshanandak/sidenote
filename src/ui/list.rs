@@ -3222,14 +3222,10 @@ mod tests {
     }
 
     fn company_list_through_home(rt: &mut rune::Runtime<State>) {
-        for key in [
-            "nav-home",
-            "nav-people",
-            "settings-tab-1",
-            "people-companies",
-        ] {
+        for key in ["nav-home", "nav-people", "settings-tab-1"] {
             tap(rt, key);
         }
+        crate::ui::people::tap_menu_item(rt, "people-companies");
         assert!(rt.find("companies-title").is_some());
     }
 
