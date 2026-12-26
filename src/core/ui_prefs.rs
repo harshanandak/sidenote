@@ -361,9 +361,26 @@ where
     Ok(agent.unwrap_or_else(super::ask_options::meeting_agent_default))
 }
 
+#[derive(Debug, Default, Eq)]
+pub struct PrefsBaseline(std::sync::Mutex<Option<serde_json::Value>>);
+
+impl Clone for PrefsBaseline {
+    fn clone(&self) -> Self {
+        Self(std::sync::Mutex::new(self.0.lock().unwrap().clone()))
+    }
+}
+
+impl PartialEq for PrefsBaseline {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiPrefs {
+    #[serde(skip)]
+    pub baseline: PrefsBaseline,
     #[serde(deserialize_with = "deserialize_or_default")]
     pub theme_mode: ThemeMode,
     #[serde(deserialize_with = "deserialize_or_default")]
@@ -465,6 +482,8 @@ pub struct UiPrefs {
     #[serde(deserialize_with = "deserialize_or_default")]
     pub sidebar_collapsed: Option<bool>,
     #[serde(deserialize_with = "deserialize_or_default")]
+    pub settings_nav_hidden: bool,
+    #[serde(deserialize_with = "deserialize_or_default")]
     pub sidebar_mode: SidebarMode,
     #[serde(deserialize_with = "deserialize_or_default")]
     pub settings_tabs: std::collections::BTreeMap<String, usize>,
@@ -543,6 +562,8 @@ impl Default for UiPrefs {
             annotations_view: 0,
             task_titles_notice_seen: false,
             sidebar_collapsed: None,
+            settings_nav_hidden: false,
+            baseline: Default::default(),
             sidebar_mode: SidebarMode::default(),
             settings_tabs: Default::default(),
             ask_meeting_thinking: super::ask_options::Thinking::Low,
@@ -601,6 +622,8 @@ impl UiPrefs {
                 prefs.overlay_relay_people(&value);
             }
         }
+        let snapshot = serde_json::to_value(&prefs).ok();
+        *prefs.baseline.0.get_mut().unwrap() = snapshot;
         prefs
     }
 
@@ -646,6 +669,9 @@ impl UiPrefs {
             );
             write_prefs(&path(root), &latest)?;
         }
+        if let Some(base) = self.baseline.0.get_mut().unwrap() {
+            base["people_sides"] = serde_json::json!(edited);
+        }
         self.people_sides = edited;
         self.relay_people_base = prior.relay_people_base.map(|_| self.people_sides.clone());
         Ok(())
@@ -654,7 +680,7 @@ impl UiPrefs {
     pub fn save(&self, root: &Path) -> std::io::Result<()> {
         let _lock = store_io::lock(&root.join("local/ui.lock"))?;
         let file = path(root);
-        let mut local = self.clone();
+        let edited = serde_json::to_value(self)?;
         let (latest, prior) = match store_io::read::<serde_json::Value>(&file) {
             Ok(latest) => {
                 let prior = Option::<Self>::deserialize(&latest).map_err(std::io::Error::from);
@@ -665,11 +691,9 @@ impl UiPrefs {
                 (serde_json::Value::Null, Err(error))
             }
         };
-        // Another window may have changed the mode since this snapshot was loaded.
-        if let Ok(Some(prior)) = &prior {
-            local.theme_mode = prior.theme_mode;
-        }
-        if super::relay_preview::Settings::load(root)?.enabled {
+        let relay = super::relay_preview::Settings::load(root)?.enabled;
+        let mut saved = edited.clone();
+        if relay {
             let prior = prior?.unwrap_or_default();
             let before = self
                 .relay_people_base
@@ -681,11 +705,11 @@ impl UiPrefs {
                 &serde_json::json!({"sides":before}),
                 &serde_json::json!({"sides":self.people_sides}),
             )?;
-            local.people_sides = prior.people_sides;
+            saved["people_sides"] = serde_json::to_value(prior.people_sides)?;
         }
-        let mut saved = serde_json::to_value(local)?;
-        // Another window or a newer version may have written these values.
-        const PRESERVED: [&str; 28] = [
+        let mut baseline = self.baseline.0.lock().unwrap();
+        const PRESERVED: [&str; 29] = [
+            "theme_mode",
             "theme_preset",
             "light_theme",
             "dark_theme",
@@ -715,14 +739,24 @@ impl UiPrefs {
             "recorder_discard_no_speech",
             "recorder_system_source",
         ];
-        if let (Some(latest_map), Some(saved_map)) = (latest.as_object(), saved.as_object_mut()) {
-            for (key, value) in latest_map {
-                if !saved_map.contains_key(key) || PRESERVED.contains(&key.as_str()) {
-                    saved_map.insert(key.clone(), value.clone());
-                }
+        if latest.is_object() {
+            let mut before = match baseline.as_ref() {
+                Some(value) => value.clone(),
+                None => serde_json::to_value(Self::default())?,
+            };
+            for key in PRESERVED {
+                before[key] = saved[key].clone();
             }
+            if relay {
+                before["people_sides"] = saved["people_sides"].clone();
+            }
+            let mut merged = latest;
+            super::config::merge_edits(&mut merged, &before, &saved);
+            saved = merged;
         }
-        write_prefs(&file, &saved)
+        write_prefs(&file, &saved)?;
+        *baseline = Some(edited);
+        Ok(())
     }
 
     /// Device-local shortcut, disabled when missing or invalid.
@@ -843,7 +877,30 @@ impl UiPrefs {
         let file = path(root);
         let _lock = store_io::lock(&root.join("local/ui.lock"))?;
         let mut latest = read_for_edit(&file)?;
-        for (key, value) in [
+        latest.extend(Self::appearance_fields(prefs)?);
+        write_prefs(&file, &latest)
+    }
+
+    pub fn save_appearance_changes(
+        root: &Path,
+        before: &Self,
+        after: &Self,
+    ) -> std::io::Result<()> {
+        let file = path(root);
+        let _lock = store_io::lock(&root.join("local/ui.lock"))?;
+        let mut latest = serde_json::Value::Object(read_for_edit(&file)?);
+        super::config::merge_edits(
+            &mut latest,
+            &serde_json::Value::Object(Self::appearance_fields(before)?),
+            &serde_json::Value::Object(Self::appearance_fields(after)?),
+        );
+        write_prefs(&file, &latest)
+    }
+
+    fn appearance_fields(
+        prefs: &Self,
+    ) -> std::io::Result<serde_json::Map<String, serde_json::Value>> {
+        Ok([
             ("theme_mode", serde_json::to_value(prefs.theme_mode)?),
             ("light_theme", serde_json::to_value(prefs.light_theme)?),
             ("dark_theme", serde_json::to_value(prefs.dark_theme)?),
@@ -889,10 +946,14 @@ impl UiPrefs {
                 serde_json::to_value(prefs.shadows_enabled)?,
             ),
             ("movement_mode", serde_json::to_value(prefs.movement_mode)?),
-        ] {
-            latest.insert(key.into(), value);
-        }
-        write_prefs(&file, &latest)
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value))
+        .collect())
+    }
+
+    pub fn save_settings_nav_hidden(root: &Path, hidden: bool) -> std::io::Result<()> {
+        Self::save_preference(root, "settings_nav_hidden", hidden)
     }
 
     pub fn save_sidebar_mode(root: &Path, mode: SidebarMode) -> std::io::Result<()> {
@@ -1121,6 +1182,55 @@ mod tests {
             assert_eq!(saved[key], expected[key]);
         }
         assert_eq!(saved["show_full_titles"], false);
+    }
+
+    #[test]
+    fn stale_writers_merge_views_and_keep_future_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        store_io::write(
+            &path(root),
+            &serde_json::json!({"theme_mode":"future","extra":7}),
+        )
+        .unwrap();
+        let mut first = UiPrefs::load(root);
+        let mut second = UiPrefs::load(root);
+        first.tasks_layout = TasksLayout::Board;
+        first.sidebar_collapsed = Some(true);
+        first.settings_tabs.insert("Amber".into(), 1);
+        first.save(root).unwrap();
+        second.show_full_titles = true;
+        second.sidebar_collapsed = Some(false);
+        second.settings_tabs.insert("Birch".into(), 2);
+        second.save(root).unwrap();
+        first.tasks_mine = true;
+        first.save(root).unwrap();
+        let saved = UiPrefs::load(root);
+        assert_eq!(saved.tasks_layout, TasksLayout::Board);
+        assert!(saved.show_full_titles && saved.tasks_mine);
+        assert_eq!(saved.sidebar_collapsed, Some(false));
+        assert_eq!(saved.settings_tabs["Amber"], 1);
+        assert_eq!(saved.settings_tabs["Birch"], 2);
+        let raw: serde_json::Value = store_io::read(&path(root)).unwrap();
+        assert_eq!(raw["theme_mode"], "future");
+        assert_eq!(raw["extra"], 7);
+    }
+
+    #[test]
+    fn failed_snapshot_save_keeps_file_and_pending_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        store_io::write(&path(root), &serde_json::json!({"extra":7})).unwrap();
+        let before = std::fs::read(path(root)).unwrap();
+        let mut prefs = UiPrefs::load(root);
+        prefs.show_full_titles = true;
+        let lock = root.join("local/ui.lock");
+        std::fs::create_dir(&lock).unwrap();
+        assert!(prefs.save(root).is_err());
+        assert_eq!(std::fs::read(path(root)).unwrap(), before);
+        std::fs::remove_dir(lock).unwrap();
+        prefs.save(root).unwrap();
+        assert!(UiPrefs::load(root).show_full_titles);
     }
 
     #[test]
