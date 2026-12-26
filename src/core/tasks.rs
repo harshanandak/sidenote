@@ -215,11 +215,11 @@ impl Projects {
         (matches.len() == 1).then(|| matches[0].clone())
     }
     pub fn project_matches_query(&self, project: &str, query: &str) -> bool {
-        let project = self.resolve(project).to_lowercase();
-        project.contains(&query.to_lowercase())
+        let project = super::normalize_search_text(&self.resolve(project));
+        project.contains(&super::normalize_search_text(query))
             || self
                 .choose_existing(query)
-                .is_some_and(|name| project == name.to_lowercase())
+                .is_some_and(|name| project == super::normalize_search_text(&name))
     }
     /// Points `old` at `new`, so every task of either name lands under `new`.
     fn rename(&mut self, old: &str, new: &str) {
