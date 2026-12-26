@@ -1026,6 +1026,45 @@ fn unsure_fixture(width: f32, height: f32) -> (tempfile::TempDir, Runtime<State>
 }
 
 #[test]
+fn chooser_names_the_person_and_full_current_company_at_both_widths() {
+    let (root, mut rt) = unsure_fixture(1320.0, WHOLE_LIST_HEIGHT);
+    open_person(&mut rt, "jamie");
+    let long = "Cedar".repeat(32);
+    for company in [None, Some("Cedar"), Some(long.as_str())] {
+        if let Some(name) = company {
+            let store = core::TaskStore::new(root.path().to_path_buf());
+            store.update_org("cedar", |o| o.name = name.into()).unwrap();
+            rt.update(|s, _| {
+                s.orgs = store.orgs_snapshot().unwrap();
+                s.companies.data = Companies::link(
+                    root.path(),
+                    "Jamie",
+                    core::companies::LinkIntent::Assign("cedar".into()),
+                    None,
+                )
+                .unwrap();
+            });
+        }
+        let expected = format!(
+            "Choose company for Jamie. Current company: {}",
+            company.unwrap_or("No company")
+        );
+        for width in [1320.0, 360.0] {
+            rt.set_viewport((width, 820.0), 1.0);
+            settle(&mut rt);
+            assert_eq!(
+                rt.elements()
+                    .iter()
+                    .find(|el| el.key.as_deref() == Some("person-card-company"))
+                    .and_then(|el| el.label.as_deref()),
+                Some(expected.as_str()),
+                "width {width}"
+            );
+        }
+    }
+}
+
+#[test]
 fn person_pane_confirm_box_shows_reason_and_is_absent_for_certain_people() {
     let (_root, mut rt) = unsure_fixture(1280.0, WHOLE_LIST_HEIGHT);
     open_person(&mut rt, "jamie");
