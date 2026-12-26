@@ -45,6 +45,23 @@ impl Edit {
     }
 }
 
+#[derive(Clone, Default, PartialEq)]
+struct FormText {
+    name: String,
+    domains: String,
+    instructions: String,
+    notes: String,
+    aliases: String,
+    kind: OrgKind,
+}
+
+/// Unsaved text of a company form whose page was left.
+struct KeptForm {
+    typed: FormText,
+    opened_with: FormText,
+    saved_aliases: Option<(String, Vec<String>)>,
+}
+
 #[derive(Default)]
 pub struct CompanyUi {
     pub expanded_decisions: std::collections::BTreeSet<String>,
@@ -60,7 +77,8 @@ pub struct CompanyUi {
     loaded_complete: bool,
     pub(super) org_read_error: bool,
     pending_open: Option<String>,
-    saving_org: bool,
+    /// The form being saved: a company id, or `None` for Add company.
+    saving_org: Option<Option<String>>,
     needs_migration: bool,
     migrating: bool,
     org_migration_complete: bool,
@@ -75,6 +93,9 @@ pub struct CompanyUi {
     pub notes: TextEdit,
     pub aliases: TextEdit,
     saved_aliases: Option<(String, Vec<String>)>,
+    opened_with: FormText,
+    /// By company id, with `None` for Add company. Never holds the form that is open.
+    kept_forms: std::collections::BTreeMap<Option<String>, KeptForm>,
     pub merging: bool,
     pub merge_into: Option<String>,
     pub person: Option<String>,
@@ -90,6 +111,65 @@ impl CompanyUi {
         };
         ui.reload(root);
         ui
+    }
+
+    fn form_text(&self) -> FormText {
+        FormText {
+            name: self.name.text.clone(),
+            domains: self.domains.text.clone(),
+            instructions: self.instructions.text.clone(),
+            notes: self.notes.text.clone(),
+            aliases: self.aliases.text.clone(),
+            kind: self.kind.clone(),
+        }
+    }
+
+    fn show_form(&mut self, form: FormText) {
+        self.name = TextEdit::new(form.name);
+        self.domains = TextEdit::new(form.domains);
+        self.instructions = TextEdit::new(form.instructions);
+        self.notes = TextEdit::new(form.notes);
+        self.aliases = TextEdit::new(form.aliases);
+        self.kind = form.kind;
+        self.pending_open = None;
+        self.domain_error = None;
+        self.editing = true;
+        self.merging = false;
+    }
+
+    pub(super) fn close_page(&mut self) {
+        self.keep_form();
+        self.open = false;
+    }
+
+    /// Closes the form, keeping what was typed in it for its own company.
+    fn keep_form(&mut self) {
+        if !std::mem::take(&mut self.editing) {
+            return;
+        }
+        let typed = self.form_text();
+        if typed != self.opened_with {
+            self.kept_forms.insert(
+                self.edit_org.clone(),
+                KeptForm {
+                    typed,
+                    opened_with: std::mem::take(&mut self.opened_with),
+                    saved_aliases: self.saved_aliases.take(),
+                },
+            );
+        }
+    }
+
+    /// Reopens the form kept for the company on screen, or for Add company on the list.
+    fn restore_form(&mut self) -> bool {
+        let Some(kept) = self.kept_forms.remove(&self.selected) else {
+            return false;
+        };
+        self.edit_org = self.selected.clone();
+        self.opened_with = kept.opened_with;
+        self.saved_aliases = kept.saved_aliases;
+        self.show_form(kept.typed);
+        true
     }
 
     fn reload(&mut self, root: &Path) {
@@ -810,10 +890,13 @@ impl State {
         c.org_migration_complete |= migrated;
         (c.migrating, c.merging, c.notice) = (false, false, None);
         c.org_read_error = false;
-        if std::mem::take(&mut c.saving_org) {
-            c.editing = false;
-            c.edit_org = None;
-            c.saved_aliases = None;
+        if let Some(saved) = c.saving_org.take() {
+            c.kept_forms.remove(&saved);
+            if c.edit_org == saved {
+                c.editing = false;
+                c.edit_org = None;
+                c.saved_aliases = None;
+            }
         }
         if let Some(id) = c.selected.as_mut() {
             *id = self.orgs.resolve_org_id(id).0;
@@ -827,7 +910,7 @@ impl State {
         self.request_refresh();
     }
     pub(super) fn org_failed(&mut self, error: &str) {
-        self.companies.saving_org = false;
+        self.companies.saving_org = None;
         self.companies.migrating = false;
         if self.companies.open {
             self.companies.notice = Some(error.into());
@@ -836,6 +919,7 @@ impl State {
     }
     fn show_company(&mut self, id: Option<String>) {
         let from = self.question_owner();
+        self.companies.keep_form();
         self.companies.open = true;
         // A company removed since it was opened falls back to the list, not its old Ask thread.
         let resolved = id.as_deref().map(|id| self.orgs.resolve_org_id(id).0);
@@ -849,9 +933,11 @@ impl State {
             resolved.filter(|id| self.orgs.orgs.get(id).is_some_and(|r| !r.data.archived));
         self.companies.tab = 0;
         self.companies.expanded_decisions.clear();
-        self.companies.editing = false;
         self.companies.merging = false;
         self.companies.merge_into = None;
+        if self.companies.pending_open.is_none() {
+            self.companies.restore_form();
+        }
         self.switch_question_draft(from, self.question_owner());
         self.load_saved();
         self.nav_done();
@@ -878,18 +964,36 @@ impl State {
             .unwrap_or_default();
         let c = &mut self.companies;
         let aliases_text = org.aliases.join(", ");
-        c.pending_open = None;
         c.edit_org = id;
-        c.name = TextEdit::new(org.name);
-        c.domains = TextEdit::new(org.domains.join(", "));
-        c.instructions = TextEdit::new(org.instructions);
-        c.notes = TextEdit::new(org.notes);
-        c.aliases = TextEdit::new(aliases_text.clone());
-        c.saved_aliases = Some((aliases_text, org.aliases));
-        c.kind = org.kind;
-        c.domain_error = None;
-        c.editing = true;
-        c.merging = false;
+        c.saved_aliases = Some((aliases_text.clone(), org.aliases));
+        c.opened_with = FormText {
+            name: org.name,
+            domains: org.domains.join(", "),
+            instructions: org.instructions,
+            notes: org.notes,
+            aliases: aliases_text,
+            kind: org.kind,
+        };
+        c.show_form(c.opened_with.clone());
+    }
+    /// True when the company on screen already has unsaved text, which is then shown.
+    fn resume_company_form(&mut self) -> bool {
+        self.resolve_selected_org();
+        let c = &mut self.companies;
+        (c.editing && c.edit_org == c.selected && c.form_text() != c.opened_with)
+            || c.restore_form()
+    }
+    fn press_more(&mut self) {
+        if !self.resume_company_form() {
+            self.edit_company();
+        }
+    }
+    fn press_add_company(&mut self) {
+        self.companies.selected = None;
+        if !self.resume_company_form() {
+            self.companies.new_company_id = None;
+            self.edit_company();
+        }
     }
     fn save_org(&mut self) {
         self.resolve_selected_org();
@@ -954,7 +1058,7 @@ impl State {
             ));
             return;
         }
-        self.companies.saving_org = true;
+        self.companies.saving_org = Some(self.companies.edit_org.clone());
         self.org_job(move |ts| {
             ts.update_org(&id, move |o| {
                 (o.name, o.domains, o.aliases) = (org.name, org.domains, org.aliases);
@@ -1676,11 +1780,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             vec![
                 button("Add company", "company-add", p)
                     .button_disabled(s.org_save_blocked())
-                    .on_press(|s: &mut State| {
-                        s.companies.selected = None;
-                        s.companies.new_company_id = None;
-                        s.edit_company();
-                    }),
+                    .on_press(State::press_add_company),
             ],
             p,
         ));
@@ -1806,7 +1906,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         vec![
             button("More", "company-more", p)
                 .button_disabled(s.edit_busy)
-                .on_press(|s: &mut State| s.edit_company()),
+                .on_press(State::press_more),
         ],
         p,
     ));

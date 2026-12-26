@@ -1747,7 +1747,7 @@ impl State {
         response_time::superseded(std::mem::take(&mut self.tasks_response_time));
         self.cancel_pending_task_open();
         let company_open = self.companies.open;
-        self.companies.open = false;
+        self.companies.close_page();
         if company_open {
             self.load_saved();
         }
@@ -1973,7 +1973,7 @@ impl State {
         let timing = Operation::new(TimedAction::Meeting);
         response_time::superseded(std::mem::take(&mut self.tasks_response_time));
         self.cancel_pending_task_open();
-        self.companies.open = false;
+        self.companies.close_page();
         self.annotations.open = false;
         self.leave_project_ask();
         self.hub.open = None;
