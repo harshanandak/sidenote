@@ -64,6 +64,7 @@ pub(super) struct ReceiptWrite {
     started: Instant,
     resolve_generation: bool,
     watch: FinishingWatch,
+    restored: bool,
 }
 
 fn saved_generation(root: &std::path::Path, aggregate: &str, part: &str) -> std::io::Result<u64> {
@@ -127,10 +128,12 @@ pub(in crate::ui) fn scene_finishing(s: &mut State, id: &str) {
             notes: NotesIntent::Pause,
             deadline_unix_ms: 0,
             wait: Wait::Completed,
+            summary_pending: false,
         },
         started: now,
         resolve_generation: false,
         watch: FinishingWatch::default(),
+        restored: false,
     });
     if let Some(Ok(status)) = &mut s.hex.status {
         status.recording = None;
@@ -198,12 +201,21 @@ impl State {
     }
 
     pub(super) fn hex_bind_stop_input(&mut self, part_id: &str, pressed: i64, generate: bool) {
-        let Some(meeting) = self.live.as_ref().and_then(|live| live.session.as_ref()) else {
+        let meeting = self
+            .live
+            .as_ref()
+            .and_then(|live| live.session.as_ref())
+            .filter(|meeting| meeting.parts.last().is_some_and(|part| part.id == part_id))
+            .cloned()
+            .or_else(|| {
+                core::meeting_parts::owner(&core::state_dir(), part_id)
+                    .ok()
+                    .flatten()
+                    .filter(|meeting| meeting.parts.last().is_some_and(|part| part.id == part_id))
+            });
+        let Some(meeting) = meeting else {
             return;
         };
-        if meeting.parts.last().is_none_or(|part| part.id != part_id) {
-            return;
-        }
         let previous = saved_generation(&core::state_dir(), &meeting.id, part_id);
         let mut resolve_generation = previous.is_err();
         let mut generation = previous.unwrap_or_default();
@@ -230,6 +242,7 @@ impl State {
             },
             deadline_unix_ms: pressed.saturating_add(WAIT.as_millis() as i64),
             wait: Wait::Waiting,
+            summary_pending: generate,
         };
         if let Some(stop) = &mut self.hex.stop {
             stop.receipt = Some(Receipt::Pending(ReceiptWrite {
@@ -237,21 +250,48 @@ impl State {
                 started: stop.started,
                 resolve_generation,
                 watch: FinishingWatch::default(),
+                restored: false,
             }));
+        }
+    }
+
+    /// Persist a newly accepted built-in Stop receipt before its worker thread finishes.
+    pub(super) fn hex_persist_pending_stop(&mut self) {
+        let Some(Receipt::Pending(write)) = self
+            .hex
+            .stop
+            .as_mut()
+            .and_then(|stop| stop.receipt.as_mut())
+        else {
+            return;
+        };
+        if !save_receipt(write) {
+            self.hex.pending_stop_receipts.push(write.clone());
         }
     }
 
     /// Turns the unacknowledged Stop into a plain pause, so its saved receipt
     /// never asks for notes.
     pub(super) fn hex_cancel_stop_notes(&mut self) {
-        if let Some(Receipt::Pending(write)) = self
+        let Some(Receipt::Pending(write)) = self
             .hex
             .stop
             .as_mut()
             .and_then(|stop| stop.receipt.as_mut())
-        {
-            write.record.notes = NotesIntent::Pause;
+        else {
+            return;
+        };
+        let root = core::state_dir();
+        if write.record.summary_pending {
+            let _ = meeting_completion::clear_summary(&root, &write.record.stop);
+            write.resolve_generation = true;
         }
+        write.record.notes = NotesIntent::Pause;
+        write.record.summary_pending = false;
+        let started = write.started;
+        self.hex
+            .pending_stop_receipts
+            .retain(|pending| pending.started != started);
     }
 
     pub(super) fn hex_acknowledge_stop(&mut self, confirmed_id: Option<&str>) {
@@ -309,7 +349,8 @@ impl State {
         let finishing = &mut self.hex.finishing_stops;
         self.hex.pending_stop_receipts.retain_mut(|write| {
             let saved = save_receipt(write);
-            if let Some(Receipt::Acknowledged(current)) = active.as_deref_mut()
+            if let Some(Receipt::Pending(current) | Receipt::Acknowledged(current)) =
+                active.as_deref_mut()
                 && current.started == write.started
             {
                 *current = write.clone();
@@ -317,6 +358,38 @@ impl State {
             sync_finishing(finishing, write);
             !saved
         });
+    }
+
+    /// Reload accepted Stops whose summary request survived a restart.
+    pub(in crate::ui) fn hex_restore_finishing_stops(&mut self) {
+        let records = meeting_completion::pending_summaries(&core::state_dir());
+        self.hex.stops_restore_failed = records.is_err();
+        let Ok(records) = records else {
+            return;
+        };
+        let now = Instant::now();
+        let mut added = false;
+        for record in records {
+            if self
+                .hex
+                .finishing_stops
+                .iter()
+                .any(|existing| existing.record.stop == record.stop)
+            {
+                continue;
+            }
+            self.hex.finishing_stops.push(ReceiptWrite {
+                record,
+                started: now,
+                resolve_generation: false,
+                watch: FinishingWatch::default(),
+                restored: true,
+            });
+            added = true;
+        }
+        if added && self.hex.finishing_check.is_none() {
+            self.hex.finishing_check = Some(now);
+        }
     }
 
     pub(in crate::ui) fn hex_finish_stops(&mut self) {
@@ -327,10 +400,13 @@ impl State {
                 .pending_stop_receipts
                 .iter()
                 .any(|pending| pending.started == write.started)
-                || !self.parts_finish_stored_stop(&write.record)
+                || !self.parts_finish_stored_stop(&write.record, write.restored)
             {
                 self.hex.finishing_stops.push(write);
             }
+        }
+        if self.hex.finishing_stops.is_empty() {
+            self.hex.finishing_check = None;
         }
     }
 
@@ -449,13 +525,30 @@ impl State {
             self.hex.error = Some(FINISHING);
             self.hex_check_stop();
         } else if refused || (!checked && !wait_for_scoped) {
-            self.hex.stop = None;
+            self.clear_abandoned_pending_stop();
             self.live_sync();
             if checked && !applied {
                 self.hex.error = None;
             }
         } else {
             self.hex_check_stop();
+        }
+    }
+
+    pub(super) fn clear_abandoned_pending_stop(&mut self) {
+        if let Some(stop) = self.hex.stop.take()
+            && let Some(Receipt::Pending(mut write)) = stop.receipt
+            && write.record.summary_pending
+        {
+            self.hex
+                .pending_stop_receipts
+                .retain(|pending| pending.started != write.started);
+            if meeting_completion::clear_summary(&core::state_dir(), &write.record.stop).is_err() {
+                write.record.notes = NotesIntent::Pause;
+                write.record.summary_pending = false;
+                write.resolve_generation = true;
+                self.hex.pending_stop_receipts.push(write);
+            }
         }
     }
 
@@ -498,7 +591,7 @@ impl State {
         if !self.hex_stop_wait_abandonable() {
             return;
         }
-        self.hex.stop = None;
+        self.clear_abandoned_pending_stop();
         self.live_sync();
     }
 
