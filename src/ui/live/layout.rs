@@ -436,6 +436,12 @@ mod tests {
             element(&rt, "recording-pill-time").text.as_deref(),
             Some("12:34")
         );
+        assert!(rt.find("live-status-text").is_none());
+        assert!(element(&rt, "live-status").rect[3] > 0.0);
+        assert_eq!(
+            element(&rt, "recording-pill-time").label.as_deref(),
+            Some("Recording · 12:34")
+        );
         assert_pill_absent(&rt);
         assert_recorder_banner_gone(&rt);
 

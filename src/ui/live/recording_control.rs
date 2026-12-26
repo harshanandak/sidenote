@@ -1035,20 +1035,7 @@ pub(in crate::ui) fn live_status_line(s: &State, p: Palette) -> El {
                     .key("live-microphone-silent")
                     .role("status"),
             ),
-            meeting_state::MeetingState::Recording => {
-                let label = match elapsed {
-                    Some(seconds) if seconds > 0 => {
-                        format!("Recording \u{b7} {}", stamp(seconds))
-                    }
-                    _ => "Recording".to_owned(),
-                };
-                Some(
-                    roles::SMALL
-                        .wrap(label, p.soft)
-                        .key("live-status-text")
-                        .role("status"),
-                )
-            }
+            meeting_state::MeetingState::Recording => None,
             meeting_state::MeetingState::Paused => Some(
                 roles::SMALL
                     .wrap(with_time("Paused"), p.soft)
