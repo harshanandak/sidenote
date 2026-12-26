@@ -636,6 +636,12 @@ fn a_meeting_without_its_recording_can_only_restore() {
     std::fs::write(previous, "{}").unwrap();
     open_more(&mut rt);
     assert!(rt.find("transcribe-restore").is_none());
+    let row = rt
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("transcribe-again"))
+        .unwrap();
+    assert_eq!(row.label.as_deref(), Some("Restore previous transcript"));
     tap(&mut rt, "transcribe-again");
     assert!(rt.find("transcribe-start").is_none());
     assert!(rt.find("transcribe-restore").is_some());

@@ -26,6 +26,8 @@ const USUAL: [&str; 3] = ["en", "hi", "te"];
 const STOPPED_EARLY: &str =
     "Sidenote could not finish transcribing. The transcript has not changed.";
 
+const RESTORE: &str = "Restore previous transcript";
+
 pub(super) struct Picker {
     restore: bool,
     restore_only: bool,
@@ -375,8 +377,12 @@ pub(super) fn menu_rows(s: &State, m: &Meeting, p: Palette) -> Vec<El> {
     }
     let previous = *previous;
     let busy = s.transcribe_busy();
-    let mut entry =
-        menu_row("Transcribe in another language", p, busy, None, None).key("transcribe-again");
+    let name = if restore_only {
+        RESTORE
+    } else {
+        "Transcribe in another language"
+    };
+    let mut entry = menu_row(name, p, busy, None, None).key("transcribe-again");
     if busy.is_some() {
         entry = entry.disabled(true).focusable(false).layer_opacity(0.5);
     }
@@ -444,7 +450,7 @@ pub(in crate::ui) fn overlay(s: &State, k: &DialogKit, p: Palette, layer: &mut V
     let restore = picker.restore.then(|| {
         let id = picker.meeting.clone();
         row().child(
-            button("Restore previous transcript", ButtonVariant::Ghost, p)
+            button(RESTORE, ButtonVariant::Ghost, p)
                 .key("transcribe-restore")
                 .disabled(s.transcribe_busy().is_some())
                 .on_press(move |s: &mut State| {
@@ -457,10 +463,9 @@ pub(in crate::ui) fn overlay(s: &State, k: &DialogKit, p: Palette, layer: &mut V
         .key("transcribe-close")
         .on_press(close);
     if picker.restore_only {
-        let title = "Transcribe in another language";
         dialog(
-            ("transcribe-dialog", title, &picker.trigger),
-            [roles::SECTION.wrap(title, p.ink)]
+            ("transcribe-dialog", RESTORE, &picker.trigger),
+            [roles::SECTION.wrap(RESTORE, p.ink)]
                 .into_iter()
                 .chain(restore)
                 .chain([row().justify_end().child(cancel)]),
