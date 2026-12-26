@@ -659,14 +659,14 @@ fn link_meetings_panel(
     k: &Kit,
     p: Palette,
 ) -> El {
-    let query = s.project_workspace.link_filter.text.trim().to_lowercase();
+    let query = core::normalize_search_text(&s.project_workspace.link_filter.text);
     let just_linked = &s.project_workspace.just_linked;
     let all_candidates: Vec<&Meeting> = s
         .meetings
         .iter()
         .filter(|m| {
             (!linked_ids.contains(m.id.as_str()) || just_linked.contains(&m.id))
-                && (query.is_empty() || m.title.to_lowercase().contains(&query))
+                && (query.is_empty() || core::normalize_search_text(&m.title).contains(&query))
         })
         .collect();
     let limit = s.project_workspace.link_limit.max(LINK_PAGE_STEP);
@@ -2078,5 +2078,37 @@ mod tests {
                     .child(link_meetings_panel(s, &entry, &BTreeSet::new(), &k, p))
             },
         );
+    }
+
+    #[test]
+    fn link_search_finds_a_meeting_by_the_title_shown() {
+        let _scoped = crate::test_paths::scoped();
+        let dir = tempfile::tempdir().unwrap();
+        let (mut rt, _) = apollo_page(dir.path(), 1320.0);
+        tap(&mut rt, "project-tab-meetings");
+        tap(&mut rt, "project-toggle-link-meetings");
+        for title in [
+            "Contoso\nautumn review",
+            "Contoso\r\nautumn review",
+            "Contoso  autumn review",
+        ] {
+            rt.update(|s, _| s.meetings[1].title = title.into());
+            for typed in ["contoso autumn", "Contoso  autumn"] {
+                rt.update(|s, _| s.project_workspace.link_filter = TextEdit::new(typed));
+                settle(&mut rt);
+                assert!(
+                    rt.find("project-link-row-m2").is_some(),
+                    "{title:?} {typed:?}"
+                );
+                assert!(
+                    rt.find("project-link-row-m3").is_none(),
+                    "{title:?} {typed:?}"
+                );
+            }
+        }
+        rt.update(|s, _| s.project_workspace.link_filter = TextEdit::new("  "));
+        settle(&mut rt);
+        assert!(rt.find("project-link-row-m2").is_some());
+        assert!(rt.find("project-link-row-m3").is_some());
     }
 }

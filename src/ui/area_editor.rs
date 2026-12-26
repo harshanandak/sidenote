@@ -32,6 +32,7 @@ pub struct Editor {
 impl Editor {
     pub fn set_inventory(&mut self, inventory: sidenote::core::area_ops::Inventory) {
         for row in &mut self.rows {
+            let query = sidenote::core::normalize_search_text(&row.search.text);
             row.visible_items = inventory
                 .by_project
                 .get(&row.project_id)
@@ -39,11 +40,9 @@ impl Editor {
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|i| {
-                    row.search.text.is_empty()
-                        || inventory.references[*i]
-                            .label
-                            .to_lowercase()
-                            .contains(&row.search.text.to_lowercase())
+                    query.is_empty()
+                        || sidenote::core::normalize_search_text(&inventory.references[*i].label)
+                            .contains(&query)
                 })
                 .collect();
         }
