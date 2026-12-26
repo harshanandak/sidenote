@@ -146,7 +146,7 @@ pub(super) fn matching_proposals_in(
     tab: Option<Tab>,
     use_person: bool,
 ) -> impl Iterator<Item = &PendingProposal> {
-    let query = m.search.text.trim().to_lowercase();
+    let query = m.search_query();
     m.shown_proposals_in(kind, use_person).filter(move |pp| {
         let pr = &pp.proposal;
         tab.is_none_or(|tab| match tab {
@@ -159,8 +159,8 @@ pub(super) fn matching_proposals_in(
             .as_ref()
             .is_none_or(|p| pr.project.as_ref() == Some(p))
             && (query.is_empty()
-                || pr.text.to_lowercase().contains(&query)
-                || pr.rationale.to_lowercase().contains(&query))
+                || normalize_search_text(&pr.text).contains(&query)
+                || normalize_search_text(&pr.rationale).contains(&query))
     })
 }
 
@@ -200,7 +200,7 @@ pub(super) fn filter_counts(m: &MemState) -> FilterCounts {
         return cached.counts;
     }
 
-    let counts = compute_filter_counts(m, &search.to_lowercase());
+    let counts = compute_filter_counts(m, &m.search_query());
     if !cacheable {
         return counts;
     }

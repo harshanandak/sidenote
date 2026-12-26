@@ -342,7 +342,7 @@ pub struct Meeting {
     /// The user's tags on this recording, from its manifest, normalized.
     /// Empty for recordings written before tags existed.
     pub tags: Vec<String>,
-    pub search: String,
+    pub search: super::SearchText,
 }
 fn diary_title(manifest: Option<&str>, source: Option<&str>, summary: &str) -> String {
     static TIME_TITLE: LazyLock<Regex> = LazyLock::new(|| {
@@ -806,7 +806,7 @@ impl Meeting {
             minutes,
             export_path: manifest.export_path,
             tags: sidenote_recorder::tags::normalize(manifest.tags),
-            search: String::new(),
+            search: Default::default(),
         };
         if let Some(table) = joined_rows {
             super::speaker_labels::remember_rows(&meeting, table);
@@ -814,22 +814,25 @@ impl Meeting {
         meeting.rebuild_search();
         Ok(meeting)
     }
-    fn rebuild_search(&mut self) {
-        let mut text = format!(
-            "{}\n{}\n{}\n{}",
-            self.title,
-            self.summary.texts().collect::<Vec<_>>().join("\n"),
-            self.notes,
-            self.transcript_raw
-        );
+    pub fn rebuild_search(&mut self) {
+        let mut text = String::new();
+        super::search::push_normalized_field(&mut text, &self.title);
+        let title_end = text.len();
+        for item in self.summary.texts() {
+            super::search::push_normalized_field(&mut text, item);
+        }
+        let summary_end = text.len();
+        super::search::push_normalized_field(&mut text, &self.notes);
+        let visible_end = text.len();
+        super::search::push_normalized_field(&mut text, &self.transcript_raw);
         let mut seen = BTreeSet::new();
         for line in self.lines.iter() {
             if !line.who.is_empty() && seen.insert(line.who.as_str()) {
-                text.push('\n');
-                text.push_str(&line.who);
+                super::search::push_normalized_field(&mut text, &line.who);
             }
         }
-        self.search = text.to_lowercase();
+        self.search =
+            super::SearchText::from_normalized(text, [title_end, summary_end, visible_end]);
     }
     pub(super) fn replace_linked_transcript(&mut self, text: String) {
         self.lines = parse_transcript(&text).into();
@@ -1347,8 +1350,11 @@ fn scan_catalog_with(
     let own_source = own_source_device(state);
     let (mut meetings, mut errors) =
         scan_sources_filtered(state, local, peers, &suppressed, skipped.as_deref_mut());
-    match super::meeting_parts::list(state) {
-        Ok(parts) => {
+    match super::meeting_parts::list_undamaged(state) {
+        Ok((parts, damaged)) => {
+            if damaged {
+                errors.push("Could not read meeting parts".into());
+            }
             meetings.retain(|m| {
                 m.device.is_some() || !parts.iter().any(|s| s.parts.iter().any(|p| p.id == m.id))
             });

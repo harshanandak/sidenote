@@ -40,7 +40,7 @@ sources! {
     ListenerProbed = 28, MigrationPrepared = 29, Hex = 30,
     Models = 31, McpConnected = 32, Import = 33,
     ThemeFile = 34, Refreshed = 35, Progress = 36,
-    ChatProgress = 37;
+    ChatProgress = 37, InstallAsked = 50;
     Begin = 38, Catalog = 39, Replace = 40,
     List = 41, Profile = 42, Projects = 43,
     Memory = 44, Pipeline = 45, Relay = 46,
@@ -288,6 +288,7 @@ mod tests {
             ("Refreshed", 35),
             ("Progress", 36),
             ("ChatProgress", 37),
+            ("InstallAsked", 50),
             ("Begin", 38),
             ("Catalog", 39),
             ("Replace", 40),

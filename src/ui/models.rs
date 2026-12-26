@@ -1,4 +1,5 @@
 use super::{Event, State, hex, roles, theme::Palette, widgets::pressable};
+use crate::ui::kit::line_input::LineInput;
 use rune::{El, col, row};
 use rune_kit::{Kit, TextInput};
 use sidenote::core::model_catalog::{self, ModelStore, Phase, Progress, Role, Runtime, SizeTier};
@@ -727,20 +728,14 @@ fn language_column(s: &State, k: &Kit, p: Palette) -> El {
             .placeholder("Search languages")
             .label("Search languages")
             .height(34.0)
-            .on_edit(|s: &mut State| &mut s.hex.shell.language_query)
+            .on_line_edit(|s: &mut State| &mut s.hex.shell.language_query)
             .build(k)
             .key("language-search")
             .w_full(),
     );
     for &(id, name) in LANGUAGES {
-        if !name.to_lowercase().contains(
-            s.hex
-                .shell
-                .language_query
-                .text
-                .trim()
-                .to_lowercase()
-                .as_str(),
+        if !sidenote::core::normalize_search_text(name).contains(
+            &sidenote::core::normalize_search_text(&s.hex.shell.language_query.text),
         ) {
             continue;
         }
@@ -808,7 +803,7 @@ fn catalog_view(s: &State, p: Palette, routing: El, advanced: bool) -> El {
                             .placeholder("Search speech models")
                             .label("Search speech models")
                             .height(34.0)
-                            .on_edit(|s: &mut State| &mut s.hex.shell.model_query)
+                            .on_line_edit(|s: &mut State| &mut s.hex.shell.model_query)
                             .build(&k)
                             .key("model-search")
                             .grow(1.0)
@@ -868,11 +863,9 @@ fn catalog_view(s: &State, p: Palette, routing: El, advanced: bool) -> El {
             if m.role == model_catalog::Role::LanguageId && !cpu_language {
                 return false;
             }
-            if !m
-                .name
-                .to_lowercase()
-                .contains(s.hex.shell.model_query.text.trim().to_lowercase().as_str())
-            {
+            if !sidenote::core::normalize_search_text(m.name).contains(
+                &sidenote::core::normalize_search_text(&s.hex.shell.model_query.text),
+            ) {
                 return false;
             }
             if s.hex.shell.model_recommended

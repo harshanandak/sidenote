@@ -8,13 +8,14 @@ use crate::ui::{
         menu::menu_item,
         tokens::{Size as KitSize, Space},
     },
+    list::flat,
     roles,
     theme::Palette,
 };
 use rune::{El, Key, KeyEvent, Mods, ScrollSpec, TextEdit, Tx, col, row};
 use sidenote::core::{
     annotations::{Capture, valid_capture_id},
-    meeting_delete,
+    meeting_delete, normalize_search_text,
     note_catalog::{self, NoteRef},
     note_pictures::{NotePictures, NotePicturesStore},
     personal_notes::{PersonalNoteId, store::PersonalNotesStore},
@@ -152,13 +153,13 @@ fn build_entries(s: &State, current_note: Option<&str>) -> Vec<Entry> {
 }
 
 fn sync_filter(picker: &mut Picker) {
-    let q = picker.search.text.trim().to_lowercase();
+    let q = normalize_search_text(&picker.search.text);
     let mut matched = Vec::new();
     let mut total = 0usize;
     for (i, e) in picker.entries.iter().enumerate() {
         let hit = q.is_empty()
-            || e.title.to_lowercase().contains(&q)
-            || e.date.to_lowercase().contains(&q);
+            || normalize_search_text(&e.title).contains(&q)
+            || normalize_search_text(&e.date).contains(&q);
         if hit {
             total += 1;
             if matched.len() < MAX_SHOWN {
@@ -227,7 +228,7 @@ fn run_move(
                 Err(()) => return (Reply::Failed(STORE_ERROR.into()), None),
             }
             match store.link(capture_id, &target.note_id) {
-                Ok(prev) => (prev, format!("Moved to {}.", target.title)),
+                Ok(prev) => (prev, format!("Moved to {}.", flat(&target.title))),
                 Err(_) => return (Reply::Failed(STORE_ERROR.into()), None),
             }
         }
@@ -489,12 +490,13 @@ pub(in crate::ui) fn overlay(s: &State, k: &DialogKit, p: Palette, layer: &mut V
         let entry = &picker.entries[idx];
         let chosen = Some(entry.clone());
         let detail = (!entry.date.is_empty()).then_some(entry.date.as_str());
+        let title = flat(&entry.title);
         let label = if entry.date.is_empty() {
-            entry.title.clone()
+            title.clone()
         } else {
-            format!("{}, {}", entry.title, entry.date)
+            format!("{title}, {}", entry.date)
         };
-        let item = menu_item(&entry.title, detail, None, None, false, p)
+        let item = menu_item(&title, detail, None, None, false, p)
             .key(row_key(entry))
             .label(label)
             .role("option")
@@ -633,7 +635,7 @@ mod tests {
             minutes: None,
             export_path: None,
             tags: Vec::new(),
-            search: String::new(),
+            search: Default::default(),
         }
     }
 
@@ -1100,6 +1102,66 @@ mod tests {
                 ));
             });
             assert!(rt.state.annotations.move_note.picker.is_none());
+        }
+    }
+
+    #[test]
+    fn move_note_picker_and_message_put_the_title_on_one_line() {
+        use crate::ui::list::{BROKEN_TITLES, assert_titles_on_one_line};
+        assert_titles_on_one_line(
+            &["Supplier catch up", "Supplier catch up, 12 Nov 2026"],
+            |s| s.open_move_note_picker(&capture("cap-1"), "annotation-actions-button"),
+            |s, _| {
+                let p = crate::ui::theme::palette(true);
+                let mut layer = Vec::new();
+                overlay(s, &crate::ui::theme::kit(&p), p, &mut layer);
+                col().w(900.0).h(700.0).children(layer)
+            },
+        );
+        let dir = tempfile::tempdir().unwrap();
+        for raw in BROKEN_TITLES {
+            let entry = Entry {
+                note_id: "meeting:a".into(),
+                title: raw.into(),
+                date: String::new(),
+                at_ms: None,
+                folder: Some(dir.path().to_path_buf()),
+            };
+            let (reply, _) = run_move(dir.path(), "cap-1", Some(&entry));
+            assert!(
+                matches!(&reply, Reply::Done { message, .. } if message == "Moved to Supplier catch up."),
+                "{raw:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn search_finds_a_note_by_the_title_shown() {
+        for title in [
+            "Contoso\nautumn review",
+            "Contoso\r\nautumn review",
+            "Contoso  autumn review",
+        ] {
+            let (dir, mut s) = test_state();
+            s.meetings = vec![
+                meeting(dir.path(), "a", title, false),
+                meeting(dir.path(), "b", "Beta", false),
+            ];
+            s.open_move_note_picker(&capture("cap-s"), "annotation-actions-button");
+            let picker = s.annotations.move_note.picker.as_mut().unwrap();
+            for typed in ["contoso autumn", "Contoso  autumn"] {
+                picker.search = TextEdit::new(typed);
+                sync_filter(picker);
+                let found: Vec<_> = picker
+                    .filtered
+                    .iter()
+                    .map(|&i| picker.entries[i].note_id.as_str())
+                    .collect();
+                assert_eq!(found, ["meeting:a"], "{title:?} {typed:?}");
+            }
+            picker.search = TextEdit::new("  ");
+            sync_filter(picker);
+            assert_eq!(picker.filtered.len(), 2);
         }
     }
 }

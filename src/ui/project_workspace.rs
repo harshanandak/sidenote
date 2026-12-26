@@ -11,6 +11,7 @@ use super::{
         tabs::{tab, tabs_row},
         tokens::{Radius, Size, Space, corner, row_height},
     },
+    list::flat,
     projects_page::{
         ActionNotice, PROJECT_NOTICE_KEY, PROJECT_TASK_NOTICE_KEY, ProjectEntry,
         action_notice_items, project_dot_color, project_entries,
@@ -246,7 +247,7 @@ impl State {
             .projects
             .meeting_projects
             .get(meeting_id)
-            .is_some_and(|name| name.eq_ignore_ascii_case(project_name));
+            .is_some_and(|name| core::is_project(name, project_name));
         if !saved {
             return;
         }
@@ -337,7 +338,9 @@ fn linked_project_name(s: &State, meeting_id: &str) -> Option<String> {
 fn relink_confirm_panel(pending: &PendingRelink, p: Palette) -> El {
     let message = format!(
         "{} is currently linked to {}. Move it to {}?",
-        pending.meeting_title, pending.from_project, pending.to_project
+        flat(&pending.meeting_title),
+        pending.from_project,
+        pending.to_project
     );
     let id = &pending.meeting_id;
     let (accept, cancel) = (id.clone(), id.clone());
@@ -382,6 +385,19 @@ pub(super) fn follow_project_redirects<'a>(s: &'a State, id: &'a str) -> &'a str
     cur
 }
 
+pub(super) fn current_id(s: &State) -> Option<String> {
+    resolve_entry(s).map(|entry| entry.id)
+}
+
+pub(super) fn open_meeting(s: &mut State, id: &str, tx: &mut Tx) {
+    let project = current_id(s);
+    let tab = s.project_workspace.tab;
+    s.select(id, tx);
+    if let Some(id) = project {
+        s.remember_meeting_origin(super::MeetingOrigin::Project { id, tab }, tx);
+    }
+}
+
 fn resolve_entry(s: &State) -> Option<ProjectEntry> {
     let entries = project_entries(s);
     match s.hub.project_id.as_deref() {
@@ -402,7 +418,7 @@ fn project_meetings<'a>(s: &'a State, entry: &ProjectEntry) -> Vec<&'a Meeting> 
             s.nav
                 .meeting_project
                 .get(&m.id)
-                .is_some_and(|n| n.eq_ignore_ascii_case(&entry.name))
+                .is_some_and(|n| core::is_project(n, &entry.name))
                 || s.areas
                     .activity
                     .meetings
@@ -417,7 +433,7 @@ fn project_tasks<'a>(s: &'a State, entry: &ProjectEntry) -> Vec<&'a TaskItem> {
     s.tasks
         .all
         .iter()
-        .filter(|t| t.project.eq_ignore_ascii_case(&entry.name))
+        .filter(|t| core::is_project(&t.project, &entry.name))
         .collect()
 }
 
@@ -442,7 +458,7 @@ fn project_pictures_section(
                 r.status == core::memory::RecordStatus::Active
                     && r.project
                         .as_deref()
-                        .is_some_and(|proj| proj.eq_ignore_ascii_case(&entry.name))
+                        .is_some_and(|proj| core::is_project(proj, &entry.name))
             })
             .collect();
         memories.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
@@ -648,14 +664,14 @@ fn link_meetings_panel(
     k: &Kit,
     p: Palette,
 ) -> El {
-    let query = s.project_workspace.link_filter.text.trim().to_lowercase();
+    let query = core::normalize_search_text(&s.project_workspace.link_filter.text);
     let just_linked = &s.project_workspace.just_linked;
     let all_candidates: Vec<&Meeting> = s
         .meetings
         .iter()
         .filter(|m| {
             (!linked_ids.contains(m.id.as_str()) || just_linked.contains(&m.id))
-                && (query.is_empty() || m.title.to_lowercase().contains(&query))
+                && (query.is_empty() || core::normalize_search_text(&m.title).contains(&query))
         })
         .collect();
     let limit = s.project_workspace.link_limit.max(LINK_PAGE_STEP);
@@ -750,7 +766,7 @@ fn link_meetings_panel(
                         .grow(Space::X1)
                         .min_w(Space::X0)
                         .gap(Space::X2)
-                        .child(roles::NAME.line(m.title.clone(), p.ink))
+                        .child(roles::NAME.line(flat(&m.title), p.ink))
                         .children((!date.is_empty()).then(|| roles::META.line(date, p.faint))),
                 )
                 .child(if linked_ids.contains(m.id.as_str()) {
@@ -812,7 +828,13 @@ fn meeting_row(m: &Meeting, project_name: &str, p: Palette) -> El {
         .started
         .map(|at| at.format("%a %-d %b · %H:%M").to_string())
         .unwrap_or_default();
-    let snippet = m.summary.context.first().map(|s| s.trim()).unwrap_or("");
+    let title = flat(&m.title);
+    let snippet = m
+        .summary
+        .context
+        .first()
+        .map(|s| flat(s))
+        .unwrap_or_default();
     cards::panel(p)
         .key(format!("project-meeting-row-{}", m.id))
         .w_full()
@@ -829,18 +851,18 @@ fn meeting_row(m: &Meeting, project_name: &str, p: Palette) -> El {
                             .grow(Space::X1)
                             .min_w(Space::X0)
                             .gap(Space::X2)
-                            .child(roles::NAME.line(m.title.clone(), p.ink))
+                            .child(roles::NAME.line(title.as_str(), p.ink))
                             .children((!date.is_empty()).then(|| roles::META.line(date, p.faint)))
                             .children(
                                 (!snippet.is_empty()).then(|| roles::SMALL.wrap(snippet, p.soft)),
                             ),
                     )
                     .key(format!("project-meeting-{}", m.id))
-                    .label(format!("Open meeting {}", m.title))
+                    .label(format!("Open meeting {title}"))
                     .grow(Space::X1)
                     .radius(corner(Radius::ROW))
                     .hover(p.chip)
-                    .on_press(move |s: &mut State, tx: &mut Tx| s.select(&open_id, tx)),
+                    .on_press(move |s: &mut State, tx: &mut Tx| open_meeting(s, &open_id, tx)),
                 )
                 .child(
                     button("Unlink", ButtonVariant::Ghost, p)
@@ -868,6 +890,7 @@ fn task_row(task: &TaskItem, today: chrono::NaiveDate, p: Palette) -> El {
         facts.push(due.clone());
     }
     let meta = facts.join(" \u{b7} ");
+    let title = flat(&task.task);
     cards::panel(p).w_full().child(
         pressable(
             row()
@@ -895,7 +918,7 @@ fn task_row(task: &TaskItem, today: chrono::NaiveDate, p: Palette) -> El {
                         .gap(Space::X2)
                         .child(
                             roles::SMALL
-                                .wrap(task.task.clone(), if task.done { p.faint } else { p.ink }),
+                                .wrap(title.as_str(), if task.done { p.faint } else { p.ink }),
                         )
                         .children((!meta.is_empty()).then(|| {
                             roles::META.line(meta, if overdue { p.warn } else { p.faint })
@@ -903,7 +926,7 @@ fn task_row(task: &TaskItem, today: chrono::NaiveDate, p: Palette) -> El {
                 ),
         )
         .key(format!("project-task-{}-{}", task.meeting_id, task.index))
-        .label(format!("Open task {}", task.task))
+        .label(format!("Open task {title}"))
         .radius(corner(Radius::CARD))
         .hover(p.chip)
         .on_press(move |s: &mut State| {
@@ -919,10 +942,10 @@ fn decisions_list(meetings: &[&Meeting], p: Palette) -> El {
     let mut open_questions = Vec::new();
     for m in meetings {
         for point in m.points().filter(|pt| pt.kind == "decided") {
-            decided.push((m.id.clone(), m.title.clone(), point.text.clone()));
+            decided.push((m.id.clone(), flat(&m.title), point.text.clone()));
         }
         for q in &m.summary.to_settle {
-            open_questions.push((m.id.clone(), m.title.clone(), q.question.clone()));
+            open_questions.push((m.id.clone(), flat(&m.title), q.question.clone()));
         }
     }
     if decided.is_empty() && open_questions.is_empty() {
@@ -963,7 +986,7 @@ fn decisions_list(meetings: &[&Meeting], p: Palette) -> El {
                     .key(format!("project-decision-{i}"))
                     .radius(corner(Radius::CARD))
                     .hover(p.chip)
-                    .on_press(move |s: &mut State, tx: &mut Tx| s.select(&mid, tx)),
+                    .on_press(move |s: &mut State, tx: &mut Tx| open_meeting(s, &mid, tx)),
                 ),
             );
         }
@@ -998,7 +1021,7 @@ fn decisions_list(meetings: &[&Meeting], p: Palette) -> El {
                     .key(format!("project-open-{i}"))
                     .radius(corner(Radius::CARD))
                     .hover(p.chip)
-                    .on_press(move |s: &mut State, tx: &mut Tx| s.select(&mid, tx)),
+                    .on_press(move |s: &mut State, tx: &mut Tx| open_meeting(s, &mid, tx)),
                 ),
             );
         }
@@ -1506,7 +1529,7 @@ mod tests {
             minutes: None,
             export_path: None,
             tags: Vec::new(),
-            search: String::new(),
+            search: Default::default(),
         }
     }
 
@@ -1890,13 +1913,13 @@ mod tests {
 
     #[test]
     fn an_action_error_moves_and_covers_no_row_when_it_shows_or_clears() {
-        let _scoped = crate::test_paths::scoped();
         for (width, at_end) in [
             (1280.0, false),
             (1280.0, true),
             (390.0, false),
             (390.0, true),
         ] {
+            let _scoped = crate::test_paths::scoped();
             let case = format!("{width} wide, scrolled to the end: {at_end}");
             let dir = tempfile::tempdir().unwrap();
             let (mut rt, before) = apollo_picker_case(dir.path(), width, at_end, &case);
@@ -1941,13 +1964,13 @@ mod tests {
         const TASK_MSG: &str = "Could not save. Your changes are kept. Try again.";
         const ACTION_MSG: &str = "That meeting is now linked to Beta, not Apollo.";
 
-        let _scoped = crate::test_paths::scoped();
         for (width, at_end) in [
             (1280.0, false),
             (1280.0, true),
             (390.0, false),
             (390.0, true),
         ] {
+            let _scoped = crate::test_paths::scoped();
             let case = format!("{width} wide, scrolled to the end: {at_end}");
             let dir = tempfile::tempdir().unwrap();
             let (mut rt, before) = apollo_picker_case(dir.path(), width, at_end, &case);
@@ -2368,7 +2391,6 @@ mod tests {
         assert_eq!(NAME_98.chars().count(), 98);
         assert_eq!(WORD_60.chars().count(), 60);
 
-        let _scoped = crate::test_paths::scoped();
         let cases = [
             ("40-char", NAME_40, Some("Operations"), (12, 11, 10)),
             ("98-char", NAME_98, Some("Operations"), (12, 11, 10)),
@@ -2377,6 +2399,7 @@ mod tests {
         for (label, name, area, counts) in cases {
             for mode in [core::ThemeMode::Light, core::ThemeMode::Dark] {
                 for width in [360.0_f32, 390.0_f32, 1280.0_f32] {
+                    let _scoped = crate::test_paths::scoped();
                     let case = format!("{label} {mode:?} {width}");
                     let dir = tempfile::tempdir().unwrap();
                     let mut rt = project_page_fixture(dir.path(), name, area, counts, width, mode);
@@ -2553,9 +2576,9 @@ mod tests {
     #[test]
     fn short_project_title_and_one_digit_tabs_keep_exact_positions() {
         const SHORT_NAME: &str = "Bramble";
-        let _scoped = crate::test_paths::scoped();
         for mode in [core::ThemeMode::Light, core::ThemeMode::Dark] {
             for width in [360.0_f32, 390.0_f32, 1280.0_f32] {
+                let _scoped = crate::test_paths::scoped();
                 let case = format!("short {mode:?} {width}");
                 let dir = tempfile::tempdir().unwrap();
                 let mut rt = project_page_fixture(
@@ -2805,7 +2828,6 @@ mod tests {
 
     #[test]
     fn move_meeting_confirmation_scrolls_into_view_at_bottom_edge_and_stays_put_when_visible() {
-        let _scoped = crate::test_paths::scoped();
         for (label, size, filler_before, should_scroll) in [
             ("640x560 bottom edge", (640.0_f32, 560.0_f32), 3usize, true),
             ("390x800 bottom edge", (390.0_f32, 800.0_f32), 7usize, true),
@@ -2816,6 +2838,7 @@ mod tests {
                 false,
             ),
         ] {
+            let _scoped = crate::test_paths::scoped();
             let dir = tempfile::tempdir().unwrap();
             let mut rt = relink_scroll_fixture(dir.path(), size, filler_before);
             assert!(scroll_y(&rt).abs() <= 0.5, "{label}: starts at top");
@@ -2936,47 +2959,50 @@ mod tests {
 
     #[test]
     fn move_meeting_confirmation_reveals_both_buttons_in_a_short_window_and_on_keyboard_link() {
-        let _scoped = crate::test_paths::scoped();
-
-        let short_dir = tempfile::tempdir().unwrap();
-        let mut short_rt = relink_scroll_fixture(short_dir.path(), (640.0, 200.0), 0);
-        short_rt.update(|_, tx| tx.scroll_into_view_in(PROJECT_SCROLL, "project-link-row-m-move"));
-        settle(&mut short_rt);
-        tap_visible(&mut short_rt, "project-link-meeting-m-move");
-        let page = rect(&short_rt, PROJECT_SCROLL);
-        let confirm = rect(&short_rt, "project-relink-confirm-m-move");
-        assert!(
-            confirm[3] > page[3],
-            "short window should be shorter than confirmation: {confirm:?} vs {page:?}"
-        );
-        assert_relink_buttons_in_view(&short_rt, "short window pointer");
-        tap(&mut short_rt, "project-relink-cancel-m-move");
-        assert!(short_rt.find("project-relink-confirm-m-move").is_none());
-
-        short_rt.update(|_, tx| {
-            tx.focus("project-link-meeting-m-move", true);
-            tx.scroll_key_to("project-link-row-m-move", -60.0);
-        });
-        settle(&mut short_rt);
-        short_rt.key(rune::Key::Enter.into());
-        settle(&mut short_rt);
-        assert_relink_buttons_in_view(&short_rt, "short window spanning keyboard");
-        tap(&mut short_rt, "project-relink-accept-m-move");
-        assert_eq!(
+        {
+            let _scoped = crate::test_paths::scoped();
+            let short_dir = tempfile::tempdir().unwrap();
+            let mut short_rt = relink_scroll_fixture(short_dir.path(), (640.0, 200.0), 0);
             short_rt
-                .state
-                .tasks
-                .projects
-                .meeting_projects
-                .get("m-move")
-                .map(String::as_str),
-            Some("Bramble")
-        );
+                .update(|_, tx| tx.scroll_into_view_in(PROJECT_SCROLL, "project-link-row-m-move"));
+            settle(&mut short_rt);
+            tap_visible(&mut short_rt, "project-link-meeting-m-move");
+            let page = rect(&short_rt, PROJECT_SCROLL);
+            let confirm = rect(&short_rt, "project-relink-confirm-m-move");
+            assert!(
+                confirm[3] > page[3],
+                "short window should be shorter than confirmation: {confirm:?} vs {page:?}"
+            );
+            assert_relink_buttons_in_view(&short_rt, "short window pointer");
+            tap(&mut short_rt, "project-relink-cancel-m-move");
+            assert!(short_rt.find("project-relink-confirm-m-move").is_none());
+
+            short_rt.update(|_, tx| {
+                tx.focus("project-link-meeting-m-move", true);
+                tx.scroll_key_to("project-link-row-m-move", -60.0);
+            });
+            settle(&mut short_rt);
+            short_rt.key(rune::Key::Enter.into());
+            settle(&mut short_rt);
+            assert_relink_buttons_in_view(&short_rt, "short window spanning keyboard");
+            tap(&mut short_rt, "project-relink-accept-m-move");
+            assert_eq!(
+                short_rt
+                    .state
+                    .tasks
+                    .projects
+                    .meeting_projects
+                    .get("m-move")
+                    .map(String::as_str),
+                Some("Bramble")
+            );
+        }
 
         for (name, key) in [
             ("Enter", rune::Key::Enter),
             ("Space", rune::Key::Text(" ".into())),
         ] {
+            let _scoped = crate::test_paths::scoped();
             let dir = tempfile::tempdir().unwrap();
             let mut rt = relink_scroll_fixture(dir.path(), (640.0, 560.0), 3);
             rt.update(|_, tx| tx.focus("project-link-meeting-m-move", true));
@@ -3005,5 +3031,223 @@ mod tests {
                 scroll_y(&rt)
             );
         }
+    }
+
+    #[test]
+    fn project_renamed_to_unsorted_recovers_counts_tab_link_and_recreate() {
+        let _scoped = crate::test_paths::scoped();
+        let dir = tempfile::tempdir().unwrap();
+        let dev = serde_json::json!({"id": "8".repeat(32), "name": "dev-8"});
+        std::fs::write(
+            dir.path().join("device.json"),
+            serde_json::to_vec(&dev).unwrap(),
+        )
+        .unwrap();
+        let apollo_id = core::areas::project_id("Apollo");
+        let m_apollo = "1800000000001-1";
+        let m_free = "1800000000002-2";
+        let m_plain = "1800000000003-3";
+        let assign_apollo = format!("assignment:{}", core::areas::meeting_key(m_apollo));
+        let assign_plain = format!("assignment:{}", core::areas::meeting_key(m_plain));
+        std::fs::write(
+            dir.path().join("projects.json"),
+            serde_json::json!({
+                "projects": ["Apollo", "Unsorted"],
+                "aliases": { "Apollo": "Unsorted" },
+                "meeting_projects": {
+                    m_apollo: "Apollo",
+                    m_plain: "Unsorted"
+                },
+                "area-identity:Apollo": apollo_id,
+                "area-identity:Unsorted": apollo_id,
+                assign_apollo: {
+                    "project": "Apollo",
+                    "revision": "rev-m1"
+                },
+                assign_plain: {
+                    "project": "Unsorted",
+                    "revision": "rev-m3"
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut overrides = core::Overrides::default();
+        overrides.tasks.entry(m_apollo.into()).or_default().insert(
+            "0".into(),
+            core::TaskOverride {
+                project: Some("Apollo".into()),
+                assignment: Some(core::areas::ProjectChoice {
+                    project: "Apollo".into(),
+                    revision: "rev-t0".into(),
+                }),
+                task: Some("Ship checklist".into()),
+                ..Default::default()
+            },
+        );
+        std::fs::write(
+            dir.path().join("task-overrides.json"),
+            serde_json::to_vec(&overrides).unwrap(),
+        )
+        .unwrap();
+
+        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new_in(Some(StateStore::new(dir.path().to_path_buf())), false);
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
+        crate::ui::area_scene::wait(&mut state);
+        state.config.features.projects = true;
+
+        let mut first = test_meeting(m_apollo, "Harbor review");
+        first.summary.todo = vec![core::Todo {
+            id: format!("{m_apollo}-t0"),
+            task: "Ship checklist".into(),
+            ..Default::default()
+        }];
+        let mut second = test_meeting(m_free, "Lantern sync");
+        second.summary.todo = vec![core::Todo {
+            id: format!("{m_free}-t0"),
+            task: "Draft notes".into(),
+            ..Default::default()
+        }];
+        let mut third = test_meeting(m_plain, "Triage notes");
+        third.summary.todo = vec![core::Todo {
+            id: format!("{m_plain}-t0"),
+            task: "Check backlog".into(),
+            ..Default::default()
+        }];
+        state.meetings = vec![first, second, third];
+        state.tasks.projects = state.tasks.store.load_projects().unwrap();
+        state.tasks.overrides = state.tasks.store.load_overrides().unwrap();
+        state.rebuild_tasks();
+        crate::ui::area_scene::wait(&mut state);
+
+        let entries = project_entries(&state);
+        assert_eq!(entries.len(), 1);
+        let entry = &entries[0];
+        assert_eq!(entry.name, "Apollo");
+        assert_eq!(entry.id, apollo_id);
+        assert_eq!(entry.meetings, 1);
+        assert_eq!(entry.open_tasks, 1);
+        let tab_meetings = project_meetings(&state, entry);
+        assert_eq!(tab_meetings.len(), entry.meetings);
+        assert_eq!(tab_meetings[0].id, m_apollo);
+        let tab_tasks = project_tasks(&state, entry);
+        assert_eq!(tab_tasks.len(), 1);
+        assert_eq!(tab_tasks[0].task, "Ship checklist");
+
+        state.open_project_detail(Some(entry.id.clone()));
+        state.request_link_meeting(m_free, &entry.name);
+        crate::ui::area_scene::wait(&mut state);
+        assert_eq!(state.tasks.notice, None);
+        assert_eq!(state.project_workspace.action_error, None);
+
+        let after_link = project_entries(&state);
+        assert_eq!(after_link.len(), 1);
+        assert_eq!(after_link[0].meetings, 2);
+        assert_eq!(project_meetings(&state, &after_link[0]).len(), 2);
+        assert_eq!(after_link[0].open_tasks, 2);
+        assert!(
+            state
+                .tasks
+                .all
+                .iter()
+                .find(|t| t.meeting_id == m_plain)
+                .is_some_and(|t| t.project == core::UNSORTED)
+        );
+
+        state.open_projects();
+        state.start_new_project_in_directory();
+        state.projects_page.new_name.text = "Apollo".into();
+        state.submit_new_project_in_directory();
+        crate::ui::area_scene::wait(&mut state);
+        assert_eq!(state.notice, None);
+        assert!(state.page() == crate::ui::nav::Page::ProjectDetail);
+        assert_eq!(state.hub.project_id.as_deref(), Some(apollo_id.as_str()));
+        let final_entries = project_entries(&state);
+        assert_eq!(final_entries.len(), 1);
+        assert_eq!(final_entries[0].name, "Apollo");
+        assert_eq!(final_entries[0].meetings, 2);
+    }
+
+    #[test]
+    fn project_page_puts_meeting_titles_and_summaries_on_one_line() {
+        use crate::ui::list::{TITLED_MEETING, assert_titles_on_one_line};
+        assert_titles_on_one_line(
+            &[
+                "Supplier catch up",
+                "Open meeting Supplier catch up",
+                "Call the supplier",
+                "Supplier catch up is currently linked to Beta. Move it to Apollo?",
+            ],
+            |s| {
+                let meeting = &mut s.meetings[0];
+                meeting.summary.context = vec!["Call\r\nthe\nsupplier".into()];
+                meeting.summary.to_settle = vec![core::Unsettled {
+                    question: "Who signs?".into(),
+                    waits_on: None,
+                }];
+                s.project_workspace.linking_meeting = true;
+                s.project_workspace.pending_relinks = vec![PendingRelink {
+                    meeting_id: TITLED_MEETING.into(),
+                    meeting_title: meeting.title.clone(),
+                    from_project: "Beta".into(),
+                    to_project: "Apollo".into(),
+                }];
+            },
+            |s, _| {
+                let p = theme::palette(true);
+                let k = theme::kit(&p);
+                let meeting = &s.meetings[0];
+                let entry = ProjectEntry {
+                    id: "apollo".into(),
+                    name: "Apollo".into(),
+                    area_name: None,
+                    description: String::new(),
+                    color_token: None,
+                    pinned: false,
+                    pin_order: 0,
+                    active: true,
+                    meetings: 0,
+                    open_tasks: 0,
+                    overdue_tasks: 0,
+                };
+                col()
+                    .child(meeting_row(meeting, "Apollo", p))
+                    .child(decisions_list(&[meeting], p))
+                    .child(link_meetings_panel(s, &entry, &BTreeSet::new(), &k, p))
+            },
+        );
+    }
+
+    #[test]
+    fn link_search_finds_a_meeting_by_the_title_shown() {
+        let _scoped = crate::test_paths::scoped();
+        let dir = tempfile::tempdir().unwrap();
+        let (mut rt, _) = apollo_page(dir.path(), 1320.0);
+        tap(&mut rt, "project-tab-meetings");
+        tap(&mut rt, "project-toggle-link-meetings");
+        for title in [
+            "Contoso\nautumn review",
+            "Contoso\r\nautumn review",
+            "Contoso  autumn review",
+        ] {
+            rt.update(|s, _| s.meetings[1].title = title.into());
+            for typed in ["contoso autumn", "Contoso  autumn"] {
+                rt.update(|s, _| s.project_workspace.link_filter = TextEdit::new(typed));
+                settle(&mut rt);
+                assert!(
+                    rt.find("project-link-row-m2").is_some(),
+                    "{title:?} {typed:?}"
+                );
+                assert!(
+                    rt.find("project-link-row-m3").is_none(),
+                    "{title:?} {typed:?}"
+                );
+            }
+        }
+        rt.update(|s, _| s.project_workspace.link_filter = TextEdit::new("  "));
+        settle(&mut rt);
+        assert!(rt.find("project-link-row-m2").is_some());
+        assert!(rt.find("project-link-row-m3").is_some());
     }
 }

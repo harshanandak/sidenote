@@ -1,3 +1,6 @@
+mod first;
+pub use first::search_first;
+mod forgiving;
 use super::Meeting;
 use std::ops::Range;
 use std::sync::Arc;
@@ -14,7 +17,7 @@ pub enum SearchSource {
     Notes,
     Transcript,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchHit {
     pub meeting_id: String,
     pub source: SearchSource,
@@ -22,17 +25,40 @@ pub struct SearchHit {
 }
 /// Case-insensitive matching with ranges in the original UTF-8 string.
 pub fn match_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
-    scan_ranges(text, query, false)
+    PreparedQuery::new(query).scan_ranges(text, false)
 }
 
-/// Only the last query-length source offsets are needed, even when one
-/// source character expands to several lowercase characters.
-fn scan_ranges(text: &str, query: &str, snippet: bool) -> Vec<Range<usize>> {
-    let needle: Vec<_> = super::knowledge_index::fold(query.trim()).chars().collect();
-    let n = needle.len();
-    if n == 0 {
-        return Vec::new();
+pub(super) fn push_normalized_field(out: &mut String, text: &str) {
+    let mut started = false;
+    let mut space = false;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            space |= started;
+            continue;
+        }
+        if !started {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            started = true;
+        } else if std::mem::take(&mut space) {
+            out.push(' ');
+        }
+        for lower in ch.to_lowercase() {
+            out.push(if lower == '\u{3c2}' { '\u{3c3}' } else { lower });
+        }
     }
+}
+
+/// Text as search compares it: lowercase, with each run of whitespace as one space.
+pub fn normalize_search_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    push_normalized_field(&mut out, text);
+    out
+}
+
+fn kmp_prefix(needle: &[char]) -> Vec<usize> {
+    let n = needle.len();
     let mut prefix = vec![0; n];
     let mut matched = 0;
     for i in 1..n {
@@ -42,38 +68,163 @@ fn scan_ranges(text: &str, query: &str, snippet: bool) -> Vec<Range<usize>> {
         matched += usize::from(needle[matched] == needle[i]);
         prefix[i] = matched;
     }
-    matched = 0;
-    let mut starts = vec![0; n];
-    let mut next = 0;
-    let mut ranges = Vec::new();
-    let mut limit = text.len();
-    for (at, ch) in text.char_indices() {
-        if at >= limit {
-            break;
+    prefix
+}
+
+pub(super) struct PreparedQuery {
+    normalized: String,
+    needle: Vec<char>,
+    prefix: Vec<usize>,
+}
+
+impl PreparedQuery {
+    pub(super) fn new(query: &str) -> Self {
+        let normalized = normalize_search_text(query);
+        let needle: Vec<char> = normalized.chars().collect();
+        let prefix = kmp_prefix(&needle);
+        Self {
+            normalized,
+            needle,
+            prefix,
         }
-        for lower in ch.to_lowercase() {
-            let c = if lower == '\u{3c2}' { '\u{3c3}' } else { lower };
-            starts[next] = at;
-            next = (next + 1) % n;
+    }
+
+    pub(super) fn normalized(&self) -> &str {
+        &self.normalized
+    }
+
+    fn matches_ascii(&self, bytes: &[u8]) -> bool {
+        let needle = self.normalized.as_bytes();
+        let n = needle.len();
+        let mut matched = 0;
+        let mut started = false;
+        let mut space = false;
+        for &b in bytes {
+            if matches!(b, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r') {
+                space |= started;
+                continue;
+            }
+            started = true;
+            if std::mem::take(&mut space) {
+                while matched > 0 && needle[matched] != b' ' {
+                    matched = self.prefix[matched - 1];
+                }
+                matched += usize::from(needle[matched] == b' ');
+            }
+            let c = b.to_ascii_lowercase();
             while matched > 0 && needle[matched] != c {
-                matched = prefix[matched - 1];
+                matched = self.prefix[matched - 1];
             }
             matched += usize::from(needle[matched] == c);
             if matched == n {
-                matched = 0;
-                let end = at + ch.len_utf8();
-                let range = starts[next]..end;
-                if snippet && ranges.is_empty() {
-                    limit = snippet_end(text, end);
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(super) fn matches_field(&self, text: &str) -> bool {
+        let n = self.needle.len();
+        if n == 0 {
+            return true;
+        }
+        if text.is_ascii() {
+            if text.len() < self.normalized.len() || !self.normalized.is_ascii() {
+                return false;
+            }
+            return self.matches_ascii(text.as_bytes());
+        }
+        let mut matched = 0;
+        let mut started = false;
+        let mut space = false;
+        for ch in text.chars() {
+            if ch.is_whitespace() {
+                space |= started;
+                continue;
+            }
+            started = true;
+            if std::mem::take(&mut space) {
+                while matched > 0 && self.needle[matched] != ' ' {
+                    matched = self.prefix[matched - 1];
                 }
-                if ranges.last() != Some(&range) {
-                    ranges.push(range);
+                matched += usize::from(self.needle[matched] == ' ');
+            }
+            for lower in ch.to_lowercase() {
+                let c = if lower == '\u{3c2}' { '\u{3c3}' } else { lower };
+                while matched > 0 && self.needle[matched] != c {
+                    matched = self.prefix[matched - 1];
+                }
+                matched += usize::from(self.needle[matched] == c);
+                if matched == n {
+                    return true;
                 }
             }
         }
+        false
     }
-    ranges
+
+    /// Only the last query-length source offsets are needed, even when one
+    /// source character expands to several lowercase characters.
+    fn scan_ranges(&self, text: &str, snippet: bool) -> Vec<Range<usize>> {
+        let n = self.needle.len();
+        if n == 0 {
+            return Vec::new();
+        }
+        let mut matched = 0;
+        let mut starts = vec![0; n];
+        let mut next = 0;
+        let mut ranges = Vec::new();
+        let mut limit = text.len();
+        let mut started = false;
+        let mut pending_space = None;
+        for (at, ch) in text.char_indices() {
+            if at >= limit {
+                break;
+            }
+            if ch.is_whitespace() {
+                if started && pending_space.is_none() {
+                    pending_space = Some(at);
+                }
+                continue;
+            }
+            started = true;
+            if let Some(space_at) = pending_space.take() {
+                starts[next] = space_at;
+                next = (next + 1) % n;
+                while matched > 0 && self.needle[matched] != ' ' {
+                    matched = self.prefix[matched - 1];
+                }
+                matched += usize::from(self.needle[matched] == ' ');
+            }
+            let end = at + ch.len_utf8();
+            for lower in ch.to_lowercase() {
+                let c = if lower == '\u{3c2}' { '\u{3c3}' } else { lower };
+                starts[next] = at;
+                next = (next + 1) % n;
+                while matched > 0 && self.needle[matched] != c {
+                    matched = self.prefix[matched - 1];
+                }
+                matched += usize::from(self.needle[matched] == c);
+                if matched == n {
+                    matched = 0;
+                    let range = starts[next]..end;
+                    if snippet && ranges.is_empty() {
+                        limit = snippet_end(text, end);
+                    }
+                    if ranges.last() != Some(&range) {
+                        ranges.push(range);
+                    }
+                }
+            }
+        }
+        ranges
+    }
+
+    fn make_snippet(&self, text: &str) -> Snippet {
+        snippet_with_ranges(text, self.scan_ranges(text, true))
+    }
 }
+
 fn snippet_end(text: &str, end: usize) -> usize {
     text[end..]
         .char_indices()
@@ -81,7 +232,7 @@ fn snippet_end(text: &str, end: usize) -> usize {
         .map_or(text.len(), |(i, _)| end + i)
 }
 pub fn make_snippet(text: &str, query: &str) -> Snippet {
-    snippet_with_ranges(text, scan_ranges(text, query, true))
+    PreparedQuery::new(query).make_snippet(text)
 }
 fn snippet_with_ranges(text: &str, ranges: Vec<Range<usize>>) -> Snippet {
     let Some(first) = ranges.first() else {
@@ -112,8 +263,89 @@ fn snippet_with_ranges(text: &str, ranges: Vec<Range<usize>>) -> Snippet {
         matches,
     }
 }
+#[derive(Clone, Debug, Default)]
+pub struct SearchText {
+    text: String,
+    words: Box<[Range<usize>]>,
+    source_ends: [usize; 3],
+}
+
+impl From<String> for SearchText {
+    fn from(text: String) -> Self {
+        let mut normalized = String::with_capacity(text.len());
+        for line in text.split('\n') {
+            push_normalized_field(&mut normalized, line);
+        }
+        let end = normalized.len();
+        Self::from_normalized(normalized, [end; 3])
+    }
+}
+
+impl From<&str> for SearchText {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
+
+impl SearchText {
+    pub(super) fn from_normalized(text: String, source_ends: [usize; 3]) -> Self {
+        let mut distinct = std::collections::BTreeMap::new();
+        for (start, word) in forgiving::words(&text) {
+            distinct.entry(word).or_insert(start..start + word.len());
+        }
+        let words = distinct.into_values().collect();
+        Self {
+            text,
+            words,
+            source_ends,
+        }
+    }
+
+    fn vocabulary(&self) -> impl Iterator<Item = &str> {
+        self.words.iter().map(|range| &self.text[range.clone()])
+    }
+
+    pub fn contains(&self, query: &str) -> bool {
+        self.contains_normalized(&normalize_search_text(query))
+    }
+
+    fn contains_normalized(&self, query: &str) -> bool {
+        for (_, term) in forgiving::words(query) {
+            if !self.vocabulary().any(|word| word.contains(term)) {
+                return false;
+            }
+            if term == query {
+                return true;
+            }
+        }
+        self.text.contains(query)
+    }
+
+    fn partial_tier(&self, query: &str) -> Option<u8> {
+        let tier = forgiving::words(query)
+            .map(|(_, term)| {
+                if self.vocabulary().any(|word| word == term) {
+                    0
+                } else if self.vocabulary().any(|word| word.starts_with(term)) {
+                    1
+                } else {
+                    2
+                }
+            })
+            .max()?;
+        (tier > 0).then_some(tier)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static FIELD_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Meeting {
     fn search_fields(&self) -> impl Iterator<Item = (&str, SearchSource)> {
+        #[cfg(test)]
+        FIELD_WALKS.with(|count| count.set(count.get() + 1));
         std::iter::once((self.title.as_str(), SearchSource::Title))
             .chain(
                 self.summary
@@ -137,31 +369,70 @@ impl Meeting {
             )))
     }
 
+    fn find_hit_in_fields<'a>(
+        &'a self,
+        prepared: &'a PreparedQuery,
+        include_transcript: bool,
+    ) -> Option<first::Candidate<'a>> {
+        let (text, source) = self
+            .search_fields()
+            .take_while(|(_, source)| include_transcript || *source != SearchSource::Transcript)
+            .find(|(text, _)| prepared.matches_field(text))?;
+        Some(first::Candidate {
+            meeting: self,
+            source,
+            text,
+            snippet: first::Match::Exact(prepared),
+        })
+    }
+
+    fn exact_hit(&self, prepared: &PreparedQuery, include_transcript: bool) -> Option<SearchHit> {
+        if !self.search.contains_normalized(&prepared.normalized) {
+            return None;
+        }
+        Some(
+            self.find_hit_in_fields(prepared, include_transcript)?
+                .finish(),
+        )
+    }
+
     pub fn search_hit(&self, query: &str) -> Option<SearchHit> {
         self.search_hit_filtered(query, true)
     }
 
     pub fn search_hit_filtered(&self, query: &str, include_transcript: bool) -> Option<SearchHit> {
-        let q = query.trim().to_lowercase();
-        if !self.search.contains(&q) {
-            return None;
-        }
-        let found = self
-            .search_fields()
-            .filter(|(_, source)| include_transcript || *source != SearchSource::Transcript)
-            .find(|(text, _)| text.to_lowercase().contains(&q))?;
-        Some(SearchHit {
-            meeting_id: self.id.clone(),
-            source: found.1,
-            snippet: make_snippet(found.0, query),
+        let prepared = PreparedQuery::new(query);
+        self.exact_hit(&prepared, include_transcript).or_else(|| {
+            Some(
+                forgiving::Matcher::new(&prepared.normalized)?
+                    .find(self, include_transcript)?
+                    .1,
+            )
         })
     }
 }
 pub fn search(meetings: &[Meeting], query: &str) -> Vec<SearchHit> {
-    meetings
-        .iter()
-        .filter_map(|m| m.search_hit(query))
-        .collect()
+    let prepared = PreparedQuery::new(query);
+    let mut hits = Vec::new();
+    let mut misses = Vec::new();
+    let mut partials = Vec::new();
+    for meeting in meetings {
+        if let Some(hit) = meeting.exact_hit(&prepared, true) {
+            if let Some(tier) = meeting.search.partial_tier(&prepared.normalized) {
+                partials.push((first::partial_key(tier), hit));
+            } else {
+                hits.push(hit);
+            }
+        } else {
+            misses.push(meeting);
+        }
+    }
+    hits.extend(forgiving::ranked(
+        &prepared.normalized,
+        misses.into_iter(),
+        partials,
+    ));
+    hits
 }
 
 /// Identifies the catalog and mutation/visibility state captured by an index.
@@ -226,7 +497,7 @@ impl SearchIndex {
                 let mut long = [0; 128];
                 // Both signatures use the same lowercase cache as linear search.
                 // Folding individual fields here could disagree with its Unicode casing.
-                let bytes = meeting.search.as_bytes();
+                let bytes = meeting.search.text.as_bytes();
                 for &byte in bytes {
                     let (word, bit) = unigram(byte);
                     short[word] |= bit;
@@ -235,7 +506,7 @@ impl SearchIndex {
                     let (word, bit) = bigram(pair[0], pair[1]);
                     short[word] |= bit;
                 }
-                for (word, bit) in trigrams(&meeting.search) {
+                for (word, bit) in trigrams(&meeting.search.text) {
                     long[word] |= bit;
                 }
                 DocumentGrams { short, long }
@@ -252,29 +523,34 @@ impl SearchIndex {
         self.version
     }
 
-    /// Matches are computed as the iterator advances, in catalog order.
-    pub fn query<'a>(&'a self, query: &'a str) -> SearchQuery<'a> {
-        let lowercase = query.trim().to_lowercase();
+    /// Matches are computed as the iterator advances, with catalog-order exact hits first.
+    pub fn query(&self, query: &str) -> SearchQuery<'_> {
+        let prepared = PreparedQuery::new(query);
+        let required = required_grams(&prepared.normalized);
         SearchQuery {
             index: self,
+            misses: Vec::new(),
+            partials: Vec::new(),
+            fallback: None,
             documents: 0..self.documents.len(),
-            query,
-            required: required_grams(&lowercase),
-            lowercase,
+            prepared,
+            required,
         }
     }
 }
 
 pub struct SearchQuery<'a> {
     index: &'a SearchIndex,
+    misses: Vec<usize>,
+    partials: Vec<forgiving::Ranked>,
+    fallback: Option<std::vec::IntoIter<SearchHit>>,
     documents: Range<usize>,
-    query: &'a str,
-    lowercase: String,
+    prepared: PreparedQuery,
     required: Vec<(usize, u64)>,
 }
 
 impl SearchQuery<'_> {
-    /// Returns up to `limit` hits and leaves later documents unvisited.
+    /// Stops early when enough exact hits are available.
     pub fn first_hits(&mut self, limit: usize) -> Vec<SearchHit> {
         self.take(limit).collect()
     }
@@ -284,45 +560,50 @@ impl Iterator for SearchQuery<'_> {
     type Item = SearchHit;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.documents.find_map(|document| {
+        if let Some(hits) = &mut self.fallback {
+            return hits.next();
+        }
+        let exact = self.documents.find_map(|document| {
+            self.misses.push(document);
             let meeting = &self.index.catalog[document];
             let document = &self.index.documents[document];
-            let signature: &[u64] = if self.lowercase.len() < 3 {
+            let signature: &[u64] = if self.prepared.normalized.len() < 3 {
                 &document.short
             } else {
                 &document.long
             };
-            if self.required.iter().any(|&(word, bit)| signature[word] & bit == 0)
+            if self
+                .required
+                .iter()
+                .any(|&(word, bit)| signature[word] & bit == 0)
                 // A unigram hit is exact for the cache. Hashed hits still need verification.
-                || (self.lowercase.len() >= 2 && !meeting.search.contains(&self.lowercase))
+                || (self.prepared.normalized.len() >= 2
+                    && !meeting.search.contains_normalized(&self.prepared.normalized))
             {
                 return None;
             }
-            let (text, source, lowercase) =
-                meeting.search_fields().find_map(|(text, source)| {
-                    if text.len() < self.lowercase.len() && text.is_ascii() {
-                        return None;
-                    }
-                    let lowercase = text.to_lowercase();
-                    lowercase
-                        .contains(&self.lowercase)
-                        .then_some((text, source, lowercase))
-                })?;
-            // ASCII-only casing differences preserve byte offsets.
-            let snippet = if !self.lowercase.is_empty() && text.eq_ignore_ascii_case(&lowercase) {
-                let ranges = lowercase
-                    .match_indices(&self.lowercase)
-                    .map(|(start, hit)| start..start + hit.len());
-                snippet_with_ranges(text, ranges.collect())
+            let hit = meeting.find_hit_in_fields(&self.prepared, true)?.finish();
+            self.misses.pop();
+            if let Some(tier) = meeting.search.partial_tier(&self.prepared.normalized) {
+                self.partials.push(((tier, 0, 0), hit));
+                None
             } else {
-                make_snippet(text, self.query)
-            };
-            Some(SearchHit {
-                meeting_id: meeting.id.clone(),
-                source,
-                snippet,
-            })
-        })
+                Some(hit)
+            }
+        });
+        if exact.is_some() {
+            return exact;
+        }
+        let mut hits = forgiving::ranked(
+            &self.prepared.normalized,
+            self.misses.drain(..).map(|i| &self.index.catalog[i]),
+            std::mem::take(&mut self.partials),
+        )
+        .collect::<Vec<_>>()
+        .into_iter();
+        let next = hits.next();
+        self.fallback = Some(hits);
+        next
     }
 }
 

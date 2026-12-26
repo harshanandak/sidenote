@@ -54,7 +54,10 @@ pub fn chip(s: impl Into<String>, p: Palette) -> El {
 }
 
 pub fn pressable(e: El) -> El {
-    e.role("button").focusable(true).cursor(Cursor::Pointer)
+    e.role("button")
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
 }
 
 pub(super) fn plain_enter(
@@ -201,7 +204,6 @@ pub fn link(s: impl Into<String>, p: Palette) -> El {
             .radius(crate::ui::kit::tokens::corner(5.0)),
     )
     .hover(p.chip)
-    .press_on_return()
 }
 
 /// Drill-down navigation has one parent and one current item.
@@ -698,6 +700,30 @@ pub fn split_geometry(s: &State, panel_open: bool) -> (f32, f32, bool) {
 
 /// The panel's top strip: a caption, the way back on a narrow window, and the close button.
 pub fn panel_top(title: &str, back: &str, overlay: bool, close: fn(&mut State), p: Palette) -> El {
+    panel_top_with(title, back, overlay, close, |control| control, p)
+}
+
+/// `panel_top` for a panel opened beside Ask: its mouse presses leave the caret in the question box.
+pub(super) fn panel_top_beside_ask(
+    s: &State,
+    title: &str,
+    back: &str,
+    overlay: bool,
+    close: fn(&mut State),
+    p: Palette,
+) -> El {
+    let keep = |control| super::ask::keep_caret(s, control);
+    panel_top_with(title, back, overlay, close, keep, p)
+}
+
+fn panel_top_with(
+    title: &str,
+    back: &str,
+    overlay: bool,
+    close: fn(&mut State),
+    control: impl Fn(El) -> El,
+    p: Palette,
+) -> El {
     let shut = icon_button(
         &super::icons::X,
         "Close the panel (Escape)",
@@ -707,12 +733,12 @@ pub fn panel_top(title: &str, back: &str, overlay: bool, close: fn(&mut State), 
     )
     .on_press(move |s: &mut State, tx: &mut rune::Tx| {
         close(s);
-        tx.blur();
+        super::ask::blur_other(tx);
     });
     let top = row().w_full().h(48.0).pr(12.0).gap(8.0).items_center();
     let top = if overlay {
         top.pl(12.0)
-            .child(
+            .child(control(
                 pressable(
                     roles::CONTROL
                         .medium()
@@ -726,15 +752,15 @@ pub fn panel_top(title: &str, back: &str, overlay: bool, close: fn(&mut State), 
                 .hover(p.chip)
                 .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     close(s);
-                    tx.blur();
+                    super::ask::blur_other(tx);
                 }),
-            )
+            ))
             .child(el().grow(1.0))
     } else {
         top.pl(24.0)
             .child(roles::META.line(title, p.faint).grow(1.0))
     };
-    top.child(shut)
+    top.child(control(shut))
 }
 
 /// A panel's frame: top strip, scrolling body, hairline, footer.
@@ -998,6 +1024,58 @@ mod tests {
         runtime.pointer_up(x, y);
         runtime.frame(1.0 / 60.0);
         assert_eq!(runtime.state.count, 1);
+    }
+
+    #[test]
+    fn enter_and_space_each_press_a_focused_button_once() {
+        use super::{group_button, notice_action, pressable};
+        use crate::ui::{
+            kit::nav_item::{NavItemState, nav_item},
+            theme,
+        };
+        use rune::{Cx, El, Env, Key, Runtime, col, text};
+        #[derive(Default)]
+        struct Presses {
+            count: usize,
+            window_enter: usize,
+        }
+        fn view(_: &Presses, _: &mut Cx<Presses>) -> El {
+            let p = theme::palette(false);
+            let press = |s: &mut Presses| s.count += 1;
+            let nav = nav_item("Northwind", None, None, NavItemState::Rest, false, p);
+            col()
+                .child(pressable(text("Open")).key("row").on_press(press))
+                .child(
+                    pressable(text("Done"))
+                        .key("tick")
+                        .role("checkbox")
+                        .on_press(press),
+                )
+                .child(nav.key("nav").on_press(press))
+                .child(notice_action("Retry", p).key("notice").on_press(press))
+                .child(group_button("group", "Group".into(), false, p).on_press(press))
+        }
+        for key in ["row", "tick", "nav", "notice", "group"] {
+            let mut rt = Runtime::new(Presses::default(), view, (400.0, 400.0), Env::default());
+            rt.on_key = Some(|s, event, _| {
+                let enter = event.key == Key::Enter;
+                s.window_enter += usize::from(enter);
+                enter
+            });
+            rt.frame(0.0);
+            rt.update(|_, tx| tx.focus(key, true));
+            rt.frame(0.0);
+            rt.repeat_key(Key::Enter.into());
+            rt.frame(0.0);
+            assert_eq!(rt.state.count, 0, "{key} pressed on key repeat");
+            rt.key(Key::Enter.into());
+            rt.frame(0.0);
+            assert_eq!(rt.state.count, 1, "{key} on Enter");
+            rt.key(Key::Text(" ".into()).into());
+            rt.frame(0.0);
+            assert_eq!(rt.state.count, 2, "{key} on Space");
+            assert_eq!(rt.state.window_enter, 0, "{key} let Enter reach the window");
+        }
     }
 
     #[test]

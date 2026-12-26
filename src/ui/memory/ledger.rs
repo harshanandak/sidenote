@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::kit::line_input::LineInput;
 use crate::ui::kit::tokens::{Radius, Size, Space, corner, row_height};
 use crate::ui::widgets::ButtonDisabled;
 use chrono::NaiveDate;
@@ -30,11 +31,11 @@ impl PersonRow {
     }
 
     fn matches_search(&self, query: &str) -> bool {
-        self.name.to_lowercase().contains(query)
+        sidenote::core::normalize_search_text(&self.name).contains(query)
             || self
                 .saved_as
                 .iter()
-                .any(|name| name.to_lowercase().contains(query))
+                .any(|name| sidenote::core::normalize_search_text(name).contains(query))
     }
 }
 
@@ -122,7 +123,7 @@ fn compute_people(m: &MemState) -> Vec<PersonRow> {
         );
     }
     if !layout::pending_only(m.tab) {
-        let query = m.search.text.trim().to_lowercase();
+        let query = m.search_query();
         for record in &m.records {
             if record_matches(m, record, &query) {
                 bump_all(
@@ -422,7 +423,8 @@ fn conflict_box(s: &State, pp: &PendingProposal, p: Palette) -> El {
             .on_press(move |next: &mut State| next.proposal_reject(&reject_id)),
         );
     if needs_comment_detail {
-        actions = actions.child(
+        actions = actions.child(crate::ui::ask::keep_caret(
+            s,
             button(
                 "Review comment",
                 format!("memory-ledger-detail-{}", pr.id),
@@ -433,7 +435,7 @@ fn conflict_box(s: &State, pp: &PendingProposal, p: Palette) -> El {
             .on_press(move |next: &mut State| {
                 next.open_memory_detail(&detail_id, next.memory.diary_claim_only)
             }),
-        );
+        ));
     }
     let mut shell = col()
         .w_full()
@@ -451,7 +453,7 @@ fn conflict_box(s: &State, pp: &PendingProposal, p: Palette) -> El {
     shell
 }
 
-pub(super) fn fact_row(fact: &Fact<'_>, key: &str, p: Palette) -> El {
+pub(super) fn fact_row(s: &State, fact: &Fact<'_>, key: &str, p: Palette) -> El {
     let id = fact.id().to_owned();
     let claim = fact.claim();
     let state_name = if fact.waiting() {
@@ -460,7 +462,7 @@ pub(super) fn fact_row(fact: &Fact<'_>, key: &str, p: Palette) -> El {
         "remembered"
     };
     let disagrees = matches!(fact, Fact::Waiting(pp) if pp.proposal.op == ProposalOp::Supersede);
-    pressable(
+    let line = pressable(
         col()
             .w_full()
             .gap(Space::X4)
@@ -483,7 +485,8 @@ pub(super) fn fact_row(fact: &Fact<'_>, key: &str, p: Palette) -> El {
     .label(format!("Open the claim: {claim}"))
     .radius(corner(Radius::ROW))
     .hover(p.chip)
-    .on_press(move |s: &mut State| s.open_memory_detail(&id, s.memory.diary_claim_only))
+    .on_press(move |s: &mut State| s.open_memory_detail(&id, s.memory.diary_claim_only));
+    crate::ui::ask::keep_caret(s, line)
 }
 
 fn pane(s: &State, entry: &PersonRow, p: Palette) -> El {
@@ -497,7 +500,7 @@ fn pane(s: &State, entry: &PersonRow, p: Palette) -> El {
         .copied()
         .filter(|pp| pp.proposal.op == ProposalOp::Supersede)
         .collect();
-    let query = m.search.text.trim().to_lowercase();
+    let query = m.search_query();
     let remembered: Vec<&MemoryRecord> = if layout::pending_only(m.tab) {
         Vec::new()
     } else {
@@ -608,7 +611,7 @@ fn pane(s: &State, entry: &PersonRow, p: Palette) -> El {
             col().w_full().children(
                 items
                     .iter()
-                    .map(|item| fact_row(item, "memory-ledger-fact", p)),
+                    .map(|item| fact_row(s, item, "memory-ledger-fact", p)),
             ),
         );
     }
@@ -864,7 +867,7 @@ pub(super) fn person_pill(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -
         let search = TextInput::new(&m.person_query)
             .plain()
             .placeholder("Search people")
-            .on_edit(|next: &mut State| &mut next.memory.person_query)
+            .on_line_edit(|next: &mut State| &mut next.memory.person_query)
             .height(Size::CONTROL)
             .build(k)
             .key("memory-person-search")
@@ -879,7 +882,7 @@ pub(super) fn person_pill(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -
                 .checked(m.person.is_none())
                 .on_select(|next: &mut State| choose_person(next, None)),
         );
-        let query = m.person_query.text.trim().to_lowercase();
+        let query = sidenote::core::normalize_search_text(&m.person_query.text);
         let mut any = false;
         for entry in people(m) {
             if !query.is_empty() && !entry.matches_search(&query) {
@@ -953,7 +956,7 @@ mod tests {
             minutes: None,
             export_path: None,
             tags: Vec::new(),
-            search: String::new(),
+            search: Default::default(),
         }
     }
 
@@ -1132,6 +1135,26 @@ mod tests {
         assert!(everyone[0].matches_search("quill"));
         assert!(everyone[0].matches_search("reed"));
         assert!(!everyone[0].matches_search("patel"));
+    }
+
+    #[test]
+    fn people_search_finds_a_person_by_the_name_shown() {
+        let mut memory = MemState {
+            migrated: true,
+            tab: Tab::All,
+            ..Default::default()
+        };
+        memory.records.push(record(
+            "r1".into(),
+            RecordType::Decision,
+            "note-a",
+            &["Avery Reed"],
+        ));
+        let mut person = people(&memory).remove(0);
+        for name in ["Avery\nReed", "Avery\r\nReed", "Avery  Reed"] {
+            person.name = name.into();
+            assert!(person.matches_search("avery reed"), "{name:?}");
+        }
     }
 
     #[test]

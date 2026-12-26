@@ -178,6 +178,8 @@ fn idle_cpu_unchanged_refresh_does_not_rebuild() {
         return;
     }
     let (mut rt, receive) = refreshed_runtime();
+    #[cfg(test)]
+    drain_background_workers(&mut rt);
     let before = rt.stats.commits;
     let handle = rt.state.scan_tx.as_ref().unwrap();
     // A real scan request, with no filesystem mutation.

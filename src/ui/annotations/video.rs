@@ -262,7 +262,6 @@ fn video_row(s: &State, c: &Capture, path: PathBuf, named: bool, p: Palette) -> 
     }
     pressable(line)
         .key(key)
-        .press_on_return()
         .label(label)
         .focus_ring(1.0, 0.0, p.line)
         .hover(p.chip)

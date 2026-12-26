@@ -1,4 +1,4 @@
-use super::{Event, State, nav, roles, theme::Palette, widgets};
+use super::{Event, State, list::flat, nav, roles, theme::Palette, widgets};
 use chrono::{DateTime, Local, TimeDelta, Utc};
 use rune::{El, ScrollSpec, Tx, col, row};
 use sidenote::core::{
@@ -729,13 +729,18 @@ impl State {
         self.tasks.items_changed();
         for id in hidden.iter().flatten() {
             self.drop_unsaved_answer(id);
+            self.drop_question_draft(&super::ask_settings::QuestionOwner::Meeting(id.clone()));
         }
         if self.selected.is_some() && self.current().is_none() {
+            let from = self.question_owner();
+            self.question.text.clear();
             if current {
                 self.reset_navigation();
             } else {
+                self.meeting_return = None;
                 self.selected = None;
                 self.saved = Default::default();
+                self.switch_question_draft(from, self.question_owner());
             }
         }
         self.update_after_recycle();
@@ -895,7 +900,7 @@ pub(super) fn overlay(s: &State, p: Palette, layer: &mut Vec<El>) {
             trigger.as_str(),
             confirm_body(
                 content,
-                title,
+                &flat(title),
                 [
                     "This meeting will leave Notes, search, tasks and Ask on this device. You can restore it for 30 days from Deleted notes. Folder sync may affect copies on other devices.",
                     "Original recordings, exports, earlier Ask answers, daily-check history and accepted memory are kept.",
@@ -977,7 +982,7 @@ pub(super) fn overlay(s: &State, p: Palette, layer: &mut Vec<El>) {
                                     col()
                                         .grow(1.0)
                                         .min_w(0.0)
-                                        .child(roles::TITLE.wrap(&receipt.title, p.ink))
+                                        .child(roles::TITLE.wrap(flat(&receipt.title), p.ink))
                                         .child(roles::META.wrap(
                                             format!(
                                                 "Deleted {date} | {days} {} left",
@@ -2242,5 +2247,47 @@ mod tests {
         rt.frame(0.0);
         assert!(has_text(&rt, "Accepted 2."));
         assert!(rt.find("memory-bulk-toast-undo").is_some());
+    }
+
+    #[test]
+    fn delete_dialog_and_receipt_put_the_title_on_one_line() {
+        use crate::ui::list::{TITLED_MEETING, assert_titles_on_one_line};
+        let draw: fn(&State, &mut rune::Cx<State>) -> El = |s, _| {
+            let mut layer = Vec::new();
+            overlay(s, theme::palette(true), &mut layer);
+            col().w(900.0).h(700.0).children(layer)
+        };
+        assert_titles_on_one_line(
+            &["Delete Supplier catch up?"],
+            |s| {
+                s.delete_ui.dialog = Some(Dialog::Confirm {
+                    id: TITLED_MEETING.into(),
+                    title: s.meetings[0].title.clone(),
+                    trigger: "row".into(),
+                });
+            },
+            draw,
+        );
+        assert_titles_on_one_line(
+            &["Supplier catch up"],
+            |s| {
+                let receipt = serde_json::from_value(json!({
+                    "title": s.meetings[0].title,
+                    "ids": [],
+                    "deleted_ms": 1_700_000_000_000_i64,
+                    "phase": "Deleted",
+                    "transaction": "receipt",
+                    "members": [],
+                    "hex_inputs": [],
+                    "moved": []
+                }))
+                .unwrap();
+                s.delete_ui.dialog = Some(Dialog::Deleted {
+                    rows: vec![("receipt".into(), receipt)],
+                    incomplete: false,
+                });
+            },
+            draw,
+        );
     }
 }

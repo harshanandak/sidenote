@@ -42,12 +42,20 @@ fn cleanup_empty(
     }
 }
 
-fn restore_candidates(root: &Path) -> std::io::Result<(Vec<Meeting>, bool, bool)> {
+struct RestoreCandidates {
+    meetings: Vec<Meeting>,
+    cleanup_failed: bool,
+    retry: bool,
+    damaged: bool,
+}
+
+fn restore_candidates(root: &Path) -> std::io::Result<RestoreCandidates> {
     let skipped = meeting_parts::restore_skips(root);
     let mut candidates = Vec::new();
     let mut cleanup_failed = false;
     let mut retry = false;
-    for m in meeting_parts::list(root)?
+    let (saved, damaged) = meeting_parts::list_undamaged(root)?;
+    for m in saved
         .into_iter()
         .filter(|m| m.phase != SavedPhase::Ended || m.pending_start_ms.is_some())
     {
@@ -62,7 +70,12 @@ fn restore_candidates(root: &Path) -> std::io::Result<(Vec<Meeting>, bool, bool)
             candidates.push(fresh);
         }
     }
-    Ok((candidates, cleanup_failed, retry))
+    Ok(RestoreCandidates {
+        meetings: candidates,
+        cleanup_failed,
+        retry,
+        damaged,
+    })
 }
 
 fn set_wall_start(live: &mut Live, m: &Meeting) {
@@ -171,6 +184,9 @@ impl State {
         if self.hex_stop_pending() || self.live.as_ref().is_some_and(|l| l.scene) {
             return;
         }
+        if !self.hex.parts_restore_checked || self.hex.stops_restore_failed {
+            self.hex_restore_finishing_stops();
+        }
         self.hex_finish_stops();
         if let Some(pending) = self
             .live
@@ -231,11 +247,24 @@ impl State {
         if restoring || switching.is_some() {
             self.hex.parts_restore_checked = true;
             let candidates = match switching {
-                Some(owner) => Ok((vec![owner.clone()], false, false)),
+                Some(owner) => Ok(RestoreCandidates {
+                    meetings: vec![owner.clone()],
+                    cleanup_failed: false,
+                    retry: false,
+                    damaged: false,
+                }),
                 None => restore_candidates(&root),
             };
             match candidates {
-                Ok((mut all, mut cleanup_failed, mut retry)) => {
+                Ok(RestoreCandidates {
+                    meetings: mut all,
+                    mut cleanup_failed,
+                    mut retry,
+                    damaged,
+                }) => {
+                    if damaged && self.hex.error.is_none() {
+                        self.hex.error = Some("Could not read meeting parts.");
+                    }
                     if restoring {
                         self.hex.restored_pending_starts = all
                             .iter()
@@ -1056,7 +1085,11 @@ impl State {
         }
     }
 
-    pub(in crate::ui) fn parts_finish_stored_stop(&mut self, record: &Record) -> bool {
+    pub(in crate::ui) fn parts_finish_stored_stop(
+        &mut self,
+        record: &Record,
+        restored: bool,
+    ) -> bool {
         let root = core::state_dir();
         let id = &record.stop.aggregate_id;
         let part = &record.stop.part_id;
@@ -1071,28 +1104,64 @@ impl State {
             Ok(_) => return true,
             Err(_) => return false,
         };
+        if saved.wait == meeting_completion::Wait::Cancelled
+            || (restored && (!saved.summary_pending || saved.notes != NotesIntent::Generate))
+        {
+            let _ = meeting_completion::clear_summary(&root, &saved.stop);
+            return true;
+        }
+        if restored && (self.hex.repair_deferred || sidenote::recorder::recovering()) {
+            return false;
+        }
         let mut meeting = match meeting_parts::read(&root, id) {
             Ok(Some(meeting)) => meeting,
             Ok(None) => return true,
             Err(_) => return false,
         };
-        if meeting.parts.last().is_none_or(|last| last.id != *part)
-            || meeting.phase == SavedPhase::Ended
-        {
+        if meeting.parts.last().is_none_or(|last| last.id != *part) || meeting.ended_in_hex() {
+            let _ = meeting_completion::clear_summary(&root, &saved.stop);
             return true;
         }
         if meeting.pending_start_ms.is_some() {
             return false;
         }
         let hex = core::meetings_dir();
+        if restored {
+            let Ok(settled) = meeting.notes_settled(&root, &hex) else {
+                return false;
+            };
+            if settled
+                || core::notes::settings()
+                    .is_ok_and(|settings| settings.engine() == core::notes::Engine::Off)
+            {
+                let _ = meeting_completion::clear_summary(&root, &saved.stop);
+                return true;
+            }
+        }
+        if meeting.phase == SavedPhase::Ended
+            && (!restored
+                || (meeting.requested_parts != 0 && meeting.requested_parts != meeting.parts.len()))
+        {
+            let _ = meeting_completion::clear_summary(&root, &saved.stop);
+            return true;
+        }
         let input = hex.join(part);
         let requested = saved.notes == NotesIntent::Generate
             && meeting.parts.len() == 1
             && meeting.terminal_reason.is_none();
-        let ready = core::file_reads::read(&input.join("manifest.json"), 1024 * 1024)
-            .and_then(|raw| {
+        let manifest =
+            core::file_reads::read(&input.join("manifest.json"), 1024 * 1024).and_then(|raw| {
                 serde_json::from_slice::<serde_json::Value>(&raw).map_err(std::io::Error::from)
-            })
+            });
+        let failed_or_gone = match &manifest {
+            Ok(m) => m["status"].as_str() == Some("failed"),
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        };
+        if restored && failed_or_gone {
+            let _ = meeting_completion::clear_summary(&root, &saved.stop);
+            return true;
+        }
+        let ready = manifest
             .and_then(|manifest| core::notes::queue::notes_input(&input, &manifest, requested));
         let missing = ready
             .as_ref()
@@ -1106,8 +1175,13 @@ impl State {
             return false;
         }
         if saved.notes == NotesIntent::Generate && missing.is_none() {
+            let retry = restored && meeting.phase == SavedPhase::Ended;
             return !self.pending_notes_submissions.contains_key(id)
-                && self.generate_meeting_notes(meeting, false);
+                && self.submit_parts_notes(meeting, retry, false, Some(saved.stop));
+        }
+        let _ = meeting_completion::clear_summary(&root, &saved.stop);
+        if meeting.phase == SavedPhase::Ended {
+            return true;
         }
         if meeting
             .refresh(&hex)
@@ -1550,15 +1624,21 @@ impl State {
             && core::recording_guard::receipt(&core::state_dir(), id)
                 == core::recording_guard::Eligibility::Short
         {
-            self.submit_parts_notes(meeting, true, true);
+            self.submit_parts_notes(meeting, true, true, None);
         }
     }
 
     fn generate_meeting_notes(&mut self, prepared: Meeting, retry: bool) -> bool {
-        self.submit_parts_notes(prepared, retry, false)
+        self.submit_parts_notes(prepared, retry, false, None)
     }
 
-    fn submit_parts_notes(&mut self, mut prepared: Meeting, retry: bool, anyway: bool) -> bool {
+    fn submit_parts_notes(
+        &mut self,
+        mut prepared: Meeting,
+        retry: bool,
+        anyway: bool,
+        stop: Option<meeting_completion::Stop>,
+    ) -> bool {
         if self.updates.applying {
             return false;
         }
@@ -1613,6 +1693,26 @@ impl State {
                         use sidenote::hex_engine::{CompatibilityReason, HexError};
                         HexError::unsupported(CompatibilityReason::NotesRequestUnavailable)
                     });
+                    if let Some(stop) = &stop
+                        && (matches!(
+                            &result,
+                            Ok(None)
+                                | Ok(Some(core::notes::Submission {
+                                    admission: core::notes::Admission::Queued(_)
+                                        | core::notes::Admission::Existing(_),
+                                    ..
+                                }))
+                        ) || (matches!(
+                            &result,
+                            Ok(Some(core::notes::Submission {
+                                admission: core::notes::Admission::Skipped,
+                                ..
+                            }))
+                        ) && core::recording_guard::receipt(&root, &meeting)
+                            == core::recording_guard::Eligibility::Short))
+                    {
+                        let _ = meeting_completion::clear_summary(&root, stop);
+                    }
                     drop(submission);
                     let _ = events.send(Event::Hex(hex::Msg::NotesRequested {
                         id: meeting,

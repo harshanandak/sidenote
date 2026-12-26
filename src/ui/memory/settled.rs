@@ -98,7 +98,7 @@ fn rows(s: &State, history: Vec<&settle::Row>, p: Palette) -> El {
             .meetings
             .iter()
             .find(|m| m.id == entry.source_meeting_id)
-            .map(|m| m.title.clone())
+            .map(|m| flat(&m.title))
             .unwrap_or_else(|| "Source meeting".into());
         let target = match &entry.source_offset {
             Some(at) => format!("{}@{at}", entry.source_meeting_id),
@@ -349,5 +349,61 @@ mod tests {
             assert_eq!(change_icon(kind).name, name);
         }
         assert_eq!(icons::STROKE_WIDTH, 2.0);
+    }
+
+    #[test]
+    fn memory_sources_put_the_meeting_title_on_one_line() {
+        use crate::ui::list::{TITLED_MEETING, assert_titles_on_one_line};
+        assert_titles_on_one_line(
+            &[
+                "Supplier catch up",
+                "Supplier catch up, 12 Nov",
+                "Supplier catch up \u{b7} 00:05",
+            ],
+            |_| {},
+            |s, _| {
+                let p = crate::ui::theme::palette(true);
+                let entry: settle::Entry = serde_json::from_value(serde_json::json!({
+                    "id": "settled",
+                    "time": "",
+                    "kind": "project_assignment",
+                    "item_id": "project",
+                    "label": "Project",
+                    "source_meeting_id": TITLED_MEETING,
+                    "source_offset": "00:05",
+                    "reason": "Named in the meeting",
+                    "confidence": null,
+                    "before": {"meeting_project": null, "tasks": []},
+                    "after": {"meeting_project": "Apollo", "tasks": []},
+                    "undo_of": null,
+                    "target": {
+                        "content": null,
+                        "file": "projects",
+                        "task_id": null,
+                        "index": null,
+                        "identity": null,
+                        "guards": []
+                    }
+                }))
+                .unwrap();
+                let row = settle::Row {
+                    entry,
+                    undo_target: "settled".into(),
+                    undone: false,
+                };
+                let source = MemorySource::Meeting {
+                    reference: format!("[[{TITLED_MEETING}]]"),
+                };
+                let label = choice_evidence(&[source], &s.meetings)
+                    .source_label
+                    .unwrap();
+                col()
+                    .child(
+                        roles::META.wrap(deck::note_title_in(&s.meetings, TITLED_MEETING), p.soft),
+                    )
+                    .child(roles::META.wrap(label, p.soft))
+                    .child(rows(s, vec![&row], p))
+            },
+        );
     }
 }
