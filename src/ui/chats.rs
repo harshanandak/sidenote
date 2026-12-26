@@ -1729,12 +1729,15 @@ fn scope_picker_panel(s: &State, k: &Kit, p: Palette) -> El {
                 .children(items.iter().enumerate().map(|(i, item)| item.row(s, p, i)))
         } else {
             let keys = items.clone();
-            col().w_full().virtual_rows(
-                n,
-                SCOPE_HEIGHT,
-                move |s: &State, i| std::borrow::Cow::Owned(keys[i].key(s)),
-                move |s: &State, i| items[i].row(s, p, i),
-            )
+            col()
+                .w_full()
+                .growth(rune::GrowthSpec::default())
+                .virtual_rows(
+                    n,
+                    SCOPE_HEIGHT,
+                    move |s: &State, i| std::borrow::Cow::Owned(keys[i].key(s)),
+                    move |s: &State, i| items[i].row(s, p, i),
+                )
         };
         col()
             .w_full()
@@ -1768,7 +1771,7 @@ fn scope_picker_panel(s: &State, k: &Kit, p: Palette) -> El {
                     s.chats.scope_cursor = 0;
                     tx.scroll_to_y(scope_list_key(s), 0.0);
                 })
-                .on_key(scope_key),
+                .on_input_key(scope_key),
             )
             .child(list)
             .child(roles::META.wrap(

@@ -2127,7 +2127,7 @@ fn scope_choices(s: &State, p: Palette, menu: &mut AskMenu) {
         );
         if !no_agent(s, s.asks.contains_key(&s.ask_key())) {
             menu.item(
-                ask_menu_row("Something else", p, Some("@"))
+                ask_menu_focus(menu_row("Something else", p, None, None, Some("@")), p)
                     .key("ask-options-something-else")
                     .h(DOCK_BUTTON)
                     .on_press(open_scope_search),
