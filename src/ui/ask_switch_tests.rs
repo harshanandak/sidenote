@@ -10122,3 +10122,27 @@ fn switching_back_discards_the_all_meetings_reply() {
     assert!(s.saved.messages.is_empty());
     assert_eq!(s.question.text, "Meeting draft");
 }
+
+#[test]
+fn a_refresh_while_a_meeting_opens_still_shows_its_notes() {
+    if in_parent("a_refresh_while_a_meeting_opens_still_shows_its_notes") {
+        return;
+    }
+    let mut rt = page();
+    core::meeting_parts::Meeting {
+        id: MEETING.into(),
+        ..Default::default()
+    }
+    .save(&core::state_dir())
+    .unwrap();
+    let s = &mut rt.state;
+    let meeting = s.meetings.iter_mut().find(|m| m.id == MEETING).unwrap();
+    meeting.notes = "Bring paper maps.".into();
+    meeting.summary_raw = Default::default();
+    assert!(!meeting.has_summary());
+    s.meeting_tab = meeting::Tab::Summary;
+    s.begin_meeting_switch(MEETING);
+    s.reload_saved();
+    s.finish_meeting_switch();
+    assert!(s.meeting_tab == meeting::Tab::Notes);
+}

@@ -57,7 +57,12 @@ impl State {
     pub(super) fn reload_saved(&mut self) {
         let opening = self
             .current()
-            .is_some_and(meeting::transcribe_again::needs_check);
+            .is_some_and(meeting::transcribe_again::needs_check)
+            || self
+                .meeting_switch
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.opening && pending.id == self.selected);
         self.begin_saved_read(self.selected.clone(), opening);
     }
 
