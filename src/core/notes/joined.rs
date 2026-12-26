@@ -118,6 +118,7 @@ fn waiting() -> io::Error {
     )
 }
 fn publish(root: &Path, id: &str, folder: &Path, reading: Reading) -> io::Result<Chosen> {
+    core::speaker_labels::guard_first_join(root, id, folder, reading.parts.len())?;
     let bytes = serde_json::to_vec(&reading)?;
     let revision = blake3::hash(&bytes).to_hex().to_string();
     store_io::atomic_write(
@@ -192,6 +193,7 @@ pub(super) fn chosen_with(
     };
     if let Some(pin) = chosen {
         if let Some(reading) = pinned(root, id, pin)? {
+            core::speaker_labels::guard_first_join(root, id, folder, reading.4.len())?;
             store_io::atomic_write(&folder.join("english-transcript.md"), reading.1.as_bytes())?;
             return Ok(Some(reading));
         }

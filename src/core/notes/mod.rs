@@ -443,7 +443,7 @@ fn resolve_for_prompt(
     selection: Option<&transcript::Selection>,
     raw: String,
 ) -> String {
-    super::speaker_labels::Labels::load(folder).render(resolve_recorded_for_prompt(
+    super::speaker_labels::Labels::load_in((root, hex), folder).render(resolve_recorded_for_prompt(
         root, hex, id, folder, selection, raw,
     ))
 }

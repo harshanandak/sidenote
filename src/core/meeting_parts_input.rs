@@ -472,13 +472,13 @@ impl Meeting {
         }
         manifest["notes_requested_at_ms"] = chrono::Utc::now().timestamp_millis().into();
         if !external {
-            self.publish_prepared(&folder, &manifest, &transcript, record)?;
+            self.publish_prepared(root, &folder, &manifest, &transcript, record)?;
             return Ok(folder);
         }
         let sidecar = folder.join(PART_BASELINES);
         let previous = snapshot.baselines()?;
         let result = store_io::atomic_write(&sidecar, &baselines)
-            .and_then(|()| self.publish_prepared(&folder, &manifest, &transcript, record));
+            .and_then(|()| self.publish_prepared(root, &folder, &manifest, &transcript, record));
         if result.is_err() {
             if let Some(previous) = previous {
                 store_io::atomic_write(&sidecar, &previous)?;
@@ -492,11 +492,13 @@ impl Meeting {
 
     fn publish_prepared(
         &mut self,
+        root: &Path,
         folder: &Path,
         manifest: &Value,
         transcript: &str,
         record: &Path,
     ) -> io::Result<()> {
+        crate::core::speaker_labels::guard_first_join(root, &self.id, folder, self.parts.len())?;
         store_io::atomic_write(&folder.join("transcript.ndjson"), transcript.as_bytes())?;
         store_io::write(&folder.join("manifest.json"), manifest)?;
         store_io::write(&folder.join("sidenote-parts.json"), &self.parts)?;

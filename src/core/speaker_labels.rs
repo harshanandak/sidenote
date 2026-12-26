@@ -125,42 +125,63 @@ impl Labels {
     /// A missing or unreadable file leaves the recorded labels as they are.
     pub(crate) fn load(folder: &Path) -> Self {
         let (st, hex) = (super::state_dir(), super::meetings_dir());
-        let id = part_id(folder, &st);
+        Self::load_in((&st, &hex), folder)
+    }
+    pub(crate) fn load_in((st, hex): Dirs<'_>, folder: &Path) -> Self {
+        let id = part_id(folder, st);
         Self::read(folder)
             .unwrap_or_default()
             .with_loaded(id.is_some(), || {
-                let (pair, rows) = read_pair((&st, &hex), folder, id, None).ok()?;
+                let (pair, rows) = read_pair((st, hex), folder, id, None).ok()?;
                 Some((pair, rows.map(Arc::new)))
             })
     }
     fn with_loaded(mut self, joined: bool, load: impl FnOnce() -> Option<LoadedPair>) -> Self {
-        let is_v4 = self.schema >= SCHEMA_SCOPED || !self.scopes.is_empty();
-        if !joined && is_v4 {
-            return Self::default();
-        }
-        if joined && is_v4 {
-            self.scoped = true;
-            match load().filter(|((r, _), _)| !r.is_empty()) {
-                Some(((raw, rec), Some(rows))) => {
-                    let orig = Box::new(self.clone());
-                    self.sync_scoped(&raw, &rec, &rows);
-                    self.rows = Some(rows);
-                    self.disk = Some((Words::of(&raw), raw, rec, orig));
-                }
-                _ => self.scopes.clear(),
+        if !joined {
+            if self.schema >= SCHEMA_SCOPED || !self.scopes.is_empty() {
+                return Self::default();
+            }
+            if let Some(((raw, rec), _)) = (!self.is_empty())
+                .then(load)
+                .flatten()
+                .filter(|((r, _), _)| !r.is_empty())
+            {
+                let orig = Box::new(self.clone());
+                self.sync(&raw, &rec);
+                self.disk = Some((Words::of(&raw), raw, rec, orig));
             }
             return self;
         }
-        if let Some(((raw, rec), _)) = (!self.is_empty())
-            .then(load)
-            .flatten()
-            .filter(|((r, _), _)| !r.is_empty())
-        {
-            let orig = Box::new(self.clone());
-            self.sync(&raw, &rec);
-            self.disk = Some((Words::of(&raw), raw, rec, orig));
+        self.scoped = true;
+        if self.is_empty() {
+            return self;
         }
+        let Some(((raw, rec), Some(rows))) = load().filter(|((r, _), _)| !r.is_empty()) else {
+            self.clear_legacy();
+            self.scopes.clear();
+            return self;
+        };
+        let orig = Box::new(self.clone());
+        if self.schema < SCHEMA_SCOPED {
+            if self.check_legacy_tokens(|| Ok(&raw)).is_err() {
+                self.clear_legacy();
+                self.scopes.clear();
+                return self;
+            }
+            self.migrate_to_scopes(&raw, &rec, &rows);
+        } else {
+            self.sync_scoped(&raw, &rec, &rows);
+        }
+        self.rows = Some(rows);
+        self.disk = Some((Words::of(&raw), raw, rec, orig));
         self
+    }
+    fn clear_legacy(&mut self) {
+        self.names.clear();
+        self.lines.clear();
+        self.people.clear();
+        self.line_people.clear();
+        self.cluster_fingerprints.clear();
     }
     fn read(folder: &Path) -> io::Result<Self> {
         Self::read_supported(folder, SCHEMA)
@@ -228,6 +249,13 @@ impl Labels {
         Ok(())
     }
     fn save(&mut self, folder: &Path) -> io::Result<()> {
+        if self.scoped {
+            self.schema = SCHEMA_SCOPED;
+            self.clear_legacy();
+            self.scopes
+                .retain(|r| r.whole.is_some() || !r.lines.is_empty());
+            return store_io::write(&folder.join(FILE), self);
+        }
         if self.schema >= SCHEMA_SCOPED || !self.scopes.is_empty() {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "schema"));
         }
@@ -339,6 +367,238 @@ impl Labels {
             rec.whole.is_some() || !rec.lines.is_empty()
         });
     }
+    fn migrate_to_scopes(&mut self, raw: &str, rec: &str, table: &JoinedRows) {
+        let old_n = std::mem::take(&mut self.names);
+        let old_p = std::mem::take(&mut self.people);
+        let old_l = std::mem::take(&mut self.lines);
+        let old_lp = std::mem::take(&mut self.line_people);
+        let old_fps = std::mem::take(&mut self.cluster_fingerprints);
+        self.scopes.clear();
+        if self.schema < 2 || old_fps.is_empty() {
+            return;
+        }
+        let (live_old, live_new) = (cluster_fps(raw, rec), scope_fps(table));
+        let intact = self.words_fingerprint.as_deref() == Some(Words::of(rec).hex().as_str())
+            && self.diarization_fingerprint.as_deref() == Some(Diarization::of(raw).hex().as_str());
+        let (mut out, mut drop_masks) = (BTreeMap::new(), std::collections::BTreeSet::new());
+        let wsh = |r: &JoinedRow| old_n.contains_key(&r.raw) || old_p.contains_key(&r.raw);
+        let mut add = |sec: Option<u64>, nm: &Fps, pm: &Fps| {
+            let lsh = |r: &JoinedRow| {
+                wsh(r) || (sec.is_some() && (nm.contains_key(&r.raw) || pm.contains_key(&r.raw)))
+            };
+            for k in nm
+                .keys()
+                .chain(pm.keys())
+                .collect::<std::collections::BTreeSet<_>>()
+            {
+                let (name, person) = (nm.get(k), pm.get(k));
+                let ok_k = !k.is_empty()
+                    && !k.contains('\u{001f}')
+                    && old_fps.get(k).is_some_and(|f| live_old.get(k) == Some(f));
+                let sid = ((sec.is_none() || intact) && ok_k)
+                    .then(|| {
+                        unique_scope_row(
+                            table
+                                .rows
+                                .iter()
+                                .filter(|r| sec.is_none_or(|s| r.second == s)),
+                            |r| {
+                                if speakers::hex_id(k) {
+                                    r.raw == *k
+                                } else {
+                                    r.recorded == *k && !lsh(r)
+                                }
+                            },
+                        )
+                    })
+                    .flatten()
+                    .map(JoinedRow::scope_id)
+                    .filter(|id| live_new.contains_key(id));
+                let Some(sid) = sid else {
+                    if sec.is_some() && person.is_none() && name.is_some() {
+                        drop_masks.insert(k.clone());
+                    }
+                    continue;
+                };
+                let rows = || {
+                    table
+                        .rows
+                        .iter()
+                        .filter(|r| sec.is_none_or(|s| r.second == s) && r.scope_id() == sid)
+                };
+                let entry = if sec.is_some()
+                    && person.is_none()
+                    && name.is_some_and(|n| rows().all(|r| r.recorded == *n))
+                {
+                    Entry::RecordedMask
+                } else if let Some(n) = name
+                    .cloned()
+                    .or_else(|| person.and_then(|_| rows().next().map(|r| r.recorded.clone())))
+                    .filter(|n| !n.is_empty())
+                {
+                    Entry::Named {
+                        name: n,
+                        person: person.cloned(),
+                    }
+                } else {
+                    continue;
+                };
+                let slot = scope_slot(&mut out, &live_new, &sid);
+                match sec {
+                    None => slot.whole = Some(entry),
+                    Some(s) => {
+                        slot.lines.insert(s, entry);
+                    }
+                }
+            }
+        };
+        add(None, &old_n, &old_p);
+        let empty = Fps::new();
+        if intact {
+            let secs: std::collections::BTreeSet<_> =
+                old_l.keys().chain(old_lp.keys()).copied().collect();
+            for s in secs {
+                add(
+                    Some(s),
+                    old_l.get(&s).unwrap_or(&empty),
+                    old_lp.get(&s).unwrap_or(&empty),
+                );
+            }
+        } else {
+            for (s, m) in &old_l {
+                let pm = old_lp.get(s);
+                for k in m.keys().filter(|k| pm.is_none_or(|p| !p.contains_key(*k))) {
+                    drop_masks.insert(k.clone());
+                }
+            }
+        }
+        for r in out.values_mut().filter(|_| !drop_masks.is_empty()) {
+            if drop_masks.contains(r.speaker.token())
+                || table.rows.iter().any(|w| {
+                    w.part_id == r.part_id
+                        && w.speaker_key() == r.speaker
+                        && drop_masks.contains(&w.recorded)
+                })
+            {
+                r.whole = None;
+            }
+        }
+        out.retain(|_, r| r.whole.is_some() || !r.lines.is_empty());
+        self.scopes = out.into_values().collect();
+    }
+    fn apply_scoped_edit(
+        &mut self,
+        table: &JoinedRows,
+        t: &Target,
+        c: &Change,
+        person: Option<&str>,
+        err: &str,
+    ) -> Result<(), String> {
+        let filter = t.scope.as_ref().map(|s| s.row.scope_id());
+        let secs = match c {
+            Change::Lines(s, _) | Change::ResetLines(s) => Some(s),
+            _ => None,
+        };
+        let matched: Vec<usize> = table
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| {
+                filter.as_ref().is_none_or(|f| r.scope_id() == *f)
+                    && secs.is_none_or(|s| s.contains(&r.second))
+                    && self.shown_scoped(r.second, &r.part_id, &r.speaker_key(), &r.recorded)
+                        == t.shown
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if matched.is_empty() {
+            return Err(err.into());
+        }
+        let live_fps = scope_fps(table);
+        let mut map: BTreeMap<ScopeId, ScopedRecord> = std::mem::take(&mut self.scopes)
+            .into_iter()
+            .map(|r| ((r.part_id.clone(), r.speaker.clone()), r))
+            .collect();
+        let (mut buckets, mut inherited) = (
+            std::collections::BTreeSet::new(),
+            std::collections::BTreeSet::new(),
+        );
+        for &i in &matched {
+            let r = &table.rows[i];
+            let sid = r.scope_id();
+            if secs.is_some()
+                || map
+                    .get(&sid)
+                    .is_some_and(|s| s.lines.contains_key(&r.second))
+            {
+                buckets.insert((sid, r.second));
+            } else {
+                inherited.insert(sid);
+            }
+        }
+        if buckets.iter().any(|(sid, sec)| {
+            table
+                .rows
+                .iter()
+                .enumerate()
+                .any(|(j, r)| r.second == *sec && r.scope_id() == *sid && !matched.contains(&j))
+        }) {
+            return Err(err.into());
+        }
+        let named = |to: &str| Entry::Named {
+            name: to.to_owned(),
+            person: person.map(str::to_owned),
+        };
+        match c {
+            Change::Everywhere(to) => {
+                for sid in &inherited {
+                    scope_slot(&mut map, &live_fps, sid).whole = Some(named(to));
+                }
+                for (sid, sec) in &buckets {
+                    scope_slot(&mut map, &live_fps, sid)
+                        .lines
+                        .insert(*sec, named(to));
+                }
+            }
+            Change::Lines(_, to) => {
+                for (sid, sec) in &buckets {
+                    let all_rec = table
+                        .rows
+                        .iter()
+                        .filter(|r| r.second == *sec && r.scope_id() == *sid)
+                        .all(|r| r.recorded == *to);
+                    let rec = scope_slot(&mut map, &live_fps, sid);
+                    if person.is_none() && all_rec {
+                        mask_or_remove(rec, *sec);
+                    } else {
+                        rec.lines.insert(*sec, named(to));
+                    }
+                }
+            }
+            Change::Reset | Change::ResetLines(_) => {
+                for sid in inherited.iter().filter(|_| matches!(c, Change::Reset)) {
+                    if let Some(rec) = map.get_mut(sid)
+                        && matches!(&rec.whole, Some(Entry::Named { name, .. }) if name == &t.shown)
+                    {
+                        rec.whole = None;
+                    }
+                }
+                for (sid, sec) in &buckets {
+                    if let Some(rec) = map.get_mut(sid) {
+                        mask_or_remove(rec, *sec);
+                    }
+                }
+                map.values_mut()
+                    .filter(|r| r.whole.is_none())
+                    .for_each(|r| r.lines.retain(|_, e| !matches!(e, Entry::RecordedMask)));
+            }
+        }
+        self.scopes = map
+            .into_values()
+            .filter(|r| r.whole.is_some() || !r.lines.is_empty())
+            .collect();
+        Ok(())
+    }
     /// Keeps whole-speaker names and matching cluster `person_id` links; drops line overrides.
     /// A speaker for whom `kept` is false loses both.
     pub(crate) fn without_lines(
@@ -347,8 +607,30 @@ impl Labels {
         kept: impl Fn(&str) -> bool,
     ) -> io::Result<Option<Vec<u8>>> {
         let mut l = Self::read(dir)?;
-        if l.schema >= SCHEMA_SCOPED {
-            return Err(io::Error::new(io::ErrorKind::Unsupported, "schema"));
+        let (st, hex) = (super::state_dir(), super::meetings_dir());
+        let id = part_id(dir, &st);
+        if l.schema >= SCHEMA_SCOPED || id.is_some() {
+            l.scoped = true;
+            match (raw_and_recorded((&st, &hex), dir, id).ok(), n) {
+                (Some(((old_raw, old_rec), Some(rows))), Some((new_raw, _)))
+                    if new_raw == &old_raw =>
+                {
+                    if l.schema < SCHEMA_SCOPED {
+                        l.check_legacy_tokens(|| Ok(&old_raw))?;
+                        l.migrate_to_scopes(&old_raw, &old_rec, &rows);
+                    }
+                    l.reconcile_scopes(&rows, false);
+                    l.scopes.retain(|r| kept(r.speaker.token()));
+                }
+                _ => l.scopes.clear(),
+            }
+            l.clear_legacy();
+            l.schema = SCHEMA_SCOPED;
+            l.words_fingerprint = n.map(|(r, _)| Words::of(r).hex());
+            l.diarization_fingerprint = n.map(|(r, _)| Diarization::of(r).hex());
+            return Ok((!l.is_empty())
+                .then(|| serde_json::to_vec_pretty(&l))
+                .transpose()?);
         }
         l.check_legacy_tokens(|| {
             load_pair(dir)
@@ -532,6 +814,41 @@ impl Labels {
     /// Applies the names to a language-routed transcript, whose chunks keep their own times.
     pub(crate) fn apply_routed(&self, transcript: &mut super::meeting_router::Transcript) {
         if self.is_empty() {
+            return;
+        }
+        if self.scoped {
+            let Some(table) = self.rows.as_ref().filter(|_| !self.scopes.is_empty()) else {
+                return;
+            };
+            let by_id = BTreeMap::from_iter(transcript.baseline.iter().map(|b| (b.id.as_str(), b)));
+            for src in transcript.segments.iter_mut().flat_map(|s| &mut s.sources) {
+                let c = &mut src.chunk;
+                if let Some(base) = by_id.get(c.id.as_str()).copied()
+                    && let Some(row) = unique_scope_row(
+                        table
+                            .rows
+                            .iter()
+                            .filter(|r| r.ms == (base.start * 1000.0).round() as u64),
+                        |r| match base.speaker.as_deref() {
+                            Some(id) if speakers::hex_id(id) => r.raw == id,
+                            Some(rec) => r.recorded == rec,
+                            None => false,
+                        },
+                    )
+                {
+                    let rec = c
+                        .speaker
+                        .as_deref()
+                        .filter(|s| !speakers::hex_id(s))
+                        .unwrap_or(&row.recorded);
+                    let shown =
+                        self.shown_scoped(row.second, &row.part_id, &row.speaker_key(), rec);
+                    if shown != rec {
+                        let name = shown.to_owned();
+                        c.speaker = Some(name);
+                    }
+                }
+            }
             return;
         }
         let (mut by_id, mut by_tr) = (BTreeMap::new(), BTreeMap::<&str, Vec<(&Chunk, f64)>>::new());
@@ -823,6 +1140,26 @@ fn unique_scope_row<'a>(
     }
     found
 }
+fn scope_slot<'a>(
+    map: &'a mut BTreeMap<ScopeId, ScopedRecord>,
+    fps: &BTreeMap<ScopeId, String>,
+    sid: &ScopeId,
+) -> &'a mut ScopedRecord {
+    map.entry(sid.clone()).or_insert_with(|| ScopedRecord {
+        part_id: sid.0.clone(),
+        speaker: sid.1.clone(),
+        fingerprint: fps[sid].clone(),
+        whole: None,
+        lines: BTreeMap::new(),
+    })
+}
+fn mask_or_remove(rec: &mut ScopedRecord, sec: u64) {
+    if rec.whole.is_some() {
+        rec.lines.insert(sec, Entry::RecordedMask);
+    } else {
+        rec.lines.remove(&sec);
+    }
+}
 fn scope_fps(table: &JoinedRows) -> BTreeMap<ScopeId, String> {
     let (mut by_scope, mut ords): (
         BTreeMap<ScopeId, blake3::Hasher>,
@@ -1104,6 +1441,32 @@ fn bound(labels: &Labels) -> Vec<(String, String)> {
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect()
 }
+/// Invalidates legacy flat speaker-label maps before joined transcript text is published.
+pub(crate) fn guard_first_join(
+    state: &Path,
+    id: &str,
+    folder: &Path,
+    part_count: usize,
+) -> io::Result<()> {
+    if part_count <= 1 || !folder.join(FILE).try_exists()? {
+        return Ok(());
+    }
+    let _lock = lock(state, id)?;
+    if !folder.join(FILE).try_exists()? {
+        return Ok(());
+    }
+    let current = Labels::read(folder)?;
+    if current.schema >= SCHEMA_SCOPED {
+        return Ok(());
+    }
+    Labels {
+        schema: SCHEMA_SCOPED,
+        scoped: true,
+        meeting_uuid: current.meeting_uuid,
+        ..Labels::default()
+    }
+    .save(folder)
+}
 /// Held while the names, or the transcript they belong to, are written.
 pub(crate) fn lock(state: &Path, id: &str) -> io::Result<store_io::LockGuard> {
     store_io::lock(&state.join(format!("local/speaker-labels/{id}.lock")))
@@ -1193,19 +1556,13 @@ fn change_target_in((state, hex): Dirs<'_>, (m, t, c, p): TargetEdit<'_>) -> Res
         io::ErrorKind::Unsupported => "Update Sidenote on this device to change speaker names.",
         _ => "Could not read this meeting's speaker names.",
     })?;
-    if l.schema >= SCHEMA_SCOPED {
+    let joined = part_id(&m.folder, state).is_some();
+    if !joined && (l.schema >= SCHEMA_SCOPED || !l.scopes.is_empty()) {
         return Err("Update Sidenote on this device to change speaker names.".into());
     }
     l.check_legacy_tokens(|| Ok(&raw)).map_err(
         |_| "This transcript has ambiguous legacy speaker names. No changes were saved.",
     )?;
-    let (diff, clusters) = l.sync(&raw, &recorded);
-    let (raw_lines, rec_lines) = (raw_lines(&raw, 1000), raw_lines(&recorded, 1000));
-    let (lines, want) = ((&raw_lines[..], &rec_lines[..]), t.raw_speaker.as_deref());
-    let bad = want.is_some_and(|id| !speakers::hex_id(id) || !clusters.contains_key(id));
-    let miss = bad
-        || ((diff || want.is_some() || p.is_some()) && !l.has_shown(lines, &t.shown, want, false));
-    err(miss, CHANGED)?;
     let person = p.map(str::trim);
     let dev = m
         .source_device_id
@@ -1214,23 +1571,51 @@ fn change_target_in((state, hex): Dirs<'_>, (m, t, c, p): TargetEdit<'_>) -> Res
     let fall = || meetings_domain::ids::meeting_id(&dev.flatten()?.id, &m.id).ok();
     let uuid = graph::meeting_identity(m).ok().or_else(fall);
     let bad_p = !person.is_none_or(valid_person_id) || (person.is_some() && uuid.is_none());
-    err(bad_p, "Could not link this person record.")?;
-    let mut nl = |s: &_, to, p| l.name_lines(lines, t, (s, to, p));
-    match c {
-        Change::Everywhere(_) if t.shown == "You" && want.is_none() => return Err(OWN.into()),
-        Change::Everywhere(to) => l.rename(lines, t, &speaker_name(&to)?, person),
-        Change::Reset => l.reset(lines, t),
-        Change::ResetLines(s) => err(!nl(&s, None, None), CHANGED)?,
+    let norm = match c {
+        Change::Everywhere(_) if t.shown == "You" && t.raw_speaker.is_none() => {
+            return Err(OWN.into());
+        }
+        Change::Everywhere(to) => Change::Everywhere(speaker_name(&to)?),
         Change::Lines(s, to) => {
             let t0 = to.trim();
-            let raw_ok = (t0 == "You" || t0 == "Them") && person.is_none();
-            let to = if raw_ok {
+            let to = if (t0 == "You" || t0 == "Them") && person.is_none() {
                 t0.to_owned()
             } else {
                 speaker_name(t0)?
             };
-            err(!nl(&s, Some(&to), person), CHANGED)?;
+            Change::Lines(s, to)
         }
+        other => other,
+    };
+    if joined {
+        let table = current.as_ref().ok_or_else(|| CHANGED.to_owned())?;
+        err(t.scope.is_none() && p.is_some(), CHANGED)?;
+        l.scoped = true;
+        if l.schema < SCHEMA_SCOPED {
+            l.migrate_to_scopes(&raw, &recorded, table);
+        } else {
+            l.sync_scoped(&raw, &recorded, table);
+        }
+        err(bad_p, "Could not link this person record.")?;
+        l.apply_scoped_edit(table, t, &norm, person, CHANGED)?;
+        l.meeting_uuid = uuid.map(|id| id.to_string()).or(l.meeting_uuid);
+        (l.words_fingerprint, l.diarization_fingerprint) = (Some(words.hex()), Some(diar.hex()));
+        return l.save(&m.folder).map_err(|_| FAILED.into());
+    }
+    let (diff, clusters) = l.sync(&raw, &recorded);
+    let (raw_lines, rec_lines) = (raw_lines(&raw, 1000), raw_lines(&recorded, 1000));
+    let (lines, want) = ((&raw_lines[..], &rec_lines[..]), t.raw_speaker.as_deref());
+    let bad = want.is_some_and(|id| !speakers::hex_id(id) || !clusters.contains_key(id));
+    let miss = bad
+        || ((diff || want.is_some() || p.is_some()) && !l.has_shown(lines, &t.shown, want, false));
+    err(miss, CHANGED)?;
+    err(bad_p, "Could not link this person record.")?;
+    let mut nl = |s: &_, to, p| l.name_lines(lines, t, (s, to, p));
+    match norm {
+        Change::Everywhere(to) => l.rename(lines, t, &to, person),
+        Change::Reset => l.reset(lines, t),
+        Change::ResetLines(s) => err(!nl(&s, None, None), CHANGED)?,
+        Change::Lines(s, to) => err(!nl(&s, Some(&to), person), CHANGED)?,
     }
     l.meeting_uuid = uuid.map(|id| id.to_string()).or(l.meeting_uuid);
     (l.words_fingerprint, l.diarization_fingerprint) = (Some(words.hex()), Some(diar.hex()));
@@ -3204,6 +3589,12 @@ mod tests {
         let folder = meeting_parts::inputs(root.path()).join("100-1");
         fs::create_dir_all(&folder).unwrap();
         fs::write(folder.join("english-transcript.md"), raw).unwrap();
+        pin_fixture(
+            root.path(),
+            "100-1",
+            raw,
+            &[raw.find('\n').unwrap() + 1, raw.len()],
+        );
         let saved = serde_json::json!({
             "schema": 2,
             "names": { "Ana": "Ana Silva", "Ben": "Ben Lin" },
@@ -3285,6 +3676,10 @@ mod tests {
             ..Default::default()
         };
 
+        save(
+            st.join("device.json"),
+            br#"{"id":"11111111111111111111111111111111","name":"fixture"}"#,
+        );
         save(
             st.join("local/meeting-parts/100-1.json"),
             &serde_json::to_vec(&session).unwrap(),
@@ -3430,6 +3825,14 @@ mod tests {
                 Labels::read_supported(folder, 3).unwrap_err().kind(),
                 io::ErrorKind::Unsupported
             );
+            let mut unscoped = Labels::read(folder).unwrap();
+            assert_eq!(
+                unscoped.save(folder).unwrap_err().kind(),
+                io::ErrorKind::Unsupported
+            );
+            assert_eq!(fs::read_to_string(folder.join(FILE)).unwrap(), valid);
+            let future = r#"{"schema":99,"names":{},"lines":{}}"#;
+            fs::write(folder.join(FILE), future).unwrap();
             let target = line_target(m, 0).unwrap();
             assert!(
                 change_target(m, &target, Change::Everywhere("Alex".into()), None)
@@ -3442,12 +3845,7 @@ mod tests {
                     .kind(),
                 io::ErrorKind::Unsupported
             );
-            let mut loaded = Labels::read(folder).unwrap();
-            assert_eq!(
-                loaded.save(folder).unwrap_err().kind(),
-                io::ErrorKind::Unsupported
-            );
-            assert_eq!(fs::read_to_string(folder.join(FILE)).unwrap(), valid);
+            assert_eq!(fs::read_to_string(folder.join(FILE)).unwrap(), future);
             let mut bad_cases = vec![
                 scoped_json(
                     &format!("{LEFT}{RIGHT}"),
@@ -3682,5 +4080,241 @@ mod tests {
         labels.reconcile_scopes(&before, false);
         assert_eq!(labels.scopes.len(), 1);
         assert_eq!(labels.scopes[0].part_id, "200-2");
+    }
+
+    fn reload_joined(state: &Path, id: &str) -> Meeting {
+        let (views, _) =
+            meetings::scan_catalog(state, &super::super::meetings_dir(), &state.join("peers"));
+        views.into_iter().find(|m| m.id == id).unwrap()
+    }
+
+    #[test]
+    fn joined_same_second_round_trip_saved_ask_and_routed() {
+        let s2 = "[00:00:02.500] s2 (English): Third\n";
+        let right = format!("{RIGHT}{s2}");
+        joined_pair_fixture(LEFT, &right, &[LEFT.len(), LEFT.len() + right.len()], |m| {
+            let state = super::super::state_dir();
+            let raw = format!("{LEFT}{right}");
+            let left_t = line_target(m, 0).unwrap();
+            change_target(
+                m,
+                &left_t,
+                Change::Everywhere("Priya".into()),
+                Some("person-priya"),
+            )
+            .unwrap();
+            let m = reload_joined(&state, &m.id);
+            let who: Vec<_> = m.lines.iter().map(|l| l.who.as_str()).collect();
+            assert_eq!(who, ["Priya", "Them", "Them"]);
+            let saved: serde_json::Value =
+                serde_json::from_slice(&fs::read(m.folder.join(FILE)).unwrap()).unwrap();
+            assert_eq!(saved["schema"], 4);
+            assert_eq!(saved["names"], serde_json::json!({}));
+            assert_eq!(saved["lines"], serde_json::json!({}));
+
+            let right_t = line_target(&m, 1).unwrap();
+            change_target(
+                &m,
+                &right_t,
+                Change::Lines(2..=2, "Ravi".into()),
+                Some("person-ravi"),
+            )
+            .unwrap();
+            let m = reload_joined(&state, &m.id);
+            let who: Vec<_> = m.lines.iter().map(|l| l.who.as_str()).collect();
+            assert_eq!(who, ["Priya", "Ravi", "Them"]);
+            let labels = Labels::load(&m.folder);
+            let s1 = SpeakerKey::Cluster("s1".into());
+            assert_eq!(
+                labels.person_scoped(Some(2), "100-1", &s1).as_deref(),
+                Some("person-priya")
+            );
+            assert_eq!(
+                labels.person_scoped(Some(2), "200-2", &s1).as_deref(),
+                Some("person-ravi")
+            );
+            assert_eq!(
+                labels.person_scoped(Some(2), "200-2", &SpeakerKey::Cluster("s2".into())),
+                None
+            );
+            let ask = speakers::resolve_saved_transcript(&m.folder, raw);
+            assert!(ask.contains("[00:00:02.000] Priya (English): First"));
+            assert!(ask.contains("[00:00:02.200] Ravi (English): Second"));
+            assert!(ask.contains("[00:00:02.500] Them (English): Third"));
+
+            use crate::core::meeting_router::{english_fallback, jobs};
+            let baseline = jobs::read_baseline(
+                br#"{"source":"system","start_ms":2000,"end_ms":2100,"speaker":"s1","text":"First"}
+{"source":"system","start_ms":2200,"end_ms":2300,"speaker":"s1","text":"Second"}"#,
+            )
+            .unwrap();
+            let mut routed =
+                english_fallback(&baseline, &Default::default(), "fixture".into(), "fixture");
+            labels.apply_routed(&mut routed);
+            let routed_who: Vec<_> = routed.original_lines().into_iter().map(|l| l.who).collect();
+            assert_eq!(routed_who, ["Priya", "Ravi"]);
+        });
+    }
+
+    #[test]
+    fn replay_pr_1408_findings_targeted_resets_and_stale_ui() {
+        joined_view(&[LEFT.len(), LEFT.len() + RIGHT.len()], |m| {
+            let state = super::super::state_dir();
+            let raw = format!("{LEFT}{RIGHT}");
+            let stale_left = line_target(m, 0).unwrap();
+            change(m, "Them", Change::Everywhere("Ravi".into())).unwrap();
+            let m = reload_joined(&state, &m.id);
+            let who: Vec<_> = m.lines.iter().map(|l| l.who.as_str()).collect();
+            assert_eq!(who, ["Ravi", "Ravi"]);
+            assert!(
+                change_target(&m, &stale_left, Change::Everywhere("Bad".into()), None).is_err()
+            );
+
+            let left_ravi = line_target(&m, 0).unwrap();
+            change_target(
+                &m,
+                &left_ravi,
+                Change::Lines(2..=2, "Priya".into()),
+                Some("person-priya"),
+            )
+            .unwrap();
+            let m = reload_joined(&state, &m.id);
+            let who: Vec<_> = m.lines.iter().map(|l| l.who.as_str()).collect();
+            assert_eq!(who, ["Priya", "Ravi"]);
+            let s1 = SpeakerKey::Cluster("s1".into());
+            let labels = Labels::load(&m.folder);
+            assert_eq!(
+                labels.person_scoped(Some(2), "100-1", &s1).as_deref(),
+                Some("person-priya")
+            );
+            assert_eq!(labels.person_scoped(Some(2), "200-2", &s1), None);
+
+            let left_priya = line_target(&m, 0).unwrap();
+            change_target(&m, &left_priya, Change::Everywhere("Meera".into()), None).unwrap();
+            let m = reload_joined(&state, &m.id);
+            assert_eq!(
+                Labels::load(&m.folder).person_scoped(Some(2), "100-1", &s1),
+                None
+            );
+
+            let left_meera = line_target(&m, 0).unwrap();
+            change_target(&m, &left_meera, Change::ResetLines(2..=2), None).unwrap();
+            let m = reload_joined(&state, &m.id);
+            let who: Vec<_> = m.lines.iter().map(|l| l.who.as_str()).collect();
+            assert_eq!(who, ["Them", "Ravi"]);
+
+            let mut seeded = Labels::load(&m.folder);
+            let fps = scope_fps(&displayed_rows(&m).unwrap());
+            seeded.scopes = ["100-1", "200-2"]
+                .into_iter()
+                .map(|part| ScopedRecord {
+                    part_id: part.into(),
+                    speaker: s1.clone(),
+                    fingerprint: fps[&(part.into(), s1.clone())].clone(),
+                    whole: Some(Entry::Named {
+                        name: "Zed".into(),
+                        person: Some("person-zed".into()),
+                    }),
+                    lines: BTreeMap::from([(
+                        2,
+                        Entry::Named {
+                            name: "Priya".into(),
+                            person: Some("person-priya".into()),
+                        },
+                    )]),
+                })
+                .collect();
+            seeded.words_fingerprint = Some(Words::of(&raw).hex());
+            seeded.diarization_fingerprint = Some(Diarization::of(&raw).hex());
+            seeded.scoped = true;
+            seeded.save(&m.folder).unwrap();
+            let m = reload_joined(&state, &m.id);
+            change(&m, "Priya", Change::Reset).unwrap();
+            let m = reload_joined(&state, &m.id);
+            let who: Vec<_> = m.lines.iter().map(|l| l.who.as_str()).collect();
+            assert_eq!(who, ["Them", "Them"]);
+            let after = Labels::load(&m.folder);
+            assert_eq!(after.person_scoped(Some(2), "100-1", &s1), None);
+            assert_eq!(after.person_scoped(Some(2), "200-2", &s1), None);
+
+            let mut peer = m;
+            peer.device = Some("other".into());
+            let before = fs::read(peer.folder.join(FILE)).unwrap();
+            assert!(change(&peer, "Them", Change::Everywhere("Peer".into())).is_err());
+            assert_eq!(fs::read(peer.folder.join(FILE)).unwrap(), before);
+        });
+    }
+
+    #[test]
+    fn migration_first_join_guard_without_lines_and_allowlist() {
+        joined_view(&[LEFT.len(), LEFT.len() + RIGHT.len()], |m| {
+            let folder = &m.folder;
+            let raw = format!("{LEFT}{RIGHT}");
+            let v1 = r#"{"schema":1,"names":{"Them":"Asha"}}"#;
+            fs::write(folder.join(FILE), v1).unwrap();
+            assert!(Labels::load(folder).is_empty());
+
+            let fps = cluster_fps(&raw, &raw);
+            let v2_ambig = serde_json::json!({
+                "schema": 2,
+                "names": {"s1": "Ambig", "s1\u{001f}Them": "Pair"},
+                "people": {"s1": "person-ambig"},
+                "words_fingerprint": Words::of(&raw).hex(),
+                "diarization_fingerprint": Diarization::of(&raw).hex(),
+                "cluster_fingerprints": fps
+            });
+            fs::write(folder.join(FILE), v2_ambig.to_string()).unwrap();
+            assert!(Labels::load(folder).is_empty());
+
+            let state = super::super::state_dir();
+            let v2_legacy = serde_json::json!({"schema": 2, "names": {"Them": "Old"}, "lines": {}});
+            fs::write(folder.join(FILE), v2_legacy.to_string()).unwrap();
+            guard_first_join(&state, &m.id, folder, 1).unwrap();
+            assert_eq!(
+                fs::read_to_string(folder.join(FILE)).unwrap(),
+                v2_legacy.to_string()
+            );
+            guard_first_join(&state, &m.id, folder, 2).unwrap();
+            let guarded: serde_json::Value =
+                serde_json::from_slice(&fs::read(folder.join(FILE)).unwrap()).unwrap();
+            assert_eq!(guarded["schema"], 4);
+            assert_eq!(guarded["names"], serde_json::json!({}));
+            assert_eq!(guarded["lines"], serde_json::json!({}));
+
+            let future = r#"{"schema":99,"names":{},"lines":{}}"#;
+            fs::write(folder.join(FILE), future).unwrap();
+            assert_eq!(
+                guard_first_join(&state, &m.id, folder, 2)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::Unsupported
+            );
+            assert_eq!(fs::read_to_string(folder.join(FILE)).unwrap(), future);
+
+            let t_left = line_target(m, 0).unwrap();
+            fs::remove_file(folder.join(FILE)).unwrap();
+            change_target(
+                m,
+                &t_left,
+                Change::Everywhere("Priya".into()),
+                Some("person-priya"),
+            )
+            .unwrap();
+            assert!(
+                Labels::without_lines(folder, Some(&("changed".into(), "changed".into())), |_| {
+                    true
+                })
+                .unwrap()
+                .is_none()
+            );
+            let kept = Labels::without_lines(folder, Some(&(raw.clone(), raw)), |_| true)
+                .unwrap()
+                .unwrap();
+            let parsed: Labels = serde_json::from_slice(&kept).unwrap();
+            assert_eq!(parsed.schema, 4);
+            assert_eq!(parsed.scopes.len(), 1);
+        });
+        let stignore = include_str!("../../docs/sync/meetings.stignore");
+        assert!(!stignore.contains(FILE));
     }
 }
