@@ -7,7 +7,7 @@ use super::{
         Kit,
         ask_pill::ask_pill_field,
         button::{ButtonVariant, button},
-        dialog::dialog_field,
+        dialog::{dialog_field, dialog_field_with},
         empty_state::empty_state,
         segmented::{SegmentedVariant, segment, segment_label, segmented_track},
         tokens::{Elevation, Radius, Size, Space, corner, row_height},
@@ -1758,21 +1758,22 @@ fn scope_picker_panel(s: &State, k: &Kit, p: Palette) -> El {
             .px(Space::X6)
             .py(Space::X6)
             .gap(Space::X6)
-            .child(
-                dialog_field(
-                    &s.chats.scope_filter,
-                    ("chat-scope-search", "Filter projects or meetings..."),
-                    |s| &mut s.chats.scope_filter,
-                    submit_scope,
-                    k,
-                    p,
-                )
-                .on_input_change(|s: &mut State, tx| {
-                    s.chats.scope_cursor = 0;
-                    tx.scroll_to_y(scope_list_key(s), 0.0);
-                })
-                .on_input_key(scope_key),
-            )
+            .child(dialog_field_with(
+                &s.chats.scope_filter,
+                ("chat-scope-search", "Filter projects or meetings..."),
+                |s| &mut s.chats.scope_filter,
+                submit_scope,
+                k,
+                p,
+                |input| {
+                    input
+                        .on_change(|s: &mut State, tx: &mut Tx| {
+                            s.chats.scope_cursor = 0;
+                            tx.scroll_to_y(scope_list_key(s), 0.0);
+                        })
+                        .on_key(scope_key)
+                },
+            ))
             .child(list)
             .child(roles::META.wrap(
                 if s.scope_changes_in_place() {
