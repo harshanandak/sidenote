@@ -405,6 +405,38 @@ fn automatic_job_on_edited_meeting_ends_in_needs_click() {
 }
 
 #[test]
+fn request_without_consent_keeps_the_edited_summary_and_offers_to_ask() {
+    let (root, folder, s, original, edit_bytes) = edited_fixture("Northwind page button");
+    let meetings = folder.parent().unwrap();
+    queue::regenerate_in(&root.0, meetings, ID, &s).unwrap();
+    let job = queue::read(&root.0, ID).unwrap().unwrap();
+    assert_eq!(job.state, JobState::NeedsClick);
+    assert_eq!(job.message, queue::EDITS_NEED_CONFIRM);
+    let mut fake = Fake::new(vec![Ok(summary())]);
+    drain(&root.0, &s, &mut fake);
+    assert_eq!(fake.calls.len(), 0);
+    assert_eq!(
+        fs::read(folder.join("english-summary.json")).unwrap(),
+        original
+    );
+    assert_eq!(snapshot_edits(&root.0), edit_bytes);
+    let consent =
+        queue::pending_edit_consent(&root.0, meetings, ID, Request::TryAgain, &s).unwrap();
+    assert!(consent.is_some());
+    queue::enqueue_with_consent(
+        &root.0,
+        meetings,
+        ID,
+        Some(Request::TryAgain),
+        &s,
+        false,
+        consent,
+    )
+    .unwrap();
+    assert_eq!(state(&root.0), JobState::Queued);
+}
+
+#[test]
 fn old_job_file_without_edit_consent_loads_as_no_consent() {
     let (root, folder, s, original, edit_bytes) = edited_fixture("Contoso legacy job");
     let path = folder.join("english-summary.json");

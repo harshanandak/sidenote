@@ -1326,8 +1326,11 @@ fn enqueue_with_override(
         if let Err(error) =
             core::summary_edits::Store::new(root, &folder, id).check_replace_consent(consent)
         {
-            if core::summary_edits::needs_replace_consent(&error) && mode.is_none() {
+            if core::summary_edits::needs_replace_consent(&error) {
                 let mut waiting = Job::new(None, settings);
+                if !changed {
+                    waiting.translation = previous.as_ref().and_then(|job| job.translation.clone());
+                }
                 waiting.input_revision = Some(revision);
                 waiting.replace_summary = true;
                 waiting.generation = previous.and_then(|job| job.generation);

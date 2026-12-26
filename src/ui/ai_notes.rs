@@ -366,18 +366,6 @@ fn run(root: &Path, work: Work) -> Result<Completion, String> {
                     if let Some(message) = notes::queue::interruption_error(&error) {
                         return Ok(Completion::MissingTranscript(id, message));
                     }
-                    if sidenote::core::summary_edits::needs_replace_consent(&error) {
-                        return match notes::pending_edit_consent(&id, mode) {
-                            Ok(Some(revision)) => {
-                                Ok(Completion::ConfirmRegenerate { id, mode, revision })
-                            }
-                            Ok(None) => Err("The notes changed. Your summary was kept.".into()),
-                            Err(_) => {
-                                Err("Could not read saved summary edits. Your summary was kept."
-                                    .into())
-                            }
-                        };
-                    }
                     return Err("Could not queue a meeting summary. Choose an installed agent in Meeting summary settings, then try again.".into());
                 }
             };
