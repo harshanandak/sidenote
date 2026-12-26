@@ -6,6 +6,7 @@ use super::kit::line_input::LineInput;
 use super::kit::tokens::{Space, corner};
 use super::{
     AskRun, State, icons,
+    list::flat,
     meeting::{self, COLUMN},
     nav::Page,
     roles,
@@ -69,7 +70,7 @@ const CITE_TITLE: usize = 26;
 
 /// A title short enough for a link, with the characters Markdown would act on escaped.
 pub(super) fn short_title(title: &str) -> String {
-    let title = title.trim();
+    let title = flat(title);
     let cut = if title.chars().count() > CITE_TITLE {
         let head: String = title.chars().take(CITE_TITLE).collect();
         let head = head.rsplit_once(' ').map_or(head.as_str(), |(h, _)| h);
@@ -78,7 +79,7 @@ pub(super) fn short_title(title: &str) -> String {
             head.trim_end_matches([',', ';', ':', '-', ' '])
         )
     } else {
-        title.to_string()
+        title
     };
     let mut out = String::new();
     for c in cut.chars() {
@@ -3819,6 +3820,13 @@ mod meeting_agent_tests {
             desc.rect,
             row.rect
         );
+    }
+
+    #[test]
+    fn citation_links_put_the_meeting_title_on_one_line() {
+        for raw in crate::ui::list::BROKEN_TITLES {
+            assert_eq!(short_title(raw), "Supplier catch up", "{raw:?}");
+        }
     }
 }
 

@@ -1399,12 +1399,14 @@ fn meeting_row(
     p: Palette,
 ) -> El {
     let id = m.id.clone();
+    let title = flat(title);
+    let meeting = flat(&m.title);
     super::widgets::pressable(cards::row_shell().child(cards::icon_tile(icon, p)).child(
         cards::copy(
-            roles::NAME.wrap(title, p.ink).max_lines(2),
+            roles::NAME.wrap(title.as_str(), p.ink).max_lines(2),
             &format!(
                     "{} · {}",
-                    m.title,
+                    meeting,
                     m.started
                         .map(|d| d.format("%-d %b %Y").to_string())
                         .unwrap_or_else(|| "Date unknown".into())
@@ -1413,7 +1415,7 @@ fn meeting_row(
         ),
     ))
     .key(key)
-    .label(format!("{}: {}", title, m.title))
+    .label(format!("{title}: {meeting}"))
     .on_press(move |s: &mut State, tx: &mut rune::Tx| s.select(&id, tx))
 }
 fn decision_row(s: &State, group: &core::companies::DecisionGroup<'_>, i: usize, p: Palette) -> El {
@@ -1431,6 +1433,7 @@ fn decision_row(s: &State, group: &core::companies::DecisionGroup<'_>, i: usize,
         n => format!(" \u{b7} also in {n} earlier meetings"),
     };
     let source = first.id.clone();
+    let title = flat(&first.title);
     let copy = col()
         .grow(1.0)
         .min_w(0.0)
@@ -1469,10 +1472,10 @@ fn decision_row(s: &State, group: &core::companies::DecisionGroup<'_>, i: usize,
         )
         .child(
             super::widgets::pressable(
-                roles::META.wrap(format!("{} \u{b7} {date}{extra}", first.title), p.soft),
+                roles::META.wrap(format!("{title} \u{b7} {date}{extra}"), p.soft),
             )
             .key(format!("company-decision-source-{i}"))
-            .label(format!("Open {}", first.title))
+            .label(format!("Open {title}"))
             .on_press(move |s: &mut State, tx: &mut rune::Tx| s.select(&source, tx)),
         );
     let mut out = col().w_full().child(
@@ -1535,7 +1538,7 @@ fn task_group(
                     &format!(
                         "{} · {}",
                         t.owner.as_deref().unwrap_or("No owner"),
-                        t.meeting_title
+                        flat(&t.meeting_title)
                     ),
                     p,
                 ),
@@ -5054,5 +5057,43 @@ mod tests {
                 .unwrap();
             assert_eq!(on_disk.orgs["northwind"].data.domains, want);
         }
+    }
+
+    #[test]
+    fn company_page_puts_meeting_titles_on_one_line() {
+        crate::ui::list::assert_titles_on_one_line(
+            &[
+                "Supplier catch up",
+                "Supplier catch up: Supplier catch up",
+                "Supplier catch up · 12 Nov 2026",
+                "Supplier catch up · 12 Nov",
+                "Open Supplier catch up",
+                "Avery · Supplier catch up",
+            ],
+            |_| {},
+            |s, _| {
+                let p = theme::palette(true);
+                let meeting = &s.meetings[0];
+                let decisions: Vec<_> = meeting.points().map(|point| (meeting, point)).collect();
+                let groups = core::companies::group_decisions(&decisions);
+                col()
+                    .child(meeting_row(
+                        meeting,
+                        &meeting.title,
+                        &icons::MEETINGS,
+                        "meeting".into(),
+                        p,
+                    ))
+                    .child(decision_row(s, &groups[0], 0, p))
+                    .child(task_group(
+                        "tasks",
+                        "Tasks".into(),
+                        String::new(),
+                        &[&s.tasks.all[0]],
+                        &icons::CIRCLE,
+                        p,
+                    ))
+            },
+        );
     }
 }

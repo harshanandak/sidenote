@@ -8,6 +8,7 @@ use crate::ui::{
         menu::menu_item,
         tokens::{Size as KitSize, Space},
     },
+    list::flat,
     roles,
     theme::Palette,
 };
@@ -227,7 +228,7 @@ fn run_move(
                 Err(()) => return (Reply::Failed(STORE_ERROR.into()), None),
             }
             match store.link(capture_id, &target.note_id) {
-                Ok(prev) => (prev, format!("Moved to {}.", target.title)),
+                Ok(prev) => (prev, format!("Moved to {}.", flat(&target.title))),
                 Err(_) => return (Reply::Failed(STORE_ERROR.into()), None),
             }
         }
@@ -489,12 +490,13 @@ pub(in crate::ui) fn overlay(s: &State, k: &DialogKit, p: Palette, layer: &mut V
         let entry = &picker.entries[idx];
         let chosen = Some(entry.clone());
         let detail = (!entry.date.is_empty()).then_some(entry.date.as_str());
+        let title = flat(&entry.title);
         let label = if entry.date.is_empty() {
-            entry.title.clone()
+            title.clone()
         } else {
-            format!("{}, {}", entry.title, entry.date)
+            format!("{title}, {}", entry.date)
         };
-        let item = menu_item(&entry.title, detail, None, None, false, p)
+        let item = menu_item(&title, detail, None, None, false, p)
             .key(row_key(entry))
             .label(label)
             .role("option")
@@ -1100,6 +1102,36 @@ mod tests {
                 ));
             });
             assert!(rt.state.annotations.move_note.picker.is_none());
+        }
+    }
+
+    #[test]
+    fn move_note_picker_and_message_put_the_title_on_one_line() {
+        use crate::ui::list::{BROKEN_TITLES, assert_titles_on_one_line};
+        assert_titles_on_one_line(
+            &["Supplier catch up", "Supplier catch up, 12 Nov 2026"],
+            |s| s.open_move_note_picker(&capture("cap-1"), "annotation-actions-button"),
+            |s, _| {
+                let p = crate::ui::theme::palette(true);
+                let mut layer = Vec::new();
+                overlay(s, &crate::ui::theme::kit(&p), p, &mut layer);
+                col().w(900.0).h(700.0).children(layer)
+            },
+        );
+        let dir = tempfile::tempdir().unwrap();
+        for raw in BROKEN_TITLES {
+            let entry = Entry {
+                note_id: "meeting:a".into(),
+                title: raw.into(),
+                date: String::new(),
+                at_ms: None,
+                folder: Some(dir.path().to_path_buf()),
+            };
+            let (reply, _) = run_move(dir.path(), "cap-1", Some(&entry));
+            assert!(
+                matches!(&reply, Reply::Done { message, .. } if message == "Moved to Supplier catch up."),
+                "{raw:?}"
+            );
         }
     }
 }

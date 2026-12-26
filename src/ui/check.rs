@@ -779,11 +779,11 @@ fn tone(sev: &Severity, p: Palette) -> rune::Color {
     }
 }
 
-fn meeting_title<'a>(meetings: &'a [core::Meeting], id: &str) -> &'a str {
+fn meeting_title(meetings: &[core::Meeting], id: &str) -> String {
     meetings
         .iter()
         .find(|m| m.id == id)
-        .map_or("an unknown meeting", |m| m.title.as_str())
+        .map_or_else(|| "an unknown meeting".into(), |m| flat(&m.title))
 }
 
 /// What Apply will change, in plain words.
@@ -2151,7 +2151,7 @@ pub fn source_rows<'a>(
                                 quiet_button(cite_time(stamp), &time_key, p)
                                     .label(format!(
                                         "Open {} at {}",
-                                        meeting.title,
+                                        flat(&meeting.title),
                                         cite_time(stamp)
                                     ))
                                     .on_press(move |s: &mut State, tx: &mut rune::Tx| {
@@ -2175,8 +2175,8 @@ pub fn source_row(s: &State, e: &str, key: String, p: Palette) -> El {
             .split_once('@')
             .map_or((cite, None), |(i, t)| (i, Some(t)));
         let (title, at) = match (s.meetings.iter().find(|m| m.id == id), stamp) {
-            (Some(m), Some(t)) => (m.title.clone(), Some(cite_time(t))),
-            (Some(m), None) => (m.title.clone(), None),
+            (Some(m), Some(t)) => (flat(&m.title), Some(cite_time(t))),
+            (Some(m), None) => (flat(&m.title), None),
             (None, _) => (format!("Meeting {id} is not in the list"), None),
         };
         let shown = match &at {
@@ -2746,6 +2746,7 @@ fn move_cursor(s: &mut State, delta: isize, tx: &mut Tx) {
         None => 0,
     };
     s.check.keyboard = true;
+    tx.blur();
     let key = keys[next].clone();
     tx.scroll_into_view(format!("frow-{}", shown[next]));
     if s.check.panel {
@@ -2865,5 +2866,29 @@ mod tests {
                 "Mark task 'Send Northwind contract' as not done"
             );
         }
+    }
+
+    #[test]
+    fn meeting_citations_put_the_title_on_one_line() {
+        use crate::ui::list::{TITLED_MEETING, assert_titles_on_one_line};
+        assert_titles_on_one_line(
+            &[
+                "Supplier catch up",
+                "Open the meeting: Supplier catch up",
+                "Open the meeting: Supplier catch up \u{b7} 00:05",
+                "Open Supplier catch up at 00:15",
+            ],
+            |_| {},
+            |s, _| {
+                let p = crate::ui::theme::palette(true);
+                let whole = format!("[[{TITLED_MEETING}]]");
+                let early = format!("[[{TITLED_MEETING}@00:05]]");
+                let late = format!("[[{TITLED_MEETING}@00:15]]");
+                col()
+                    .children(source_rows(s, [early.as_str()], "one", p))
+                    .children(source_rows(s, [whole.as_str(), late.as_str()], "many", p))
+                    .child(roles::META.wrap(meeting_title(&s.meetings, TITLED_MEETING), p.soft))
+            },
+        );
     }
 }

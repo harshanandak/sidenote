@@ -1,6 +1,7 @@
 use super::{
     State,
     area_editor::{self, Editor},
+    list::flat,
     nav::Filter,
     roles,
     theme::Palette,
@@ -1075,7 +1076,7 @@ fn area_tasks(s: &State, area: &str, p: Palette) -> El {
                                 .py(row_height(18.0) / 2.0)
                                 .gap(2.0)
                                 .child(roles::SMALL.wrap(
-                                    super::list::flat(&task.task),
+                                    flat(&task.task),
                                     if task.done { p.faint } else { p.ink },
                                 ))
                                 .child(
@@ -1139,7 +1140,7 @@ fn area_meetings(s: &State, area: &str, p: Palette) -> El {
                             return col();
                         };
                         let id = m.id.clone();
-                        pressable(roles::SMALL.wrap(&m.title, p.ink))
+                        pressable(roles::SMALL.wrap(flat(&m.title), p.ink))
                             .py(row_height(20.0) / 2.0)
                             .hover(p.chip)
                             .on_press(move |s: &mut State, tx: &mut rune::Tx| s.select(&id, tx))
@@ -2185,5 +2186,23 @@ mod to_close_tests {
             }
         }
         crate::ui::kit::tokens::set_shape_prefs(DEFAULT_CORNERS, RowHeight::Normal);
+    }
+
+    #[test]
+    fn area_meetings_put_the_title_on_one_line() {
+        use crate::ui::list::{TITLED_MEETING, assert_titles_on_one_line};
+        assert_titles_on_one_line(
+            &["Supplier catch up"],
+            |s| {
+                s.areas.activity.meetings.insert(
+                    TITLED_MEETING.into(),
+                    core::areas::Target {
+                        area_id: "area-a".into(),
+                        project_id: None,
+                    },
+                );
+            },
+            |s, _| area_meetings(s, "area-a", theme::palette(true)),
+        );
     }
 }

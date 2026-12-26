@@ -339,6 +339,89 @@ pub(super) fn flat(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+#[cfg(test)]
+pub(super) const BROKEN_TITLES: [&str; 2] = ["Supplier\ncatch up", "Supplier\r\ncatch up"];
+#[cfg(test)]
+pub(super) const TITLED_MEETING: &str = "1800000000000-1";
+
+/// Draws `view` with a saved meeting title that has a line break, and checks that every text and
+/// label is on one line, that `want` is among them, and that the saved title is unchanged.
+#[cfg(test)]
+pub(super) fn assert_titles_on_one_line(
+    want: &[&str],
+    setup: impl Fn(&mut State),
+    view: fn(&State, &mut rune::Cx<State>) -> El,
+) {
+    use chrono::TimeZone;
+
+    let _scoped = crate::test_paths::scoped();
+    for raw in BROKEN_TITLES {
+        let mut state = State::new();
+        let mut meeting = super::perf_meeting(
+            TITLED_MEETING.into(),
+            raw.into(),
+            chrono::Local
+                .with_ymd_and_hms(2026, 11, 12, 9, 0, 0)
+                .unwrap(),
+            serde_json::from_value(serde_json::json!({
+                "title": "Supplier",
+                "topics": [{
+                    "title": "Plan",
+                    "points": [{"type": "decided", "text": "Ship on Friday"}]
+                }],
+                "todo": [
+                    {"task": "Send the quote", "owner": "Avery"},
+                    {"task": "Send the quote", "owner": "Avery"}
+                ]
+            }))
+            .unwrap(),
+        );
+        meeting.diary_title = raw.into();
+        state.meetings = vec![meeting];
+        let tasks = &mut state.tasks;
+        tasks.all = core::build_tasks(
+            &state.meetings,
+            &tasks.pipeline,
+            &tasks.projects,
+            &tasks.overrides,
+            &tasks.checked,
+        );
+        tasks.items = tasks.all.clone();
+        tasks.items_changed();
+        setup(&mut state);
+        let mut rt = rune::Runtime::with_text(
+            state,
+            view,
+            (900.0, 2000.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(
+                super::theme::fonts(),
+                (super::theme::SANS, "Inter Variable"),
+            ),
+        );
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let shown: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .flat_map(|e| [e.text, e.label, e.help, e.accessible_name])
+            .flatten()
+            .collect();
+        for text in &shown {
+            assert!(!text.contains(['\n', '\r']), "{raw:?} drew {text:?}");
+        }
+        for text in want {
+            assert!(
+                shown.iter().any(|s| s == text),
+                "{raw:?} is missing {text:?} in {shown:?}"
+            );
+        }
+        assert_eq!(rt.state.meetings[0].title, raw);
+    }
+}
+
 pub(super) fn flat_ranges(
     s: &str,
     ranges: &[std::ops::Range<usize>],
@@ -674,7 +757,6 @@ fn home_row(
     };
     let main = pressable(row().items_center().child(text_col))
         .key(format!("meeting-{}", m.id))
-        .press_on_return()
         .label(title)
         .grow(1.0)
         .min_w(0.0)
@@ -820,7 +902,6 @@ fn annotation_row(
     };
     let main = pressable(row().items_center().child(text_col))
         .key(format!("note-{catalog_id}"))
-        .press_on_return()
         .label(&note.title)
         .grow(1.0)
         .min_w(0.0)
