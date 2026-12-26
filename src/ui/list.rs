@@ -461,19 +461,21 @@ pub(super) fn flat_ranges(
     (out, mapped)
 }
 
-/// Compact avatar stack: up to 3 initial circles and "+n" for the rest.
+/// Compact avatar stack: up to 3 initial circles and "+n" for the rest. A count of two digits
+/// takes the third circle's place, so it still fits the column.
 fn row_people(m: &Meeting, ring: rune::Color, p: Palette) -> Option<El> {
-    let shown: Vec<&String> = m.summary.people.iter().take(3).collect();
+    let people = &m.summary.people;
+    let shown = &people[..people.len().min(if people.len() > 12 { 2 } else { 3 })];
     if shown.is_empty() {
         return None;
     }
-    let extra = m.summary.people.len().saturating_sub(shown.len());
-    let mut stack = row().w(PEOPLE_COL_W).items_center();
+    let extra = people.len() - shown.len();
+    let mut stack = row().items_center();
     for (i, name) in shown.iter().enumerate() {
         stack = stack.child(row_avatar(name, i > 0, ring, p));
     }
     if extra > 0 {
-        stack = stack.child(row_line(format!("+{extra}"), (10.0, 400.0, 16.0), p.faint).w(12.0));
+        stack = stack.child(row_line(format!("+{extra}"), (10.0, 400.0, 16.0), p.faint).ml(-2.0));
     }
     Some(stack)
 }
@@ -751,12 +753,8 @@ fn home_row(
     if let Some(device) = device {
         text_col = text_col.child(roles::META.line(device, p.soft));
     }
-    let mut inline_people = None;
     let columns = if wide {
         Some(meta_columns(pictures, people, project))
-    } else if pictures.is_none() && project.is_none() {
-        inline_people = people;
-        None
     } else {
         text_col = text_col.children(meta_line(pictures, people, project));
         None
@@ -766,18 +764,12 @@ fn home_row(
         let id = m.id.clone();
         move |s: &mut State, tx: &mut rune::Tx| s.open_notes_row(&id, tx)
     };
-    let main = pressable(
-        row()
-            .items_center()
-            .gap(Space::X8)
-            .child(text_col)
-            .children(inline_people),
-    )
-    .key(format!("meeting-{}", m.id))
-    .label(title)
-    .grow(1.0)
-    .min_w(0.0)
-    .on_press(open.clone());
+    let main = pressable(row().items_center().child(text_col))
+        .key(format!("meeting-{}", m.id))
+        .label(title)
+        .grow(1.0)
+        .min_w(0.0)
+        .on_press(open.clone());
     // The row action ("Try again", "Choose an agent", "Turn on Meeting summary",
     // "Use first 4 hours"). Same key, label and press in both layouts; only its
     // placement changes.
@@ -2325,16 +2317,20 @@ mod tests {
     #[test]
     fn avatar_rings_and_overflow_fit_the_people_column() {
         crate::test_paths::isolate();
-        let names = ["Avi", "Bex", "Cy", "Dax", "Ena"];
+        let names = [
+            "Avi", "Bex", "Cy", "Dax", "Ena", "Fay", "Gus", "Hal", "Ivy", "Jo", "Kit", "Lu", "Mo",
+        ];
         for width in [1320.0, 360.0] {
-            for n in [1, 3, 5] {
+            for (n, discs) in [(1, 1), (3, 3), (5, 3), (12, 3), (13, 2)] {
                 let id = "1793955600000-1";
                 let mut meeting = synthetic_meeting(id, "Moonflower");
                 meeting.summary_raw = "Invented summary".into();
                 meeting.summary.people = names[..n].iter().copied().map(str::to_owned).collect();
                 let mut rt = render_home(home_state(vec![meeting]), width);
                 settle(&mut rt);
-                assert_eq!(note_row_shape(&rt, id).0, 36.0);
+                if width > 1000.0 {
+                    assert_eq!(note_row_shape(&rt, id).0, 36.0);
+                }
                 let elements = rt.elements();
                 let parent = |child: &rune::ElementInfo| {
                     let path = child.path.rsplit_once('/').unwrap().0;
@@ -2343,14 +2339,13 @@ mod tests {
                         .find(|e| !e.exiting && e.path == path)
                         .expect("parent")
                 };
-                for (i, name) in names.iter().take(n.min(3)).enumerate() {
+                for (i, name) in names.iter().take(discs).enumerate() {
                     let disc = elements
                         .iter()
                         .find(|e| !e.exiting && e.label.as_deref() == Some(*name))
                         .expect("disc");
                     let ring = parent(disc);
                     let stack = parent(ring);
-                    assert_eq!(stack.rect[2], 64.0);
                     assert_eq!(
                         (disc.rect[2], disc.rect[3], disc.radius),
                         (20.0, 20.0, 10.0)
@@ -2362,16 +2357,17 @@ mod tests {
                     assert_eq!(ring.rect[0] - stack.rect[0], i as f32 * 14.0);
                     assert_eq!(disc.rect[0] - ring.rect[0], 2.0);
                     assert_eq!(disc.rect[1] - ring.rect[1], 2.0);
-                    assert!(ring.rect[0] + ring.rect[2] <= stack.rect[0] + stack.rect[2]);
+                    assert!(ring.rect[0] + ring.rect[2] <= stack.rect[0] + PEOPLE_COL_W);
                 }
-                if n == 5 {
+                if n > discs {
+                    let count = format!("+{}", n - discs);
                     let more = elements
                         .iter()
-                        .find(|e| !e.exiting && e.text.as_deref() == Some("+2"))
+                        .find(|e| !e.exiting && e.text.as_deref() == Some(count.as_str()))
                         .expect("extra people");
                     let stack = parent(more);
-                    assert!(more.rect[0] >= stack.rect[0] + 52.0);
-                    assert!(more.rect[0] + more.rect[2] <= stack.rect[0] + 64.0);
+                    assert!(more.rect[0] >= stack.rect[0] + 8.0 + 14.0 * discs as f32);
+                    assert!(more.rect[0] + more.rect[2] <= stack.rect[0] + PEOPLE_COL_W);
                 }
             }
         }
