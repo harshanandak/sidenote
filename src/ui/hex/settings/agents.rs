@@ -325,7 +325,9 @@ fn switch_confirm_bar(index: usize, p: Palette) -> El {
 
 fn agents_group(s: &State, p: Palette) -> El {
     let mut list = col().w_full();
-    for item in agent_rows(s) {
+    let mut rows = agent_rows(s);
+    rows.sort_by_key(|item| item.id == "opencode");
+    for item in rows {
         let mut title = row()
             .items_center()
             .flex_wrap()
@@ -366,7 +368,7 @@ fn agents_group(s: &State, p: Palette) -> El {
     card("Agents", list, p).key(ai_notes::AGENT_LIST)
 }
 
-fn meeting_notes_row(s: &State, p: Palette) -> El {
+fn meeting_notes_row(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let (label, detail, action) = match &s.ai_notes.settings {
         None => (
             "Not loaded",
@@ -376,10 +378,29 @@ fn meeting_notes_row(s: &State, p: Palette) -> El {
         ),
         Some(settings) => {
             if let Some(helper) = ai_notes::summary_agent(settings) {
+                let options: Vec<_> = ai_notes::HELPERS
+                    .into_iter()
+                    .filter(|h| h.offered() && s.ai_notes.found.contains(&(*h, true)))
+                    .map(|h| h.name())
+                    .collect();
+                let select = super::work_select(
+                    s,
+                    "summary-agent",
+                    "Meeting notes",
+                    &options,
+                    Some(helper.name()),
+                )
+                .disabled(options.is_empty() || s.ai_notes.pending.is_some())
+                .on_choose(|s: &mut State, value: &str, _| {
+                    s.hex.select_open = None;
+                    if let Some(index) = ai_notes::HELPERS.iter().position(|h| h.name() == value) {
+                        s.choose_notes_helper(index);
+                    }
+                });
                 (
                     helper.name(),
-                    "Summaries, tasks and memory after each meeting.",
-                    roles::CONTROL.line(helper.name(), p.ink),
+                    "Summaries, tasks and memory after each meeting",
+                    super::fit_select(s, select, k, p, layer),
                 )
             } else if settings.engine == "scripts" && settings.script.is_some() {
                 (
@@ -409,10 +430,8 @@ fn meeting_notes_row(s: &State, p: Palette) -> El {
 }
 
 fn assignments_group(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
-    let mut body = col()
-        .w_full()
-        .child(ask_settings::assignment_rows(s, k, p, layer))
-        .child(meeting_notes_row(s, p));
+    let notes = meeting_notes_row(s, k, p, layer);
+    let mut body = ask_settings::assignment_rows(s, k, p, layer, notes);
     if let Some(model_row) = ai_notes::summary_model_row(s, k, p, layer) {
         body = body.child(model_row);
     }
@@ -512,6 +531,28 @@ mod tests {
         rt.elements()
             .iter()
             .any(|el| el.text.as_deref().is_some_and(|t| t.contains(needle)))
+    }
+
+    #[test]
+    fn framed_agents_and_assignments_come_first() {
+        for dark in [false, true] {
+            let rt = mount(state_with_agents(), 1280.0, dark);
+            let y = |key: &str| rt.presented(key).expect(key).0[1];
+            assert!(y("agent-local-row") < y("notes-helper-2"));
+            assert!(y("ask-agent-row") < y("ai-notes-settings"));
+            assert!(y("ai-notes-settings") < y("ask-model-row"));
+            assert!(rt.presented("summary-agent-trigger").is_some());
+            for copy in [
+                "Questions in the Ask bar and chats",
+                "Summaries, tasks and memory after each meeting",
+            ] {
+                assert!(
+                    rt.elements()
+                        .iter()
+                        .any(|el| el.text.as_deref() == Some(copy))
+                );
+            }
+        }
     }
 
     #[test]

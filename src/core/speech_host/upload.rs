@@ -286,7 +286,7 @@ impl<'a> Upload<'a> {
         if let Some(config) = &self.online {
             let target = root.join(config).join(&since);
             if offline.is_dir() && !target.exists() {
-                let _lock = store_io::lock(&self.root.join("upload.lock"))?;
+                let _lock = store_io::lock(&self.root.join(meeting).join("upload.lock"))?;
                 std::fs::create_dir_all(root.join(config))?;
                 std::fs::rename(&offline, &target)?;
                 let _ = std::fs::remove_dir(root.join(&self.offline));
@@ -371,7 +371,7 @@ impl<'a> Upload<'a> {
         if !online && self.mode != WorkMode::ThisDevice && !expired() && !journal_path.is_file() {
             return Ok(None);
         }
-        let _lock = store_io::lock(&self.root.join("upload.lock"))?;
+        let _lock = store_io::lock(&self.root.join(meeting).join("upload.lock"))?;
         let mut audio = None;
         let mut journal = match Journal::load(journal_path.clone())? {
             Some(journal) => {
