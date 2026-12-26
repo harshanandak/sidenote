@@ -35,6 +35,13 @@ pub struct Record {
     /// Original deadline for display after recovery. Active waits use a monotonic clock.
     pub deadline_unix_ms: i64,
     pub wait: Wait,
+    /// True while an accepted Stop's requested summary still needs to be queued.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub summary_pending: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Store an acknowledged Stop. A duplicate returns the saved receipt. A stale
@@ -67,6 +74,7 @@ fn record_stop_checked(
             notes,
             deadline_unix_ms,
             wait: Wait::Waiting,
+            summary_pending: notes == NotesIntent::Generate,
         };
         store_io::atomic_write_checked(path, &serde_json::to_vec_pretty(&record)?, check)?;
         Ok(Some(record))
@@ -105,10 +113,62 @@ pub fn set_wait(root: &Path, stop: &Stop, wait: Wait) -> io::Result<Option<Recor
             ) | (Wait::TimedOut, Wait::Cancelled)
         ) {
             record.wait = wait;
+            if wait == Wait::Cancelled {
+                record.summary_pending = false;
+            }
             store_io::write(path, &record)?;
         }
         Ok(Some(record))
     })
+}
+
+/// Clear a Stop's pending summary request after it is queued, cancelled, or no longer needed.
+pub fn clear_summary(root: &Path, stop: &Stop) -> io::Result<Option<Record>> {
+    with_receipt(root, &stop.aggregate_id, &stop.part_id, |path| {
+        let _lock = store_io::lock(&path.with_extension("lock"))?;
+        let Some(mut record) =
+            load(path, &stop.aggregate_id, &stop.part_id)?.filter(|record| &record.stop == stop)
+        else {
+            return Ok(None);
+        };
+        if record.summary_pending {
+            record.summary_pending = false;
+            store_io::write(path, &record)?;
+        }
+        Ok(Some(record))
+    })
+}
+
+/// Reopen Stops whose accepted summary request has not been settled yet.
+pub fn pending_summaries(root: &Path) -> io::Result<Vec<Record>> {
+    let mut pending = Vec::new();
+    for meeting in meeting_parts::list(root)? {
+        if meeting.ended_in_hex() || meeting.pending_start_ms.is_some() {
+            continue;
+        }
+        let Some(last) = meeting.parts.last() else {
+            continue;
+        };
+        match reopen(root, &meeting.id, &last.id) {
+            Ok(Some(record))
+                if record.summary_pending
+                    && record.notes == NotesIntent::Generate
+                    && record.wait != Wait::Cancelled =>
+            {
+                pending.push(record);
+            }
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound
+                        | io::ErrorKind::InvalidData
+                        | io::ErrorKind::UnexpectedEof
+                ) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(pending)
 }
 
 fn with_receipt(
