@@ -597,9 +597,9 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
     }
 
     const SCROLL: &str = "projects-scroll";
-    let viewport = super::ask::page_scroll(s, wide_page_shell(narrow, body, p), SCROLL);
+    let viewport = super::widgets::scroll(wide_page_shell(narrow, body, p), SCROLL);
     let mut layer = Vec::new();
-    let ask = super::ask::overlay(s, k, p, SCROLL, &mut layer);
+    let ask = super::ask::overlay(s, k, p, &mut layer);
     col()
         .key("projects-pane")
         .grow(Space::X1)

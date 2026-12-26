@@ -1356,13 +1356,13 @@ fn action_error_band(
 
 fn with_ask_bar(s: &State, shell: El, band: Option<El>, k: &Kit, p: Palette) -> El {
     let mut layer = Vec::new();
-    let ask = super::ask::overlay(s, k, p, PROJECT_SCROLL, &mut layer);
+    let ask = super::ask::overlay(s, k, p, &mut layer);
     col()
         .key("project-workspace-pane")
         .grow(Space::X1)
         .min_w(Space::X0)
         .min_h(Space::X0)
-        .child(super::ask::page_scroll(s, shell, PROJECT_SCROLL))
+        .child(super::widgets::scroll(shell, PROJECT_SCROLL))
         .children(band)
         .child(ask)
         .children(layer)

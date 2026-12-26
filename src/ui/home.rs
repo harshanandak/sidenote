@@ -1239,8 +1239,8 @@ pub(super) fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec
                 .or(s.notice.as_deref())
                 .map(|note| notice_bar(note, p)),
         ))
-        .child(ask::page_scroll(s, body, "home-scroll"))
-        .child(ask::overlay(s, k, p, "home-scroll", layer))
+        .child(super::widgets::scroll(body, "home-scroll"))
+        .child(ask::overlay(s, k, p, layer))
 }
 
 #[cfg(test)]

@@ -2354,7 +2354,7 @@ fn list_column(
     } else {
         page_shell(doc, None, p)
     };
-    let viewport = super::ask::page_scroll(s, shell, "memory-scroll");
+    let viewport = super::widgets::scroll(shell, "memory-scroll");
     let pane = col().key("memory-landing");
     pane.grow(1.0).min_w(0.0).min_h(0.0).child(viewport)
 }
@@ -3074,7 +3074,7 @@ fn record_panel(s: &State, k: &Kit, r: &MemoryRecord, overlay: bool, p: Palette)
             |s| s.close_record(),
             p,
         ),
-        super::ask::detail_scroll(s, body, "memory-panel-scroll", overlay),
+        super::widgets::scroll(body, "memory-panel-scroll"),
         foot,
         p,
     )
@@ -3611,7 +3611,7 @@ fn proposal_panel(s: &State, k: &Kit, pp: &PendingProposal, overlay: bool, p: Pa
     panel_frame(
         "memory-panel",
         panel_top_beside_ask(s, "Decision", "Memory", overlay, |s| s.close_record(), p),
-        super::ask::detail_scroll(s, body, "memory-panel-scroll", overlay),
+        super::widgets::scroll(body, "memory-panel-scroll"),
         foot,
         p,
     )
@@ -3688,7 +3688,7 @@ fn candidate_panel(
     panel_frame(
         "memory-panel",
         panel_top_beside_ask(s, "Candidate", "Memory", overlay, |s| s.close_record(), p),
-        super::ask::detail_scroll(s, body, "memory-panel-scroll", overlay),
+        super::widgets::scroll(body, "memory-panel-scroll"),
         foot,
         p,
     )
@@ -3742,13 +3742,6 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         PanelTarget::Proposal(proposal) => proposal_panel(s, k, proposal, overlay, p),
         PanelTarget::Record(record) => record_panel(s, k, record, overlay, p),
     });
-    let ask_scroll = if overlay && shown.is_some() {
-        "memory-panel-scroll"
-    } else if m.settle_all {
-        "settle-all-scroll"
-    } else {
-        "memory-scroll"
-    };
     let mut pane = col()
         .key("memory-pane")
         .focusable(true)
@@ -3814,7 +3807,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .key("memory-columns"),
     )
     .children(bulk::bar(s, p))
-    .child(super::ask::overlay(s, k, p, ask_scroll, layer))
+    .child(super::ask::overlay(s, k, p, layer))
 }
 
 // ---- the keyboard --------------------------------------------------------------------------
@@ -7914,7 +7907,9 @@ mod refresh_tests {
                 let m = &mut state.memory;
                 m.snapshot_loaded = true;
                 m.tab = Tab::Accepted;
-                m.panel = true;
+                let opened = width > 360.0;
+                m.panel = opened;
+                m.keyboard = !opened;
                 m.cursor = Some("chosen".into());
                 m.kept_collapsed.push(KeptGroup::Plans);
                 let mut dated = synthetic_record("dated", RecordType::Decision, "Workshop");
@@ -7980,7 +7975,7 @@ mod refresh_tests {
                 assert_eq!(second.radius, 8.0);
                 for (el, size, color) in [
                     (claim, 13.0, p.body),
-                    (chosen, 13.0, p.ink),
+                    (chosen, 13.0, if opened { p.ink } else { p.body }),
                     (when, 12.0, p.faint),
                 ] {
                     let style = el.text_style.as_ref().unwrap();
