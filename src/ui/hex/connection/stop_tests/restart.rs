@@ -1685,3 +1685,72 @@ restart_test!(
         );
     }
 );
+
+restart_test!(
+    restored_stop_updates_notes_that_cover_only_the_parts_before_a_resume,
+    {
+        use sidenote::core::{
+            meeting_completion::{self, NotesIntent, Stop},
+            notes,
+        };
+
+        let (_api, _seed) = restart_fixture();
+        let root = core::state_dir();
+        let hex = core::meetings_dir();
+        write_app_notes_config(&root);
+        let (first, second) = ("600000-6", "700000-7");
+        for (id, at, text) in [
+            (first, 600_000, "Northwind budget review"),
+            (second, 700_000, "Northwind hiring plan"),
+        ] {
+            let folder = hex.join(id);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(
+                folder.join("manifest.json"),
+                json!({"id":id,"created_at_ms":at,"status":"complete","duration_ms":1000})
+                    .to_string(),
+            )
+            .unwrap();
+            fs::write(
+                folder.join("transcript.ndjson"),
+                json!({"start_ms":0,"end_ms":1000,"text":text,"source":"microphone"}).to_string(),
+            )
+            .unwrap();
+        }
+        let mut meeting = parts::Meeting::begin(&root, first, 600_000).unwrap();
+        let input = meeting.prepare_notes(&root, &hex).unwrap();
+        fs::write(
+            input.join("english-summary.json"),
+            r#"{"title":"Northwind budget","context":[],"topics":[],"todo":[],"to_settle":[]}"#,
+        )
+        .unwrap();
+        meeting.resume(&root, second, 700_000).unwrap();
+        assert_eq!(saved(first).requested_parts, 1);
+        meeting_completion::record_stop(
+            &root,
+            Stop {
+                aggregate_id: first.into(),
+                part_id: second.into(),
+                generation: 1,
+            },
+            NotesIntent::Generate,
+            730_000,
+        )
+        .unwrap();
+
+        let mut restarted = State::new();
+        let work = restarted.capture_live_work();
+        restarted.live_sync();
+        work.try_recv()
+            .expect("one summary that covers the resumed part")();
+        assert!(work.try_recv().is_err());
+        assert_eq!(notes::status(first), Some(notes::JobState::Queued));
+        assert_eq!(saved(first).requested_parts, 2);
+        assert!(
+            !meeting_completion::reopen(&root, first, second)
+                .unwrap()
+                .unwrap()
+                .summary_pending
+        );
+    }
+);

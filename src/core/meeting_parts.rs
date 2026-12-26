@@ -1030,6 +1030,26 @@ impl Meeting {
         }
         super::notes::queue::input_finished(root, &folder, &self.id)
     }
+    /// Whether a saved summary or job already covers every part, not only those before a resume.
+    pub fn notes_settled(&self, root: &Path, hex: &Path) -> io::Result<bool> {
+        let folder = inputs(root);
+        if self.requested_parts == 0 && self.parts.len() == 1 {
+            return Ok(
+                super::meeting_job::preserve_summary(&folder.join(&self.id), false)
+                    || super::meeting_job::preserve_summary(&hex.join(&self.id), false)
+                    || super::notes::queue::has_job(root, &self.id)?,
+            );
+        }
+        if self.requested_parts != self.parts.len() {
+            return Ok(false);
+        }
+        match super::notes::queue::accepted(root, &folder, &self.id) {
+            Ok(true) => Ok(true),
+            Ok(false) => self.notes_ready(root),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
     pub fn stale(&self) -> bool {
         self.notes_parts > 0 && self.parts.len() > self.notes_parts
     }

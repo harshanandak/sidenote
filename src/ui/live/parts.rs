@@ -1101,15 +1101,10 @@ impl State {
         }
         let hex = core::meetings_dir();
         if restored {
-            let has_summary =
-                core::meeting_job::preserve_summary(&meeting_parts::inputs(&root).join(id), false)
-                    || core::meeting_job::preserve_summary(&hex.join(id), false);
-            let has_job = match core::notes::queue::has_job(&root, id) {
-                Ok(exists) => exists,
-                Err(_) => return false,
+            let Ok(settled) = meeting.notes_settled(&root, &hex) else {
+                return false;
             };
-            if has_summary
-                || has_job
+            if settled
                 || core::notes::settings()
                     .is_ok_and(|settings| settings.engine() == core::notes::Engine::Off)
             {

@@ -3100,7 +3100,7 @@ pub fn active(root: &Path, id: &str) -> io::Result<bool> {
     }))
 }
 
-pub fn has_job(root: &Path, id: &str) -> io::Result<bool> {
+pub(crate) fn has_job(root: &Path, id: &str) -> io::Result<bool> {
     if !valid_id(id) {
         return Err(store_io::invalid("Invalid meeting id"));
     }
