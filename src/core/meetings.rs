@@ -77,6 +77,8 @@ pub struct Summary {
     /// Full JSON including generator metadata, present only when an edit applied.
     #[serde(skip)]
     pub edited_raw: Option<Arc<str>>,
+    #[serde(skip)]
+    pub edit_changed: Option<chrono::DateTime<chrono::Utc>>,
     pub schema: u32,
     pub title: String,
     pub kind: String,
@@ -645,6 +647,44 @@ impl Meeting {
             Some("complete" | "interrupted")
         ))
     }
+    pub fn summary_version(&self) -> super::summary_edits::SummaryVersion {
+        use super::summary_edits::SummaryVersion;
+        if self.summary.edited_raw.is_some() {
+            SummaryVersion::UserEdited
+        } else {
+            SummaryVersion::AiOriginal
+        }
+    }
+
+    pub(super) fn summary_out_of_date(&self) -> bool {
+        self.notes_freshness.summary != super::notes::freshness::Freshness::NotKnownStale
+    }
+
+    pub(super) fn transcript_out_of_date(&self) -> bool {
+        self.notes_freshness.english_transcript != super::notes::freshness::Freshness::NotKnownStale
+    }
+
+    pub(super) fn freshness_prompt_label(&self) -> &'static str {
+        match (self.summary_out_of_date(), self.transcript_out_of_date()) {
+            (true, false) => {
+                "This summary was made from an earlier transcript. Trust the transcript where they differ and say if you rely on the summary.\n"
+            }
+            (true, true) => {
+                "This summary was made from an earlier transcript. The English transcript is also out of date. Say if you rely on either.\n"
+            }
+            (false, true) => "The English transcript is out of date. Say if you rely on it.\n",
+            (false, false) => "",
+        }
+    }
+
+    pub(super) fn summary_prompt_label(&self) -> &'static str {
+        if self.summary.edited_raw.is_some() {
+            "Summary version: user_edited\n"
+        } else {
+            ""
+        }
+    }
+
     pub fn selected_summary_raw(&self) -> &str {
         self.summary
             .edited_raw
@@ -693,6 +733,7 @@ impl Meeting {
                 let mut summary: Summary = serde_json::from_str(edited.as_deref().unwrap_or(raw))
                     .map_err(|e| InvalidSummary(e.into()))?;
                 summary.edited_raw = edited;
+                summary.edit_changed = edits.last_change(&id);
                 summary
                     .people
                     .retain(|name| !super::speakers::is_number_label(name));
