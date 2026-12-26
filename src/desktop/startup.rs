@@ -266,11 +266,17 @@ mod tests {
         assert!(lines.try_recv().is_err());
         log.submit(FIRST_PAINT, started + Duration::from_millis(12));
         assert_eq!(
-            match lines.try_recv().unwrap() { Entry::Stage(line) => line, _ => panic!("expected startup stage") },
+            match lines.try_recv().unwrap() {
+                Entry::Stage(line) => line,
+                _ => panic!("expected startup stage"),
+            },
             "startup stage=state_begin elapsed_ms=7"
         );
         assert_eq!(
-            match lines.try_recv().unwrap() { Entry::Stage(line) => line, _ => panic!("expected startup stage") },
+            match lines.try_recv().unwrap() {
+                Entry::Stage(line) => line,
+                _ => panic!("expected startup stage"),
+            },
             "startup stage=first_paint elapsed_ms=12"
         );
         assert!(lines.try_recv().is_err());
