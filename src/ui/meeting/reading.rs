@@ -323,7 +323,7 @@ pub(super) fn status_chip(
             return roles::SMALL.wrap(text, p.ink).key("meeting-live-only");
         }
         if let Some(side) = status.missing {
-            use crate::core::retranscribe::MissingAudio;
+            use sidenote::core::retranscribe::MissingAudio;
             let text = match side {
                 MissingAudio::Microphone => {
                     "Part of your microphone audio is missing from this transcript."

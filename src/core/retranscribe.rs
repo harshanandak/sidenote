@@ -942,7 +942,6 @@ pub fn transcript_status(id: &str) -> TranscriptStatus {
     status
 }
 
-#[cfg(test)]
 pub fn live_only_audio(id: &str) -> Option<bool> {
     transcript_status(id).live_only
 }
