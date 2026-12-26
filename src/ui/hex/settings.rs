@@ -6042,7 +6042,7 @@ pub(in crate::ui) mod tests {
                                 && item.text.as_deref() == Some(label)
                         })
                         .unwrap();
-                    let expected = text.measure(label, roles::CONTROL.style(), 1.0).0;
+                    let expected = text.measure(label, roles::SMALL.medium().style(), 1.0).0;
                     assert!(
                         item.visible[2] + 0.5 >= expected,
                         "{label} clips at {size:?}, dark={dark}"
@@ -6091,7 +6091,7 @@ pub(in crate::ui) mod tests {
                                     && item.text.as_deref() == Some(label)
                             })
                             .unwrap();
-                        let expected = text.measure(label, roles::CONTROL.style(), 1.0).0;
+                        let expected = text.measure(label, roles::SMALL.medium().style(), 1.0).0;
                         assert!(
                             item.rect[2] + 0.5 >= expected,
                             "{group_key} {label} clips at {size:?}, dark={dark}: {} < {expected}",

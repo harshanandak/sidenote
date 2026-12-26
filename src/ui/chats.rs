@@ -117,7 +117,6 @@ pub struct ChatsUi {
     rename_error: Option<String>,
     pub scope_picker: bool,
     scope_cursor: usize,
-    scope_query: String,
     pub scope_filter: TextEdit,
     pub retry_model_menu: Option<String>,
     pub running: Option<ChatRun>,
@@ -1636,7 +1635,7 @@ impl ScopeItem {
         .checked(selected)
         .label(label)
         .radius(Radius::ROW)
-        .fill(if index == scope_cursor(s) {
+        .fill(if index == s.chats.scope_cursor {
             p.sel
         } else {
             p.card
@@ -1676,14 +1675,6 @@ fn choose_scope(s: &mut State, tx: &mut Tx, scope: ChatScope) {
     tx.focus("chat-scope-toggle", true);
 }
 
-fn scope_cursor(s: &State) -> usize {
-    if s.chats.scope_query == s.chats.scope_filter.text {
-        s.chats.scope_cursor
-    } else {
-        0
-    }
-}
-
 fn scope_list_key(s: &State) -> String {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hash = DefaultHasher::new();
@@ -1692,7 +1683,7 @@ fn scope_list_key(s: &State) -> String {
 }
 
 fn submit_scope(s: &mut State, tx: &mut Tx) {
-    if let Some(item) = scope_items(s).get(scope_cursor(s)) {
+    if let Some(item) = scope_items(s).get(s.chats.scope_cursor) {
         let scope = item.scope(s);
         choose_scope(s, tx, scope);
     }
@@ -1706,14 +1697,13 @@ fn scope_key(s: &mut State, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
         }
         rune::Key::Up | rune::Key::Down => {
             let last = scope_items(s).len().saturating_sub(1);
-            let current = scope_cursor(s);
+            let current = s.chats.scope_cursor;
             let next = if e.key == rune::Key::Up {
                 current.saturating_sub(1)
             } else {
                 (current + 1).min(last)
             };
             s.chats.scope_cursor = next;
-            s.chats.scope_query.clone_from(&s.chats.scope_filter.text);
             tx.focus("chat-scope-search", true);
             tx.scroll_to_y(
                 scope_list_key(s),
@@ -1774,6 +1764,10 @@ fn scope_picker_panel(s: &State, k: &Kit, p: Palette) -> El {
                     k,
                     p,
                 )
+                .on_input_change(|s: &mut State, tx| {
+                    s.chats.scope_cursor = 0;
+                    tx.scroll_to_y(scope_list_key(s), 0.0);
+                })
                 .on_key(scope_key),
             )
             .child(list)
@@ -2507,6 +2501,33 @@ mod tests {
         rt.frame(0.0);
         assert!(rt.find("chat-scope-empty").is_some());
         assert!(rt.find(&scope_list_key(&rt.state)).is_none());
+    }
+
+    #[test]
+    fn clearing_scope_filter_selects_the_first_row() {
+        let _scoped = crate::test_paths::scoped();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "0");
+        add_scope_project(&mut state, "bay", "Bay");
+        state.start_new_chat(ChatScope::AllMeetings);
+        let mut rt = scope_picker_runtime(state, 1320.0);
+        press(&mut rt, "chat-scope-toggle");
+        rt.key(rune::Key::Down.into());
+        rt.frame(0.0);
+        assert_eq!(rt.state.chats.scope_cursor, 1);
+        rt.key(rune::Key::Text("b".into()).into());
+        rt.frame(0.0);
+        assert_eq!(rt.state.chats.scope_filter.text, "b");
+        rt.key(rune::Key::Backspace.into());
+        rt.frame(0.0);
+        assert!(rt.state.chats.scope_filter.text.is_empty());
+        rt.key(rune::Key::Enter.into());
+        rt.frame(0.0);
+        assert!(!rt.state.chats.scope_picker);
+        assert_eq!(
+            rt.state.chats.active.as_ref().unwrap().meta.scope,
+            ChatScope::AllMeetings
+        );
     }
 
     #[test]
