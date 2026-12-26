@@ -817,14 +817,13 @@ mod rail_tests {
         let mut s = State::new();
         s.meetings = vec![meeting];
         s.selected = Some(target_id.into());
-        s.graph.person_names.insert(
+        Arc::make_mut(&mut s.graph).person_names.insert(
             "p-0".into(),
             meetings_domain::entity::Register::new(
                 meetings_domain::PERSONAL_WORKSPACE_ID,
                 PersonName {
                     display_name: "Priya Nair".into(),
                     locked: false,
-                    updated_at: String::new(),
                 },
             ),
         );
@@ -884,7 +883,7 @@ mod rail_tests {
             "expected >=10x allocation reduction: before={before_kb:.0}KB after={after_kb:.0}KB"
         );
 
-        s.graph
+        Arc::make_mut(&mut s.graph)
             .person_names
             .get_mut("p-0")
             .unwrap()
