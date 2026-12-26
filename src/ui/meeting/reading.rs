@@ -3609,6 +3609,7 @@ mod tests {
                     assert_eq!((rail[0] - x - w, rail[2]), (48.0, 288.0));
                     assert_eq!(y - pane[1], 0.0);
                     let back = element(&rt, "meeting-back");
+                    assert_eq!(back.fill, rune::Color::TRANSPARENT);
                     assert_eq!(back.rect, [x, y + 1.0, 30.0, 30.0]);
                     assert_eq!(element(&rt, "meeting-title").rect[0], x + 38.0);
                     assert_eq!(back.visible, back.rect);
