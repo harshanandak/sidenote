@@ -92,6 +92,9 @@ struct LinkedFrom {
 }
 pub(super) fn remember_back(s: &mut State) {
     s.hex.shell.linked_from.clear();
+    if s.on_hex() {
+        return;
+    }
     s.hex.shell.back = Some(ReturnTo {
         page: s.page(),
         selected: s.selected.clone(),
@@ -337,6 +340,11 @@ pub(crate) fn navigate(s: &mut State, page: Page, tab: usize) {
 
 /// Opens another Settings page from a link, so Back returns to the link where it was.
 fn follow_link(tx: &mut Tx, page: Page, tab: usize) {
+    follow_link_to(tx, move |s| navigate(s, page, tab));
+}
+
+/// [`follow_link`] for a link that `open` takes to one place on the other page.
+pub(in crate::ui) fn follow_link_to(tx: &mut Tx, open: impl FnOnce(&mut State) + 'static) {
     tx.read_scroll_offset("hex-scroll", move |s: &mut State, pos, _| {
         let (from, from_tab) = active(s);
         let mut links = std::mem::take(&mut s.hex.shell.linked_from);
@@ -345,7 +353,7 @@ fn follow_link(tx: &mut Tx, page: Page, tab: usize) {
             tab: from_tab,
             offset: pos.map_or(0.0, |pos| pos.offset[1]),
         });
-        navigate(s, page, tab);
+        open(s);
         s.hex.shell.linked_from = links;
     });
 }
@@ -397,6 +405,20 @@ fn back(s: &mut State) {
             crate::ui::ask_settings::QuestionOwner::Shared,
             s.question_owner(),
         );
+        if matches!(
+            dest.page,
+            nav::Page::Companies
+                | nav::Page::TeamDetail
+                | nav::Page::Projects
+                | nav::Page::ProjectDetail
+                | nav::Page::Chats
+        ) {
+            let company_tab = s.companies.tab;
+            s.restore_citation_origin(dest.page);
+            if s.companies.selected.is_some() {
+                s.companies.tab = company_tab;
+            }
+        }
         s.refresh_list();
     }
 }
@@ -2018,9 +2040,9 @@ fn daily_check_needs_memory(s: &State, k: &Kit, p: Palette) -> El {
                 .px(Space::X0)
                 .py(Space::X7)
                 .focus_ring(Space::X2, Space::X2, p.accent)
-                .on_press(|s: &mut State| {
+                .on_press(|s: &mut State, tx: &mut Tx| {
                     if let Some(dest) = index(s).into_iter().find(|d| d.key == "feature-Memory") {
-                        jump(s, dest);
+                        follow_link_to(tx, move |s| jump(s, dest));
                     }
                 }),
         );

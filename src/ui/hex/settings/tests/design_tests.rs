@@ -316,6 +316,80 @@ fn choosing_a_page_in_the_list_forgets_the_link() {
     assert!(!rt.state.on_hex());
 }
 
+fn page_with_links(page: Page, tab: usize) -> rune::Runtime<State> {
+    crate::test_paths::isolate();
+    let mut state = State::new();
+    state.config.features.memory = false;
+    state.config.features.daily_check = true;
+    let mut settings = sidenote::core::notes::settings().unwrap();
+    settings.engine = "off".into();
+    state.ai_notes.settings = Some(settings);
+    state.open_hex();
+    navigate(&mut state, page, tab);
+    settings_runtime(state, (1280.0, 2400.0))
+}
+
+#[test]
+fn every_link_between_settings_pages_comes_back_to_its_page() {
+    for (from, link, to) in [
+        (
+            (Page::Meetings, 0),
+            "summary-template-edit",
+            (Page::Prompts, 0),
+        ),
+        (
+            (Page::Meetings, 0),
+            "summary-privacy-link",
+            (Page::Privacy, 0),
+        ),
+        (
+            (Page::Meetings, 1),
+            "daily-check-memory-link",
+            (Page::General, 0),
+        ),
+        (
+            (Page::Helpers, 0),
+            "today-notes-privacy",
+            (Page::Privacy, 0),
+        ),
+    ] {
+        let mut rt = page_with_links(from.0, from.1);
+        tap_key(&mut rt, link);
+        settle(&mut rt);
+        assert_eq!(active(&rt.state), to, "{link}");
+        tap_key(&mut rt, "settings-back");
+        settle(&mut rt);
+        assert!(rt.state.on_hex(), "{link} left Settings on the first Back");
+        assert_eq!(active(&rt.state), from, "{link}");
+        tap_key(&mut rt, "settings-back");
+        settle(&mut rt);
+        assert!(!rt.state.on_hex(), "{link} stayed on the second Back");
+    }
+}
+
+#[test]
+fn a_sidebar_pick_or_opening_settings_again_forgets_the_link() {
+    for step in ["sidebar", "reopened", "opened from the finder"] {
+        let mut rt = page_with_links(Page::Meetings, 0);
+        tap_key(&mut rt, "summary-template-edit");
+        settle(&mut rt);
+        assert_eq!(active(&rt.state), (Page::Prompts, 0));
+        match step {
+            "sidebar" => tap_key(&mut rt, "settings-page-Updates"),
+            "reopened" => rt.update(|s, _| {
+                s.go_home();
+                s.open_hex();
+            }),
+            _ => rt.update(|s, _| s.open_hex()),
+        }
+        settle(&mut rt);
+        assert!(rt.state.on_hex());
+        tap_key(&mut rt, "settings-back");
+        settle(&mut rt);
+        assert!(!rt.state.on_hex(), "{step}");
+    }
+}
+
 #[test]
 fn a_hex_heading_shows_only_above_rows() {
     for (page, title) in [

@@ -2947,6 +2947,83 @@ mod tests {
         assert!(rt.state.selected.is_none());
     }
 
+    fn settings_and_back(rt: &mut rune::Runtime<State>) {
+        rt.update(|s, _| s.open_hex());
+        settle(rt);
+        assert!(rt.state.on_hex());
+        tap(rt, "settings-back");
+        assert!(!rt.state.on_hex());
+    }
+
+    #[test]
+    fn settings_back_returns_to_the_open_company_or_the_company_list() {
+        let _scoped = crate::test_paths::scoped();
+        use crate::ui::nav::Page;
+        let mut state = home_state(solo_meeting());
+        state.config.features.people = true;
+        state
+            .tasks
+            .store
+            .update_org("northwind-co", |org| org.name = "Northwind Co".into())
+            .unwrap();
+        state.orgs = state.tasks.store.orgs_snapshot().unwrap();
+        state.open_company(Some("northwind-co".into()));
+        state.companies.tab = 1;
+        let mut rt = render_home(state, 1320.0);
+        settle(&mut rt);
+        rt.update(|s, _| s.question = rune::TextEdit::new("Company question"));
+
+        settings_and_back(&mut rt);
+        assert!(rt.state.page() == Page::Companies);
+        assert_eq!(rt.state.companies.selected.as_deref(), Some("northwind-co"));
+        assert_eq!(rt.state.companies.tab, 1);
+        assert_eq!(rt.state.question.text, "Company question");
+        assert!(rt.find("company-title").is_some());
+
+        rt.update(|s, _| s.open_hex());
+        settle(&mut rt);
+        rt.update(|s, _| {
+            s.tasks
+                .store
+                .update_org("northwind-co", |org| org.archived = true)
+                .unwrap();
+            s.orgs = s.tasks.store.orgs_snapshot().unwrap();
+        });
+        tap(&mut rt, "settings-back");
+        assert!(rt.state.page() == Page::Companies);
+        assert!(rt.state.companies.selected.is_none());
+        assert!(rt.find("companies-title").is_some());
+    }
+
+    #[test]
+    fn settings_back_returns_to_projects_an_open_project_and_chats() {
+        let _scoped = crate::test_paths::scoped();
+        use crate::ui::{nav::Page, project_workspace::ProjectTab};
+        let mut state = home_state(solo_meeting());
+        state.config.features.projects = true;
+        state.tasks.projects = state.tasks.store.add_project("Northwind").unwrap();
+        state.areas.catalog = state.tasks.projects.area_catalog().unwrap();
+        let id = core::areas::project_id("Northwind");
+        state.open_project_detail(Some(id.clone()));
+        let mut rt = render_home(state, 1320.0);
+        settle(&mut rt);
+        tap(&mut rt, "project-tab-decisions");
+        settings_and_back(&mut rt);
+        assert!(rt.state.page() == Page::ProjectDetail);
+        assert_eq!(rt.state.hub.project_id.as_ref(), Some(&id));
+        assert_eq!(rt.state.project_workspace.tab, ProjectTab::Decisions);
+
+        rt.update(|s, _| s.open_projects());
+        settle(&mut rt);
+        settings_and_back(&mut rt);
+        assert!(rt.state.page() == Page::Projects);
+
+        rt.update(|s, _| s.open_chats(None));
+        settle(&mut rt);
+        settings_and_back(&mut rt);
+        assert!(rt.state.page() == Page::Chats);
+    }
+
     #[test]
     fn project_meeting_back_restores_each_tab_and_respects_disabled_projects() {
         let _scoped = crate::test_paths::scoped();
