@@ -740,7 +740,7 @@ fn active_projects(
     );
     for (e, _, detail) in rows {
         let id = e.id;
-        let dot = project_dot_color(e.color_token.as_deref(), &e.id, p);
+        let dot = project_dot_color(e.color_token.as_deref(), &id, p);
         let row_el = HomeRow {
             key: format!("home-project-{id}"),
             label: None,
