@@ -3421,7 +3421,11 @@ fn overlay_at(
                         .on_press(|s: &mut State| s.refresh_ai_notes()),
                 )
         };
-        let pill = raised(pill.child(field), p);
+        let pill = pill
+            .fill(p.card)
+            .border(1.0, p.line)
+            .shadow(2.0, 12.0, p.shadow)
+            .child(field);
         let dock = dock.child(wrap.child(pill));
         return place(s, stack.child(dock), bottom_inset);
     }
