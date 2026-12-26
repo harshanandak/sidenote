@@ -928,10 +928,11 @@ fn workspace_switcher_section(s: &State, p: Palette) -> El {
                     entry.active,
                     p,
                 );
+                let marker = super::theme::sidebar_marker(dot_color, selected, p);
                 rows.push(
                     nav_item(
                         entry.name.clone(),
-                        Some(dot(Space::X6, dot_color).a11y_hidden()),
+                        Some(dot(Space::X6, marker).a11y_hidden()),
                         None,
                         if selected {
                             NavItemState::Selected
@@ -1360,10 +1361,10 @@ fn start_meeting_control<'a>(
         Some(reason) => control
             .label(format!("{name} ({reason})"))
             .help(reason)
-            .opacity(if matches!(reason, hex::CHECKING | hex::WAIT_FOR_STOP) {
+            .layer_opacity(if matches!(reason, hex::CHECKING | hex::WAIT_FOR_STOP) {
                 1.0
             } else {
-                0.5
+                super::kit::button::DISABLED_OPACITY
             })
             .aria_disabled(true)
             .aria_disabled_pressable(true)
